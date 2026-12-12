@@ -1,28 +1,37 @@
-import { BenchmarkConfigSchema, resolveBenchmarkIdentity } from '@kilocode/auto-routing-contracts';
+import {
+  BenchmarkConfigSchema,
+  DEFAULT_BENCHMARK_ORG_ID,
+  DEFAULT_BENCHMARK_USER_ID,
+  resolveBenchmarkIdentity,
+} from '@kilocode/auto-routing-contracts';
+import { KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE } from '@kilocode/uts-contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { fetchExecutableBenchmarkModelCatalog } from './executable-models';
+import {
+  UTS_TEST_MINT_URL,
+  mintingStsBinding,
+  utsBotTokenAnswer,
+} from './test-support/uts-bot-token';
 
 const config = BenchmarkConfigSchema.parse({
   classifierModels: ['classifier/model'],
   deciderModels: [{ id: 'candidate/model' }],
   minAccuracy: 0.7,
-  benchmarkUserId: 'bot-internal-benchmark-user',
-  benchmarkOrgId: 'benchmark-org',
+  benchmarkUserId: DEFAULT_BENCHMARK_USER_ID,
+  benchmarkOrgId: DEFAULT_BENCHMARK_ORG_ID,
   updatedAt: null,
   updatedBy: null,
 });
-const secretGet = vi.fn(async () => 'mint-secret');
 const env = {
-  BOT_TOKEN_MINT_SECRET: { get: secretGet },
-  KILO_WEB_API_BASE_URL: 'https://internal.test',
-  KILO_CLI_API_URL: 'https://cli.test',
+  STS: mintingStsBinding({}),
+  KILO_CLI_API_URL: 'http://localhost:3000',
 } as unknown as Env;
 
 function catalogFetch() {
   return vi
     .fn<typeof fetch>()
     .mockResolvedValueOnce(
-      Response.json({ token: 'candidate-token', expiresAt: '2026-10-18T01:00:00Z' })
+      Response.json(utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE))
     )
     .mockResolvedValueOnce(
       Response.json({
@@ -37,7 +46,7 @@ function catalogFetch() {
 }
 
 describe('executable benchmark catalog', () => {
-  it('mints the benchmark identity and fetches the CLI organization catalog with matching credentials', async () => {
+  it('mints a kilo-api token for the benchmark identity and sends it only to the organization catalog', async () => {
     const fetch = catalogFetch();
     const catalog = await fetchExecutableBenchmarkModelCatalog(
       env,
@@ -45,24 +54,24 @@ describe('executable benchmark catalog', () => {
       fetch
     );
     const [tokenCall, modelsCall] = fetch.mock.calls;
-    expect(tokenCall[0] instanceof Request ? tokenCall[0].url : tokenCall[0].toString()).toBe(
-      'https://internal.test/api/internal/bot-token'
-    );
+    expect(tokenCall[0]).toEqual(new URL(UTS_TEST_MINT_URL));
     expect(tokenCall[1]).toMatchObject({
       method: 'POST',
-      headers: { authorization: 'Bearer mint-secret' },
+      headers: { authorization: 'Bearer uts-sts-fixture' },
       body: JSON.stringify({
-        userId: 'bot-internal-benchmark-user',
-        organizationId: 'benchmark-org',
+        account: DEFAULT_BENCHMARK_USER_ID,
+        audience: KILO_API_AUDIENCE,
+        scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
       }),
     });
-    expect(modelsCall[0] instanceof Request ? modelsCall[0].url : modelsCall[0].toString()).toBe(
-      'https://cli.test/api/organizations/benchmark-org/models'
+    const minted = utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE);
+    expect(modelsCall[0]).toEqual(
+      new URL(`http://localhost:3000/api/organizations/${DEFAULT_BENCHMARK_ORG_ID}/models`)
     );
     expect(modelsCall[1]).toMatchObject({
       headers: {
-        authorization: 'Bearer candidate-token',
-        'X-KiloCode-OrganizationId': 'benchmark-org',
+        authorization: `Bearer ${minted.access_token}`,
+        'X-KiloCode-OrganizationId': DEFAULT_BENCHMARK_ORG_ID,
       },
     });
     expect(catalog.data.map(model => model.id)).toEqual(['candidate/model', 'legacy/model']);
@@ -74,11 +83,15 @@ describe('executable benchmark catalog', () => {
     const fetch = catalogFetch();
     await fetchExecutableBenchmarkModelCatalog(env, identity, fetch);
     expect(fetch.mock.calls[0][1]?.body).toBe(
-      JSON.stringify({ userId: identity.benchmarkUserId, organizationId: identity.benchmarkOrgId })
+      JSON.stringify({
+        account: identity.benchmarkUserId,
+        audience: KILO_API_AUDIENCE,
+        scope: KILO_API_BENCHMARK_CATALOG_SCOPE,
+      })
     );
     const modelsInput = fetch.mock.calls[1][0];
-    expect(modelsInput instanceof Request ? modelsInput.url : modelsInput.toString()).toBe(
-      `https://cli.test/api/organizations/${identity.benchmarkOrgId}/models`
+    expect(modelsInput).toEqual(
+      new URL(`http://localhost:3000/api/organizations/${identity.benchmarkOrgId}/models`)
     );
   });
 
@@ -86,7 +99,7 @@ describe('executable benchmark catalog', () => {
     const fetch = vi
       .fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(
-        Response.json({ token: 'candidate-token', expiresAt: '2026-10-18T01:00:00Z' })
+        Response.json(utsBotTokenAnswer(KILO_API_AUDIENCE, KILO_API_BENCHMARK_CATALOG_SCOPE))
       )
       .mockResolvedValueOnce(new Response('private response body', { status: 403 }));
     await expect(
@@ -95,13 +108,19 @@ describe('executable benchmark catalog', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
-  it('does not disclose token mint response bodies or continue without a valid token', async () => {
+  it('sends a caller-minted kilo-api token without minting again', async () => {
     const fetch = vi
       .fn<typeof globalThis.fetch>()
-      .mockResolvedValue(new Response('private response body', { status: 500 }));
-    await expect(
-      fetchExecutableBenchmarkModelCatalog(env, resolveBenchmarkIdentity(config), fetch)
-    ).rejects.toThrow('token mint failed: HTTP 500');
+      .mockResolvedValueOnce(Response.json({ data: [{ id: 'candidate/model' }] }));
+    await fetchExecutableBenchmarkModelCatalog(
+      env,
+      resolveBenchmarkIdentity(config),
+      fetch,
+      'minted-api-token'
+    );
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch.mock.calls[0][1]).toMatchObject({
+      headers: { authorization: 'Bearer minted-api-token' },
+    });
   });
 });

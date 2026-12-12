@@ -63,7 +63,7 @@ export const flyProviderAdapter: InstanceProviderAdapter = {
     }
 
     if (isNew && !providerState.volumeId && state.sandboxId) {
-      const flyConfig = getFlyConfig(env, {
+      const flyConfig = await getFlyConfig(env, {
         ...state,
         providerState,
       });
@@ -99,7 +99,7 @@ export const flyProviderAdapter: InstanceProviderAdapter = {
   },
 
   async ensureStorage({ env, state, reason }) {
-    const flyConfig = getFlyConfig(env, state);
+    const flyConfig = await getFlyConfig(env, state);
     const { providerState } = await flyMachines.ensureVolume(
       flyConfig,
       state,
@@ -125,7 +125,7 @@ export const flyProviderAdapter: InstanceProviderAdapter = {
       throw new Error('Fly startRuntime requires onProviderResult persistence callback');
     }
 
-    const flyConfig = getFlyConfig(env, state);
+    const flyConfig = await getFlyConfig(env, state);
     let providerState = getFlyProviderState(state);
     let machineSizePatch: InstanceMutableState['machineSize'] | undefined;
 
@@ -200,7 +200,7 @@ export const flyProviderAdapter: InstanceProviderAdapter = {
     if (!providerState.machineId) {
       return { providerState };
     }
-    const flyConfig = getFlyConfig(env, state);
+    const flyConfig = await getFlyConfig(env, state);
     await fly.stopMachineAndWait(flyConfig, providerState.machineId);
     return {
       providerState,
@@ -220,7 +220,7 @@ export const flyProviderAdapter: InstanceProviderAdapter = {
       throw new Error('No machine exists');
     }
 
-    const flyConfig = getFlyConfig(env, state);
+    const flyConfig = await getFlyConfig(env, state);
     const updated = await fly.updateMachine(
       flyConfig,
       providerState.machineId,
@@ -268,7 +268,7 @@ export const flyProviderAdapter: InstanceProviderAdapter = {
       };
     }
 
-    const flyConfig = getFlyConfig(env, state);
+    const flyConfig = await getFlyConfig(env, state);
     try {
       const machine = await fly.getMachine(flyConfig, providerState.machineId);
       const runtimeState =
@@ -304,7 +304,7 @@ export const flyProviderAdapter: InstanceProviderAdapter = {
       return { providerState };
     }
 
-    const flyConfig = getFlyConfig(env, state);
+    const flyConfig = await getFlyConfig(env, state);
     await fly.destroyMachine(flyConfig, providerState.machineId);
     return {
       providerState: {
@@ -320,7 +320,7 @@ export const flyProviderAdapter: InstanceProviderAdapter = {
       return { providerState };
     }
 
-    const flyConfig = getFlyConfig(env, state);
+    const flyConfig = await getFlyConfig(env, state);
     await fly.deleteVolume(flyConfig, providerState.volumeId);
     return {
       providerState: {

@@ -4,6 +4,7 @@ import { and, eq } from 'drizzle-orm';
 import { isoBase64URL } from '@simplewebauthn/server/helpers';
 
 import {
+  admin_action_audit_logs,
   kilocode_users,
   passkey_credentials,
   session_step_up_challenges,
@@ -13,6 +14,11 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { evaluateStepUp, hashWebSessionId } from '@kilocode/web-shared/lib/admin/step-up-store';
 import type { StepUpOperation } from '@kilocode/web-shared/lib/admin/step-up-binding';
 import type { StepUpOperationBinding } from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  adminActionsFeedMessage,
+  setAdminActionsFeedSinkForTest,
+  type AdminActionsFeedPayload,
+} from '@kilocode/web-shared/lib/admin/admin-actions-feed';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   buildAuthenticationResponse,
@@ -790,5 +796,77 @@ describe('session step-up ceremony', () => {
     expect(proofs).toHaveLength(2);
     expect(proofs.filter(proof => proof.revoked_at === null)).toHaveLength(1);
     expect(proofs.filter(proof => proof.revoked_reason === 'superseded')).toHaveLength(1);
+  });
+
+  it('redacts the actor email in the feed for UTS canary step-up proofs but keeps it for ordinary proofs', async () => {
+    const user = await createAdmin();
+    const authenticator = createTestAuthenticator();
+    await insertCredential(user.id, authenticator);
+    const targetUserId = randomUUID();
+    const feed: AdminActionsFeedPayload[] = [];
+    setAdminActionsFeedSinkForTest(payload => {
+      feed.push(payload);
+    });
+
+    try {
+      const canaryBinding: StepUpOperationBinding = {
+        actionClass: 'sensitive_write',
+        surface: 'trpc',
+        route: 'admin.utsAccount.importAccount',
+        method: 'mutation',
+        targetKind: 'user',
+        targetId: targetUserId,
+      };
+      const canaryChallenge = await createStepUpOptions({
+        userId: user.id,
+        webSessionId,
+        actionClass: 'sensitive_write',
+        binding: canaryBinding,
+      });
+      await verifyStepUp(
+        verifyParams(
+          user,
+          canaryChallenge.challengeId,
+          buildAuthenticationResponse(authenticator, {
+            challenge: canaryChallenge.options.challenge,
+            counter: 1,
+          }),
+          { actionClass: 'sensitive_write', binding: canaryBinding }
+        )
+      );
+
+      const ordinaryBinding = sensitiveWriteBinding(targetUserId);
+      const ordinaryChallenge = await createStepUpOptions({
+        userId: user.id,
+        webSessionId,
+        actionClass: 'sensitive_write',
+        binding: ordinaryBinding,
+      });
+      await verifyStepUp(
+        verifyParams(
+          user,
+          ordinaryChallenge.challengeId,
+          buildAuthenticationResponse(authenticator, {
+            challenge: ordinaryChallenge.options.challenge,
+            counter: 2,
+          }),
+          { actionClass: 'sensitive_write', binding: ordinaryBinding }
+        )
+      );
+    } finally {
+      setAdminActionsFeedSinkForTest(null);
+      await db.delete(admin_action_audit_logs).where(eq(admin_action_audit_logs.actor_id, user.id));
+    }
+
+    expect(feed).toHaveLength(2);
+    const canaryMessage = adminActionsFeedMessage(feed[0]!);
+    expect(feed[0]?.actor.email).toBe('[redacted]');
+    expect(canaryMessage.text).toContain(`by [redacted] (${user.id})`);
+    expect(JSON.stringify(canaryMessage)).not.toContain(user.google_user_email);
+
+    const ordinaryMessage = adminActionsFeedMessage(feed[1]!);
+    expect(feed[1]?.actor.email).toBe(user.google_user_email);
+    expect(ordinaryMessage.text).toContain(`by ${user.google_user_email} (${user.id})`);
+    expect(JSON.stringify(ordinaryMessage.blocks)).toContain(user.google_user_email);
   });
 });

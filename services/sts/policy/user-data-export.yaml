@@ -1,0 +1,20 @@
+# The user-data-export Worker (services/user-data-export/wrangler.jsonc). Production only. It tells
+# the web app that an export is ready with a web:user-data-exports.ready token over its `STS`
+# SecretsBroker binding (WEB_INTERNAL_AUTH=sts). Production reads every runtime secret over the
+# same binding.
+# NEXTAUTH_SECRET resolves from /shared; the R2 key pair resolves from /workloads/user-data-export.
+# Production pins admission and discovery to STS (src/index.ts), so no production path reads
+# INTERNAL_API_SECRET. A rollback that re-admits the shared key must restore that grant here and
+# deploy it first, because the Worker reads every secret over STS.
+workload: user-data-export
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - NEXTAUTH_SECRET
+  - CLIENT_GEO_HASH_KEY
+  - R2_ACCESS_KEY_ID
+  - R2_SECRET_ACCESS_KEY
+scopes:
+  - web:user-data-exports.ready

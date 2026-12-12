@@ -54,7 +54,7 @@ describe('GET /api/gateway/transcription-models', () => {
   });
 
   test('returns the public catalog with `private, max-age=0, must-revalidate`', async () => {
-    const response = await handleTranscriptionModelsRequest();
+    const response = await handleTranscriptionModelsRequest(new Request('http://localhost'));
 
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('private, max-age=0, must-revalidate');
@@ -72,7 +72,7 @@ describe('GET /api/gateway/transcription-models', () => {
       allowed: modelId === 'openai/whisper-1',
     }));
 
-    const response = await handleTranscriptionModelsRequest();
+    const response = await handleTranscriptionModelsRequest(new Request('http://localhost'));
 
     expect(response.status).toBe(200);
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');

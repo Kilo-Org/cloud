@@ -1,5 +1,7 @@
 import 'server-only';
+import { retireInstallationBotGrants } from '@/lib/bot-grants';
 import { captureException } from '@sentry/nextjs';
+import { z } from 'zod';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { PlatformIntegration } from '@kilocode/db/schema';
 import { platform_integrations } from '@kilocode/db/schema';
@@ -13,16 +15,19 @@ import {
   withInstallationServerLock,
   withWorkspaceInstallationLock,
 } from '@/lib/integrations/oauth/workspace-installation-lock';
-import {
-  DISCORD_CLIENT_ID,
-  DISCORD_CLIENT_SECRET,
-  DISCORD_BOT_TOKEN,
-} from '@kilocode/web-shared/lib/config.server';
+import { DISCORD_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+import { readDiscordBotToken } from '@/lib/discord-bot/credentials';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 import { resolveOrganizationBotModel } from '@/lib/bot/organization-model';
 import { isOrganizationModelUpdateAllowed } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
-import { buildDiscordApiUrl, parseDiscordSnowflake } from '@/lib/discord-bot/discord-id';
+import {
+  buildDiscordApiUrl,
+  isDiscordSnowflake,
+  parseDiscordSnowflake,
+} from '@/lib/discord-bot/discord-id';
 
 // Discord OAuth2 scopes for the bot integration
 // 'bot' scope is needed for the bot to join servers
@@ -136,6 +141,17 @@ export type DiscordOAuth2Response = {
   };
 };
 
+const DiscordOAuth2ResponseSchema = z.looseObject({
+  access_token: z.string().min(1),
+  token_type: z.string(),
+  expires_in: z.number(),
+  refresh_token: z.string(),
+  scope: z.string(),
+  guild: z
+    .looseObject({ id: z.string(), name: z.string(), icon: z.string().nullable() })
+    .optional(),
+});
+
 function getOwnershipConditions(owner: Owner) {
   return owner.type === 'user'
     ? [
@@ -172,7 +188,10 @@ export function getDiscordOAuthUrl(state: string): string {
  * Exchange OAuth code for access token
  */
 export async function exchangeDiscordCode(code: string): Promise<DiscordOAuth2Response> {
-  if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET) {
+  const clientSecret = await readServerSecret('DISCORD_CLIENT_SECRET').catch(() => {
+    throw new Error('Discord OAuth credentials unavailable');
+  });
+  if (!DISCORD_CLIENT_ID || !clientSecret) {
     throw new Error('Discord OAuth credentials are not configured');
   }
 
@@ -183,25 +202,37 @@ export async function exchangeDiscordCode(code: string): Promise<DiscordOAuth2Re
     },
     body: new URLSearchParams({
       client_id: DISCORD_CLIENT_ID,
-      client_secret: DISCORD_CLIENT_SECRET,
+      client_secret: clientSecret,
       grant_type: 'authorization_code',
       code,
       redirect_uri: DISCORD_REDIRECT_URI,
     }),
+  }).catch(() => {
+    throw new Error('Discord OAuth request failed');
   });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    throw new Error(`Discord OAuth error: ${errorText}`);
+    throw new Error(`Discord OAuth error: HTTP ${response.status}`);
   }
 
-  const data = (await response.json()) as DiscordOAuth2Response;
-
-  if (!data.access_token) {
+  const data: unknown = await response.json().catch(() => {
+    throw new Error('Discord OAuth returned invalid JSON');
+  });
+  if (
+    typeof data !== 'object' ||
+    data === null ||
+    !('access_token' in data) ||
+    typeof data.access_token !== 'string' ||
+    !data.access_token
+  ) {
     throw new Error('Discord OAuth error: No access token received');
   }
 
-  return data;
+  const parsed = DiscordOAuth2ResponseSchema.safeParse(data);
+  if (!parsed.success) {
+    throw new Error('Discord OAuth returned invalid payload');
+  }
+  return parsed.data;
 }
 
 /**
@@ -513,7 +544,8 @@ export async function removeBotFromGuild(
   guildId: string | null,
   timeoutMs = DISCORD_BOT_REMOVAL_TIMEOUT_MS
 ): Promise<DiscordBotRemoval> {
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readDiscordBotToken();
+  if (!botToken) {
     return { status: 'unavailable', reason: 'not_configured' };
   }
 
@@ -532,7 +564,7 @@ export async function removeBotFromGuild(
     const response = await fetch(buildDiscordApiUrl(['users', '@me', 'guilds', validatedGuildId]), {
       method: 'DELETE',
       headers: {
-        Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+        Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}`,
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -604,7 +636,8 @@ export async function probeBotInGuild(
   guildId: string,
   timeoutMs = DISCORD_GUILD_PROBE_TIMEOUT_MS
 ): Promise<DiscordBotPresence> {
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readDiscordBotToken();
+  if (!botToken) {
     return { status: 'unreachable', reason: 'not_configured' };
   }
 
@@ -622,7 +655,7 @@ export async function probeBotInGuild(
   try {
     const response = await fetch(buildDiscordApiUrl(['guilds', validatedGuildId]), {
       headers: {
-        Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+        Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}`,
       },
       signal: AbortSignal.timeout(timeoutMs),
     });
@@ -708,6 +741,10 @@ export async function discardDiscordGuildRows(
           )
         )
         .returning({ id: platform_integrations.id });
+      await retireInstallationBotGrants(
+        tx,
+        deleted.map(({ id }) => id)
+      );
 
       return deleted.length;
     },
@@ -836,7 +873,7 @@ async function runLockedDiscordDisconnect(
       // names the owner and the server: a row that moved matches nothing here.
       // Naming the owner and the server covers every row that records the
       // server, whichever identifier column carries it.
-      await tx
+      const removed = await tx
         .delete(platform_integrations)
         .where(
           and(
@@ -844,7 +881,12 @@ async function runLockedDiscordDisconnect(
             recordsDiscordGuildCondition(guildId),
             ...getOwnershipConditions(owner)
           )
-        );
+        )
+        .returning({ id: platform_integrations.id });
+      await retireInstallationBotGrants(
+        tx,
+        removed.map(({ id }) => id)
+      );
 
       return { kind: 'removal', removal };
     },
@@ -991,7 +1033,16 @@ export async function removeDbRowOnly(owner: Owner) {
     });
   }
 
-  await db.delete(platform_integrations).where(eq(platform_integrations.id, integration.id));
+  await db.transaction(async tx => {
+    const removed = await tx
+      .delete(platform_integrations)
+      .where(eq(platform_integrations.id, integration.id))
+      .returning({ id: platform_integrations.id });
+    await retireInstallationBotGrants(
+      tx,
+      removed.map(({ id }) => id)
+    );
+  });
 
   return { success: true };
 }
@@ -1009,7 +1060,8 @@ export async function testConnection(owner: Owner): Promise<{ success: boolean; 
     return { success: false, error: 'No Discord installation found' };
   }
 
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readDiscordBotToken();
+  if (!botToken) {
     return { success: false, error: 'DISCORD_BOT_TOKEN is not configured' };
   }
 
@@ -1029,25 +1081,23 @@ export async function testConnection(owner: Owner): Promise<{ success: boolean; 
     // Verify the bot can access this guild
     const response = await fetch(buildDiscordApiUrl(['guilds', validatedGuildId]), {
       headers: {
-        Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+        Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}`,
       },
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
       if (response.status === 403 || response.status === 404) {
         return {
           success: false,
           error: 'Bot does not have access to this server. It may have been removed.',
         };
       }
-      return { success: false, error: `Discord API error: ${errorText}` };
+      return { success: false, error: `Discord API error: HTTP ${response.status}` };
     }
 
     return { success: true };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    return { success: false, error: errorMessage };
+  } catch {
+    return { success: false, error: 'Discord API request failed' };
   }
 }
 
@@ -1124,7 +1174,8 @@ export async function postDiscordMessage(
   content: string,
   options?: { messageReference?: { message_id: string } }
 ): Promise<{ ok: boolean; messageId?: string; error?: string }> {
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readDiscordBotToken();
+  if (!botToken) {
     return { ok: false, error: 'DISCORD_BOT_TOKEN is not configured' };
   }
 
@@ -1156,23 +1207,29 @@ export async function postDiscordMessage(
     const response = await fetch(buildDiscordApiUrl(['channels', validatedChannelId, 'messages']), {
       method: 'POST',
       headers: {
-        Authorization: `Bot ${DISCORD_BOT_TOKEN}`,
+        Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify(body),
     });
 
     if (!response.ok) {
-      const errorText = await response.text();
-      return { ok: false, error: `Discord API ${response.status}: ${errorText}` };
+      return { ok: false, error: `Discord API ${response.status}` };
     }
 
-    const data = (await response.json()) as { id: string };
+    const data: unknown = await response.json().catch(() => null);
+    if (
+      typeof data !== 'object' ||
+      data === null ||
+      !('id' in data) ||
+      typeof data.id !== 'string' ||
+      !isDiscordSnowflake(data.id)
+    ) {
+      return { ok: false, error: 'Discord message returned invalid payload' };
+    }
     return { ok: true, messageId: data.id };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    console.error('[DiscordService] Error posting message:', errorMessage);
-    return { ok: false, error: errorMessage };
+  } catch {
+    return { ok: false, error: 'Discord message request failed' };
   }
 }
 
@@ -1184,7 +1241,8 @@ export async function addDiscordReaction(
   messageId: string,
   emoji: string
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readDiscordBotToken();
+  if (!botToken) {
     return { ok: false, error: 'DISCORD_BOT_TOKEN is not configured' };
   }
 
@@ -1210,20 +1268,17 @@ export async function addDiscordReaction(
       ]),
       {
         method: 'PUT',
-        headers: { Authorization: `Bot ${DISCORD_BOT_TOKEN}` },
+        headers: { Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}` },
       }
     );
 
     if (!response.ok) {
-      const errorText = await response.text();
-      return { ok: false, error: `Discord API ${response.status}: ${errorText}` };
+      return { ok: false, error: `Discord API ${response.status}` };
     }
 
     return { ok: true };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    console.error('[DiscordService] Error adding reaction:', errorMessage);
-    return { ok: false, error: errorMessage };
+  } catch {
+    return { ok: false, error: 'Discord add reaction request failed' };
   }
 }
 
@@ -1235,7 +1290,8 @@ export async function removeDiscordReaction(
   messageId: string,
   emoji: string
 ): Promise<{ ok: boolean; error?: string }> {
-  if (!DISCORD_BOT_TOKEN) {
+  const botToken = await readDiscordBotToken();
+  if (!botToken) {
     return { ok: false, error: 'DISCORD_BOT_TOKEN is not configured' };
   }
 
@@ -1261,19 +1317,16 @@ export async function removeDiscordReaction(
       ]),
       {
         method: 'DELETE',
-        headers: { Authorization: `Bot ${DISCORD_BOT_TOKEN}` },
+        headers: { Authorization: `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}` },
       }
     );
 
     if (!response.ok) {
-      const errorText = await response.text();
-      return { ok: false, error: `Discord API ${response.status}: ${errorText}` };
+      return { ok: false, error: `Discord API ${response.status}` };
     }
 
     return { ok: true };
-  } catch (error) {
-    const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    console.error('[DiscordService] Error removing reaction:', errorMessage);
-    return { ok: false, error: errorMessage };
+  } catch {
+    return { ok: false, error: 'Discord remove reaction request failed' };
   }
 }

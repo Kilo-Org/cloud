@@ -8,7 +8,7 @@ jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),
 }));
 
-import { afterEach, beforeAll, describe, expect, test } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { platform_integrations } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
@@ -31,9 +31,14 @@ import {
   DOLTHUB_SCOPES,
 } from '@/lib/integrations/dolthub-service';
 import { DOLTHUB_APP_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+
+const secretName = 'DOLTHUB_APP_CLIENT_SECRET';
+const clientSecret = 'synthetic-dolthub-client-secret';
 
 describe('dolthub-service', () => {
   const originalFetch = globalThis.fetch;
+  let previousEnv: string | undefined;
   let user: User;
 
   beforeAll(async () => {
@@ -43,8 +48,15 @@ describe('dolthub-service', () => {
     });
   });
 
+  beforeEach(() => {
+    previousEnv = process.env[secretName];
+    process.env[secretName] = clientSecret;
+  });
+
   afterEach(async () => {
     globalThis.fetch = originalFetch;
+    if (previousEnv === undefined) delete process.env[secretName];
+    else process.env[secretName] = previousEnv;
     await db
       .delete(platform_integrations)
       .where(
@@ -67,6 +79,44 @@ describe('dolthub-service', () => {
     });
   });
 
+  test.each([
+    [exchangeDoltHubOAuthCode, 'exchange'],
+    [refreshDoltHubAccessToken, 'refresh'],
+  ] as const)(
+    'reports a fixed invalid payload diagnostic for %p',
+    async (requestToken, operation) => {
+      globalThis.fetch = jest.fn(async () => new Response('synthetic-dolthub-token-marker'));
+      const result = requestToken('fixture');
+      await expect(result).rejects.toHaveProperty(
+        'message',
+        `DoltHub token ${operation} returned invalid payload`
+      );
+      await expect(result).rejects.not.toHaveProperty('cause');
+    }
+  );
+
+  test.each([exchangeDoltHubOAuthCode, refreshDoltHubAccessToken])(
+    '%p rejects an empty selected client secret without sending Basic auth',
+    async requestToken => {
+      const previousReader = globalThis.__kilocodeServerSecretRead;
+      const read = jest.fn(async (_name: string, _fallback: string) => '');
+      const mockFetch = jest.fn();
+      globalThis.fetch = mockFetch;
+      installServerSecretRead(
+        Object.assign(read, { fromSts: (name: string) => name === secretName })
+      );
+      try {
+        await expect(requestToken('synthetic-oauth-value')).rejects.toMatchObject({
+          reason: 'missing',
+        });
+        expect(read).toHaveBeenCalledWith(secretName, '');
+        expect(mockFetch).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previousReader;
+      }
+    }
+  );
+
   describe('exchangeDoltHubOAuthCode', () => {
     test('successfully exchanges code for tokens', async () => {
       const mockFetch = jest.fn().mockResolvedValue({
@@ -86,7 +136,9 @@ describe('dolthub-service', () => {
       const [url, init] = mockFetch.mock.calls[0];
       expect(url).toBe('https://www.dolthub.com/api/oauth/access_token');
       expect(init?.method).toBe('POST');
-      expect(init?.headers?.Authorization).toContain('Basic ');
+      expect(init?.headers?.Authorization).toBe(
+        `Basic ${btoa(`${DOLTHUB_APP_CLIENT_ID}:${clientSecret}`)}`
+      );
 
       expect(result.accessToken).toBe('access-token-123');
       expect(result.refreshToken).toBe('refresh-token-456');
@@ -98,11 +150,11 @@ describe('dolthub-service', () => {
       globalThis.fetch = jest.fn().mockResolvedValue({
         ok: false,
         status: 400,
-        statusText: 'Bad Request',
+        statusText: 'Provider text must not be exposed',
       });
 
       await expect(exchangeDoltHubOAuthCode('bad-code')).rejects.toThrow(
-        'DoltHub token exchange failed: 400 Bad Request'
+        /^DoltHub token exchange failed: 400$/
       );
     });
 
@@ -691,7 +743,7 @@ describe('dolthub-service', () => {
           new Response(
             JSON.stringify({
               query_execution_status: 'Error',
-              query_execution_message: 'no such repository',
+              query_execution_message: 'no such repository: synthetic-dolthub-probe-marker',
             }),
             { status: 400 }
           )
@@ -699,7 +751,7 @@ describe('dolthub-service', () => {
       globalThis.fetch = fetchCalls as unknown as typeof fetch;
 
       const result = await verifyDoltHubUpstreamExists('totally/fake', null);
-      expect(result).toEqual({ exists: false, reason: 'no such repository' });
+      expect(result).toEqual({ exists: false, reason: 'Repository not found (HTTP 400)' });
       expect(fetchCalls).toHaveBeenCalledTimes(1);
     });
 
@@ -781,7 +833,7 @@ describe('dolthub-service', () => {
           new Response(
             JSON.stringify({
               query_execution_status: 'Error',
-              query_execution_message: 'no such repository',
+              query_execution_message: 'no such repository: synthetic-dolthub-probe-marker',
             }),
             { status: 400 }
           )
@@ -789,7 +841,7 @@ describe('dolthub-service', () => {
       globalThis.fetch = fetchCalls as unknown as typeof fetch;
 
       const result = await verifyDoltHubUpstreamExists('me/genuinely-fake', 'tok');
-      expect(result).toEqual({ exists: false, reason: 'no such repository' });
+      expect(result).toEqual({ exists: false, reason: 'Repository not found (HTTP 400)' });
       expect(fetchCalls).toHaveBeenCalledTimes(2);
     });
 

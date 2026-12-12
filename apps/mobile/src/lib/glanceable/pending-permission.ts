@@ -105,7 +105,7 @@ export class PendingPermissionTimeoutError extends Error {
  *   unknown, not empty.
  * - A frame this module cannot decode also rejects with that error.
  */
-function readPendingPermissionIds(
+export function readPendingPermissionIds(
   input: PendingPermissionReadInput,
   deps?: PendingPermissionResolverDeps
 ): Promise<readonly string[]> {

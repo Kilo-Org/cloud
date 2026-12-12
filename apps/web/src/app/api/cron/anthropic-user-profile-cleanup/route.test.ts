@@ -1,4 +1,6 @@
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({ CRON_SECRET: 'cron-secret' }));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 jest.mock('@/lib/anthropic-user-profiles/cleanup', () => ({
   runAnthropicUserProfileCleanup: jest.fn(),
 }));

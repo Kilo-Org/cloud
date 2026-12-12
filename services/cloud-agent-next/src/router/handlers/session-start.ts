@@ -1,7 +1,7 @@
 /**
  * New primary public surface for creating a cloud-agent session.
  *
- * After its external ownership-row prerequisite is created, `start` sends one
+ * After its external ownership-row prerequisite is created, `start` sends a
  * grouped command to the session Durable Object to persist registration metadata
  * and durably admit the canonical initial user turn. The alarm-driven flusher
  * delivers that queued message once preparation completes.
@@ -109,6 +109,8 @@ const startSessionHandler = protectedProcedure
           request,
           {
             env: ctx.env,
+            executionCtx: ctx.executionCtx,
+            signal: ctx.request.signal,
             userId: ctx.userId,
             authToken: ctx.authToken,
             botId: ctx.botId,
@@ -137,6 +139,8 @@ const startSessionHandler = protectedProcedure
         request,
         {
           env: ctx.env,
+          executionCtx: ctx.executionCtx,
+          signal: ctx.request.signal,
           userId: ctx.userId,
           authToken: ctx.authToken,
           botId: ctx.botId,

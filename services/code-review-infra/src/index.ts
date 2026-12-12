@@ -6,8 +6,13 @@
  *
  * Architecture:
  * - POST /review - Create and start a code review (returns 202 immediately)
+ * - GET /reviews/:reviewId/status - Read a review's status
  * - POST /reviews/:reviewId/cancel - Cancel a running review
+ * - POST /reviews/:reviewId/retry-fresh - Retry a review on a fresh session
  * - GET /health - Health check endpoint
+ *
+ * Every review route needs web's STS service token (`src/backend-auth.ts`) for the route's scope;
+ * `/health` and unmatched paths are public.
  *
  * Features:
  * - Durable Objects dispatch Cloud Agent Next sessions with callback completion
@@ -17,20 +22,20 @@
 
 import { Hono, type Context } from 'hono';
 import type { Env, CodeReviewRequest, CodeReviewResponse } from './types';
-import {
-  withDORetry,
-  backendAuthMiddleware,
-  createErrorHandler,
-  createNotFoundHandler,
-} from '@kilocode/worker-utils';
+import { createErrorHandler, createNotFoundHandler } from '@kilocode/worker-utils';
 import { doNameForAttempt } from './do-name';
+import {
+  REVIEW_ROUTES,
+  RESOURCE_METADATA_PATH,
+  createBackendAuth,
+  protectedResourceMetadata,
+} from './backend-auth';
 
 // Import base Durable Object
 import {
   CodeReviewOrchestrator as CodeReviewOrchestratorBase,
   isBitbucketCloudReviewSessionInput,
 } from './code-review-orchestrator';
-
 // Export Durable Object (with Sentry instrumentation in production)
 export const CodeReviewOrchestrator = CodeReviewOrchestratorBase;
 
@@ -38,14 +43,20 @@ export const CodeReviewOrchestrator = CodeReviewOrchestratorBase;
 type HonoEnv = { Bindings: Env };
 const app = new Hono<HonoEnv>();
 
-// Authentication middleware
-app.use(
-  '*',
-  backendAuthMiddleware<HonoEnv>(c => c.env.BACKEND_AUTH_TOKEN)
+// The RFC 9728 document the STS challenge names, served only while an STS mode is configured;
+// otherwise the path falls through to the guard and the not-found handler, as any unmatched path.
+app.get(
+  RESOURCE_METADATA_PATH,
+  async (c, next) => protectedResourceMetadata(c.env) ?? (await next())
 );
 
+// Authentication middleware: only the review routes carry a credential (their scoped STS
+// service token). `/health` and unmatched paths pass through; the not-found handler answers the
+// latter.
+app.use('*', createBackendAuth<HonoEnv>());
+
 // Route: POST /review
-app.post('/review', async (c: Context<HonoEnv>) => {
+app.post(REVIEW_ROUTES.dispatch.path, async (c: Context<HonoEnv>) => {
   let body: CodeReviewRequest;
 
   try {
@@ -90,36 +101,29 @@ app.post('/review', async (c: Context<HonoEnv>) => {
   // Get Durable Object ID
   const id = c.env.CODE_REVIEW_ORCHESTRATOR.idFromName(doName);
 
-  // Start the review via RPC with retry (saves state, returns immediately)
-  const result = await withDORetry(
-    () => c.env.CODE_REVIEW_ORCHESTRATOR.get(id),
-    stub =>
-      stub.start({
-        reviewId: body.reviewId,
-        attemptId: body.attemptId,
-        authToken: body.authToken,
-        sessionInput: body.sessionInput,
-        owner: body.owner,
-        skipBalanceCheck: body.skipBalanceCheck,
-        previousCloudAgentSessionId: body.previousCloudAgentSessionId,
-        repositorySize: body.repositorySize,
-        reviewAgents: body.reviewAgents,
-      }),
-    'start'
-  );
+  // Start the review via RPC (saves state, returns immediately)
+  const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(id).start({
+    reviewId: body.reviewId,
+    attemptId: body.attemptId,
+    authToken: body.authToken,
+    sessionInput: body.sessionInput,
+    owner: body.owner,
+    skipBalanceCheck: body.skipBalanceCheck,
+    previousCloudAgentSessionId: body.previousCloudAgentSessionId,
+    repositorySize: body.repositorySize,
+    reviewAgents: body.reviewAgents,
+  });
 
   // Fire-and-forget: trigger review execution via HTTP context (no 15-min wall time limit)
   c.executionCtx.waitUntil(
-    withDORetry(
-      () => c.env.CODE_REVIEW_ORCHESTRATOR.get(id),
-      stub => stub.runReview(),
-      'runReview'
-    ).catch((error: Error) => {
-      console.error('[POST /review] runReview failed:', {
-        reviewId: body.reviewId,
-        error: error.message,
-      });
-    })
+    c.env.CODE_REVIEW_ORCHESTRATOR.get(id)
+      .runReview()
+      .catch((error: Error) => {
+        console.error('[POST /review] runReview failed:', {
+          reviewId: body.reviewId,
+          error: error.message,
+        });
+      })
   );
 
   console.log('[POST /review] Review started', {
@@ -139,7 +143,7 @@ app.post('/review', async (c: Context<HonoEnv>) => {
 });
 
 // Route: GET /reviews/:reviewId/status
-app.get('/reviews/:reviewId/status', async (c: Context<HonoEnv>) => {
+app.get(REVIEW_ROUTES.statusRead.path, async (c: Context<HonoEnv>) => {
   const reviewId = c.req.param('reviewId');
   const attemptId = c.req.query('attemptId') ?? undefined;
 
@@ -151,11 +155,7 @@ app.get('/reviews/:reviewId/status', async (c: Context<HonoEnv>) => {
 
   const id = c.env.CODE_REVIEW_ORCHESTRATOR.idFromName(doNameForAttempt(reviewId, attemptId));
 
-  const result = await withDORetry(
-    () => c.env.CODE_REVIEW_ORCHESTRATOR.get(id),
-    stub => stub.getStatus(),
-    'getStatus'
-  );
+  const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(id).getStatus();
 
   if (!result) {
     return c.json({ error: 'Review not found' }, 404);
@@ -165,7 +165,7 @@ app.get('/reviews/:reviewId/status', async (c: Context<HonoEnv>) => {
 });
 
 // Route: POST /reviews/:reviewId/cancel
-app.post('/reviews/:reviewId/cancel', async (c: Context<HonoEnv>) => {
+app.post(REVIEW_ROUTES.cancel.path, async (c: Context<HonoEnv>) => {
   const reviewId = c.req.param('reviewId');
 
   if (!reviewId) {
@@ -186,18 +186,14 @@ app.post('/reviews/:reviewId/cancel', async (c: Context<HonoEnv>) => {
   // Get Durable Object ID
   const id = c.env.CODE_REVIEW_ORCHESTRATOR.idFromName(doNameForAttempt(reviewId, attemptId));
 
-  // Cancel via RPC with retry
-  const result = await withDORetry(
-    () => c.env.CODE_REVIEW_ORCHESTRATOR.get(id),
-    stub => stub.cancel(reason),
-    'cancel'
-  );
+  // Cancel via RPC
+  const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(id).cancel(reason);
 
   return c.json({ success: result, reviewId });
 });
 
 // Route: POST /reviews/:reviewId/retry-fresh
-app.post('/reviews/:reviewId/retry-fresh', async (c: Context<HonoEnv>) => {
+app.post(REVIEW_ROUTES.retryFresh.path, async (c: Context<HonoEnv>) => {
   const reviewId = c.req.param('reviewId');
 
   if (!reviewId) {
@@ -230,16 +226,11 @@ app.post('/reviews/:reviewId/retry-fresh', async (c: Context<HonoEnv>) => {
   const failedId = c.env.CODE_REVIEW_ORCHESTRATOR.idFromName(
     doNameForAttempt(reviewId, body.failedAttemptId)
   );
-  const result = await withDORetry(
-    () => c.env.CODE_REVIEW_ORCHESTRATOR.get(failedId),
-    stub =>
-      stub.retryFreshAfterInfraFailure({
-        sessionId: body.sessionId,
-        reason,
-        retryAttemptId: body.retryAttemptId,
-      }),
-    'retryFreshAfterInfraFailure'
-  );
+  const result = await c.env.CODE_REVIEW_ORCHESTRATOR.get(failedId).retryFreshAfterInfraFailure({
+    sessionId: body.sessionId,
+    reason,
+    retryAttemptId: body.retryAttemptId,
+  });
 
   return c.json({ success: result, reviewId });
 });
@@ -255,4 +246,10 @@ app.onError(createErrorHandler());
 // 404 handler
 app.notFound(createNotFoundHandler());
 
-export default app;
+export { app };
+
+export default {
+  fetch(request, env, ctx) {
+    return app.fetch(request, env, ctx);
+  },
+} satisfies ExportedHandler<Env>;

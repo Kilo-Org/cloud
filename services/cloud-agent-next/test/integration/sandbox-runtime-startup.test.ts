@@ -1,5 +1,6 @@
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { readRoute } from '../../src/control-plane/sandbox/routes.js';
+import { STARTUP_FAILURE_ATTEMPT_LIMIT } from '../../src/control-plane/sandbox/allocation.js';
 import { resolveControlPlaneTimers } from '../../src/shared/control-plane-timers.js';
 import {
   env,
@@ -21,7 +22,13 @@ import {
   readRepositoryLaunch,
   recordRepositoryLaunch,
 } from '../../src/control-plane/sandbox/repository-launch.js';
-import type { StartupFailureCode } from '../../src/sandbox-control/startup-failure.js';
+import {
+  registerStartupFailureRoute,
+  type StartupFailureCode,
+} from '../../src/sandbox-control/startup-failure.js';
+import { Hono } from 'hono';
+import type { HonoContext } from '../../src/hono-context.js';
+import type { Env } from '../../src/types.js';
 import { RUNTIME_BASE_ABI } from '../../src/sandbox-control/runtime-release.js';
 import { downloadedStartup } from '../../src/sandbox-control/downloaded-startup.js';
 import { runtimeArtifactReleaseKey } from '../../src/sandbox-control/runtime-artifact-keys.js';
@@ -258,6 +265,22 @@ async function release(h: Harness, index: number) {
     await new Promise(resolve => setTimeout(resolve, 20));
   });
 }
+/** Model isolate loss: a fresh object reads the same durable state. */
+async function reconstruct(h: Harness) {
+  await abortAllDurableObjects();
+  h.stub = namespace.getByName(h.id);
+  await runInDurableObject(h.stub, async instance => {
+    await instance.getAllocationState();
+    configureHarness(instance, h.provider, h.peer);
+  });
+}
+/** Fail when a provider launch appears inside the bounded settle window. */
+async function settleLaunches(h: Harness, expected: number) {
+  const end = Date.now() + 500;
+  while (Date.now() < end && h.provider.launches.length === expected)
+    await new Promise(resolve => setTimeout(resolve, 25));
+  expect(h.provider.launches).toHaveLength(expected);
+}
 async function record(h: Harness) {
   return runInDurableObject(h.stub, (_instance, state) => readRepositoryLaunch(state.storage));
 }
@@ -292,6 +315,34 @@ describe('downloaded startup in the allocation owner', () => {
     });
     expect(await report(h, 0, 'artifact_invalid')).toBe(false);
   });
+  it.each(['environment_restore_unavailable', 'environment_restore_failed'] as const)(
+    'keeps the authenticated %s report through route failure and allocation fencing',
+    async code => {
+      const h = await setup(`sbx__restore_${code}`, { holdFirst: true });
+      await prepare(h);
+      const startup = h.provider.launches[0];
+      const app = new Hono<HonoContext>();
+      registerStartupFailureRoute(app);
+      const send = () =>
+        app.request(
+          `/sandbox-control/${h.id}/startup-failure`,
+          {
+            method: 'POST',
+            headers: { Authorization: `Bearer ${startup.env.SANDBOX_CONTROL_CREDENTIAL}` },
+            body: JSON.stringify({ allocationId: startup.env.CONTROL_PLANE_ALLOCATION_ID, code }),
+          },
+          env as unknown as Env
+        );
+      expect((await send()).status).toBe(204);
+      await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('stopped'));
+      expect(
+        h.peer.routeUpdatesFor(SESSION).some(x => x.state === 'failed' && x.reason === code)
+      ).toBe(true);
+      expect((await send()).status).toBe(409);
+      await release(h, 0);
+      expect(h.provider.launches).toHaveLength(1);
+    }
+  );
   it('stops immediately without image fallback when a permanent report wins', async () => {
     const h = await setup('sbx__runtime_report_first', { holdFirst: true, snapshotFailed: true });
     await prepare(h);
@@ -324,6 +375,48 @@ describe('downloaded startup in the allocation owner', () => {
       expect(h.peer.routeUpdatesFor(SESSION).some(x => x.state === 'failed')).toBe(false);
     }
   );
+  it('bounds retryable startup failures across allocations, stops and reconstruction', async () => {
+    const h = await setup('sbx__runtime_install_exhausted');
+    await prepare(h);
+    let windowUntil: number | undefined;
+    for (let attempt = 1; attempt < STARTUP_FAILURE_ATTEMPT_LIMIT; attempt += 1) {
+      expect(await report(h, attempt - 1, 'install_interrupted')).toBe(true);
+      // The confirmed stop reallocates the same preparing route.
+      await waitFor(() => expect(h.provider.launches.length).toBe(attempt + 1));
+      await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('starting'));
+      // Every attempt pays a fresh object: the budget must be durable, and the
+      // window must not slide when it is read back.
+      await reconstruct(h);
+      const state = await h.stub.getAllocationState();
+      windowUntil ??= state.startupFailureRetry?.until;
+      expect(windowUntil).toBeTypeOf('number');
+      expect(state).toMatchObject({
+        kind: 'starting',
+        startupFailureRetry: { attempts: attempt, until: windowUntil },
+      });
+    }
+    // The last report spends the budget: the route fails and nothing relaunches.
+    expect(await report(h, STARTUP_FAILURE_ATTEMPT_LIMIT - 1, 'install_interrupted')).toBe(true);
+    await waitFor(() =>
+      expect(h.peer.routeUpdatesFor(SESSION)).toContainEqual(
+        expect.objectContaining({ state: 'failed', reason: 'runtime_startup_failed' })
+      )
+    );
+    await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('stopped'));
+    // The create effect runs inside waitUntil, so settle before counting: a
+    // buggy fourth launch must appear here, not be hidden by the snapshot.
+    await settleLaunches(h, STARTUP_FAILURE_ATTEMPT_LIMIT);
+    await runInDurableObject(h.stub, instance => instance.alarm());
+    await settleLaunches(h, STARTUP_FAILURE_ATTEMPT_LIMIT);
+    expect(await h.stub.getAllocationState()).toMatchObject({ kind: 'stopped' });
+    await reconstruct(h);
+    await runInDurableObject(h.stub, instance => instance.alarm());
+    await settleLaunches(h, STARTUP_FAILURE_ATTEMPT_LIMIT);
+    expect(await h.stub.getAllocationState()).toMatchObject({
+      kind: 'stopped',
+      startupFailureRetry: { attempts: STARTUP_FAILURE_ATTEMPT_LIMIT, until: windowUntil },
+    });
+  });
   it('recovers stopped retry work after reconstruction while the old launch remains unresolved', async () => {
     const h = await setup('sbx__runtime_retry_reconstructed', { holdFirst: true });
     try {

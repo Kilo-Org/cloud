@@ -79,8 +79,9 @@ export function RoutingContent() {
           <CardDescription>
             Non-BYOK chat traffic for models in the Vercel AI Gateway catalog goes to Vercel;
             otherwise it goes to OpenRouter. Requests with a spend ceiling and provider preferences
-            Vercel cannot satisfy always use OpenRouter. Opt-out models use OpenRouter unless the
-            provider preferences allow only providers that serve the model on Vercel alone.
+            Vercel cannot satisfy always use OpenRouter. Opt-out models use OpenRouter only when
+            OpenRouter can serve them: models only Vercel serves stay on Vercel, and so do requests
+            whose provider preferences allow only providers that serve the model on Vercel alone.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">

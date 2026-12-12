@@ -1,0 +1,9 @@
+# Keeps local secret reads on the Secrets Store binding `pnpm dev:env` seeds:
+# wrangler.jsonc is production, whose WORKER_ENV reads INTERNAL_API_SECRET only
+# through STS, which local dev does not run. `@override` keeps a WORKER_ENV in
+# .env.local from being copied here.
+# @override
+WORKER_ENV=development
+
+# Local development reads the plain INTERNAL_API_SECRET from .dev.vars.
+INTERNAL_API_SECRET=

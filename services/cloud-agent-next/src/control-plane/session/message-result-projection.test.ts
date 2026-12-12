@@ -91,6 +91,26 @@ describe('projectMessageResult', () => {
     expect(result.failure?.code).toBeTruthy();
   });
 
+  it('keeps the legacy public subtype and the specific sentence for a commit read timeout', () => {
+    const message: SessionMessage = {
+      ...completedMessage,
+      state: 'failed',
+      reason: 'workspace_setup_failed',
+      settlement: { facts: { workspaceSubtype: 'commit_read_timeout' } },
+    };
+
+    const result = projectMessageResult({ ...resultInput, message });
+
+    expect(result.status).toBe('failed');
+    expect(result.failure).toMatchObject({
+      stage: 'pre_dispatch',
+      code: 'workspace_setup_failed',
+      subtype: 'workspace_setup_unknown',
+      message: 'Reading the repository commit timed out',
+      retryable: true,
+    });
+  });
+
   it('summarizes the last failed setup step without its command or output', () => {
     const attempt: PreparationAttempt = {
       id: 'attempt_a',

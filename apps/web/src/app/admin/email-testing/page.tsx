@@ -19,7 +19,7 @@ import { toast } from 'sonner';
 import { Mail, Send, Eye } from 'lucide-react';
 import AdminPage from '@/app/admin/components/AdminPage';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
-import { useSession } from 'next-auth/react';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 
 const breadcrumbs = (
   <>
@@ -31,7 +31,7 @@ const breadcrumbs = (
 
 export default function EmailTestingPage() {
   const trpc = useTRPC();
-  const { data: session } = useSession();
+  const { email } = useBrowserViewer();
 
   const [selectedTemplate, setSelectedTemplate] = useState<string | null>(null);
   const [recipient, setRecipient] = useState<string>('');
@@ -39,10 +39,10 @@ export default function EmailTestingPage() {
   const { data: templates } = useQuery(trpc.admin.emailTesting.getTemplates.queryOptions());
 
   useEffect(() => {
-    if (session?.user?.email && !recipient) {
-      setRecipient(session.user.email);
+    if (email && !recipient) {
+      setRecipient(email);
     }
-  }, [session?.user?.email, recipient]);
+  }, [email, recipient]);
 
   useEffect(() => {
     if (templates && templates.length > 0 && !selectedTemplate) {

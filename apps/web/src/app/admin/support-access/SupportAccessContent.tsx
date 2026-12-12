@@ -3,7 +3,7 @@
 import { useRef, useState } from 'react';
 import Link from 'next/link';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useSession } from 'next-auth/react';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
@@ -70,8 +70,7 @@ function PersonCell({
 export function SupportAccessContent() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const { data: session } = useSession();
-  const currentUserId = session?.kiloUserId;
+  const { kiloUserId: currentUserId } = useBrowserViewer();
   // Until the session resolves, the viewer identity is unknown; every
   // actionable row fails closed so a requester's own pending grant can never
   // look actionable to its requester.

@@ -75,4 +75,7 @@ export const clearPerConversationAtoms = (): void => {
   const store = getDefaultStore();
   store.set(runningConversationIdsAtom, []);
   store.set(compactingConversationIdsAtom, []);
+  // The shared remote MCP servers carry the previous account's credentials.
+  // The next account must start from an empty store and hydrate its own.
+  store.set(remoteMcpStoreAtom, { servers: [] });
 };

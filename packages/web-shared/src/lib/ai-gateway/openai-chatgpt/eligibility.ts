@@ -1,3 +1,4 @@
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { OPENAI_ON_BEHALF_OF_TOKEN_HEADER, withTraceabilityMetadata } from './routing';
 import { isOpenAiModelServed } from './served-models';
 import { OPENAI_CHATGPT_API_URL, readOpenAiChatGptPartnerKey } from './upstream';
@@ -17,10 +18,12 @@ const NOT_ELIGIBLE_CODE = 'subscription_sharing_user_not_eligible';
 
 /**
  * Shown on the connection card after OpenAI refused the connected account. The
- * refused row is disabled, so later requests take the ordinary Kilo route.
+ * refused row stays enabled and errored, so later requests it would serve follow
+ * the owner's Kilo-credits fallback setting: refused while it is off, Kilo credits
+ * while it is on.
  */
 export const OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE =
-  "OpenAI doesn't allow this ChatGPT account or workspace to share its plan. Connect a different ChatGPT account; until then, requests use Kilo credits.";
+  "OpenAI doesn't allow this ChatGPT account or workspace to share its plan. Connect a different ChatGPT account. Until then, requests it would serve fail, unless Fall back to Kilo credits is on.";
 
 /** Whether an upstream failure says the connected account is not eligible. */
 export function isChatGptUserNotEligible(status: number, body: unknown): boolean {
@@ -54,7 +57,7 @@ const PROBE_TIMEOUT_MS = 5_000;
  * check in the gateway still catches a refusal later.
  */
 export async function probeOpenAiChatGptEligibility(accessToken: string): Promise<boolean> {
-  const apiKey = readOpenAiChatGptPartnerKey();
+  const apiKey = await readOpenAiChatGptPartnerKey();
   if (apiKey === null) return true;
 
   try {
@@ -63,7 +66,7 @@ export async function probeOpenAiChatGptEligibility(accessToken: string): Promis
     const response = await fetch(`${OPENAI_CHATGPT_API_URL}/responses`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: providerApiKeyHeaderValue(apiKey, 'bearer'),
         [OPENAI_ON_BEHALF_OF_TOKEN_HEADER]: accessToken,
         'Content-Type': 'application/json',
       },

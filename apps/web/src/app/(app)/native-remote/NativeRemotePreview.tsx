@@ -13,6 +13,7 @@ import {
   type NativeSessionConnection,
 } from '@kilocode/cloud-agent-sdk';
 import { z } from 'zod';
+import { resourceOriginOf } from '@kilocode/uts-contracts';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -30,13 +31,17 @@ const agentsSchema = z.object({ agents: z.array(z.object({ id: z.string(), name:
 const createdSchema = z.object({ sessionID: z.string() });
 type NativeSelection = { id: string; organizationID?: string };
 
-async function getCredential(signal?: AbortSignal) {
-  const response = await fetch('/api/native-remote/token', {
+async function getCredential(organizationID: string | undefined, signal?: AbortSignal) {
+  const endpoint = new URL('/api/native-remote/token', window.location.origin);
+  if (organizationID !== undefined) endpoint.searchParams.set('org', organizationID);
+  const response = await fetch(endpoint, {
     method: 'POST',
+    redirect: 'error',
     cache: 'no-store',
     signal,
   });
-  if (!response.ok) throw new Error('Sign in to connect to native sessions.');
+  if (response.status === 401) throw new Error('Sign in to connect to native sessions.');
+  if (!response.ok) throw new Error('Local Session Sync authorization is unavailable.');
   return tokenSchema.parse(await response.json()).token;
 }
 
@@ -46,14 +51,15 @@ export default function NativeRemotePreview() {
 }
 
 function NativeRemoteScope({ organizationID }: { organizationID: string | undefined }) {
-  const client = useMemo(
-    () =>
-      new NativeSyncClient({
-        baseUrl: process.env.NEXT_PUBLIC_SESSION_SYNC_URL || 'http://localhost:8817',
-        getCredential,
-      }),
-    []
-  );
+  const client = useMemo(() => {
+    const baseUrl = resourceOriginOf('development', 'session-sync');
+    if (!baseUrl) throw new Error('Local Session Sync is not configured.');
+    return new NativeSyncClient({
+      baseUrl,
+      getCredential: signal => getCredential(organizationID, signal),
+      fetch: (input, init) => fetch(input, { ...init, redirect: 'error' }),
+    });
+  }, [organizationID]);
   const [presence, setPresence] = useState<NativePresenceState>({
     connection: 'connecting',
     instances: [],

@@ -1,6 +1,7 @@
 import { it, expect, vi } from 'vitest';
 import type * as RuntimeReleaseModule from '../src/sandbox-control/runtime-release.js';
 import fs from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { localDirectoryArtifactStore } from './publish-runtime.js';
@@ -140,6 +141,239 @@ for (const withPlugins of [true, false])
       await fs.rm(root, { recursive: true, force: true });
     }
   });
+
+it('retries transient registry login failures and surfaces sanitized status after exhaustion', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-retry-'));
+  const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+  try {
+    const bin = path.join(root, 'bin');
+    const countFile = path.join(root, 'attempts');
+    await fs.mkdir(bin);
+    await fs.writeFile(
+      path.join(bin, 'pnpm'),
+      '#!' +
+        process.execPath +
+        '\nconsole.log(JSON.stringify({username:"temporary-user",password:"secret-registry-pw"}));',
+      { mode: 0o755 }
+    );
+    await fs.writeFile(
+      path.join(bin, 'docker'),
+      '#!' +
+        process.execPath +
+        `\nconst fs=require("node:fs");` +
+        `const n=fs.existsSync(${JSON.stringify(countFile)})?Number(fs.readFileSync(${JSON.stringify(countFile)},"utf8"))+1:1;` +
+        `fs.writeFileSync(${JSON.stringify(countFile)},String(n));` +
+        `if(n<2){process.stderr.write("secret-registry-pw");process.exit(1);}` +
+        `fs.writeFileSync(require("node:path").join(process.env.DOCKER_CONFIG,"config.json"),JSON.stringify({auths:{"registry.cloudflare.com":{auth:fs.readFileSync(0,"utf8")}}}));`,
+      { mode: 0o755 }
+    );
+    process.env.PATH = bin + path.delimiter + saved.PATH;
+    await expect(
+      withRuntimeRegistry(root, async () => 'recovered', { maxLoginAttempts: 3, retryDelayMs: 0 })
+    ).resolves.toBe('recovered');
+    expect(Number(await fs.readFile(countFile, 'utf8'))).toBe(2);
+
+    await fs.writeFile(
+      path.join(bin, 'docker'),
+      '#!' + process.execPath + '\nprocess.stderr.write("secret-registry-pw");process.exit(17);',
+      { mode: 0o755 }
+    );
+    const failure = await withRuntimeRegistry(root, async () => 'unreachable', {
+      maxLoginAttempts: 2,
+      retryDelayMs: 0,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('Runtime registry authentication failed (status=17)');
+    expect((failure as Error).message).not.toContain('secret-registry-pw');
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('rejects non-finite retry options and sanitizes malformed credential parse errors', async () => {
+  await expect(
+    withRuntimeRegistry(os.tmpdir(), async () => 'skipped', { maxLoginAttempts: Number.NaN })
+  ).rejects.toThrow(RangeError);
+  await expect(
+    withRuntimeRegistry(os.tmpdir(), async () => 'skipped', {
+      maxLoginAttempts: Number.POSITIVE_INFINITY,
+    })
+  ).rejects.toThrow(RangeError);
+
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-parse-'));
+  const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+  try {
+    const bin = path.join(root, 'bin');
+    await fs.mkdir(bin);
+    await fs.writeFile(
+      path.join(bin, 'pnpm'),
+      '#!' +
+        process.execPath +
+        '\nprocess.stdout.write("{\\"password\\":\\"secret-parse-pw\\",broken");',
+      { mode: 0o755 }
+    );
+    process.env.PATH = bin + path.delimiter + saved.PATH;
+    const failure = await withRuntimeRegistry(root, async () => 'unreachable', {
+      maxLoginAttempts: 1,
+      retryDelayMs: 0,
+    }).catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('Runtime registry credentials response was invalid');
+    expect((failure as Error).message).not.toContain('secret-parse-pw');
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+async function withTestTimeout<T>(promise: Promise<T>, label: string, ms = 5_000): Promise<T> {
+  const timeout = Promise.withResolvers<never>();
+  const timer = setTimeout(() => timeout.reject(new Error(`Timed out waiting for ${label}`)), ms);
+  try {
+    return await Promise.race([promise, timeout.promise]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function createGrandchildSentinel(): Promise<{
+  port: number;
+  connected: Promise<void>;
+  closed: Promise<void>;
+  closeServer: () => Promise<void>;
+}> {
+  const connected = Promise.withResolvers<void>();
+  const closed = Promise.withResolvers<void>();
+  const sockets = new Set<net.Socket>();
+  const server = net.createServer(socket => {
+    sockets.add(socket);
+    connected.resolve();
+    socket.on('close', () => {
+      sockets.delete(socket);
+      closed.resolve();
+    });
+    socket.on('error', () => {});
+  });
+  const listening = Promise.withResolvers<void>();
+  server.listen(0, '127.0.0.1', () => listening.resolve());
+  await listening.promise;
+  const address = server.address();
+  if (!address || typeof address === 'string') throw new Error('Expected TCP server address');
+  return {
+    port: address.port,
+    connected: connected.promise,
+    closed: closed.promise,
+    closeServer: async () => {
+      for (const socket of sockets) socket.destroy();
+      const done = Promise.withResolvers<void>();
+      server.close(() => done.resolve());
+      await done.promise;
+    },
+  };
+}
+
+function fakePnpmWithGrandchild(port: number): string {
+  return (
+    '#!' +
+    process.execPath +
+    `\nconst { spawn } = require("node:child_process");` +
+    `const c = spawn(process.execPath, ["-e", "const net=require('node:net');const s=net.connect(${port},'127.0.0.1');s.on('close',()=>process.exit(0));s.on('error',()=>process.exit(0));setInterval(()=>{},60000);"], { stdio: "ignore" });` +
+    `c.on("exit", () => process.exit(0));` +
+    `setInterval(() => {}, 60000);`
+  );
+}
+
+it('terminates grandchild credential processes when a registry credential attempt times out', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-timeout-'));
+  const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+  const sentinel = await createGrandchildSentinel();
+  try {
+    const bin = path.join(root, 'bin');
+    await fs.mkdir(bin);
+    await fs.writeFile(path.join(bin, 'pnpm'), fakePnpmWithGrandchild(sentinel.port), {
+      mode: 0o755,
+    });
+    process.env.PATH = bin + path.delimiter + saved.PATH;
+    const outcome = withRuntimeRegistry(root, async () => 'unreachable', {
+      maxLoginAttempts: 1,
+      retryDelayMs: 0,
+      commandTimeoutMs: 1_000,
+      authDeadlineMs: 3_000,
+    }).then(
+      value => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    await withTestTimeout(sentinel.connected, 'grandchild connection');
+    const result = await withTestTimeout(outcome, 'registry timeout');
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toBeInstanceOf(Error);
+      expect((result.error as Error).message).toBe('pnpm runtime publication command failed');
+    }
+    await withTestTimeout(sentinel.closed, 'grandchild socket close');
+  } finally {
+    await sentinel.closeServer();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
+
+it('terminates detached credential children and cleans up DOCKER_CONFIG when interrupted by SIGTERM', async () => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'runtime-registry-sigterm-'));
+  const saved = { PATH: process.env.PATH, DOCKER_CONFIG: process.env.DOCKER_CONFIG };
+  const sentinel = await createGrandchildSentinel();
+  try {
+    const bin = path.join(root, 'bin');
+    await fs.mkdir(bin);
+    await fs.writeFile(path.join(bin, 'pnpm'), fakePnpmWithGrandchild(sentinel.port), {
+      mode: 0o755,
+    });
+    process.env.PATH = bin + path.delimiter + saved.PATH;
+    const outcome = withRuntimeRegistry(root, async () => 'unreachable', {
+      maxLoginAttempts: 3,
+      retryDelayMs: 5_000,
+      commandTimeoutMs: 10_000,
+      authDeadlineMs: 30_000,
+    }).then(
+      value => ({ ok: true as const, value }),
+      (error: unknown) => ({ ok: false as const, error })
+    );
+    await withTestTimeout(sentinel.connected, 'grandchild connection');
+    const isolatedDir = process.env.DOCKER_CONFIG;
+    expect(isolatedDir).toBeDefined();
+    process.emit('SIGTERM', 'SIGTERM');
+    const result = await withTestTimeout(outcome, 'SIGTERM interruption');
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toBeInstanceOf(Error);
+      expect((result.error as Error).message).toBe(
+        'Runtime registry credential command interrupted by SIGTERM'
+      );
+    }
+    await withTestTimeout(sentinel.closed, 'grandchild socket close');
+    expect(process.env.DOCKER_CONFIG).toBe(saved.DOCKER_CONFIG);
+    if (isolatedDir) {
+      await expect(fs.stat(isolatedDir)).rejects.toHaveProperty('code', 'ENOENT');
+    }
+  } finally {
+    await sentinel.closeServer();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fs.rm(root, { recursive: true, force: true });
+  }
+});
 
 it('checks the published image for every required base command and no baked runtime', () => {
   const script = runtimeBaseCheckScript();

@@ -1,4 +1,5 @@
 import { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN } from '../shared/preview-port.js';
+import type { PreviewTarget } from '../shared/preview-target.js';
 
 export { PREVIEW_PORT_MAX, PREVIEW_PORT_MIN };
 
@@ -11,7 +12,7 @@ const TARGET_PATTERNS = {
   w: new RegExp(`^worktree_${UUID_HEX_PATTERN}$`, 'i'),
 } as const;
 
-export type PreviewHostTarget = { worktreeId: string } | { cloudAgentSessionId: string };
+export type PreviewHostTarget = PreviewTarget;
 
 export type PreviewHostMatch = PreviewHostTarget & {
   label: string;

@@ -41,15 +41,26 @@ import {
   fetchOpenPullRequests,
   type OpenPullRequest,
 } from '@/lib/integrations/platforms/github/adapter';
+import { isGitHubRepositoryAccessBlockedError } from '@/lib/integrations/platforms/github/repository-access-blocked';
 import { platformIntegrationHealthSql } from '@/lib/integrations/core/health';
 import {
   assertGitHubInstallationRuntimeAuthorized,
   GitHubRuntimeAuthorizationError,
 } from '@/lib/integrations/github/runtime-authorization';
+import { resolveReviewRoutingIntegration } from '@/lib/integrations/github/review-repository-assignments';
 import { PLATFORM, GITHUB_ACTION } from '@/lib/integrations/core/constants';
 import { getBotUserId } from '@/lib/bot-users/bot-user-service';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import { isCouncilEntitledForOwner } from '@/lib/code-reviews/core/council-entitlement';
+import {
+  logAutomatedReviewAdmissionSkipped,
+  readAutomatedReviewAdmission,
+} from '@/lib/code-reviews/core/organization-admission';
+import {
+  automatedReviewBranchExclusion,
+  type BranchExclusionScope,
+} from '@/lib/code-reviews/core/branch-exclusions';
+import { logBranchExclusionSkip } from '@/lib/code-reviews/core/branch-exclusion-log';
 import { getManualCodeReviewConfig } from '@/lib/code-reviews/manual-config';
 import {
   findActiveReviewsForPR,
@@ -125,7 +136,14 @@ export type RecoverMissedReviewsSummary = {
   skippedStale: number;
   skippedDraft: number;
   skippedWithoutOwner: number;
+  /**
+   * Installed repositories GitHub refuses to the installation itself, such as
+   * one it blocked. The refusal belongs to the repository, not to Kilo, so the
+   * sweep skips it without a Sentry error.
+   */
+  blockedRepositories: number;
   skippedStartLimit: number;
+  skippedAssignedUnavailable: number;
   refusedByHandler: number;
   providerFailures: number;
 };
@@ -133,6 +151,7 @@ export type RecoverMissedReviewsSummary = {
 /** One installed repository with the integration that owns its installation. */
 type RecoverableRepository = {
   integration: PlatformIntegration;
+  repositoryId: number;
   fullName: string;
   ownerLogin: string;
   repoName: string;
@@ -158,7 +177,9 @@ function summaryWith(counts: Partial<RecoverMissedReviewsSummary>): RecoverMisse
     skippedStale: 0,
     skippedDraft: 0,
     skippedWithoutOwner: 0,
+    blockedRepositories: 0,
     skippedStartLimit: 0,
+    skippedAssignedUnavailable: 0,
     refusedByHandler: 0,
     providerFailures: 0,
     ...counts,
@@ -205,6 +226,7 @@ const installedRepositoriesCountSchema = z.object({
 
 const repositorySliceRowSchema = z.object({
   integration_id: z.string(),
+  repository_id: z.number(),
   full_name: z.string(),
 });
 
@@ -223,10 +245,11 @@ export function recoverMissedReviewsSliceOffset(installedRepositories: number, n
 /** The installed repositories of the slice that starts at `offset`. */
 async function readRepositorySlice(
   offset: number
-): Promise<Array<{ integrationId: string; fullName: string }>> {
+): Promise<Array<{ integrationId: string; repositoryId: number; fullName: string }>> {
   const result = await db.execute(sql`
     SELECT
       ${platform_integrations.id} AS integration_id,
+      (repository->>'id')::double precision AS repository_id,
       repository->>'full_name' AS full_name
     ${installedRepositoriesSql()}
       AND ${addressableRepositorySql()}
@@ -235,7 +258,11 @@ async function readRepositorySlice(
     OFFSET ${offset}
   `);
   const rows = z.array(repositorySliceRowSchema).parse(result.rows);
-  return rows.map(row => ({ integrationId: row.integration_id, fullName: row.full_name }));
+  return rows.map(row => ({
+    integrationId: row.integration_id,
+    repositoryId: row.repository_id,
+    fullName: row.full_name,
+  }));
 }
 
 /** How many installed repositories there are, and how many cannot be addressed. */
@@ -267,7 +294,7 @@ function dedupeRepositories(repositories: RecoverableRepository[]): RecoverableR
 
 /** Joins the selected slice to the integration rows the handler needs. */
 function repositoriesFromSlice(
-  slice: Array<{ integrationId: string; fullName: string }>,
+  slice: Array<{ integrationId: string; repositoryId: number; fullName: string }>,
   integrations: PlatformIntegration[]
 ): RecoverableRepository[] {
   const byId = new Map(integrations.map(integration => [integration.id, integration]));
@@ -280,7 +307,13 @@ function repositoriesFromSlice(
     const [ownerLogin, repoName] = row.fullName.split('/');
     if (ownerLogin === undefined || ownerLogin === '') continue;
     if (repoName === undefined || repoName === '') continue;
-    repositories.push({ integration, fullName: row.fullName, ownerLogin, repoName });
+    repositories.push({
+      integration,
+      repositoryId: row.repositoryId,
+      fullName: row.fullName,
+      ownerLogin,
+      repoName,
+    });
   }
   return dedupeRepositories(repositories);
 }
@@ -465,15 +498,22 @@ type RestartRefusalReason =
   | 'config_unreadable'
   /** The owner removed this repository from the selected set. */
   | 'repository_not_selected'
+  /** The pull request targets a branch the owner excluded from automatic reviews. */
+  | 'branch_excluded'
   /** The owner asks the sweep to skip bot-authored pull requests. */
   | 'bot_pull_request'
   /** The current configuration would run this pull request as a standard review. */
-  | 'review_type_not_selected';
+  | 'review_type_not_selected'
+  /** The organization's trial is access-blocked, so a restart could not run. */
+  | 'organization_access_blocked'
+  /** The organization's entitlement could not be read, so a restart is too uncertain. */
+  | 'admission_check_failed';
 
 type RestartAdmission =
   /** The current configuration admits the restart; the row saves it a read. */
   | { admitted: true; agentConfig: ReviewerConfigRow }
-  | { admitted: false; reason: RestartRefusalReason };
+  | { admitted: false; reason: 'branch_excluded'; exclusionScope: BranchExclusionScope }
+  | { admitted: false; reason: Exclude<RestartRefusalReason, 'branch_excluded'> };
 
 /**
  * Whether the current configuration still selects the review type this row
@@ -534,44 +574,74 @@ async function isStoredReviewTypeStillSelected(params: {
  * The sweep hands a pull request without a review to the handler, which applies
  * every configuration rule. A restart reaches no handler, so it repeats the
  * rules a stored review can outlive: a repository the owner removed from the
- * selected set, a bot pull request the owner asks to skip, and a review type the
- * current configuration no longer selects. A manual review keeps the request a
- * person made and is not subject to any of them.
+ * selected set, a source branch the owner excluded from automatic reviews, a bot
+ * pull request the owner asks to skip, and a review type the current
+ * configuration no longer selects. A manual review keeps the request a person
+ * made and is not subject to any of them.
  */
 async function admitRestart(params: {
   owner: Owner;
   review: CloudAgentCodeReview;
   pull: OpenPullRequest;
 }): Promise<RestartAdmission> {
-  if (getManualCodeReviewConfig(params.review) !== null) {
-    return { admitted: true, agentConfig: null };
+  const manualConfig = getManualCodeReviewConfig(params.review);
+  let agentConfig: ReviewerConfigRow | null = null;
+
+  // A manual review keeps the request a person made, so the configuration
+  // rules below do not apply to it. The entitlement gate still does: an
+  // unattended restart must not spend a run on a session the Worker refuses.
+  if (manualConfig === null) {
+    const storedConfig = await getAgentConfigForOwner(params.owner, 'code_review', PLATFORM.GITHUB);
+    const parsedConfig = RestartConfigSchema.safeParse(storedConfig?.config);
+    if (!parsedConfig.success) return { admitted: false, reason: 'config_unreadable' };
+    const config = parsedConfig.data;
+
+    if (
+      config.repository_selection_mode === 'selected' &&
+      Array.isArray(config.selected_repository_ids) &&
+      !config.selected_repository_ids.includes(params.pull.baseRepoId)
+    ) {
+      return { admitted: false, reason: 'repository_not_selected' };
+    }
+
+    // Match the handler's precedence: an excluded branch takes priority over the bot rule.
+    const branchExclusionScope = automatedReviewBranchExclusion(config, {
+      repositoryId: params.pull.baseRepoId,
+      headBranch: params.pull.headRef,
+    });
+    if (branchExclusionScope !== null) {
+      return { admitted: false, reason: 'branch_excluded', exclusionScope: branchExclusionScope };
+    }
+
+    const skipBotPullRequests = config.skip_bot_pull_requests ?? true;
+    if (skipBotPullRequests && params.pull.authorType === 'Bot') {
+      return { admitted: false, reason: 'bot_pull_request' };
+    }
+
+    const reviewTypeSelected = await isStoredReviewTypeStillSelected({
+      owner: params.owner,
+      review: params.review,
+      pull: params.pull,
+      config,
+    });
+    if (!reviewTypeSelected) return { admitted: false, reason: 'review_type_not_selected' };
+
+    agentConfig = storedConfig ?? null;
   }
 
-  const agentConfig = await getAgentConfigForOwner(params.owner, 'code_review', PLATFORM.GITHUB);
-  const parsedConfig = RestartConfigSchema.safeParse(agentConfig?.config);
-  if (!parsedConfig.success) return { admitted: false, reason: 'config_unreadable' };
-  const config = parsedConfig.data;
-
-  if (
-    config.repository_selection_mode === 'selected' &&
-    Array.isArray(config.selected_repository_ids) &&
-    !config.selected_repository_ids.includes(params.pull.baseRepoId)
-  ) {
-    return { admitted: false, reason: 'repository_not_selected' };
+  // The webhook path skips a fresh delivery for an access-blocked organization;
+  // an existing review's restart is the same admission. This runs after every
+  // configuration refusal above, so the skip event counts only restarts that
+  // would otherwise start. The next sweep re-reads the plan, so renewal needs
+  // no stored state.
+  const admission = await readAutomatedReviewAdmission(params.owner, PLATFORM.GITHUB);
+  if (admission === 'access_blocked') {
+    logAutomatedReviewAdmissionSkipped(PLATFORM.GITHUB);
+    return { admitted: false, reason: 'organization_access_blocked' };
   }
-
-  const skipBotPullRequests = config.skip_bot_pull_requests ?? true;
-  if (skipBotPullRequests && params.pull.authorType === 'Bot') {
-    return { admitted: false, reason: 'bot_pull_request' };
+  if (admission === 'check_failed') {
+    return { admitted: false, reason: 'admission_check_failed' };
   }
-
-  const reviewTypeSelected = await isStoredReviewTypeStillSelected({
-    owner: params.owner,
-    review: params.review,
-    pull: params.pull,
-    config,
-  });
-  if (!reviewTypeSelected) return { admitted: false, reason: 'review_type_not_selected' };
 
   return { admitted: true, agentConfig };
 }
@@ -596,12 +666,42 @@ async function recoverPullRequest(params: {
     return;
   }
 
+  const routing = await resolveReviewRoutingIntegration(entry.integration, entry.repositoryId);
+  if (routing.status === 'unavailable') {
+    summary.skippedAssignedUnavailable += 1;
+    return;
+  }
+  const reviewIntegration = routing.status === 'assigned' ? routing.integration : entry.integration;
+  const reviewOwner =
+    routing.status === 'assigned' ? await resolveReviewOwner(reviewIntegration) : owner;
+  if (reviewOwner === null) {
+    summary.skippedWithoutOwner += 1;
+    return;
+  }
+  if (routing.status === 'assigned') {
+    try {
+      await assertGitHubInstallationRuntimeAuthorized(
+        String(installationId),
+        reviewIntegration.github_app_type ?? 'standard',
+        reviewIntegration.id,
+        'code_review',
+        entry.repositoryId
+      );
+    } catch (error) {
+      if (error instanceof GitHubRuntimeAuthorizationError) {
+        summary.skippedAssignedUnavailable += 1;
+        return;
+      }
+      throw error;
+    }
+  }
+
   const scope: ReviewScope = {
-    owner,
+    owner: reviewOwner,
     platform: 'github',
     repoFullName: entry.fullName,
     prNumber: pull.number,
-    platformIntegrationId: entry.integration.id,
+    platformIntegrationId: reviewIntegration.id,
   };
 
   const existingReview = await findExistingReview(scope, pull.headSha);
@@ -643,19 +743,25 @@ async function recoverPullRequest(params: {
     summary.reviewsRetried += 1;
     let retried = false;
     try {
-      const admission = await admitRestart({ owner, review: existingReview, pull });
+      const admission = await admitRestart({ owner: reviewOwner, review: existingReview, pull });
       if (!admission.admitted) {
         // No run was spent and nothing is left to count as a provider failure.
         summary.skippedRetryRefused += 1;
-        logExceptInTest('[recoverMissedReviews] Restart refused by the current configuration', {
-          reviewId: existingReview.id,
-          reason: admission.reason,
-        });
+        if (admission.reason === 'branch_excluded') {
+          logBranchExclusionSkip(scope, admission.exclusionScope);
+        } else if (admission.reason !== 'organization_access_blocked') {
+          // The access-blocked admission logged its own skip event; every other
+          // refusal has only this line.
+          logExceptInTest('[recoverMissedReviews] Restart refused by the current configuration', {
+            reviewId: existingReview.id,
+            reason: admission.reason,
+          });
+        }
         return;
       }
       const retry = await retryFailedCodeReview({
         review: existingReview,
-        owner,
+        owner: reviewOwner,
         retryReason: 'automatic_recovery',
         agentConfig: admission.agentConfig,
       });
@@ -666,6 +772,11 @@ async function recoverPullRequest(params: {
       if (retry.outcome === 'already_in_flight') {
         // Another caller reset this review first, so nothing was dispatched.
         summary.skippedExisting += 1;
+        return;
+      }
+      if (retry.outcome === 'active_review') {
+        // Another review already holds the pull request's active publisher slot.
+        summary.skippedActiveReview += 1;
         return;
       }
       if (retry.outcome === 'refused') {
@@ -706,7 +817,7 @@ async function recoverPullRequest(params: {
   try {
     const response = await handlePullRequestCodeReview(
       toPullRequestPayload(pull, entry, installationId),
-      entry.integration
+      reviewIntegration
     );
     // The handler answers 202 when it queued a review, 200 when one of its
     // skip rules declines, and 500 when it failed. A merge head whose content a
@@ -831,6 +942,14 @@ export async function recoverMissedReviews(
         try {
           await recoverRepository(entry, readiness.owner, readiness.installationId, run);
         } catch (error) {
+          if (isGitHubRepositoryAccessBlockedError(error)) {
+            summary.blockedRepositories += 1;
+            logExceptInTest('[recoverMissedReviews] Repository access blocked by GitHub; skipped', {
+              integrationId: entry.integration.id,
+              repository: entry.fullName,
+            });
+            return;
+          }
           reportRepositoryFailure(entry, error, summary);
         }
       })

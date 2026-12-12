@@ -31,10 +31,10 @@ import { useTRPC } from '@/lib/trpc';
  */
 export function useOrganizationsList(options: { enabled?: boolean } = {}) {
   const trpc = useTRPC();
-  const { token } = useAuth();
+  const { token, utsUserId } = useAuth();
   return useQuery({
     ...trpc.organizations.list.queryOptions(),
-    enabled: token != null && (options.enabled ?? true),
+    enabled: (token != null || utsUserId != null) && (options.enabled ?? true),
     // The boundary waits on this first read; a paused one keeps it from
     // reaching its offline/error branch.
     ...SETTLE_WHILE_OFFLINE,

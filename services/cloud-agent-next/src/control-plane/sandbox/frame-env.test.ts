@@ -1,5 +1,6 @@
 import { generateKeyPairSync } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
+import { BITBUCKET_REVIEW_TARGET_ENV } from '../../shared/bitbucket-review-target.js';
 import { encryptWithPublicKey } from '../../utils/encryption.js';
 import { buildFrameEnv } from './frame-env.js';
 
@@ -49,6 +50,7 @@ describe('buildFrameEnv', () => {
     'KILO_BITBUCKET_REPOSITORY_SLUG',
     'KILO_BITBUCKET_WORKSPACE_UUID',
     'KILO_BITBUCKET_REPOSITORY_UUID',
+    BITBUCKET_REVIEW_TARGET_ENV,
   ])('restores the issued %s the spec already carried over a same-named secret', key => {
     const result = buildFrameEnv({
       specEnv: { [key]: 'grant-value' },
@@ -58,6 +60,26 @@ describe('buildFrameEnv', () => {
     expect(result.env?.[key]).toBe('grant-value');
     // The grant value survived, not the decrypted secret, so nothing to redact.
     expect(result.secretEnvKeys).toEqual([]);
+  });
+
+  it('restores the grant GLAB_SEND_TELEMETRY over a same-named secret', () => {
+    const result = buildFrameEnv({
+      specEnv: { GLAB_SEND_TELEMETRY: 'false' },
+      encryptedSecrets: { GLAB_SEND_TELEMETRY: secret('true') },
+      privateKey,
+    });
+    expect(result.env?.GLAB_SEND_TELEMETRY).toBe('false');
+    expect(result.secretEnvKeys).toEqual([]);
+  });
+
+  it('keeps a GLAB_SEND_TELEMETRY the grant did not project', () => {
+    const result = buildFrameEnv({
+      specEnv: {},
+      encryptedSecrets: { GLAB_SEND_TELEMETRY: secret('true') },
+      privateKey,
+    });
+    expect(result.env?.GLAB_SEND_TELEMETRY).toBe('true');
+    expect(result.secretEnvKeys).toEqual(['GLAB_SEND_TELEMETRY']);
   });
 
   it('keeps a plaintext GH_TOKEN the grant left in place when a different secret overlays', () => {
@@ -90,15 +112,18 @@ describe('buildFrameEnv', () => {
     expect(result.env?.KILOCODE_ORGANIZATION_ID).toBe('org-from-grant');
   });
 
-  it('deletes a control-runtime name a secret added when the spec did not carry it', () => {
-    const result = buildFrameEnv({
-      specEnv: {},
-      encryptedSecrets: { SANDBOX_CONTROL_CREDENTIAL: secret('forged') },
-      privateKey,
-    });
-    expect(Object.hasOwn(result.env ?? {}, 'SANDBOX_CONTROL_CREDENTIAL')).toBe(false);
-    expect(result.secretEnvKeys).toEqual([]);
-  });
+  it.each(['SANDBOX_CONTROL_CREDENTIAL', BITBUCKET_REVIEW_TARGET_ENV])(
+    'deletes a platform-owned %s that a secret added',
+    key => {
+      const result = buildFrameEnv({
+        specEnv: {},
+        encryptedSecrets: { [key]: secret('forged') },
+        privateKey,
+      });
+      expect(Object.hasOwn(result.env ?? {}, key)).toBe(false);
+      expect(result.secretEnvKeys).toEqual([]);
+    }
+  );
 
   it('omits a session-identity name the spec did not carry', () => {
     const result = buildFrameEnv({

@@ -36,7 +36,9 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('expo-secure-store', () => ({ getItemAsync: vi.fn() }));
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => mocks.auth }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ ...mocks.auth, hasSession: mocks.auth.token != null }),
+}));
 vi.mock('@/lib/config', () => ({ SESSION_INGEST_WS_URL: 'wss://ingest.example.com' }));
 vi.mock('@/lib/user-web-connection-lifecycle', () => ({
   createNativeUserWebConnectionLifecycleHooks: () => ({}),

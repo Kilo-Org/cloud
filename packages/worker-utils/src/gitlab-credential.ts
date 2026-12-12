@@ -241,3 +241,56 @@ export function buildGitLabProjectAccessTokenAad(input: GitLabProjectAccessToken
     providerCredentialType: 'project_access_token',
   });
 }
+
+/** The UTS scope of one GitLab project-exact credential read through a durable workflow grant. */
+export const GITLAB_CREDENTIALS_READ_SCOPE = 'git-token-service:gitlab.credentials.read';
+
+/** The integration metadata key that holds the integration's durable `git-forge` grant. */
+export const GITLAB_FORGE_GRANT_METADATA_KEY = 'uts_forge_grant';
+
+export const GitLabForgeGrantBindingSchema = z
+  .object({
+    grant_id: z.uuid(),
+    subject_user_id: z.string().min(1),
+    organization_id: z.uuid().nullable(),
+    provider_account_id: GitLabPositiveDecimalIdSchema,
+    config_id: z.uuid(),
+    config_revision: z.number().int().positive(),
+    projects: z.record(
+      GitLabPositiveDecimalIdSchema,
+      z.strictObject({
+        credential_id: z.uuid(),
+        credential_version: z.number().int().positive(),
+        token_digest: z.string().regex(/^[a-f0-9]{64}$/),
+      })
+    ),
+  })
+  .strict();
+
+export type GitLabForgeGrantBinding = z.infer<typeof GitLabForgeGrantBindingSchema>;
+
+const GitLabForgeGrantMetadataSchema = z
+  .object({
+    [GITLAB_FORGE_GRANT_METADATA_KEY]: GitLabForgeGrantBindingSchema,
+  })
+  .loose();
+
+/** The binding in integration metadata, or null when there is none or it is malformed. */
+export function readGitLabForgeGrantBinding(metadata: unknown): GitLabForgeGrantBinding | null {
+  const parsed = GitLabForgeGrantMetadataSchema.safeParse(metadata);
+  return parsed.success ? parsed.data[GITLAB_FORGE_GRANT_METADATA_KEY] : null;
+}
+
+/**
+ * Whether the metadata carries the binding key in any form: a live binding, the null tombstone
+ * written when a credential is replaced, or a malformed value. A present key means the integration
+ * once enrolled, so it never returns to the unenrolled fallback.
+ */
+export function hasGitLabForgeGrantKey(metadata: unknown): boolean {
+  return (
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    Object.hasOwn(metadata, GITLAB_FORGE_GRANT_METADATA_KEY)
+  );
+}

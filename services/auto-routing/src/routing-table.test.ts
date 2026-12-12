@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { RoutingTable } from '@kilocode/auto-routing-contracts';
 import { clearRoutingTableCache, getRoutingTable } from './routing-table';
+import { stsBinding } from './test-support/sts-bundle';
 
 const SAMPLE_TABLE: RoutingTable = {
   version: 'bench-run-1',
@@ -40,7 +41,27 @@ const SAMPLE_TABLE: RoutingTable = {
   },
 };
 
-type KvStub = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'INTERNAL_API_SECRET_PROD'>;
+/** A bundle reader that also mints the benchmark token the always-STS origin reads ask for. */
+function mintingSts(secrets: Record<string, string | undefined>) {
+  return {
+    ...stsBinding(secrets),
+    async mintTokens(request: { tokens: { audience: string; scope: string }[] }) {
+      return {
+        status: 'ok' as const,
+        tokens: request.tokens.map(({ audience, scope }) => ({
+          status: 'issued' as const,
+          audience,
+          scope,
+          token: 'minted-benchmark-token',
+          jti: `jti-${scope}`,
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      };
+    },
+  };
+}
+
+type KvStub = Pick<Env, 'AUTO_ROUTING_CONFIG' | 'BENCHMARK_SERVICE' | 'STS'>;
 
 function makeEnv(
   kvValue: string | null,
@@ -76,9 +97,7 @@ function makeEnv(
         };
       },
     },
-    INTERNAL_API_SECRET_PROD: {
-      get: async () => 'test-secret',
-    },
+    STS: mintingSts({ INTERNAL_API_SECRET: 'test-secret' }),
   } as unknown as KvStub;
 }
 
@@ -113,7 +132,7 @@ describe('getRoutingTable', () => {
         put: async () => {},
       },
       BENCHMARK_SERVICE: { fetch: fetchSpy },
-      INTERNAL_API_SECRET_PROD: { get: async () => 'secret' },
+      STS: mintingSts({ INTERNAL_API_SECRET: 'secret' }),
     } as unknown as KvStub;
 
     const first = await getRoutingTable(env);
@@ -148,7 +167,9 @@ describe('getRoutingTable', () => {
     expect((await getRoutingTable(env, 'frontier'))?.version).toBe(frontierTable.version);
     expect(fetch).toHaveBeenCalledWith(
       'https://auto-routing-benchmark/admin/routing-table?router=frontier',
-      expect.objectContaining({ headers: { authorization: 'Bearer test-secret' } })
+      expect.objectContaining({
+        headers: { authorization: 'Bearer minted-benchmark-token' },
+      })
     );
     expect(put).toHaveBeenCalledWith(
       'routing_table_frontier_v1',

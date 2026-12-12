@@ -99,6 +99,8 @@ function changesData({
   changesError = false,
   snapshot = null,
   legacy = {},
+  legacyReauthorizationRequired = false,
+  personalDiffAvailable = legacy.isError === true || legacy.isSuccess === true,
 }: {
   sessionPending?: boolean;
   sessionError?: boolean;
@@ -107,10 +109,18 @@ function changesData({
   changesPending?: boolean;
   changesError?: boolean;
   snapshot?: Capture | null;
-  legacy?: { isSuccess?: boolean; isPending?: boolean; isError?: boolean };
+  personalDiffAvailable?: boolean;
+  legacyReauthorizationRequired?: boolean;
+  legacy?: {
+    isSuccess?: boolean;
+    isPending?: boolean;
+    isError?: boolean;
+    data?: { kind: 'unavailable' };
+  };
 }): Record<string, unknown> {
   return {
     sessionQuery: { isPending: sessionPending, isError: sessionError, refetch: vi.fn() },
+    personalDiffAvailable,
     cloudAgentSessionId,
     readOnly,
     changesQuery: { isPending: changesPending, isError: changesError, refetch: vi.fn() },
@@ -120,10 +130,14 @@ function changesData({
       isPending: legacy.isPending ?? false,
       isError: legacy.isError ?? false,
       dataUpdatedAt: 1_760_000_000_000,
-      data: undefined,
+      data: legacy.data ?? (legacy.isSuccess ? { kind: 'files', files: [] } : undefined),
       refetch: vi.fn(),
     },
     legacyFiles: null,
+    legacyReauthorizationRequired,
+    reauthorizing: false,
+    reauthorizeError: null,
+    reauthorize: vi.fn(),
     feedback: { status: 'idle' },
     failure: null,
     refresh: vi.fn(),
@@ -212,6 +226,50 @@ describe('session changes header eyebrow', () => {
     expect(header.reserveEyebrow).toBe(false);
     expect(header.eyebrowPlaceholder).toBeUndefined();
     renderer.unmount();
+  });
+
+  it('does not imply a capture time when the session diff is unavailable', () => {
+    state.data = changesData({
+      readOnly: true,
+      legacy: { isSuccess: true, data: { kind: 'unavailable' } },
+    });
+    const renderer = renderScreen();
+    const header = headerProps(renderer);
+    expect(header.eyebrow).toBeUndefined();
+    expect(header.reserveEyebrow).toBe(false);
+    renderer.unmount();
+  });
+
+  it('offers authorization instead of a retry for a grant that lacks the diff scope', () => {
+    state.data = changesData({
+      readOnly: true,
+      legacy: { isError: true },
+      legacyReauthorizationRequired: true,
+    });
+    const renderer = renderScreen();
+    try {
+      const body = renderer.root.findByProps({ legacyReauthorizationRequired: true });
+      expect(body.props.legacyFailed).toBe(false);
+      expect(typeof body.props.onReauthorize).toBe('function');
+    } finally {
+      renderer.unmount();
+    }
+  });
+
+  it('keeps the reserved line while a read-only Web diff answers', () => {
+    state.data = changesData({
+      readOnly: true,
+      personalDiffAvailable: false,
+      legacy: { isPending: true },
+    });
+    const renderer = renderScreen();
+    try {
+      expect(headerProps(renderer).eyebrowPlaceholder).toBeTruthy();
+      const body = renderer.root.findByProps({ legacyPending: true });
+      expect(body.props.legacyUnavailable).toBe(false);
+    } finally {
+      renderer.unmount();
+    }
   });
 
   it('keeps the reserved line when the session read fails', () => {

@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev --local",
-    "start": "wrangler dev --local",
+    "dev": "wrangler dev --env local --name o11y",
+    "start": "wrangler dev --env local --name o11y",
     "test": "vitest run",
     "test:watch": "vitest",
     "cf-typegen": "wrangler types",
@@ -13,15 +13,19 @@
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/o11y/src"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "catalog:",
+    "@cloudflare/vitest-plugin": "catalog:",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
     "drizzle-kit": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
+    "vitest": "catalog:vitest5",
     "wrangler": "catalog:"
   },
   "dependencies": {
+    "@kilocode/encryption": "workspace:*",
+    "@kilocode/secrets-client": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/verify": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
     "drizzle-orm": "catalog:",
     "hono": "catalog:",

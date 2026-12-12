@@ -6,9 +6,13 @@ import {
   cloud_agent_worktrees,
   github_branch_pull_requests,
   kilocode_users,
+  organizations,
 } from '@kilocode/db/schema';
 import { inArray } from 'drizzle-orm';
-import { readWorkspacePullRequestSummaries } from '../../src/session/workspace-pull-request.js';
+import {
+  readWorkspacePullRequestSummaries,
+  workspacePullRequestKey,
+} from '../../src/session/workspace-pull-request.js';
 
 const connectionString = process.env.POSTGRES_URL;
 if (!connectionString) throw new Error('Set POSTGRES_URL to the isolated local test database');
@@ -26,7 +30,12 @@ const worktrees = {
   deletionStarted: `worktree_${randomUUID()}`,
   completedDeletion: `worktree_${randomUUID()}`,
   otherOwner: `worktree_${randomUUID()}`,
+  mixedTenant: `worktree_${randomUUID()}`,
 };
+const organizationA = randomUUID();
+const organizationB = randomUUID();
+const personal = (workspaceId: string) =>
+  workspacePullRequestKey({ workspaceId, organizationId: null });
 const sessionIds: string[] = [];
 const headSha = 'a'.repeat(40);
 
@@ -64,6 +73,7 @@ async function insertSession(values: {
   prUrl?: string;
   prNumber?: number;
   prLinkVerifiedAt?: string;
+  organizationId?: string;
 }) {
   const sessionId = `ses_${randomUUID().replace(/-/g, '').slice(0, 26)}`;
   sessionIds.push(sessionId);
@@ -71,6 +81,7 @@ async function insertSession(values: {
     session_id: sessionId,
     cloud_agent_session_id: `workspace_${randomUUID()}`,
     kilo_user_id: values.userId,
+    organization_id: values.organizationId ?? null,
     cloud_agent_worktree_id: values.worktreeId,
     git_url: gitUrl,
     git_branch: values.gitBranch ?? branch,
@@ -90,7 +101,18 @@ beforeAll(async () => {
       stripe_customer_id: '',
     }))
   );
+  await client.db.insert(organizations).values([
+    { id: organizationA, name: 'Workspace PR fixture A' },
+    { id: organizationB, name: 'Workspace PR fixture B' },
+  ]);
   await client.db.insert(cloud_agent_worktrees).values([
+    {
+      worktree_id: worktrees.mixedTenant,
+      kilo_user_id: owner,
+      organization_id: organizationA,
+      git_url: gitUrl,
+      git_branch: 'feature/mixed-tenant',
+    },
     {
       worktree_id: worktrees.multiSession,
       kilo_user_id: owner,
@@ -142,6 +164,20 @@ beforeAll(async () => {
   ]);
 
   await client.db.insert(github_branch_pull_requests).values([
+    {
+      git_url: gitUrl,
+      git_branch: 'feature/mixed-tenant',
+      owned_by_organization_id: organizationA,
+      pr_url: 'https://github.com/Kilo-Org/cloud/pull/321',
+      pr_number: 321,
+      pr_state: 'open',
+      pr_title: 'Organization A PR',
+      pr_head_sha: headSha,
+      pr_observations: observations(),
+      pr_review_decision: 'approved',
+      review_decision_pending: false,
+      pr_last_synced_at: '2026-10-21T12:00:00Z',
+    },
     {
       git_url: gitUrl,
       git_branch: branch,
@@ -225,6 +261,15 @@ beforeAll(async () => {
     prLinkVerifiedAt: '2026-10-21T12:00:00Z',
   });
   await insertSession({ worktreeId: worktrees.secondWorkspace, userId: owner });
+  // One worktree ID with roots in two organizations; only organization A owns the worktree.
+  for (const organizationId of [organizationA, organizationB]) {
+    await insertSession({
+      worktreeId: worktrees.mixedTenant,
+      userId: owner,
+      gitBranch: 'feature/mixed-tenant',
+      organizationId,
+    });
+  }
   await insertSession({
     worktreeId: worktrees.unverified,
     userId: owner,
@@ -266,6 +311,14 @@ afterAll(async () => {
   await client.db
     .delete(github_branch_pull_requests)
     .where(inArray(github_branch_pull_requests.owned_by_user_id, [owner, otherUser]));
+  await client.db
+    .delete(github_branch_pull_requests)
+    .where(
+      inArray(github_branch_pull_requests.owned_by_organization_id, [organizationA, organizationB])
+    );
+  await client.db
+    .delete(organizations)
+    .where(inArray(organizations.id, [organizationA, organizationB]));
   await client.db.delete(kilocode_users).where(inArray(kilocode_users.id, [owner, otherUser]));
   await client.pool.end();
 });
@@ -276,11 +329,11 @@ describe('workspace PR projection against PostgreSQL', () => {
       { HYPERDRIVE: { connectionString } as Hyperdrive },
       {
         userId: owner,
-        workspaces: [{ workspaceId: worktrees.multiSession }],
+        workspaces: [{ workspaceId: worktrees.multiSession, organizationId: null }],
       }
     );
 
-    const summary = summaries.get(worktrees.multiSession);
+    const summary = summaries.get(personal(worktrees.multiSession));
     expect(summary).toMatchObject({
       number: 142,
       title: 'Shared workspace PR',
@@ -295,14 +348,14 @@ describe('workspace PR projection against PostgreSQL', () => {
       {
         userId: owner,
         workspaces: [
-          { workspaceId: worktrees.multiSession },
-          { workspaceId: worktrees.secondWorkspace },
+          { workspaceId: worktrees.multiSession, organizationId: null },
+          { workspaceId: worktrees.secondWorkspace, organizationId: null },
         ],
       }
     );
 
-    expect(summaries.get(worktrees.multiSession)?.number).toBe(142);
-    expect(summaries.get(worktrees.secondWorkspace)?.number).toBe(142);
+    expect(summaries.get(personal(worktrees.multiSession))?.number).toBe(142);
+    expect(summaries.get(personal(worktrees.secondWorkspace))?.number).toBe(142);
   });
 
   it('never projects an unverified link', async () => {
@@ -310,11 +363,11 @@ describe('workspace PR projection against PostgreSQL', () => {
       { HYPERDRIVE: { connectionString } as Hyperdrive },
       {
         userId: owner,
-        workspaces: [{ workspaceId: worktrees.unverified }],
+        workspaces: [{ workspaceId: worktrees.unverified, organizationId: null }],
       }
     );
 
-    expect(summaries.has(worktrees.unverified)).toBe(false);
+    expect(summaries.has(personal(worktrees.unverified))).toBe(false);
   });
 
   it('skips a branch cache row that cannot produce a summary', async () => {
@@ -322,11 +375,11 @@ describe('workspace PR projection against PostgreSQL', () => {
       { HYPERDRIVE: { connectionString } as Hyperdrive },
       {
         userId: owner,
-        workspaces: [{ workspaceId: worktrees.nullCacheRow }],
+        workspaces: [{ workspaceId: worktrees.nullCacheRow, organizationId: null }],
       }
     );
 
-    expect(summaries.get(worktrees.nullCacheRow)?.number).toBe(142);
+    expect(summaries.get(personal(worktrees.nullCacheRow))?.number).toBe(142);
   });
 
   it('keeps the branch PR while deletion has started but not completed', async () => {
@@ -334,11 +387,11 @@ describe('workspace PR projection against PostgreSQL', () => {
       { HYPERDRIVE: { connectionString } as Hyperdrive },
       {
         userId: owner,
-        workspaces: [{ workspaceId: worktrees.deletionStarted }],
+        workspaces: [{ workspaceId: worktrees.deletionStarted, organizationId: null }],
       }
     );
 
-    expect(summaries.get(worktrees.deletionStarted)?.number).toBe(889);
+    expect(summaries.get(personal(worktrees.deletionStarted))?.number).toBe(889);
   });
 
   it('does not project a completed-deletion workspace', async () => {
@@ -346,11 +399,11 @@ describe('workspace PR projection against PostgreSQL', () => {
       { HYPERDRIVE: { connectionString } as Hyperdrive },
       {
         userId: owner,
-        workspaces: [{ workspaceId: worktrees.completedDeletion }],
+        workspaces: [{ workspaceId: worktrees.completedDeletion, organizationId: null }],
       }
     );
 
-    expect(summaries.has(worktrees.completedDeletion)).toBe(false);
+    expect(summaries.has(personal(worktrees.completedDeletion))).toBe(false);
   });
 
   it("does not read another owner's workspace", async () => {
@@ -358,10 +411,29 @@ describe('workspace PR projection against PostgreSQL', () => {
       { HYPERDRIVE: { connectionString } as Hyperdrive },
       {
         userId: owner,
-        workspaces: [{ workspaceId: worktrees.otherOwner }],
+        workspaces: [{ workspaceId: worktrees.otherOwner, organizationId: null }],
       }
     );
 
     expect(summaries.size).toBe(0);
+  });
+
+  it("never gives one tenant's workspace another tenant's PR", async () => {
+    const read = (organizationId: string) =>
+      readWorkspacePullRequestSummaries(
+        { HYPERDRIVE: { connectionString } as Hyperdrive },
+        { userId: owner, workspaces: [{ workspaceId: worktrees.mixedTenant, organizationId }] }
+      );
+
+    expect((await read(organizationB)).size).toBe(0);
+    const summaries = await read(organizationA);
+    expect(
+      summaries.get(
+        workspacePullRequestKey({
+          workspaceId: worktrees.mixedTenant,
+          organizationId: organizationA,
+        })
+      )
+    ).toMatchObject({ number: 321, title: 'Organization A PR' });
   });
 });

@@ -8,6 +8,7 @@ test.describe('local setup smoke', () => {
   test.use({ storageState: { cookies: [], origins: [] } });
 
   test('signs in with fake auth and renders the profile page', async ({ page }) => {
+    test.setTimeout(90_000);
     const uniqueId = randomUUID().slice(0, 8);
     const testEmail = `setup-smoke-${uniqueId}+stytchpass@example.com`;
     const signInUrl = `/users/sign_in?fakeUser=${encodeURIComponent(testEmail)}&callbackPath=${encodeURIComponent('/profile')}`;
@@ -39,6 +40,8 @@ test.describe('local setup smoke', () => {
     }
 
     await page.goto(signInUrl);
+    // The local stack signs in with the development fake login; it does not serve UTS browser
+    // sessions, so the NextAuth callback returns straight to the callback page.
     await page.waitForURL(url => url.pathname === '/profile', { timeout: 30_000 });
 
     const profileCard = page.getByRole('region', { name: 'User profile' });

@@ -1,9 +1,13 @@
+import '@/tests/setup/mock-device-session-realtime';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   device_sessions,
   device_refresh_tokens,
   kilocode_users,
+  organization_sso_domains,
   organizations,
   user_auth_provider,
   native_attested_keys,
@@ -16,7 +20,6 @@ import {
   createDeviceSession,
   createDeviceSessionWithAttestedKey,
   createDeviceSessionWithCredentials,
-  issueSessionCredentials,
   rotateRefreshToken,
   revokeDeviceSession,
   MAX_LIVE_APP_SESSIONS,
@@ -29,8 +32,8 @@ import {
 } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
-import type * as TokensModule from '@kilocode/web-shared/lib/tokens';
+import { generateApiToken } from '@/lib/auth/kilo-token-signing';
+import type * as TokensModule from '@/lib/auth/kilo-token-signing';
 import { getWorkOSOrganization } from '@/lib/user';
 
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
@@ -50,12 +53,12 @@ jest.mock('@/lib/user', () => ({
 
 // Token generation is the first step of minting a pair, so failing it proves a
 // mint failure rolls back the rows the transaction wrote before it.
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
-  ...(jest.requireActual('@kilocode/web-shared/lib/tokens') as object),
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  ...(jest.requireActual('@/lib/auth/kilo-token-signing') as object),
   generateApiToken: jest.fn(),
 }));
 
-const actualTokens = jest.requireActual<typeof TokensModule>('@kilocode/web-shared/lib/tokens');
+const actualTokens = jest.requireActual<typeof TokensModule>('@/lib/auth/kilo-token-signing');
 
 const mockIsEmailBlacklisted = jest.mocked(isEmailBlacklisted);
 const mockIsBlockedTLD = jest.mocked(isBlockedTLD);
@@ -155,6 +158,9 @@ describe('device-sessions', () => {
       expect(live).toHaveLength(MAX_LIVE_APP_SESSIONS);
 
       const oldest = rows.find(row => row.id === oldestSessionId);
+      expect(scheduleDeviceSessionRealtimeClose).toHaveBeenLastCalledWith([
+        { kiloUserId: testUserId, deviceSessionId: oldestSessionId },
+      ]);
       expect(oldest?.revoked_reason).toBe('session_limit');
       expect(oldest?.revoked_at).not.toBeNull();
       expect(live.map(row => row.id)).toContain(sessionIds[sessionIds.length - 1]);
@@ -355,10 +361,12 @@ describe('device-sessions', () => {
     });
   });
 
-  describe('issueSessionCredentials', () => {
-    test('returns a one-hour access token and a refresh token', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const result = await issueSessionCredentials(fakeUser, sessionId);
+  describe('createDeviceSessionWithCredentials', () => {
+    test('creates a session with a one-hour access token and a refresh token', async () => {
+      const result = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       expect(result.token).toBeDefined();
       expect(result.refreshToken).toBeDefined();
@@ -368,7 +376,7 @@ describe('device-sessions', () => {
       const tokens = await db
         .select()
         .from(device_refresh_tokens)
-        .where(eq(device_refresh_tokens.device_session_id, sessionId));
+        .where(eq(device_refresh_tokens.device_session_id, result.sessionId));
 
       expect(tokens.length).toBe(1);
       expect(new Date(tokens[0]!.expires_at).getTime()).toBeGreaterThan(Date.now());
@@ -377,8 +385,10 @@ describe('device-sessions', () => {
 
   describe('rotateRefreshToken', () => {
     test('happy path: rotates and returns a new pair', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       const result = await rotateRefreshToken(refreshToken);
 
@@ -404,8 +414,10 @@ describe('device-sessions', () => {
     });
 
     test('unknown refresh token returns INVALID_REFRESH_TOKEN without revocation', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       const result = await rotateRefreshToken('bogus-token-12345');
 
@@ -477,8 +489,10 @@ describe('device-sessions', () => {
     }
 
     test('replay after the session chain advanced revokes the session', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       // The client rotates twice, so the chain has moved past the first token.
       const first = await rotateRefreshToken(refreshToken);
@@ -497,8 +511,10 @@ describe('device-sessions', () => {
     });
 
     test('a lost rotation response is retried with the consumed token without revocation', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       // The server commits the rotation, but the client never stores the
       // response (suspended mid-request, dropped connection, keychain write
@@ -532,8 +548,10 @@ describe('device-sessions', () => {
     });
 
     test('a use of the retired pair from a lost rotation revokes the session', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       const lost = await rotateRefreshToken(refreshToken);
       expect(lost.ok).toBe(true);
@@ -548,8 +566,10 @@ describe('device-sessions', () => {
     });
 
     test('a second presentation of a recovered token revokes the session without a new row', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       const lost = await rotateRefreshToken(refreshToken);
       expect(lost.ok).toBe(true);
@@ -579,8 +599,10 @@ describe('device-sessions', () => {
     });
 
     test('the consume time of a recovered token does not move', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       const lost = await rotateRefreshToken(refreshToken);
       expect(lost.ok).toBe(true);
@@ -618,8 +640,10 @@ describe('device-sessions', () => {
     });
 
     test('a stale request that read the token before the winning consume retires nothing', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
       const deliveredToken = `delivered-${Date.now()}`;
 
       // The client times out and retries. The retry wins the session lock,
@@ -659,8 +683,10 @@ describe('device-sessions', () => {
     });
 
     test('a retry that gets the session lock after the lost rotation still recovers', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       // The first request waits on the lock, the client times out and
       // retries, and the retry waits behind it. The first request consumes
@@ -690,8 +716,10 @@ describe('device-sessions', () => {
     });
 
     test('a consumed token outside the lost-rotation grace revokes the session', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       const lost = await rotateRefreshToken(refreshToken);
       expect(lost.ok).toBe(true);
@@ -713,8 +741,10 @@ describe('device-sessions', () => {
     });
 
     test('refresh for a revoked session returns SESSION_REVOKED', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       await revokeDeviceSession(sessionId, 'test-revocation');
 
@@ -726,8 +756,10 @@ describe('device-sessions', () => {
     });
 
     test('concurrent revocation during rotation is refused and issues no replacement pair', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       // Real concurrency: run the revoke as a separate transaction that takes
       // the session row lock and stays open. Then start the rotation: its
@@ -803,8 +835,10 @@ describe('device-sessions', () => {
     });
 
     test('refresh for a blocked user returns USER_BLOCKED', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       // Block the user
       await db
@@ -820,8 +854,10 @@ describe('device-sessions', () => {
     });
 
     test('refresh returns USER_BLOCKED when the block timestamp is set', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       await db
         .update(kilocode_users)
@@ -836,8 +872,10 @@ describe('device-sessions', () => {
     });
 
     test('unblock and retry: blocked refresh does not consume token, retry succeeds after unblock', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       // Block the user
       await db
@@ -882,8 +920,10 @@ describe('device-sessions', () => {
     });
 
     test('refresh for a domain that is not allowed to sign in is refused and revokes the session', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       mockIsEmailBlacklisted.mockResolvedValueOnce(true);
 
@@ -905,10 +945,16 @@ describe('device-sessions', () => {
       expect(tokens[0]!.consumed_at).toBeNull();
     });
     test('domain refusal revokes only the presented device session', async () => {
-      const presentedSessionId = await createDeviceSession({ userId: testUserId });
-      const siblingSessionId = await createDeviceSession({ userId: testUserId });
-      const presentedCredentials = await issueSessionCredentials(fakeUser, presentedSessionId);
-      const siblingCredentials = await issueSessionCredentials(fakeUser, siblingSessionId);
+      const presentedCredentials = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
+      const siblingCredentials = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
+      const presentedSessionId = presentedCredentials.sessionId;
+      const siblingSessionId = siblingCredentials.sessionId;
 
       mockIsEmailBlacklisted.mockResolvedValueOnce(true);
 
@@ -938,16 +984,19 @@ describe('device-sessions', () => {
         .set({ google_user_email: ssoEmail })
         .where(eq(kilocode_users.id, testUserId));
 
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(
-        { ...fakeUser, google_user_email: ssoEmail },
-        sessionId
-      );
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: { ...fakeUser, google_user_email: ssoEmail },
+      });
 
       const [organization] = await db
         .insert(organizations)
-        .values({ name: 'Rotation SSO Organization', sso_domain: ssoDomain })
+        .values({ name: 'Rotation SSO Organization' })
         .returning({ id: organizations.id });
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization!.id,
+        domain: ssoDomain,
+      });
 
       try {
         mockGetWorkOSOrganization.mockResolvedValueOnce({
@@ -992,16 +1041,19 @@ describe('device-sessions', () => {
         hosted_domain: ssoDomain,
       });
 
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(
-        { ...fakeUser, google_user_email: ssoEmail },
-        sessionId
-      );
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: { ...fakeUser, google_user_email: ssoEmail },
+      });
 
       const [organization] = await db
         .insert(organizations)
-        .values({ name: 'Rotation Linked SSO Organization', sso_domain: ssoDomain })
+        .values({ name: 'Rotation Linked SSO Organization' })
         .returning({ id: organizations.id });
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization!.id,
+        domain: ssoDomain,
+      });
 
       try {
         mockGetWorkOSOrganization.mockResolvedValueOnce({
@@ -1030,19 +1082,23 @@ describe('device-sessions', () => {
         .set({ google_user_email: ssoEmail })
         .where(eq(kilocode_users.id, testUserId));
 
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(
-        { ...fakeUser, google_user_email: ssoEmail },
-        sessionId
-      );
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: { ...fakeUser, google_user_email: ssoEmail },
+      });
 
-      const organizationIds = await db
+      const [parent] = await db
         .insert(organizations)
-        .values([
-          { name: 'Rotation Ambiguous One', sso_domain: ssoDomain },
-          { name: 'Rotation Ambiguous Two', sso_domain: ssoDomain },
-        ])
+        .values({ name: 'Rotation Parent Organization' })
         .returning({ id: organizations.id });
+      const [organization] = await db
+        .insert(organizations)
+        .values({ name: 'Rotation Child Claim', parent_organization_id: parent!.id })
+        .returning({ id: organizations.id });
+      await db.insert(organization_sso_domains).values({
+        organization_id: organization!.id,
+        domain: ssoDomain,
+      });
 
       try {
         await expect(rotateRefreshToken(refreshToken)).rejects.toThrow();
@@ -1060,15 +1116,16 @@ describe('device-sessions', () => {
         expect(tokens).toHaveLength(1);
         expect(tokens[0]!.consumed_at).toBeNull();
       } finally {
-        for (const organizationId of organizationIds) {
-          await db.delete(organizations).where(eq(organizations.id, organizationId.id));
-        }
+        await db.delete(organizations).where(eq(organizations.id, organization!.id));
+        await db.delete(organizations).where(eq(organizations.id, parent!.id));
       }
     });
 
     test('preserves session credentials for a retryable policy lookup error', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
       const lookupError = new Error('Policy lookup unavailable');
       mockIsEmailBlacklisted.mockRejectedValueOnce(lookupError);
 
@@ -1096,8 +1153,10 @@ describe('device-sessions', () => {
     });
 
     test('refresh with an eligible domain rotates and keeps the session', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       const result = await rotateRefreshToken(refreshToken);
 
@@ -1110,8 +1169,10 @@ describe('device-sessions', () => {
     });
 
     test('each rotation issues a fresh 30-day refresh token', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       const result = await rotateRefreshToken(refreshToken);
       expect(result.ok).toBe(true);
@@ -1134,8 +1195,10 @@ describe('device-sessions', () => {
     });
 
     test('replacement issuance failure rolls back the consume and keeps the old token usable', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       // Force the replacement refresh-token insert to fail inside the rotation
       // transaction. The real transaction then rolls back the consume.
@@ -1189,8 +1252,10 @@ describe('device-sessions', () => {
 
   describe('cleanupExpiredDeviceRefreshTokens', () => {
     test('deletes expired refresh tokens and keeps live ones', async () => {
-      const sessionId = await createDeviceSession({ userId: testUserId });
-      const { refreshToken } = await issueSessionCredentials(fakeUser, sessionId);
+      const { sessionId, refreshToken } = await createDeviceSessionWithCredentials({
+        userId: testUserId,
+        user: fakeUser,
+      });
 
       // An expired row alongside the live one.
       const expiredHash = createHash('sha256').update('expired-token').digest('hex');
@@ -1368,7 +1433,7 @@ describe('device-sessions', () => {
       // The mint generates the access token before it writes the refresh token,
       // so a failure here happens inside the transaction, after the session
       // insert.
-      mockGenerateApiToken.mockImplementationOnce(() => {
+      mockGenerateApiToken.mockImplementationOnce(async () => {
         throw new Error('synthetic mint failure');
       });
 

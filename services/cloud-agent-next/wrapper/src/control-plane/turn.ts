@@ -6,17 +6,27 @@ import {
   missingAgentSlug,
   type AssistantFailureClassification,
 } from '../../../src/shared/assistant-failure.js';
+import { readAssistantUnknownSubtype } from '../../../src/shared/assistant-unknown-subtype.js';
 import {
+  CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
   CONTROL_PLANE_WRAPPER_FINALIZING_EVENT,
   controlPlaneFailureReasonSchema,
+  type CodeReviewPublicationResult,
   type ControlPlaneAnswerReply,
-  type ControlPlaneOutcome,
   type ControlPlanePromptPayload,
   type ControlPlaneRouteSpec,
   type ControlPlaneWrapperFrame,
+  type ControlPlaneWrapperOutcome,
+  type GitLabReviewRecoveryWarning,
+  type ReviewPublicationRecoveryProvider,
 } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
 import type { ControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
+import {
+  BITBUCKET_REVIEW_TARGET_ENV,
+  bitbucketReviewTargetSchema,
+  type BitbucketReviewTarget,
+} from '../../../src/shared/bitbucket-review-target.js';
 import { slashCommandCatalogStatus } from '../../../src/shared/slash-commands.js';
 import { runAutoCommit } from '../auto-commit.js';
 import { autoCommitFailure, autoCommitRoots } from './auto-commit-roots.js';
@@ -44,7 +54,11 @@ import type {
 } from './session-supervisor.js';
 import { runtimeKey } from './prepare.js';
 import { createReviewPublication } from './review-publication.js';
-import { PUBLICATION_RECOVERY_PROMPT } from '../publication-recovery.js';
+import {
+  BITBUCKET_PUBLICATION_RECOVERY_PROMPT,
+  GITLAB_PUBLICATION_RECOVERY_PROMPT,
+  PUBLICATION_RECOVERY_PROMPT,
+} from '../publication-recovery.js';
 import { createMessageId } from '../../../src/shared/message-id.js';
 import {
   gateResultFromProperties,
@@ -192,6 +206,9 @@ type TurnRoute = {
   runtimeKey: string;
   createdOnPlatform?: string;
   githubReviewTarget?: ControlPlaneRouteSpec['githubReviewTarget'];
+  reviewPublicationTarget?: ControlPlaneRouteSpec['reviewPublicationTarget'];
+  /** The trusted Bitbucket review target from the released credential repository. */
+  bitbucketReviewTarget?: BitbucketReviewTarget;
   secretEnvKeys?: readonly string[];
   automaticPermissions: Set<string>;
   automaticQuestions: Set<string>;
@@ -215,6 +232,49 @@ function sameReviewTarget(
   );
 }
 
+/** Whether two publication targets name the same provider pull request. */
+function samePublicationTarget(
+  first: ControlPlaneRouteSpec['reviewPublicationTarget'],
+  second: ControlPlaneRouteSpec['reviewPublicationTarget']
+): boolean {
+  if (first === undefined || second === undefined) return first === second;
+  return (
+    first.platform === second.platform &&
+    first.projectPath === second.projectPath &&
+    first.mergeRequestIid === second.mergeRequestIid
+  );
+}
+
+/**
+ * The trusted Bitbucket review target the credential repository released for
+ * this route. The provider CLI reads the same value from the same environment
+ * variable on every write, so the wrapper credits only a write to that pull
+ * request.
+ */
+function bitbucketReviewTargetOf(spec: ControlPlaneRouteSpec): BitbucketReviewTarget | undefined {
+  const raw = spec.env?.[BITBUCKET_REVIEW_TARGET_ENV];
+  if (raw === undefined) return undefined;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  const parsed = bitbucketReviewTargetSchema.safeParse(value);
+  return parsed.success ? parsed.data : undefined;
+}
+
+/** Whether two Bitbucket review targets name the same pull request and head. */
+function sameBitbucketReviewTarget(
+  first: BitbucketReviewTarget | undefined,
+  second: BitbucketReviewTarget | undefined
+): boolean {
+  if (first === undefined || second === undefined) return first === second;
+  return (
+    first.pullRequestId === second.pullRequestId && first.expectedHeadSha === second.expectedHeadSha
+  );
+}
+
 /**
  * Whether a re-registration still names the same workspace binding: the native
  * session turns dispatch to, the checkout they run in, the roots they commit and
@@ -228,6 +288,8 @@ function sameRegisteredBinding(previous: TurnRoute, next: TurnRoute): boolean {
     previous.directory === next.directory &&
     previous.createdOnPlatform === next.createdOnPlatform &&
     sameReviewTarget(previous.githubReviewTarget, next.githubReviewTarget) &&
+    samePublicationTarget(previous.reviewPublicationTarget, next.reviewPublicationTarget) &&
+    sameBitbucketReviewTarget(previous.bitbucketReviewTarget, next.bitbucketReviewTarget) &&
     sameRoots(previous.roots, next.roots)
   );
 }
@@ -360,9 +422,45 @@ export function createTurnManager(deps: TurnManagerDeps) {
     deps.emit({ type: 'session.events', sessionId, events });
   }
 
-  function emitWarning(sessionId: string, message: string): void {
+  function emitWarning(
+    sessionId: string,
+    message: string,
+    reviewRecoveryWarning?: GitLabReviewRecoveryWarning,
+    reviewPublicationRecoveryProvider?: ReviewPublicationRecoveryProvider
+  ): void {
     log(`turn: warning - ${message}`);
-    emitEvents(sessionId, [{ type: 'error', properties: { error: message, fatal: false } }]);
+    emitEvents(sessionId, [
+      {
+        type: 'error',
+        properties: {
+          error: message,
+          fatal: false,
+          // The property keeps its original GitLab-compatible name; the provider names the event.
+          ...(reviewRecoveryWarning === undefined
+            ? {}
+            : { gitLabReviewRecoveryWarning: reviewRecoveryWarning }),
+          ...(reviewPublicationRecoveryProvider === undefined
+            ? {}
+            : { reviewPublicationRecoveryProvider }),
+        },
+      },
+    ]);
+  }
+
+  /**
+   * Sends one countable GitHub publication result. The Sandbox DO logs it and
+   * drops it from the forwarded batch, so it never becomes session content.
+   */
+  function emitReviewPublicationResult(
+    sessionId: string,
+    result: CodeReviewPublicationResult
+  ): void {
+    emitEvents(sessionId, [
+      {
+        type: CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT,
+        properties: { ...result },
+      },
+    ]);
   }
 
   /** The runtime's current execution for this route's root, or undefined when none is live. */
@@ -441,12 +539,44 @@ export function createTurnManager(deps: TurnManagerDeps) {
     return turn.prompts.at(-1)?.payload.messageId ?? '';
   }
 
+  /**
+   * Whether a failure belongs to the Bitbucket publication recovery prompt rather
+   * than the review's own turn. That prompt runs only after the review's own turn
+   * completed, so its failure must keep the completed review: a failed review
+   * would also make the completion callback skip publication verification. Every
+   * failure route settles through `sendOutcome`, which applies this in one place,
+   * and the warning is emitted once per review.
+   */
+  function recoveryOwnsFailure(turn: Turn): boolean {
+    if (turn.publication?.bitbucketRecoveryOwnsTurn() !== true) return false;
+    emitWarning(
+      turn.route.sessionId,
+      'Review publication recovery failed',
+      'recovery_failed',
+      'bitbucket'
+    );
+    return true;
+  }
+
   function sendOutcome(
     turn: Turn,
     status: 'completed' | 'failed' | 'cancelled',
     reason?: string,
-    facts?: Pick<ControlPlaneOutcome, 'assistantReason' | 'providerOwnership'>
+    facts?: Pick<
+      ControlPlaneWrapperOutcome,
+      'assistantReason' | 'providerOwnership' | 'assistantUnknownSubtype'
+    >
   ): void {
+    // A Bitbucket recovery prompt runs after the review's own completed turn, so
+    // its failure settles the review as completed and drops the failure details.
+    if (status === 'failed' && recoveryOwnsFailure(turn)) {
+      status = 'completed';
+      reason = undefined;
+      facts = undefined;
+    }
+    // A turn can settle without another recovery decision; report the final
+    // result before the outcome so a failed recovery never leaves only a prompt.
+    turn.publication?.finalizeResult();
     // Name the last prompt the wrapper RECEIVED. For a failure that settles a
     // queued-but-unsent prompt too, so it cannot sit accepted until the
     // backstop; for `completed` this is safe because completion requires every
@@ -462,6 +592,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
       ...(facts?.providerOwnership === undefined
         ? {}
         : { providerOwnership: facts.providerOwnership }),
+      // The connection decides whether the receiving socket gets the subtype;
+      // a disconnected turn keeps it so a supporting Worker receives it after
+      // the reconnect.
+      ...(facts?.assistantUnknownSubtype === undefined
+        ? {}
+        : { assistantUnknownSubtype: facts.assistantUnknownSubtype }),
       lastMessageId,
       ...(status === 'completed' && turn.gateResult !== undefined
         ? { gateResult: turn.gateResult }
@@ -554,11 +690,17 @@ export function createTurnManager(deps: TurnManagerDeps) {
     };
     const submitPublication = (client: Harness, signal: AbortSignal) => {
       const agent = turn.prompts.at(-1)?.payload.agent;
+      const prompt =
+        route.reviewPublicationTarget !== undefined
+          ? GITLAB_PUBLICATION_RECOVERY_PROMPT
+          : route.bitbucketReviewTarget !== undefined
+            ? BITBUCKET_PUBLICATION_RECOVERY_PROMPT
+            : PUBLICATION_RECOVERY_PROMPT;
       return client.submit({
         sessionId: route.kiloSessionId,
         directory: route.directory,
         messageId: createMessageId(),
-        prompt: PUBLICATION_RECOVERY_PROMPT,
+        prompt,
         ...(agent?.mode ? { agent: agent.mode } : {}),
         ...(agent?.model ? { model: agent.model } : {}),
         ...(agent?.variant ? { variant: agent.variant } : {}),
@@ -599,6 +741,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
     if (route.createdOnPlatform === 'code-review') {
       turn.publication = createReviewPublication({
         target: route.githubReviewTarget,
+        ...(route.reviewPublicationTarget === undefined
+          ? {}
+          : { reviewPublicationTarget: route.reviewPublicationTarget }),
+        ...(route.bitbucketReviewTarget === undefined
+          ? {}
+          : { bitbucketReviewTarget: route.bitbucketReviewTarget }),
         awaitSubmissionResponse: turn.completion !== undefined,
         scheduler,
         submit: async signal => {
@@ -623,7 +771,15 @@ export function createTurnManager(deps: TurnManagerDeps) {
             void finalize(turn);
           });
         },
-        warn: message => emitWarning(route.sessionId, message),
+        warn: (message, reason) =>
+          emitWarning(
+            route.sessionId,
+            message,
+            reason,
+            route.reviewPublicationTarget?.platform ??
+              (route.bitbucketReviewTarget === undefined ? undefined : 'bitbucket')
+          ),
+        report: result => emitReviewPublicationResult(route.sessionId, result),
       });
     }
     ensureTick();
@@ -761,6 +917,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
           ...(message.prompt === undefined ? {} : { prompt: message.prompt }),
           ...(message.parts === undefined ? {} : { parts: message.parts }),
           ...(pending.payload.context === undefined ? {} : { context: pending.payload.context }),
+          ...(pending.payload.wakeup === undefined ? {} : { wakeup: pending.payload.wakeup }),
           ...(model === undefined ? {} : { model }),
         });
       } else if (pending.payload.turn.command === 'compact') {
@@ -838,6 +995,9 @@ export function createTurnManager(deps: TurnManagerDeps) {
     // A delivery retry (spec §12) repeats the same messageId; it must not
     // double-count or be dispatched again.
     if (turn.prompts.some(entry => entry.payload.messageId === payload.messageId)) return;
+    // This new prompt owns the turn now. A Bitbucket recovery prompt's failure
+    // policy ends here, so a later failure fails the review normally.
+    turn.publication?.releaseRecoveryOwnership();
     // The session drain is level-triggered and would wait for this new work.
     // Stop the old finalization instead, so the new prompt drives its own turn.
     turn.completion?.invalidate();
@@ -1204,10 +1364,16 @@ export function createTurnManager(deps: TurnManagerDeps) {
   }
 
   function onKiloError(turn: Turn, properties: Record<string, unknown>): void {
-    const failure = classifyAssistantFailure(properties.error ?? properties);
+    const source = properties.error ?? properties;
+    const failure = classifyAssistantFailure(source);
+    // Only an unattributed failure needs the native subtype; a named reason is
+    // already actionable and must not carry a second dimension.
+    const nativeSubtype =
+      failure.reason === 'unknown' ? readAssistantUnknownSubtype(source) : undefined;
     sendOutcome(turn, 'failed', failure.safeMessage, {
       assistantReason: failure.reason,
       providerOwnership: failure.providerOwnership,
+      ...(nativeSubtype === undefined ? {} : { assistantUnknownSubtype: nativeSubtype }),
     });
   }
 
@@ -1731,6 +1897,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
           if (root === existing.kiloSessionId) childRoots.delete(child);
         }
       }
+      const bitbucketReviewTarget = bitbucketReviewTargetOf(spec);
       const route: TurnRoute = {
         sessionId: spec.sessionId,
         kiloSessionId: spec.kiloSessionId,
@@ -1739,6 +1906,8 @@ export function createTurnManager(deps: TurnManagerDeps) {
         runtimeKey: runtimeKey(spec),
         createdOnPlatform: spec.createdOnPlatform,
         githubReviewTarget: spec.githubReviewTarget,
+        reviewPublicationTarget: spec.reviewPublicationTarget,
+        ...(bitbucketReviewTarget === undefined ? {} : { bitbucketReviewTarget }),
         ...(spec.secretEnvKeys === undefined ? {} : { secretEnvKeys: spec.secretEnvKeys }),
         automaticPermissions: existing?.automaticPermissions ?? new Set(),
         automaticQuestions: existing?.automaticQuestions ?? new Set(),
@@ -1804,8 +1973,12 @@ export function createTurnManager(deps: TurnManagerDeps) {
     },
 
     onFeedInterrupted(nativeRuntimeId: string, key: string): void {
-      for (const turn of turnsForRuntimeKey(key))
+      for (const turn of turnsForRuntimeKey(key)) {
+        // A hidden publish call cannot be ruled out after the feed gap; the
+        // recovery decision still uses only the signal it actually observed.
+        turn.publication?.observeIncompleteObservation();
         turn.completion?.onFeedInterrupted(nativeRuntimeId);
+      }
     },
 
     onRuntimeRestart(info: KiloRestartInfo & { key: string }): void {

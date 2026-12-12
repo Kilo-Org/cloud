@@ -4,30 +4,91 @@ import {
   type GitHubIdentityPrecondition,
 } from '@kilocode/db/github-identity';
 
+import { resourceOriginOf } from '@kilocode/uts-contracts';
 import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
-import { generateBoundedInternalServiceToken, TOKEN_EXPIRY } from '@kilocode/web-shared/lib/tokens';
-import { GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import {
+  existingBrowserSessionSetup,
+  mintFromRequestSession,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { gitTokenServiceAuth } from '../git-token-service-auth';
+
+export type DisconnectBrowserSession = {
+  headersList?: Headers;
+  scopedUtsBrowserSession?: boolean;
+  webSessionId?: string;
+  utsBrowserSession?: RequestSessionMintSession;
+};
+
+const scope = 'git-token-service:github-user-authorizations.disconnect';
+
+async function mintDisconnectBearer(
+  userId: string,
+  session: DisconnectBrowserSession,
+  base: URL
+): Promise<string> {
+  const { webSessionId, utsBrowserSession } = session;
+  const setup = existingBrowserSessionSetup();
+  if (
+    !setup ||
+    base.origin !== resourceOriginOf(setup.environment, 'git-token-service') ||
+    base.username ||
+    base.password ||
+    base.pathname !== '/' ||
+    base.search ||
+    base.hash ||
+    webSessionId === undefined ||
+    utsBrowserSession === undefined ||
+    session.headersList?.has('authorization')
+  )
+    throw new Error('GitHub disconnect browser authority unavailable');
+
+  const mint = await mintFromRequestSession({
+    session: utsBrowserSession,
+    userId,
+    webSessionId,
+    target: { scope },
+    setup,
+  });
+  if (mint.kind !== 'issued') throw new Error('GitHub disconnect token unavailable');
+  const { iat, exp } = mint.claims;
+  if (iat > Math.floor(Date.now() / 1000) + 30 || exp - iat > 300) {
+    throw new Error('GitHub disconnect token unavailable');
+  }
+  return mint.token;
+}
 
 export async function disconnectStoredGitHubUserAuthorization(
   kiloUserId: string,
-  expected: GitHubIdentityPrecondition
+  expected: GitHubIdentityPrecondition,
+  session?: DisconnectBrowserSession
 ): Promise<void> {
   if (!GIT_TOKEN_SERVICE_API_URL) {
     throw new Error('Git token service disconnect is not configured');
   }
 
-  const token = generateBoundedInternalServiceToken(kiloUserId, {
-    audience: GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
-    expiresIn: TOKEN_EXPIRY.fiveMinutes,
-  });
+  const path = '/internal/github-user-authorizations/disconnect';
+  const body = JSON.stringify(expected);
   let response: Response;
   try {
+    const useUts = session?.scopedUtsBrowserSession === true;
+    const bearer = useUts
+      ? await mintDisconnectBearer(kiloUserId, session, new URL(GIT_TOKEN_SERVICE_API_URL))
+      : undefined;
+    const { headers, redirect } = await gitTokenServiceAuth(
+      path,
+      kiloUserId,
+      undefined,
+      body,
+      bearer
+    );
     response = await fetch(
-      `${GIT_TOKEN_SERVICE_API_URL}/internal/github-user-authorizations/disconnect`,
+      useUts ? new URL(path, GIT_TOKEN_SERVICE_API_URL) : `${GIT_TOKEN_SERVICE_API_URL}${path}`,
       {
         method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify(expected),
+        headers: { ...headers, 'Content-Type': 'application/json' },
+        body,
+        ...(redirect === undefined ? {} : { redirect }),
         signal: AbortSignal.timeout(30_000),
       }
     );

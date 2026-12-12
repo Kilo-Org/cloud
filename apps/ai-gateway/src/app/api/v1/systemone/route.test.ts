@@ -8,5 +8,5 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/typesafe/handler', () => ({
 
 it('exposes the System One handler with the gateway duration limit', () => {
   expect(POST).toBe(handleSystemOneRequest);
-  expect(maxDuration).toBe(800);
+  expect(maxDuration).toBe(1800);
 });

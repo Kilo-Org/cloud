@@ -16,14 +16,14 @@ function parseDeviceAuthViewerToken(
   return { code: payload.code, userId: payload.userId };
 }
 
-export function createDeviceAuthViewerToken(code: string, userId: string): string {
-  return createSignedToken({ code, userId });
+export async function createDeviceAuthViewerToken(code: string, userId: string): Promise<string> {
+  return await createSignedToken({ code, userId });
 }
 
-export function verifyDeviceAuthViewerToken(
+export async function verifyDeviceAuthViewerToken(
   token: string | null
-): VerifiedDeviceAuthViewerToken | null {
-  return verifySignedToken(token, {
+): Promise<VerifiedDeviceAuthViewerToken | null> {
+  return await verifySignedToken(token, {
     ttlSeconds: VIEWER_TOKEN_TTL_SECONDS,
     parse: parseDeviceAuthViewerToken,
   });

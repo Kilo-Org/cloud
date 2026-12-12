@@ -59,7 +59,6 @@ describe('CustomLlmCredentialsSchema and CustomLlmDefinitionSchema', () => {
     expect(
       CustomLlmCredentialsSchema.safeParse({
         type: 'secure_proxy',
-        proxy_secret: 'proxy-secret',
         config: {
           url: 'https://llm.example.com/v1',
           extra_headers: { Authorization: 'Bearer partner-token' },
@@ -72,7 +71,6 @@ describe('CustomLlmCredentialsSchema and CustomLlmDefinitionSchema', () => {
     expect(
       CustomLlmCredentialsSchema.safeParse({
         type: 'secure_proxy',
-        proxy_secret: 'proxy-secret',
         config: { url: 'http://llm.example.com/v1' },
       }).success
     ).toBe(false);

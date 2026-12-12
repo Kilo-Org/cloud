@@ -1,13 +1,19 @@
 import { isLatestAliasId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { resolveOpenRouterModelAlias } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 
-// Snowflake projection for the model a leaderboard row is attributed to.
+// SQL projection for the model a leaderboard row is attributed to.
 // OpenRouter router ids (openrouter/auto, ...) are attributed to the model that
 // served the request; everything else to the model the client requested.
 export const LEADERBOARD_MODEL_SQL = `case
         when mu.requested_model like 'openrouter/%' then coalesce(mu.model, mu.requested_model)
         else coalesce(mu.requested_model, mu.model)
       end`;
+
+// SQL predicate for rows the leaderboards may show: private custom LLMs and models requested
+// from an organization's BYOK private provider are left out. A private provider in catalog
+// mode serves a public catalog id, so those rows stay.
+export const LEADERBOARD_PUBLIC_MODEL_SQL = `mu.provider != 'custom'
+        and coalesce(mu.requested_model, mu.model, '') !~ '^private-[a-z0-9]{10}/'`;
 
 // The served model for latest alias rows, used when the gateway cannot resolve the alias.
 export const LEADERBOARD_SERVED_MODEL_SQL = `case when mu.requested_model like '~%' then mu.model end`;

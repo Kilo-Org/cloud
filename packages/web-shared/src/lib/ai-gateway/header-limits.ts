@@ -20,7 +20,7 @@ export function limitHeaderValue(value: string | null): string | null {
 }
 
 /**
- * A header-derived usage metadata value, bounded before it reaches a lookup table.
+ * A header- or upstream-derived usage metadata value, bounded before it reaches a lookup table.
  * A value over the maximum is stored as {@link OVERSIZED_METADATA_VALUE}.
  */
 export function boundedMetadataValue(value: string | null): string | null {

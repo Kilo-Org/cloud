@@ -6,6 +6,13 @@ jest.mock('@sentry/nextjs', () => ({
   captureMessage: jest.fn(),
 }));
 
+const mockLogExceptInTest = jest.fn();
+
+jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/utils.server'),
+  logExceptInTest: (...args: unknown[]) => mockLogExceptInTest(...args),
+}));
+
 const mockVerifyGitHubWebhookSignature = jest.fn(
   (_payload: string, _signature: string, _appType: string): 'valid' | 'invalid' | 'unconfigured' =>
     'valid'
@@ -34,6 +41,8 @@ const mockReleaseSharedGitHubInstallationDelivery = jest.fn();
 const mockMaterializeGitHubInstallationIdentity = jest.fn();
 const mockObserveWatchPrWebhook = jest.fn();
 const mockObservePrWebhook = jest.fn();
+const mockResolveReviewRoutingIntegration = jest.fn();
+const mockGetHealthyOrganizationIntegrationForInstallation = jest.fn();
 
 jest.mock('@/lib/cloud-agent/watch-pr-webhook', () => ({
   observeWatchPrWebhook: (input: unknown) => mockObserveWatchPrWebhook(input),
@@ -60,10 +69,20 @@ jest.mock('@/lib/integrations/db/platform-integrations', () => ({
   ) => mockFindConnectedIntegrationByInstallationId(platform, installationId, githubAppType),
   getIntegrationForOrganization: (organizationId: string, platform: string) =>
     mockGetIntegrationForOrganization(organizationId, platform),
+  getHealthyOrganizationIntegrationForInstallation: (
+    organizationId: string,
+    githubInstallationId: string
+  ) => mockGetHealthyOrganizationIntegrationForInstallation(organizationId, githubInstallationId),
+}));
+
+jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
+  resolveReviewRoutingIntegration: (integration: unknown, repositoryId: number) =>
+    mockResolveReviewRoutingIntegration(integration, repositoryId),
 }));
 
 jest.mock('@/lib/integrations/db/webhook-events', () => ({
   logWebhookEvent: (data: unknown) => mockLogWebhookEvent(data),
+  releaseWebhookEvent: jest.fn(),
   updateWebhookEvent: (eventId: string, updates: unknown) =>
     mockUpdateWebhookEvent(eventId, updates),
 }));
@@ -82,9 +101,17 @@ jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
   assertGitHubInstallationRuntimeAuthorized: (
     installationId: string,
     appType: string,
-    expectedIntegrationId?: string
+    expectedIntegrationId?: string,
+    purpose?: string,
+    repositoryId?: number
   ) =>
-    mockAssertGitHubInstallationRuntimeAuthorized(installationId, appType, expectedIntegrationId),
+    mockAssertGitHubInstallationRuntimeAuthorized(
+      installationId,
+      appType,
+      expectedIntegrationId,
+      purpose,
+      repositoryId
+    ),
 }));
 
 jest.mock('@/lib/integrations/platforms/github/webhook-handlers', () => ({
@@ -294,6 +321,7 @@ describe('handleGitHubWebhook', () => {
     mockHandleInstallationRepositories.mockResolvedValue(
       Response.json({ message: 'Repositories updated' })
     );
+    mockResolveReviewRoutingIntegration.mockResolvedValue({ status: 'workflow' });
   });
 
   it('awaits watch projection before secondary installation suppression and legacy deduplication', async () => {
@@ -516,7 +544,9 @@ describe('handleGitHubWebhook', () => {
     expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledWith(
       '98765',
       'standard',
-      'pi_github'
+      'pi_github',
+      'workflow',
+      undefined
     );
   });
 
@@ -641,6 +671,59 @@ describe('handleGitHubWebhook', () => {
 
     expect(response.status).toBe(200);
     expect(mockFindIntegrationByInstallationId).toHaveBeenCalledWith('github', '98765', 'lite');
+  });
+
+  it('routes an assigned repository review to the sub-organization once', async () => {
+    const workflow = { ...integration, github_installation_id: 'canonical-installation' };
+    const child = {
+      ...integration,
+      id: 'pi_child',
+      owned_by_organization_id: 'org_child',
+      github_installation_id: 'canonical-installation',
+      github_connection_role: 'agent_only',
+    };
+    mockFindIntegrationByInstallationId.mockResolvedValue(workflow);
+    mockGetIntegrationForOrganization.mockResolvedValue(workflow);
+    mockResolveReviewRoutingIntegration.mockResolvedValue({
+      status: 'assigned',
+      integration: child,
+    });
+    mockAssertGitHubInstallationRuntimeAuthorized.mockResolvedValue(undefined);
+
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request', pullRequestPayload()),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockResolveReviewRoutingIntegration).toHaveBeenCalledWith(workflow, 123);
+    expect(mockAssertGitHubInstallationRuntimeAuthorized).toHaveBeenCalledWith(
+      '98765',
+      'standard',
+      'pi_child',
+      'code_review',
+      123
+    );
+    expect(mockHandlePullRequest).toHaveBeenCalledTimes(1);
+    expect(mockHandlePullRequest).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'opened' }),
+      child
+    );
+  });
+
+  it('skips an assigned repository review when the assigned organization has no connection', async () => {
+    const workflow = { ...integration, github_installation_id: 'canonical-installation' };
+    mockFindIntegrationByInstallationId.mockResolvedValue(workflow);
+    mockGetIntegrationForOrganization.mockResolvedValue(workflow);
+    mockResolveReviewRoutingIntegration.mockResolvedValue({ status: 'unavailable' });
+
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request', pullRequestPayload()),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    expect(mockHandlePullRequest).not.toHaveBeenCalled();
   });
 
   it('keeps pull_request webhooks on the code review path', async () => {
@@ -891,6 +974,55 @@ describe('handleGitHubWebhook', () => {
         handlers_triggered: ['review_memory_feedback'],
       })
     );
+  });
+
+  it('logs a review memory GitHub IP allow-list denial without reporting it as an error', async () => {
+    const denial = Object.assign(
+      new Error(
+        'Although you appear to have the correct authorization credentials, the `acme` organization has an IP allow list enabled, and 192.0.2.1 is not permitted.'
+      ),
+      { status: 403 }
+    );
+    mockHandleGitHubReviewCommentReply.mockRejectedValueOnce(denial);
+
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request_review_comment', reviewCommentPayload()),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    await waitForAfterTask();
+    expect(captureException).not.toHaveBeenCalled();
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      [
+        '{"event":"github.review_memory_feedback_ip_allow_list_denied","reason":"github_ip_allow_list"}',
+      ],
+    ]);
+    expect(mockUpdateWebhookEvent).toHaveBeenCalledWith(
+      STORED_WEBHOOK_EVENT,
+      expect.objectContaining({ handlers_triggered: [] })
+    );
+  });
+
+  it('still reports other review memory failures as errors', async () => {
+    const failure = Object.assign(new Error('Resource not accessible by integration'), {
+      status: 403,
+    });
+    mockHandleGitHubReviewCommentReply.mockRejectedValueOnce(failure);
+
+    const response = await handleGitHubWebhook(
+      signedGitHubRequest('pull_request_review_comment', reviewCommentPayload()),
+      'standard'
+    );
+
+    expect(response.status).toBe(200);
+    await waitForAfterTask();
+    expect(captureException).toHaveBeenCalledWith(failure, {
+      tags: { source: 'github_webhook_review_memory_feedback' },
+    });
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      ['Error handling review memory feedback:', failure],
+    ]);
   });
 
   it('acknowledges issue_comment events without invoking legacy handlers', async () => {

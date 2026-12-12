@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { detectLanIp, isUsableDevHost, isUsableIpv4 } from './lan-ip';
@@ -109,7 +108,7 @@ function writeMobileEnv(repoRoot: string, host: string): void {
 function writeRootEnv(repoRoot: string, host: string): void {
   const envPath = path.join(repoRoot, ROOT_ENV_REL_PATH);
   if (!fs.existsSync(envPath)) {
-    throw new Error(`Missing ${ROOT_ENV_REL_PATH}. Run: vercel env pull .env.local`);
+    throw new Error(`Missing ${ROOT_ENV_REL_PATH}. Set the needed values by hand.`);
   }
 
   const appUrl = serviceUrl(host, 'nextjs', 'http');
@@ -121,36 +120,10 @@ function writeRootEnv(repoRoot: string, host: string): void {
   fs.writeFileSync(envPath, upsertRootEnv(content, values), 'utf-8');
 }
 
-function getWorktreePaths(repoRoot: string): string[] {
-  const output = execFileSync('git', ['worktree', 'list', '--porcelain'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
-  return output
-    .split('\n')
-    .filter(line => line.startsWith('worktree '))
-    .map(line => line.slice('worktree '.length));
-}
-
-function ensureRootEnv(repoRoot: string, worktreePaths?: string[]): void {
-  const envPath = path.join(repoRoot, ROOT_ENV_REL_PATH);
-  if (fs.existsSync(envPath)) return;
-
-  const primaryWorktree = (worktreePaths ?? getWorktreePaths(repoRoot))[0];
-  const sourcePath = primaryWorktree && path.join(primaryWorktree, ROOT_ENV_REL_PATH);
-  if (
-    sourcePath &&
-    path.resolve(primaryWorktree) !== path.resolve(repoRoot) &&
-    fs.existsSync(sourcePath)
-  ) {
-    fs.copyFileSync(sourcePath, envPath);
-    console.log(`Copied ${ROOT_ENV_REL_PATH} from primary worktree`);
-    return;
+function ensureRootEnv(repoRoot: string): void {
+  if (!fs.existsSync(path.join(repoRoot, ROOT_ENV_REL_PATH))) {
+    throw new Error(`Missing ${ROOT_ENV_REL_PATH} in this worktree. Run pnpm dev:setup-env.`);
   }
-
-  throw new Error(
-    `Missing ${ROOT_ENV_REL_PATH} in this worktree and the primary worktree. Run pnpm dev:worktree:prepare.`
-  );
 }
 
 function prepareMobileEnvironment(repoRoot: string, host: string): PreparedMobileEnvironment {

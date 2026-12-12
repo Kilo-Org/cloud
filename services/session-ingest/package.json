@@ -2,7 +2,7 @@
   "name": "cloudflare-session-ingest",
   "type": "module",
   "scripts": {
-    "dev": "wrangler dev",
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "deploy": "wrangler deploy --minify",
     "cf-typegen": "wrangler types --include-runtime=false --env-interface CloudflareBindings",
     "test": "vitest run",
@@ -15,11 +15,17 @@
   },
   "dependencies": {
     "@kilocode/app-shared": "workspace:*",
+    "@kilocode/cloud-agent-sdk": "workspace:*",
     "@kilocode/db": "workspace:*",
     "@kilocode/encryption": "workspace:*",
     "@kilocode/notifications": "workspace:*",
+    "@kilocode/secrets-client": "workspace:*",
     "@kilocode/session-ingest-contracts": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
+    "@kilocode/verify": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "@streamparser/json": "0.0.22",
     "drizzle-orm": "catalog:",
     "hono": "catalog:",
@@ -27,13 +33,13 @@
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "catalog:",
+    "@cloudflare/vitest-plugin": "catalog:",
     "@cloudflare/workers-types": "catalog:",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
     "drizzle-kit": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
+    "vitest": "catalog:vitest5",
     "wrangler": "catalog:"
   }
 }

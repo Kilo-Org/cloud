@@ -1,7 +1,7 @@
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getKiloPassStateForUser } from '@kilocode/web-shared/lib/kilo-pass/state';
 import { isStripeSubscriptionEnded } from '@kilocode/web-shared/lib/kilo-pass/stripe-subscription-status';
-import { client as stripe } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import type { CheckoutSessionLike } from '@kilocode/web-shared/lib/service-fees/checkout';
 import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
@@ -56,6 +56,7 @@ export async function createOrReuseKiloPassCheckoutSession(
       });
     }
 
+    const stripe = await getStripeClient();
     const isUserKiloPassSession = (session: Stripe.Checkout.Session) =>
       session.metadata?.type === 'kilo-pass' && session.metadata.kiloUserId === params.userId;
     const matchesRequestedProduct = (session: Stripe.Checkout.Session) =>

@@ -24,9 +24,11 @@ describe('gitOperationError provenance', () => {
     expect(real.subtype).toBe('git_rate_limited');
     expect(textual.subtype).toBe('git_rate_limited');
 
-    expect(real.gitFailure).toBe('matcher=git_rate_limited http=429 operation=clone route=managed');
+    expect(real.gitFailure).toBe(
+      'matcher=git_rate_limited http=429 operation=clone route=managed termination=nonzero_exit'
+    );
     expect(textual.gitFailure).toBe(
-      'matcher=git_rate_limited http=none operation=clone route=managed'
+      'matcher=git_rate_limited http=none operation=clone route=managed termination=nonzero_exit'
     );
   });
 
@@ -44,7 +46,7 @@ describe('gitOperationError provenance', () => {
 
     expect(error.subtype).toBe('git_network_failed');
     expect(error.gitFailure).toBe(
-      'matcher=git_network_failed http=none operation=clone route=managed'
+      'matcher=git_network_failed http=none operation=clone route=managed termination=nonzero_exit'
     );
   });
 
@@ -52,7 +54,97 @@ describe('gitOperationError provenance', () => {
     const error = gitOperationError(gitResult(UNMATCHED), 'clone', undefined, 'direct');
 
     expect(error.subtype).toBe('workspace_setup_unknown');
-    expect(error.gitFailure).toBe('matcher=unmatched http=none operation=clone route=direct');
+    expect(error.gitFailure).toBe(
+      'matcher=unmatched http=none operation=clone route=direct termination=nonzero_exit'
+    );
+    expect(error.gitFailureEvidence).toEqual({
+      matcher: 'unmatched',
+      operation: 'clone',
+      route: 'direct',
+      termination: 'nonzero_exit',
+    });
+  });
+
+  it('reports the remote HTTP status of an unmatched 4xx refusal', () => {
+    const error = gitOperationError(
+      gitResult(
+        "fatal: unable to access 'https://github.com/acme/private-repo.git/': The requested URL returned error: 404"
+      ),
+      'clone',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('workspace_setup_unknown');
+    expect(error.gitFailure).toBe(
+      'matcher=unmatched http=404 operation=clone route=managed termination=nonzero_exit'
+    );
+    expect(error.gitFailureEvidence).toEqual({
+      matcher: 'unmatched',
+      operation: 'clone',
+      route: 'managed',
+      termination: 'nonzero_exit',
+      httpStatus: 404,
+    });
+  });
+
+  it.each([500, 502, 503, 504])(
+    'classifies a real remote HTTP %i refusal as a remote server error',
+    status => {
+      const error = gitOperationError(
+        gitResult(
+          `fatal: unable to access 'https://github.com/acme/private-repo.git/': The requested URL returned error: ${status}`
+        ),
+        'clone',
+        undefined,
+        'managed'
+      );
+
+      expect(error.subtype).toBe('git_remote_server_error');
+      expect(error.gitFailure).toBe(
+        `matcher=git_remote_server_error http=${status} operation=clone route=managed termination=nonzero_exit`
+      );
+      expect(error.gitFailureEvidence).toBeUndefined();
+    }
+  );
+
+  it('classifies a checkout refusal with a remote 5xx as a remote server error', () => {
+    const error = gitOperationError(
+      gitResult(
+        "fatal: unable to access 'https://github.com/acme/private-repo.git/': The requested URL returned error: 503"
+      ),
+      'checkout',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('git_remote_server_error');
+    expect(error.gitFailure).toBe(
+      'matcher=git_remote_server_error http=503 operation=checkout route=managed termination=nonzero_exit'
+    );
+  });
+
+  it('does not read a 5xx-like number from clone progress as a remote status', () => {
+    const error = gitOperationError(
+      gitResult(
+        'remote: Enumerating objects: 500, done.\n' +
+          'remote: Total 503 (delta 12), reused 100 (delta 30), pack-reused 0\n' +
+          'fatal: the remote end hung up unexpectedly'
+      ),
+      'clone',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('git_network_failed');
+    expect(error.gitFailureEvidence).toBeUndefined();
+  });
+
+  it('keeps the classifier evidence off a matched subtype', () => {
+    const error = gitOperationError(gitResult(REAL_429), 'clone', undefined, 'managed');
+
+    expect(error.subtype).toBe('git_rate_limited');
+    expect(error.gitFailureEvidence).toBeUndefined();
   });
 
   it('reports a git process timeout', () => {
@@ -64,7 +156,9 @@ describe('gitOperationError provenance', () => {
     );
 
     expect(error.subtype).toBe('git_clone_timeout');
-    expect(error.gitFailure).toBe('matcher=timeout http=none operation=clone route=direct');
+    expect(error.gitFailure).toBe(
+      'matcher=timeout http=none operation=clone route=direct termination=timeout'
+    );
   });
 
   it('reports the checkout conflict branch for a checkout operation', () => {
@@ -77,7 +171,7 @@ describe('gitOperationError provenance', () => {
 
     expect(error.subtype).toBe('git_checkout_conflict');
     expect(error.gitFailure).toBe(
-      'matcher=checkout_conflict http=none operation=checkout route=unknown'
+      'matcher=checkout_conflict http=none operation=checkout route=unknown termination=nonzero_exit'
     );
   });
 
@@ -85,6 +179,50 @@ describe('gitOperationError provenance', () => {
     const error = gitOperationError(gitResult(TEXTUAL_RATE_LIMIT), 'clone');
 
     expect(error.gitFailure).toContain('route=unknown');
+  });
+
+  it('classifies the exact smart-HTTP IP allow-list refusal before the generic 403', () => {
+    const error = gitOperationError(
+      gitResult(
+        'remote: The repository owner has an IP allow list enabled, and 203.0.113.7 is not permitted to access this repository.\n' +
+          "fatal: unable to access 'https://github.com/acme/private-repo.git/': The requested URL returned error: 403"
+      ),
+      'clone',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('git_ip_allow_list_blocked');
+    expect(error.gitFailure).toBe(
+      'matcher=git_ip_allow_list_blocked http=none operation=clone route=managed termination=nonzero_exit'
+    );
+  });
+
+  it('classifies the IP allow-list refusal when git prints no address', () => {
+    const error = gitOperationError(
+      gitResult(
+        'ERROR: The repository owner has an IP allow list enabled, and is not permitted to access this repository.\n' +
+          'fatal: Could not read from remote repository.'
+      ),
+      'clone',
+      undefined,
+      'direct'
+    );
+
+    expect(error.subtype).toBe('git_ip_allow_list_blocked');
+  });
+
+  it('does not classify a generic 403 as the IP allow-list refusal', () => {
+    const error = gitOperationError(
+      gitResult(
+        "fatal: unable to access 'https://github.com/acme/private-repo.git/': The requested URL returned error: 403"
+      ),
+      'clone',
+      undefined,
+      'managed'
+    );
+
+    expect(error.subtype).toBe('workspace_setup_unknown');
   });
 
   it('emits an allowlisted, bounded summary with no raw output, URL, path or token', () => {
@@ -100,7 +238,9 @@ describe('gitOperationError provenance', () => {
     );
 
     const summary = error.gitFailure ?? '';
-    expect(summary).toBe('matcher=git_rate_limited http=429 operation=clone route=managed');
+    expect(summary).toBe(
+      'matcher=git_rate_limited http=429 operation=clone route=managed termination=nonzero_exit'
+    );
     expect(summary).not.toContain(url);
     expect(summary).not.toContain('github.com');
     expect(summary).not.toContain('private-repo');
@@ -110,14 +250,38 @@ describe('gitOperationError provenance', () => {
     expect(error.detail).toContain('output:');
   });
 
+  it.each([
+    [{ exitCode: 124, terminationReason: 'timeout' as const }, 'timeout'],
+    [{ exitCode: 124, terminationReason: 'inactivity_timeout' as const }, 'inactivity_timeout'],
+    [{ exitCode: 124, terminationReason: 'hard_timeout' as const }, 'hard_timeout'],
+    [{ exitCode: 124, terminationReason: 'abort' as const }, 'abort'],
+    [{ exitCode: 128 }, 'nonzero_exit'],
+  ])('names the process termination class of a git failure: %#', (fields, expected) => {
+    const error = gitOperationError(
+      {
+        stdout: '',
+        stderr: 'fatal: unrelated classification output',
+        ...fields,
+      },
+      'checkout',
+      undefined,
+      'managed'
+    );
+
+    expect(error.gitFailure).toContain(` termination=${expected}`);
+    expect(error.gitFailure).not.toContain('unrelated classification output');
+  });
+
   it('bounds every allowlisted field combination', () => {
     const summary = formatGitFailureProvenance({
-      matcher: 'checkout_conflict',
+      matcher: 'git_authentication_failed',
       operation: 'checkout',
       route: 'unknown',
+      termination: 'inactivity_timeout',
       httpStatus: 429,
     });
 
+    expect(summary).toContain('termination=inactivity_timeout');
     expect(summary.length).toBeLessThanOrEqual(GIT_FAILURE_PROVENANCE_MAX_LENGTH);
   });
 });

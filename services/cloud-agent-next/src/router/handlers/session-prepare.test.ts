@@ -934,6 +934,61 @@ describe('prepareSession operation-ledger admission gate', () => {
     );
   });
 
+  it('adapts the GitLab merge request IID into grouped repository identity for a code review', () => {
+    const request = prepareInputToSessionCreateRequest(
+      PrepareSessionInput.parse({
+        prompt: 'Test prompt',
+        mode: 'code',
+        model: 'claude-3',
+        gitUrl: 'https://gitlab.example.com/acme/widgets.git',
+        platform: 'gitlab',
+        gitlabMergeRequestIid: 7,
+        upstreamBranch: 'main',
+        createdOnPlatform: 'code-review',
+      })
+    );
+
+    expect(request.repository).toEqual({
+      type: 'gitlab',
+      url: 'https://gitlab.example.com/acme/widgets.git',
+      mergeRequestIid: 7,
+      branch: 'main',
+    });
+  });
+
+  it.each([
+    [
+      'a generic git repository',
+      { gitUrl: 'https://git.example.com/acme/widgets.git', createdOnPlatform: 'code-review' },
+    ],
+    [
+      'a GitLab session without the code-review origin',
+      { gitUrl: 'https://gitlab.example.com/acme/widgets.git', platform: 'gitlab' },
+    ],
+    [
+      'a GitLab session with a composed origin',
+      {
+        gitUrl: 'https://gitlab.example.com/acme/widgets.git',
+        platform: 'gitlab',
+        createdOnPlatform: 'cloud-agent-web',
+      },
+    ],
+  ])('rejects the GitLab merge request IID for %s', (_label, overrides) => {
+    const result = PrepareSessionInput.safeParse({
+      prompt: 'Test prompt',
+      mode: 'code',
+      model: 'claude-3',
+      upstreamBranch: 'main',
+      gitlabMergeRequestIid: 7,
+      ...overrides,
+    });
+    expect(result.success).toBe(false);
+    if (!result.success)
+      expect(
+        result.error.issues.some(issue => issue.path.join('.') === 'gitlabMergeRequestIid')
+      ).toBe(true);
+  });
+
   it('preserves trusted mobile provenance on internally authenticated preparation', async () => {
     const caller = router.createCaller(createContext());
 

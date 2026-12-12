@@ -20,7 +20,6 @@ import {
   getModelInferenceUserByokProviders,
 } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type * as byokModule from '@kilocode/web-shared/lib/ai-gateway/byok';
-import { encryptApiKey } from '@kilocode/web-shared/lib/ai-gateway/byok/encryption';
 import { checkOpenAiChatGptByok } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import type * as chatGptRoutingModule from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/routing';
 import {
@@ -31,7 +30,6 @@ import type {
   GatewayRequest,
   OpenRouterProviderConfig,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { BYOK_ENCRYPTION_KEY } from '@kilocode/web-shared/lib/config.server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getProviderInput } from '@kilocode/web-shared/tests/helpers/get-provider-input.helper';
 import {
@@ -46,6 +44,7 @@ import {
   deleteCustomLlmForTest,
   insertCustomLlmForTest,
   partnerCustomLlmDefinition,
+  testCustomLlmCredentialsEnvelope,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
@@ -109,7 +108,7 @@ const pricing: CustomPricingTiers = [
 ];
 const apiKeyCredentials = JSON.stringify({ type: 'api_key', api_key: 'partner-upstream-key' });
 
-useFakeByokKms();
+const kms = useFakeByokKms();
 
 let user: User;
 
@@ -129,7 +128,7 @@ async function insertPartner(
       pricing,
       ...overrides,
     }),
-    credentials === null ? null : encryptApiKey(credentials, BYOK_ENCRYPTION_KEY)
+    credentials === null ? null : testCustomLlmCredentialsEnvelope(credentials)
   );
 }
 
@@ -296,7 +295,7 @@ describe('getProvider with a partner', () => {
       isFree: false,
       bypassAccessCheck: false,
     });
-    expect(kiloRoute.customLlmPricing).toBeUndefined();
+    expect(kiloRoute?.customLlmPricing).toBeUndefined();
     expect(decision.steps).toEqual([
       NO_CUSTOM_LLM,
       NO_DIRECT_BYOK_MODEL,
@@ -320,7 +319,7 @@ describe('getProvider with a partner', () => {
     const { result, decision } = await routeAndRecord();
 
     expect((await result.routes[0]()).provider.type).toBe('partner');
-    expect((await result.routes[1]()).provider.type).toBe('openrouter');
+    expect((await result.routes[1]())?.provider.type).toBe('openrouter');
     expect(decision.steps.at(-1)).toMatchObject({
       step: 'kilo',
       gateway: 'openrouter',
@@ -447,7 +446,7 @@ describe('getProvider skips the partner', () => {
     expect(hasRecentPartnerUpstreamError).toHaveBeenCalledWith({
       userId: user.id,
       partnerId: MODEL,
-      promptCacheKey: 'session-1',
+      sessionId: 'session-1',
     });
   });
 
@@ -460,7 +459,24 @@ describe('getProvider skips the partner', () => {
     expect(hasRecentPartnerUpstreamError).toHaveBeenCalledWith({
       userId: user.id,
       partnerId: MODEL,
-      promptCacheKey: 'task-1',
+      sessionId: 'task-1',
+    });
+  });
+
+  test('identifies a messages session by the task id', async () => {
+    await insertPartner({ api_kinds: ['chat_completions', 'messages'] });
+    jest.mocked(hasRecentPartnerUpstreamError).mockResolvedValue(true);
+    const request: GatewayRequest = {
+      kind: 'messages',
+      body: { model: MODEL, messages: [], max_tokens: 1 },
+    };
+
+    await expectKiloRouteOnly({ request, taskId: 'task-1' }, 'recent-upstream-error');
+
+    expect(hasRecentPartnerUpstreamError).toHaveBeenCalledWith({
+      userId: user.id,
+      partnerId: MODEL,
+      sessionId: 'task-1',
     });
   });
 
@@ -491,9 +507,9 @@ describe('getProvider skips the partner', () => {
     expect(rememberPartnerUpstreamError).toHaveBeenCalledWith({
       userId: user.id,
       partnerId: MODEL,
-      promptCacheKey: 'session-1',
+      sessionId: 'session-1',
     });
-    expect((await result.routes[1]()).onUpstreamFailure).toBeUndefined();
+    expect((await result.routes[1]())?.onUpstreamFailure).toBeUndefined();
   });
 
   test('for a request with a spend ceiling', async () => {
@@ -925,11 +941,23 @@ describe('getProvider skips the partner', () => {
 
   test('when the partner credentials cannot be decrypted', async () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
+    const wrongDataKey = Buffer.alloc(32, 9).toString('base64');
     await insertCustomLlmForTest(
       MODEL,
       partnerCustomLlmDefinition(PARTNER_PROVIDER, { base_url: PARTNER_URL, pricing }),
-      { iv: 'AAAAAAAAAAAAAAAA', data: 'AAAA', authTag: 'AAAAAAAAAAAAAAAAAAAAAA==' }
+      {
+        ...testCustomLlmCredentialsEnvelope(apiKeyCredentials),
+        encrypted_data: testByokEnvelope(apiKeyCredentials, wrongDataKey).encrypted_data,
+      }
     );
+
+    await expectKiloRouteOnly({}, 'invalid-credentials');
+  });
+
+  test('when the KMS service does not open the partner credentials', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    await insertPartner();
+    kms.fail('/decrypt');
 
     await expectKiloRouteOnly({}, 'invalid-credentials');
   });

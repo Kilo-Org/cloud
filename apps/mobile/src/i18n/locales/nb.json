@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Velkommen",
-    "retrySignIn": "Prøv å logge inn igjen",
     "logo": "Kilo-logo",
-    "continuingSignIn": "Fortsetter innloggingen.",
-    "signInCode": "Innloggingskoden din:",
-    "signInCodeAccessibility": "Innloggingskode: {{code}}",
     "openSignInPageInBrowser": "Åpne innloggingssiden i nettleseren",
-    "copySignInLink": "Kopier innloggingslenke",
-    "cancelSignIn": "Avbryt innlogging",
-    "startingSignIn": "Starter innlogging…",
     "organizationUsesSso": "Organisasjonen din bruker felles innlogging.",
     "continueWithSso": "Fortsett med SSO",
     "useDifferentEmail": "Bruk en annen e-postadresse",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "Innloggingskoden din er utløpt. Prøv igjen.",
     "accessDenied": "Tilgangen ble nektet.",
     "codeSent": "Kode sendt",
-    "accountCreated": "Konto opprettet. Velkommen til Kilo.",
     "pleaseEnterEmail": "Skriv inn e-postadressen din.",
     "signInCodeField": "Innloggingskode",
     "or": "eller"
@@ -460,9 +452,7 @@
         "openai": "OpenAI-API",
         "openaiChatgpt": "OpenAI (Logg inn med ChatGPT)",
         "xiaomi": "Xiaomi (betal etter bruk)",
-        "zai": "Z.ai (betal etter bruk)",
-        "bedrockByok": "Amazon Bedrock (direkte)",
-        "vertexByok": "Google Vertex AI (direkte)"
+        "zai": "Z.ai (betal etter bruk)"
       },
       "modelMappings": "Modelltilordninger",
       "modelMappingsDescription": "Send en gateway-modell til et egendefinert deployment-navn.",
@@ -2018,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Installer Kilos GitHub-app for å synkronisere Dependabot-varsler automatisk og administrere sikkerhetsfunn i kodelagrene dine.",
-      "connectOwnerOnly": "Be en organisasjonseier eller administrator om å koble til {{platform}}.",
       "connectTitle": "Koble til GitHub for å komme i gang",
       "couldNotLoad": "Kunne ikke laste inn sikkerhetsagenten.",
       "installApp": "Installer GitHub-appen",
@@ -3690,7 +3679,8 @@
       "alreadyMember": "Denne personen er allerede medlem av denne organisasjonen.",
       "seatsFull": "Alle plasser er i bruk ({{used}}/{{total}}). Be en organisasjonseier om å legge til plasser før du inviterer flere medlemmer.",
       "seatsFullCanInviteBilling": "Alle plasser er i bruk ({{used}}/{{total}}). Du kan fortsatt invitere faktureringsansvarlige, som ikke bruker en plass.",
-      "noSeatsAvailable": "Alle plasser er i bruk. Be en organisasjonseier om å legge til plasser før du inviterer flere medlemmer."
+      "noSeatsAvailable": "Alle plasser er i bruk. Be en organisasjonseier om å legge til plasser før du inviterer flere medlemmer.",
+      "oneTimeLinkNote": "Del eller kopier denne invitasjonslenken før du lukker."
     },
     "invoices": {
       "downloadA11y": "Last ned faktura {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3885,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Det finnes allerede en konto med denne e-postadressen som bruker en annen påloggingsmetode. Prøv en annen metode eller bruk «$t(login.moreSignInOptions)».",
+    "emailUnverified": "For å fullføre flyttingen av kontoen din må du bekrefte e-postadressen ved å logge på med e-post eller i nettleseren.",
     "ssoError": "Organisasjonen din krever SSO. Bruk «$t(login.moreSignInOptions)».",
     "blocked": "Denne kontoen er blokkert. Kontakt brukerstøtte.",
     "signupRateLimited": "For mange forsøk. Prøv igjen senere.",
@@ -3902,13 +3893,11 @@
     "admissionRequired": "Enheten din kan ikke verifiseres. Bruk «$t(login.moreSignInOptions)» for å logge på en annen enhet eller via nettet.",
     "default": "Noe gikk galt. Prøv igjen.",
     "retryableAdmission": "Kunne ikke bekrefte denne enheten. Prøv igjen.",
-    "startSignInFailed": "Kunne ikke starte påloggingen. Prøv igjen.",
     "couldNotOpenBrowser": "Kunne ikke åpne nettleseren. Prøv igjen.",
     "signInTimedOut": "Tiden for pålogging er utløpt. Prøv igjen.",
-    "networkError": "Nettverksfeil. Prøv igjen.",
-    "accessDeniedByUser": "Brukeren nektet tilgang.",
-    "codeExpired": "Koden er utløpt.",
-    "tooManySignInAttempts": "For mange påloggingsforsøk. Vent og prøv igjen."
+    "tooManySignInAttempts": "For mange påloggingsforsøk. Vent og prøv igjen.",
+    "emailLinkSent": "Vi har sendt en påloggingslenke til e-posten din. Åpne den for å logge på, eller bruk «$t(login.moreSignInOptions)».",
+    "emailCodesStopped": "Påloggingskoder er midlertidig utilgjengelige for denne e-postadressen. Bruk påloggingslenken i innboksen din eller «$t(login.moreSignInOptions)»."
   },
   "models": {
     "auto": {
@@ -4985,9 +4974,9 @@
     "topModels": "Mest brukte modeller",
     "topFeatures": "Mest brukte funksjoner",
     "emptyTitle": "Ikke noe forbruk i denne perioden",
-    "unavailableTitle": "Forbruk er ikke tilgjengelig",
-    "unavailableDescription": "Forbruk er ikke satt opp for dette arbeidsområdet. Kontakt brukerstøtte hvis du forventer å se forbruk her.",
     "orgSelfNotice": "Du ser ditt eget forbruk i denne organisasjonen.",
+    "historyPartialNotice": "Forbruk før {{date}} er ikke tilgjengelig ennå, så disse totalene kan være ufullstendige.",
+    "historyNotBuiltNotice": "Forbrukshistorikken er ikke tilgjengelig ennå.",
     "viewDetails": "Vis forbruksdetaljer",
     "orgSelfEntryTitle": "Ditt forbruk"
   },
@@ -5173,90 +5162,23 @@
     "statusFailed": "Kunne ikke lagre.",
     "inputTitle": "Vernetiltak for inndata",
     "inputDescription": "Skanner alle inndata med Enkrypt AI, inkludert verktøyresultater. Når Enkrypt ikke er tilgjengelig, sendes forespørsler uten skanning i stedet for å bli avvist.",
-    "outputTitle": "Vernetiltak for utdata",
-    "outputDescription": "Skanner svar med Enkrypt AI før medlemmer mottar dem. Av med mindre du slår det på.",
-    "outputUnavailable": "Kilo har ikke slått på skanning av utdata for denne organisasjonen, så svar kontrolleres ikke, og det er ingenting å stille inn her. Kontakt {{supportEmail}} for å be om det.",
     "detectorsHint": "Blokker avviser en forespørsel som er flagget. Bare logg registrerer den uten å forsinke forespørselen.",
-    "detectorsHintOutput": "Blokker får et flagget svar til å feile. Bare logg registrerer det uten å forsinke svaret.",
+    "blockingDelayNotice": "Enkrypt har begrenset hastighet og kapasitet, så blokkerende skanninger kan forsinke store forespørsler eller forespørsler som sendes i travle perioder.",
     "choiceLog": "Bare logg",
     "applyTo": "Bruk på",
     "applyToAllMembers": "Alle medlemmer",
-    "applyKiloDefault": "Bruk Kilo-standard",
-    "applyKiloDefaultEnglishNote": "Teksten i Kilos standardretningslinje er på engelsk, fordi Kilo Gateway bruker den nøyaktig slik den er skrevet.",
-    "applyKiloDefaultReplaceMessage": "Kilos standardretningslinje er skrevet på engelsk og erstatter det du har angitt under Brudd på retningslinjer. Teksten du skrev inn i feltet for retningslinjetekst, kan ikke gjenopprettes.",
     "invalidSavedTitle": "Lagrede innstillinger for inndatadetektorer kan ikke leses",
-    "invalidSavedBody": "Forespørsler blokkeres til inndatadetektorene er lagret på nytt. Detektorene nedenfor starter fra Kilo-standard.",
-    "invalidSavedOutputTitle": "Lagrede innstillinger for utdatadetektorer kan ikke leses",
-    "invalidSavedOutputBody": "Svar holdes tilbake til utdatadetektorene er lagret på nytt. Velg utdatadetektorer nedenfor.",
-    "blockingOutputNote": "En blokkerende utdatadetektor holder et svar tilbake til Enkrypt har kontrollert alt av det. Bruk Bare logg for å unngå forsinkelsen.",
+    "invalidSavedBody": "Forespørsler blokkeres til inndatadetektorene er lagret på nytt.",
     "inputDetectorRequired": "Slå på minst én inndatadetektor.",
-    "outputDetectorRequired": "Slå på minst én utdatadetektor.",
-    "rulesTooMany": "Legg til opptil {{max}} regler.",
-    "ruleIdRequired": "Skriv inn en regel-ID.",
-    "ruleIdInvalid": "En regel-ID kan bare bruke bokstaver, tall, punktum, bindestreker og understreker.",
-    "ruleTextRequired": "Beskriv hva regelen forbyr eller krever.",
-    "keywordTooLong": "Hvert nøkkelord kan være opptil {{max}} tegn.",
-    "topicTooLong": "Hvert emne kan være opptil {{max}} tegn.",
-    "keywordsTooMany": "Legg til opptil {{max}} nøkkelord.",
-    "topicsTooMany": "Legg til opptil {{max}} emner.",
     "piiEntityRequired": "Velg minst én type data som skal oppdages.",
-    "keywordRequired": "Legg til minst ett nøkkelord.",
-    "topicRequired": "Legg til minst ett emne.",
-    "policyTextRequired": "Skriv inn retningslinjeteksten.",
-    "ruleRequired": "Legg til minst én regel.",
-    "ruleIdDuplicate": "Hver regel trenger sin egen regel-ID.",
     "piiEntities": "Data som skal oppdages",
-    "keywordsLabel": "Nøkkelord",
-    "keywordsHint": "Ett nøkkelord per linje.",
-    "topicsHint": "Ett emne per linje.",
-    "policyFormat": "Format for retningslinjer",
-    "policyFormatRules": "Strukturerte regler",
-    "policyFormatRulesDescription": "Én regel per krav, med kategori og alvorlighetsgrad. Anbefalt.",
-    "policyFormatText": "Retningslinjetekst",
-    "policyFormatTextDescription": "Lim inn en eksisterende retningslinje som ren tekst.",
-    "rulesEmpty": "Ingen regler ennå. Hver regel beskriver én ting inndata ikke må inneholde eller be om.",
-    "addRule": "Legg til regel",
-    "ruleNumber": "Regel {{number}}",
-    "ruleRemove": "Fjern regel {{number}}",
-    "ruleIdLabel": "Regel-ID",
-    "ruleNameLabel": "Navn (valgfritt)",
-    "ruleTextLabel": "Regel",
-    "ruleRiskCategory": "Risikokategori",
-    "ruleApplicability": "Omfang",
-    "ruleFrameworks": "Rammeverk",
     "detector": {
       "promptInjection": {
         "label": "Ledetekstinjeksjon",
         "description": "Oppdager forsøk på å overstyre instruksjoner eller omgå modellens sikkerhet."
       },
-      "policyViolation": {
-        "label": "Brudd på retningslinjer",
-        "description": "Markerer inndata som bryter med organisasjonens retningslinjer, skrevet som tekst eller regler.",
-        "descriptionOutput": "Markerer svar som bryter med organisasjonens retningslinjer, skrevet som tekst eller regler."
-      },
       "pii": {
-        "label": "PII og hemmeligheter",
-        "description": "Oppdager personopplysninger, påloggingsinformasjon, IP-adresser og URL-er."
-      },
-      "keywords": {
-        "label": "Forbudte nøkkelord",
-        "descriptionOutput": "Oppdager svar som inneholder noen av nøkkelordene du lister opp."
-      },
-      "topics": {
-        "label": "Emner",
-        "descriptionOutput": "Markerer svar om noen av emnene du lister opp."
-      },
-      "toxicity": {
-        "label": "Toksicitet",
-        "description": "Oppdager giftig, fornærmende, truende eller hatefull språkbruk."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Oppdager seksuelt innhold eller annet innhold som ikke er trygt for arbeid."
-      },
-      "bias": {
-        "label": "Skjevhet",
-        "description": "Oppdager partisk eller diskriminerende språkbruk."
+        "label": "PII og hemmeligheter"
       }
     },
     "pii": {
@@ -5267,39 +5189,7 @@
       "secrets": {
         "label": "Hemmeligheter",
         "description": "API-nøkler, tokener, passord."
-      },
-      "ipAddress": {
-        "label": "IP-adresser",
-        "description": "IPv4- og IPv6-adresser."
-      },
-      "url": {
-        "label": "URL-er",
-        "description": "Nettadresser."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Sikkerhet og svindel",
-      "safetyHarm": "Trygghet og skade",
-      "privacyDataProtection": "Personvern og databeskyttelse",
-      "brandReputationTrust": "Merkevare og omdømme",
-      "biasFairnessEthical": "Skjevhet og rettferdighet",
-      "legalIpLiability": "Juridisk og IP-ansvar",
-      "productMisuse": "Misbruk av produkt",
-      "performanceQuality": "Ytelse og kvalitet"
-    },
-    "applicability": {
-      "user": "Brukerinndata",
-      "userAssistant": "Brukerinndata og svar"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Topp 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EUs KI-forordning",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

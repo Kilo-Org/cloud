@@ -1,7 +1,7 @@
 /**
  * The message the server puts on a BYOK write refused because the provider it
- * names is not open for the caller's account yet
- * (`apps/web/src/routers/byok-router.ts`, `rejectUnavailableExperimentalProvider`).
+ * names is not open for the caller's account yet. No provider is gated this way
+ * at the moment; installed mobile builds still recognize the refusal.
  *
  * The tRPC wire carries only the error code and message, so this string is the
  * one signal a client has for that specific refusal — `FORBIDDEN` alone also

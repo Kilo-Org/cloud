@@ -1,4 +1,5 @@
 import type { WorkerDb } from '@kilocode/db/client';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
 import {
   github_app_installations,
@@ -213,8 +214,13 @@ async function timedDismissalStage<T>(
 
 export async function processSecurityFindingDismissal(params: {
   db: WorkerDb;
-  gitTokenService: GitTokenService;
+  gitTokenService: DismissTokenService;
   message: SecurityDismissMessage;
+  /**
+   * Resolves the GitHub writeback route for an enrolled organization. Called only at the
+   * writeback, so a local-only or already-dismissed finding never needs egress configuration.
+   */
+  githubEgress?: () => GitHubEgressFetch | null;
 }): Promise<FindingDismissalResult> {
   const stageContext = {
     commandId: params.message.commandId,
@@ -247,6 +253,7 @@ export async function processSecurityFindingDismissal(params: {
         owned_by_organization_id: security_findings.owned_by_organization_id,
         owned_by_user_id: security_findings.owned_by_user_id,
         platform_integration_id: security_findings.platform_integration_id,
+        provider_repository_id: security_findings.provider_repository_id,
       })
       .from(security_findings)
       .where(eq(security_findings.id, params.message.findingId))
@@ -302,7 +309,22 @@ export async function processSecurityFindingDismissal(params: {
           id: platform_integrations.id,
           installationId: platform_integrations.platform_installation_id,
           githubAppType: platform_integrations.github_app_type,
-          hasRepositoryAccess: sql<boolean>`(
+          // A finding with an immutable repository ID matches the installation by that ID, so an
+          // ordinary rename keeps it dismissible; older rows without an ID match by name.
+          hasRepositoryAccess: finding.provider_repository_id
+            ? sql<boolean>`(
+            COALESCE(${github_app_installations.repository_access}, ${platform_integrations.repository_access}) = 'all'
+            OR (
+              COALESCE(${github_app_installations.repository_access}, ${platform_integrations.repository_access}) = 'selected'
+              AND EXISTS (
+                SELECT 1
+                FROM jsonb_array_elements(COALESCE(${github_app_installations.repositories}, ${platform_integrations.repositories}, '[]'::jsonb)) AS repository
+                WHERE jsonb_typeof(repository -> 'id') = 'number'
+                  AND repository ->> 'id' = ${finding.provider_repository_id}
+              )
+            )
+          )`
+            : sql<boolean>`(
             (
               COALESCE(${github_app_installations.repository_access}, ${platform_integrations.repository_access}) = 'all'
               AND lower(COALESCE(${github_app_installations.account_login}, ${platform_integrations.platform_account_login})) = lower(${target.repoOwner})
@@ -426,14 +448,25 @@ export async function processSecurityFindingDismissal(params: {
 
     const installationId = integration.installationId;
     const writeback = await timedDismissalStage('github_writeback', stageContext, async () => {
+      // A finding with an immutable repository ID is dismissed by that ID with a token restricted
+      // to it, never by its stored name, which may now belong to another repository. Older rows
+      // without an ID keep the name and the installation token.
+      const repositoryId = finding.provider_repository_id;
       let token: string;
       try {
         // Queued installation IDs and finding links can predate an App reinstall.
-        token = await params.gitTokenService.getToken(
-          installationId,
-          integration.githubAppType ?? 'standard',
-          integration.id
-        );
+        token = repositoryId
+          ? await params.gitTokenService.getRepositoryToken(
+              installationId,
+              integration.githubAppType ?? 'standard',
+              integration.id,
+              Number(repositoryId)
+            )
+          : await params.gitTokenService.getToken(
+              installationId,
+              integration.githubAppType ?? 'standard',
+              integration.id
+            );
       } catch (error) {
         if (error instanceof Error && error.name === 'GitHubInstallationAccessDeniedError') {
           return {
@@ -447,8 +480,12 @@ export async function processSecurityFindingDismissal(params: {
         }
         throw error;
       }
-      const response = await fetch(
-        `https://api.github.com/repos/${target.repoOwner}/${target.repoName}/dependabot/alerts/${target.alertNumber}`,
+      const alertPath = repositoryId
+        ? `repositories/${repositoryId}`
+        : `repos/${target.repoOwner}/${target.repoName}`;
+      const githubEgress = params.githubEgress?.() ?? null;
+      const response = await (githubEgress ?? fetch)(
+        `https://api.github.com/${alertPath}/dependabot/alerts/${target.alertNumber}`,
         {
           method: 'PATCH',
           headers: {

@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
 import { cli_sessions_v2, kilocode_users, platform_integrations } from '@kilocode/db/schema';
-import { signKiloToken } from '@kilocode/worker-utils';
 import { and, eq, inArray, isNull, or } from 'drizzle-orm';
 
 import { assertLocalSeedDatabase, getSeedDb } from '../lib/db';
@@ -37,7 +36,7 @@ import {
   UNSUPPORTED_SESSION_TITLE,
   type SessionIngestItem,
 } from '../lib/mobile-sheet-fixtures';
-import { seedTokenSigningParams } from '../lib/token-signing';
+import { localUtsAccessToken } from '../lib/local-user-token';
 
 export const usage = '<email> [options]';
 
@@ -215,13 +214,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   const email = parseArgs(args.filter(arg => arg !== '--child-performance'));
   const performanceFixtures = childPerformance ? buildChildPerformanceFixtures() : [];
 
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) {
-    throw new Error(
-      'NEXTAUTH_SECRET is not set for this worktree. Ensure local env is prepared (pnpm dev:worktree:prepare).'
-    );
-  }
-
   const normalizedEmail = normalizeSeedEmail(email);
   assertLocalSeedDatabase('app:mobile-sheet-fixtures');
   const db = getSeedDb();
@@ -229,8 +221,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     .select({
       userId: kilocode_users.id,
       email: kilocode_users.google_user_email,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-      isAdmin: kilocode_users.is_admin,
     })
     .from(kilocode_users)
     .where(
@@ -259,12 +249,13 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   const rootGitUrl = normalizedGitHubUrl(usedRepository);
   const unsupportedGitUrl = normalizedGitHubUrl('kilo-org/missing-e2e-repo');
 
-  const { token } = await signKiloToken({
-    userId: user.userId,
-    pepper: user.apiTokenPepper,
-    secret,
-    ...seedTokenSigningParams(TOKEN_EXPIRES_SECONDS),
-    extra: user.isAdmin ? { isAdmin: true } : undefined,
+  const { token } = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: 'session-ingest:sessions.write',
+  });
+  const { token: readToken } = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: 'session-ingest:sessions.read',
   });
 
   const serviceStatus = parseSessionIngestServiceStatus(readSessionIngestStatusJson());
@@ -355,10 +346,10 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     await ingestSession(sessionIngestUrl, fixture.sessionId, token, fixture.items);
   }
 
-  await pollForParts(sessionIngestUrl, ROOT_SESSION_ID, token);
-  await pollForParts(sessionIngestUrl, CHILD_SESSION_ID, token);
+  await pollForParts(sessionIngestUrl, ROOT_SESSION_ID, readToken);
+  await pollForParts(sessionIngestUrl, CHILD_SESSION_ID, readToken);
   for (const fixture of performanceFixtures) {
-    await pollForChildPerformanceFixture(sessionIngestUrl, token, fixture);
+    await pollForChildPerformanceFixture(sessionIngestUrl, readToken, fixture);
   }
 
   console.log('');

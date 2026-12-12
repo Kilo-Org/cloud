@@ -48,7 +48,7 @@ describe('Review Memory structured model output', () => {
       id: 'test-user-id',
       api_token_pepper: null,
     } as User;
-    const provider = createReviewMemoryGatewayProvider({
+    const provider = await createReviewMemoryGatewayProvider({
       owner: { type: 'user', id: actor.id },
       actor,
       userAgent: 'Review Memory structured output test',
@@ -133,7 +133,7 @@ describe('Review Memory structured model output', () => {
       id: 'test-user-id',
       api_token_pepper: null,
     } as User;
-    const provider = createReviewMemoryGatewayProvider({
+    const provider = await createReviewMemoryGatewayProvider({
       owner: { type: 'user', id: actor.id },
       actor,
       userAgent: 'Review Memory abort test',

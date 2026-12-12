@@ -15,31 +15,22 @@ import type {
 } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import { normalizeProviderIconUrl } from '@/components/organizations/providers-and-models/providerIconUrl';
 import type { ProviderPolicyFilter } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
-import type { OrganizationGroupPolicyEditorProps } from '@/components/organizations/groups/policies/types';
-import { PolicyEditorFooter } from '@/components/organizations/groups/policies/PolicyEditorFooter';
-import { Label } from '@/components/ui/label';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select';
+import { Button } from '@/components/ui/button';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { normalizeModelId } from '@kilocode/web-shared/lib/ai-gateway/model-utils';
 import { useTRPC } from '@/lib/trpc/utils';
 
-type Mode = OrganizationGroupModelAccessPolicy['data']['mode'];
-
 export function ModelAccessPolicyEditor({
   organizationId,
   policy,
-  isSaving,
   onSave,
   onCancel,
-  onDelete,
-  isDeleting,
-}: OrganizationGroupPolicyEditorProps<'model_access'>) {
+}: {
+  organizationId: string;
+  policy: OrganizationGroupModelAccessPolicy;
+  onSave: (policy: OrganizationGroupModelAccessPolicy) => void;
+  onCancel: () => void;
+}) {
   const trpc = useTRPC();
   const editorDataQuery = useQuery(
     trpc.organizations.groups.getPolicyEditorData.queryOptions({
@@ -59,7 +50,6 @@ export function ModelAccessPolicyEditor({
     );
     return [...modelsBySlug.values()];
   }, [providers]);
-  const [mode, setMode] = useState<Mode>(policy.data.mode);
   const [modelIds, setModelIds] = useState<string[]>(
     policy.data.mode === 'selected' ? policy.data.model_allow_list : []
   );
@@ -174,18 +164,14 @@ export function ModelAccessPolicyEditor({
   }, [providerRows, providers, selectedModels]);
 
   function save() {
-    onSave(
-      mode === 'selected'
-        ? {
-            type: 'model_access',
-            data: {
-              mode,
-              model_allow_list: sortUniqueStrings([...selectedModels]),
-              provider_allow_list: sortUniqueStrings([...selectedProviders]),
-            },
-          }
-        : { type: 'model_access', data: { mode } }
-    );
+    onSave({
+      type: 'model_access',
+      data: {
+        mode: 'selected',
+        model_allow_list: sortUniqueStrings([...selectedModels]),
+        provider_allow_list: sortUniqueStrings([...selectedProviders]),
+      },
+    });
   }
 
   if (editorDataQuery.isLoading) {
@@ -202,109 +188,93 @@ export function ModelAccessPolicyEditor({
   return (
     <div className="flex min-h-full flex-col">
       <div className="grid flex-1 content-start gap-4 p-5">
-        <div className="grid gap-1.5">
-          <Label htmlFor="model-access-mode">Access mode</Label>
-          <Select value={mode} onValueChange={value => setMode(value as Mode)}>
-            <SelectTrigger id="model-access-mode" className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent className="z-[70]">
-              <SelectItem value="all">All organization-approved models</SelectItem>
-              <SelectItem value="none">No model access</SelectItem>
-              <SelectItem value="selected">Specific models and providers</SelectItem>
-            </SelectContent>
-          </Select>
-        </div>
-
-        {mode === 'selected' && (
-          <Tabs defaultValue="models">
-            <TabsList>
-              <TabsTrigger value="models">Models</TabsTrigger>
-              <TabsTrigger value="providers">Providers</TabsTrigger>
-            </TabsList>
-            <TabsContent value="models" className="mt-4">
-              <ModelsTab
-                scope="group"
-                showDetails={false}
-                isLoading={false}
-                canEdit
-                search={modelSearch}
-                enabledOnly={selectedModelsOnly}
-                onSearchChange={setModelSearch}
-                onEnabledOnlyChange={setSelectedModelsOnly}
-                allowedModelIds={selectedModels}
-                enabledProviderSlugs={selectedProviders}
-                filteredModelRows={filteredModels}
-                onToggleModelAllowed={(modelId, selected) =>
-                  setModelIds(current =>
-                    selected
-                      ? sortUniqueStrings([...current, modelId])
-                      : current.filter(value => value !== modelId)
-                  )
-                }
-                onSetModelsAllowed={(modelIds, enabled) => {
-                  const affectedIds = new Set(modelIds);
-                  setModelIds(current =>
-                    enabled
-                      ? sortUniqueStrings([...current, ...affectedIds])
-                      : current.filter(value => !affectedIds.has(value))
-                  );
-                }}
-                onOpenModelDetails={() => undefined}
-              />
-            </TabsContent>
-            <TabsContent value="providers" className="mt-4">
-              <ProvidersTab
-                scope="group"
-                showDetails={false}
-                isLoading={false}
-                canEdit
-                search={providerSearch}
-                enabledOnly={selectedProvidersOnly}
-                providerTrainsFilter={trainsFilter}
-                providerRetainsPromptsFilter={retainsFilter}
-                providerLocationsFilter={locations}
-                providerLocationOptions={locationOptions}
-                filteredProviderRows={filteredProviders}
-                enabledProviderSlugs={selectedProviders}
-                enabledModelCountByProviderSlug={selectedModelCountByProvider}
-                onSearchChange={setProviderSearch}
-                onEnabledOnlyChange={setSelectedProvidersOnly}
-                onProviderTrainsFilterChange={setTrainsFilter}
-                onProviderRetainsPromptsFilterChange={setRetainsFilter}
-                onProviderLocationsFilterChange={setLocations}
-                onToggleProviderEnabled={(providerSlug, selected) =>
-                  setProviderSlugs(current =>
-                    selected
-                      ? sortUniqueStrings([...current, providerSlug])
-                      : current.filter(value => value !== providerSlug)
-                  )
-                }
-                onSetProvidersEnabled={(providerSlugs, enabled) => {
-                  const affectedSlugs = new Set(providerSlugs);
-                  setProviderSlugs(current =>
-                    enabled
-                      ? sortUniqueStrings([...current, ...affectedSlugs])
-                      : current.filter(value => !affectedSlugs.has(value))
-                  );
-                }}
-                onOpenProviderDetails={() => undefined}
-              />
-            </TabsContent>
-          </Tabs>
-        )}
+        <Tabs defaultValue="models">
+          <TabsList>
+            <TabsTrigger value="models">Models</TabsTrigger>
+            <TabsTrigger value="providers">Providers</TabsTrigger>
+          </TabsList>
+          <TabsContent value="models" className="mt-4">
+            <ModelsTab
+              scope="group"
+              newModelsDisabledByDefault={false}
+              showDetails={false}
+              isLoading={false}
+              canEdit
+              search={modelSearch}
+              enabledOnly={selectedModelsOnly}
+              onSearchChange={setModelSearch}
+              onEnabledOnlyChange={setSelectedModelsOnly}
+              allowedModelIds={selectedModels}
+              enabledProviderSlugs={selectedProviders}
+              filteredModelRows={filteredModels}
+              onToggleModelAllowed={(modelId, selected) =>
+                setModelIds(current =>
+                  selected
+                    ? sortUniqueStrings([...current, modelId])
+                    : current.filter(value => value !== modelId)
+                )
+              }
+              onSetModelsAllowed={(modelIds, enabled) => {
+                const affectedIds = new Set(modelIds);
+                setModelIds(current =>
+                  enabled
+                    ? sortUniqueStrings([...current, ...affectedIds])
+                    : current.filter(value => !affectedIds.has(value))
+                );
+              }}
+              onOpenModelDetails={() => undefined}
+            />
+          </TabsContent>
+          <TabsContent value="providers" className="mt-4">
+            <ProvidersTab
+              scope="group"
+              showDetails={false}
+              isLoading={false}
+              canEdit
+              search={providerSearch}
+              enabledOnly={selectedProvidersOnly}
+              providerTrainsFilter={trainsFilter}
+              providerRetainsPromptsFilter={retainsFilter}
+              providerLocationsFilter={locations}
+              providerLocationOptions={locationOptions}
+              filteredProviderRows={filteredProviders}
+              enabledProviderSlugs={selectedProviders}
+              enabledModelCountByProviderSlug={selectedModelCountByProvider}
+              onSearchChange={setProviderSearch}
+              onEnabledOnlyChange={setSelectedProvidersOnly}
+              onProviderTrainsFilterChange={setTrainsFilter}
+              onProviderRetainsPromptsFilterChange={setRetainsFilter}
+              onProviderLocationsFilterChange={setLocations}
+              onToggleProviderEnabled={(providerSlug, selected) =>
+                setProviderSlugs(current =>
+                  selected
+                    ? sortUniqueStrings([...current, providerSlug])
+                    : current.filter(value => value !== providerSlug)
+                )
+              }
+              onSetProvidersEnabled={(providerSlugs, enabled) => {
+                const affectedSlugs = new Set(providerSlugs);
+                setProviderSlugs(current =>
+                  enabled
+                    ? sortUniqueStrings([...current, ...affectedSlugs])
+                    : current.filter(value => !affectedSlugs.has(value))
+                );
+              }}
+              onOpenProviderDetails={() => undefined}
+            />
+          </TabsContent>
+        </Tabs>
         <p className="type-label text-muted-foreground">
           Direct BYOK models with a provider prefix remain available organization-wide. Keys that
           use Kilo catalog model IDs follow this policy.
         </p>
       </div>
-      <PolicyEditorFooter
-        isSaving={isSaving}
-        onSave={save}
-        onCancel={onCancel}
-        onDelete={onDelete}
-        isDeleting={isDeleting}
-      />
+      <div className="sticky bottom-0 flex items-center justify-end gap-2 border-t bg-surface-raised px-5 py-3">
+        <Button variant="outline" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button onClick={save}>Apply</Button>
+      </div>
     </div>
   );
 }

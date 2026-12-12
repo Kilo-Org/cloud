@@ -1,4 +1,3 @@
-import type { NextRequest } from 'next/server';
 import { createHmac } from 'node:crypto';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { checkFirewallRateLimit } from '@/lib/auth/firewall-rate-limit';
@@ -7,7 +6,7 @@ import { validateMagicLinkSignupEmail } from '@/lib/schemas/email';
 import { isEmailSignupDisabled } from '@/lib/auth/email-signup-switch';
 import { isBlockedTLD } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-config';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getLowerDomainFromEmail, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import type { AuthErrorType } from '@kilocode/web-shared/lib/auth/constants';
@@ -25,8 +24,8 @@ const SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID = 'sign-in-code-email-ip';
  * - `magic-link-email` counts sends per normalized address.
  * - `sign-in-code-email-ip` counts sends per caller address.
  */
-function getMagicLinkEmailRateLimitKey(email: string): string {
-  const emailHash = createHmac('sha256', NEXTAUTH_SECRET)
+async function getMagicLinkEmailRateLimitKey(email: string): Promise<string> {
+  const emailHash = createHmac('sha256', await readNextAuthSecret())
     .update(normalizeEmail(email))
     .digest('base64url');
   return `magic-link-email:${emailHash}`;
@@ -40,11 +39,11 @@ function getMagicLinkEmailRateLimitKey(email: string): string {
  * the checks, leaving the remaining allowances unspent.
  * Runs before the eligibility rules: these refusals cost nothing downstream.
  */
-async function isSendBudgetRefused(email: string, request: NextRequest): Promise<boolean> {
+async function isSendBudgetRefused(email: string, request: Request): Promise<boolean> {
   const checks = [
     {
       id: MAGIC_LINK_EMAIL_RATE_LIMIT_ID,
-      key: getMagicLinkEmailRateLimitKey(email),
+      key: await getMagicLinkEmailRateLimitKey(email),
     },
     {
       id: SIGN_IN_CODE_EMAIL_IP_RATE_LIMIT_ID,
@@ -169,7 +168,7 @@ export async function isNewAccountEligibleForMagicLink(email: string): Promise<b
  */
 export async function checkEmailSignInEligibility(
   email: string,
-  request: NextRequest
+  request: Request
 ): Promise<EmailSignInEligibility> {
   if (await isSendBudgetRefused(email, request)) {
     return {

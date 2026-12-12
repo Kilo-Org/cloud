@@ -21,13 +21,15 @@ type DiagnosticReason =
   | 'stored_authorization_revoked'
   | 'delegation_expired'
   | 'post_renewal_state_changed'
+  | 'destination_required'
   | 'renewal_revoked'
   | 'renewal_failed'
   | 'revocation_persisted'
   | 'recovery_denied'
   | 'workspace_unestablished'
   | 'workspace_deleted'
-  | 'workspace_mismatch';
+  | 'workspace_mismatch'
+  | 'sidebar_parent_missing';
 
 export function logRuntimeAuthorizationDiagnostic(
   sessionId: string | undefined,

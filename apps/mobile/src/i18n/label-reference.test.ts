@@ -23,6 +23,10 @@ const MESSAGE_KEYS: readonly { key: string; labels: readonly string[] }[] = [
   // The refusal on the code step names both controls beside the field: the
   // resend, and the other sign-in methods a silently refused address needs.
   { key: 'authErrors.invalidCode', labels: ['login.resendCode', 'login.moreSignInOptions'] },
+  // The link-only start and the codes-stopped refusal both send the person to the methods
+  // control beside the address field.
+  { key: 'authErrors.emailLinkSent', labels: ['login.moreSignInOptions'] },
+  { key: 'authErrors.emailCodesStopped', labels: ['login.moreSignInOptions'] },
 ];
 
 /** The category a language's own rules assign, the same rules i18next uses. */

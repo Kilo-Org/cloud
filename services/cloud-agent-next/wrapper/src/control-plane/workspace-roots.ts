@@ -2,6 +2,7 @@ import type {
   ControlPlaneRouteSpec,
   ControlPlaneSessionCredentialsPayload,
 } from '../../../src/shared/control-plane-protocol.js';
+import { credentialFreeGitUrl } from '../control/git-credentials.js';
 import { WrapperBootstrapError } from '../bootstrap-error.js';
 import type { WorkspaceInspection } from './workspace-stamp.js';
 
@@ -39,12 +40,29 @@ function hostOf(url: string): string | undefined {
  * the one the grant holds for another host. Without one a root clones with no
  * alias, as a launch repository with no grant does.
  */
-function aliasForHost(
-  host: string | undefined,
+export type PrepareCredentials = Pick<
+  ControlPlaneSessionCredentialsPayload,
+  'git' | 'gitCredentials'
+>;
+
+/**
+ * The control alias that serves a root: the root's own repository entry first,
+ * then the launch repository's token when the hosts match, then the entry for
+ * another host. The exact URL match is what gives two repositories on one host
+ * their own repository-scoped tokens.
+ */
+function aliasForRoot(
+  rootGit: NonNullable<ControlPlaneRouteSpec['git']>,
   spec: ControlPlaneRouteSpec,
-  credentials: ControlPlaneSessionCredentialsPayload | undefined
+  credentials: PrepareCredentials | undefined
 ): string | undefined {
+  const host = hostOf(rootGit.url);
   if (host === undefined) return undefined;
+  const url = credentialFreeGitUrl(rootGit.url);
+  const repository = credentials?.gitCredentials?.find(
+    entry => credentialFreeGitUrl(entry.url) === url
+  );
+  if (repository !== undefined) return repository.token;
   if (spec.git && hostOf(spec.git.url) === host) return spec.git.token ?? credentials?.git?.token;
   return credentials?.gitCredentials?.find(entry => hostOf(entry.url) === host)?.token;
 }
@@ -56,7 +74,7 @@ function aliasForHost(
  */
 export function prepareRoots(
   spec: ControlPlaneRouteSpec,
-  credentials: ControlPlaneSessionCredentialsPayload | undefined
+  credentials: PrepareCredentials | undefined
 ): PrepareRoot[] {
   // Each root has its own branch and base; the route's belong to the launch repository.
   const {
@@ -68,18 +86,26 @@ export function prepareRoots(
     ...route
   } = spec;
   if (roots === undefined) {
+    // A private repository prepared without `roots` still needs the offered
+    // credential: clone reads `spec.git.token`, so it must be applied here.
+    const single =
+      spec.git !== undefined &&
+      spec.git.token === undefined &&
+      credentials?.git?.token !== undefined
+        ? { ...spec, git: { ...spec.git, token: credentials.git.token } }
+        : spec;
     return [
       {
         directory: spec.directory,
         repoFullName: undefined,
         namesRepositoryInProgress: false,
-        spec,
+        spec: single,
       },
     ];
   }
   const namesRepositoryInProgress = roots.length > 1;
   return roots.map(root => {
-    const token = aliasForHost(hostOf(root.git.url), spec, credentials);
+    const token = aliasForRoot(root.git, spec, credentials);
     return {
       directory: root.directory,
       repoFullName: root.repoFullName,
@@ -191,7 +217,7 @@ export function rootProgressDetail(
 /**
  * The same failure with the repository named in its message, so the log line
  * that ends a preparation says which of several repositories it stopped on. The
- * wire frame keeps its closed step and subtype.
+ * wire frame keeps its closed step, subtype and bounded diagnostics.
  */
 export function nameRepository(root: PrepareRoot, error: unknown): unknown {
   if (!isEnvironmentRoot(root) || !(error instanceof Error)) return error;
@@ -203,6 +229,12 @@ export function nameRepository(root: PrepareRoot, error: unknown): unknown {
     message,
     ...(error.detail === undefined ? {} : { detail: error.detail }),
     ...(error.gitFailure === undefined ? {} : { gitFailure: error.gitFailure }),
+    ...(error.gitFailureEvidence === undefined
+      ? {}
+      : { gitFailureEvidence: error.gitFailureEvidence }),
+    ...(error.remoteBranchRefCount === undefined
+      ? {}
+      : { remoteBranchRefCount: error.remoteBranchRefCount }),
     retryable: error.retryable,
   });
 }

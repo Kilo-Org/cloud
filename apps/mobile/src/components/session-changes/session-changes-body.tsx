@@ -5,13 +5,13 @@
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { EmptyState } from '@/components/empty-state';
+import { EmptyState, StateAction } from '@/components/empty-state';
 import { PrDiffFileListLoading } from '@/components/pr-review/diff/pr-diff-file-list-loading';
 import { QueryError } from '@/components/query-error';
 import { SessionChangesFileList } from '@/components/session-changes/session-changes-file-list';
 import { SessionChangesFileView } from '@/components/session-changes/session-changes-file-view';
 import { SessionDiffFileList } from '@/components/session-changes/session-diff-file-list';
-import { FileDiff } from '@/components/ui/icons';
+import { FileDiff, UserRound } from '@/components/ui/icons';
 import { Text } from '@/components/ui/text';
 import { type PrReviewFile } from '@/lib/pr-review/diff/pr-review-file-types';
 import { useSideInsetStyle } from '@/lib/screen-insets';
@@ -30,8 +30,13 @@ type SessionChangesBodyProps = {
   readOnly: boolean;
   legacyFiles: PrReviewFile[] | null;
   legacyTooLarge: boolean;
+  legacyUnavailable: boolean;
   legacyPending: boolean;
   legacyFailed: boolean;
+  legacyReauthorizationRequired: boolean;
+  reauthorizing: boolean;
+  reauthorizeError: string | null;
+  onReauthorize: () => void | Promise<void>;
   onRetryLegacy: () => void;
   changesPending: boolean;
   changesFailed: boolean;
@@ -98,11 +103,34 @@ export function SessionChangesBody(props: Readonly<SessionChangesBodyProps>) {
     if (props.legacyPending) {
       return <PrDiffFileListLoading />;
     }
+    if (props.legacyReauthorizationRequired) {
+      return (
+        <EmptyState
+          icon={FileDiff}
+          title={t('login.sessionEnded')}
+          description={props.reauthorizeError ?? undefined}
+          action={
+            <StateAction
+              icon={UserRound}
+              label={t('modelChat.mcpOAuth.signIn')}
+              loading={props.reauthorizing}
+              disabled={props.reauthorizing}
+              onPress={() => {
+                void props.onReauthorize();
+              }}
+            />
+          }
+        />
+      );
+    }
     if (props.legacyFailed) {
       return <QueryError variant="server" onRetry={props.onRetryLegacy} />;
     }
     if (props.legacyTooLarge) {
       return <EmptyState icon={FileDiff} title={t('agentChat.sessionChanges.tooLarge')} />;
+    }
+    if (props.legacyUnavailable) {
+      return <EmptyState icon={FileDiff} title={t('agentChat.modelSelector.unavailable')} />;
     }
     if (props.legacyFiles !== null && props.legacyFiles.length > 0) {
       return (

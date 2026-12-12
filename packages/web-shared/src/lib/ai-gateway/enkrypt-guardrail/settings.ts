@@ -4,23 +4,16 @@ import {
   ENKRYPT_DETECTOR_IDS,
   EnkryptInputDetectorsSchema,
   EnkryptInputGuardrailSettingsSchema,
-  EnkryptOutputDetectorsSchema,
-  EnkryptOutputGuardrailSettingsSchema,
   type EnkryptDetectorId,
-  type EnkryptGuardrailDirection,
   type EnkryptInputDetectors,
-  type EnkryptOutputDetectors,
   type OrganizationSettings,
 } from '@kilocode/db/schema-types';
 import {
   blockingEnkryptDetectorIds,
-  blockingEnkryptOutputDetectorIds,
   buildEnkryptDetectRequestDetectors,
-  createKiloDefaultEnkryptInputDetectors,
+  createDefaultEnkryptInputDetectors,
   enabledEnkryptDetectorIds,
-  enabledEnkryptOutputDetectorIds,
   enforcedEnkryptInputDetectors,
-  enkryptOutputDetectorsAsInputDetectors,
   type EnkryptDetectRequestDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
@@ -39,35 +32,14 @@ export type EnkryptGuardrailConfig =
     }
   | { status: 'invalid' };
 
-type Stored<Detectors> =
+type StoredEnkryptDetectors =
   | { status: 'missing' }
   | { status: 'invalid' }
-  | { status: 'found'; detectors: Detectors };
-
-type StoredEnkryptDetectors = Stored<EnkryptInputDetectors>;
-
-type StoredEnkryptOutputDetectors = Stored<EnkryptOutputDetectors>;
+  | { status: 'found'; detectors: EnkryptInputDetectors };
 
 /** The dotted paths of a schema failure, for a log that never carries the invalid value. */
 function issuePaths(error: z.ZodError): string[] {
   return error.issues.map(issue => issue.path.join('.'));
-}
-
-function readStored<Detectors>(
-  schema: z.ZodType<Detectors>,
-  guardrail: EnkryptGuardrailDirection,
-  organizationId: string,
-  detectors: unknown
-): Stored<Detectors> {
-  if (detectors === undefined) return { status: 'missing' };
-  const parsed = schema.safeParse(detectors);
-  if (parsed.success) return { status: 'found', detectors: parsed.data };
-  warnExceptInTest('[enkrypt-guardrail] saved detectors are invalid', {
-    guardrail,
-    organization_id: organizationId,
-    issues: issuePaths(parsed.error),
-  });
-  return { status: 'invalid' };
 }
 
 /** The saved detectors of `settings.enkrypt.input_guardrail`, validated. */
@@ -75,58 +47,50 @@ export function readStoredEnkryptDetectors(
   organizationId: string,
   detectors: unknown
 ): StoredEnkryptDetectors {
-  return readStored(EnkryptInputDetectorsSchema, 'input', organizationId, detectors);
+  if (detectors === undefined) return { status: 'missing' };
+  const parsed = EnkryptInputDetectorsSchema.safeParse(detectors);
+  if (parsed.success) return { status: 'found', detectors: parsed.data };
+  warnExceptInTest('[enkrypt-guardrail] saved detectors are invalid', {
+    guardrail: 'input',
+    organization_id: organizationId,
+    issues: issuePaths(parsed.error),
+  });
+  return { status: 'invalid' };
 }
-
-/** The saved detectors of `settings.enkrypt.output_guardrail`, validated. */
-export function readStoredEnkryptOutputDetectors(
-  organizationId: string,
-  detectors: unknown
-): StoredEnkryptOutputDetectors {
-  return readStored(EnkryptOutputDetectorsSchema, 'output', organizationId, detectors);
-}
-
-const GUARDRAIL_SETTINGS_KEYS = {
-  input: 'input_guardrail',
-  output: 'output_guardrail',
-} as const satisfies Record<
-  EnkryptGuardrailDirection,
-  keyof NonNullable<OrganizationSettings['enkrypt']>
->;
 
 /**
- * The enabled settings of one direction's guardrail, or null when Kilo admins have not granted the
+ * The enabled settings of the input guardrail, or null when Kilo admins have not granted the
  * feature (`kilo_encrypt`), or the section is absent, invalid, or disabled. A section that does not
  * match its schema is logged and reported to error monitoring with its issue paths, so on-call can
  * repair the stored settings.
+ *
+ * The output guardrail (`settings.enkrypt.output_guardrail`), which scanned model responses, is no
+ * longer supported and never resolved, whatever is saved for it. Support may be re-added in the
+ * future.
  */
-function resolveGuardrailSettings(
+function resolveInputGuardrailSettings(
   organizationId: string,
-  direction: EnkryptGuardrailDirection,
-  settings: OrganizationSettings | undefined,
-  schema: z.ZodType<{ enabled: boolean; detectors?: unknown }>
+  settings: OrganizationSettings | undefined
 ): { detectors: unknown } | null {
   if (settings?.kilo_encrypt !== true) return null;
-  const section: unknown = settings.enkrypt?.[GUARDRAIL_SETTINGS_KEYS[direction]];
+  const section: unknown = settings.enkrypt?.input_guardrail;
   if (section === undefined) return null;
-  const parsed = schema.safeParse(section);
+  const parsed = EnkryptInputGuardrailSettingsSchema.safeParse(section);
   if (!parsed.success) {
     // The request keeps being served and the report tells on-call what to repair. Both halves are
     // the intended policy for this branch: reading organization settings must not take the
-    // organization's traffic down. The report is bounded per organization and direction so a
-    // request loop cannot flood the event quota.
+    // organization's traffic down. The report is bounded per organization so a request loop
+    // cannot flood the event quota.
     const issues = issuePaths(parsed.error);
     warnExceptInTest('[enkrypt-guardrail] invalid organization settings; guardrail disabled', {
-      guardrail: direction,
+      guardrail: 'input',
       organization_id: organizationId,
       issues,
     });
-    if (
-      claimReportWindow(`enkrypt-guardrail-settings:${organizationId}:${direction}`, Date.now())
-    ) {
+    if (claimReportWindow(`enkrypt-guardrail-settings:${organizationId}:input`, Date.now())) {
       captureMessage('[enkrypt-guardrail] invalid organization settings; guardrail disabled', {
         level: 'error',
-        tags: { source: 'enkrypt_guardrail_settings', guardrail: direction },
+        tags: { source: 'enkrypt_guardrail_settings', guardrail: 'input' },
         extra: { organization_id: organizationId, issues },
       });
     }
@@ -139,7 +103,7 @@ function resolveGuardrailSettings(
 /**
  * The organization's input guardrail, or null when Kilo admins have not granted the feature
  * (`kilo_encrypt`), or the guardrail is absent, disabled, invalid in settings, or selects no
- * detector. Organizations that never saved detectors get Kilo Default.
+ * detector. Organizations that never saved detectors get `createDefaultEnkryptInputDetectors`.
  * Only the configurable detectors run, as saved; see `enforcedEnkryptInputDetectors`. Every input
  * is checked, including tool results. It applies only to members of `enkryptInputGuardrailGroupId`,
  * when that is set.
@@ -148,17 +112,12 @@ export function resolveEnkryptInputGuardrail(
   organizationId: string,
   settings: OrganizationSettings | undefined
 ): EnkryptGuardrailConfig | null {
-  const resolved = resolveGuardrailSettings(
-    organizationId,
-    'input',
-    settings,
-    EnkryptInputGuardrailSettingsSchema
-  );
+  const resolved = resolveInputGuardrailSettings(organizationId, settings);
   if (resolved === null) return null;
   const stored = readStoredEnkryptDetectors(organizationId, resolved.detectors);
   if (stored.status === 'invalid') return { status: 'invalid' };
   const detectors = enforcedEnkryptInputDetectors(
-    stored.status === 'found' ? stored.detectors : createKiloDefaultEnkryptInputDetectors()
+    stored.status === 'found' ? stored.detectors : createDefaultEnkryptInputDetectors()
   );
   if (enabledEnkryptDetectorIds(detectors).length === 0) return null;
   return {
@@ -192,37 +151,6 @@ export function enkryptInputGuardrailAppliesTo(
   return groupId === null || memberGroupIds.includes(groupId);
 }
 
-/**
- * The organization's output guardrail, or null when Kilo admins have not granted the feature
- * (`kilo_encrypt`), or the guardrail is absent, disabled, invalid in settings, or selects no
- * detector. Unlike the input guardrail it has no default, so an organization that never saved
- * output detectors scans no response.
- */
-export function resolveEnkryptOutputGuardrail(
-  organizationId: string,
-  settings: OrganizationSettings | undefined
-): EnkryptGuardrailConfig | null {
-  const resolved = resolveGuardrailSettings(
-    organizationId,
-    'output',
-    settings,
-    EnkryptOutputGuardrailSettingsSchema
-  );
-  if (resolved === null) return null;
-
-  const stored = readStoredEnkryptOutputDetectors(organizationId, resolved.detectors);
-  if (stored.status === 'missing') return null;
-  if (stored.status === 'invalid') return { status: 'invalid' };
-  if (enabledEnkryptOutputDetectorIds(stored.detectors).length === 0) return null;
-  return {
-    status: 'ready',
-    detectors: buildEnkryptDetectRequestDetectors(
-      enkryptOutputDetectorsAsInputDetectors(stored.detectors)
-    ),
-    blockingDetectors: blockingEnkryptOutputDetectorIds(stored.detectors),
-  };
-}
-
 type EnkryptInputGuardrailSplit = {
   blocking: EnkryptGuardrailConfig | null;
   logOnly: EnkryptGuardrailConfig | null;
@@ -243,8 +171,8 @@ function selectDetectors(
 /**
  * Log-only detectors never gate a request, so they are scanned in their own Enkrypt call that the
  * request does not wait for. Enkrypt bills each enabled detector per call, so the extra call only
- * adds the per-call minimums of its detectors, which are small for most detectors but about 5
- * credits for a policy. An invalid configuration stays blocking, so it keeps failing closed.
+ * adds the per-call minimums of its detectors. An invalid configuration stays blocking, so it keeps
+ * failing closed.
  */
 export function splitEnkryptInputGuardrail(
   config: EnkryptGuardrailConfig

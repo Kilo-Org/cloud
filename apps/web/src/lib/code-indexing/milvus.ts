@@ -1,18 +1,19 @@
-import { MILVUS_ADDRESS, MILVUS_TOKEN } from '@kilocode/web-shared/lib/config.server';
+import { MILVUS_ADDRESS } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { MilvusRestClient } from './milvus-rest-client';
 
 export type { DataType } from './milvus-rest-client';
 
-export function getMilvusClient(): MilvusRestClient {
+export async function getMilvusClient(): Promise<MilvusRestClient> {
   return new MilvusRestClient({
     address: MILVUS_ADDRESS || '',
-    token: MILVUS_TOKEN,
+    token: await readServerSecret('MILVUS_TOKEN'),
     timeout: 30000,
   });
 }
 
 export async function deleteCollectionIfExists(collectionName: string): Promise<void> {
-  const client = getMilvusClient();
+  const client = await getMilvusClient();
   const hasCollection = await client.hasCollection({ collection_name: collectionName });
   if (!hasCollection.value) {
     console.log(`collection ${collectionName} does not exist...skipping deletion`);
@@ -27,7 +28,7 @@ export async function ensureCollectionExists(
   collectionName: string,
   vectorSize: number = 256
 ): Promise<void> {
-  const client = getMilvusClient();
+  const client = await getMilvusClient();
   console.log('checking collection exists');
   const hasCollection = await client.hasCollection({ collection_name: collectionName });
   if (hasCollection.value) {

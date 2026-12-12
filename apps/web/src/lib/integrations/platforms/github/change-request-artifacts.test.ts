@@ -10,20 +10,15 @@ process.env.GITHUB_APP_PRIVATE_KEY = 'test-private-key';
 process.env.GITHUB_LITE_APP_ID = 'test-lite-app-id';
 process.env.GITHUB_LITE_APP_PRIVATE_KEY = 'test-lite-private-key';
 
-const mockGetContent = jest.fn();
-const mockCreateOrUpdateFileContents = jest.fn();
-const mockGetRef = jest.fn();
+const mockRequest = jest.fn();
 const mockCreateRef = jest.fn();
 const mockCreatePull = jest.fn();
 const mockListPulls = jest.fn();
 
 jest.mock('@octokit/rest', () => ({
   Octokit: jest.fn().mockImplementation(() => ({
-    repos: {
-      getContent: mockGetContent,
-      createOrUpdateFileContents: mockCreateOrUpdateFileContents,
-    },
-    git: { getRef: mockGetRef, createRef: mockCreateRef },
+    request: mockRequest,
+    git: { createRef: mockCreateRef },
     pulls: { create: mockCreatePull, list: mockListPulls },
   })),
 }));
@@ -40,9 +35,7 @@ function httpError(status: number, message: string) {
 }
 
 beforeEach(() => {
-  mockGetContent.mockReset();
-  mockCreateOrUpdateFileContents.mockReset();
-  mockGetRef.mockReset();
+  mockRequest.mockReset();
   mockCreateRef.mockReset();
   mockCreatePull.mockReset();
   mockListPulls.mockReset();
@@ -58,15 +51,14 @@ describe('createGitHubBranch', () => {
   };
 
   it('sends the deadline signal when reading the base ref and creating the branch', async () => {
-    mockGetRef.mockResolvedValueOnce({ data: { object: { sha: 'a'.repeat(40) } } });
+    mockRequest.mockResolvedValueOnce({ data: { object: { sha: 'a'.repeat(40) } } });
     mockCreateRef.mockResolvedValueOnce({ data: {} });
 
     await expect(createGitHubBranch(params)).resolves.toBeUndefined();
 
-    expect(mockGetRef).toHaveBeenCalledWith({
+    expect(mockRequest).toHaveBeenCalledWith('GET /repos/{owner}/{repo}/git/ref/heads/main', {
       owner: 'acme',
       repo: 'widgets',
-      ref: 'heads/main',
       request: { signal: expect.any(AbortSignal) },
     });
     expect(mockCreateRef).toHaveBeenCalledWith({
@@ -79,7 +71,7 @@ describe('createGitHubBranch', () => {
   });
 
   it('tolerates a 422 reference-already-exists response', async () => {
-    mockGetRef.mockResolvedValueOnce({ data: { object: { sha: 'b'.repeat(40) } } });
+    mockRequest.mockResolvedValueOnce({ data: { object: { sha: 'b'.repeat(40) } } });
     mockCreateRef.mockRejectedValueOnce(httpError(422, 'Reference already exists'));
 
     await expect(createGitHubBranch(params)).resolves.toBeUndefined();
@@ -99,24 +91,22 @@ describe('createOrUpdateGitHubRootTextFile', () => {
   };
 
   it('commits with the existing sha when the file content differs', async () => {
-    mockGetContent.mockResolvedValueOnce({
+    mockRequest.mockResolvedValueOnce({
       data: { type: 'file', encoding: 'base64', sha: 'sha-1', content: 'b2xkIGNvbnRlbnQ=' },
     });
-    mockCreateOrUpdateFileContents.mockResolvedValueOnce({ data: {} });
+    mockRequest.mockResolvedValueOnce({ data: {} });
 
     await expect(createOrUpdateGitHubRootTextFile(params)).resolves.toBeUndefined();
 
-    expect(mockGetContent).toHaveBeenCalledWith({
+    expect(mockRequest).toHaveBeenNthCalledWith(1, 'GET /repos/{owner}/{repo}/contents/REVIEW.md', {
       owner: 'acme',
       repo: 'widgets',
-      path: 'REVIEW.md',
       ref: 'review/fix-1',
       request: { signal: expect.any(AbortSignal) },
     });
-    expect(mockCreateOrUpdateFileContents).toHaveBeenCalledWith({
+    expect(mockRequest).toHaveBeenNthCalledWith(2, 'PUT /repos/{owner}/{repo}/contents/REVIEW.md', {
       owner: 'acme',
       repo: 'widgets',
-      path: 'REVIEW.md',
       branch: 'review/fix-1',
       message: 'Update review policy',
       content: Buffer.from(params.content, 'utf8').toString('base64'),
@@ -125,8 +115,40 @@ describe('createOrUpdateGitHubRootTextFile', () => {
     });
   });
 
+  it('keeps a nested content path with literal separators on both calls', async () => {
+    mockRequest.mockResolvedValueOnce({ data: [] });
+    mockRequest.mockResolvedValueOnce({ data: {} });
+
+    await expect(
+      createOrUpdateGitHubRootTextFile({ ...params, path: 'docs/REVIEW.md' })
+    ).resolves.toBeUndefined();
+
+    expect(mockRequest).toHaveBeenNthCalledWith(
+      1,
+      'GET /repos/{owner}/{repo}/contents/docs/REVIEW.md',
+      {
+        owner: 'acme',
+        repo: 'widgets',
+        ref: 'review/fix-1',
+        request: { signal: expect.any(AbortSignal) },
+      }
+    );
+    expect(mockRequest).toHaveBeenNthCalledWith(
+      2,
+      'PUT /repos/{owner}/{repo}/contents/docs/REVIEW.md',
+      {
+        owner: 'acme',
+        repo: 'widgets',
+        branch: 'review/fix-1',
+        message: 'Update review policy',
+        content: Buffer.from(params.content, 'utf8').toString('base64'),
+        request: { signal: expect.any(AbortSignal) },
+      }
+    );
+  });
+
   it('makes no commit when the decoded file content already equals the wanted content', async () => {
-    mockGetContent.mockResolvedValueOnce({
+    mockRequest.mockResolvedValueOnce({
       data: {
         type: 'file',
         encoding: 'base64',
@@ -137,20 +159,18 @@ describe('createOrUpdateGitHubRootTextFile', () => {
 
     await expect(createOrUpdateGitHubRootTextFile(params)).resolves.toBeUndefined();
 
-    expect(mockGetContent).toHaveBeenCalledTimes(1);
-    expect(mockCreateOrUpdateFileContents).not.toHaveBeenCalled();
+    expect(mockRequest).toHaveBeenCalledTimes(1);
   });
 
   it('creates the file when the read returns 404', async () => {
-    mockGetContent.mockRejectedValueOnce(httpError(404, 'Not Found'));
-    mockCreateOrUpdateFileContents.mockResolvedValueOnce({ data: {} });
+    mockRequest.mockRejectedValueOnce(httpError(404, 'Not Found'));
+    mockRequest.mockResolvedValueOnce({ data: {} });
 
     await expect(createOrUpdateGitHubRootTextFile(params)).resolves.toBeUndefined();
 
-    expect(mockCreateOrUpdateFileContents).toHaveBeenCalledWith({
+    expect(mockRequest).toHaveBeenNthCalledWith(2, 'PUT /repos/{owner}/{repo}/contents/REVIEW.md', {
       owner: 'acme',
       repo: 'widgets',
-      path: 'REVIEW.md',
       branch: 'review/fix-1',
       message: 'Update review policy',
       content: Buffer.from(params.content, 'utf8').toString('base64'),

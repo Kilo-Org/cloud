@@ -9,6 +9,7 @@ import {
   unstable_startWorker,
   type Unstable_Config as Config,
 } from 'wrangler';
+import { devOptions, startStsStandIn, stsService } from './sts-stand-in.test-fixture';
 
 type ServiceConfig = Pick<Config, 'compatibility_date' | 'compatibility_flags' | 'vars'>;
 
@@ -32,7 +33,10 @@ export async function withTaggedConsumerRuntime(
 ) {
   const writer = createServer(handleWrite);
   const directory = await mkdtemp(join(tmpdir(), `usage-${name}-`));
+  const registry = join(directory, 'registry');
+  const stsName = `usage-${name}-sts`;
   let worker: Awaited<ReturnType<typeof unstable_startWorker>> | undefined;
+  let sts: Awaited<ReturnType<typeof startStsStandIn>> | undefined;
   const logs: unknown[] = [];
   try {
     await new Promise<void>((resolve, reject) => {
@@ -56,22 +60,18 @@ export async function withTaggedConsumerRuntime(
         compatibility_flags,
         vars: {
           ...vars,
+          // A loopback writer is a local destination: the production environment refuses it.
+          STS_ENVIRONMENT: 'development',
           USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
-          USAGE_WRITER_SECRET: 'synthetic-writer-secret',
           USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass-secret',
         },
+        services: [stsService(stsName)],
       })
     );
+    sts = await startStsStandIn(stsName, registry);
     worker = await unstable_startWorker({
       config,
-      dev: {
-        remote: false,
-        persist: false,
-        server: { hostname: '127.0.0.1', port: 0 },
-        inspector: false,
-        watch: false,
-        structuredLogsHandler: (log: unknown) => logs.push(log),
-      },
+      dev: { ...devOptions(registry), structuredLogsHandler: (log: unknown) => logs.push(log) },
     });
     expect((await worker.fetch('http://usage-ingest.test/')).status).toBe(404);
     const runtime = worker.raw.runtimes.find(runtime => runtime.mf)?.mf;
@@ -92,6 +92,7 @@ export async function withTaggedConsumerRuntime(
     try {
       await worker?.dispose();
     } finally {
+      await sts?.dispose();
       writer.closeAllConnections();
       if (writer.listening) {
         await new Promise<void>((resolve, reject) =>

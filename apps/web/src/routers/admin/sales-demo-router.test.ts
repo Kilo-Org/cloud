@@ -1,10 +1,9 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createSessionCallerForUser } from '@/routers/test-utils';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   credit_transactions,
   kilocode_users,
   microdollar_usage,
-  microdollar_usage_daily,
   microdollar_usage_metadata,
   organization_memberships,
   organization_user_limits,
@@ -83,9 +82,6 @@ describe('sales demo router', () => {
         .where(inArray(credit_transactions.organization_id, orgIds));
       await db.delete(microdollar_usage).where(inArray(microdollar_usage.organization_id, orgIds));
       await db
-        .delete(microdollar_usage_daily)
-        .where(inArray(microdollar_usage_daily.organization_id, orgIds));
-      await db
         .delete(organization_user_usage)
         .where(inArray(organization_user_usage.organization_id, orgIds));
       await db
@@ -116,14 +112,14 @@ describe('sales demo router', () => {
   });
 
   it('rejects create for non-admin callers with FORBIDDEN', async () => {
-    const caller = await createCallerForUser(nonAdmin.id);
+    const caller = await createSessionCallerForUser(nonAdmin.id);
     await expect(
       caller.admin.salesDemo.create({ email: target.google_user_email })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
   });
 
   it('rejects create for a non allow-listed email with BAD_REQUEST', async () => {
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
     await expect(
       caller.admin.salesDemo.create({ email: 'not-an-employee@gmail.com' })
     ).rejects.toMatchObject({
@@ -133,7 +129,7 @@ describe('sales demo router', () => {
   });
 
   it('rejects create for a missing user with NOT_FOUND', async () => {
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
     await expect(
       caller.admin.salesDemo.create({ email: 'missing-user@kilocode.ai' })
     ).rejects.toMatchObject({
@@ -143,7 +139,7 @@ describe('sales demo router', () => {
   });
 
   it('creates an enterprise sales demo org with $25.03 remaining and 26 members', async () => {
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
     const result = await caller.admin.salesDemo.create({ email: target.google_user_email });
 
     firstOrgId = result.organizationId;
@@ -203,20 +199,11 @@ describe('sales demo router', () => {
     }
   });
 
-  it('keeps seeded usage, rollups, and org counters in agreement after create', async () => {
+  it('keeps seeded usage, member usage, and org counters in agreement after create', async () => {
     const [rawSum] = await db
       .select({ total: sql<number>`COALESCE(SUM(${microdollar_usage.cost}), 0)`.mapWith(Number) })
       .from(microdollar_usage)
       .where(eq(microdollar_usage.organization_id, firstOrgId));
-    const [dailySum] = await db
-      .select({
-        total:
-          sql<number>`COALESCE(SUM(${microdollar_usage_daily.total_cost_microdollars}), 0)`.mapWith(
-            Number
-          ),
-      })
-      .from(microdollar_usage_daily)
-      .where(eq(microdollar_usage_daily.organization_id, firstOrgId));
     const [userUsageSum] = await db
       .select({
         total: sql<number>`COALESCE(SUM(${organization_user_usage.microdollar_usage}), 0)`.mapWith(
@@ -233,8 +220,7 @@ describe('sales demo router', () => {
       .limit(1);
 
     expect(rawSum.total).toBeGreaterThan(0);
-    expect(rawSum.total).toBe(dailySum.total);
-    expect(dailySum.total).toBe(userUsageSum.total);
+    expect(rawSum.total).toBe(userUsageSum.total);
     expect(userUsageSum.total).toBe(Number(org.microdollars_used));
     expect(Number(org.microdollars_used)).toBe(org.settings.sales_demo_seeded_microdollars);
   });
@@ -300,7 +286,7 @@ describe('sales demo router', () => {
   });
 
   it('rejects a second create for the same target with CONFLICT', async () => {
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
     await expect(
       caller.admin.salesDemo.create({ email: target.google_user_email })
     ).rejects.toMatchObject({
@@ -322,7 +308,7 @@ describe('sales demo router', () => {
   });
 
   it('creates a second org for a second target reusing the same 25 demo users', async () => {
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
     const result = await caller.admin.salesDemo.create({ email: target2.google_user_email });
     secondOrgId = result.organizationId;
 
@@ -336,7 +322,7 @@ describe('sales demo router', () => {
   });
 
   it('allows exactly one of two concurrent creates for the same target', async () => {
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     const results = await Promise.allSettled([
       caller.admin.salesDemo.create({ email: target3.google_user_email }),
@@ -371,7 +357,7 @@ describe('sales demo router', () => {
   });
 
   it('resets a dirty demo org, ledgering only the real spend above seeded', async () => {
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     const [before] = await db
       .select()
@@ -460,11 +446,12 @@ describe('sales demo router', () => {
       .orderBy(organization_memberships.id);
     expect(membershipsAfter).toEqual(membershipsBefore);
 
-    const dailyProjections = await db
-      .select({ id: microdollar_usage_daily.id })
-      .from(microdollar_usage_daily)
-      .where(eq(microdollar_usage_daily.organization_id, firstOrgId));
-    expect(dailyProjections.length).toBeGreaterThan(0);
+    const [rawSum] = await db
+      .select({ total: sql<number>`COALESCE(SUM(${microdollar_usage.cost}), 0)`.mapWith(Number) })
+      .from(microdollar_usage)
+      .where(eq(microdollar_usage.organization_id, firstOrgId));
+    expect(rawSum.total).toBeGreaterThan(0);
+    expect(rawSum.total).toBe(after.settings.sales_demo_seeded_microdollars);
 
     const orgUsageProjections = await db
       .select({ id: organization_user_usage.id })
@@ -492,7 +479,7 @@ describe('sales demo router', () => {
   });
 
   it('writes no ledger row for a demo org with seeded usage and no real spend', async () => {
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
 
     await caller.admin.salesDemo.reset({ organizationId: secondOrgId });
 
@@ -504,7 +491,7 @@ describe('sales demo router', () => {
   });
 
   it('rejects reset for a normal org with NOT_FOUND', async () => {
-    const caller = await createCallerForUser(admin.id);
+    const caller = await createSessionCallerForUser(admin.id);
     const normalOrg = await createOrganization('Sales Demo Normal Org', target.id);
     normalOrgId = normalOrg.id;
 

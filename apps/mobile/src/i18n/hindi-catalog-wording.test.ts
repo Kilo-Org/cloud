@@ -29,7 +29,6 @@ const CASES: Case[] = [
       'यह GitHub ऐप इंस्टॉलेशन सस्पेंड है या अब उपलब्ध नहीं है। इसे GitHub में रीस्टोर करें या फिर से इंस्टॉल करें, फिर दोबारा शुरू करें।',
   },
   { key: 'agents.search.searchSessionsPlaceholder', value: 'सत्र खोजें…' },
-  { key: 'authErrors.codeExpired', value: 'कोड समाप्त' },
   { key: 'chat.attachment.networkError', value: 'नेटवर्क त्रुटि' },
   { key: 'common.accessDenied', value: 'पहुँच अस्वीकृत' },
   {

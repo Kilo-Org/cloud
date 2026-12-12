@@ -16,9 +16,9 @@ it.each([undefined, 'synthetic-invalid-credential'])(
     vi.spyOn(Date, 'now').mockReturnValue(now);
     // Miniflare resets counters at minute boundaries, even during a short request loop.
     const limit = vi.fn<RateLimit['limit']>().mockResolvedValue({ success: false });
-    const getSecret = vi
-      .fn<() => Promise<string | null>>()
-      .mockRejectedValue(new Error('Credential verification must not start'));
+    const getBundle = vi.fn(async () => {
+      throw new Error('Credential verification must not start');
+    });
     const response = await app.request(
       'https://session-sync.test/v1/auth/exchange',
       {
@@ -33,8 +33,7 @@ it.each([undefined, 'synthetic-invalid-credential'])(
       {
         ...testEnv,
         EXCHANGE_IP_LIMITER: { limit },
-        NEXTAUTH_SECRET: { get: getSecret },
-        SESSION_SYNC_SECRET: { get: getSecret },
+        STS: { getBundle },
       }
     );
     expect(response.status).toBe(429);
@@ -43,7 +42,7 @@ it.each([undefined, 'synthetic-invalid-credential'])(
       error: { code: 'rate_limited', retryAt: now + 60_000 },
     });
     expect(limit).toHaveBeenCalledExactlyOnceWith({ key: ip });
-    expect(getSecret).not.toHaveBeenCalled();
+    expect(getBundle).not.toHaveBeenCalled();
   }
 );
 

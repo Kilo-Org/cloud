@@ -1,3 +1,5 @@
+import type { GET as getBrowserSession } from '../app/api/auth/uts/session/route';
+
 describe('session-sync account-erasure destination', () => {
   const original = {
     VERCEL_ENV: process.env.VERCEL_ENV,
@@ -49,5 +51,39 @@ describe('session-sync account-erasure destination', () => {
       const config = jest.requireActual<{ SESSION_SYNC_WORKER_URL: string }>('./web-config.server');
       expect(config.SESSION_SYNC_WORKER_URL).toBe('http://127.0.0.1:8817');
     });
+  });
+});
+
+describe('NEXTAUTH_SECRET', () => {
+  it('loads web configuration without an environment signer and does not hydrate an unscoped cookie', async () => {
+    const env: NodeJS.ProcessEnv = { ...process.env, UTS_BROWSER_SESSIONS: 'on' };
+    delete env.NEXTAUTH_SECRET;
+    delete env.KILO_BROWSER_SESSIONS;
+    delete env.VERCEL;
+    delete env.VERCEL_ENV;
+    delete env.VERCEL_TARGET_ENV;
+    const replacedEnv = jest.replaceProperty(process, 'env', env);
+    const priorRead = globalThis.__kilocodeServerSecretRead;
+    globalThis.__kilocodeServerSecretRead = undefined;
+    const headers = new Headers({ cookie: 'next-auth.session-token=existing-session' });
+    jest.doMock('next/headers', () => ({ headers: async () => headers }));
+    try {
+      await jest.isolateModulesAsync(async () => {
+        expect(() => jest.requireActual('./web-config.server')).not.toThrow();
+        const { GET } = jest.requireActual<{ GET: typeof getBrowserSession }>(
+          '../app/api/auth/uts/session/route'
+        );
+        const response = await GET(
+          new Request('http://localhost/api/auth/uts/session', { headers })
+        );
+        expect(response.status).toBe(401);
+        expect(await response.json()).toEqual({ status: 'signed_out' });
+        expect(response.headers.getSetCookie()).toEqual([]);
+      });
+    } finally {
+      jest.dontMock('next/headers');
+      globalThis.__kilocodeServerSecretRead = priorRead;
+      replacedEnv.restore();
+    }
   });
 });

@@ -5,7 +5,7 @@
 // placeholder glyph by glyph. The value is also pinned left to right with the
 // family's ligatures off, so a flag like `--frozen-lockfile` renders as two
 // hyphens.
-import { act, type ElementType, type ReactElement } from 'react';
+import { act, type ComponentProps, type ElementType, type ReactElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
 import { TestRenderer } from '@/test/renderer';
@@ -59,8 +59,10 @@ function renderField(element: ReactElement) {
   return renderer.root.findByType(FIELD);
 }
 
-function fieldFor(command: string) {
-  return renderField(<SetupCommandField command={command} label="Command" onChangeText={noop} />);
+function fieldFor(command: string, props: Partial<ComponentProps<typeof SetupCommandField>> = {}) {
+  return renderField(
+    <SetupCommandField command={command} label="Command" onChangeText={noop} {...props} />
+  );
 }
 
 describe('<SetupCommandField>', () => {
@@ -113,6 +115,39 @@ describe('<SetupCommandField>', () => {
       textAlign: 'left',
       fontVariant: ['no-common-ligatures', 'no-discretionary-ligatures', 'no-contextual'],
     });
+  });
+
+  it('keeps the session-launch field single-line unless the caller opts in', () => {
+    const submit = vi.fn((): void => undefined);
+    const field = fieldFor('pnpm install', { onSubmitEditing: submit });
+
+    // The default field submits on the return key, as before; a single-line
+    // command has no line breaks to keep.
+    expect(field.props.multiline).toBe(false);
+    expect(field.props.returnKeyType).toBe('done');
+    expect(field.props.onSubmitEditing).toBe(submit);
+    expect(String(field.props.className)).not.toContain('min-h-20');
+  });
+
+  it('opts into a multi-line value that keeps its line breaks and commits on blur', () => {
+    const submit = vi.fn((): void => undefined);
+    const blur = vi.fn((): void => undefined);
+    const script = 'if [ -f pnpm-lock.yaml ]; then\n  pnpm install --frozen-lockfile\nfi';
+    const field = fieldFor(script, {
+      multiline: true,
+      onSubmitEditing: submit,
+      onEndEditing: blur,
+    });
+
+    // A multi-line row keeps the value's line breaks: the return key inserts a
+    // newline, so the field never submits and the row commits on blur instead.
+    expect(field.props.multiline).toBe(true);
+    expect(field.props.textAlignVertical).toBe('top');
+    expect(field.props.returnKeyType).toBeUndefined();
+    expect(field.props.onSubmitEditing).toBeUndefined();
+    expect(field.props.onEndEditing).toBe(blur);
+    expect(String(field.props.className)).toContain('min-h-20');
+    expect(String(field.props.className)).toContain('font-mono');
   });
 
   it('draws the read-only box on the shared input frame', () => {

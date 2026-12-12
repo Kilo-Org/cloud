@@ -1,4 +1,3 @@
-import { AGENT_SANDBOX_PROVIDERS } from './sandbox-provider.js';
 import { environmentSetupCommandCountSchema, setupCommandsSchema } from './setup-script.js';
 import {
   RuntimeSkillsSchema,
@@ -14,6 +13,7 @@ import type {
   WorkspaceFailureSubtype,
 } from '@kilocode/worker-utils/cloud-agent-failure';
 import { z } from 'zod';
+import { cloudWakeupCommandSchema, cloudWakeupReplySchema } from './cloud-wakeup.js';
 import { webSearchProviderSchema } from './web-search-provider.js';
 import { customerBillingFailureSchema } from './cloud-agent-billing.js';
 import type { CloudAgentRunContainer } from '@kilocode/worker-utils/cloud-agent-queue-report';
@@ -28,10 +28,24 @@ import {
 import { sessionGitSummaryPayloadSchema, worktreeRecoverySchema } from './worktree-changes-wire.js';
 import { PreviewServicesScanSchema } from './preview-services.js';
 import { controlPlaneWorktreeGitFrameSchema } from './worktree-git-operations.js';
+import { bitbucketReviewTargetSchema } from './bitbucket-review-target.js';
+import { AssistantUnknownSubtypeSchema } from './assistant-unknown-subtype.js';
 
 const cloudAgentWorktreeIdSchema = z.templateLiteral(['worktree_', z.uuid()]);
 
 export const CONTROL_PLANE_PROTOCOL_VERSION = 3;
+
+/** Upper bound on the live-process inventory a hello or heartbeat reports. */
+export const SANDBOX_PROCESS_INVENTORY_MAX = 64;
+
+/** One `sandbox.process.output` frame carries at most this many decoded bytes. */
+export const SANDBOX_PROCESS_OUTPUT_CHUNK_BYTES = 16 * 1024;
+
+/** One `sandbox.file.data` frame carries at most this many decoded bytes. */
+export const SANDBOX_FILE_CHUNK_BYTES = 64 * 1024;
+
+/** Largest file the workspace file API accepts in one write or returns in one read. */
+export const SANDBOX_FILE_MAX_BYTES = 10 * 1024 * 1024;
 
 export const nativeBillingStopRequestSchema = z
   .object({
@@ -46,6 +60,7 @@ export type NativeBillingStopRequest = z.infer<typeof nativeBillingStopRequestSc
  * as `hello.allocationId`; the Sandbox DO must read the same name (B6).
  */
 export const CONTROL_PLANE_ALLOCATION_ID_ENV = 'CONTROL_PLANE_ALLOCATION_ID';
+export const SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV = 'SANDBOX_SNAPSHOT_RESTORE_CONFIRMED';
 
 export const CONTROL_PLANE_GIT_PLATFORMS = ['github', 'gitlab', 'bitbucket'] as const;
 export type ControlPlaneGitPlatform = (typeof CONTROL_PLANE_GIT_PLATFORMS)[number];
@@ -79,6 +94,75 @@ export type ControlPlanePreparationStep = (typeof CONTROL_PLANE_PREPARATION_STEP
  * wrapper chunk and the Session DO agree on one name.
  */
 export const CONTROL_PLANE_WRAPPER_FINALIZING_EVENT = 'wrapper_finalizing';
+
+export const gitLabReviewRecoveryWarningSchema = z.enum([
+  'unverified',
+  'submission_rejected',
+  'submission_timeout',
+  'recovery_failed',
+]);
+export type GitLabReviewRecoveryWarning = z.infer<typeof gitLabReviewRecoveryWarningSchema>;
+
+/**
+ * The provider whose summary recovery warned. The wrapper sends it alongside a
+ * recovery warning so the Sandbox DO names the countable event per provider; an
+ * older wrapper omits it and keeps the GitLab event.
+ */
+export const reviewPublicationRecoveryProviderSchema = z.enum(['gitlab', 'bitbucket']);
+export type ReviewPublicationRecoveryProvider = z.infer<
+  typeof reviewPublicationRecoveryProviderSchema
+>;
+
+/**
+ * Event name the wrapper uses inside `session.events` to report one GitHub
+ * code-review publication decision. The Sandbox DO logs it as a countable event
+ * and does not forward it, so telemetry never becomes session content.
+ */
+export const CONTROL_PLANE_REVIEW_PUBLICATION_RESULT_EVENT = 'review_publication_result';
+
+/**
+ * Countable publish signal of a GitHub code review. `verified` means the publish
+ * tool confirmed the summary, `error` means it returned one of its terminal
+ * codes, and `absent` means neither was observed.
+ */
+export const CODE_REVIEW_PUBLICATION_SIGNALS = ['verified', 'error', 'absent'] as const;
+
+/**
+ * The publish tool's terminal codes. A tool error with any other text is
+ * reported as `unverified`, so the event never carries raw provider text.
+ */
+export const CODE_REVIEW_PUBLICATION_ERROR_CODES = [
+  'locked',
+  'rate_limited',
+  'scan_limit',
+  'forbidden',
+  'misconfigured',
+  'rejected_body',
+  'unverified',
+] as const;
+export type CodeReviewPublicationErrorCode = (typeof CODE_REVIEW_PUBLICATION_ERROR_CODES)[number];
+
+/**
+ * One publication decision for a GitHub code review: the signal the wrapper read
+ * from the publish tool and the recovery it chose. It carries no comment body,
+ * token, repository name or raw provider error text.
+ */
+export const codeReviewPublicationResultSchema = z
+  .object({
+    signal: z.enum(CODE_REVIEW_PUBLICATION_SIGNALS),
+    errorCode: z.enum(CODE_REVIEW_PUBLICATION_ERROR_CODES).optional(),
+    recovery: z.enum(['prompted', 'sealed']),
+  })
+  .strict()
+  .superRefine((result, context) => {
+    if ((result.signal === 'error') !== (result.errorCode !== undefined)) {
+      context.addIssue({
+        code: 'custom',
+        message: 'errorCode is required only for an error signal',
+      });
+    }
+  });
+export type CodeReviewPublicationResult = z.infer<typeof codeReviewPublicationResultSchema>;
 
 /**
  * Setup-command lifecycle events the wrapper sends inside `session.events`.
@@ -186,6 +270,8 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'workspace_setup_failed',
   'credential_upgrade_required',
   'repository_access_failed',
+  'github_installation_token_rejected',
+  'github_ip_allow_list',
   'agent_unavailable',
   'billing_blocked',
   'billing_unavailable',
@@ -194,10 +280,14 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'invalid_configuration',
   'network_secret_configuration_invalid',
   'sandbox_create_failed',
+  'sandbox_unreachable',
   'runtime_artifact_unauthorized',
   'runtime_artifact_invalid',
   'runtime_cli_probe_failed',
   'runtime_supervisor_missing',
+  'runtime_startup_failed',
+  'environment_restore_failed',
+  'environment_restore_unavailable',
   'connection_lost',
   'sandbox_lost',
   'agent_restarted',
@@ -216,6 +306,11 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'byoc_aws_not_ready',
   'byoc_aws_forbidden',
   'byoc_aws_stack_outdated',
+  'byoc_aws_stack_unavailable',
+  'byoc_aws_proxy_unavailable',
+  'byoc_aws_proxy_expired',
+  'byoc_aws_connection_changed',
+  'byoc_aws_scm_host_unsupported',
   'byoc_vercel_not_ready',
   'byoc_vercel_forbidden',
   'byoc_vercel_capacity',
@@ -251,6 +346,10 @@ export const CONTROL_PLANE_ASSISTANT_FAILURE_REASONS = [
   'content_filter',
   'structured_output',
   'model_catalog_unavailable',
+  'chatgpt_usage_limit',
+  'account_quota_exceeded',
+  'organization_unavailable',
+  'variant_unsupported',
   'unknown',
 ] as const satisfies readonly CloudAgentAssistantFailureReason[];
 export type ControlPlaneAssistantFailureReason =
@@ -267,9 +366,12 @@ export type ControlPlaneProviderOwnership =
 export const CONTROL_PLANE_WORKSPACE_FAILURE_SUBTYPES = [
   'git_clone_timeout',
   'git_checkout_timeout',
+  'commit_read_timeout',
   'git_authentication_failed',
+  'git_ip_allow_list_blocked',
   'git_rate_limited',
   'git_network_failed',
+  'git_remote_server_error',
   'git_pack_corrupt',
   'git_checkout_conflict',
   'git_branch_missing',
@@ -312,8 +414,12 @@ export const controlPlaneWorkspaceFailureSubtypeSchema = z.enum(
 // Bounded run-container facts are duplicated locally (type-only import above)
 // so the standalone wrapper bundle never contains worker-utils. The drift
 // guards below and control-plane-run-container.test.ts contain the drift risk.
-export const CONTROL_PLANE_RUN_CONTAINER_PROVIDERS =
-  AGENT_SANDBOX_PROVIDERS satisfies readonly CloudAgentRunContainer['provider'][];
+export const CONTROL_PLANE_RUN_CONTAINER_PROVIDERS = [
+  'cloudflare',
+  'vercel',
+  'cloudflare-containers',
+  'aws',
+] as const satisfies readonly CloudAgentRunContainer['provider'][];
 
 const controlPlaneRunContainerIdentifierSchema = z.string().min(1).max(128);
 
@@ -408,6 +514,23 @@ export const controlPlaneWorkspaceRootSchema = z
   .strict();
 export type ControlPlaneWorkspaceRoot = z.infer<typeof controlPlaneWorkspaceRootSchema>;
 
+/**
+ * The trusted GitLab code-review publication target, projected by the Sandbox DO
+ * from the session's credential repository and the issued grant. The wrapper
+ * reads it to classify a direct `glab` summary post for the recovery decision;
+ * it carries no credential.
+ */
+export const controlPlaneReviewPublicationTargetSchema = z
+  .object({
+    platform: z.literal('gitlab'),
+    projectPath: z.string().min(1).max(500),
+    mergeRequestIid: z.number().int().positive(),
+  })
+  .strict();
+export type ControlPlaneReviewPublicationTarget = z.infer<
+  typeof controlPlaneReviewPublicationTargetSchema
+>;
+
 const routeSpecObjectSchema = z
   .object({
     sessionId: z.string().min(1),
@@ -423,6 +546,12 @@ const routeSpecObjectSchema = z
       })
       .strict()
       .optional(),
+    /**
+     * The trusted GitLab code-review publication target. Only a GitLab
+     * code-review session carries it; the wrapper uses it to classify a direct
+     * `glab` summary post. GitHub behavior never depends on it.
+     */
+    reviewPublicationTarget: controlPlaneReviewPublicationTargetSchema.optional(),
     permission: z
       .record(
         z.string().min(1).max(256),
@@ -442,6 +571,7 @@ const routeSpecObjectSchema = z
       .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
       .optional(),
     worktreeRecovery: worktreeRecoverySchema.optional(),
+    cloudWakeup: z.enum(['stay-awake', 'snapshot']).optional(),
     workspaceSnapshot: z
       .object({
         sourceAllocationId: z.string().min(1).max(256),
@@ -626,6 +756,7 @@ export const controlPlaneCredentialRepositorySchema = z.discriminatedUnion('type
       pullRequestNumber: z.number().int().positive().optional(),
       token: z.string().min(1).optional(),
       githubIntegrationId: z.string().uuid().optional(),
+      githubRepositoryId: z.number().int().positive().safe().optional(),
       hostedRepositoryId: hostedGitHubRepositoryIdentitySchema.shape.id.optional(),
       githubAccessPurpose: z.enum(['workflow', 'agent']).optional(),
       allowUserAuthorization: z.boolean().optional(),
@@ -637,6 +768,8 @@ export const controlPlaneCredentialRepositorySchema = z.discriminatedUnion('type
       url: z.string().min(1),
       token: z.string().min(1).optional(),
       gitlabTokenManaged: z.boolean().optional(),
+      /** GitLab merge request IID the review must publish its summary to. */
+      mergeRequestIid: z.number().int().positive().optional(),
     })
     .strict(),
   z
@@ -646,6 +779,7 @@ export const controlPlaneCredentialRepositorySchema = z.discriminatedUnion('type
       workspaceUuid: z.string().uuid(),
       repositoryUuid: z.string().uuid(),
       bitbucketIntegrationId: z.string().uuid().optional(),
+      reviewTarget: bitbucketReviewTargetSchema.optional(),
     })
     .strict(),
   z
@@ -665,7 +799,9 @@ export const controlPlaneCredentialSourceSchema = z
     kiloToken: z
       .string()
       .min(1)
-      .max(64 * 1024),
+      .max(64 * 1024)
+      .optional(),
+    runtimeCredentialKind: z.literal('uts-inference').optional(),
     orgId: z
       .string()
       .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
@@ -701,7 +837,14 @@ export const controlPlaneCredentialSourceSchema = z
     scopeId: z.string().min(1).max(256).optional(),
     workspaceId: cloudAgentWorktreeIdSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    source =>
+      (source.kiloToken === undefined) === (source.runtimeCredentialKind === 'uts-inference'),
+    {
+      message: 'Exactly one runtime credential source is required',
+    }
+  );
 
 /**
  * Session DO -> Sandbox DO `prepare` input (spec §10). The DO-only credential
@@ -794,7 +937,11 @@ export type ControlPlaneScmForwardAdmissionResult =
   | {
       ok: true;
       authority:
-        | { type: 'unmanaged' }
+        | {
+            type: 'unmanaged';
+            /** Set when the AWS public-download exception admitted the request, not a grant. */
+            exception?: 'public-scm-download';
+          }
         | {
             type: 'managed';
             provider: ControlPlaneGitPlatform;
@@ -846,6 +993,11 @@ const controlPlanePromptAgentSchema = z
 const controlPlanePromptPayloadBaseSchema = z
   .object({
     messageId: z.string().min(1).max(128),
+    unattendedMode: z.enum(['pause', 'fail']).optional(),
+    wakeup: z
+      .object({ instruction: z.string().nullable(), firing: z.literal(true).optional() })
+      .strict()
+      .optional(),
     /** Server-owned context injected as a synthetic prompt part. */
     context: z.string().max(2000).optional(),
     attachments: z
@@ -954,6 +1106,11 @@ export const controlPlaneRouteUpdateSchema = z.discriminatedUnion('state', [
   controlPlaneRouteLostSchema,
 ]);
 
+export const controlPlaneRouteNotificationSchema = z.union([
+  controlPlaneRouteUpdateSchema,
+  z.strictObject({ state: z.literal('workspace-preparation-settled') }),
+]);
+
 export const controlPlaneEventSchema = z
   .object({
     type: z.string().min(1).max(256),
@@ -992,6 +1149,23 @@ export const controlPlaneOutcomeSchema = z
       });
   });
 
+/**
+ * The wrapper's outcome frame adds the bounded native subtype. The Sandbox DO
+ * never puts it in the first `onOutcome` argument: it passes the merge-base
+ * outcome first and this diagnostic as the optional second argument, so a
+ * Session DO from the merge base reads only the first argument and settles.
+ */
+export const controlPlaneWrapperOutcomeSchema = controlPlaneOutcomeSchema.safeExtend({
+  assistantUnknownSubtype: AssistantUnknownSubtypeSchema.optional(),
+});
+export type ControlPlaneWrapperOutcome = z.infer<typeof controlPlaneWrapperOutcomeSchema>;
+
+/** The optional second `onOutcome` argument. Missing or invalid data is ignored. */
+export const controlPlaneOutcomeDiagnosticSchema = z
+  .object({ assistantUnknownSubtype: AssistantUnknownSubtypeSchema })
+  .strict();
+export type ControlPlaneOutcomeDiagnostic = z.infer<typeof controlPlaneOutcomeDiagnosticSchema>;
+
 export const controlPlaneDeliverPayloadSchema = z
   .object({
     sessionId: z.string().min(1),
@@ -1000,7 +1174,11 @@ export const controlPlaneDeliverPayloadSchema = z
   })
   .strict();
 
-export const controlPlaneDeliverResultSchema = z.enum(['sent', 'not_ready']);
+export const controlPlaneDeliverResultSchema = z.enum([
+  'sent',
+  'not_ready',
+  'compute_not_entitled',
+]);
 
 export const controlPlaneSessionRefPayloadSchema = z
   .object({ sessionId: z.string().min(1) })
@@ -1179,6 +1357,32 @@ export const controlPlaneGitHostCredentialSchema = z
   })
   .strict();
 
+/**
+ * Personal commit signing for the workspace runtime. It is projected only to a
+ * wrapper that advertised `supportsGitSigning`, and only when every live route
+ * and every managed repository root in the sandbox agreed on this identity.
+ */
+export const controlPlaneGitSigningSchema = z
+  .object({
+    publicKey: z.string().min(1).max(1024),
+    email: z.string().min(1).max(320),
+    signUrl: z.string().url().max(2048),
+  })
+  .strict();
+export type ControlPlaneGitSigning = z.infer<typeof controlPlaneGitSigningSchema>;
+
+/**
+ * The production MCP endpoint, or a development endpoint the sandbox can reach: a local one for
+ * Docker, or the dev quick tunnel (`dev/local/scripts/start-public-tunnels.ts`) for remote VMs.
+ */
+export const controlPlaneCloudAgentMcpUrlSchema = z.union([
+  z.literal('https://mcp.kiloapps.io/mcp'),
+  z
+    .string()
+    .regex(/^http:\/\/(?:localhost|127\.0\.0\.1|host\.docker\.internal)(?::\d{1,5})?\/mcp$/),
+  z.string().regex(/^https:\/\/[a-z0-9-]+\.trycloudflare\.com\/mcp$/),
+]);
+
 export const controlPlaneSessionCredentialsPayloadSchema = z
   .object({
     sessionId: z.string().min(1),
@@ -1186,6 +1390,7 @@ export const controlPlaneSessionCredentialsPayloadSchema = z
       .object({
         token: z.string().min(1).max(4096),
         platform: z.enum(CONTROL_PLANE_GIT_PLATFORMS).optional(),
+        signing: controlPlaneGitSigningSchema.optional(),
       })
       .strict()
       .optional(),
@@ -1197,14 +1402,7 @@ export const controlPlaneSessionCredentialsPayloadSchema = z
     kilo: z.object({ token: z.string().min(1).max(4096) }).strict(),
     cloudAgentMcp: z
       .object({
-        url: z.union([
-          z.literal('https://mcp.kiloapps.io/mcp'),
-          z
-            .string()
-            .regex(
-              /^http:\/\/(?:localhost|127\.0\.0\.1|host\.docker\.internal)(?::\d{1,5})?\/mcp$/
-            ),
-        ]),
+        url: controlPlaneCloudAgentMcpUrlSchema,
         token: z.string().min(1).max(65536),
         expiresAt: z.number().int().positive(),
       })
@@ -1223,6 +1421,26 @@ export const controlPlaneSessionCredentialsPayloadSchema = z
   })
   .strict();
 
+/**
+ * One process the wrapper reports in its authoritative inventory. The Sandbox
+ * DO reconciles its SQLite `sandbox_processes` rows from this list after every
+ * reconnect, so eviction never invents or forgets a live process.
+ */
+export const SANDBOX_PROCESS_STATUSES = ['running', 'exited'] as const;
+export type SandboxProcessStatus = (typeof SANDBOX_PROCESS_STATUSES)[number];
+
+export const sandboxProcessInventoryEntrySchema = z
+  .object({
+    processId: z.string().min(1).max(128),
+    status: z.enum(SANDBOX_PROCESS_STATUSES),
+  })
+  .strict();
+export type SandboxProcessInventoryEntry = z.infer<typeof sandboxProcessInventoryEntrySchema>;
+
+const sandboxProcessInventorySchema = z
+  .array(sandboxProcessInventoryEntrySchema)
+  .max(SANDBOX_PROCESS_INVENTORY_MAX);
+
 const controlPlaneHelloFrameSchema = z
   .object({
     type: z.literal('hello'),
@@ -1231,6 +1449,16 @@ const controlPlaneHelloFrameSchema = z
     protocolVersion: z.literal(CONTROL_PLANE_PROTOCOL_VERSION),
     heartbeatAck: z.literal(true).optional(),
     workspaceSnapshots: z.literal(true).optional(),
+    snapshotRestoreConfirmed: z.literal(true).optional(),
+    /**
+     * Optional capability: the wrapper runs the workspace-first `sandbox.prepare`
+     * and the `sandbox.process.*` / `sandbox.file.*` frames. A workspace that
+     * needs this capability refuses a wrapper that does not advertise it
+     * (`sandbox_runtime_outdated`) instead of silently running a partial runtime.
+     */
+    sandboxV1: z.literal(true).optional(),
+    /** Authoritative live-process inventory, sent once after the handshake. */
+    processes: sandboxProcessInventorySchema.optional(),
     /**
      * Retired capability from wrappers built before workspace snapshots. The
      * schema is strict, so it stays accepted until those wrappers retire; the
@@ -1243,6 +1471,21 @@ const controlPlaneHelloFrameSchema = z
      * A secret-bearing prepare is not sent to a wrapper that did not advertise it.
      */
     redactsNamedSecrets: z.literal(true).optional(),
+    /**
+     * Optional capability: the wrapper reports the bounded native subtype of an
+     * unattributed assistant failure in `session.outcome`. The Worker echoes it
+     * in `welcome` only when the wrapper advertised it, so a Worker that predates
+     * the field never receives it and a rollback keeps settling the turn.
+     */
+    assistantOutcomeSubtype: z.literal(true).optional(),
+    /**
+     * Optional capability: the wrapper sends the git classifier's closed
+     * evidence in `session.failed` for an unmatched clone or checkout refusal.
+     * The Worker echoes it in `welcome` only when the wrapper advertised it, so
+     * a Worker that predates the field never receives it and a rollback still
+     * reads the failure instead of timing out.
+     */
+    gitFailureEvidence: z.literal(true).optional(),
     /**
      * Optional capability: the wrapper installs skills.sh `{name, source}`
      * references during setup. A prepare containing a source reference is not
@@ -1266,6 +1509,11 @@ const controlPlaneHelloFrameSchema = z
      * `preview.tunnel` frame. A wrapper without it has no preview.
      */
     previewTunnel: z.literal(true).optional(),
+    /**
+     * Optional capability: the wrapper builds the pinned personal commit-signing
+     * Git environment. A wrapper without it never receives `git.signing`.
+     */
+    supportsGitSigning: z.literal(true).optional(),
   })
   .strict();
 
@@ -1275,6 +1523,20 @@ const controlPlaneWelcomeFrameSchema = z
     protocolVersion: z.literal(CONTROL_PLANE_PROTOCOL_VERSION),
     heartbeatAck: z.literal(true).optional(),
     workspaceSnapshots: z.literal(true).optional(),
+    /** The Worker advertises the sandbox-v1 runtime; the wrapper sends its frames only then. */
+    sandboxV1: z.literal(true).optional(),
+    /**
+     * Echo of the wrapper's `assistantOutcomeSubtype` capability. The wrapper
+     * sends the subtype only after this echo, so an older Worker never reads a
+     * field its strict outcome schema rejects.
+     */
+    assistantOutcomeSubtype: z.literal(true).optional(),
+    /**
+     * Echo of the wrapper's `gitFailureEvidence` capability. The wrapper sends
+     * the evidence only after this echo, so an older Worker never reads a field
+     * its strict failure schema rejects.
+     */
+    gitFailureEvidence: z.literal(true).optional(),
   })
   .strict();
 
@@ -1291,6 +1553,11 @@ const controlPlaneHeartbeatFrameSchema = z
     workspaceBusy: z.boolean().optional(),
     active: z.boolean(),
     degraded: z.boolean(),
+    /**
+     * Live-process inventory. Present only on a connection that negotiated
+     * `sandboxV1`; the DO reconciles SQLite from it on every heartbeat.
+     */
+    processes: sandboxProcessInventorySchema.optional(),
   })
   .strict();
 
@@ -1321,11 +1588,44 @@ const controlPlaneSessionProgressFrameSchema = z
   })
   .strict();
 
+/**
+ * Fresh synthetic review checkout diagnostics: how much the review tree holds
+ * and where its checkout time went. Never paths, refs, URLs or object IDs.
+ */
+export const CONTROL_PLANE_CHECKOUT_PHASES = [
+  'receiving_objects',
+  'resolving_deltas',
+  'updating_files',
+  'checking_out_files',
+  'compressing_objects',
+] as const;
+export type ControlPlaneCheckoutPhase = (typeof CONTROL_PLANE_CHECKOUT_PHASES)[number];
+
+export const controlPlaneReviewCheckoutDiagnosticsSchema = z
+  .object({
+    /** Tree entries counted by `ls-tree`; absent when the probe timed out. */
+    treeEntryCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+    /** Root `.gitattributes` only; nested attribute files are not inspected. */
+    rootLfsRule: z.enum(['declared', 'not_declared', 'unknown']),
+    reviewRefFetchMs: z.number().int().nonnegative().max(86_400_000),
+    checkoutMs: z.number().int().nonnegative().max(86_400_000),
+    checkoutPhase: z.enum(CONTROL_PLANE_CHECKOUT_PHASES).optional(),
+  })
+  .strict();
+export type ControlPlaneReviewCheckoutDiagnostics = z.infer<
+  typeof controlPlaneReviewCheckoutDiagnosticsSchema
+>;
+
 const controlPlaneSessionReadyFrameSchema = z
   .object({
     type: z.literal('session.ready'),
     sessionId: z.string().min(1),
     workspace: z.enum(CONTROL_PLANE_WORKSPACE_OUTCOMES).optional().catch(undefined),
+    /**
+     * Fresh synthetic review checkout diagnostics. Present only when the route
+     * checked out a synthetic review ref after a blobless clone.
+     */
+    reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional().catch(undefined),
     /**
      * Non-fatal session setup/start failures. Present only on a start that ran
      * commands; a workspace snapshot restore runs none and reports none.
@@ -1376,6 +1676,51 @@ const controlPlaneWorkspaceCapturedFrameSchema = z
   })
   .strict();
 
+/**
+ * Upper bound on the remote-tracking branch count a missing requested branch
+ * reports. The count classifies the clone's advertisement; it is not a metric.
+ */
+export const CONTROL_PLANE_REMOTE_BRANCH_REF_COUNT_MAX = 100_000;
+
+/** Route class only: a token was injected into the URL (`managed`) or the plain URL was used. */
+export const CONTROL_PLANE_GIT_FAILURE_ROUTES = ['managed', 'direct', 'unknown'] as const;
+/** How the git process ended, so a timeout kind is readable without free text. */
+export const CONTROL_PLANE_GIT_FAILURE_TERMINATIONS = [
+  'timeout',
+  'inactivity_timeout',
+  'hard_timeout',
+  'abort',
+  'completed',
+  'nonzero_exit',
+] as const;
+/** The classifier branches that are not a workspace failure subtype. */
+export const CONTROL_PLANE_GIT_FAILURE_BRANCHES = [
+  'timeout',
+  'checkout_conflict',
+  'unmatched',
+] as const;
+
+/**
+ * The wrapper git classifier's closed decision for a failure frame. Every value
+ * is an enum or the remote HTTP status, so no repository, URL, token or free
+ * text can travel here. The matcher is a pattern subtype or one of the three
+ * non-pattern branches.
+ */
+export const controlPlaneGitFailureSchema = z
+  .object({
+    matcher: z.union([
+      z.enum(CONTROL_PLANE_GIT_FAILURE_BRANCHES),
+      controlPlaneWorkspaceFailureSubtypeSchema,
+    ]),
+    operation: z.enum(['clone', 'checkout']),
+    route: z.enum(CONTROL_PLANE_GIT_FAILURE_ROUTES),
+    termination: z.enum(CONTROL_PLANE_GIT_FAILURE_TERMINATIONS),
+    /** Parsed from "The requested URL returned error: NNN". */
+    httpStatus: z.number().int().min(100).max(599).optional(),
+  })
+  .strict();
+export type ControlPlaneGitFailure = z.infer<typeof controlPlaneGitFailureSchema>;
+
 const controlPlaneSessionFailedFrameSchema = z
   .object({
     type: z.literal('session.failed'),
@@ -1383,6 +1728,26 @@ const controlPlaneSessionFailedFrameSchema = z
     reason: controlPlaneFailureReasonSchema,
     step: controlPlanePreparationStepSchema.optional(),
     subtype: controlPlaneWorkspaceFailureSubtypeSchema.optional().catch(undefined),
+    /** Present when a fresh synthetic review checkout failed with a checkout timeout. */
+    reviewCheckout: controlPlaneReviewCheckoutDiagnosticsSchema.optional().catch(undefined),
+    /**
+     * How many `refs/remotes/origin/*` branches the fresh clone had, present only
+     * when a requested branch was absent from it. A count separates a deleted or
+     * renamed branch from an incomplete advertisement; no ref names, URLs or
+     * paths travel with it.
+     */
+    remoteBranchRefCount: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(CONTROL_PLANE_REMOTE_BRANCH_REF_COUNT_MAX)
+      .optional()
+      .catch(undefined),
+    /**
+     * The git classifier's closed evidence for an unmatched clone or checkout
+     * refusal. Absent for a matched subtype and from wrappers that do not send it.
+     */
+    gitFailure: controlPlaneGitFailureSchema.optional().catch(undefined),
   })
   .strict();
 
@@ -1429,7 +1794,7 @@ const controlPlaneSessionEventsFrameSchema = z
   })
   .strict();
 
-const controlPlaneSessionOutcomeFrameSchema = controlPlaneOutcomeSchema.safeExtend({
+const controlPlaneSessionOutcomeFrameSchema = controlPlaneWrapperOutcomeSchema.safeExtend({
   type: z.literal('session.outcome'),
 });
 
@@ -1843,7 +2208,355 @@ const controlPlaneHistoryResultFrameSchema = z.discriminatedUnion('ok', [
     .strict(),
 ]);
 
+/**
+ * Workspace-first preparation. The Sandbox DO sends this for a `sandbox_v1`
+ * workspace that has no chat route yet; the wrapper restores, clones or creates
+ * the workspace, runs setup, and stamps it. It starts no model runtime, because
+ * no chat holds inference authority until one attaches.
+ */
+export const SANDBOX_WORKSPACE_MODES = ['blank', 'repository', 'environment'] as const;
+export type SandboxWorkspaceMode = (typeof SANDBOX_WORKSPACE_MODES)[number];
+
+export const sandboxPrepareSpecSchema = z
+  .object({
+    workspaceId: cloudAgentWorktreeIdSchema,
+    /** Session identity reserved for the workspace's first chat. */
+    sessionId: z.templateLiteral(['workspace_', z.uuid()]),
+    directory: z.string().min(1).max(1024),
+    /** Canonical root alias for relative paths and the default process cwd. */
+    rootAlias: z.literal('/workspace'),
+    mode: z.enum(SANDBOX_WORKSPACE_MODES),
+    specRevision: z.number().int().nonnegative(),
+    attemptId: z.string().min(1).max(128),
+    environmentSetupCommandCount: environmentSetupCommandCountSchema.optional(),
+    git: controlPlaneRouteGitSchema.optional(),
+    branch: z.string().min(1).max(256).optional(),
+    branchMode: z.literal('working').optional(),
+    baseBranch: z.string().min(1).max(256).optional(),
+    baseSha: z
+      .string()
+      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
+      .optional(),
+    roots: z.array(controlPlaneWorkspaceRootSchema).min(1).max(100).optional(),
+    /** A verified root that may still need preparation. */
+    retainedAllocationId: z.string().min(1).max(256).optional(),
+    workspaceSnapshot: z
+      .object({
+        sourceAllocationId: z.string().min(1).max(256),
+        workspaceId: cloudAgentWorktreeIdSchema,
+        directory: z.string().min(1).max(1024),
+      })
+      .strict()
+      .optional(),
+    env: z.record(z.string().max(256), z.string().max(10000)).optional(),
+    setupCommands: setupCommandsSchema.optional(),
+    startCommands: setupCommandsSchema.optional(),
+  })
+  .strict()
+  .superRefine(checkRootsInsideDirectory)
+  .refine(spec => spec.workspaceSnapshot === undefined || spec.retainedAllocationId === undefined, {
+    path: ['retainedAllocationId'],
+    message: 'preparation must use one disk source',
+  })
+  .refine(
+    spec =>
+      spec.roots?.every(root =>
+        root.directory.split('/').every(segment => segment !== '.' && segment !== '..')
+      ) ?? true,
+    { path: ['roots'], message: 'workspace root must be normalized' }
+  );
+export type SandboxPrepareSpec = z.infer<typeof sandboxPrepareSpecSchema>;
+
+export const sandboxPrepareOutcomeSchema = z.enum(['cloned', 'same', 'adopted', 'blank']);
+export type SandboxPrepareOutcome = z.infer<typeof sandboxPrepareOutcomeSchema>;
+
+/** The wire result of one `sandbox.prepare`. Internal fields stay in the wrapper. */
+export const sandboxPrepareResultSchema = z
+  .object({
+    outcome: sandboxPrepareOutcomeSchema,
+    setupExecuted: z.boolean(),
+    commandFailures: z.number().int().nonnegative().optional(),
+  })
+  .strict();
+export type SandboxPrepareResult = z.infer<typeof sandboxPrepareResultSchema>;
+
+/**
+ * Git and network-secret material for one workspace preparation. A sandbox
+ * preparation never carries model inference authority: there is no `kilo` token
+ * until a chat attaches.
+ */
+export const sandboxPrepareCredentialsSchema = z
+  .object({
+    sessionId: z.templateLiteral(['workspace_', z.uuid()]),
+    git: z
+      .object({
+        token: z.string().min(1).max(4096),
+        platform: z.enum(CONTROL_PLANE_GIT_PLATFORMS).optional(),
+      })
+      .strict()
+      .optional(),
+    gitCredentials: z.array(controlPlaneGitHostCredentialSchema).min(1).optional(),
+    /**
+     * Encrypted network-secret envelopes for this workspace's egress. The DO
+     * stores the minted grant snapshot and never a plaintext value.
+     */
+    networkSecrets: z
+      .record(z.string().min(1).max(128), z.unknown())
+      .refine(secrets => Object.keys(secrets).length <= 100, {
+        message: 'At most 100 network secrets are allowed',
+      })
+      .optional(),
+    /** The caller's bound for this grant; the DO caps it at credentialGrantMs. */
+    expiresAt: z.number().int().positive().optional(),
+  })
+  .strict();
+export type SandboxPrepareCredentials = z.infer<typeof sandboxPrepareCredentialsSchema>;
+
+const controlPlaneSandboxPrepareFrameSchema = z
+  .object({
+    type: z.literal('sandbox.prepare'),
+    requestId: z.string().min(1).max(128),
+    spec: sandboxPrepareSpecSchema,
+    credentials: sandboxPrepareCredentialsSchema.optional(),
+  })
+  .strict();
+
+export const SANDBOX_PROCESS_SIGNALS = ['TERM', 'KILL', 'INT'] as const;
+export type SandboxProcessSignal = (typeof SANDBOX_PROCESS_SIGNALS)[number];
+
+const sandboxBase64Schema = z
+  .string()
+  .max(24 * 1024)
+  .regex(/^[A-Za-z0-9+/]*={0,2}$/);
+
+/** The workspace-level diff, for a sandbox that has no chat route. */
+const controlPlaneSandboxChangesFrameSchema = z
+  .object({
+    type: z.literal('sandbox.changes'),
+    requestId: z.string().min(1).max(128),
+  })
+  .strict();
+
+/** The one command contract the HTTP schemas and the wrapper frame share. */
+export const SANDBOX_COMMAND_LIMITS = {
+  argvEntries: 256,
+  argvChars: 8192,
+  envKeyChars: 256,
+  envValueChars: 8192,
+  stdinChars: 64 * 1024,
+  cwdChars: 1024,
+  timeoutMs: 86_400_000,
+} as const;
+
+/** The highest permission bits a published workspace file may carry. */
+export const SANDBOX_FILE_MODE_MAX = 0o777;
+
+/** The command fields the HTTP schema and the wrapper frame both accept. */
+export const sandboxCommandFields = {
+  argv: z
+    .array(z.string().min(1).max(SANDBOX_COMMAND_LIMITS.argvChars))
+    .min(1)
+    .max(SANDBOX_COMMAND_LIMITS.argvEntries),
+  cwd: z.string().min(1).max(SANDBOX_COMMAND_LIMITS.cwdChars).optional(),
+  env: z
+    .record(
+      z.string().max(SANDBOX_COMMAND_LIMITS.envKeyChars),
+      z.string().max(SANDBOX_COMMAND_LIMITS.envValueChars)
+    )
+    .optional(),
+  stdin: z.string().max(SANDBOX_COMMAND_LIMITS.stdinChars).optional(),
+} as const;
+
+const controlPlaneSandboxProcessStartFrameSchema = z
+  .object({
+    type: z.literal('sandbox.process.start'),
+    requestId: z.string().min(1).max(128),
+    processId: z.string().min(1).max(128),
+    ...sandboxCommandFields,
+    /** Zero means no timeout; the DO enforces its own detached-process cap. */
+    timeoutMs: z.number().int().nonnegative().max(SANDBOX_COMMAND_LIMITS.timeoutMs),
+    detached: z.literal(true).optional(),
+  })
+  .strict();
+
+const controlPlaneSandboxProcessSignalFrameSchema = z
+  .object({
+    type: z.literal('sandbox.process.signal'),
+    requestId: z.string().min(1).max(128),
+    processId: z.string().min(1).max(128),
+    signal: z.enum(SANDBOX_PROCESS_SIGNALS),
+  })
+  .strict();
+
+/** Byte credit the DO grants a process ring; the wrapper never exceeds it. */
+const controlPlaneSandboxProcessCreditFrameSchema = z
+  .object({
+    type: z.literal('sandbox.process.credit'),
+    processId: z.string().min(1).max(128),
+    bytes: z
+      .number()
+      .int()
+      .nonnegative()
+      .max(4 * 1024 * 1024),
+  })
+  .strict();
+
+/** Replays a process ring from a sequence, for a consumer that reconnected. */
+const controlPlaneSandboxProcessOutputReadFrameSchema = z
+  .object({
+    type: z.literal('sandbox.process.output.read'),
+    requestId: z.string().min(1).max(128),
+    processId: z.string().min(1).max(128),
+    fromSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    maxBytes: z
+      .number()
+      .int()
+      .min(1)
+      .max(1024 * 1024),
+  })
+  .strict();
+
+const controlPlaneSandboxProcessOutputFrameSchema = z
+  .object({
+    type: z.literal('sandbox.process.output'),
+    processId: z.string().min(1).max(128),
+    seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    stream: z.enum(['stdout', 'stderr']),
+    data: sandboxBase64Schema,
+  })
+  .strict();
+
+export const sandboxOutputGapSchema = z
+  .object({
+    fromSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    toSeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    reason: z.literal('ring_trim'),
+  })
+  .strict();
+export type SandboxOutputGap = z.infer<typeof sandboxOutputGapSchema>;
+
+const controlPlaneSandboxProcessExitFrameSchema = z
+  .object({
+    type: z.literal('sandbox.process.exit'),
+    processId: z.string().min(1).max(128),
+    exitCode: z.number().int().min(-1).max(255).optional(),
+    signal: z.string().min(1).max(32).optional(),
+    timedOut: z.boolean().optional(),
+    error: z.string().min(1).max(1024).optional(),
+    /** Ring bytes dropped under pressure; the output is incomplete by this much. */
+    droppedBytes: z.number().int().nonnegative().optional(),
+    /** Bytes left in the ring because the peer granted no credit. */
+    withheldBytes: z.number().int().nonnegative().optional(),
+    outputGaps: z.array(sandboxOutputGapSchema).max(16).optional(),
+  })
+  .strict();
+
+/**
+ * One workspace file operation. `read` streams `sandbox.file.data` frames before
+ * its result; every other operation answers with the result alone.
+ */
+export const SANDBOX_FILE_OPERATIONS = ['read', 'list', 'remove', 'mkdir', 'rename'] as const;
+export type SandboxFileOperation = (typeof SANDBOX_FILE_OPERATIONS)[number];
+
+const controlPlaneSandboxFileOperationFrameSchema = z
+  .object({
+    type: z.literal('sandbox.file.op'),
+    requestId: z.string().min(1).max(128),
+    op: z.enum(SANDBOX_FILE_OPERATIONS),
+    path: z.string().min(1).max(1024),
+    /** Destination of `rename`. */
+    to: z.string().min(1).max(1024).optional(),
+    /** `list` pagination: opaque entry offset and page size. */
+    cursor: z.string().max(1024).optional(),
+    limit: z.number().int().min(1).max(1000).optional(),
+  })
+  .strict();
+
+const controlPlaneSandboxFileWriteBeginFrameSchema = z
+  .object({
+    type: z.literal('sandbox.file.write.begin'),
+    requestId: z.string().min(1).max(128),
+    path: z.string().min(1).max(1024),
+    size: z.number().int().nonnegative().max(SANDBOX_FILE_MAX_BYTES),
+    fileMode: z.enum(['create', 'append']).optional(),
+    mode: z.number().int().min(0).max(SANDBOX_FILE_MODE_MAX).optional(),
+  })
+  .strict();
+
+const controlPlaneSandboxFileWriteChunkFrameSchema = z
+  .object({
+    type: z.literal('sandbox.file.write.chunk'),
+    requestId: z.string().min(1).max(128),
+    seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    data: z
+      .string()
+      .max(96 * 1024)
+      .regex(/^[A-Za-z0-9+/]*={0,2}$/),
+  })
+  .strict();
+
+const controlPlaneSandboxFileWriteEndFrameSchema = z
+  .object({
+    type: z.literal('sandbox.file.write.end'),
+    requestId: z.string().min(1).max(128),
+  })
+  .strict();
+
+const controlPlaneSandboxFileDataFrameSchema = z
+  .object({
+    type: z.literal('sandbox.file.data'),
+    requestId: z.string().min(1).max(128),
+    seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+    data: z
+      .string()
+      .max(96 * 1024)
+      .regex(/^[A-Za-z0-9+/]*={0,2}$/),
+  })
+  .strict();
+
+/**
+ * The one result frame for every `sandbox.*` request. `isCorrelatedResultFrame`
+ * in the Sandbox DO settles a pending request from it off the serial queue.
+ */
+const controlPlaneSandboxResultFrameSchema = z.discriminatedUnion('ok', [
+  z
+    .object({
+      type: z.literal('sandbox.result'),
+      requestId: z.string().min(1).max(128),
+      ok: z.literal(true),
+      result: z.unknown(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('sandbox.result'),
+      requestId: z.string().min(1).max(128),
+      ok: z.literal(false),
+      error: controlPlaneRequestErrorSchema,
+    })
+    .strict(),
+]);
+
 export const controlPlaneWrapperFrameSchema = z.discriminatedUnion('type', [
+  z
+    .object({
+      type: z.literal('wakeup.request'),
+      requestId: z.uuid(),
+      sessionId: z.string().min(1),
+      kiloSessionId: z.string().min(1),
+      command: cloudWakeupCommandSchema,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('wakeup.result'),
+      requestId: z.uuid(),
+      result: cloudWakeupReplySchema,
+    })
+    .strict(),
+  z
+    .object({ type: z.literal('wakeup.end'), sessionId: z.string().min(1), id: z.string().min(1) })
+    .strict(),
   controlPlaneHelloFrameSchema,
   controlPlaneWelcomeFrameSchema,
   controlPlaneShutdownFrameSchema,
@@ -1886,6 +2599,20 @@ export const controlPlaneWrapperFrameSchema = z.discriminatedUnion('type', [
   controlPlaneHistoryPageFrameSchema,
   controlPlaneHistoryRecentFrameSchema,
   controlPlaneHistoryResultFrameSchema,
+  controlPlaneSandboxPrepareFrameSchema,
+  controlPlaneSandboxChangesFrameSchema,
+  controlPlaneSandboxProcessStartFrameSchema,
+  controlPlaneSandboxProcessSignalFrameSchema,
+  controlPlaneSandboxProcessOutputReadFrameSchema,
+  controlPlaneSandboxProcessCreditFrameSchema,
+  controlPlaneSandboxProcessOutputFrameSchema,
+  controlPlaneSandboxProcessExitFrameSchema,
+  controlPlaneSandboxFileOperationFrameSchema,
+  controlPlaneSandboxFileWriteBeginFrameSchema,
+  controlPlaneSandboxFileWriteChunkFrameSchema,
+  controlPlaneSandboxFileWriteEndFrameSchema,
+  controlPlaneSandboxFileDataFrameSchema,
+  controlPlaneSandboxResultFrameSchema,
 ]);
 
 export type ControlPlaneRouteGit = z.infer<typeof controlPlaneRouteGitSchema>;
@@ -1895,6 +2622,7 @@ export type ControlPlanePromptTurn = z.infer<typeof controlPlanePromptTurnSchema
 export type ControlPlanePromptPayload = z.infer<typeof controlPlanePromptPayloadSchema>;
 export type ControlPlaneRouteView = z.infer<typeof controlPlaneRouteViewSchema>;
 export type ControlPlaneRouteUpdate = z.infer<typeof controlPlaneRouteUpdateSchema>;
+export type ControlPlaneRouteNotification = z.infer<typeof controlPlaneRouteNotificationSchema>;
 export type ControlPlaneEvent = z.infer<typeof controlPlaneEventSchema>;
 export type ControlPlaneEventsNotification = z.infer<typeof controlPlaneEventsNotificationSchema>;
 export type ControlPlaneOutcome = z.infer<typeof controlPlaneOutcomeSchema>;
@@ -2005,4 +2733,49 @@ export type ControlPlaneTransferGrantResultFrame = z.infer<
 export type ControlPlaneHistoryPageFrame = z.infer<typeof controlPlaneHistoryPageFrameSchema>;
 export type ControlPlaneHistoryRecentFrame = z.infer<typeof controlPlaneHistoryRecentFrameSchema>;
 export type ControlPlaneHistoryResultFrame = z.infer<typeof controlPlaneHistoryResultFrameSchema>;
+export type ControlPlaneSandboxPrepareFrame = z.infer<typeof controlPlaneSandboxPrepareFrameSchema>;
+export type ControlPlaneSandboxChangesFrame = z.infer<typeof controlPlaneSandboxChangesFrameSchema>;
+export type ControlPlaneSandboxProcessStartFrame = z.infer<
+  typeof controlPlaneSandboxProcessStartFrameSchema
+>;
+export type ControlPlaneSandboxProcessSignalFrame = z.infer<
+  typeof controlPlaneSandboxProcessSignalFrameSchema
+>;
+export type ControlPlaneSandboxProcessOutputReadFrame = z.infer<
+  typeof controlPlaneSandboxProcessOutputReadFrameSchema
+>;
+export type ControlPlaneSandboxProcessCreditFrame = z.infer<
+  typeof controlPlaneSandboxProcessCreditFrameSchema
+>;
+export type ControlPlaneSandboxProcessOutputFrame = z.infer<
+  typeof controlPlaneSandboxProcessOutputFrameSchema
+>;
+export type ControlPlaneSandboxProcessExitFrame = z.infer<
+  typeof controlPlaneSandboxProcessExitFrameSchema
+>;
+export type ControlPlaneSandboxFileOperationFrame = z.infer<
+  typeof controlPlaneSandboxFileOperationFrameSchema
+>;
+export type ControlPlaneSandboxFileWriteBeginFrame = z.infer<
+  typeof controlPlaneSandboxFileWriteBeginFrameSchema
+>;
+export type ControlPlaneSandboxFileWriteChunkFrame = z.infer<
+  typeof controlPlaneSandboxFileWriteChunkFrameSchema
+>;
+export type ControlPlaneSandboxFileWriteEndFrame = z.infer<
+  typeof controlPlaneSandboxFileWriteEndFrameSchema
+>;
+export type ControlPlaneSandboxFileDataFrame = z.infer<
+  typeof controlPlaneSandboxFileDataFrameSchema
+>;
+export type ControlPlaneSandboxResultFrame = z.infer<typeof controlPlaneSandboxResultFrameSchema>;
+export type ControlPlaneSandboxRequestFrame =
+  | ControlPlaneSandboxPrepareFrame
+  | ControlPlaneSandboxChangesFrame
+  | ControlPlaneSandboxProcessStartFrame
+  | ControlPlaneSandboxProcessSignalFrame
+  | ControlPlaneSandboxProcessOutputReadFrame
+  | ControlPlaneSandboxFileOperationFrame
+  | ControlPlaneSandboxFileWriteBeginFrame
+  | ControlPlaneSandboxFileWriteEndFrame;
 export type ControlPlaneWrapperFrame = z.infer<typeof controlPlaneWrapperFrameSchema>;

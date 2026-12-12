@@ -144,7 +144,9 @@ export async function getBlockedSignupTlds(): Promise<string[]> {
   return normalizeSignupTlds(settings ? settings.blocked_signup_tlds : envFallbackSignupTlds);
 }
 
-const emailDomainBlacklist = createEmailDomainBlacklistCache();
+// A replica answer must not satisfy a primary-backed access check.
+const primaryEmailDomainBlacklist = createEmailDomainBlacklistCache();
+const replicaEmailDomainBlacklist = createEmailDomainBlacklistCache();
 
 /**
  * Whether the address's domain, or a parent domain, is blacklisted. Answers are cached in
@@ -154,11 +156,13 @@ export function isEmailBlacklisted(
   email: string,
   fromDb: Pick<typeof db, 'select'> = db
 ): Promise<boolean> {
-  return emailDomainBlacklist.isBlacklisted(fromDb, email);
+  const cache = fromDb === db ? primaryEmailDomainBlacklist : replicaEmailDomainBlacklist;
+  return cache.isBlacklisted(fromDb, email);
 }
 
 export function clearEmailBlacklistCache(): void {
-  emailDomainBlacklist.clear();
+  primaryEmailDomainBlacklist.clear();
+  replicaEmailDomainBlacklist.clear();
 }
 
 /** The complete blacklist, for admin reports and backfills. Access checks use isEmailBlacklisted. */

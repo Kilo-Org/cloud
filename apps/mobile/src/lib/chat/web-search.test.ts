@@ -33,16 +33,27 @@ const world = vi.hoisted(() => ({
   toastError: vi.fn(),
 }));
 
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'http://localhost:3000' }));
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: async () => {
-    await Promise.resolve();
-    if (world.tokenReadFails) {
-      throw new Error('keystore read failed');
-    }
-    return world.token;
-  },
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'http://localhost:3000',
+  WEB_BASE_URL: 'http://localhost:3000',
 }));
+// A search mints its own credential from the grant. The fake answers the suite's `world.token`: a
+// keystore failure is the non-grant error, and a signed-out grant is the missing token.
+vi.mock('@/lib/auth/uts-api', async () => {
+  const { MobileUtsError } = await import('@/lib/auth/uts-error');
+  return {
+    kiloApiAccessToken: async () => {
+      await Promise.resolve();
+      if (world.tokenReadFails) {
+        throw new Error('keystore read failed');
+      }
+      if (world.token === null) {
+        throw new MobileUtsError('not_authenticated');
+      }
+      return world.token;
+    },
+  };
+});
 vi.mock('@/lib/a11y/announcing-toast', () => ({ announcingToast: { error: world.toastError } }));
 vi.mock('./fetch', () => ({
   chatFetch: async (

@@ -1,4 +1,7 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+import * as z from 'zod';
 
 export type ControllerTelemetryRow = {
   timestamp: string;
@@ -13,6 +16,20 @@ export type AnalyticsEngineResponse<T> = {
   meta: { name: string; type: string }[];
   rows: number;
 };
+
+const DiskUsageResponseSchema = z.looseObject({
+  data: z.array(
+    z.looseObject({
+      timestamp: z.string(),
+      sandbox_id: z.string(),
+      machine_id: z.string(),
+      disk_used_bytes: z.number(),
+      disk_total_bytes: z.number(),
+    })
+  ),
+  meta: z.array(z.looseObject({ name: z.string(), type: z.string() })),
+  rows: z.number(),
+});
 
 function isSafeIdentifier(value: string): boolean {
   return /^[A-Za-z0-9_-]+$/.test(value);
@@ -40,7 +57,7 @@ export async function queryDiskUsage(
   }
 
   const accountId = getEnvVariable('R2_ACCOUNT_ID');
-  const token = getEnvVariable('CF_ANALYTICS_ENGINE_TOKEN');
+  const token = await readServerSecret('CF_ANALYTICS_ENGINE_TOKEN');
 
   if (!accountId || !token) {
     throw new Error('Missing Cloudflare Analytics Engine configuration');
@@ -50,16 +67,21 @@ export async function queryDiskUsage(
     `https://api.cloudflare.com/client/v4/accounts/${accountId}/analytics_engine/sql`,
     {
       method: 'POST',
-      headers: { Authorization: `Bearer ${token}` },
+      headers: { Authorization: providerApiKeyHeaderValue(token, 'bearer') },
       body: buildDiskUsageQuery(sandboxId),
     }
-  );
+  ).catch(() => {
+    throw new Error('Analytics Engine request failed');
+  });
 
   if (!response.ok) {
-    const errorText = await response.text();
-    console.error('Analytics Engine API error:', response.status, errorText);
+    console.error('Analytics Engine API error:', response.status);
     throw new Error(`Analytics Engine API error: ${response.status}`);
   }
 
-  return response.json() as Promise<AnalyticsEngineResponse<ControllerTelemetryRow>>;
+  try {
+    return DiskUsageResponseSchema.parse(await response.json());
+  } catch {
+    throw new Error('Analytics Engine returned an invalid response');
+  }
 }

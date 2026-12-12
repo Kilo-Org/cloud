@@ -7,6 +7,8 @@ import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 
 import { buildActiveSessionsTrayInput, isAttentionStatus } from '@/lib/active-sessions-live';
 import { readStoredValue } from '@/lib/auth/secure-store-value';
+import { MobileUtsError } from '@/lib/auth/uts-error';
+import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
 import { dismissNeedsInputNotification } from '@/lib/needs-input-notification';
 import { ackSessionAttention } from '@/lib/session-attention';
 import { ACTIVE_USER_ID_KEY, ORGANIZATION_STORAGE_KEY } from '@/lib/storage-keys';
@@ -44,8 +46,10 @@ import { getSurfaceExtras, setSurfaceExtras } from './surface-extras';
 
 /**
  * `none` = no waiting session to act on, so the caller opens the app instead.
- * `no-permission` = the waiting agent asks a free-form question; the widget
- * must never invent an answer, so the caller opens the app.
+ * `no-permission` = the widget cannot act in place: the waiting agent asks a
+ * free-form question it must never invent an answer to, or the permission
+ * belongs to an organization whose pending read this build cannot serve in
+ * place. The caller opens the app.
  * `stale` = the request the widget displayed is no longer pending; nothing is
  * answered and the caller shows the current state instead.
  */
@@ -202,6 +206,47 @@ async function findVisiblePermissionId(
   return null;
 }
 
+/** The pending read this action consumes: only its permissions are matched. */
+type PendingInteractions = { permissions: readonly unknown[] };
+
+type PendingRead =
+  | { kind: 'read'; pending: PendingInteractions }
+  | { kind: 'stale' }
+  | { kind: 'open-app' };
+
+function readPending(
+  organizationId: string | null,
+  cloudAgentSessionId: string
+): Promise<PendingInteractions> {
+  return organizationId
+    ? trpcClient.organizations.cloudAgentNext.getPendingInteractions.query({
+        cloudAgentSessionId,
+        organizationId,
+      })
+    : trpcClient.cloudAgentNext.getPendingInteractions.query({ cloudAgentSessionId });
+}
+
+async function readPendingInteractions(
+  organizationId: string | null,
+  cloudAgentSessionId: string
+): Promise<PendingRead> {
+  try {
+    return { kind: 'read', pending: await readPending(organizationId, cloudAgentSessionId) };
+  } catch (error) {
+    if (error instanceof MobileUtsError && error.code === 'invalid_scope') {
+      return { kind: 'stale' };
+    }
+    // The organization read needs an organization-bound grant this personal
+    // grant cannot mint: the receiver refuses it before the procedure runs.
+    // The permission may well still be pending, so the press is not stale:
+    // the caller opens the app, where the permission can be answered.
+    if (organizationId !== null && isUnauthorizedTrpcError(error)) {
+      return { kind: 'open-app' };
+    }
+    throw error;
+  }
+}
+
 /**
  * Answer exactly the permission the widget displayed. The key is a hash of
  * the visible session and permission ids; a press whose request was answered,
@@ -223,6 +268,7 @@ async function approveVisiblePermission(
       answeredSessionId: null,
     };
   }
+
   if (expectedApprovalKey === null) {
     return { kind: 'stale', answeredSessionId: null };
   }
@@ -234,14 +280,15 @@ async function approveVisiblePermission(
     if (cloudAgentSessionId !== null) {
       // The personal read refuses an organization session, so an organization
       // scope uses its own twin for both the read and the answer.
-      const pending = organizationId
-        ? // eslint-disable-next-line no-await-in-loop -- see above
-          await trpcClient.organizations.cloudAgentNext.getPendingInteractions.query({
-            cloudAgentSessionId,
-            organizationId,
-          })
-        : // eslint-disable-next-line no-await-in-loop -- see above
-          await trpcClient.cloudAgentNext.getPendingInteractions.query({ cloudAgentSessionId });
+      // eslint-disable-next-line no-await-in-loop -- see above
+      const read = await readPendingInteractions(organizationId, cloudAgentSessionId);
+      if (read.kind === 'open-app') {
+        return { kind: 'no-permission', answeredSessionId: null };
+      }
+      if (read.kind === 'stale') {
+        return { kind: 'stale', answeredSessionId: null };
+      }
+      const pending = read.pending;
       // eslint-disable-next-line no-await-in-loop -- see above
       const permissionId = await findVisiblePermissionId(
         row.id,

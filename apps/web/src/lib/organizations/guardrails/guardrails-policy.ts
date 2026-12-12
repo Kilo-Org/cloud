@@ -8,7 +8,6 @@ import { organization_group_memberships, organization_guardrails } from '@kiloco
 import {
   enkryptInputGuardrailGroupId,
   resolveEnkryptInputGuardrail,
-  resolveEnkryptOutputGuardrail,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, eq } from 'drizzle-orm';
@@ -37,7 +36,11 @@ export type AllowedMcpServer = {
   config: OrganizationMcpGuardrailConfig;
 };
 
-/** `buffersResponses`: a response detector blocks, so streamed responses arrive all at once. */
+/**
+ * `outputScan` is always off: output guardrail support was removed, but may be re-added in the
+ * future. Released Kilo clients read the field, so it stays in the response. `buffersResponses`
+ * meant a response detector blocked, so streamed responses arrived all at once.
+ */
 export type OrganizationGuardrailsPolicy = {
   inputScan: { enabled: boolean; scanToolResults: boolean };
   outputScan: { enabled: boolean; buffersResponses: boolean };
@@ -71,18 +74,12 @@ export function resolveGuardrailsSettings(organization: GuardrailSettingsOrganiz
   }
   const guardrailsSettings = organization.settings.guardrails;
   const inputGuardrail = resolveEnkryptInputGuardrail(organization.id, organization.settings);
-  const outputGuardrail = resolveEnkryptOutputGuardrail(organization.id, organization.settings);
   return {
     inputScan: {
       enabled: inputGuardrail !== null,
       scanToolResults: inputGuardrail !== null,
     },
-    outputScan: {
-      enabled: outputGuardrail !== null,
-      buffersResponses:
-        outputGuardrail !== null &&
-        (outputGuardrail.status === 'invalid' || outputGuardrail.blockingDetectors.length > 0),
-    },
+    outputScan: { enabled: false, buffersResponses: false },
     mcpEnforcement: guardrailsSettings?.mcp?.enforcement ?? 'off',
     skill: {
       enabled: guardrailsSettings?.skill?.enabled ?? false,

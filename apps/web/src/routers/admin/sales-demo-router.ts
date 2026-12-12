@@ -1,5 +1,6 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { organizations } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import * as z from 'zod';
@@ -12,10 +13,15 @@ import {
   restoreSalesDemoOrganization,
 } from '@/lib/organizations/sales-demo';
 import { isAllowedSalesDemoEmail } from '@/lib/organizations/sales-demo-email';
-import { organizationActionTarget, recordAdminAction } from '@/lib/admin/admin-action-audit';
+import {
+  organizationActionTarget,
+  recordAdminAction,
+  setAdminAuditTarget,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
 export const salesDemoRouter = createTRPCRouter({
   create: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['sales_demo.create'] } })
     .input(z.object({ email: z.string().email() }))
     .mutation(async ({ input, ctx }) => {
       if (!isAllowedSalesDemoEmail(input.email)) {
@@ -35,7 +41,7 @@ export const salesDemoRouter = createTRPCRouter({
       }
 
       try {
-        const organization = await db.transaction(async tx =>
+        const organization = await withWebAuthorityWriter(async tx =>
           createSalesDemoOrganization({
             targetUser,
             adminUser: ctx.user,
@@ -67,8 +73,10 @@ export const salesDemoRouter = createTRPCRouter({
     }),
 
   reset: adminProcedure
+    .meta({ adminAudit: { kind: 'handler', actions: ['sales_demo.reset'] } })
     .input(z.object({ organizationId: z.string().min(1) }))
     .mutation(async ({ input, ctx }) => {
+      setAdminAuditTarget(organizationActionTarget(input.organizationId));
       try {
         const result = await db.transaction(async tx => {
           const organizationId = await restoreSalesDemoOrganization({

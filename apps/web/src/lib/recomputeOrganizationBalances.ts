@@ -17,11 +17,11 @@ import {
   credit_transactions,
   microdollar_usage,
   exa_usage_log,
-  enkrypt_usage,
+  enkrypt_usage_v2,
   compute_usage_charge,
   type Organization,
 } from '@kilocode/db/schema';
-import { eq, and, asc, gt } from 'drizzle-orm';
+import { eq, and, asc, gt, sql } from 'drizzle-orm';
 import { type Result, failureResult, successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { computeExpiration, ORGANIZATION_CREDIT_ACTOR } from '@kilocode/db/credit-expiration';
 import { bulkUpdate } from '@/lib/utils/bulkUpdate';
@@ -88,17 +88,20 @@ export async function recomputeOrganizationBalances(args: {
 
   const enkryptUsage = await db
     .select({
-      cost: enkrypt_usage.charged_microdollars,
-      created_at: enkrypt_usage.created_at,
+      cost: enkrypt_usage_v2.charged_microdollars,
+      created_at: enkrypt_usage_v2.created_at,
     })
-    .from(enkrypt_usage)
+    .from(enkrypt_usage_v2)
     .where(
       and(
-        eq(enkrypt_usage.organization_id, args.organizationId),
-        gt(enkrypt_usage.charged_microdollars, 0)
+        eq(
+          enkrypt_usage_v2.organization_numeric_id,
+          sql`(select ${organizations.organization_numeric_id} from ${organizations} where ${organizations.id} = ${args.organizationId})`
+        ),
+        gt(enkrypt_usage_v2.charged_microdollars, 0)
       )
     )
-    .orderBy(asc(enkrypt_usage.created_at));
+    .orderBy(asc(enkrypt_usage_v2.created_at));
 
   const computeUsage = await db
     .select({

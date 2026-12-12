@@ -59,8 +59,8 @@ async function connectStore(): Promise<void> {
 export function StorePurchaseRecoveryMount(): null {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
-  const { token, isLoading, isSigningOut } = useAuth();
-  const signedIn = Boolean(token) && !isLoading && !isSigningOut;
+  const { hasSession, isLoading, isSigningOut } = useAuth();
+  const signedIn = hasSession && !isLoading && !isSigningOut;
   // The store this device has. Read from the one helper that owns that fork, so
   // this pass completes against the same store the purchase screens sell from.
   const storefront = getCreditStorefront();

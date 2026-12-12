@@ -1,9 +1,11 @@
 'use client';
 
+import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 import { Check, Lock, RotateCcw } from 'lucide-react';
 import { modelNameWithRetirement } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/retirement';
+import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
@@ -28,7 +30,11 @@ type BuiltinAgentsSectionProps = {
 };
 
 export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgentsSectionProps) {
-  const { data: modelsData, isLoading: modelsLoading } = useModelSelectorList(undefined);
+  const {
+    data: modelsData,
+    isLoading: modelsLoading,
+    error: modelsError,
+  } = useModelSelectorList(undefined);
   const setBuiltinAgents = useSetBuiltinAgentsMutation(organizationId);
   const [agents, setAgents] = useState<BuiltinAgentSettings>(settings.builtinAgents);
 
@@ -44,15 +50,39 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
         isFree: model.isFree,
         mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
         hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
+        variants: findModelVariantKeys(model.opencode, model.id),
       })),
     [modelsData]
   );
 
+  // Only a successful catalog response proves a saved model is gone. While the
+  // list loads, or a refresh fails while React Query keeps the last response,
+  // the saved override may still be usable.
+  const catalogLoaded = modelsData !== undefined && !modelsError;
+  const modelIds = useMemo(() => new Set(modelOptions.map(model => model.id)), [modelOptions]);
+
+  // A variant saved by the v1 picker must not reach the v2 agent config: keep a key the saved
+  // model still lists, migrate legacy `instant` to `none`, and drop anything else. While the
+  // catalog loads or fails, a saved variant cannot be judged and stays as it is.
+  const variantFor = (override: BuiltinAgentOverride | undefined) => {
+    if (!override || !catalogLoaded || override.variant === undefined) return override;
+    const model = modelOptions.find(option => option.id === override.model);
+    if (!model) return override;
+    const variants = model.variants ?? [];
+    if (variants.includes(override.variant)) return override;
+    const { variant: stale, ...rest } = override;
+    return stale === 'instant' && variants.includes('none') ? { ...rest, variant: 'none' } : rest;
+  };
+
   const save = (next: BuiltinAgentSettings) => {
-    setAgents(next);
+    const normalized: BuiltinAgentSettings = {};
+    for (const agent of CLOUD_AGENT_BUILTIN_AGENTS) {
+      const override = variantFor(next[agent.slug]);
+      if (override !== undefined) normalized[agent.slug] = override;
+    }
+    setAgents(normalized);
     setBuiltinAgents.mutate(
-      { agents: next },
+      { agents: normalized },
       {
         onError: error => {
           setAgents(settings.builtinAgents);
@@ -176,8 +206,18 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
         <div className="divide-y rounded-lg border">
           {CLOUD_AGENT_BUILTIN_AGENTS.filter(agent => agent.kind === 'subagent').map(agent => {
             const override = agents[agent.slug];
-            const variants = override?.model
-              ? (modelOptions.find(model => model.id === override.model)?.variants ?? [])
+            const savedModel = override?.model ?? undefined;
+            const savedModelUnavailable =
+              savedModel !== undefined && catalogLoaded && !modelIds.has(savedModel);
+            // Keep the saved model selectable in the list so the trigger names it
+            // instead of showing the "Session model" placeholder. The row is
+            // marked unavailable and cannot be chosen again.
+            const rowModelOptions: ModelOption[] =
+              savedModelUnavailable && savedModel !== undefined
+                ? [...modelOptions, { id: savedModel, name: savedModel, unavailable: true }]
+                : modelOptions;
+            const variants = savedModel
+              ? (modelOptions.find(model => model.id === savedModel)?.variants ?? [])
               : [];
             return (
               <div
@@ -190,8 +230,8 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
                   <ModelCombobox
-                    models={modelOptions}
-                    value={override?.model ?? undefined}
+                    models={rowModelOptions}
+                    value={savedModel}
                     onValueChange={model =>
                       updateAgent(agent.slug, {
                         model,
@@ -205,10 +245,15 @@ export function BuiltinAgentsSection({ organizationId, settings }: BuiltinAgents
                     triggerAriaLabel={`Model for ${agent.name}`}
                     modal
                   />
-                  {override?.model && variants.length > 0 && (
+                  {savedModelUnavailable && (
+                    <Badge variant="outline" className="text-muted-foreground">
+                      Unavailable
+                    </Badge>
+                  )}
+                  {savedModel && variants.length > 0 && (
                     <VariantCombobox
                       variants={variants}
-                      value={override.variant}
+                      value={override?.variant}
                       onValueChange={variant => updateAgent(agent.slug, { variant })}
                       onClear={() => updateAgent(agent.slug, { variant: undefined })}
                       triggerAriaLabel={`Thinking effort for ${agent.name}`}

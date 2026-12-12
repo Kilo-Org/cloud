@@ -228,15 +228,8 @@
   },
   "login": {
     "welcome": "Dobrodošel",
-    "retrySignIn": "Znova poskusi s prijavo",
     "logo": "Logotip Kilo",
-    "continuingSignIn": "Nadaljujemo tvojo prijavo.",
-    "signInCode": "Tvoja prijavna koda:",
-    "signInCodeAccessibility": "Prijavna koda: {{code}}",
     "openSignInPageInBrowser": "Odpri prijavno stran v brskalniku",
-    "copySignInLink": "Kopiraj prijavno povezavo",
-    "cancelSignIn": "Prekliči prijavo",
-    "startingSignIn": "Začetek prijave…",
     "organizationUsesSso": "Tvoja organizacija uporablja enotno prijavo.",
     "continueWithSso": "Nadaljuj s SSO",
     "useDifferentEmail": "Uporabi drug e-poštni naslov",
@@ -265,7 +258,6 @@
     "signInCodeExpired": "Tvoja prijavna koda je potekla. Poskusi znova.",
     "accessDenied": "Dostop je bil zavrnjen.",
     "codeSent": "Koda poslana",
-    "accountCreated": "Račun je ustvarjen. Dobrodošel v aplikaciji Kilo.",
     "pleaseEnterEmail": "Vnesi svoj e-poštni naslov.",
     "signInCodeField": "Prijavna koda",
     "or": "ali"
@@ -462,9 +454,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prijavi se z računom ChatGPT)",
         "xiaomi": "Xiaomi (plačilo po porabi)",
-        "zai": "Z.ai (plačilo po porabi)",
-        "bedrockByok": "Amazon Bedrock (neposredno)",
-        "vertexByok": "Google Vertex AI (neposredno)"
+        "zai": "Z.ai (plačilo po porabi)"
       },
       "modelMappings": "Preslikave modelov",
       "modelMappingsDescription": "Preusmeri model prehoda na ime namestitve po meri.",
@@ -2106,7 +2096,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Namesti aplikacijo Kilo za GitHub, da samodejno sinhroniziraš opozorila Dependabot in upravljaš varnostne ugotovitve v svojih skladiščih.",
-      "connectOwnerOnly": "Prosi lastnika organizacije ali skrbnika, da vzpostavi povezavo s {{platform}}.",
       "connectTitle": "Povezava s platformo GitHub",
       "couldNotLoad": "Varnostnega agenta ni bilo mogoče naložiti.",
       "installApp": "Namesti aplikacijo GitHub",
@@ -3826,7 +3815,8 @@
       "alreadyMember": "Ta oseba je že član te organizacije.",
       "seatsFull": "Vsa mesta so zasedena ({{used}}/{{total}}). Prosi lastnika organizacije, naj doda mesta, preden povabiš več članov.",
       "seatsFullCanInviteBilling": "Vsa mesta so zasedena ({{used}}/{{total}}). Še vedno lahko povabiš skrbnike obračunavanja, ki ne zasedajo mesta.",
-      "noSeatsAvailable": "Vsa mesta so zasedena. Prosi lastnika organizacije, naj doda mesta, preden povabiš več članov."
+      "noSeatsAvailable": "Vsa mesta so zasedena. Prosi lastnika organizacije, naj doda mesta, preden povabiš več članov.",
+      "oneTimeLinkNote": "Deli ali kopiraj to povezavo do povabila, preden zapreš."
     },
     "invoices": {
       "downloadA11y": "Prenesi račun {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -4025,6 +4015,7 @@
   },
   "authErrors": {
     "differentOauth": "Račun s tem e-poštnim naslovom že obstaja, vendar uporablja drug način prijave. Poskusi drug način ali izberi »$t(login.moreSignInOptions)«.",
+    "emailUnverified": "Za dokončanje prenosa računa potrdi njegov e-poštni naslov tako, da se prijaviš prek e-pošte ali v brskalniku.",
     "ssoError": "Tvoja organizacija zahteva SSO. Izberi »$t(login.moreSignInOptions)«.",
     "blocked": "Ta račun je blokiran. Obrni se na podporo.",
     "signupRateLimited": "Preveč poskusov. Poskusi znova pozneje.",
@@ -4042,13 +4033,11 @@
     "admissionRequired": "Tvoje naprave ni mogoče preveriti. Izberi »$t(login.moreSignInOptions)« za prijavo na drugi napravi ali prek spleta.",
     "default": "Nekaj je šlo narobe. Poskusi znova.",
     "retryableAdmission": "Te naprave ni bilo mogoče preveriti. Poskusi znova.",
-    "startSignInFailed": "Prijave ni bilo mogoče začeti. Poskusi znova.",
     "couldNotOpenBrowser": "Brskalnika ni bilo mogoče odpreti. Poskusi znova.",
     "signInTimedOut": "Čas za prijavo je potekel. Poskusi znova.",
-    "networkError": "Napaka v omrežju. Poskusi znova.",
-    "accessDeniedByUser": "Uporabnik je zavrnil dostop.",
-    "codeExpired": "Koda je potekla.",
-    "tooManySignInAttempts": "Preveč poskusov prijave. Počakaj in poskusi znova."
+    "tooManySignInAttempts": "Preveč poskusov prijave. Počakaj in poskusi znova.",
+    "emailLinkSent": "Na tvoj e-poštni naslov smo poslali povezavo za prijavo. Odpri jo za prijavo ali uporabi »$t(login.moreSignInOptions)«.",
+    "emailCodesStopped": "Kode za prijavo so za ta e-poštni naslov začasno nedosegljive. Uporabi povezavo za prijavo v svojem nabiralniku ali »$t(login.moreSignInOptions)«."
   },
   "models": {
     "auto": {
@@ -5173,9 +5162,9 @@
     "topModels": "Najpogostejši modeli",
     "topFeatures": "Najpogostejše funkcije",
     "emptyTitle": "V tem obdobju ni porabe",
-    "unavailableTitle": "Poraba ni na voljo",
-    "unavailableDescription": "Poraba za ta delovni prostor ni nastavljena. Če pričakujete, da boste tukaj videli porabo, se obrnite na podporo.",
     "orgSelfNotice": "Prikazana je vaša lastna poraba v tej organizaciji.",
+    "historyPartialNotice": "Poraba pred {{date}} še ni na voljo, zato so ti seštevki morda nepopolni.",
+    "historyNotBuiltNotice": "Zgodovina porabe še ni na voljo.",
     "viewDetails": "Ogled podrobnosti porabe",
     "orgSelfEntryTitle": "Vaša poraba"
   },
@@ -5361,90 +5350,23 @@
     "statusFailed": "Shranjevanje ni uspelo.",
     "inputTitle": "Vhodna varovala",
     "inputDescription": "Pregleda vsak vhod z Enkrypt AI, vključno z rezultati orodij. Ko Enkrypt ni na voljo, se zahteve pošljejo nepregledane, namesto da bi bile zavrnjene.",
-    "outputTitle": "Izhodna varovala",
-    "outputDescription": "Pregleda odgovore z Enkrypt AI, preden jih prejmejo člani. Izklopljeno, razen če jih vklopite.",
-    "outputUnavailable": "Kilo za to organizacijo ni omogočil pregledovanja izhoda, zato se odgovori ne preverjajo in tu ni ničesar za nastaviti. Če želite to zahtevati, se obrnite na {{supportEmail}}.",
     "detectorsHint": "Blokiranje zavrne označeno zahtevo. Samo beleženje jo zabeleži, ne da bi zahtevo zakasnilo.",
-    "detectorsHintOutput": "Blokiranje zavrne označeni odgovor. Samo beleženje ga zabeleži, ne da bi odgovor zakasnilo.",
+    "blockingDelayNotice": "Enkrypt ima omejeno hitrost in zmogljivost, zato lahko pregledi z blokiranjem zakasnijo velike zahteve ali zahteve, poslane v času velike obremenitve.",
     "choiceLog": "Samo beleženje",
     "applyTo": "Uporabi za",
     "applyToAllMembers": "Vsi člani",
-    "applyKiloDefault": "Uporabi privzeto nastavitev Kilo",
-    "applyKiloDefaultEnglishNote": "Besedilo privzetega pravilnika Kilo je v angleščini, ker ga Kilo Gateway uporabi natanko tako, kot je napisano.",
-    "applyKiloDefaultReplaceMessage": "Privzeti pravilnik Kilo je napisan v angleščini in nadomesti, kar ste nastavili pri Kršitev pravilnika. Besedila, ki ste ga vnesli v polje besedila pravilnika, ni mogoče obnoviti.",
     "invalidSavedTitle": "Shranjenih nastavitev vhodnih detektorjev ni mogoče prebrati",
-    "invalidSavedBody": "Zahteve so blokirane, dokler vhodni detektorji niso znova shranjeni. Spodnji detektorji se začnejo s privzeto nastavitvijo Kilo.",
-    "invalidSavedOutputTitle": "Shranjenih nastavitev izhodnih detektorjev ni mogoče prebrati",
-    "invalidSavedOutputBody": "Odgovori so zadržani, dokler izhodni detektorji niso znova shranjeni. Spodaj izberite izhodne detektorje.",
-    "blockingOutputNote": "Blokirni izhodni detektor zadrži odgovor, dokler ga Enkrypt ne preveri v celoti. Za izogibanje zakasnitvi uporabite Samo beleženje.",
+    "invalidSavedBody": "Zahteve so blokirane, dokler vhodni detektorji niso znova shranjeni.",
     "inputDetectorRequired": "Vklopite vsaj en vhodni detektor.",
-    "outputDetectorRequired": "Vklopite vsaj en izhodni detektor.",
-    "rulesTooMany": "Dodajte do {{max}} pravil.",
-    "ruleIdRequired": "Vnesite oznako pravila.",
-    "ruleIdInvalid": "Oznaka pravila lahko vsebuje samo črke, številke, pike, pomišljaje in podčrtaje.",
-    "ruleTextRequired": "Opišite, kaj pravilo prepoveduje ali zahteva.",
-    "keywordTooLong": "Vsaka ključna beseda ima lahko največ {{max}} znakov.",
-    "topicTooLong": "Vsaka tema ima lahko največ {{max}} znakov.",
-    "keywordsTooMany": "Dodajte do {{max}} ključnih besed.",
-    "topicsTooMany": "Dodajte do {{max}} tem.",
     "piiEntityRequired": "Izberite vsaj eno vrsto podatkov za zaznavanje.",
-    "keywordRequired": "Dodajte vsaj eno ključno besedo.",
-    "topicRequired": "Dodajte vsaj eno temo.",
-    "policyTextRequired": "Vnesite besedilo pravilnika.",
-    "ruleRequired": "Dodajte vsaj eno pravilo.",
-    "ruleIdDuplicate": "Vsako pravilo mora imeti svoj ID pravila.",
     "piiEntities": "Podatki za zaznavanje",
-    "keywordsLabel": "Ključne besede",
-    "keywordsHint": "Ena ključna beseda na vrstico.",
-    "topicsHint": "Ena tema na vrstico.",
-    "policyFormat": "Oblika pravilnika",
-    "policyFormatRules": "Strukturirana pravila",
-    "policyFormatRulesDescription": "Eno pravilo na zahtevo, s kategorijo in resnostjo. Priporočeno.",
-    "policyFormatText": "Besedilo pravilnika",
-    "policyFormatTextDescription": "Prilepite obstoječi pravilnik kot navadno besedilo.",
-    "rulesEmpty": "Pravil še ni. Vsako pravilo opisuje eno stvar, ki jo vhodi ne smejo vsebovati ali zahtevati.",
-    "addRule": "Dodaj pravilo",
-    "ruleNumber": "Pravilo {{number}}",
-    "ruleRemove": "Odstrani pravilo {{number}}",
-    "ruleIdLabel": "Oznaka pravila",
-    "ruleNameLabel": "Ime (neobvezno)",
-    "ruleTextLabel": "Pravilo",
-    "ruleRiskCategory": "Kategorija tveganja",
-    "ruleApplicability": "Obseg",
-    "ruleFrameworks": "Okviri",
     "detector": {
       "promptInjection": {
         "label": "Vbrizgavanje pozivov",
         "description": "Zazna poskuse prepisovanja navodil ali izogibanja omejitvam modela."
       },
-      "policyViolation": {
-        "label": "Kršitev pravilnika",
-        "description": "Označi vhode, ki kršijo pravilnik vaše organizacije, zapisan kot besedilo ali pravila.",
-        "descriptionOutput": "Označi odgovore, ki kršijo pravilnik vaše organizacije, zapisan kot besedilo ali pravila."
-      },
       "pii": {
-        "label": "PII in skrivnosti",
-        "description": "Zazna osebne podatke, poverilnice, naslove IP in URL-je."
-      },
-      "keywords": {
-        "label": "Prepovedane ključne besede",
-        "descriptionOutput": "Zazna odgovore, ki vsebujejo katero koli ključno besedo, ki jo navedete."
-      },
-      "topics": {
-        "label": "Teme",
-        "descriptionOutput": "Označi odgovore o kateri koli temi, ki jo navedete."
-      },
-      "toxicity": {
-        "label": "Toksičnost",
-        "description": "Zazna toksičen, žaljiv, grozeč ali sovražen jezik."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Zazna spolne ali druge vsebine, neprimerne za delovno okolje."
-      },
-      "bias": {
-        "label": "Pristranskost",
-        "description": "Zazna pristranski ali diskriminatoren jezik."
+        "label": "PII in skrivnosti"
       }
     },
     "pii": {
@@ -5455,39 +5377,7 @@
       "secrets": {
         "label": "Skrivnosti",
         "description": "Ključi API, žetoni, gesla."
-      },
-      "ipAddress": {
-        "label": "Naslovi IP",
-        "description": "Naslovi IPv4 in IPv6."
-      },
-      "url": {
-        "label": "URL-ji",
-        "description": "Spletni naslovi."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Varnost in goljufije",
-      "safetyHarm": "Varnost in škoda",
-      "privacyDataProtection": "Zasebnost in varstvo podatkov",
-      "brandReputationTrust": "Blagovna znamka in ugled",
-      "biasFairnessEthical": "Pristranskost in pravičnost",
-      "legalIpLiability": "Pravna odgovornost in odgovornost glede intelektualne lastnine",
-      "productMisuse": "Zloraba izdelka",
-      "performanceQuality": "Delovanje in kakovost"
-    },
-    "applicability": {
-      "user": "Uporabniški vnos",
-      "userAssistant": "Uporabniški vnos in odgovori"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 najpomembnejših tveganj (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Akt EU o umetni inteligenci",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

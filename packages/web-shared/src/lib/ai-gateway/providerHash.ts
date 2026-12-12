@@ -40,7 +40,7 @@ export function generateOpenRouterUpstreamSafetyIdentifier(userId: string): stri
   const orgId = getEnvVariable('OPENROUTER_ORG_ID');
   if (!orgId) {
     console.error(
-      '[generateOpenRouterUpstreamSafetyIdentifier] OPENROUTER_ORG_ID is not set, please run vercel env pull'
+      '[generateOpenRouterUpstreamSafetyIdentifier] OPENROUTER_ORG_ID is not set, please set it in .env.local'
     );
     return null;
   }
@@ -72,7 +72,8 @@ export function applyTrackingIds(
         request.body.session_id = taskHash;
       }
     }
-  } else {
+  } else if (request.kind !== 'generate_content') {
+    // `generateContent` has no user, session or prompt cache key fields.
     const clientCacheKey = request.body.prompt_cache_key;
     if (taskHash) {
       request.body.prompt_cache_key = taskHash;
@@ -85,6 +86,7 @@ export function applyTrackingIds(
         clientCacheKey,
         provider
       );
+      console.debug('[applyTrackingIds] hashed oversized prompt cache key');
     }
     request.body.safety_identifier = userHash;
     request.body.user = userHash; // deprecated, but this is what OpenRouter uses

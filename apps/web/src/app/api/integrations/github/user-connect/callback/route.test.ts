@@ -2,20 +2,21 @@ import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import { createGitHubUserAuthorizationState } from '@/lib/integrations/platforms/github/user-authorization-state';
 import { exchangeAndStoreGitHubUserAuthorization } from '@/lib/integrations/platforms/github/user-authorization';
 import { GitHubIdentityConflictError } from '@kilocode/db/github-identity';
 import { GET } from './route';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'synthetic-oauth-signing-secret',
-}));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({ APP_URL: 'https://app.example.test' }));
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { set: jest.fn(), getdel: jest.fn() },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { set: jest.fn(), getdel: jest.fn() };
+  return { redisClient, getRedisClient: async () => redisClient };
+});
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 jest.mock('@/lib/integrations/platforms/github/user-authorization', () => ({
   exchangeAndStoreGitHubUserAuthorization: jest.fn(),
 }));
@@ -124,6 +125,7 @@ describe('GET /api/integrations/github/user-connect/callback', () => {
         code,
         codeVerifier: mockedRedisSet.mock.calls[0][1],
         expected,
+        forgeGrantConsent: expect.any(Function),
       });
     }
   );
@@ -261,6 +263,7 @@ describe('GET /api/integrations/github/user-connect/callback', () => {
       code,
       codeVerifier: mockedRedisSet.mock.calls[0][1],
       expected,
+      forgeGrantConsent: expect.any(Function),
     });
   });
 

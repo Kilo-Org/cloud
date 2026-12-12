@@ -130,8 +130,20 @@ describe('inference provider ids', () => {
     expect(isGatewayUserByokProviderId('anthropic')).toBe(false);
   });
 
+  test('keeps perplexity as an OpenRouter and Vercel provider but not as a user BYOK provider', () => {
+    expect(OpenRouterInferenceProviderIdSchema.parse('perplexity')).toBe('perplexity');
+    expect(VercelNonUserByokInferenceProviderIdSchema.parse('perplexity')).toBe('perplexity');
+    expect(UserByokProviderIdSchema.safeParse('perplexity').success).toBe(false);
+  });
+
   test('maps the OpenRouter Claude AWS provider to its Vercel provider id', () => {
     expect(openRouterToVercelInferenceProviderId('claude-on-aws')).toBe('claudeaws');
+  });
+
+  test('maps the OpenRouter Pareto Inference provider to its Vercel provider id', () => {
+    expect(OpenRouterInferenceProviderIdSchema.parse('pareto-inference')).toBe('pareto-inference');
+    expect(VercelNonUserByokInferenceProviderIdSchema.parse('pareto')).toBe('pareto');
+    expect(openRouterToVercelInferenceProviderId('pareto-inference')).toBe('pareto');
   });
 
   test('maps the OpenRouter Particle AI provider to its Vercel provider id', () => {

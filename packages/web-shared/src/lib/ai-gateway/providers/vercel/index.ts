@@ -20,6 +20,7 @@ import type {
   VercelProviderConfig,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
+  getVercelModelIdOverrides,
   mapModelIdToVercel,
   mapVercelModelIdToOpenRouter,
   resolveVercelModelId,
@@ -27,14 +28,20 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import {
   getCachedVercelInferenceProviderIdsForModel,
+  getCachedVercelLanguageModelEndpointsForModel,
   getOpenRouterModelsMetadataFromDatabase,
   getVercelLanguageModelIdsFromDatabase,
   isValidOpenRouterModelId,
+  type VercelEndpointRoutingInfo,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { getOpenRouterAliasTarget } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { AnthropicProviderOptions } from '@ai-sdk/anthropic';
 import type { GatewayProviderOptions } from '@ai-sdk/gateway';
-import { getRuntimeGatewayRoutingConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
+import { readCachedWithSource } from '@kilocode/web-shared/lib/cached-fetch';
+import {
+  GatewayRoutingConfigUnavailableError,
+  getRuntimeGatewayRoutingConfig,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 
 /**
  * Whether Vercel serves any of `openRouterInferenceProviders`. Tri-state because Vercel's
@@ -145,6 +152,25 @@ export type VercelRoutingInput = {
   openRouterDisabled?: boolean;
 };
 
+async function assertKiloVercelRoutingMetadataLoaded(requestedModel: string): Promise<void> {
+  const [vercelModelIds, overrides, openRouterModels] = await Promise.all([
+    readCachedWithSource(getVercelLanguageModelIdsFromDatabase),
+    readCachedWithSource(getVercelModelIdOverrides),
+    requestedModel.startsWith('~')
+      ? readCachedWithSource(getOpenRouterModelsMetadataFromDatabase)
+      : null,
+  ]);
+  if (vercelModelIds.coldDefault) {
+    throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
+  }
+  if (overrides.coldDefault) {
+    throw new GatewayRoutingConfigUnavailableError('vercelModelIdOverrides');
+  }
+  if (openRouterModels?.coldDefault) {
+    throw new GatewayRoutingConfigUnavailableError('gatewayModels[openrouter]');
+  }
+}
+
 export async function shouldRouteToVercel(
   { requestedModel, boundedSpending, openRouterDisabled = false }: VercelRoutingInput,
   getRoutingProviderConfig: () => Promise<OpenRouterProviderConfig | undefined>
@@ -156,16 +182,43 @@ export async function shouldRouteToVercel(
     return false;
   }
 
-  if (!openRouterDisabled && !(await isVercelRoutingEnabledForModel(requestedModel))) {
-    // The model is opted out, so both halves of the decision need the config. Read it once, so
-    // neither half can observe a different snapshot than the other.
-    const provider = await getRoutingProviderConfig();
-    if (!(await allowsOnlyVercelProviders(requestedModel, provider))) {
-      return false;
+  if (!openRouterDisabled) {
+    const routingConfig = await readCachedWithSource(getRuntimeGatewayRoutingConfig);
+    if (routingConfig.coldDefault) {
+      throw new GatewayRoutingConfigUnavailableError('runtimeGatewayRoutingConfig');
     }
-    return await canRouteToVercel(requestedModel, provider);
+    const enabled =
+      !routingConfig.value.vercelOptOutModels.has(requestedModel) ||
+      !(await isValidOpenRouterModelId(requestedModel));
+    if (!enabled) {
+      // The model is opted out, so both halves of the decision need the config. Read it once, so
+      // neither half can observe a different snapshot than the other.
+      const provider = await getRoutingProviderConfig();
+      const hasProviderFilter = Boolean(provider && (provider.only || provider.ignore?.length));
+      if (hasProviderFilter) {
+        const [openRouterModels, vercelModelIds, overrides] = await Promise.all([
+          readCachedWithSource(getOpenRouterModelsMetadataFromDatabase),
+          readCachedWithSource(getVercelLanguageModelIdsFromDatabase),
+          readCachedWithSource(getVercelModelIdOverrides),
+        ]);
+        if (openRouterModels.coldDefault) {
+          throw new GatewayRoutingConfigUnavailableError('gatewayModels[openrouter]');
+        }
+        if (vercelModelIds.coldDefault) {
+          throw new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]');
+        }
+        if (overrides.coldDefault) {
+          throw new GatewayRoutingConfigUnavailableError('vercelModelIdOverrides');
+        }
+      }
+      if (!(await allowsOnlyVercelProviders(requestedModel, provider))) {
+        return false;
+      }
+      return await canRouteToVercel(requestedModel, provider);
+    }
   }
 
+  await assertKiloVercelRoutingMetadataLoaded(requestedModel);
   return await canRouteToVercel(requestedModel, await getRoutingProviderConfig());
 }
 
@@ -220,15 +273,26 @@ async function allowsOnlyVercelProviders(
   return true;
 }
 
-/** Whether Kilo's routing config sends the model to Vercel: the model is not opted out. Vercel must still serve the model. */
+/**
+ * Whether Kilo's routing config sends the model to Vercel. The opt-out list only moves a model to
+ * OpenRouter, so it applies only to models OpenRouter serves; a model only Vercel serves stays on
+ * Vercel. While OpenRouter's model list is unavailable, the opt-out applies. Vercel must still serve
+ * the model.
+ */
 export async function isVercelRoutingEnabledForModel(requestedModel: string) {
   const routingConfig = await getRuntimeGatewayRoutingConfig();
-  if (routingConfig.vercelOptOutModels.has(requestedModel)) {
-    console.debug(`[shouldRouteToVercel] model ${requestedModel} opted out of Vercel routing`);
-    return false;
+  if (!routingConfig.vercelOptOutModels.has(requestedModel)) {
+    return true;
+  }
+  if (!(await isValidOpenRouterModelId(requestedModel))) {
+    console.debug(
+      `[shouldRouteToVercel] ignoring the Vercel opt-out of ${requestedModel} because OpenRouter does not serve it`
+    );
+    return true;
   }
 
-  return true;
+  console.debug(`[shouldRouteToVercel] model ${requestedModel} opted out of Vercel routing`);
+  return false;
 }
 
 /**
@@ -254,6 +318,44 @@ export async function isVercelModel(requestedModel: string) {
   return vercelModels.has(vercelModelId);
 }
 
+function endpointsSatisfyingPrivacy(
+  endpoints: readonly VercelEndpointRoutingInfo[],
+  provider: Pick<OpenRouterProviderConfig, 'data_collection' | 'zdr'> | undefined
+): VercelEndpointRoutingInfo[] {
+  const requireNoTraining = provider?.data_collection === 'deny';
+  const requireZdr = provider?.zdr === true;
+  return endpoints.filter(
+    endpoint => (!requireNoTraining || endpoint.hasNoTraining) && (!requireZdr || endpoint.hasZdr)
+  );
+}
+
+/**
+ * Whether Vercel can serve the model pinned to the inference region under the provider routing
+ * and privacy settings: some endpoint that the settings admit must serve it in that region and
+ * satisfy `data_collection: 'deny'` / `zdr: true` when set, since Vercel fails the request
+ * rather than relax those guarantees.
+ */
+export async function canRouteToVercelInRegion(
+  requestedModel: string,
+  provider: OpenRouterProviderConfig | undefined,
+  region: OrganizationDataRegion
+): Promise<boolean> {
+  const endpoints = await getCachedVercelLanguageModelEndpointsForModel(
+    await mapModelIdToVercel(requestedModel)
+  );
+  if (!endpoints) return false;
+  const providersInRegion = endpointsSatisfyingPrivacy(endpoints, provider)
+    .filter(endpoint => endpoint.regions.has(region))
+    .map(endpoint => endpoint.providerId);
+  return (
+    getVercelInferenceProvidersExcludingIgnored(
+      provider?.ignore ?? [],
+      provider?.only,
+      providersInRegion
+    ).length > 0
+  );
+}
+
 /**
  * Whether a request to Vercel may name the model. Vercel must serve the model, and the request must
  * name it by a Kilo model ID: an OpenRouter ID, a retained legacy alias, or the OpenRouter-style ID
@@ -274,11 +376,11 @@ export async function isValidVercelModelId(requestedModel: string) {
 }
 
 /**
- * Whether Vercel serves the model and can honor the provider routing settings.
- * Returns false when provider ignore lists cannot be checked because Vercel's
- * inference provider data is unavailable. `ignore` lists fail closed in that case,
- * while `only` lists fail open: the requested providers are still forwarded to
- * Vercel as `only`.
+ * Whether Vercel serves the model and can honor the provider routing and privacy settings.
+ * Returns false when `data_collection: 'deny'`, `zdr: true`, or an `ignore` list cannot be
+ * checked because Vercel's endpoint metadata is unavailable. `only` lists without privacy
+ * constraints or `ignore` fail open: the requested providers are still forwarded to Vercel as
+ * `only`.
  */
 export async function canRouteToVercel(
   requestedModel: string,
@@ -288,6 +390,32 @@ export async function canRouteToVercel(
   if (!vercelModels.has(vercelModelId)) {
     console.debug(`[shouldRouteToVercel] model not found in Vercel model list`);
     return false;
+  }
+
+  if (provider?.data_collection === 'deny' || provider?.zdr === true) {
+    const endpoints = await getCachedVercelLanguageModelEndpointsForModel(vercelModelId);
+    if (!endpoints) {
+      console.debug(
+        '[shouldRouteToVercel] not routing to Vercel because endpoint privacy data is unavailable'
+      );
+      return false;
+    }
+    const eligibleProviders = endpointsSatisfyingPrivacy(endpoints, provider).map(
+      endpoint => endpoint.providerId
+    );
+    if (
+      getVercelInferenceProvidersExcludingIgnored(
+        provider.ignore ?? [],
+        provider.only,
+        eligibleProviders
+      ).length === 0
+    ) {
+      console.debug(
+        '[shouldRouteToVercel] no Vercel inference providers satisfy the request privacy and routing settings'
+      );
+      return false;
+    }
+    return true;
   }
 
   if (provider && (provider.only || provider.ignore?.length)) {
@@ -326,6 +454,7 @@ export async function canRouteToVercel(
 }
 
 function getConversationId(request: GatewayRequest): string | undefined {
+  if (request.kind === 'generate_content') return undefined;
   const id = request.kind === 'messages' ? request.body.session_id : request.body.prompt_cache_key;
   return typeof id === 'string' && id.length > 0 ? id : undefined;
 }
@@ -438,7 +567,8 @@ export function convertProviderOptions(
   const provider = requestToMutate.body.provider;
   const only = effectiveVercelOnlyProviders(provider, vercelInferenceProviders);
 
-  const serviceTier = requestToMutate.body.service_tier;
+  const serviceTier =
+    requestToMutate.kind === 'generate_content' ? undefined : requestToMutate.body.service_tier;
   return {
     gateway: {
       only,

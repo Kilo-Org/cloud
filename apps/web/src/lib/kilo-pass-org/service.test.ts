@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, describe, expect, it, jest } from '@jest/globals';
 import type Stripe from 'stripe';
 import {
   credit_transactions,
@@ -19,7 +19,7 @@ import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
 import { SEAT_PRODUCT_IDS } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { handleOrganizationKiloPassSubscriptionEvent } from './stripe-adapter';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { monthlyWindowFromOriginalAnchor } from './calculations';
@@ -39,6 +39,11 @@ const window = {
   start: new Date('2026-07-01T00:00:00.000Z'),
   end: new Date('2026-08-01T00:00:00.000Z'),
 };
+
+let stripeClient: Stripe;
+beforeAll(async () => {
+  stripeClient = await getStripeClient();
+});
 
 describe('Kilo Pass organization agreement service', () => {
   const organizationIds: string[] = [];

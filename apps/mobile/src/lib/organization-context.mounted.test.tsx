@@ -35,7 +35,9 @@ vi.mock('@/lib/a11y/announcing-toast', () => ({
   announcingToast: { success: vi.fn(), error: vi.fn(), warning: vi.fn() },
 }));
 
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => auth }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ ...auth, hasSession: auth.token != null, utsUserId: 'user-1' }),
+}));
 vi.mock('@/lib/auth/logout-cleanup', () => ({ unregisterActivityTokensAndTombstone: vi.fn() }));
 vi.mock('expo-secure-store', () => ({
   getItemAsync: storage.read,
@@ -401,19 +403,6 @@ describe('OrganizationProvider restoration fencing', () => {
         read.reject(new Error('obsolete'));
       }
     });
-    expect(scope()).toMatchObject({ organizationId: 'org-b', isLoaded: true, error: null });
-  });
-
-  it('ignores a read after a token change', async () => {
-    const read = Promise.withResolvers<string | null>();
-    storage.read.mockReturnValueOnce(read.promise).mockResolvedValue('org-b');
-    await mount();
-    auth.token = 'token-b';
-    await rerender();
-    await act(() => {
-      read.resolve('org-a');
-    });
-    await waitFor(() => scope().isLoaded);
     expect(scope()).toMatchObject({ organizationId: 'org-b', isLoaded: true, error: null });
   });
 

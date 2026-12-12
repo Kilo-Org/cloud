@@ -55,7 +55,7 @@ export async function GET(request: NextRequest) {
   }
   const programKey = getImpactAdvocateProgramKeyForProduct(product);
 
-  const token = issueImpactAdvocateVerifiedAccessToken(user, new Date(), { programKey });
+  const token = await issueImpactAdvocateVerifiedAccessToken(user, new Date(), { programKey });
   if (!token) {
     return NextResponse.json({ error: 'Impact Advocate is not configured' }, { status: 503 });
   }

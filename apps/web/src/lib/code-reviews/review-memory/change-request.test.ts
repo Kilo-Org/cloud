@@ -228,6 +228,7 @@ describe('review memory change requests', () => {
       owner: 'acme',
       repo: 'widgets',
       headBranch: `kilo/review-memory/${proposal.id.slice(0, 8)}`,
+      egress: null,
     });
     expect(mockCreateGitHubBranch).not.toHaveBeenCalled();
     expect(mockCreateOrUpdateGitHubRootTextFile).not.toHaveBeenCalled();

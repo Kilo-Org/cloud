@@ -9,6 +9,7 @@ import {
 } from '@kilocode/worker-utils/sandbox-allocation';
 
 const SECRET = 'e2e-internal-secret-0123456789';
+const getBearerToken = async () => 'fixture-control-token';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -38,6 +39,7 @@ describe('createDeployedScenarioEnvironment', () => {
     for (const internalApiSecret of [undefined, '', '   ']) {
       const env = createDeployedScenarioEnvironment({
         surfaceUrl: 'https://worker.test',
+        getBearerToken,
         internalApiSecret,
       });
       expect(env.sessionSandbox).toBeUndefined();
@@ -45,9 +47,19 @@ describe('createDeployedScenarioEnvironment', () => {
     }
   });
 
-  it('adds the HTTP sessionSandbox and callbacks only when surfaceUrl and a secret are present', () => {
+  it('omits the HTTP capabilities without a control-token source', () => {
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test',
+      internalApiSecret: SECRET,
+    });
+    expect(env.sessionSandbox).toBeUndefined();
+    expect(env.callbacks).toBeUndefined();
+  });
+
+  it('adds the HTTP sessionSandbox and callbacks with the full surface config', () => {
+    const env = createDeployedScenarioEnvironment({
+      surfaceUrl: 'https://worker.test',
+      getBearerToken,
       internalApiSecret: SECRET,
     });
     expect(env.sessionSandbox).toBeDefined();
@@ -70,7 +82,7 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
     });
     const sink = await env.callbacks?.open();
@@ -87,9 +99,50 @@ describe('createDeployedScenarioEnvironment', () => {
     );
     const readInit = readCall === undefined ? undefined : (readCall[1] as RequestInit);
     expect(readInit?.headers).toMatchObject({
-      Authorization: 'Bearer token-1',
+      Authorization: `Bearer ${await getBearerToken()}`,
       'x-internal-api-key': SECRET,
     });
+  });
+
+  it('bounds callback cleanup when the control-token refresh stalls', async () => {
+    const fetchMock = vi.fn(async (_url: string | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        return Response.json({
+          token: 'token-9',
+          callbackUrl: 'https://worker.test/__e2e/callbacks/token-9',
+        });
+      }
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const stalled = Promise.withResolvers<string>();
+    let tokenCalls = 0;
+    const stallAfterMint = (): Promise<string> => {
+      tokenCalls += 1;
+      return tokenCalls === 1 ? Promise.resolve('fixture-control-token') : stalled.promise;
+    };
+    const deadline = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+
+    try {
+      const env = createLocalHttpScenarioEnvironment({
+        surfaceUrl: 'https://worker.test',
+        getBearerToken: stallAfterMint,
+        internalApiSecret: SECRET,
+      });
+      const sink = await env.callbacks!.open();
+      const closing = sink.close();
+      // The token refresh is still pending: the deadline bounds cleanup now,
+      // so the DELETE never starts.
+      deadline.abort(new Error('cleanup deadline exceeded'));
+
+      await expect(closing).rejects.toThrow(/cleanup deadline exceeded/);
+      expect(timeout).toHaveBeenCalledTimes(1);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      timeout.mockRestore();
+    }
   });
 
   it('reads physical provider refs from the surface allocation route with the internal key', async () => {
@@ -105,7 +158,7 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
     });
     const container = await env.sessionSandbox?.currentContainer({
@@ -117,7 +170,7 @@ describe('createDeployedScenarioEnvironment', () => {
     const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
     expect(url).toBe('https://worker.test/__e2e/inspect/allocation/agent_1');
     expect(init.headers).toMatchObject({
-      Authorization: 'Bearer token-1',
+      Authorization: `Bearer ${await getBearerToken()}`,
       'x-internal-api-key': SECRET,
     });
   });
@@ -138,7 +191,7 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
     });
     const pending = env.sessionSandbox!.waitForContainer({
@@ -165,7 +218,7 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
       expectedAllocation: 'vercel-small',
     });
@@ -193,7 +246,7 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
       expectedAllocation: 'vercel-small',
     });
@@ -220,7 +273,7 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
     });
 
@@ -261,6 +314,7 @@ describe('createDeployedScenarioEnvironment', () => {
     ]) {
       const env = createEnvironment({
         surfaceUrl: 'https://worker.test',
+        getBearerToken,
         internalApiSecret: SECRET,
         expectedAllocation: requested,
       });
@@ -304,6 +358,7 @@ describe('createDeployedScenarioEnvironment', () => {
     );
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test',
+      getBearerToken,
       internalApiSecret: SECRET,
       expectedAllocation: requested,
     });
@@ -331,6 +386,7 @@ describe('createDeployedScenarioEnvironment', () => {
     );
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test',
+      getBearerToken,
       internalApiSecret: SECRET,
       expectedAllocation: 'vercel-small',
     });
@@ -357,6 +413,7 @@ describe('createDeployedScenarioEnvironment', () => {
     );
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test',
+      getBearerToken,
       internalApiSecret: SECRET,
     });
     await expect(
@@ -379,7 +436,7 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
     });
 
@@ -403,7 +460,7 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
       expectedAllocation: 'vercel-small',
     });
@@ -444,7 +501,7 @@ describe('createDeployedScenarioEnvironment', () => {
 
     const env = createDeployedScenarioEnvironment({
       surfaceUrl: 'https://worker.test/',
-      bearerToken: 'token-1',
+      getBearerToken,
       internalApiSecret: SECRET,
       expectedAllocation: 'vercel-small',
     });

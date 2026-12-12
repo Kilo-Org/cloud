@@ -13,6 +13,7 @@ type ReorderInput = ListInput & { keyIds: string[] };
 
 const listKey = (input: ListInput) => ['byok', 'list', input];
 let mockKeys: BYOKApiKeyResponse[] = [];
+let mockByokPrivateProvidersEnabled = false;
 /** The options the screen registered for the stored-key test, so a test can run its handlers. */
 let mockTestApiKeyOptions:
   | { onSuccess?: (result: unknown, variables: { id: string }) => void }
@@ -46,8 +47,17 @@ jest.mock('@/lib/trpc/utils', () => ({
         listCatalogModeSupportedModels: {
           queryOptions: () => ({ queryKey: ['byok', 'catalog-models'], queryFn: async () => ({}) }),
         },
-        experimentalByokEnabled: {
-          queryOptions: () => ({ queryKey: ['byok', 'experimental'], queryFn: async () => false }),
+        listPrivateProviderCatalogModelIds: {
+          queryOptions: (input: object) => ({
+            queryKey: ['byok', 'private-provider-catalog-models', input],
+            queryFn: async () => [],
+          }),
+        },
+        privateProvidersEnabled: {
+          queryOptions: (input: ListInput) => ({
+            queryKey: ['byok', 'private providers-enabled', input],
+            queryFn: async () => mockByokPrivateProvidersEnabled,
+          }),
         },
         previewRouting: { pathFilter: () => ({ queryKey: ['byok', 'previewRouting'] }) },
         create: mutation,
@@ -64,6 +74,9 @@ jest.mock('@/lib/trpc/utils', () => ({
             return { ...options, mutationFn: jest.fn() };
           },
         },
+        createPrivateProvider: mutation,
+        updatePrivateProvider: mutation,
+        listModelsFromPrivateProvider: mutation,
       },
     };
   },
@@ -146,9 +159,7 @@ describe('getStructuredCredentialKind', () => {
   it.each([
     ['azure', 'azure'],
     ['bedrock', 'bedrock'],
-    ['bedrock-byok', 'bedrock'],
     ['vertex', 'vertex'],
-    ['vertex-byok', 'vertex'],
   ] as const)('maps %s to %s JSON credentials', (providerId, kind) => {
     expect(getStructuredCredentialKind(providerId)).toBe(kind);
   });
@@ -166,12 +177,14 @@ describe('BYOK key priorities', () => {
   let queryClient: QueryClient | undefined;
 
   afterEach(async () => {
+    await act(async () => new Promise(resolve => setTimeout(resolve)));
     await act(async () => root?.unmount());
     root = undefined;
     queryClient?.clear();
     queryClient = undefined;
     mockReorder.mockClear();
     jest.mocked(toast.error).mockClear();
+    mockByokPrivateProvidersEnabled = false;
   });
 
   async function mount(organizationId?: string, providers = ['anthropic', 'openrouter']) {
@@ -187,10 +200,15 @@ describe('BYOK key priorities', () => {
       created_at: '2026-01-01T00:00:00.000Z',
       updated_at: '2026-01-01T00:00:00.000Z',
       created_by: 'test-user',
+      private_provider: null,
     }));
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     queryClient = client;
     client.setQueryData(listKey(organizationId ? { organizationId } : {}), mockKeys);
+    client.setQueryData(
+      ['byok', 'private providers-enabled', organizationId ? { organizationId } : {}],
+      mockByokPrivateProvidersEnabled
+    );
     const dom = installDom();
     root = createRoot(dom.container);
     await act(async () => {
@@ -266,6 +284,30 @@ describe('BYOK key priorities', () => {
     );
     expect(toast.error).toHaveBeenCalledWith('Failed to save key priority: Permission denied');
   });
+
+  it('lists a private provider whose saved settings do not read, with its actions', async () => {
+    mockByokPrivateProvidersEnabled = true;
+    const container = await mount('test-org', ['anthropic', 'private-a1b2c3d4e5']);
+    expect(container.textContent).toContain('Private provider');
+    const label = 'private-a1b2c3d4e5 private provider';
+    expect(container.querySelector(`button[aria-label="Update ${label}"]`)).not.toBeNull();
+    expect(container.querySelector(`button[aria-label="Delete ${label}"]`)).not.toBeNull();
+  });
+
+  it.each([
+    [true, true],
+    [false, false],
+  ])(
+    'with BYOK private providers enabled %s, shows the Add private provider button: %s',
+    async (enabled, shown) => {
+      mockByokPrivateProvidersEnabled = enabled;
+      const container = await mount('test-org');
+      const buttons = [...container.querySelectorAll('button')];
+      expect(buttons.some(button => button.textContent?.includes('Add private provider'))).toBe(
+        shown
+      );
+    }
+  );
 });
 
 describe('BYOK stored-key test toasts', () => {
@@ -296,6 +338,7 @@ describe('BYOK stored-key test toasts', () => {
         created_at: '2026-01-01T00:00:00.000Z',
         updated_at: '2026-01-01T00:00:00.000Z',
         created_by: 'test-user',
+        private_provider: null,
       },
     ];
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });

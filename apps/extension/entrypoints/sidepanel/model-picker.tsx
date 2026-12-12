@@ -1,7 +1,7 @@
 import { ChevronsUpDown, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { JSX } from 'react';
-import type { StoredAuth } from '@/src/shared/auth';
+import type { SignedInAccount } from '@/src/shared/account-credential';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import {
   buildExtensionModelPickerRows,
@@ -26,7 +26,7 @@ export const ModelPicker = ({
   onModelChange,
   organizationId,
 }: {
-  readonly auth: StoredAuth;
+  readonly auth: SignedInAccount;
   readonly disabled: boolean;
   readonly model: string;
   readonly modelOptions: readonly KiloGatewayModelOption[];

@@ -392,18 +392,47 @@ function mergeLayers(layers: Layer[]): MergeProfileConfigurationResult {
   };
 }
 
+/** How much a resolution may infer beyond the profile the caller named. */
+type ProfileResolutionMode = 'implicit-defaults' | 'explicit-only';
+
+/**
+ * The session and Web configuration: the repository binding and the owner's
+ * default profile fill the slots the caller did not name.
+ */
 export async function mergeProfileConfiguration(
   db: WorkerDb,
   args: MergeProfileConfigurationArgs
 ): Promise<MergeProfileConfigurationResult> {
+  return mergeProfileLayers(db, args, 'implicit-defaults');
+}
+
+/**
+ * The explicit-profile-only configuration: only the profile the caller names is
+ * layered. A repository binding and the owner's default profile are never
+ * resolved, so a caller that names no profile gets no profile configuration at
+ * all. A sandbox uses this, because it may only run the profile it names.
+ */
+export async function mergeExplicitProfileConfiguration(
+  db: WorkerDb,
+  args: MergeProfileConfigurationArgs
+): Promise<MergeProfileConfigurationResult> {
+  return mergeProfileLayers(db, args, 'explicit-only');
+}
+
+async function mergeProfileLayers(
+  db: WorkerDb,
+  args: MergeProfileConfigurationArgs,
+  mode: ProfileResolutionMode
+): Promise<MergeProfileConfigurationResult> {
   const { profileId, owner, userId, repoFullName, platform } = args;
+  const implicit = mode === 'implicit-defaults';
   // A V2 environment has no single repository, so the repository binding does
   // not apply. The implicit default still does.
   const binds = appliesRepoBindings(args.environment);
 
   // Look up the inputs to resolution.
   const repoBindingProfileId =
-    binds && repoFullName && platform
+    implicit && binds && repoFullName && platform
       ? await getBindingForRepo(db, owner, repoFullName, platform)
       : null;
 
@@ -415,12 +444,15 @@ export async function mergeProfileConfiguration(
 
   // Default fills the top slot when no explicit pick is made — even if a
   // repo binding is also present, in which case the default layers on top.
-  // The environment version does not affect the default.
+  // The environment version does not affect the default. An explicit-only
+  // resolution never reads one.
   const effectiveDefaultProfileId = explicitOverrideProfileId
     ? null
-    : owner.type === 'organization' && userId
-      ? await getEffectiveDefaultProfileId(db, userId, owner.id)
-      : await getDefaultProfileId(db, owner);
+    : implicit
+      ? owner.type === 'organization' && userId
+        ? await getEffectiveDefaultProfileId(db, userId, owner.id)
+        : await getDefaultProfileId(db, owner)
+      : null;
 
   const { base, top } = resolveProfileLayers({
     repoBindingProfileId,

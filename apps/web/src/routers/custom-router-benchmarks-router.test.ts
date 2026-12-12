@@ -24,7 +24,8 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { eq, sql } from 'drizzle-orm';
 import { createCallerFactory, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
-import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
+import { RetryAfterError } from '@kilocode/web-shared/lib/trpc/transport';
 import { customRouterBenchmarksRouter } from './custom-router-benchmarks-router';
 import { lockOwner } from '@/lib/auto-routing-custom-routers';
 
@@ -61,6 +62,20 @@ async function createCallerForUser(userId: string) {
   });
 }
 
+/** A UTS browser caller: the boundary classifies its cookie as `uts_session`. */
+async function createUtsCallerForUser(userId: string) {
+  const user = await findUserById(userId);
+  if (!user) throw new Error(`Test user not found: ${userId}`);
+  return createCaller({
+    user,
+    authViaToken: false,
+    credential: 'uts_session',
+    browserSessionFamily: 'uts',
+    tokenSource: null,
+    headersList: new Headers(),
+  });
+}
+
 /**
  * An API-token caller for the same already-authenticated user: exactly what the boundary derives
  * from an `Authorization` header (`human_bearer`). A delegated or internal token classifies the
@@ -74,7 +89,9 @@ async function createBearerCallerForUser(userId: string) {
     authViaToken: true,
     credential: 'human_bearer',
     tokenSource: null,
-    headersList: new Headers({ Authorization: `Bearer ${generateApiToken(user)}` }),
+    headersList: new Headers({
+      Authorization: `Bearer ${await generateApiToken(user, undefined, { expiresIn: TOKEN_EXPIRY.thirtyDays })}`,
+    }),
   });
 }
 
@@ -528,6 +545,22 @@ describe('customRouterBenchmarks', () => {
     expect(mockedStart).not.toHaveBeenCalled();
   });
 
+  test('lets a UTS browser session start a benchmark', async () => {
+    await createRouter({ userId: user.id });
+    mockedStart.mockResolvedValue({
+      ok: true,
+      body: { status: 'started', request: progress('active') },
+    });
+
+    const caller = await createUtsCallerForUser(user.id);
+    await expect(
+      caller.customRouterBenchmarks.start({ slug: 'coding', quoteId: REQUEST_ID })
+    ).resolves.toMatchObject({ status: 'started' });
+    expect(mockedStart).toHaveBeenCalledWith(
+      expect.objectContaining({ action: 'start', poolSlug: 'coding', quoteId: REQUEST_ID })
+    );
+  });
+
   test('refuses a start when the context carries no derived browser credential', async () => {
     await createRouter({ userId: user.id });
     // A context assembled without the boundary's classification must fail closed: the guard
@@ -616,6 +649,40 @@ describe('customRouterBenchmarks', () => {
     const caller = await createCallerForUser(user.id);
     await expect(caller.customRouterBenchmarks.quote({ slug: 'coding' })).rejects.toMatchObject({
       code: 'TIMEOUT',
+    });
+  });
+
+  test('maps a missing STS service token to the retryable unavailable state', async () => {
+    await createRouter({ userId: user.id });
+    mockedQuote.mockResolvedValue({
+      ok: false,
+      status: 503,
+      error: { code: 'token_unavailable', message: 'No service token for the worker; try again' },
+    });
+
+    const caller = await createCallerForUser(user.id);
+    await expect(caller.customRouterBenchmarks.quote({ slug: 'coding' })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+  });
+
+  test('maps an overloaded worker to the retryable unavailable state naming the wait', async () => {
+    await createRouter({ userId: user.id });
+    mockedQuote.mockResolvedValue({
+      ok: false,
+      status: 503,
+      error: {
+        code: null,
+        message: 'Benchmark database is temporarily overloaded; retry shortly.',
+      },
+      retryAfterSeconds: 5,
+    });
+
+    const caller = await createCallerForUser(user.id);
+    await expect(caller.customRouterBenchmarks.quote({ slug: 'coding' })).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Benchmark service is temporarily overloaded. Try again in 5s.',
+      cause: expect.any(RetryAfterError),
     });
   });
 });

@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vitest/config';
 
 // Mirrors the wrangler.jsonc Text rule for `**/*.sql`: Durable Object migrations
@@ -15,9 +16,29 @@ const sqlAsText: Plugin = {
   },
 };
 
+// `src/telemetry/report-consumer.glanceable.test.ts` loads
+// `apps/web/src/lib/active-sessions-list.ts` so the real active-session query
+// stays under test. That file imports its own modules through the web app's
+// `@/…` alias and through `@kilocode/web-shared/lib/…`, neither of which this
+// service resolves by package name, so map both here. Only those two prefixes
+// are rewritten: `@kilocode/db/…`, `@cloudflare/…` and friends keep their
+// package names.
+const webAppSrc = fileURLToPath(new URL('../../apps/web/src/', import.meta.url).href);
+const webSharedSrc = fileURLToPath(new URL('../../packages/web-shared/src/', import.meta.url).href);
+const durableObjectsStub = fileURLToPath(
+  new URL('./test/stubs/cloudflare-durable-objects.ts', import.meta.url).href
+);
+
 // Unit tests - run in Node (fast, supports vi.mock and global mocking)
 export default defineConfig({
   plugins: [sqlAsText],
+  resolve: {
+    alias: [
+      { find: /^cloudflare:durable-objects$/, replacement: durableObjectsStub },
+      { find: /^@\//, replacement: webAppSrc },
+      { find: /^@kilocode\/web-shared\//, replacement: webSharedSrc },
+    ],
+  },
   test: {
     name: 'unit',
     globals: true,

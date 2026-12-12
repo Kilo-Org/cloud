@@ -1,0 +1,28 @@
+{
+  "name": "cloudflare-uts-feed",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
+    "test": "vitest run",
+    "typecheck": "tsgo --noEmit",
+    "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/uts-feed/src services/uts-feed/test"
+  },
+  "dependencies": {
+    "@kilocode/sts-contracts": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
+    "@kilocode/verify": "workspace:*",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "catalog:",
+    "@cloudflare/workers-types": "catalog:",
+    "@types/node": "catalog:",
+    "@typescript/native-preview": "catalog:",
+    "jose": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:vitest5",
+    "wrangler": "catalog:"
+  }
+}

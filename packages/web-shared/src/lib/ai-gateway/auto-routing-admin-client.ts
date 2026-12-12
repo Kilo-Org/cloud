@@ -9,6 +9,10 @@ import {
 import { AUTO_ROUTING_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { createWorkerAdminFetch } from './worker-admin-fetch';
 
+/**
+ * Only the web app calls these. Its installed sender (`auto-routing-sender.ts`) sends the route's
+ * `auto-routing:admin.read` (GET) or `auto-routing:admin.write` (PUT) STS token.
+ */
 const fetchAutoRoutingAdmin = createWorkerAdminFetch({
   workerUrl: AUTO_ROUTING_WORKER_URL,
   unconfiguredError: 'Auto routing worker is not configured',
@@ -16,6 +20,7 @@ const fetchAutoRoutingAdmin = createWorkerAdminFetch({
 
 export function getAutoRoutingClassifierModel() {
   return fetchAutoRoutingAdmin(
+    'adminRead',
     '/admin/classifier-model',
     {
       method: 'GET',
@@ -26,6 +31,7 @@ export function getAutoRoutingClassifierModel() {
 
 export function updateAutoRoutingClassifierModel(model: string | null) {
   return fetchAutoRoutingAdmin(
+    'adminWrite',
     '/admin/classifier-model',
     {
       method: 'PUT',
@@ -38,6 +44,7 @@ export function updateAutoRoutingClassifierModel(model: string | null) {
 
 export function getAutoRoutingClassifierAnalytics(period: AutoRoutingAnalyticsPeriod) {
   return fetchAutoRoutingAdmin(
+    'adminRead',
     `/admin/classifier-analytics?period=${period}`,
     {
       method: 'GET',
@@ -49,6 +56,7 @@ export function getAutoRoutingClassifierAnalytics(period: AutoRoutingAnalyticsPe
 export function getAutoRoutingMode(owner: AutoRoutingModeOwnerQuery) {
   const searchParams = new URLSearchParams(owner);
   return fetchAutoRoutingAdmin(
+    'adminRead',
     `/admin/routing-mode?${searchParams}`,
     {
       method: 'GET',
@@ -59,6 +67,7 @@ export function getAutoRoutingMode(owner: AutoRoutingModeOwnerQuery) {
 
 export function updateAutoRoutingMode(owner: UpdateAutoRoutingModeRequest) {
   return fetchAutoRoutingAdmin(
+    'adminWrite',
     '/admin/routing-mode',
     {
       method: 'PUT',

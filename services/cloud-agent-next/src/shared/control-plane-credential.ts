@@ -4,6 +4,10 @@ import { Buffer } from 'node:buffer';
  * Pure identity owner for control-plane credentials. The managed credential
  * module mints values and re-exports these validators; the wrapper imports this
  * shared module so it can classify a credential without pulling in minting.
+ *
+ * The isolated wrapper build cannot resolve `@kilocode/worker-utils` values, so
+ * the stack proxy keeps its own copy in worker-utils and
+ * `control-plane-credential.parity.test.ts` holds the two parsers equal.
  */
 export type ControlCredentialPurpose = 'kilo' | 'github' | 'gitlab' | 'bitbucket' | 'secret';
 

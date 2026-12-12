@@ -854,7 +854,7 @@ function ssoSummary(policy: Permissions['children'][number]['effectiveSsoPolicy'
   if (policy.status === 'not_required') return 'Not required';
   if (policy.status === 'misconfigured')
     return `Misconfigured: ${policy.reason.replaceAll('_', ' ')}`;
-  return `${policy.domain} (${policy.source.replace('_', ' ')})`;
+  return `${policy.domains.join(', ')} (${policy.source.replace('_', ' ')})`;
 }
 
 export function PermissionsSection({ data }: { data: Permissions }) {
@@ -864,8 +864,8 @@ export function PermissionsSection({ data }: { data: Permissions }) {
         <CardHeader>
           <CardTitle>Inherited parent access</CardTitle>
           <CardDescription>
-            These parent owners and billing managers can read every direct child without becoming
-            child members.
+            These parent owners, admins, and billing managers inherit their parent role on every
+            direct child without becoming child members.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-wrap gap-2">
@@ -913,7 +913,9 @@ export function PermissionsSection({ data }: { data: Permissions }) {
                     {child.roleBreakdown.owner} owners / {child.roleBreakdown.billing_manager}{' '}
                     billing / {child.roleBreakdown.member} members
                   </TableCell>
-                  <TableCell>{child.ssoDomain ?? 'Not set'}</TableCell>
+                  <TableCell>
+                    {child.ssoDomains.length > 0 ? child.ssoDomains.join(', ') : 'Not set'}
+                  </TableCell>
                   <TableCell className="max-w-72">{ssoSummary(child.effectiveSsoPolicy)}</TableCell>
                   <TableCell>{child.companyDomain ?? 'Not set'}</TableCell>
                   <TableCell className="max-w-72">

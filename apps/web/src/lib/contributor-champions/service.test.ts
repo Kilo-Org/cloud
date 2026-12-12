@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   contributor_champion_contributors,
@@ -8,16 +8,34 @@ import {
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import type { fetchWithBackoff as fetchWithBackoffType } from '@kilocode/web-shared/lib/fetchWithBackoff';
 import type { grantCreditForCategory as grantCreditForCategoryType } from '@kilocode/web-shared/lib/promotionalCredits';
 import type * as serviceModule from './service';
 
 const mockedFetchWithBackoff = jest.fn() as jest.MockedFunction<typeof fetchWithBackoffType>;
 const mockedGrantCredit = jest.fn() as jest.MockedFunction<typeof grantCreditForCategoryType>;
+const mockCreateGitHubEgressFetch = jest.fn();
 
+const originalEnv = process.env;
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   CONTRIBUTOR_CHAMPION_TEAM_EMAILS: '',
-  GITHUB_ADMIN_STATS_TOKEN: 'test-github-token',
+  STS_URL: '',
+  isConfirmedProductionRuntime: () => false,
+}));
+
+jest.mock('@kilocode/github-egress-client', () => ({
+  ...jest.requireActual<object>('@kilocode/github-egress-client'),
+  createGitHubEgressFetch: mockCreateGitHubEgressFetch,
+}));
+
+jest.mock('@kilocode/web-shared/lib/sts-deployment', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-deployment'),
+  stsIssuerOfDeployment: () => 'https://sts.example.test',
+}));
+
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsServiceTokenFrom: async () => 'test-sts-token',
 }));
 
 jest.mock('@kilocode/web-shared/lib/fetchWithBackoff', () => ({
@@ -83,6 +101,17 @@ function jsonResponse(body: unknown, status = 200): Response {
   } as Response;
 }
 
+function rejectingBodyResponse(status: number): Response {
+  return new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error('synthetic-body-stream-failure'));
+      },
+    }),
+    { status }
+  );
+}
+
 async function insertContributor(input: { login: string; allTimeContributions: number }) {
   const rows = await db
     .insert(contributor_champion_contributors)
@@ -141,6 +170,11 @@ async function readMembership(contributorId: string) {
 describe('contributor champions service', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
+    mockCreateGitHubEgressFetch.mockReset();
+    process.env = { ...originalEnv, GITHUB_ADMIN_STATS_TOKEN: 'test-github-token' };
+    // The egress route is chosen from the environment, so every test starts on the direct path.
+    delete process.env.GITHUB_EGRESS_ORIGIN;
+    delete process.env.GITHUB_EGRESS_ORG_IDS;
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(contributor_champion_memberships);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
@@ -149,6 +183,10 @@ describe('contributor champions service', () => {
     await db.delete(contributor_champion_sync_state);
     // eslint-disable-next-line drizzle/enforce-delete-with-where
     await db.delete(contributor_champion_contributors);
+  });
+
+  afterEach(() => {
+    process.env = originalEnv;
   });
 
   it('computes suggested tier boundaries for contributor, ambassador, and champion', async () => {
@@ -257,6 +295,130 @@ describe('contributor champions service', () => {
     expect(reviewQueueAfter.map(row => row.contributorId)).not.toContain(contributorId);
   });
 
+  it.each([
+    [
+      'HTTP search failure',
+      () =>
+        new Response('synthetic-provider-body', {
+          status: 503,
+          statusText: 'synthetic-provider-status',
+        }),
+      'GitHub search PRs failed: 503',
+    ],
+    [
+      'malformed search JSON',
+      () => new Response('synthetic-provider-body'),
+      'GitHub search PRs returned an invalid response',
+    ],
+    [
+      'invalid search schema',
+      () => Response.json('synthetic-provider-body'),
+      'GitHub search PRs returned an invalid response',
+    ],
+  ] as const)(
+    'does not expose %s or advance the checkpoint',
+    async (_case, makeResponse, message) => {
+      mockedFetchWithBackoff.mockResolvedValueOnce(makeResponse());
+      const sync = syncContributorChampionData();
+      await expect(sync).rejects.toHaveProperty('message', message);
+      await expect(sync).rejects.not.toHaveProperty('cause');
+      expect(await db.select().from(contributor_champion_sync_state)).toEqual([]);
+    }
+  );
+
+  it('fails the sync without advancing the checkpoint if the commit response is malformed', async () => {
+    mockedFetchWithBackoff
+      .mockResolvedValueOnce(
+        Response.json({
+          total_count: 1,
+          items: [
+            {
+              number: 7101,
+              html_url: 'https://github.com/Kilo-Org/kilocode/pull/7101',
+              title: 'Synthetic contributor PR',
+              pull_request: { merged_at: daysAgo(1) },
+              user: { login: 'fixture-external-contributor', id: 999001, type: 'User' },
+            },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(new Response('synthetic-provider-body'));
+
+    const sync = syncContributorChampionData();
+    await expect(sync).rejects.toHaveProperty(
+      'message',
+      'GitHub list PR commits returned an invalid response'
+    );
+    await expect(sync).rejects.not.toHaveProperty('cause');
+    expect(await db.select().from(contributor_champion_sync_state)).toEqual([]);
+    expect(await db.select().from(contributor_champion_events)).toEqual([]);
+  });
+
+  it('logs the sanitized GitHub error reason on a non-2xx search response', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockedFetchWithBackoff.mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'Bad credentials\u0007' }), {
+        status: 403,
+        headers: { 'x-github-request-id': 'ABCD:1234:5678' },
+      })
+    );
+    try {
+      await expect(syncContributorChampionData()).rejects.toHaveProperty(
+        'message',
+        'GitHub search PRs failed: 403'
+      );
+      expect(warnSpy).toHaveBeenCalledWith(
+        'GitHub admin request failed',
+        expect.objectContaining({
+          status: 403,
+          operation: 'search PRs',
+          githubErrorReason: 'bad_credentials',
+          requestId: 'ABCD:1234:5678',
+        })
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('keeps the null email fallback when the commit error body stream rejects', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    mockedFetchWithBackoff
+      .mockResolvedValueOnce(
+        Response.json({
+          total_count: 1,
+          items: [
+            {
+              number: 7301,
+              html_url: 'https://github.com/Kilo-Org/kilocode/pull/7301',
+              title: 'Synthetic stream failure PR',
+              pull_request: { merged_at: daysAgo(1) },
+              user: { login: 'stream-failure-author', id: 999004, type: 'User' },
+            },
+          ],
+        })
+      )
+      .mockResolvedValueOnce(rejectingBodyResponse(403));
+    try {
+      const sync = await syncContributorChampionData();
+      expect(sync.fetchedMergedPullRequests).toBe(1);
+      const events = await db.select().from(contributor_champion_events);
+      expect(events).toHaveLength(1);
+      expect(events[0]?.github_author_login).toBe('stream-failure-author');
+      expect(events[0]?.github_author_email).toBeNull();
+      expect(warnSpy).toHaveBeenCalledWith(
+        'GitHub admin request failed',
+        expect.objectContaining({
+          status: 403,
+          operation: 'list PR commits',
+          githubErrorReason: 'body_read_failed',
+        })
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
+
   it('sync is idempotent, excludes team members, and updates rolling/all-time counts', async () => {
     mockedFetchWithBackoff.mockImplementation(async url => {
       const parsedUrl = toUrl(url);
@@ -324,6 +486,19 @@ describe('contributor champions service', () => {
     const firstSync = await syncContributorChampionData();
     expect(firstSync.insertedContributionEvents).toBe(1);
     expect(firstSync.fetchedMergedPullRequests).toBe(1);
+    expect(mockedFetchWithBackoff).toHaveBeenNthCalledWith(
+      1,
+      expect.stringContaining('/search/issues'),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: 'Bearer test-github-token',
+          'User-Agent': 'kilo-cloud-web',
+        }),
+      }),
+      expect.objectContaining({
+        requestErrorMessage: 'GitHub contributor champions request failed',
+      })
+    );
 
     const firstEvents = await db.select().from(contributor_champion_events);
     expect(firstEvents).toHaveLength(1);
@@ -1123,5 +1298,49 @@ describe('contributor champions service', () => {
   it('searchKiloUsersByEmail returns empty for short queries', async () => {
     const results = await searchKiloUsersByEmail('a');
     expect(results).toHaveLength(0);
+  });
+
+  it('routes contributor champion reads through the egress fetch when GITHUB_EGRESS_ORIGIN is set', async () => {
+    process.env.GITHUB_EGRESS_ORIGIN = 'https://egress.example.test';
+    delete process.env.GITHUB_EGRESS_ORG_IDS;
+    const egressFetch = jest.fn(async (_input: RequestInfo | URL, _init?: RequestInit) =>
+      jsonResponse({ total_count: 0, items: [] })
+    );
+    mockCreateGitHubEgressFetch.mockReturnValue(egressFetch);
+    mockedFetchWithBackoff.mockImplementation(async (input, init, options) => {
+      if (options?.fetch === undefined) {
+        throw new Error('the direct transport must not be used');
+      }
+      return options.fetch(input, init);
+    });
+
+    await syncContributorChampionData();
+
+    expect(egressFetch).toHaveBeenCalled();
+    expect(String(egressFetch.mock.calls[0]?.[0])).toContain(
+      'https://api.github.com/search/issues'
+    );
+    expect(mockCreateGitHubEgressFetch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        egressOrigin: 'https://egress.example.test',
+        caller: 'web',
+        organizationId: KILO_ORGANIZATION_ID,
+      })
+    );
+    mockedFetchWithBackoff.mockReset();
+  });
+
+  it('keeps contributor champion reads direct while GITHUB_EGRESS_ORIGIN is unset', async () => {
+    delete process.env.GITHUB_EGRESS_ORIGIN;
+    mockedFetchWithBackoff.mockResolvedValue(jsonResponse({ total_count: 0, items: [] }));
+
+    await syncContributorChampionData();
+
+    expect(mockedFetchWithBackoff).toHaveBeenCalled();
+    for (const call of mockedFetchWithBackoff.mock.calls) {
+      expect(call[2]?.fetch).toBeUndefined();
+    }
+    expect(mockCreateGitHubEgressFetch).not.toHaveBeenCalled();
+    mockedFetchWithBackoff.mockReset();
   });
 });

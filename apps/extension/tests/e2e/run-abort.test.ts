@@ -36,6 +36,7 @@ test('new conversation keeps the running request in its original tab', async () 
     await installChatCompletionAbortObserver(sidePanel);
 
     await sidePanel.getByLabel('Message agent').fill('Original tab');
+    await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeEnabled();
     await sidePanel.getByLabel('Message agent').press('Enter');
 
     await expect(sidePanel.getByRole('button', { name: 'Stop' })).toBeVisible();
@@ -82,6 +83,7 @@ test('closing the selected tab aborts a running request', async () => {
     await sidePanel.getByRole('button', { name: /Safe mode/u }).click();
     await sidePanel.getByRole('button', { name: 'Dangerous' }).click();
     await sidePanel.getByLabel('Message agent').fill('Inspect this tab');
+    await expect(sidePanel.getByRole('button', { name: 'Send message' })).toBeEnabled();
     await sidePanel.getByLabel('Message agent').press('Enter');
 
     await expect(sidePanel.getByRole('button', { name: 'Stop' })).toBeVisible();

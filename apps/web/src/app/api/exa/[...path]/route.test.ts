@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
+import { version } from 'uuid';
 import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import type { User } from '@kilocode/db/schema';
 import {
@@ -8,16 +10,23 @@ import {
   getExaFreeAllowanceMicrodollars,
   recordExaUsage,
 } from '@/lib/exa-usage';
-import { EXA_MONTHLY_ALLOWANCE_MICRODOLLARS } from '@kilocode/web-shared/lib/constants';
+import {
+  EXA_MONTHLY_ALLOWANCE_MICRODOLLARS,
+  ORGANIZATION_ID_HEADER,
+} from '@kilocode/web-shared/lib/constants';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { captureException } from '@sentry/nextjs';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import {
   EXA_MAX_COST_MICRODOLLARS_PER_CALL,
   EXA_USAGE_TYPE_MAX_LENGTH,
   ExaUsageRecordSchema,
 } from '@kilocode/usage-contracts';
 import { ExaCostAbovePerCallMaximumError } from '@/lib/exa-usage-record';
+import { POST as postExaRequest } from './route';
 
 // Capture promises scheduled via next/server `after` so tests can await them.
 let afterCallbacks: (() => Promise<void>)[] = [];
@@ -43,14 +52,11 @@ const INGEST_EXA_USAGE_URL = 'https://ingest.synthetic.invalid/exa-usage';
 const PUBLISH_SECRET = 'synthetic-publish-secret';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  EXA_API_KEY: 'test-exa-key',
   USAGE_INGEST_URL: undefined,
-  USAGE_INGEST_PUBLISH_SECRET: undefined,
 }));
 
 const config = jest.requireMock<{
   USAGE_INGEST_URL: string | undefined;
-  USAGE_INGEST_PUBLISH_SECRET: string | undefined;
 }>('@kilocode/web-shared/lib/config.server');
 
 jest.mock('@kilocode/web-shared/lib/user/server');
@@ -66,6 +72,7 @@ const mockedGetBalanceAndOrgSettings = jest.mocked(getBalanceAndOrgSettings);
 const mockedCaptureException = jest.mocked(captureException);
 const mockedFetch = jest.fn() as jest.MockedFunction<typeof globalThis.fetch>;
 const originalFetch = globalThis.fetch;
+const UPSTREAM_MARKER = 'synthetic-exa-provider-detail';
 
 function makeRequest(
   path: string,
@@ -94,17 +101,39 @@ function makeUpstreamResponse(body: unknown, headers?: Record<string, string>, s
   });
 }
 
+/** The `at+jwt` EdDSA header that selects the UTS bearer family; `payload` need not be a JWT. */
+function utsBearerToken(
+  payload = JSON.stringify({ scope: KILO_API_UTS_SCOPES.exaSearch })
+): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' })).toString('base64url');
+  return `${header}.${Buffer.from(payload).toString('base64url')}.signature`;
+}
+
+function legacyBearerToken(): string {
+  const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
+  return `${header}.e30.signature`;
+}
+
 describe('POST /api/exa/[...path]', () => {
   beforeEach(() => {
     jest.resetAllMocks();
     afterCallbacks = [];
     globalThis.fetch = mockedFetch;
     config.USAGE_INGEST_URL = undefined;
-    config.USAGE_INGEST_PUBLISH_SECRET = undefined;
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      EXA_API_KEY: 'test-exa-key',
+      USAGE_INGEST_PUBLISH_SECRET: undefined,
+      USAGE_PUBLISHER_AUTH: 'legacy',
+    });
     // Default: user is within free tier, no existing row
     mockedGetExaMonthlyUsage.mockResolvedValue({ usage: 0, freeAllowance: null });
     mockedGetExaFreeAllowanceMicrodollars.mockReturnValue(EXA_MONTHLY_ALLOWANCE_MICRODOLLARS);
     mockedRecordExaUsage.mockResolvedValue('recorded');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   afterAll(() => {
@@ -127,6 +156,215 @@ describe('POST /api/exa/[...path]', () => {
       expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
         adminOnly: false,
         expectedAudience: KILO_GATEWAY_AUDIENCE,
+      });
+    });
+
+    it('admits a UTS bearer with kilo-api:exa.search and reaches Exa', async () => {
+      setUserAuth();
+      mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
+
+      const response = await postExaRequest(
+        makeRequest(
+          '/search',
+          { query: 'test' },
+          {
+            Authorization: `Bearer ${utsBearerToken()}`,
+          }
+        ) as never
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+        expect.objectContaining({
+          adminOnly: false,
+          uts: expect.objectContaining({ scope: KILO_API_UTS_SCOPES.exaSearch }),
+        })
+      );
+      expect(mockedFetch).toHaveBeenCalledWith('https://api.exa.ai/search', expect.any(Object));
+    });
+
+    it('returns the UTS refusal when the bearer lacks kilo-api:exa.search', async () => {
+      const authFailedResponse = NextResponse.json(failureResult('insufficient_scope'), {
+        status: 403,
+      });
+      mockedGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse });
+
+      const response = await postExaRequest(
+        makeRequest(
+          '/search',
+          { query: 'test' },
+          {
+            Authorization: `Bearer ${utsBearerToken()}`,
+          }
+        ) as never
+      );
+
+      expect(response).toBe(authFailedResponse);
+      expect(response.status).toBe(403);
+      expect(mockedFetch).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['a legacy bearer', { Authorization: `Bearer ${legacyBearerToken()}` }],
+      ['a session cookie', { cookie: 'next-auth.session-token=synthetic' }],
+    ])('keeps the legacy admission for %s', async (_label, headers) => {
+      setUserAuth();
+      mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
+
+      const response = await postExaRequest(
+        makeRequest('/search', { query: 'test' }, headers) as never
+      );
+
+      expect(response.status).toBe(200);
+      expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+        adminOnly: false,
+        expectedAudience: KILO_GATEWAY_AUDIENCE,
+      });
+    });
+
+    it('sends a malformed UTS bearer to the gate in additive mode, never the gateway audience', async () => {
+      const authFailedResponse = NextResponse.json(failureResult('invalid_token'), {
+        status: 401,
+      });
+      mockedGetUserFromAuth.mockResolvedValue({ user: null, authFailedResponse });
+
+      const response = await postExaRequest(
+        makeRequest(
+          '/search',
+          { query: 'test' },
+          {
+            Authorization: `Bearer ${utsBearerToken('not-a-jwt-payload')}`,
+          }
+        ) as never
+      );
+
+      expect(response).toBe(authFailedResponse);
+      expect(mockedGetUserFromAuth).toHaveBeenCalledWith(
+        expect.objectContaining({
+          adminOnly: false,
+          uts: expect.objectContaining({ scope: KILO_API_UTS_SCOPES.exaSearch }),
+        })
+      );
+      expect(mockedGetUserFromAuth).not.toHaveBeenCalledWith(
+        expect.objectContaining({ expectedAudience: KILO_GATEWAY_AUDIENCE })
+      );
+    });
+
+    it.each(['/contents', '/findSimilar', '/answer', '/context'])(
+      '%s keeps the legacy admission for a UTS bearer',
+      async path => {
+        setUserAuth();
+        mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
+
+        const response = await postExaRequest(
+          makeRequest(
+            path,
+            { query: 'test' },
+            {
+              Authorization: `Bearer ${utsBearerToken()}`,
+            }
+          ) as never
+        );
+
+        expect(response.status).toBe(200);
+        expect(mockedGetUserFromAuth).toHaveBeenCalledWith({
+          adminOnly: false,
+          expectedAudience: KILO_GATEWAY_AUDIENCE,
+        });
+      }
+    );
+
+    describe('organization selection for a UTS bearer', () => {
+      function utsWithOrganization(organizationId: string): Request {
+        return makeRequest(
+          '/search',
+          { query: 'test' },
+          {
+            Authorization: `Bearer ${utsBearerToken()}`,
+            [ORGANIZATION_ID_HEADER]: organizationId,
+          }
+        ) as never;
+      }
+
+      it('checks membership with the verified subject and bills the organization', async () => {
+        const user = await insertTestUser();
+        const organization = await createTestOrganization(`uts-${crypto.randomUUID()}`, user.id, 0);
+        setUserAuth(user.id);
+        mockedGetExaMonthlyUsage.mockResolvedValue({
+          usage: EXA_MONTHLY_ALLOWANCE_MICRODOLLARS,
+          freeAllowance: null,
+        });
+        mockedGetBalanceAndOrgSettings.mockResolvedValue({ balance: 5.0 });
+        mockedFetch.mockResolvedValue(
+          makeUpstreamResponse({ results: [], costDollars: { total: 0.01 } })
+        );
+
+        const response = await postExaRequest(utsWithOrganization(organization.id) as never);
+
+        expect(response.status).toBe(200);
+        const [[authOptions]] = mockedGetUserFromAuth.mock.calls;
+        expect(authOptions.uts).toEqual(
+          expect.objectContaining({ scope: KILO_API_UTS_SCOPES.exaSearch })
+        );
+        expect(authOptions.requestHeaders?.get(ORGANIZATION_ID_HEADER)).toBeNull();
+        expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
+          organization.id,
+          expect.objectContaining({ id: user.id }),
+          expect.anything(),
+          'usage'
+        );
+        await flushAfterCallbacks();
+        expect(mockedRecordExaUsage).toHaveBeenCalledWith(
+          expect.objectContaining({ organizationId: organization.id }),
+          expect.anything()
+        );
+      });
+
+      it('refuses a non-member before Exa is called or usage is metered', async () => {
+        setUserAuth();
+
+        const response = await postExaRequest(utsWithOrganization(crypto.randomUUID()) as never);
+
+        expect(response.status).toBe(403);
+        expect(mockedFetch).not.toHaveBeenCalled();
+        expect(mockedGetExaMonthlyUsage).not.toHaveBeenCalled();
+        expect(mockedRecordExaUsage).not.toHaveBeenCalled();
+      });
+
+      it('refuses a malformed organization id with 400', async () => {
+        setUserAuth();
+
+        const response = await postExaRequest(utsWithOrganization('not-a-uuid') as never);
+
+        expect(response.status).toBe(400);
+        expect(mockedFetch).not.toHaveBeenCalled();
+      });
+
+      it('leaves a personal UTS request without an organization', async () => {
+        setUserAuth();
+        mockedGetExaMonthlyUsage.mockResolvedValue({
+          usage: EXA_MONTHLY_ALLOWANCE_MICRODOLLARS,
+          freeAllowance: null,
+        });
+        mockedGetBalanceAndOrgSettings.mockResolvedValue({ balance: 5.0 });
+        mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
+
+        await postExaRequest(
+          makeRequest(
+            '/search',
+            { query: 'test' },
+            {
+              Authorization: `Bearer ${utsBearerToken()}`,
+            }
+          ) as never
+        );
+
+        expect(mockedGetBalanceAndOrgSettings).toHaveBeenCalledWith(
+          undefined,
+          expect.objectContaining({ id: 'user-123' }),
+          expect.anything(),
+          'usage'
+        );
       });
     });
   });
@@ -276,54 +514,131 @@ describe('POST /api/exa/[...path]', () => {
   });
 
   describe('upstream request', () => {
-    it('sends correct headers including API key', async () => {
+    it('reads the current legacy API key for each request', async () => {
       setUserAuth();
       mockedFetch.mockResolvedValue(makeUpstreamResponse({ results: [] }));
 
-      const { POST } = await import('./route');
-      await POST(makeRequest('/search') as never);
+      await postExaRequest(makeRequest('/search') as never);
 
       expect(mockedFetch).toHaveBeenCalledWith(
         'https://api.exa.ai/search',
         expect.objectContaining({
           method: 'POST',
-          headers: {
+          headers: new Headers({
             'Content-Type': 'application/json',
             'x-api-key': 'test-exa-key',
-          },
+          }),
         })
+      );
+
+      process.env.EXA_API_KEY = 'rotated-exa-key';
+      await postExaRequest(makeRequest('/search') as never);
+      expect(mockedFetch.mock.calls[1][1]?.headers).toEqual(
+        new Headers({ 'Content-Type': 'application/json', 'x-api-key': 'rotated-exa-key' })
       );
     });
 
-    it('preserves upstream status code in response', async () => {
+    it('retains the configuration error when the legacy API key is absent', async () => {
       setUserAuth();
-      mockedFetch.mockResolvedValue(
-        new Response(JSON.stringify({ error: 'rate limited' }), {
-          status: 429,
-          headers: { 'content-type': 'application/json' },
-        })
+      delete process.env.EXA_API_KEY;
+
+      const response = await postExaRequest(makeRequest('/search') as never);
+
+      expect(response.status).toBe(500);
+      await expect(response.json()).resolves.toEqual({ error: 'Internal Server Error' });
+      expect(mockedFetch).not.toHaveBeenCalled();
+      expect(mockedCaptureException).toHaveBeenCalledWith(
+        new Error('EXA_API_KEY is not configured')
       );
-
-      const { POST } = await import('./route');
-      const response = await POST(makeRequest('/search') as never);
-
-      expect(response.status).toBe(429);
     });
 
-    it.each([401, 402, 403])('passes through upstream status %s', async status => {
+    it('rejects a malformed selected key without exposing provider credentials', async () => {
       setUserAuth();
-      mockedFetch.mockResolvedValue(
-        new Response(JSON.stringify({ error: 'upstream failure' }), {
-          status,
-          headers: { 'content-type': 'application/json' },
+      const previous = globalThis.__kilocodeServerSecretRead;
+      installServerSecretRead(
+        Object.assign(async () => 'malformed\r\nfixture-key', {
+          fromSts: (name: string) => name === 'EXA_API_KEY',
         })
       );
+      try {
+        const { POST } = await import('./route');
+        const response = await POST(makeRequest('/search') as never);
+        expect(response.status).toBe(500);
+        expect(mockedFetch).not.toHaveBeenCalled();
+        expect(mockedCaptureException).toHaveBeenCalledWith(
+          new Error('Exa authorization header is invalid')
+        );
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previous;
+      }
+    });
 
-      const { POST } = await import('./route');
-      const response = await POST(makeRequest('/search') as never);
+    it.each(['', ' \t'])('rejects a blank selected key (%j) without falling back', async key => {
+      setUserAuth();
+      const previous = globalThis.__kilocodeServerSecretRead;
+      installServerSecretRead(
+        Object.assign(async () => key, { fromSts: (name: string) => name === 'EXA_API_KEY' })
+      );
+      try {
+        const response = await postExaRequest(makeRequest('/search') as never);
 
-      expect(response.status).toBe(status);
-      expect(await response.json()).toEqual({ error: 'upstream failure' });
+        expect(response.status).toBe(500);
+        await expect(response.json()).resolves.toEqual({ error: 'Internal Server Error' });
+        expect(mockedFetch).not.toHaveBeenCalled();
+        expect(mockedCaptureException).toHaveBeenCalledWith(new Error('Exa API key read failed'));
+      } finally {
+        globalThis.__kilocodeServerSecretRead = previous;
+      }
+    });
+
+    it.each([401, 402, 403, 429, 503])(
+      'keeps upstream status %s without provider details',
+      async status => {
+        setUserAuth();
+        const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
+        const upstream = new Response(
+          JSON.stringify({ error: UPSTREAM_MARKER, costDollars: { total: 1 } }),
+          {
+            status,
+            statusText: UPSTREAM_MARKER,
+            headers: { 'content-type': 'application/json', 'request-id': UPSTREAM_MARKER },
+          }
+        );
+        mockedFetch.mockResolvedValue(upstream);
+
+        try {
+          const response = await postExaRequest(makeRequest('/search') as never);
+
+          expect(response.status).toBe(status);
+          expect(response.statusText).not.toContain(UPSTREAM_MARKER);
+          expect(response.headers.get('request-id')).toBeNull();
+          await expect(response.json()).resolves.toEqual({ error: 'Exa upstream request failed' });
+          expect(consoleError.mock.calls).toEqual([
+            [`[exa] upstream error: status=${status} user=user-123 path=/search`],
+          ]);
+          expect(afterCallbacks).toHaveLength(0);
+          expect(mockedCaptureException).not.toHaveBeenCalled();
+        } finally {
+          consoleError.mockRestore();
+        }
+      }
+    );
+
+    it('replaces provider transport errors with a fixed 502 and fixed Sentry diagnostic', async () => {
+      setUserAuth();
+      mockedFetch.mockRejectedValue(
+        new TypeError(UPSTREAM_MARKER, { cause: new Error(UPSTREAM_MARKER) })
+      );
+
+      const response = await postExaRequest(makeRequest('/search') as never);
+
+      expect(response.status).toBe(502);
+      await expect(response.json()).resolves.toEqual({ error: 'Exa upstream unavailable' });
+      expect(afterCallbacks).toHaveLength(0);
+      expect(mockedCaptureException.mock.calls).toEqual([
+        [new Error('Exa upstream request could not be completed')],
+      ]);
+      expect(mockedCaptureException.mock.calls[0][0]).not.toHaveProperty('cause');
     });
   });
 
@@ -427,10 +742,8 @@ describe('POST /api/exa/[...path]', () => {
       mockedFetch.mockResolvedValue(
         makeUpstreamResponse({ results: [], costDollars: { total: 0.007 } })
       );
-      const usageId = '4f4f4f4f-4f4f-4f4f-4f4f-4f4f4f4f4f4f';
       const occurredAt = new Date('2026-11-06T12:00:00.000Z');
       jest.useFakeTimers({ now: occurredAt, doNotFake: ['nextTick'] });
-      const randomUUIDSpy = jest.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(usageId);
 
       try {
         const { POST } = await import('./route');
@@ -439,13 +752,13 @@ describe('POST /api/exa/[...path]', () => {
 
         expect(mockedRecordExaUsage).toHaveBeenCalledWith(
           expect.objectContaining({
-            id: usageId,
+            id: expect.any(String),
             occurredAt: occurredAt.toISOString(),
           }),
           expect.anything()
         );
+        expect(version(mockedRecordExaUsage.mock.calls[0][0].id)).toBe(7);
       } finally {
-        randomUUIDSpy.mockRestore();
         jest.useRealTimers();
       }
     });
@@ -701,6 +1014,28 @@ describe('POST /api/exa/[...path]', () => {
       consoleError.mockRestore();
     });
 
+    it('reports a malformed success body without capturing its credential marker', async () => {
+      setUserAuth();
+      const marker = 'KEYMARK';
+      mockedFetch.mockResolvedValue(
+        new Response(marker, { status: 200, headers: { 'content-type': 'application/json' } })
+      );
+
+      const { POST } = await import('./route');
+      await POST(makeRequest('/search') as never);
+      await flushAfterCallbacks();
+
+      expect(mockedCaptureException).toHaveBeenCalledWith(
+        new Error('Exa usage cost parse failed'),
+        expect.objectContaining({
+          tags: expect.objectContaining({ usage_failure_stage: 'cost_parse' }),
+        })
+      );
+      expect(mockedCaptureException.mock.calls[0]?.[0]).not.toHaveProperty('cause');
+      expect(JSON.stringify(consoleError.mock.calls)).not.toContain(marker);
+      expect(mockedRecordExaUsage).not.toHaveBeenCalled();
+    });
+
     it('logs one bounded line and still reports to Sentry when the usage write fails', async () => {
       setUserAuth();
       const writeError = Object.assign(new Error('duplicate key'), {
@@ -846,7 +1181,6 @@ describe('POST /api/exa/[...path]', () => {
   });
 
   describe('usage queue fallback', () => {
-    const usageId = '6d1f3c2a-8b4e-4f7a-9c3d-2e5b7a9f1c04';
     let consoleError: jest.SpyInstance;
     let consoleWarn: jest.SpyInstance;
     let ingestStatus: number;
@@ -871,11 +1205,10 @@ describe('POST /api/exa/[...path]', () => {
 
     beforeEach(() => {
       config.USAGE_INGEST_URL = INGEST_USAGE_URL;
-      config.USAGE_INGEST_PUBLISH_SECRET = PUBLISH_SECRET;
+      process.env.USAGE_INGEST_PUBLISH_SECRET = PUBLISH_SECRET;
       ingestStatus = 202;
       consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
       consoleWarn = jest.spyOn(console, 'warn').mockImplementation(() => {});
-      jest.spyOn(globalThis.crypto, 'randomUUID').mockReturnValue(usageId);
       setUserAuth();
       mockedFetch.mockImplementation(async input => {
         if (String(input).startsWith('https://ingest.synthetic.invalid/')) {
@@ -920,7 +1253,7 @@ describe('POST /api/exa/[...path]', () => {
 
       expect(mockedRecordExaUsage).toHaveBeenCalledTimes(1);
       const directRecord = mockedRecordExaUsage.mock.calls[0][0];
-      expect(directRecord.id).toBe(usageId);
+      expect(version(directRecord.id)).toBe(7);
       const publishes = fetchCallsTo(INGEST_EXA_USAGE_URL);
       expect(publishes).toHaveLength(1);
       const [, init] = publishes[0];
@@ -1031,13 +1364,14 @@ describe('POST /api/exa/[...path]', () => {
     });
 
     it.each([
-      ['a missing secret', { USAGE_INGEST_PUBLISH_SECRET: undefined }],
-      ['a missing ingest URL', { USAGE_INGEST_URL: undefined }],
-      ['an ingest URL that is not the /usage path', { USAGE_INGEST_URL: INGEST_EXA_USAGE_URL }],
-      ['an ingest URL with a query', { USAGE_INGEST_URL: `${INGEST_USAGE_URL}?x=1` }],
-      ['a plain-HTTP ingest URL', { USAGE_INGEST_URL: 'http://ingest.synthetic.invalid/usage' }],
-    ])('skips without a network call for %s', async (_label, overrides) => {
-      Object.assign(config, overrides);
+      ['a missing secret', INGEST_USAGE_URL, undefined],
+      ['a missing ingest URL', undefined, PUBLISH_SECRET],
+      ['an ingest URL that is not the /usage path', INGEST_EXA_USAGE_URL, PUBLISH_SECRET],
+      ['an ingest URL with a query', `${INGEST_USAGE_URL}?x=1`, PUBLISH_SECRET],
+      ['a plain-HTTP ingest URL', 'http://ingest.synthetic.invalid/usage', PUBLISH_SECRET],
+    ])('skips without a network call for %s', async (_label, url, secret) => {
+      config.USAGE_INGEST_URL = url;
+      process.env.USAGE_INGEST_PUBLISH_SECRET = secret;
       mockedRecordExaUsage.mockRejectedValue(new Error('write failed'));
 
       await proxySearch();
@@ -1048,7 +1382,7 @@ describe('POST /api/exa/[...path]', () => {
       expect(consoleWarn).toHaveBeenCalledWith(
         'usage enqueue unavailable',
         expect.objectContaining({
-          usageId,
+          usageId: expect.any(String),
           usage_kind: 'exa_usage',
           reason: 'publisher_not_configured',
         })
@@ -1088,7 +1422,7 @@ describe('POST /api/exa/[...path]', () => {
       consoleWarn.mockImplementation(() => {
         throw new TypeError('warn sink failed with secret-detail');
       });
-      config.USAGE_INGEST_PUBLISH_SECRET = undefined;
+      delete process.env.USAGE_INGEST_PUBLISH_SECRET;
       mockedRecordExaUsage.mockRejectedValue(new Error('write failed'));
 
       await proxySearch();
@@ -1108,7 +1442,7 @@ describe('POST /api/exa/[...path]', () => {
       await proxySearch();
 
       const logged = JSON.stringify(consoleError.mock.calls);
-      expect(logged).not.toContain(usageId);
+      expect(logged).not.toContain(mockedRecordExaUsage.mock.calls[0][0].id);
       expect(logged).not.toContain('user-123');
       expect(logged).not.toContain(PUBLISH_SECRET);
       expect(logged).not.toContain('secret-query-text');

@@ -21,3 +21,24 @@ updates:
         # Group all npm dependencies together
         patterns:
           - '*'
+
+  - package-ecosystem: 'uv'
+    directory: '/tools/zizmor'
+    schedule:
+      interval: 'weekly'
+    cooldown:
+      default-days: 7
+
+  # Dependabot keeps the SHA pins in .github/workflows current and rewrites the
+  # trailing version comment. One grouped PR per week.
+  - package-ecosystem: 'github-actions'
+    directory: '/'
+    schedule:
+      interval: 'weekly'
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 2
+    groups:
+      github-actions:
+        patterns:
+          - '*'

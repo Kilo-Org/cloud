@@ -48,7 +48,11 @@ describe('GET /api/organizations/[id]/browser-policy', () => {
       organization.id,
       '/api/organizations/[id]/browser-policy',
       undefined,
-      { requestMethod: 'GET' }
+      {
+        requestMethod: 'GET',
+        uts: 'kilo-api:organizations.read',
+        utsAlternate: 'kilo-api:permission-policy.read',
+      }
     );
   });
 

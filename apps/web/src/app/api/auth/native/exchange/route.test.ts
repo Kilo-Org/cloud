@@ -39,7 +39,6 @@ import {
 import {
   createDeviceSessionWithAttestedKey,
   createDeviceSessionWithCredentials,
-  issueSessionCredentials,
 } from '@/lib/auth/device-sessions';
 import {
   KeyCollisionError,
@@ -51,13 +50,19 @@ import {
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { isNativeTokenAddressRateLimited } from '@/lib/auth/native-token-rate-limit';
 import { captureMessage } from '@sentry/nextjs';
-import type { User } from '@kilocode/db/schema';
+import { auth_audit_logs, type User } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { eq } from 'drizzle-orm';
+import {
+  authAuditEmailHash,
+  setAuthActionSinkForTest,
+  type AuthActionEvent,
+} from '@/lib/auth/auth-audit';
 
 const mockGetUserFromBearer = jest.mocked(getUserFromBearerForCredentialExchange);
 const mockGetUserFromSession = jest.mocked(getUserFromSessionForCredentialIssuance);
 const mockCreateDeviceSessionWithAttestedKey = jest.mocked(createDeviceSessionWithAttestedKey);
 const mockCreateDeviceSessionWithCredentials = jest.mocked(createDeviceSessionWithCredentials);
-const mockIssueSessionCredentials = jest.mocked(issueSessionCredentials);
 const mockRequireAdmissionPayload = jest.mocked(requireAdmissionPayload);
 const mockVerifyAdmissionAsync = jest.mocked(verifyAdmissionAsync);
 const mockAddressRateLimited = jest.mocked(isNativeTokenAddressRateLimited);
@@ -120,7 +125,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(mockGetUserFromSession).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithAttestedKey).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('lets a limiter failure surface instead of reading a credential', async () => {
@@ -163,7 +167,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });
     expect(mockGetUserFromBearer).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('reports a provider outage as a retryable 500', async () => {
@@ -174,7 +177,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: 'INTERNAL_ERROR' });
     expect(mockGetUserFromBearer).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('returns 200 with short-lived pair when authenticated', async () => {
@@ -202,7 +204,6 @@ describe('POST /api/auth/native/exchange', () => {
       userAgent: undefined,
       user: fakeUser,
     });
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(mockGetUserFromBearer).toHaveBeenCalledWith(expect.any(Headers), {
       legacy: 'five-year-api',
@@ -220,7 +221,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(401);
     expect(mockGetUserFromSession).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('does not issue credentials when the bearer user is blocked', async () => {
@@ -232,7 +232,6 @@ describe('POST /api/auth/native/exchange', () => {
     const response = await POST(createRequest(bearerHeaders));
     expect(response.status).toBe(403);
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('rejects a cookie request with no origin before authenticating', async () => {
@@ -241,7 +240,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(403);
     expect(mockGetUserFromSession).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('rejects a cookie request with a foreign origin before authenticating', async () => {
@@ -250,7 +248,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(403);
     expect(mockGetUserFromSession).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('binds a verified iOS key and creates the session in one call', async () => {
@@ -289,7 +286,6 @@ describe('POST /api/auth/native/exchange', () => {
       verification: { ok: true, platform: 'ios', keyId: 'ios-key', publicKey: 'spki' },
     });
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('refuses a key that belongs to another account', async () => {
@@ -307,7 +303,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });
     expect(mockCreateDeviceSessionWithAttestedKey).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
     expect(mockCaptureMessage).toHaveBeenCalledWith('native_attested_key_ownership_mismatch');
     // The ownership mismatch is an expected refusal: it is counted.
     // The refusal lands in the pinned window; the next counted condition
@@ -329,7 +324,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
     // The collision is counted and reported once per interval, so the
     // per-event report survives a window this instance never closes.
     expect(mockCaptureMessage).toHaveBeenCalledWith('native_attested_key_cross_user_collision');
@@ -356,7 +350,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: 'INTERNAL_ERROR' });
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('issues credentials for a same-origin authenticated browser session', async () => {
@@ -378,6 +371,80 @@ describe('POST /api/auth/native/exchange', () => {
       userAgent: undefined,
       user: fakeUser,
     });
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
+  });
+
+  describe('audit', () => {
+    let events: AuthActionEvent[];
+
+    beforeEach(() => {
+      events = [];
+      setAuthActionSinkForTest(event => events.push(event));
+    });
+
+    afterEach(() => {
+      setAuthActionSinkForTest(null);
+    });
+
+    it('records an exchange as a native sign-in of the bearer account, with its email hash', async () => {
+      const email = `exchange-${crypto.randomUUID()}@example.com`;
+      const user = {
+        ...fakeUser,
+        id: `exchange-${crypto.randomUUID()}`,
+        google_user_email: email,
+      } as User;
+      mockGetUserFromBearer.mockResolvedValue({ user, authFailedResponse: null });
+      mockCreateDeviceSessionWithCredentials.mockResolvedValue({
+        token: 'short-jwt',
+        refreshToken: 'refresh-abc',
+        expiresIn: 3600,
+        sessionId: 'session-1',
+      });
+
+      expect((await POST(createRequest(bearerHeaders))).status).toBe(200);
+
+      const rows = await db
+        .select()
+        .from(auth_audit_logs)
+        .where(eq(auth_audit_logs.user_id, user.id));
+      expect(rows).toEqual([
+        expect.objectContaining({
+          action: 'auth.sign_in',
+          outcome: 'success',
+          method: 'human_bearer',
+          metadata: { client: 'native', exchange: true },
+          subject_email_hash: await authAuditEmailHash(email),
+        }),
+      ]);
+      const recorded = JSON.stringify({ rows, events });
+      expect(recorded).not.toContain('short-jwt');
+      expect(recorded).not.toContain('refresh-abc');
+      expect(recorded).not.toContain('old-token');
+      expect(recorded).not.toContain(email);
+    });
+
+    it('stores a refusal of a known account and logs a rate-limited exchange only', async () => {
+      const user = { ...fakeUser, id: `exchange-${crypto.randomUUID()}` } as User;
+      mockVerifyAdmissionAsync.mockResolvedValue({
+        ok: true,
+        platform: 'ios',
+        keyId: 'ios-key',
+        existingKeyUserId: 'another-account',
+      });
+      mockGetUserFromBearer.mockResolvedValue({ user, authFailedResponse: null });
+
+      expect((await POST(createRequest(bearerHeaders))).status).toBe(403);
+      mockAddressRateLimited.mockResolvedValue(true);
+      expect((await POST(createRequest(bearerHeaders))).status).toBe(429);
+
+      expect(
+        await db.select().from(auth_audit_logs).where(eq(auth_audit_logs.user_id, user.id))
+      ).toEqual([
+        expect.objectContaining({ outcome: 'failure', failure_reason: 'admission_required' }),
+      ]);
+      expect(events).toEqual([
+        expect.objectContaining({ failureReason: 'admission_required', stored: true }),
+        expect.objectContaining({ userId: null, failureReason: 'rate_limited', stored: false }),
+      ]);
+    });
   });
 });

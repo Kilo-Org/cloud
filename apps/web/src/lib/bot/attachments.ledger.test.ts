@@ -9,7 +9,7 @@ import type {
 const mockSend = jest.fn<(command: { input: { Key: string }; name: string }) => Promise<unknown>>();
 
 jest.mock('@kilocode/web-shared/lib/r2/client', () => ({
-  r2Client: { send: mockSend },
+  getR2Client: async () => ({ send: mockSend }),
   r2CloudAgentAttachmentsBucketName: 'attachment-bucket',
 }));
 

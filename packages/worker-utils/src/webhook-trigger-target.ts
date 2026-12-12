@@ -8,6 +8,13 @@ export const webhookTriggerTargetSchema = z.enum([
 ]);
 export type WebhookTriggerTarget = z.infer<typeof webhookTriggerTargetSchema>;
 
+export function supportsSkipIfRunning(target: string): boolean {
+  return target === 'cloud_agent';
+}
+
+export const skipIfRunningUnsupported =
+  'Skip if running is only available for triggers that start a new Cloud Agent run.';
+
 export const triggerChatIdSchema = cloudAgentSessionIdSchema;
 export const triggerChatIdRequired = 'Enter the Cloud Agent chat ID (workspace_…).';
 export const triggerChatRequiresCreator =

@@ -3,6 +3,7 @@ import { expect, test } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import { mockKiloApi } from './kilo-api-fixture';
 import {
+  openSettings,
   launchExtensionContext,
   seedExtensionAuth,
   setExtensionStorage,
@@ -39,7 +40,7 @@ test('header panels fill the side panel and enabled controls use pointer cursor'
     expect(settingsButtonCursor).toBe('pointer');
     expect(targetTabCursor).toBe('pointer');
 
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     const settingsPanel = sidePanel.getByLabel('Settings panel');
     await expect(settingsPanel).toBeVisible();
     await expect(settingsPanel).toHaveJSProperty('clientWidth', 320);

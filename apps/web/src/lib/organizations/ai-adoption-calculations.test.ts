@@ -7,6 +7,7 @@ import {
   calculateCoverageScore,
   calculateUserScore,
   calculateWeeklyTrends,
+  generateDailyTimeseries,
   AI_ADOPTION_THRESHOLDS,
   type UserMetrics,
   type DailyActivityData,
@@ -40,7 +41,6 @@ describe('AI Adoption Calculations', () => {
     it('should return false when all frequency components are 0', () => {
       const metrics: UserMetrics = {
         agentInteractionsPerDay: 0,
-        autocompleteAcceptance: 0,
         cloudAgentSessions: 0,
         reviewerAgentRuns: 0,
         queriesPerHourWorked: 0,
@@ -48,7 +48,7 @@ describe('AI Adoption Calculations', () => {
         multiAgentChains: 0,
         weeklyAIUsagePercent: 0,
         twoAgentAdoptionPercent: 0,
-        fourAgentAdoptionPercent: 0,
+        threeAgentAdoptionPercent: 0,
         weekdayUsageBreadth: 0,
       };
       expect(hasActivity(metrics)).toBe(false);
@@ -57,7 +57,6 @@ describe('AI Adoption Calculations', () => {
     it('should return true when agentInteractionsPerDay > 0', () => {
       const metrics: UserMetrics = {
         agentInteractionsPerDay: 1,
-        autocompleteAcceptance: 0,
         cloudAgentSessions: 0,
         reviewerAgentRuns: 0,
         queriesPerHourWorked: 0,
@@ -65,7 +64,7 @@ describe('AI Adoption Calculations', () => {
         multiAgentChains: 0,
         weeklyAIUsagePercent: 0,
         twoAgentAdoptionPercent: 0,
-        fourAgentAdoptionPercent: 0,
+        threeAgentAdoptionPercent: 0,
         weekdayUsageBreadth: 0,
       };
       expect(hasActivity(metrics)).toBe(true);
@@ -74,7 +73,6 @@ describe('AI Adoption Calculations', () => {
     it('should return true when any frequency component > 0', () => {
       const metrics: UserMetrics = {
         agentInteractionsPerDay: 0,
-        autocompleteAcceptance: 0,
         cloudAgentSessions: 0,
         reviewerAgentRuns: 5,
         queriesPerHourWorked: 0,
@@ -82,7 +80,7 @@ describe('AI Adoption Calculations', () => {
         multiAgentChains: 0,
         weeklyAIUsagePercent: 0,
         twoAgentAdoptionPercent: 0,
-        fourAgentAdoptionPercent: 0,
+        threeAgentAdoptionPercent: 0,
         weekdayUsageBreadth: 0,
       };
       expect(hasActivity(metrics)).toBe(true);
@@ -102,10 +100,6 @@ describe('AI Adoption Calculations', () => {
           ['2023-12-31', new Map([['user1', 3]])],
           ['2023-12-30', new Map([['user1', 2]])],
         ]),
-        autocomplete: new Map([
-          ['2024-01-01', new Map([['user1', 10]])],
-          ['2023-12-31', new Map([['user1', 8]])],
-        ]),
         cloudAgentSessions: new Map([['2024-01-01', new Map([['user1', 1]])]]),
         codeReviews: new Map([['2024-01-01', new Map([['user1', 1]])]]),
       };
@@ -116,11 +110,12 @@ describe('AI Adoption Calculations', () => {
       const metrics = calculateUserMetricsForDate(member, dateStr, currentDate, activityData);
 
       expect(metrics.agentInteractionsPerDay).toBe(5);
-      expect(metrics.autocompleteAcceptance).toBe(10);
       expect(metrics.cloudAgentSessions).toBe(1);
       expect(metrics.reviewerAgentRuns).toBe(1);
-      expect(metrics.queriesPerHourWorked).toBe(5 / 8); // Only agent interactions, not autocomplete
+      expect(metrics.queriesPerHourWorked).toBe(5 / 8);
       expect(metrics.multiAgentChains).toBe(1); // min(5, 1, 1)
+      expect(metrics.twoAgentAdoptionPercent).toBe(100);
+      expect(metrics.threeAgentAdoptionPercent).toBe(100); // agent, cloud and review all used
     });
 
     it('should return 0 for multiAgentChains when not all agent types are used', () => {
@@ -131,7 +126,6 @@ describe('AI Adoption Calculations', () => {
 
       const activityData: DailyActivityData = {
         agentInteractions: new Map([['2024-01-01', new Map([['user1', 5]])]]),
-        autocomplete: new Map([['2024-01-01', new Map([['user1', 10]])]]),
         cloudAgentSessions: new Map(), // No cloud agent sessions
         codeReviews: new Map([['2024-01-01', new Map([['user1', 1]])]]),
       };
@@ -159,7 +153,6 @@ describe('AI Adoption Calculations', () => {
           ['2023-12-29', new Map([['user1', 1]])],
           ['2023-12-28', new Map([['user1', 1]])],
         ]),
-        autocomplete: new Map(),
         cloudAgentSessions: new Map(),
         codeReviews: new Map(),
       };
@@ -171,7 +164,7 @@ describe('AI Adoption Calculations', () => {
 
       expect(metrics.weeklyAIUsagePercent).toBeCloseTo((5 / 7) * 100, 1);
       expect(metrics.twoAgentAdoptionPercent).toBe(0); // Only 1 agent type used
-      expect(metrics.fourAgentAdoptionPercent).toBe(0);
+      expect(metrics.threeAgentAdoptionPercent).toBe(0);
     });
   });
 
@@ -187,7 +180,6 @@ describe('AI Adoption Calculations', () => {
           'user1',
           {
             agentInteractionsPerDay: 0,
-            autocompleteAcceptance: 0,
             cloudAgentSessions: 0,
             reviewerAgentRuns: 0,
             queriesPerHourWorked: 0,
@@ -195,7 +187,7 @@ describe('AI Adoption Calculations', () => {
             multiAgentChains: 0,
             weeklyAIUsagePercent: 0,
             twoAgentAdoptionPercent: 0,
-            fourAgentAdoptionPercent: 0,
+            threeAgentAdoptionPercent: 0,
             weekdayUsageBreadth: 0,
           },
         ],
@@ -209,7 +201,6 @@ describe('AI Adoption Calculations', () => {
           'user1',
           {
             agentInteractionsPerDay: AI_ADOPTION_THRESHOLDS.frequency.agentInteractionsPerDay,
-            autocompleteAcceptance: AI_ADOPTION_THRESHOLDS.frequency.autocompleteAcceptance,
             cloudAgentSessions: AI_ADOPTION_THRESHOLDS.frequency.cloudAgentSessions,
             reviewerAgentRuns: AI_ADOPTION_THRESHOLDS.frequency.reviewerAgentRuns,
             queriesPerHourWorked: 0,
@@ -217,7 +208,7 @@ describe('AI Adoption Calculations', () => {
             multiAgentChains: 0,
             weeklyAIUsagePercent: 0,
             twoAgentAdoptionPercent: 0,
-            fourAgentAdoptionPercent: 0,
+            threeAgentAdoptionPercent: 0,
             weekdayUsageBreadth: 0,
           },
         ],
@@ -230,8 +221,7 @@ describe('AI Adoption Calculations', () => {
         [
           'user1',
           {
-            agentInteractionsPerDay: 10, // Full score (10 points)
-            autocompleteAcceptance: 0,
+            agentInteractionsPerDay: 10, // Full component score (40 / 3 points)
             cloudAgentSessions: 0,
             reviewerAgentRuns: 0,
             queriesPerHourWorked: 0,
@@ -239,15 +229,14 @@ describe('AI Adoption Calculations', () => {
             multiAgentChains: 0,
             weeklyAIUsagePercent: 0,
             twoAgentAdoptionPercent: 0,
-            fourAgentAdoptionPercent: 0,
+            threeAgentAdoptionPercent: 0,
             weekdayUsageBreadth: 0,
           },
         ],
         [
           'user2',
           {
-            agentInteractionsPerDay: 5, // Half score (5 points)
-            autocompleteAcceptance: 0,
+            agentInteractionsPerDay: 5, // Half component score (20 / 3 points)
             cloudAgentSessions: 0,
             reviewerAgentRuns: 0,
             queriesPerHourWorked: 0,
@@ -255,12 +244,12 @@ describe('AI Adoption Calculations', () => {
             multiAgentChains: 0,
             weeklyAIUsagePercent: 0,
             twoAgentAdoptionPercent: 0,
-            fourAgentAdoptionPercent: 0,
+            threeAgentAdoptionPercent: 0,
             weekdayUsageBreadth: 0,
           },
         ],
       ]);
-      expect(calculateFrequencyScore(metricsForDay)).toBe(7.5); // Average of 10 and 5
+      expect(calculateFrequencyScore(metricsForDay)).toBeCloseTo(10, 5); // Average of 40/3 and 20/3
     });
   });
 
@@ -276,7 +265,6 @@ describe('AI Adoption Calculations', () => {
           'user1',
           {
             agentInteractionsPerDay: 1, // Need some activity
-            autocompleteAcceptance: 0,
             cloudAgentSessions: 0,
             reviewerAgentRuns: 0,
             queriesPerHourWorked: AI_ADOPTION_THRESHOLDS.depth.queriesPerHourWorked,
@@ -284,7 +272,7 @@ describe('AI Adoption Calculations', () => {
             multiAgentChains: AI_ADOPTION_THRESHOLDS.depth.multiAgentChains,
             weeklyAIUsagePercent: 0,
             twoAgentAdoptionPercent: 0,
-            fourAgentAdoptionPercent: 0,
+            threeAgentAdoptionPercent: 0,
             weekdayUsageBreadth: 0,
           },
         ],
@@ -305,7 +293,6 @@ describe('AI Adoption Calculations', () => {
           'user1',
           {
             agentInteractionsPerDay: 1, // Need some activity
-            autocompleteAcceptance: 0,
             cloudAgentSessions: 0,
             reviewerAgentRuns: 0,
             queriesPerHourWorked: 0,
@@ -313,7 +300,7 @@ describe('AI Adoption Calculations', () => {
             multiAgentChains: 0,
             weeklyAIUsagePercent: 100,
             twoAgentAdoptionPercent: 100,
-            fourAgentAdoptionPercent: 100,
+            threeAgentAdoptionPercent: 100,
             weekdayUsageBreadth: 100,
           },
         ],
@@ -332,7 +319,6 @@ describe('AI Adoption Calculations', () => {
               'user1',
               {
                 agentInteractionsPerDay: 0,
-                autocompleteAcceptance: 0,
                 cloudAgentSessions: 0,
                 reviewerAgentRuns: 0,
                 queriesPerHourWorked: 0,
@@ -340,7 +326,7 @@ describe('AI Adoption Calculations', () => {
                 multiAgentChains: 0,
                 weeklyAIUsagePercent: 0,
                 twoAgentAdoptionPercent: 0,
-                fourAgentAdoptionPercent: 0,
+                threeAgentAdoptionPercent: 0,
                 weekdayUsageBreadth: 0,
               },
             ],
@@ -364,7 +350,6 @@ describe('AI Adoption Calculations', () => {
               'user1',
               {
                 agentInteractionsPerDay: 10, // Max threshold
-                autocompleteAcceptance: 20, // Max threshold
                 cloudAgentSessions: 1,
                 reviewerAgentRuns: 1,
                 queriesPerHourWorked: 1,
@@ -372,7 +357,7 @@ describe('AI Adoption Calculations', () => {
                 multiAgentChains: 1,
                 weeklyAIUsagePercent: 100,
                 twoAgentAdoptionPercent: 100,
-                fourAgentAdoptionPercent: 100,
+                threeAgentAdoptionPercent: 100,
                 weekdayUsageBreadth: 100,
               },
             ],
@@ -385,7 +370,6 @@ describe('AI Adoption Calculations', () => {
               'user1',
               {
                 agentInteractionsPerDay: 5, // Half threshold
-                autocompleteAcceptance: 10, // Half threshold
                 cloudAgentSessions: 0,
                 reviewerAgentRuns: 0,
                 queriesPerHourWorked: 0.5,
@@ -393,7 +377,7 @@ describe('AI Adoption Calculations', () => {
                 multiAgentChains: 0,
                 weeklyAIUsagePercent: 50,
                 twoAgentAdoptionPercent: 0,
-                fourAgentAdoptionPercent: 0,
+                threeAgentAdoptionPercent: 0,
                 weekdayUsageBreadth: 50,
               },
             ],
@@ -404,12 +388,12 @@ describe('AI Adoption Calculations', () => {
       const scores = calculateUserScore('user1', userMetricsByDate);
 
       // Day 1: frequency=40, depth=40, coverage=20 (total=100)
-      // Day 2: frequency=10, depth=13.33, coverage=5 (total=28.33)
-      // Average: frequency=25, depth=26.67, coverage=12.5 (total=64.17)
-      expect(scores.frequency).toBeCloseTo(25, 0);
+      // Day 2: frequency=6.67, depth=13.33, coverage=5 (total=25)
+      // Average: frequency=23.33, depth=26.67, coverage=12.5 (total=62.5)
+      expect(scores.frequency).toBeCloseTo(23.3, 1);
       expect(scores.depth).toBeCloseTo(26.7, 0);
       expect(scores.coverage).toBeCloseTo(12.5, 0);
-      expect(scores.total).toBeCloseTo(64.2, 0);
+      expect(scores.total).toBeCloseTo(62.5, 0);
     });
 
     it('should only count days with activity', () => {
@@ -421,7 +405,6 @@ describe('AI Adoption Calculations', () => {
               'user1',
               {
                 agentInteractionsPerDay: 10,
-                autocompleteAcceptance: 0,
                 cloudAgentSessions: 0,
                 reviewerAgentRuns: 0,
                 queriesPerHourWorked: 1.25,
@@ -429,7 +412,7 @@ describe('AI Adoption Calculations', () => {
                 multiAgentChains: 0,
                 weeklyAIUsagePercent: 100,
                 twoAgentAdoptionPercent: 0,
-                fourAgentAdoptionPercent: 0,
+                threeAgentAdoptionPercent: 0,
                 weekdayUsageBreadth: 100,
               },
             ],
@@ -442,7 +425,6 @@ describe('AI Adoption Calculations', () => {
               'user1',
               {
                 agentInteractionsPerDay: 0, // No activity
-                autocompleteAcceptance: 0,
                 cloudAgentSessions: 0,
                 reviewerAgentRuns: 0,
                 queriesPerHourWorked: 0,
@@ -450,7 +432,7 @@ describe('AI Adoption Calculations', () => {
                 multiAgentChains: 0,
                 weeklyAIUsagePercent: 0,
                 twoAgentAdoptionPercent: 0,
-                fourAgentAdoptionPercent: 0,
+                threeAgentAdoptionPercent: 0,
                 weekdayUsageBreadth: 0,
               },
             ],
@@ -461,7 +443,7 @@ describe('AI Adoption Calculations', () => {
       const scores = calculateUserScore('user1', userMetricsByDate);
 
       // Should only average day 1, not day 2
-      expect(scores.frequency).toBe(10);
+      expect(scores.frequency).toBeCloseTo(13.3, 1);
       expect(scores.depth).toBeCloseTo(26.7, 0);
       expect(scores.coverage).toBe(10);
     });
@@ -514,6 +496,28 @@ describe('AI Adoption Calculations', () => {
       expect(trends?.frequency.trend).toBe('neutral'); // < 1% change
     });
 
+    it('compares the first and last days with activity, skipping days without any', () => {
+      const gap = { frequency: null, depth: null, coverage: null };
+      const data = [
+        gap,
+        { frequency: 10, depth: 10, coverage: 5 },
+        gap,
+        { frequency: 20, depth: 20, coverage: 10 },
+        gap,
+      ];
+
+      const trends = calculateWeeklyTrends(data);
+      expect(trends?.total.change).toBe(100);
+      expect(trends?.total.trend).toBe('up');
+    });
+
+    it('returns null when fewer than two days have activity', () => {
+      const gap = { frequency: null, depth: null, coverage: null };
+      expect(
+        calculateWeeklyTrends([gap, { frequency: 10, depth: 10, coverage: 5 }, gap])
+      ).toBeNull();
+    });
+
     it('should handle zero to non-zero transition', () => {
       const data = [
         { frequency: 0, depth: 0, coverage: 0 },
@@ -524,6 +528,59 @@ describe('AI Adoption Calculations', () => {
       expect(trends).not.toBeNull();
       expect(trends?.frequency.change).toBe(100); // 0 -> 10 is treated as 100%
       expect(trends?.frequency.trend).toBe('up');
+    });
+  });
+
+  describe('generateDailyTimeseries', () => {
+    const members: MemberInfo[] = [{ userId: 'user1', email: 'user1@example.com' }];
+    const activityData: DailyActivityData = {
+      agentInteractions: new Map([
+        ['2026-12-01', new Map([['user1', 10]])],
+        ['2026-12-03', new Map([['user1', 10]])],
+      ]),
+      cloudAgentSessions: new Map(),
+      codeReviews: new Map(),
+    };
+
+    it('does not add the day an end at midnight excludes', () => {
+      const { timeseries } = generateDailyTimeseries(
+        '2026-12-03T00:00:00.000Z',
+        '2026-12-04T00:00:00.000Z',
+        members,
+        activityData
+      );
+
+      expect(timeseries.map(point => point.datetime)).toEqual(['2026-12-03T00:00:00.000Z']);
+      expect(timeseries[0].frequency).toBeGreaterThan(0);
+    });
+
+    it('keeps the last day when the range ends on an hour inside it', () => {
+      const { timeseries } = generateDailyTimeseries(
+        '2026-11-26T10:00:00.000Z',
+        '2026-12-03T10:00:00.000Z',
+        members,
+        activityData
+      );
+
+      expect(timeseries.at(-1)?.datetime).toBe('2026-12-03T10:00:00.000Z');
+      expect(timeseries.at(-1)?.frequency).toBeGreaterThan(0);
+    });
+
+    it('gives a day without member activity null scores instead of zeros', () => {
+      const { timeseries } = generateDailyTimeseries(
+        '2026-12-01T00:00:00.000Z',
+        '2026-12-04T00:00:00.000Z',
+        members,
+        activityData
+      );
+
+      expect(timeseries.map(point => point.frequency === null)).toEqual([false, true, false]);
+      expect(timeseries[1]).toEqual({
+        datetime: '2026-12-02T00:00:00.000Z',
+        frequency: null,
+        depth: null,
+        coverage: null,
+      });
     });
   });
 });

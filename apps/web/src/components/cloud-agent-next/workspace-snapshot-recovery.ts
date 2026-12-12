@@ -21,3 +21,18 @@ export function workspaceSnapshotRecoveryOffered(input: {
   if (!input.recoveryIsFresh) return null;
   return input.recovery ?? null;
 }
+
+/**
+ * The hint under a failed start that offers "Start fresh". A null capture time
+ * means the saved workspace blocks every start, so Retry cannot succeed.
+ */
+export function workspaceSnapshotRecoveryHint(
+  recovery: WorkspaceSnapshotRecoveryState,
+  canRetry: boolean
+): string {
+  if (recovery.capturedAt === null)
+    return 'Retry cannot fix this. Start fresh discards the saved workspace.';
+  return canRetry
+    ? 'Retry usually fixes this. Start fresh discards the snapshot.'
+    : 'Send your message again to retry. Start fresh discards the snapshot.';
+}

@@ -60,10 +60,12 @@ pnpm typecheck
 ### Development Environment
 
 ```bash
-pnpm deploy:dev
+pnpm dev
 ```
 
-Deploys to: `cloudflare-webhook-agent-ingest-dev`
+The `dev` environment is local-only: `wrangler dev` runs it against the local database, with no
+route, `workers.dev` URL or schedule. Do not run `pnpm deploy:dev`; it cannot safely publish the
+local-only database binding or a hosted dev Worker.
 
 ### Production Environment
 
@@ -229,14 +231,29 @@ Captured requests go through the following status lifecycle:
 
 | Variable | Description |
 |---|---|
-| `ENVIRONMENT` | `production` or `development` |
+| `ENVIRONMENT` | `production` or `development`; also fixes where the three secrets below are read, see [Secrets source](#secrets-source) |
 | `KILOCODE_BACKEND_BASE_URL` | Backend API URL |
+| `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` | Credentials the execution callback accepts; see [Execution callback](#execution-callback). Production always requires `sts-only`; the switch governs `env.dev` only |
+| `STS_ENVIRONMENT` | `production` or `development`: the STS environment of accepted callback tokens; needed only by an STS accept mode |
 
-## Secrets (via Secrets Store)
+## Secrets
 
 | Secret | Description |
 |---|---|
-| `INTERNAL_API_SECRET` | Internal API key for backend-to-backend authentication |
+| `INTERNAL_API_SECRET` | Internal API key for backend-to-backend authentication, and the key this Worker sends to Cloud Agent Next |
+| `CALLBACK_TOKEN_SECRET` | Derives and verifies the scoped `X-Callback-Token` of execution callbacks |
+| `NEXTAUTH_SECRET` | Signs the API tokens minted for webhook runs |
+
+### Secrets source
+
+`ENVIRONMENT` fixes where every read of the three secrets goes (`src/secrets.ts`); there is no source setting:
+
+- `production`: the production STS bundle over the `STS` binding (`props.caller` `cloudflare-webhook-agent-ingest`). It never falls back to the Secrets Store; the production Secrets Store bindings stay configured but are never read. A request without a credential reads no bundle and gets the usual `401`. A failed read answers `/api/*` and `/api/callbacks/execution` with a generic `503` (`Retry-After: 30`, error `Internal key unavailable`) before the body is read. In the queue consumer it fails the delivery with the fixed text `Webhook credentials are temporarily unavailable`, which the consumer retries like any other failure. Each failure logs a fixed event with a fixed reason only.
+- `development` (`env.dev`, local only): its own Secrets Store bindings, or the plain strings from `.dev.vars` under `wrangler dev`.
+
+Any other value, an absent one included, refuses every read in the same way with the reason `unsupported_environment`. The Worker declares no other environment. Only the production block binds STS; `services/sts/policy/cloudflare-webhook-agent-ingest.yaml` grants the three names, each resolved from `/shared` (a name not yet copied there reads as missing).
+
+Every `401` from `/api/*` or `/api/callbacks/execution` logs its warning with fixed fields only: `route` (`internal-api` or `execution-callback`), `secret`, the serving `source` (`sts` or `secrets-store`) and `reason` (`missing` or `invalid`).
 
 ## Authentication
 
@@ -249,9 +266,47 @@ The `/inbound/*` routes accept webhooks from external services without authentic
 The `/api/*` routes use internal API key authentication for backend-to-backend calls:
 
 - Requests must include `X-Internal-API-Key: <secret>` header
-- The secret is validated against `INTERNAL_API_SECRET` from the secrets store
+- The secret is validated against `INTERNAL_API_SECRET` from the source that `ENVIRONMENT` fixes
 - This is designed for calls from the Kilo backend, not direct user access
 - The backend is trusted to call the correct endpoints for the appropriate users/orgs
+
+### Execution callback
+
+`POST /api/callbacks/execution` (sent by Cloud Agent Next) needs the `x-webhook-namespace`, `x-webhook-trigger-id` and `x-webhook-request-id` headers. `EXECUTION_CALLBACK_CREDENTIAL_ACCEPT` (`src/util/callback-sts.ts`) selects how calls authenticate. `ENVIRONMENT=production` always pins `sts-only`, whatever the switch says; the switch governs `env.dev` only:
+
+- `legacy-only` (default, also when unset or empty): only the receiver-issued `X-Callback-Token`, an HMAC of `CALLBACK_TOKEN_SECRET` bound to that one webhook request. No new header is read.
+- `legacy-and-sts`: also an STS service token in `Authorization: Bearer` with audience `webhook-agent-ingest`, scope `webhook-agent-ingest:execution.callback`, environment `STS_ENVIRONMENT` and workload `cloud-agent-next`, plus the live per-request `X-Webhook-Callback-Capability`. A request without `Authorization` takes the legacy check.
+- `sts-only`: only the STS token plus the live capability; the callback token secret is never read to authenticate the request.
+- `legacy-and-binding`: also the Cloud Agent Next service binding with exactly
+  `props: { caller: 'cloud-agent-next' }` and the live per-request capability.
+- `binding-only`: only that service binding with the live capability. The callback token secret is
+  not read to authenticate the request.
+- `disabled`: every callback is refused.
+
+Any other value answers `500` to every callback. Under an STS mode, a request that carries both an STS token and `X-Callback-Token` is refused with `400`, and an STS refusal (`401` or `403` with a `Bearer` challenge) is final: it never falls back to the callback token. The scope is registered in `STS_SCOPE_REGISTRY` (`STS_WEBHOOK_AGENT_INGEST_EXECUTION_CALLBACK`), so the receiver admits a valid token for it; STS mints one only once its policy grants the scope to `cloud-agent-next`.
+
+Every authenticated callback can update only the named request while it is `inprogress` and its claimed session ID matches the callback. STS and binding delivery also require the live per-request capability; only its hash and expiry are stored on the request row. New dispatches persist the capability and its expiry, and persist the scoped legacy HMAC only where the receiver still accepts legacy (never in production, where `CALLBACK_TOKEN_SECRET` is not read for dispatch).
+
+Enable `CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST=sts` only with the capability-checking dual receiver deployed. When saving a callback job, the sender selects STS for targets with an unexpired capability and omits the HMAC on delivery. Targets without a live capability (including older targets that lack expiry metadata) use only their stored legacy HMAC. The job keeps that choice through retries, even if its capability expires. Verify both delivery paths in isolation before enabling the sender.
+
+After the sender switch, record the following for the exact serving versions of both Workers, compared with a baseline window taken just before the sender switch while the same receiver version was serving:
+
+1. A production STS callback from `cloud-agent-next` was answered `200` by the serving receiver, and the request it names moved from `inprogress` to the expected `success` or `failed` (its row read back after the callback). The evidence is organic traffic, or a synthetic webhook request on a trigger we own whose use for this check was approved beforehand. Acceptance counters alone do not show that a request completed.
+2. For this route and sender, over a stated UTC window with traffic: count receiver acceptances with `auth=sts` and verified caller `cloud-agent-next`, compatibility send attempts (`webhook_execution_callback_legacy_send`, one event per attempt without identifiers), and sender credential misses (`Callback delivery has no credential` on the serving Cloud Agent Next version). Credential misses are zero. A window without traffic, with unknown attribution or with missing telemetry is unmeasured, not a pass.
+
+If an STS callback is refused, has no credential, or does not settle its request, set the sender selector to `legacy` (or unset it) to stop creating new STS jobs. Already-pinned jobs still use STS on retry; they never fall back to HMAC. Keep the receiver in `legacy-and-sts` while those jobs are pending.
+
+During an STS outage, restore STS before the queue retry budget is exhausted. Pending jobs retry with STS and can settle if their capability is still live. In the Cloud Agent Worker logs, `Callback delivery has no credential` indicates a credential failure, `Callback queue message scheduled for retry` indicates another attempt is queued, and `Callback delivery failed permanently` indicates delivery has stopped. There is no automatic redrive after exhaustion. Only remove STS receiver acceptance if needed, after all STS jobs and redeliveries have drained. This change does not stop issuing the legacy HMAC or authorize retiring legacy acceptance.
+
+Keep dual acceptance during compatibility. Consider removing compatibility only after seven days of observed traffic with no legacy sends. Switch the receiver to `sts-only` only after all sender versions that can deliver with the legacy credential have stopped serving, their pending callbacks and retries have drained, and an observed window with successful STS settlements has no legacy acceptances. If reverting a strict receiver and sender, restore `legacy-and-sts` on the receiver before reverting the sender.
+
+An unread claim can resume through native queue redelivery; if the native retry budget is exhausted, there is no automatic redrive.
+
+Cloud Agent Next no longer sends execution callbacks over the service binding: its
+`CALLBACK_SENDER_AUTH_WEBHOOK_AGENT_INGEST` accepts only `legacy` and `sts`, and `binding` sends
+nothing. The receiver's `legacy-and-binding` and `binding-only` modes still admit a caller that
+binds `cloudflare-webhook-agent-ingest` with `props: { caller: 'cloud-agent-next' }` and a live
+capability, but no sender selects them.
 
 ## Cloudflare Resources
 

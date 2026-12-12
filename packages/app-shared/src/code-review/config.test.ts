@@ -24,6 +24,10 @@ const stored: CodeReviewStoredConfig = {
   disableReviewMd: true,
   reviewGuidelineSourceRepositories: ['acme/guidelines'],
   manuallyAddedRepositories: [{ id: 9, name: 'manual', full_name: 'manual/repo', private: true }],
+  excludedBaseBranches: ['release'],
+  repositoryExcludedBaseBranches: [
+    { repositoryId: 101, repoFullName: 'acme/api', branches: ['release'] },
+  ],
   council: {
     enabled: true,
     aggregation_strategy: 'unanimous',
@@ -56,6 +60,33 @@ describe('applyCodeReviewConfigPatch', () => {
         .reviewGuidelineSourceRepositories
     ).toEqual([]);
   });
+  it('preserves omitted branch exclusions and lets a patch replace or clear each list', () => {
+    expect(
+      applyCodeReviewConfigPatch(stored, { reviewStyle: 'strict' }).excludedBaseBranches
+    ).toEqual(['release']);
+    expect(
+      applyCodeReviewConfigPatch(stored, { excludedBaseBranches: ['develop'] }).excludedBaseBranches
+    ).toEqual(['develop']);
+    expect(
+      applyCodeReviewConfigPatch(stored, { excludedBaseBranches: [] }).excludedBaseBranches
+    ).toEqual([]);
+
+    const replacement = [
+      { repositoryId: 'bitbucket-uuid-1', repoFullName: 'ws/repo', branches: ['main'] },
+    ];
+    expect(
+      applyCodeReviewConfigPatch(stored, { repositoryExcludedBaseBranches: replacement })
+        .repositoryExcludedBaseBranches
+    ).toEqual(replacement);
+    expect(
+      applyCodeReviewConfigPatch(stored, { repositoryExcludedBaseBranches: [] })
+        .repositoryExcludedBaseBranches
+    ).toEqual([]);
+    expect(
+      applyCodeReviewConfigPatch(stored, { reviewStyle: 'strict' }).repositoryExcludedBaseBranches
+    ).toEqual(stored.repositoryExcludedBaseBranches);
+  });
+
   it('preserves every field of `stored` when the patch is empty', () => {
     const merged = applyCodeReviewConfigPatch(stored, {});
     expect(merged).toEqual(stored);

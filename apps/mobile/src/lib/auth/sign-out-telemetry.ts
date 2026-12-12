@@ -1,3 +1,4 @@
+import { hasCurrentEpochRefreshTerminalReport } from '@/lib/auth/auth-response-class';
 import { addTelemetryBreadcrumb, captureTelemetry } from '@/lib/telemetry/error-sink';
 
 /**
@@ -30,9 +31,17 @@ const AUTH_BRANCH_BY_CAUSE = {
  * store: only a branch and a cause.
  *
  * A sign-out the user asked for is expected, so it is a breadcrumb for the
- * next event, not an event of its own. Every other branch is one issue per
- * cause and branch: without the fingerprint Sentry groups the event by its
- * stack and titles it with the sink's frame name.
+ * next event, not an event of its own. An ended session is a breadcrumb only
+ * when the refused refresh that ended it already filed this epoch's terminal
+ * event (`reportAuthTerminalFailure`, fingerprinted by route and status):
+ * that is the one signal for the refusal, and a second event here would count
+ * it twice. When this epoch has no such report — the refusal was unclassifiable,
+ * or the session moved before the sign-out — the branch event is the only
+ * record of the session ending and is kept. A session no credential can renew
+ * has no terminal HTTP answer behind it at all, so its branch event is always
+ * the only signal: one issue per cause and branch, since without the
+ * fingerprint Sentry groups the event by its stack and titles it with the
+ * sink's frame name.
  */
 export function reportAuthBranch(input: { cause: AuthSignOutCause }): void {
   const branch = AUTH_BRANCH_BY_CAUSE[input.cause];
@@ -40,7 +49,9 @@ export function reportAuthBranch(input: { cause: AuthSignOutCause }): void {
     'auth.cause': input.cause,
     'auth.branch': branch,
   };
-  if (input.cause === 'user') {
+  const refusalOwnsAnEvent =
+    input.cause === 'session_ended' && hasCurrentEpochRefreshTerminalReport();
+  if (input.cause === 'user' || refusalOwnsAnEvent) {
     addTelemetryBreadcrumb({
       category: 'auth',
       message: 'auth branch',

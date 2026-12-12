@@ -1,0 +1,13 @@
+workload: ci-handbook-sync-wauzers-owners
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/handbook
+  repositoryId: '1070863450'
+  repositoryOwnerId: '201822503'
+  environment: Production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/handbook/.github/workflows/sync-wauzers-owners.yml@refs/heads/main]
+  events: [push, workflow_dispatch]
+  directWorkflow: true
+secrets: [KILO_DBT_WEBHOOK_URL]

@@ -1,3 +1,4 @@
+import { readProviderSecret } from '../secrets';
 /**
  * Queue consumer for snapshot restore orchestration.
  *
@@ -145,11 +146,12 @@ export async function handleSnapshotRestoreQueue(
 
       // Step 3: Create new volume from snapshot via Fly API (or reuse from a prior failed attempt)
       const flyAppName = status.flyAppName ?? env.FLY_APP_NAME;
-      if (!flyAppName || !env.FLY_API_TOKEN) {
+      const apiToken = flyAppName && (await readProviderSecret(env, 'FLY_API_TOKEN'));
+      if (!flyAppName || !apiToken) {
         throw new Error('Missing Fly app name or API token');
       }
 
-      const flyConfig = { apiToken: env.FLY_API_TOKEN, appName: flyAppName };
+      const flyConfig = { apiToken, appName: flyAppName };
 
       // Check if a prior attempt already created a volume (persisted in DO state).
       // If so, reuse it to avoid orphaned billable volumes on retry.

@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from '@jest/globals';
+import { NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
@@ -36,7 +37,7 @@ function params(overrides: Partial<Parameters<typeof checkDirectProviderAccess>[
     user,
     organizationId: 'org-1',
     model: 'vendor/model',
-    provider: 'inception',
+    provider: 'mistral',
     isFreeUsage: false,
     hasByok: false,
     ...overrides,
@@ -52,7 +53,7 @@ function decide(decision: { allowed: boolean; eligibleProviderRoutes?: ReadonlyS
 describe('checkDirectProviderAccess', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockedIsFreeModel.mockReturnValue(false);
+    mockedIsFreeModel.mockResolvedValue(false);
     mockedGetBalance.mockResolvedValue({ balance: 10, plan: 'teams', payer, settings: undefined });
     decide({ allowed: true });
   });
@@ -60,7 +61,7 @@ describe('checkDirectProviderAccess', () => {
   it('reads paid balance from the replica with usage funding', async () => {
     const result = await checkDirectProviderAccess(params());
     expect(mockedIsFreeModel).toHaveBeenCalledWith('vendor/model');
-    expect(mockedGetBalance.mock.calls).toEqual([['org-1', user, readDb, 'usage']]);
+    expect(mockedGetBalance.mock.calls).toEqual([['org-1', user, readDb, 'usage', false]]);
     const [decisionParams] = mockedDecision.mock.calls[0];
     expect(decisionParams.fromDb).toBe(readDb);
     expect(decisionParams).toMatchObject({
@@ -72,9 +73,9 @@ describe('checkDirectProviderAccess', () => {
   });
 
   it('omits usage funding for free models', async () => {
-    mockedIsFreeModel.mockReturnValue(true);
+    mockedIsFreeModel.mockResolvedValue(true);
     await checkDirectProviderAccess(params({ organizationId: undefined }));
-    expect(mockedGetBalance.mock.calls).toEqual([[undefined, user, readDb, undefined]]);
+    expect(mockedGetBalance.mock.calls).toEqual([[undefined, user, readDb, undefined, false]]);
   });
 
   it('rejects insufficient paid balance with a plain 402 before the model decision', async () => {
@@ -98,6 +99,46 @@ describe('checkDirectProviderAccess', () => {
     expect(result).toEqual({ access: { balance: 0, plan: undefined, payer: undefined } });
   });
 
+  describe('the BYOK refusal', () => {
+    const refusal = () => NextResponse.json({ error: 'refused' }, { status: 400 });
+
+    it('rejects before the balance check and the model decision', async () => {
+      mockedGetBalance.mockResolvedValue({ balance: 0, settings: undefined });
+      const byokRefusal = jest.fn(refusal);
+
+      const result = await checkDirectProviderAccess(params({ byokRefusal }));
+
+      expect(result.rejection?.status).toBe(400);
+      expect(result.access).toBeUndefined();
+      expect(mockedDecision).not.toHaveBeenCalled();
+    });
+
+    it('is given the account settings to resolve the owner’s setting', async () => {
+      const settings = { byok_kilo_credits_fallback: true };
+      mockedGetBalance.mockResolvedValue({ balance: 10, plan: 'teams', payer, settings });
+      const byokRefusal = jest.fn((_account: { settings?: unknown }) => null);
+
+      await checkDirectProviderAccess(params({ byokRefusal }));
+
+      expect(byokRefusal).toHaveBeenCalledWith(expect.objectContaining({ settings }));
+    });
+
+    it('continues with the usual checks when it does not refuse', async () => {
+      const result = await checkDirectProviderAccess(params({ byokRefusal: () => null }));
+
+      expect(result).toEqual({ access: { balance: 10, plan: 'teams', payer } });
+      expect(mockedDecision).toHaveBeenCalledTimes(1);
+    });
+
+    it('still blocks an insufficient balance when it does not refuse', async () => {
+      mockedGetBalance.mockResolvedValue({ balance: 0, settings: undefined });
+
+      const result = await checkDirectProviderAccess(params({ byokRefusal: () => null }));
+
+      expect(result.rejection?.status).toBe(402);
+    });
+  });
+
   it('skips the model decision without an organization', async () => {
     const result = await checkDirectProviderAccess(params({ organizationId: undefined }));
     expect(mockedDecision).not.toHaveBeenCalled();
@@ -111,9 +152,9 @@ describe('checkDirectProviderAccess', () => {
   });
 
   it.each([
-    ['restricted routes without the provider', new Set(['mistral']), false],
+    ['restricted routes without the provider', new Set(['openrouter']), false],
     ['empty routes', new Set<string>(), false],
-    ['routes including the provider', new Set(['inception']), true],
+    ['routes including the provider', new Set(['mistral']), true],
     ['unrestricted routes', undefined, true],
   ])('handles %s', async (_label, eligibleProviderRoutes, allowed) => {
     decide({ allowed: true, eligibleProviderRoutes });

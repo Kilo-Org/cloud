@@ -62,3 +62,5 @@ export function cloudAgentFileLabel(path: string): string {
   const relative = strippedRoot.replace(/^\//, '');
   return relative === '' ? '.' : relative;
 }
+
+export const SANDBOX_UNREACHABLE_MESSAGE = 'The sandbox service did not respond. Try again.';

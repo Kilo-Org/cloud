@@ -16,6 +16,12 @@ name: kilo-mcp Release
 #
 # A rerun of a failed attempt reuses the tag that points at the deployed
 # commit, so it completes the release instead of skipping it.
+#
+# The release tag and changelog PR use scoped Kilo Maintainer GitHub App tokens
+# minted by Kilo STS (POST /v1/ci/github-app-token) under policy
+# ci-kilo-mcp-release in environment release-kilo-mcp. Neither `tag` nor `open-pr`
+# installs packages or runs candidate code; `prepare` builds the bundle and SBOM
+# without OIDC.
 
 on:
   workflow_call:
@@ -24,29 +30,36 @@ on:
         description: 'The commit deploy-workers deployed'
         required: true
         type: string
-
 permissions:
   contents: read
 
 jobs:
-  release:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+  # Gate, install, bundle and SBOM. No id-token and no release key: the job that
+  # runs the deployed candidate's build never holds the App key.
+  prepare:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 15
     permissions:
-      contents: write # push the changelog branch, publish the release
-      pull-requests: write # open or refresh the changelog PR
-      issues: write # PR assignees are an Issues API operation
+      contents: read
+    outputs:
+      tag: ${{ steps.check.outputs.tag }}
+      previous: ${{ steps.check.outputs.previous }}
+      release: ${{ steps.bundle.outputs.release }}
+      sha256: ${{ steps.bundle.outputs.sha256 }}
+      components: ${{ steps.sbom.outputs.components }}
     steps:
       # Full history and tags: the release range starts at the previous tag.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
+          filter: blob:none
           ref: ${{ inputs.source_sha }}
 
-      # The cheap gate, before any install. The inputs mirror the kilo-mcp row
-      # of deploy-workers.yml minus `packages`: kilo-mcp imports no workspace
-      # package. CHANGELOG.md is excluded, so a merged changelog PR never
-      # starts the next release.
+      # Check the bundle's inputs before installing. The Worker imports the auth
+      # packages through its manifest and the older authority helpers by path.
+      # A merged changelog alone never starts the next release.
       - name: Check for kilo-mcp changes since the last release
         id: check
         run: |
@@ -70,7 +83,12 @@ jobs:
             echo "No earlier kilo-mcp release: first release"
             exit 0
           fi
-          CHANGES=$(git diff --name-only "$PREVIOUS" HEAD -- services/kilo-mcp/ pnpm-lock.yaml pnpm-workspace.yaml patches ':(exclude)services/kilo-mcp/CHANGELOG.md')
+          CHANGES=$(git diff --name-only "$PREVIOUS" HEAD -- \
+            services/kilo-mcp/ packages/service-token-client/ packages/sts-contracts/ \
+            packages/uts-contracts/ packages/verify/ packages/session-ingest-contracts/ \
+            packages/worker-utils/ \
+            .github/workflows/kilo-mcp-release.yml .nvmrc package.json pnpm-lock.yaml \
+            pnpm-workspace.yaml patches ':(exclude)services/kilo-mcp/CHANGELOG.md')
           if [ -z "$CHANGES" ]; then
             echo "candidate=false" >> "$GITHUB_OUTPUT"
             echo "No kilo-mcp input changed since $PREVIOUS"
@@ -93,7 +111,7 @@ jobs:
       # The root package carries js-yaml for the SBOM script.
       - name: Install dependencies
         if: steps.check.outputs.candidate == 'true'
-        run: pnpm install --frozen-lockfile --filter kilocode-monorepo --filter kilo-mcp
+        run: pnpm install --frozen-lockfile --filter kilocode-monorepo --filter 'kilo-mcp...' --filter '@kilocode/worker-utils' --filter '@kilocode/session-ingest-contracts...'
 
       - name: Build the deployed bundle
         if: steps.check.outputs.candidate == 'true'
@@ -123,20 +141,6 @@ jobs:
           else
             echo "release=true" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Notes for the changelog
-        id: notes
-        if: steps.bundle.outputs.release == 'true'
-        env:
-          PREVIOUS: ${{ steps.check.outputs.previous }}
-        run: |
-          set -euo pipefail
-          if [ -n "$PREVIOUS" ]; then
-            node scripts/kilo-mcp-release-notes.mjs body --from "$PREVIOUS" --to HEAD > "$RUNNER_TEMP/kilo-mcp-notes.md"
-          else
-            node scripts/kilo-mcp-release-notes.mjs body > "$RUNNER_TEMP/kilo-mcp-notes.md"
-          fi
-          cat "$RUNNER_TEMP/kilo-mcp-notes.md"
 
       - name: Generate SBOM
         id: sbom
@@ -168,22 +172,78 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
-      # Same token as the kilo-app release tags: GitHub refuses a GITHUB_TOKEN
-      # tag push when the tagged commit's .github/workflows differs from every
-      # branch tip, and the deployed commit is often behind main. The token
-      # reaches only this step, never .git/config.
-      - name: Tag the release
-        if: steps.bundle.outputs.release == 'true'
+  # The tag job. It installs nothing and runs no candidate code: a pinned
+  # checkout of the STS action, the STS token mint, and the tag push. Policy
+  # ci-kilo-mcp-release binds environment release-kilo-mcp to main and grants
+  # only scoped Kilo-Org/cloud GitHub App tokens.
+  tag:
+    needs: prepare
+    if: ${{ needs.prepare.outputs.release == 'true' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    environment: release-kilo-mcp
+    permissions:
+      contents: write # push the release tag
+      id-token: write # request the GitHub OIDC token the STS policy verifies
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
         env:
-          RELEASE_TOKEN: ${{ secrets.KILO_APP_RELEASE_TOKEN }}
-          TAG: ${{ steps.check.outputs.tag }}
-          BUNDLE_SHA256: ${{ steps.bundle.outputs.sha256 }}
+          BLACKSMITH_VM_ID: ''
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ inputs.source_sha }}
+
+      - name: Check for the release tag
+        id: tag-check
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null 2>&1; then
-            echo "Tag $TAG already exists — reusing it."
-            exit 0
+            echo 'exists=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'exists=false' >> "$GITHUB_OUTPUT"
           fi
+
+      # The action runs from main in its own directory, never from the deployed
+      # candidate: a local action executes the workspace copy, and source_sha may
+      # be behind main. The candidate checkout above is left for the tag push.
+      - name: Checkout the STS action from the workflow commit
+        if: steps.tag-check.outputs.exists != 'true'
+        uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          path: .sts-github-app-token
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/actions/sts-github-app-token/
+
+      # Same token as the kilo-app release tags: GitHub refuses a GITHUB_TOKEN
+      # tag push when the tagged commit's .github/workflows differs from every
+      # branch tip, and the deployed commit is often behind main. STS mints the
+      # scoped installation token directly; the token reaches only this step,
+      # never .git/config.
+      - name: Mint the release tag token
+        id: release-token
+        if: steps.tag-check.outputs.exists != 'true'
+        uses: ./.sts-github-app-token/.github/actions/sts-github-app-token
+        with:
+          repositories: Kilo-Org/cloud
+          permissions: |
+            contents: write
+            workflows: write
+      - name: Tag the release
+        if: steps.tag-check.outputs.exists != 'true'
+        env:
+          RELEASE_TOKEN: ${{ steps.release-token.outputs.token }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          BUNDLE_SHA256: ${{ needs.prepare.outputs.sha256 }}
+        run: |
+          set -euo pipefail
           AUTH=$(printf 'x-access-token:%s' "$RELEASE_TOKEN" | base64 -w0)
           echo "::add-mask::$AUTH"
           export GIT_CONFIG_COUNT=2
@@ -194,19 +254,57 @@ jobs:
           git tag -a "$TAG" -m "$TAG" -m "bundle-sha256=$BUNDLE_SHA256"
           git push origin "refs/tags/$TAG"
 
+  # The GitHub Release and the changelog branch. It holds no App key: GITHUB_TOKEN
+  # has the contents scope these steps use, and the one pull-request create moved
+  # to open-pr, which mints its own token.
+  publish:
+    needs: [prepare, tag]
+    if: ${{ needs.prepare.outputs.release == 'true' }}
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 15
+    permissions:
+      contents: write # push the changelog branch, publish the release
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          ref: ${{ inputs.source_sha }}
+
+      - name: Notes for the changelog
+        id: notes
+        env:
+          PREVIOUS: ${{ needs.prepare.outputs.previous }}
+        run: |
+          set -euo pipefail
+          if [ -n "$PREVIOUS" ]; then
+            node scripts/kilo-mcp-release-notes.mjs body --from "$PREVIOUS" --to HEAD > "$RUNNER_TEMP/kilo-mcp-notes.md"
+          else
+            node scripts/kilo-mcp-release-notes.mjs body > "$RUNNER_TEMP/kilo-mcp-notes.md"
+          fi
+          cat "$RUNNER_TEMP/kilo-mcp-notes.md"
+
+      - name: Download the SBOM
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: kilo-mcp-sbom-${{ inputs.source_sha }}
+          path: ${{ runner.temp }}/kilo-mcp-sbom
+
       # --latest=false: a kilo-mcp release must not replace the release that
       # GitHub shows as the repository's latest one.
       - name: Publish the release
-        if: steps.bundle.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ steps.check.outputs.tag }}
-          BUNDLE_SHA256: ${{ steps.bundle.outputs.sha256 }}
-          COMPONENTS: ${{ steps.sbom.outputs.components }}
-          SBOM: ${{ steps.sbom.outputs.file }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          BUNDLE_SHA256: ${{ needs.prepare.outputs.sha256 }}
+          COMPONENTS: ${{ needs.prepare.outputs.components }}
         run: |
           set -euo pipefail
           NOTES="$RUNNER_TEMP/kilo-mcp-release.md"
+          SBOM="$RUNNER_TEMP/kilo-mcp-sbom/kilo-mcp-${TAG#kilo-mcp-release/}.cyclonedx.json"
+          test -f "$SBOM"
           {
             echo "## Changes"
             echo
@@ -229,9 +327,8 @@ jobs:
           fi
 
       - name: Land the changelog section
-        if: steps.bundle.outputs.release == 'true'
         env:
-          TAG: ${{ steps.check.outputs.tag }}
+          TAG: ${{ needs.prepare.outputs.tag }}
         run: |
           set -euo pipefail
           # kilo-mcp-release/2026-10-05-abc1234 -> "## 2026-10-05 (abc1234)"
@@ -242,10 +339,44 @@ jobs:
             --body-file "$RUNNER_TEMP/kilo-mcp-notes.md" \
             --branch kilo-mcp-changelog
 
+  # The changelog PR. It mints its own token because a job output drops a masked
+  # value: the App action masks the token, so handing it to another job yields an
+  # empty string. It runs no repository code: a pinned checkout of the workflow
+  # commit (for the STS action and for gh's repository context), the STS read,
+  # the token, and gh. The changelog branch was pushed by publish.
+  open-pr:
+    needs: [prepare, tag, publish]
+    if: ${{ needs.prepare.outputs.release == 'true' }}
+    environment: release-kilo-mcp
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the workflow commit for the local action and gh
+      pull-requests: write # refresh the changelog PR, request the reviewer
+      issues: write # PR assignees are an Issues API operation; pull-requests: write alone does not cover --assignee
+      id-token: write # request the GitHub OIDC token the STS policy verifies
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # Contents: read is what gh needs to resolve the head branch; Pull
+      # requests: write is the create and the refresh. Nothing else.
+      - name: Mint the PR token
+        id: token
+        uses: ./.github/actions/sts-github-app-token
+        with:
+          repositories: Kilo-Org/cloud
+          permissions: |
+            contents: read
+            pull_requests: write
       - name: Open or refresh the changelog PR
-        if: steps.bundle.outputs.release == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_TOKEN: ${{ steps.token.outputs.token }}
         run: |
           set -euo pipefail
           RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
@@ -263,8 +394,8 @@ jobs:
 
           ## What to do
 
-          1. Required checks show as pending: PRs opened with the default GITHUB_TOKEN
-             do not trigger workflow runs. Close and reopen this PR to start CI.
+          1. Wait for the required checks. The PR is opened by the Kilo Maintainer
+             App, so opening it starts CI; nothing needs closing and reopening.
           2. Review and merge. Only services/kilo-mcp/CHANGELOG.md changed.
           EOF
           # A fork PR can name its head branch kilo-mcp-changelog too; only a
@@ -275,10 +406,14 @@ jobs:
             gh pr edit "$PR" --body-file "$RUNNER_TEMP/kilo-mcp-changelog-pr.md"
             echo "Refreshed the changelog PR #$PR"
           else
-            gh pr create --base main \
+            # The create runs with the App token: the repository refuses a
+            # GITHUB_TOKEN pull-request create. Assigning and requesting a review
+            # are not part of that refusal, so they keep GITHUB_TOKEN and this
+            # job's Issues and Pull requests scopes.
+            PR_URL=$(GH_TOKEN="$PR_TOKEN" gh pr create --base main \
               --head kilo-mcp-changelog \
               --title "docs(kilo-mcp): update CHANGELOG.md" \
-              --body-file "$RUNNER_TEMP/kilo-mcp-changelog-pr.md" \
-              --assignee iscekic \
-              --reviewer iscekic
+              --body-file "$RUNNER_TEMP/kilo-mcp-changelog-pr.md")
+            gh pr edit "$PR_URL" --add-assignee iscekic --add-reviewer iscekic
+            echo "Opened the changelog PR $PR_URL"
           fi

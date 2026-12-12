@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import type { AnyBlock, MessageAttachment } from '@slack/types';
 
 const SLACK_WEBHOOK_TIMEOUT_MS = 10_000;
@@ -14,6 +14,7 @@ export type AdminSlackNotification = {
   text: string;
   blocks?: AnyBlock[];
   attachments?: MessageAttachment[];
+  mrkdwn?: boolean;
   unfurl_links?: boolean;
   unfurl_media?: boolean;
 };
@@ -60,17 +61,25 @@ export const AdminSlackNotificationError =
  * `'configuration'` (unset URL, only with `requireConfigured`), `'network'`
  * (the fetch failed), and `'upstream'` (Slack answered non-ok; carries the
  * response `status`).
+ *
+ * `options.webhookName` selects another incoming-webhook secret, for a caller
+ * that owns a separate channel (see `admin-actions-feed.ts`). It defaults to
+ * `SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL`; the failure kinds are the same.
  */
 export async function sendAdminSlackNotification(
   notification: AdminSlackNotification,
-  options: { requireConfigured?: boolean } = {}
+  options: { requireConfigured?: boolean; webhookName?: string } = {}
 ): Promise<void> {
-  if (!SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL) {
+  const webhookName = options.webhookName ?? 'SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL';
+  const webhookUrl = await readServerSecret(webhookName).catch(() => {
+    throw new AdminSlackNotificationError('configuration');
+  });
+  if (!webhookUrl) {
     if (options.requireConfigured) {
       throw new AdminSlackNotificationError('configuration');
     }
     console.warn(
-      '[AdminSlackNotifications] SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL is not configured; notification skipped'
+      `[AdminSlackNotifications] ${webhookName} is not configured; notification skipped`
     );
     return;
   }
@@ -78,7 +87,7 @@ export async function sendAdminSlackNotification(
   let response: Response;
 
   try {
-    response = await fetch(SLACK_ADMIN_NOTIFICATIONS_WEBHOOK_URL, {
+    response = await fetch(webhookUrl, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json; charset=utf-8' },
       body: JSON.stringify(notification),

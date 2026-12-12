@@ -9,7 +9,7 @@ import { pathToFileURL } from 'node:url';
 import { z } from 'zod';
 
 const extensionId = 'browser-agent@kilo.ai';
-const firefoxExtensionPath = resolvePath(import.meta.dirname, '../../.output/firefox-mv3');
+const firefoxExtensionPath = resolvePath(import.meta.dirname, '../../.output-e2e/firefox-mv3-e2e');
 
 interface InstalledFirefoxAddon {
   readonly manifestURL: string;

@@ -4,11 +4,16 @@ import { captureException } from '@sentry/nextjs';
 import { headers } from 'next/headers';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type {
+  AdminStepUpDecision,
+  AdminStepUpState,
   PrivilegedActionClass,
   PrivilegedCredentialKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import type { SupportDecision } from '@kilocode/web-shared/lib/admin/support-access';
-import { deriveCredentialKind } from '@kilocode/web-shared/lib/admin/privileged-access';
+import {
+  deriveCredentialKind,
+  isBrowserSessionCredential,
+} from '@kilocode/web-shared/lib/admin/privileged-access';
 import { firstForwardedHop } from '@kilocode/web-shared/lib/http/forwarded-hop';
 
 /**
@@ -76,7 +81,7 @@ export type KiloAdminElevationReason =
   | 'organization_fetch'
   /** CLI session query ran with the org-membership filter removed entirely. */
   | 'cli_session_cross_org_query'
-  /** Code-index read/write redirected to another org or user via `overrideUser`. */
+  /** Code-index stats read redirected to another org or user via `overrideUser`. */
   | 'code_index_user_override'
   /** Security Agent audit report assembled with Kilo-admin visibility. */
   | 'security_agent_audit_report'
@@ -92,6 +97,7 @@ export type AdminAccessAttribution = {
   event: 'admin_access';
   surface: AdminAccessSurface;
   kiloUserId: string;
+  /** Canary account operations replace the email with a redaction marker. */
   email: string;
   adminTier: AdminAccessTier;
   /**
@@ -282,12 +288,20 @@ export type AdminAccessEventInput = AdminAccessEventEnvelope & {
 
 export type PrivilegedAccessEventInput = AdminAccessEventEnvelope & PrivilegedAccessArm;
 
+/** Canary telemetry carries no raw actor email or IP. */
+export function redactUtsCanaryActor(trpcPath: string | null | undefined): boolean {
+  return (
+    trpcPath === 'admin.utsAccount.importAccount' || trpcPath === 'admin.utsAccount.checkAccount'
+  );
+}
+
 /**
  * Build and emit an `admin_access` event. Called from both admin guard choke
  * points; elevation sites should use {@link elevateViaKiloAdmin} or
  * {@link recordKiloAdminElevation} instead of calling this directly.
  */
 export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
+  const redactEmailAndIp = params.surface === 'trpc' && redactUtsCanaryActor(params.route);
   const credential =
     params.credential ??
     deriveCredentialKind({
@@ -300,11 +314,11 @@ export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
     credential,
     membershipRole: params.membershipRole ?? null,
     wouldPassWithoutAdmin: params.wouldPassWithoutAdmin ?? null,
-    wouldBlock: params.wouldBlock ?? credential !== 'session',
+    wouldBlock: params.wouldBlock ?? !isBrowserSessionCredential(credential),
     userAgentProduct: params.userAgentProduct ?? null,
     route: params.route,
     method: params.method,
-    ip: params.ip,
+    ip: redactEmailAndIp ? null : params.ip,
     supportDecision: params.supportDecision ?? null,
     supportGrantId: params.supportGrantId ?? null,
     supportActionId: params.supportActionId ?? null,
@@ -319,7 +333,7 @@ export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
         event: 'admin_access',
         surface: params.surface,
         kind: 'kilo_admin_elevation',
-        ...attributionFor(params.user),
+        ...attributionFor(params.user, redactEmailAndIp),
         ...transport,
         reason: params.reason,
         target: params.target,
@@ -330,7 +344,7 @@ export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
         event: 'admin_access',
         surface: params.surface,
         kind: 'privileged_access',
-        ...nullableAttributionFor(params.user),
+        ...nullableAttributionFor(params.user, redactEmailAndIp),
         ...transport,
         issuanceId: null,
         credential: params.credential,
@@ -344,7 +358,7 @@ export function emitAdminAccessEvent(params: AdminAccessEventInput): void {
         event: 'admin_access',
         surface: params.surface,
         kind: 'admin_guard',
-        ...attributionFor(params.user),
+        ...attributionFor(params.user, redactEmailAndIp),
         ...transport,
         issuanceId: null,
         reason: null,
@@ -361,10 +375,10 @@ export function adminTierFor(user: Pick<User, 'is_super_admin'>): AdminAccessTie
   return user.is_super_admin ? 'super_admin' : 'platform_admin';
 }
 
-function attributionFor(user: AdminAccessUser) {
+function attributionFor(user: AdminAccessUser, redactEmail: boolean) {
   return {
     kiloUserId: user.id,
-    email: user.google_user_email,
+    email: redactEmail ? '[redacted]' : user.google_user_email,
     adminTier: adminTierFor(user),
   };
 }
@@ -372,14 +386,14 @@ function attributionFor(user: AdminAccessUser) {
 /**
  * Attribution for a credential that may have been refused before a user was
  * resolved. Only the unresolved case nulls every identity field; a resolved
- * caller always records its id and email, and gets a tier only when it carries
- * one (see {@link PrivilegedAccessAttribution}).
+ * caller records its id, an email or redaction marker, and a tier only when
+ * it carries one (see {@link PrivilegedAccessAttribution}).
  */
-function nullableAttributionFor(user: AdminAccessUser | undefined) {
+function nullableAttributionFor(user: AdminAccessUser | undefined, redactEmail: boolean) {
   if (!user) return { kiloUserId: null, email: null, adminTier: null };
   return {
     kiloUserId: user.id,
-    email: user.google_user_email,
+    email: redactEmail ? '[redacted]' : user.google_user_email,
     adminTier: user.is_admin ? adminTierFor(user) : null,
   };
 }
@@ -393,7 +407,7 @@ export function emitPrivilegedAccessEvent(params: PrivilegedAccessEventInput): v
   emitAdminAccessEvent({
     ...params,
     kind: 'privileged_access',
-    authViaToken: params.credential !== 'session',
+    authViaToken: !isBrowserSessionCredential(params.credential),
   });
 }
 
@@ -428,11 +442,31 @@ export type AdminAuditContext = {
    */
   auditRoute?: string;
   /**
+   * The static route template a REST handler declares for shared channels (for
+   * example `/admin/api/users/[id]/reset`). The feed uses it instead of the
+   * concrete request pathname, which can carry a user id.
+   */
+  auditRouteTemplate?: string;
+  /**
    * Actual request method for a REST caller. Takes precedence over the
    * `x-http-method` derivation.
    */
   auditMethod?: string;
   delegatedWorkload?: boolean;
+  /**
+   * The step-up verdict the admin guard measured for this request, and the
+   * decision it covered. Absent for a context built outside the tRPC admin
+   * guard (a REST route that named no proof), and for a `bootstrap`/`resolver`
+   * admission that ran no proof check. The Slack admin-actions feed reports
+   * the status and verification time only.
+   */
+  adminStepUpState?: AdminStepUpState;
+  adminStepUpDecision?: AdminStepUpDecision;
+  /**
+   * The network allowlist verdict that admitted the request. Set by the tRPC
+   * admin guard once every network check passed; absent elsewhere.
+   */
+  networkDecision?: 'allowed' | 'denied';
 };
 
 /** Membership observation carried by an elevation event. */
@@ -578,7 +612,7 @@ function emitElevation(
  * Surface-agnostic on purpose. Several elevation sites live in helpers that are
  * shared between tRPC procedures and REST route handlers — `ensureOrganizationAccess`
  * is called both from `organizationMemberProcedure` and from route handlers such
- * as `/api/cloud-agent/sessions/stream-ticket`, which hand-roll a `{ user }`
+ * as `/api/claw/openclaw-export`, which hand-roll a `{ user }`
  * context. A context carrying `trpcPath` is attributed from the context; anything
  * else is attributed from the request headers, so a REST caller is not mislabeled
  * as a tRPC session request. That distinction matters most for `authVia`: guessing
@@ -717,13 +751,12 @@ function actionClassForElevation(
     case 'organization_fetch':
     case 'cli_session_cross_org_query':
     case 'security_agent_audit_report':
+    case 'code_index_user_override':
       return 'support_read';
     case 'organization_access':
       return method === 'mutation' ? 'support_write' : 'support_read';
     case 'organization_access_rest':
       return method === 'GET' || method === 'HEAD' ? 'support_read' : 'support_write';
-    case 'code_index_user_override':
-      return 'support_write';
     case 'service_token_mint':
     case 'delegated_resource_token_mint':
     case 'worker_capability_mint':
@@ -809,15 +842,16 @@ export function userAgentProductFromHeaders(headersList: Headers): string | null
 /**
  * Extract the client IP from request headers.
  *
- * `x-vercel-forwarded-for` is the address the platform observed, so it is read
- * first: `x-forwarded-for` can be rewritten by a proxy in front of the platform.
- * `x-forwarded-for` is the fallback for a request the platform did not label
- * (local development, a direct origin hit). Null when neither header carries a
- * usable hop, so the event records an explicitly unavailable address.
+ * `x-vercel-forwarded-for` is the address the platform observed. On Vercel it is the only source:
+ * the client can set `x-forwarded-for`, so an audit row must never record it there.
+ * `x-forwarded-for` is the fallback only off the platform (local development). Null when no
+ * trusted header carries a usable hop, so the event records an explicitly unavailable address.
  */
-export function clientIpFromHeaders(headersList: Headers): string | null {
-  return (
-    firstForwardedHop(headersList.get('x-vercel-forwarded-for')) ??
-    firstForwardedHop(headersList.get('x-forwarded-for'))
-  );
+export function clientIpFromHeaders(
+  headersList: Headers,
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): string | null {
+  const observed = firstForwardedHop(headersList.get('x-vercel-forwarded-for'));
+  if (observed !== null || runtime.VERCEL !== undefined) return observed;
+  return firstForwardedHop(headersList.get('x-forwarded-for'));
 }

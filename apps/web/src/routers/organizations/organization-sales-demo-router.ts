@@ -5,16 +5,28 @@ import { eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { NOT_LIVE_SALES_DEMO, restoreSalesDemoOrganization } from '@/lib/organizations/sales-demo';
 import {
-  ensureOrganizationAccess,
   organizationMemberMutationProcedure,
+  resolveOrganizationAccessWithRoles,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  adminAuditErrorCode,
+  organizationActionTarget,
+  recordAdminAction,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
 export const organizationSalesDemoRouter = createTRPCRouter({
   reset: organizationMemberMutationProcedure.mutation(async ({ input, ctx }) => {
-    await ensureOrganizationAccess(ctx, input.organizationId, ['owner']);
+    const access = await resolveOrganizationAccessWithRoles(ctx, input.organizationId, ['owner']);
+    const elevated = access.kind !== 'member';
+    const audit = {
+      action: 'organization.elevated_write' as const,
+      target: organizationActionTarget(input.organizationId),
+      message: 'organizations.salesDemo.reset (staff-elevated organization write)',
+      metadata: { path: 'organizations.salesDemo.reset' },
+    };
 
     try {
-      return await db.transaction(async tx => {
+      const result = await db.transaction(async tx => {
         const organizationId = await restoreSalesDemoOrganization({
           organizationId: input.organizationId,
           actorUser: ctx.user,
@@ -32,7 +44,16 @@ export const organizationSalesDemoRouter = createTRPCRouter({
           organizationName: org?.name ?? '',
         };
       });
+      if (elevated) await recordAdminAction(ctx, audit);
+      return result;
     } catch (error) {
+      if (elevated) {
+        await recordAdminAction(ctx, {
+          ...audit,
+          outcome: 'failure',
+          errorCode: adminAuditErrorCode(error),
+        });
+      }
       if (error instanceof Error && error.message === NOT_LIVE_SALES_DEMO) {
         throw new TRPCError({
           code: 'NOT_FOUND',

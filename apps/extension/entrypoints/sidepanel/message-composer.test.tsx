@@ -26,6 +26,7 @@ const renderComposer = (
         activeConversationId: 'conversation-1',
         blockedReason: props.blockedReason,
         canSend: true,
+        isHydrated: true,
         isRunning: props.isRunning,
         mode: props.mode ?? 'safe',
         onStop: vi.fn(),

@@ -1,11 +1,11 @@
 import { NextResponse } from 'next/server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
   createScheduledJobRun,
   emitScheduledJobEvent,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import {
@@ -19,8 +19,9 @@ import {
 export const maxDuration = 300;
 
 export async function GET(request: Request) {
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
   const authHeader = request.headers.get('authorization');
-  if (!CRON_SECRET || !isCronAuthorizationValid(authHeader, CRON_SECRET)) {
+  if (!cronSecret || !isCronAuthorizationValid(authHeader, cronSecret)) {
     sentryLogger(
       'cron',
       'warning'
@@ -54,6 +55,7 @@ export async function GET(request: Request) {
         skipped_stale: summary.skippedStale,
         skipped_draft: summary.skippedDraft,
         skipped_without_owner: summary.skippedWithoutOwner,
+        blocked_repositories: summary.blockedRepositories,
         skipped_start_limit: summary.skippedStartLimit,
         refused_by_handler: summary.refusedByHandler,
         provider_failures: summary.providerFailures,

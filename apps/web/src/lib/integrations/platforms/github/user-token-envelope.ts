@@ -27,14 +27,18 @@ export function requireTokenEnvelopePublicKey(): { keyId: string; publicKeyPem: 
 export function tokenEnvelopeAad(
   kiloUserId: string,
   githubUserId: string,
-  tokenType: 'access' | 'refresh'
+  tokenType: 'access' | 'refresh' | 'signing_key'
 ): string {
   return `github-user-authorization:v1:${kiloUserId}:standard:${githubUserId}:${tokenType}`;
 }
 
 export function encryptUserGithubTokenEnvelope(
   token: string,
-  args: { kiloUserId: string; githubUserId: string; tokenType: 'access' | 'refresh' }
+  args: {
+    kiloUserId: string;
+    githubUserId: string;
+    tokenType: 'access' | 'refresh' | 'signing_key';
+  }
 ): string {
   return encryptKeyedEnvelope(
     token,

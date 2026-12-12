@@ -4,9 +4,9 @@ import { restoreSalesDemoOrganization, salesDemoMemberId } from '@/lib/organizat
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  CRON_SECRET: 'cron-secret',
-}));
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 
 jest.mock('@/lib/organizations/sales-demo', () => ({
   ...jest.requireActual('@/lib/organizations/sales-demo'),

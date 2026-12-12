@@ -1,0 +1,69 @@
+import { expect, it } from 'vitest';
+import { resolveBuilderGitSource } from './access.js';
+import type { GitTokenService } from '../types.js';
+import type { EnvironmentScope } from './reference.js';
+
+const orgId = '11111111-1111-4111-8111-111111111111';
+const repository = { platform: 'github', repoFullName: 'acme/tools' } as const;
+const reference: EnvironmentScope = {
+  environmentId: '22222222-2222-4222-8222-222222222222',
+  owner: { type: 'organization', id: orgId },
+  configurationRevision: 1,
+  repository,
+};
+
+it.each([
+  { ownedByOrganizationId: null, source: 'installation', allowed: false },
+  {
+    ownedByOrganizationId: '33333333-3333-4333-8333-333333333333',
+    source: 'installation',
+    allowed: false,
+  },
+  { ownedByOrganizationId: orgId, source: 'user', allowed: false },
+  { ownedByOrganizationId: orgId, source: 'installation', allowed: true },
+] as const)(
+  'checks GitHub installation provenance ($source, $ownedByOrganizationId)',
+  async ({ ownedByOrganizationId, source, allowed }) => {
+    const unexpected = async () => {
+      throw new Error('Unexpected Git token service call');
+    };
+    const env = {
+      GIT_TOKEN_SERVICE: {
+        getCloudAgentAuthForRepo: async () => ({
+          success: true,
+          githubToken: 'fixture-token',
+          installationId: '123',
+          accountLogin: 'acme',
+          appType: 'standard',
+          gitAuthor: { name: 'builder', email: 'builder@example.test' },
+          source,
+          ownedByOrganizationId,
+        }),
+        getTokenForRepo: unexpected,
+        getToken: unexpected,
+        issueGitHubSessionCapability: unexpected,
+        redeemGitHubSessionCapability: unexpected,
+        getGitLabToken: unexpected,
+        issueGitLabSessionCapability: unexpected,
+        redeemGitLabSessionCapability: unexpected,
+      },
+    } satisfies { GIT_TOKEN_SERVICE: GitTokenService };
+    const result = await resolveBuilderGitSource(env, {
+      reference,
+      member: { identity: repository, repoFullName: repository.repoFullName, leaf: 'tools' },
+      actorUserId: 'fixture-actor',
+    });
+    expect(result).toEqual(
+      allowed
+        ? {
+            ok: true,
+            git: {
+              url: 'https://github.com/acme/tools.git',
+              token: 'fixture-token',
+              platform: 'github',
+            },
+          }
+        : { ok: false, reason: 'repository_unauthorized' }
+    );
+  }
+);

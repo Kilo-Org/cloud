@@ -51,8 +51,8 @@ const privateCustomLlm: CustomLlm = {
 };
 
 describe('buildPublicCustomLlmSnapshotModels', () => {
-  test('lists a public custom LLM with a free id once under each declared provider as a free model', () => {
-    const models = buildPublicCustomLlmSnapshotModels(
+  test('lists a public custom LLM with a free id once under each declared provider as a free model', async () => {
+    const models = await buildPublicCustomLlmSnapshotModels(
       [publicCustomLlm, privateCustomLlm],
       new Set(),
       '2026-10-08T00:00:00.000Z'
@@ -92,8 +92,8 @@ describe('buildPublicCustomLlmSnapshotModels', () => {
     ['particle', 'Particle AI'],
     ['runinfra', 'RunInfra'],
     ['runware', 'Runware'],
-  ])('normalizes the synthesized provider name for %s', (slug, name) => {
-    const models = buildPublicCustomLlmSnapshotModels(
+  ])('normalizes the synthesized provider name for %s', async (slug, name) => {
+    const models = await buildPublicCustomLlmSnapshotModels(
       [
         {
           ...publicCustomLlm,
@@ -112,8 +112,8 @@ describe('buildPublicCustomLlmSnapshotModels', () => {
     ]);
   });
 
-  test('prices a public custom LLM from its first pricing tier and keeps the data policy', () => {
-    const models = buildPublicCustomLlmSnapshotModels(
+  test('prices a public custom LLM from its first pricing tier and keeps the data policy', async () => {
+    const models = await buildPublicCustomLlmSnapshotModels(
       [
         {
           ...publicCustomLlm,
@@ -141,8 +141,8 @@ describe('buildPublicCustomLlmSnapshotModels', () => {
     ]);
   });
 
-  test('lists an unpriced public custom LLM without a free id at zero prices but not as free', () => {
-    const models = buildPublicCustomLlmSnapshotModels(
+  test('lists an unpriced public custom LLM without a free id at zero prices but not as free', async () => {
+    const models = await buildPublicCustomLlmSnapshotModels(
       [{ ...publicCustomLlm, public_id: 'acme/model' }],
       new Set(),
       '2026-10-08T00:00:00.000Z'
@@ -154,8 +154,8 @@ describe('buildPublicCustomLlmSnapshotModels', () => {
     });
   });
 
-  test('marks a priced public custom LLM that sets may_train_on_prompts: false as not training', () => {
-    const models = buildPublicCustomLlmSnapshotModels(
+  test('marks a priced public custom LLM that sets may_train_on_prompts: false as not training', async () => {
+    const models = await buildPublicCustomLlmSnapshotModels(
       [
         {
           ...publicCustomLlm,
@@ -176,8 +176,8 @@ describe('buildPublicCustomLlmSnapshotModels', () => {
     });
   });
 
-  test('omits a public custom LLM listed as unavailable', () => {
-    const models = buildPublicCustomLlmSnapshotModels(
+  test('omits a public custom LLM listed as unavailable', async () => {
+    const models = await buildPublicCustomLlmSnapshotModels(
       [{ ...publicCustomLlm, public_id: 'Acme/Model-Free' }],
       new Set(['acme/model-free']),
       '2026-10-08T00:00:00.000Z'

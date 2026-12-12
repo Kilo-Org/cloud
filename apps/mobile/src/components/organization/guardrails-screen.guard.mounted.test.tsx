@@ -105,10 +105,6 @@ vi.mock('@/components/organization/guardrails-input-section', () => ({
     return createElement('InputGuardrailsSection');
   },
 }));
-vi.mock('@/components/organization/guardrails-output-section', () => ({
-  OutputGuardrailsSection: () => null,
-  OutputGuardrailsUnavailableSection: () => null,
-}));
 vi.mock('@/components/ui/accessible-status', () => ({ AccessibleStatus: 'AccessibleStatus' }));
 // The real Button renders the actions the suite presses; its spinner's motion
 // read is mocked, and Text is the host stub above.
@@ -123,7 +119,7 @@ function payload(): OrgGuardrails {
   return {
     enabled: true,
     group_id: null,
-    // Kilo Default (`createKiloDefaultEnkryptInputDetectors` in web-shared):
+    // The defaults (`createDefaultEnkryptInputDetectors` in web-shared):
     // the configuration the router answers for an organization that never
     // saved guardrails.
     detectors: {
@@ -314,8 +310,7 @@ describe('GuardrailsForm leave guard', () => {
   it('asks Keep editing / Discard on Back from a dirty draft, and Keep editing keeps the edit', async () => {
     const renderer = await mountForm();
 
-    // One detector edit: the same class of change the explorer made when it
-    // picked a framework chip inside a saved rule.
+    // One detector edit, like switching a detector's action.
     editInputToggle();
     expect(h.guard.enabled).toBe(true);
 

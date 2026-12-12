@@ -312,7 +312,8 @@ const AuditDetailSchema = z.discriminatedUnion('id', [
   z.strictObject({ id: z.literal('webhookTrigger.updated'), trigger: z.string() }),
 
   z.strictObject({ id: z.literal('token.user') }),
-  z.strictObject({ id: z.literal('token.resource') }),
+  // `scope` is the exact operation an exact-scope resource token was minted for.
+  z.strictObject({ id: z.literal('token.resource'), scope: z.string().optional() }),
 
   z.strictObject({ id: z.literal('organization.renamed'), previous: z.string(), next: z.string() }),
 ]);

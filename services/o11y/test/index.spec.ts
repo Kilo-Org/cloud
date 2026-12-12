@@ -1,10 +1,18 @@
 import { createExecutionContext, waitOnExecutionContext } from 'cloudflare:test';
-import { describe, it, expect, vi } from 'vitest';
+import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
 import Worker from '../src/index';
+import { stsBundle } from './sts-bundle-fixture';
+import { STS_ENV, o11yBearer, stsOnlyFetch } from './sts-request-auth';
 
 const IncomingRequest = Request<unknown, IncomingRequestCfProperties>;
 
-const TEST_CLIENT_SECRET = 'test-client-secret-value';
+beforeEach(() => {
+  vi.stubGlobal('fetch', stsOnlyFetch);
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 function makeWriteDataPointSpy() {
   return { writeDataPoint: vi.fn() };
@@ -41,9 +49,12 @@ function makeAlertConfigDOMock(): Env['ALERT_CONFIG_DO'] {
 
 function makeTestEnv(overrides?: Partial<Env>): Env {
   return {
-    O11Y_KILO_GATEWAY_CLIENT_SECRET: {
-      get: async () => TEST_CLIENT_SECRET,
-    } as SecretsStoreSecret,
+    ...STS_ENV,
+    STS: stsBundle({
+      CF_ANALYTICS_ENGINE_TOKEN: 'test-ae-token',
+      O11Y_SLACK_WEBHOOK_PAGE: 'https://hooks.slack.com/test-page',
+      O11Y_SLACK_WEBHOOK_TICKET: 'https://hooks.slack.com/test-ticket',
+    }),
     O11Y_API_METRICS: makeWriteDataPointSpy() as unknown as AnalyticsEngineDataset,
     O11Y_SESSION_METRICS: makeWriteDataPointSpy() as unknown as AnalyticsEngineDataset,
     API_METRICS_STREAM: makePipelineSpy() as unknown as Env['API_METRICS_STREAM'],
@@ -52,13 +63,6 @@ function makeTestEnv(overrides?: Partial<Env>): Env {
     ALERT_CONFIG_DO: makeAlertConfigDOMock(),
     O11Y_CF_ACCOUNT_ID: 'test-account-id' as never,
     O11Y_API_BASE_URL: 'https://api.kilo.ai',
-    O11Y_CF_AE_API_TOKEN: { get: async () => 'test-ae-token' } as SecretsStoreSecret,
-    O11Y_SLACK_WEBHOOK_PAGE: {
-      get: async () => 'https://hooks.slack.com/test-page',
-    } as SecretsStoreSecret,
-    O11Y_SLACK_WEBHOOK_TICKET: {
-      get: async () => 'https://hooks.slack.com/test-ticket',
-    } as SecretsStoreSecret,
     ...overrides,
   };
 }
@@ -104,7 +108,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ statusCode: 429 })),
     });
@@ -120,7 +124,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ provider: ' custom-public.v2_beta ' })),
     });
@@ -143,7 +147,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ provider })),
     });
@@ -166,7 +170,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ statusCode: 200 })),
     });
@@ -216,7 +220,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(body),
     });
@@ -238,7 +242,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify(makeValidApiMetricsBody({ statusCode: 500 })),
     });
@@ -266,7 +270,7 @@ describe('o11y worker', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'X-O11Y-ADMIN-TOKEN': TEST_CLIENT_SECRET,
+        Authorization: `Bearer ${await o11yBearer('apiMetricsWrite')}`,
       },
       body: JSON.stringify({}),
     });

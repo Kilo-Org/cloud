@@ -2,13 +2,16 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 
 jest.mock('@kilocode/web-shared/lib/posthog', () => {
   const mockGetFeatureFlag = jest.fn();
+  const mockGetFeatureFlagPayload = jest.fn();
 
   return {
     __esModule: true,
     default: jest.fn(() => ({
       getFeatureFlag: mockGetFeatureFlag,
+      getFeatureFlagPayload: mockGetFeatureFlagPayload,
     })),
     mockGetFeatureFlag,
+    mockGetFeatureFlagPayload,
   };
 });
 
@@ -29,24 +32,35 @@ import {
   isFeatureFlagEnabled,
   isFeatureFlagEnabledOrDevelopment,
   isReleaseToggleEnabled,
+  readFeatureFlagPayload,
   resetFeatureFlagCache,
 } from '@kilocode/web-shared/lib/posthog-feature-flags';
 
 const posthogMock: {
   mockGetFeatureFlag: jest.Mock;
+  mockGetFeatureFlagPayload: jest.Mock;
 } = jest.requireMock('@kilocode/web-shared/lib/posthog');
 
 const sentryMock: {
   mockCaptureException: jest.Mock;
 } = jest.requireMock('@sentry/nextjs');
 
-const { mockGetFeatureFlag } = posthogMock;
+const { mockGetFeatureFlag, mockGetFeatureFlagPayload } = posthogMock;
 const { mockCaptureException } = sentryMock;
 
 beforeEach(() => {
   jest.clearAllMocks();
   jest.useRealTimers();
   resetFeatureFlagCache();
+});
+
+test('an unavailable payload is distinct from an evaluated flag with no payload', async () => {
+  mockGetFeatureFlagPayload.mockResolvedValueOnce(undefined).mockResolvedValueOnce(null);
+  await expect(readFeatureFlagPayload('unavailable')).resolves.toEqual({ status: 'unavailable' });
+  await expect(readFeatureFlagPayload('no-payload')).resolves.toEqual({
+    status: 'ok',
+    payload: null,
+  });
 });
 
 describe('isFeatureFlagEnabledOrDevelopment', () => {

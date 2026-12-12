@@ -40,7 +40,7 @@ local-parts were replaced with synthetic ones; names were already synthetic and
 `raw_attributes`/`custom_attributes` are empty.
 
 **The email domains are load-bearing.** The directory captures the Okta tenant
-hostname `integrator-6483000.okta.com` as its `sso_domain`, while it delivers
+hostname `integrator-6483000.okta.com` as one of its SSO domains, while it delivers
 users at `gmail.com` and `anaconda.com`. So the app refuses every user bind with
 a terminal 409 `domain_not_captured`, and the Worker parks those events. That
 refusal is correct behaviour and is the single most valuable thing this capture
@@ -49,7 +49,7 @@ holds: it is a real-world configuration no hand-written test produced. Do not
 
 The end state the consumer test asserts, which matches a measured run against
 real local Postgres: 1 parent organization (`z-corp`, carrying that
-`sso_domain`) plus 2 directory-bound children (`kilo-admins`, `kilo-users`),
+domain) plus 2 directory-bound children (`kilo-admins`, `kilo-users`),
 **zero** directory users, **zero** memberships.
 
 ## Coverage split — what is here and what is not

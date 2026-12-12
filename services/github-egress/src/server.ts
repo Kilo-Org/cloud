@@ -1,0 +1,81 @@
+import { createServer, type IncomingHttpHeaders, type Server } from 'node:http';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import type { EgressRequest } from './egress';
+
+/** The ALB closes an idle connection after 60 s; Node must close it later than that. */
+const KEEP_ALIVE_TIMEOUT_MS = 65_000;
+/** The ALB sends the request head at once; a slow or partial head is refused here. */
+const HEADERS_TIMEOUT_MS = 10_000;
+
+function webHeaders(incoming: IncomingHttpHeaders): Headers {
+  const headers = new Headers();
+  for (const [name, value] of Object.entries(incoming)) {
+    if (typeof value === 'string') headers.set(name, value);
+    else if (Array.isArray(value)) for (const entry of value) headers.append(name, entry);
+  }
+  return headers;
+}
+
+/**
+ * The Node HTTP adapter: it passes the request body as a stream to the handler and streams the
+ * handler's response back. It terminates no TLS: the load balancer does, and this listens on the
+ * private instance address only.
+ */
+export function createEgressServer(
+  handle: (request: EgressRequest) => Promise<Response>,
+  onInternalError?: () => void
+): Server {
+  const server = createServer((req, res) => {
+    const controller = new AbortController();
+    // The caller went away before the answer was written: stop the upstream exchange too.
+    res.on('close', () => {
+      if (!res.writableFinished) controller.abort();
+    });
+    const length = req.headers['content-length'];
+    const hasBody =
+      req.headers['transfer-encoding'] !== undefined || (length !== undefined && length !== '0');
+
+    void (async () => {
+      let response: Response;
+      try {
+        response = await handle({
+          method: req.method ?? 'GET',
+          target: req.url ?? '/',
+          headers: webHeaders(req.headers),
+          body: hasBody ? req : null,
+          signal: controller.signal,
+        });
+      } catch {
+        // A handler that throws is a bug, not a client error; record it without its detail.
+        onInternalError?.();
+        response = Response.json({ error: 'internal_error' }, { status: 500 });
+      }
+      // A body the handler did not read is drained so the connection stays usable; a body still
+      // being forwarded is already flowing and is not disturbed.
+      if (!req.readableEnded) req.resume();
+      res.writeHead(response.status, Object.fromEntries(response.headers));
+      // A caller waits for the headers even when the first body chunk is delayed.
+      res.flushHeaders();
+      if (response.body === null) {
+        res.end();
+        return;
+      }
+      await pipeline(Readable.fromWeb(response.body), res);
+    })().catch(() => res.destroy());
+  });
+  // The ALB keeps an idle connection for 60 s. Node's 5 s default closes the socket first, and a
+  // request the ALB sends on that socket then fails as a 502. Node adds its 1 s keep-alive buffer
+  // when it sets the socket timeout.
+  server.keepAliveTimeout = KEEP_ALIVE_TIMEOUT_MS;
+  // A slow or partial head is a denial-of-service bound, so it stays at 10 s, below the keep-alive
+  // value. Raising it above 65 s, as the usual ordering suggests, would let a client hold a
+  // connection for over a minute. Node only requires headersTimeout to be at most requestTimeout
+  // when requestTimeout is non-zero, and that is disabled below. Node checks the header age on its
+  // 30 s connections interval, so a slow head is cut off at the next check.
+  server.headersTimeout = HEADERS_TIMEOUT_MS;
+  // No total request deadline: a large git push must not be cut off. The in-flight bound and the
+  // load balancer's idle timeout bound a stalled body.
+  server.requestTimeout = 0;
+  return server;
+}

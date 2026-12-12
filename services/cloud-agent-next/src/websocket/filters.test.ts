@@ -1,6 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { parseStreamFilters, matchesFilters } from './filters.js';
-import type { StoredEvent, StreamFilters } from './types.js';
+import {
+  InvalidStreamFiltersError,
+  matchesFilters,
+  parseStreamFilters,
+  streamFilterQueryError,
+} from './filters.js';
+import { MAX_STREAM_FILTER_VALUES, type StoredEvent, type StreamFilters } from './types.js';
 import type { SessionId, ExecutionId, EventId } from '../types/ids.js';
 
 describe('WebSocket Filters', () => {
@@ -54,10 +59,10 @@ describe('WebSocket Filters', () => {
     });
 
     it('should parse executionIds as comma-separated list', () => {
-      const url = new URL('https://example.com/stream?executionIds=msg_1,msg_2,msg_3');
+      const url = new URL('https://example.com/stream?executionIds=exc_1,msg_abc123,exc_2');
       const filters = parseStreamFilters(url, sessionId);
 
-      expect(filters.executionIds).toEqual(['msg_1', 'msg_2', 'msg_3']);
+      expect(filters.executionIds).toEqual(['exc_1', 'msg_abc123', 'exc_2']);
     });
 
     it('should parse eventTypes as comma-separated list', () => {
@@ -65,6 +70,65 @@ describe('WebSocket Filters', () => {
       const filters = parseStreamFilters(url, sessionId);
 
       expect(filters.eventTypes).toEqual(['output', 'error', 'complete']);
+    });
+
+    it('de-duplicates list filters', () => {
+      const url = new URL(
+        'https://example.com/stream?executionIds=exc_1,exc_1,exc_2&eventTypes=output,output'
+      );
+      const filters = parseStreamFilters(url, sessionId);
+
+      expect(filters.executionIds).toEqual(['exc_1', 'exc_2']);
+      expect(filters.eventTypes).toEqual(['output']);
+    });
+
+    it.each(['exec_1', 'exc_', 'exc_1\n'])('rejects invalid execution ID %j', executionId => {
+      const url = new URL(
+        `https://example.com/stream?executionIds=${encodeURIComponent(executionId)}`
+      );
+
+      expect(() => parseStreamFilters(url, sessionId)).toThrow(InvalidStreamFiltersError);
+    });
+
+    it('accepts the wire-only stream event types', () => {
+      const url = new URL(
+        'https://example.com/stream?eventTypes=connected,bootstrap.complete,cloud.sandbox.status'
+      );
+
+      expect(parseStreamFilters(url, sessionId).eventTypes).toEqual([
+        'connected',
+        'bootstrap.complete',
+        'cloud.sandbox.status',
+      ]);
+    });
+
+    it('rejects an unknown event type', () => {
+      const url = new URL('https://example.com/stream?eventTypes=output,not-an-event');
+
+      expect(() => parseStreamFilters(url, sessionId)).toThrow(InvalidStreamFiltersError);
+    });
+
+    it('rejects more execution IDs than the cap', () => {
+      const ids = Array.from({ length: MAX_STREAM_FILTER_VALUES + 1 }, (_, i) => `exc_${i}`);
+      const url = new URL(`https://example.com/stream?executionIds=${ids.join(',')}`);
+
+      expect(() => parseStreamFilters(url, sessionId)).toThrow(InvalidStreamFiltersError);
+    });
+
+    it('accepts exactly the cap after de-duplication', () => {
+      const ids = Array.from({ length: MAX_STREAM_FILTER_VALUES }, (_, i) => `exc_${i}`);
+      const url = new URL(`https://example.com/stream?executionIds=${[...ids, ...ids].join(',')}`);
+
+      expect(parseStreamFilters(url, sessionId).executionIds).toEqual(ids);
+    });
+
+    it('reports filter errors without throwing through the validation helper', () => {
+      expect(streamFilterQueryError(new URL('https://example.com/stream?eventTypes=nope'))).toBe(
+        'Invalid eventTypes filter'
+      );
+      expect(
+        streamFilterQueryError(new URL('https://example.com/stream?eventTypes=output'))
+      ).toBeNull();
     });
 
     it('should parse startTime and endTime as numbers', () => {
@@ -77,14 +141,14 @@ describe('WebSocket Filters', () => {
 
     it('should parse all filters together', () => {
       const url = new URL(
-        'https://example.com/stream?fromId=100&executionIds=msg_1,msg_2&eventTypes=output&startTime=1000&endTime=2000'
+        'https://example.com/stream?fromId=100&executionIds=exc_1,exc_2&eventTypes=output&startTime=1000&endTime=2000'
       );
       const filters = parseStreamFilters(url, sessionId);
 
       expect(filters).toEqual({
         sessionId,
         fromId: 100,
-        executionIds: ['msg_1', 'msg_2'],
+        executionIds: ['exc_1', 'exc_2'],
         eventTypes: ['output'],
         startTime: 1000,
         endTime: 2000,
@@ -95,7 +159,7 @@ describe('WebSocket Filters', () => {
   describe('matchesFilters', () => {
     const createEvent = (overrides?: Partial<StoredEvent>): StoredEvent => ({
       id: 1 as EventId,
-      execution_id: 'msg_1',
+      execution_id: 'exc_1',
       session_id: 'sess_1',
       stream_event_type: 'output',
       payload: '{}',

@@ -1,4 +1,4 @@
-import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { MAX_INLINE_COMMENT_BODY_CHARS } from '@/lib/code-reviews/core/constants';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import type { PlatformRepository } from '@/lib/integrations/core/types';
@@ -18,23 +18,39 @@ import {
 } from './instance-url';
 
 const GITLAB_CLIENT_ID = process.env.GITLAB_CLIENT_ID;
-const GITLAB_CLIENT_SECRET = getEnvVariable('GITLAB_CLIENT_SECRET');
 const GITLAB_REDIRECT_URI = getPlatformOAuthCallbackUrl(PLATFORM.GITLAB);
 
 const DEFAULT_GITLAB_URL = DEFAULT_GITLAB_INSTANCE_URL;
 const MAX_GITLAB_REDIRECTS = 5;
 export const MAX_GITLAB_RESPONSE_BYTES = 10 * 1024 * 1024;
 export const GITLAB_REQUEST_TIMEOUT_MS = 30_000;
-const MAX_PROVIDER_ERROR_EXCERPT_CHARS = 200;
 
-/** Collapses a provider error body to one bounded line for the log. */
-function providerErrorExcerpt(body: string): string {
-  const singleLine = body.replace(/\s+/g, ' ').trim();
-  if (singleLine.length <= MAX_PROVIDER_ERROR_EXCERPT_CHARS) {
-    return singleLine;
+async function readGitLabJson(response: Response, operation: string): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    throw new Error(`GitLab ${operation} returned an invalid response`);
   }
-  return `${singleLine.slice(0, MAX_PROVIDER_ERROR_EXCERPT_CHARS - 1)}…`;
 }
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function readGitLabObject<T>(response: Response, operation: string): Promise<T> {
+  const body = await readGitLabJson(response, operation);
+  if (!isJsonObject(body)) throw new Error(`GitLab ${operation} returned an invalid response`);
+  return body as T;
+}
+
+async function readGitLabList<T>(response: Response, operation: string): Promise<T[]> {
+  const body = await readGitLabJson(response, operation);
+  if (!Array.isArray(body) || !body.every(isJsonObject)) {
+    throw new Error(`GitLab ${operation} returned an invalid response`);
+  }
+  return body as T[];
+}
+
 const MAX_GITLAB_PAGINATION_PAGES = 100;
 const MAX_GITLAB_PAGINATION_ITEMS = 10_000;
 
@@ -54,6 +70,17 @@ export const MAX_GITLAB_LISTING_BYTES = 16 * 1024 * 1024;
 export const GITLAB_LISTING_TIMEOUT_MS = 60_000;
 
 /**
+ * A listing that reached its total-duration deadline. It is a distinct class so
+ * a caller can answer a retry without matching on the message.
+ */
+export class GitLabListingTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GitLabListingTimeoutError';
+  }
+}
+
+/**
  * One paginated read's budget: the response bytes it keeps across pages and the single
  * total-duration signal every page request of that read shares. A read that exceeds either
  * limit fails with an error naming the read.
@@ -69,7 +96,7 @@ class GitLabListingBudget {
     this.context = context;
     this.timer = setTimeout(() => {
       this.controller.abort(
-        new Error(
+        new GitLabListingTimeoutError(
           `GitLab pagination limit exceeded: ${context} did not finish within ${GITLAB_LISTING_TIMEOUT_MS / 1000} s`
         )
       );
@@ -156,11 +183,15 @@ async function fetchGitLab(
  */
 async function withDeadline<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) {
+    void work.catch(() => undefined);
     throw signal.reason;
   }
 
   const { promise, reject } = Promise.withResolvers<never>();
-  const onAbort = (): void => reject(signal.reason);
+  const onAbort = (): void => {
+    void work.catch(() => undefined);
+    reject(signal.reason);
+  };
   signal.addEventListener('abort', onAbort, { once: true });
   try {
     return await Promise.race([work, promise]);
@@ -174,8 +205,15 @@ async function fetchGitLabOnce(
   init?: RequestInit,
   budget?: GitLabListingBudget
 ): Promise<Response> {
-  const resolvedUrl = budget
-    ? await withDeadline(resolveGitLabUrlSafely(url), budget.signal)
+  const dnsSignal =
+    budget && init?.signal
+      ? AbortSignal.any([budget.signal, init.signal])
+      : (budget?.signal ?? init?.signal ?? undefined);
+  if (dnsSignal?.aborted) {
+    throw dnsSignal.reason;
+  }
+  const resolvedUrl = dnsSignal
+    ? await withDeadline(resolveGitLabUrlSafely(url), dnsSignal)
     : await resolveGitLabUrlSafely(url);
   if (!resolvedUrl.address) {
     return fetchBounded(url, init, budget);
@@ -221,7 +259,14 @@ async function fetchBounded(
   let responseBytes = 0;
   const reader = response.body.getReader();
   for (;;) {
-    const { done, value } = await reader.read();
+    let result: ReadableStreamReadResult<Uint8Array>;
+    try {
+      result = await reader.read();
+    } catch {
+      signal.throwIfAborted();
+      throw new Error('GitLab response read failed');
+    }
+    const { done, value } = result;
     if (done) {
       break;
     }
@@ -239,7 +284,6 @@ async function fetchBounded(
   budget?.retain(responseBytes);
   return new Response(body, {
     status: response.status,
-    statusText: response.statusText,
     headers: response.headers,
   });
 }
@@ -348,7 +392,7 @@ export function fetchGitLabBoundToAddress(
 
         chunks.push(buffer);
       });
-      response.on('error', fail);
+      response.on('error', () => fail(new Error('GitLab response read failed')));
       response.on('end', () => {
         try {
           const status = response.statusCode ?? 500;
@@ -357,7 +401,6 @@ export function fetchGitLabBoundToAddress(
           settle(
             new Response(body, {
               status,
-              statusText: response.statusMessage,
               headers: responseHeadersToHeaders(response.headers),
             })
           );
@@ -370,7 +413,9 @@ export function fetchGitLabBoundToAddress(
 
   req.on('error', fail);
   req.setTimeout(GITLAB_REQUEST_TIMEOUT_MS, () => {
-    req.destroy(new Error('GitLab request timed out'));
+    const timeout = new Error('GitLab request timed out');
+    timeout.name = 'TimeoutError';
+    req.destroy(timeout);
   });
 
   if (signal.aborted) {
@@ -534,7 +579,8 @@ export async function exchangeGitLabOAuthCode(
   }
 
   const clientId = customCredentials?.clientId || GITLAB_CLIENT_ID;
-  const clientSecret = customCredentials?.clientSecret || GITLAB_CLIENT_SECRET;
+  const clientSecret =
+    customCredentials?.clientSecret || (await readServerSecret('GITLAB_CLIENT_SECRET'));
 
   if (!clientId || !clientSecret || !GITLAB_REDIRECT_URI) {
     throw new Error('GitLab OAuth credentials not configured');
@@ -555,15 +601,13 @@ export async function exchangeGitLabOAuthCode(
   });
 
   if (!response.ok) {
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
     logExceptInTest('GitLab OAuth token exchange failed:', {
       status: response.status,
-      bodyExcerpt,
     });
     throw new Error(`GitLab OAuth token exchange failed: ${response.status}`);
   }
 
-  const tokens = (await response.json()) as GitLabOAuthTokens;
+  const tokens = await readGitLabObject<GitLabOAuthTokens>(response, 'OAuth token exchange');
 
   logExceptInTest('GitLab OAuth tokens received', {
     hasAccessToken: !!tokens.access_token,
@@ -586,12 +630,37 @@ export async function fetchGitLabUser(
   });
 
   if (!response.ok) {
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
-    logExceptInTest('GitLab user fetch failed:', { status: response.status, bodyExcerpt });
+    logExceptInTest('GitLab user fetch failed:', { status: response.status });
     throw new Error(`GitLab user fetch failed: ${response.status}`);
   }
 
-  return (await response.json()) as GitLabUser;
+  return readGitLabObject<GitLabUser>(response, 'user fetch');
+}
+
+/**
+ * An HTTP refusal from the GitLab projects API. The status is the only provider
+ * detail a caller can act on; the response body is never included, so a message
+ * built from this error cannot leak a token or a project path.
+ */
+export class GitLabProjectsFetchError extends Error {
+  constructor(
+    readonly status: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'GitLabProjectsFetchError';
+  }
+}
+
+/**
+ * The GitLab projects API answered without a project list. The response body is
+ * never included, so a message built from this error cannot leak project data.
+ */
+export class GitLabProjectsResponseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GitLabProjectsResponseError';
+  }
 }
 
 export async function fetchGitLabProjects(
@@ -621,15 +690,21 @@ export async function fetchGitLabProjects(
       );
 
       if (!response.ok) {
-        const bodyExcerpt = providerErrorExcerpt(await response.text());
         logExceptInTest('GitLab projects fetch failed:', {
           status: response.status,
-          bodyExcerpt,
         });
-        throw new Error(`GitLab projects fetch failed: ${response.status}`);
+        throw new GitLabProjectsFetchError(
+          response.status,
+          `GitLab projects fetch failed: ${response.status}`
+        );
       }
 
-      const data = (await response.json()) as GitLabProject[];
+      let data: GitLabProject[];
+      try {
+        data = await readGitLabList<GitLabProject>(response, 'projects fetch');
+      } catch {
+        throw new GitLabProjectsResponseError('GitLab projects fetch returned an invalid response');
+      }
 
       projects.push(
         ...data.filter(isActiveGitLabProject).map(project => ({
@@ -702,15 +777,14 @@ export async function fetchGitLabBranches(
       );
 
       if (!response.ok) {
-        const bodyExcerpt = providerErrorExcerpt(await response.text());
-        logExceptInTest('GitLab branches fetch failed:', { status: response.status, bodyExcerpt });
+        logExceptInTest('GitLab branches fetch failed:', { status: response.status });
         throw new GitLabBranchesFetchError(
           response.status,
           `GitLab branches fetch failed: ${response.status}`
         );
       }
 
-      const data = (await response.json()) as GitLabBranch[];
+      const data = await readGitLabList<GitLabBranch>(response, 'branches fetch');
       branches.push(...data);
 
       const parsedTotalPages = parseInt(response.headers.get('x-total-pages') || '1', 10);
@@ -757,10 +831,8 @@ export async function fetchGitLabBranchHead(
 
     if (response.status === 404) return null;
     if (!response.ok) {
-      const bodyExcerpt = providerErrorExcerpt(await response.text());
       logExceptInTest('GitLab branch head fetch failed:', {
         status: response.status,
-        bodyExcerpt,
       });
       throw new GitLabBranchesFetchError(
         response.status,
@@ -768,7 +840,10 @@ export async function fetchGitLabBranchHead(
       );
     }
 
-    const data = (await response.json()) as { commit?: { id?: string } };
+    const data = await readGitLabObject<{ commit?: { id?: string } }>(
+      response,
+      'branch head fetch'
+    );
     return typeof data.commit?.id === 'string' ? { sha: data.commit.id } : null;
   } finally {
     budget.dispose();
@@ -815,7 +890,11 @@ export async function fetchGitLabRootTextFileAtRef(
     throw new Error(`GitLab repository file fetch failed: ${response.status}`);
   }
 
-  return await response.text();
+  try {
+    return await response.text();
+  } catch {
+    throw new Error('GitLab repository file response read failed');
+  }
 }
 
 export function calculateTokenExpiry(createdAt: number, expiresIn: number): string {
@@ -958,10 +1037,8 @@ export async function listProjectWebhooks(
       );
 
       if (!response.ok) {
-        const bodyExcerpt = providerErrorExcerpt(await response.text());
         logExceptInTest('GitLab list webhooks failed:', {
           status: response.status,
-          bodyExcerpt,
           projectId,
         });
 
@@ -984,7 +1061,7 @@ export async function listProjectWebhooks(
         throw new Error(`GitLab list webhooks failed: ${response.status}`);
       }
 
-      webhooks.push(...((await response.json()) as GitLabWebhook[]));
+      webhooks.push(...(await readGitLabList<GitLabWebhook>(response, 'list webhooks')));
 
       const nextPage = Number.parseInt(response.headers.get('x-next-page') || '', 10);
       if (Number.isInteger(nextPage) && nextPage > page) {
@@ -1037,10 +1114,8 @@ export async function createProjectWebhook(
   );
 
   if (!response.ok) {
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
     logExceptInTest('GitLab create webhook failed:', {
       status: response.status,
-      bodyExcerpt,
       projectId,
     });
 
@@ -1063,7 +1138,7 @@ export async function createProjectWebhook(
     throw new Error(`GitLab create webhook failed: ${response.status}`);
   }
 
-  const webhook = (await response.json()) as GitLabWebhook;
+  const webhook = await readGitLabObject<GitLabWebhook>(response, 'create webhook');
 
   logExceptInTest('[createProjectWebhook] Created webhook', {
     projectId,
@@ -1110,10 +1185,8 @@ export async function updateProjectWebhook(
   );
 
   if (!response.ok) {
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
     logExceptInTest('GitLab update webhook failed:', {
       status: response.status,
-      bodyExcerpt,
       projectId,
       hookId,
     });
@@ -1137,7 +1210,7 @@ export async function updateProjectWebhook(
     throw new Error(`GitLab update webhook failed: ${response.status}`);
   }
 
-  const webhook = (await response.json()) as GitLabWebhook;
+  const webhook = await readGitLabObject<GitLabWebhook>(response, 'update webhook');
 
   logExceptInTest('[updateProjectWebhook] Updated webhook', {
     projectId,
@@ -1177,10 +1250,8 @@ export async function deleteProjectWebhook(
 
   // 404 means webhook already deleted, which is fine
   if (!response.ok && response.status !== 404) {
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
     logExceptInTest('GitLab delete webhook failed:', {
       status: response.status,
-      bodyExcerpt,
       projectId,
       hookId,
     });
@@ -1208,15 +1279,19 @@ export async function findKiloWebhook(
   accessToken: string,
   projectId: string | number,
   kiloWebhookUrl: string,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  previousWebhookUrl?: string
 ): Promise<GitLabWebhook | null> {
   const webhooks = await listProjectWebhooks(accessToken, projectId, instanceUrl);
 
   const normalizedTargetUrl = normalizeUrlForComparison(kiloWebhookUrl);
 
-  const kiloWebhook = webhooks.find(
-    hook => normalizeUrlForComparison(hook.url) === normalizedTargetUrl
-  );
+  const previousUrl = previousWebhookUrl && normalizeUrlForComparison(previousWebhookUrl);
+  const kiloWebhook =
+    webhooks.find(hook => normalizeUrlForComparison(hook.url) === normalizedTargetUrl) ??
+    (previousUrl
+      ? webhooks.find(hook => normalizeUrlForComparison(hook.url) === previousUrl)
+      : undefined);
 
   if (kiloWebhook) {
     logExceptInTest('[findKiloWebhook] Found existing Kilo webhook', {
@@ -1269,7 +1344,7 @@ export async function isMergeCommit(
       return false;
     }
 
-    const data = (await response.json()) as { parent_ids?: string[] };
+    const data = await readGitLabObject<{ parent_ids?: string[] }>(response, 'commit fetch');
     const result = Array.isArray(data.parent_ids) && data.parent_ids.length > 1;
 
     logExceptInTest('[isMergeCommit] Checked commit parents', {
@@ -1280,11 +1355,8 @@ export async function isMergeCommit(
     });
 
     return result;
-  } catch (error) {
-    logExceptInTest(
-      '[isMergeCommit] Failed to check commit parents, proceeding with review:',
-      error
-    );
+  } catch {
+    logExceptInTest('[isMergeCommit] Failed to check commit parents, proceeding with review');
     return false;
   }
 }
@@ -1356,11 +1428,20 @@ export type GitLabMergeRequestDetail = Omit<GitLabMergeRequest, 'diff_refs'> & {
   created_at?: string;
   updated_at?: string;
   project_id?: number;
+  source_project_id?: number;
+  target_project_id?: number;
   has_conflicts?: boolean;
   merge_status?: string;
   merge_when_pipeline_succeeds?: boolean;
   force_remove_source_branch?: boolean;
-  head_pipeline?: { id: number; sha: string; ref: string; status: string; web_url: string } | null;
+  head_pipeline?: {
+    id: number;
+    sha: string;
+    ref: string;
+    status: string;
+    web_url: string;
+    project_id?: number;
+  } | null;
   references?: { full?: string };
   // Empty while computing; capped totals have a trailing `+` (for example `1000+`).
   changes_count?: string | null;
@@ -1391,13 +1472,58 @@ export async function fetchGitLabMergeRequest(params: {
   );
 
   if (!response.ok) {
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
-    logExceptInTest('GitLab MR fetch failed:', { status: response.status, bodyExcerpt });
+    logExceptInTest('GitLab MR fetch failed:', { status: response.status });
     throw new Error(`GitLab MR fetch failed: ${response.status}`);
   }
 
-  return (await response.json()) as GitLabMergeRequestDetail;
+  return readGitLabObject<GitLabMergeRequestDetail>(response, 'MR fetch');
 }
+
+export type GitLabMergeRequestPipeline = {
+  id: number;
+  sha: string;
+  ref: string;
+  status?: string;
+};
+
+/**
+ * The pipelines GitLab associates with a merge request, newest first. A merge
+ * request keeps pipelines for earlier commits, which is how a status for a
+ * superseded commit finds the ref its own pipeline ran on.
+ */
+export async function fetchGitLabMergeRequestPipelines(params: {
+  accessToken: string;
+  projectId: string | number;
+  mrIid: number;
+  instanceUrl?: string;
+}): Promise<GitLabMergeRequestPipeline[]> {
+  const encodedProjectId =
+    typeof params.projectId === 'string' ? encodeURIComponent(params.projectId) : params.projectId;
+  const instanceUrl = params.instanceUrl ?? DEFAULT_GITLAB_URL;
+
+  const response = await fetchGitLab(
+    buildGitLabUrl(
+      instanceUrl,
+      `/api/v4/projects/${encodedProjectId}/merge_requests/${params.mrIid}/pipelines`,
+      { per_page: 100 }
+    ),
+    {
+      headers: {
+        Authorization: `Bearer ${params.accessToken}`,
+      },
+    }
+  );
+
+  if (!response.ok) {
+    logExceptInTest('GitLab MR pipelines fetch failed:', { status: response.status });
+    throw new Error(`GitLab MR pipelines fetch failed: ${response.status}`);
+  }
+
+  return readGitLabList<GitLabMergeRequestPipeline>(response, 'MR pipelines fetch');
+}
+
+/** Canonical marker that identifies a Kilo review summary note. */
+const KILO_REVIEW_NOTE_MARKER = '<!-- kilo-review -->';
 
 /**
  * Looks for the <!-- kilo-review --> marker in MR notes.
@@ -1419,16 +1545,106 @@ export async function findKiloReviewNote(
   mrIid: number,
   instanceUrl: string = DEFAULT_GITLAB_URL
 ): Promise<{ noteId: number; body: string } | null> {
+  const { trustedNotes, notesRead, complete } = await scanKiloReviewNotes(
+    accessToken,
+    projectId,
+    mrIid,
+    instanceUrl
+  );
+
+  logExceptInTest('[findKiloReviewNote] Fetched notes', {
+    projectId,
+    mrIid,
+    totalNotes: notesRead,
+    candidateNotes: trustedNotes.length,
+    complete,
+  });
+
+  const latestNote = trustedNotes[0];
+  if (latestNote !== undefined) {
+    logExceptInTest('[findKiloReviewNote] Found note with marker', {
+      projectId,
+      mrIid,
+      noteId: latestNote.noteId,
+      markedNotesCount: trustedNotes.length,
+    });
+    return { noteId: latestNote.noteId, body: latestNote.body };
+  }
+
+  if (!complete) throw new Error('GitLab MR note listing was incomplete');
+
+  logExceptInTest('[findKiloReviewNote] No existing Kilo review note found', {
+    projectId,
+    mrIid,
+    totalNotes: notesRead,
+  });
+
+  return null;
+}
+
+type ScannedKiloReviewNote = { noteId: number; body: string; updatedAt: string };
+
+type KiloReviewNotesScan = {
+  complete: boolean;
+  /** Current-credential-author marker notes, newest first. */
+  trustedNotes: ScannedKiloReviewNote[];
+  /** A non-system note by another author carried the canonical marker. */
+  otherAuthorMarker: boolean;
+  /** Every note row read, for the caller's diagnostic. */
+  notesRead: number;
+};
+
+function nextNotesPage(
+  headers: Headers,
+  page: number,
+  pageFull: boolean
+): number | 'end' | 'incomplete' {
+  const nextHeader = headers.get('x-next-page')?.trim();
+  const links = headers.get('link');
+  const nextLink = links?.match(/<([^>]+)>\s*;\s*rel\s*=\s*"?next"?(?=\s*(?:[,;]|$))/i);
+  if (nextHeader || nextLink) {
+    const linkedPage =
+      nextLink && URL.parse(nextLink[1], DEFAULT_GITLAB_URL)?.searchParams.get('page');
+    const next = page + 1;
+    if ((nextHeader && nextHeader !== String(next)) || (nextLink && linkedPage !== String(next))) {
+      return 'incomplete';
+    }
+    return next;
+  }
+
+  const totalHeader = headers.get('x-total-pages');
+  if (totalHeader !== null) {
+    if (!/^\d+$/.test(totalHeader)) return 'incomplete';
+    return page < Number(totalHeader) ? page + 1 : 'end';
+  }
+  if (nextHeader === '' || links?.match(/<[^>]+>\s*;\s*rel\s*=\s*"?(?:prev|first|last)"?/i)) {
+    return 'end';
+  }
+  return pageFull || links ? 'incomplete' : 'end';
+}
+
+/**
+ * The one bounded notes scan shared by {@link findKiloReviewNote} and
+ * {@link observeKiloReviewNotes}. Only notes by the GitLab account that owns
+ * the access token and carrying the canonical marker are retained, so the
+ * provider's other note text never enters web memory, and the read stops at
+ * MAX_MR_NOTE_BODY_BYTES. It throws on a user or notes lookup failure.
+ */
+async function scanKiloReviewNotes(
+  accessToken: string,
+  projectId: string | number,
+  mrIid: number,
+  instanceUrl: string
+): Promise<KiloReviewNotesScan> {
   const tokenUser = await fetchGitLabUser(accessToken, instanceUrl);
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
 
-  // Only candidate notes are kept: the provider's other note text is never retained, and the
-  // retained bytes are bounded by MAX_MR_NOTE_BODY_BYTES across pages.
-  const candidateNotes: Array<{ id: number; body: string; updated_at: string }> = [];
+  const trustedNotes: ScannedKiloReviewNote[] = [];
+  let otherAuthorMarker = false;
   let retainedNoteBytes = 0;
   let notesRead = 0;
-  let reachedByteLimit = false;
+  let complete = true;
   let page = 1;
   const perPage = 100;
   const budget = new GitLabListingBudget('MR note listing');
@@ -1450,69 +1666,102 @@ export async function findKiloReviewNote(
       );
 
       if (!response.ok) {
-        const bodyExcerpt = providerErrorExcerpt(await response.text());
-        logExceptInTest('GitLab MR notes fetch failed:', { status: response.status, bodyExcerpt });
+        logExceptInTest('GitLab MR notes fetch failed:', { status: response.status });
         throw new Error(`GitLab MR notes fetch failed: ${response.status}`);
       }
 
-      const data = (await response.json()) as GitLabNote[];
+      const data = await readGitLabList<GitLabNote>(response, 'MR notes fetch');
       notesRead += data.length;
+      if (notesRead > MAX_GITLAB_PAGINATION_ITEMS) {
+        complete = false;
+        break;
+      }
 
       for (const note of data) {
-        if (note.system || note.author.id !== tokenUser.id) continue;
-        if (!note.body?.includes('<!-- kilo-review -->')) continue;
+        if (note.system) continue;
+        if (!note.body?.includes(KILO_REVIEW_NOTE_MARKER)) continue;
+        if (note.author.id !== tokenUser.id) {
+          otherAuthorMarker = true;
+          continue;
+        }
 
         // The body is written back to this note when Kilo updates the summary, so it stays
         // whole; only its size counts against the read budget.
         retainedNoteBytes += Buffer.byteLength(note.body);
-        candidateNotes.push({ id: note.id, body: note.body, updated_at: note.updated_at });
+        trustedNotes.push({ noteId: note.id, body: note.body, updatedAt: note.updated_at });
         if (retainedNoteBytes >= MAX_MR_NOTE_BODY_BYTES) {
-          reachedByteLimit = true;
+          complete = false;
           break;
         }
       }
 
-      const parsedTotalPages = parseInt(response.headers.get('x-total-pages') || '1', 10);
-      const totalPages = Number.isFinite(parsedTotalPages) ? parsedTotalPages : 1;
-      checkGitLabPaginationBounds(totalPages, notesRead, 'MR note listing');
-      if (reachedByteLimit) break;
-      if (page >= totalPages) break;
-      page++;
+      if (!complete) break;
+      const next = nextNotesPage(response.headers, page, data.length >= perPage);
+      const totalPages = Number(response.headers.get('x-total-pages'));
+      if (totalPages > MAX_GITLAB_PAGINATION_PAGES) {
+        complete = false;
+        break;
+      }
+      if (next === 'end') break;
+      if (next === 'incomplete' || next > MAX_GITLAB_PAGINATION_PAGES) {
+        complete = false;
+        break;
+      }
+      page = next;
     }
   } finally {
     budget.dispose();
   }
 
-  logExceptInTest('[findKiloReviewNote] Fetched notes', {
+  trustedNotes.sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+  return { complete, trustedNotes, otherAuthorMarker, notesRead };
+}
+
+/**
+ * Bounded read of a merge request's notes for the web publication gate.
+ *
+ * The richer view over {@link scanKiloReviewNotes}: it keeps the same byte
+ * budget and page bounds, and additionally reports who authored each marker
+ * note and whether the scan finished. An incomplete scan must not be read as
+ * absence. It throws on a user or notes lookup failure; the caller treats a
+ * throw as an unverifiable publication,
+ * never as a confirmed missing one.
+ */
+export type GitLabKiloReviewNotesObservation = {
+  complete: boolean;
+  /** Current-credential-author marker notes, newest first. */
+  trustedNotes: ScannedKiloReviewNote[];
+  /** A non-system note by another author carried the canonical marker. */
+  otherAuthorMarker: boolean;
+};
+
+export async function observeKiloReviewNotes(
+  accessToken: string,
+  projectId: string | number,
+  mrIid: number,
+  instanceUrl: string = DEFAULT_GITLAB_URL
+): Promise<GitLabKiloReviewNotesObservation> {
+  const { complete, trustedNotes, otherAuthorMarker, notesRead } = await scanKiloReviewNotes(
+    accessToken,
+    projectId,
+    mrIid,
+    instanceUrl
+  );
+
+  logExceptInTest('[observeKiloReviewNotes] Fetched notes', {
     projectId,
     mrIid,
     totalNotes: notesRead,
-    candidateNotes: candidateNotes.length,
-    reachedByteLimit,
+    trustedNotes: trustedNotes.length,
+    otherAuthorMarker,
+    complete,
   });
 
-  if (candidateNotes.length > 0) {
-    const latestNote = candidateNotes.sort((a, b) => {
-      return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime();
-    })[0];
-
-    logExceptInTest('[findKiloReviewNote] Found note with marker', {
-      projectId,
-      mrIid,
-      noteId: latestNote.id,
-      markedNotesCount: candidateNotes.length,
-    });
-
-    return { noteId: latestNote.id, body: latestNote.body };
-  }
-
-  logExceptInTest('[findKiloReviewNote] No existing Kilo review note found', {
-    projectId,
-    mrIid,
-    totalNotes: notesRead,
-  });
-
-  return null;
+  return {
+    complete,
+    trustedNotes,
+    otherAuthorMarker,
+  };
 }
 
 export async function updateKiloReviewNote(
@@ -1542,10 +1791,8 @@ export async function updateKiloReviewNote(
   );
 
   if (!response.ok) {
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
     logExceptInTest('GitLab MR note update failed:', {
       status: response.status,
-      bodyExcerpt,
       projectId,
       mrIid,
       noteId,
@@ -1586,10 +1833,8 @@ export async function createMRNote(
   );
 
   if (!response.ok) {
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
     logExceptInTest('GitLab MR note creation failed:', {
       status: response.status,
-      bodyExcerpt,
       projectId,
       mrIid,
     });
@@ -1636,10 +1881,8 @@ export async function hasMRNoteWithMarker(
       );
 
       if (!response.ok) {
-        const bodyExcerpt = providerErrorExcerpt(await response.text());
         logExceptInTest('GitLab MR notes fetch failed:', {
           status: response.status,
-          bodyExcerpt,
           projectId,
           mrIid,
           page,
@@ -1647,7 +1890,10 @@ export async function hasMRNoteWithMarker(
         throw new Error(`GitLab MR notes fetch failed: ${response.status}`);
       }
 
-      const notes = (await response.json()) as Array<{ body: string; author: { id: number } }>;
+      const notes = await readGitLabList<{ body: string; author: { id: number } }>(
+        response,
+        'MR notes fetch'
+      );
       if (notes.some(n => n.body?.includes(marker) && n.author.id === tokenUser.id)) {
         return true;
       }
@@ -1731,15 +1977,13 @@ export async function fetchMRInlineComments(
     );
 
     if (!response.ok) {
-      const bodyExcerpt = providerErrorExcerpt(await response.text());
       logExceptInTest('GitLab MR discussions fetch failed:', {
         status: response.status,
-        bodyExcerpt,
       });
       throw new Error(`GitLab MR discussions fetch failed: ${response.status}`);
     }
 
-    const data = (await response.json()) as GitLabDiscussion[];
+    const data = await readGitLabList<GitLabDiscussion>(response, 'MR discussions fetch');
     const parsedTotalPages = parseInt(response.headers.get('x-total-pages') || '1', 10);
     totalPages = Number.isFinite(parsedTotalPages) ? parsedTotalPages : 1;
     return data;
@@ -1878,6 +2122,38 @@ export async function getMRDiffRefs(
 }
 
 /**
+ * Best common ancestor of two commits, or null when GitLab reports none.
+ *
+ * A reviewed head that is not the merge base is not an ancestor of the listed
+ * head, so a force-pushed branch cannot be treated as a fast-forward for fix
+ * evidence. The compare endpoint itself reports a diff either way.
+ */
+export async function fetchGitLabMergeBaseSha(params: {
+  accessToken: string;
+  projectPath: string;
+  fromSha: string;
+  toSha: string;
+  instanceUrl?: string;
+}): Promise<string | null> {
+  const instanceUrl = params.instanceUrl ?? DEFAULT_GITLAB_URL;
+  const encodedProjectId = encodeURIComponent(params.projectPath);
+  const baseUrl = buildGitLabUrl(
+    instanceUrl,
+    `/api/v4/projects/${encodedProjectId}/repository/merge_base`
+  );
+  const url = `${baseUrl}?refs%5B%5D=${encodeURIComponent(params.fromSha)}&refs%5B%5D=${encodeURIComponent(params.toSha)}`;
+  const response = await fetchGitLab(url, {
+    headers: { Authorization: `Bearer ${params.accessToken}` },
+  });
+  if (response.status === 404) return null;
+  if (!response.ok) {
+    throw new Error(`GitLab merge base fetch failed: ${response.status}`);
+  }
+  const data = await readGitLabObject<{ id: string }>(response, 'merge base fetch');
+  return data.id;
+}
+
+/**
  * Used to show that Kilo is reviewing an MR (e.g., 👀 eyes reaction).
  */
 export async function addReactionToMR(
@@ -1916,8 +2192,7 @@ export async function addReactionToMR(
       return;
     }
 
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
-    logExceptInTest('GitLab add reaction failed:', { status: response.status, bodyExcerpt });
+    logExceptInTest('GitLab add reaction failed:', { status: response.status });
     throw new Error(`GitLab add reaction failed: ${response.status}`);
   }
 
@@ -1945,15 +2220,15 @@ export async function fetchGitLabRepositorySize(
   );
 
   if (!response.ok) {
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
     logExceptInTest('GitLab project repository size fetch failed:', {
       status: response.status,
-      bodyExcerpt,
     });
     throw new Error(`GitLab project repository size fetch failed: ${response.status}`);
   }
 
-  const repositorySizeBytes = readGitLabRepositorySizeBytes(await response.json());
+  const repositorySizeBytes = readGitLabRepositorySizeBytes(
+    await readGitLabJson(response, 'project repository size fetch')
+  );
   if (repositorySizeBytes === null) {
     return null;
   }
@@ -1985,7 +2260,8 @@ function readGitLabRepositorySizeBytes(data: unknown): number | null {
 export async function fetchGitLabProjectAccessLevel(
   accessToken: string,
   projectPath: string,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<number | null> {
   const encodedPath = encodeURIComponent(projectPath);
 
@@ -1997,6 +2273,7 @@ export async function fetchGitLabProjectAccessLevel(
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
+      ...(signal === undefined ? {} : { signal }),
     }
   );
 
@@ -2005,10 +2282,8 @@ export async function fetchGitLabProjectAccessLevel(
   }
 
   if (!response.ok) {
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
     logExceptInTest('GitLab project access level fetch failed:', {
       status: response.status,
-      bodyExcerpt,
     });
     if (response.status === 401 || response.status === 403) {
       throw new GitLabAuthenticationError(
@@ -2020,7 +2295,7 @@ export async function fetchGitLabProjectAccessLevel(
     throw new Error(`GitLab project access level fetch failed: ${response.status}`);
   }
 
-  return readGitLabAccessLevel(await response.json());
+  return readGitLabAccessLevel(await readGitLabJson(response, 'project access level fetch'));
 }
 
 function readGitLabAccessLevel(data: unknown): number | null {
@@ -2132,9 +2407,15 @@ export async function validateGitLabInstance(
       };
     }
 
-    const data = (await response.json()) as GitLabVersion;
+    const data = await readGitLabJson(response, 'instance version fetch');
 
-    if (!data.version || typeof data.version !== 'string') {
+    if (
+      !isJsonObject(data) ||
+      typeof data.version !== 'string' ||
+      !data.version ||
+      (data.revision !== undefined && typeof data.revision !== 'string') ||
+      (data.enterprise !== undefined && typeof data.enterprise !== 'boolean')
+    ) {
       return {
         valid: false,
         error: 'Response does not appear to be from a GitLab instance.',
@@ -2177,7 +2458,6 @@ export async function validateGitLabInstance(
 
     logExceptInTest('[validateGitLabInstance] Error validating instance', {
       instanceUrl: normalizedUrl,
-      error: error instanceof Error ? error.message : String(error),
     });
 
     return {
@@ -2251,6 +2531,37 @@ export class GitLabProjectAccessTokenRevocationError extends Error {
 }
 
 /**
+ * The `message` field of a GitLab error body, or null when the body carries no
+ * readable message. A body that cannot be read must not change how the refusal
+ * is reported.
+ */
+async function readGitLabErrorResponseMessage(response: Response): Promise<string | null> {
+  try {
+    const body: unknown = await response.json();
+    if (!isJsonObject(body)) return null;
+    const { message } = body;
+    return typeof message === 'string' && message.length > 0 ? message : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * GitLab refuses project access token creation with HTTP 400 and this message.
+ * It covers every refusal the ability check makes: a role below Maintainer, a
+ * group plan without project access tokens, and a top-level group that disables
+ * token creation. The status alone cannot tell these from a validation failure.
+ */
+const GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE =
+  'User does not have permission to create project access token';
+
+function isProjectAccessTokenPermissionRefusal(message: string): boolean {
+  return message
+    .toLowerCase()
+    .includes(GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE.toLowerCase());
+}
+
+/**
  * Creates a Project Access Token for a GitLab project
  *
  * Project Access Tokens allow bot-like access to a project without using a user's credentials.
@@ -2258,7 +2569,8 @@ export class GitLabProjectAccessTokenRevocationError extends Error {
  *
  * Requirements:
  * - User must have Maintainer+ role on the project
- * - GitLab Free tier or higher (available on all tiers)
+ * - A project in a personal namespace, or a group project whose plan and group settings
+ *   allow project access tokens (GitLab.com requires a paid tier for group projects)
  * - Token expires in max 1 year
  *
  * @param accessToken - OAuth access token (requires Maintainer+ role)
@@ -2269,7 +2581,8 @@ export class GitLabProjectAccessTokenRevocationError extends Error {
  * @param accessLevel - Access level for the token (default: DEVELOPER = 30)
  * @param instanceUrl - GitLab instance URL (defaults to gitlab.com)
  * @throws {GitLabAuthenticationError} When GitLab rejects the credential (HTTP 401)
- * @throws {GitLabProjectAccessTokenPermissionError} When user doesn't have Maintainer+ role (HTTP 403)
+ * @throws {GitLabProjectAccessTokenPermissionError} When GitLab refuses the token
+ *   creation (HTTP 400 or 403)
  *
  * @see https://docs.gitlab.com/ee/api/project_access_tokens.html#create-a-project-access-token
  */
@@ -2280,7 +2593,8 @@ export async function createProjectAccessToken(
   expiresAt: string,
   scopes: string[] = ['api', 'self_rotate'],
   accessLevel: number = GITLAB_ACCESS_LEVELS.DEVELOPER,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessToken> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
@@ -2299,15 +2613,30 @@ export async function createProjectAccessToken(
         access_level: accessLevel,
         expires_at: expiresAt,
       }),
+      ...(signal === undefined ? {} : { signal }),
     }
   );
 
   if (!response.ok) {
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
+    // A 400 can carry a permanent permission refusal, so read its message instead of
+    // reporting every 400 as an unexpected failure the caller may retry.
+    const gitlabMessage =
+      response.status === 400 ? await readGitLabErrorResponseMessage(response) : null;
+    const permissionRefusal =
+      gitlabMessage !== null && isProjectAccessTokenPermissionRefusal(gitlabMessage);
+
     logExceptInTest('[createProjectAccessToken] Failed:', {
       status: response.status,
-      bodyExcerpt,
       projectId,
+      // A self-managed instance or its proxy can put anything in the body, so a 400 logs
+      // the known permission message as a fixed value or a safe category, never raw text.
+      ...(response.status === 400
+        ? {
+            gitlabMessage: permissionRefusal
+              ? GITLAB_PROJECT_ACCESS_TOKEN_PERMISSION_MESSAGE
+              : 'unrecognized',
+          }
+        : {}),
     });
 
     if (response.status === 401) {
@@ -2333,10 +2662,21 @@ export async function createProjectAccessToken(
       );
     }
 
+    if (permissionRefusal) {
+      throw new GitLabProjectAccessTokenPermissionError(
+        projectId,
+        response.status,
+        `Insufficient permissions to create Project Access Token for project ${projectId}. Check that the group plan and settings allow project access tokens.`
+      );
+    }
+
     throw new Error(`GitLab create Project Access Token failed: ${response.status}`);
   }
 
-  const token = (await response.json()) as GitLabProjectAccessToken;
+  const token = await readGitLabObject<GitLabProjectAccessToken>(
+    response,
+    'create Project Access Token'
+  );
 
   logExceptInTest('[createProjectAccessToken] Created token', {
     projectId,
@@ -2364,7 +2704,8 @@ export async function createProjectAccessToken(
 export async function listProjectAccessTokens(
   accessToken: string,
   projectId: string | number,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessToken[]> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
@@ -2385,15 +2726,14 @@ export async function listProjectAccessTokens(
           headers: {
             Authorization: `Bearer ${accessToken}`,
           },
+          ...(signal === undefined ? {} : { signal }),
         },
         budget
       );
 
       if (!response.ok) {
-        const bodyExcerpt = providerErrorExcerpt(await response.text());
         logExceptInTest('[listProjectAccessTokens] Failed:', {
           status: response.status,
-          bodyExcerpt,
           projectId,
         });
 
@@ -2416,7 +2756,9 @@ export async function listProjectAccessTokens(
         throw new Error(`GitLab list Project Access Tokens failed: ${response.status}`);
       }
 
-      tokens.push(...((await response.json()) as GitLabProjectAccessToken[]));
+      tokens.push(
+        ...(await readGitLabList<GitLabProjectAccessToken>(response, 'list Project Access Tokens'))
+      );
 
       const nextPage = Number.parseInt(response.headers.get('x-next-page') || '', 10);
       if (Number.isInteger(nextPage) && nextPage > page) {
@@ -2477,10 +2819,8 @@ export async function getProjectAccessToken(
       return null;
     }
 
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
     logExceptInTest('[getProjectAccessToken] Failed:', {
       status: response.status,
-      bodyExcerpt,
       projectId,
       tokenId,
     });
@@ -2488,7 +2828,7 @@ export async function getProjectAccessToken(
     throw new Error(`GitLab get Project Access Token failed: ${response.status}`);
   }
 
-  return (await response.json()) as GitLabProjectAccessToken;
+  return readGitLabObject<GitLabProjectAccessToken>(response, 'get Project Access Token');
 }
 
 /**
@@ -2512,7 +2852,8 @@ export async function rotateProjectAccessToken(
   projectId: string | number,
   tokenId: number,
   expiresAt: string,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessToken> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
@@ -2531,14 +2872,13 @@ export async function rotateProjectAccessToken(
       body: JSON.stringify({
         expires_at: expiresAt,
       }),
+      ...(signal === undefined ? {} : { signal }),
     }
   );
 
   if (!response.ok) {
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
     logExceptInTest('[rotateProjectAccessToken] Failed:', {
       status: response.status,
-      bodyExcerpt,
       projectId,
       tokenId,
     });
@@ -2566,7 +2906,10 @@ export async function rotateProjectAccessToken(
     throw new Error(`GitLab rotate Project Access Token failed: ${response.status}`);
   }
 
-  const token = (await response.json()) as GitLabProjectAccessToken;
+  const token = await readGitLabObject<GitLabProjectAccessToken>(
+    response,
+    'rotate Project Access Token'
+  );
 
   logExceptInTest('[rotateProjectAccessToken] Rotated token', {
     projectId,
@@ -2617,10 +2960,8 @@ export async function revokeProjectAccessToken(
 
   // 404 means token already deleted, which is fine
   if (!response.ok && response.status !== 404) {
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
     logExceptInTest('[revokeProjectAccessToken] Failed:', {
       status: response.status,
-      bodyExcerpt,
       projectId,
       tokenId,
     });
@@ -2667,9 +3008,10 @@ export async function findKiloProjectAccessToken(
   accessToken: string,
   projectId: string | number,
   tokenName: string = 'Kilo Code Review Bot',
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessToken | null> {
-  const tokens = await listProjectAccessTokens(accessToken, projectId, instanceUrl);
+  const tokens = await listProjectAccessTokens(accessToken, projectId, instanceUrl, signal);
 
   const kiloToken = tokens.find(t => t.name === tokenName && t.active && !t.revoked);
 
@@ -2732,7 +3074,8 @@ export type GitLabProjectAccessTokenValidation =
  */
 export async function validateProjectAccessToken(
   token: string,
-  instanceUrl: string = DEFAULT_GITLAB_URL
+  instanceUrl: string = DEFAULT_GITLAB_URL,
+  signal?: AbortSignal
 ): Promise<GitLabProjectAccessTokenValidation> {
   let userUrl: string;
   try {
@@ -2750,6 +3093,7 @@ export async function validateProjectAccessToken(
       headers: {
         Authorization: `Bearer ${token}`,
       },
+      ...(signal === undefined ? {} : { signal }),
     });
   } catch (error) {
     logExceptInTest('[validateProjectAccessToken] Token validation request failed', {
@@ -2883,10 +3227,8 @@ export async function validatePersonalAccessToken(
       };
     }
 
-    const bodyExcerpt = providerErrorExcerpt(await tokenInfoResponse.text());
     logExceptInTest('[validatePersonalAccessToken] Token info fetch failed', {
       status: tokenInfoResponse.status,
-      bodyExcerpt,
     });
     return {
       valid: false,
@@ -2894,7 +3236,10 @@ export async function validatePersonalAccessToken(
     };
   }
 
-  const tokenInfo = (await tokenInfoResponse.json()) as GitLabPersonalAccessTokenInfo;
+  const tokenInfo = await readGitLabObject<GitLabPersonalAccessTokenInfo>(
+    tokenInfoResponse,
+    'Personal Access Token info fetch'
+  );
 
   if (tokenInfo.revoked || !tokenInfo.active) {
     logExceptInTest('[validatePersonalAccessToken] Token is revoked or inactive', {
@@ -2906,6 +3251,9 @@ export async function validatePersonalAccessToken(
       error: 'This Personal Access Token has been revoked or is inactive.',
     };
   }
+  if (!Array.isArray(tokenInfo.scopes)) {
+    throw new Error('GitLab Personal Access Token info fetch returned an invalid response');
+  }
 
   const missingScopes = GITLAB_PAT_REQUIRED_SCOPES.filter(
     scope => !tokenInfo.scopes.includes(scope)
@@ -2914,7 +3262,6 @@ export async function validatePersonalAccessToken(
   if (missingScopes.length > 0) {
     logExceptInTest('[validatePersonalAccessToken] Missing required scopes', {
       required: GITLAB_PAT_REQUIRED_SCOPES,
-      actual: tokenInfo.scopes,
       missing: missingScopes,
     });
     return {
@@ -2967,10 +3314,8 @@ export async function validatePersonalAccessToken(
   }
 
   if (!userResponse.ok) {
-    const bodyExcerpt = providerErrorExcerpt(await userResponse.text());
     logExceptInTest('[validatePersonalAccessToken] User fetch failed', {
       status: userResponse.status,
-      bodyExcerpt,
     });
     return {
       valid: false,
@@ -2978,7 +3323,7 @@ export async function validatePersonalAccessToken(
     };
   }
 
-  const user = (await userResponse.json()) as GitLabUser;
+  const user = await readGitLabObject<GitLabUser>(userResponse, 'Personal Access Token user fetch');
 
   logExceptInTest('[validatePersonalAccessToken] Token validated successfully', {
     userId: user.id,
@@ -3012,12 +3357,100 @@ export async function validatePersonalAccessToken(
 export type GitLabCommitStatusState = 'pending' | 'running' | 'success' | 'failed' | 'canceled';
 
 /**
- * GitLab commit statuses are idempotent by (sha, name): posting the same
- * name+sha combination updates the existing status rather than creating
- * a duplicate. This means we don't need to track a status ID like GitHub.
+ * GitLab refused to update the pipeline that carries the commit status.
+ *
+ * This is a permission boundary of the connected project, not a defect in the
+ * request: GitLab resolves the commit to a ref and denies the pipeline update
+ * (HTTP 403) when the token cannot manage that ref, which happens when the
+ * project protects the branch for a higher role than the token holds. Kilo's
+ * project access tokens hold the Developer role, so a branch protected for
+ * Maintainers refuses every status. Callers that report unexpected failures
+ * must record this as the expected outcome it is and keep the review running.
+ */
+export class GitLabCommitStatusPermissionError extends Error {
+  constructor(
+    readonly projectId: string | number,
+    readonly sha: string,
+    readonly state: GitLabCommitStatusState,
+    readonly requestPath: string,
+    readonly reason: GitLabCommitStatusFailureReason,
+    readonly statusCode: number
+  ) {
+    super(
+      `GitLab rejected the commit status: POST ${requestPath} returned ${statusCode}. ` +
+        "GitLab denies a pipeline update when the token cannot manage the commit's ref, " +
+        'typically because the project protects that branch for a higher role than the token holds.'
+    );
+    this.name = 'GitLabCommitStatusPermissionError';
+  }
+}
+
+/**
+ * A local classification of a failed status request, for the log line. The
+ * provider's response body is deliberately not used: a self-managed instance
+ * or an intermediate proxy can return arbitrary content, and the status plus
+ * this reason are all the diagnostic a caller needs.
+ */
+export type GitLabCommitStatusFailureReason =
+  | 'credential_rejected'
+  | 'permission_denied'
+  | 'not_found'
+  | 'request_failed';
+
+function gitLabCommitStatusFailureReason(status: number): GitLabCommitStatusFailureReason {
+  switch (status) {
+    case 401:
+      return 'credential_rejected';
+    case 403:
+      return 'permission_denied';
+    case 404:
+      return 'not_found';
+    default:
+      return 'request_failed';
+  }
+}
+
+/**
+ * GitLab's own message for a repeated `running` post. Its CommitStatus run
+ * event allows only pending -> running, so the existing running status cannot
+ * transition again.
+ */
+const GITLAB_RUNNING_TRANSITION_ERROR = /cannot transition status via :run from :running/i;
+
+function readGitLabErrorMessage(body: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    if (isJsonObject(parsed) && typeof parsed.message === 'string') return parsed.message;
+  } catch {
+    // Not JSON. The caller falls back to the raw body for the duplicate check.
+  }
+  return undefined;
+}
+
+/**
+ * Outcome of a commit status post. GitLab answers 400 to a repeated
+ * `running` state because its run event only moves pending -> running, so the
+ * adapter reports that accepted duplicate instead of failing.
+ */
+export type SetCommitStatusResult = 'set' | 'already-running';
+
+/**
+ * GitLab commit statuses are idempotent by (sha, name) while the new state can
+ * be applied: posting the same name+sha combination updates the existing
+ * status rather than creating a duplicate. A repeated `running` state is the
+ * exception because GitLab has no running -> running transition. This means we
+ * don't need to track a status ID like GitHub.
  *
  * The status appears in the MR pipeline widget and can be configured as
  * a required external approval in merge request approval rules.
+ *
+ * `ref` names the ref whose pipeline carries the status. Without it GitLab
+ * resolves the ref from an existing pipeline for the commit or from the first
+ * branch that contains it, so a commit that is also reachable from a protected
+ * default branch can route the status to that protected pipeline, where the
+ * Developer-role project token is refused (403). Callers use
+ * `resolveGitLabCommitStatusRef` so the status names the merge request's head
+ * pipeline and stays on the pipeline the merge request displays.
  */
 export async function setCommitStatus(
   accessToken: string,
@@ -3027,39 +3460,74 @@ export async function setCommitStatus(
   options: {
     targetUrl?: string;
     description?: string;
+    ref?: string;
   } = {},
   instanceUrl: string = DEFAULT_GITLAB_URL
-): Promise<void> {
+): Promise<SetCommitStatusResult> {
   const encodedProjectId =
     typeof projectId === 'string' ? encodeURIComponent(projectId) : projectId;
+  const requestPath = `/api/v4/projects/${encodedProjectId}/statuses/${sha}`;
+  const ref = options.ref?.trim();
 
-  const response = await fetchGitLab(
-    buildGitLabUrl(instanceUrl, `/api/v4/projects/${encodedProjectId}/statuses/${sha}`),
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        state,
-        name: 'kilo/code-review',
-        ...(options.targetUrl ? { target_url: options.targetUrl } : {}),
-        ...(options.description ? { description: options.description } : {}),
-      }),
-    }
-  );
+  const response = await fetchGitLab(buildGitLabUrl(instanceUrl, requestPath), {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${accessToken}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      state,
+      name: 'kilo/code-review',
+      ...(ref ? { ref } : {}),
+      ...(options.targetUrl ? { target_url: options.targetUrl } : {}),
+      ...(options.description ? { description: options.description } : {}),
+    }),
+  });
 
   if (!response.ok) {
-    const bodyExcerpt = providerErrorExcerpt(await response.text());
+    if (state === 'running' && response.status === 400) {
+      const body = await response.text().catch(() => '');
+      const gitlabMessage = readGitLabErrorMessage(body);
+      // GitLab resolves the second 'running' post to the external status that
+      // is already running, then refuses the transition. The visible status is
+      // already what the caller asked for, so the duplicate is accepted.
+      if (GITLAB_RUNNING_TRANSITION_ERROR.test(gitlabMessage ?? body)) {
+        logExceptInTest('[setCommitStatus] Commit status already running', {
+          projectId,
+          sha: sha.substring(0, 8),
+          state,
+        });
+        return 'already-running';
+      }
+    }
+
+    // The response body belongs to the provider and can carry anything a
+    // self-managed instance or an intermediate proxy chooses to return, so it
+    // never reaches a log line or an error. The status, the request and a
+    // locally derived reason are the whole diagnostic.
+    const reason = gitLabCommitStatusFailureReason(response.status);
     logExceptInTest('[setCommitStatus] Failed to set commit status', {
       status: response.status,
-      bodyExcerpt,
+      reason,
       projectId,
       sha: sha.substring(0, 8),
       state,
     });
-    throw new Error(`GitLab set commit status failed: ${response.status}`);
+
+    if (response.status === 403) {
+      throw new GitLabCommitStatusPermissionError(
+        projectId,
+        sha,
+        state,
+        requestPath,
+        reason,
+        response.status
+      );
+    }
+
+    throw new Error(
+      `GitLab set commit status failed: POST ${requestPath} returned ${response.status}`
+    );
   }
 
   logExceptInTest('[setCommitStatus] Set commit status', {
@@ -3068,4 +3536,6 @@ export async function setCommitStatus(
     state,
     description: options.description,
   });
+
+  return 'set';
 }

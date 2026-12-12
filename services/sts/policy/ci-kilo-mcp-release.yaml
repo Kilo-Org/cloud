@@ -1,0 +1,29 @@
+# Kilo-Org/cloud's kilo-mcp release: the `tag` and `open-pr` jobs of kilo-mcp-release.yml,
+# called by deploy-production.yml and run in GitHub environment release-kilo-mcp. The
+# jobs mint short-lived Kilo Maintainer installation tokens from STS rather than reading a
+# raw App private key; the release jobs install nothing and run no candidate code before it.
+# The production event exception is scoped to this workload (M64, a pinned entry in
+# PINNED_POLICIES in src/policy/schema.ts).
+workload: ci-kilo-mcp-release
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: release-kilo-mcp
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-mcp-release.yml@refs/heads/main]
+  callerWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main]
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      contents: write
+      pull_requests: write
+      workflows: write
+    maxPerHour: 6
+    maxPerRun: 4

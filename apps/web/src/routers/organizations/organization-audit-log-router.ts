@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import * as z from 'zod';
 import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
@@ -48,10 +49,14 @@ type AuditLogsResponse = {
 
 export const organizationAuditLogRouter = createTRPCRouter({
   list: organizationBillingProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.organizationsAuditRead })
     .input(ListAuditLogsInputSchema)
     .query(async ({ input, ctx }) => {
       const { organizationId, before, after, action, actorEmail, fuzzySearch, startTime, endTime } =
         input;
+
+      // Staff actor details follow the access this procedure already admitted.
+      const callerReadsStaffActors = canCallerReadStaffAuditActors(ctx.organizationAccess);
 
       // Build the where conditions for pagination and filtering
       const whereConditions = [eq(organization_audit_logs.organization_id, organizationId)];
@@ -107,8 +112,6 @@ export const organizationAuditLogRouter = createTRPCRouter({
       const hasMore = logs.length > PAGE_SIZE;
       const resultLogs = hasMore ? logs.slice(0, PAGE_SIZE) : logs;
 
-      // Staff actor details follow the caller's platform permission.
-      const callerReadsStaffActors = await canCallerReadStaffAuditActors(ctx.user.id);
       const maskedLogs = maskKiloAdminActors(resultLogs, callerReadsStaffActors);
 
       // Determine pagination flags

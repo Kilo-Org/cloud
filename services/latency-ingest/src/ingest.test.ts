@@ -3,7 +3,11 @@ import { readFileSync } from 'node:fs';
 // so import Node's explicitly to keep the two types identical.
 import { fileURLToPath, URL } from 'node:url';
 import { isVersionBelow } from '@kilocode/app-shared/app-version';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { BundleBinding } from '@kilocode/secrets-client';
+import { KILO_API_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { signKiloToken } from '@kilocode/worker-utils/kilo-token';
+import { createUtsFixture, type UtsFixture } from '@kilocode/worker-uts-auth/testing';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import {
   handleLatencyIngest,
   MAX_BATCH_SAMPLES,
@@ -11,10 +15,23 @@ import {
   MAX_VERSION_LENGTH,
   type LatencyIngestDeps,
 } from './ingest.js';
-import worker from './index.js';
+import worker, { type LatencyIngestEnv } from './index.js';
 
 const ENDPOINT = 'https://latency.kiloapps.io/v1/latency';
-const BEARER = 'session-bearer-token-abc123';
+const NEXTAUTH_SECRET = 'synthetic-latency-secret-0123456789abcdef';
+const legacyBearer = async (userId: string) =>
+  (
+    await signKiloToken({
+      userId,
+      pepper: null,
+      secret: NEXTAUTH_SECRET,
+      expiresInSeconds: 300,
+      audience: KILO_API_AUDIENCE,
+    })
+  ).token;
+const BEARER = await legacyBearer('user-latency');
+/** A second valid legacy token, minted for objects that rotate the bearer. */
+const OTHER_BEARER = await legacyBearer('user-latency-2');
 
 /** The worker config that carries the deployed `MIN_APP_VERSION` var. */
 const WRANGLER_JSONC = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url));
@@ -64,6 +81,10 @@ function makeDeps(overrides: Partial<LatencyIngestDeps> = {}) {
     },
     minAppVersion: '1.0.12',
     log: line => lines.push(line),
+    environment: 'development',
+    feed: undefined,
+    readNextAuthSecret: async () => NEXTAUTH_SECRET,
+    waitUntil: () => {},
     ...overrides,
   };
   return { deps, lines, keys };
@@ -554,7 +575,7 @@ describe('handleLatencyIngest rate-limit key', () => {
     await handleLatencyIngest(
       post(
         { samples: [sample()] },
-        { 'cf-connecting-ip': '203.0.113.7', authorization: 'Bearer a-rotated-bearer' }
+        { 'cf-connecting-ip': '203.0.113.7', authorization: `Bearer ${OTHER_BEARER}` }
       ),
       deps
     );
@@ -566,7 +587,6 @@ describe('handleLatencyIngest rate-limit key', () => {
     expect(keys).toEqual(['client:203.0.113.7', 'client:203.0.113.7', 'client:198.51.100.9']);
     // A rotated bearer does not mint a fresh bucket for the same client.
     expect(keys[0]).not.toContain(BEARER);
-    expect(keys[0]).not.toContain('a-rotated-bearer');
   });
 
   it('falls back to one shared bucket when the edge header is absent', async () => {
@@ -574,7 +594,7 @@ describe('handleLatencyIngest rate-limit key', () => {
 
     await handleLatencyIngest(post({ samples: [sample()] }), deps);
     await handleLatencyIngest(
-      post({ samples: [sample()] }, { authorization: 'Bearer another-bearer' }),
+      post({ samples: [sample()] }, { authorization: `Bearer ${OTHER_BEARER}` }),
       deps
     );
 
@@ -582,17 +602,159 @@ describe('handleLatencyIngest rate-limit key', () => {
   });
 });
 
+describe('handleLatencyIngest bearer admission', () => {
+  const SCOPE = 'latency-ingest:telemetry.write';
+  // One fixture per environment: the handler's module-level gate keeps one verifier per
+  // environment for the isolate, so a second key set under the same environment is unknown.
+  let fixture: UtsFixture;
+  beforeAll(async () => {
+    fixture = await createUtsFixture('development');
+  });
+  const utsToken = (claims: Record<string, unknown> = {}) =>
+    fixture.mint({ aud: 'latency-ingest', scope: SCOPE, sub: 'user-uts', ...claims });
+
+  afterEach(() => {
+    fixture.setAvailable(true);
+  });
+
+  it('accepts a UTS telemetry.write token and ingests the batch', async () => {
+    const { deps, lines } = makeDeps({ environment: 'development', feed: fixture.feed });
+
+    const response = await handleLatencyIngest(
+      post({ samples: [sample()] }, { authorization: `Bearer ${await utsToken()}` }),
+      deps
+    );
+
+    expect(response.status).toBe(204);
+    expect(sampleLines(lines)).toHaveLength(1);
+    expect(fixture.calls.bootstrap).toBeGreaterThan(0);
+  });
+
+  it('accepts a legacy Kilo JWT', async () => {
+    const { deps, lines } = makeDeps({ environment: 'development', feed: fixture.feed });
+
+    const response = await handleLatencyIngest(post({ samples: [sample()] }), deps);
+
+    expect(response.status).toBe(204);
+    expect(sampleLines(lines)).toHaveLength(1);
+  });
+
+  it('refuses an invalid or missing bearer with 401', async () => {
+    const { deps } = makeDeps({ environment: 'development', feed: fixture.feed });
+    for (const request of [
+      post({ samples: [sample()] }, { authorization: 'Bearer not-a-jwt' }),
+      new Request(ENDPOINT, {
+        method: 'POST',
+        headers: { 'x-kilo-app-version': '1.0.12' },
+        body: JSON.stringify({ samples: [sample()] }),
+      }),
+      post({ samples: [sample()] }, { authorization: 'Basic invalid' }),
+    ]) {
+      expect((await handleLatencyIngest(request, deps)).status).toBe(401);
+    }
+  });
+
+  it('refuses a UTS token for another scope', async () => {
+    const { deps } = makeDeps({ environment: 'development', feed: fixture.feed });
+    const token = await utsToken({ scope: 'latency-ingest:telemetry.read' });
+
+    const response = await handleLatencyIngest(
+      post({ samples: [sample()] }, { authorization: `Bearer ${token}` }),
+      deps
+    );
+
+    expect(response.status).toBe(401);
+  });
+
+  it('answers 503 while the revocation feed is unavailable', async () => {
+    // A production fixture: no other test in this file builds that environment's verifier, so
+    // this request is the cold one that must observe the unavailable feed.
+    const unavailable = await createUtsFixture('production');
+    const { deps } = makeDeps({ environment: 'production', feed: unavailable.feed });
+    const token = await unavailable.mint({ aud: 'latency-ingest', scope: SCOPE, sub: 'user-uts' });
+
+    unavailable.setAvailable(false);
+    const response = await handleLatencyIngest(
+      post({ samples: [sample()] }, { authorization: `Bearer ${token}` }),
+      deps
+    );
+
+    expect(response.status).toBe(503);
+  });
+
+  it('answers 401 when the UTS configuration is incomplete', async () => {
+    const { deps } = makeDeps({ environment: 'development', feed: undefined });
+
+    const response = await handleLatencyIngest(
+      post({ samples: [sample()] }, { authorization: `Bearer ${await utsToken()}` }),
+      deps
+    );
+
+    expect(response.status).toBe(401);
+  });
+
+  it('answers 503 when the legacy signing secret is unavailable', async () => {
+    const { deps } = makeDeps({ readNextAuthSecret: async () => undefined });
+
+    const response = await handleLatencyIngest(post({ samples: [sample()] }), deps);
+
+    expect(response.status).toBe(503);
+  });
+
+  it('answers 503 when the legacy signing secret is empty', async () => {
+    const { deps } = makeDeps({ readNextAuthSecret: async () => '' });
+
+    const response = await handleLatencyIngest(post({ samples: [sample()] }), deps);
+
+    expect(response.status).toBe(503);
+  });
+});
+
+const TEST_CTX = {
+  waitUntil: () => {},
+  passThroughOnException: () => {},
+} as unknown as ExecutionContext;
+
+const ETAG = '"0123456789abcdef"';
+
+function okBundle(secrets: Record<string, string>, missing: string[] = []) {
+  return {
+    status: 'ok' as const,
+    workload: 'latency-ingest',
+    environment: 'production' as const,
+    etag: ETAG,
+    stale: false,
+    fetchedAt: '2026-11-27T00:00:00.000Z',
+    secrets: Object.fromEntries(
+      Object.entries(secrets).map(([name, value]) => [name, { value, version: 1 }])
+    ),
+    missing,
+  };
+}
+
+/** A fresh binding per call: the client keeps one bundle per binding for the isolate. */
+function stsBinding(reply: BundleBinding['getBundle'] = async () => okBundle({ NEXTAUTH_SECRET })) {
+  const getBundle = vi.fn<BundleBinding['getBundle']>(reply);
+  return { binding: { getBundle } satisfies BundleBinding, getBundle };
+}
+
 describe('worker entrypoint', () => {
-  function env(overrides: Partial<CloudflareEnv> = {}): CloudflareEnv {
+  function env(overrides: Partial<LatencyIngestEnv> = {}): LatencyIngestEnv {
     return {
       MIN_APP_VERSION: '1.0.12',
       LATENCY_RATE_LIMITER: { limit: async () => ({ success: true }) },
+      WORKER_ENV: 'production',
+      STS: stsBinding().binding,
       ...overrides,
-    } as unknown as CloudflareEnv;
+    } as unknown as LatencyIngestEnv;
   }
 
   it('answers GET /health', async () => {
-    const response = await worker.fetch(new Request('https://latency.kiloapps.io/health'), env());
+    const response = await worker.fetch(
+      new Request('https://latency.kiloapps.io/health'),
+      env(),
+      TEST_CTX
+    );
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
@@ -604,7 +766,7 @@ describe('worker entrypoint', () => {
   it('wires the env bindings and logs through the worker', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 
-    const response = await worker.fetch(post({ samples: [sample()] }), env());
+    const response = await worker.fetch(post({ samples: [sample()] }), env(), TEST_CTX);
 
     expect(response.status).toBe(204);
     // One sample line plus the one per-request duration line.
@@ -620,6 +782,78 @@ describe('worker entrypoint', () => {
       status: 204,
       outcome: 'ok',
     });
+  });
+
+  it('reads the legacy signing secret from the STS bundle', async () => {
+    const sts = stsBinding();
+
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ STS: sts.binding }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(204);
+    expect(sts.getBundle).toHaveBeenCalledOnce();
+  });
+
+  it('answers 503 without the STS binding even when a plain secret is present', async () => {
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ WORKER_ENV: 'production', STS: undefined, NEXTAUTH_SECRET }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(503);
+  });
+
+  it('answers 503 when the STS bundle does not serve the secret', async () => {
+    const sts = stsBinding(async () => okBundle({}, ['NEXTAUTH_SECRET']));
+
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ STS: sts.binding }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(503);
+  });
+
+  it('answers 503 when the STS bundle carries an empty secret', async () => {
+    const sts = stsBinding(async () => okBundle({ NEXTAUTH_SECRET: '' }));
+
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ STS: sts.binding }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(503);
+  });
+
+  it('answers 503 when STS denies the bundle request', async () => {
+    const sts = stsBinding(async () => ({ status: 'denied', reason: 'unknown_workload' }));
+
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ STS: sts.binding }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(503);
+  });
+
+  it('reads the plain development secret without consulting STS', async () => {
+    const sts = stsBinding();
+
+    const response = await worker.fetch(
+      post({ samples: [sample()] }),
+      env({ WORKER_ENV: 'development', NEXTAUTH_SECRET, STS: sts.binding }),
+      TEST_CTX
+    );
+
+    expect(response.status).toBe(204);
+    expect(sts.getBundle).not.toHaveBeenCalled();
   });
 });
 

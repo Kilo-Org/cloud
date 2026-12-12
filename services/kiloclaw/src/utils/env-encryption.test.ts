@@ -64,6 +64,13 @@ describe('validateUserEnvVarName', () => {
     expect(() => validateUserEnvVarName('KILOCLAW_FOO')).toThrow('reserved prefix');
   });
 
+  it('rejects reserved platform env var names', () => {
+    expect(() => validateUserEnvVarName('KILOCODE_API_BASE_URL')).toThrow('reserved');
+    expect(() => validateUserEnvVarName('KILO_API_URL')).toThrow('reserved');
+    expect(() => validateUserEnvVarName('KILOCODE_API_KEY')).toThrow('reserved');
+    expect(() => validateUserEnvVarName('KILO_API_KEY')).toThrow('reserved');
+  });
+
   it('rejects names with hyphens', () => {
     expect(() => validateUserEnvVarName('MY-VAR')).toThrow('valid shell identifier');
   });

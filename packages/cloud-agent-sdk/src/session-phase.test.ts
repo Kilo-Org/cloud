@@ -697,6 +697,28 @@ describe('authoritative message failure settlement', () => {
     }
   );
 
+  it('shows consecutive sandbox failures when cloud status clears on the same socket', async () => {
+    const { manager, store, createEvent } = createManager();
+    try {
+      await manager.switchSession(TEST_KILO_ID);
+      await flushConnect();
+      const failure = { type: 'error', message: 'sandbox_unreachable' };
+      const indicator = () => store.get(manager.atoms.statusIndicator);
+      sendRaw(createEvent('cloud.status', { cloudStatus: failure }));
+      expect(indicator()).toMatchObject(failure);
+
+      sendRaw(createEvent('cloud.status', { cloudStatus: null }));
+      sendRaw(createEvent('cloud.message.queued', { messageId: 'second', content: 'Try again' }));
+      expect(indicator()).toBeNull();
+
+      sendRaw(createEvent('cloud.status', { cloudStatus: failure }));
+      expect(indicator()).toMatchObject(failure);
+      expect(webSocketConstructor).toHaveBeenCalledTimes(1);
+    } finally {
+      manager.destroy();
+    }
+  });
+
   it.each(['preparing', 'finalizing'])(
     'releases stale %s status when the active turn fails',
     async type => {

@@ -3,7 +3,6 @@ import {
   CLOUD_AGENT_ADMISSION_FAILURE_CODES,
   CLOUD_AGENT_ASSISTANT_FAILURE_REASONS,
   CLOUD_AGENT_FAILURE_CODES,
-  CLOUD_AGENT_FAILURE_RESPONSIBILITIES,
   CLOUD_AGENT_FAILURE_STAGES,
   CLOUD_AGENT_PROVIDER_OWNERSHIPS,
   CloudAgentCallbackFailureSchema,
@@ -33,6 +32,21 @@ describe('CloudAgentCallbackFailureSchema', () => {
 
     expect(CloudAgentCallbackFailureSchema.parse(failure)).toEqual(failure);
   });
+
+  it.each(['chatgpt_usage_limit', 'organization_unavailable', 'variant_unsupported'] as const)(
+    'retains the %s assistant reason',
+    assistantReason => {
+      const failure = {
+        stage: 'agent_activity',
+        code: 'assistant_error',
+        message: 'Assistant request failed',
+        assistantReason,
+        providerOwnership: 'unknown',
+      };
+
+      expect(CloudAgentCallbackFailureSchema.parse(failure)).toEqual(failure);
+    }
+  );
 
   it.each([
     { code: 'future_failure_code', message: 'Future failure' },
@@ -91,6 +105,14 @@ describe('classifyCloudAgentFailure', () => {
         source: 'run',
         stage: 'pre_dispatch',
         code: 'workspace_setup_failed',
+        workspaceSubtype: 'git_remote_server_error',
+      })
+    ).toEqual({ responsibility: 'platform', reason: 'source_control_server_error' });
+    expect(
+      classifyCloudAgentFailure({
+        source: 'run',
+        stage: 'pre_dispatch',
+        code: 'workspace_setup_failed',
         workspaceSubtype: 'git_pack_corrupt',
       })
     ).toEqual({ responsibility: 'platform', reason: 'source_control_repository_corrupt' });
@@ -113,6 +135,12 @@ describe('classifyCloudAgentFailure', () => {
     ['gateway_unavailable', 'unknown', 'provider', 'gateway_unavailable'],
     ['model_catalog_unavailable', 'managed', 'platform', 'model_catalog_unavailable'],
     ['model_catalog_unavailable', 'unknown', 'platform', 'model_catalog_unavailable'],
+    ['chatgpt_usage_limit', 'unknown', 'user', 'chatgpt_usage_limit'],
+    ['chatgpt_usage_limit', 'byok', 'user', 'chatgpt_usage_limit'],
+    ['organization_unavailable', 'unknown', 'platform', 'organization_unavailable'],
+    ['organization_unavailable', 'managed', 'platform', 'organization_unavailable'],
+    ['variant_unsupported', 'unknown', 'platform', 'variant_unsupported'],
+    ['variant_unsupported', 'byok', 'platform', 'variant_unsupported'],
   ] as const)(
     'classifies %s with %s ownership without losing the known cause',
     (assistantReason, providerOwnership, responsibility, reason) => {
@@ -243,6 +271,20 @@ describe('classifyCloudAgentFailure', () => {
     }
   });
 
+  it('keeps a confirmed account quota in the limit bucket regardless of ownership', () => {
+    for (const providerOwnership of [...CLOUD_AGENT_PROVIDER_OWNERSHIPS, undefined]) {
+      expect(
+        classifyCloudAgentFailure({
+          source: 'run',
+          stage: 'agent_activity',
+          code: 'assistant_error',
+          assistantReason: 'account_quota_exceeded',
+          providerOwnership,
+        })
+      ).toEqual({ responsibility: 'provider', reason: 'rate_limited' });
+    }
+  });
+
   it.each(['assistant_error', 'model_missing'] as const)(
     'attributes an unavailable model on %s to the provider regardless of ownership',
     code => {
@@ -263,6 +305,7 @@ describe('classifyCloudAgentFailure', () => {
   it.each([
     ['git_clone_timeout', 'platform', 'source_control_clone_timeout'],
     ['git_checkout_timeout', 'platform', 'source_control_checkout_timeout'],
+    ['commit_read_timeout', 'platform', 'workspace_unknown'],
     ['git_pack_corrupt', 'platform', 'source_control_repository_corrupt'],
     ['setup_command_timeout', 'user', 'setup_command_timeout'],
     ['setup_command_failed', 'user', 'setup_command'],
@@ -415,9 +458,12 @@ const OWNERSHIP_MATRIX_INPUTS = {
 const WORKSPACE_FAILURE_CLASSIFICATIONS = {
   git_clone_timeout: { responsibility: 'platform', reason: 'source_control_clone_timeout' },
   git_checkout_timeout: { responsibility: 'platform', reason: 'source_control_checkout_timeout' },
+  commit_read_timeout: { responsibility: 'platform', reason: 'workspace_unknown' },
   git_authentication_failed: { responsibility: 'user', reason: 'source_control_authentication' },
+  git_ip_allow_list_blocked: { responsibility: 'user', reason: 'source_control_configuration' },
   git_rate_limited: { responsibility: 'platform', reason: 'rate_limited' },
   git_network_failed: { responsibility: 'platform', reason: 'source_control_network' },
+  git_remote_server_error: { responsibility: 'platform', reason: 'source_control_server_error' },
   git_pack_corrupt: { responsibility: 'platform', reason: 'source_control_repository_corrupt' },
   git_checkout_conflict: { responsibility: 'user', reason: 'source_control_configuration' },
   git_branch_missing: { responsibility: 'user', reason: 'source_control_configuration' },
@@ -553,6 +599,16 @@ const ASSISTANT_FAILURE_CLASSIFICATIONS: ReadonlyArray<{
   },
   {
     match: { code: ['assistant_error'], assistantReason: ['rate_limited'] },
+    expected: { responsibility: 'provider', reason: 'rate_limited' },
+  },
+  {
+    // A confirmed account quota is a limit on the model-serving path, so it
+    // keeps the provider bucket. The Code Review outcome reads the assistant
+    // reason itself to count it as an account limit.
+    match: {
+      code: ['assistant_error', 'model_missing'],
+      assistantReason: ['account_quota_exceeded'],
+    },
     expected: { responsibility: 'provider', reason: 'rate_limited' },
   },
   {
@@ -699,6 +755,31 @@ const ASSISTANT_FAILURE_CLASSIFICATIONS: ReadonlyArray<{
       assistantReason: ['model_catalog_unavailable'],
     },
     expected: { responsibility: 'platform', reason: 'model_catalog_unavailable' },
+  },
+  // The account's own ChatGPT plan limit, whatever the code or ownership.
+  {
+    match: {
+      code: ['assistant_error', 'model_missing'],
+      assistantReason: ['chatgpt_usage_limit'],
+    },
+    expected: { responsibility: 'user', reason: 'chatgpt_usage_limit' },
+  },
+  // Admission accepted an organization that the runtime cannot use, whatever the
+  // code or ownership.
+  {
+    match: {
+      code: ['assistant_error', 'model_missing'],
+      assistantReason: ['organization_unavailable'],
+    },
+    expected: { responsibility: 'platform', reason: 'organization_unavailable' },
+  },
+  // The platform offered a variant that the runtime does not support for the model.
+  {
+    match: {
+      code: ['assistant_error', 'model_missing'],
+      assistantReason: ['variant_unsupported'],
+    },
+    expected: { responsibility: 'platform', reason: 'variant_unsupported' },
   },
   // `model_missing` resolves to the unavailable-model branch for every reason except the overrides above.
   {
@@ -872,12 +953,6 @@ describe('classifyCloudAgentFailure ownership matrix', () => {
 
 describe('CloudAgentFailureResponsibilitySchema', () => {
   it('accepts provider alongside the existing responsibilities', () => {
-    expect(CLOUD_AGENT_FAILURE_RESPONSIBILITIES).toEqual([
-      'platform',
-      'provider',
-      'user',
-      'unknown',
-    ]);
     expect(CloudAgentFailureResponsibilitySchema.parse('provider')).toBe('provider');
   });
 });

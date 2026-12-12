@@ -55,7 +55,7 @@ export async function cleanupRecoveryPreviousVolume(
     return { ok: true, deletedVolumeId: null };
   }
 
-  const flyConfig = getFlyConfig(runtime.env, state);
+  const flyConfig = await getFlyConfig(runtime.env, state);
   await flyMachines.deleteVolumeAndAttachedMachine(
     flyConfig,
     volumeId,
@@ -82,7 +82,7 @@ export async function cleanupPendingRecoveryVolumeIfNeeded(
 
   const volumeId = state.pendingRecoveryVolumeId;
   try {
-    const flyConfig = getFlyConfig(runtime.env, state);
+    const flyConfig = await getFlyConfig(runtime.env, state);
     await flyMachines.deleteVolumeAndAttachedMachine(
       flyConfig,
       volumeId,
@@ -113,7 +113,7 @@ export async function cleanupRetainedRecoveryVolumeIfDue(
 
   const volumeId = state.recoveryPreviousVolumeId;
   try {
-    const flyConfig = getFlyConfig(runtime.env, state);
+    const flyConfig = await getFlyConfig(runtime.env, state);
     await flyMachines.deleteVolumeAndAttachedMachine(
       flyConfig,
       volumeId,
@@ -176,7 +176,7 @@ export async function failUnexpectedStopRecovery(
 
   if (state.flyMachineId) {
     try {
-      const flyConfig = getFlyConfig(runtime.env, state);
+      const flyConfig = await getFlyConfig(runtime.env, state);
       await fly.destroyMachine(flyConfig, state.flyMachineId, true);
       state.flyMachineId = null;
       await runtime.persist({ flyMachineId: null });
@@ -231,7 +231,7 @@ export async function completeUnexpectedStopRecovery(runtime: RecoveryRuntime): 
     throw new Error('Cannot complete unexpected stop recovery: missing replacement volume');
   }
 
-  const flyConfig = getFlyConfig(env, state);
+  const flyConfig = await getFlyConfig(env, state);
   const oldVolumeId = state.flyVolumeId;
   const recoveryVolumeId = state.pendingRecoveryVolumeId;
 
@@ -335,7 +335,7 @@ export async function runUnexpectedStopRecoveryInBackground(
       throw new Error('Cannot recover unexpected stop: missing user, sandbox, or volume');
     }
 
-    const flyConfig = getFlyConfig(env, state);
+    const flyConfig = await getFlyConfig(env, state);
     const oldVolumeId = state.flyVolumeId;
     let oldVolumeRegion = state.flyRegion;
 

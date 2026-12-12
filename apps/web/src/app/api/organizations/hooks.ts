@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
+import { adminFetch } from '@/lib/admin/admin-fetch';
 import { roundAIAdoptionDateRange } from '@/lib/organizations/ai-adoption-date-range';
 import type { Organization } from '@kilocode/db/schema';
 import {
@@ -387,6 +388,20 @@ export function useUpdateKiloEncrypt() {
   );
 }
 
+export function useUpdateAllowNonSsoSignInMethods() {
+  const trpc = useTRPC();
+  const invalidate = useInvalidateAllOrganizationData();
+  const queryClient = useQueryClient();
+  return useMutation(
+    trpc.organizations.admin.updateAllowNonSsoSignInMethods.mutationOptions({
+      onSuccess: () => {
+        void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
+        void invalidate();
+      },
+    })
+  );
+}
+
 export function useUpdateMinimumBalanceAlert() {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
@@ -618,21 +633,21 @@ export function useGetCustomerPortalUrl() {
 
 /// SSO DOMAIN HOOKS ///
 
-export function useUpdateOrganizationSsoDomain() {
+export function useAddOrganizationSsoDomain() {
   const trpc = useTRPC();
   const onSuccess = useInvalidateOrganizationAndMembers();
   return useMutation(
-    trpc.organizations.sso.updateSsoDomain.mutationOptions({
+    trpc.organizations.sso.addSsoDomain.mutationOptions({
       onSuccess,
     })
   );
 }
 
-export function useClearOrganizationSsoDomain() {
+export function useRemoveOrganizationSsoDomain() {
   const trpc = useTRPC();
   const onSuccess = useInvalidateOrganizationAndMembers();
   return useMutation(
-    trpc.organizations.sso.clearSsoDomain.mutationOptions({
+    trpc.organizations.sso.removeSsoDomain.mutationOptions({
       onSuccess,
     })
   );
@@ -811,7 +826,7 @@ export function useOrganizationDefaults(organizationId?: string) {
         return { defaultModel: PRIMARY_DEFAULT_MODEL };
       }
 
-      const response = await fetch(`/api/organizations/${organizationId}/defaults`);
+      const response = await adminFetch(`/api/organizations/${organizationId}/defaults`);
       if (!response.ok) {
         throw new Error(`Failed to fetch defaults: ${response.status} ${response.statusText}`);
       }
@@ -820,4 +835,39 @@ export function useOrganizationDefaults(organizationId?: string) {
     },
     enabled: true,
   });
+}
+
+export function useOrganizationBillingDetails(organizationId: string) {
+  const trpc = useTRPC();
+  return useQuery(trpc.organizations.billingDetails.get.queryOptions({ organizationId }));
+}
+
+const useInvalidateOrganizationBillingDetails = () => {
+  const trpc = useTRPC();
+  const queryClient = useQueryClient();
+  return function (_: unknown, { organizationId }: { organizationId: string }) {
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.billingDetails.get.queryKey({ organizationId }),
+    });
+  };
+};
+
+export function useUpdateOrganizationBillingCustomer() {
+  const trpc = useTRPC();
+  const onSuccess = useInvalidateOrganizationBillingDetails();
+  return useMutation(
+    trpc.organizations.billingDetails.updateCustomer.mutationOptions({ onSuccess })
+  );
+}
+
+export function useAddOrganizationTaxId() {
+  const trpc = useTRPC();
+  const onSuccess = useInvalidateOrganizationBillingDetails();
+  return useMutation(trpc.organizations.billingDetails.addTaxId.mutationOptions({ onSuccess }));
+}
+
+export function useDeleteOrganizationTaxId() {
+  const trpc = useTRPC();
+  const onSuccess = useInvalidateOrganizationBillingDetails();
+  return useMutation(trpc.organizations.billingDetails.deleteTaxId.mutationOptions({ onSuccess }));
 }

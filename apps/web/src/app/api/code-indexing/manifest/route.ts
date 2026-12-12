@@ -4,6 +4,7 @@ import {
   codeIndexingGoneResponse,
   isCodeIndexingEnabled,
 } from '@/lib/code-indexing/availability.server';
+import { codeIndexingUtsRoute } from '@/lib/code-indexing/uts';
 
 export async function GET(request: NextRequest) {
   if (!isCodeIndexingEnabled()) {
@@ -24,11 +25,9 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  return handleTRPCRequest(request, async caller => {
-    return caller.codeIndexing.getManifest({
-      organizationId,
-      projectId,
-      gitBranch,
-    });
-  });
+  return handleTRPCRequest(
+    request,
+    async caller => caller.codeIndexing.getManifest({ organizationId, projectId, gitBranch }),
+    codeIndexingUtsRoute('manifest', organizationId)
+  );
 }

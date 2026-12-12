@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
-import { verifyTurnstileJWT } from './verify-turnstile-jwt';
+import { verifyTurnstileJWT, type TurnstileJwtPayload } from './verify-turnstile-jwt';
 import jwt from 'jsonwebtoken';
-import type { TurnstileJwtPayload } from '@/lib/user/next-auth-options';
 
 // Mock Next.js server functions - must be before imports that use them
 // Note: Next.js may show runtime warnings about calling cookies/headers outside request scope,
@@ -24,11 +23,6 @@ jest.mock('next/headers', () => {
     ),
   };
 });
-
-// Mock config
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_SECRET: 'test-secret-key-for-testing-purposes-only',
-}));
 
 // Mock sentry logger
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
@@ -54,7 +48,7 @@ describe('verifyTurnstileJWT', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
-    process.env = { ...originalEnv };
+    process.env = { ...originalEnv, NEXTAUTH_SECRET: testSecret };
     // The test env file labels itself as a Vercel environment; clear the labels
     // so each case picks the platform branch it means to exercise.
     delete process.env.VERCEL;

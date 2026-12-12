@@ -101,7 +101,7 @@ export function ReviewMdConversionDialog({
 
         {sortedRepositories.length === 0 ? (
           <p className="text-muted-foreground text-sm">
-            No repositories available. Select repositories under Advanced Settings first.
+            No repositories available. Select repositories in Review scope first.
           </p>
         ) : (
           <div className="space-y-4">

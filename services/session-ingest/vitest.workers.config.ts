@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 
-import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
+import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 
 /**
@@ -34,6 +34,7 @@ export default defineConfig({
   test: {
     name: 'integration',
     globals: true,
+    setupFiles: ['./test/retirement-fixture.ts'],
     include: ['test/integration/**/*.test.ts'],
   },
 });

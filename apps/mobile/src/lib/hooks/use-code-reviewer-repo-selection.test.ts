@@ -144,7 +144,9 @@ vi.mock('@/lib/trial-refusal', () => ({
 // The reviewer permission hook now observes the shared memberships read, whose
 // owner gates it on the auth token; this suite exercises repo selection, not
 // the role read.
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'token' }),
+}));
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
 }));

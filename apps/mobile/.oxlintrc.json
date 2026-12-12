@@ -448,6 +448,7 @@
         "src/components/ui/icons.test.ts",
         "src/lib/chat/chat-fixture.test.ts",
         "src/lib/chat/store.test.ts",
+        "src/lib/auth/uts-procedure-coverage.test.ts",
         "src/lib/expo-router-linking.mounted.test.tsx",
         "src/test/renderer.mounted.test.tsx"
       ],
@@ -546,6 +547,14 @@
       "files": ["src/i18n/index.ts"],
       "rules": {
         "promise/prefer-await-to-callbacks": "off"
+      }
+    },
+    {
+      // The logout record is one persisted contract: its schema, the migration from the previous
+      // shape and the three writers share the same invariants, so the file stays one module.
+      "files": ["src/lib/auth/logout-cleanup.ts"],
+      "rules": {
+        "max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }]
       }
     }
   ]

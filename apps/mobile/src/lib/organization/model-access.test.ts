@@ -255,7 +255,76 @@ describe('modelAccessSave', () => {
         baseline: { providerAllowList: [], modelDenyList: [] },
         draft: { providerAllowList: [], modelDenyList: ['openai/gpt'] },
       })
-    ).toEqual({ kind: 'ready', providerAllowList: [], modelDenyList: ['openai/gpt'] });
+    ).toEqual({
+      kind: 'ready',
+      providerAllowList: [],
+      modelChanges: { enable: [], disable: ['openai/gpt'] },
+    });
+  });
+
+  it('writes only the models the draft turned off, whatever the provider list says', () => {
+    expect(
+      save({
+        savedAllowList: ['anthropic'],
+        baseline: { providerAllowList: ['anthropic'], modelDenyList: [] },
+        // `meta/llama` is served only by `amazon-bedrock`, which the provider list
+        // excludes, and `openai/gpt:free` is denied through its normalized id.
+        draft: { providerAllowList: ['anthropic'], modelDenyList: ['openai/gpt'] },
+      })
+    ).toEqual({
+      kind: 'ready',
+      providerAllowList: ['anthropic'],
+      modelChanges: { enable: [], disable: ['openai/gpt'] },
+    });
+  });
+
+  it('lists each changed id once, sorted', () => {
+    const result = save({
+      baseline: { providerAllowList: everyProvider, modelDenyList: ['openai/gpt', 'meta/llama'] },
+      draft: {
+        providerAllowList: everyProvider,
+        modelDenyList: ['openai/gpt', 'x/z', 'a/b', 'x/z'],
+      },
+    });
+
+    expect(result).toMatchObject({
+      modelChanges: { enable: ['meta/llama'], disable: ['a/b', 'x/z'] },
+    });
+  });
+
+  it('compares ids by their bare form', () => {
+    expect(
+      save({
+        baseline: { providerAllowList: everyProvider, modelDenyList: ['x/y:free', 'q/r'] },
+        draft: { providerAllowList: everyProvider, modelDenyList: ['x/y', 'q/r:free', 'n/m:free'] },
+      })
+    ).toMatchObject({ modelChanges: { enable: [], disable: ['n/m'] } });
+  });
+
+  it('allows a model the draft stopped denying while the catalog is unavailable', () => {
+    expect(
+      save({
+        baseline: { providerAllowList: ['anthropic'], modelDenyList: ['meta/llama', 'openai/gpt'] },
+        draft: { providerAllowList: ['anthropic'], modelDenyList: ['openai/gpt'] },
+        models: [],
+      })
+    ).toMatchObject({
+      modelChanges: { enable: ['meta/llama'], disable: [] },
+    });
+  });
+
+  it('writes no model changes when only the provider list moved', () => {
+    expect(
+      save({
+        savedAllowList: ['anthropic'],
+        baseline: { providerAllowList: ['anthropic', 'openai'], modelDenyList: ['meta/llama'] },
+        draft: { providerAllowList: ['anthropic'], modelDenyList: ['meta/llama'] },
+      })
+    ).toEqual({
+      kind: 'ready',
+      providerAllowList: ['anthropic'],
+      modelChanges: undefined,
+    });
   });
 
   it('refuses to empty a provider list that still had providers', () => {
@@ -283,7 +352,11 @@ describe('modelAccessSave', () => {
         baseline: { providerAllowList: everyProvider, modelDenyList: everyModelDenied },
         draft: { providerAllowList: everyProvider, modelDenyList: everyModelDenied },
       })
-    ).toEqual({ kind: 'ready', providerAllowList: undefined, modelDenyList: everyModelDenied });
+    ).toEqual({
+      kind: 'ready',
+      providerAllowList: undefined,
+      modelChanges: undefined,
+    });
   });
 
   it('leaves the model guard inert while the catalog is unavailable', () => {
@@ -293,7 +366,11 @@ describe('modelAccessSave', () => {
         draft: { providerAllowList: ['anthropic'], modelDenyList: ['meta/llama'] },
         models: [],
       })
-    ).toEqual({ kind: 'ready', providerAllowList: undefined, modelDenyList: ['meta/llama'] });
+    ).toEqual({
+      kind: 'ready',
+      providerAllowList: undefined,
+      modelChanges: { enable: [], disable: ['meta/llama'] },
+    });
   });
 
   it('leaves the provider list alone while the catalog is unavailable and the list did not move', () => {
@@ -303,7 +380,11 @@ describe('modelAccessSave', () => {
         draft: { providerAllowList: ['anthropic'], modelDenyList: ['openai/gpt'] },
         providerCatalogLoaded: false,
       })
-    ).toEqual({ kind: 'ready', providerAllowList: undefined, modelDenyList: ['openai/gpt'] });
+    ).toEqual({
+      kind: 'ready',
+      providerAllowList: undefined,
+      modelChanges: { enable: [], disable: ['openai/gpt'] },
+    });
   });
 
   it('refuses a moved provider list while the catalog is unavailable', () => {

@@ -328,15 +328,8 @@
   },
   "login": {
     "welcome": "Welcome",
-    "retrySignIn": "Retry sign in",
     "logo": "Kilo logo",
-    "continuingSignIn": "Continuing your sign-in.",
-    "signInCode": "Your sign-in code:",
-    "signInCodeAccessibility": "Sign in code: {{code}}",
     "openSignInPageInBrowser": "Open sign-in page in browser",
-    "copySignInLink": "Copy sign-in link",
-    "cancelSignIn": "Cancel sign in",
-    "startingSignIn": "Starting sign in…",
     "organizationUsesSso": "Your organization uses single sign-on.",
     "continueWithSso": "Continue with SSO",
     "useDifferentEmail": "Use a different email",
@@ -365,7 +358,6 @@
     "signInCodeExpired": "Your sign-in code has expired. Please try again.",
     "accessDenied": "Access was denied.",
     "codeSent": "Code sent",
-    "accountCreated": "Account created. Welcome to Kilo.",
     "pleaseEnterEmail": "Please enter your email address.",
     "signInCodeField": "Sign-in code",
     "or": "or"
@@ -562,9 +554,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Sign in with ChatGPT)",
         "xiaomi": "Xiaomi (pay as you go)",
-        "zai": "Z.ai (pay as you go)",
-        "bedrockByok": "Amazon Bedrock (direct)",
-        "vertexByok": "Google Vertex AI (direct)"
+        "zai": "Z.ai (pay as you go)"
       },
       "modelMappings": "Model mappings",
       "modelMappingsDescription": "Send a gateway model to a custom deployment name.",
@@ -2120,7 +2110,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Install the Kilo GitHub App to automatically sync Dependabot alerts and manage security findings across your repositories.",
-      "connectOwnerOnly": "Ask an organization owner or admin to connect {{platform}}.",
       "connectTitle": "Connect GitHub to get started",
       "couldNotLoad": "Could not load Security Agent",
       "installApp": "Install GitHub App",
@@ -3804,7 +3793,8 @@
       "alreadyMember": "This person is already a member of this organization.",
       "seatsFull": "All seats are in use ({{used}}/{{total}}). Ask an organization owner to add seats before inviting more members.",
       "seatsFullCanInviteBilling": "All seats are in use ({{used}}/{{total}}). You can still invite billing managers, who don't consume a seat.",
-      "noSeatsAvailable": "All seats are in use. Ask an organization owner to add seats before inviting more members."
+      "noSeatsAvailable": "All seats are in use. Ask an organization owner to add seats before inviting more members.",
+      "oneTimeLinkNote": "Share or copy this invite link before closing."
     },
     "invoices": {
       "downloadA11y": "Download invoice {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3999,6 +3989,7 @@
   },
   "authErrors": {
     "differentOauth": "An account with this email already exists with a different sign-in method. Try another method or use '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Confirm your account email by signing in with email or in your browser to finish moving your account.",
     "ssoError": "Your organization requires SSO. Use '$t(login.moreSignInOptions)'.",
     "blocked": "This account has been blocked. Please contact support.",
     "signupRateLimited": "Too many attempts. Please try again later.",
@@ -4016,13 +4007,11 @@
     "admissionRequired": "Your device can't be verified. Use '$t(login.moreSignInOptions)' to sign in on another device or through the web.",
     "default": "Something went wrong. Please try again.",
     "retryableAdmission": "We could not verify this device. Please try again.",
-    "startSignInFailed": "Failed to start sign in. Please try again.",
     "couldNotOpenBrowser": "Could not open browser. Please try again.",
     "signInTimedOut": "Sign-in timed out. Please try again.",
-    "networkError": "Network error. Please try again.",
-    "accessDeniedByUser": "Access denied by user",
-    "codeExpired": "Code expired",
-    "tooManySignInAttempts": "Too many sign-in attempts. Please wait and try again."
+    "tooManySignInAttempts": "Too many sign-in attempts. Please wait and try again.",
+    "emailLinkSent": "We sent a sign-in link to your email. Open it to sign in, or use '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Sign-in codes are temporarily unavailable for this email. Use the sign-in link in your inbox or '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {
@@ -4985,9 +4974,9 @@
     "topModels": "Top models",
     "topFeatures": "Top features",
     "emptyTitle": "No usage in this period",
-    "unavailableTitle": "Usage is unavailable",
-    "unavailableDescription": "Usage isn't set up for this workspace. Contact support if you expect to see usage here.",
     "orgSelfNotice": "You're seeing your own usage in this organization.",
+    "historyPartialNotice": "Usage before {{date}} isn't available yet, so these totals may be incomplete.",
+    "historyNotBuiltNotice": "Usage history isn't available yet.",
     "viewDetails": "View usage details",
     "orgSelfEntryTitle": "Your usage"
   },
@@ -5173,90 +5162,23 @@
     "statusFailed": "Couldn't save.",
     "inputTitle": "Input guardrails",
     "inputDescription": "Check every input with Enkrypt AI, including tool results such as file reads and command output. If Enkrypt is unavailable, requests are sent unscanned rather than rejected.",
-    "outputTitle": "Output guardrails",
-    "outputDescription": "Check model responses with Enkrypt AI before your members receive them. Off unless you turn it on, separately from input guardrails.",
-    "outputUnavailable": "Kilo has not enabled output scanning for this organization, so responses are not checked and there is nothing to set here. Contact {{supportEmail}} to request it.",
     "detectorsHint": "Block stops a flagged request. Log only records detections without delaying the request.",
-    "detectorsHintOutput": "Block replaces a flagged response with an error. Log only records detections without delaying the response.",
+    "blockingDelayNotice": "Enkrypt has speed and capacity limits, so blocking scans can delay requests that are large or sent during busy periods.",
     "choiceLog": "Log only",
     "applyTo": "Apply to",
     "applyToAllMembers": "All members",
-    "applyKiloDefault": "Apply Kilo Default",
-    "applyKiloDefaultEnglishNote": "Kilo's default policy text is in English, because the gateway applies it exactly as written.",
-    "applyKiloDefaultReplaceMessage": "Kilo's default policy is written in English and replaces what you set in Policy violation. Text you entered in the policy text field cannot be recovered.",
     "invalidSavedTitle": "Saved input detector settings can't be read",
-    "invalidSavedBody": "Requests are blocked until the input detectors are saved again. Review the detectors below, which start from Kilo Default.",
-    "invalidSavedOutputTitle": "Saved output detector settings can't be read",
-    "invalidSavedOutputBody": "Responses are withheld until the output detectors are saved again. Choose output detectors below.",
-    "blockingOutputNote": "With a blocking output detector, members see nothing until the model has finished the whole response and Enkrypt has checked it. Use Log only to monitor without the delay.",
+    "invalidSavedBody": "Requests are blocked until the input detectors are saved again.",
     "inputDetectorRequired": "Turn on at least one input detector.",
-    "outputDetectorRequired": "Turn on at least one output detector.",
-    "rulesTooMany": "Add up to {{max}} rules.",
-    "ruleIdRequired": "Enter a rule ID.",
-    "ruleIdInvalid": "A rule ID can only contain letters, numbers, dots, dashes, and underscores.",
-    "ruleTextRequired": "Describe what the rule forbids or requires.",
-    "keywordTooLong": "Each keyword can be up to {{max}} characters.",
-    "keywordsTooMany": "Add up to {{max}} keywords.",
-    "topicTooLong": "Each topic can be up to {{max}} characters.",
-    "topicsTooMany": "Add up to {{max}} topics.",
     "piiEntityRequired": "Select at least one type of data to detect.",
-    "keywordRequired": "Add at least one keyword.",
-    "topicRequired": "Add at least one topic.",
-    "policyTextRequired": "Enter the policy text.",
-    "ruleRequired": "Add at least one rule.",
-    "ruleIdDuplicate": "Each rule needs its own rule ID.",
     "piiEntities": "Data to detect",
-    "keywordsLabel": "Keywords",
-    "keywordsHint": "One keyword per line.",
-    "topicsHint": "One topic per line.",
-    "policyFormat": "Policy format",
-    "policyFormatRules": "Structured rules",
-    "policyFormatRulesDescription": "One rule per requirement, with a category and severity. Recommended.",
-    "policyFormatText": "Policy text",
-    "policyFormatTextDescription": "Paste an existing policy as plain text.",
-    "rulesEmpty": "No rules yet. Each rule describes one thing members' inputs must not contain or ask for.",
-    "addRule": "Add rule",
-    "ruleNumber": "Rule {{number}}",
-    "ruleRemove": "Remove rule {{number}}",
-    "ruleIdLabel": "Rule ID",
-    "ruleNameLabel": "Name (optional)",
-    "ruleTextLabel": "Rule",
-    "ruleRiskCategory": "Risk category",
-    "ruleApplicability": "Scope",
-    "ruleFrameworks": "Frameworks",
     "detector": {
       "promptInjection": {
         "label": "Prompt injection",
         "description": "Detects attempts to override instructions or jailbreak the model."
       },
-      "policyViolation": {
-        "label": "Policy violation",
-        "description": "Flags inputs that break your organization policy, written as text or rules.",
-        "descriptionOutput": "Flags responses that break your organization policy, written as text or rules."
-      },
       "pii": {
-        "label": "PII and secrets",
-        "description": "Detects personal data, credentials, IP addresses, and URLs."
-      },
-      "keywords": {
-        "label": "Banned keywords",
-        "descriptionOutput": "Detects responses that contain any keyword you list."
-      },
-      "topics": {
-        "label": "Topics",
-        "descriptionOutput": "Flags responses about any topic you list."
-      },
-      "toxicity": {
-        "label": "Toxicity",
-        "description": "Detects toxic, insulting, threatening, or hateful language."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Detects sexual or otherwise not-safe-for-work content."
-      },
-      "bias": {
-        "label": "Bias",
-        "description": "Detects biased or discriminatory language."
+        "label": "PII and secrets"
       }
     },
     "pii": {
@@ -5267,39 +5189,7 @@
       "secrets": {
         "label": "Secrets",
         "description": "API keys, tokens, passwords."
-      },
-      "ipAddress": {
-        "label": "IP addresses",
-        "description": "IPv4 and IPv6 addresses."
-      },
-      "url": {
-        "label": "URLs",
-        "description": "Web addresses."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Security and fraud",
-      "safetyHarm": "Safety and harm",
-      "privacyDataProtection": "Privacy and data protection",
-      "brandReputationTrust": "Brand and reputation",
-      "biasFairnessEthical": "Bias and fairness",
-      "legalIpLiability": "Legal and IP liability",
-      "productMisuse": "Product misuse",
-      "performanceQuality": "Performance and quality"
-    },
-    "applicability": {
-      "user": "User input",
-      "userAssistant": "User input and responses"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EU AI Act",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

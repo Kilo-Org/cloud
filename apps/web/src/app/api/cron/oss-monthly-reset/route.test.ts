@@ -1,7 +1,6 @@
 import { NextRequest } from 'next/server';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { credit_transactions, organizations } from '@kilocode/db/schema';
 import { eq, sql } from 'drizzle-orm';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
@@ -9,6 +8,10 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { GET } from './route';
 
 jest.setTimeout(30_000);
+
+beforeEach(() => {
+  process.env.CRON_SECRET = 'cron-secret';
+});
 
 const MONTHLY_AMOUNT_MICRODOLLARS = 50_000_000;
 const OSS_GITHUB_URL = 'https://github.com/example/sponsored-project';
@@ -23,7 +26,7 @@ type ResetResultPayload = {
 function createRequest() {
   return new NextRequest('http://localhost:3000/api/cron/oss-monthly-reset', {
     method: 'GET',
-    headers: { authorization: `Bearer ${CRON_SECRET}` },
+    headers: { authorization: 'Bearer cron-secret' },
   });
 }
 

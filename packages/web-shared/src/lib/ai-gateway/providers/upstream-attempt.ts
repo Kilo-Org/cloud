@@ -37,6 +37,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
 import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
 import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { isValidOpenRouterModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -125,20 +127,31 @@ export async function sendUpstreamAttempt({
   }
 
   const extraHeaders: Record<string, string> = {};
-  await applyProviderSpecificLogic({
-    provider: providerContext.provider,
-    requestedModel,
-    requestToMutate: request,
-    extraHeaders,
-    userByok: providerContext.userByok,
-    originalHeaders: fraudHeaders,
-    userId,
-    organizationId,
-    sessionId,
-    taskId,
-    isNonTrialEnterprise,
-    dataRegion,
-  });
+  try {
+    await applyProviderSpecificLogic({
+      provider: providerContext.provider,
+      requestedModel,
+      requestToMutate: request,
+      extraHeaders,
+      userByok: providerContext.userByok,
+      originalHeaders: fraudHeaders,
+      userId,
+      organizationId,
+      sessionId,
+      taskId,
+      isNonTrialEnterprise,
+      dataRegion,
+    });
+  } catch (error) {
+    if (error instanceof GatewayRoutingConfigUnavailableError) {
+      return {
+        type: 'error',
+        response: temporarilyUnavailableResponse(),
+        notInvoked: true,
+      };
+    }
+    throw error;
+  }
   if (
     anthropicUserProfileId &&
     isAnthropicUserProfileRoute(providerContext) &&
@@ -146,8 +159,13 @@ export async function sendUpstreamAttempt({
   ) {
     extraHeaders[ANTHROPIC_USER_PROFILE_HEADER] = anthropicUserProfileId;
   }
-  // This bound limits Kilo debits. The connected Claude organization pays its own bill.
-  if (costLimit && providerContext.provider.type !== CLAUDE_BILLING_PROVIDER_ID) {
+  // This bound limits Kilo debits. The connected Claude organization pays its own bill, and a
+  // free route debits nothing.
+  if (
+    costLimit &&
+    providerContext.provider.type !== CLAUDE_BILLING_PROVIDER_ID &&
+    !providerContext.isFree
+  ) {
     const decision = await enforceRequestCostLimit(
       costLimit.maximumMicrodollars,
       requestedModel,
@@ -169,10 +187,9 @@ export async function sendUpstreamAttempt({
   }
 
   const result = await upstreamRequest({
-    chatApi: request.kind,
+    request,
     search,
     method,
-    body: request.body,
     extraHeaders,
     provider: providerContext.provider,
     signal,
@@ -188,7 +205,12 @@ export async function sendUpstreamAttempt({
     // belongs to; a reconnect during the request replaces it.
     const accessToken = extraHeaders[OPENAI_ON_BEHALF_OF_TOKEN_HEADER];
     await syncChatGptUsageLimit(result.response, owner, accessToken);
-    await recordChatGptNotEligible(result.response, owner, accessToken);
+    await recordChatGptNotEligible(
+      result.response,
+      owner,
+      accessToken,
+      providerContext.provider.chatGptCredentialKeyId
+    );
   }
   if (providerContext.provider.type === CLAUDE_BILLING_PROVIDER_ID) {
     await recordClaudeBillingRefusalResponse(result.response, providerContext.provider);
@@ -319,13 +341,18 @@ async function syncChatGptUsageLimit(
 async function recordChatGptNotEligible(
   response: Response,
   owner: OpenAiChatGptOwner | undefined,
-  accessToken: string | undefined
+  accessToken: string | undefined,
+  credentialKeyId: string | undefined
 ): Promise<void> {
   if (!owner || !accessToken || response.status !== 403) return;
 
   try {
     if (!isChatGptUserNotEligible(response.status, await response.clone().json())) return;
-    await markOpenAiChatGptNotEligible(owner, accessToken, OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE);
+    await markOpenAiChatGptNotEligible(owner, {
+      accessToken,
+      credentialKeyId: credentialKeyId ?? null,
+      message: OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
+    });
   } catch {
     // Best-effort: the caller still receives the upstream response.
   }

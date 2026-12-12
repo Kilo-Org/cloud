@@ -228,7 +228,7 @@ export type ServiceEvent =
       commitMessageTruncated?: boolean | undefined;
       timestamp?: string | undefined;
     }
-  | { type: 'cloud.status'; cloudStatus: CloudStatus }
+  | { type: 'cloud.status'; cloudStatus: CloudStatus | null }
   | { type: 'bootstrap.complete' }
   | {
       type: 'connected';
@@ -246,6 +246,7 @@ export type ServiceEvent =
     }
   | { type: 'worktree.changes.ready'; cloudSessionId: string; revision: number }
   | { type: 'workspace.artifacts.changed'; cloudSessionId: string; revision: number }
+  | { type: 'workspace.preparation.settled'; cloudSessionId: string }
   | {
       type: 'cloud.message.queued';
       messageId: string;
@@ -782,6 +783,10 @@ export function normalize(raw: CloudAgentEvent): NormalizedEvent | null {
     };
   }
 
+  if (raw.streamEventType === 'cloud.workspace.preparation.settled') {
+    return { type: 'workspace.preparation.settled', cloudSessionId: raw.sessionId };
+  }
+
   let eventType = raw.streamEventType;
   let data: unknown = raw.data;
 
@@ -790,6 +795,9 @@ export function normalize(raw: CloudAgentEvent): NormalizedEvent | null {
     eventType = kilo.data.type;
     data = kilo.data.properties;
   }
+
+  // Cloud delivery is governed by cloud.message.*, not Kilo's execution queue.
+  if (eventType === 'session.queue.changed') return null;
 
   const event = normalizeInnerEvent(eventType, data);
   if (raw.streamEventType === 'connected' && event?.type === 'connected') {

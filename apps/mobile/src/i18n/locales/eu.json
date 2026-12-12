@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Ongi etorri",
-    "retrySignIn": "Saiatu berriro saioa hasten",
     "logo": "Kiloren logoa",
-    "continuingSignIn": "Saioa hasteko prozesuak aurrera jarraitzen du.",
-    "signInCode": "Saioa hasteko zure kodea:",
-    "signInCodeAccessibility": "Saioa hasteko kodea: {{code}}",
     "openSignInPageInBrowser": "Ireki saioa hasteko orria nabigatzailean",
-    "copySignInLink": "Kopiatu saioa hasteko esteka",
-    "cancelSignIn": "Utzi saio-hasiera bertan behera",
-    "startingSignIn": "Saioa hasten…",
     "organizationUsesSso": "Zure erakundeak saio-hasiera bakarra erabiltzen du.",
     "continueWithSso": "Jarraitu SSOrekin",
     "useDifferentEmail": "Erabili beste helbide elektroniko bat",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "Saioa hasteko zure kodea iraungi da. Saiatu berriro.",
     "accessDenied": "Sarbidea ukatu da.",
     "codeSent": "Kodea bidalita",
-    "accountCreated": "Kontua sortu da. Ongi etorri Kilora.",
     "pleaseEnterEmail": "Sartu zure helbide elektronikoa.",
     "signInCodeField": "Saioa hasteko kodea",
     "or": "edo"
@@ -460,9 +452,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Hasi saioa ChatGPT-rekin)",
         "xiaomi": "Xiaomi (erabileraren araberako fakturazioa)",
-        "zai": "Z.ai (erabileraren araberako fakturazioa)",
-        "bedrockByok": "Amazon Bedrock (zuzenean)",
-        "vertexByok": "Google Vertex AI (zuzenean)"
+        "zai": "Z.ai (erabileraren araberako fakturazioa)"
       },
       "modelMappings": "Eredu-esleipenak",
       "modelMappingsDescription": "Bideratu atebideko eredu bat inplementazio-izen pertsonalizatu batera.",
@@ -2018,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instalatu Kiloren GitHub aplikazioa Dependabot-en abisuak automatikoki sinkronizatzeko eta zure biltegietako segurtasun-aurkikuntzak kudeatzeko.",
-      "connectOwnerOnly": "Eskatu erakundeko jabe bati edo administratzaile bati {{platform}} konekta dezan.",
       "connectTitle": "Konektatu GitHub hasteko",
       "couldNotLoad": "Ezin izan da segurtasun-agentea kargatu.",
       "installApp": "Instalatu GitHub aplikazioa",
@@ -3690,7 +3679,8 @@
       "alreadyMember": "Pertsona hau dagoeneko erakunde honetako kidea da.",
       "seatsFull": "Eserleku guztiak erabiltzen ari dira ({{used}}/{{total}}). Eskatu erakundearen jabe bati eserlekuak gehitzeko kide gehiago gonbidatu aurretik.",
       "seatsFullCanInviteBilling": "Eserleku guztiak erabiltzen ari dira ({{used}}/{{total}}). Fakturazio-kudeatzaileak gonbida ditzakezu oraindik, ez baitute eserlekurik hartzen.",
-      "noSeatsAvailable": "Eserleku guztiak erabiltzen ari dira. Eskatu erakundearen jabe bati eserlekuak gehitzeko kide gehiago gonbidatu aurretik."
+      "noSeatsAvailable": "Eserleku guztiak erabiltzen ari dira. Eskatu erakundearen jabe bati eserlekuak gehitzeko kide gehiago gonbidatu aurretik.",
+      "oneTimeLinkNote": "Partekatu edo kopiatu gonbidapen-esteka hau itxi aurretik."
     },
     "invoices": {
       "downloadA11y": "Deskargatu {{number}} faktura, {{amount}}, {{date}}, {{status}}",
@@ -3885,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Helbide elektroniko honekin badago kontu bat saioa hasteko beste metodo batekin. Probatu beste metodo bat edo erabili '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Kontuaren migrazioa amaitzeko, berretsi kontuko helbide elektronikoa posta elektronikoz edo arakatzailean saioa hasita.",
     "ssoError": "Zure erakundeak SSO eskatzen du. Erabili '$t(login.moreSignInOptions)'.",
     "blocked": "Kontu hau blokeatu da. Jarri harremanetan laguntza-taldearekin.",
     "signupRateLimited": "Saiakera gehiegi. Saiatu berriro geroago.",
@@ -3902,13 +3893,11 @@
     "admissionRequired": "Zure gailua ezin da egiaztatu. Erabili '$t(login.moreSignInOptions)' beste gailu batean edo webgunearen bidez saioa hasteko.",
     "default": "Zerbait gaizki joan da. Saiatu berriro.",
     "retryableAdmission": "Ezin izan da gailu hau egiaztatu. Saiatu berriro.",
-    "startSignInFailed": "Ezin izan da saioa hasteko prozesua abiarazi. Saiatu berriro.",
     "couldNotOpenBrowser": "Ezin izan da nabigatzailea ireki. Saiatu berriro.",
     "signInTimedOut": "Saioa hasteko denbora agortu da. Saiatu berriro.",
-    "networkError": "Sare-errorea. Saiatu berriro.",
-    "accessDeniedByUser": "Erabiltzaileak sarbidea ukatu du.",
-    "codeExpired": "Kodea iraungi da.",
-    "tooManySignInAttempts": "Saioa hasteko saiakera gehiegi egin dira. Itxaron eta saiatu berriro."
+    "tooManySignInAttempts": "Saioa hasteko saiakera gehiegi egin dira. Itxaron eta saiatu berriro.",
+    "emailLinkSent": "Saioa hasteko esteka bat bidali diogu zure helbide elektronikora. Ireki ezazu saioa hasteko, edo erabili '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Saioa hasteko kodeak aldi baterako ez daude erabilgarri helbide elektroniko honetarako. Erabili sarrera-ontzian duzun saioa hasteko esteka edo '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {
@@ -4985,9 +4974,9 @@
     "topModels": "Eredu erabilienak",
     "topFeatures": "Funtzio erabilienak",
     "emptyTitle": "Ez dago erabilerarik aldi honetan",
-    "unavailableTitle": "Erabilera ez dago erabilgarri",
-    "unavailableDescription": "Erabilera ez dago konfiguratuta lan-eremu honetan. Hemen erabilera ikusi beharko zenukeela uste baduzu, jarri harremanetan laguntza-zerbitzuarekin.",
     "orgSelfNotice": "Erakunde honetan zure erabilera ikusten ari zara.",
+    "historyPartialNotice": "{{date}} baino lehenagoko erabilera ez dago erabilgarri oraindik, beraz total hauek osatu gabe egon daitezke.",
+    "historyNotBuiltNotice": "Erabileraren historia ez dago erabilgarri oraindik.",
     "viewDetails": "Ikusi erabileraren xehetasunak",
     "orgSelfEntryTitle": "Zure erabilera"
   },
@@ -5173,90 +5162,23 @@
     "statusFailed": "Ezin izan da gorde.",
     "inputTitle": "Sarrerako babes-mugak",
     "inputDescription": "Sarrera guztiak Enkrypt AI-rekin eskaneatzen ditu, tresnen emaitzak barne. Enkrypt erabilgarri ez dagoenean, eskaerak eskaneatu gabe bidaltzen dira, baztertu beharrean.",
-    "outputTitle": "Irteerako babes-mugak",
-    "outputDescription": "Erantzunak Enkrypt AI-rekin eskaneatzen ditu kideek jaso aurretik. Desaktibatuta dago zuk aktibatu arte.",
-    "outputUnavailable": "Kilok ez du erakunde honetarako irteera eskaneatzea gaitu, beraz erantzunak ez dira egiaztatzen eta hemen ez dago ezer ezartzeko. Horren eskaera egiteko, jarri harremanetan {{supportEmail}}-rekin.",
     "detectorsHint": "Blokeatu aukerak markatutako eskaera baztertzen du. Erregistratu soilik aukerak erregistratu egiten du, eskaera atzeratu gabe.",
-    "detectorsHintOutput": "Blokeatu aukerarekin, markatutako erantzunak huts egiten du. Erregistratu soilik aukerak erregistratu egiten du, erantzuna atzeratu gabe.",
+    "blockingDelayNotice": "Enkrypt-ek abiadura- eta edukiera-mugak dituenez, blokeatzeko eskaneatzeek eskaera handiak edo jarduera handiko uneetan bidalitakoak atzera ditzakete.",
     "choiceLog": "Erregistratu soilik",
     "applyTo": "Aplikatu hauei",
     "applyToAllMembers": "Kide guztiak",
-    "applyKiloDefault": "Aplikatu Kiloren balio lehenetsiak",
-    "applyKiloDefaultEnglishNote": "Kiloren politika lehenetsiaren testua ingelesez dago, Kilo Gateway-k idatzita dagoen bezala aplikatzen duelako.",
-    "applyKiloDefaultReplaceMessage": "Kiloren politika lehenetsia ingelesez dago idatzita eta Politika-urraketa atalean ezarri duzuna ordezkatzen du. Politikaren testu-eremuan idatzi duzun testua ezin da berreskuratu.",
     "invalidSavedTitle": "Ezin dira irakurri gordetako sarrera-detektatzaileen ezarpenak",
-    "invalidSavedBody": "Eskaerak blokeatuta daude sarrera-detektatzaileak berriro gorde arte. Beheko detektatzaileak Kiloren balio lehenetsietatik abiatzen dira.",
-    "invalidSavedOutputTitle": "Ezin dira irakurri gordetako irteera-detektatzaileen ezarpenak",
-    "invalidSavedOutputBody": "Erantzunak atxikita daude irteera-detektatzaileak berriro gorde arte. Aukeratu irteera-detektatzaileak behean.",
-    "blockingOutputNote": "Irteera-detektatzaile blokeatzaile batek erantzuna atxikitzen du Enkrypt-ek osorik egiaztatu arte. Erabili Erregistratu soilik atzerapena saihesteko.",
+    "invalidSavedBody": "Eskaerak blokeatuta daude sarrera-detektatzaileak berriro gorde arte.",
     "inputDetectorRequired": "Aktibatu gutxienez sarrera-detektatzaile bat.",
-    "outputDetectorRequired": "Aktibatu gutxienez irteera-detektatzaile bat.",
-    "rulesTooMany": "Gehienez {{max}} arau gehi ditzakezu.",
-    "ruleIdRequired": "Idatzi arau-IDa.",
-    "ruleIdInvalid": "Arau-IDak letrak, zenbakiak, puntuak, marratxoak eta azpimarrak soilik izan ditzake.",
-    "ruleTextRequired": "Deskribatu arauak zer debekatzen edo eskatzen duen.",
-    "keywordTooLong": "Gako-hitz bakoitzak gehienez {{max}} karaktere izan ditzake.",
-    "topicTooLong": "Gai bakoitzak gehienez {{max}} karaktere izan ditzake.",
-    "keywordsTooMany": "Gehienez {{max}} gako-hitz gehi ditzakezu.",
-    "topicsTooMany": "Gehienez {{max}} gai gehi ditzakezu.",
     "piiEntityRequired": "Hautatu gutxienez detektatu beharreko datu-mota bat.",
-    "keywordRequired": "Gehitu gutxienez gako-hitz bat.",
-    "topicRequired": "Gehitu gutxienez gai bat.",
-    "policyTextRequired": "Sartu politikaren testua.",
-    "ruleRequired": "Gehitu gutxienez arau bat.",
-    "ruleIdDuplicate": "Arau bakoitzak bere arau-IDa behar du.",
     "piiEntities": "Detektatu beharreko datuak",
-    "keywordsLabel": "Gako-hitzak",
-    "keywordsHint": "Gako-hitz bat lerro bakoitzeko.",
-    "topicsHint": "Gai bat lerro bakoitzeko.",
-    "policyFormat": "Politikaren formatua",
-    "policyFormatRules": "Arau egituratuak",
-    "policyFormatRulesDescription": "Arau bat eskakizun bakoitzeko, kategoria eta larritasunarekin. Gomendatua.",
-    "policyFormatText": "Politikaren testua",
-    "policyFormatTextDescription": "Itsatsi lehendik dagoen politika bat testu arrunt gisa.",
-    "rulesEmpty": "Ez dago araurik oraindik. Arau bakoitzak sarrerek eduki edo eskatu behar ez duten gauza bat deskribatzen du.",
-    "addRule": "Gehitu araua",
-    "ruleNumber": "{{number}}. araua",
-    "ruleRemove": "Kendu {{number}}. araua",
-    "ruleIdLabel": "Arau-IDa",
-    "ruleNameLabel": "Izena (aukerakoa)",
-    "ruleTextLabel": "Araua",
-    "ruleRiskCategory": "Arrisku-kategoria",
-    "ruleApplicability": "Esparrua",
-    "ruleFrameworks": "Markoak",
     "detector": {
       "promptInjection": {
         "label": "Prompt-injekzioa",
         "description": "Argibideak gainidazteko edo ereduaren mugak saihesteko (jailbreak) saiakerak detektatzen ditu."
       },
-      "policyViolation": {
-        "label": "Politika-urraketa",
-        "description": "Erakundearen politika (testu edo arau gisa idatzia) urratzen duten sarrerak markatzen ditu.",
-        "descriptionOutput": "Erakundearen politika (testu edo arau gisa idatzia) urratzen duten erantzunak markatzen ditu."
-      },
       "pii": {
-        "label": "Datu pertsonalak eta sekretuak",
-        "description": "Datu pertsonalak, kredentzialak, IP helbideak eta URLak detektatzen ditu."
-      },
-      "keywords": {
-        "label": "Debekatutako gako-hitzak",
-        "descriptionOutput": "Zerrendatutako gako-hitzen bat duten erantzunak detektatzen ditu."
-      },
-      "topics": {
-        "label": "Gaiak",
-        "descriptionOutput": "Zerrendatutako gaien bati buruzko erantzunak markatzen ditu."
-      },
-      "toxicity": {
-        "label": "Toxikotasuna",
-        "description": "Hizkera toxikoa, iraingarria, mehatxatzailea edo gorrotozkoa detektatzen du."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Eduki sexuala edo lanerako egokia ez den bestelako edukia detektatzen du."
-      },
-      "bias": {
-        "label": "Alborapena",
-        "description": "Hizkera alboratua edo diskriminatzailea detektatzen du."
+        "label": "Datu pertsonalak eta sekretuak"
       }
     },
     "pii": {
@@ -5267,39 +5189,7 @@
       "secrets": {
         "label": "Sekretuak",
         "description": "API gakoak, tokenak, pasahitzak."
-      },
-      "ipAddress": {
-        "label": "IP helbideak",
-        "description": "IPv4 eta IPv6 helbideak."
-      },
-      "url": {
-        "label": "URLak",
-        "description": "Web-helbideak."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Segurtasuna eta iruzurra",
-      "safetyHarm": "Kalteak eta arriskuak",
-      "privacyDataProtection": "Pribatutasuna eta datuen babesa",
-      "brandReputationTrust": "Marka eta ospea",
-      "biasFairnessEthical": "Alborapena eta ekitatea",
-      "legalIpLiability": "Lege-erantzukizuna eta jabetza intelektuala",
-      "productMisuse": "Produktuaren erabilera okerra",
-      "performanceQuality": "Errendimendua eta kalitatea"
-    },
-    "applicability": {
-      "user": "Erabiltzailearen sarrera",
-      "userAssistant": "Erabiltzailearen sarrera eta erantzunak"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EBko AA Legea",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

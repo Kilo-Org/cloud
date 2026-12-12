@@ -7,6 +7,7 @@ import {
   type RecordStartInput,
   type RecordStopInput,
 } from '@kilocode/container-usage';
+import type { BundleBinding } from '@kilocode/secrets-client';
 
 vi.mock('cloudflare:workers', () => ({
   WorkerEntrypoint: class WorkerEntrypoint {
@@ -30,7 +31,7 @@ vi.mock('./postgres', () => ({
 
 import { applyHeartbeat, applyStart, applyStop, resolveBillingMode } from './postgres';
 import { ContainerUsageMeter } from './meter';
-import { billingModeFor } from './billing-config';
+import { billingModeFor, type BillingConfigEnv } from './billing-config';
 
 const context = {
   service: 'cloud-agent-next',
@@ -40,8 +41,43 @@ const context = {
   actor: { type: 'user' as const, id: 'user-1' },
 };
 
-function createMeter(env = {} as Cloudflare.Env) {
-  return new ContainerUsageMeter({} as ExecutionContext, env);
+function createMeter(env: BillingConfigEnv = {}) {
+  return new ContainerUsageMeter(
+    { passThroughOnException() {}, props: {}, waitUntil() {} } as unknown as ExecutionContext,
+    {
+      WORKER_ENV: 'development',
+      ...env,
+    } as unknown as Cloudflare.Env
+  );
+}
+
+function billingFixture(sts: BundleBinding) {
+  return createMeter({
+    WORKER_ENV: 'production',
+    STS: sts,
+    CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
+    CONTAINER_BILLING_USER_IDS: '',
+    CONTAINER_BILLING_ORG_IDS: '',
+    CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: 'other-user',
+    CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: 'paid-org',
+    CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
+  });
+}
+
+function allowlistBundle(
+  value: string | undefined
+): Awaited<ReturnType<BundleBinding['getBundle']>> {
+  return {
+    status: 'ok',
+    workload: 'container-usage-meter',
+    environment: 'production',
+    etag: '"container-meter-fixture"',
+    stale: false,
+    fetchedAt: new Date().toISOString(),
+    secrets:
+      value === undefined ? {} : { CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: { value, version: 1 } },
+    missing: value === undefined ? ['CONTAINER_BILLING_CLOUD_AGENT_USER_IDS'] : [],
+  };
 }
 
 function validStart(): RecordStartInput {
@@ -121,14 +157,7 @@ describe('ContainerUsageMeter', () => {
     { subject: { type: 'org', id: 'paid-user' }, expected: 'shadow' },
     { subject: { type: 'user', id: 'other-user' }, expected: 'shadow' },
   ] as const)('reads the current billing policy for $subject', async ({ subject, expected }) => {
-    const meter = createMeter({
-      CONTAINER_BILLING_SERVICES: 'cloud-agent-next',
-      CONTAINER_BILLING_USER_IDS: '',
-      CONTAINER_BILLING_ORG_IDS: '',
-      CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: 'paid-user',
-      CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: 'paid-org',
-      CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-    } as unknown as Cloudflare.Env);
+    const meter = billingFixture({ getBundle: async () => allowlistBundle('paid-user') });
     vi.mocked(resolveBillingMode).mockImplementationOnce(async (_db, config, service, subject) =>
       billingModeFor(config, service, subject)
     );
@@ -140,6 +169,39 @@ describe('ContainerUsageMeter', () => {
     expect(applyHeartbeat).not.toHaveBeenCalled();
     expect(applyStop).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['missing', async () => allowlistBundle(undefined)],
+    [
+      'unavailable',
+      async () => ({
+        status: 'unavailable',
+        reason: 'manager_unreachable_no_copy',
+        retryAfterSeconds: 30,
+      }),
+    ],
+  ] satisfies readonly [string, BundleBinding['getBundle']][])(
+    'fails all billing RPCs without writing usage if the allowlist is %s',
+    async (reason, getBundle) => {
+      const meter = billingFixture({ getBundle });
+      const results = await Promise.allSettled([
+        meter.getBillingMode({ service: 'cloud-agent-next-sandbox', subject: context.subject }),
+        meter.recordStart(validStart()),
+        meter.recordHeartbeat(validHeartbeat()),
+        meter.recordStop(validStop()),
+      ]);
+      expect(results).toEqual(
+        Array.from({ length: 4 }, () => ({
+          status: 'rejected',
+          reason: expect.objectContaining({ name: 'SecretUnavailableError', reason }),
+        }))
+      );
+      expect(resolveBillingMode).not.toHaveBeenCalled();
+      expect(applyStart).not.toHaveBeenCalled();
+      expect(applyHeartbeat).not.toHaveBeenCalled();
+      expect(applyStop).not.toHaveBeenCalled();
+    }
+  );
 
   it('writes an admitted start directly to PostgreSQL', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);

@@ -1,4 +1,5 @@
 import type {
+  GatewayGenerateContentRequest,
   GatewayMessagesRequest,
   GatewayRequest,
   GatewayResponsesRequest,
@@ -19,10 +20,17 @@ function normalizeToolCallId(toolCallId: string) {
 }
 
 export function dropToolStrictProperties(requestToMutate: OpenRouterChatCompletionRequest) {
+  let changedToolCount = 0;
   for (const tool of requestToMutate.tools ?? []) {
-    if (tool.type === 'function') {
+    if (tool.type === 'function' && Object.hasOwn(tool.function, 'strict')) {
       delete tool.function.strict;
+      changedToolCount++;
     }
+  }
+  if (changedToolCount > 0) {
+    console.warn('[dropToolStrictProperties] removed function tool strict properties', {
+      changedToolCount,
+    });
   }
 }
 
@@ -41,8 +49,10 @@ export function normalizeToolCallIds(
     normalizeChatCompletionsToolCallIds(requestToMutate.body, normalize);
   } else if (requestToMutate.kind === 'responses') {
     normalizeResponsesToolCallIds(requestToMutate.body, normalize);
-  } else {
+  } else if (requestToMutate.kind === 'messages') {
     normalizeMessagesToolCallIds(requestToMutate.body, normalize);
+  } else {
+    normalizeGenerateContentToolCallIds(requestToMutate.body, normalize);
   }
 
   // One line per request, not per id: histories are resent every turn.
@@ -128,22 +138,17 @@ function groupByAssistantMessage(messages: OpenAI.ChatCompletionMessageParam[]) 
   return groups;
 }
 
-function deduplicateToolUses(assistantMessage: OpenAI.ChatCompletionAssistantMessageParam) {
-  if (!assistantMessage.tool_calls) {
-    return;
-  }
+function deduplicateToolUses(assistantMessage: OpenAI.ChatCompletionAssistantMessageParam): number {
+  const toolCalls = assistantMessage.tool_calls;
+  if (!toolCalls) return 0;
+
   const toolCallIds = new Set<string>();
-  assistantMessage.tool_calls = assistantMessage.tool_calls.filter(toolCall => {
-    if (toolCallIds.has(toolCall.id)) {
-      const toolName = toolCall.type === 'function' ? toolCall.function?.name : 'unknown';
-      console.warn(
-        `[repairChatCompletionsTools] removing duplicate use of tool ${toolName} with tool call id ${toolCall.id}`
-      );
-      return false;
-    }
+  assistantMessage.tool_calls = toolCalls.filter(toolCall => {
+    if (toolCallIds.has(toolCall.id)) return false;
     toolCallIds.add(toolCall.id);
     return true;
   });
+  return toolCalls.length - assistantMessage.tool_calls.length;
 }
 
 export function repairChatCompletionsTools(requestToMutate: OpenRouterChatCompletionRequest) {
@@ -177,11 +182,14 @@ export function repairChatCompletionsTools(requestToMutate: OpenRouterChatComple
     });
   }
 
+  let removedDuplicateToolUseCount = 0;
+  let insertedToolResultCount = 0;
+  let removedToolResultCount = 0;
   const groups = groupByAssistantMessage(requestToMutate.messages);
 
   for (const group of groups) {
     if (group.assistantMessage) {
-      deduplicateToolUses(group.assistantMessage);
+      removedDuplicateToolUseCount += deduplicateToolUses(group.assistantMessage);
     }
 
     const toolCallIdsToVerify = new Set<string>();
@@ -195,10 +203,6 @@ export function repairChatCompletionsTools(requestToMutate: OpenRouterChatComple
       ) {
         continue;
       }
-      const toolName = toolCall.type === 'function' ? toolCall.function?.name : 'unknown';
-      console.warn(
-        `[repairChatCompletionsTools] inserting missing result for tool ${toolName} with tool call id ${toolCall.id}`
-      );
       missingResults.push({
         role: 'tool',
         tool_call_id: toolCall.id,
@@ -206,13 +210,12 @@ export function repairChatCompletionsTools(requestToMutate: OpenRouterChatComple
       });
     }
     group.otherMessages.splice(0, 0, ...missingResults);
+    insertedToolResultCount += missingResults.length;
 
     // Delete duplicate and orphan tool results
     group.otherMessages = group.otherMessages.filter(message => {
       if (message.role === 'tool' && !toolCallIdsToVerify.delete(message.tool_call_id)) {
-        console.warn(
-          `[repairChatCompletionsTools] deleting duplicate/orphan tool result for tool call id ${message.tool_call_id}`
-        );
+        removedToolResultCount++;
         return false;
       }
       return true;
@@ -223,6 +226,14 @@ export function repairChatCompletionsTools(requestToMutate: OpenRouterChatComple
   requestToMutate.messages = groups.flatMap(g =>
     g.assistantMessage ? [g.assistantMessage, ...g.otherMessages] : g.otherMessages
   );
+
+  if (removedDuplicateToolUseCount || insertedToolResultCount || removedToolResultCount) {
+    console.warn('[repairChatCompletionsTools] repaired tool history', {
+      removedDuplicateToolUseCount,
+      insertedToolResultCount,
+      removedToolResultCount,
+    });
+  }
 }
 
 function containsNul(value: string): boolean {
@@ -239,24 +250,39 @@ const SANITIZED_TOOL_NAME = 'read';
  * legitimately return binary-ish content.
  */
 export function sanitizeBinaryToolResults(request: GatewayRequest): void {
+  let replacedTextCount: number;
   if (request.kind === 'chat_completions') {
-    sanitizeChatCompletionsToolResults(request.body);
+    replacedTextCount = sanitizeChatCompletionsToolResults(request.body);
   } else if (request.kind === 'responses') {
-    sanitizeResponsesToolResults(request.body);
+    replacedTextCount = sanitizeResponsesToolResults(request.body);
+  } else if (request.kind === 'messages') {
+    replacedTextCount = sanitizeMessagesToolResults(request.body);
   } else {
-    sanitizeMessagesToolResults(request.body);
+    replacedTextCount = sanitizeGenerateContentToolResults(request.body);
+  }
+
+  if (replacedTextCount > 0) {
+    console.warn('[sanitizeBinaryToolResults] replaced binary tool result text', {
+      requestKind: request.kind,
+      replacedTextCount,
+    });
   }
 }
 
-function sanitizeTextPart(part: unknown): void {
-  if (typeof part !== 'object' || part === null) return;
-  if (!('type' in part) || (part.type !== 'text' && part.type !== 'input_text')) return;
-  if (!('text' in part) || typeof part.text !== 'string') return;
-  if (!containsNul(part.text)) return;
-  part.text = BINARY_DATA_REPLACEMENT;
+function sanitizeTextParts(parts: readonly unknown[]): number {
+  let replacedTextCount = 0;
+  for (const part of parts) {
+    if (typeof part !== 'object' || part === null) continue;
+    if (!('type' in part) || (part.type !== 'text' && part.type !== 'input_text')) continue;
+    if (!('text' in part) || typeof part.text !== 'string') continue;
+    if (!containsNul(part.text)) continue;
+    part.text = BINARY_DATA_REPLACEMENT;
+    replacedTextCount++;
+  }
+  return replacedTextCount;
 }
 
-function sanitizeChatCompletionsToolResults(body: OpenRouterChatCompletionRequest): void {
+function sanitizeChatCompletionsToolResults(body: OpenRouterChatCompletionRequest): number {
   const toolNameById = new Map<string, string>();
   for (const msg of body.messages) {
     if (msg.role !== 'assistant') continue;
@@ -267,22 +293,24 @@ function sanitizeChatCompletionsToolResults(body: OpenRouterChatCompletionReques
     }
   }
 
+  let replacedTextCount = 0;
   for (const msg of body.messages) {
     if (msg.role !== 'tool') continue;
     if (toolNameById.get(msg.tool_call_id) !== SANITIZED_TOOL_NAME) continue;
     if (typeof msg.content === 'string') {
       if (containsNul(msg.content)) {
-        console.warn('[sanitizeBinaryToolResults] replacing chat_completions tool result');
         msg.content = BINARY_DATA_REPLACEMENT;
+        replacedTextCount++;
       }
     } else {
-      for (const part of msg.content) sanitizeTextPart(part);
+      replacedTextCount += sanitizeTextParts(msg.content);
     }
   }
+  return replacedTextCount;
 }
 
-function sanitizeResponsesToolResults(body: GatewayResponsesRequest): void {
-  if (!Array.isArray(body.input)) return;
+function sanitizeResponsesToolResults(body: GatewayResponsesRequest): number {
+  if (!Array.isArray(body.input)) return 0;
 
   const toolNameById = new Map<string, string>();
   for (const item of body.input) {
@@ -291,18 +319,20 @@ function sanitizeResponsesToolResults(body: GatewayResponsesRequest): void {
     }
   }
 
+  let replacedTextCount = 0;
   for (const item of body.input) {
     if (item.type !== 'function_call_output') continue;
     if (toolNameById.get(item.call_id) !== SANITIZED_TOOL_NAME) continue;
     if (typeof item.output === 'string') {
       if (containsNul(item.output)) {
-        console.warn('[sanitizeBinaryToolResults] replacing responses function_call_output');
         item.output = BINARY_DATA_REPLACEMENT;
+        replacedTextCount++;
       }
     } else if (Array.isArray(item.output)) {
-      for (const part of item.output) sanitizeTextPart(part);
+      replacedTextCount += sanitizeTextParts(item.output);
     }
   }
+  return replacedTextCount;
 }
 
 function groupMessagesByAssistant(messages: Anthropic.MessageParam[]) {
@@ -324,29 +354,31 @@ function groupMessagesByAssistant(messages: Anthropic.MessageParam[]) {
   return groups;
 }
 
-function deduplicateMessagesToolUses(message: Anthropic.AssistantMessageParam): void {
-  if (!Array.isArray(message.content)) return;
+function deduplicateMessagesToolUses(message: Anthropic.AssistantMessageParam): number {
+  const content = message.content;
+  if (!Array.isArray(content)) return 0;
 
   const toolUseIds = new Set<string>();
-  message.content = message.content.filter(block => {
+  message.content = content.filter(block => {
     if (block.type !== 'tool_use') return true;
-    if (toolUseIds.has(block.id)) {
-      console.warn(
-        `[repairMessagesTools] removing duplicate use of tool ${block.name} with tool call id ${block.id}`
-      );
-      return false;
-    }
+    if (toolUseIds.has(block.id)) return false;
     toolUseIds.add(block.id);
     return true;
   });
+  return content.length - message.content.length;
 }
 
 export function repairMessagesTools(body: GatewayMessagesRequest): void {
+  let removedDuplicateToolUseCount = 0;
+  let insertedToolResultCount = 0;
+  let removedToolResultCount = 0;
+  let relocatedToolResultCount = 0;
+  let removedEmptyUserMessageCount = 0;
   const groups = groupMessagesByAssistant(body.messages);
 
   for (const group of groups) {
     if (group.assistantMessage) {
-      deduplicateMessagesToolUses(group.assistantMessage);
+      removedDuplicateToolUseCount += deduplicateMessagesToolUses(group.assistantMessage);
     }
 
     const toolUses =
@@ -356,19 +388,26 @@ export function repairMessagesTools(body: GatewayMessagesRequest): void {
     const expectedToolUseIds = new Set(toolUses.map(block => block.id));
     const matchedToolUseIds = new Set<string>();
     const existingResults = new Array<Anthropic.ToolResultBlockParam>();
+    const firstUserMessage = group.otherMessages[0];
 
     for (const message of group.otherMessages) {
       if (!Array.isArray(message.content)) continue;
+      let sawNonResultBlock = false;
       message.content = message.content.filter(block => {
-        if (block.type !== 'tool_result') return true;
+        if (block.type !== 'tool_result') {
+          sawNonResultBlock = true;
+          return true;
+        }
         if (
           !expectedToolUseIds.has(block.tool_use_id) ||
           matchedToolUseIds.has(block.tool_use_id)
         ) {
-          console.warn(
-            `[repairMessagesTools] deleting duplicate/orphan tool result for tool call id ${block.tool_use_id}`
-          );
+          removedToolResultCount++;
           return false;
+        }
+        // Matched results already at the start of the first user message stay in place.
+        if (message !== firstUserMessage || sawNonResultBlock) {
+          relocatedToolResultCount++;
         }
         matchedToolUseIds.add(block.tool_use_id);
         existingResults.push(block);
@@ -379,19 +418,16 @@ export function repairMessagesTools(body: GatewayMessagesRequest): void {
     const missingResults = new Array<Anthropic.ToolResultBlockParam>();
     for (const toolUse of toolUses) {
       if (matchedToolUseIds.has(toolUse.id)) continue;
-      console.warn(
-        `[repairMessagesTools] inserting missing result for tool ${toolUse.name} with tool call id ${toolUse.id}`
-      );
       missingResults.push({
         type: 'tool_result',
         tool_use_id: toolUse.id,
         content: 'Tool execution was interrupted before completion.',
       });
     }
+    insertedToolResultCount += missingResults.length;
 
     const results = [...missingResults, ...existingResults];
     if (results.length > 0) {
-      const firstUserMessage = group.otherMessages[0];
       if (firstUserMessage) {
         firstUserMessage.content = Array.isArray(firstUserMessage.content)
           ? [...results, ...firstUserMessage.content]
@@ -401,17 +437,32 @@ export function repairMessagesTools(body: GatewayMessagesRequest): void {
       }
     }
 
+    const userMessageCount = group.otherMessages.length;
     group.otherMessages = group.otherMessages.filter(
       message => !Array.isArray(message.content) || message.content.length > 0
     );
+    removedEmptyUserMessageCount += userMessageCount - group.otherMessages.length;
   }
 
   body.messages = groups.flatMap(group =>
     group.assistantMessage ? [group.assistantMessage, ...group.otherMessages] : group.otherMessages
   );
+
+  const correctedCallsOrResults =
+    removedDuplicateToolUseCount || insertedToolResultCount || removedToolResultCount;
+  if (correctedCallsOrResults || relocatedToolResultCount || removedEmptyUserMessageCount) {
+    const log = correctedCallsOrResults ? console.warn : console.debug;
+    log('[repairMessagesTools] repaired tool history', {
+      removedDuplicateToolUseCount,
+      insertedToolResultCount,
+      removedToolResultCount,
+      relocatedToolResultCount,
+      removedEmptyUserMessageCount,
+    });
+  }
 }
 
-function sanitizeMessagesToolResults(body: GatewayMessagesRequest): void {
+function sanitizeMessagesToolResults(body: GatewayMessagesRequest): number {
   const toolNameById = new Map<string, string>();
   for (const msg of body.messages) {
     if (msg.role !== 'assistant' || !Array.isArray(msg.content)) continue;
@@ -422,6 +473,7 @@ function sanitizeMessagesToolResults(body: GatewayMessagesRequest): void {
     }
   }
 
+  let replacedTextCount = 0;
   for (const msg of body.messages) {
     if (msg.role !== 'user' || !Array.isArray(msg.content)) continue;
     for (const block of msg.content) {
@@ -429,12 +481,63 @@ function sanitizeMessagesToolResults(body: GatewayMessagesRequest): void {
       if (toolNameById.get(block.tool_use_id) !== SANITIZED_TOOL_NAME) continue;
       if (typeof block.content === 'string') {
         if (containsNul(block.content)) {
-          console.warn('[sanitizeBinaryToolResults] replacing Anthropic tool_result');
           block.content = BINARY_DATA_REPLACEMENT;
+          replacedTextCount++;
         }
       } else if (Array.isArray(block.content)) {
-        for (const part of block.content) sanitizeTextPart(part);
+        replacedTextCount += sanitizeTextParts(block.content);
       }
     }
   }
+  return replacedTextCount;
+}
+
+function normalizeGenerateContentToolCallIds(
+  body: GatewayGenerateContentRequest,
+  normalize: (toolCallId: string) => string
+): void {
+  for (const content of body.contents ?? []) {
+    for (const part of content.parts ?? []) {
+      if (typeof part.functionCall?.id === 'string') {
+        part.functionCall.id = normalize(part.functionCall.id);
+      }
+      if (typeof part.functionResponse?.id === 'string') {
+        part.functionResponse.id = normalize(part.functionResponse.id);
+      }
+    }
+  }
+}
+
+/** Replaces every string containing NUL in a tool result object, at any depth up to a bound. */
+function sanitizeBinaryStrings(value: Record<string, unknown> | unknown[], depth: number): number {
+  if (depth > 32) return 0;
+  let replacedTextCount = 0;
+  const entries: [string | number, unknown][] = Array.isArray(value)
+    ? value.map((item, index) => [index, item])
+    : Object.entries(value);
+  for (const [key, item] of entries) {
+    if (typeof item === 'string') {
+      if (!containsNul(item)) continue;
+      if (Reflect.set(value, key, BINARY_DATA_REPLACEMENT)) replacedTextCount++;
+    } else if (typeof item === 'object' && item !== null) {
+      replacedTextCount += sanitizeBinaryStrings(item as Record<string, unknown>, depth + 1);
+    }
+  }
+  return replacedTextCount;
+}
+
+/**
+ * A Gemini function response names its function itself, and carries the result as an arbitrary
+ * object, so every string in it that contains NUL is replaced. Its `parts` carry only media.
+ */
+function sanitizeGenerateContentToolResults(body: GatewayGenerateContentRequest): number {
+  let replacedTextCount = 0;
+  for (const content of body.contents ?? []) {
+    for (const part of content.parts ?? []) {
+      const functionResponse = part.functionResponse;
+      if (functionResponse?.name !== SANITIZED_TOOL_NAME || !functionResponse.response) continue;
+      replacedTextCount += sanitizeBinaryStrings(functionResponse.response, 0);
+    }
+  }
+  return replacedTextCount;
 }

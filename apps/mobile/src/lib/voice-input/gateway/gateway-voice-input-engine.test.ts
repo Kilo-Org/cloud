@@ -22,7 +22,10 @@ vi.mock('expo-file-system', () => ({
   },
 }));
 
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
+}));
 
 const audioMock = vi.hoisted(() => ({
   getRecordingPermissionsAsync: vi.fn(),

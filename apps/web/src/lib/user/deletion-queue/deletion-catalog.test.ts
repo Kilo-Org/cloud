@@ -7,6 +7,7 @@ import {
   USER_DELETION_CATALOG_V1,
   USER_DELETION_CATALOG_V2,
   USER_DELETION_CATALOG_V3,
+  USER_DELETION_CATALOG_V4,
   validateMaterializedStepKeys,
 } from '@/lib/user/deletion-queue/deletion-catalog';
 import {
@@ -42,10 +43,8 @@ describe('deletion catalog v1', () => {
 });
 
 describe('deletion catalog v2', () => {
-  it('remains the default catalog for ordinary requests', () => {
-    expect(USER_DELETION_CATALOG_VERSION).toBe(2);
-    expect(teardownStepKeys()).toEqual(teardownStepKeys(2));
-    expect(preReplyStepKeys()).toEqual(preReplyStepKeys(2));
+  it('stays available for in-flight v2 requests', () => {
+    expect(catalogForVersion(2)).toBe(USER_DELETION_CATALOG_V2);
   });
 
   it('includes the completion email between Pylon finalize and contact cleanup', () => {
@@ -107,7 +106,7 @@ describe('deletion catalog v2', () => {
   });
 
   it('rejects an unknown catalog version', () => {
-    expect(() => catalogForVersion(4)).toThrow(/Unsupported/);
+    expect(() => catalogForVersion(5)).toThrow(/Unsupported/);
   });
 
   it('rejects duplicate and unknown materialized task keys', () => {
@@ -168,8 +167,42 @@ describe('deletion catalog v3', () => {
   });
 });
 
+describe('deletion catalog v4', () => {
+  it('is the default catalog for ordinary requests', () => {
+    expect(USER_DELETION_CATALOG_VERSION).toBe(4);
+    expect(catalogForVersion(USER_DELETION_CATALOG_VERSION)).toBe(USER_DELETION_CATALOG_V4);
+    expect(teardownStepKeys()).toEqual(teardownStepKeys(4));
+    expect(preReplyStepKeys()).toEqual(preReplyStepKeys(4));
+    expect(USER_DELETION_CATALOG_V4).toHaveLength(13);
+    expect(teardownStepKeys(4)).toHaveLength(8);
+  });
+
+  it('adds Iterable as a manually verifiable teardown step', () => {
+    expect(catalogEntryFor(4, UserDeletionStepKey.Iterable)).toMatchObject({
+      stepKey: UserDeletionStepKey.Iterable,
+      phase: 'teardown',
+      dependsOn: [],
+      allowsManualVerification: true,
+    });
+  });
+
+  it('keeps the v2 steps and gates anonymize, reply, and completion email on Iterable', () => {
+    const withoutIterable = catalogForVersion(4)
+      .map(entry => entry.stepKey)
+      .filter(stepKey => stepKey !== UserDeletionStepKey.Iterable);
+    expect(withoutIterable).toEqual(catalogForVersion(2).map(entry => entry.stepKey));
+    for (const stepKey of [
+      UserDeletionStepKey.Anonymize,
+      UserDeletionStepKey.PylonReply,
+      UserDeletionStepKey.CompletionEmail,
+    ]) {
+      expect(catalogEntryFor(4, stepKey).dependsOn).toContain(UserDeletionStepKey.Iterable);
+    }
+  });
+});
+
 describe('materialized deletion catalog validation', () => {
-  it.each([1, 2, 3])('accepts complete catalog version %i requests', version => {
+  it.each([1, 2, 3, 4])('accepts complete catalog version %i requests', version => {
     const stepKeys = catalogForVersion(version).map(entry => entry.stepKey);
 
     expect(() => validateMaterializedStepKeys(version, stepKeys)).not.toThrow();
@@ -263,6 +296,7 @@ describe('materialized deletion catalog validation', () => {
   it.each([
     UserDeletionStepKey.Customerio,
     UserDeletionStepKey.Substack,
+    UserDeletionStepKey.Iterable,
     UserDeletionStepKey.PylonReply,
     UserDeletionStepKey.PylonFinalize,
     UserDeletionStepKey.CompletionEmail,

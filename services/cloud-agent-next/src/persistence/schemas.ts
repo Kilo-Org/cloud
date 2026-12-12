@@ -28,16 +28,36 @@ import {
   mcpRemoteUrlSchema,
   mcpServersRecordSchema,
 } from '../shared/prepare-session-limits.js';
+import {
+  MODEL_ID_FORMAT_DESCRIPTION,
+  MODEL_ID_MAX_LENGTH,
+  MODEL_ID_PATTERN,
+} from '@kilocode/worker-utils/cloud-agent-next-client';
+import {
+  SECURITY_CALLBACK_BINDING_TARGET,
+  SecurityCallbackAttemptSchema,
+} from '@kilocode/worker-utils/security-callback-binding';
 
 /**
  * Schema for callback target configuration.
  * Defined here to avoid circular dependency with router/schemas.ts.
  */
-export const CallbackTargetSchema = z.object({
-  url: z.string().url(),
-  headers: z.record(z.string(), z.string()).optional(),
-  launchingSessionId: z.string().optional(),
-});
+export const CallbackTargetSchema = z
+  .object({
+    url: z.string().url(),
+    headers: z.record(z.string(), z.string()).optional(),
+    launchingSessionId: z.string().optional(),
+    securityCallback: SecurityCallbackAttemptSchema.optional(),
+  })
+  .refine(
+    target =>
+      target.url === SECURITY_CALLBACK_BINDING_TARGET
+        ? target.securityCallback !== undefined &&
+          target.headers === undefined &&
+          target.launchingSessionId === undefined
+        : target.securityCallback === undefined,
+    'Invalid security callback binding target'
+  );
 
 export type Attachments = z.infer<typeof AttachmentsSchema>;
 
@@ -117,11 +137,8 @@ export const branchNameSchema = z
 export const modelIdSchema = z
   .string()
   .min(1, 'Model ID cannot be empty')
-  .max(255, 'Model ID too long')
-  .regex(
-    /^[a-zA-Z0-9._\-/:~]+$/,
-    'Model ID can only contain alphanumeric characters, dots, dashes, underscores, slashes, colons, and tildes'
-  );
+  .max(MODEL_ID_MAX_LENGTH, 'Model ID too long')
+  .regex(MODEL_ID_PATTERN, MODEL_ID_FORMAT_DESCRIPTION);
 
 /**
  * Local MCP server configuration schema (runs a command).
@@ -212,6 +229,7 @@ const SharedSessionProfileFields = {
 };
 
 export const SessionProfileBundleSchema = z.object({
+  resolvedProfileId: z.uuid().optional(),
   ...SharedSessionProfileFields,
   networkSecrets: networkSecretsSchema.optional(),
   /**

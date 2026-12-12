@@ -320,7 +320,7 @@ export function VercelComputeSettings({
     <section>
       <div className="w-full space-y-6">
         <header className="space-y-2">
-          <h2 className="text-lg font-semibold">Vercel compute</h2>
+          <h4 className="text-base font-semibold">Vercel compute</h4>
           <p className="text-muted-foreground text-sm">
             Run Cloud Agent on your {organizationId !== undefined ? "team's" : 'own'} Vercel
             account.
@@ -393,7 +393,7 @@ export function VercelComputeSettings({
                 ref={connectionTitleRef}
                 className="text-base"
                 role="heading"
-                aria-level={2}
+                aria-level={5}
                 tabIndex={-1}
               >
                 {hasTeams ? 'Choose a project' : 'Connect your account'}

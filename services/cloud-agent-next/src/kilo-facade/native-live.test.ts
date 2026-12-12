@@ -12,18 +12,13 @@ vi.mock('cloudflare:workers', () => ({
   },
 }));
 
-const { getSandboxSessionStubMock, withDORetryMock } = vi.hoisted(() => ({
+const { getSandboxSessionStubMock } = vi.hoisted(() => ({
   getSandboxSessionStubMock: vi.fn(),
-  withDORetryMock: vi.fn(),
 }));
 
 vi.mock('../sandbox-session/session-stub.js', () => ({
   getSandboxSessionStub: getSandboxSessionStubMock,
   resolveLegacySessionStub: vi.fn(),
-}));
-
-vi.mock('../utils/do-retry.js', () => ({
-  withDORetry: withDORetryMock,
 }));
 
 import type { ControlPlaneNativeOperation } from '../shared/control-plane-protocol.js';
@@ -421,9 +416,6 @@ describe('readNativeLiveOperation', () => {
       ok: true as const,
       result: [{ id: 'que_1', sessionID: kiloSessionId }],
     }));
-    withDORetryMock.mockImplementation(async (_stub: unknown, run: (stub: unknown) => unknown) =>
-      run({ kiloRequest })
-    );
     getSandboxSessionStubMock.mockReturnValue({ kiloRequest });
     const read = defaultNativeLiveReader({
       env: {} as never,

@@ -13,6 +13,7 @@ import {
   streamToBucket,
   type StreamToBucketResult,
 } from './sandbox-transfer-http.js';
+import { reportStorageFailure, WORKSPACE_ARTIFACT_STORE_FAILED } from './storage-failure.js';
 import { getSandboxControlStub } from './stub.js';
 
 const BASE = '/sandbox-transfer/:sandboxId/:allocationId/:wrapperInstanceId/artifacts';
@@ -38,6 +39,7 @@ function streamFailure(result: StreamToBucketResult): Response | null {
 
 export function registerWorkspaceArtifactRoutes(app: Hono<HonoContext>): void {
   app.put(`${BASE}/objects`, async c => {
+    const startedAt = Date.now();
     const authorized = await authorizeTransfer(c, 'workspace_artifacts');
     if (authorized instanceof Response) return authorized;
 
@@ -93,6 +95,7 @@ export function registerWorkspaceArtifactRoutes(app: Hono<HonoContext>): void {
     }
 
     const contentType = workspaceArtifactContentType(path.relativePath);
+    const putStartedAt = Date.now();
     const stored = await streamToBucket(
       c.env.WORKSPACE_ARTIFACTS_BUCKET,
       reserved.objectKey,
@@ -106,6 +109,20 @@ export function registerWorkspaceArtifactRoutes(app: Hono<HonoContext>): void {
     );
     const streamError = streamFailure(stored);
     if (streamError !== null) {
+      if (stored.status === 'storage_unavailable') {
+        reportStorageFailure(
+          WORKSPACE_ARTIFACT_STORE_FAILED,
+          'workspace-artifact-upload',
+          'artifact',
+          stored.error,
+          {
+            bytes: length,
+            elapsedMs: Date.now() - startedAt,
+            putMs: Date.now() - putStartedAt,
+            clientAborted: c.req.raw.signal.aborted,
+          }
+        );
+      }
       // Best effort: an unreleased reservation only holds its slot until it expires.
       await stub
         .releaseWorkspaceArtifactReservation(identity, reserved.objectKey)

@@ -93,6 +93,7 @@ async function insertFinding(suffix: string): Promise<string> {
     title: `Finding ${suffix}`,
     status: 'open',
     analysis_status: 'running',
+    ignored_reason: 'superseded:fixture',
   });
   return findingId;
 }

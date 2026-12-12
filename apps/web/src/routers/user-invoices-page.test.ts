@@ -52,11 +52,14 @@ describe('user.invoicesPage', () => {
   test('pages the caller’s own invoices and forwards the cursor', async () => {
     jest.resetModules();
     await jest.isolateModulesAsync(async () => {
-      const { client } = await import('@kilocode/web-shared/lib/stripe-client');
+      // Imported inside the isolated registry so the spy lands on the client the router uses.
+      const client = await (
+        await import('@kilocode/web-shared/lib/stripe-client')
+      ).getStripeClient();
       const listSpy = jest.spyOn(client.invoices, 'list').mockResolvedValue({
         data: PAGE_INVOICES,
         has_more: true,
-      } as unknown as Awaited<ReturnType<typeof client.invoices.list>>);
+      } as unknown as Stripe.Response<Stripe.ApiList<Stripe.Invoice>>);
 
       const { createCallerFactory } = await import('@kilocode/web-shared/lib/trpc/init');
       const { userRouter } = await import('@/routers/user-router');

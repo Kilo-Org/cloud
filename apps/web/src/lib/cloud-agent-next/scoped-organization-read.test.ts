@@ -1,0 +1,150 @@
+import type { User } from '@kilocode/db/schema';
+import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { TRPCError } from '@trpc/server';
+import { createScopedOrganizationQuery } from './scoped-browser-read';
+
+const mockMintSession = jest.fn();
+const mockSso = jest.fn();
+const mockDelegation = jest.fn();
+const user = { id: 'synthetic-org-owner' } as User;
+const org = '11111111-1111-4111-8111-111111111111';
+const sid = '22222222-2222-4222-8222-222222222222';
+const issuer = UTS_ENDPOINTS.development.issuer;
+const browserSession = {
+  handle: 'synthetic-handle',
+  expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  generation: sid,
+  reservationLive: false,
+  sso: { connection: 'conn_live', organization: 'org_live' },
+};
+const context = {
+  user,
+  headersList: new Headers({ cookie: 'synthetic-session=opaque' }),
+  scopedUtsBrowserSession: true as const,
+  utsBrowserSession: browserSession,
+  webSessionId: sid,
+  webSessionPepper: null,
+};
+
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  existingBrowserSessionSetup: () => ({
+    environment: 'development',
+    issuer,
+    client: { mintAccountToken: jest.fn() },
+  }),
+  mintFromRequestSession: (...args: unknown[]) => mockMintSession(...args),
+}));
+jest.mock('@/lib/organizations/workos-authority', () => ({ lookupRequiredSso: () => mockSso() }));
+jest.mock('@/lib/auth/resource-delegation', () => ({
+  getResourceDelegationAuthority: (...args: unknown[]) => mockDelegation(...args),
+}));
+
+let fetchSpy: jest.SpiedFunction<typeof fetch>;
+beforeEach(() => {
+  jest.resetAllMocks();
+  mockMintSession.mockResolvedValue({
+    kind: 'issued',
+    token: 'minted-token',
+    expiresAt: new Date(Date.now() + 300_000).toISOString(),
+  });
+  mockSso.mockResolvedValue({ id: 'org_live', connectionIds: ['conn_live'] });
+  mockDelegation.mockResolvedValue(undefined);
+  fetchSpy = jest
+    .spyOn(globalThis, 'fetch')
+    .mockResolvedValue(Response.json({ result: { data: {} } }));
+});
+afterEach(() => fetchSpy.mockRestore());
+
+const unavailable = () => new TRPCError({ code: 'SERVICE_UNAVAILABLE' });
+const offers = { scope: 'cloud-agent-next:allocation-offers.read', org } as const;
+const message = { scope: 'cloud-agent-next:org-message-result.read', org } as const;
+
+it('sends the repository preference and exact signed tenant on one non-redirecting GET', async () => {
+  const query = await createScopedOrganizationQuery(context, offers, unavailable);
+  const input = {
+    kilocodeOrganizationId: org,
+    repositoryType: 'github',
+    repositoryFullName: 'owner/repo',
+  };
+  await query('getSandboxSelectionOptions', input);
+  const [url, init] = fetchSpy.mock.calls[0];
+  const request = new Request(url, init);
+  const parsed = new URL(request.url);
+  expect(parsed.origin + parsed.pathname).toBe(
+    'http://localhost:8794/trpc/getSandboxSelectionOptions'
+  );
+  expect(JSON.parse(parsed.searchParams.get('input') ?? '{}')).toEqual(input);
+  expect(request.method).toBe('GET');
+  expect(request.redirect).toBe('error');
+  expect(request.cache).toBe('no-store');
+  expect(request.headers.get('authorization')).toBe('Bearer minted-token');
+  expect(mockMintSession).toHaveBeenCalledWith(
+    expect.objectContaining({
+      session: browserSession,
+      userId: user.id,
+      webSessionId: sid,
+      target: offers,
+    })
+  );
+});
+
+it('rejects a different live provider organization or a removed connection before any mint', async () => {
+  // `null` is the canonical "not required" answer and proceeds; a required policy that names
+  // another organization or no live connection refuses before any mint.
+  for (const sso of [
+    { id: 'other_org', connectionIds: ['conn_live'] },
+    { id: 'org_live', connectionIds: [] },
+    { id: 'org_live', connectionIds: ['conn_other'] },
+  ]) {
+    mockSso.mockResolvedValueOnce(sso);
+    await expect(
+      createScopedOrganizationQuery(context, message, unavailable)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  }
+  mockSso.mockResolvedValueOnce({ id: 'org_live', connectionIds: ['conn_live'] });
+  await expect(
+    createScopedOrganizationQuery(
+      { ...context, utsBrowserSession: { ...browserSession, sso: null } },
+      message,
+      unavailable
+    )
+  ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  expect(mockMintSession).not.toHaveBeenCalled();
+  expect(fetchSpy).not.toHaveBeenCalled();
+});
+
+it('refuses a removed direct membership or a missing resolved session', async () => {
+  mockDelegation.mockRejectedValueOnce(new TRPCError({ code: 'UNAUTHORIZED' }));
+  for (const candidate of [
+    context,
+    { ...context, scopedUtsBrowserSession: undefined },
+    { ...context, utsBrowserSession: undefined },
+  ]) {
+    await expect(
+      createScopedOrganizationQuery(candidate, offers, unavailable)
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  }
+  expect(mockMintSession).not.toHaveBeenCalled();
+  expect(fetchSpy).not.toHaveBeenCalled();
+});
+
+it('maps a denied, retryable, stale or unavailable mint without dispatching', async () => {
+  mockMintSession.mockResolvedValueOnce({ kind: 'refused', reason: 'denied' });
+  await expect(createScopedOrganizationQuery(context, message, unavailable)).rejects.toMatchObject({
+    code: 'FORBIDDEN',
+  });
+  for (const minted of [
+    { kind: 'retryable', retryAfterSeconds: 5 },
+    { kind: 'refused', reason: 'unavailable' },
+  ]) {
+    mockMintSession.mockResolvedValueOnce(minted);
+    await expect(
+      createScopedOrganizationQuery(context, message, unavailable)
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+  }
+  mockMintSession.mockResolvedValueOnce({ kind: 'invalid_session' });
+  await expect(createScopedOrganizationQuery(context, message, unavailable)).rejects.toMatchObject({
+    code: 'UNAUTHORIZED',
+  });
+  expect(fetchSpy).not.toHaveBeenCalled();
+});

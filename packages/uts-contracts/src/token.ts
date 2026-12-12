@@ -1,0 +1,251 @@
+import { z } from 'zod';
+import { UtsEnvironmentSchema } from './environment';
+import {
+  BotRuntimeClaimFields,
+  isValidBotRuntimeBinding,
+  UtsWorkGrantTargetSchema,
+} from './work-grants';
+import {
+  isValidSessionIngestRuntimeClaims,
+  SessionIngestRootSessionIdSchema,
+} from './session-ingest-runtime';
+
+/** Design 5.3: a UTS access token lives 10 minutes. */
+export const UTS_ACCESS_TOKEN_LIFETIME_SECONDS = 600;
+
+/** Design 5.3: one token call mints up to 8 access tokens, each with one audience and one scope. */
+export const UTS_MAX_TOKENS_PER_CALL = 8;
+
+/** The JWS `typ` of every UTS access token (RFC 9068, section 2.1). */
+export const UTS_ACCESS_TOKEN_TYPE = 'at+jwt';
+
+/** Prefix of a first-party refresh grant (design 5.3), fixed so secret scanners can find one. */
+export const UTS_REFRESH_TOKEN_PREFIX = 'kilo_rt_';
+
+/** Canonical unpadded encodings of the 16-byte grant ID and 32-byte secret. */
+export const FirstPartyRefreshTokenSchema = z
+  .string()
+  .length(UTS_REFRESH_TOKEN_PREFIX.length + 65)
+  .regex(
+    new RegExp(
+      `^${UTS_REFRESH_TOKEN_PREFIX}[A-Za-z0-9_-]{21}[AQgw][A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`,
+      'u'
+    )
+  );
+
+/** A service that accepts tokens, such as `gateway`: the one value of a token's `aud`. */
+export const UtsAudienceSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}$/);
+
+/** One permission on one service, `<audience>:<permission>`, such as `gateway:models.read`. */
+export const UtsScopeSchema = z.string().regex(/^[a-z][a-z0-9-]{0,62}:[a-z][a-z0-9_.-]{0,62}$/);
+
+/** Longest procedure target the exchange accepts: far above the longest catalog path. */
+export const UTS_PROCEDURE_TARGET_MAX_LENGTH = 200;
+
+/**
+ * One exact catalog procedure path: two or more dotted camelCase segments, such as
+ * `activeSessions.createWebTicket`. Only the shape is checked here; the receiver matches the
+ * value against its own router.
+ */
+export const UtsProcedureTargetSchema = z
+  .string()
+  .min(3)
+  .max(UTS_PROCEDURE_TARGET_MAX_LENGTH)
+  .regex(/^[A-Za-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*)+$/u);
+
+/** The audience a scope belongs to: the part before the first colon. */
+export function audienceOfScope(scope: string): string {
+  return scope.slice(0, scope.indexOf(':'));
+}
+
+/** RFC 8693 `act`: one entry per delegation hop, the outermost entry is the current actor. */
+type Actor = { sub: string; client_id?: string | undefined; act?: Actor | undefined };
+const ActorSchema: z.ZodType<Actor> = z.strictObject({
+  sub: z.string().min(1),
+  client_id: z.string().min(1).optional(),
+  get act() {
+    return ActorSchema.optional();
+  },
+});
+
+const NumericDateSchema = z.number().int().positive();
+
+/** The claims `isValidRuntimeDelegationClaim` reads. */
+type RuntimeDelegationClaims = {
+  aud: string;
+  scope: string;
+  act?: { sub: string } | undefined;
+  req?: string | undefined;
+  workflow_root?: string | undefined;
+  dlg?: string | undefined;
+};
+
+/**
+ * `dlg` names the personal Cloud Agent runtime delegation (lease) a gateway inference token was
+ * minted from, so the feed's `runtime_lease` entry for that lease refuses the token. Only a
+ * renewable personal delegation carries it: never a bot runtime or workflow lease (`workflow_root`)
+ * or a token with a requesting worker (`req`).
+ */
+export function isValidRuntimeDelegationClaim(claims: RuntimeDelegationClaims): boolean {
+  return (
+    claims.dlg === undefined ||
+    (claims.act?.sub === 'cloud-agent-next' &&
+      claims.aud === 'kilo-gateway' &&
+      claims.scope === 'kilo-gateway:inference' &&
+      claims.req === undefined &&
+      claims.workflow_root === undefined)
+  );
+}
+
+/**
+ * The claims of a UTS access token, exactly (design 5.3, RFC 9068): `iss exp aud sub client_id iat
+ * jti scope org act req target sid auth_time amr env bot_user root_session_id`, one audience and
+ * one scope of that audience. `org` names the one bound organization; `act` appears only on a
+ * delegated token (RFC 8693) and `req` on a delegated token or a bot token; `target` appears only
+ * on a short-lived work-grant token or a delegated `kilo-api:mcp.call` token (its one exact
+ * procedure path); `sid`, `auth_time` and `amr` appear on every token minted from a grant;
+ * `bot_user` is `true` on a bot token (`bot-token.ts`) and absent on every other token;
+ * `root_session_id` appears exactly on a runtime Session Ingest token (`session-ingest-runtime.ts`).
+ *
+ * Phase 2 owns the published claim contract (`AccessTokenClaimsSchema` in
+ * `@kilocode/sts-contracts`). Until that package carries it on this branch, UTS declares its own
+ * profile here; every claim set this schema accepts also passes the signer's admission check.
+ */
+const UtsAccessTokenClaimShape = {
+  iss: z.url(),
+  exp: NumericDateSchema,
+  aud: UtsAudienceSchema,
+  sub: z.string().min(1).max(255),
+  client_id: z.string().min(1).max(2048),
+  iat: NumericDateSchema,
+  jti: z.uuid(),
+  scope: UtsScopeSchema,
+  org: z.uuid().optional(),
+  /**
+   * The WorkOS organization an SSO sign-in proved, when UTS emits it (its
+   * `UTS_EMIT_SSO_ORG_CLAIM` switch). A verifier passes it to the interactive-organization
+   * admission checks, which match it against the credential's `org` authority.
+   */
+  sso_org: z.string().min(1).max(255).optional(),
+  act: ActorSchema.optional(),
+  req: z.string().min(1).optional(),
+  sid: z.uuid().optional(),
+  /** The widget grant's deadline and immutable revision (see `accessTokenClaims`). */
+  grant_exp: NumericDateSchema.optional(),
+  grant_rev: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+  cloud_session: z.string().min(1).max(255).optional(),
+  /** The signed STS secret-CRUD approval binding; only on an approve-scope token. */
+  decision_binding: z
+    .strictObject({
+      action: z.enum(['secret_crud_approve', 'secret_crud_reject']),
+      request_id: z.uuid(),
+      nonce: z.string().min(32).max(128),
+    })
+    .optional(),
+  auth_time: NumericDateSchema.optional(),
+  amr: z.array(z.string().min(1)).min(1).max(8).optional(),
+  env: UtsEnvironmentSchema,
+  bot_user: z.literal(true).optional(),
+  sandbox_grant: z.literal(true).optional(),
+  root_session_id: SessionIngestRootSessionIdSchema.optional(),
+  workflow_grant: z.literal(true).optional(),
+  workflow_root: z.uuid().optional(),
+  workflow_source: z.uuid().optional(),
+  automation_runtime: z.literal(true).optional(),
+  target: UtsWorkGrantTargetSchema.optional(),
+  /** The personal runtime delegation the token came from (`isValidRuntimeDelegationClaim`). */
+  dlg: z.uuid().optional(),
+  ...BotRuntimeClaimFields,
+};
+
+function withUtsAccessTokenRefinements<T extends z.ZodObject<typeof UtsAccessTokenClaimShape>>(
+  schema: T
+) {
+  return schema
+    .refine(
+      claims => audienceOfScope(claims.scope) === claims.aud,
+      'scope must belong to the audience'
+    )
+    .refine(
+      claims =>
+        claims.workflow_root === undefined ||
+        (claims.workflow_grant === true &&
+          claims.sid !== undefined &&
+          claims.sid !== claims.workflow_root),
+      'a workflow root must accompany a distinct child SID'
+    )
+    .refine(
+      claims =>
+        claims.workflow_source === undefined ||
+        (claims.workflow_root !== undefined &&
+          claims.workflow_source !== claims.workflow_root &&
+          claims.workflow_source !== claims.sid &&
+          claims.aud === 'kilo-gateway' &&
+          claims.scope === 'kilo-gateway:inference' &&
+          claims.act?.sub === 'cloud-agent-next' &&
+          claims.req === 'cloud-agent-next'),
+      'a runtime lease names a distinct source and root'
+    )
+    .refine(isValidBotRuntimeBinding, 'bot runtime claims must identify one bound inference lease')
+    .refine(claims => claims.exp > claims.iat, 'exp must be after iat')
+    .refine(isValidSessionIngestRuntimeClaims, 'malformed runtime Session Ingest token')
+    .refine(
+      claims =>
+        (claims.scope === 'sts:secret-crud.approve') === (claims.decision_binding !== undefined),
+      'a decision binding belongs exactly to the secret-crud approve scope'
+    )
+    .refine(
+      isValidRuntimeDelegationClaim,
+      'a delegation id belongs to a personal runtime lease token'
+    );
+}
+
+export const UtsAccessTokenClaimsSchema = withUtsAccessTokenRefinements(
+  z.strictObject(UtsAccessTokenClaimShape)
+);
+export type UtsAccessTokenClaims = z.infer<typeof UtsAccessTokenClaimsSchema>;
+
+/**
+ * Forward-compatible client decoder for UTS access tokens (mobile, browser extension). Enforces
+ * every typed claim and cross-field invariant while allowing unknown future claims (such as
+ * `sso_org` or later issuer additions) so shipping a new claim on UTS does not break older client
+ * builds during rollout. Server-side minting and signing keep strict `UtsAccessTokenClaimsSchema`.
+ */
+export const UtsClientAccessTokenClaimsSchema = withUtsAccessTokenRefinements(
+  z.looseObject(UtsAccessTokenClaimShape)
+);
+/**
+ * The claims that mark a non-interactive grant. A delegated, bot, CI, benchmark, workflow,
+ * sandbox or automation token carries at least one of them; an interactive user token carries
+ * none.
+ */
+type InteractiveGrantClaims = {
+  act?: unknown;
+  req?: unknown;
+  bot_user?: unknown;
+  workflow_grant?: unknown;
+  sandbox_grant?: unknown;
+  automation_runtime?: unknown;
+};
+
+/**
+ * Whether a verified UTS access token is an interactive user grant: a person acting in their own
+ * browser session, with no delegation hop, workload request, bot identity, workflow, sandbox or
+ * automation runtime. Only these tokens answer to the organization's live SSO policy; every
+ * workload token keeps its own grant-based admission.
+ */
+export function isInteractiveUserUtsGrant(claims: InteractiveGrantClaims): boolean {
+  return (
+    claims.act === undefined &&
+    claims.req === undefined &&
+    claims.bot_user === undefined &&
+    claims.workflow_grant === undefined &&
+    claims.sandbox_grant === undefined &&
+    claims.automation_runtime === undefined
+  );
+}
+
+/** Whether an `amr` claim records the SSO sign-in an SSO-required organization demands. */
+export function amrSatisfiesSso(amr: readonly string[] | undefined): boolean {
+  return amr?.includes('sso') === true;
+}

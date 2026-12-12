@@ -7,8 +7,14 @@
  * tests.
  */
 
+/**
+ * Where a request's authority comes from. `session` is a NextAuth browser session and
+ * `uts_session` a UTS browser session of the `kilo-web` BFF (design 5.5). Staff authority accepts
+ * only these two browser sessions; a step-up proof binds to the session's own id.
+ */
 export type PrivilegedCredentialKind =
   | 'session'
+  | 'uts_session'
   | 'human_bearer'
   | 'delegated_workload'
   | 'service_assertion';
@@ -60,6 +66,7 @@ export type PlatformAdminPermissions = {
   canViewSessions: boolean;
   canManageCredits: boolean;
   canExportApiRequestLogs: boolean;
+  canUseInternalReadProxy: boolean;
 };
 
 export type AdminStepUpState =
@@ -136,6 +143,8 @@ export type CredentialProvenanceInput = {
   serviceAssertion?: boolean;
   /** A scoped, delegated Cloud Agent authority that is still a workload. */
   delegatedWorkload?: boolean;
+  /** The browser session was a UTS one (`kilo-web`), not NextAuth. */
+  utsBrowserSession?: boolean;
 };
 
 /**
@@ -156,7 +165,7 @@ const DELEGATED_WORKLOAD_TOKEN_SOURCES = new Set([
 ]);
 
 export function deriveCredentialKind(input: CredentialProvenanceInput): PrivilegedCredentialKind {
-  if (!input.authViaToken) return 'session';
+  if (!input.authViaToken) return input.utsBrowserSession ? 'uts_session' : 'session';
   if (input.serviceAssertion || input.internalApiUse) return 'service_assertion';
   if (
     input.delegatedWorkload ||
@@ -165,6 +174,13 @@ export function deriveCredentialKind(input: CredentialProvenanceInput): Privileg
     return 'delegated_workload';
   }
   return 'human_bearer';
+}
+
+/** True for the two browser sessions staff authority and step-up accept. */
+export function isBrowserSessionCredential(
+  credential: PrivilegedCredentialKind | undefined
+): credential is 'session' | 'uts_session' {
+  return credential === 'session' || credential === 'uts_session';
 }
 
 export function describePrivilegedAction(

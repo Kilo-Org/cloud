@@ -41,6 +41,8 @@ All templates use a light-mode design system aligned with the Customer.io market
 
 One element can need several classes (e.g. `class="kc-divider kc-muted"`). Keep the inline styles unchanged — they are the light theme; the classes let dark clients override them. Never set `background-color`/`background` to `#ffffff` or `#fff`; leave the page background unset so the client's own (light or dark) background shows through, with `kc-page` only supplying the dark override. Any new inline palette value requires a corresponding class and dark rule.
 
+The dark stylesheet and `escapeHtml` live in `@kilocode/app-shared/email-theme`, shared with the UTS Worker, whose emails (`services/uts/src/notices/email-layout.ts`) follow this layout. A change to the palette or the layout here must be made there too.
+
 ## Content Guidelines
 
 All templates in this directory are **transactional** emails sent via `app.kilocode.ai`. Keep content factual and account-status focused:
@@ -89,7 +91,17 @@ Every template must include this branding footer below the content table:
 | `magicLink.html` | `magic_link_url`, `email`, `expires_in`, `year` | `14` |
 | `signInCode.html` | `code`, `email`, `expires_in`, `year` | — |
 | `accountLinkCode.html` | `code`, `provider_name`, `email`, `expires_in`, `year` | — |
-| `newSignInMethod.html` | `provider_name`, `linked_identity`, `connected_accounts_link` (rendered HTML anchor), `email`, `year` | — |
+| `newSignInMethod.html` | `provider_name`, `linked_identity`, `replaced_note` (empty, or ` It replaced: <names>.` when an enterprise SSO sign-in removed the account's other sign-in methods), `sign_out_note` (empty, or ` Every browser was signed out.` for every enterprise SSO sign-in that settled onto the account, whether or not it replaced other methods) and `not_you_steps` (rendered HTML: the "If this was not you" step; for an enterprise SSO sign-in it points to support instead of "remove this sign-in method", because the owner cannot remove SSO), plus the security-notice variables below | — |
+| `signInMethodRemoved.html` | `provider_name`, plus the security-notice variables below | — |
+| `passkeyAdded.html` | `passkey_name_note` (rendered HTML: ` (<name>)` when the passkey has a name, else empty, placed right after "A passkey"), plus the security-notice variables below | — |
+| `passkeyRemoved.html` | `passkey_name_note`, as for `passkeyAdded.html`, plus the security-notice variables below | — |
+| `deviceSignInApproved.html` | `client_label` (rendered HTML: the requesting client in a sentence) and `requesting_device` (rendered HTML: the same client on its own line), both from the stored request, where a name the requesting device chose for itself is shown quoted as `named itself "…"`, cut to 40 characters, with every double quote mark inside it replaced by an apostrophe; `request_ip` (the requesting client's address), plus the security-notice variables below, where `change_details` describes the approving browser | — |
+| `apiKeyReset.html` | `reset_effect` (the owner's own reset signs out every browser, the app and the CLI; a reset by Kilo support stops only API tokens and says browsers and signed-in devices stay signed in), `actor_note` and `not_you_lead` (the sentences that differ between the owner's own reset and one by Kilo support), plus the security-notice variables below | — |
+| `browserSessionsRevoked.html` | `actor_note` and `not_you_lead`, as for `apiKeyReset.html`, plus the security-notice variables below | — |
+| `deviceSessionRevoked.html` | `revoked_device` (rendered HTML: Kilo's description of the signed-out device, or `Unidentified`), plus the security-notice variables below, where `change_details` describes the browser that signed it out | — |
+| `signInResetBySupport.html` | the security-notice variables below; `change_details` names Kilo support and the time only | — |
+| `newSignIn.html` | `method_name` (sign-in method display name), plus the security-notice variables below | — |
+| `signInMethodChangeCode.html` | `code`, `change_action` (`add` or `remove`), `provider_name`, `email`, `expires_in`, `support_email` (populated by `renderTemplate`), `year` | — |
 | `balanceAlert.html` | `minimum_balance`, `organization_url`, `year` | `16` |
 | `autoTopUpFailed.html` | `reason`, `credits_url`, `year` | `17` |
 | `codeReviewDisabled.html` | `reason`, `recovery_url`, `recovery_label`, `support_email` (populated by `renderTemplate`), `year` | — |
@@ -120,6 +132,8 @@ Every template must include this branding footer below the content table:
 | `dataExportDownloadCode.html` | `code`, `email`, `expires_in`, `year` | — |
 | `creditsTopUp.html` | `heading`, `intro`, `amount_label`, `amount_usd`, `service_fee_section`, `credits_row_section`, `purchase_date`, `credit_expiry_section`, `credits_url`, `receipt_section`, `year`. `amount_label` is `Amount` when there is no service fee and `Credits added` when `serviceFeeCents > 0`. `service_fee_section` and `credits_row_section` are escaped RawHtml built in `email.ts`: fee-free top-ups keep the current Amount/Credits/Date summary, and a charged fee replaces that with Credits added / Service fee (5%) / Total paid / Date. `credit_expiry_section` is escaped RawHtml from `buildCreditsTopUpExpirySection`: the persisted purchased-credit deadline, a no-expiration row for nonexpiring purchases, or empty when unknown. Do not put exemption or fee-failure reasons in this email. Org variants render org-specific copy into `intro` before template rendering; when provided, the organization name is interpolated there rather than passed as a separate template variable. | — |
 | `kiloClawSubscriptionStarted.html` | `plan_name`, `price_usd`, `billing_period`, `next_billing_date`, `manage_url`, `year` | — |
+| `maintenanceNotice.html` | `user_first_name`, `maintenance_title`, `window_starts_at_display`, `window_ends_at_display`, `affected_services_section`, `admin_message_section`, `year`. Both sections are escaped RawHtml built in `email.ts`; the window instants render in UTC. | — |
+| `maintenanceCancelled.html` | `user_first_name`, `maintenance_title`, `window_starts_at_display`, `window_ends_at_display`, `year` | — |
 | `securityFindingNew.html` | `severity`, `repository_name`, `finding_title`, `finding_description`, `finding_details`, `action_url`, `manage_notifications_url`, `year` | — |
 | `securityFindingSlaWarning.html` | `severity`, `repository_name`, `finding_title`, `finding_description`, `finding_details`, `sla_deadline`, `action_url`, `manage_notifications_url`, `year` | — |
 | `securityFindingSlaBreach.html` | `severity`, `repository_name`, `finding_title`, `finding_description`, `finding_details`, `sla_deadline`, `action_url`, `manage_notifications_url`, `year` | — |
@@ -127,3 +141,5 @@ Every template must include this branding footer below the content table:
 | `spendAlert.html` | `scope_name`, `kind_label`, `amount_usd`, `threshold_usd`, `spend_url`, `cta_label`, `year`. One email per authorized billing contact; the single CTA opens that scope's spend view (`/usage` for a personal scope, `/organizations/<id>/usage-details` for an organization). | — |
 | `kiloPassOrgBlocked.html` | `organization_name`, `manage_url`, `year` | — |
 | `autoRoutingPoolConverted.html` | `pool_owner`, `router_name`, `model_id`, `manage_url`, `year`. ADR 0005 cutover notice: the owner's saved Efficient pool became a custom router. `manage_url` is `/profile` for a user and `/organizations/<id>/providers-and-models` for an organization. | — |
+
+Security-notice variables, shared by every account-security notice above and built by `securityNoticeVars()` in `email.ts`: `change_details` (rendered HTML: for the owner's own action the time, IP address, location and browser; for an action by Kilo support the time and "Done by: Kilo support", never the staff member's address, location or browser), `connected_accounts_link` and `profile_link` (rendered HTML anchors; navigation only, never a link that changes state), `support_email` (populated by `renderTemplate`), `email`, `year`.

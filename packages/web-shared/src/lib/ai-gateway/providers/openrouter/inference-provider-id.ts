@@ -1,19 +1,20 @@
 import { DIRECT_BYOK_PROVIDER_IDS } from '@kilocode/worker-utils/direct-byok-model';
 import * as z from 'zod';
+import { ByokPrivateProviderIdSchema, type ByokPrivateProviderId } from '@kilocode/db/schema-types';
 // The canonical provider-slug rule lives in app-shared so the mobile editor and
 // every web read path compare with the same rule.
 import { normalizeInferenceProviderId as normalizeInferenceProviderIdFromAppShared } from '@kilocode/app-shared/organizations/model-access-providers';
 
+// To sync the provider lists in this file with the live OpenRouter and Vercel AI Gateway
+// catalogs, follow the inference-provider-sync skill (.kilo/skills/inference-provider-sync).
 export const OpenRouterInferenceProviderIdSchema = z.enum([
-  'ai21',
   'aion-labs',
   'akashml',
   'alibaba',
   'amazon-bedrock',
   'ambient',
+  'antdigital',
   'anthropic',
-  'arcee-ai',
-  'atlas-cloud',
   'azure',
   'baidu',
   'baseten',
@@ -29,18 +30,21 @@ export const OpenRouterInferenceProviderIdSchema = z.enum([
   'deepinfra',
   'deepseek',
   'digitalocean',
+  'doubleword',
+  'featherless',
   'fireworks',
   'friendli',
-  'gmicloud',
   'google-ai-studio',
   'google-vertex',
   'groq',
-  'inception',
   'inceptron',
+  'inferact-vllm',
+  'inference-net',
   'io-net',
   'ionstream',
-  'mancer',
-  'mara',
+  'kt',
+  'liquid',
+  'makora',
   // Not an OpenRouter provider: served by Vercel AI Gateway.
   'meituan',
   'meta',
@@ -50,35 +54,43 @@ export const OpenRouterInferenceProviderIdSchema = z.enum([
   'modelrun',
   'moonshotai',
   'morph',
+  'near-ai',
   'nebius',
   'nex-agi',
   'nextbit',
+  // Not an OpenRouter provider at the moment: served by Vercel AI Gateway.
   'novita',
   'nvidia',
   'open-inference',
   'openai',
   'parasail',
+  'pareto-inference',
   'particle-ai',
+  'pearl-research',
   'perceptron',
   'perplexity',
-  'phala',
-  'poolside',
+  'primalabs',
+  'primeintellect',
+  'recursive',
   // Not an OpenRouter provider: only Vercel AI Gateway serves reflection/beam-free.
   // OpenRouter offers Beam only as a paid model through third-party providers.
   'reflection',
   'reka',
   'relace',
+  'river',
   'sail-research',
   'sakana',
   'sambanova',
-  'sambanova-turbo',
+  'scaledown',
   'seed',
   'siliconflow',
   'stealth',
   'stepfun',
   'streamlake',
   'tencent',
+  'tenstorrent',
   'together',
+  // Not an OpenRouter provider at the moment: served by Vercel AI Gateway as typesafe-ai.
   'typesafe',
   'upstage',
   'venice',
@@ -95,16 +107,13 @@ export const VercelUserByokInferenceProviderIdSchema = z.enum([
   'cohere',
   'deepseek',
   'fireworks',
-  'gmicloud',
   'google', // Google AI Studio
-  'inception',
   'openai',
   'minimax',
   'mistral',
   'moonshotai',
   'nebius',
   'novita',
-  'perplexity',
   'vertex',
   'xai',
   'xiaomi',
@@ -119,23 +128,6 @@ export const DirectUserByokInferenceProviderIdSchema = z.enum([
   ...DIRECT_BYOK_PROVIDER_IDS,
   'codestral',
 ]);
-
-/**
- * Direct BYOK providers in proof of concept. Keys for them can only be added
- * where `isExperimentalByokEnabled` allows it.
- */
-export const ExperimentalByokProviderIdSchema = DirectUserByokInferenceProviderIdSchema.extract([
-  'bedrock-byok',
-  'vertex-byok',
-]);
-
-export type ExperimentalByokProviderId = z.infer<typeof ExperimentalByokProviderIdSchema>;
-
-export function isExperimentalByokProviderId(
-  providerId: string
-): providerId is ExperimentalByokProviderId {
-  return ExperimentalByokProviderIdSchema.safeParse(providerId).success;
-}
 
 export type DirectUserByokInferenceProviderId = z.infer<
   typeof DirectUserByokInferenceProviderIdSchema
@@ -156,9 +148,14 @@ export function isGatewayUserByokProviderId(
   return GatewayUserByokProviderIdSchema.safeParse(providerId).success;
 }
 
+/** An organization's own private provider (`ByokPrivateProviderDefinition`) under its random provider id. */
+export { ByokPrivateProviderIdSchema, type ByokPrivateProviderId };
+
 export const UserByokProviderIdSchema = VercelUserByokInferenceProviderIdSchema.or(
   DirectUserByokInferenceProviderIdSchema
-).or(GatewayUserByokProviderIdSchema);
+)
+  .or(GatewayUserByokProviderIdSchema)
+  .or(ByokPrivateProviderIdSchema);
 
 export type UserByokProviderId = z.infer<typeof UserByokProviderIdSchema>;
 
@@ -167,79 +164,103 @@ export const UserByokTestModels = {
   [VercelUserByokInferenceProviderIdSchema.enum.azure]: 'openai/gpt-5.4-nano',
   [VercelUserByokInferenceProviderIdSchema.enum.bedrock]: 'anthropic/claude-haiku-4.5',
   [VercelUserByokInferenceProviderIdSchema.enum.cohere]: 'cohere/command-a',
-  [VercelUserByokInferenceProviderIdSchema.enum.deepseek]: 'deepseek/deepseek-v3.2',
-  [VercelUserByokInferenceProviderIdSchema.enum.fireworks]: 'openai/gpt-oss-20b',
-  [VercelUserByokInferenceProviderIdSchema.enum.gmicloud]: 'zai/glm-5.3-flash',
-  [VercelUserByokInferenceProviderIdSchema.enum.inception]: 'inception/mercury-2',
-  [VercelUserByokInferenceProviderIdSchema.enum.moonshotai]: 'moonshotai/kimi-k2.5',
+  [VercelUserByokInferenceProviderIdSchema.enum.deepseek]: 'deepseek/deepseek-v4.1-flash',
+  [VercelUserByokInferenceProviderIdSchema.enum.fireworks]: 'zai/glm-5.3-flash',
+  [VercelUserByokInferenceProviderIdSchema.enum.moonshotai]: 'moonshotai/kimi-k2.6',
   [VercelUserByokInferenceProviderIdSchema.enum.nebius]: 'openai/gpt-oss-120b',
-  [VercelUserByokInferenceProviderIdSchema.enum.novita]: 'openai/gpt-oss-20b',
-  [VercelUserByokInferenceProviderIdSchema.enum.google]: 'google/gemini-2.5-flash-lite',
-  [VercelUserByokInferenceProviderIdSchema.enum.minimax]: 'minimax/minimax-m2.5',
+  [VercelUserByokInferenceProviderIdSchema.enum.novita]: 'zai/glm-5.3-flash',
+  [VercelUserByokInferenceProviderIdSchema.enum.google]: 'google/gemini-3.5-flash-lite',
+  [VercelUserByokInferenceProviderIdSchema.enum.minimax]: 'minimax/minimax-m3.1-flash',
   [VercelUserByokInferenceProviderIdSchema.enum.mistral]: 'mistral/mistral-medium-3.5',
-  [VercelUserByokInferenceProviderIdSchema.enum.openai]: 'openai/gpt-5-nano',
-  [VercelUserByokInferenceProviderIdSchema.enum.perplexity]: 'perplexity/sonar',
-  [VercelUserByokInferenceProviderIdSchema.enum.vertex]: 'google/gemini-2.5-flash-lite',
+  [VercelUserByokInferenceProviderIdSchema.enum.openai]: 'openai/gpt-5.4-nano',
+  [VercelUserByokInferenceProviderIdSchema.enum.vertex]: 'google/gemini-3.5-flash-lite',
   [VercelUserByokInferenceProviderIdSchema.enum.xai]: 'spacexai/grok-4.7',
-  [VercelUserByokInferenceProviderIdSchema.enum.xiaomi]: 'xiaomi/mimo-v2-flash',
+  [VercelUserByokInferenceProviderIdSchema.enum.xiaomi]: 'xiaomi/mimo-v2.6-flash',
   [VercelUserByokInferenceProviderIdSchema.enum.zai]: 'zai/glm-4.7-flash',
-  [DirectUserByokInferenceProviderIdSchema.enum['alibaba-token-plan']]: 'deepseek-v3.2',
-  [DirectUserByokInferenceProviderIdSchema.enum['bedrock-byok']]: 'openai.gpt-oss-120b-1:0',
-  [DirectUserByokInferenceProviderIdSchema.enum['byteplus-coding']]: 'bytedance-seed-code',
-  [DirectUserByokInferenceProviderIdSchema.enum['chutes-byok']]: 'Qwen/Qwen3-30B-A3B',
+  [DirectUserByokInferenceProviderIdSchema.enum['alibaba-token-plan']]: 'qwen3.8-flash',
+  [DirectUserByokInferenceProviderIdSchema.enum['byteplus-coding']]: 'dola-seed-2.0-lite',
+  [DirectUserByokInferenceProviderIdSchema.enum['chutes-byok']]: 'google/gemma-4-26B-A4B-it-TEE',
   [DirectUserByokInferenceProviderIdSchema.enum.codestral]: 'mistral/codestral',
   [DirectUserByokInferenceProviderIdSchema.enum.edenai]: 'openai/gpt-5.6-luna',
   [DirectUserByokInferenceProviderIdSchema.enum['kimi-coding']]: 'kimi-for-coding',
   [DirectUserByokInferenceProviderIdSchema.enum['inceptron-byok']]: 'moonshotai/Kimi-K2.6',
-  [DirectUserByokInferenceProviderIdSchema.enum['morph-byok']]: 'morph-qwen35-397b',
-  [DirectUserByokInferenceProviderIdSchema.enum.neuralwatt]: 'Qwen/Qwen3.5-35B-A3B',
+  [DirectUserByokInferenceProviderIdSchema.enum['morph-byok']]: 'morph-qwen4-35b-a3b',
+  [DirectUserByokInferenceProviderIdSchema.enum.neuralwatt]: 'qwen3.6-35b',
   [DirectUserByokInferenceProviderIdSchema.enum['nvidia-byok']]:
-    'nvidia/nemotron-3-super-120b-a12b',
+    'nvidia/nemotron-3.5-lightning-30b-a3b',
   [DirectUserByokInferenceProviderIdSchema.enum['orcarouter']]: 'google/gemini-3.6-flash',
-  [DirectUserByokInferenceProviderIdSchema.enum['synthetic']]: 'hf:zai-org/GLM-5.1',
-  [DirectUserByokInferenceProviderIdSchema.enum['ollama-cloud']]: 'kimi-k2.6:cloud',
+  [DirectUserByokInferenceProviderIdSchema.enum['synthetic']]: 'hf:zai-org/GLM-5.3-Flash',
+  [DirectUserByokInferenceProviderIdSchema.enum['ollama-cloud']]: 'gemma4:31b',
   [DirectUserByokInferenceProviderIdSchema.enum['opencode-go']]: 'qwen3.7-plus',
-  [DirectUserByokInferenceProviderIdSchema.enum['vertex-byok']]: 'google/gemini-3.5-flash-lite',
-  [DirectUserByokInferenceProviderIdSchema.enum['xiaomi-token-plan-ams']]: 'mimo-v2-flash',
-  [DirectUserByokInferenceProviderIdSchema.enum['xiaomi-token-plan-sgp']]: 'mimo-v2-flash',
-  [DirectUserByokInferenceProviderIdSchema.enum['zai-coding']]: 'glm-4.7',
-  [GatewayUserByokProviderIdSchema.enum['vercel-ai-gateway']]: 'openai/gpt-5-nano',
-  [GatewayUserByokProviderIdSchema.enum.openrouter]: 'openai/gpt-5-nano',
-} satisfies Record<UserByokProviderId, string>;
+  [DirectUserByokInferenceProviderIdSchema.enum['xiaomi-token-plan-ams']]: 'mimo-v2.6-flash',
+  [DirectUserByokInferenceProviderIdSchema.enum['xiaomi-token-plan-sgp']]: 'mimo-v2.6-flash',
+  [DirectUserByokInferenceProviderIdSchema.enum['zai-coding']]: 'glm-5.3-flash',
+  [GatewayUserByokProviderIdSchema.enum['vercel-ai-gateway']]: 'openai/gpt-5.4-nano',
+  [GatewayUserByokProviderIdSchema.enum.openrouter]: 'openai/gpt-5.4-nano',
+} satisfies Record<Exclude<UserByokProviderId, ByokPrivateProviderId>, string>;
 
 // This is a registry of provider IDs referenced explicitly in our mappings, not
 // an exhaustive schema for the open-ended provider IDs returned by Vercel.
 export const VercelNonUserByokInferenceProviderIdSchema = z.enum([
   'alibaba',
-  'arcee-ai',
+  'assemblyai',
   'baseten',
   'bfl',
-  'blackbox',
+  'boundless',
   'bytedance',
+  'callstack',
   'cerebras',
   'claudeaws',
   'crusoe',
   'deepinfra',
   'digitalocean',
+  'elevenlabs',
+  'elorian',
+  'fish-audio',
   'friendli',
   'groq',
+  'heygen',
+  'humansand',
+  'inference-net',
   'interfaze',
   'klingai',
+  'liquid',
   'meituan',
   'meta',
+  'mixedbread',
+  'modaic',
+  'modal',
   'morph',
+  'nace-ai',
+  'nvidia',
+  'parallel',
   'parasail',
+  'pareto',
   'particle',
-  'poolside',
+  'perplexity',
+  'piris',
   'prodia',
   'quiverai',
   'recraft',
+  'recursive',
+  'reflection',
+  'relace',
+  'runinfra',
   'runware',
+  'sail-research',
   'sakana',
-  'sambanova',
+  'scaledown',
+  'scx-ai',
+  'stealth',
   'stepfun',
   'streamlake',
+  'subconscious',
+  'subquadratic',
+  'telnyx',
+  'tencent',
+  'thinkingmachines',
   'togetherai',
+  'topaz',
   'typesafe-ai',
   'vertexAnthropic',
   'voyage',
@@ -263,6 +284,8 @@ const openRouterToVercelInferenceProviderMapping = {
     VercelUserByokInferenceProviderIdSchema.enum.google,
   [OpenRouterInferenceProviderIdSchema.enum['google-vertex']]:
     VercelUserByokInferenceProviderIdSchema.enum.vertex,
+  [OpenRouterInferenceProviderIdSchema.enum['pareto-inference']]:
+    VercelNonUserByokInferenceProviderIdSchema.enum.pareto,
   [OpenRouterInferenceProviderIdSchema.enum['particle-ai']]:
     VercelNonUserByokInferenceProviderIdSchema.enum.particle,
   [OpenRouterInferenceProviderIdSchema.enum.seed]:

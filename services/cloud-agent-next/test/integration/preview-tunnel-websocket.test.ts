@@ -1,5 +1,13 @@
-import { evictDurableObject, reset } from 'cloudflare:test';
-import { afterEach, describe, expect, it } from 'vitest';
+import {
+  evictDurableObject,
+  reset,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from 'cloudflare:test';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
+import { setPreviewParentMarkers } from '../../src/preview/socket-auth.js';
+import { UTS_SOCKET_RECHECK_INTERVAL_MS } from '../../src/uts-socket-revocation.js';
 import {
   PREVIEW_UPSTREAM_TIMEOUT_TEXT,
   PREVIEW_UNAVAILABLE_TEXT,
@@ -10,6 +18,7 @@ import {
   PREVIEW_UNSUPPORTED_REQUEST_TEXT,
 } from '../../src/preview-tunnel/failures.js';
 import { PREVIEW_TUNNEL_LIMITS } from '../../src/preview-tunnel/preview-tunnel-do.js';
+import { PREVIEW_MARKER_EXPIRES_HEADER } from '../../src/shared/preview-headers.js';
 import {
   PREVIEW_TUNNEL_WS_ID_BASE,
   PREVIEW_TUNNEL_WS_MESSAGE_MAX_BYTES,
@@ -139,6 +148,130 @@ describe('PreviewTunnel WebSocket streams', () => {
     const httpOpen = await peer.takeType('open');
     peer.respond(httpOpen.stream, 200, 'awake');
     expect(await (await http).text()).toBe('awake');
+  });
+
+  it('closes an idle browser upgrade at the verified deadline after hibernation', async () => {
+    const { stub, peer, allocationId } = await connectedTunnel();
+    const request = upgradeRequest(allocationId);
+    request.headers.set(PREVIEW_MARKER_EXPIRES_HEADER, String(Date.now() + 1000));
+    const pending = stub.fetch(request);
+    const open = await peer.takeType('ws_open');
+    expect(open.open.headers).not.toContainEqual([
+      PREVIEW_MARKER_EXPIRES_HEADER,
+      expect.any(String),
+    ]);
+    peer.send({ type: 'ws_accept', stream: open.stream, protocol: '' });
+    const response = await pending;
+    expect(response.status).toBe(101);
+    const browser = response.webSocket;
+    if (!browser) throw new Error('The browser upgrade returned no socket');
+    const closed = Promise.withResolvers<number>();
+    browser.addEventListener('close', event => closed.resolve(event.code), { once: true });
+    browser.accept();
+    await evictDurableObject(stub);
+    await expect(closed.promise).resolves.toBe(1008);
+    expect(await peer.takeType('ws_close', open.stream)).toMatchObject({ code: 1008 });
+  });
+
+  it('checks the idle parent after hibernation and closes the revoked browser only', async () => {
+    const fixture = await createUtsFixture();
+    const { stub, peer, allocationId } = await connectedTunnel();
+    const now = Date.now();
+    const sid = crypto.randomUUID();
+    await fixture.setRevokedSessions([sid]);
+    const request = upgradeRequest(allocationId);
+    request.headers.set(PREVIEW_MARKER_EXPIRES_HEADER, String(now + 3_600_000));
+    setPreviewParentMarkers(request.headers, {
+      sub: 'preview-user',
+      sid,
+      issuedAt: Math.floor(now / 1000),
+    });
+    const pending = stub.fetch(request);
+    const open = await peer.takeType('ws_open');
+    expect(open.open.headers.some(([header]) => header.startsWith('x-kilo-preview-'))).toBe(false);
+    peer.send({ type: 'ws_accept', stream: open.stream, protocol: '' });
+    const browser = (await pending).webSocket;
+    if (!browser) throw new Error('Missing preview socket');
+    let browserCode: number | undefined;
+    browser.addEventListener('close', event => {
+      browserCode = event.code;
+    });
+    browser.accept();
+    await evictDurableObject(stub);
+    await runInDurableObject(stub, (instance, state) => {
+      Object.assign(instance['env'], { ENVIRONMENT: fixture.environment, UTS_FEED: fixture.feed });
+      expect(state.getWebSockets('browser')[0]?.deserializeAttachment()).toMatchObject({
+        utsSid: sid,
+      });
+    });
+    const clock = vi
+      .spyOn(Date, 'now')
+      .mockReturnValue(now + UTS_SOCKET_RECHECK_INTERVAL_MS + 1000);
+    try {
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      expect(await peer.takeType('ws_close', open.stream)).toMatchObject({
+        code: 1008,
+        reason: 'Session revoked',
+      });
+      await waitFor(() => expect(browserCode).toBe(1008));
+      expect(peer.closeInfo()).toBeNull();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it.each(['wrapper open', 'alarm arming'])(
+    'refuses an upgrade that expires during %s and releases its slot',
+    async phase => {
+      const { stub, peer, allocationId } = await connectedTunnel();
+      await setTunnelLimits(stub, { webSocket: { capacity: 1, maxWaiters: 0, waitMs: 1_000 } });
+      const now = Date.now();
+      const expiresAt = now + 60_000;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+      try {
+        if (phase === 'alarm arming') {
+          await runInDurableObject(stub, instance => {
+            const arm = instance['armBrowserAlarm'].bind(instance);
+            instance['armBrowserAlarm'] = async () => {
+              await arm();
+              clock.mockReturnValue(expiresAt);
+            };
+          });
+        }
+        const request = upgradeRequest(allocationId);
+        request.headers.set(PREVIEW_MARKER_EXPIRES_HEADER, String(expiresAt));
+        const pending = stub.fetch(request);
+        const open = await peer.takeType('ws_open');
+        if (phase === 'wrapper open') clock.mockReturnValue(expiresAt);
+        peer.send({ type: 'ws_accept', stream: open.stream, protocol: '' });
+        await expectFailure(await pending, 401, 'Preview session expired');
+        expect(await peer.takeType('ws_close', open.stream)).toMatchObject({ code: 1008 });
+
+        const next = await openBrowserSocket(stub, peer, allocationId);
+        next.socket.close(1000, 'done');
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  );
+
+  it('closes the accepted browser and frees its slot when the expiry alarm fails', async () => {
+    const { stub, peer, allocationId } = await connectedTunnel();
+    await setTunnelLimits(stub, { webSocket: { capacity: 1, maxWaiters: 0, waitMs: 1_000 } });
+    await runInDurableObject(stub, instance => {
+      instance['armBrowserAlarm'] = async () => {
+        throw new Error('Expiry alarm write failed');
+      };
+    });
+    const request = upgradeRequest(allocationId);
+    request.headers.set(PREVIEW_MARKER_EXPIRES_HEADER, String(Date.now() + 60_000));
+    const pending = stub.fetch(request);
+    const open = await peer.takeType('ws_open');
+    peer.send({ type: 'ws_accept', stream: open.stream, protocol: '' });
+    await expectFailure(await pending, 503, PREVIEW_UNAVAILABLE_TEXT);
+    expect(await peer.takeType('ws_close', open.stream)).toMatchObject({ code: 1011 });
+    const next = await openBrowserSocket(stub, peer, allocationId);
+    next.socket.close(1000, 'done');
   });
 
   it('sends the browser close to the wrapper and frees the slot', async () => {

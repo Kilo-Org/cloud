@@ -1,16 +1,22 @@
 import type { ClientConfig } from 'pg';
 
-export function computeDatabaseUrl(): string {
-  const useProductionDb = process.env.USE_PRODUCTION_DB === 'true';
+/** The variable that holds the primary connection URL for the current mode. */
+export function selectedPostgresUrlVariable(): 'POSTGRES_URL' | 'POSTGRES_URL_PRODUCTION' {
+  return process.env.USE_PRODUCTION_DB === 'true' ? 'POSTGRES_URL_PRODUCTION' : 'POSTGRES_URL';
+}
 
-  const postgresUrl = useProductionDb
-    ? process.env.POSTGRES_URL_PRODUCTION || ''
-    : process.env.POSTGRES_URL || '';
+/**
+ * The primary connection URL, by default read from the selected variable. A caller that
+ * resolved the URL itself (the STS path in `drizzle.ts`, which reads the selected variable
+ * through the secret seam on first use) passes it in, so the missing-value error and the
+ * test worker suffix below stay in one place.
+ */
+export function computeDatabaseUrl(resolvedUrl?: string): string {
+  const variable = selectedPostgresUrlVariable();
+  const postgresUrl = resolvedUrl ?? process.env[variable] ?? '';
 
   if (!postgresUrl) {
-    throw new Error(
-      useProductionDb ? 'POSTGRES_URL_PRODUCTION not configured' : 'POSTGRES_URL not configured'
-    );
+    throw new Error(`${variable} not configured`);
   }
 
   if (process.env.NODE_ENV !== 'test') {

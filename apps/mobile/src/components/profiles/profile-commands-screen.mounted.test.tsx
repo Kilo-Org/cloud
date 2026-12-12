@@ -275,6 +275,38 @@ describe('ProfileCommandsScreen', () => {
     unmount();
   });
 
+  it('edits a command as a multi-line script and stores its line breaks unchanged', async () => {
+    h.query.data = testCommands();
+    h.query.isPending = false;
+    h.mutations.setCommands.mutateAsync.mockResolvedValue({ success: true });
+    const script = [
+      'if [ -f pnpm-lock.yaml ]; then',
+      '  pnpm install --frozen-lockfile',
+      'fi',
+    ].join('\n');
+
+    const { renderer, unmount } = await mountScreen();
+    pressEmptyAction(renderer);
+    changeRowText(renderer.root, 0, script);
+
+    // The row's field holds a script: it keeps the line breaks, and the
+    // keyboard's return key only inserts a newline, so no return saves it.
+    const field = findFields(renderer.root)[0];
+    expect(field?.props.multiline).toBe(true);
+    expect(field?.props.onSubmitEditing).toBeUndefined();
+    expect(field?.props.nativeText).toBe(script);
+
+    commitRow(renderer.root, 0);
+
+    await waitFor(() => h.mutations.setCommands.mutateAsync.mock.calls.length > 0);
+    expect(h.mutations.setCommands.mutateAsync.mock.calls[0]?.[0]).toEqual({
+      profileId: 'profile-1',
+      commands: [script],
+    });
+
+    unmount();
+  });
+
   it('happy: moving a row persists the reordered list', async () => {
     h.query.data = testCommands(['a', 'b']);
     h.query.isPending = false;

@@ -26,6 +26,7 @@ import {
   paidCaseClaimOutcome,
   paidCaseEnqueueOutcome,
   paidModelRequestAdmission,
+  paidModelRequestOutcome,
   readPaidCaseRun,
   readPaidModelRequest,
   selectPaidModelRequestPayerStatements,
@@ -267,7 +268,7 @@ describe('paid reuse permutations (production migrations)', () => {
     caseKey?: PaidCaseKey;
   }): Promise<boolean> {
     const caseKey = input.caseKey ?? key();
-    await db.batch(
+    const selection = await db.batch(
       selectPaidModelRequestPayerStatements(db, {
         key: caseKey,
         generation: input.generation,
@@ -279,12 +280,16 @@ describe('paid reuse permutations (production migrations)', () => {
         now,
       })
     );
+    const verified = paidModelRequestOutcome(selection);
+    if (!verified) throw new Error('expected a stored selection');
     const results = await db.batch(
       admitPaidModelRequestStatements(db, {
         key: caseKey,
         generation: input.generation,
+        runId: input.runId,
         modelRequestId: input.modelRequestId,
         assignmentId: input.assignmentId,
+        verified,
         now,
       })
     );
@@ -824,10 +829,12 @@ describe('paid reuse permutations (production migrations)', () => {
         now,
       })
     );
-    expect((await readPaidModelRequest(db, MODEL_REQUEST_1))?.state).toBe('selecting');
+    const verified = await readPaidModelRequest(db, MODEL_REQUEST_1);
+    if (!verified) throw new Error('expected a stored selection');
+    expect(verified.state).toBe('selecting');
 
     sqlite.exec(`
-      CREATE TRIGGER fail_payer_acceptance BEFORE UPDATE ON benchmark_case_payers
+      CREATE TRIGGER fail_payer_acceptance BEFORE INSERT ON benchmark_case_payers
       WHEN NEW.status = 'accepted'
       BEGIN SELECT RAISE(ABORT, 'D1 fault while admitting'); END;
     `);
@@ -836,8 +843,10 @@ describe('paid reuse permutations (production migrations)', () => {
         admitPaidModelRequestStatements(db, {
           key: key(),
           generation,
+          runId: 'run-a',
           modelRequestId: MODEL_REQUEST_1,
           assignmentId: ASSIGNMENT_1,
+          verified,
           now,
         })
       )

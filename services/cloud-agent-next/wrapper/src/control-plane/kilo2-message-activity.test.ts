@@ -45,6 +45,68 @@ describe('Kilo v2 message activity', () => {
     });
   });
 
+  it('keeps the gateway account-quota evidence in an assistant error', () => {
+    const activity = kilo2MessageActivity(
+      'ses_local',
+      parse({
+        id: 'msg_quota',
+        type: 'assistant',
+        time: { created: 2 },
+        error: {
+          type: 'provider.rate-limit',
+          message: 'Rate limited',
+          status: 429,
+          response: {
+            body: JSON.stringify({
+              error_type: 'rate_limit_exceeded',
+              account_quota: true,
+            }),
+          },
+        },
+      })
+    );
+
+    expect(activity?.error).toEqual({
+      name: 'APIError',
+      data: {
+        statusCode: 429,
+        message: 'The usage limit for this account is reached. Try again later',
+      },
+    });
+  });
+
+  it('drops an unusable or oversized provider response body', () => {
+    for (const response of [{}, { body: 42 }, { body: 'x'.repeat(4097) }]) {
+      const message = parse({
+        id: 'msg_bad_body',
+        type: 'assistant',
+        time: { created: 2 },
+        error: {
+          type: 'provider.rate-limit',
+          message: 'Rate limited',
+          status: 429,
+          response,
+        },
+      });
+
+      expect(message.error?.response).toBeUndefined();
+    }
+
+    const kept = parse({
+      id: 'msg_bounded_body',
+      type: 'assistant',
+      time: { created: 2 },
+      error: {
+        type: 'provider.rate-limit',
+        message: 'Rate limited',
+        status: 429,
+        response: { body: 'x'.repeat(4096) },
+      },
+    });
+
+    expect(kept.error?.response?.body).toHaveLength(4096);
+  });
+
   it('reports a streaming tool as pending, a subagent child, and a tool error', () => {
     const activity = kilo2MessageActivity(
       'ses_local',
@@ -81,7 +143,10 @@ describe('Kilo v2 message activity', () => {
         ],
       })
     );
-    expect(activity?.error).toEqual({ name: 'UnknownError', data: { message: 'overloaded' } });
+    expect(activity?.error).toEqual({
+      name: 'UnknownError',
+      data: { message: 'overloaded', nativeType: 'other' },
+    });
     expect(activity?.parts.map(part => part.tool)).toEqual([
       { callId: 'call_stream', name: 'edit', status: 'pending', interactive: false },
       {
@@ -94,6 +159,45 @@ describe('Kilo v2 message activity', () => {
       { callId: 'call_ask', name: 'question', status: 'running', interactive: true },
       { callId: 'call_fail', name: 'shell', status: 'error', interactive: false, error: 'denied' },
     ]);
+  });
+
+  it('keeps a completed shell command and exit, and drops them while running', () => {
+    const activity = kilo2MessageActivity(
+      'ses_local',
+      parse({
+        id: 'msg_shell',
+        type: 'assistant',
+        time: { created: 2 },
+        content: [
+          {
+            type: 'tool',
+            id: 'call_done',
+            name: 'shell',
+            state: {
+              status: 'completed',
+              input: {
+                command: 'glab api --method POST projects/acme/widgets/merge_requests/7/notes',
+              },
+              metadata: { exit: 0 },
+              content: [],
+            },
+          },
+          {
+            type: 'tool',
+            id: 'call_live',
+            name: 'shell',
+            state: { status: 'running', input: { command: 'echo pending' } },
+          },
+        ],
+      })
+    );
+    expect(activity?.parts[0].tool).toMatchObject({
+      command: 'glab api --method POST projects/acme/widgets/merge_requests/7/notes',
+      exit: 0,
+    });
+    const liveTool = activity?.parts[1]?.tool as Record<string, unknown> | undefined;
+    expect(liveTool?.command).toBeUndefined();
+    expect(liveTool?.exit).toBeUndefined();
   });
 
   it('reads prompts as user messages and only completed compactions as model work', () => {

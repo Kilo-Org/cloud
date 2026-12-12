@@ -26,7 +26,6 @@ import {
   requireAdmissionPayload,
   countAdmissionCondition,
   resetAdmissionCountersForTests,
-  validateAdmissionPayload,
   classifyAdmissionPayload,
   issueAdmissionChallenge,
   verifyAdmissionAsync,
@@ -217,169 +216,110 @@ function mockSignCountPredicateUpdate(keyRows: unknown[]): {
 
 // ── Wire contract validation ───────────────────────────────────────────────
 
-describe('validateAdmissionPayload', () => {
-  test('rejects null', () => {
-    expect(validateAdmissionPayload(null)).toBeUndefined();
-  });
-
-  test('rejects non-object', () => {
-    expect(validateAdmissionPayload('hello')).toBeUndefined();
-  });
-
-  test('rejects empty object', () => {
-    expect(validateAdmissionPayload({})).toBeUndefined();
-  });
-
-  test('rejects missing challenge', () => {
-    expect(
-      validateAdmissionPayload({
-        platform: 'ios',
-        kind: 'attestation',
-        payload: 'abc',
-        keyId: 'k1',
-      })
-    ).toBeUndefined();
-  });
-
-  test('rejects wrong kind', () => {
-    expect(
-      validateAdmissionPayload({
-        platform: 'ios',
-        challenge: 'abc',
-        kind: 'wrong',
-        payload: 'abc',
-        keyId: 'k1',
-      })
-    ).toBeUndefined();
-  });
-
-  test('rejects unknown platform', () => {
-    expect(
-      validateAdmissionPayload({
-        platform: 'windows',
-        challenge: 'abc',
-        kind: 'attestation',
-        payload: 'abc',
-      })
-    ).toBeUndefined();
-  });
-
-  test('rejects missing payload', () => {
-    expect(
-      validateAdmissionPayload({
-        platform: 'ios',
-        kind: 'attestation',
-        challenge: 'abc',
-        keyId: 'k1',
-      })
-    ).toBeUndefined();
-  });
-
-  test('rejects empty payload string', () => {
-    expect(
-      validateAdmissionPayload({
-        platform: 'ios',
-        kind: 'attestation',
-        challenge: 'abc',
-        payload: '',
-        keyId: 'k1',
-      })
-    ).toBeUndefined();
-  });
-
-  test('rejects ios without keyId', () => {
-    expect(
-      validateAdmissionPayload({
-        platform: 'ios',
-        kind: 'attestation',
-        challenge: 'abc',
-        payload: 'data',
-      })
-    ).toBeUndefined();
-  });
-
-  test('rejects ios with empty keyId', () => {
-    expect(
-      validateAdmissionPayload({
-        platform: 'ios',
-        kind: 'attestation',
-        challenge: 'abc',
-        payload: 'data',
-        keyId: '',
-      })
-    ).toBeUndefined();
+describe('classifyAdmissionPayload wire contract', () => {
+  test.each([
+    ['null', null],
+    ['a non-object', 'hello'],
+    ['an empty object', {}],
+    ['a missing challenge', { platform: 'ios', kind: 'attestation', payload: 'abc', keyId: 'k1' }],
+    [
+      'a wrong kind',
+      { platform: 'ios', challenge: 'abc', kind: 'wrong', payload: 'abc', keyId: 'k1' },
+    ],
+    [
+      'an unknown platform',
+      { platform: 'windows', challenge: 'abc', kind: 'attestation', payload: 'abc' },
+    ],
+    ['a missing payload', { platform: 'ios', kind: 'attestation', challenge: 'abc', keyId: 'k1' }],
+    [
+      'an empty payload string',
+      { platform: 'ios', kind: 'attestation', challenge: 'abc', payload: '', keyId: 'k1' },
+    ],
+    ['ios without keyId', { platform: 'ios', kind: 'attestation', challenge: 'abc', payload: 'd' }],
+    [
+      'ios with an empty keyId',
+      { platform: 'ios', kind: 'attestation', challenge: 'abc', payload: 'd', keyId: '' },
+    ],
+  ] as const)('rejects %s', (_label, raw) => {
+    expect(classifyAdmissionPayload(raw).ok).toBe(false);
   });
 
   test('accepts valid ios attestation', () => {
-    const result = validateAdmissionPayload({
-      platform: 'ios',
-      kind: 'attestation',
-      challenge: 'abc123',
-      payload: 'base64data',
-      keyId: 'key123',
+    expect(
+      classifyAdmissionPayload({
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'abc123',
+        payload: 'base64data',
+        keyId: 'key123',
+      })
+    ).toEqual({
+      ok: true,
+      payload: {
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'abc123',
+        payload: 'base64data',
+        keyId: 'key123',
+      },
     });
-    expect(result).toBeDefined();
-    expect(result?.platform).toBe('ios');
-    expect(result?.kind).toBe('attestation');
-    expect(result?.challenge).toBe('abc123');
-    expect(result?.payload).toBe('base64data');
-    expect(result?.keyId).toBe('key123');
   });
 
   test('accepts valid ios assertion', () => {
-    const result = validateAdmissionPayload({
-      platform: 'ios',
-      kind: 'assertion',
-      challenge: 'abc123',
-      payload: 'base64assertion',
-      keyId: 'key123',
-    });
-    expect(result).toBeDefined();
-    expect(result?.kind).toBe('assertion');
+    expect(
+      classifyAdmissionPayload({
+        platform: 'ios',
+        kind: 'assertion',
+        challenge: 'abc123',
+        payload: 'base64assertion',
+        keyId: 'key123',
+      })
+    ).toMatchObject({ ok: true, payload: { kind: 'assertion' } });
   });
 
   test('accepts valid android attestation (no keyId needed)', () => {
-    const result = validateAdmissionPayload({
-      platform: 'android',
-      kind: 'attestation',
-      challenge: 'abc123',
-      payload: 'integrityToken',
-    });
-    expect(result).toBeDefined();
-    expect(result?.platform).toBe('android');
-    expect(result?.keyId).toBeUndefined();
+    expect(
+      classifyAdmissionPayload({
+        platform: 'android',
+        kind: 'attestation',
+        challenge: 'abc123',
+        payload: 'integrityToken',
+      })
+    ).toMatchObject({ ok: true, payload: { platform: 'android', keyId: undefined } });
   });
 
   test('accepts a payload at MAX_ADMISSION_PAYLOAD_CHARS', () => {
-    const admission = {
-      platform: 'ios',
-      kind: 'attestation',
-      challenge: 'abc123',
-      payload: 'A'.repeat(MAX_ADMISSION_PAYLOAD_CHARS),
-      keyId: 'key123',
-    };
-    expect(validateAdmissionPayload(admission)?.payload).toHaveLength(MAX_ADMISSION_PAYLOAD_CHARS);
+    const payload = 'A'.repeat(MAX_ADMISSION_PAYLOAD_CHARS);
+    expect(
+      classifyAdmissionPayload({
+        platform: 'ios',
+        kind: 'attestation',
+        challenge: 'abc123',
+        payload,
+        keyId: 'key123',
+      })
+    ).toMatchObject({ ok: true, payload: { payload } });
   });
 
   test('refuses a payload longer than MAX_ADMISSION_PAYLOAD_CHARS on both platforms', () => {
     const overlong = 'A'.repeat(MAX_ADMISSION_PAYLOAD_CHARS + 1);
     expect(
-      validateAdmissionPayload({
+      classifyAdmissionPayload({
         platform: 'ios',
         kind: 'attestation',
         challenge: 'abc123',
         payload: overlong,
         keyId: 'key123',
       })
-    ).toBeUndefined();
+    ).toEqual({ ok: false, reason: 'payload_oversized' });
     expect(
-      validateAdmissionPayload({
+      classifyAdmissionPayload({
         platform: 'android',
         kind: 'assertion',
         challenge: 'abc123',
         payload: overlong,
       })
-    ).toBeUndefined();
+    ).toEqual({ ok: false, reason: 'payload_oversized' });
   });
 });
 
@@ -407,8 +347,6 @@ describe('classifyAdmissionPayload', () => {
   ] as const)('names the shape rule that refused %j', (raw, expected) => {
     const result = classifyAdmissionPayload(raw);
     expect(result).toEqual({ ok: false, reason: expected });
-    // The same input stays undefined through the gate's public entry point.
-    expect(validateAdmissionPayload(raw)).toBeUndefined();
   });
 
   test('separates an absent field from a supplied explicit null', () => {

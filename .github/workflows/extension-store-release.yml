@@ -27,7 +27,7 @@ permissions:
 jobs:
   build-artifacts:
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 30
     # What the release job publishes: the version names the tag, the artifact
     # and the SBOM files; the hashes and component counts are what each SBOM
@@ -40,12 +40,13 @@ jobs:
       firefox_components: ${{ steps.sbom.outputs.firefox_components }}
     env:
       # Store builds MUST ship analytics so extension WAU is measurable; the
-      # "Require PostHog key for store builds" step fails the run when the secret
-      # is empty. wxt.config.ts stays warn-only so local, e2e and fork builds
-      # still build without a key.
-      VITE_POSTHOG_API_KEY: ${{ secrets.VITE_POSTHOG_API_KEY }}
+      # release gate requires the publishable project key. wxt.config.ts stays
+      # warn-only so local, e2e and fork builds still build without it.
+      VITE_POSTHOG_API_KEY: ${{ vars.VITE_POSTHOG_API_KEY }}
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           lfs: true
 
@@ -93,18 +94,17 @@ jobs:
       # Store artifacts are the only builds real users run, so an empty key here
       # silently ships an extension that reports nothing. Never echoes the key.
       - name: Require PostHog key for store builds
+        env:
+          LC_ALL: C
         run: |
           if [ -z "${VITE_POSTHOG_API_KEY:-}" ]; then
-            echo "::error::VITE_POSTHOG_API_KEY is empty. Store builds must ship extension analytics, or extension WAU cannot be measured. Set the Kilo-Org/cloud repository secret, then press again."
+            echo "::error::VITE_POSTHOG_API_KEY is empty. Store builds must ship extension analytics, or extension WAU cannot be measured. Set the Kilo-Org/cloud repository Actions variable, then press again."
             exit 1
           fi
-          case "$VITE_POSTHOG_API_KEY" in
-            phc_*) ;;
-            *)
-              echo "::error::VITE_POSTHOG_API_KEY is set but is not a PostHog project key (expected a phc_ prefix)."
-              exit 1
-              ;;
-          esac
+          if [[ ! "$VITE_POSTHOG_API_KEY" =~ ^phc_[A-Za-z0-9]{43}$ ]]; then
+            echo '::error::VITE_POSTHOG_API_KEY is not in the expected PostHog project key format.'
+            exit 1
+          fi
 
       - name: Verify (typecheck, lint, unit tests)
         run: pnpm --filter kilo-extension verify
@@ -124,8 +124,9 @@ jobs:
         run: pnpm --filter kilo-extension zip:firefox
 
       - name: Confirm expected zips exist
+        env:
+          V: ${{ steps.version.outputs.version }}
         run: |
-          V="${{ steps.version.outputs.version }}"
           ls -l "apps/extension/.output/kilo-extension-$V-chrome.zip" \
                 "apps/extension/.output/kilo-extension-$V-firefox.zip" \
                 "apps/extension/.output/kilo-extension-$V-sources.zip"
@@ -137,9 +138,10 @@ jobs:
       # SOURCE_BUILD.md describes and diff the result against the package being
       # uploaded. The key comes from the job env and is never echoed.
       - name: Verify the sources zip rebuilds the Firefox package
+        env:
+          V: ${{ steps.version.outputs.version }}
         run: |
           set -euo pipefail
-          V="${{ steps.version.outputs.version }}"
           WORK="$(mktemp -d)"
           trap 'rm -rf "$WORK"' EXIT
           mkdir -p "$WORK/sources" "$WORK/package"
@@ -199,10 +201,13 @@ jobs:
     # A branch dispatch must not tag: the version it built is main's, and the
     # tag pins that commit. Same canonical-repo guard as bump-version.
     if: github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    # Release is main-only; STS mints the scoped GitHub App token from this environment.
+    environment: release
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     permissions:
       contents: write # push the release tag, publish the release
+      id-token: write
     # The changelog section the bump PR carries: the same notes the release
     # shows, so a reader of either sees one list.
     outputs:
@@ -210,6 +215,8 @@ jobs:
     steps:
       # Full history and tags: the release range starts at the previous tag.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           fetch-depth: 0
 
@@ -252,23 +259,45 @@ jobs:
             echo 'EXTENSION_NOTES_EOF'
           } >> "$GITHUB_OUTPUT"
 
-      # Same token as the kilo-app and kilo-mcp release tags: GitHub refuses a
-      # GITHUB_TOKEN tag push when the tagged commit's .github/workflows differs
-      # from every branch tip. The token reaches only this step, never
-      # .git/config. A rerun reuses the tag an earlier attempt pushed.
-      - name: Tag the release
+      # A rerun reuses the tag an earlier attempt pushed, so it mints no token.
+      - name: Check for the release tag
+        id: tag
         env:
-          RELEASE_TOKEN: ${{ secrets.KILO_APP_RELEASE_TOKEN }}
+          VERSION: ${{ needs.build-artifacts.outputs.version }}
+        run: |
+          set -euo pipefail
+          TAG="kilo-extension-release/$VERSION"
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null 2>&1; then
+            echo "Tag $TAG already exists — reusing it."
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # A kilo-maintainer GitHub App token minted by STS (POST /v1/ci/github-app-token),
+      # as for the kilo-app and kilo-mcp release tags: GitHub refuses a GITHUB_TOKEN tag
+      # push when the tagged commit's .github/workflows differs from every branch tip, so
+      # the token needs Workflows: write as well as Contents: write. The token reaches
+      # only the tag step, never .git/config.
+      - name: Mint the release tag token
+        id: release-token
+        if: steps.tag.outputs.exists != 'true'
+        uses: ./.github/actions/sts-github-app-token
+        with:
+          repositories: Kilo-Org/cloud
+          permissions: |
+            contents: write
+            workflows: write
+      - name: Tag the release
+        if: steps.tag.outputs.exists != 'true'
+        env:
+          RELEASE_TOKEN: ${{ steps.release-token.outputs.token }}
           VERSION: ${{ needs.build-artifacts.outputs.version }}
           CHROME_SHA256: ${{ needs.build-artifacts.outputs.chrome_sha256 }}
           FIREFOX_SHA256: ${{ needs.build-artifacts.outputs.firefox_sha256 }}
         run: |
           set -euo pipefail
           TAG="kilo-extension-release/$VERSION"
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" > /dev/null 2>&1; then
-            echo "Tag $TAG already exists — reusing it."
-            exit 0
-          fi
           AUTH=$(printf 'x-access-token:%s' "$RELEASE_TOKEN" | base64 -w0)
           echo "::add-mask::$AUTH"
           export GIT_CONFIG_COUNT=2
@@ -327,14 +356,18 @@ jobs:
     # unrelated commits. Also guarded to the canonical repo: a fork dispatch
     # would otherwise push a bump branch and open a PR against the fork.
     if: github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 10
+    # What the PR carries: the version pair names the branch and the body.
+    outputs:
+      new: ${{ steps.bump.outputs.new }}
+      old: ${{ steps.bump.outputs.old }}
     permissions:
       contents: write # push the bump branch
-      pull-requests: write # open the PR, request the reviewer
-      issues: write # PR assignees are an Issues API operation; pull-requests: write alone does not cover --assignee
     steps:
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
 
       - name: Setup Node
         uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
@@ -365,24 +398,81 @@ jobs:
             --heading "## $OLD ($(date -u +%Y-%m-%d))" \
             --body-file "$RUNNER_TEMP/extension-notes.md"
 
-      - name: Push bump branch
+      # cloud main requires signed commits on every PR head, so the bump is a
+      # commit GitHub creates and signs. The version line and the section are in
+      # this worktree's main, so the API commit is a compare-and-swap on HEAD and
+      # creates the branch when it is missing.
+      - name: Commit the bump through the API
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEW: ${{ steps.bump.outputs.new }}
         run: |
-          NEW="${{ steps.bump.outputs.new }}"
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b "extension-version-bump-$NEW"
-          git add apps/extension/package.json apps/extension/CHANGELOG.md
-          git commit -m "chore(extension): bump version to $NEW"
-          git push -u origin "extension-version-bump-$NEW"
+          set -euo pipefail
+          BRANCH="extension-version-bump-$NEW"
+          query='mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }'
+          input=$(jq -n \
+            --arg repository "$GITHUB_REPOSITORY" \
+            --arg branch "$BRANCH" \
+            --arg parent "$(git rev-parse HEAD)" \
+            --arg headline "chore(extension): bump version to $NEW" \
+            --arg package apps/extension/package.json \
+            --arg packageContent "$(base64 -w0 apps/extension/package.json)" \
+            --arg changelog apps/extension/CHANGELOG.md \
+            --arg changelogContent "$(base64 -w0 apps/extension/CHANGELOG.md)" \
+            '{branch: {repository: $repository, branchName: $branch},
+              expectedHeadOid: $parent,
+              fileChanges: {additions: [
+                {path: $package, contents: $packageContent},
+                {path: $changelog, contents: $changelogContent}]},
+              message: {headline: $headline}}')
+          jq -n --arg query "$query" --argjson input "$input" '{query: $query, variables: {input: $input}}' \
+            | gh api graphql --input - > "$RUNNER_TEMP/bump-commit.json"
+          jq -er '.data.createCommitOnBranch.commit.oid' "$RUNNER_TEMP/bump-commit.json" > /dev/null
 
+  # The pull-request create. It runs no repository code: a pinned checkout of the
+  # workflow commit (for the STS action and for gh's repository context), the STS
+  # mint, and gh. The token is minted here because a job output drops a masked
+  # value: the action masks it, so handing it to another job yields an empty string.
+  open-pr:
+    needs: [release, bump-version]
+    if: github.ref == 'refs/heads/main' && github.repository == 'Kilo-Org/cloud'
+    environment: release
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read # check out the workflow commit for the local action and gh
+      pull-requests: write # request the reviewer on the created PR
+      issues: write # PR assignees are an Issues API operation; pull-requests: write alone does not cover --assignee
+      id-token: write # request the GitHub OIDC token the STS policy verifies
+    steps:
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      # Contents: read is what gh needs to resolve the head branch; Pull
+      # requests: write is the create and the reviewer request. Nothing else.
+      - name: Mint the PR token
+        id: token
+        uses: ./.github/actions/sts-github-app-token
+        with:
+          repositories: Kilo-Org/cloud
+          permissions: |
+            contents: read
+            pull_requests: write
       - name: Open bump PR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_TOKEN: ${{ steps.token.outputs.token }}
+          NEW: ${{ needs.bump-version.outputs.new }}
+          OLD: ${{ needs.bump-version.outputs.old }}
         run: |
-          NEW="${{ steps.bump.outputs.new }}"
-          OLD="${{ steps.bump.outputs.old }}"
+          set -euo pipefail
+          BRANCH="extension-version-bump-$NEW"
           RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          cat > /tmp/bump-pr-body.md <<EOF
+          cat > "$RUNNER_TEMP/bump-pr-body.md" <<EOF
           ## What
 
           Bumps apps/extension (kilo-extension) version $OLD -> $NEW and adds the
@@ -398,14 +488,17 @@ jobs:
 
           ## What to do
 
-          1. Required checks show as pending: PRs opened with the default GITHUB_TOKEN
-             do not trigger workflow runs. Close and reopen this PR (or push an empty
-             commit) to start CI.
+          1. Wait for the required checks. The PR is opened by the Kilo Maintainer
+             App, so opening it starts CI; nothing needs closing and reopening.
           2. Review and merge. Only the version line and the changelog changed; no
              product code. The next dispatch builds $NEW.
           EOF
-          gh pr create --base main \
+          # The create runs with the App token: the repository refuses a
+          # GITHUB_TOKEN pull-request create. Assigning and requesting a review
+          # are not part of that refusal, so they keep GITHUB_TOKEN and this
+          # job's Issues and Pull requests scopes.
+          PR_URL=$(GH_TOKEN="$PR_TOKEN" gh pr create --base main \
+            --head "$BRANCH" \
             --title "chore(extension): bump version to $NEW" \
-            --body-file /tmp/bump-pr-body.md \
-            --assignee iscekic \
-            --reviewer iscekic
+            --body-file "$RUNNER_TEMP/bump-pr-body.md")
+          gh pr edit "$PR_URL" --add-assignee iscekic --add-reviewer iscekic

@@ -8,6 +8,7 @@
  * different targets share one instance here, because the instance name joins the
  * labels, and each operation must still answer for its own target only.
  */
+jest.mock('cloudflare:durable-objects', () => ({ retryable: jest.fn() }), { virtual: true });
 jest.mock(
   'cloudflare:workers',
   () => ({
@@ -100,7 +101,11 @@ function sqlStorage(database: DatabaseSync) {
   };
 }
 
-function openTracker(): { tracker: AttributionTrackerDO; ready: Promise<unknown> } {
+function openTracker(): {
+  tracker: AttributionTrackerDO;
+  ready: Promise<unknown>;
+  database: DatabaseSync;
+} {
   const database = new DatabaseSync(':memory:');
   database.exec('PRAGMA foreign_keys = ON');
   let ready: Promise<unknown> = Promise.resolve();
@@ -115,7 +120,17 @@ function openTracker(): { tracker: AttributionTrackerDO; ready: Promise<unknown>
     ctx as unknown as ConstructorParameters<typeof AttributionTrackerDO>[0],
     {} as ConstructorParameters<typeof AttributionTrackerDO>[1]
   );
-  return { tracker, ready };
+  return { tracker, ready, database };
+}
+
+/** Every stored row, read straight from the SQLite file the tracker writes. */
+function tableSnapshot(database: DatabaseSync): Record<string, SqlRow[]> {
+  return Object.fromEntries(
+    ['attributions_metadata', 'lines_added', 'lines_removed'].map(table => {
+      const rows = database.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all() as SqlRow[];
+      return [table, rows] as const;
+    })
+  );
 }
 
 const ORG = 'org-1';
@@ -267,5 +282,27 @@ describe('attribution target scoping', () => {
 
     expect(tracker.getAttributionEvents(TARGET_B)).toEqual([]);
     expect(tracker.deleteAttribution(TARGET_B, 1)).toBe(false);
+  });
+});
+
+describe('attribution native retries', () => {
+  it('answers repeated reads identically and writes nothing to storage', async () => {
+    const { tracker, ready, database } = openTracker();
+    await ready;
+    track(tracker, TARGET_A, 'task-a', 'main', HASH_A);
+    track(tracker, TARGET_A, 'task-a-feature', 'feature', HASH_A_FEATURE);
+
+    const before = tableSnapshot(database);
+    const lines = tracker.getLinesAddedByHash(TARGET_A);
+    const events = tracker.getAttributionEvents(TARGET_A);
+    const debug = tracker.getDebugData(TARGET_A);
+
+    expect(lines).toEqual({ [HASH_A]: [3], [HASH_A_FEATURE]: [3] });
+    expect(events.map(event => event.taskId)).toEqual(['task-a', 'task-a-feature']);
+    expect(debug.attributions.map(row => row.task_id)).toEqual(['task-a-feature', 'task-a']);
+    expect(tracker.getLinesAddedByHash(TARGET_A)).toEqual(lines);
+    expect(tracker.getAttributionEvents(TARGET_A)).toEqual(events);
+    expect(tracker.getDebugData(TARGET_A)).toEqual(debug);
+    expect(tableSnapshot(database)).toEqual(before);
   });
 });

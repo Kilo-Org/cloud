@@ -25,6 +25,7 @@ import {
   organization_memberships,
   organizations,
 } from '@kilocode/db/schema';
+import { queryPersonalRuntimeControlTarget } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { eq, inArray } from 'drizzle-orm';
 import { publicCloudAgentDirectory } from '../../src/kilo-facade/public-sdk-projection.js';
 import { t } from '../../src/router/auth.js';
@@ -207,12 +208,14 @@ beforeAll(async () => {
       session_id: organizationKiloSessionId,
       kilo_user_id: callerId,
       cloud_agent_session_id: organizationCloudAgentSessionId,
+      cloud_agent_session_scope_id: organizationCloudAgentSessionId,
       organization_id: organizationId,
     },
     {
       session_id: personalKiloSessionId,
       kilo_user_id: callerId,
       cloud_agent_session_id: personalCloudAgentSessionId,
+      cloud_agent_session_scope_id: personalCloudAgentSessionId,
       organization_id: null,
     },
   ]);
@@ -252,6 +255,58 @@ afterAll(async () => {
   await client.db.delete(organizations).where(inArray(organizations.id, [organizationId]));
   await client.db.delete(kilocode_users).where(eq(kilocode_users.id, callerId));
   await client.pool.end();
+});
+
+it('admits an owned standalone personal root but refuses a foreign owner or organization', async () => {
+  await expect(
+    queryPersonalRuntimeControlTarget(client.db, callerId, personalCloudAgentSessionId)
+  ).resolves.toEqual({ kiloSessionId: personalKiloSessionId, worktreeId: null });
+  await expect(
+    queryPersonalRuntimeControlTarget(client.db, 'another-owner', personalCloudAgentSessionId)
+  ).resolves.toBeNull();
+  await expect(
+    queryPersonalRuntimeControlTarget(client.db, callerId, organizationCloudAgentSessionId)
+  ).resolves.toBeNull();
+});
+
+it('admits an existing owned standalone root whose scope was never recorded', async () => {
+  const cloudAgentSessionId = `workspace_${randomUUID()}`;
+  const kiloSessionId = `ses_${randomUUID().replace(/-/g, '').slice(0, 26)}`;
+  await client.db.insert(cli_sessions_v2).values({
+    session_id: kiloSessionId,
+    kilo_user_id: callerId,
+    cloud_agent_session_id: cloudAgentSessionId,
+    cloud_agent_session_scope_id: null,
+  });
+  await expect(
+    queryPersonalRuntimeControlTarget(client.db, callerId, cloudAgentSessionId)
+  ).resolves.toEqual({ kiloSessionId, worktreeId: null });
+  await expect(
+    queryPersonalRuntimeControlTarget(client.db, 'another-owner', cloudAgentSessionId)
+  ).resolves.toBeNull();
+});
+
+it('refuses a cloud session with a parent even when its own scope is NULL', async () => {
+  const child = `workspace_${randomUUID()}`;
+  await client.db.insert(cli_sessions_v2).values({
+    session_id: `ses_${randomUUID().replace(/-/g, '').slice(0, 26)}`,
+    kilo_user_id: callerId,
+    cloud_agent_session_id: child,
+    cloud_agent_session_scope_id: null,
+    parent_session_id: personalKiloSessionId,
+  });
+  await expect(queryPersonalRuntimeControlTarget(client.db, callerId, child)).resolves.toBeNull();
+});
+
+it('refuses a standalone Cloud ID with scope bound to a different Cloud ID', async () => {
+  const nonRoot = `workspace_${randomUUID()}`;
+  await client.db.insert(cli_sessions_v2).values({
+    session_id: `ses_${randomUUID().replace(/-/g, '').slice(0, 26)}`,
+    kilo_user_id: callerId,
+    cloud_agent_session_id: nonRoot,
+    cloud_agent_session_scope_id: personalCloudAgentSessionId,
+  });
+  await expect(queryPersonalRuntimeControlTarget(client.db, callerId, nonRoot)).resolves.toBeNull();
 });
 
 describe('settled answer payer on the tRPC answer mutation', () => {

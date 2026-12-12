@@ -1,5 +1,6 @@
 'use client';
 
+import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useCallback, useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -96,7 +97,7 @@ export function CreateWebhookTriggerContent({ organizationId }: CreateWebhookTri
         isFree: model.isFree,
         mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
         hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
+        variants: findModelVariantKeys(model.opencode, model.id),
       })),
     [modelsData?.data]
   );
@@ -149,6 +150,7 @@ export function CreateWebhookTriggerContent({ organizationId }: CreateWebhookTri
         bodySchema: formData.bodySchema,
         autoCommit: formData.autoCommit,
         condenseOnComplete: formData.condenseOnComplete,
+        skipIfRunning: formData.skipIfRunning,
         webhookAuth: formData.webhookAuth.enabled
           ? {
               header: formData.webhookAuth.header ?? '',

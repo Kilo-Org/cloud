@@ -4,7 +4,8 @@ import { buildAuthHeaders } from '@/lib/auth/auth-header';
 import { postAuth } from '@/lib/auth/auth-fetch';
 import { parseEmailCodeResponse } from '@/lib/auth/native-auth-contract';
 import { resolveAdmission } from '@/lib/auth/resolve-admission';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { kiloApiAccessToken } from '@/lib/auth/uts-api';
+import { ACCOUNT_SECURITY_WRITE_SCOPE } from '@/lib/auth/uts-config';
 
 /** The route that exchanges fresh primary proof for a management authorization. */
 const AUTHORIZE_ROUTE = '/api/auth/passkey/management/authorize';
@@ -141,7 +142,7 @@ async function mintAuthorization(
     return { status: 'error', failure: 'retryable', reported: true };
   }
 
-  const headers = buildAuthHeaders(await getAuthTokenForRequest());
+  const headers = buildAuthHeaders(await kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE));
   const result = await postAuth(AUTHORIZE_ROUTE, { ...body, ...admissionBody }, headers);
   if (!result.ok) {
     return {
@@ -308,7 +309,7 @@ export async function startPasskeyManagementSso(params: {
     // resolveAdmission has already shown the retryable admission message.
     return { status: 'error', failure: 'reported' };
   }
-  const headers = buildAuthHeaders(await getAuthTokenForRequest());
+  const headers = buildAuthHeaders(await kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE));
   const result = await postAuth(
     SSO_START_ROUTE,
     { operation: params.operation, ...admissionBody },
@@ -338,7 +339,7 @@ export async function startPasskeyManagementSso(params: {
 export async function collectPasskeyManagementSso(params: {
   requestId: string;
 }): Promise<SsoApprovalCollect> {
-  const headers = buildAuthHeaders(await getAuthTokenForRequest());
+  const headers = buildAuthHeaders(await kiloApiAccessToken(ACCOUNT_SECURITY_WRITE_SCOPE));
   const result = await postAuth(SSO_COLLECT_ROUTE, { requestId: params.requestId }, headers);
   if (!result.ok) {
     if (result.errorCode === 'SSO_APPROVAL_PENDING' || result.httpStatus === 425) {

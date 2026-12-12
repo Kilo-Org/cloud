@@ -5,7 +5,12 @@ import { EventServiceClient } from '@kilocode/event-service';
 import { KiloChatClient } from '@kilocode/kilo-chat';
 import { KiloChatHooksProvider } from '@kilocode/kilo-chat-hooks';
 import { EVENT_SERVICE_URL, KILO_CHAT_URL } from '@/lib/service-urls';
-import { getKiloChatToken, clearKiloChatToken } from '@/app/(app)/claw/kilo-chat/token';
+import {
+  getKiloChatEventServiceToken,
+  getKiloChatToken,
+  invalidateKiloChatEventServiceToken,
+  invalidateKiloChatToken,
+} from '@/app/(app)/claw/kilo-chat/token';
 
 export type EventServiceContextValue = {
   eventService: EventServiceClient;
@@ -29,11 +34,12 @@ export function EventServiceProvider({ children }: EventServiceProviderProps) {
     () =>
       new EventServiceClient({
         url: EVENT_SERVICE_URL,
-        getToken: getKiloChatToken,
-        // Event Service rejected our token as 401/403. Drop the cached token
-        // so the bounded reconnect path refetches a fresh one.
+        getToken: getKiloChatEventServiceToken,
+        // Event Service rejected our token as 401/403. Drop only the Event
+        // credential so the bounded reconnect path refetches a fresh one and
+        // the Chat client keeps its own token.
         onUnauthorized: () => {
-          clearKiloChatToken();
+          invalidateKiloChatEventServiceToken();
           return 'retry';
         },
       }),
@@ -46,8 +52,10 @@ export function EventServiceProvider({ children }: EventServiceProviderProps) {
         eventService,
         baseUrl: KILO_CHAT_URL,
         getToken: getKiloChatToken,
+        // The Chat service rejected its token: drop only the Chat credential, so
+        // the Event client keeps its own token.
         onUnauthorized: () => {
-          clearKiloChatToken();
+          invalidateKiloChatToken();
           return 'retry';
         },
       }),

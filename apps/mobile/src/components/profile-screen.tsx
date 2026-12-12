@@ -218,14 +218,14 @@ function organizationSetting(organizationId: string | null, role: string | undef
 }
 
 export function ProfileScreen({ settingsTarget: routeTarget }: SettingsTargetProps = {}) {
-  const { signOut, token } = useAuth();
+  const { signOut, token, utsUserId } = useAuth();
   const router = useRouter();
   const trpc = useTRPC();
   const deleteScrollRef = useRef<ScrollViewInstance>(null);
   const [deleteKeyboardOcclusion, setDeleteKeyboardOcclusion] = useState(0);
   const [deleteScrollFrameHeight, setDeleteScrollFrameHeight] = useState(0);
   const { organizationId, isLoaded: organizationContextLoaded } = useOrganization();
-  const isAuthenticated = token != null;
+  const isAuthenticated = token != null || utsUserId != null;
   const afterIdle = useAfterIdle();
   // Both destructive confirms on this screen go through the app's dialog: it
   // carries the destructive (red) affordance on iOS and Android alike, because

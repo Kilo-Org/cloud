@@ -135,6 +135,7 @@ describe('POST /api/sso/organizations', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'org-1',
+      workosOrganizationId: null,
     });
     mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-org-1' } as Awaited<
       ReturnType<typeof getWorkOSOrganization>
@@ -144,6 +145,22 @@ describe('POST /api/sso/organizations', () => {
       kind: 'sso',
       organizationId: 'workos-org-1',
     });
+  });
+
+  it('enforces required SSO for a second claimed domain', async () => {
+    mockResolveSsoAuthorityForDomain.mockImplementation(async domain =>
+      domain === 'second.example.com'
+        ? { status: 'required', domain, sourceOrganizationId: 'org-1', workosOrganizationId: null }
+        : { status: 'not_required', domain }
+    );
+    mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-org-1' } as Awaited<
+      ReturnType<typeof getWorkOSOrganization>
+    >);
+
+    await expect(
+      (await POST(request({ email: 'user@second.example.com' }))).json()
+    ).resolves.toEqual({ kind: 'sso', organizationId: 'workos-org-1' });
+    expect(mockGetWorkOSOrganization).toHaveBeenCalledWith('second.example.com');
   });
 
   it('enforces required SSO before returning rowless UUID account Email discovery', async () => {
@@ -159,6 +176,7 @@ describe('POST /api/sso/organizations', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'organization-1',
+      workosOrganizationId: null,
     });
     mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-organization-1' } as never);
 
@@ -259,6 +277,7 @@ describe('POST /api/sso/organizations', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'org-1',
+      workosOrganizationId: null,
     });
     mockGetWorkOSOrganization.mockResolvedValue(null);
 

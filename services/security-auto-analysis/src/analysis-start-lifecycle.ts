@@ -70,6 +70,19 @@ export type AnalysisCallbackLifecycleOutcome =
       errorMessage: string | null;
     };
 
+type AnalysisQueueStatus = 'queued' | 'pending' | 'running' | 'completed' | 'failed';
+
+/** The database column is text; normalize it to the states the queue actually uses. */
+function analysisQueueStatus(value: string): AnalysisQueueStatus {
+  return value === 'queued' ||
+    value === 'pending' ||
+    value === 'running' ||
+    value === 'completed' ||
+    value === 'failed'
+    ? value
+    : 'pending';
+}
+
 class AnalysisStartQueueTransitionRejected extends Error {
   constructor() {
     super('Analysis start queue transition rejected');
@@ -341,20 +354,36 @@ export async function transitionAnalysisStartLifecycle(
     claim: AnalysisStartLifecycleClaim;
     outcome: AnalysisStartLifecycleOutcome;
   }
-): Promise<{ transitioned: boolean }> {
+): Promise<{
+  transitioned: boolean;
+  /** Row state before the fenced write; absent when the guard rejected the transition. */
+  fromState?: 'queued' | 'pending' | 'running' | 'completed' | 'failed' | null;
+  /** Persisted attempt count after the write; absent when rejected. */
+  attemptCount?: number | null;
+}> {
   try {
     return await db.transaction(async tx => {
-      const [previousFinding] = await tx
-        .select()
-        .from(security_findings)
-        .where(eq(security_findings.id, params.claim.findingId))
+      const transitionWhere = and(
+        params.claim.source === 'scheduled'
+          ? eq(security_analysis_queue.id, params.claim.queueRowId)
+          : eq(security_analysis_queue.finding_id, params.claim.findingId),
+        eq(security_analysis_queue.claim_token, params.claim.claimToken),
+        params.outcome.type === 'start-failed'
+          ? inArray(security_analysis_queue.queue_status, ['pending', 'running'])
+          : eq(security_analysis_queue.queue_status, 'pending')
+      );
+      const [previousQueue] = await tx
+        .select({
+          queueStatus: security_analysis_queue.queue_status,
+          attemptCount: security_analysis_queue.attempt_count,
+        })
+        .from(security_analysis_queue)
+        .where(transitionWhere)
         .for('update')
         .limit(1);
-      const [updatedFinding] = await transitionFinding(tx, params.claim, params.outcome);
-      if (!updatedFinding) {
-        return { transitioned: false };
+      if (!previousQueue) {
+        throw new AnalysisStartQueueTransitionRejected();
       }
-
       const queueRows = await tx
         .update(security_analysis_queue)
         .set({
@@ -380,20 +409,23 @@ export async function transitionAnalysisStartLifecycle(
               : security_analysis_queue.claim_token,
           updated_at: sql`now()`.mapWith(String),
         })
-        .where(
-          and(
-            params.claim.source === 'scheduled'
-              ? eq(security_analysis_queue.id, params.claim.queueRowId)
-              : eq(security_analysis_queue.finding_id, params.claim.findingId),
-            eq(security_analysis_queue.claim_token, params.claim.claimToken),
-            params.outcome.type === 'start-failed'
-              ? inArray(security_analysis_queue.queue_status, ['pending', 'running'])
-              : eq(security_analysis_queue.queue_status, 'pending')
-          )
-        )
-        .returning({ id: security_analysis_queue.id });
+        .where(transitionWhere)
+        .returning({
+          id: security_analysis_queue.id,
+          attemptCount: security_analysis_queue.attempt_count,
+        });
 
       if (queueRows.length === 0) {
+        throw new AnalysisStartQueueTransitionRejected();
+      }
+      const [previousFinding] = await tx
+        .select()
+        .from(security_findings)
+        .where(eq(security_findings.id, params.claim.findingId))
+        .for('update')
+        .limit(1);
+      const [updatedFinding] = await transitionFinding(tx, params.claim, params.outcome);
+      if (!updatedFinding) {
         throw new AnalysisStartQueueTransitionRejected();
       }
 
@@ -416,7 +448,11 @@ export async function transitionAnalysisStartLifecycle(
         });
       }
 
-      return { transitioned: true };
+      return {
+        transitioned: true,
+        fromState: analysisQueueStatus(previousQueue.queueStatus),
+        attemptCount: queueRows[0]?.attemptCount ?? null,
+      };
     });
   } catch (error) {
     if (error instanceof AnalysisStartQueueTransitionRejected) {

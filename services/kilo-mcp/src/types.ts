@@ -9,6 +9,11 @@
  * `kind` is the procedure's own kind: a `query` reads data, a `mutation`
  * changes it. The transport, and what a failure means, differ per kind.
  */
+import type {
+  KILO_MCP_CATALOG_INVOKE_SCOPE,
+  KILO_MCP_CATALOG_READ_SCOPE,
+  KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+} from '@kilocode/uts-contracts';
 import type { CloudAgentAuthority } from '../../../packages/worker-utils/src/cloud-agent-authority';
 
 export type CatalogRow = {
@@ -72,7 +77,8 @@ export type GrantProps = {
  * Credentials forwarded to apps/web; derived entirely from the verified grant
  * props. apps/web resolves identity and org membership.
  */
-export type ForwardedAuth = {
+export type LegacyForwardedAuth = {
+  credential?: 'legacy';
   cloudAgentAuthority?: CloudAgentAuthority;
   /**
    * The raw `Authorization` header value to pass through: the Kilo API token
@@ -104,6 +110,42 @@ export type ForwardedAuth = {
    */
   sessionId?: string;
 };
+
+type McpCatalogScope =
+  | typeof KILO_MCP_CATALOG_READ_SCOPE
+  | typeof KILO_MCP_CATALOG_INVOKE_SCOPE
+  | typeof KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE;
+
+export type UtsGrantProps = {
+  credential: 'uts';
+  kiloUserId: string;
+  organizationId: string | null;
+  clientId: string;
+  subjectToken: string;
+  tokenId: string;
+  expiresAt: number;
+  sid: string;
+  catalogScope: McpCatalogScope;
+};
+
+export type UtsForwardedAuth = {
+  credential: 'uts';
+  authorization?: never;
+  cloudAgentAuthority?: never;
+  adminEnabled?: never;
+  adminEligible?: never;
+  sessionId?: never;
+  kiloUserId: string;
+  organizationId?: string;
+  clientId: string;
+  catalogScope: McpCatalogScope;
+  /**
+   * Ordinary catalog invoke names an exact target. Read scopes omit the target parameter.
+   */
+  kiloApiAuthorization(target?: string): Promise<string>;
+};
+
+export type ForwardedAuth = LegacyForwardedAuth | UtsForwardedAuth;
 
 /** A search hit returned by the search tool. */
 export type SearchResult = {
@@ -196,27 +238,6 @@ export type ProtectedRequestsApi = {
     code: string;
     nowIso: string;
   }): Promise<OtpSubmitOutcome>;
-};
-
-/**
- * The authenticator enrollment surface the org picker depends on. The
- * DurableObjectStub of KiloMcpOAuthStore satisfies it structurally.
- */
-export type AuthenticatorEnrollmentApi = {
-  /**
-   * The admin's authenticator, created on first call. Every later call returns
-   * the SAME secret (a picker re-render must never invalidate the secret the
-   * admin already scanned) plus whether a code has verified against it.
-   */
-  ensureAuthenticator(
-    kiloUserId: string,
-    nowIso: string
-  ): Promise<{ secret: string; verified: boolean }>;
-  /**
-   * Verify an enrollment code against the stored secret and mark the
-   * authenticator verified; false when the code does not match.
-   */
-  confirmAuthenticator(kiloUserId: string, code: string, nowIso: string): Promise<boolean>;
 };
 
 /**

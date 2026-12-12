@@ -8,6 +8,7 @@ import migrations from '../../drizzle-relay/migrations';
 import { relayCommands, relayRates, relayState, relayWatches } from '../db/relay-sqlite-schema';
 import type { Env } from '../env';
 import { commandFrame } from '../live/command-frame';
+import { closeSocketQuietly } from '../live/close';
 import {
   LIVE_LIMITS,
   liveMetric,
@@ -17,10 +18,13 @@ import {
   socketTicket,
   socketProtocol,
 } from '../live/protocol';
-import { verifyTicket, type LiveTicket } from '../live/ticket';
+import { verifyLiveTicket, verifyTicket, type LiveTicket } from '../live/ticket';
 import { isBoundedJson, sessionIDSchema, tenantSchema, type Tenant } from '../protocol';
 import { getPresenceStub } from './SessionPresenceDO';
+import { migrationsCurrent } from './migrations';
 import { diagnostic, metricsEnabled, phase, syncPhase } from '../metrics';
+
+const LATEST_MIGRATION_MILLIS = migrations.journal.entries.at(-1)?.when ?? 0;
 
 const commandSchema = z.strictObject({
   channel: z.literal('commands'),
@@ -52,6 +56,7 @@ const attachmentSchema = z.strictObject({
     sessionID: sessionIDSchema,
     userID: z.string(),
     role: z.enum(['runner', 'viewer', 'controller']),
+    sid: z.uuid().optional(),
     exp: z.number(),
     iat: z.number(),
   }),
@@ -104,7 +109,9 @@ export class SessionRelayDO extends DurableObject<Env> {
     this.db = drizzle(ctx.storage, { logger: false });
     void ctx.blockConcurrencyWhile(() =>
       phase(env, 'relayInitialize', 'initialize', async () => {
-        await migrate(this.db, migrations);
+        // A hibernation wake of an up-to-date object runs zero migrator work.
+        if (!migrationsCurrent(this.db, LATEST_MIGRATION_MILLIS))
+          await migrate(this.db, migrations);
         this.db.insert(relayState).values({ id: 1, seq: 0 }).onConflictDoNothing().run();
         const state = this.db.select().from(relayState).where(eq(relayState.id, 1)).get();
         this.seq = state?.seq ?? 0;
@@ -121,7 +128,7 @@ export class SessionRelayDO extends DurableObject<Env> {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket')
       return error(426, 'upgrade_required', 'Expected a WebSocket upgrade');
     const token = socketTicket(request);
-    const ticket = token ? await this.authorize(token) : undefined;
+    const ticket = token ? await this.authorize(token, 'upgrade') : undefined;
     if (this.purged || !ticket) return error(401, 'unauthorized', 'Invalid relay ticket');
     this.sweep();
     if (!this.takeRate(ticket))
@@ -201,7 +208,7 @@ export class SessionRelayDO extends DurableObject<Env> {
   }
 
   async command(input: { ticket: string; command: unknown }): Promise<Response> {
-    const ticket = await this.authorize(input.ticket);
+    const ticket = await this.authorize(input.ticket, 'command');
     if (this.purged || !ticket || ticket.role !== 'controller')
       return error(403, 'forbidden', 'A controller ticket is required');
     this.sweep();
@@ -213,7 +220,7 @@ export class SessionRelayDO extends DurableObject<Env> {
   }
 
   async commandStatus(input: { ticket: string; commandID: string }): Promise<Response> {
-    const ticket = await this.authorize(input.ticket);
+    const ticket = await this.authorize(input.ticket, 'command');
     if (this.purged || !ticket || ticket.role === 'runner')
       return error(403, 'forbidden', 'A viewer or controller ticket is required');
     this.sweep();
@@ -272,18 +279,20 @@ export class SessionRelayDO extends DurableObject<Env> {
     if (state.ticket.role !== 'runner') this.sweep();
     if (frame.success) {
       if (frame.data.type === 'reauth') {
-        const ticket = await this.authorize(frame.data.ticket);
+        const expected = state.ticket;
+        const renewed = await verifyLiveTicket(frame.data.ticket, this.env, expected, this.ctx);
         const current = this.attachment(ws);
+        if (this.purged || !current || current.closed || current.ticket !== expected) return;
+        const fresh = attachmentSchema.shape.ticket.safeParse(renewed);
         if (
-          this.purged ||
-          !ticket ||
-          !current ||
-          current.closed ||
+          !fresh.success ||
           current.ticket.exp * 1000 <= Date.now() ||
-          !sameTicket(current.ticket, ticket)
+          fresh.data.exp * 1000 <= Date.now() ||
+          !sameTicket(current.ticket, fresh.data)
         ) {
-          if (current && !current.closed) this.close(ws, current, 1008, 'Invalid reauthorization');
+          this.close(ws, current, 1008, 'Invalid reauthorization');
         } else {
+          const ticket = fresh.data;
           current.ticket = ticket;
           current.reauthNotified = false;
           this.saveAttachment(ws, current);
@@ -369,9 +378,12 @@ export class SessionRelayDO extends DurableObject<Env> {
     await this.schedule();
   }
 
-  private async authorize(token: string): Promise<Attachment['ticket'] | undefined> {
+  private async authorize(
+    token: string,
+    source: 'upgrade' | 'command'
+  ): Promise<Attachment['ticket'] | undefined> {
     if (this.purged) return undefined;
-    const ticket = await verifyTicket(token, this.env, 'session-relay');
+    const ticket = await verifyTicket(token, this.env, 'session-relay', this.ctx, source);
     if (this.purged || !ticket?.sessionID) return undefined;
     const name = JSON.stringify([ticket.tenant.type, ticket.tenant.id, ticket.sessionID]);
     if (!this.env.SESSION_RELAY_DO.idFromName(name).equals(this.ctx.id)) return undefined;
@@ -472,8 +484,9 @@ export class SessionRelayDO extends DurableObject<Env> {
   ): void {
     state.closed = true;
     this.saveAttachment(ws, state);
-    // A peer that sent no Close code is reported as 1005, which cannot go on the wire.
-    ws.close(code === 1005 || code === 1006 || code === 1015 ? 1000 : code, reason.slice(0, 100));
+    // A peer's 1004/1005/out-of-range code or an over-long reason would throw from close()
+    // and strand the mailbox and broadcast work below.
+    closeSocketQuietly(ws, code, reason);
     if (state.ticket.role === 'runner') {
       this.expireLiveOnly();
       if (!replaced)

@@ -84,15 +84,11 @@ function toIso(value: string | null): string | null {
   return value ? new Date(value).toISOString() : null;
 }
 
-function getGitHubAppConfig(appType: GitHubAppType) {
-  try {
-    const credentials = getGitHubAppCredentials(appType);
-    return credentials.appId && credentials.privateKey
-      ? { appId: credentials.appId, privateKey: credentials.privateKey }
-      : null;
-  } catch {
-    return null;
-  }
+async function getGitHubAppConfig(appType: GitHubAppType) {
+  const credentials = await getGitHubAppCredentials(appType);
+  return credentials.appId && credentials.privateKey
+    ? { appId: credentials.appId, privateKey: credentials.privateKey }
+    : null;
 }
 
 function reasonForError(error: unknown): LookupReason {
@@ -108,7 +104,7 @@ export async function lookupGitHubOrganizationInstallationForApp(
   appType: GitHubAppType,
   organization: string
 ): Promise<GitHubOrganizationInstallationLookupResult['apps'][number]> {
-  const config = getGitHubAppConfig(appType);
+  const config = await getGitHubAppConfig(appType);
   if (!config) return { appType, status: 'unknown', reason: 'app_not_configured' };
 
   const controller = new AbortController();

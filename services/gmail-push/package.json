@@ -10,15 +10,15 @@
     "cf-typegen": "wrangler types --env-file /dev/null"
   },
   "dependencies": {
+    "@kilocode/secrets-client": "workspace:*",
     "hono": "catalog:",
     "jose": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "catalog:",
     "@typescript/native-preview": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
+    "vitest": "catalog:vitest5",
     "wrangler": "catalog:"
   }
 }

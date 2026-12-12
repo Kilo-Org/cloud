@@ -3,6 +3,8 @@ import type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
 
 export type { CloudAgentSessionFailureStage } from '@kilocode/db/schema';
 
+export { SANDBOX_UNREACHABLE_MESSAGE } from '@kilocode/app-shared/cloud-agent';
+
 export const CLOUD_AGENT_FAILURE_STAGES = [
   'pre_dispatch',
   'post_dispatch_no_activity',
@@ -46,9 +48,12 @@ export type CloudAgentFailureCode = z.infer<typeof CloudAgentFailureCodeSchema>;
 export const WORKSPACE_FAILURE_SUBTYPES = [
   'git_clone_timeout',
   'git_checkout_timeout',
+  'commit_read_timeout',
   'git_authentication_failed',
+  'git_ip_allow_list_blocked',
   'git_rate_limited',
   'git_network_failed',
+  'git_remote_server_error',
   'git_pack_corrupt',
   'git_checkout_conflict',
   'git_branch_missing',
@@ -99,9 +104,13 @@ const USER_FAILURE_MESSAGES = {
 const WORKSPACE_FAILURE_MESSAGES = {
   git_clone_timeout: 'Repository clone timed out',
   git_checkout_timeout: 'Repository checkout timed out',
+  commit_read_timeout: 'Reading the repository commit timed out',
   git_authentication_failed: 'Repository authentication failed',
+  git_ip_allow_list_blocked:
+    "GitHub refused the repository operation because the organization has an IP allow list and this container's address is not on it. Start the session on AWS compute, whose fixed egress address can be added to the allow list.",
   git_rate_limited: 'Repository request was rate limited',
   git_network_failed: 'Repository network request failed',
+  git_remote_server_error: 'Repository server error',
   git_pack_corrupt: 'Repository data is corrupt',
   git_checkout_conflict: 'Repository checkout conflict',
   git_branch_missing: 'Requested repository branch was not found',
@@ -238,6 +247,9 @@ export const CLOUD_AGENT_FAILURE_REASONS = [
   'managed_provider_authentication',
   'managed_model_configuration',
   'model_catalog_unavailable',
+  'chatgpt_usage_limit',
+  'organization_unavailable',
+  'variant_unsupported',
   'provider_unavailable',
   'provider_disconnect',
   'gateway_unavailable',
@@ -249,6 +261,7 @@ export const CLOUD_AGENT_FAILURE_REASONS = [
   'assistant_structured_output',
   'provider_ownership_unknown',
   'source_control_network',
+  'source_control_server_error',
   'assistant_unknown',
   'wrapper_disconnected',
   'wrapper_startup',
@@ -304,6 +317,10 @@ export const CLOUD_AGENT_ASSISTANT_FAILURE_REASONS = [
   'content_filter',
   'structured_output',
   'model_catalog_unavailable',
+  'chatgpt_usage_limit',
+  'account_quota_exceeded',
+  'organization_unavailable',
+  'variant_unsupported',
   'unknown',
 ] as const;
 export const CloudAgentAssistantFailureReasonSchema = z.enum(CLOUD_AGENT_ASSISTANT_FAILURE_REASONS);
@@ -345,6 +362,8 @@ function classifyWorkspaceFailure(
   switch (subtype) {
     case 'git_authentication_failed':
       return classified('user', 'source_control_authentication');
+    case 'git_ip_allow_list_blocked':
+      return classified('user', 'source_control_configuration');
     case 'git_checkout_conflict':
     case 'git_branch_missing':
     case 'base_branch_changed':
@@ -369,8 +388,12 @@ function classifyWorkspaceFailure(
       return classified('platform', 'source_control_clone_timeout');
     case 'git_checkout_timeout':
       return classified('platform', 'source_control_checkout_timeout');
+    case 'commit_read_timeout':
+      return classified('platform', 'workspace_unknown');
     case 'git_network_failed':
       return classified('platform', 'source_control_network');
+    case 'git_remote_server_error':
+      return classified('platform', 'source_control_server_error');
     case 'git_pack_corrupt':
       return classified('platform', 'source_control_repository_corrupt');
     case 'kilo_import_timeout':
@@ -426,7 +449,10 @@ function classifyAdmissionFailure(
  * ownership does not change the responsibility for a provider outage, rate
  * limit, timeout or model-availability failure. Only a failure whose handling
  * the cloud agent platform itself controls stays `platform`, such as a model
- * catalog path that the runtime credential proxy does not allow.
+ * catalog path that the runtime credential proxy does not allow, a model
+ * variant that the platform offered but the runtime does not support, or an
+ * organization that admission accepted but the runtime cannot use. The
+ * account's own ChatGPT plan limit is the user's.
  */
 function classifyAssistantFailure(input: RunFailureFacts): CloudAgentFailureClassification {
   if (input.code === 'payment_required' || input.assistantReason === 'insufficient_credits') {
@@ -436,6 +462,21 @@ function classifyAssistantFailure(input: RunFailureFacts): CloudAgentFailureClas
     return classified('platform', 'model_catalog_unavailable');
   }
   if (input.assistantReason === 'rate_limited') return classified('provider', 'rate_limited');
+  // A confirmed account quota is a limit on the model-serving path, so it keeps
+  // the same responsibility and reporting reason as a rate limit. Only the
+  // Code Review outcome reads the finer assistant reason.
+  if (input.assistantReason === 'account_quota_exceeded') {
+    return classified('provider', 'rate_limited');
+  }
+  if (input.assistantReason === 'chatgpt_usage_limit') {
+    return classified('user', 'chatgpt_usage_limit');
+  }
+  if (input.assistantReason === 'organization_unavailable') {
+    return classified('platform', 'organization_unavailable');
+  }
+  if (input.assistantReason === 'variant_unsupported') {
+    return classified('platform', 'variant_unsupported');
+  }
   if (input.code === 'model_missing' || input.assistantReason === 'model_unavailable') {
     return classified('provider', 'model_unavailable');
   }

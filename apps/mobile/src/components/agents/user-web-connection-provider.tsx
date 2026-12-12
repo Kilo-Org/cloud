@@ -13,7 +13,6 @@ import { type UserWebConnection } from '@kilocode/cloud-agent-sdk';
 import { createUserWebConnection } from '@kilocode/cloud-agent-sdk/user-web-connection';
 
 import { useAuth } from '@/lib/auth/auth-context';
-import { getActiveToken } from '@/lib/auth/token-owner';
 import { SESSION_INGEST_WS_URL } from '@/lib/config';
 import {
   type AuthenticatedOwner,
@@ -40,9 +39,9 @@ type UserWebConnectionProviderProps = {
 };
 
 export function UserWebConnectionProvider({ children }: Readonly<UserWebConnectionProviderProps>) {
-  const { token, isLoading, isSigningOut, sessionEnded } = useAuth();
+  const { hasSession, isLoading, isSigningOut, sessionEnded } = useAuth();
   const owner = useSyncExternalStore(subscribeAuthenticatedOwner, getAuthenticatedOwner);
-  if (!token || isLoading || isSigningOut || sessionEnded || !isCurrentOwner(owner)) {
+  if (!hasSession || isLoading || isSigningOut || sessionEnded || !isCurrentOwner(owner)) {
     return null;
   }
   return (
@@ -71,7 +70,7 @@ function OwnedUserWebConnectionProvider({
   connectionRef.current ??= createUserWebConnection({
     websocketUrl: `${SESSION_INGEST_WS_URL}/api/user/web`,
     getAuthToken: async () => {
-      if (!isCurrentOwner(captured) || !getActiveToken()) {
+      if (!isCurrentOwner(captured)) {
         throw new Error('Authenticated owner changed');
       }
       if (getAuthenticatedOwner().userId === null) {

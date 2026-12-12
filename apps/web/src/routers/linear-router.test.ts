@@ -1,18 +1,3 @@
-// Stub the Linear config module before the router imports linear-service,
-// which reads these values at module load time.
-import type * as ConfigServerModule from '@kilocode/web-shared/lib/config.server';
-jest.mock('@kilocode/web-shared/lib/config.server', () => {
-  const actual = jest.requireActual<typeof ConfigServerModule>(
-    '@kilocode/web-shared/lib/config.server'
-  );
-  return {
-    ...actual,
-    LINEAR_CLIENT_ID: 'linear-client-id-test',
-    LINEAR_CLIENT_SECRET: 'linear-client-secret-test',
-    LINEAR_WEBHOOK_SECRET: 'linear-webhook-secret-test',
-  };
-});
-
 import { describe, test, expect, beforeAll } from '@jest/globals';
 import type { User, Organization } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';

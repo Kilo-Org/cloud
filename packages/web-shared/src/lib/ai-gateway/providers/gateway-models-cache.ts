@@ -1,4 +1,13 @@
-import { createCachedFetch } from '@kilocode/web-shared/lib/cached-fetch';
+import {
+  OrganizationDataRegionSchema,
+  type OrganizationDataRegion,
+} from '@kilocode/db/schema-types';
+import {
+  createCachedFetch,
+  readCachedWithSource,
+  type CachedFetchGetter,
+  type CachedFetchResult,
+} from '@kilocode/web-shared/lib/cached-fetch';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
@@ -159,33 +168,95 @@ export async function getCachedVercelInferenceProviderIdsForModel(
   return inferenceProviderIdsByModel.get(modelId) ?? null;
 }
 
+export type VercelEndpointRoutingInfo = {
+  providerId: string;
+  hasNoTraining: boolean;
+  hasZdr: boolean;
+  regions: ReadonlySet<OrganizationDataRegion>;
+};
+
+/** Per-endpoint routing and data-handling metadata Vercel reports for a model. */
+export function extractVercelEndpointRoutingInfo(
+  model: GatewayModelWithEndpoints
+): VercelEndpointRoutingInfo[] {
+  const endpoints: VercelEndpointRoutingInfo[] = [];
+  for (const endpoint of model.endpoints) {
+    if (endpoint.provider_name === undefined) continue;
+    const regions = new Set<OrganizationDataRegion>();
+    for (const { geo_region } of endpoint.inference_regions ?? []) {
+      const region = OrganizationDataRegionSchema.safeParse(geo_region);
+      if (region.success) regions.add(region.data);
+    }
+    endpoints.push({
+      providerId: endpoint.provider_name,
+      hasNoTraining: endpoint.has_no_training === true,
+      hasZdr: endpoint.has_zdr === true,
+      regions,
+    });
+  }
+  return endpoints;
+}
+
+// Memoized on the metadata snapshot like `vercelInferenceProviderIdsByModel`, so a cold-read
+// failure's empty fallback is replaced as soon as the metadata cache recovers.
+const vercelLanguageModelEndpointsByModel = new WeakMap<
+  GatewayModelMap,
+  ReadonlyMap<string, readonly VercelEndpointRoutingInfo[]>
+>();
+
+/**
+ * Per-endpoint routing and privacy metadata for a Vercel language model, or null when Vercel
+ * does not list it.
+ */
+export async function getCachedVercelLanguageModelEndpointsForModel(
+  vercelModelId: string
+): Promise<readonly VercelEndpointRoutingInfo[] | null> {
+  const models = await getVercelModelsMetadataFromDatabase();
+  let endpointsByModel = vercelLanguageModelEndpointsByModel.get(models);
+  if (endpointsByModel === undefined) {
+    endpointsByModel = new Map(
+      Object.values(models)
+        .filter(model => model.type === 'language')
+        .map(model => [model.id, extractVercelEndpointRoutingInfo(model)])
+    );
+    vercelLanguageModelEndpointsByModel.set(models, endpointsByModel);
+  }
+  return endpointsByModel.get(vercelModelId) ?? null;
+}
+
+// Derived per metadata snapshot like `vercelInferenceProviderIdsByModel` so a cold-start failure's
+// empty fallback is never cached in a second TTL window past the underlying 30s failure backoff.
 function createModelIdsFetcher(
-  name: string,
-  fetchModels: () => Promise<GatewayModelMap>,
+  fetchModels: CachedFetchGetter<GatewayModelMap>,
   selectModelIds: (models: GatewayModelMap) => string[]
-) {
-  return createCachedFetch<ReadonlySet<string>>(
-    async () => new Set(selectModelIds(await fetchModels())),
-    TTL_MS,
-    new Set<string>(),
-    { name }
-  );
+): CachedFetchGetter<ReadonlySet<string>> {
+  const idsBySnapshot = new WeakMap<GatewayModelMap, ReadonlySet<string>>();
+  async function getWithSource(): Promise<CachedFetchResult<ReadonlySet<string>>> {
+    const { value: models, coldDefault } = await readCachedWithSource(fetchModels);
+    let ids = idsBySnapshot.get(models);
+    if (ids === undefined) {
+      ids = new Set(selectModelIds(models));
+      idsBySnapshot.set(models, ids);
+    }
+    return { value: ids, coldDefault };
+  }
+  const getModelIds: CachedFetchGetter<ReadonlySet<string>> = async () =>
+    (await getWithSource()).value;
+  getModelIds.getWithSource = getWithSource;
+  return getModelIds;
 }
 
 export const getVercelLanguageModelIdsFromDatabase = createModelIdsFetcher(
-  'vercelLanguageModelIds',
   getVercelModelsMetadataFromDatabase,
   getVercelLanguageModelIds
 );
 
 export const getOpenRouterChatModelIdsFromDatabase = createModelIdsFetcher(
-  'openRouterChatModelIds',
   getOpenRouterModelsMetadataFromDatabase,
   getOpenRouterChatModelIds
 );
 
 export const getOpenRouterSystemOneModelIdsFromDatabase = createModelIdsFetcher(
-  'openRouterSystemOneModelIds',
   getOpenRouterModelsMetadataFromDatabase,
   getSystemOneModelIds
 );

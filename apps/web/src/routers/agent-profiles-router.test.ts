@@ -17,6 +17,7 @@ import { and, eq } from 'drizzle-orm';
 import {
   bindProfileToRepo,
   createProfileWithContent,
+  getCommandsForSession,
   MASKED_SECRET_VALUE,
   MAX_OWNER_PROFILES,
   MAX_PROFILE_COMMANDS,
@@ -1534,6 +1535,29 @@ describe('Agent Profiles Router', () => {
         expect(result.commands[1].command).toBe('npm run build');
         expect(result.commands[2].sequence).toBe(2);
         expect(result.commands[2].command).toBe('npm test');
+      });
+
+      test('round-trips a multi-line script through the stored commands', async () => {
+        const caller = await createCallerForUser(ownerUser.id);
+        const { id: profileId } = await caller.agentProfiles.create({
+          name: 'Multi-line Command Test',
+        });
+        const script = [
+          'if [ -f pnpm-lock.yaml ]; then',
+          '  pnpm install --frozen-lockfile',
+          'fi',
+          '',
+        ].join('\n');
+
+        await caller.agentProfiles.setCommands({ profileId, commands: [script] });
+
+        // The list read keeps every line break the editor sent.
+        const result = await caller.agentProfiles.get({ profileId });
+        expect(result.commands.map(row => row.command)).toEqual([script]);
+
+        // The session preparation read is what a starting session runs, so it
+        // has to hand over the same script the profile holds.
+        await expect(getCommandsForSession(db, profileId)).resolves.toEqual([script]);
       });
 
       test('should replace existing commands', async () => {

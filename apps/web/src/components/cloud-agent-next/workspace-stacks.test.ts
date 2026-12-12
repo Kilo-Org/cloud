@@ -1,4 +1,5 @@
-import { describe, expect, it } from '@jest/globals';
+import { describe, expect, it, jest } from '@jest/globals';
+import { QueryClient, QueryObserver } from '@tanstack/react-query';
 import {
   buildWorkspaceStacks,
   getMostUrgentStackStatus,
@@ -235,6 +236,76 @@ describe('resolveStackedWorkspaceAvailability', () => {
         fallbackDisabledReason: null,
       }).canCreateStackedWorkspace
     ).toBe(false);
+  });
+
+  it('shows the known preflight error instead of the generic disabled reason', () => {
+    const errorMessage =
+      'The GitHub organization IP allow list blocks Kilo from reading this branch.';
+    expect(
+      resolveStackedWorkspaceAvailability({
+        source: undefined,
+        isPending: false,
+        isError: true,
+        ipAllowListMessage: errorMessage,
+        fallbackCanCreate: true,
+        fallbackDisabledReason: null,
+      })
+    ).toEqual({
+      canCreateStackedWorkspace: false,
+      createStackedWorkspaceDisabledReason: errorMessage,
+    });
+  });
+
+  it('blocks stacking after a denied refresh retains a successful preflight', async () => {
+    const client = new QueryClient();
+    const source = { basePushed: true, branch: 'feat/root' };
+    const denial = new Error('The GitHub organization IP allow list blocks this branch check.');
+    const observer = new QueryObserver(client, {
+      queryKey: ['stacked-workspace-source'],
+      queryFn: jest
+        .fn<() => Promise<typeof source>>()
+        .mockResolvedValueOnce(source)
+        .mockRejectedValueOnce(denial),
+      retry: false,
+    });
+    const fallback = { fallbackCanCreate: true, fallbackDisabledReason: null };
+
+    try {
+      const before = await observer.refetch();
+      expect(
+        resolveStackedWorkspaceAvailability({
+          ...fallback,
+          source: before.data,
+          isPending: before.isPending,
+          isError: before.isError,
+        })
+      ).toMatchObject({ canCreateStackedWorkspace: true });
+
+      const after = await observer.refetch();
+      expect(after).toMatchObject({ data: source, error: denial, isRefetchError: true });
+      expect(
+        resolveStackedWorkspaceAvailability({
+          ...fallback,
+          source: after.data,
+          isPending: after.isPending,
+          isError: after.isError,
+          ipAllowListMessage: after.error?.message,
+        })
+      ).toEqual({
+        canCreateStackedWorkspace: false,
+        createStackedWorkspaceDisabledReason: denial.message,
+      });
+      expect(
+        resolveStackedWorkspaceAvailability({
+          ...fallback,
+          source: after.data,
+          isPending: after.isPending,
+          isError: after.isError,
+        })
+      ).toMatchObject({ canCreateStackedWorkspace: true });
+    } finally {
+      client.clear();
+    }
   });
 });
 

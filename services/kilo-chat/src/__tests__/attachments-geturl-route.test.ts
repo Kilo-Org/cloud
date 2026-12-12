@@ -1,3 +1,4 @@
+import { stsBinding } from '../test-support/sts';
 import { env } from 'cloudflare:test';
 import { describe, it, expect, vi } from 'vitest';
 import { ulid } from 'ulid';
@@ -39,12 +40,23 @@ const GATEWAY_SECRET = 'test-gateway-secret';
 const R2_ACCESS_KEY = 'AKIA-TEST';
 const R2_SECRET_KEY = 'SECRET-TEST';
 
-function makeEnv(): Env {
+function makeEnv(source: 'sts' | 'local'): Env {
+  if (source === 'local') {
+    return {
+      ...env,
+      KILO_CHAT_LOCAL_SECRET_BINDINGS: 'true',
+      GATEWAY_TOKEN_SECRET: { get: async () => GATEWAY_SECRET },
+      R2_ACCESS_KEY_ID: { get: async () => R2_ACCESS_KEY },
+      R2_SECRET_ACCESS_KEY: { get: async () => R2_SECRET_KEY },
+    } as Env;
+  }
   return {
     ...env,
-    GATEWAY_TOKEN_SECRET: { get: () => Promise.resolve(GATEWAY_SECRET) },
-    R2_ACCESS_KEY_ID: { get: () => Promise.resolve(R2_ACCESS_KEY) },
-    R2_SECRET_ACCESS_KEY: { get: () => Promise.resolve(R2_SECRET_KEY) },
+    STS: stsBinding({
+      GATEWAY_TOKEN_SECRET: GATEWAY_SECRET,
+      R2_ACCESS_KEY_ID: R2_ACCESS_KEY,
+      R2_SECRET_ACCESS_KEY: R2_SECRET_KEY,
+    }),
   } as unknown as Env;
 }
 
@@ -69,7 +81,7 @@ function getConvStub(conversationId: string): DurableObjectStub<ConversationDO> 
   return env.CONVERSATION_DO.get(env.CONVERSATION_DO.idFromName(conversationId));
 }
 
-async function setupConversation(suffix: string) {
+async function setupConversation(suffix: string, source: 'sts' | 'local' = 'sts') {
   const userId = `user-${suffix}`;
   const sandboxId = `sandbox-${suffix}`;
   grantSandbox(userId, sandboxId);
@@ -83,7 +95,7 @@ async function setupConversation(suffix: string) {
   registerConversationRoutes(setupAppBase);
   const setupApp = withTestExecutionCtx(setupAppBase);
 
-  const testEnv = makeEnv();
+  const testEnv = makeEnv(source);
   const res = await setupApp.request(
     '/v1/conversations',
     {
@@ -254,8 +266,11 @@ describe('GET /v1/attachments/:id/url (user)', () => {
 });
 
 describe('GET /bot/v1/sandboxes/:sandboxId/attachments/:id/url (bot)', () => {
-  it('returns a signed GET url for a member bot', async () => {
-    const { userId, sandboxId, conversationId, testEnv } = await setupConversation('att-get-bot');
+  it.each(['sts', 'local'] as const)('signs GET URLs for a member bot (%s)', async source => {
+    const { userId, sandboxId, conversationId, testEnv } = await setupConversation(
+      `att-get-bot-${source}`,
+      source
+    );
     const { attachmentId } = await seedLinkedAttachment(conversationId, userId, {
       mimeType: 'image/png',
       filename: 'bot.png',
@@ -272,6 +287,7 @@ describe('GET /bot/v1/sandboxes/:sandboxId/attachments/:id/url (bot)', () => {
     expect(res.status).toBe(200);
     const body = await res.json<{ url: string; mimeType: string }>();
     expect(body.url).toContain('.r2.cloudflarestorage.com/');
+    expect(new URL(body.url).searchParams.get('X-Amz-Credential')).toMatch(/^AKIA-TEST\//);
     expect(body.mimeType).toBe('image/png');
   });
 

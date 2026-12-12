@@ -11,9 +11,8 @@ import { resolveAdmission } from '@/lib/auth/resolve-admission';
 
 vi.mock('@/lib/auth/auth-fetch', () => ({ postAuth: vi.fn() }));
 vi.mock('@/lib/auth/auth-header', () => ({ buildAuthHeaders: () => ({}) }));
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: () => Promise.resolve('token'),
-}));
+// The management routes mint their authorization from the grant, which a Node test has none of.
+vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: () => Promise.resolve('token') }));
 vi.mock('@/lib/auth/resolve-admission', () => ({ resolveAdmission: vi.fn() }));
 
 const postAuthMock = vi.mocked(postAuth);

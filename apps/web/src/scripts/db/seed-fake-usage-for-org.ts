@@ -1,5 +1,5 @@
 import { strict as assert } from 'node:assert';
-import { randomUUID } from 'node:crypto';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { localDb } from '@/scripts/lib/local-database';
 import {
   microdollar_usage,
@@ -7,8 +7,8 @@ import {
   organizations,
   organization_memberships,
   kilocode_users,
-  type MicrodollarUsage,
 } from '@kilocode/db/schema';
+import type { CoreUsage } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import { eq, sql } from 'drizzle-orm';
 import { cliConfirm } from '@/scripts/lib/cli-confirm';
 
@@ -29,7 +29,7 @@ function generateRandomUsage(
   orgId: string,
   date: Date
 ): {
-  core: MicrodollarUsage;
+  core: CoreUsage;
   metadata: typeof microdollar_usage_metadata.$inferInsert;
 } {
   const model = MODELS[randomInt(0, MODELS.length - 1)];
@@ -43,10 +43,9 @@ function generateRandomUsage(
   const outputCost = Math.floor((outputTokens / 1000) * model.outputCost);
   const totalCost = inputCost + outputCost;
 
-  const id = randomUUID();
-  const messageId = randomUUID();
+  const id = createUsageId();
 
-  const core: MicrodollarUsage = {
+  const core: CoreUsage = {
     id,
     kilo_user_id: userId,
     organization_id: orgId,
@@ -59,8 +58,6 @@ function generateRandomUsage(
     provider: 'anthropic',
     model: model.name,
     requested_model: model.name,
-    cache_discount: null,
-    abuse_classification: 0,
     has_error: false,
     inference_provider: 'anthropic',
     project_id: null,
@@ -70,12 +67,8 @@ function generateRandomUsage(
   // In production, processUsage.ts uses CTEs to populate the lookup tables
   const metadata: typeof microdollar_usage_metadata.$inferInsert = {
     id,
-    message_id: messageId,
     system_prompt_length: randomInt(100, 1000),
     max_tokens: randomInt(1000, 4000),
-    has_middle_out_transform: false,
-    vercel_ip_latitude: 40.7128,
-    vercel_ip_longitude: -74.006,
   };
 
   return { core, metadata };
@@ -136,7 +129,7 @@ export async function run(...args: string[]) {
   console.log(`Deleted existing usage records`);
 
   // 4. Generate random usage data for the past 30 days
-  const coreRecords: MicrodollarUsage[] = [];
+  const coreRecords: CoreUsage[] = [];
   const metadataRecords: (typeof microdollar_usage_metadata.$inferInsert)[] = [];
   const today = new Date();
   let totalCost = 0;

@@ -1580,14 +1580,16 @@ describe('container usage PostgreSQL application', () => {
       .update(kilocode_users)
       .set({ total_microdollars_acquired: 20_000_000, microdollars_used: 0 })
       .where(eq(kilocode_users.id, userId));
-    const config = billingConfigFromEnv({
-      CONTAINER_BILLING_SERVICES: 'cloud-agent-next,gastown',
-      CONTAINER_BILLING_USER_IDS: userId,
-      CONTAINER_BILLING_ORG_IDS: '',
-      CONTAINER_BILLING_CLOUD_AGENT_USER_IDS: '*',
-      CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
-      CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
-    });
+    const config = billingConfigFromEnv(
+      {
+        CONTAINER_BILLING_SERVICES: 'cloud-agent-next,gastown',
+        CONTAINER_BILLING_USER_IDS: userId,
+        CONTAINER_BILLING_ORG_IDS: '',
+        CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS: '',
+        CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS: '10000000',
+      },
+      '*'
+    );
     const startEpochMs = Date.now();
     const native = {
       ...context,

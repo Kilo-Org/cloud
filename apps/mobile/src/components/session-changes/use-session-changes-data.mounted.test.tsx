@@ -15,6 +15,7 @@ const requests = vi.hoisted(() => ({
   getWorktreeChanges: vi.fn(),
   refreshWorktreeChanges: vi.fn(),
 }));
+vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ utsUserId: undefined }) }));
 
 vi.mock('@/lib/trpc', () => {
   const cloud = {

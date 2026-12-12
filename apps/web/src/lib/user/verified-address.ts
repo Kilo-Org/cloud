@@ -1,25 +1,6 @@
 import type { user_auth_provider } from '@kilocode/db/schema';
-import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
-
-/**
- * Provider types whose every `user_auth_provider` writer stores an address the
- * credential verified: Google (the browser profile asserts `email_verified`,
- * the native token verifier refuses without it), Anaconda (its profile parser
- * requires `email_verified: true`), and email (a consumed magic link or code
- * delivered to that address).
- *
- * Apple is excluded because the browser path stores the ID token's address
- * without checking `email_verified`, which Apple leaves false for some Work &
- * School accounts. WorkOS is excluded because directory sync provisions a new
- * address without a domain check, so its rows can carry an address nobody
- * verified.
- */
-const VERIFIED_ADDRESS_PROVIDERS: Partial<Record<AuthProviderId, true>> = {
-  google: true,
-  anaconda: true,
-  email: true,
-};
+import { verifiedProviderEmail } from '@kilocode/web-shared/lib/user/verified-provider-email';
 
 /**
  * Whether the account holds a sign-in method that verified its primary
@@ -32,12 +13,11 @@ const VERIFIED_ADDRESS_PROVIDERS: Partial<Record<AuthProviderId, true>> = {
  */
 export function hasVerifiedPrimaryAddress(
   primaryEmail: string,
-  providers: readonly Pick<typeof user_auth_provider.$inferSelect, 'provider' | 'email'>[]
+  providers: readonly Pick<
+    typeof user_auth_provider.$inferSelect,
+    'provider' | 'email' | 'hosted_domain'
+  >[]
 ): boolean {
   const primary = getDeliveredEmailAddress(primaryEmail);
-  return providers.some(
-    p =>
-      VERIFIED_ADDRESS_PROVIDERS[p.provider] === true &&
-      getDeliveredEmailAddress(p.email) === primary
-  );
+  return providers.some(provider => verifiedProviderEmail(provider) === primary);
 }

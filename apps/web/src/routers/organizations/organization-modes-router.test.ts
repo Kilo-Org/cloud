@@ -1,4 +1,4 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import {
@@ -9,9 +9,9 @@ import { getAllOrganizationModes } from '@/lib/organizations/organization-modes'
 import { MODE_SLUG_MAX_LENGTH } from '@kilocode/app-shared/organizations';
 import type { OpenRouterModelsResponse } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 import type { User, Organization } from '@kilocode/db/schema';
-import { organization_audit_logs } from '@kilocode/db/schema';
+import { admin_action_audit_logs, organization_audit_logs } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { desc, eq } from 'drizzle-orm';
+import { and, desc, eq } from 'drizzle-orm';
 import { randomUUID } from 'crypto';
 
 jest.mock('@kilocode/web-shared/lib/posthog-feature-flags', () => ({
@@ -1083,6 +1083,75 @@ describe('organization modes tRPC router', () => {
           modeId: nonExistentId,
         })
       ).rejects.toThrow();
+    });
+  });
+
+  describe('resolver-level manage-role audit', () => {
+    async function elevatedRows(actorId: string, organizationId: string) {
+      return db
+        .select()
+        .from(admin_action_audit_logs)
+        .where(
+          and(
+            eq(admin_action_audit_logs.actor_id, actorId),
+            eq(admin_action_audit_logs.target_id, organizationId),
+            eq(admin_action_audit_logs.action, 'organization.elevated_write')
+          )
+        );
+    }
+
+    async function routedMode(ownerId: string) {
+      const organization = await createTestOrganization(
+        `Modes audit ${randomUUID()}`,
+        ownerId,
+        0,
+        {},
+        false
+      );
+      const ownerCaller = await createCallerForUser(ownerId);
+      const created = await ownerCaller.organizations.modes.create({
+        organizationId: organization.id,
+        name: 'Audit Route Mode',
+        slug: 'audit-route-mode',
+      });
+      await ownerCaller.organizations.settings.setOrganizationAutoRoute({
+        organizationId: organization.id,
+        mode_slug: 'audit-route-mode',
+        model_id: 'openai/gpt-4o',
+      });
+      return { organization, modeId: created.mode.id };
+    }
+
+    it('records a platform admin who only holds the member role removing an auto route', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const platformAdmin = await insertTestUser({ is_admin: true });
+      const { organization, modeId } = await routedMode(owner.id);
+      await addUserToOrganization(organization.id, platformAdmin.id, 'member');
+
+      const caller = await createSessionCallerForUser(platformAdmin.id);
+      await expect(
+        caller.organizations.modes.delete({ organizationId: organization.id, modeId })
+      ).resolves.toEqual({ success: true });
+
+      const rows = await elevatedRows(platformAdmin.id, organization.id);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]).toMatchObject({
+        metadata: { path: 'organizations.modes.delete', modeId },
+      });
+    });
+
+    it('records nothing when a real organization admin removes an auto route', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const orgAdmin = await insertTestUser({ is_admin: false });
+      const { organization, modeId } = await routedMode(owner.id);
+      await addUserToOrganization(organization.id, orgAdmin.id, 'admin');
+
+      const caller = await createCallerForUser(orgAdmin.id);
+      await expect(
+        caller.organizations.modes.delete({ organizationId: organization.id, modeId })
+      ).resolves.toEqual({ success: true });
+
+      expect(await elevatedRows(orgAdmin.id, organization.id)).toHaveLength(0);
     });
   });
 });

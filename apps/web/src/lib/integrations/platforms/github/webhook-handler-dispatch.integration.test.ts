@@ -39,7 +39,7 @@ jest.mock('next/server', () => ({
 // @/lib/bot-identity) which is not resolvable in the test environment.
 // These modules are only exercised by installation events; all tests here
 // send pull_request events, so stub them out at the module boundary.
-jest.mock('@/lib/bot', () => ({ bot: {} }));
+jest.mock('@/lib/bot', () => ({ getBot: async () => ({}) }));
 jest.mock('@/lib/bot-identity', () => ({
   unlinkTeamKiloUsers: jest.fn(),
   resolveKiloUserId: jest.fn(),

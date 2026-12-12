@@ -3,8 +3,13 @@ import { randomBytes } from 'node:crypto';
 import { cookies } from 'next/headers';
 import * as z from 'zod';
 import { and, eq, isNull, sql } from 'drizzle-orm';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { passkey_credentials, pending_auth_links, type PendingAuthLink } from '@kilocode/db/schema';
+import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  passkey_credentials,
+  pending_auth_links,
+  uts_auth_import_handoffs,
+  type PendingAuthLink,
+} from '@kilocode/db/schema';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
@@ -15,6 +20,10 @@ import {
   type CreateOrUpdateUserArgs,
   type DifferentOAuthFailure,
 } from '@/lib/user';
+import {
+  recordAcceptedUtsAccountImport,
+  settleExpiredUtsAuthHandoffs,
+} from '@/lib/auth/uts-account-import';
 import { hashOpaqueSecret } from './secret-hash';
 
 const useSecureCookies = NEXTAUTH_URL?.startsWith('https://') ?? false;
@@ -74,6 +83,31 @@ export async function cleanupExpiredPendingAuthLinks(): Promise<number> {
   const result = await db
     .delete(pending_auth_links)
     .where(sql`${pending_auth_links.expires_at} < NOW() - INTERVAL '1 day'`);
+  await settleExpiredUtsAuthHandoffs();
+  // Expiring a receipt removes its staged data, not the last unresolved mailbox fence.
+  // Keep only the newest expired fence per linked method until a newer proof supersedes it.
+  // Only the settlement transaction can clear an accepted handoff's settlement.
+  await db.execute(sql`
+    UPDATE ${uts_auth_import_handoffs} SET observation = NULL
+    WHERE id IN (
+      SELECT id FROM ${uts_auth_import_handoffs}
+      WHERE expires_at <= now() AND receipt_at IS NOT NULL
+        AND observation IS NOT NULL AND settlement IS NULL
+      ORDER BY expires_at LIMIT 128
+    ) AND ${uts_auth_import_handoffs.settlement} IS NULL AND ${uts_auth_import_handoffs.expires_at} <= now()
+  `);
+  await db.execute(sql`
+    DELETE FROM ${uts_auth_import_handoffs} WHERE id IN (
+      SELECT h.id FROM ${uts_auth_import_handoffs} AS h
+      WHERE h.expires_at <= now() AND h.settlement IS NULL AND (h.receipt_at IS NULL OR EXISTS (
+        SELECT 1 FROM ${uts_auth_import_handoffs} AS newer
+        WHERE newer.expires_at <= now() AND newer.receipt_provider = h.receipt_provider
+          AND newer.receipt_method = h.receipt_method
+          AND (newer.receipt_at, newer.id) > (h.receipt_at, h.id)
+      ))
+      ORDER BY h.expires_at LIMIT 128
+    ) AND ${uts_auth_import_handoffs.settlement} IS NULL AND ${uts_auth_import_handoffs.expires_at} <= now()
+  `);
 
   return result.rowCount ?? 0;
 }
@@ -82,6 +116,7 @@ export async function createPendingLink(params: {
   kiloUserId: string;
   kind: PendingAuthLink['kind'];
   identity: CreateOrUpdateUserArgs;
+  utsImportHandoffId?: string;
   emailCodeAllowed: boolean;
   callbackPath?: string | null;
 }): Promise<{ secret: string; pendingLink: PendingAuthLink }> {
@@ -97,13 +132,17 @@ export async function createPendingLink(params: {
       provider_account_id: params.identity.provider_account_id,
       email: params.identity.google_user_email,
       avatar_url: params.identity.google_user_image_url,
+      uts_import_handoff_id: params.utsImportHandoffId,
       display_name: params.identity.display_name ?? null,
       hosted_domain: params.identity.hosted_domain,
       email_code_allowed: params.emailCodeAllowed,
       callback_path: params.callbackPath ?? null,
       expires_at: expiresAt,
     })
-    .returning();
+    .returning()
+    .catch(() => {
+      throw new Error('Failed to create pending auth link');
+    });
   if (!row) throw new Error('Failed to create pending auth link');
   return { secret, pendingLink: row };
 }
@@ -116,7 +155,8 @@ export async function createPendingLink(params: {
 export async function createPendingLinkForDifferentOAuth(
   identity: CreateOrUpdateUserArgs,
   failure: DifferentOAuthFailure,
-  callbackPath?: string | null
+  callbackPath?: string | null,
+  utsImportHandoffId?: string
 ): Promise<{ secret: string; pendingLink: PendingAuthLink } | null> {
   if (failure.providerAlreadyPresent) return null;
   return createPendingLink({
@@ -124,17 +164,9 @@ export async function createPendingLinkForDifferentOAuth(
     kind: 'existing_account',
     identity,
     emailCodeAllowed: failure.accountHasVerifiedPrimaryAddress,
+    utsImportHandoffId,
     callbackPath: callbackPath ?? null,
   });
-}
-
-async function findByHash(secretHash: string): Promise<PendingAuthLink | null> {
-  const [row] = await db
-    .select()
-    .from(pending_auth_links)
-    .where(eq(pending_auth_links.secret_hash, secretHash))
-    .limit(1);
-  return row ?? null;
 }
 
 function isLive(row: PendingAuthLink): boolean {
@@ -148,9 +180,14 @@ export async function getPendingLinkBySecret(secret: unknown): Promise<PendingAu
 }
 
 export async function getLivePendingLinkByHash(
-  secretHash: string
+  secretHash: string,
+  database: Pick<DrizzleTransaction, 'select'> = db
 ): Promise<PendingAuthLink | null> {
-  const row = await findByHash(secretHash);
+  const [row] = await database
+    .select()
+    .from(pending_auth_links)
+    .where(eq(pending_auth_links.secret_hash, secretHash))
+    .limit(1);
   return row && isLive(row) ? row : null;
 }
 
@@ -301,6 +338,11 @@ async function completePendingLinkByHash(
         : 'LINKING-FAILED';
     return { status: 'failed', reason };
   }
+  await recordAcceptedUtsAccountImport(
+    row.kilo_user_id,
+    row,
+    claimed.uts_import_handoff_id ?? undefined
+  );
   return { status: 'linked', provider: row.provider };
 }
 

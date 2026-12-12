@@ -295,6 +295,34 @@
       "when": 1795418314490,
       "tag": "0041_paid_request_stage_liveness",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "6",
+      "when": 1796567029294,
+      "tag": "0042_kind_senator_kelly",
+      "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "6",
+      "when": 1796583586011,
+      "tag": "0043_illegal_iron_man",
+      "breakpoints": true
+    },
+    {
+      "idx": 44,
+      "version": "6",
+      "when": 1796682952313,
+      "tag": "0044_chunk_lease_reclaims",
+      "breakpoints": true
+    },
+    {
+      "idx": 45,
+      "version": "6",
+      "when": 1797007035452,
+      "tag": "0045_paid_model_requests_pool_payer",
+      "breakpoints": true
     }
   ]
 }

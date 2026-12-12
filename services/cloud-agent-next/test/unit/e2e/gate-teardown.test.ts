@@ -269,6 +269,27 @@ describe('cleanupRemoteSession delete budget', () => {
   });
 });
 
+describe('cleanupRemoteSession deletion outcome', () => {
+  it('returns true when the interrupt fails but the session is deleted', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.interruptSession.mockRejectedValueOnce(new Error('interrupt timed out'));
+
+    await expect(cleanupRemoteSession(config, 'workspace_interrupt', 'label')).resolves.toBe(true);
+
+    expect(mocks.deleteSession).toHaveBeenCalledTimes(1);
+    expect(String(errorSpy.mock.calls[0]?.[0])).toContain('interrupt failed');
+  });
+
+  it('returns false when the session delete fails', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    mocks.deleteSession.mockRejectedValueOnce(new Error('tRPC deleteSession failed: 500'));
+
+    await expect(cleanupRemoteSession(config, 'workspace_delete', 'label')).resolves.toBe(false);
+
+    expect(String(errorSpy.mock.calls[0]?.[0])).toContain('cleanup failed (deleteSession:');
+  });
+});
+
 describe('cleanupRemoteSession last workspace root', () => {
   it('deletes the owning workspace when the session is its last root', async () => {
     const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});

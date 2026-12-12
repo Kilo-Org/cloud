@@ -275,3 +275,24 @@ export async function* streamChunks(
     reader.releaseLock();
   }
 }
+
+/** A chunk with the exact text the index stores for it. */
+export type IndexedChunk = { chunk: ManagedCodeChunk; text: string };
+
+/**
+ * The one path from uploaded bytes to indexed text, shared by the upload route and every
+ * other consumer that must see what the server indexes: UTF-8 decoding through
+ * `TextDecoderStream` (which strips a leading byte order mark), `streamChunks`, no empty
+ * chunks, and each chunk's stored text truncated to the chunk size limit.
+ */
+export async function* streamIndexedChunks(
+  stream: ReadableStream<Uint8Array<ArrayBuffer>>,
+  metadata: ChunkMetadata
+): AsyncGenerator<IndexedChunk, void, unknown> {
+  const textStream = stream.pipeThrough(new TextDecoderStream());
+  for await (const chunk of streamChunks(textStream, metadata)) {
+    // Don't attempt to embed empty chunks — it causes an OpenAI API error.
+    if (!chunk.codeChunk.length) continue;
+    yield { chunk, text: chunk.codeChunk.substring(0, MANAGED_MAX_CHUNK_CHARS) };
+  }
+}

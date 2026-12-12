@@ -40,6 +40,7 @@ function partActivity(sessionId: string, raw: unknown): ActivityPart | undefined
   const status = String(state.status);
   if (!TOOL_STATUSES.has(status)) return;
   const metadata = isRecord(state.metadata) ? state.metadata : {};
+  const input = isRecord(state.input) ? state.input : {};
   // A running tool streams its output in metadata; a completed tool reports it in state.
   const output = state.output ?? metadata.output;
   return {
@@ -55,6 +56,14 @@ function partActivity(sessionId: string, raw: unknown): ActivityPart | undefined
         : {}),
       ...(typeof output === 'string' ? { output } : {}),
       ...(typeof state.error === 'string' ? { error: state.error } : {}),
+      // Transient: a completed shell tool's own command and exit, for the review
+      // publication classifier only.
+      ...(status === 'completed' && typeof input.command === 'string'
+        ? { command: input.command }
+        : {}),
+      ...(status === 'completed' && typeof metadata.exit === 'number'
+        ? { exit: metadata.exit }
+        : {}),
     },
   };
 }

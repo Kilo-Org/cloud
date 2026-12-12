@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import { CLOUD_AGENT_SELF_TARGET_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import {
   CLOUD_AGENT_STACK_TARGET_DENIED,
@@ -8,14 +9,14 @@ import {
   validateCloudAgentAuthorityRequest,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
+import { workspaceArtifactDownloadPathError } from '@kilocode/worker-utils/cloud-agent-workspace-artifacts';
 import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js';
 import { getWorkspaceStub } from './control-plane/workspace/workspace-stub.js';
-import type { SandboxSessionV2 } from './control-plane/session/session-do.js';
 import type { SessionMetadata } from './persistence/session-metadata.js';
+import { readSessionMetadata } from './sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from './sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from './session-access.js';
 import type { Env } from './types.js';
-import { withDORetry } from './utils/do-retry.js';
 
 const MANAGEMENT_PROCEDURES = {
   listChildSessions: { base: 'listChildSessions', kind: 'query' },
@@ -45,6 +46,20 @@ export function isCloudAgentManagementPath(path: string): path is CloudAgentMana
 
 function forbidden(message: string): TRPCError {
   return new TRPCError({ code: 'FORBIDDEN', message });
+}
+
+/**
+ * The workspace itself is not a management target, so this refusal is expected
+ * rather than a defect. Its own client error code lets the web classify it
+ * without matching the message, while a genuine cross-session refusal keeps its
+ * own answer.
+ */
+function selfTargetForbidden(): TRPCError {
+  return new TRPCError({
+    code: 'FORBIDDEN',
+    message: 'Cloud Agent target cannot be the parent session',
+    cause: { error: CLOUD_AGENT_SELF_TARGET_ERROR_CODE, retryable: false },
+  });
 }
 
 function targetFromRawInput(path: CloudAgentManagementPath, rawInput: unknown) {
@@ -84,10 +99,8 @@ function targetFromRawInput(path: CloudAgentManagementPath, rawInput: unknown) {
 
 async function assertParentAuthority(env: Env, authority: CloudAgentAuthority): Promise<void> {
   try {
-    await withDORetry(
-      () => getWorkspaceStub(env, authority.ownerId, authority.parentSessionId),
-      stub => stub.assertAuthority(authority),
-      'assertAuthority'
+    await getWorkspaceStub(env, authority.ownerId, authority.parentSessionId).assertAuthority(
+      authority
     );
   } catch (error) {
     if (error instanceof Error && error.message.includes(CLOUD_AGENT_PARENT_AUTHORITY_DENIED)) {
@@ -107,7 +120,7 @@ async function readChildMetadata(
   childSessionId: string
 ): Promise<SessionMetadata> {
   if (childSessionId === authority.parentSessionId) {
-    throw forbidden('Cloud Agent target cannot be the parent session');
+    throw selfTargetForbidden();
   }
   await requireCurrentSessionAccess({
     env,
@@ -115,10 +128,8 @@ async function readChildMetadata(
     cloudAgentSessionId: childSessionId,
     expectedOrganizationId: authority.organizationId,
   });
-  const metadata = await withDORetry<DurableObjectStub<SandboxSessionV2>, SessionMetadata | null>(
-    () => getSandboxSessionStub(env, authority.ownerId, childSessionId),
-    stub => stub.getMetadata(),
-    'getMetadata'
+  const metadata = await readSessionMetadata(
+    getSandboxSessionStub(env, authority.ownerId, childSessionId)
   );
   if (
     metadata === null ||
@@ -204,6 +215,18 @@ export async function assertCloudAgentManagementRequest(input: {
   } catch {
     throw forbidden('Cloud Agent management exceeds its authority');
   }
+  // The credential and scope binding above already ran. Refuse a malformed
+  // artifact path here, before the parent-authority lookup and the child
+  // metadata read; every other procedure keeps its input parsing order.
+  if (input.path === 'getWorkspaceArtifactDownloadUrl') {
+    const reason = workspaceArtifactDownloadPathError(input.rawInput);
+    if (reason !== undefined) {
+      throw new TRPCError({
+        code: 'BAD_REQUEST',
+        message: `Invalid workspace artifact path (${reason})`,
+      });
+    }
+  }
   await assertParentAuthority(input.env, input.authority);
   if (input.path === 'getSession') {
     const stack = z
@@ -213,28 +236,23 @@ export async function assertCloudAgentManagementRequest(input: {
       })
       .safeParse(input.rawInput);
     if (stack.success) {
-      await withDORetry(
-        () => getWorkspaceStub(input.env, input.authority.ownerId, input.authority.parentSessionId),
-        stub => stub.assertStackTarget(input.authority, stack.data.stackOnWorktreeId),
-        'assertStackTarget'
-      ).catch(error => {
-        throw forbidden(
-          error instanceof Error && error.message === CLOUD_AGENT_STACK_TARGET_DENIED
-            ? CLOUD_AGENT_STACK_TARGET_DENIED
-            : CLOUD_AGENT_PARENT_AUTHORITY_DENIED
-        );
-      });
+      await getWorkspaceStub(input.env, input.authority.ownerId, input.authority.parentSessionId)
+        .assertStackTarget(input.authority, stack.data.stackOnWorktreeId)
+        .catch(error => {
+          throw forbidden(
+            error instanceof Error && error.message === CLOUD_AGENT_STACK_TARGET_DENIED
+              ? CLOUD_AGENT_STACK_TARGET_DENIED
+              : CLOUD_AGENT_PARENT_AUTHORITY_DENIED
+          );
+        });
       await requireCurrentSessionAccess({
         env: input.env,
         kiloUserId: input.authority.ownerId,
         cloudAgentSessionId: stack.data.cloudAgentSessionId,
         expectedOrganizationId: input.authority.organizationId,
       });
-      const metadata = await withDORetry(
-        () =>
-          getSandboxSessionStub(input.env, input.authority.ownerId, stack.data.cloudAgentSessionId),
-        (stub): Promise<SessionMetadata | null> => stub.getMetadata(),
-        'getMetadata'
+      const metadata = await readSessionMetadata(
+        getSandboxSessionStub(input.env, input.authority.ownerId, stack.data.cloudAgentSessionId)
       );
       if (metadata?.workspace?.worktreeId !== stack.data.stackOnWorktreeId)
         throw forbidden('Stack source chat does not belong to the target workspace');
@@ -280,15 +298,14 @@ export async function listCloudAgentChildSessions(input: {
   }>;
   nextCursor?: string;
 }> {
-  const page = await withDORetry(
-    () => getWorkspaceStub(input.env, input.authority.ownerId, input.authority.parentSessionId),
-    stub =>
-      stub.listChildren({
-        limit: input.limit,
-        ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
-      }),
-    'listChildren'
-  );
+  const page = await getWorkspaceStub(
+    input.env,
+    input.authority.ownerId,
+    input.authority.parentSessionId
+  ).listChildren({
+    limit: input.limit,
+    ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+  });
   const sessions: Array<{
     cloudAgentSessionId: string;
     initialMessageId?: string;

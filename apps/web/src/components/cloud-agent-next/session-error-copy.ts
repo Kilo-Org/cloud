@@ -1,5 +1,6 @@
 import {
   CloudAgentFailureCodeSchema,
+  SANDBOX_UNREACHABLE_MESSAGE,
   isWorkspaceFailureSubtype,
   userVisibleFailureMessage,
   workspaceFailureUserMessage,
@@ -12,6 +13,7 @@ import {
  */
 export function readableSessionError(message: string): string {
   const trimmed = message.trim();
+  if (trimmed === 'sandbox_unreachable') return SANDBOX_UNREACHABLE_MESSAGE;
   if (isWorkspaceFailureSubtype(trimmed)) return workspaceFailureUserMessage(trimmed);
   const code = CloudAgentFailureCodeSchema.safeParse(trimmed);
   return code.success ? userVisibleFailureMessage(code.data) : message;

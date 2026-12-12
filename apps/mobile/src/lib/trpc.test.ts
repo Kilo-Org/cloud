@@ -1,54 +1,43 @@
-/* oxlint-disable max-lines -- one tRPC client suite; the auth-header, deadline, and observed-fetch cases share one hoisted module-mock scaffold */
+/* oxlint-disable max-lines -- one tRPC client suite; the unbatched routing, scoped headers, deadline, and observed-fetch cases share one hoisted link mock scaffold */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { CONTROL_PLANE_DEADLINE_MS } from '@kilocode/event-service';
-import { QueryClient } from '@tanstack/react-query';
+import { PROFILE_SCOPE } from '@/lib/auth/uts-config';
+import { mobileUtsProcedureScopes } from '@/lib/auth/uts-procedures';
 import { type TelemetryBreadcrumb, type TelemetryEvent } from '@/lib/telemetry/error-sink';
 
-const httpLinkMock = vi.hoisted(() => vi.fn());
-const httpBatchLinkMock = vi.hoisted(() => vi.fn());
-const createTRPCClientMock = vi.hoisted(() => vi.fn());
+type SplitCondition = (op: { path: string; context: Record<string, unknown> }) => boolean;
+
+type TestOperation = { path: string; context: Record<string, unknown> };
+
+type LinkHeaders = (args: {
+  opList?: TestOperation[];
+  op?: TestOperation;
+}) => Promise<Record<string, string>>;
+
+type LinkOptions = {
+  headers?: LinkHeaders;
+  fetch?: typeof fetch;
+};
+
+/** The subset of `fetch` the observed wrapper is called with in these cases. */
+type ObservedFetch = (input: string, init?: RequestInit) => Promise<Response>;
+
+const httpLinkMock = vi.hoisted(() => vi.fn((_options: LinkOptions) => ({})));
+const httpBatchLinkMock = vi.hoisted(() => vi.fn((_options: LinkOptions) => ({})));
+const createTRPCClientMock = vi.hoisted(() => vi.fn((_options: unknown) => ({})));
 const splitLinkMock = vi.hoisted(() =>
-  vi.fn((opts: { condition: unknown; true: unknown; false: unknown }) => [opts.true, opts.false])
+  vi.fn((options: { condition: SplitCondition; true: unknown; false: unknown }) => [
+    options.true,
+    options.false,
+  ])
 );
 
 const randomUUIDMock = vi.hoisted(() => vi.fn(() => 'test-request-id'));
 
-const secureStoreMock = vi.hoisted(() => {
-  const store = new Map<string, string>();
-  let heldExpiryRead: Promise<void> | null = null;
-  let releaseExpiryRead: (() => void) | null = null;
-  return {
-    store,
-    // Holds the TOKEN_EXPIRES_AT_KEY read open so a test can publish a newer
-    // owner while the cold expiry read is in flight.
-    holdExpiryRead(): void {
-      heldExpiryRead = new Promise<void>(resolve => {
-        releaseExpiryRead = resolve;
-      });
-    },
-    releaseHeldExpiryRead(): void {
-      releaseExpiryRead?.();
-      heldExpiryRead = null;
-      releaseExpiryRead = null;
-    },
-    getItemAsync: vi.fn(async (key: string) => {
-      if (key === 'token-expires-at' && heldExpiryRead) {
-        await heldExpiryRead;
-      }
-      await Promise.resolve();
-      return store.get(key) ?? null;
-    }),
-    setItemAsync: vi.fn(async (key: string, value: string) => {
-      await Promise.resolve();
-      store.set(key, value);
-    }),
-    deleteItemAsync: vi.fn(async (key: string) => {
-      await Promise.resolve();
-      store.delete(key);
-    }),
-  };
-});
+const utsMocks = vi.hoisted(() => ({
+  mobileAccessToken: vi.fn(),
+  getStoredValue: vi.fn(),
+}));
 
 vi.mock('@trpc/client', () => ({
   createTRPCClient: createTRPCClientMock,
@@ -64,29 +53,25 @@ vi.mock('@trpc/tanstack-react-query', () => ({
   })),
 }));
 
-vi.mock('expo-secure-store', () => ({
-  getItemAsync: secureStoreMock.getItemAsync,
-  setItemAsync: secureStoreMock.setItemAsync,
-  deleteItemAsync: secureStoreMock.deleteItemAsync,
-  WHEN_UNLOCKED_THIS_DEVICE_ONLY: 'WHEN_UNLOCKED_THIS_DEVICE_ONLY',
-}));
+// The credential store and organization selection are native module graphs the Node test project
+// cannot load; the link resolves them lazily, so the mocks speak for both.
+vi.mock('@/lib/auth/uts-session', () => ({ mobileAccessToken: utsMocks.mobileAccessToken }));
+// The origin comes from the environment table, which a test build has no expo config to resolve;
+// the mocked origin is the one the assertions below name on every minted credential.
+vi.mock('@/lib/auth/uts-api', () => ({ kiloApiOrigin: () => 'https://api.example.com' }));
+vi.mock('@/lib/auth/secure-store', () => ({ getItemAsync: utsMocks.getStoredValue }));
+vi.mock('@/lib/client-metadata', () => ({ buildClientMetadataHeaders: () => ({}) }));
 
 vi.mock('@/lib/config', () => ({
-  API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
   E2E_LATENCY_MESSAGES_MS: 0,
   E2E_LATENCY_SESSION_MS: 0,
-  // The secure-store read path reads this fault window; keep it closed.
-  E2E_SECURE_STORE_FAULT_MS: 0,
   // The ingest endpoint stays unset so a wiring test never posts latency.
   LATENCY_INGEST_URL: undefined,
 }));
 
 vi.mock('@/lib/storage-keys', () => ({
-  ACTIVE_USER_ID_KEY: 'active-user-id',
-  AUTH_TOKEN_KEY: 'auth-token',
-  ORGANIZATION_STORAGE_KEY: 'organization',
-  REFRESH_TOKEN_KEY: 'auth-refresh-token',
-  TOKEN_EXPIRES_AT_KEY: 'token-expires-at',
+  ORGANIZATION_STORAGE_KEY: 'selected-organization',
 }));
 
 vi.mock('react-native', () => ({
@@ -97,10 +82,9 @@ vi.mock('expo-application', () => ({
   nativeApplicationVersion: '1.0.4',
 }));
 
-// The module registry resets after each case, so a case that asserts on a module
-// `./trpc` imports (the token owner, the protected-data gate, the telemetry sink)
-// imports it inside the case rather than statically: a static import would hold a
-// copy from the graph the case never built.
+// The module registry resets after each case, so a case that asserts on a module `./trpc` imports
+// imports it inside the case rather than statically: a static import would hold a copy from the
+// graph the case never built.
 
 afterEach(() => {
   vi.resetModules();
@@ -109,368 +93,191 @@ afterEach(() => {
   createTRPCClientMock.mockClear();
   splitLinkMock.mockClear();
   randomUUIDMock.mockClear();
+  utsMocks.mobileAccessToken.mockReset();
+  utsMocks.getStoredValue.mockReset();
 });
 
-type AuthHeadersFn = () => Promise<Record<string, string>>;
+async function loadLinks(): Promise<void> {
+  httpLinkMock.mockReturnValue({});
+  httpBatchLinkMock.mockReturnValue({});
+  createTRPCClientMock.mockReturnValue({});
+  await import('./trpc');
+}
 
-describe('getAuthHeaders', () => {
-  beforeEach(() => {
-    secureStoreMock.store.clear();
-    secureStoreMock.getItemAsync.mockClear();
-    httpLinkMock.mockClear();
-    httpBatchLinkMock.mockClear();
-    createTRPCClientMock.mockClear();
-  });
-
-  afterEach(() => {
-    secureStoreMock.getItemAsync.mockRestore();
-    secureStoreMock.releaseHeldExpiryRead();
-  });
-
-  async function loadHeaders(): Promise<AuthHeadersFn> {
-    httpLinkMock.mockReturnValue({});
-    httpBatchLinkMock.mockReturnValue({});
-    createTRPCClientMock.mockReturnValue({});
-
-    await import('./trpc');
-
-    const httpLinkOpts = httpLinkMock.mock.calls[0]?.[0] as { headers?: AuthHeadersFn } | undefined;
-    if (!httpLinkOpts?.headers) {
-      throw new Error('headers option was not captured from httpLink');
-    }
-    return httpLinkOpts.headers;
+/** The batch link options one scope built, in creation order. */
+function batchOptions(index = 0): LinkOptions {
+  const options = httpBatchLinkMock.mock.calls[index]?.[0];
+  if (options === undefined) {
+    throw new Error('batch link options were not captured');
   }
+  return options;
+}
 
-  it('reads TOKEN_EXPIRES_AT_KEY once on the cold path and reuses the owner expiry', async () => {
-    secureStoreMock.store.set('auth-token', 'stored-token');
-    secureStoreMock.store.set('token-expires-at', String(Date.now() + 3_600_000));
-    const headers = await loadHeaders();
+/**
+ * Link call 0 is the unsupported-route fallback. Each scope then builds a GET link and a
+ * single-request link, in table order, so the scoped single links sit at 2 + 2 * index.
+ */
+function singleOptions(index = 0): LinkOptions {
+  const options = httpLinkMock.mock.calls[2 + 2 * index]?.[0];
+  if (options === undefined) {
+    throw new Error('single link options were not captured');
+  }
+  return options;
+}
 
-    await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer stored-token' });
-    expect(secureStoreMock.getItemAsync).toHaveBeenCalledTimes(2);
+/** The scope the routing table gives a procedure. */
+function scopeOfPath(path: string): string {
+  for (const [scope, paths] of mobileUtsProcedureScopes()) {
+    if (paths.has(path)) {
+      return scope;
+    }
+  }
+  throw new Error(`no scope routes ${path}`);
+}
 
-    await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer stored-token' });
-    expect(secureStoreMock.getItemAsync).toHaveBeenCalledTimes(2);
+/**
+ * The single link whose scope routes `path`. The link table is built from the scope map in reverse,
+ * so the scoped single links appear in that same reversed order after the fallback link.
+ */
+function singleOptionsFor(path: string): LinkOptions {
+  const scopes = [...mobileUtsProcedureScopes().keys()].toReversed();
+  return singleOptions(scopes.indexOf(scopeOfPath(path)));
+}
+
+/** The batch link whose scope routes `path`; batch links appear in that same reversed order. */
+function batchOptionsFor(path: string): LinkOptions {
+  const scopes = [...mobileUtsProcedureScopes().keys()].toReversed();
+  return batchOptions(scopes.indexOf(scopeOfPath(path)));
+}
+
+/**
+ * The split whose condition takes a procedure out of the batch. A scope split answers `false` for
+ * a path no scope routes, so only the unbatched split accepts it with `skipBatch` set.
+ */
+function unbatchedCondition(): SplitCondition {
+  for (const call of splitLinkMock.mock.calls) {
+    const { condition } = call[0];
+    if (condition({ path: 'not.routed', context: { skipBatch: true } })) {
+      return condition;
+    }
+  }
+  throw new Error('unbatched split condition was not captured');
+}
+
+describe('unbatched routing', () => {
+  beforeEach(async () => {
+    utsMocks.getStoredValue.mockResolvedValue(null);
+    utsMocks.mobileAccessToken.mockResolvedValue('test-token');
+    await loadLinks();
   });
 
-  it('reads TOKEN_EXPIRES_AT_KEY once for a session with only a token', async () => {
-    secureStoreMock.store.set('auth-token', 'stored-token');
-    const headers = await loadHeaders();
+  it.each(['user.getMe', 'activeSessions.list', 'cliSessionsV2.getSessionMessagesPage'])(
+    'sends %s as its own request',
+    path => {
+      expect(unbatchedCondition()({ path, context: {} })).toBe(true);
+    }
+  );
 
-    await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer stored-token' });
-    expect(secureStoreMock.getItemAsync).toHaveBeenCalledTimes(2);
-
-    // The completed read found no stored expiry, which is a resolved answer:
-    // normal requests read neither key again instead of retrying the cold read.
-    await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer stored-token' });
-    await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer stored-token' });
-    await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer stored-token' });
-    expect(secureStoreMock.getItemAsync).toHaveBeenCalledTimes(2);
-
-    const { getActiveTokenSnapshot } = await import('@/lib/auth/token-owner');
-    expect(getActiveTokenSnapshot()).toMatchObject({
-      token: 'stored-token',
-      expiry: { kind: 'absent' },
-    });
+  // The server admits a blocked account only for a request whose every call is a self-cleanup
+  // procedure, so each cleanup must ride the single link alone.
+  it.each([
+    'user.revokeCurrentDeviceSession',
+    'user.unregisterPushToken',
+    'user.unregisterActivityToken',
+  ])('sends the self-cleanup %s as its own request', path => {
+    expect(unbatchedCondition()({ path, context: {} })).toBe(true);
   });
 
-  it('sends the app product token as the User-Agent on every tRPC call', async () => {
-    secureStoreMock.store.set('auth-token', 'stored-token');
-    secureStoreMock.store.set('token-expires-at', String(Date.now() + 3_600_000));
-    const headers = await loadHeaders();
-
-    await expect(headers()).resolves.toMatchObject({
-      'User-Agent': 'Kilo-Code/1.0.4 (ios)',
-    });
+  it('sends an organization-bound pending-interactions read as its own request', () => {
+    expect(
+      unbatchedCondition()({
+        path: 'organizations.cloudAgentNext.getPendingInteractions',
+        context: {},
+      })
+    ).toBe(true);
   });
 
-  it('uses the newest owner token published while the cold expiry was read', async () => {
-    secureStoreMock.store.set('auth-token', 'stored-token');
-    secureStoreMock.store.set('token-expires-at', String(Date.now() - 1000));
-    const headers = await loadHeaders();
-
-    // The token read completes first and warms the owner with a null expiry;
-    // the held TOKEN_EXPIRES_AT_KEY read is where the race lands.
-    secureStoreMock.holdExpiryRead();
-    const pending = headers();
-    await vi.waitFor(() => {
-      expect(vi.mocked(secureStoreMock.getItemAsync)).toHaveBeenCalledWith('token-expires-at');
-    });
-    const newerExpiresAt = Date.now() + 3_600_000;
-    const { getActiveTokenSnapshot, setActiveToken } = await import('@/lib/auth/token-owner');
-    setActiveToken('newer-token', newerExpiresAt);
-    secureStoreMock.releaseHeldExpiryRead();
-
-    // The request uses the newest owner token, not the cold-read token, and
-    // the newer owner's expiry is not overwritten by the stale read.
-    await expect(pending).resolves.toMatchObject({ Authorization: 'Bearer newer-token' });
-    // The stale read resolved to an expired value; the owner must still hold
-    // the newer expiry instead of having been overwritten by it.
-    expect(getActiveTokenSnapshot()).toMatchObject({
-      token: 'newer-token',
-      expiry: { kind: 'known', atMs: newerExpiresAt },
-    });
+  it('keeps the explicit skipBatch override for every path', () => {
+    const condition = unbatchedCondition();
+    expect(condition({ path: 'kiloPass.getState', context: { skipBatch: true } })).toBe(true);
+    expect(condition({ path: 'kiloPass.getState', context: {} })).toBe(false);
   });
 
-  it('sends the held token without touching the keychain while protected data is unavailable', async () => {
-    const headers = await loadHeaders();
-    const { getActiveTokenSnapshot, setActiveToken } = await import('@/lib/auth/token-owner');
-    const { setProtectedDataAvailable } = await import('@/lib/protected-data');
-    // The production precondition: a held owner with no expiry, then a lock.
-    setActiveToken('held-token', null);
-    setProtectedDataAvailable(false);
-    try {
-      await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer held-token' });
-      // The refused read never reaches the keychain, so the refusal cannot fail
-      // the request.
-      expect(secureStoreMock.getItemAsync).not.toHaveBeenCalled();
-      // An unknown expiry is not published as a known one.
-      expect(getActiveTokenSnapshot()).toMatchObject({
-        token: 'held-token',
-        expiry: { kind: 'unknown' },
-      });
+  it('gives every routed scope a batch link, a GET link, and a single link', () => {
+    expect(httpBatchLinkMock.mock.calls.length).toBeGreaterThan(0);
+    // The fallback is the only single-style link without a batch partner.
+    expect(httpLinkMock.mock.calls.length).toBe(httpBatchLinkMock.mock.calls.length * 2 + 1);
+  });
+});
 
-      // A later request behaves the same: the expiry is still unknown.
-      await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer held-token' });
-      expect(secureStoreMock.getItemAsync).not.toHaveBeenCalled();
-    } finally {
-      setProtectedDataAvailable(true);
+describe('scoped request headers', () => {
+  beforeEach(async () => {
+    utsMocks.mobileAccessToken.mockResolvedValue('test-token');
+    await loadLinks();
+  });
+
+  it('mints the procedure scope credential for a single-request call', async () => {
+    utsMocks.getStoredValue.mockResolvedValue(null);
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const epoch = currentAuthEpoch();
+    const { headers } = singleOptionsFor('user.getMe');
+    if (headers === undefined) {
+      throw new Error('single link headers were not captured');
     }
 
-    // After unlock the expiry is read once and published into the same owner.
-    const storedExpiresAt = Date.now() + 3_600_000;
-    secureStoreMock.store.set('token-expires-at', String(storedExpiresAt));
-    await expect(headers()).resolves.toMatchObject({ Authorization: 'Bearer held-token' });
-    expect(secureStoreMock.getItemAsync).toHaveBeenCalledWith('token-expires-at');
-    expect(getActiveTokenSnapshot()).toMatchObject({
-      token: 'held-token',
-      expiry: { kind: 'known', atMs: storedExpiresAt },
-    });
-  });
-
-  it('still fails the request when the cold expiry read fails for another reason', async () => {
-    const headers = await loadHeaders();
-    const { setActiveToken } = await import('@/lib/auth/token-owner');
-    setActiveToken('held-token', null);
-    secureStoreMock.getItemAsync.mockImplementationOnce(async () => {
-      await Promise.resolve();
-      throw new Error('keychain unavailable');
+    const result = await headers({
+      op: { path: 'user.getMe', context: { mobileAuthEpoch: epoch } },
     });
 
-    await expect(headers()).rejects.toThrow('keychain unavailable');
+    expect(utsMocks.mobileAccessToken).toHaveBeenCalledWith(
+      PROFILE_SCOPE,
+      'https://api.example.com',
+      epoch
+    );
+    expect(result).toMatchObject({ Authorization: 'Bearer test-token' });
   });
 
-  it('holds an unauthenticated request until the unlock instead of sending it bare', async () => {
-    secureStoreMock.store.set('auth-token', 'stored-token');
-    secureStoreMock.store.set('token-expires-at', String(Date.now() + 3_600_000));
-    const events: TelemetryEvent[] = [];
-    const { setTelemetrySink } = await import('@/lib/telemetry/error-sink');
-    const headers = await loadHeaders();
-    setTelemetrySink(event => {
-      events.push(event);
+  it('mints a personal credential for a single-request pending-interactions read', async () => {
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const epoch = currentAuthEpoch();
+    const { headers } = singleOptionsFor('organizations.cloudAgentNext.getPendingInteractions');
+    if (headers === undefined) {
+      throw new Error('single link headers were not captured');
+    }
+
+    await headers({
+      op: {
+        path: 'organizations.cloudAgentNext.getPendingInteractions',
+        context: { mobileAuthEpoch: epoch },
+      },
     });
-    const { setProtectedDataAvailable } = await import('@/lib/protected-data');
-    setProtectedDataAvailable(false);
-    try {
-      // A locked keychain can supply no bearer, so the request waits instead of
-      // going out unauthenticated: the server would refuse it as no-session.
-      let settled = false;
-      const pending = (async () => {
-        try {
-          return await headers();
-        } finally {
-          settled = true;
-        }
-      })();
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(settled).toBe(false);
-      expect(secureStoreMock.getItemAsync).not.toHaveBeenCalled();
-      expect(events).toEqual([]);
 
-      // The unlock releases it, and the same request reaches the wire with the
-      // stored credential.
-      setProtectedDataAvailable(true);
-      await expect(pending).resolves.toMatchObject({ Authorization: 'Bearer stored-token' });
-      expect(secureStoreMock.getItemAsync).toHaveBeenCalledWith('auth-token');
-      expect(events).toEqual([]);
-    } finally {
-      setProtectedDataAvailable(true);
-    }
+    expect(utsMocks.getStoredValue).not.toHaveBeenCalled();
+    expect(utsMocks.mobileAccessToken).toHaveBeenCalledWith(
+      'kilo-api:cloud-agent.pending-interactions.read',
+      'https://api.example.com',
+      epoch
+    );
   });
 
-  it('shares one unlock wait across concurrent requests and releases both', async () => {
-    secureStoreMock.store.set('auth-token', 'stored-token');
-    secureStoreMock.store.set('token-expires-at', String(Date.now() + 3_600_000));
-    const headers = await loadHeaders();
-    const { setProtectedDataAvailable } = await import('@/lib/protected-data');
-    vi.useFakeTimers();
-    setProtectedDataAvailable(false);
-    try {
-      const first = headers();
-      const second = headers();
-      await vi.advanceTimersByTimeAsync(1);
-      // One lock window, one shared wait: a second request joins the first
-      // instead of registering its own deadline timer.
-      expect(vi.getTimerCount()).toBe(1);
-
-      setProtectedDataAvailable(true);
-      await vi.advanceTimersByTimeAsync(1);
-      const [firstHeaders, secondHeaders] = await Promise.all([first, second]);
-      expect(firstHeaders).toMatchObject({ Authorization: 'Bearer stored-token' });
-      expect(secondHeaders).toMatchObject({ Authorization: 'Bearer stored-token' });
-      // The shared wait cleared itself, so the next lock starts a fresh one.
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      setProtectedDataAvailable(true);
-      vi.useRealTimers();
+  it('mints the batch scope credential for a batched call', async () => {
+    utsMocks.getStoredValue.mockResolvedValue(null);
+    const { currentAuthEpoch } = await import('@/lib/auth/auth-epoch');
+    const epoch = currentAuthEpoch();
+    const { headers } = batchOptionsFor('user.getMe');
+    if (headers === undefined) {
+      throw new Error('batch link headers were not captured');
     }
-  });
 
-  it('sends an unauthenticated request without waiting while protected data is available', async () => {
-    const headers = await loadHeaders();
-    vi.useFakeTimers();
-    try {
-      const pending = headers();
-      await vi.advanceTimersByTimeAsync(0);
-      const sent = await pending;
-      expect(sent).not.toHaveProperty('Authorization');
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('sends the request unauthenticated when the lock outlasts the request budget', async () => {
-    secureStoreMock.store.set('auth-token', 'stored-token');
-    secureStoreMock.store.set('token-expires-at', String(Date.now() + 3_600_000));
-    const events: TelemetryEvent[] = [];
-    const { setTelemetrySink } = await import('@/lib/telemetry/error-sink');
-    const headers = await loadHeaders();
-    setTelemetrySink(event => {
-      events.push(event);
+    await headers({
+      opList: [{ path: 'user.getMe', context: { mobileAuthEpoch: epoch } }],
     });
-    const { setProtectedDataAvailable } = await import('@/lib/protected-data');
-    vi.useFakeTimers();
-    setProtectedDataAvailable(false);
-    try {
-      const pending = headers();
-      await vi.advanceTimersByTimeAsync(CONTROL_PLANE_DEADLINE_MS);
 
-      const unauthenticated = await pending;
-      expect(unauthenticated).not.toHaveProperty('Authorization');
-      // The refused read never reached the keychain, and the lock state is not
-      // a reportable failure.
-      expect(secureStoreMock.getItemAsync).not.toHaveBeenCalled();
-      expect(events).toEqual([]);
-    } finally {
-      setProtectedDataAvailable(true);
-      vi.useRealTimers();
-    }
-  });
-
-  it('starts the request budget before the unlock wait it may spend', async () => {
-    secureStoreMock.store.set('auth-token', 'stored-token');
-    secureStoreMock.store.set('token-expires-at', String(Date.now() + 3_600_000));
-    const headers = await loadHeaders();
-    const { setProtectedDataAvailable } = await import('@/lib/protected-data');
-    vi.useFakeTimers();
-    setProtectedDataAvailable(false);
-    try {
-      const startedAtMs = Date.now();
-      const pending = headers();
-      await vi.advanceTimersByTimeAsync(CONTROL_PLANE_DEADLINE_MS - 5_000);
-      setProtectedDataAvailable(true);
-
-      const sent = await pending;
-      expect(sent).toMatchObject({ Authorization: 'Bearer stored-token' });
-      // Ten of the fifteen seconds went to the wait, and the stamp still names
-      // the start.
-      expect(Number(sent['x-kilo-request-budget-start'])).toBe(startedAtMs);
-    } finally {
-      setProtectedDataAvailable(true);
-      vi.useRealTimers();
-    }
-  });
-
-  it('leaves the request budget whole across a slow proactive refresh', async () => {
-    secureStoreMock.store.set('auth-token', 'stored-token');
-    secureStoreMock.store.set('auth-refresh-token', 'stored-refresh');
-    // Inside the five-minute refresh margin, so the build rotates first.
-    secureStoreMock.store.set('token-expires-at', String(Date.now() + 60_000));
-    const fetchMock = vi.fn();
-    fetchMock.mockImplementationOnce(async () => {
-      // A refresh that takes ten seconds of the request's fifteen.
-      const refreshDelay = Promise.withResolvers<undefined>();
-      setTimeout(refreshDelay.resolve, 10_000);
-      await refreshDelay.promise;
-      return Response.json({ token: 'refreshed-token', refreshToken: 'r2', expiresIn: 3600 });
-    });
-    // The request that follows never settles: only its deadline can end it.
-    fetchMock.mockImplementation(() => Promise.withResolvers<Response>().promise);
-    // Stubbed before the module graph loads, so the link's captured fetch is
-    // the same mock the refresh uses.
-    vi.stubGlobal('fetch', fetchMock);
-    const headers = await loadHeaders();
-    const { deadlineFetch } = await import('./trpc');
-    vi.useFakeTimers();
-    try {
-      const pending = headers();
-      await vi.advanceTimersByTimeAsync(10_000);
-      const sent = await pending;
-      expect(sent).toMatchObject({ Authorization: 'Bearer refreshed-token' });
-      // The refresh spent its ten seconds, not the request's: no stamp means
-      // the fetch gets the whole deadline.
-      expect(sent).not.toHaveProperty('x-kilo-request-budget-start');
-
-      const request = deadlineFetch('https://api.example.com/api/trpc', { headers: sent });
-      const outcome = (async () => {
-        try {
-          await request;
-          return 'resolved';
-        } catch (error) {
-          return error instanceof Error ? error.message : String(error);
-        }
-      })();
-      // Ten seconds in, the request is still inside its own budget.
-      await vi.advanceTimersByTimeAsync(10_000);
-      await expect(Promise.race([outcome, Promise.resolve('still waiting')])).resolves.toBe(
-        'still waiting'
-      );
-      await vi.advanceTimersByTimeAsync(5_001);
-      await expect(outcome).resolves.toBe('Request timed out after 15000ms');
-    } finally {
-      vi.useRealTimers();
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it('sends a request the app knows is signed out without waiting for the unlock', async () => {
-    // A signed-out device has no credential to bring back at unlock: the
-    // sign-out flags are the app's own answer, need no keychain read, and a
-    // locked request must not sit behind a wait that can only end bare.
-    const headers = await loadHeaders();
-    const { setProtectedDataAvailable } = await import('@/lib/protected-data');
-    const { setSignOutActive } = await import('@/lib/auth/sign-out-state');
-    const { setSignOutTeardownActive } = await import('@/lib/auth/token-owner');
-    vi.useFakeTimers();
-    setProtectedDataAvailable(false);
-    setSignOutActive(true);
-    setSignOutTeardownActive(true);
-    try {
-      const pending = headers();
-      await vi.advanceTimersByTimeAsync(0);
-      const sent = await pending;
-      expect(sent).not.toHaveProperty('Authorization');
-      // No wait was registered, so the lock cannot hold this request.
-      expect(vi.getTimerCount()).toBe(0);
-      expect(secureStoreMock.getItemAsync).not.toHaveBeenCalled();
-    } finally {
-      setSignOutTeardownActive(false);
-      setSignOutActive(false);
-      setProtectedDataAvailable(true);
-      vi.useRealTimers();
-    }
+    expect(utsMocks.mobileAccessToken).toHaveBeenCalledWith(
+      PROFILE_SCOPE,
+      'https://api.example.com',
+      epoch
+    );
   });
 });
 
@@ -648,13 +455,9 @@ describe('network error reporting', () => {
   // `vi.resetModules()` (outer afterEach) drops the module registry, so the
   // error-sink used by the freshly imported trpc.ts must be the same instance
   // the fake sink is installed on. Import the sink from that registry first.
-  async function loadObservedFetch(): Promise<typeof fetch> {
-    httpLinkMock.mockReturnValue({});
-    httpBatchLinkMock.mockReturnValue({});
-    createTRPCClientMock.mockReturnValue({});
-
+  async function loadObservedFetch(): Promise<ObservedFetch> {
     const { setBreadcrumbSink, setTelemetrySink } = await import('@/lib/telemetry/error-sink');
-    await import('./trpc');
+    await loadLinks();
     setTelemetrySink(event => {
       events.push(event);
     });
@@ -662,11 +465,11 @@ describe('network error reporting', () => {
       breadcrumbs.push(breadcrumb);
     });
 
-    const httpLinkOpts = httpLinkMock.mock.calls[0]?.[0] as { fetch?: typeof fetch } | undefined;
-    if (!httpLinkOpts?.fetch) {
-      throw new Error('fetch option was not captured from httpLink');
+    const { fetch } = batchOptions();
+    if (fetch === undefined) {
+      throw new Error('the link fetch was not captured');
     }
-    return httpLinkOpts.fetch;
+    return fetch;
   }
 
   it('leaves one network breadcrumb and no event for a transport failure', async () => {
@@ -734,11 +537,8 @@ describe('network error reporting', () => {
   });
 });
 
-type SplitCondition = (op: { path: string; context: { skipBatch?: boolean } }) => boolean;
-
 describe('latency wiring', () => {
   beforeEach(() => {
-    secureStoreMock.store.clear();
     mockFetch.mockReset();
     vi.stubGlobal('fetch', mockFetch);
     // The platform `crypto` API the request-id generator reads; the stub makes
@@ -750,98 +550,15 @@ describe('latency wiring', () => {
     vi.unstubAllGlobals();
   });
 
-  async function loadLatencyLinks(): Promise<{
-    condition: SplitCondition;
-    httpFetch: typeof fetch;
-    batchFetch: typeof fetch;
-  }> {
-    httpLinkMock.mockReturnValue({});
-    httpBatchLinkMock.mockReturnValue({});
-    createTRPCClientMock.mockReturnValue({});
-
-    await import('./trpc');
-
-    const splitOpts = splitLinkMock.mock.calls.at(-1)?.[0] as
-      | { condition: SplitCondition }
-      | undefined;
-    const httpOpts = httpLinkMock.mock.calls.at(-1)?.[0] as { fetch?: typeof fetch } | undefined;
-    const batchOpts = httpBatchLinkMock.mock.calls.at(-1)?.[0] as
-      | { fetch?: typeof fetch }
-      | undefined;
-    if (!splitOpts || !httpOpts?.fetch || !batchOpts?.fetch) {
-      throw new Error('tRPC link options were not captured');
+  it('stamps a request id on a single-request call', async () => {
+    await loadLinks();
+    const { fetch } = singleOptions();
+    if (fetch === undefined) {
+      throw new Error('the single link fetch was not captured');
     }
-    return {
-      condition: splitOpts.condition,
-      httpFetch: httpOpts.fetch,
-      batchFetch: batchOpts.fetch,
-    };
-  }
-
-  it('routes each unbatch candidate to the single link and the rest to the batch link', async () => {
-    const { condition } = await loadLatencyLinks();
-
-    for (const path of [
-      'user.getMe',
-      'activeSessions.list',
-      'cliSessionsV2.getSessionMessagesPage',
-    ]) {
-      expect(condition({ path, context: {} })).toBe(true);
-    }
-    expect(condition({ path: 'kiloPass.getState', context: {} })).toBe(false);
-    expect(condition({ path: 'some.unlisted.procedure', context: {} })).toBe(false);
-  });
-
-  // The server admits a blocked account only for a request whose every call is
-  // a self-cleanup procedure, so each cleanup must ride the single link alone.
-  it('routes every self-cleanup procedure to the single link', async () => {
-    const { condition } = await loadLatencyLinks();
-
-    for (const path of [
-      'user.revokeCurrentDeviceSession',
-      'user.unregisterPushToken',
-      'user.unregisterActivityToken',
-    ]) {
-      expect(condition({ path, context: {} })).toBe(true);
-    }
-    expect(condition({ path: 'organizations.list', context: {} })).toBe(false);
-  });
-
-  it('keeps the explicit skipBatch override for every path', async () => {
-    const { condition } = await loadLatencyLinks();
-
-    expect(condition({ path: 'kiloPass.getState', context: { skipBatch: true } })).toBe(true);
-    expect(condition({ path: 'user.getMe', context: { skipBatch: true } })).toBe(true);
-  });
-
-  // A dev-only forced data state answers in the shared fetch, so the split
-  // must send a forced procedure to the single link, and the bootstrap reads
-  // stay where they were.
-  it('routes a procedure to the single link while a dev forced state holds it', async () => {
-    const { condition } = await loadLatencyLinks();
-    // The registry is reset after each test, so only a dynamic import here
-    // returns the instance trpc.ts just loaded.
-    const { applyForceStatePath, resetForceStateForTests } =
-      await import('@/lib/force-state-fixture');
-    const path = 'kiloPass.getState';
-    expect(condition({ path, context: {} })).toBe(false);
-
-    applyForceStatePath('kiloapp:///dev/force-state/retryable', new QueryClient());
-    try {
-      expect(condition({ path, context: {} })).toBe(true);
-      expect(condition({ path: 'organizations.list', context: {} })).toBe(false);
-    } finally {
-      resetForceStateForTests();
-    }
-    expect(condition({ path, context: {} })).toBe(false);
-  });
-
-  it('gives the single and batch links the same latency-wrapped fetch', async () => {
-    const { httpFetch, batchFetch } = await loadLatencyLinks();
-    expect(httpFetch).toBe(batchFetch);
-
     mockFetch.mockResolvedValue(new Response('ok', { status: 200 }));
-    await httpFetch('https://api.example.com/api/trpc/user.getMe', {
+
+    await fetch('https://api.example.com/api/trpc/user.getMe', {
       headers: { authorization: 'Bearer token' },
     });
 
@@ -853,11 +570,15 @@ describe('latency wiring', () => {
 
   it('stamps a unique request id when the platform crypto API has no randomUUID', async () => {
     vi.stubGlobal('crypto', {});
-    const { httpFetch } = await loadLatencyLinks();
+    await loadLinks();
+    const { fetch } = batchOptions();
+    if (fetch === undefined) {
+      throw new Error('the link fetch was not captured');
+    }
     mockFetch.mockResolvedValue(new Response('ok', { status: 200 }));
 
-    await httpFetch('https://api.example.com/api/trpc/user.getMe', {});
-    await httpFetch('https://api.example.com/api/trpc/user.getMe', {});
+    await fetch('https://api.example.com/api/trpc/user.getMe', {});
+    await fetch('https://api.example.com/api/trpc/user.getMe', {});
 
     const firstInit = mockFetch.mock.calls[0]?.[1] as RequestInit | undefined;
     const secondInit = mockFetch.mock.calls[1]?.[1] as RequestInit | undefined;
@@ -869,10 +590,14 @@ describe('latency wiring', () => {
   });
 
   it('sends an empty JSON object body when a POST has none', async () => {
-    const { httpFetch } = await loadLatencyLinks();
+    await loadLinks();
+    const { fetch } = batchOptions();
+    if (fetch === undefined) {
+      throw new Error('the link fetch was not captured');
+    }
     mockFetch.mockResolvedValue(new Response('ok', { status: 200 }));
 
-    await httpFetch('https://api.example.com/api/trpc/activeSessions.list', {
+    await fetch('https://api.example.com/api/trpc/activeSessions.list', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
     });
@@ -882,10 +607,14 @@ describe('latency wiring', () => {
   });
 
   it('keeps a body the caller already provided', async () => {
-    const { httpFetch } = await loadLatencyLinks();
+    await loadLinks();
+    const { fetch } = batchOptions();
+    if (fetch === undefined) {
+      throw new Error('the link fetch was not captured');
+    }
     mockFetch.mockResolvedValue(new Response('ok', { status: 200 }));
 
-    await httpFetch('https://api.example.com/api/trpc/activeSessions.list', {
+    await fetch('https://api.example.com/api/trpc/activeSessions.list', {
       method: 'POST',
       body: '{"organizationId":null}',
     });

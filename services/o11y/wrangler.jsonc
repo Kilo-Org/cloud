@@ -7,13 +7,17 @@
   "name": "o11y",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
-  "compatibility_date": "2026-02-01",
+  "compatibility_date": "2026-06-03",
+  // Traces stay off: a fetch span records url.full, and the Slack webhook URL is the secret.
+  // https://developers.cloudflare.com/workers/observability/traces/spans-and-attributes/
   "observability": {
     "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": true },
+    "traces": { "enabled": false },
   },
   "logpush": true,
   "compatibility_flags": ["nodejs_compat"],
-  "dev": { "port": 8801 },
+  "dev": { "port": 8829 },
   "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
   /**
    * Smart Placement
@@ -63,6 +67,21 @@
    */
   "kv_namespaces": [{ "binding": "O11Y_ALERT_STATE", "id": "aef43060c5334b9995450a780eea94fb" }],
   /**
+   * Service bindings
+   * STS serves the runtime secret bundle over the account-internal binding; props.caller is
+   * what STS authorizes on and must equal this Worker's top-level name. Every secret read goes
+   * through it. o11y deploys only to production, so it binds the production `sts`; `env.local`
+   * binds `sts-local`.
+   */
+  "services": [
+    {
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "o11y" },
+    },
+  ],
+  /**
    * Durable Objects — strongly consistent alert config storage
    */
   "durable_objects": {
@@ -70,43 +89,61 @@
   },
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["AlertConfigDO"] }],
   "vars": {
+    "STS_ENVIRONMENT": "production",
     "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
     "O11Y_API_BASE_URL": "https://api.kilo.ai",
   },
   /**
    * Alert deployment requirements:
-   * - O11Y_CF_AE_API_TOKEN needs account Analytics Read access.
-   * - O11Y_SLACK_WEBHOOK_TICKET must deliver to #o11y-alerts.
+   * - CF_ANALYTICS_ENGINE_TOKEN needs account Analytics Read access.
+   * - O11Y_SLACK_WEBHOOK_TICKET must deliver to #kilo-o11y-alerts.
    */
-  /**
-   * Secrets Store
-   * https://developers.cloudflare.com/workers/configuration/secrets/#secrets-store
-   */
-  "secrets_store_secrets": [
-    {
-      "binding": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_KILO_GATEWAY_CLIENT_SECRET",
+  "env": {
+    // Local development only: the `dev` and `start` scripts run
+    // `wrangler dev --env local --name o11y`; no deploy workflow targets this name. Bindings are
+    // not inherited, so the block repeats each one, and its STS binding targets sts-local, so a
+    // local run reads the local broker and never the production one.
+    // `pnpm --filter cloudflare-sts dev` serves that broker (services/sts/README.md, "Local
+    // development"). `--name o11y` only names the dev session: its registry entry keeps the name
+    // the documented session-ingest -> o11y local binding resolves, while this block's own name
+    // stays `o11y-local` so a stray `wrangler deploy --env local` cannot target the production
+    // Worker. Every resource id is a local placeholder that `wrangler dev` simulates, and the cron
+    // is emptied, so such a deploy reaches no production schedule, data or secret.
+    "local": {
+      "name": "o11y-local",
+      "logpush": true,
+      "workers_dev": false,
+      "preview_urls": false,
+      "routes": [],
+      "triggers": { "crons": [] },
+      "analytics_engine_datasets": [
+        { "binding": "O11Y_API_METRICS", "dataset": "o11y_api_metrics_local" },
+        { "binding": "O11Y_SESSION_METRICS", "dataset": "o11y_session_metrics_local" },
+      ],
+      "pipelines": [
+        { "stream": "o11y-local-api-metrics", "binding": "API_METRICS_STREAM" },
+        { "stream": "o11y-local-session-metrics", "binding": "SESSION_METRICS_STREAM" },
+      ],
+      "kv_namespaces": [{ "binding": "O11Y_ALERT_STATE", "id": "o11y-local-alert-state" }],
+      "services": [
+        {
+          "binding": "STS",
+          "service": "sts-local",
+          "entrypoint": "SecretsBroker",
+          "props": { "caller": "o11y" },
+        },
+      ],
+      "durable_objects": {
+        "bindings": [{ "name": "ALERT_CONFIG_DO", "class_name": "AlertConfigDO" }],
+      },
+      "vars": {
+        "O11Y_ENVIRONMENT": "local",
+        "O11Y_CF_ACCOUNT_ID": "e115e769bcdd4c3d66af59d3332cb394",
+        "O11Y_API_BASE_URL": "https://api.kilo.ai",
+        // The local run verifies STS tokens from the simulated broker bound below.
+        "STS_ENVIRONMENT": "development",
+        "STS_ISSUER": "http://localhost:8825",
+      },
     },
-    {
-      "binding": "O11Y_CF_AE_API_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_AE_API_TOKEN",
-    },
-    {
-      "binding": "O11Y_SLACK_WEBHOOK_PAGE",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_SLACK_WEBHOOK_PAGE",
-    },
-    {
-      "binding": "O11Y_SLACK_WEBHOOK_TICKET",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_SLACK_WEBHOOK_TICKET",
-    },
-    {
-      "binding": "O11Y_CF_CONTAINERS_API_TOKEN",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_CONTAINERS_API_TOKEN",
-    },
-  ],
+  },
 }

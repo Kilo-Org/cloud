@@ -1,0 +1,318 @@
+import { SecretNameSchema } from '@kilocode/sts-contracts';
+import { z } from 'zod';
+import type { ManagerEntry } from '../infisical/client';
+import { SHARED_FOLDER_PATH, type SecretAliases } from '../policy/schema';
+import type { BundleSecrets } from '../types';
+
+export type RefusedReference = { path: string; name: string; version: number };
+
+type ReferenceRow = RefusedReference & { target: string | null };
+type ServedEntry = ManagerEntry & { sharedTarget?: string };
+
+export type FolderCopy = {
+  entries: ServedEntry[];
+  refused: RefusedReference[];
+  /** Absent on older copies: re-read unconditionally, since they discarded reference syntax. */
+  references?: ReferenceRow[];
+};
+
+/** One served row of a folder copy, as sealed in a snapshot or its sidecar. */
+export const ServedEntrySchema = z.strictObject({
+  path: z.string(),
+  name: z.string(),
+  id: z.string(),
+  version: z.number().int().nonnegative(),
+  value: z.string(),
+  sharedTarget: SecretNameSchema.optional(),
+});
+
+/** One reference row of a folder copy, with the `/shared` target it names (null: none valid). */
+export const ReferenceRowSchema = z.strictObject({
+  path: z.string(),
+  name: z.string(),
+  version: z.number().int().nonnegative(),
+  target: SecretNameSchema.nullable(),
+});
+
+export const FolderCopySchema: z.ZodType<FolderCopy> = z.strictObject({
+  entries: z.array(ServedEntrySchema),
+  refused: z.array(
+    z.strictObject({ path: z.string(), name: z.string(), version: z.number().int().nonnegative() })
+  ),
+  references: z.array(ReferenceRowSchema).optional(),
+});
+
+/** Only a whole-value reference into this environment's root `/shared` may resolve (design 4.2). */
+const REFERENCE_PREFIX = '${';
+
+function referenceTarget(entry: ManagerEntry, prefix: string): string | null {
+  if (
+    (entry.path !== '/workloads' &&
+      !entry.path.startsWith('/workloads/') &&
+      entry.path !== '/ci' &&
+      !entry.path.startsWith('/ci/')) ||
+    !entry.value.startsWith(prefix) ||
+    !entry.value.endsWith('}')
+  ) {
+    return null;
+  }
+  const name = SecretNameSchema.safeParse(entry.value.slice(prefix.length, -1));
+  return name.success ? name.data : null;
+}
+
+function entryKey(entry: { path: string; name: string }): string {
+  return `${entry.path}\n${entry.name}`;
+}
+
+export function sharedReferenceTargets(shared: FolderCopy): Map<string, ManagerEntry> {
+  const targets = new Map<string, ManagerEntry>();
+  for (const entry of shared.entries) {
+    if (entry.path === '/shared' && !entry.value.includes(REFERENCE_PREFIX)) {
+      targets.set(entry.name, entry);
+    }
+  }
+  // A last-good value can still serve its own name, but it is not a plain canonical row.
+  for (const entry of shared.refused) {
+    if (entry.path === '/shared') targets.delete(entry.name);
+  }
+  return targets;
+}
+
+/** On 304 the saved reference rows are resolved again; an unchanged copy need not be resealed. */
+export function acceptFolderRead(
+  read: ManagerEntry[] | FolderCopy,
+  previous: FolderCopy | null,
+  environmentSlug: string,
+  targets: ReadonlyMap<string, ManagerEntry> | undefined,
+  aliasesByPath: ReadonlyMap<string, SecretAliases>
+): { copy: FolderCopy; newlyRefused: Array<RefusedReference & { keptLastGood: boolean }> } {
+  let changed = false;
+  let entries: ServedEntry[];
+  let references: ReferenceRow[];
+  if (Array.isArray(read)) {
+    changed = true;
+    entries = [];
+    references = [];
+    const prefix = `${REFERENCE_PREFIX}${environmentSlug}.shared.`;
+    for (const entry of read) {
+      if (entry.value.includes(REFERENCE_PREFIX)) {
+        references.push({
+          path: entry.path,
+          name: entry.name,
+          version: entry.version,
+          // The reserved group folder never resolves references: its rows are plain or refused.
+          target: entry.path === SHARED_FOLDER_PATH ? null : referenceTarget(entry, prefix),
+        });
+      } else {
+        entries.push(entry);
+      }
+    }
+  } else {
+    references = read.references ?? [];
+    if (references.length === 0) return { copy: read, newlyRefused: [] };
+    const keys = new Set(references.map(entryKey));
+    entries = read.entries.filter(entry => !keys.has(entryKey(entry)));
+  }
+
+  if (references.length === 0)
+    return { copy: { entries, references, refused: [] }, newlyRefused: [] };
+
+  const previousEntries = new Map(previous?.entries.map(entry => [entryKey(entry), entry]));
+  const previousRefused = new Map(previous?.refused.map(entry => [entryKey(entry), entry.version]));
+  const refused: RefusedReference[] = [];
+  const newlyRefused: Array<RefusedReference & { keptLastGood: boolean }> = [];
+  for (const { target, ...reference } of references) {
+    const key = entryKey(reference);
+    const prior = previousEntries.get(key);
+    const approved = aliasesByPath.get(reference.path)?.[reference.name];
+    // The reserved group folder never resolves a reference and never retains the literal it
+    // replaced, so its rows are plain or refused with no last-good carried on any read. Any
+    // other row keeps the authorized last-good copy when its target is absent.
+    const denied =
+      reference.path === SHARED_FOLDER_PATH || (target !== null && target !== approved);
+    const canonical = target !== null && !denied ? targets?.get(target) : undefined;
+    const lastGood =
+      !denied &&
+      prior !== undefined &&
+      !prior.value.includes(REFERENCE_PREFIX) &&
+      (prior.sharedTarget === undefined || prior.sharedTarget === approved)
+        ? prior
+        : undefined;
+    const wasRefused = previousRefused.get(key) === reference.version;
+    if (canonical === undefined) {
+      refused.push(reference);
+      if (lastGood !== undefined) entries.push(lastGood);
+      changed ||= lastGood !== prior;
+      if (!wasRefused) {
+        changed = true;
+        newlyRefused.push({ ...reference, keptLastGood: lastGood !== undefined });
+      }
+    } else if (
+      lastGood?.sharedTarget === canonical.name &&
+      lastGood.id === canonical.id &&
+      lastGood.version === canonical.version &&
+      lastGood.value === canonical.value
+    ) {
+      entries.push(lastGood);
+      changed ||= wasRefused;
+    } else {
+      entries.push({
+        path: reference.path,
+        name: reference.name,
+        value: canonical.value,
+        id: canonical.id,
+        version: canonical.version,
+        sharedTarget: canonical.name,
+      });
+      changed = true;
+    }
+  }
+  return {
+    copy: !changed && !Array.isArray(read) ? read : { entries, references, refused },
+    newlyRefused,
+  };
+}
+
+/**
+ * One folder path's rows by name: the served row, or null for a reference or refused row that
+ * serves nothing; and each reference's required `/shared` target.
+ */
+type PathIndex = {
+  entries: Map<string, ServedEntry | null>;
+  requiredTargets: Map<string, string>;
+  /** Names with a reference or refused row at this path, even when a retained value also sits in `entries`. */
+  refusedNames: Set<string>;
+};
+
+/** One folder copy's rows indexed by path, in one pass over the copy. */
+export type FolderIndex = ReadonlyMap<string, PathIndex>;
+
+const EMPTY_PATH_INDEX: PathIndex = {
+  entries: new Map(),
+  requiredTargets: new Map(),
+  refusedNames: new Set(),
+};
+
+function indexFolder(copy: FolderCopy): FolderIndex {
+  const index = new Map<string, PathIndex>();
+  const at = (path: string): PathIndex => {
+    let rows = index.get(path);
+    if (rows === undefined) {
+      rows = { entries: new Map(), requiredTargets: new Map(), refusedNames: new Set() };
+      index.set(path, rows);
+    }
+    return rows;
+  };
+  for (const row of copy.references ?? []) {
+    const rows = at(row.path);
+    rows.entries.set(row.name, null);
+    rows.refusedNames.add(row.name);
+    if (row.target !== null) rows.requiredTargets.set(row.name, row.target);
+  }
+  for (const row of copy.refused) {
+    const rows = at(row.path);
+    rows.entries.set(row.name, null);
+    rows.refusedNames.add(row.name);
+  }
+  for (const entry of copy.entries) at(entry.path).entries.set(entry.name, entry);
+  return index;
+}
+
+/**
+ * An indexer that builds each copy's index on first use and reuses it: one refresh view's copies
+ * are then indexed once for every workload resolved from them, not once per workload.
+ */
+export function viewIndexer(): (copy: FolderCopy) => FolderIndex {
+  const built = new Map<FolderCopy, FolderIndex>();
+  return copy => {
+    let index = built.get(copy);
+    if (index === undefined) {
+      index = indexFolder(copy);
+      built.set(copy, index);
+    }
+    return index;
+  };
+}
+
+/**
+ * Resolves each granted name from its own folder, then the declared shared group folder, then
+ * `/shared`, unless it is local-only or the policy approves an alias for it. An aliased name
+ * resolves only from its own folder: a plain own row is accepted (unless the name is also
+ * local-only), a reference must name the approved target, and neither fallback tier serves it.
+ * A local-only grant with an alias requires that exact local reference, not a plain value.
+ * `own` is the copy of the root folder that holds `ownPath` (and the group folder, when the
+ * policy declares one); deeper rows are never served.
+ */
+export function resolveWorkloadSecrets(
+  ownPath: string,
+  names: readonly string[],
+  own: FolderCopy,
+  shared: FolderCopy,
+  aliases: SecretAliases | undefined,
+  localOnlySecrets?: readonly string[],
+  index: (copy: FolderCopy) => FolderIndex = indexFolder,
+  sharedFolder?: string
+): { secrets: BundleSecrets; missing: string[] } {
+  if (names.length === 0) return { secrets: {}, missing: [] };
+  const ownIndex = index(own);
+  const { entries: ownEntries, requiredTargets } = ownIndex.get(ownPath) ?? EMPTY_PATH_INDEX;
+  const group = sharedFolder === undefined ? undefined : ownIndex.get(sharedFolder);
+  // A `/shared` name held only as a reference or refused row is null here and served as missing,
+  // exactly as an absent name is.
+  const common = (index(shared).get('/shared') ?? EMPTY_PATH_INDEX).entries;
+  const secrets: BundleSecrets = {};
+  const missing: string[] = [];
+  for (const name of names) {
+    const local = ownEntries.get(name);
+    const localOnly = localOnlySecrets?.includes(name) === true;
+    const approved = aliases?.[name];
+    // A present own row, refused included, never falls through. Only a plain, unrefused group
+    // row serves from the group tier; an absent, refused or reference-derived group row leaves
+    // `/shared` eligible.
+    let entry: ServedEntry | null | undefined;
+    let source: 'own' | 'group' | 'shared' = 'own';
+    if (local !== undefined) {
+      entry = local;
+      source = 'own';
+    } else if (!localOnly && approved === undefined) {
+      const grouped = group?.entries.get(name);
+      if (
+        grouped !== undefined &&
+        grouped !== null &&
+        group !== undefined &&
+        !group.refusedNames.has(name) &&
+        grouped.sharedTarget === undefined &&
+        !grouped.value.includes(REFERENCE_PREFIX)
+      ) {
+        entry = grouped;
+        source = 'group';
+      } else {
+        entry = common.get(name);
+        source = 'shared';
+      }
+    }
+    const required = requiredTargets.get(name) ?? entry?.sharedTarget;
+    if (
+      entry === undefined ||
+      entry === null ||
+      (localOnly && entry.sharedTarget !== approved) ||
+      entry.value.includes(REFERENCE_PREFIX) ||
+      (required !== undefined && approved !== required) ||
+      (entry.sharedTarget !== undefined && approved !== entry.sharedTarget)
+    ) {
+      missing.push(name);
+    } else {
+      secrets[name] = {
+        value: entry.value,
+        version: entry.version,
+        id: entry.id,
+        source,
+        ...(entry.sharedTarget === undefined ? {} : { sharedTarget: entry.sharedTarget }),
+        ...(required === undefined || entry.sharedTarget !== undefined
+          ? {}
+          : { aliasTarget: required }),
+      };
+    }
+  }
+  return { secrets, missing };
+}

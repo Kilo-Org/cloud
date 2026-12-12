@@ -1,6 +1,8 @@
 import fs from 'fs';
 import path from 'path';
+import { EMAIL_DARK_MODE_STYLES, escapeHtml } from '@kilocode/app-shared/email-theme';
 import { SUPPORT_EMAIL } from '@kilocode/app-shared/support';
+import { replaceQuoteMarks } from '@kilocode/notifications/schemas';
 import type { Organization } from '@kilocode/db/schema';
 import { captureException } from '@sentry/nextjs';
 import {
@@ -9,11 +11,7 @@ import {
   type MagicLinkTokenWithPlaintext,
 } from '@kilocode/web-shared/lib/auth/magic-link-tokens';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
-import {
-  getEmailVerificationRecipient,
-  sendViaMailgun,
-} from '@kilocode/web-shared/lib/email-mailgun';
-import { verifyEmail } from '@kilocode/web-shared/lib/email-neverbounce';
+import { sendViaMailgun } from '@kilocode/web-shared/lib/email-mailgun';
 import { logExceptInTest, warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { USER_DELETION_COMPLETION_HTML } from '@kilocode/web-shared/lib/user/deletion-queue/deletion-constants';
 
@@ -28,6 +26,17 @@ export const subjects = {
   signInCode: 'Your Kilo Code sign-in code',
   accountLinkCode: 'Kilo: Confirm adding a sign-in method',
   newSignInMethod: 'Kilo: A new sign-in method was added to your account',
+  signInMethodRemoved: 'Kilo: A sign-in method was removed from your account',
+  passkeyAdded: 'Kilo: A passkey was added to your account',
+  passkeyRemoved: 'Kilo: A passkey was removed from your account',
+  deviceSignInApproved: 'Kilo: A device sign-in was approved for your account',
+  apiKeyReset: 'Kilo: Your API token was reset',
+  browserSessionsRevoked: 'Kilo: You were signed out of all browsers',
+  deviceSessionRevoked: 'Kilo: A device was signed out of your account',
+  signInResetBySupport: 'Kilo: Kilo support reset how you sign in',
+  newSignIn: 'Kilo: New sign-in to your account',
+  signInMethodChangeCode: 'Kilo: Your code to change a sign-in method',
+  passkeyEnrollmentCode: 'Your Kilo code to add a passkey',
   balanceAlert: 'Kilo: Low Balance Alert',
   spendAlert: 'Kilo: Spend alert',
   autoTopUpFailed: 'Kilo: Auto Top-Up Failed',
@@ -63,6 +72,8 @@ export const subjects = {
   clawScheduledRestartCancelled: 'KiloClaw: Scheduled Restart Cancelled',
   clawScheduledVersionChangeNotice: 'KiloClaw: Upgrade Scheduled',
   clawScheduledVersionChangeCancelled: 'KiloClaw: Scheduled Upgrade Cancelled',
+  maintenanceNotice: 'Kilo: Scheduled maintenance',
+  maintenanceCancelled: 'Kilo: Scheduled maintenance cancelled',
   clawCreditRenewalFailed: 'Action Required: KiloClaw Hosting Renewal Failed',
   clawComplementaryInferenceEnded: 'Your Free AI Inference Period Has Ended',
   accountDeletionRequest: 'Kilo: Account Deletion Request Received',
@@ -83,15 +94,6 @@ export const subjects = {
 
 export type TemplateName = keyof typeof subjects;
 
-export function escapeHtml(str: string): string {
-  return str
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#039;');
-}
-
 // Variables wrapped in RawHtml are interpolated without HTML escaping.
 // Use only for values that are already trusted HTML (e.g. credits_section).
 export class RawHtml {
@@ -108,27 +110,6 @@ export function renderNonAutolinkedText(str: string): RawHtml {
 // working directory, locally and on Vercel. Each app's next.config.mjs traces
 // these templates into its functions with outputFileTracingIncludes.
 const EMAIL_TEMPLATES_DIR = path.join(process.cwd(), '..', '..', 'packages', 'web-shared', 'src');
-
-// Transactional emails carry a light-mode design system with inline colors, so
-// clients that transform colors for dark mode would end up with unreadable
-// text. Declaring both schemes here plus a matching dark palette lets clients
-// that honor prefers-color-scheme render our own dark theme instead.
-const EMAIL_DARK_MODE_STYLES = `<meta name="color-scheme" content="light dark" />
-<meta name="supported-color-schemes" content="light dark" />
-<style>
-  :root { color-scheme: light dark; supported-color-schemes: light dark; }
-  @media (prefers-color-scheme: dark) {
-    .kc-page { background-color: #121212 !important; }
-    .kc-strong { color: #f2f2f2 !important; }
-    .kc-text { color: #e0e0e0 !important; }
-    .kc-muted { color: #b3b3b3 !important; }
-    .kc-faint { color: #7a7a7a !important; }
-    .kc-box { background-color: #1e1e1e !important; border-color: #333333 !important; }
-    .kc-divider { border-top-color: #333333 !important; }
-    .kc-btn { background-color: #f2f2f2 !important; color: #121212 !important; }
-  }
-</style>
-`;
 
 function injectDarkModeStyles(html: string, name: string): string {
   if (html.includes('</head>')) {
@@ -195,9 +176,7 @@ export function creditsVars(monthlyCreditsUsd: number): TemplateVars {
   };
 }
 
-export type SendResult =
-  | { sent: true }
-  | { sent: false; reason: 'neverbounce_rejected' | 'provider_not_configured' };
+export type SendResult = { sent: true } | { sent: false; reason: 'provider_not_configured' };
 
 type SendParams = {
   to: string;
@@ -207,14 +186,6 @@ type SendParams = {
 };
 
 export async function send(params: SendParams): Promise<SendResult> {
-  const verificationRecipient = getEmailVerificationRecipient(params.to);
-  if (verificationRecipient) {
-    const isSafeToSend = await verifyEmail(verificationRecipient);
-    if (!isSafeToSend) {
-      return { sent: false, reason: 'neverbounce_rejected' };
-    }
-  }
-
   const subject = params.subjectOverride ?? subjects[params.templateName];
   const html = renderTemplate(params.templateName, {
     ...params.templateVars,
@@ -228,6 +199,82 @@ export async function send(params: SendParams): Promise<SendResult> {
   });
   if (!result) return { sent: false, reason: 'provider_not_configured' };
   return { sent: true };
+}
+
+const maintenanceWindowInstantFormat: Intl.DateTimeFormatOptions = {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+  timeZone: 'UTC',
+};
+
+export function formatMaintenanceWindowInstant(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  return `${date.toLocaleString('en-US', maintenanceWindowInstantFormat)} UTC`;
+}
+
+export function buildMaintenanceAffectedServicesSection(services: readonly string[]): RawHtml {
+  const items = services.map(service => `<li>${escapeHtml(service)}</li>`).join('');
+  return new RawHtml(
+    `<ul class="kc-box kc-text" style="margin: 0 0 16px; padding: 12px 16px 12px 32px; background-color: #f6f6f4; border: 1px solid #ebebea; border-radius: 10px; font-size: 14px; line-height: 22px; color: #333">${items}</ul>`
+  );
+}
+
+export function buildMaintenanceAdminMessageSection(body: string): RawHtml {
+  const trimmed = body.trim();
+  if (!trimmed) return new RawHtml('');
+  return new RawHtml(
+    `<p class="kc-box kc-text" style="margin: 0 0 16px; padding: 12px 16px; background-color: #f6f6f4; border: 1px solid #ebebea; border-radius: 10px; font-size: 14px; line-height: 22px; color: #333">${escapeHtml(trimmed).replace(/\n/g, '<br />')}</p>`
+  );
+}
+
+export type MaintenanceWindowEmailProps = {
+  firstName: string;
+  title: string;
+  startsAt: string;
+  endsAt: string;
+  affectedServices: readonly string[];
+  adminMessage: string;
+};
+
+function maintenanceWindowDisplayVars(
+  props: Pick<MaintenanceWindowEmailProps, 'title' | 'startsAt' | 'endsAt'>
+): TemplateVars {
+  return {
+    maintenance_title: props.title,
+    window_starts_at_display: formatMaintenanceWindowInstant(props.startsAt),
+    window_ends_at_display: formatMaintenanceWindowInstant(props.endsAt),
+  };
+}
+
+export async function sendMaintenanceNoticeEmail(
+  to: string,
+  props: MaintenanceWindowEmailProps
+): Promise<SendResult> {
+  return send({
+    to,
+    templateName: 'maintenanceNotice',
+    templateVars: {
+      user_first_name: props.firstName,
+      ...maintenanceWindowDisplayVars(props),
+      affected_services_section: buildMaintenanceAffectedServicesSection(props.affectedServices),
+      admin_message_section: buildMaintenanceAdminMessageSection(props.adminMessage),
+    },
+  });
+}
+
+export async function sendMaintenanceCancelledEmail(
+  to: string,
+  props: MaintenanceWindowEmailProps
+): Promise<SendResult> {
+  return send({
+    to,
+    templateName: 'maintenanceCancelled',
+    templateVars: {
+      user_first_name: props.firstName,
+      ...maintenanceWindowDisplayVars(props),
+    },
+  });
 }
 
 type OrganizationInviteEmailData = {
@@ -361,27 +408,365 @@ export async function sendAccountLinkCodeEmail(
   });
 }
 
+/**
+ * Who acted and when, as a security notice reports it. The owner's own request
+ * names its address, approximate location and browser; an action Kilo support
+ * took names support and the time only, never the staff member's request.
+ */
+export type SecurityNoticeRequest =
+  | {
+      actor: 'owner';
+      occurredAt: Date;
+      ip: string | null;
+      /** An approximate location from the request's geolocation headers. */
+      location: string | null;
+      /** The browser and operating system from the user agent. */
+      device: string | null;
+    }
+  | { actor: 'support'; occurredAt: Date };
+
+function securityNoticeDetails(request: SecurityNoticeRequest): RawHtml {
+  const time = `Time: ${request.occurredAt.toISOString().slice(0, 16).replace('T', ' ')} UTC`;
+  const lines =
+    request.actor === 'support'
+      ? [time, 'Done by: Kilo support']
+      : [
+          time,
+          `IP address: ${request.ip ?? 'Unknown'}`,
+          `Approximate location: ${request.location ?? 'Unknown'}`,
+          `Browser: ${request.device ?? 'Unknown'}`,
+        ];
+  return new RawHtml(lines.map(escapeHtml).join('<br />'));
+}
+
+function appPageLink(pagePath: '/connected-accounts' | '/profile'): RawHtml {
+  const url = `${NEXTAUTH_URL}${pagePath}`;
+  return new RawHtml(
+    `<a class="kc-strong" href="${escapeHtml(url)}" style="color: #1a1a1a">${escapeHtml(url)}</a>`
+  );
+}
+
+/**
+ * The variables every security notice shares: who acted and when, and
+ * navigational links to the pages its "If this was not you" steps name.
+ * Neither link changes anything when opened.
+ */
+function securityNoticeVars(email: string, request: SecurityNoticeRequest): TemplateVars {
+  return {
+    email,
+    change_details: securityNoticeDetails(request),
+    connected_accounts_link: appPageLink('/connected-accounts'),
+    profile_link: appPageLink('/profile'),
+  };
+}
+
+/**
+ * The sentences of a notice that either the owner or Kilo support can cause:
+ * "if this was you" fits only the owner's own action.
+ */
+function actorNoticeVars(request: SecurityNoticeRequest): TemplateVars {
+  return request.actor === 'support'
+    ? { actor_note: 'Kilo support made this change.', not_you_lead: 'If you did not ask for this:' }
+    : { actor_note: 'If this was you, no action is needed.', not_you_lead: 'If this was not you:' };
+}
+
+/**
+ * How a new sign-in method came onto the account. `added`: the owner linked a
+ * method they can remove themselves. `sso_settled`: an enterprise SSO sign-in
+ * settled onto the account; it replaced the account's other sign-in methods
+ * (`replacedMethodNames`, display names, possibly none) and signed out every
+ * browser, and only Kilo support can remove it.
+ */
+export type NewSignInMethodChange =
+  | { kind: 'added' }
+  | { kind: 'sso_settled'; replacedMethodNames: readonly string[] };
+
+/**
+ * The first paragraph's additions and the "If this was not you" step of a
+ * new sign-in method notice. An SSO settlement names the methods it replaced,
+ * reports the browser sign-out on its own, and points to support, because the
+ * owner cannot remove the SSO method themselves.
+ */
+function newSignInMethodChangeVars(change: NewSignInMethodChange): TemplateVars {
+  const profileLink = appPageLink('/profile').html;
+  const supportEmail = escapeHtml(SUPPORT_EMAIL);
+  const resetStep = `reset your API token at ${profileLink}, which signs out every browser, the app, and the CLI`;
+  switch (change.kind) {
+    case 'added':
+      return {
+        replaced_note: '',
+        sign_out_note: '',
+        not_you_steps: new RawHtml(
+          `remove this sign-in method at ${appPageLink('/connected-accounts').html}, ${resetStep}, and contact ${supportEmail}.`
+        ),
+      };
+    case 'sso_settled':
+      return {
+        replaced_note:
+          change.replacedMethodNames.length === 0
+            ? ''
+            : ` It replaced: ${change.replacedMethodNames.join(', ')}.`,
+        sign_out_note: ' Every browser was signed out.',
+        not_you_steps: new RawHtml(
+          `contact ${supportEmail} to remove this sign-in method, which you cannot remove yourself, and ${resetStep}.`
+        ),
+      };
+  }
+}
+
 export async function sendNewSignInMethodEmail(
   email: string,
   providerName: string,
-  linkedIdentity: { email: string; displayName?: string | null }
+  linkedIdentity: { email: string; displayName?: string | null },
+  change: NewSignInMethodChange,
+  request: SecurityNoticeRequest
 ): Promise<SendResult> {
   const displayName = linkedIdentity.displayName?.trim();
-  const connectedAccountsUrl = `${NEXTAUTH_URL}/connected-accounts`;
   return send({
     to: email,
     templateName: 'newSignInMethod',
     templateVars: {
-      email,
+      ...securityNoticeVars(email, request),
+      ...newSignInMethodChangeVars(change),
       provider_name: providerName,
       linked_identity: displayName
         ? `${displayName} (${linkedIdentity.email})`
         : linkedIdentity.email,
-      connected_accounts_link: new RawHtml(
-        `<a class="kc-strong" href="${escapeHtml(connectedAccountsUrl)}" style="color: #1a1a1a">${escapeHtml(
-          connectedAccountsUrl
-        )}</a>`
-      ),
+    },
+  });
+}
+
+export async function sendSignInMethodRemovedEmail(
+  email: string,
+  providerName: string,
+  request: SecurityNoticeRequest
+): Promise<SendResult> {
+  return send({
+    to: email,
+    templateName: 'signInMethodRemoved',
+    templateVars: { ...securityNoticeVars(email, request), provider_name: providerName },
+  });
+}
+
+/** A passkey's own name in parentheses after "A passkey", or nothing when it was never named. */
+function passkeyNameNote(passkeyName: string | null): RawHtml {
+  const name = passkeyName?.trim();
+  return new RawHtml(name ? ` (${renderNonAutolinkedText(name).html})` : '');
+}
+
+export async function sendPasskeyAddedEmail(
+  email: string,
+  passkeyName: string | null,
+  request: SecurityNoticeRequest
+): Promise<SendResult> {
+  return send({
+    to: email,
+    templateName: 'passkeyAdded',
+    templateVars: {
+      ...securityNoticeVars(email, request),
+      passkey_name_note: passkeyNameNote(passkeyName),
+    },
+  });
+}
+
+export async function sendPasskeyRemovedEmail(
+  email: string,
+  passkeyName: string | null,
+  request: SecurityNoticeRequest
+): Promise<SendResult> {
+  return send({
+    to: email,
+    templateName: 'passkeyRemoved',
+    templateVars: {
+      ...securityNoticeVars(email, request),
+      passkey_name_note: passkeyNameNote(passkeyName),
+    },
+  });
+}
+
+/**
+ * How a device sign-in names the device that asked. A name the requesting
+ * device chose for itself is its own words, not Kilo's, so it is always shown
+ * quoted and attributed; a recognised client kind or a parsed browser label
+ * is Kilo's own description.
+ */
+export type DeviceSignInRequester =
+  | { kind: 'self_named'; name: string }
+  | { kind: 'recognised'; label: string }
+  | { kind: 'unidentified' };
+
+/** The longest self-chosen device name a notice repeats, in characters. */
+const SELF_NAMED_CLIENT_MAX_LENGTH = 40;
+
+/**
+ * A name the requesting device chose for itself, cut to a short length and
+ * with every double quote mark replaced, so the quotes a notice puts around
+ * it cannot be closed early by the name itself.
+ */
+export function selfNamedClientName(name: string): string {
+  const characters = Array.from(replaceQuoteMarks(name.trim()));
+  return characters.length > SELF_NAMED_CLIENT_MAX_LENGTH
+    ? `${characters.slice(0, SELF_NAMED_CLIENT_MAX_LENGTH).join('').trimEnd()}…`
+    : characters.join('');
+}
+
+/** A self-chosen device name, quoted so it never reads as Kilo's own words. */
+function quotedClientName(name: string): string {
+  return `"${selfNamedClientName(name)}"`;
+}
+
+function requesterSentenceLabel(requester: DeviceSignInRequester): string {
+  switch (requester.kind) {
+    case 'self_named':
+      return `a device that named itself ${quotedClientName(requester.name)}`;
+    case 'recognised':
+      return requester.label;
+    case 'unidentified':
+      return 'an unidentified device';
+  }
+}
+
+function requesterLineLabel(requester: DeviceSignInRequester): string {
+  switch (requester.kind) {
+    case 'self_named':
+      return `named itself ${quotedClientName(requester.name)}`;
+    case 'recognised':
+      return requester.label;
+    case 'unidentified':
+      return 'Unidentified';
+  }
+}
+
+/**
+ * `requester` is the device that asked to sign in, read from its stored
+ * request; `request` is where the approval was given, which can be a
+ * different place.
+ */
+export async function sendDeviceSignInApprovedEmail(
+  email: string,
+  requester: { client: DeviceSignInRequester; ip: string | null },
+  request: SecurityNoticeRequest
+): Promise<SendResult> {
+  return send({
+    to: email,
+    templateName: 'deviceSignInApproved',
+    templateVars: {
+      ...securityNoticeVars(email, request),
+      client_label: renderNonAutolinkedText(requesterSentenceLabel(requester.client)),
+      requesting_device: renderNonAutolinkedText(requesterLineLabel(requester.client)),
+      request_ip: requester.ip ?? 'Unknown',
+    },
+  });
+}
+
+/**
+ * What an API token reset did. The owner's own reset also signs out every
+ * browser and device; a reset by Kilo support stops only the API tokens.
+ */
+function apiKeyResetEffect(request: SecurityNoticeRequest): string {
+  return request.actor === 'support'
+    ? 'Every earlier API token stopped working. Browsers and signed-in devices stay signed in.'
+    : 'Every earlier token stopped working, and every browser, the app, and the CLI were signed out.';
+}
+
+export async function sendApiKeyResetEmail(
+  email: string,
+  request: SecurityNoticeRequest
+): Promise<SendResult> {
+  return send({
+    to: email,
+    templateName: 'apiKeyReset',
+    templateVars: {
+      ...securityNoticeVars(email, request),
+      ...actorNoticeVars(request),
+      reset_effect: apiKeyResetEffect(request),
+    },
+  });
+}
+
+export async function sendBrowserSessionsRevokedEmail(
+  email: string,
+  request: SecurityNoticeRequest
+): Promise<SendResult> {
+  return send({
+    to: email,
+    templateName: 'browserSessionsRevoked',
+    templateVars: { ...securityNoticeVars(email, request), ...actorNoticeVars(request) },
+  });
+}
+
+/** `revokedDevice` is Kilo's description of the signed-out device, or null when it has none. */
+export async function sendDeviceSessionRevokedEmail(
+  email: string,
+  revokedDevice: string | null,
+  request: SecurityNoticeRequest
+): Promise<SendResult> {
+  return send({
+    to: email,
+    templateName: 'deviceSessionRevoked',
+    templateVars: {
+      ...securityNoticeVars(email, request),
+      revoked_device: renderNonAutolinkedText(revokedDevice ?? 'Unidentified'),
+    },
+  });
+}
+
+export async function sendSignInResetBySupportEmail(
+  email: string,
+  request: SecurityNoticeRequest
+): Promise<SendResult> {
+  return send({
+    to: email,
+    templateName: 'signInResetBySupport',
+    templateVars: securityNoticeVars(email, request),
+  });
+}
+
+/** `methodName` is the sign-in method's display name, or null when it is not one this build names. */
+export async function sendNewSignInEmail(
+  email: string,
+  methodName: string | null,
+  request: SecurityNoticeRequest
+): Promise<SendResult> {
+  return send({
+    to: email,
+    templateName: 'newSignIn',
+    templateVars: {
+      ...securityNoticeVars(email, request),
+      method_name: methodName ?? 'a sign-in method',
+    },
+  });
+}
+
+export async function sendSignInMethodChangeCodeEmail(
+  email: string,
+  props: { code: string; change: 'link' | 'unlink'; providerName: string; expiresInMinutes: number }
+): Promise<SendResult> {
+  return send({
+    to: email,
+    templateName: 'signInMethodChangeCode',
+    templateVars: {
+      code: props.code,
+      email,
+      change_action: props.change === 'link' ? 'add' : 'remove',
+      provider_name: props.providerName,
+      expires_in: `${props.expiresInMinutes} minutes`,
+    },
+  });
+}
+
+export async function sendPasskeyEnrollmentCodeEmail(
+  email: string,
+  props: { code: string; expiresInMinutes: number }
+): Promise<SendResult> {
+  return send({
+    to: email,
+    templateName: 'passkeyEnrollmentCode',
+    templateVars: {
+      code: props.code,
+      email,
+      expires_in: `${props.expiresInMinutes} minutes`,
+      connected_accounts_url: renderNonAutolinkedText(`${NEXTAUTH_URL}/connected-accounts`),
     },
   });
 }
@@ -498,17 +883,17 @@ type SendSpendAlertEmailProps = {
 
 /**
  * Per-recipient outcome of one alert send, classified so the delivery outbox
- * can tell a permanent rejection from a transient failure. A `neverbounce`
- * rejection or an unconfigured provider never succeeds on a retry, so the row
- * must reach a terminal outcome instead of resending the alert to everyone
- * forever; a thrown provider error is the only retryable case.
+ * can tell a permanent failure from a transient one. An unconfigured provider
+ * never succeeds on a retry, so the row must reach a terminal outcome instead
+ * of resending the alert to everyone forever; a thrown provider error is the
+ * only retryable case.
  */
 export type SpendAlertEmailOutcome = {
   /** Recipients the provider accepted. Never send these again. */
   delivered: string[];
   /** Recipients whose send failed transiently and should be retried. */
   retryable: string[];
-  /** Recipients that can never receive this mail (rejected address, no provider). */
+  /** Recipients that can never receive this mail while the provider is unconfigured. */
   undeliverable: string[];
 };
 

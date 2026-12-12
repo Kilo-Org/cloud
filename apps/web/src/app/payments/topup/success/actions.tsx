@@ -4,7 +4,7 @@ import 'server-only';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { credit_transactions } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { captureMessage } from '@sentry/nextjs';
@@ -70,6 +70,7 @@ export async function fetchTopUpTransactionForStripeSession(
     return { status: 'unavailable' };
   }
 
+  const client = await getStripeClient();
   let session: Stripe.Checkout.Session;
   try {
     session = await client.checkout.sessions.retrieve(sessionId, { expand: ['payment_intent'] });
@@ -103,9 +104,12 @@ export async function fetchTopUpTransactionForStripeSession(
 
   let ownerFilter;
   if (sessionOrganizationId) {
+    // Payments are on the support never-list: only a real (direct or inherited)
+    // billing role may read an organization checkout. Server actions are POSTs.
     const organizationContext = await getAuthorizedOrgContext(
       sessionOrganizationId,
-      ORGANIZATION_BILLING_ROLES
+      ORGANIZATION_BILLING_ROLES,
+      { requestMethod: 'POST', membershipOnly: true }
     );
     if (!organizationContext.success) {
       return { status: 'unavailable' };

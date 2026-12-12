@@ -3,7 +3,7 @@ import 'server-only';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { OAUTH_STATE_TTL_SECONDS } from '@/lib/integrations/oauth-state';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { gitLabOAuthCredentialsRedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import type { GitLabOAuthCredentials } from './adapter';
 
@@ -21,7 +21,8 @@ export async function storeGitLabOAuthCredentials(
   credentials: GitLabOAuthCredentials
 ): Promise<string | null> {
   const credentialRef = randomBytes(GITLAB_OAUTH_CREDENTIAL_REF_BYTES).toString('base64url');
-  const stored = await redisClient.set(
+  const redis = await getRedisClient();
+  const stored = await redis.set(
     gitLabOAuthCredentialsRedisKey(credentialRef),
     JSON.stringify(credentials),
     { ex: GITLAB_OAUTH_CREDENTIALS_TTL_SECONDS }
@@ -33,9 +34,8 @@ export async function storeGitLabOAuthCredentials(
 export async function getGitLabOAuthCredentials(
   credentialRef: string
 ): Promise<GitLabOAuthCredentials | null> {
-  const rawCredentials = await redisClient.get<string>(
-    gitLabOAuthCredentialsRedisKey(credentialRef)
-  );
+  const redis = await getRedisClient();
+  const rawCredentials = await redis.get<string>(gitLabOAuthCredentialsRedisKey(credentialRef));
   if (!rawCredentials) return null;
 
   try {

@@ -1,4 +1,5 @@
 import type { TRPCDefaultErrorShape, TRPCErrorFormatter } from '@trpc/server';
+import type { NextResponse } from 'next/server';
 import {
   ACCOUNT_BLOCKED_REFUSAL_REASONS,
   type AccountBlockedRefusalReason,
@@ -8,6 +9,7 @@ import {
   parseCustomerBillingFailure,
 } from '@kilocode/cloud-agent-sdk';
 import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-access';
+import { isUnconfirmedInitialAdmission } from '@kilocode/app-shared/cloud-agent-error';
 import * as z from 'zod';
 
 type JsonSchema = Record<string, unknown>;
@@ -33,19 +35,66 @@ export class UpstreamApiError extends Error {
 }
 
 /**
+ * Marker class used to attach a worker `Retry-After` (whole seconds) to a TRPCError so the
+ * error-formatter surfaces it to the client in `err.data.retryAfterSeconds`.
+ *
+ * Usage:
+ *   throw new TRPCError({
+ *     code: 'SERVICE_UNAVAILABLE',
+ *     message: 'Benchmark service is temporarily overloaded.',
+ *     cause: new RetryAfterError(5),
+ *   });
+ */
+export class RetryAfterError extends Error {
+  constructor(readonly retryAfterSeconds: number) {
+    super('retry_after');
+    this.name = 'RetryAfterError';
+  }
+}
+
+/**
  * Marker for the context-level UNAUTHORIZED (no authenticated user / invalid
  * token). The error-formatter surfaces it as `data.authRequired`, letting the
  * mobile client sign the user out ONLY on a genuine session failure — and not
  * on a procedure-level UNAUTHORIZED (e.g. org-access denial via
  * ensureOrganizationAccess), which must be handled in-screen as a permission
- * error rather than logging the whole app out.
+ * error rather than logging the whole app out. `challenge` is the Bearer
+ * challenge of a request that carried no credential to a UTS-enabled route
+ * that opted in, which the route adapters send as `WWW-Authenticate`.
  */
 export class AuthContextError extends Error {
-  constructor() {
+  constructor(readonly challenge?: string) {
     super('auth_context');
     this.name = 'AuthContextError';
   }
 }
+
+/**
+ * What a client may learn from a refusal of the `kilo-api` bearer gate: an RFC 6750 or verifier
+ * error code and, for `insufficient_scope`, the scope the route requires. Never a message.
+ */
+export type KiloApiUtsRefusalCode = { error: string; scope?: string };
+
+/**
+ * The UTS bearer gate's own answer for a request that reached tRPC: its status, its
+ * `WWW-Authenticate` challenge, `Retry-After` and `Cache-Control: no-store`, and the sanitized code
+ * the error data carries as `bearerRefusal`. The tRPC adapters send that answer unchanged
+ * (`responseMeta` on `/api/trpc`, `handleTRPCRequest` for REST wrappers). It is never an
+ * `AuthContextError`, so no client signs out on it: a 503 asks for a retry, and a 401 asks a UTS
+ * client to renew its token.
+ */
+export class KiloApiUtsRefusal extends Error {
+  constructor(
+    readonly response: NextResponse<{ error: string }>,
+    readonly code: KiloApiUtsRefusalCode
+  ) {
+    super('kilo_api_uts_refusal');
+    this.name = 'KiloApiUtsRefusal';
+  }
+}
+
+/** The headers of a UTS refusal that the client must receive. */
+export const KILO_API_UTS_REFUSAL_HEADERS = ['cache-control', 'retry-after', 'www-authenticate'];
 
 /**
  * Marker for the context-level FORBIDDEN raised when authorization refused a
@@ -82,6 +131,7 @@ export const TrpcErrorDataSchema = z
     path: z.string().optional(),
     zodError: TrpcZodFlattenedErrorSchema.nullable(),
     upstreamCode: z.string().optional(),
+    retryAfterSeconds: z.number().int().positive().optional(),
     authRequired: z.boolean().optional(),
     accountBlocked: z.boolean().optional(),
     accountBlockedReason: z.enum(ACCOUNT_BLOCKED_REFUSAL_REASONS).optional(),
@@ -105,7 +155,12 @@ export const TrpcErrorDataSchema = z
       })
       .optional(),
     billingFailure: customerBillingFailureSchema.optional(),
+    bearerRefusal: z.object({ error: z.string(), scope: z.string().optional() }).optional(),
     supportAccessReason: z.string().optional(),
+    retryable: z.boolean().optional(),
+    clientError: z
+      .object({ code: z.string(), message: z.string(), retryable: z.boolean() })
+      .optional(),
   })
   .passthrough();
 
@@ -153,7 +208,10 @@ export type KiloTrpcErrorShape = Omit<TRPCDefaultErrorShape, 'data'> & {
   data: KiloTrpcErrorData;
 };
 
-export const trpcErrorFormatter = (({ shape, error }) => {
+export const trpcErrorFormatter: TRPCErrorFormatter<unknown, KiloTrpcErrorShape> = ({
+  shape,
+  error,
+}) => {
   // Cloud Agent's worker tRPC error is rethrown with a structured cause. Parse
   // it through the SDK contract before exposing it at the browser boundary.
   const billingFailure = parseCustomerBillingFailure({ data: error.cause });
@@ -168,10 +226,14 @@ export const trpcErrorFormatter = (({ shape, error }) => {
           ? z.flattenError(error.cause)
           : null,
       upstreamCode: error.cause instanceof UpstreamApiError ? error.cause.upstreamCode : undefined,
+      ...(error.cause instanceof RetryAfterError
+        ? { retryAfterSeconds: error.cause.retryAfterSeconds }
+        : {}),
       authRequired: error.cause instanceof AuthContextError ? true : undefined,
       accountBlocked: error.cause instanceof AccountBlockedError ? true : undefined,
       accountBlockedReason:
         error.cause instanceof AccountBlockedError ? error.cause.reason : undefined,
+      bearerRefusal: error.cause instanceof KiloApiUtsRefusal ? error.cause.code : undefined,
       stepUp:
         error.cause instanceof StepUpRequiredError
           ? {
@@ -184,9 +246,15 @@ export const trpcErrorFormatter = (({ shape, error }) => {
           : undefined,
       ...(billingFailure ? { billingFailure } : {}),
       ...(supportAccessReason ? { supportAccessReason } : {}),
+      ...(isUnconfirmedInitialAdmission(error.code, error.message)
+        ? {
+            retryable: false,
+            clientError: { code: error.code, message: error.message, retryable: false },
+          }
+        : {}),
     },
   };
-}) satisfies TRPCErrorFormatter<unknown, KiloTrpcErrorShape>;
+};
 
 function readSupportAccessReason(cause: unknown): string | undefined {
   if (cause === null || typeof cause !== 'object') return undefined;

@@ -1,23 +1,20 @@
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { createContext, useContext, useEffect, useRef } from 'react';
 import type { JSX, ReactNode } from 'react';
-import type { createTRPCClient } from '@trpc/client';
 import { createBrowserLifecycleHooks, createUserWebConnection } from '@kilocode/cloud-agent-sdk';
 import type { SessionManager, UserWebConnection } from '@kilocode/cloud-agent-sdk';
-import type { MobileRouter } from '@kilocode/trpc/mobile';
-import type { StoredAuth } from '@/src/shared/auth';
-import { getKiloApiBaseUrl } from '@/src/shared/auth';
+import type { ExtensionUtsScope } from '@/src/shared/uts-scopes';
+import type { AccountCredential } from '@/src/shared/account-credential';
 import { getSessionIngestWsUrl } from '@/src/shared/cloud-agent-config';
 import { createExtensionTrpcClient } from '@/src/shared/extension-trpc-client';
+import type { ExtensionTrpcClient } from '@/src/shared/extension-trpc-client';
 import { createExtensionAgentSessionManager } from '@/src/shared/extension-agent-session-manager';
-
-type TrpcClient = ReturnType<typeof createTRPCClient<MobileRouter>>;
 
 export interface ExtensionAgentsContextValue {
   readonly manager: SessionManager;
   readonly userWebConnection: UserWebConnection;
   readonly store: ReturnType<typeof createStore>;
-  readonly trpcClient: TrpcClient;
+  readonly trpcClient: ExtensionTrpcClient;
   readonly organizationId: string | null;
   readonly token: string;
 }
@@ -33,27 +30,27 @@ export const useExtensionAgents = (): ExtensionAgentsContextValue => {
 };
 
 export const ExtensionAgentsProvider = ({
-  auth,
   children,
+  credential,
   isActive = true,
   organizationId,
 }: {
-  auth: StoredAuth;
   children: ReactNode;
+  credential: AccountCredential;
   /** Retains the live user-web socket only while the Agents view is on screen. */
   isActive?: boolean;
   organizationId: string | null;
 }): JSX.Element => {
-  const apiBaseUrl = getKiloApiBaseUrl();
+  const { apiBaseUrl } = credential;
   const sessionIngestWsUrl = getSessionIngestWsUrl();
 
   // Create-once via lazy useRef — matching web's CloudAgentProvider pattern.
   const ref = useRef<ExtensionAgentsContextValue | null>(null);
   if (ref.current === null) {
     const store = createStore();
-    const getToken = (): string | undefined => auth.token;
+    const getToken = (scope: ExtensionUtsScope): Promise<string> => credential.tokenFor(scope);
 
-    const trpcClient = createExtensionTrpcClient({ apiBaseUrl, getToken });
+    const trpcClient = createExtensionTrpcClient({ apiBaseUrl, credential });
 
     const userWebConnection = createUserWebConnection({
       getAuthToken: async () => {
@@ -77,7 +74,7 @@ export const ExtensionAgentsProvider = ({
       manager,
       organizationId,
       store,
-      token: auth.token,
+      token: credential.identity,
       trpcClient,
       userWebConnection,
     };

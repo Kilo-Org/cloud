@@ -1,4 +1,5 @@
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
+import { kiloApiAccessToken } from '@/lib/auth/uts-api';
+import { PROFILE_SCOPE } from '@/lib/auth/uts-config';
 import { isUnauthorizedTrpcError } from '@/lib/auth/trpc-unauthorized';
 import { trpcClient } from '@/lib/trpc';
 
@@ -14,13 +15,103 @@ import { trpcClient } from '@/lib/trpc';
 // refresh or a sign-in publishes a different token, which lifts the block.
 let refusedToken: string | null = null;
 
+/** The row a registration answered for one token: the exact version a delete may retire. */
+export type ObservedRegistration = { id: string; updatedAt: string };
+
+/**
+ * One Android device shares its push token across every session it follows, so a token names one
+ * row per session. The observation is keyed by both: a delete that retires one session's row must
+ * not speak for another session's.
+ */
+function observationKey(token: string, sessionId: string | undefined): string {
+  return `${token}\u0000${sessionId ?? ''}`;
+}
+
+const observedRegistrations = new Map<string, ObservedRegistration>();
+
+/**
+ * Record the registration row the server answered, so a later delete names the version it
+ * observed instead of the token form a UTS delivery grant may not use.
+ */
+export function noteObservedRegistration(
+  token: string,
+  sessionId: string | undefined,
+  registration: ObservedRegistration | undefined
+): void {
+  if (registration !== undefined) {
+    observedRegistrations.set(observationKey(token, sessionId), registration);
+  }
+}
+
+/** A registration version as it is persisted beside the token it belongs to. */
+export type ObservedRegistrationVersion = {
+  token: string;
+  sessionId: string | null;
+  id: string;
+  updatedAt: string;
+};
+
+/**
+ * The versions observed for `tokens`, keyed back to their token and session. The logout record
+ * persists them so a retry names the exact row this grant may retire, even after a restart.
+ */
+export function observedRegistrationVersions(
+  tokens: readonly string[]
+): ObservedRegistrationVersion[] {
+  const versions: ObservedRegistrationVersion[] = [];
+  for (const token of tokens) {
+    const prefix = `${token}\u0000`;
+    for (const [key, registration] of observedRegistrations.entries()) {
+      if (key.startsWith(prefix)) {
+        const sessionId = key.slice(prefix.length);
+        versions.push({
+          token,
+          sessionId: sessionId === '' ? null : sessionId,
+          ...registration,
+        });
+      }
+    }
+  }
+  return versions;
+}
+
+/** Every observed version of `token`: the session's own row, or all of them for a scope cleanup. */
+function observationsFor(token: string, sessionId: string | undefined): ObservedRegistration[] {
+  if (sessionId !== undefined) {
+    const exact = observedRegistrations.get(observationKey(token, sessionId));
+    return exact === undefined ? [] : [exact];
+  }
+  const prefix = `${token}\u0000`;
+  return [...observedRegistrations.entries()]
+    .filter(([key]) => key.startsWith(prefix))
+    .map(([, registration]) => registration);
+}
+
+/** Forgets the versions a successful delete retired. */
+function forgetObservations(token: string, sessionId: string | undefined): void {
+  if (sessionId !== undefined) {
+    observedRegistrations.delete(observationKey(token, sessionId));
+    return;
+  }
+  const prefix = `${token}\u0000`;
+  const retired: string[] = [];
+  for (const key of observedRegistrations.keys()) {
+    if (key.startsWith(prefix)) {
+      retired.push(key);
+    }
+  }
+  for (const key of retired) {
+    observedRegistrations.delete(key);
+  }
+}
+
 /** The token a delete would send now, or null when the delete cannot authorize. */
 export async function readUnregisterAuthToken(): Promise<string | null> {
   try {
-    const token = await getAuthTokenForRequest();
+    const token = await kiloApiAccessToken(PROFILE_SCOPE);
     return token === refusedToken ? null : token;
   } catch {
-    // A locked keychain cannot supply the token now; a later cleanup retries.
+    // A missing grant or a locked keychain cannot supply a token now; a later cleanup retries.
     return null;
   }
 }
@@ -34,6 +125,7 @@ function noteUnregisterFailure(token: string, error: unknown): void {
 
 export function _resetUnregisterSessionForTests(): void {
   refusedToken = null;
+  observedRegistrations.clear();
 }
 
 /** Every token in the given record sets, once, in first-seen order. */
@@ -62,7 +154,35 @@ export async function deleteActivityTokens(
   const results = await Promise.all(
     tokens.map(async token => {
       try {
-        await trpcClient.user.unregisterActivityToken.mutate({ token, sessionId });
+        let observed = observationsFor(token, sessionId);
+        if (observed.length === 0) {
+          // A restart empties the observation map, and a UTS delivery grant
+          // retires only the registration version it names: read the current
+          // versions for this token (and session, when one is named) first.
+          const { activity } = await trpcClient.user.lookupDeliveryRegistrations.query({
+            activityTokens: [token],
+          });
+          observed = activity
+            .filter(row => sessionId === undefined || row.sessionId === sessionId)
+            .map(row => ({ id: row.id, updatedAt: row.updatedAt }));
+          if (observed.length === 0) {
+            // The server holds no row for it: already retired.
+            for (const record of records) {
+              record.delete(token);
+            }
+            return true;
+          }
+        }
+        const answer = await trpcClient.user.unregisterActivityToken.mutate({
+          registrations: observed,
+        });
+        /* A versioned delete answers `success: false` when the row moved since it was observed.
+           The token and its observation stay, so the caller keeps it for the reconciliation retry
+           that reads the current version. */
+        if (!answer.success) {
+          return false;
+        }
+        forgetObservations(token, sessionId);
         for (const record of records) {
           record.delete(token);
         }

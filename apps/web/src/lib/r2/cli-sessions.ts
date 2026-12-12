@@ -7,7 +7,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type { Readable } from 'node:stream';
-import { r2Client, r2CliSessionsBucketName } from '@kilocode/web-shared/lib/r2/client';
+import { getR2Client, r2CliSessionsBucketName } from '@kilocode/web-shared/lib/r2/client';
 import type { CliSession } from '@kilocode/db/schema';
 
 export type FolderName = 'sessions' | 'shared-sessions';
@@ -74,7 +74,7 @@ export async function uploadBlob(
     },
   };
 
-  await r2Client.send(new PutObjectCommand(command));
+  await (await getR2Client()).send(new PutObjectCommand(command));
 
   return {
     [`${filename}_blob_url`]: key,
@@ -102,7 +102,7 @@ export async function generateSignedUploadUrl(
     },
   });
 
-  const signedUrl = await getSignedUrl(r2Client, command, {
+  const signedUrl = await getSignedUrl(await getR2Client(), command, {
     expiresIn: 900,
     signableHeaders: new Set(['content-length']),
   });
@@ -118,6 +118,8 @@ export async function generateSignedUrls(
   folderName: FolderName,
   filenames: FileName[]
 ) {
+  if (filenames.length === 0) return mapResultsToBlobUrls([]);
+  const r2Client = await getR2Client();
   const urlPromises = filenames.map(async filename => {
     const key = getBlobKey(sessionId, folderName, filename);
     const command = new GetObjectCommand({
@@ -149,7 +151,9 @@ export async function deleteBlobs(
     Key: getBlobKey(sessionId, blob.folderName, blob.filename),
   }));
 
-  await r2Client.send(
+  await (
+    await getR2Client()
+  ).send(
     new DeleteObjectsCommand({
       Bucket: r2CliSessionsBucketName,
       Delete: {
@@ -162,7 +166,9 @@ export async function deleteBlobs(
 }
 
 export async function getBlobContent(blobKey: string): Promise<unknown> {
-  const response = await r2Client.send(
+  const response = await (
+    await getR2Client()
+  ).send(
     new GetObjectCommand({
       Bucket: r2CliSessionsBucketName,
       Key: blobKey,
@@ -185,6 +191,8 @@ export async function copyBlobs(
   options: CopyBlobsOptions = {}
 ) {
   const filteredBlobsToCopy = blobsToCopy.filter(blob => blob != null);
+  if (filteredBlobsToCopy.length === 0) return mapResultsToBlobUrls([]);
+  const r2Client = await getR2Client();
 
   // Measure first: a copy is either admitted whole or refused before it writes
   // anything, so a partial copy can never be left behind by the size check.

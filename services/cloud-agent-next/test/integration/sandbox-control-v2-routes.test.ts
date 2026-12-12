@@ -1,4 +1,10 @@
-import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
+import {
+  env,
+  evictAllDurableObjects,
+  evictDurableObject,
+  reset,
+  runInDurableObject,
+} from 'cloudflare:test';
 import { generateKeyPairSync } from 'node:crypto';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -30,6 +36,7 @@ import {
   CONTROL_PLANE_PROTOCOL_VERSION,
   type ControlPlaneRouteSpec,
   type ControlPlaneRouteView,
+  type ControlPlaneWrapperFrame,
 } from '../../src/shared/control-plane-protocol.js';
 import type { createSandboxNotificationDispatcher } from '../../src/control-plane/sandbox/notifications.js';
 import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
@@ -37,17 +44,20 @@ import { logger } from '../../src/logger.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import {
   createFakeCredentialBroker,
+  FAKE_DOWNLOADED_RUNTIME_ENV,
   installFakeSandboxEnv,
   type FakeCredentialBroker,
 } from './helpers/fake-credentials.js';
 import { createRuntimeProxyMintingPeer, FakeSessionPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
+import type { LegacyOutcomeSessionProbe } from './helpers/legacy-outcome-session-probe.js';
 import { pendingNativeStart } from './helpers/pending-native-start.js';
 import { supervisorStartup } from '../fixtures/supervisor-startup.js';
 import { waitFor } from './wait-for.js';
 
 const SANDBOX_ID = 'sbx__control_v2_routes';
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
+const outcomeMessageId = `msg_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
 const SESSION_NEXT = 'workspace_22222222-2222-2222-2222-222222222222';
 const SESSION_THIRD = 'workspace_33333333-3333-3333-3333-333333333333';
 const SHARED_DIRECTORY = '/workspace/shared';
@@ -255,7 +265,61 @@ async function setRouteDeadline(
 }
 
 async function runAlarm(stub: DurableObjectStub<SandboxControlV2>): Promise<void> {
-  await runInDurableObject(stub, instance => instance.alarm());
+  await runInDurableObject(stub, async (instance, state) => {
+    // The runtime clears the delivered alarm before it invokes the handler.
+    await state.storage.deleteAlarm();
+    await instance.alarm();
+  });
+}
+
+/**
+ * Waits for the storage pause at `retries` and returns the instant it was
+ * scheduled for, so the test can drive the clock to the real alarm.
+ */
+async function waitForStoragePause(
+  stub: DurableObjectStub<SandboxControlV2>,
+  retries: number
+): Promise<number> {
+  let alarm: number | null = null;
+  await waitFor(async () => {
+    expect((await readState(stub)).createStorageRetry).toMatchObject({ retries, paused: true });
+    alarm = await readAlarm(stub);
+    expect(alarm).not.toBeNull();
+  });
+  if (alarm === null) throw new Error('Missing storage pause alarm');
+  return alarm;
+}
+
+/** Waits until no create call runs, so a forced alarm cannot drop its effect. */
+async function waitForCreateIdle(stub: DurableObjectStub<SandboxControlV2>): Promise<void> {
+  await waitFor(() =>
+    runInDurableObject(stub, instance => {
+      expect((instance as unknown as { createInFlight: boolean }).createInFlight).toBe(false);
+    })
+  );
+}
+
+/**
+ * Replaces the runtime-release bucket so the reads the test still wants to fail
+ * throw the transient storage error R2 returns during an internal-error burst.
+ * The predicate lives in the test, so it survives a Durable Object eviction that
+ * discards the instance and its fake env.
+ */
+async function failRuntimeReleaseReads(
+  stub: DurableObjectStub<SandboxControlV2>,
+  shouldFail: () => boolean
+): Promise<void> {
+  await runInDurableObject(stub, instance => {
+    const target = instance.env as unknown as Record<string, unknown>;
+    target.RUNTIME_RELEASE_BUCKET = {
+      async head() {
+        if (shouldFail()) {
+          throw new Error('head: We encountered an internal error. Please try again. (10001)');
+        }
+        return { size: 1 };
+      },
+    };
+  });
 }
 
 function readAlarm(stub: DurableObjectStub<SandboxControlV2>): Promise<number | null> {
@@ -274,7 +338,8 @@ async function releaseGate(
 
 async function setup(
   provider: FakeProvider,
-  broker: FakeCredentialBroker = createFakeCredentialBroker()
+  broker: FakeCredentialBroker = createFakeCredentialBroker(),
+  extraEnv: Record<string, unknown> = {}
 ): Promise<{
   stub: DurableObjectStub<SandboxControlV2>;
   peer: FakeSessionPeer;
@@ -287,7 +352,7 @@ async function setup(
   const stub = sandboxNamespace.getByName(SANDBOX_ID);
   await runInDurableObject(stub, async instance => {
     await instance.getAllocationState();
-    installFakeSandboxEnv(instance, broker);
+    installFakeSandboxEnv(instance, broker, extraEnv);
     Object.assign(instance, {
       createProviderAdapter: () => provider.adapter,
       provider: provider.adapter,
@@ -504,6 +569,118 @@ describe('SandboxControlV2 routes and forwarding', () => {
     wrapper.close();
   });
 
+  it('echoes the assistant outcome subtype capability only when the wrapper advertises it', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    const launchEnv = provider.launchEnvs[0];
+    if (!launchEnv?.SANDBOX_CONTROL_CREDENTIAL || !launchEnv.CONTROL_PLANE_ALLOCATION_ID)
+      throw new Error('Missing launch identity');
+    const wrapper = await FakeWrapper.connect({
+      sandboxId: SANDBOX_ID,
+      credential: launchEnv.SANDBOX_CONTROL_CREDENTIAL,
+    });
+    const welcome = await wrapper.hello({
+      wrapperId: 'wr_echo',
+      allocationId: launchEnv.CONTROL_PLANE_ALLOCATION_ID,
+      assistantOutcomeSubtype: true,
+    });
+    expect(welcome).toEqual({
+      type: 'welcome',
+      protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+      assistantOutcomeSubtype: true,
+    });
+    wrapper.close();
+  });
+
+  it.each([true, false])(
+    'echoes the git failure evidence capability only when the wrapper advertises it: %s',
+    async advertised => {
+      const provider = createFakeProvider();
+      const { stub } = await setup(provider);
+      await stub.prepare(prepareInput(SESSION));
+      await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+      const launchEnv = provider.launchEnvs[0];
+      if (!launchEnv?.SANDBOX_CONTROL_CREDENTIAL || !launchEnv.CONTROL_PLANE_ALLOCATION_ID)
+        throw new Error('Missing launch identity');
+      const wrapper = await FakeWrapper.connect({
+        sandboxId: SANDBOX_ID,
+        credential: launchEnv.SANDBOX_CONTROL_CREDENTIAL,
+      });
+      const welcome = await wrapper.hello({
+        wrapperId: 'wr_echo_git',
+        allocationId: launchEnv.CONTROL_PLANE_ALLOCATION_ID,
+        ...(advertised ? { gitFailureEvidence: true } : {}),
+      });
+      expect(welcome).toEqual({
+        type: 'welcome',
+        protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+        ...(advertised ? { gitFailureEvidence: true } : {}),
+      });
+      wrapper.close();
+    }
+  );
+
+  it('delivers a two-argument outcome to a strict one-argument legacy Session DO', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const legacyNamespace = (
+      env as unknown as {
+        LEGACY_OUTCOME_SESSION_PROBE: DurableObjectNamespace<LegacyOutcomeSessionProbe>;
+      }
+    ).LEGACY_OUTCOME_SESSION_PROBE;
+    const legacyStub = legacyNamespace.getByName('legacy-outcome-probe');
+    let observed: { outcome: unknown; diagnostic: unknown } | undefined;
+    let observedError: unknown;
+    await runInDurableObject(stub, instance => {
+      // The stub must be resolved inside this DO's I/O context.
+      const legacyInside = (
+        instance.env as unknown as {
+          LEGACY_OUTCOME_SESSION_PROBE: DurableObjectNamespace<LegacyOutcomeSessionProbe>;
+        }
+      ).LEGACY_OUTCOME_SESSION_PROBE.getByName('legacy-outcome-probe');
+      instance.sessionPeerFor = (_owner, sessionId) => ({
+        ...peer.forSession(sessionId),
+        onOutcome: async (outcome, diagnostic) => {
+          observed = { outcome, diagnostic };
+          try {
+            // The real one-argument stub parses the first argument strictly.
+            await (
+              legacyInside.onOutcome as (outcome: unknown, diagnostic?: unknown) => Promise<void>
+            )(outcome, diagnostic);
+          } catch (error) {
+            observedError = error;
+          }
+        },
+      });
+    });
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    wrapper.send({
+      type: 'session.outcome',
+      sessionId: SESSION,
+      status: 'failed',
+      reason: 'Assistant request failed',
+      assistantReason: 'unknown',
+      assistantUnknownSubtype: 'provider.future-error',
+      lastMessageId: outcomeMessageId,
+    });
+    await waitFor(() => expect(observed).toBeDefined());
+    await new Promise(resolve => setTimeout(resolve, 100));
+    if (observedError) throw observedError;
+    expect(observed?.outcome).not.toHaveProperty('assistantUnknownSubtype');
+    await waitFor(async () => expect(await legacyStub.readOutcome()).not.toBeNull());
+    expect(observed?.diagnostic).toEqual({ assistantUnknownSubtype: 'provider.future-error' });
+    expect(await legacyStub.readOutcome()).toMatchObject({
+      sessionId: SESSION,
+      status: 'failed',
+      assistantReason: 'unknown',
+    });
+    wrapper.close();
+  });
+
   it('bounds flood retention while heartbeat, reconnect, alarm and physical stop bypass a held peer', async () => {
     const provider = createFakeProvider();
     const { stub, peer } = await setup(provider);
@@ -580,7 +757,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     reconnect.close();
   });
 
-  it('keeps surviving events before outcome and uses only enqueue budget through retries', async () => {
+  it('keeps surviving events before outcome and delivers a transcript batch after its deadline', async () => {
     const provider = createFakeProvider();
     const { stub, peer } = await setup(provider);
     await stub.prepare(prepareInput(SESSION));
@@ -588,6 +765,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     await wrapper.next();
     let release: (() => void) | undefined;
     const entered: number[] = [];
+    const retryDeliveries: string[] = [];
     await runInDurableObject(stub, instance => {
       instance.sessionPeerFor = (_owner, sessionId) => {
         const target = peer.forSession(sessionId);
@@ -599,8 +777,19 @@ describe('SandboxControlV2 routes and forwarding', () => {
               await new Promise<void>(resolve => {
                 release = resolve;
               });
-            if (notification.events[0]?.properties.text === 'retry')
-              throw Object.assign(new Error('transient transport'), { retryable: true });
+            if (!notification.events.some(event => event.properties.text === 'retry')) {
+              await target.onEvents(notification);
+              return;
+            }
+            retryDeliveries.push(notification.delivery?.id ?? 'missing');
+            const expiresAt = notification.delivery?.expiresAt ?? 0;
+            if (Date.now() < expiresAt) {
+              // An ambiguous attempt whose response is lost at the deadline.
+              await new Promise<void>(resolve =>
+                setTimeout(resolve, Math.max(0, expiresAt - Date.now()))
+              );
+              return;
+            }
             await target.onEvents(notification);
           },
         };
@@ -641,6 +830,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     ]);
 
     entered.length = 0;
+    retryDeliveries.length = 0;
     release = undefined;
     wrapper.send({
       type: 'session.events',
@@ -660,11 +850,15 @@ describe('SandboxControlV2 routes and forwarding', () => {
       release?.();
     });
     await waitFor(async () => expect((await notificationSnapshot(stub)).retained).toBe(0), {
-      timeout: 500,
+      timeout: 2_000,
     });
-    expect(entered.length).toBeGreaterThanOrEqual(2);
-    expect(entered.every(at => at <= enqueuedBy + 2_000)).toBe(true);
-    expect(Date.now() - enqueuedBy).toBeLessThan(2_400);
+    expect(entered.length).toBeGreaterThanOrEqual(3);
+    expect(entered.slice(0, -1).every(at => at <= enqueuedBy + 2_000)).toBe(true);
+    expect(retryDeliveries).toHaveLength(2);
+    expect(new Set(retryDeliveries).size).toBe(1);
+    expect(
+      peer.events.flatMap(entry => entry.notification.events.map(event => event.properties.text))
+    ).toEqual(['held', 'a', 'b', 'held', 'retry']);
     wrapper.close();
   });
 
@@ -736,6 +930,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
         expect(snapshot.losses).toContainEqual({
           cause: 'wrapper',
           droppedCount: 321,
+          eventCount: 0,
+          attempts: 0,
           droppedBytes: 0,
           maxQueueAgeMs: 0,
         });
@@ -1051,25 +1247,42 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect((await readState(stub)).lastActivityAt).toBeGreaterThan(stale ?? 0);
   });
 
-  it('fails a preparing route at its attempt deadline', async () => {
-    const provider = createFakeProvider();
-    const { stub, peer } = await setup(provider);
-    await stub.prepare(prepareInput(SESSION));
-    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+  it.each(['connected', 'disconnected'])(
+    'cancels an expired route while %s and starts a new attempt',
+    async connectionState => {
+      const provider = createFakeProvider();
+      const { stub, peer } = await setup(provider);
+      await stub.prepare(prepareInput(SESSION));
+      await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+      const connection = await connectAndHello(provider);
+      expect(await connection.wrapper.next()).toMatchObject({ type: 'session.prepare' });
+      if (connectionState === 'disconnected') {
+        connection.wrapper.close();
+        await waitFor(async () => expect((await readState(stub)).kind).toBe('disconnected'));
+      }
 
-    const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
-    await setRouteDeadline(stub, SESSION, Date.now() - 1);
-    await runAlarm(stub);
+      const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
+      await setRouteDeadline(stub, SESSION, Date.now() - 1);
+      await runAlarm(stub);
+      const { wrapper } =
+        connectionState === 'connected' ? connection : await connectAndHello(provider);
+      expect(await wrapper.next()).toMatchObject({ type: 'session.release', sessionId: SESSION });
 
-    await waitFor(() =>
-      expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
-        state: 'failed',
-        attemptId,
-        reason: 'preparation_timeout',
-      })
-    );
-    expect((await readRouteRow(stub, SESSION))?.state).toBe('failed');
-  });
+      await waitFor(() =>
+        expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
+          state: 'failed',
+          attemptId,
+          reason: 'preparation_timeout',
+        })
+      );
+      expect((await readRouteRow(stub, SESSION))?.state).toBe('failed');
+      await stub.prepare(prepareInput(SESSION));
+      const retried = await wrapper.next();
+      expect(retried).toMatchObject({ type: 'session.prepare', spec: { sessionId: SESSION } });
+      if (retried?.type !== 'session.prepare') throw new Error('expected preparation');
+      expect(retried.spec.attemptId).not.toBe(attemptId);
+    }
+  );
 
   it('records route lifecycle diagnostics at the route decision owner', async () => {
     const provider = createFakeProvider();
@@ -1086,12 +1299,14 @@ describe('SandboxControlV2 routes and forwarding', () => {
         now: () => 5_000,
         routePreparationMs: 1_000,
         sendPrepare: () => {},
+        releasePreparation: () => {},
         notify: async () => {},
         issueGrant: async () => {
           throw new Error('unused');
         },
         applyPolicy: async () => true,
         publishGrant: () => {},
+        announceRestart: () => {},
       } as unknown as RouteContext;
       const captured: Record<string, unknown>[] = [];
       const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
@@ -1133,6 +1348,20 @@ describe('SandboxControlV2 routes and forwarding', () => {
           attemptDeadlineAt: 10_000,
         });
         await onRouteFailed(ctx, SESSION, 'workspace_setup_failed', 'git_clone_timeout', true);
+        writeRoute(db, {
+          ...route,
+          attemptId: `${attemptId}-missing-branch`,
+          attemptDeadlineAt: 10_000,
+        });
+        await onRouteFailed(
+          ctx,
+          SESSION,
+          'workspace_setup_failed',
+          'git_branch_missing',
+          true,
+          undefined,
+          4
+        );
       } finally {
         withFields.mockRestore();
         info.mockRestore();
@@ -1170,8 +1399,141 @@ describe('SandboxControlV2 routes and forwarding', () => {
           stage: 'wrapper_reported',
           subtype: 'git_clone_timeout',
         }),
+        expect.objectContaining({
+          diagnosticEvent: 'route_failed',
+          sessionId: SESSION,
+          attemptId: `${attemptId}-missing-branch`,
+          reason: 'workspace_setup_failed',
+          stage: 'wrapper_reported',
+          subtype: 'git_branch_missing',
+          remoteBranchRefCount: 4,
+        }),
       ])
     );
+  });
+
+  it('emits one countable event for a confirmed IP allow-list clone refusal', async () => {
+    const { stub } = await setup(createFakeProvider());
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const ctx = {
+        db,
+        notify: async () => {},
+      } as unknown as RouteContext;
+      const attemptId = 'attempt-ip-allow-list';
+      writeRoute(db, {
+        sessionId: SESSION,
+        spec: routeSpec(SESSION),
+        grant: null,
+        credentialSource: null,
+        state: 'preparing',
+        attemptId,
+        attemptDeadlineAt: 5_000,
+        reason: null,
+      });
+      const captured: Record<string, unknown>[] = [];
+      const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+        const bounded = fields as unknown as Record<string, unknown>;
+        if (bounded.diagnosticEvent === 'git_ip_allow_list_blocked') captured.push(bounded);
+        return logger;
+      });
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+      try {
+        await onRouteFailed(
+          ctx,
+          SESSION,
+          'workspace_setup_failed',
+          'git_ip_allow_list_blocked',
+          true
+        );
+      } finally {
+        withFields.mockRestore();
+        warn.mockRestore();
+      }
+      expect(captured).toEqual([
+        expect.objectContaining({
+          diagnosticEvent: 'git_ip_allow_list_blocked',
+          sessionId: SESSION,
+          attemptId,
+          reason: 'workspace_setup_failed',
+          stage: 'wrapper_reported',
+          subtype: 'git_ip_allow_list_blocked',
+        }),
+      ]);
+    });
+  });
+
+  it.each(['ready', 'failed'] as const)(
+    'notifies all routes including the last preparing route when it becomes %s',
+    async lastState => {
+      const { stub } = await setup(createFakeProvider());
+      await runInDurableObject(stub, async (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const peer = new FakeSessionPeer();
+        const ctx = {
+          db,
+          notify: (sessionId, update) => peer.forSession(sessionId).onRoute(update),
+        } satisfies Pick<RouteContext, 'notify'> & { db: typeof db };
+        for (const [sessionId, routeState] of [
+          [SESSION, 'ready'],
+          [SESSION_NEXT, 'preparing'],
+          [SESSION_THIRD, 'preparing'],
+        ] as const) {
+          writeRoute(db, {
+            sessionId,
+            spec: routeSpec(sessionId),
+            grant: null,
+            credentialSource: null,
+            state: routeState,
+            attemptId: sessionId,
+            attemptDeadlineAt: 5_000,
+            reason: null,
+          });
+        }
+        await onRouteReady(ctx as RouteContext, SESSION_NEXT, true);
+        expect(peer.workspacePreparationSettled).toEqual([]);
+        if (lastState === 'ready') {
+          await onRouteReady(ctx as RouteContext, SESSION_THIRD, true);
+        } else {
+          await onRouteFailed(
+            ctx as RouteContext,
+            SESSION_THIRD,
+            'workspace_setup_failed',
+            undefined,
+            true
+          );
+        }
+        expect(peer.workspacePreparationSettled.toSorted()).toEqual([
+          SESSION,
+          SESSION_NEXT,
+          SESSION_THIRD,
+        ]);
+        await onRouteReady(ctx as RouteContext, SESSION_NEXT, true);
+        expect(peer.workspacePreparationSettled).toHaveLength(3);
+      });
+    }
+  );
+
+  it('notifies a surviving ready chat when release removes the last preparing sibling', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    wrapper.send({ type: 'session.ready', sessionId: SESSION });
+    await waitFor(() => expect(peer.workspacePreparationSettled).toEqual([SESSION]));
+
+    for (const sessionId of [SESSION_NEXT, SESSION_THIRD]) {
+      await stub.prepare(prepareInput(sessionId));
+      await expect(wrapper.next()).resolves.toMatchObject({ type: 'session.prepare' });
+      expect((await readRouteRow(stub, sessionId))?.state).toBe('preparing');
+    }
+
+    await stub.release({ sessionId: SESSION_NEXT });
+    expect(peer.workspacePreparationSettled).toEqual([SESSION]);
+    await stub.release({ sessionId: SESSION_THIRD });
+    await waitFor(() => expect(peer.workspacePreparationSettled).toEqual([SESSION, SESSION]));
+    expect((await readRouteRow(stub, SESSION))?.state).toBe('ready');
   });
 
   it('fails an expired route immediately when the allocation stops', async () => {
@@ -1281,6 +1643,303 @@ describe('SandboxControlV2 routes and forwarding', () => {
     // Budget spent and route failed: the stopped allocation starts no create.
     expect(await readAlarm(stub)).toBeNull();
     expect(provider.createCalls).toBe(2);
+  });
+
+  const storageFailureCases: Array<{
+    step: string;
+    descriptor: string;
+    bucket: Record<string, unknown>;
+    cause: string;
+    rawRejection?: string;
+  }> = [
+    {
+      step: 'runtime_release_read',
+      descriptor: 'c'.repeat(64),
+      bucket: {
+        async get() {
+          throw new Error('get: storage unavailable');
+        },
+        async head() {
+          return { size: 1 };
+        },
+      },
+      cause: 'get:_storage_unavailable',
+    },
+    {
+      step: 'runtime_release_artifact_head',
+      descriptor: FAKE_DOWNLOADED_RUNTIME_ENV.RUNTIME_RELEASE_DESCRIPTOR,
+      bucket: {
+        async head() {
+          throw new Error('head: storage unavailable');
+        },
+      },
+      cause: 'head:_storage_unavailable',
+    },
+    {
+      step: 'runtime_release_read',
+      descriptor: 'c'.repeat(64),
+      bucket: {
+        async get() {
+          throw 'raw-storage-rejection';
+        },
+      },
+      cause: 'unknown',
+      rawRejection: 'raw-storage-rejection',
+    },
+  ];
+
+  it.each(storageFailureCases)(
+    'names the runtime-release preflight step in create_failed ($step)',
+    async ({ step, descriptor, bucket, cause, rawRejection }) => {
+      const fields = vi.spyOn(logger, 'withFields');
+      try {
+        const provider = createFakeProvider();
+        const { stub, peer } = await setup(provider, createFakeCredentialBroker(), {
+          RUNTIME_RELEASE_DESCRIPTOR: descriptor,
+          RUNTIME_RELEASE_BUCKET: bucket,
+        });
+        await stub.prepare(prepareInput(SESSION));
+
+        const createFailures = () =>
+          fields.mock.calls
+            .map(([record]) => record as Record<string, unknown>)
+            .filter(record => record.diagnosticEvent === 'create_failed');
+        await waitFor(() => expect(createFailures()).toHaveLength(1));
+        await waitFor(async () => expect(await readAlarm(stub)).not.toBeNull());
+
+        // Spend the retry pause and the second attempt: the budget fails the route.
+        await setAllocationField(stub, { create_deadline_at: Date.now() - 1 });
+        await waitFor(async () => {
+          await runAlarm(stub);
+          expect((await readState(stub)).kind).toBe('stopped');
+        });
+
+        expect(createFailures()).toHaveLength(2);
+        for (const failure of createFailures()) {
+          expect(failure).toMatchObject({
+            stage: 'create',
+            step,
+            cause,
+            errorName: 'RuntimeReleaseStorageError',
+            permanentReason: 'none',
+          });
+          if (rawRejection !== undefined) {
+            expect(JSON.stringify(failure)).not.toContain(rawRejection);
+          }
+        }
+        // The preflight failed before provider work, and the route keeps its reason.
+        expect(provider.createCalls).toBe(0);
+        await waitFor(() =>
+          expect(peer.routeUpdatesFor(SESSION)).toContainEqual(
+            expect.objectContaining({ state: 'failed', reason: 'sandbox_create_failed' })
+          )
+        );
+      } finally {
+        fields.mockRestore();
+      }
+    }
+  );
+  it('completes the same preparation once a 186 s storage outage ends, across a restart', async () => {
+    const provider = createFakeProvider();
+    const first = await setup(provider);
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(start);
+      const outageUntil = start + 186_000;
+      const reads: number[] = [];
+      const shouldFail = () => {
+        reads.push(Date.now());
+        return Date.now() < outageUntil;
+      };
+      await failRuntimeReleaseReads(first.stub, shouldFail);
+      await first.stub.prepare(prepareInput(SESSION));
+      const attemptId = (await readRouteRow(first.stub, SESSION))?.attempt_id;
+
+      // The first storage failure pauses until the first scheduled retry.
+      const firstPause = await waitForStoragePause(first.stub, 1);
+      expect(firstPause - start).toBeGreaterThanOrEqual(10_000);
+      expect(firstPause - start).toBeLessThan(11_000);
+
+      // A restart keeps the ladder position, the window end and the alarm.
+      await evictDurableObject(first.stub);
+      const restoredState = await readState(first.stub);
+      expect(restoredState.createStorageRetry).toMatchObject({ retries: 1, paused: true });
+      expect(restoredState.createStorageRetry?.until).toBe(
+        start + TIMERS.createStorageRetryWindowMs
+      );
+      expect(await readAlarm(first.stub)).toBe(firstPause);
+      const restored = await setup(provider);
+      await failRuntimeReleaseReads(restored.stub, shouldFail);
+
+      // Drive every remaining retry at the instant it was scheduled for. The
+      // last one runs after the outage ended and creates once.
+      const pauses = [firstPause];
+      const runPause = async (alarm: number) => {
+        await waitForCreateIdle(restored.stub);
+        vi.setSystemTime(alarm);
+        await runAlarm(restored.stub);
+      };
+      await runPause(firstPause);
+      for (const retries of [2, 3, 4] as const) {
+        const alarm = await waitForStoragePause(restored.stub, retries);
+        pauses.push(alarm);
+        await runPause(alarm);
+        if (retries < 4) expect(provider.createCalls).toBe(0);
+      }
+      // The pauses keep the ladder's 10, 20, 60 and 120 s spacing.
+      expect(pauses.slice(1).map((at, index) => at - pauses[index])).toEqual([
+        20_000, 60_000, 120_000,
+      ]);
+      await waitFor(() => expect(provider.createCalls).toBe(1));
+      await waitFor(async () => expect((await readState(restored.stub)).kind).toBe('starting'));
+
+      // One dispatch for the original attempt reaches readiness.
+      const { wrapper } = await connectAndHello(provider);
+      const dispatch = await wrapper.nextSkipping(['worktree.snapshot', 'session.credentials']);
+      expect(dispatch).toMatchObject({ type: 'session.prepare', spec: { sessionId: SESSION } });
+      const afterReady: ControlPlaneWrapperFrame[] = [];
+      const stop = wrapper.onFrame(frame => afterReady.push(frame));
+      wrapper.send({ type: 'session.ready', sessionId: SESSION });
+      await waitFor(() =>
+        expect(
+          restored.peer.routeUpdatesFor(SESSION).filter(update => update.state === 'ready')
+        ).toEqual([expect.objectContaining({ attemptId })])
+      );
+      stop();
+      expect(afterReady.filter(frame => frame.type === 'session.prepare')).toEqual([]);
+      expect(restored.peer.routeUpdatesFor(SESSION).some(update => update.state === 'failed')).toBe(
+        false
+      );
+      expect(reads).toHaveLength(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the provider retry after a storage retry', async () => {
+    const provider = createFakeProvider({ failCreates: 1 });
+    const { stub, peer } = await setup(provider);
+    let reads = 0;
+    await failRuntimeReleaseReads(stub, () => {
+      reads += 1;
+      return reads === 1;
+    });
+    await stub.prepare(prepareInput(SESSION));
+
+    // Attempt 1 fails in the storage preflight and pauses; the provider is not
+    // reached and the ordinary create budget is untouched.
+    await waitFor(async () =>
+      expect((await readState(stub)).createStorageRetry).toMatchObject({
+        retries: 1,
+        paused: true,
+      })
+    );
+    expect(provider.createCalls).toBe(0);
+    await waitForCreateIdle(stub);
+    await setAllocationField(stub, { create_deadline_at: Date.now() - 1 });
+    await runAlarm(stub);
+
+    // The storage retry reaches the provider, whose first create fails: the one
+    // provider retry is still available because the storage retry did not spend
+    // it. The window stays open and is not restarted.
+    await waitFor(async () => {
+      expect(provider.createCalls).toBe(1);
+      const state = await readState(stub);
+      expect(state.createAttempt).toBe(1);
+      expect(state.createStorageRetry).toMatchObject({ retries: 1, paused: false });
+    });
+    await waitForCreateIdle(stub);
+    await setAllocationField(stub, { create_deadline_at: Date.now() - 1 });
+    await runAlarm(stub);
+
+    await waitFor(() => expect(provider.createCalls).toBe(2));
+    await waitFor(async () => expect((await readState(stub)).kind).toBe('starting'));
+    expect((await readState(stub)).createAttempt).toBe(2);
+    expect(peer.routeUpdatesFor(SESSION).some(update => update.state === 'failed')).toBe(false);
+  });
+
+  it('fails the route after the bounded storage-retry ladder is spent', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    const start = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(start);
+      let reads = 0;
+      await failRuntimeReleaseReads(stub, () => {
+        reads += 1;
+        return true;
+      });
+      await stub.prepare(prepareInput(SESSION));
+      const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
+
+      // Four pauses, then the fifth preflight failure ends the episode at the
+      // last scheduled retry, 210 s after the first failure.
+      const pauses: number[] = [];
+      for (const retries of [1, 2, 3, 4] as const) {
+        const alarm = await waitForStoragePause(stub, retries);
+        pauses.push(alarm);
+        await waitForCreateIdle(stub);
+        vi.setSystemTime(alarm);
+        await runAlarm(stub);
+        expect(provider.createCalls).toBe(0);
+      }
+      // The pauses keep the ladder's 10, 20, 60 and 120 s spacing.
+      expect(pauses[0] - start).toBeGreaterThanOrEqual(10_000);
+      expect(pauses[0] - start).toBeLessThan(11_000);
+      expect(pauses.slice(1).map((at, index) => at - pauses[index])).toEqual([
+        20_000, 60_000, 120_000,
+      ]);
+
+      await waitFor(async () =>
+        expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
+          state: 'failed',
+          attemptId,
+          reason: 'sandbox_create_failed',
+        })
+      );
+      const stopped = await readState(stub);
+      expect(stopped.kind).toBe('stopped');
+      expect(stopped.createStorageRetry).toBeNull();
+      expect(provider.createCalls).toBe(0);
+      // One release read per attempt: the first plus four retries.
+      expect(reads).toBe(5);
+      // The episode ends at the last scheduled retry, 210 s after the first
+      // failure. Polling advances the fake clock, so allow one poll interval.
+      const elapsed = Date.now() - start;
+      expect(elapsed).toBeGreaterThanOrEqual(210_000);
+      expect(elapsed).toBeLessThan(211_000);
+      expect(await readAlarm(stub)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('fails a missing runtime release at once instead of retrying it', async () => {
+    const provider = createFakeProvider();
+    const { stub } = await setup(provider);
+    let reads = 0;
+    await runInDurableObject(stub, instance => {
+      const target = instance.env as unknown as Record<string, unknown>;
+      target.RUNTIME_RELEASE_BUCKET = {
+        async head() {
+          reads += 1;
+          return null;
+        },
+      };
+    });
+    await stub.prepare(prepareInput(SESSION));
+
+    await waitFor(async () => {
+      const route = await readRouteRow(stub, SESSION);
+      expect(route).toMatchObject({ state: 'failed', reason: 'invalid_configuration' });
+    });
+    expect(provider.createCalls).toBe(0);
+    expect((await readState(stub)).createStorageRetry).toBeNull();
+    expect((await readState(stub)).kind).toBe('stopped');
+    // A permanent configuration failure is not retried at all.
+    expect(reads).toBe(1);
   });
 
   it('sends every attachment its own workspace configuration', async () => {
@@ -2980,22 +3639,45 @@ describe('SandboxControlV2 routes and forwarding', () => {
     await wrapper.next();
     const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
 
-    wrapper.send({
-      type: 'session.failed',
-      sessionId: SESSION,
-      reason: 'workspace_setup_failed',
-      step: 'clone',
-      subtype: 'git_clone_timeout',
+    // Capture the diagnostic the Sandbox DO writes for the failure the wrapper
+    // reports over the socket: forwarding the count is the behaviour under test.
+    const failedDiagnostics: Record<string, unknown>[] = [];
+    const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+      const bounded = fields as unknown as Record<string, unknown>;
+      if (bounded.diagnosticEvent === 'route_failed') failedDiagnostics.push(bounded);
+      return logger;
     });
-    await waitFor(() =>
-      expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
-        state: 'failed',
-        attemptId,
+    try {
+      wrapper.send({
+        type: 'session.failed',
+        sessionId: SESSION,
         reason: 'workspace_setup_failed',
-        subtype: 'git_clone_timeout',
-      })
-    );
-    expect((await readRouteRow(stub, SESSION))?.state).toBe('failed');
+        step: 'checkout',
+        subtype: 'git_branch_missing',
+        // The wrapper's clone ref count must survive the frame's strict parse.
+        remoteBranchRefCount: 4,
+      });
+      await waitFor(() =>
+        expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
+          state: 'failed',
+          attemptId,
+          reason: 'workspace_setup_failed',
+          subtype: 'git_branch_missing',
+        })
+      );
+      const failedRow = await readRouteRow(stub, SESSION);
+      expect(failedRow?.state).toBe('failed');
+      expect(failedRow?.failure_subtype).toBe('git_branch_missing');
+      expect(failedDiagnostics).toContainEqual(
+        expect.objectContaining({
+          diagnosticEvent: 'route_failed',
+          subtype: 'git_branch_missing',
+          remoteBranchRefCount: 4,
+        })
+      );
+    } finally {
+      withFields.mockRestore();
+    }
 
     wrapper.send({ type: 'session.ready', sessionId: SESSION });
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -3003,6 +3685,62 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect(peer.routeUpdatesFor(SESSION).filter(update => update.state === 'ready')).toHaveLength(
       0
     );
+  });
+
+  it('logs the closed git classifier evidence and step on an unmatched failure', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
+
+    // Capture the diagnostic the Sandbox DO writes for the frame the wrapper
+    // reports over the socket: the closed evidence must reach route_failed.
+    const failedDiagnostics: Record<string, unknown>[] = [];
+    const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+      const bounded = fields as unknown as Record<string, unknown>;
+      if (bounded.diagnosticEvent === 'route_failed') failedDiagnostics.push(bounded);
+      return logger;
+    });
+    try {
+      wrapper.send({
+        type: 'session.failed',
+        sessionId: SESSION,
+        reason: 'workspace_setup_failed',
+        step: 'clone',
+        subtype: 'workspace_setup_unknown',
+        gitFailure: {
+          matcher: 'unmatched',
+          operation: 'clone',
+          route: 'managed',
+          termination: 'nonzero_exit',
+          httpStatus: 502,
+        },
+      });
+      await waitFor(() =>
+        expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
+          state: 'failed',
+          attemptId,
+          reason: 'workspace_setup_failed',
+          subtype: 'workspace_setup_unknown',
+        })
+      );
+      expect(failedDiagnostics).toContainEqual(
+        expect.objectContaining({
+          diagnosticEvent: 'route_failed',
+          subtype: 'workspace_setup_unknown',
+          step: 'clone',
+          gitMatcher: 'unmatched',
+          gitOperation: 'clone',
+          gitRoute: 'managed',
+          gitTermination: 'nonzero_exit',
+          httpStatus: 502,
+        })
+      );
+    } finally {
+      withFields.mockRestore();
+    }
   });
 
   it('forwards wrapper events and outcomes to the session peer', async () => {
@@ -3046,7 +3784,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
     });
   });
 
-  it('delivers route, events, and outcome notifications in order', async () => {
+  it('delivers route, workspace settlement, events, and outcome notifications in order', async () => {
     const provider = createFakeProvider();
     const { stub, peer } = await setup(provider);
     await stub.prepare(prepareInput(SESSION));
@@ -3073,9 +3811,10 @@ describe('SandboxControlV2 routes and forwarding', () => {
       lastMessageId: 'm1',
     });
 
-    await waitFor(() => expect(peer.received).toHaveLength(before + 3));
+    await waitFor(() => expect(peer.received).toHaveLength(before + 4));
     expect(peer.received.slice(before).map(entry => entry.kind)).toEqual([
       'route',
+      'workspace-preparation-settled',
       'events',
       'outcome',
     ]);
@@ -3262,5 +4001,128 @@ describe('SandboxControlV2 routes and forwarding', () => {
 
     expect(elapsed).toBeLessThan(4_000);
     expect(view).toEqual({ state: 'preparing', attemptId: expect.any(String) });
+  });
+
+  it('logs a GitHub publication result and drops it from the session events', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    wrapper.send({ type: 'session.ready', sessionId: SESSION });
+    await waitFor(async () => expect((await readRouteRow(stub, SESSION))?.state).toBe('ready'));
+
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const logged = () =>
+      withFields.mock.calls
+        .map(call => call[0] as Record<string, unknown>)
+        .filter(fields => fields.event === 'code_review_github_publication_result');
+    const rejected = () =>
+      withFields.mock.calls
+        .map(call => call[0] as Record<string, unknown>)
+        .filter(fields => fields.event === 'code_review_github_publication_result_invalid');
+    const forwarded = () => peer.events.flatMap(entry => entry.notification.events);
+    try {
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'review_publication_result',
+            properties: { signal: 'error', errorCode: 'rate_limited', recovery: 'sealed' },
+          },
+          { type: 'text', properties: { text: 'kept' } },
+        ],
+      });
+      await waitFor(() =>
+        expect(forwarded()).toEqual([{ type: 'text', properties: { text: 'kept' } }])
+      );
+      expect(logged()).toEqual([
+        {
+          event: 'code_review_github_publication_result',
+          sessionId: SESSION,
+          signal: 'error',
+          errorCode: 'rate_limited',
+          recovery: 'sealed',
+        },
+      ]);
+      expect(warn).toHaveBeenCalledWith('GitHub review publication not verified');
+      expect(rejected()).toHaveLength(0);
+
+      // A payload outside the strict schema is neither logged nor forwarded.
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'review_publication_result',
+            properties: { signal: 'verified', recovery: 'sealed', commentBody: 'secret' },
+          },
+          { type: 'text', properties: { text: 'kept-again' } },
+        ],
+      });
+      await waitFor(() => expect(forwarded()).toHaveLength(2));
+      expect(forwarded().at(-1)).toEqual({ type: 'text', properties: { text: 'kept-again' } });
+      expect(logged()).toHaveLength(1);
+      expect(rejected()).toEqual([
+        { event: 'code_review_github_publication_result_invalid', sessionId: SESSION },
+      ]);
+      expect(JSON.stringify(withFields.mock.calls)).not.toContain('secret');
+    } finally {
+      withFields.mockRestore();
+      info.mockRestore();
+      warn.mockRestore();
+    }
+    wrapper.close();
+  });
+
+  it('logs a Bitbucket recovery warning with its provider event name', async () => {
+    const provider = createFakeProvider();
+    const { stub, peer } = await setup(provider);
+    await stub.prepare(prepareInput(SESSION));
+    const { wrapper } = await connectAndHello(provider);
+    await wrapper.next();
+    wrapper.send({ type: 'session.ready', sessionId: SESSION });
+    await waitFor(async () => expect((await readRouteRow(stub, SESSION))?.state).toBe('ready'));
+
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(logger);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    try {
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [
+          {
+            type: 'error',
+            properties: {
+              error: 'Review publication recovery failed',
+              fatal: false,
+              gitLabReviewRecoveryWarning: 'recovery_failed',
+              reviewPublicationRecoveryProvider: 'bitbucket',
+            },
+          },
+        ],
+      });
+      await waitFor(() =>
+        expect(peer.events.flatMap(entry => entry.notification.events)).toHaveLength(1)
+      );
+      expect(
+        withFields.mock.calls
+          .map(call => call[0] as Record<string, unknown>)
+          .filter(fields => fields.event === 'code_review_bitbucket_publication_recovery_warning')
+      ).toEqual([
+        {
+          event: 'code_review_bitbucket_publication_recovery_warning',
+          reason: 'recovery_failed',
+        },
+      ]);
+      expect(warn).toHaveBeenCalledWith('Review publication recovery warning');
+    } finally {
+      withFields.mockRestore();
+      warn.mockRestore();
+    }
+    wrapper.close();
   });
 });

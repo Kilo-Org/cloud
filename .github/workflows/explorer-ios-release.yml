@@ -36,7 +36,7 @@ jobs:
   # object for the same build key and runs with the upload job's identity, so
   # `build` keeps its steps free of any OIDC credential.
   probe:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     permissions:
       contents: read
@@ -92,7 +92,7 @@ jobs:
     # would still pay for one. `!cancelled()` is a status check, so a failed
     # probe reaches the build instead of skipping through an implicit success().
     if: ${{ !cancelled() && needs.probe.outputs.exists != 'true' }}
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-26
     # A cold Release build takes about 56 minutes and one needed 83. The explorer client waits 160 minutes,
     # so this limit reports its own failure first.
     timeout-minutes: 150
@@ -143,7 +143,9 @@ jobs:
           # The env is data consumed by Expo, never sourced as shell code.
       # Every step below belongs to a build: the job condition above already
       # skipped a dispatch whose object the probe found.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           ref: ${{ inputs.cloud_ref }}
           lfs: true
@@ -283,7 +285,7 @@ jobs:
     # success to publish. `!cancelled()` is a status check, so a failed probe does not skip the
     # job through an implicit success() on `needs`.
     if: ${{ !cancelled() && needs.build.result == 'success' && needs.probe.outputs.exists != 'true' }}
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     permissions:
       contents: read

@@ -1,13 +1,13 @@
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
-import { sql, eq, isNull, or } from 'drizzle-orm';
+import { sql, eq, inArray } from 'drizzle-orm';
 import { isEmailBlacklistedByDomain } from '@kilocode/worker-utils/account-access';
+import { blockUsersAndCloseSockets, unblockedUserCondition } from '@/lib/user/block';
 
 type UnblockedUser = {
   id: string;
   google_user_email: string;
-  blocked_reason: string | null;
 };
 
 const blacklistDomainsEnv = getEnvVariable('BLACKLIST_DOMAINS');
@@ -29,17 +29,15 @@ async function backfillDomainBlockedUsers() {
     process.exit(0);
   }
 
-  // Fetch all users who don't have a blocked_reason yet
   const unblockedUsers: UnblockedUser[] = await db
     .select({
       id: kilocode_users.id,
       google_user_email: kilocode_users.google_user_email,
-      blocked_reason: kilocode_users.blocked_reason,
     })
     .from(kilocode_users)
-    .where(or(isNull(kilocode_users.blocked_reason), eq(kilocode_users.blocked_reason, '')));
+    .where(unblockedUserCondition);
 
-  console.log(`Found ${unblockedUsers.length} users without blocked_reason`);
+  console.log(`Found ${unblockedUsers.length} unblocked users`);
 
   // Filter users whose emails match blacklisted domains
   const usersToBlock = unblockedUsers.filter(user =>
@@ -75,22 +73,15 @@ async function backfillDomainBlockedUsers() {
     const userIds = batch.map(user => user.id);
 
     try {
-      if (!isDryRun) {
-        await db
-          .update(kilocode_users)
-          .set({
-            blocked_reason: 'domainblocked',
-            blocked_at: new Date().toISOString(),
-            blocked_by_kilo_user_id: null,
-          })
-          .where(
-            sql`${kilocode_users.id} IN (${sql.join(
-              userIds.map(id => sql`${id}`),
-              sql`, `
-            )})`
-          );
-      }
-      blockedCount += batch.length;
+      const updatedIds = isDryRun
+        ? userIds
+        : (
+            await blockUsersAndCloseSockets({
+              where: inArray(kilocode_users.id, userIds),
+              reason: 'domainblocked',
+            })
+          ).blockedIds;
+      blockedCount += updatedIds.length;
       console.log(`Blocked ${blockedCount}/${usersToBlock.length} users`);
     } catch (error) {
       console.error(`Error blocking batch starting at index ${i}:`, error);

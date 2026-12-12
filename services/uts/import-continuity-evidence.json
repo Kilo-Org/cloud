@@ -1,0 +1,57 @@
+{
+  "apple": {
+    "basis": "same_registration",
+    "registration": {
+      "issuer": "https://appleid.apple.com",
+      "clientId": "ai.kilo.web",
+      "teamId": "X96D76J65Z"
+    },
+    "subjectNamespace": "Web and UTS sign in through the same Services ID of the same team and app grouping, so Apple issues both the same team-scoped sub.",
+    "evidence": "cloud-pr-13939"
+  },
+  "anthropic": {
+    "basis": "same_registration",
+    "registration": {
+      "issuer": "https://identity.anthropic.com/users",
+      "clientId": "clid_01BXo7qdGuYMJ9nmxaJLSj7c",
+      "teamId": null
+    },
+    "subjectNamespace": "Web and UTS sign in through the same Claude OAuth app and issuer, so the ID token sub is the same.",
+    "evidence": "cloud-pr-13939"
+  },
+  "openai": {
+    "basis": "same_registration",
+    "registration": {
+      "issuer": "https://auth.openai.com",
+      "clientId": "oaiapp_Abz1xcqSQAvvIwtxyemZbXBJ",
+      "teamId": null
+    },
+    "subjectNamespace": "Web and UTS sign in through the same OpenAI client and issuer, so the ID token sub is the same.",
+    "evidence": "cloud-pr-13939"
+  },
+  "anaconda": {
+    "basis": "public_oidc_subject",
+    "legacy": {
+      "issuer": "https://auth.anaconda.com/api/auth",
+      "clientId": "8272288e-e862-4a1d-b31f-f06974b24c3f",
+      "teamId": null
+    },
+    "uts": {
+      "issuer": "https://auth.anaconda.com/api/auth",
+      "clientId": "e71c4d81-129a-483b-aacc-706bfa923035",
+      "teamId": null
+    },
+    "subjectNamespace": "Web and UTS use distinct Anaconda clients of one issuer. The issuer's discovery document lists only the public subject type (subject_types_supported [\"public\"]), so it gives a user the same sub at every client (OpenID Connect Core 1.0, section 8).",
+    "evidence": "cloud-uts-anaconda-own-client"
+  },
+  "linkedin": {
+    "basis": "same_registration",
+    "registration": {
+      "issuer": "https://www.linkedin.com/oauth",
+      "clientId": "78089xi7ptev4z",
+      "teamId": null
+    },
+    "subjectNamespace": "Web and UTS sign in through the same LinkedIn app and issuer, so the ID token sub is the same. LinkedIn issues a different sub to each app.",
+    "evidence": "web-linkedin-authorize-20261204"
+  }
+}

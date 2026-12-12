@@ -16,6 +16,8 @@ export type MainProcessIdentity =
 /** The main processes a native start can issue; the image default `sleep` is not one. */
 export type NativeMainProcess = Extract<MainProcessIdentity, 'supervisor' | 'environment-builder'>;
 
+export type MainProcessProbePhase = 'exec' | 'output';
+
 /**
  * One read of `/proc/1/cmdline` and the identity it decided. Everything except a
  * recognised cmdline is `ambiguous`; the kind keeps why, for diagnostics only.
@@ -24,7 +26,7 @@ export type NativeMainProcess = Extract<MainProcessIdentity, 'supervisor' | 'env
 export type MainProcessObservation =
   | { kind: 'cmdline'; identity: MainProcessIdentity; cmdline: Uint8Array }
   | { kind: 'exit_code'; identity: 'ambiguous'; exitCode: number }
-  | { kind: 'deadline'; identity: 'ambiguous' }
+  | { kind: 'deadline'; identity: 'ambiguous'; phase: MainProcessProbePhase | undefined }
   | { kind: 'error'; identity: 'ambiguous'; error: unknown };
 
 const MAIN_PROCESS_SLEEP_CMDLINE = new TextEncoder().encode('sleep\0infinity');

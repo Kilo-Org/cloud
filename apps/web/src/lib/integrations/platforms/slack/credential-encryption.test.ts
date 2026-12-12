@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { generateKeyPairSync } from 'node:crypto';
 import { SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME } from '@kilocode/worker-utils/slack-credential';
 
@@ -9,18 +9,10 @@ const testKeyPair = generateKeyPairSync('rsa', {
 });
 const TEST_KEY_ID = 'slack-credential-key-v1';
 
-const mockConfig: { keyset: string | undefined } = {
-  keyset: JSON.stringify({
-    active: { keyId: TEST_KEY_ID, publicKeyPem: testKeyPair.publicKey },
-    decrypt: [{ keyId: TEST_KEY_ID, privateKeyPem: testKeyPair.privateKey }],
-  }),
-};
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get SLACK_CREDENTIAL_KEYSET_JSON() {
-    return mockConfig.keyset;
-  },
-}));
+const testKeyset = JSON.stringify({
+  active: { keyId: TEST_KEY_ID, publicKeyPem: testKeyPair.publicKey },
+  decrypt: [{ keyId: TEST_KEY_ID, privateKeyPem: testKeyPair.privateKey }],
+});
 
 import {
   SlackCredentialDecryptionError,
@@ -28,7 +20,10 @@ import {
   encryptSlackCredentialSecret,
   type SlackCredentialIdentity,
 } from './credential-encryption';
-import { resetSlackCredentialKeysetCacheForTests } from './credential-keyset';
+import {
+  requireSlackCredentialKeyset,
+  resetSlackCredentialKeysetCacheForTests,
+} from './credential-keyset';
 
 const identity: SlackCredentialIdentity = {
   credentialId: 'credential-1',
@@ -43,10 +38,19 @@ const BOT_TOKEN = 'xoxb-not-a-real-token';
 describe('Slack credential encryption', () => {
   beforeEach(() => {
     resetSlackCredentialKeysetCacheForTests();
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      SLACK_CREDENTIAL_KEYSET_JSON: testKeyset,
+    });
   });
 
-  it('round-trips a secret and does not leak the plaintext into the envelope', () => {
-    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access');
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('round-trips a secret and does not leak the plaintext into the envelope', async () => {
+    const { active } = await requireSlackCredentialKeyset();
+    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', active);
 
     expect(ciphertext).not.toContain(BOT_TOKEN);
     expect(JSON.parse(ciphertext)).toMatchObject({
@@ -54,13 +58,16 @@ describe('Slack credential encryption', () => {
       version: 1,
       keyId: TEST_KEY_ID,
     });
-    expect(decryptSlackCredentialSecret(ciphertext, identity, 'access')).toBe(BOT_TOKEN);
+    await expect(decryptSlackCredentialSecret(ciphertext, identity, 'access')).resolves.toBe(
+      BOT_TOKEN
+    );
   });
 
-  it('binds the ciphertext to the secret kind', () => {
-    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access');
+  it('binds the ciphertext to the secret kind', async () => {
+    const { active } = await requireSlackCredentialKeyset();
+    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', active);
 
-    expect(() => decryptSlackCredentialSecret(ciphertext, identity, 'refresh')).toThrow(
+    await expect(decryptSlackCredentialSecret(ciphertext, identity, 'refresh')).rejects.toThrow(
       SlackCredentialDecryptionError
     );
   });
@@ -73,19 +80,25 @@ describe('Slack credential encryption', () => {
     ['a different owner id', { owner: { type: 'org', id: 'organization-2' } as const }],
     ['a different owner type', { owner: { type: 'user', id: 'organization-1' } as const }],
     ['a bumped credential version', { credentialVersion: 2 }],
-  ])('refuses to decrypt under %s', (_label, override) => {
-    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access');
+  ])('refuses to decrypt under %s', async (_label, override) => {
+    const { active } = await requireSlackCredentialKeyset();
+    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', active);
 
-    expect(() =>
+    await expect(
       decryptSlackCredentialSecret(ciphertext, { ...identity, ...override }, 'access')
-    ).toThrow(SlackCredentialDecryptionError);
+    ).rejects.toThrow(SlackCredentialDecryptionError);
   });
 
-  it('does not include the underlying error message in the thrown error', () => {
-    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access');
+  it('does not include the underlying error message in the thrown error', async () => {
+    const { active } = await requireSlackCredentialKeyset();
+    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', active);
 
     try {
-      decryptSlackCredentialSecret(ciphertext, { ...identity, credentialVersion: 2 }, 'access');
+      await decryptSlackCredentialSecret(
+        ciphertext,
+        { ...identity, credentialVersion: 2 },
+        'access'
+      );
       throw new Error('Expected decryption to fail');
     } catch (error) {
       expect(error).toBeInstanceOf(SlackCredentialDecryptionError);
@@ -96,11 +109,12 @@ describe('Slack credential encryption', () => {
     }
   });
 
-  it('rejects an envelope written under a different scheme', () => {
-    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access');
+  it('rejects an envelope written under a different scheme', async () => {
+    const { active } = await requireSlackCredentialKeyset();
+    const ciphertext = encryptSlackCredentialSecret(BOT_TOKEN, identity, 'access', active);
     const foreign = JSON.stringify({ ...JSON.parse(ciphertext), scheme: 'some-other-scheme' });
 
-    expect(() => decryptSlackCredentialSecret(foreign, identity, 'access')).toThrow(
+    await expect(decryptSlackCredentialSecret(foreign, identity, 'access')).rejects.toThrow(
       SlackCredentialDecryptionError
     );
   });

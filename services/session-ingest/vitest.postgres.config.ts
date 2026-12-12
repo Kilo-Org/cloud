@@ -5,6 +5,7 @@ export default defineConfig({
   test: {
     name: 'postgres',
     environment: 'node',
+    setupFiles: ['./test/node-cloudflare-durable-objects.ts'],
     include: ['test/postgres/**/*.test.ts'],
   },
 });

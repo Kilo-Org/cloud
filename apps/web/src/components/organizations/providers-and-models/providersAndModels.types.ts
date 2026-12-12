@@ -37,6 +37,8 @@ export type ProviderOffering = OfferingPricing & {
   trains: boolean;
   retainsPrompts: boolean;
   byokOnly?: boolean;
+  /** Why the offering is BYOK only, when the provider itself is not (see `IsKiloByokOnlyOffering`). */
+  byokOnlyDescription?: string;
   /** The regions Vercel AI Gateway can pin the model to at this provider. */
   vercelInferenceRegions: OrganizationDataRegion[];
 };

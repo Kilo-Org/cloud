@@ -2,6 +2,7 @@ import { createHash } from 'crypto';
 import type { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { getWorkerDb } from '@kilocode/db/client';
 import { settleOperation } from '@kilocode/db/operation-ledger';
 import {
@@ -14,6 +15,7 @@ import {
 } from '@kilocode/db/schema';
 import type * as SecurityFindingAuditModule from '@kilocode/worker-utils/security-finding-audit';
 import { insertSecurityFindingAuditEvent } from '@kilocode/worker-utils/security-finding-audit';
+import { SecurityCallbackAttemptSchema } from '@kilocode/worker-utils/security-callback-binding';
 import type * as QueriesModule from './db/queries.js';
 import { getAnalysisActorById, getSecurityFindingById } from './db/queries.js';
 import {
@@ -22,6 +24,7 @@ import {
   recoverStaleRemediationLaunchAttempts,
 } from './remediation.js';
 import { DEFAULT_SECURITY_AGENT_CONFIG } from './types.js';
+import { FIXTURE_PREPARE_TOKEN, mintPrepareToken } from './sts-token.test-fixture.js';
 
 vi.mock('@kilocode/db/operation-ledger', () => ({
   admitOperation: vi.fn(),
@@ -68,6 +71,7 @@ const ATTEMPT_COLUMNS = [
   'status',
   'claim_token',
   'claimed_at',
+  'failure_code',
   'cloud_agent_session_id',
   'kilo_session_id',
   'execution_id',
@@ -101,6 +105,10 @@ function rowMatchesCondition(
 
     const eq = sql.match(new RegExp(`${escapeRegExp(quoted)} = \\$(\\d+)`));
     if (eq && row[column] !== params[Number(eq[1]) - 1]) return false;
+    const same = sql.match(
+      new RegExp(`${escapeRegExp(quoted)} is not distinct from \\$(\\d+)`, 'i')
+    );
+    if (same && row[column] !== params[Number(same[1]) - 1]) return false;
 
     const inList = sql.match(new RegExp(`${escapeRegExp(quoted)} in \\(([^)]+)\\)`));
     if (inList) {
@@ -248,7 +256,7 @@ function createRecordingDb(options: {
   cancellationRequestedAt?: string | null;
   afterClaim?: (attempt: Row) => void;
   afterSelect?: (rows: Row[]) => void;
-  beforeAttemptUpdate?: (rows: Row[]) => void;
+  beforeAttemptUpdate?: (rows: Row[], values: Row) => void;
 }) {
   const updates: RecordedUpdate[] = [];
   const statements: SQL[] = [];
@@ -270,7 +278,7 @@ function createRecordingDb(options: {
       where: (condition: SQL | undefined) => {
         updates.push({ table, values, condition });
         if (table === security_remediation_attempts)
-          options.beforeAttemptUpdate?.(options.attempts);
+          options.beforeAttemptUpdate?.(options.attempts, values);
         const candidates = rowsFor(table);
         const columns =
           table === security_remediation_attempts ? ATTEMPT_COLUMNS : REMEDIATION_COLUMNS;
@@ -358,6 +366,7 @@ function processEnv(cloudFetch: ReturnType<typeof vi.fn>) {
     KILOCODE_BACKEND_BASE_URL: 'https://app.example',
     NEXTAUTH_SECRET: { get: async () => 'next-auth-secret' },
     INTERNAL_API_SECRET: { get: async () => 'internal-api-secret' },
+    STS: { mintTokens: vi.fn(mintPrepareToken) },
     CALLBACK_TOKEN_SECRET: { get: async () => 'callback-token-secret' },
     SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'web',
     SECURITY_ANALYSIS_CALLBACK_WEB_BASE_URL: 'https://app.example',
@@ -584,6 +593,33 @@ describe('remediation prelaunch claim recovery', () => {
     expect(settleOperation).not.toHaveBeenCalled();
   });
 
+  it('does not requeue a stale claim that records a prepare fence after recovery reads it', async () => {
+    const attempt = launchAttemptRow({
+      status: 'launching',
+      claim_token: 'stale-claim',
+      claimed_at: OLD,
+      launch_attempt_count: 1,
+    });
+    const state = createRecordingDb({
+      attempts: [attempt],
+      remediations: [{ id: REMEDIATION_ID, status: 'queued' }],
+      beforeAttemptUpdate: (_rows, values) => {
+        if (values.status === 'queued') attempt.failure_code = 'LAUNCH_REGISTRATION_UNCONFIRMED';
+      },
+    });
+
+    await expect(
+      recoverStaleRemediationLaunchAttempts(state.db as never, {
+        env: processEnv(cloudAgentFetch()),
+        claimedBefore: CUTOFF,
+      })
+    ).resolves.toEqual({ requeuedCount: 0, failedCount: 0, cancelledCount: 0 });
+    expect(state.attempt()).toMatchObject({
+      status: 'launching',
+      failure_code: 'LAUNCH_REGISTRATION_UNCONFIRMED',
+    });
+  });
+
   it('does not fail an expired claim when cancellation arrives during recovery', async () => {
     const stale = launchAttemptRow({
       status: 'launching',
@@ -615,16 +651,17 @@ describe('remediation prelaunch claim recovery', () => {
   });
 
   it('does not initiate when the running handoff loses the claim race', async () => {
+    const attempt = launchAttemptRow();
     const state = createRecordingDb({
-      attempts: [launchAttemptRow()],
+      attempts: [attempt],
       remediations: [{ id: REMEDIATION_ID, status: 'queued' }],
-      afterClaim: attempt => {
-        attempt.claim_token = 'successor-claim';
-      },
     });
     vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
     vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
-    const cloudFetch = cloudAgentFetch();
+    const cloudFetch = cloudAgentFetch().mockImplementationOnce(async () => {
+      attempt.claim_token = 'successor-claim';
+      return prepareResponse();
+    });
 
     await expect(
       processRemediationAttempt({
@@ -650,40 +687,231 @@ describe('remediation prelaunch claim recovery', () => {
     expect(state.remediation()).toMatchObject({ status: 'queued' });
   });
 
-  it('keeps retry handoff working when prior launch markers remain', async () => {
+  it.each([
+    {
+      mintTokens: async () => ({ status: 'identity_rejected' as const }),
+      failureCode: 'PERMISSION_DENIED_PERMANENT',
+      error: 'Cloud Agent preparation credentials were denied',
+      status: 'failed',
+    },
+    {
+      mintTokens: async () => {
+        throw new Error('test transport failure details');
+      },
+      failureCode: 'REQUEUE_TEMPORARY_PRECONDITION',
+      error: 'Cloud Agent preparation credentials are temporarily unavailable',
+      status: 'queued',
+    },
+  ])(
+    'does not prepare or record an unconfirmed registration on $failureCode',
+    async ({ mintTokens, failureCode, error, status }) => {
+      const state = createRecordingDb({
+        attempts: [launchAttemptRow()],
+        remediations: [{ id: REMEDIATION_ID, status: 'queued' }],
+      });
+      vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
+      vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
+      const cloudFetch = cloudAgentFetch();
+
+      await expect(
+        processRemediationAttempt({
+          env: { ...processEnv(cloudFetch), STS: { getBundle: vi.fn(), mintTokens } },
+          attemptId: ATTEMPT_ID,
+          dispatchId: 'dispatch-1',
+        })
+      ).resolves.toBe('failed');
+
+      expect(cloudFetch).not.toHaveBeenCalled();
+      expect(state.attempt()).toMatchObject({
+        status,
+        failure_code: failureCode,
+        last_error_redacted: error,
+      });
+      expect(
+        state.updates.some(
+          update => update.values.failure_code === 'LAUNCH_REGISTRATION_UNCONFIRMED'
+        )
+      ).toBe(false);
+    }
+  );
+
+  it.each([undefined, 'binding'])(
+    'keeps retry handoff with prior launch markers under %j',
+    async mode => {
+      const state = createRecordingDb({
+        attempts: [
+          launchAttemptRow({
+            cloud_agent_session_id: 'old-session',
+            kilo_session_id: 'old-kilo-session',
+            launched_at: OLD,
+            execution_id: 'old-execution',
+            callback_attempt_token_hash: hashToken('old-attempt'),
+          }),
+        ],
+        remediations: [{ id: REMEDIATION_ID, status: 'running' }],
+      });
+      vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
+      vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
+      const cloudFetch = cloudAgentFetch();
+      const env = processEnv(cloudFetch);
+
+      await expect(
+        processRemediationAttempt({
+          env:
+            mode === 'binding'
+              ? ({
+                  ...env,
+                  SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE: 'worker',
+                  SECURITY_CALLBACK_TARGET_AUTH: mode,
+                } as CloudflareEnv)
+              : env,
+          attemptId: ATTEMPT_ID,
+          dispatchId: 'dispatch-1',
+        })
+      ).resolves.toBe('launched');
+
+      expect(cloudFetch).toHaveBeenCalledTimes(2);
+      expect(env.STS?.mintTokens).toHaveBeenCalledExactlyOnceWith({
+        tokens: [{ audience: 'cloud-agent-next', scope: 'cloud-agent-next:session.prepare' }],
+      });
+      const prepare = cloudFetch.mock.calls[0]?.[0];
+      const initiate = cloudFetch.mock.calls[1]?.[0];
+      expect(prepare?.headers.get('authorization')).toMatch(/^Bearer \S+$/);
+      expect(prepare?.headers.get('authorization')).toBe(initiate?.headers.get('authorization'));
+      expect(prepare?.headers.get('x-kilo-service-authorization')).toBe(
+        `Bearer ${FIXTURE_PREPARE_TOKEN}`
+      );
+      expect(prepare?.headers.has('x-internal-api-key')).toBe(false);
+      expect(prepare?.headers.has('x-skip-balance-check')).toBe(false);
+      expect(prepare?.redirect).toBe('manual');
+      expect(initiate?.headers.has('x-kilo-service-authorization')).toBe(false);
+      expect(String(cloudFetch.mock.calls[1]?.[0]?.url)).toContain(
+        '/initiateFromKilocodeSessionV2'
+      );
+      expect(state.attempt()).toMatchObject({
+        status: 'running',
+        cloud_agent_session_id: 'prepared-session',
+        kilo_session_id: 'kilo-session',
+        execution_id: 'execution-1',
+      });
+      expect(state.remediation()).toMatchObject({ status: 'running' });
+      if (mode === 'binding') {
+        const body = (await cloudFetch.mock.calls[0]?.[0].json()) as { callbackTarget: unknown };
+        const target = z
+          .object({
+            url: z.literal('security-callback:binding'),
+            securityCallback: SecurityCallbackAttemptSchema,
+          })
+          .strict()
+          .parse(body.callbackTarget);
+        const proof = target.securityCallback.attemptProof;
+        expect(target.securityCallback).toMatchObject({
+          kind: 'remediation',
+          resourceId: ATTEMPT_ID,
+        });
+        expect(state.attempt()?.callback_attempt_token_hash).toBe(hashToken(proof));
+        expect(cloudFetch.mock.calls.map(([request]) => request.url).join(' ')).not.toContain(
+          proof
+        );
+      }
+    }
+  );
+
+  it.each([
+    {
+      message: 'Session registration could not be confirmed.',
+      status: 'failed',
+      failureCode: 'LAUNCH_REGISTRATION_UNCONFIRMED',
+    },
+    { message: 'Upstream unavailable', status: 'queued', failureCode: 'LAUNCH_UPSTREAM_5XX' },
+  ])(
+    'settles a prepare 503 as $status for $failureCode',
+    async ({ message, status, failureCode }) => {
+      const state = createRecordingDb({
+        attempts: [launchAttemptRow()],
+        remediations: [{ id: REMEDIATION_ID, status: 'queued' }],
+      });
+      vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
+      vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
+      const body = { error: { message, data: { code: 'SERVICE_UNAVAILABLE' } } };
+      const cloudFetch = cloudAgentFetch().mockResolvedValueOnce(
+        Response.json(body, { status: 503 })
+      );
+
+      await expect(
+        processRemediationAttempt({
+          env: processEnv(cloudFetch),
+          attemptId: ATTEMPT_ID,
+          dispatchId: 'dispatch-1',
+        })
+      ).resolves.toBe('failed');
+
+      expect(cloudFetch).toHaveBeenCalledOnce();
+      expect(cloudFetch.mock.calls[0]?.[0].url).toContain('/prepareSession');
+      expect(state.attempt()).toMatchObject({
+        status,
+        failure_code: failureCode,
+        launch_attempt_count: 1,
+        ...(status === 'failed'
+          ? { next_retry_at: null, last_error_redacted: message }
+          : { next_retry_at: expect.any(String) }),
+      });
+      if (status === 'failed')
+        expect(state.remediation()).toMatchObject({ status, failure_code: failureCode });
+    }
+  );
+
+  it('recovers a failed terminal write for an unconfirmed prepare without preparing again', async () => {
+    const message = 'Session registration could not be confirmed.';
+    const failureCode = 'LAUNCH_REGISTRATION_UNCONFIRMED';
+    let failSettlement = true;
     const state = createRecordingDb({
-      attempts: [
-        launchAttemptRow({
-          cloud_agent_session_id: 'old-session',
-          kilo_session_id: 'old-kilo-session',
-          launched_at: OLD,
-          execution_id: 'old-execution',
-          callback_attempt_token_hash: hashToken('old-attempt'),
-        }),
-      ],
-      remediations: [{ id: REMEDIATION_ID, status: 'running' }],
+      attempts: [launchAttemptRow()],
+      remediations: [{ id: REMEDIATION_ID, status: 'queued' }],
+      afterClaim: attempt => {
+        attempt.claimed_at = OLD;
+      },
+      beforeAttemptUpdate: (_rows, values) => {
+        if (failSettlement && values.status === 'failed' && values.failure_code === failureCode) {
+          failSettlement = false;
+          throw new Error('database timeout');
+        }
+      },
     });
     vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
     vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
-    const cloudFetch = cloudAgentFetch();
-
-    await expect(
-      processRemediationAttempt({
-        env: processEnv(cloudFetch),
-        attemptId: ATTEMPT_ID,
-        dispatchId: 'dispatch-1',
-      })
-    ).resolves.toBe('launched');
-
-    expect(cloudFetch).toHaveBeenCalledTimes(2);
-    expect(String(cloudFetch.mock.calls[1]?.[0]?.url)).toContain('/initiateFromKilocodeSessionV2');
-    expect(state.attempt()).toMatchObject({
-      status: 'running',
-      cloud_agent_session_id: 'prepared-session',
-      kilo_session_id: 'kilo-session',
-      execution_id: 'execution-1',
+    const registrations: string[] = [];
+    const cloudFetch = vi.fn(async (request: Request) => {
+      if (!request.url.endsWith('/prepareSession')) throw new Error('Unexpected request');
+      expect(state.attempt()).toMatchObject({ status: 'launching', failure_code: failureCode });
+      registrations.push(`session-${registrations.length + 1}`);
+      return Response.json(
+        { error: { message, data: { code: 'SERVICE_UNAVAILABLE' } } },
+        { status: 503 }
+      );
     });
-    expect(state.remediation()).toMatchObject({ status: 'running' });
+    const env = processEnv(cloudFetch);
+    const dispatch = { env, attemptId: ATTEMPT_ID, dispatchId: 'dispatch-1' };
+
+    await expect(processRemediationAttempt(dispatch)).rejects.toThrow('database timeout');
+    expect(state.attempt()).toMatchObject({ status: 'launching', failure_code: failureCode });
+    await expect(
+      recoverStaleRemediationLaunchAttempts(state.db as never, {
+        env,
+        claimedBefore: CUTOFF,
+      })
+    ).resolves.toEqual({ requeuedCount: 0, failedCount: 1, cancelledCount: 0 });
+    await expect(processRemediationAttempt(dispatch)).resolves.toBe('skipped');
+
+    expect(registrations).toEqual(['session-1']);
+    expect(cloudFetch).toHaveBeenCalledOnce();
+    expect(state.attempt()).toMatchObject({
+      status: 'failed',
+      failure_code: failureCode,
+      next_retry_at: null,
+      last_error_redacted: message,
+    });
+    expect(state.remediation()).toMatchObject({ status: 'failed', failure_code: failureCode });
   });
 
   it('can requeue an owned running attempt after initiation fails', async () => {
@@ -725,18 +953,19 @@ describe('remediation prelaunch claim recovery', () => {
   });
 
   it('fences old-worker cancellation so it cannot overwrite a successor', async () => {
+    const attempt = launchAttemptRow();
     const state = createRecordingDb({
-      attempts: [launchAttemptRow()],
+      attempts: [attempt],
       remediations: [{ id: REMEDIATION_ID, status: 'queued' }],
       cancellationRequestedAt: OLD,
-      afterClaim: attempt => {
-        attempt.claim_token = 'successor-claim';
-      },
     });
     vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
     vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
     vi.mocked(insertSecurityFindingAuditEvent).mockClear();
-    const cloudFetch = cloudAgentFetch();
+    const cloudFetch = cloudAgentFetch().mockImplementationOnce(async () => {
+      attempt.claim_token = 'successor-claim';
+      return prepareResponse();
+    });
 
     await expect(
       processRemediationAttempt({
@@ -960,6 +1189,58 @@ describe('remediation prelaunch claim recovery', () => {
     });
     expect(state.remediation()).toMatchObject({ status: 'running' });
   });
+
+  it.each([
+    { status: 'completed', settled: 'no_changes_needed', requeue: false },
+    { status: 'completed', settled: 'no_changes_needed', requeue: true },
+    { status: 'failed', settled: 'failed', requeue: false },
+    { status: 'failed', settled: 'failed', requeue: true },
+  ] as const)('fences $status settlement at the write (requeued=$requeue)', async variant => {
+    const proof = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const attempt = launchAttemptRow({
+      status: 'running',
+      cloud_agent_session_id: 'prepared-session',
+      callback_attempt_token_hash: hashToken(proof),
+    });
+    const state = createRecordingDb({
+      attempts: [attempt],
+      remediations: [{ id: REMEDIATION_ID, status: 'running' }],
+      ledgerRow: { id: 'ledger-1' },
+      beforeAttemptUpdate: rows => {
+        if (variant.requeue && rows[0]) rows[0].status = 'queued';
+      },
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
+    vi.mocked(getSecurityFindingById).mockResolvedValue(eligibleFinding() as never);
+    const notify = vi.fn(async () => new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', notify);
+
+    await expect(
+      finalizeRemediationCallbackFromEnv({
+        env: processEnv(cloudAgentFetch()),
+        attemptId: ATTEMPT_ID,
+        attemptToken: proof,
+        requireRunning: true,
+        payload: {
+          sessionId: 'kilo-session',
+          cloudAgentSessionId: 'prepared-session',
+          executionId: 'execution-1',
+          status: variant.status,
+          lastAssistantMessageText:
+            'SECURITY_REMEDIATION_RESULT {"status":"no_changes_needed","summary":"No change required","validation":[]} END_SECURITY_REMEDIATION_RESULT',
+        },
+      })
+    ).resolves.toEqual({
+      status: variant.requeue ? 'stale-attempt' : `${variant.settled}-finalized`,
+    });
+
+    expect(state.attempt()?.status).toBe(variant.requeue ? 'queued' : variant.settled);
+    expect(state.attempt()?.callback_attempt_token_hash).toBe(hashToken(proof));
+    expect(state.remediation()?.status).toBe(variant.requeue ? 'running' : variant.settled);
+    expect(insertSecurityFindingAuditEvent).toHaveBeenCalledTimes(variant.requeue ? 0 : 1);
+    expect(settleOperation).toHaveBeenCalledTimes(variant.requeue ? 0 : 1);
+    expect(notify).toHaveBeenCalledTimes(variant.requeue ? 0 : 1);
+  });
 });
 
 describe('remediation launch claim contention', () => {
@@ -1005,5 +1286,56 @@ describe('remediation launch claim contention', () => {
     ).resolves.toBe('launched');
 
     expect(state.statements).toHaveLength(1);
+  });
+
+  it('launches in the repository named by the finding ID, not its stored name', async () => {
+    const state = createRecordingDb({
+      attempts: [launchAttemptRow()],
+      remediations: [{ id: REMEDIATION_ID, status: 'queued' }],
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(state.db as never);
+    // The stored name `example/repo` is stale; the ID now names `example/new-name`.
+    vi.mocked(getSecurityFindingById).mockReset();
+    vi.mocked(getSecurityFindingById).mockResolvedValue({
+      ...eligibleFinding(),
+      provider_repository_id: '4242',
+    } as never);
+    const getTokenForRepositoryId = vi.fn().mockResolvedValue({ success: true, token: 'gh-token' });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: unknown) =>
+        String(input) === 'https://api.github.com/repositories/4242'
+          ? Response.json({ id: 4242, full_name: 'example/new-name' })
+          : new Response('Not Found', { status: 404 })
+      )
+    );
+    const cloudFetch = cloudAgentFetch();
+
+    try {
+      await expect(
+        processRemediationAttempt({
+          env: {
+            ...processEnv(cloudFetch),
+            GIT_TOKEN_SERVICE: { getTokenForRepositoryId },
+          } as unknown as CloudflareEnv,
+          attemptId: ATTEMPT_ID,
+          dispatchId: 'dispatch-1',
+        })
+      ).resolves.toBe('launched');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    expect(getTokenForRepositoryId).toHaveBeenCalledWith(
+      expect.objectContaining({ repositoryId: 4242, expectedIntegrationId: 'integration-1' })
+    );
+    const [prepareRequest] = cloudFetch.mock.calls[0] ?? [];
+    expect(prepareRequest).toBeInstanceOf(Request);
+    const prepareBody: unknown = await (prepareRequest as Request).json();
+    expect(prepareBody).toMatchObject({
+      githubRepo: 'example/new-name',
+      githubRepositoryId: 4242,
+      githubIntegrationId: 'integration-1',
+    });
   });
 });

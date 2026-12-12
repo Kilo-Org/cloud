@@ -2,7 +2,98 @@ diff --git a/android/src/main/java/expo/modules/taskmanager/TaskService.java b/a
 
 --- a/android/src/main/java/expo/modules/taskmanager/TaskService.java
 +++ b/android/src/main/java/expo/modules/taskmanager/TaskService.java
-@@ -427,7 +427,15 @@
+@@ -71,7 +71,7 @@
+   // Same as above but for headless (backgrounded) apps.
+   private static final Map<String, WeakReference<TaskManagerInterface>> sHeadlessTaskManagers = new HashMap<>();
+ 
+-  // { "<appScopeKey>": List(eventIds...) }
++  // { "<appScopeKey>": List(eventIds...) }. Also guards the event lists and sTaskCallbacks.
+   private static final Map<String, List<String>> sEvents = new HashMap<>();
+ 
+   private TasksAndEventsRepository mTasksAndEventsRepository;
+@@ -211,29 +211,30 @@
+   @Override
+   public void notifyTaskFinished(String taskName, final String appScopeKey, Map<String, Object> response) {
+     String eventId = (String) response.get("eventId");
+-    List<String> appEvents = sEvents.get(appScopeKey);
+-
+     Log.i(TAG, "Finished task '" + taskName + "' with eventId '" + eventId + "'.");
+ 
+-    if (appEvents != null) {
+-      appEvents.remove(eventId);
+-
+-      if (appEvents.isEmpty()) {
++    final boolean isLastEvent;
++    final TaskExecutionCallback taskCallback;
++    synchronized (sEvents) {
++      List<String> appEvents = sEvents.get(appScopeKey);
++      isLastEvent = appEvents != null && appEvents.remove(eventId) && appEvents.isEmpty();
++      if (isLastEvent) {
+         sEvents.remove(appScopeKey);
+-        maybeFinishHeadlessTask(appScopeKey);
+-
+-        // Invalidate app record but after 2 seconds delay so we can still take batched events.
+-        Handler handler = new Handler();
+-        handler.postDelayed(() -> {
+-          if (!sEvents.containsKey(appScopeKey)) {
+-            invalidateAppRecord(appScopeKey);
+-          }
+-        }, 2000);
+-      }
+-    }
+-
+-    // Invoke task callback
+-    TaskExecutionCallback taskCallback = sTaskCallbacks.remove(eventId);
++      }
++      taskCallback = sTaskCallbacks.remove(eventId);
++    }
++
++    if (isLastEvent) {
++      maybeFinishHeadlessTask(appScopeKey);
++
++      // Invalidate app record but after 2 seconds delay so we can still take batched events.
++      Handler handler = new Handler();
++      handler.postDelayed(() -> {
++        if (!hasPendingEvents(appScopeKey)) {
++          invalidateAppRecord(appScopeKey);
++        }
++      }, 2000);
++    }
+ 
+     if (taskCallback != null) {
+       taskCallback.onFinished(response);
+@@ -392,19 +393,18 @@
+ 
+     String eventId = executionInfo.getString("eventId");
+ 
+-    if (callback != null) {
+-      sTaskCallbacks.put(eventId, callback);
+-    }
+-
+-    boolean isFirstEvent = sEvents.get(appScopeKey) == null;
+-    final List<String> appEvents;
+-    if (isFirstEvent) {
+-      appEvents = new ArrayList<>();
++    final boolean isFirstEvent;
++    synchronized (sEvents) {
++      List<String> appEvents = sEvents.get(appScopeKey);
++      isFirstEvent = appEvents == null;
++      if (isFirstEvent) {
++        appEvents = new ArrayList<>();
++        sEvents.put(appScopeKey, appEvents);
++      }
+       appEvents.add(eventId);
+-      sEvents.put(appScopeKey, appEvents);
+-    } else {
+-      appEvents = sEvents.get(appScopeKey);
+-      appEvents.add(eventId);
++      if (callback != null) {
++        sTaskCallbacks.put(eventId, callback);
++      }
+     }
+ 
+     // Register with HeadlessJsTaskContext to keep JS timers alive while
+@@ -427,13 +427,23 @@
      }
      mTasksAndEventsRepository.putEventForAppScopeKey(appScopeKey, body);
  
@@ -19,7 +110,16 @@ diff --git a/android/src/main/java/expo/modules/taskmanager/TaskService.java b/a
        new HeadlessAppLoader.Params(appScopeKey, task.getAppUrl()),
        () -> {
        },
-@@ -448,8 +456,10 @@
+       success -> {
+         if (!success) {
+-          sEvents.remove(appScopeKey);
++          synchronized (sEvents) {
++            sEvents.remove(appScopeKey);
++          }
+           maybeFinishHeadlessTask(appScopeKey);
+           mTasksAndEventsRepository.removeEvents(appScopeKey);
+ 
+@@ -448,8 +458,10 @@
    //region helpers
  
    private HeadlessAppLoader getAppLoader() {
@@ -32,6 +132,42 @@ diff --git a/android/src/main/java/expo/modules/taskmanager/TaskService.java b/a
      } else {
        return null;
      }
+@@ -613,6 +625,12 @@
+     return weakRef == null ? null : weakRef.get();
+   }
+ 
++  private static boolean hasPendingEvents(String appScopeKey) {
++    synchronized (sEvents) {
++      return sEvents.containsKey(appScopeKey);
++    }
++  }
++
+   private void invalidateAppRecord(String appScopeKey) {
+     HeadlessAppLoader appLoader = getAppLoader();
+     if (appLoader != null) {
+@@ -661,7 +679,7 @@
+ 
+     UiThreadUtil.runOnUiThread(() -> {
+       // The events may be done already, e.g. when the cold-start listener fires late.
+-      if (!sEvents.containsKey(appScopeKey)) {
++      if (!hasPendingEvents(appScopeKey)) {
+         return;
+       }
+       // Don't replace a keepalive that is still running, its ID would never be finished.
+@@ -701,7 +719,12 @@
+     // Run on UI thread to match startTask and ensure sHeadlessTaskIds
+     // is only accessed from the UI thread.
+     UiThreadUtil.runOnUiThread(() -> {
+-      Integer taskId = sHeadlessTaskIds.remove(appScopeKey);
++      final Integer taskId;
++      synchronized (sEvents) {
++        // An event may have arrived since the previous batch completed.
++        if (sEvents.containsKey(appScopeKey)) return;
++        taskId = sHeadlessTaskIds.remove(appScopeKey);
++      }
+       if (taskId == null) return;
+ 
+       try {
 diff --git a/ios/EXTaskManager/EXTaskService.m b/ios/EXTaskManager/EXTaskService.m
 index 1fc73e88d18529a38156452fff6b358f8716a8dd..e7b8d802186ff1b5e228ec12b88bf04b760a2c1d 100644
 --- a/ios/EXTaskManager/EXTaskService.m

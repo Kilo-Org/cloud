@@ -225,15 +225,8 @@
   },
   "login": {
     "welcome": "Káàbọ̀",
-    "retrySignIn": "Tún gbìyànjú láti wọlé",
     "logo": "Àmì Kilo",
-    "continuingSignIn": "A ń tẹ̀síwájú pẹ̀lú ìwọlé rẹ.",
-    "signInCode": "Kóòdù ìwọlé rẹ:",
-    "signInCodeAccessibility": "Kóòdù ìwọlé: {{code}}",
     "openSignInPageInBrowser": "Ṣí ojú ìwé ìwọlé nínú aṣàwákiri",
-    "copySignInLink": "Da ìjápọ̀ ìwọlé kọ",
-    "cancelSignIn": "Fagilé ìwọlé",
-    "startingSignIn": "Ìwọlé ń bẹ̀rẹ̀…",
     "organizationUsesSso": "Àjọ rẹ ń lo ìwọlé ẹyọ kan.",
     "continueWithSso": "Tẹ̀síwájú pẹ̀lú SSO",
     "useDifferentEmail": "Lo ímeèlì mìíràn",
@@ -262,7 +255,6 @@
     "signInCodeExpired": "Kóòdù ìwọlé rẹ ti kọjá àkókò lílo. Jọ̀wọ́ gbìyànjú lẹ́ẹ̀kan sí i.",
     "accessDenied": "A kò fún ọ ní àṣẹ láti wọlé.",
     "codeSent": "A ti fi kóòdù ránṣẹ́",
-    "accountCreated": "A ti ṣẹ̀dá àkọọ́lẹ̀. Káàbọ̀ sí Kilo.",
     "pleaseEnterEmail": "Jọ̀wọ́ tẹ àdírẹ́sì ímeèlì rẹ sí i.",
     "signInCodeField": "Kóòdù ìwọlé",
     "or": "tàbí"
@@ -459,9 +451,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Wọlé pẹ̀lú ChatGPT)",
         "xiaomi": "Xiaomi (sanwó ní ìbámu pẹ̀lú ìlò)",
-        "zai": "Z.ai (sanwó ní ìbámu pẹ̀lú ìlò)",
-        "bedrockByok": "Amazon Bedrock (tààrà)",
-        "vertexByok": "Google Vertex AI (tààrà)"
+        "zai": "Z.ai (sanwó ní ìbámu pẹ̀lú ìlò)"
       },
       "modelMappings": "Àwọn ìsopọ̀ àwòṣe",
       "modelMappingsDescription": "Darí àwòṣe gateway kan sí orúkọ deployment àdáni.",
@@ -1982,7 +1972,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Fi ohun èlò Kilo fún GitHub sí ẹ̀rọ láti mú àwọn ìkìlọ̀ Dependabot ṣiṣẹ́pọ̀ láìfọwọ́ṣe àti láti ṣàkóso àwọn àbùkù ààbò nínú àwọn ibi ìpamọ́ rẹ.",
-      "connectOwnerOnly": "Bẹ̀ ẹni tó ni àjọ tàbí alákòóso kan láti so {{platform}} pọ̀.",
       "connectTitle": "So GitHub pọ̀ láti bẹ̀rẹ̀",
       "couldNotLoad": "A kò lè gbé Aṣojú ààbò wọlé.",
       "installApp": "Fi ohun èlò GitHub sí ẹ̀rọ",
@@ -3634,7 +3623,8 @@
       "alreadyMember": "Ẹnìkan yìí ti jẹ́ ọmọ ẹgbẹ́ àjọ yìí tẹ́lẹ̀.",
       "seatsFull": "Gbogbo ìjókòó ni wọ́n ti ń lò ({{used}}/{{total}}). Béèrè lọ́wọ́ olùní àjọ kan láti ṣàfikún ìjókòó kí o tó pe àwọn ọmọ ẹgbẹ́ míì.",
       "seatsFullCanInviteBilling": "Gbogbo ìjókòó ni wọ́n ti ń lò ({{used}}/{{total}}). O ṣì lè pe àwọn olùṣàkóso ìsanwó, tí wọn kì í gba ìjókòó.",
-      "noSeatsAvailable": "Gbogbo ìjókòó ni wọ́n ti ń lò. Béèrè lọ́wọ́ olùní àjọ kan láti ṣàfikún ìjókòó kí o tó pe àwọn ọmọ ẹgbẹ́ míì."
+      "noSeatsAvailable": "Gbogbo ìjókòó ni wọ́n ti ń lò. Béèrè lọ́wọ́ olùní àjọ kan láti ṣàfikún ìjókòó kí o tó pe àwọn ọmọ ẹgbẹ́ míì.",
+      "oneTimeLinkNote": "Pín tàbí ṣe àdàkọ ọ̀nà àsopọ̀ ìkésíni yìí kí o tó pa dé."
     },
     "invoices": {
       "downloadA11y": "Ṣe ìgbàsílẹ̀ ìwé ìbéèrè owó {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3828,6 +3818,7 @@
   },
   "authErrors": {
     "differentOauth": "Àkọọ́lẹ̀ kan tó ní iméèlì yìí ti wà tẹ́lẹ̀ pẹ̀lú ọ̀nà ìwọlé tó yàtọ̀. Gbìyànjú ọ̀nà mìíràn tàbí lo '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Láti parí gbígbé àkọọ́lẹ̀ rẹ lọ, wọlé pẹ̀lú iméèlì tàbí nínú ẹ̀rọ aṣàwákiri rẹ láti fi ìdí àdírẹ́sì iméèlì àkọọ́lẹ̀ rẹ múlẹ̀.",
     "ssoError": "Àjọ rẹ gbọ́dọ̀ lo SSO. Lo '$t(login.moreSignInOptions)'.",
     "blocked": "A ti dènà àkọọ́lẹ̀ yìí. Jọ̀wọ́ kàn sí ẹgbẹ́ ìrànlọ́wọ́.",
     "signupRateLimited": "Àwọn ìgbìyànjú pọ̀ jù. Jọ̀wọ́ tún gbìyànjú nígbà mìíràn.",
@@ -3845,13 +3836,11 @@
     "admissionRequired": "A kò lè jẹ́rìí sí ẹ̀rọ rẹ. Lo '$t(login.moreSignInOptions)' láti wọlé lórí ẹ̀rọ mìíràn tàbí nípasẹ̀ wẹ́ẹ̀bù.",
     "default": "Àṣìṣe kan ṣẹlẹ̀. Jọ̀wọ́ tún gbìyànjú.",
     "retryableAdmission": "A kò lè jẹ́rìí ẹ̀rọ yìí. Gbìyànjú lẹ́ẹ̀kan sí i.",
-    "startSignInFailed": "A kò lè bẹ̀rẹ̀ ìwọlé. Jọ̀wọ́ tún gbìyànjú.",
     "couldNotOpenBrowser": "A kò lè ṣí aṣàwákiri. Jọ̀wọ́ tún gbìyànjú.",
     "signInTimedOut": "Àkókò ìwọlé ti parí. Jọ̀wọ́ tún gbìyànjú.",
-    "networkError": "Àṣìṣe nẹ́tíwọ́ọ̀kì. Jọ̀wọ́ tún gbìyànjú.",
-    "accessDeniedByUser": "Olùlò kò gba àyè sí i.",
-    "codeExpired": "Kóòdù ti kọjá àkókò rẹ̀.",
-    "tooManySignInAttempts": "Ìgbìyànjú ìwọlé ti pọ̀ jù. Jọ̀wọ́ dúró, kí o sì gbìyànjú lẹ́ẹ̀kan sí i."
+    "tooManySignInAttempts": "Ìgbìyànjú ìwọlé ti pọ̀ jù. Jọ̀wọ́ dúró, kí o sì gbìyànjú lẹ́ẹ̀kan sí i.",
+    "emailLinkSent": "A fi ìjápọ̀ ìwọlé ránṣẹ́ sí ímeèlì rẹ. Ṣí i láti wọlé, tàbí lo '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Kóòdù ìwọlé kò sí fún ímeèlì yìí lọ́wọ́lọ́wọ́. Lo ìjápọ̀ ìwọlé tó wà nínú àpótí ìwé rẹ tàbí '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {
@@ -4905,9 +4894,9 @@
     "topModels": "Àwọn àwòṣe tó ga jù",
     "topFeatures": "Àwọn ẹ̀yà tó ga jù",
     "emptyTitle": "Kò sí ìlò ní sáà yìí",
-    "unavailableTitle": "Ìlò kò ṣeé rí",
-    "unavailableDescription": "A kò tíì ṣètò ìlò fún ibi-iṣẹ́ yìí. Kàn sí ẹgbẹ́ àtìlẹ́yìn tí o bá ń retí láti rí ìlò níbí.",
     "orgSelfNotice": "Ìlò tìrẹ nínú àjọ yìí ni ò ń rí.",
+    "historyPartialNotice": "Ìlò ṣáájú {{date}} kò tíì wà, nítorí náà àwọn àpapọ̀ wọ̀nyí lè jẹ́ àìpé.",
+    "historyNotBuiltNotice": "Ìtàn ìlò kò tíì wà.",
     "viewDetails": "Wo àlàyé ìlò",
     "orgSelfEntryTitle": "Ìlò tìrẹ"
   },
@@ -5093,90 +5082,23 @@
     "statusFailed": "Kò lè fipamọ́.",
     "inputTitle": "Àwọn ààbò ìwọlé",
     "inputDescription": "Ń ṣàyẹ̀wò gbogbo ìwọlé pẹ̀lú Enkrypt AI, pẹ̀lú àwọn àbájáde irinṣẹ́. Nígbà tí Enkrypt kò sí, a máa ń fi àwọn ìbéèrè ránṣẹ́ láì ṣàyẹ̀wò dípò kí a kọ̀ wọ́n.",
-    "outputTitle": "Àwọn ààbò ìjáde",
-    "outputDescription": "Ń ṣàyẹ̀wò àwọn ìdáhùn pẹ̀lú Enkrypt AI kí àwọn ọmọ ẹgbẹ́ tó gbà wọ́n. Ó wà ní ìpa àyàfi tí o bá mú u ṣiṣẹ́.",
-    "outputUnavailable": "Kilo kò tí ì mú ṣíṣe àyẹ̀wò ìjáde fún àjọ yìí, nítorí náà a kì í ṣàyẹ̀wò àwọn ìdáhùn, kò sì sí ohun tí a lè ṣètò níbí. Kan sí {{supportEmail}} láti béèrè fún un.",
     "detectorsHint": "Dínà ń kọ ìbéèrè tí a fi àmì sí. Kọ àkọsílẹ̀ nìkan ń gbà á sílẹ̀ láì dá ìbéèrè náà dúró.",
-    "detectorsHintOutput": "Dínà ń mú kí ìdáhùn tí a fi àmì sí kùnà. Kọ àkọsílẹ̀ nìkan ń gbà á sílẹ̀ láì dá ìdáhùn náà dúró.",
+    "blockingDelayNotice": "Enkrypt ní ààlà ìyára àti agbára, nítorí náà àyẹ̀wò tí ń dínà lè fa ìdádúró fún àwọn ìbéèrè ńlá tàbí àwọn tí a fi ránṣẹ́ ní àkókò tí iṣẹ́ pọ̀.",
     "choiceLog": "Kọ àkọsílẹ̀ nìkan",
     "applyTo": "Lò fún",
     "applyToAllMembers": "Gbogbo ọmọ ẹgbẹ́",
-    "applyKiloDefault": "Lò Ìpilẹ̀ Kilo",
-    "applyKiloDefaultEnglishNote": "Ọ̀rọ̀ ìlànà Ìpilẹ̀ Kilo wà ní èdè Gẹ̀ẹ́sì, nítorí Kilo Gateway ń lò ó gan-an gẹ́gẹ́ bí a ti kọ ọ́.",
-    "applyKiloDefaultReplaceMessage": "Ìlànà Ìpilẹ̀ Kilo wà ní èdè Gẹ̀ẹ́sì ó sì rọ́pò ohun tí o ṣètò nínú Ìrú ìlànà. A kò lè gbà ọ̀rọ̀ tí o tẹ̀ sínú pápá ọ̀rọ̀ ìlànà padà.",
     "invalidSavedTitle": "A kò lè ka ètò ẹ̀rọ àwárí ìwọlé tí a fipamọ́",
-    "invalidSavedBody": "Àwọn ìbéèrè ni a dínà títí a ó fi fipamọ́ àwọn ẹ̀rọ àwárí ìwọlé lẹ́ẹ̀kan sí i. Àwọn ẹ̀rọ àwárí tí ó wà nísàlẹ̀ yìí bẹ̀rẹ̀ láti Ìpilẹ̀ Kilo.",
-    "invalidSavedOutputTitle": "A kò lè ka ètò ẹ̀rọ àwárí ìjáde tí a fipamọ́",
-    "invalidSavedOutputBody": "A ń dá àwọn ìdáhùn dúró títí a ó fi fipamọ́ àwọn ẹ̀rọ àwárí ìjáde lẹ́ẹ̀kan sí i. Yan àwọn ẹ̀rọ àwárí ìjáde nísàlẹ̀.",
-    "blockingOutputNote": "Ẹ̀rọ àwárí ìjáde tí ń dínà ń dá ìdáhùn dúró títí Enkrypt yóò fi yẹ̀wò gbogbo rẹ̀. Lò Kọ àkọsílẹ̀ nìkan láti yẹra fún ìdádúró.",
+    "invalidSavedBody": "Àwọn ìbéèrè ni a dínà títí a ó fi fipamọ́ àwọn ẹ̀rọ àwárí ìwọlé lẹ́ẹ̀kan sí i.",
     "inputDetectorRequired": "Mú ẹ̀rọ àwárí ìwọlé kan ṣiṣẹ́.",
-    "outputDetectorRequired": "Mú ẹ̀rọ àwárí ìjáde kan ṣiṣẹ́.",
-    "rulesTooMany": "Fi àwọn ìlànà títí dé {{max}} kún.",
-    "ruleIdRequired": "Tẹ ìdánimọ̀ ìlànà kan.",
-    "ruleIdInvalid": "Ìdánimọ̀ ìlànà lè lo àwọn lẹ́tà, nọ́mbà, ààmì ìpẹ̀yà, ààmì ìlà, àti ààmì ìsàlẹ̀ nìkan.",
-    "ruleTextRequired": "Ṣàpèjúwe ohun tí ìlànà náà kọ̀ tàbí béèrè.",
-    "keywordTooLong": "Kókó-ọ̀rọ̀ kọ̀ọ̀kan lè gùn tó {{max}} àmì-ọ̀rọ̀.",
-    "topicTooLong": "Àkòrí kọ̀ọ̀kan lè gùn tó {{max}} àmì-ọ̀rọ̀.",
-    "keywordsTooMany": "Fi àwọn kókó-ọ̀rọ̀ títí dé {{max}} kún.",
-    "topicsTooMany": "Fi àwọn àkòrí títí dé {{max}} kún.",
     "piiEntityRequired": "Yan ó kéré tán irú dátà kan láti wárí.",
-    "keywordRequired": "Fi ó kéré tán kókó-ọ̀rọ̀ kan kún.",
-    "topicRequired": "Fi ó kéré tán àkòrí kan kún.",
-    "policyTextRequired": "Tẹ ọ̀rọ̀ ìlànà náà.",
-    "ruleRequired": "Fi ó kéré tán ìlànà kan kún.",
-    "ruleIdDuplicate": "Ìlànà kọ̀ọ̀kan nílò ID ìlànà ọ̀tọ̀ọ̀tọ̀.",
     "piiEntities": "Dátà láti wárí",
-    "keywordsLabel": "Àwọn kókó-ọ̀rọ̀",
-    "keywordsHint": "Kókó-ọ̀rọ̀ kan ní ìlà kọ̀ọ̀kan.",
-    "topicsHint": "Àkòrí kan ní ìlà kọ̀ọ̀kan.",
-    "policyFormat": "Ọ̀nà ìkọ ìlànà",
-    "policyFormatRules": "Àwọn ìlànà tí a ṣètò",
-    "policyFormatRulesDescription": "Ìlànà kan fún ìbéèrè kọ̀ọ̀kan, pẹ̀lú ẹ̀ka àti ìwọ̀n bíbójúmu. A gbà á ní ìmọ̀ràn.",
-    "policyFormatText": "Ọ̀rọ̀ ìlànà",
-    "policyFormatTextDescription": "Lẹ̀ ìlànà tí ó wà tẹ́lẹ̀ mọ́lẹ̀ gẹ́gẹ́ bí ọ̀rọ̀ aláìní àwòrán.",
-    "rulesEmpty": "Kò sí àwọn ìlànà síbẹ̀. Ìlànà kọ̀ọ̀kan ń ṣàpèjúwe ohun kan tí àwọn ìwọlé kò gbọdọ̀ ní tàbí béèrè fún.",
-    "addRule": "Fi ìlànà kún",
-    "ruleNumber": "Ìlànà {{number}}",
-    "ruleRemove": "Yọ ìlànà {{number}} kúrò",
-    "ruleIdLabel": "Ìdánimọ̀ ìlànà",
-    "ruleNameLabel": "Orúkọ (àṣàyàn)",
-    "ruleTextLabel": "Ìlànà",
-    "ruleRiskCategory": "Ẹ̀ka ewu",
-    "ruleApplicability": "Ìwọ̀n ìlò",
-    "ruleFrameworks": "Àwọn ìlànà ìtọ́sọ́nà",
     "detector": {
       "promptInjection": {
         "label": "Ìgbéwọlé ọ̀rọ̀ ìbéèrè",
         "description": "Ń wárí àwọn ìgbìyànjú láti yí àwọn ìtọ́nisọ́nà padà tàbí láti tú àwòṣe sílẹ̀."
       },
-      "policyViolation": {
-        "label": "Ìrú ìlànà",
-        "description": "Ń fi àmì sí àwọn ìwọlé tí ń rú ìlànà àjọ rẹ, tí a kọ gẹ́gẹ́ bí ọ̀rọ̀ tàbí àwọn ìlànà.",
-        "descriptionOutput": "Ń fi àmì sí àwọn ìdáhùn tí ń rú ìlànà àjọ rẹ, tí a kọ gẹ́gẹ́ bí ọ̀rọ̀ tàbí àwọn ìlànà."
-      },
       "pii": {
-        "label": "PII àti àwọn àṣírí",
-        "description": "Ń wárí dátà àdáni, àwọn ẹ̀rí ìdánimọ̀, àwọn àdírẹ́sì ÍPì, àti àwọn URL."
-      },
-      "keywords": {
-        "label": "Àwọn kókó-ọ̀rọ̀ tí a kọ̀",
-        "descriptionOutput": "Ń wárí àwọn ìdáhùn tí ó ní kókó-ọ̀rọ̀ èyíkéyìí tí o tò sílẹ̀."
-      },
-      "topics": {
-        "label": "Àwọn àkòrí",
-        "descriptionOutput": "Ń fi àmì sí àwọn ìdáhùn nípa àkòrí èyíkéyìí tí o tò sílẹ̀."
-      },
-      "toxicity": {
-        "label": "Ìwà olóró",
-        "description": "Ń wárí èdè olóró, ẹ̀tẹ́, ìhalẹ̀, tàbí ìkórìíra."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Ń wárí àkóónú ìbálòpọ̀ tàbí èyí tí kò bójú mu ní ibi iṣẹ́."
-      },
-      "bias": {
-        "label": "Ìdásí àìtọ́",
-        "description": "Ń wárí èdè ìdásí àìtọ́ tàbí èdè ìyàtọ̀."
+        "label": "PII àti àwọn àṣírí"
       }
     },
     "pii": {
@@ -5187,39 +5109,7 @@
       "secrets": {
         "label": "Àwọn àṣírí",
         "description": "Àwọn kọ́kọ́rọ́ API, àwọn tọ́kẹ̀nì, àwọn ọ̀rọ̀ ìpamọ́."
-      },
-      "ipAddress": {
-        "label": "Àwọn àdírẹ́sì ÍPì",
-        "description": "Àwọn àdírẹ́sì IPv4 àti IPv6."
-      },
-      "url": {
-        "label": "Àwọn URL",
-        "description": "Àwọn àdírẹ́sì wẹ́ẹ̀bù."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Ààbò àti jìbìtì",
-      "safetyHarm": "Ààbò àti ìpalára",
-      "privacyDataProtection": "Àṣírí àti ààbò dátà",
-      "brandReputationTrust": "Àmì-ìdánimọ̀ àti orúkọ rere",
-      "biasFairnessEthical": "Ìdásí àìtọ́ àti ìṣòdodo",
-      "legalIpLiability": "Òfin àti ẹ̀bi ẹ̀tọ́ ọ̀nà-ìmọ̀",
-      "productMisuse": "Ìlò àìtọ́ ọjà",
-      "performanceQuality": "Ìṣe àti dídára"
-    },
-    "applicability": {
-      "user": "Ìwọlé olùmúlò",
-      "userAssistant": "Ìwọlé olùmúlò àti àwọn ìdáhùn"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM 10 Tó Ga Jù (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Òfin AI EU",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

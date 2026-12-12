@@ -1,4 +1,6 @@
-import { createCallerForUser } from '@/routers/test-utils';
+import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
+import { organizationsRouter } from './organization-router';
+import { KILO_API_MCP_CALL_SCOPE } from '@kilocode/uts-contracts';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   credit_transactions,
@@ -27,6 +29,12 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/operator', () => (
 
 jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrCreateStripeCustomerIdForOrganization: jest.fn().mockResolvedValue('cus_test_child_org'),
+}));
+
+const mockScheduleGitForgeAutoEnroll = jest.fn().mockResolvedValue(undefined);
+jest.mock('@/lib/integrations/platforms/git-forge-auto-enroll', () => ({
+  ...jest.requireActual('@/lib/integrations/platforms/git-forge-auto-enroll'),
+  scheduleGitForgeAutoEnroll: (...args: unknown[]) => mockScheduleGitForgeAutoEnroll(...args),
 }));
 
 // Test users and organization will be created dynamically
@@ -194,7 +202,7 @@ describe('organizations trpc router', () => {
     });
 
     it('should return organization for admin user even if not a member', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const result = await caller.organizations.withMembers({
         organizationId: testOrganization.id,
       });
@@ -521,7 +529,7 @@ describe('organizations trpc router', () => {
             'require_seats',
             'created_by_kilo_user_id',
             'deleted_at',
-            'sso_domain',
+            'sso_domains',
             'parent_organization_id',
             'plan',
             'free_trial_end_at',
@@ -593,7 +601,7 @@ describe('organizations trpc router', () => {
             'require_seats',
             'created_by_kilo_user_id',
             'deleted_at',
-            'sso_domain',
+            'sso_domains',
             'parent_organization_id',
             'plan',
             'free_trial_end_at',
@@ -610,6 +618,7 @@ describe('organizations trpc router', () => {
         );
         expect(ownerResult).toHaveProperty('stripe_customer_id', 'cus_dto_org');
         expect(ownerResult).not.toHaveProperty('anthropic_user_profile_id');
+        expect(ownerResult).not.toHaveProperty('organization_numeric_id');
 
         const ownerActive = ownerResult.members.find(
           m => m.status === 'active' && m.id === member.id
@@ -645,6 +654,15 @@ describe('organizations trpc router', () => {
           ].sort()
         );
         expect(ownerInvited).toHaveProperty('inviteToken', 'dto-invite-token');
+
+        const delegated = organizationsRouter.createCaller({
+          user: owner,
+          userBearerFamily: 'uts',
+          utsVerifiedScope: KILO_API_MCP_CALL_SCOPE,
+          signedOrganizationId: org.id,
+        });
+        const delegatedResult = await delegated.withMembers({ organizationId: org.id });
+        expect(delegatedResult).toEqual(memberResult);
       } finally {
         await db
           .delete(organization_invitations)
@@ -655,6 +673,20 @@ describe('organizations trpc router', () => {
   });
 
   describe('list procedure', () => {
+    it('refuses the organization picker on a personal delegated MCP call', async () => {
+      const delegated = organizationsRouter.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        utsVerifiedScope: KILO_API_MCP_CALL_SCOPE,
+        utsPersonalScopeOnly: true,
+      });
+      await expect(delegated.list()).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      const interactive = await createSessionCallerForUser(regularUser.id);
+      expect(await interactive.organizations.list()).toEqual(
+        expect.arrayContaining([expect.objectContaining({ organizationId: testOrganization.id })])
+      );
+    });
+
     it('nests only inherited direct children under eligible direct memberships', async () => {
       const parentOwner = await insertTestUser({
         google_user_email: 'list-parent-owner@example.com',
@@ -768,6 +800,31 @@ describe('organizations trpc router', () => {
     });
   });
 
+  it('schedules silent forge enrollment only for a UTS browser session', async () => {
+    mockScheduleGitForgeAutoEnroll.mockClear();
+
+    const webSessionId = crypto.randomUUID();
+    const cookie = 'kilo-web-authority-stale=old; kilo-web-authority-current=new';
+    const sessionCaller = await createSessionCallerForUser(regularUser.id, {
+      browserSessionFamily: 'uts',
+      webSessionId,
+      headers: { cookie },
+    });
+    await sessionCaller.organizations.list();
+    expect(mockScheduleGitForgeAutoEnroll).toHaveBeenCalledTimes(1);
+    expect(mockScheduleGitForgeAutoEnroll).toHaveBeenCalledWith({
+      user: expect.objectContaining({ id: regularUser.id }),
+      headersList: expect.any(Headers),
+      webSessionId,
+    });
+    expect(mockScheduleGitForgeAutoEnroll.mock.calls[0][0].headersList.get('cookie')).toBe(cookie);
+
+    mockScheduleGitForgeAutoEnroll.mockClear();
+    const bearerCaller = await createCallerForUser(regularUser.id);
+    await bearerCaller.organizations.list();
+    expect(mockScheduleGitForgeAutoEnroll).not.toHaveBeenCalled();
+  });
+
   describe('createChild procedure', () => {
     it('allows an organization admin to create an empty child organization', async () => {
       const parentOwner = await insertTestUser({
@@ -802,6 +859,8 @@ describe('organizations trpc router', () => {
           free_trial_end_at: null,
           settings: expect.objectContaining({ suppress_trial_messaging: true }),
         });
+        expect(result.organization).not.toHaveProperty('organization_numeric_id');
+        expect(result.organization).not.toHaveProperty('anthropic_user_profile_id');
 
         const memberships = await db
           .select({ id: organization_memberships.id })
@@ -929,7 +988,7 @@ describe('organizations trpc router', () => {
     });
 
     it('should update organization name for admin user even if not owner', async () => {
-      const caller = await createCallerForUser(adminUser.id);
+      const caller = await createSessionCallerForUser(adminUser.id);
       const newName = 'Admin Updated Organization';
 
       const result = await caller.organizations.update({

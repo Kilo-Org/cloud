@@ -24,6 +24,8 @@ export type ProfileCreateVar = {
 };
 
 export type ProfileCreateInput = {
+  /** A caller that must make a retry recoverable preallocates the stored id. */
+  id?: string;
   name: string;
   description?: string;
   vars?: readonly ProfileCreateVar[];
@@ -90,7 +92,8 @@ export async function createProfileWithContent(
       owner,
       createdByUserId,
       input.name,
-      input.description
+      input.description,
+      input.id
     );
 
     if (vars.length > 0) {

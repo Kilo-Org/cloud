@@ -1,4 +1,15 @@
 import { UserByokProviderIdSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
+import {
+  ByokPrivateBedrockEndpointSchema,
+  ByokPrivateModelBaseSchema,
+  ByokPrivateProviderConnectionSchema,
+  ByokPrivateProviderConnectionSchemas,
+  ByokPrivateProviderCredentialsSchema,
+  ByokPrivateProviderDefinitionSchema,
+  ByokPrivateVertexModelFamilySchema,
+  type ByokPrivateProviderCredentials,
+} from '@kilocode/db/schema-types';
+import { GatewayChatApiKindSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import * as z from 'zod';
 
 // Shared wire constraints for the BYOK procedures.
@@ -7,9 +18,16 @@ const BYOKKeyIdSchema = z.string().uuid();
 /** The pasted credential of a key that is created or replaced. */
 const BYOKApiKeySchema = z.string().min(1);
 
-// Optional organization ID schema - when not provided, uses the authenticated user's ID
+// Optional organization ID schema - when not provided, uses the authenticated user's ID.
+// The id is canonical lowercase: it reaches the KMS as the key's `owner_id` and is compared
+// against the row's PostgreSQL-canonical spelling, so another case would bind or look up a
+// different owner.
 const OptionalOrganizationIdSchema = z.object({
-  organizationId: z.string().uuid().optional(),
+  organizationId: z
+    .string()
+    .uuid()
+    .overwrite(id => id.toLowerCase())
+    .optional(),
 });
 
 // API response schema (never includes decrypted key)
@@ -27,6 +45,12 @@ export const BYOKApiKeyResponseSchema = z.object({
   created_at: z.string(),
   updated_at: z.string(),
   created_by: z.string(),
+  /**
+   * The private provider's non-secret configuration, or null for provider keys and for members who
+   * may not read it. Private provider keys (`isByokPrivateProviderId`) are named after it in
+   * `provider_name`.
+   */
+  private_provider: ByokPrivateProviderDefinitionSchema.nullable(),
 });
 
 export type BYOKApiKeyResponse = z.infer<typeof BYOKApiKeyResponseSchema>;
@@ -72,7 +96,141 @@ export const ListBYOKKeysInputSchema = OptionalOrganizationIdSchema;
 
 export const TestBYOKKeyInputSchema = OptionalOrganizationIdSchema.extend({
   id: BYOKKeyIdSchema,
+  /** For private provider keys, the model to test; the first model when omitted. */
+  modelId: z.string().min(1).max(200).optional(),
 });
+
+const OrganizationIdSchema = z.object({
+  organizationId: z
+    .string()
+    .uuid()
+    .overwrite(id => id.toLowerCase()),
+});
+
+export const CreateByokPrivateProviderInputSchema = OrganizationIdSchema.extend({
+  definition: ByokPrivateProviderDefinitionSchema,
+  credentials: ByokPrivateProviderCredentialsSchema,
+});
+
+/** Omitted credentials keep the stored ones. */
+export const UpdateByokPrivateProviderInputSchema = OrganizationIdSchema.extend({
+  id: BYOKKeyIdSchema,
+  definition: ByokPrivateProviderDefinitionSchema,
+  credentials: ByokPrivateProviderCredentialsSchema.optional(),
+});
+
+/**
+ * Lists the models of `connection` with `credentials`, or with the stored credentials of private
+ * provider key `id` when they are omitted.
+ */
+export const ListByokPrivateProviderModelsInputSchema = OrganizationIdSchema.extend({
+  connection: ByokPrivateProviderConnectionSchema,
+  credentials: ByokPrivateProviderCredentialsSchema.optional(),
+  id: BYOKKeyIdSchema.optional(),
+}).refine(input => input.credentials || input.id, 'Enter credentials to import models');
+
+/** A model value an import filled in itself, rather than reading it from the source. */
+export const ImportedModelGuessSchema = z.enum([
+  'name',
+  'context_length',
+  'max_completion_tokens',
+  'vision',
+  'reasoning',
+]);
+
+export type ImportedModelGuess = z.infer<typeof ImportedModelGuessSchema>;
+
+/**
+ * A model an import proposes. `guessed` lists the values the source did not state, such as a
+ * default context window: updating a model the user already has leaves those as they are. It is not
+ * part of the saved model. `endpoint` and `family` are set for Amazon Bedrock and Google Vertex AI
+ * models, whose private providers need them.
+ */
+export const ImportedByokPrivateModelSchema = ByokPrivateModelBaseSchema.extend({
+  endpoint: ByokPrivateBedrockEndpointSchema.optional(),
+  family: ByokPrivateVertexModelFamilySchema.optional(),
+  guessed: z.array(ImportedModelGuessSchema).optional(),
+});
+
+export type ImportedByokPrivateModel = z.infer<typeof ImportedByokPrivateModelSchema>;
+
+export const ListByokPrivateProviderModelsResponseSchema = z.object({
+  models: z.array(ImportedByokPrivateModelSchema),
+  /** The list may hold more models than were read: a page limit or a failed later page cut it short. */
+  truncated: z.boolean(),
+});
+
+export const ListModelsDevProvidersForPrivateProviderInputSchema = OrganizationIdSchema;
+
+/** A models.dev provider that a private provider can be proposed from. */
+export const ModelsDevProviderSummarySchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  /** The models the proposal would hold. */
+  model_count: z.number().int().nonnegative(),
+});
+
+export type ModelsDevProviderSummary = z.infer<typeof ModelsDevProviderSummarySchema>;
+
+export const ListModelsDevProvidersForPrivateProviderResponseSchema = z.array(
+  ModelsDevProviderSummarySchema
+);
+
+export const ProposeByokPrivateProviderFromModelsDevInputSchema = OrganizationIdSchema.extend({
+  modelsDevProviderId: z.string().min(1).max(100),
+});
+
+const ProposedModelsSchema = z.array(ImportedByokPrivateModelSchema);
+const connections = ByokPrivateProviderConnectionSchemas;
+const proposedCommon = { name: z.string(), models: ProposedModelsSchema };
+/** May hold `${NAME}` templates, or be empty when models.dev does not know the API root. */
+const ProposedBaseUrlSchema = z.string();
+
+/**
+ * A proposed private provider definition, without the credentials type and the settings models.dev
+ * says nothing about. The location values are plain strings, not validated, because the user still
+ * has to fill some in: a base URL may hold `${NAME}` templates or be empty, and the Amazon Bedrock
+ * region and Google Cloud project are empty.
+ */
+export const ProposedByokPrivateProviderDefinitionSchema = z.discriminatedUnion('type', [
+  connections.standard
+    .pick({
+      type: true,
+      api_kinds: true,
+      client_api: true,
+      reasoning_format: true,
+      send_max_completion_tokens: true,
+    })
+    .extend({ ...proposedCommon, base_url: ProposedBaseUrlSchema }),
+  connections.bedrock.pick({ type: true }).extend({ ...proposedCommon, region: z.string() }),
+  connections.vertex
+    .pick({ type: true })
+    .extend({ ...proposedCommon, project: z.string(), location: z.string() }),
+]);
+
+export type ProposedByokPrivateProviderDefinition = z.infer<
+  typeof ProposedByokPrivateProviderDefinitionSchema
+>;
+
+/** The credentials a proposed private provider is most likely to need. */
+export const ProposedByokPrivateProviderCredentialsTypeSchema = z.enum([
+  'api_key',
+  'x-api-key',
+  'aws_bedrock',
+  'service_account',
+] as const satisfies readonly ByokPrivateProviderCredentials['type'][]);
+
+export const ByokPrivateProviderModelsDevProposalSchema = z.object({
+  definition: ProposedByokPrivateProviderDefinitionSchema,
+  /** The suggested type of the credentials, which the user still has to enter. */
+  credentials_type: ProposedByokPrivateProviderCredentialsTypeSchema,
+  /** The `${NAME}` variables of the base URL, to ask the user for. */
+  placeholders: z.array(z.object({ name: z.string() })),
+});
+
+export type ByokPrivateProviderModelsDevProposal = z.infer<
+  typeof ByokPrivateProviderModelsDevProposalSchema
+>;
 
 /**
  * The outcome of testing a stored key. `outcome` is what both current clients
@@ -117,7 +275,13 @@ export const BYOKKeyTestResultSchema = z.discriminatedUnion('outcome', [
 ]);
 export type BYOKKeyTestResult = z.infer<typeof BYOKKeyTestResultSchema>;
 
+export const KiloCreditsFallbackSchema = z.object({ enabled: z.boolean() });
+
+export const SetKiloCreditsFallbackInputSchema = OptionalOrganizationIdSchema.extend({
+  enabled: z.boolean(),
+});
+
 export const PreviewBYOKRoutingInputSchema = OptionalOrganizationIdSchema.extend({
   modelId: z.string().trim().min(1).max(256),
-  apiKind: z.enum(['chat_completions', 'responses', 'messages']).default('chat_completions'),
+  apiKind: GatewayChatApiKindSchema.default('chat_completions'),
 });

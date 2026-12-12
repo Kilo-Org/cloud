@@ -1,5 +1,6 @@
 import { i18n } from '@/i18n';
 import { type DeviceAuthError } from '@/lib/auth/device-auth-state';
+import { type MobileBrowserSignInHint } from '@/lib/auth/uts-login';
 import { MIN_BOTTOM_CHROME_HEIGHT } from '@/lib/toast-offset';
 
 /**
@@ -74,4 +75,16 @@ export function errorMessage(status: string, error: DeviceAuthError | undefined)
       return i18n.t(error.key);
     }
   }
+}
+
+/**
+ * The SSO hint for a recovery address: its lower-cased domain, when the address has one. The
+ * issuer only pre-fills the company form; it still verifies the domain's connection. This module
+ * stays free of the browser handoff and its native modules, so the screen's tests mount it whole.
+ */
+export function ssoSignInHint(email: string | undefined): MobileBrowserSignInHint {
+  const address = email?.trim().toLowerCase() ?? '';
+  const at = address.lastIndexOf('@');
+  const domain = at > 0 ? address.slice(at + 1) : '';
+  return domain === '' ? { kind: 'sso' } : { kind: 'sso', domain };
 }

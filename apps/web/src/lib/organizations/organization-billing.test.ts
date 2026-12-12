@@ -31,19 +31,13 @@ jest.mock('@sentry/nextjs', () => ({
 }));
 
 const sendViaMailgunMock = jest.fn<Promise<boolean>, [SendViaMailgunParams]>(async () => true);
-const verifyEmailMock = jest.fn<Promise<boolean>, [string]>(async () => true);
 const mockResolveStripeReceiptUrl = jest.fn<
   Promise<string | null>,
   [string, { skipInAutomatedTest?: boolean }?]
 >(async () => null);
 
 jest.mock('@kilocode/web-shared/lib/email-mailgun', () => ({
-  getEmailVerificationRecipient: (email: string) => email,
   sendViaMailgun: (params: SendViaMailgunParams) => sendViaMailgunMock(params),
-}));
-
-jest.mock('@kilocode/web-shared/lib/email-neverbounce', () => ({
-  verifyEmail: (email: string) => verifyEmailMock(email),
 }));
 
 jest.mock('@kilocode/web-shared/lib/credits', () => ({
@@ -75,7 +69,6 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
 
   beforeEach(async () => {
     sendViaMailgunMock.mockClear().mockResolvedValue(true);
-    verifyEmailMock.mockClear().mockResolvedValue(true);
     mockResolveStripeReceiptUrl.mockClear().mockResolvedValue(null);
     testUser = await insertTestUser();
     testOrganization = await createOrganization('Test Organization', testUser.id);
@@ -102,11 +95,14 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
     };
 
     const mockCreateStripeCustomer = async (params: {
+      name: string;
       metadata: { organizationId: string };
     }): Promise<Stripe.Customer> => {
       expect(params).toEqual({
+        name: 'Test Organization',
         metadata: {
           organizationId: testOrganization.id,
+          rootOrganizationId: testOrganization.id,
         },
       });
       return mockStripeCustomer;
@@ -186,11 +182,14 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
     };
 
     const mockCreateStripeCustomer = async (params: {
+      name: string;
       metadata: { organizationId: string };
     }): Promise<Stripe.Customer> => {
       expect(params).toEqual({
+        name: 'Org Without User',
         metadata: {
           organizationId: orgWithoutUser.id,
+          rootOrganizationId: orgWithoutUser.id,
         },
       });
       return mockStripeCustomer;
@@ -202,6 +201,33 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
     );
 
     expect(result).toBe('cus_test_789');
+  });
+
+  test('gives a sub-organization customer its family root', async () => {
+    const parent = await createOrganization('Parent Organization', testUser.id);
+    const child = await createOrganization('Child Organization', testUser.id);
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+
+    const mockCreateStripeCustomer = async (params: {
+      name: string;
+      metadata: { organizationId: string; rootOrganizationId?: string };
+    }): Promise<Stripe.Customer> => {
+      expect(params).toEqual({
+        name: child.name,
+        metadata: {
+          organizationId: child.id,
+          rootOrganizationId: parent.id,
+        },
+      });
+      return { id: 'cus_child_123' } as Stripe.Customer;
+    };
+
+    await expect(
+      getOrCreateStripeCustomerIdForOrganization(child.id, mockCreateStripeCustomer)
+    ).resolves.toBe('cus_child_123');
   });
 
   test('should preserve other organization fields when updating stripe_customer_id', async () => {
@@ -271,11 +297,14 @@ describe('getOrCreateStripeCustomerIdForOrganization', () => {
     };
 
     const mockCreateStripeCustomer = async (params: {
+      name: string;
       metadata: { organizationId: string };
     }): Promise<Stripe.Customer> => {
       expect(params).toEqual({
+        name: 'Fresh Organization',
         metadata: {
           organizationId: freshOrg.id,
+          rootOrganizationId: freshOrg.id,
         },
       });
       return mockStripeCustomer;
@@ -363,7 +392,6 @@ describe('findOrganizationByStripeCustomerId', () => {
 
   beforeEach(async () => {
     sendViaMailgunMock.mockClear().mockResolvedValue(true);
-    verifyEmailMock.mockClear().mockResolvedValue(true);
     mockResolveStripeReceiptUrl.mockClear().mockResolvedValue(null);
     testUser = await insertTestUser();
     testOrganization = await createOrganization('Test Organization', testUser.id);
@@ -523,7 +551,6 @@ describe('processTopupForOrganization', () => {
   beforeEach(async () => {
     captureExceptionMock.mockClear();
     sendViaMailgunMock.mockClear().mockResolvedValue(true);
-    verifyEmailMock.mockClear().mockResolvedValue(true);
     mockResolveStripeReceiptUrl.mockClear().mockResolvedValue(null);
     testUser = await insertTestUser();
     testOrganization = await createOrganization('Test Organization', testUser.id);
@@ -724,71 +751,6 @@ describe('processTopupForOrganization', () => {
     });
 
     expect(sendViaMailgunMock).toHaveBeenCalledTimes(2);
-    expect(await getOrganizationTopUpEmailMarkers(stripePaymentId)).toHaveLength(0);
-  });
-
-  test('keeps org top-up marker for terminal NeverBounce failures and continues to later recipients', async () => {
-    const billingManager = await insertTestUser({
-      google_user_email: 'billing-manager-neverbounce-continues@example.com',
-    });
-    await addUserToOrganization(testOrganization.id, billingManager.id, 'billing_manager');
-    const stripePaymentId = 'pi_test_neverbounce_keeps_marker_and_continues';
-    verifyEmailMock.mockImplementation(async email => email !== testUser.google_user_email);
-
-    await processTopupForOrganization(testUser.id, testOrganization.id, 1200, {
-      type: 'stripe',
-      stripe_payment_id: stripePaymentId,
-    });
-
-    expect(verifyEmailMock).toHaveBeenCalledTimes(2);
-    expect(verifyEmailMock.mock.calls.map(([email]) => email).sort()).toEqual([
-      'billing-manager-neverbounce-continues@example.com',
-      testUser.google_user_email,
-    ]);
-    expect(sendViaMailgunMock).toHaveBeenCalledTimes(1);
-    expect(sendViaMailgunMock.mock.calls[0][0].to).toBe(
-      'billing-manager-neverbounce-continues@example.com'
-    );
-    expect(await getOrganizationTopUpEmailMarkers(stripePaymentId)).toHaveLength(1);
-  });
-
-  test('keeps org top-up marker when all recipient failures are terminal NeverBounce rejections', async () => {
-    const stripePaymentId = 'pi_test_neverbounce_terminal_marker';
-    verifyEmailMock.mockResolvedValue(false);
-
-    await processTopupForOrganization(testUser.id, testOrganization.id, 1200, {
-      type: 'stripe',
-      stripe_payment_id: stripePaymentId,
-    });
-
-    expect(sendViaMailgunMock).not.toHaveBeenCalled();
-    expect(await getOrganizationTopUpEmailMarkers(stripePaymentId)).toHaveLength(1);
-  });
-
-  test('clears org top-up marker when terminal and retryable failures both occur without a successful send', async () => {
-    const billingManager = await insertTestUser({
-      google_user_email: 'billing-manager-mixed-failure@example.com',
-    });
-    await addUserToOrganization(testOrganization.id, billingManager.id, 'billing_manager');
-    const stripePaymentId = 'pi_test_mixed_terminal_retryable_failure_clears_marker';
-    verifyEmailMock.mockImplementation(async email => email !== testUser.google_user_email);
-    sendViaMailgunMock.mockImplementation(async params =>
-      params.to === 'billing-manager-mixed-failure@example.com' ? false : true
-    );
-
-    await processTopupForOrganization(testUser.id, testOrganization.id, 1200, {
-      type: 'stripe',
-      stripe_payment_id: stripePaymentId,
-    });
-
-    expect(sendViaMailgunMock).toHaveBeenCalledTimes(1);
-    expect(verifyEmailMock.mock.calls.map(([email]) => email).sort()).toEqual([
-      'billing-manager-mixed-failure@example.com',
-      testUser.google_user_email,
-    ]);
-    expect(sendViaMailgunMock.mock.calls[0][0].to).toBe(
-      'billing-manager-mixed-failure@example.com'
-    );
     expect(await getOrganizationTopUpEmailMarkers(stripePaymentId)).toHaveLength(0);
   });
 

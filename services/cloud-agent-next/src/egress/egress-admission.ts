@@ -2,7 +2,6 @@ import { z } from 'zod';
 import { isSafeSandboxId } from '../shared/control-plane-credential.js';
 import { hashSandboxCredential } from '../sandbox-control/credential.js';
 import type { Env } from '../types.js';
-import { withDORetry } from '../utils/do-retry.js';
 import { createExpiringCache } from './expiring-cache.js';
 
 export const sandboxEgressAdmissionSchema = z
@@ -64,9 +63,5 @@ export function admitSandboxEgressAtLocator(
 ): Promise<SandboxEgressAdmissionResult> {
   if (!isSafeSandboxId(logicalSandboxId))
     return Promise.resolve({ ok: false, status: 403, code: 'allocation_unavailable' });
-  return withDORetry(
-    () => env.SANDBOX_CONTROL.getByName(logicalSandboxId),
-    async stub => await stub.admitEgressForward(input),
-    'admitEgressForward'
-  );
+  return env.SANDBOX_CONTROL.getByName(logicalSandboxId).admitEgressForward(input);
 }

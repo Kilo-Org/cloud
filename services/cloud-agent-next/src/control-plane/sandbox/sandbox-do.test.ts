@@ -3,6 +3,9 @@ import type { ProviderAdapter, ProviderLaunchOptions } from '../../sandbox-contr
 import { DEADLINE_MS } from '../../sandbox-control/deadlines.js';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import { logger } from '../../logger.js';
+import * as utsSocketRevocation from '../../uts-socket-revocation.js';
+import { ALARM_FAILURE_BACKOFF_MS } from '../alarm-failure-backoff.js';
+import { MAINTENANCE_ALARM_AT_KEY, runSocketOnlyAlarm } from '../socket-alarm.js';
 
 vi.mock('cloudflare:workers', () => ({ DurableObject: class {} }));
 
@@ -25,7 +28,13 @@ const selection = {
   buildId: null,
 };
 const launchOptions: ProviderLaunchOptions = {
-  snapshot: { snapshotId: 'snapshot-test', baseImage: 'image-test' },
+  snapshot: {
+    kind: 'environment',
+    provider: 'vercel',
+    buildId: 'test-build',
+    snapshotId: 'snapshot-test',
+    baseImage: 'image-test',
+  },
 };
 const input = {
   allocationId: ALLOCATION_ID,
@@ -57,6 +66,9 @@ type SandboxUnit = {
   sandboxId: string;
   env: Record<string, string>;
   provider: Pick<ProviderAdapter, 'launch' | 'environmentSnapshots'>;
+  operations: { tail: Promise<unknown> };
+  workspaceSpec: () => null;
+  workspaceStopFlight: null;
   readAllocation: () => Promise<{ kind: string; allocationId: string }>;
   stopRef: () => Promise<{ confirmed: boolean; errorName: string; cause: string }>;
   startSnapshotRetry: (
@@ -75,6 +87,9 @@ function unit(launch: ProviderAdapter['launch']) {
   sandbox.sandboxId = SANDBOX_ID;
   sandbox.env = {};
   sandbox.provider = { launch };
+  sandbox.operations = { tail: Promise.resolve() };
+  sandbox.workspaceSpec = () => null;
+  sandbox.workspaceStopFlight = null;
   sandbox.readAllocation = async () => ({ kind: 'creating', allocationId: ALLOCATION_ID });
   sandbox.stopRef = vi.fn(async () => ({
     confirmed: true,
@@ -104,7 +119,7 @@ describe('SandboxControlV2 snapshot start diagnostics', () => {
       throw error;
     });
     const sandbox = unit(launch);
-    sandbox.provider = { launch, environmentSnapshots: 'create' };
+    sandbox.provider = { launch, environmentSnapshots: { provider: 'vercel', phase: 'create' } };
 
     await expect(sandbox.launchWithSnapshotRetry(input)).rejects.toBe(error);
     expect(sandbox.stopRef).not.toHaveBeenCalled();
@@ -349,29 +364,13 @@ describe('SandboxControlV2 snapshot start diagnostics', () => {
     ]);
   });
 
-  it('does not stop or relaunch an allocation owned by a connected wrapper', async () => {
-    const fields = vi.spyOn(logger, 'withFields');
-    const launch = vi.fn(async () => {
-      throw new TypeError('provider rejected start');
-    });
+  it('does not dispatch a launch or stop when the wrapper is already connected', async () => {
+    const launch = vi.fn<ProviderAdapter['launch']>();
     const sandbox = unit(launch);
     sandbox.readAllocation = async () => ({ kind: 'connected', allocationId: ALLOCATION_ID });
     await expect(sandbox.launchWithSnapshotRetry(input)).resolves.toMatchObject({ owned: true });
     expect(sandbox.stopRef).not.toHaveBeenCalled();
-    expect(launch).toHaveBeenCalledTimes(1);
-    expect(
-      fields.mock.calls
-        .map(([record]) => record)
-        .filter(record => record.diagnosticEvent === 'snapshot_launch_failed')
-    ).toEqual([
-      expect.objectContaining({
-        failureStage: 'allocation_owned',
-        reason: 'allocation_owned',
-        errorName: 'TypeError',
-        cause: 'provider_rejected_start',
-        attempt: 1,
-      }),
-    ]);
+    expect(launch).not.toHaveBeenCalled();
   });
 
   it('keeps the same snapshot and gives the bounded second attempt its own deadline', async () => {
@@ -583,5 +582,80 @@ describe('SandboxControlV2 snapshot start diagnostics', () => {
         })
       )
     );
+  });
+});
+
+describe('SandboxControlV2 status socket UTS recheck', () => {
+  it('resends the current status snapshot after a live recheck verdict', async () => {
+    vi.setSystemTime(100_000);
+    vi.spyOn(utsSocketRevocation, 'checkUtsSocketRevocation').mockResolvedValue('live');
+    type StatusUnit = {
+      env: Record<string, unknown>;
+      ctx: { waitUntil: (promise: Promise<unknown>) => void };
+      readAllocation: () => Promise<{ kind: string; allocationId: string }>;
+      sendStatusSnapshot: ReturnType<typeof vi.fn>;
+      statusSocketMayReceive: (socket: WebSocket, attachment: Record<string, unknown>) => boolean;
+    };
+    const sandbox = Object.create(SandboxControlV2.prototype) as StatusUnit;
+    const allocation = { kind: 'ready', allocationId: ALLOCATION_ID };
+    sandbox.env = {};
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    sandbox.ctx = { waitUntil };
+    sandbox.readAllocation = async () => allocation;
+    sandbox.sendStatusSnapshot = vi.fn();
+    const attachment = {
+      sessionId: 'session-test',
+      identity: null,
+      utsSid: 'abcdefab-0000-4000-8000-000000000001',
+      utsSub: 'user-test',
+      utsIssuedAt: 60,
+      utsAuthorizedAt: 100_000,
+      utsRevocationCheckedAt: 60_000,
+    };
+    const socket = {
+      readyState: WebSocket.OPEN,
+      deserializeAttachment: () => attachment,
+      serializeAttachment: vi.fn(),
+      close: vi.fn(),
+    } as unknown as WebSocket;
+
+    expect(sandbox.statusSocketMayReceive(socket, attachment)).toBe(false);
+    expect(waitUntil).toHaveBeenCalledTimes(1);
+    expect(sandbox.sendStatusSnapshot).not.toHaveBeenCalled();
+    await waitUntil.mock.calls[0]?.[0];
+
+    expect(sandbox.sendStatusSnapshot).toHaveBeenCalledWith(
+      socket,
+      'session-test',
+      allocation,
+      null
+    );
+  });
+
+  it('keeps an overlapping deletion retry out of the socket-only alarm path', async () => {
+    const due = Date.now() + ALARM_FAILURE_BACKOFF_MS;
+    const storage = {
+      kv: {
+        get: vi.fn().mockReturnValue(null),
+        put: vi.fn(),
+      },
+      getAlarm: vi.fn(async () => due),
+      setAlarm: vi.fn(),
+    };
+    storage.kv.put.mockImplementation((_key, value: number | null) => {
+      storage.kv.get.mockReturnValue(value);
+    });
+    const sandbox = Object.assign(Object.create(SandboxControlV2.prototype), {
+      ctx: { storage },
+    }) as { armWorkspaceDeletionRecovery(): Promise<number> };
+
+    await expect(sandbox.armWorkspaceDeletionRecovery()).resolves.toBe(due);
+    vi.setSystemTime(due);
+    const recheck = vi.fn<() => Promise<void>>();
+    await expect(
+      runSocketOnlyAlarm(storage as unknown as DurableObjectStorage, () => due, recheck)
+    ).resolves.toBe(false);
+    expect(storage.kv.put).toHaveBeenCalledWith(MAINTENANCE_ALARM_AT_KEY, due);
+    expect(storage.setAlarm).not.toHaveBeenCalled();
   });
 });

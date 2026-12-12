@@ -2,6 +2,8 @@
 
 In `cloudflare-logpush`, save the health and timeline queries below. Start with a 15-minute time range after rollout. The queries show observed logs, not an audit record: sampling, dropped frames, or a process exit can leave gaps.
 
+Alarm writes and canceled alarm deliveries are in [`alarm-observability.md`](./alarm-observability.md).
+
 - `session_startup_finished`: time from the triggering message's admission to the Session DO observing a terminal route outcome. This includes queue time and retries within the route attempt. It does not measure model latency, warm turns that use an already-ready route, or messages that expire before a route exists. `startSource` describes how the allocation launched (`image` or `snapshot`), not whether this chat reused it. `preparationMs` starts when the Session DO first records preparation.
 - `snapshot_restore_attempt_finished`: one observation per attempt. `provider_create` measures Vercel create with an environment snapshot; `provider_launch` measures the provider launch call with a workspace or environment snapshot, excluding stop and retry setup. Neither is a provider-internal disk timer. `wrapper_restore` measures Kilo v1 ingest snapshot restoration and includes download/validation, sanitization/import, and diff extraction/application when those phases run. Kilo v2 history replay is not an ingest snapshot restore.
 - `outcome=partial` means some diffs were skipped. `outcome=fallback` means the wrapper tried an empty session because the stored snapshot was missing or empty. `willRetry=true` means the current startup step chose to try again; look for the next attempt to confirm it ran. A failed restore attempt does not mean the startup failed.
@@ -49,4 +51,24 @@ let allocation = 'allocation_REPLACE_ME';
     downloadMs=tolong(r.downloadMs), importMs=tolong(r.importMs), diffsMs=tolong(r.diffsMs)
 | order by eventTime asc
 | take 100
+```
+
+## Commit-read timeouts
+
+A workspace whose `git rev-parse HEAD` exceeds the 30 s local git timeout fails as `workspace_setup_failed`. When the launch opted in (`CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE=1`), the wrapper reports the specific `commit_read_timeout` subtype on `session.failed`, and the Sandbox DO records it on the one accepted route transition.
+
+Count it with the fenced `route_failed` diagnostic at `stage=wrapper_reported`. It carries `sessionId` and `attemptId` and runs once per accepted `(sessionId, attemptId)`, so a retransmitted frame of one attempt counts once, while a new failing retry has a new `attemptId` and counts as a separate attempt. The `Control-plane prepare failed` warning is a structured log (it carries `sessionId`, `step`, `reason` and `subtype`) written before that fence and without `attemptId`; it can repeat for stale or duplicate frames, so it is useful raw evidence but is not the count.
+
+```apl
+['cloudflare-logpush']
+| where ScriptName == 'cloud-agent-next'
+| where tostring(Logs) has_cs 'route_failed'
+| project Logs
+| mv-expand Logs
+| extend r = parse_json(tostring(Logs.Message[0]))
+| where tostring(r.diagnosticEvent) == 'route_failed'
+| where tostring(r.stage) == 'wrapper_reported' and tostring(r.subtype) == 'commit_read_timeout'
+| summarize observed=count() by sessionId=tostring(r.sessionId), attemptId=tostring(r.attemptId)
+| summarize timeouts=count()
+| project timeouts
 ```

@@ -46,7 +46,7 @@ import type {
   OrganizationRole,
 } from '@kilocode/web-shared/lib/organizations/organization-types';
 import { OrganizationPlanSchema } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { client as stripeClient } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { isSeatLineItem } from '@kilocode/web-shared/lib/organizations/stripe-seat-line-items';
 import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
 
@@ -256,6 +256,7 @@ async function handleSubscriptionEventInternal(
     if (existingActive.length > 0) {
       // Local state may lag behind Stripe (e.g., the delete webhook for the old
       // subscription hasn't arrived yet). Check live Stripe state before rejecting.
+      const stripeClient = await getStripeClient();
       try {
         const existingSub = await stripeClient.subscriptions.retrieve(
           existingActive[0].subscription_stripe_id
@@ -355,7 +356,8 @@ async function handleSubscriptionEventInternal(
       const protectedHuman =
         !metadataUser.is_bot &&
         ssoPolicy.status === 'required' &&
-        metadataUserDomain === ssoPolicy.domain;
+        metadataUserDomain !== null &&
+        ssoPolicy.domains.includes(metadataUserDomain);
 
       if (ssoPolicy.status === 'misconfigured' || protectedHuman) {
         sentryError(

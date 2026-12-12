@@ -1,0 +1,22 @@
+# The session-ingest Worker (services/session-ingest/wrangler.jsonc). It reads its runtime secrets
+# over the `STS` SecretsBroker binding in production. NEXTAUTH_SECRET resolves from /shared;
+# SESSION_SHARE_JWT_SECRET resolves from /workloads/session-ingest. Production admits only the
+# `CLOUD_AGENT_NEXT` Worker binding (SESSION_INGEST_CALLER_ACCEPT=binding-only, #13983), so no
+# route reads INTERNAL_API_SECRET there. Local `pnpm dev` reads it from the loopback broker; a
+# rollback that re-admits the shared key must restore this grant first, because the Worker reads
+# the secret from STS only and the retained Secrets Store binding is no runtime fallback.
+workload: session-ingest
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - NEXTAUTH_SECRET
+  - SESSION_SHARE_JWT_SECRET
+# The durable worktree-deletion journal tombstones the sessions it deletes in Session Sync, and a
+# user rename reaches the hosted summary through the same broker. The Cloud Agent control plane
+# remains the only workload that precreates or advances a hosted session. A public hosted share
+# reads the effective title from the same summary index.
+scopes:
+  - session-sync:hosted-lifecycle.write
+  - session-sync:summaries.read

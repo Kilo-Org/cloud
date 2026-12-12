@@ -48,6 +48,12 @@ export const POST = withRestTiming(APPROVE_PATH, async (request: Request) => {
   const requestId = parsed.data.request;
 
   const auth = await getUserFromSessionForCredentialIssuance();
+  // A browser session that could not be checked is neither signed in nor signed out: return to the
+  // approval page, which re-checks the session and shows its styled retry view while the request
+  // stays pending.
+  if (auth.sessionCheckUnavailable) {
+    return NextResponse.redirect(approvalPageUrl(requestId, {}), 303);
+  }
   if (!auth.user) {
     return NextResponse.redirect(approvalPageUrl(requestId, { error: 'sign_in' }), 303);
   }
@@ -58,6 +64,7 @@ export const POST = withRestTiming(APPROVE_PATH, async (request: Request) => {
       userId: auth.user.id,
       email: auth.user.google_user_email,
       authenticatedAt: auth.authenticatedAt,
+      authTimeFromStepUp: auth.authTimeFromStepUp,
       ssoSourceOrganizationId: auth.ssoSourceOrganizationId,
     },
   });

@@ -1,5 +1,6 @@
-import { describe, it, expect, beforeEach, afterAll } from '@jest/globals';
-import { NextResponse } from 'next/server';
+import { describe, it, expect, beforeEach, afterEach, afterAll } from '@jest/globals';
+import { PutObjectCommand } from '@aws-sdk/client-s3';
+import { after, NextResponse } from 'next/server';
 import { captureException } from '@sentry/nextjs';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
@@ -15,10 +16,8 @@ import {
   insertCustomLlmForTest,
 } from '@kilocode/web-shared/tests/helpers/custom-llm.helper';
 import type { OrganizationSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
-import {
-  INVALID_TOKEN_CODE,
-  countAndStoreTranscriptionUsage,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { INVALID_TOKEN_CODE } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { countAndStoreTranscriptionUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
 import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { getStoredByokKeys } from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type { ByokKeyState } from '@kilocode/web-shared/lib/ai-gateway/byok';
@@ -32,8 +31,25 @@ import { isFreeModelRateLimited } from '@kilocode/web-shared/lib/ai-gateway/free
 import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import { DEFAULT_ORGANIZATION_FEATURES } from '@kilocode/web-shared/lib/ai-gateway/gateway-config';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
+import { getCustomPricingConfig } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing-config';
+import { EMPTY_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
 
 import type { MicrodollarUsageStats } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
+import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
+import {
+  archivedUpstreamIdRecord,
+  runAfterCallbacks,
+  upstreamIdArchiveEnv,
+  USAGE_ID_PATTERN,
+} from '@kilocode/web-shared/tests/helpers/upstream-id-archive.helper';
+
+jest.mock('@kilocode/web-shared/lib/r2/create-client', () =>
+  jest
+    .requireActual<{
+      createFakeR2ClientModule: () => FakeR2ClientModule;
+    }>('@kilocode/web-shared/tests/helpers/fake-r2.helper')
+    .createFakeR2ClientModule()
+);
 jest.mock('next/server', () => {
   return {
     ...(jest.requireActual('next/server') as Record<string, unknown>),
@@ -85,14 +101,20 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/ai-gateway/byok'),
   getStoredByokKeys: jest.fn(),
 }));
-jest.mock('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers', () => {
-  const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers');
+jest.mock('@kilocode/web-shared/lib/ai-gateway/usage-accounting', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/usage-accounting');
   return {
     ...actual,
     countAndStoreTranscriptionUsage: jest.fn(),
   };
 });
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
+  getCustomPricingConfig: jest.fn(),
+}));
 
+const { fakeR2 } = jest.requireMock<FakeR2ClientModule>(
+  '@kilocode/web-shared/lib/r2/create-client'
+);
 const mockedCaptureException = jest.mocked(captureException);
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 const mockedGetBalanceAndOrgSettings = jest.mocked(getBalanceAndOrgSettings);
@@ -132,12 +154,13 @@ function makeMultipartRequest(
   });
 }
 
-function setUserAuth() {
+function setUserAuth(byokKiloCreditsFallback = false) {
   mockedGetUserFromAuth.mockResolvedValue({
     user: {
       id: 'user-123',
       google_user_email: 'test@example.com',
       microdollars_used: 0,
+      byok_kilo_credits_fallback: byokKiloCreditsFallback,
     } as User,
     authFailedResponse: null,
     organizationId: undefined,
@@ -155,6 +178,7 @@ function setOrganizationMemberAuth(eligibleProviderRoutes: ReadonlySet<string>) 
       id: 'user-123',
       google_user_email: 'test@example.com',
       microdollars_used: 0,
+      byok_kilo_credits_fallback: false,
     } as User,
     authFailedResponse: null,
     organizationId: 'org-123',
@@ -174,7 +198,10 @@ function setOrganizationMemberAuth(eligibleProviderRoutes: ReadonlySet<string>) 
 function storeKeys(...keys: Pick<ByokKeyState, 'providerId' | 'isEnabled'>[]) {
   mockedGetStoredByokKeys.mockResolvedValue({
     keys: keys.map(key => ({ ...key, serveCatalogModels: false })),
-    decrypt: async providerId => ({ providerId, decryptedAPIKey: `sk-${providerId}` }),
+    decrypt: async providerId => ({
+      kind: 'decrypted',
+      credential: { providerId, decryptedAPIKey: `sk-${providerId}` },
+    }),
   });
 }
 
@@ -191,27 +218,31 @@ function enableGatewaySettings() {
     .mockResolvedValue({ ...DEFAULT_ORGANIZATION_FEATURES, gateway_settings: ['org-123'] });
 }
 
-async function transcribe() {
+async function transcribe(headers: Record<string, string> = {}) {
   const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
   return await handleAudioTranscriptionsRequest(
-    makeRequest({
-      model: 'openai/gpt-4o-mini-transcribe',
-      input_audio: { data: 'UklGRiQA', format: 'wav' },
-    }) as never
+    makeRequest(
+      {
+        model: 'openai/gpt-4o-mini-transcribe',
+        input_audio: { data: 'UklGRiQA', format: 'wav' },
+      },
+      headers
+    ) as never
   );
 }
 
 describe('POST /api/gateway/v1/audio/transcriptions', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    jest.mocked(getCustomPricingConfig).mockResolvedValue(EMPTY_CUSTOM_PRICING_CONFIG);
     globalThis.fetch = mockedFetch;
-    mockedIsFreeModel.mockReturnValue(false);
+    mockedIsFreeModel.mockResolvedValue(false);
     mockedIsAutoTopUpInFlight.mockResolvedValue(false);
     jest.mocked(getRuntimeOrganizationFeatures).mockResolvedValue(DEFAULT_ORGANIZATION_FEATURES);
     storeKeys();
     jest.mocked(countAndStoreTranscriptionUsage).mockReturnValue({
-      // Metrics are mocked, so the parsed stats never need to settle.
-      statsPromise: new Promise<MicrodollarUsageStats>(() => {}),
+      // Metrics are mocked, so the parsed stats are only what the archive reads.
+      statsPromise: Promise.resolve({ messageId: null } as MicrodollarUsageStats),
       usagePromise: Promise.resolve(null),
     });
   });
@@ -221,7 +252,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
   });
 
   it('rate limits the account before reading the body or authenticating', async () => {
-    jest.mocked(gatewayRateLimitKey).mockReturnValue('account-key');
+    jest.mocked(gatewayRateLimitKey).mockResolvedValue('account-key');
     jest.mocked(isGatewayAccountRateLimited).mockResolvedValue(true);
     const request = makeRequest({
       model: 'openai/whisper-1',
@@ -246,7 +277,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
   it('limits signed-in callers of a free model per account before proxying', async () => {
     setUserAuth();
-    mockedIsFreeModel.mockReturnValue(true);
+    mockedIsFreeModel.mockResolvedValue(true);
     jest.mocked(isFreeModelRateLimited).mockResolvedValue(true);
 
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
@@ -308,7 +339,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       }) as never
     );
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(404);
     await expect(response.json()).resolves.toMatchObject({
       error:
         'This request would be routed through OpenRouter, which your organization has disabled.',
@@ -328,7 +359,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
     const response = await transcribe();
 
-    expect(response.status).toBe(403);
+    expect(response.status).toBe(404);
     await expect(response.json()).resolves.toMatchObject({
       error: expect.stringContaining('region'),
       error_type: ProxyErrorType.provider_not_allowed,
@@ -409,20 +440,23 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       expect(mockedFetch).toHaveBeenCalledTimes(1);
     });
 
-    it('still blocks a zero balance when the key is disabled', async () => {
-      setUserAuth();
-      mockedGetBalanceAndOrgSettings.mockResolvedValue({
-        balance: 0,
-        settings: undefined,
-        plan: undefined,
-      });
-      storeKeys({ providerId: 'openrouter', isEnabled: false });
+    it.each([false, true])(
+      'still blocks a zero balance when the key is disabled (falling back %s)',
+      async fallback => {
+        setUserAuth(fallback);
+        mockedGetBalanceAndOrgSettings.mockResolvedValue({
+          balance: 0,
+          settings: undefined,
+          plan: undefined,
+        });
+        storeKeys({ providerId: 'openrouter', isEnabled: false });
 
-      const response = await transcribe();
+        const response = await transcribe();
 
-      expect(response.status).toBe(402);
-      expect(mockedFetch).not.toHaveBeenCalled();
-    });
+        expect(response.status).toBe(402);
+        expect(mockedFetch).not.toHaveBeenCalled();
+      }
+    );
 
     it('is exempt when the organization disabled OpenRouter', async () => {
       setOrganizationMemberAuth(new Set(['openai']));
@@ -462,25 +496,110 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       });
     });
 
-    it('does not exempt Kilo’s route when the key is disabled', async () => {
-      setOrganizationMemberAuth(new Set(['openai']));
-      mockedGetBalanceAndOrgSettings.mockResolvedValue({
-        balance: 1000,
-        settings: { disable_openrouter: true } satisfies OrganizationSettings,
-        plan: 'enterprise',
+    it.each([false, true])(
+      'does not exempt Kilo’s route when the key is disabled (falling back %s)',
+      async fallback => {
+        setOrganizationMemberAuth(new Set(['openai']));
+        mockedGetBalanceAndOrgSettings.mockResolvedValue({
+          balance: 1000,
+          settings: {
+            disable_openrouter: true,
+            byok_kilo_credits_fallback: fallback,
+          } satisfies OrganizationSettings,
+          plan: 'enterprise',
+        });
+        enableGatewaySettings();
+        storeKeys({ providerId: 'openrouter', isEnabled: false });
+
+        const response = await transcribe();
+
+        expect(response.status).toBe(404);
+        expect(mockedFetch).not.toHaveBeenCalled();
+      }
+    );
+
+    describe('when the key cannot serve', () => {
+      it.each([false, true])(
+        'transcribes a personal request on Kilo’s account when the key is disabled (falling back %s)',
+        async fallback => {
+          setUserAuth(fallback);
+          storeKeys({ providerId: 'openrouter', isEnabled: false });
+          mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
+
+          const response = await transcribe();
+
+          expect(response.status).toBe(200);
+          const headers = mockedFetch.mock.calls[0]?.[1]?.headers as Headers;
+          expect(headers.get('Authorization')).not.toBe('Bearer sk-openrouter');
+          expect(jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[1]).toMatchObject({
+            user_byok: false,
+          });
+        }
+      );
+
+      it.each([
+        ['unset', {}],
+        ['off', { byok_kilo_credits_fallback: false }],
+        ['on', { byok_kilo_credits_fallback: true }],
+      ] satisfies [string, OrganizationSettings][])(
+        'transcribes an organization request on Kilo’s account when the key is disabled and the setting is %s',
+        async (_label, settings) => {
+          setOrganizationMemberAuth(new Set(['openai']));
+          mockedGetBalanceAndOrgSettings.mockResolvedValue({
+            balance: 1000,
+            settings,
+            plan: 'enterprise',
+          });
+          storeKeys({ providerId: 'openrouter', isEnabled: false });
+          mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
+
+          expect((await transcribe()).status).toBe(200);
+          expect(jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[1]).toMatchObject({
+            user_byok: false,
+          });
+        }
+      );
+
+      it('names the setting when the key cannot be decrypted and falling back is off', async () => {
+        setUserAuth(false);
+        mockedGetStoredByokKeys.mockResolvedValue({
+          keys: [{ providerId: 'openrouter', isEnabled: true, serveCatalogModels: false }],
+          decrypt: async () => ({ kind: 'unreadable' }),
+        });
+
+        const response = await transcribe();
+
+        expect(response.status).toBe(503);
+        expect((await response.json()).message).toContain('Falling back to Kilo credits is off');
+        expect(mockedFetch).not.toHaveBeenCalled();
       });
-      enableGatewaySettings();
-      storeKeys({ providerId: 'openrouter', isEnabled: false });
 
-      const response = await transcribe();
+      it('transcribes on Kilo’s account when the key cannot be decrypted and falling back is on', async () => {
+        setUserAuth(true);
+        mockedGetStoredByokKeys.mockResolvedValue({
+          keys: [{ providerId: 'openrouter', isEnabled: true, serveCatalogModels: false }],
+          decrypt: async () => ({ kind: 'unreadable' }),
+        });
+        mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
 
-      expect(response.status).toBe(403);
-      expect(mockedFetch).not.toHaveBeenCalled();
+        expect((await transcribe()).status).toBe(200);
+        expect(jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[1]).toMatchObject({
+          user_byok: false,
+        });
+      });
+
+      it('is unaffected without an OpenRouter key', async () => {
+        setUserAuth(false);
+        storeKeys({ providerId: 'openai', isEnabled: false });
+        mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
+
+        expect((await transcribe()).status).toBe(200);
+      });
     });
 
     it('is not used for a free model', async () => {
       setUserAuth();
-      mockedIsFreeModel.mockReturnValue(true);
+      mockedIsFreeModel.mockResolvedValue(true);
       storeKeys({ providerId: 'openrouter', isEnabled: true });
       mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
 
@@ -537,6 +656,21 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     } finally {
       await deleteCustomLlmForTest('acme/transcribe-custom-model');
     }
+  });
+
+  it('fails with a retryable 503 instead of using Kilo’s account when the OpenRouter key cannot be decrypted', async () => {
+    setUserAuth();
+    mockedGetStoredByokKeys.mockResolvedValue({
+      keys: [{ providerId: 'openrouter', isEnabled: true, serveCatalogModels: false }],
+      decrypt: async () => ({ kind: 'unreadable' }),
+    });
+
+    const response = await transcribe();
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('30');
+    expect(await response.json()).toMatchObject({ error_type: 'temporarily_unavailable' });
+    expect(mockedFetch).not.toHaveBeenCalled();
   });
 
   it('proxies transcription requests to OpenRouter', async () => {
@@ -623,7 +757,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
 
   it('reports no cost for a free model', async () => {
     setUserAuth();
-    mockedIsFreeModel.mockReturnValue(true);
+    mockedIsFreeModel.mockResolvedValue(true);
     mockedFetch.mockResolvedValue(
       makeUpstreamResponse({
         text: 'hello world',
@@ -643,6 +777,189 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
     await expect(response.json()).resolves.toMatchObject({
       model: 'vendor/free-transcribe:free',
       usage: { cost: 0 },
+    });
+  });
+
+  describe('response id', () => {
+    const upstreamBody = {
+      id: 'gen-transcription-upstream',
+      text: 'hello world',
+      model: 'openai/gpt-4o-mini-transcribe-20250101',
+      usage: { cost: 0.00002, input_tokens: 10, output_tokens: 4 },
+    };
+
+    beforeEach(() => {
+      setUserAuth();
+      jest.replaceProperty(process, 'env', { ...process.env, ...upstreamIdArchiveEnv() });
+      fakeR2.objects.clear();
+      jest.spyOn(fakeR2, 'send');
+    });
+
+    afterEach(() => {
+      jest.restoreAllMocks();
+    });
+
+    /** The usage id the accounting records: its context is the one request's only usage context. */
+    function accountedUsageId() {
+      expect(countAndStoreTranscriptionUsage).toHaveBeenCalledTimes(1);
+      return jest.mocked(countAndStoreTranscriptionUsage).mock.calls[0]?.[1].usageId;
+    }
+
+    async function transcribeWith(upstream: Response, headers: Record<string, string> = {}) {
+      mockedFetch.mockResolvedValue(upstream);
+      const response = await transcribe(headers);
+      const text = await response.text();
+      await runAfterCallbacks(jest.mocked(after).mock.calls);
+      return { response, text };
+    }
+
+    it('archives the x-vercel-id of the request next to the upstream id', async () => {
+      await transcribeWith(makeUpstreamResponse(upstreamBody), {
+        'x-vercel-id': 'fra1::sfo1::transcription-request-id',
+      });
+
+      expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')?.kilo).toEqual({
+        upstream_id: upstreamBody.id,
+        vercel_request_id: 'fra1::sfo1::transcription-request-id',
+      });
+    });
+
+    it('answers with the usage id the accounting records and archives the upstream id', async () => {
+      const { text } = await transcribeWith(makeUpstreamResponse(upstreamBody));
+
+      const usageId = accountedUsageId();
+      expect(usageId).toMatch(USAGE_ID_PATTERN);
+      expect(JSON.parse(text)).toMatchObject({ id: usageId, text: 'hello world' });
+      expect(fakeR2.send).toHaveBeenCalledTimes(1);
+      expect(fakeR2.send).toHaveBeenCalledWith(expect.any(PutObjectCommand));
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toEqual({
+        schema_version: 1,
+        usage_id: usageId,
+        created_at: expect.any(String),
+        kilo: { upstream_id: upstreamBody.id },
+      });
+    });
+
+    it('answers normally when the archive upload fails', async () => {
+      jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('R2 is down'));
+
+      const { response, text } = await transcribeWith(makeUpstreamResponse(upstreamBody));
+
+      expect(response.status).toBe(200);
+      expect(JSON.parse(text).id).toBe(accountedUsageId());
+      expect(fakeR2.send).toHaveBeenCalledTimes(1);
+      expect(fakeR2.objects.size).toBe(0);
+    });
+
+    it('archives the header id of a body that has none, without adding or forwarding an id', async () => {
+      const { id: _id, ...bodyWithoutId } = upstreamBody;
+      const upstream = makeUpstreamResponse(bodyWithoutId);
+      upstream.headers.set('x-generation-id', 'gen-from-header');
+
+      const { response, text } = await transcribeWith(upstream);
+
+      expect(JSON.parse(text)).not.toHaveProperty('id');
+      expect(response.headers.has('x-generation-id')).toBe(false);
+      expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
+        kilo: { upstream_id: 'gen-from-header' },
+      });
+    });
+
+    it('archives the id accounting read for a body that is not JSON', async () => {
+      jest.mocked(countAndStoreTranscriptionUsage).mockReturnValue({
+        statsPromise: Promise.resolve({
+          messageId: 'gen-from-accounting',
+        } as MicrodollarUsageStats),
+        usagePromise: Promise.resolve(null),
+      });
+      const upstream = new Response('<html>not json</html>', {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+
+      const { text } = await transcribeWith(upstream);
+
+      expect(text).toBe('<html>not json</html>');
+      expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
+        kilo: { upstream_id: 'gen-from-accounting' },
+      });
+    });
+
+    it('keeps the id the rewrite captured over the one accounting read', async () => {
+      jest.mocked(countAndStoreTranscriptionUsage).mockReturnValue({
+        statsPromise: Promise.resolve({
+          messageId: 'gen-from-accounting',
+        } as MicrodollarUsageStats),
+        usagePromise: Promise.resolve(null),
+      });
+
+      await transcribeWith(makeUpstreamResponse(upstreamBody));
+
+      expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
+        kilo: { upstream_id: upstreamBody.id },
+      });
+    });
+
+    it('prefers the body id over the header id', async () => {
+      const upstream = makeUpstreamResponse(upstreamBody);
+      upstream.headers.set('x-generation-id', 'gen-from-header');
+
+      await transcribeWith(upstream);
+
+      expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
+        kilo: { upstream_id: upstreamBody.id },
+      });
+    });
+
+    it('passes a plain-text body through and archives its header id', async () => {
+      const upstream = new Response('hello world', {
+        status: 200,
+        headers: { 'content-type': 'text/plain', 'x-generation-id': 'gen-plain-text' },
+      });
+
+      const { response, text } = await transcribeWith(upstream);
+
+      expect(response.status).toBe(200);
+      expect(text).toBe('hello world');
+      expect(archivedUpstreamIdRecord(fakeR2, accountedUsageId() ?? '')).toMatchObject({
+        kilo: { upstream_id: 'gen-plain-text' },
+      });
+    });
+
+    it('gives a body without an id none and archives nothing without a header id', async () => {
+      const { id: _id, ...bodyWithoutId } = upstreamBody;
+
+      const { text } = await transcribeWith(makeUpstreamResponse(bodyWithoutId));
+
+      expect(JSON.parse(text)).not.toHaveProperty('id');
+      expect(fakeR2.send).not.toHaveBeenCalled();
+    });
+
+    it('answers an upstream error with the usage id and archives its id', async () => {
+      const { response, text } = await transcribeWith(
+        makeUpstreamResponse({ id: 'gen-failed', error: { message: 'bad audio' } }, 422)
+      );
+
+      const usageId = accountedUsageId();
+      expect(response.status).toBe(422);
+      expect(usageId).toMatch(USAGE_ID_PATTERN);
+      expect(JSON.parse(text)).toEqual({ id: usageId, error: { message: 'bad audio' } });
+      expect(archivedUpstreamIdRecord(fakeR2, usageId ?? '')).toMatchObject({
+        kilo: { upstream_id: 'gen-failed' },
+      });
+    });
+
+    it('passes a non-JSON upstream error through unchanged', async () => {
+      const { response, text } = await transcribeWith(
+        new Response('upstream exploded', {
+          status: 502,
+          headers: { 'content-type': 'text/plain', 'x-generation-id': 'gen-failed' },
+        })
+      );
+
+      expect(response.status).toBe(502);
+      expect(text).toBe('upstream exploded');
+      expect(fakeR2.send).not.toHaveBeenCalled();
     });
   });
 
@@ -1018,7 +1335,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       settings: undefined,
       plan: undefined,
     });
-    mockedIsFreeModel.mockReturnValue(true);
+    mockedIsFreeModel.mockResolvedValue(true);
     mockedFetch.mockResolvedValue(makeUpstreamResponse({ text: 'hello world' }));
 
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
@@ -1041,7 +1358,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       settings: undefined,
       plan: undefined,
     });
-    mockedIsFreeModel.mockReturnValue(false);
+    mockedIsFreeModel.mockResolvedValue(false);
 
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');
     const response = await handleAudioTranscriptionsRequest(
@@ -1062,7 +1379,7 @@ describe('POST /api/gateway/v1/audio/transcriptions', () => {
       settings: undefined,
       plan: undefined,
     });
-    mockedIsFreeModel.mockReturnValue(false);
+    mockedIsFreeModel.mockResolvedValue(false);
     mockedIsAutoTopUpInFlight.mockResolvedValue(true);
 
     const { handleAudioTranscriptionsRequest } = await import('./audio-transcriptions');

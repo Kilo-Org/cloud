@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -57,13 +58,16 @@ export const computeBillingRouter = createTRPCRouter({
         .limit(1);
       return { enabled: true, hourlyUsd: rate ? Number(rate.rate) * 36 : null };
     }),
-  rates: baseProcedure.query(() => readComputeRates(db)),
+  rates: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
+    .query(() => readComputeRates(db)),
   personalBillingMode: baseProcedure
     .input(z.object({ instance: z.enum(CLOUDFLARE_CONTAINERS_INSTANCES) }))
     .query(async ({ ctx, input }) => ({
       billingMode: await readPersonalContainersBillingMode(ctx.user.id, input.instance),
     })),
   sessionCharges: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.billingRead })
     .input(
       z.object({
         cloudAgentSessionId: z.string().pipe(cloudAgentSessionIdSchema),

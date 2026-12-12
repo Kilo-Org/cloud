@@ -1,0 +1,44 @@
+import { createPublicKey, generateKeyPairSync } from 'node:crypto';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { V1Failure } from './errors.js';
+
+const readSecret = vi.fn();
+vi.mock('../secrets.js', () => ({
+  readCloudAgentNextSecret: (...args: unknown[]) => readSecret(...args),
+}));
+
+const { agentPublicKeyForWrite } = await import('./config-support.js');
+
+const env = {} as never;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe('agentPublicKeyForWrite', () => {
+  it('derives the base64 SPKI public key from the worker private key', async () => {
+    const { privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+      privateKeyEncoding: { type: 'pkcs8', format: 'pem' },
+    });
+    readSecret.mockResolvedValue(privateKey);
+    const key = await agentPublicKeyForWrite(env, undefined, true);
+    expect(() => createPublicKey(Buffer.from(key, 'base64'))).not.toThrow();
+  });
+
+  it('answers the retryable 503 when a value must be sealed and the key is unavailable', async () => {
+    readSecret.mockRejectedValue(new Error('bundle unavailable'));
+    const error = await agentPublicKeyForWrite(env, undefined, true).catch(
+      (caught: unknown) => caught
+    );
+    expect(error).toBeInstanceOf(V1Failure);
+    expect((error as V1Failure).status).toBe(503);
+    expect((error as V1Failure).code).toBe('encryption_unavailable');
+  });
+
+  it('keeps a write with no secret working while the key is unavailable', async () => {
+    readSecret.mockRejectedValue(new Error('bundle unavailable'));
+    await expect(agentPublicKeyForWrite(env, undefined, false)).resolves.toBe('');
+  });
+});

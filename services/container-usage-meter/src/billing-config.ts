@@ -1,3 +1,9 @@
+import {
+  workerSecretsFor,
+  type BundleBinding,
+  type SecretsExecutionContext,
+} from '@kilocode/secrets-client';
+
 export const MINIMUM_REMAINING_MICRODOLLARS = 5_000_000;
 const DEFAULT_WARN_REMAINING_MICRODOLLARS = 10_000_000;
 const CLOUD_AGENT_SERVICE_PREFIX = 'cloud-agent-next-';
@@ -27,10 +33,26 @@ type BillingEnvironment = {
   CONTAINER_BILLING_SERVICES?: string;
   CONTAINER_BILLING_USER_IDS?: string;
   CONTAINER_BILLING_ORG_IDS?: string;
-  CONTAINER_BILLING_CLOUD_AGENT_USER_IDS?: string;
   CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS?: string;
   CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS?: string;
 };
+
+export type BillingConfigEnv = BillingEnvironment & {
+  STS?: BundleBinding;
+  WORKER_ENV?: string;
+  CONTAINER_BILLING_CLOUD_AGENT_USER_IDS?: string;
+};
+
+export async function loadBillingConfig(
+  env: BillingConfigEnv,
+  ctx: SecretsExecutionContext
+): Promise<BillingConfig> {
+  const allowlist =
+    env.WORKER_ENV === 'development'
+      ? env.CONTAINER_BILLING_CLOUD_AGENT_USER_IDS
+      : await workerSecretsFor(env.STS).get('CONTAINER_BILLING_CLOUD_AGENT_USER_IDS', ctx);
+  return billingConfigFromEnv(env, allowlist);
+}
 
 function parseRequiredAllowlist(value: string | undefined): ReadonlySet<string> | null {
   if (!value) return null;
@@ -49,11 +71,14 @@ function parsePayerAllowlist(value: string | undefined): ReadonlySet<string> | n
  * Invalid configuration deliberately leaves all usage in shadow mode. Payer
  * lists are independent, so a personal canary does not enable organization billing.
  */
-export function billingConfigFromEnv(env: BillingEnvironment): BillingConfig {
+export function billingConfigFromEnv(
+  env: BillingEnvironment,
+  cloudAgentUserAllowlist?: string
+): BillingConfig {
   const services = parseRequiredAllowlist(env.CONTAINER_BILLING_SERVICES);
   const userIds = parsePayerAllowlist(env.CONTAINER_BILLING_USER_IDS);
   const orgIds = parsePayerAllowlist(env.CONTAINER_BILLING_ORG_IDS);
-  const cloudAgentUserIds = parsePayerAllowlist(env.CONTAINER_BILLING_CLOUD_AGENT_USER_IDS);
+  const cloudAgentUserIds = parsePayerAllowlist(cloudAgentUserAllowlist);
   const cloudAgentOrgIds = parsePayerAllowlist(env.CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS);
   const warnRemainingMicrodollars = Number(env.CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS);
   const validThreshold =

@@ -1,12 +1,14 @@
 import { beforeAll, beforeEach, describe, expect, it } from '@jest/globals';
 import { platform_integrations, type Organization, type User } from '@kilocode/db/schema';
-import { eq } from 'drizzle-orm';
+import { and, eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   addUserToOrganization,
   createOrganization,
 } from '@kilocode/web-shared/lib/organizations/organizations';
 import { createCallerForUser } from '@/routers/test-utils';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { rootRouter } from '@/routers/root-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { GITLAB_PROJECT_NOT_IN_CACHE_MESSAGE } from '@/lib/integrations/platforms/gitlab/project-scope';
 
@@ -17,6 +19,12 @@ const mockFetchGitLabCredential = jest.fn();
 jest.mock('@/lib/integrations/platforms/gitlab/credential-broker-client', () => ({
   ...jest.requireActual('@/lib/integrations/platforms/gitlab/credential-broker-client'),
   fetchGitLabCredential: (...a: unknown[]) => mockFetchGitLabCredential(...a),
+}));
+
+const mockConnectWithPAT = jest.fn();
+jest.mock('@/lib/integrations/gitlab-service', () => ({
+  ...jest.requireActual('@/lib/integrations/gitlab-service'),
+  connectWithPAT: (...a: unknown[]) => mockConnectWithPAT(...a),
 }));
 
 const mockFetchGitLabBranches = jest.fn();
@@ -203,5 +211,223 @@ describe('gitlabRouter.listBranches', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND', message: 'GitLab integration not found' });
     expect(mockFetchGitLabCredential).not.toHaveBeenCalled();
     expect(mockFetchGitLabBranches).not.toHaveBeenCalled();
+  });
+});
+
+// A legacy API token or UTS bearer signs the organization it may act in. A subject
+// who is a billing member of two organizations must not store a credential in the
+// organization its credential does not sign.
+describe('gitlabRouter.connectWithPAT credential-organization binding', () => {
+  let organizationA: Organization;
+  let organizationB: Organization;
+  let billingManager: User;
+
+  beforeAll(async () => {
+    const owner = await insertTestUser();
+    billingManager = await insertTestUser();
+    organizationA = await createOrganization(`GitLab PAT A ${crypto.randomUUID()}`, owner.id);
+    organizationB = await createOrganization(`GitLab PAT B ${crypto.randomUUID()}`, owner.id);
+    // Billing membership of both organizations: the membership check alone admits either.
+    await addUserToOrganization(organizationA.id, billingManager.id, 'billing_manager');
+    await addUserToOrganization(organizationB.id, billingManager.id, 'billing_manager');
+  });
+
+  beforeEach(() => {
+    mockConnectWithPAT.mockReset();
+    mockConnectWithPAT.mockResolvedValue({
+      success: true,
+      integration: {
+        id: crypto.randomUUID(),
+        accountLogin: 'gl-account',
+        accountId: '42',
+        instanceUrl: 'https://gitlab.com',
+      },
+    });
+  });
+
+  /** A bearer whose own credential signs `signedOrganizationId`. */
+  function signedCaller(user: User, signedOrganizationId: string) {
+    return createCallerFactory(rootRouter)({
+      user,
+      authViaToken: true,
+      credential: 'human_bearer',
+      signedOrganizationId,
+    });
+  }
+
+  it('refuses a second organization the credential does not sign', async () => {
+    const caller = signedCaller(billingManager, organizationA.id);
+
+    await expect(
+      caller.gitlab.connectWithPAT({
+        token: 'glpat-secret',
+        organizationId: organizationB.id,
+      })
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    expect(mockConnectWithPAT).not.toHaveBeenCalled();
+  });
+
+  it('decides the credential binding before the membership read', async () => {
+    // A subject with no membership at all still fails on the credential binding, so the
+    // guard cannot be an after-the-fact check on a membership that already admitted it.
+    const outsider = await insertTestUser();
+    const caller = signedCaller(outsider, organizationA.id);
+
+    await expect(
+      caller.gitlab.connectWithPAT({
+        token: 'glpat-secret',
+        organizationId: organizationB.id,
+      })
+    ).rejects.toThrow('Organization does not match the credential');
+    expect(mockConnectWithPAT).not.toHaveBeenCalled();
+  });
+
+  it('stores a credential in the organization the credential signs', async () => {
+    const caller = signedCaller(billingManager, organizationA.id);
+
+    await expect(
+      caller.gitlab.connectWithPAT({
+        token: 'glpat-secret',
+        organizationId: organizationA.id,
+      })
+    ).resolves.toMatchObject({ success: true });
+    expect(mockConnectWithPAT).toHaveBeenCalledWith(
+      { type: 'org', id: organizationA.id },
+      'glpat-secret',
+      'https://gitlab.com',
+      billingManager.id
+    );
+  });
+
+  it('refuses a personal connect when the credential signs an organization', async () => {
+    const caller = signedCaller(billingManager, organizationA.id);
+
+    // The omitted target is the personal namespace, which the signed credential never covers.
+    await expect(caller.gitlab.connectWithPAT({ token: 'glpat-secret' })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    expect(mockConnectWithPAT).not.toHaveBeenCalled();
+  });
+
+  it('leaves a personal connect unchanged', async () => {
+    const caller = await createCallerForUser(billingManager.id);
+
+    await expect(caller.gitlab.connectWithPAT({ token: 'glpat-secret' })).resolves.toMatchObject({
+      success: true,
+    });
+    expect(mockConnectWithPAT).toHaveBeenCalledWith(
+      { type: 'user', id: billingManager.id },
+      'glpat-secret',
+      'https://gitlab.com',
+      billingManager.id
+    );
+  });
+});
+
+// `regenerateWebhookSecret` constructs the caller's personal owner directly instead of going
+// through resolveOwner, so it carries its own tenant guard. A credential signed for an
+// organization must not rotate the personal integration while an organization integration is
+// also present.
+describe('gitlabRouter.regenerateWebhookSecret credential-organization binding', () => {
+  let organizationA: Organization;
+  let signedUser: User;
+
+  beforeAll(async () => {
+    const owner = await insertTestUser();
+    signedUser = await insertTestUser();
+    organizationA = await createOrganization(`GitLab webhook ${crypto.randomUUID()}`, owner.id);
+    await addUserToOrganization(organizationA.id, signedUser.id, 'billing_manager');
+    await db.insert(platform_integrations).values([
+      {
+        owned_by_user_id: signedUser.id,
+        owned_by_organization_id: null,
+        platform: 'gitlab',
+        integration_type: 'pat',
+        integration_status: 'active',
+        repository_access: 'all',
+        metadata: { gitlab_instance_url: 'https://gitlab.com', auth_type: 'pat' },
+      },
+      {
+        owned_by_user_id: null,
+        owned_by_organization_id: organizationA.id,
+        platform: 'gitlab',
+        integration_type: 'pat',
+        integration_status: 'active',
+        repository_access: 'all',
+        metadata: { gitlab_instance_url: 'https://gitlab.com', auth_type: 'pat' },
+      },
+    ]);
+  });
+
+  afterAll(async () => {
+    await db
+      .delete(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.platform, 'gitlab'),
+          eq(platform_integrations.owned_by_user_id, signedUser.id)
+        )
+      );
+    await db
+      .delete(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.platform, 'gitlab'),
+          eq(platform_integrations.owned_by_organization_id, organizationA.id)
+        )
+      );
+  });
+
+  function personalIntegration() {
+    return db
+      .select()
+      .from(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.platform, 'gitlab'),
+          eq(platform_integrations.owned_by_user_id, signedUser.id)
+        )
+      );
+  }
+
+  it('refuses the personal rotation for a signed credential and leaves the secret untouched', async () => {
+    const caller = createCallerFactory(rootRouter)({
+      user: signedUser,
+      authViaToken: true,
+      credential: 'human_bearer',
+      signedOrganizationId: organizationA.id,
+    });
+
+    await expect(caller.gitlab.regenerateWebhookSecret()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    const [personal] = await personalIntegration();
+    expect(personal?.metadata).not.toHaveProperty('webhook_secret');
+  });
+
+  it('rotates the personal secret for an unbound credential', async () => {
+    const caller = await createCallerForUser(signedUser.id);
+
+    const result = await caller.gitlab.regenerateWebhookSecret();
+
+    expect(result.webhookSecret).toMatch(/^[0-9a-f]{64}$/);
+    const [personal] = await personalIntegration();
+    expect(personal?.metadata).toMatchObject({ webhook_secret: result.webhookSecret });
+    const [organization] = await db
+      .select()
+      .from(platform_integrations)
+      .where(
+        and(
+          eq(platform_integrations.platform, 'gitlab'),
+          eq(platform_integrations.owned_by_organization_id, organizationA.id)
+        )
+      );
+    expect(organization?.metadata).not.toHaveProperty('webhook_secret');
   });
 });

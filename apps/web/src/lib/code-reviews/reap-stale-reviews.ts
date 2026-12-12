@@ -13,13 +13,14 @@ import { CodeReviewPlatformSchema } from '@/lib/code-reviews/core/schemas';
 import { NON_TERMINAL_CODE_REVIEW_STATUSES } from '@/lib/code-reviews/dispatch/dispatch-constants';
 import { shouldPublishCodeReviewToProvider } from '@/lib/code-reviews/manual-config';
 import {
-  getGitLabInstanceUrl,
+  ensureGitLabReviewInstance,
   resolveGitLabAccessToken,
 } from '@/lib/code-reviews/platform/gitlab-access';
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
 import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
+import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 /**
@@ -40,6 +41,25 @@ export const REAP_STALE_REVIEW_HOURS = 48;
  * as an incident.
  */
 export const REAP_DEFAULT_BATCH_SIZE = 25;
+
+/**
+ * Time after which the run stops claiming new rows.
+ *
+ * The cron route that calls the reaper has a 300 s `maxDuration`. A row is
+ * terminal in the database before its provider cleanup, so a run cut off by
+ * that limit would leave the row's check open until a later run. This budget
+ * leaves room for every claimed row's cleanup to finish. Rows that are not
+ * claimed stay selectable for the next cron run.
+ */
+const REAP_CLAIM_BUDGET_MS = 180_000;
+
+/**
+ * Worst provider work one claimed row can add: a merge request read, a second
+ * read only when its pipelines are needed, and the status post, each bounded by
+ * the 30 s GitLab request timeout. A row is claimed only while the rest of the
+ * budget can cover this.
+ */
+const REAP_ROW_PROVIDER_WORST_CASE_MS = 90_000;
 
 const REAP_TERMINAL_REASON = 'abandoned';
 const REAP_ERROR_MESSAGE = 'Stopped by Kilo after the review never reached a terminal state';
@@ -218,14 +238,28 @@ async function closeProviderGate(review: CloudAgentCodeReview): Promise<boolean>
     return true;
   }
 
-  const accessToken = await resolveGitLabAccessToken(integration, review.platform_project_id);
+  const instanceUrl = await ensureGitLabReviewInstance(integration, review);
+  if (!instanceUrl) return false;
+  const accessToken = await resolveGitLabAccessToken(
+    integration,
+    review.platform_project_id,
+    instanceUrl
+  );
+  const ref = await resolveGitLabCommitStatusRef({
+    accessToken,
+    projectId: review.platform_project_id ?? review.repo_full_name,
+    mergeRequestIid: review.pr_number,
+    sha: review.head_sha,
+    instanceUrl,
+    fallbackRef: review.head_ref,
+  });
   await setCommitStatus(
     accessToken,
     review.platform_project_id ?? review.repo_full_name,
     review.head_sha,
     'canceled',
-    { targetUrl: detailsUrl, description: REAP_CHECK_SUMMARY },
-    getGitLabInstanceUrl(integration)
+    { targetUrl: detailsUrl, description: REAP_CHECK_SUMMARY, ref },
+    instanceUrl
   );
   return true;
 }
@@ -243,6 +277,7 @@ async function closeProviderGate(review: CloudAgentCodeReview): Promise<boolean>
 export async function reapStaleCodeReviews(
   batchSize: number = REAP_DEFAULT_BATCH_SIZE
 ): Promise<ReapStaleReviewsSummary> {
+  const startedAt = Date.now();
   const stale = await selectStaleReviews(batchSize);
   const summary: ReapStaleReviewsSummary = {
     selected: stale.length,
@@ -253,6 +288,10 @@ export async function reapStaleCodeReviews(
   };
 
   for (const review of stale) {
+    // Stop before claiming when this row's cleanup might not fit the budget.
+    // An unclaimed row stays selectable, so the next run picks it up.
+    if (Date.now() - startedAt + REAP_ROW_PROVIDER_WORST_CASE_MS > REAP_CLAIM_BUDGET_MS) break;
+
     // Claim first. Everything after this is best-effort cleanup, and a provider
     // call that fails must not leave the row selectable forever. The ledger
     // settle runs inside the claim transaction (see `terminalizeReview`).

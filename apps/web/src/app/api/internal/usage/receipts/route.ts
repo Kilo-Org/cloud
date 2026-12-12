@@ -1,4 +1,5 @@
 import { handleBenchmarkUsageReceipts } from '@kilocode/web-shared/lib/ai-gateway/handlers/benchmark-usage-receipts';
+import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
 
 /**
  * Frankfurt-local read of native usage receipts by `microdollar_usage.id`.
@@ -10,5 +11,12 @@ import { handleBenchmarkUsageReceipts } from '@kilocode/web-shared/lib/ai-gatewa
 export const maxDuration = 30;
 
 export async function POST(request: Request): Promise<Response> {
-  return handleBenchmarkUsageReceipts(request);
+  return handleBenchmarkUsageReceipts(request, async input => {
+    const auth = await authorizeInternalStsOnlyRequest(
+      input,
+      'usage_receipts',
+      'benchmark_usage_receipts'
+    );
+    return auth instanceof Response ? auth : null;
+  });
 }

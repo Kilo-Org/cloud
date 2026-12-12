@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  isHandoffRefusal,
   type ScopeEntryLoadFailure,
   type ScopeEntryView,
   selectScopeEntryLoadFailure,
@@ -131,28 +130,6 @@ function failureFor(patch: Partial<SelectScopeEntryLoadFailureInput>): ScopeEntr
     ...patch,
   });
 }
-
-describe('isHandoffRefusal', () => {
-  it('reads the server’s membership answer', () => {
-    expect(isHandoffRefusal(serverError('UNAUTHORIZED'))).toBe(true);
-  });
-
-  it('keeps a session auth failure retryable, not a membership answer', () => {
-    // `createTRPCContext` answers UNAUTHORIZED with `data.authRequired` when the
-    // session is invalid or missing. The app signs out on it; it is not the
-    // organization access decision.
-    expect(isHandoffRefusal(serverError('UNAUTHORIZED', { authRequired: true }))).toBe(false);
-  });
-
-  it('keeps every other failure retryable', () => {
-    // Any other code is not the membership answer, and a transport rejection
-    // never reached the server at all.
-    expect(isHandoffRefusal(serverError('FORBIDDEN'))).toBe(false);
-    expect(isHandoffRefusal(serverError('INTERNAL_SERVER_ERROR'))).toBe(false);
-    expect(isHandoffRefusal(new TypeError('Network request failed'))).toBe(false);
-    expect(isHandoffRefusal(undefined)).toBe(false);
-  });
-});
 
 describe('selectScopeEntryLoadFailure', () => {
   it('names the connection when the failed read never reached the server', () => {

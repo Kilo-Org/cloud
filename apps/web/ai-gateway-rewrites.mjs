@@ -1,5 +1,4 @@
 const PRODUCTION_AI_GATEWAY_ORIGIN = 'https://ai-gateway.kilo.ai';
-const STAGING_AI_GATEWAY_ORIGIN = 'https://staging-ai-gateway.kilo.ai';
 // Matches AI_GATEWAY_BASE_PORT in dev/local/services.ts.
 const LOCAL_AI_GATEWAY_BASE_PORT = 3010;
 
@@ -13,7 +12,6 @@ export const AI_GATEWAY_PATH_REWRITES = [
   { source: '/api/openrouter/v1/:path*', destination: '/api/v1/:path*' },
   { source: '/api/openrouter/:path*', destination: '/api/v1/:path*' },
   { source: '/api/fim/completions', destination: '/api/v1/fim/completions' },
-  { source: '/api/edit/completions', destination: '/api/v1/edit/completions' },
   { source: '/api/organizations/:id/models', destination: '/api/v1/organizations/:id/models' },
   {
     source: '/api/organizations/:id/models/validate',
@@ -29,9 +27,11 @@ export const AI_GATEWAY_PATH_REWRITES = [
  * @returns {string}
  */
 export function resolveAiGatewayOrigin(env) {
+  if (env.VERCEL && env.VERCEL_TARGET_ENV === 'staging') {
+    throw new Error('The staging Vercel target is retired and cannot be built.');
+  }
   if (env.AI_GATEWAY_URL) return new URL(env.AI_GATEWAY_URL).origin;
   if (env.VERCEL_TARGET_ENV === 'production') return PRODUCTION_AI_GATEWAY_ORIGIN;
-  if (env.VERCEL_TARGET_ENV === 'staging') return STAGING_AI_GATEWAY_ORIGIN;
   if (env.VERCEL) {
     throw new Error(
       `No AI gateway for Vercel target "${env.VERCEL_TARGET_ENV}". Set AI_GATEWAY_URL.`

@@ -35,7 +35,7 @@ const SECRET = 'transport-test-secret';
 const ORGANIZATION_ID = '11111111-1111-4111-8111-111111111111';
 const ENDPOINT = 'https://worker.test/trpc/getAnalysisCreditAdmission';
 
-const TOKEN = jwt.sign({ version: 3, kiloUserId: 'usr_transport' }, SECRET, {
+const TOKEN = jwt.sign({ version: 3, kiloUserId: 'usr_transport', apiTokenPepper: null }, SECRET, {
   algorithm: 'HS256',
 });
 
@@ -46,7 +46,7 @@ const env = {
 } as unknown as Env;
 
 function fetchWorker(request: Request): Promise<Response> | Response {
-  return worker.fetch(request, env, {} as ExecutionContext);
+  return worker.fetch(request, env, { waitUntil: () => {} } as unknown as ExecutionContext);
 }
 
 function getRequest(input?: unknown): Request {
@@ -87,7 +87,13 @@ describe('getAnalysisCreditAdmission over the worker transport', () => {
     const response = await fetchWorker(getRequest({ organizationId: ORGANIZATION_ID }));
 
     expect(response.status).toBe(200);
-    expect(validateBalanceOnly).toHaveBeenCalledWith(TOKEN, ORGANIZATION_ID, env);
+    // The worker transport hands the route a real execution context, so the read's context is one.
+    expect(validateBalanceOnly).toHaveBeenCalledWith(
+      TOKEN,
+      ORGANIZATION_ID,
+      env,
+      expect.anything()
+    );
   });
 
   it('refuses a POST because the procedure is a query', async () => {

@@ -1,3 +1,5 @@
+import { RoutingUsageMetadataSchema } from './routing-metadata';
+export * from './routing-metadata';
 import {
   ABUSE_CLASSIFICATION,
   GatewayApiKindSchema,
@@ -34,6 +36,7 @@ export type {
   ExaUsageWriteResponse,
 } from './exa';
 export {
+  ENKRYPT_REQUESTED_MODEL_MAX_LENGTH,
   ENKRYPT_USAGE_WRITE_PATH,
   EnkryptUsageQueueMessageSchema,
   EnkryptUsageWriteResponseSchema,
@@ -62,35 +65,26 @@ const CoreUsageSchema = z.object({
   provider: z.string().nullable(),
   model: z.string().nullable(),
   requested_model: z.string().nullable(),
-  cache_discount: bigintAsNumber.nullable(),
   has_error: z.boolean(),
-  abuse_classification: z.enum(ABUSE_CLASSIFICATION),
   organization_id: KiloOrganizationIdSchema.nullable(),
   inference_provider: z.string().nullable(),
   project_id: z.string().nullable(),
 });
 
 const UsageMetadataSchema = z.object({
+  ...RoutingUsageMetadataSchema.shape,
   id: z.string(),
-  message_id: z.string(),
   created_at: z.iso.datetime(),
   http_x_forwarded_for: z.string().nullable(),
   http_x_vercel_ip_city: z.string().nullable(),
   http_x_vercel_ip_country: z.string().nullable(),
-  http_x_vercel_ip_latitude: z.number().nullable(),
-  http_x_vercel_ip_longitude: z.number().nullable(),
   http_x_vercel_ja4_digest: z.string().nullable(),
-  user_prompt_prefix: z.string().nullable(),
-  system_prompt_prefix: z.string().nullable(),
   system_prompt_length: z.number().int().nullable(),
   http_user_agent: z.string().nullable(),
   max_tokens: z.number().int().nullable(),
-  has_middle_out_transform: z.boolean().nullable(),
   status_code: z.number().int().nullable(),
-  upstream_id: z.string().nullable(),
   finish_reason: z.string().nullable(),
   latency: z.number().nullable(),
-  moderation_latency: z.number().nullable(),
   generation_time: z.number().nullable(),
   is_byok: z.boolean().nullable(),
   is_user_byok: z.boolean(),
@@ -102,6 +96,9 @@ const UsageMetadataSchema = z.object({
   machine_id: z.string().nullable(),
   feature: z.string().nullable(),
   session_id: z.string().nullable(),
+  // Additive like system_prompt_kind: older senders omit it. The client's
+  // per-message id from `x-kilo-request`, joinable to PostHog parentMessageID.
+  client_request_id: z.string().nullable().default(null),
   mode: z.string().nullable(),
   auto_model: z.string().nullable(),
   // Like bouncer_usage_event, older gateway senders omit this additive field.
@@ -113,8 +110,9 @@ const UsageMetadataSchema = z.object({
   // Additive like reasoning_setting: older senders omit it.
   non_inference_cost: bigintAsNumber.nullable().default(null),
   is_free: z.boolean().nullable(),
-  abuse_delay: z.number().nullable(),
-  abuse_downgraded_from: z.string().nullable(),
+  // Additive like reasoning_setting: older senders omit it. Plain text rather than an enum, so a
+  // kind added on a newer sender never rejects the record on an older receiver.
+  system_prompt_kind: z.string().nullable().default(null),
 });
 
 /**
@@ -152,16 +150,24 @@ export type BouncerUsageEventEnqueue = z.infer<typeof BouncerUsageEventEnqueueSc
  *
  * - Nullable fields use `.nullable()`. Except for additive rollout fields that
  *   default to null, missing keys are rejected: `JSON.stringify` drops
- *   `undefined`-valued keys, and `null` is load-bearing here. For organization
- *   usage `toInsertableDbUsageRecord` explicitly sets `user_prompt_prefix` and
- *   `system_prompt_prefix` to `null` so prompt text is never persisted.
+ *   `undefined`-valued keys, and `null` is load-bearing here.
+ *   The retired metadata keys `user_prompt_prefix`, `system_prompt_prefix`,
+ *   `abuse_delay`, and `abuse_downgraded_from` are no longer in the schema and
+ *   senders no longer put them on the wire. A record from an older sender that
+ *   still carries them, such as one already queued or stored for retry, parses
+ *   with them stripped and they are never persisted.
+ *   The same holds for the keys in `RETIRED_USAGE_KEYS`, except that senders
+ *   still put them on the wire through `toUsageRecordWireBody` until every
+ *   receiver runs this schema. That includes `metadata.message_id`: the upstream
+ *   response id is archived in R2 and never persisted, so a receiver that still
+ *   requires the key gets the `'<missing>'` sentinel.
  * - `created_at` is validated as strict ISO 8601. Both `core.created_at` and
  *   `metadata.created_at` come from `new Date().toISOString()` on the sender, so
  *   this holds by construction. It would NOT hold for a value read back out of
  *   PostgreSQL, which has shape `2026-04-29 01:16:12.945+00` — see
  *   `packages/db/AGENTS.md` "Timestamp boundaries". Keep the strict validator so
  *   a DB-shaped timestamp can never enter this path.
- * - `core.cost`, the four core token counters, `core.cache_discount`,
+ * - `core.cost`, the four core token counters,
  *   `metadata.non_inference_cost`, `metadata.market_cost`, and
  *   `prior_microdollar_usage` (which is `kilocode_users.microdollars_used`) are
  *   PostgreSQL `bigint` mapped to JS `number`, so they are validated as safe
@@ -183,6 +189,33 @@ export const UsageRecordRequestSchema = z.object({
 });
 
 export type UsageRecordRequest = z.infer<typeof UsageRecordRequestSchema>;
+
+/** Keys retired from the schema that older receivers still require. */
+const RETIRED_USAGE_KEYS = {
+  core: { cache_discount: null, abuse_classification: ABUSE_CLASSIFICATION.NOT_CLASSIFIED },
+  metadata: {
+    http_x_vercel_ip_latitude: null,
+    http_x_vercel_ip_longitude: null,
+    has_middle_out_transform: null,
+    upstream_id: null,
+    moderation_latency: null,
+    // A string, unlike the null keys above: older receivers declare `message_id: z.string()`, so
+    // null would fail their parse.
+    message_id: '<missing>',
+  },
+} as const;
+
+/**
+ * The body to put on the wire for an LLM usage record. Older receivers still require the retired
+ * keys and new receivers strip them. Remove once every receiver runs a schema without them.
+ */
+export function toUsageRecordWireBody(request: UsageRecordRequest) {
+  return {
+    ...request,
+    core: { ...request.core, ...RETIRED_USAGE_KEYS.core },
+    metadata: { ...request.metadata, ...RETIRED_USAGE_KEYS.metadata },
+  };
+}
 
 export type LlmUsageQueueMessage = UsageRecordRequest;
 

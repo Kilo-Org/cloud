@@ -42,7 +42,7 @@ const router = t.router({
 const SESSION_ID = 'workspace_12345678-1234-1234-1234-123456789abc';
 const LEGACY_SESSION_ID = 'agent_12345678-1234-1234-1234-123456789abc';
 
-function setup() {
+function setup(scoped = false) {
   const stub = {
     getPendingInteractions: vi.fn().mockResolvedValue({ questions: [], permissions: [] }),
     answer: vi.fn().mockResolvedValue('sent'),
@@ -53,8 +53,9 @@ function setup() {
     get: vi.fn(() => stub),
   };
   const context = {
-    userId: 'user_owner',
-    authToken: 'test-auth-token',
+    ...(scoped
+      ? { utsSessionReaderUserId: 'user_owner' }
+      : { userId: 'user_owner', authToken: 'test-auth-token' }),
     request: new Request('https://worker.test/trpc'),
     env: {
       HYPERDRIVE: { connectionString: 'postgresql://handler-test' },
@@ -93,6 +94,34 @@ describe('getPendingInteractions', () => {
     });
     expect(harness.sandboxSessions.idFromName).toHaveBeenCalledWith(`user_owner:${SESSION_ID}`);
     expect(harness.stub.getPendingInteractions).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns the same pending interactions for an owned personal session under either auth arm', async () => {
+    const body = { questions: [{ id: 'q_1' }], permissions: [{ id: 'perm_1' }] };
+    for (const scoped of [false, true]) {
+      const harness = setup(scoped);
+      harness.stub.getPendingInteractions.mockResolvedValueOnce(body);
+      await expect(
+        harness.caller.getPendingInteractions({ cloudAgentSessionId: SESSION_ID })
+      ).resolves.toEqual(body);
+      expect(harness.sandboxSessions.idFromName).toHaveBeenCalledWith(`user_owner:${SESSION_ID}`);
+    }
+    expect(requireCurrentSessionAccessMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kiloUserId: 'user_owner',
+        cloudAgentSessionId: SESSION_ID,
+        expectedOrganizationId: null,
+      })
+    );
+  });
+
+  it('does not resolve the target DO if the scoped owner check refuses access', async () => {
+    requireCurrentSessionAccessMock.mockRejectedValueOnce(new TRPCError({ code: 'FORBIDDEN' }));
+    const harness = setup(true);
+    await expect(
+      harness.caller.getPendingInteractions({ cloudAgentSessionId: SESSION_ID })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(harness.sandboxSessions.get).not.toHaveBeenCalled();
   });
 
   it('returns the empty set for an owned session with nothing pending', async () => {
@@ -137,22 +166,16 @@ describe('answerQuestion', () => {
     });
   });
 
-  it('resolves a fresh control-plane stub for each retry of the answer RPC', async () => {
+  it('fails one control-plane answer RPC without an application retry', async () => {
     fetchSessionMetadataMock.mockResolvedValue({ identity: { sessionId: SESSION_ID } });
-    const firstAnswer = vi.fn().mockRejectedValueOnce(
+    const answer = vi.fn().mockRejectedValue(
       Object.assign(new Error('retryable answer failure'), {
         retryable: true,
       })
     );
-    const secondAnswer = vi.fn().mockResolvedValue('sent');
     const sandboxSessions = {
       idFromName: vi.fn((name: string) => name),
-      // A distinct stub per resolution, so the retry can only succeed through a
-      // freshly built stub rather than the failed one.
-      get: vi
-        .fn()
-        .mockReturnValueOnce({ answer: firstAnswer })
-        .mockReturnValueOnce({ answer: secondAnswer }),
+      get: vi.fn(() => ({ answer })),
     };
     const context = {
       userId: 'user_owner',
@@ -167,16 +190,15 @@ describe('answerQuestion', () => {
 
     await expect(
       caller.answerQuestion({ sessionId: SESSION_ID, questionId: 'q_1', answers: [['yes']] })
-    ).resolves.toEqual({ success: true });
+    ).rejects.toMatchObject({ code: 'INTERNAL_SERVER_ERROR' });
 
     expect(fetchSessionMetadataMock).toHaveBeenCalledWith(
       expect.objectContaining({ SANDBOX_SESSION: sandboxSessions }),
       'user_owner',
       SESSION_ID
     );
-    expect(sandboxSessions.get).toHaveBeenCalledTimes(2);
-    expect(firstAnswer).toHaveBeenCalledTimes(1);
-    expect(secondAnswer).toHaveBeenCalledTimes(1);
+    expect(sandboxSessions.get).toHaveBeenCalledOnce();
+    expect(answer).toHaveBeenCalledOnce();
   });
 
   it('reports a refused settled answer as the payer balance error', async () => {

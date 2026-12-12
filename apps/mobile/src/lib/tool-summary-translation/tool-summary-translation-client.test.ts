@@ -1,19 +1,27 @@
 /* eslint-disable require-await, @typescript-eslint/require-await -- the fake fetch rejects on abort without awaiting */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { MobileUtsError } from '@/lib/auth/uts-error';
+
 import {
   requestToolSummaryTranslations,
   TOOL_SUMMARY_TRANSLATION_TIMEOUT_MS,
 } from './tool-summary-translation-client';
 
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
+}));
 
-const { getAuthTokenForRequest, getItemAsync } = vi.hoisted(() => ({
-  getAuthTokenForRequest: vi.fn(),
+const { gatewayAccessToken, getItemAsync } = vi.hoisted(() => ({
+  gatewayAccessToken: vi.fn<(epoch?: number) => Promise<string>>(),
   getItemAsync: vi.fn(),
 }));
 
-vi.mock('@/lib/auth/token-owner', () => ({ getAuthTokenForRequest }));
+vi.mock('@/lib/auth/uts-api', () => ({
+  gatewayAccessToken,
+  gatewayOrigin: () => 'https://api.example.com',
+}));
 vi.mock('expo-secure-store', () => ({ getItemAsync }));
 
 const fetchMock = vi.fn<(url: string, init: RequestInit) => Promise<Response>>();
@@ -69,9 +77,9 @@ function arrayContent(translations: string[]): Response {
 beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
   fetchMock.mockReset();
-  getAuthTokenForRequest.mockReset();
+  gatewayAccessToken.mockReset();
   getItemAsync.mockReset();
-  getAuthTokenForRequest.mockResolvedValue('token-1');
+  gatewayAccessToken.mockResolvedValue('token-1');
   getItemAsync.mockResolvedValue('org-1');
 });
 
@@ -92,7 +100,7 @@ describe('requestToolSummaryTranslations', () => {
     expect(result).toEqual(['Hallo Welt', 'Zweiter Satz']);
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const { url, init } = lastFetchCall();
-    expect(url).toBe('https://api.example.com/api/gateway/chat/completions');
+    expect(url).toBe('https://api.example.com/api/v1/chat/completions');
     expect(init.method).toBe('POST');
     expect(init.headers).toEqual({
       Authorization: 'Bearer token-1',
@@ -149,7 +157,7 @@ describe('requestToolSummaryTranslations', () => {
   });
 
   it('returns one null per text without calling the gateway when there is no token', async () => {
-    getAuthTokenForRequest.mockResolvedValue(null);
+    gatewayAccessToken.mockRejectedValue(new MobileUtsError('not_authenticated'));
 
     expect(await requestToolSummaryTranslations({ ...INPUT, texts: ['a', 'b'] })).toEqual([
       null,
@@ -297,13 +305,13 @@ describe('requestToolSummaryTranslations batch fence', () => {
     });
 
     expect(result).toEqual([null, null]);
-    expect(getAuthTokenForRequest).not.toHaveBeenCalled();
+    expect(gatewayAccessToken).not.toHaveBeenCalled();
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('sends nothing when the account changed while the token was read', async () => {
-    const gate = Promise.withResolvers<string | null>();
-    getAuthTokenForRequest.mockReturnValue(gate.promise);
+    const gate = Promise.withResolvers<string>();
+    gatewayAccessToken.mockReturnValue(gate.promise);
     let current = true;
     const scope = { signal: new AbortController().signal, isCurrent: () => current };
 

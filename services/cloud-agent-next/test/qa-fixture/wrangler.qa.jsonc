@@ -1,0 +1,21 @@
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "cloud-agent-next-qa-fixture",
+  "main": "worker.ts",
+  "compatibility_date": "2026-10-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "dev": { "port": 8799 },
+  "vars": {
+    "ENVIRONMENT": "development",
+    "NEXTAUTH_SECRET": "qa-fixture-local-secret-not-deployed",
+  },
+  "durable_objects": {
+    "bindings": [
+      { "name": "SANDBOX_CONTROL", "class_name": "QaSandboxControl" },
+      { "name": "SANDBOX_SESSION", "class_name": "SandboxSession" },
+    ],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["QaSandboxControl", "SandboxSession"] }],
+}

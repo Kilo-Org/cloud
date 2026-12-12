@@ -336,6 +336,22 @@ describe('todos session links', () => {
     expect(await caller.items.forSession({ sessionId: session.session_id })).toBeNull();
   });
 
+  it('hides a pre-existing cross-tenant link from item reads and forSession', async () => {
+    const caller = callerFor();
+    const list = await caller.lists.create({ name: 'Personal' });
+    const item = await caller.items.create({ listId: list.id, title: 'Personal item' });
+    const organizationSession = await insertSession({ organization_id: ORGANIZATION_ID });
+    await db.insert(todo_item_sessions).values({
+      kilo_user_id: USER_ID,
+      todo_item_id: item.id,
+      session_id: organizationSession.session_id,
+      origin: 'linked',
+    });
+
+    expect((await caller.items.get({ id: item.id })).sessions).toEqual([]);
+    expect(await caller.items.forSession({ sessionId: organizationSession.session_id })).toBeNull();
+  });
+
   it('ranks open to-dos from same-repository lists first', async () => {
     const caller = callerFor();
     const general = await caller.lists.create({ name: 'General' });
@@ -459,7 +475,7 @@ describe('todos deletion', () => {
     expect(sessions).toHaveLength(2);
   });
 
-  it('drops the link when its session is deleted', async () => {
+  it('hides the link when its session is deleted', async () => {
     const caller = callerFor();
     const list = await caller.lists.create({ name: 'List' });
     const item = await caller.items.create({ listId: list.id, title: 'Item' });
@@ -473,6 +489,7 @@ describe('todos deletion', () => {
     await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, session.session_id));
 
     expect((await caller.items.get({ id: item.id })).sessions).toEqual([]);
-    expect(await readLinks()).toEqual([]);
+    // The link keeps its session identity without a foreign key, so the reader hides it by join.
+    expect((await readLinks()).map(link => link.session_id)).toEqual([session.session_id]);
   });
 });

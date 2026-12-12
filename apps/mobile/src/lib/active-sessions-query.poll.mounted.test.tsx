@@ -22,7 +22,9 @@ const state = vi.hoisted(() => ({
     vi.fn<(input: unknown, options: Record<string, unknown>) => Record<string, unknown>>(),
 }));
 
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => state.auth }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ ...state.auth, hasSession: state.auth.token != null }),
+}));
 vi.mock('@/lib/organization-context', () => ({ useOrganization: () => state.organization }));
 
 function key(input: unknown) {

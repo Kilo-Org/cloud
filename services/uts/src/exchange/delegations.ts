@@ -1,0 +1,273 @@
+import {
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  UTS_RUNTIME_DELEGATION_ACTOR,
+  type UtsEnvironment,
+} from '@kilocode/uts-contracts';
+import { and, eq, gt, sql } from 'drizzle-orm';
+import { z } from 'zod';
+import { type WaitUntil, withIdentityStore } from '../db/client';
+import {
+  deviceSessions,
+  refreshGrants,
+  revocations,
+  runtimeDelegations as leases,
+} from '../db/schema';
+import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
+import type { FeedEntry } from '../revocation/entries';
+import { liveFeedEntries } from '../revocation/store';
+import { grantBinding, runtimeDelegationBinding } from '../sso-authority/prefetch';
+import {
+  resolveOrgAuthorityOrNull,
+  type AuthorityPorts,
+  type OrgAuthorityAnswer,
+} from '../sso-authority/ports';
+import type { UtsSecrets } from '../secrets';
+import { exchangeDelegated } from '../token/delegated-store';
+
+import { lockRuntimePepper } from './bot-runtime-authority';
+import {
+  activeGrant,
+  grantAuthority,
+  grantIdentity,
+  leaseAuthority,
+  selectedOrgCurrent,
+} from './personal-runtime-authority';
+
+const RenewedSchema = z.discriminatedUnion('outcome', [
+  z.object({
+    outcome: z.literal('issued'),
+    token_id: z.uuid(),
+    account_id: z.string(),
+    client_id: z.string(),
+    grant_id: z.uuid(),
+    org_id: z.uuid().nullable(),
+    lifetime_seconds: z.number().int().positive(),
+  }),
+  z.object({ outcome: z.literal('pepper_unavailable') }),
+]);
+
+export type PepperProof = { generation: number; tag: Uint8Array };
+const PepperSchema = /^([1-9][0-9]{0,9}):([^\s]{32,})$/;
+
+type Delegation = { environment: UtsEnvironment; actor: string; id: string };
+export type RuntimeDelegations = {
+  create(
+    input: DelegatedExchangeInput & {
+      id: string;
+      deadline: Date;
+      pepper: PepperProof;
+      /** The `exp` the first token will carry; refused if past the stored deadline. */
+      tokenExpiresAt: Date;
+    }
+  ): Promise<DelegatedExchangeResult | { outcome: 'pepper_unavailable' }>;
+  renew(
+    input: Delegation & { pepper: PepperProof; issuedAt: Date; maxLifetimeSeconds: number }
+  ): Promise<z.infer<typeof RenewedSchema> | null>;
+  /**
+   * Deletes the lease and returns its live `runtime_lease` feed entry, which a retried revoke
+   * returns again so the caller republishes it.
+   */
+  revoke(input: Delegation): Promise<FeedEntry[]>;
+};
+
+export function runtimeDelegations(
+  connectionString: string,
+  context: WaitUntil,
+  ports: AuthorityPorts
+): RuntimeDelegations {
+  const authorityOf = (
+    binding: { accountId: string; orgId: string | null } | null
+  ): Promise<OrgAuthorityAnswer | null> =>
+    binding === null
+      ? Promise.resolve(null)
+      : resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+
+  return {
+    create: input =>
+      withIdentityStore(connectionString, context, async store => {
+        const authority = await authorityOf(
+          await store.drizzle(db => grantBinding(db, input.grantId))
+        );
+        return store.transaction(async tx => {
+          if (
+            input.actor !== UTS_RUNTIME_DELEGATION_ACTOR ||
+            input.scope !== KILO_GATEWAY_INFERENCE_SCOPE ||
+            input.subjectScope !== 'kilo-api:cloud-agent.sessions.write'
+          )
+            return { outcome: 'invalid_scope' };
+          if ((await lockRuntimePepper(tx, input.environment)) !== input.pepper.generation) {
+            return { outcome: 'pepper_unavailable' };
+          }
+          const [current] = await tx
+            .select({
+              deadline: sql<string>`least(${input.deadline.toISOString()}::timestamptz, now() + interval '24 hours', ${refreshGrants.expiresAt})::text`,
+            })
+            .from(refreshGrants)
+            .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
+            .where(and(grantIdentity(input), activeGrant()));
+          const subjectIssuedAt = input.subjectIssuedAt.toISOString();
+          if (
+            current === undefined ||
+            Date.parse(current.deadline) < input.tokenExpiresAt.getTime() ||
+            !(await leaseAuthority(
+              tx,
+              input.accountId,
+              subjectIssuedAt,
+              input.subjectKid,
+              input.tokenExpiresAt.toISOString()
+            ))
+          ) {
+            return { outcome: 'invalid_grant' };
+          }
+          const issuance = await exchangeDelegated(tx, input, authority);
+          if (issuance.outcome !== 'issued') return issuance;
+          await tx.insert(leases).values({
+            id: input.id,
+            actor: input.actor,
+            environment: input.environment,
+            accountId: input.accountId,
+            grantId: input.grantId,
+            clientId: input.clientId,
+            orgId: input.orgId,
+            subjectScope: input.subjectScope,
+            subjectIssuedAt,
+            subjectTokenId: input.subjectTokenId,
+            subjectKid: input.subjectKid,
+            scope: input.scope,
+            deadline: current.deadline,
+            pepperGeneration: input.pepper.generation,
+            pepperTag: Buffer.from(input.pepper.tag),
+          });
+          return issuance;
+        });
+      }),
+    renew: ({ environment, actor, id, pepper, issuedAt, maxLifetimeSeconds }) =>
+      withIdentityStore(connectionString, context, async store => {
+        const binding = await store.drizzle(db => runtimeDelegationBinding(db, id));
+        if (binding === null) return null;
+        const authority = await authorityOf(binding);
+        return store.transaction(async tx => {
+          const generation = await lockRuntimePepper(tx, environment);
+          if (generation === null) return null;
+          const issued = issuedAt.toISOString();
+          const [lease] = await tx
+            .select({
+              accountId: leases.accountId,
+              clientId: leases.clientId,
+              grantId: leases.grantId,
+              orgId: leases.orgId,
+              subjectScope: leases.subjectScope,
+              subjectIssuedAt: leases.subjectIssuedAt,
+              subjectTokenId: leases.subjectTokenId,
+              subjectKid: leases.subjectKid,
+              scope: leases.scope,
+              deadline: leases.deadline,
+              lifetimeSeconds:
+                sql`least(${maxLifetimeSeconds}::integer, floor(extract(epoch from ${leases.deadline} - ${issued}::timestamptz)))::integer`.mapWith(
+                  Number
+                ),
+              tagMatches: sql<boolean>`${leases.pepperTag} = ${Buffer.from(pepper.tag)}::bytea`,
+            })
+            .from(leases)
+            .where(
+              and(
+                eq(leases.id, id),
+                eq(leases.actor, actor),
+                eq(leases.environment, environment),
+                eq(leases.pepperGeneration, generation),
+                gt(leases.deadline, sql`greatest(now(), ${issued}::timestamptz)`)
+              )
+            )
+            .for('update');
+          if (
+            lease === undefined ||
+            lease.lifetimeSeconds < 1 ||
+            !(await leaseAuthority(
+              tx,
+              lease.accountId,
+              lease.subjectIssuedAt,
+              lease.subjectKid,
+              lease.deadline
+            ))
+          )
+            return null;
+          if (generation !== pepper.generation) {
+            const current = await grantAuthority(tx, lease);
+            return current?.live &&
+              current.scopeHeld &&
+              selectedOrgCurrent(authority, lease, current)
+              ? { outcome: 'pepper_unavailable' }
+              : null;
+          }
+          if (!lease.tagMatches) return null;
+          const issuance = await exchangeDelegated(
+            tx,
+            {
+              ...lease,
+              environment,
+              actor,
+              clientKind: 'first_party',
+              subjectIssuedAt: new Date(lease.subjectIssuedAt),
+            },
+            authority
+          );
+          if (issuance.outcome !== 'issued') return null;
+          return RenewedSchema.parse({
+            outcome: 'issued',
+            token_id: issuance.tokenId,
+            account_id: lease.accountId,
+            client_id: lease.clientId,
+            grant_id: lease.grantId,
+            org_id: lease.orgId,
+            lifetime_seconds: lease.lifetimeSeconds,
+          });
+        });
+      }),
+    revoke: ({ environment, actor, id }) =>
+      withIdentityStore(connectionString, context, store =>
+        store.transaction(async tx => {
+          const deleted = await tx
+            .delete(leases)
+            .where(
+              and(eq(leases.id, id), eq(leases.environment, environment), eq(leases.actor, actor))
+            )
+            .returning({ id: leases.id });
+          // Only a lease this store held gets an entry: the route revokes the same id in the bot
+          // runtime store too, which publishes its own.
+          if (deleted.length !== 0)
+            await tx.execute(sql`
+              INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+              VALUES ('runtime_lease', ${id}, now() + interval '20 minutes')
+              ON CONFLICT (kind, subject_id) DO NOTHING
+            `);
+          return liveFeedEntries(tx, 'runtime_lease', id);
+        })
+      ),
+  };
+}
+
+export async function delegationPepper(
+  secrets: () => Promise<UtsSecrets>,
+  id: string
+): Promise<PepperProof | null> {
+  const bundle = await secrets();
+  if (bundle.status !== 'read' || bundle.stale) return null;
+  const secret = bundle.values.UTS_RUNTIME_DELEGATION_PEPPER;
+  const parsed = secret === undefined ? null : PepperSchema.exec(secret);
+  if (parsed === null) return null;
+  const [, generationText, pepper] = parsed;
+  const generation = Number(generationText);
+  if (generation > 2147483647) return null;
+  const encoder = new TextEncoder();
+  const key = await crypto.subtle.importKey(
+    'raw',
+    encoder.encode(pepper),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign']
+  );
+  return {
+    generation,
+    tag: new Uint8Array(await crypto.subtle.sign('HMAC', key, encoder.encode(id))),
+  };
+}

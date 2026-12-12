@@ -16,7 +16,10 @@ vi.mock('./web-search-setting', () => ({
     return true;
   },
 }));
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'http://localhost:4700' }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'http://localhost:4700',
+  WEB_BASE_URL: 'http://localhost:4700',
+}));
 vi.mock('./fetch', () => ({ chatFetch: () => undefined }));
 vi.mock('./backend-store', () => ({ listChatBackends: () => [] }));
 vi.mock('./backend-request', () => ({ backendHeaders: () => ({}) }));

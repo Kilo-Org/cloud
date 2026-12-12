@@ -1,99 +1,34 @@
-import { organizations } from '@kilocode/db/schema';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { organization_sso_domains, organizations } from '@kilocode/db/schema';
+import { TRPCError } from '@trpc/server';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import { and, eq, inArray, isNull, sql, type SQLWrapper } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 
+import {
+  decideDomainAuthority,
+  decideOrganizationSsoPolicy,
+  type EffectiveOrganizationSsoPolicy,
+  type OrganizationSsoInput,
+  type OrganizationSsoRow,
+  type SsoAuthorityRow,
+  type SsoDomainAuthority,
+} from '@kilocode/app-shared/organizations/sso-policy';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import {
   db,
   type DrizzleConnection,
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
-import { normalizeSsoDomain } from '@kilocode/web-shared/lib/organizations/company-domain';
 
-export type SsoPolicyMisconfigurationReason =
-  | 'organization_not_found'
-  | 'deleted_parent'
-  | 'conflicting_child_policy'
-  | 'unsupported_nested_parent'
-  | 'invalid_domain'
-  | 'domain_unclaimed'
-  | 'ambiguous_domain';
-
-export type EffectiveOrganizationSsoPolicy =
-  | {
-      status: 'not_required';
-      organizationId: string;
-    }
-  | {
-      status: 'required';
-      organizationId: string;
-      source: 'self' | 'direct_parent';
-      sourceOrganizationId: string;
-      domain: string;
-    }
-  | {
-      status: 'misconfigured';
-      organizationId: string;
-      reason: SsoPolicyMisconfigurationReason;
-    };
-
-export type SsoDomainAuthority =
-  | { status: 'not_required'; domain: string }
-  | { status: 'required'; domain: string; sourceOrganizationId: string }
-  | {
-      status: 'misconfigured';
-      domain: string;
-      reason: 'invalid_domain' | 'ambiguous_domain' | 'conflicting_child_policy';
-    };
-
-type SsoAuthorityRow = {
-  id: string;
-  ssoDomain: string | null;
-  parentOrganizationId: string | null;
-};
+export * from '@kilocode/app-shared/organizations/sso-policy';
 
 const parentOrganizations = alias(organizations, 'sso_policy_parent_organizations');
 
-type DomainAuthorityMatch =
-  | { status: 'unmatched' }
-  | { status: 'ambiguous' }
-  | { status: 'conflicting_child_policy' }
-  | { status: 'authoritative'; sourceOrganizationId: string };
-
 /**
- * The domain-authority rule, decided from the live organizations whose
- * `sso_domain` normalizes to the domain. A domain that several organizations
- * claim, or that belongs to a child organization, is a misconfiguration; the
- * remaining match is authoritative only for the organization it was read from,
- * when the caller names one.
- */
-function decideDomainAuthority(
-  matches: readonly Pick<SsoAuthorityRow, 'id' | 'parentOrganizationId'>[],
-  expectedSourceOrganizationId?: string
-): DomainAuthorityMatch {
-  if (matches.length > 1) {
-    return { status: 'ambiguous' };
-  }
-
-  const [match] = matches;
-  if (!match) {
-    return { status: 'unmatched' };
-  }
-
-  if (match.parentOrganizationId) {
-    return { status: 'conflicting_child_policy' };
-  }
-
-  if (expectedSourceOrganizationId && match.id !== expectedSourceOrganizationId) {
-    return { status: 'ambiguous' };
-  }
-
-  return { status: 'authoritative', sourceOrganizationId: match.id };
-}
-
-/**
- * The live organizations that claim any of the given normalized domains. One
- * domain can be claimed by several organizations, so the caller groups the rows
- * by domain and lets `decideDomainAuthority` judge each group.
+ * The live organization claims for each of the given normalized domains. A
+ * domain is unique in `organization_sso_domains`, so it normally maps to one
+ * row; the caller still groups the rows by domain and lets
+ * `decideDomainAuthority` judge each group.
  */
 async function loadLiveDomainAuthorities(
   domains: readonly string[],
@@ -106,15 +41,15 @@ async function loadLiveDomainAuthorities(
   return dbOrTx
     .select({
       id: organizations.id,
-      ssoDomain: organizations.sso_domain,
+      domain: organization_sso_domains.domain,
+      matchedDomain: sql<string>`lower(${organization_sso_domains.domain})`,
       parentOrganizationId: organizations.parent_organization_id,
+      workosOrganizationId: organizations.external_org_id,
     })
-    .from(organizations)
+    .from(organization_sso_domains)
+    .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
     .where(
-      and(
-        inArray(sql`lower(${organizations.sso_domain})`, [...domains]),
-        isNull(organizations.deleted_at)
-      )
+      and(inArray(organization_sso_domains.domain, [...domains]), isNull(organizations.deleted_at))
     );
 }
 
@@ -122,18 +57,9 @@ async function resolveAuthorityForNormalizedDomain(
   domain: string,
   dbOrTx: DrizzleConnection
 ): Promise<SsoDomainAuthority> {
-  const match = decideDomainAuthority(await loadLiveDomainAuthorities([domain], dbOrTx));
-
-  switch (match.status) {
-    case 'unmatched':
-      return { status: 'not_required', domain };
-    case 'ambiguous':
-      return { status: 'misconfigured', domain, reason: 'ambiguous_domain' };
-    case 'conflicting_child_policy':
-      return { status: 'misconfigured', domain, reason: 'conflicting_child_policy' };
-    case 'authoritative':
-      return { status: 'required', domain, sourceOrganizationId: match.sourceOrganizationId };
-  }
+  const authority = (await resolveSsoAuthoritiesForDomains([domain], dbOrTx)).get(domain);
+  if (authority === undefined) throw new Error('Missing SSO domain authority');
+  return authority;
 }
 
 export async function resolveSsoAuthorityForDomain(
@@ -152,27 +78,69 @@ export async function resolveSsoAuthorityForDomain(
   return resolveAuthorityForNormalizedDomain(normalizedDomain, tx ?? db);
 }
 
-/** An organization row together with its parent, as the policy decision reads them. */
-type OrganizationSsoRow = {
-  id: string;
-  deletedAt: string | null;
-  ssoDomain: string | null;
-  parentOrganizationId: string | null;
-  parentId: string | null;
-  parentDeletedAt: string | null;
-  parentSsoDomain: string | null;
-  parentParentOrganizationId: string | null;
-};
-
 /**
- * Everything the per-organization decision reads: the requested organizations
- * with their parents, and the live authorities of every domain those rows
- * mention, grouped by normalized domain.
+ * The domain-authority decision for several domains from one read of the claiming organizations.
+ * Domains that normalize to the same value share one decision, and a domain that cannot normalize
+ * answers `invalid_domain` exactly as the single-domain reader does. Every input domain is a key
+ * of the returned map.
  */
-type OrganizationSsoInput = {
-  organizationsById: Map<string, OrganizationSsoRow>;
-  authoritiesByDomain: Map<string, SsoAuthorityRow[]>;
-};
+export async function resolveSsoAuthoritiesForDomains(
+  domains: readonly string[],
+  dbOrTx: DrizzleConnection = db
+): Promise<Map<string, SsoDomainAuthority>> {
+  const authorities = new Map<string, SsoDomainAuthority>();
+  const rawByNormalized = new Map<string, string[]>();
+  for (const domain of domains) {
+    const normalized = normalizeSsoDomain(domain);
+    if (!normalized) {
+      authorities.set(domain, {
+        status: 'misconfigured',
+        domain: domain.trim().toLowerCase(),
+        reason: 'invalid_domain',
+      });
+      continue;
+    }
+    const raws = rawByNormalized.get(normalized) ?? [];
+    raws.push(domain);
+    rawByNormalized.set(normalized, raws);
+  }
+  if (rawByNormalized.size === 0) return authorities;
+
+  const rows = await loadLiveDomainAuthorities([...rawByNormalized.keys()], dbOrTx);
+  // Bucket by PostgreSQL's own lowercase of the stored domain: the same expression the query
+  // matched with, so a database case mapping that differs from the JavaScript one cannot split
+  // or merge authorities that this read answered for.
+  const matchesByDomain = new Map<string, SsoAuthorityRow[]>();
+  for (const row of rows) {
+    const matches = matchesByDomain.get(row.matchedDomain) ?? [];
+    matches.push(row);
+    matchesByDomain.set(row.matchedDomain, matches);
+  }
+  for (const [normalized, raws] of rawByNormalized) {
+    const match = decideDomainAuthority(matchesByDomain.get(normalized) ?? []);
+    const authority: SsoDomainAuthority =
+      match.status === 'unmatched'
+        ? { status: 'not_required', domain: normalized }
+        : match.status === 'ambiguous'
+          ? { status: 'misconfigured', domain: normalized, reason: 'ambiguous_domain' }
+          : match.status === 'conflicting_child_policy'
+            ? { status: 'misconfigured', domain: normalized, reason: 'conflicting_child_policy' }
+            : {
+                status: 'required',
+                domain: normalized,
+                sourceOrganizationId: match.sourceOrganizationId,
+                workosOrganizationId: match.workosOrganizationId,
+              };
+    for (const raw of raws) authorities.set(raw, authority);
+  }
+  return authorities;
+}
+
+function organizationDomains(organizationId: SQLWrapper) {
+  return sql<
+    string[]
+  >`COALESCE((SELECT array_agg(${organization_sso_domains.domain} ORDER BY ${organization_sso_domains.domain}) FROM ${organization_sso_domains} WHERE ${organization_sso_domains.organization_id} = ${organizationId}), '{}'::text[])`;
+}
 
 async function loadOrganizationSsoInput(
   organizationIds: readonly string[],
@@ -182,12 +150,14 @@ async function loadOrganizationSsoInput(
     .select({
       id: organizations.id,
       deletedAt: organizations.deleted_at,
-      ssoDomain: organizations.sso_domain,
+      domains: organizationDomains(organizations.id),
       parentOrganizationId: organizations.parent_organization_id,
       parentId: parentOrganizations.id,
       parentDeletedAt: parentOrganizations.deleted_at,
-      parentSsoDomain: parentOrganizations.sso_domain,
+      parentDomains: organizationDomains(parentOrganizations.id),
       parentParentOrganizationId: parentOrganizations.parent_organization_id,
+      workosOrganizationId: organizations.external_org_id,
+      parentWorkosOrganizationId: parentOrganizations.external_org_id,
     })
     .from(organizations)
     .leftJoin(parentOrganizations, eq(organizations.parent_organization_id, parentOrganizations.id))
@@ -195,12 +165,8 @@ async function loadOrganizationSsoInput(
 
   const normalizedDomains = new Set<string>();
   for (const organization of organizationRows) {
-    if (organization.ssoDomain) {
-      const domain = normalizeSsoDomain(organization.ssoDomain);
-      if (domain) normalizedDomains.add(domain);
-    }
-    if (organization.parentSsoDomain) {
-      const domain = normalizeSsoDomain(organization.parentSsoDomain);
+    for (const rawDomain of [...organization.domains, ...organization.parentDomains]) {
+      const domain = normalizeSsoDomain(rawDomain);
       if (domain) normalizedDomains.add(domain);
     }
   }
@@ -211,12 +177,9 @@ async function loadOrganizationSsoInput(
 
   const authoritiesByDomain = new Map<string, SsoAuthorityRow[]>();
   for (const authority of authorityRows) {
-    if (!authority.ssoDomain) continue;
-    const domain = normalizeSsoDomain(authority.ssoDomain);
-    if (!domain) continue;
-    const matches = authoritiesByDomain.get(domain) ?? [];
+    const matches = authoritiesByDomain.get(authority.matchedDomain) ?? [];
     matches.push(authority);
-    authoritiesByDomain.set(domain, matches);
+    authoritiesByDomain.set(authority.matchedDomain, matches);
   }
 
   return {
@@ -225,115 +188,6 @@ async function loadOrganizationSsoInput(
     ),
     authoritiesByDomain,
   };
-}
-
-/**
- * The policy that applies when the organization's own domain or its parent's is the source.
- * A domain counts as authoritative only when exactly one live organization claims it; a domain
- * that no live organization claims has no authority row, which is not a conflict between
- * organizations, so it gets its own `domain_unclaimed` reason.
- */
-function resolveSourcePolicy(
-  authoritiesByDomain: Map<string, SsoAuthorityRow[]>,
-  organizationId: string,
-  source: 'self' | 'direct_parent',
-  sourceOrganizationId: string,
-  rawDomain: string
-): EffectiveOrganizationSsoPolicy {
-  const domain = normalizeSsoDomain(rawDomain);
-  if (!domain) {
-    return { status: 'misconfigured', organizationId, reason: 'invalid_domain' };
-  }
-
-  const match = decideDomainAuthority(authoritiesByDomain.get(domain) ?? [], sourceOrganizationId);
-
-  switch (match.status) {
-    case 'conflicting_child_policy':
-      return { status: 'misconfigured', organizationId, reason: 'conflicting_child_policy' };
-    // An unmatched domain has no live organization row that claims it, so no other organization
-    // conflicts with this one; the stored domain is simply unclaimed.
-    case 'unmatched':
-      return { status: 'misconfigured', organizationId, reason: 'domain_unclaimed' };
-    case 'ambiguous':
-      return { status: 'misconfigured', organizationId, reason: 'ambiguous_domain' };
-    case 'authoritative':
-      return {
-        status: 'required',
-        organizationId,
-        source,
-        sourceOrganizationId,
-        domain,
-      };
-  }
-}
-
-/**
- * The policy of one organization, decided from the rows it was loaded with.
- * Every requested id gets a policy: an id whose row was not loaded is reported
- * as `organization_not_found`, the same as a soft-deleted row.
- */
-function decideOrganizationSsoPolicy(
-  { organizationsById, authoritiesByDomain }: OrganizationSsoInput,
-  organizationId: string
-): EffectiveOrganizationSsoPolicy {
-  const organization = organizationsById.get(organizationId);
-  if (!organization || organization.deletedAt) {
-    return {
-      status: 'misconfigured',
-      organizationId,
-      reason: 'organization_not_found',
-    };
-  }
-
-  if (organization.parentOrganizationId && organization.ssoDomain) {
-    return {
-      status: 'misconfigured',
-      organizationId,
-      reason: 'conflicting_child_policy',
-    };
-  }
-
-  if (organization.ssoDomain) {
-    return resolveSourcePolicy(
-      authoritiesByDomain,
-      organizationId,
-      'self',
-      organization.id,
-      organization.ssoDomain
-    );
-  }
-
-  if (!organization.parentOrganizationId) {
-    return { status: 'not_required', organizationId };
-  }
-
-  if (!organization.parentId || organization.parentDeletedAt) {
-    return {
-      status: 'misconfigured',
-      organizationId,
-      reason: 'deleted_parent',
-    };
-  }
-
-  if (organization.parentParentOrganizationId) {
-    return {
-      status: 'misconfigured',
-      organizationId,
-      reason: 'unsupported_nested_parent',
-    };
-  }
-
-  if (!organization.parentSsoDomain) {
-    return { status: 'not_required', organizationId };
-  }
-
-  return resolveSourcePolicy(
-    authoritiesByDomain,
-    organizationId,
-    'direct_parent',
-    organization.parentId,
-    organization.parentSsoDomain
-  );
 }
 
 export async function resolveEffectiveOrganizationSsoPolicy(
@@ -360,4 +214,50 @@ export async function resolveEffectiveOrganizationSsoPolicies(
       decideOrganizationSsoPolicy(input, organizationId),
     ])
   );
+}
+
+export type InteractiveOrganizationSsoContext = {
+  userBearerFamily?: string;
+  utsInteractiveSso?: {
+    amr: readonly string[] | undefined;
+    ssoOrganizationId?: string;
+  };
+  signedOrganizationId?: string | null;
+};
+
+/**
+ * A verified interactive UTS user bearer answers to the target organization's live SSO policy once
+ * the procedure or route names it: a personal bearer carries no route organization, so the bearer
+ * gate could not apply the policy. A workload or delegated bearer carries no `utsInteractiveSso`
+ * and keeps its grant-based admission; a non-SSO organization admits every interactive credential.
+ * A failed policy read refuses with a retryable 503 rather than failing open.
+ */
+export async function assertOrganizationSso(
+  ctx: InteractiveOrganizationSsoContext,
+  organizationId: string
+): Promise<void> {
+  const sso = ctx.utsInteractiveSso;
+  if (ctx.userBearerFamily !== 'uts' || sso === undefined) return;
+  let admitted: boolean;
+  try {
+    admitted = await admitsInteractiveOrganizationCredential(db, {
+      organizationId,
+      amr: sso.amr,
+      ...(ctx.signedOrganizationId !== undefined && {
+        tokenOrganizationId: ctx.signedOrganizationId,
+      }),
+      ...(sso.ssoOrganizationId !== undefined && { ssoOrganizationId: sso.ssoOrganizationId }),
+    });
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Organization SSO policy is unavailable',
+    });
+  }
+  if (!admitted) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'This organization requires SSO sign-in',
+    });
+  }
 }

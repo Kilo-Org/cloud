@@ -12,8 +12,7 @@ import { generateKeyPairSync } from 'node:crypto';
  * connected.
  *
  * The values land in the root `.env.local`: `pnpm dev:env` copies same-named
- * keys into the Worker's `.dev.vars`, feeds `BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID`
- * into the local Secrets Store, and fills the web app's public half.
+ * keys into the Worker's `.dev.vars` and fills the web app's public half.
  */
 
 const RSA_MODULUS_BITS = 4096;

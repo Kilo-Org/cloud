@@ -33,10 +33,12 @@ runs:
     - name: Check the restored build
       id: restored
       shell: bash
+      env:
+        CACHE_HIT: ${{ steps.cache.outputs.cache-hit }}
       run: |
         set -euo pipefail
         usable='false'
-        if [ '${{ steps.cache.outputs.cache-hit }}' = 'true' ]; then
+        if [ "$CACHE_HIT" = 'true' ]; then
           usable='true'
           for file in packages/harness-sdk/dist/index.js packages/harness-sdk/dist/index.d.ts; do
             if [ ! -f "$file" ]; then

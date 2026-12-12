@@ -1,4 +1,13 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { fileURLToPath } from 'node:url';
+import { unstable_readConfig } from 'wrangler';
+import {
+  STS_ISSUERS,
+  STS_SECURITY_SYNC_DISMISS_FINDING,
+  STS_SECURITY_SYNC_MANUAL_SYNC,
+} from '@kilocode/sts-contracts';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import type { BundleBinding } from '@kilocode/secrets-client';
 import {
   createOrFindSecurityAgentCommandByOperationKey,
   createSecurityAgentCommand,
@@ -7,6 +16,7 @@ import {
   transitionSecurityAgentCommandWithCurrentState,
 } from '@kilocode/db';
 import type * as DbModule from '@kilocode/db';
+import { redactedRepoRef } from './log-redaction.js';
 import { getWorkerDb } from '@kilocode/db/client';
 import { settleOperation } from '@kilocode/db/operation-ledger';
 import worker, { collectScheduledSyncOwners, type SecuritySyncQueueMessage } from './index.js';
@@ -34,10 +44,40 @@ vi.mock('@kilocode/db/client', () => ({ getWorkerDb: vi.fn() }));
 vi.mock('@kilocode/db/operation-ledger', () => ({ settleOperation: vi.fn() }));
 vi.mock('./dismiss.js', () => ({ processSecurityFindingDismissal: vi.fn() }));
 vi.mock('./notifications/sweep.js', () => ({ runSecurityNotificationSweep: vi.fn() }));
+vi.mock('cloudflare:workers', () => ({ waitUntil: vi.fn() }));
 vi.mock('./sync.js', async importOriginal => {
   const actual = await importOriginal<typeof SyncModule>();
   return { ...actual, syncOwner: vi.fn(), releaseOwnerSyncLease: vi.fn() };
 });
+
+const issuer = STS_ISSUERS.production;
+const productionOrigin = 'https://security-sync.kilosessions.ai';
+const controlConfig = { STS_ENVIRONMENT: 'production', STS_RESOURCE_ORIGIN: productionOrigin };
+const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+const kid = 'security-sync-test';
+const jwk = { ...publicKey.export({ format: 'jwk' }), kid, alg: 'EdDSA', use: 'sig' };
+
+function controlHeaders(scope: string) {
+  const now = Math.floor(Date.now() / 1000);
+  const header = Buffer.from(JSON.stringify({ typ: 'at+jwt', kid, alg: 'EdDSA' }));
+  const claims = Buffer.from(
+    JSON.stringify({
+      iss: issuer,
+      aud: 'security-sync',
+      scope,
+      sub: 'service:web',
+      client_id: 'web',
+      req: 'web',
+      iat: now,
+      exp: now + 300,
+      jti: crypto.randomUUID(),
+      env: 'production',
+    })
+  );
+  const unsigned = `${header.toString('base64url')}.${claims.toString('base64url')}`;
+  const token = `${unsigned}.${sign(null, Buffer.from(unsigned), privateKey).toString('base64url')}`;
+  return { authorization: `Bearer ${token}` };
+}
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -56,6 +96,14 @@ beforeEach(() => {
   vi.mocked(runSecurityNotificationSweep).mockResolvedValue({} as never);
   vi.mocked(settleOperation).mockResolvedValue({ settled: true, row: {} } as never);
   vi.mocked(releaseOwnerSyncLease).mockResolvedValue({ released: true });
+  vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
+    expect(input).toBe(`${issuer}/.well-known/jwks.json`);
+    return Response.json({ keys: [jwk] });
+  });
+});
+
+afterEach(() => {
+  vi.restoreAllMocks();
 });
 
 /** Worker database stub; every repository call it would serve is mocked. */
@@ -130,7 +178,7 @@ describe('scheduled sync dispatch', () => {
         }),
       } as never)
       .mockReturnValueOnce(workerDbStub());
-    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: 0 } as never);
+    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: [] } as never);
 
     await worker.scheduled(
       { cron: '0 */6 * * *', scheduledTime: 1_700_000_000_000 } as ScheduledController,
@@ -316,7 +364,7 @@ describe('manual sync dispatch', () => {
           method: 'POST',
           headers: {
             'content-type': 'application/json',
-            'x-internal-api-key': 'worker-secret',
+            ...controlHeaders(STS_SECURITY_SYNC_MANUAL_SYNC.scope),
           },
           body: JSON.stringify({
             schemaVersion: 1,
@@ -325,7 +373,7 @@ describe('manual sync dispatch', () => {
           }),
         }),
         {
-          INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+          ...controlConfig,
           HYPERDRIVE: { connectionString: 'postgres://worker' },
           SYNC_QUEUE: {
             sendBatch: async () => {
@@ -349,7 +397,7 @@ describe('manual sync dispatch', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': 'worker-secret',
+          ...controlHeaders(STS_SECURITY_SYNC_MANUAL_SYNC.scope),
         },
         body: JSON.stringify({
           schemaVersion: 1,
@@ -363,7 +411,7 @@ describe('manual sync dispatch', () => {
         }),
       }),
       {
-        INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+        ...controlConfig,
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         SYNC_QUEUE: {
           sendBatch: async batch => {
@@ -389,7 +437,7 @@ describe('manual sync dispatch', () => {
 
     const workerDb = workerDbStub();
     vi.mocked(getWorkerDb).mockReturnValue(workerDb);
-    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: 0 } as never);
+    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: [] } as never);
     const ack = vi.fn();
     const retry = vi.fn();
     await worker.queue(
@@ -426,8 +474,13 @@ describe('manual sync dispatch', () => {
   });
 
   it('enables sync-time notification staging only for exact true rollout flag', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
     vi.mocked(getWorkerDb).mockReturnValue(workerDbStub());
-    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: 0 } as never);
+    vi.mocked(syncOwner).mockResolvedValue({
+      synced: 1,
+      errors: 0,
+      staleRepos: ['acme/widgets'],
+    } as never);
     const ack = vi.fn();
     const retry = vi.fn();
 
@@ -463,6 +516,15 @@ describe('manual sync dispatch', () => {
     );
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
+
+    const completion = info.mock.calls.find(
+      ([message]) => message === 'Security sync completed for owner'
+    );
+    expect(completion?.[1]).toMatchObject({ staleRepos: [redactedRepoRef('acme/widgets')] });
+    const emitted = JSON.stringify(info.mock.calls);
+    expect(emitted).toContain(redactedRepoRef('acme/widgets'));
+    expect(emitted).not.toContain('acme/widgets');
+    info.mockRestore();
   });
 
   it('enqueues a continuation and keeps a manual command running when the owner budget is exhausted', async () => {
@@ -537,7 +599,7 @@ describe('manual sync dispatch', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': 'worker-secret',
+          ...controlHeaders(STS_SECURITY_SYNC_MANUAL_SYNC.scope),
         },
         body: JSON.stringify({
           schemaVersion: 1,
@@ -550,7 +612,7 @@ describe('manual sync dispatch', () => {
         }),
       }),
       {
-        INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+        ...controlConfig,
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         SYNC_QUEUE: {
           sendBatch: async batch => {
@@ -571,7 +633,7 @@ describe('manual sync dispatch', () => {
     });
 
     vi.mocked(getWorkerDb).mockReturnValue(workerDbStub());
-    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: 0 } as never);
+    vi.mocked(syncOwner).mockResolvedValue({ synced: 1, errors: 0, staleRepos: [] } as never);
     const ack = vi.fn();
     const retry = vi.fn();
     await worker.queue(
@@ -696,6 +758,38 @@ describe('manual sync lease dispositions', () => {
     expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenLastCalledWith(
       expect.anything(),
       expect.objectContaining({ status: 'failed', resultCode: 'GITHUB_TOKEN_UNAVAILABLE' })
+    );
+    expect(ack).toHaveBeenCalledTimes(1);
+    expect(retry).not.toHaveBeenCalled();
+    expect(sendBatch).not.toHaveBeenCalled();
+  });
+
+  it('fails a denied token mint with a neutral command outcome and no retry', async () => {
+    vi.mocked(getWorkerDb).mockReturnValue(workerDbStub());
+    vi.mocked(syncOwner).mockResolvedValue({
+      synced: 0,
+      errors: 1,
+      skipped: 0,
+      authInvalid: 0,
+      reauthRequired: false,
+      staleRepos: [],
+      commandResultCode: 'GITHUB_TOKEN_DENIED',
+      authInvalidRepos: [],
+      exhaustedBudget: false,
+      remainingRepoCount: 0,
+    });
+    const ack = vi.fn();
+    const retry = vi.fn();
+    const sendBatch = vi.fn();
+
+    await worker.queue(
+      { messages: [{ attempts: 1, body: manualSyncBody(), ack, retry }] } as never,
+      leaseEnv(sendBatch)
+    );
+
+    expect(transitionSecurityAgentCommandWithCurrentState).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.objectContaining({ status: 'failed', resultCode: 'GITHUB_TOKEN_DENIED' })
     );
     expect(ack).toHaveBeenCalledTimes(1);
     expect(retry).not.toHaveBeenCalled();
@@ -1017,7 +1111,7 @@ describe('manual dismissal dispatch', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': 'worker-secret',
+          ...controlHeaders(STS_SECURITY_SYNC_DISMISS_FINDING.scope),
         },
         body: JSON.stringify({
           schemaVersion: 1,
@@ -1030,7 +1124,7 @@ describe('manual dismissal dispatch', () => {
         }),
       }),
       {
-        INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+        ...controlConfig,
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         DISMISS_QUEUE: {
           sendBatch: async (batch: MessageSendRequest<unknown>[]) => {
@@ -1066,7 +1160,7 @@ describe('manual dismissal dispatch', () => {
         method: 'POST',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': 'worker-secret',
+          ...controlHeaders(STS_SECURITY_SYNC_DISMISS_FINDING.scope),
         },
         body: JSON.stringify({
           schemaVersion: 1,
@@ -1079,7 +1173,7 @@ describe('manual dismissal dispatch', () => {
         }),
       }),
       {
-        INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+        ...controlConfig,
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         DISMISS_QUEUE: {
           sendBatch: async batch => {
@@ -1401,7 +1495,7 @@ describe('manual dismissal dispatch', () => {
 describe('same-key command dedupe (P1-A-08e)', () => {
   function manualSyncEnv(queuedBatches: MessageSendRequest<SecuritySyncQueueMessage>[][]) {
     return {
-      INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+      ...controlConfig,
       HYPERDRIVE: { connectionString: 'postgres://worker' },
       SYNC_QUEUE: {
         sendBatch: async (batch: MessageSendRequest<SecuritySyncQueueMessage>[]) => {
@@ -1413,7 +1507,7 @@ describe('same-key command dedupe (P1-A-08e)', () => {
 
   function dismissEnv(queuedBatches: MessageSendRequest<SecuritySyncQueueMessage>[][]) {
     return {
-      INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+      ...controlConfig,
       HYPERDRIVE: { connectionString: 'postgres://worker' },
       DISMISS_QUEUE: {
         sendBatch: async (batch: MessageSendRequest<SecuritySyncQueueMessage>[]) => {
@@ -1433,7 +1527,7 @@ describe('same-key command dedupe (P1-A-08e)', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-internal-api-key': 'worker-secret',
+        ...controlHeaders(STS_SECURITY_SYNC_MANUAL_SYNC.scope),
       },
       body: JSON.stringify({
         schemaVersion: 1,
@@ -1450,7 +1544,7 @@ describe('same-key command dedupe (P1-A-08e)', () => {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        'x-internal-api-key': 'worker-secret',
+        ...controlHeaders(STS_SECURITY_SYNC_DISMISS_FINDING.scope),
       },
       body: JSON.stringify({
         schemaVersion: 1,
@@ -1579,7 +1673,7 @@ describe('same-key command dedupe (P1-A-08e)', () => {
 
     await expect(
       worker.fetch(manualSyncRequest('retry-safe-key-123'), {
-        INTERNAL_API_SECRET: { get: async () => 'worker-secret' },
+        ...controlConfig,
         HYPERDRIVE: { connectionString: 'postgres://worker' },
         SYNC_QUEUE: {
           sendBatch: async () => {
@@ -1715,5 +1809,140 @@ describe('security operation ledger settlement', () => {
     expect(settleOperation).not.toHaveBeenCalled();
     expect(ack).not.toHaveBeenCalled();
     expect(retry).toHaveBeenCalledTimes(1);
+  });
+});
+
+const LEGACY_KEY = 'legacy-internal-fixture';
+
+/** The vars a route test sets; every other binding comes from `routeEnv`. */
+type RouteVars = {
+  MANUAL_SYNC_COMMAND_ROUTING_ENABLED?: string;
+  DISMISS_FINDING_COMMAND_ROUTING_ENABLED?: string;
+};
+
+function routeEnv(vars: RouteVars | Record<string, unknown>) {
+  const getBundle = vi.fn<BundleBinding['getBundle']>();
+  const storeGet = vi.fn();
+  const env = {
+    ...vars,
+    INTERNAL_API_SECRET: { get: storeGet },
+    STS: { getBundle } satisfies BundleBinding,
+    // Synthetic: every database call in these tests goes to the mocked `getWorkerDb`.
+    HYPERDRIVE: { connectionString: 'postgres://synthetic-test' },
+  } as unknown as CloudflareEnv;
+  return { env, getBundle, storeGet };
+}
+
+/**
+ * A valid service token gets to the invalid JSON body; an unauthorized request stops first.
+ */
+function routeRequest(path: string, key?: string): Request {
+  return new Request(`https://security-sync.test${path}`, {
+    method: 'POST',
+    headers: key === undefined ? {} : { 'x-internal-api-key': key },
+    body: 'not-json',
+  });
+}
+
+const wranglerConfig = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href);
+
+describe('production command receiver configuration', () => {
+  it('advertises only the Web command scopes and does not inherit the issuer in dev', async () => {
+    const { vars } = unstable_readConfig({ config: wranglerConfig });
+    expect(vars).toMatchObject({
+      STS_ENVIRONMENT: 'production',
+      STS_RESOURCE_ORIGIN: productionOrigin,
+    });
+    const { env, getBundle, storeGet } = routeEnv(vars);
+    const request = new Request(`${productionOrigin}/.well-known/oauth-protected-resource`);
+    const metadata = await worker.fetch(request, env);
+    expect(metadata.status).toBe(200);
+    await expect(metadata.json()).resolves.toEqual({
+      resource: productionOrigin,
+      authorization_servers: [STS_ISSUERS.production],
+      bearer_methods_supported: ['header'],
+      scopes_supported: [
+        'security-sync:manual-sync.enqueue',
+        'security-sync:dismiss-finding.enqueue',
+      ],
+    });
+    expect(getBundle).not.toHaveBeenCalled();
+    expect(storeGet).not.toHaveBeenCalled();
+
+    const dev = unstable_readConfig({ config: wranglerConfig, env: 'dev' });
+    expect(dev.vars).not.toHaveProperty('STS_ENVIRONMENT');
+    expect(dev.vars).not.toHaveProperty('STS_RESOURCE_ORIGIN');
+    expect((await worker.fetch(request, routeEnv(dev.vars).env)).status).toBe(404);
+  });
+
+  it.each([
+    ['/internal/manual-sync', STS_SECURITY_SYNC_MANUAL_SYNC.scope],
+    ['/internal/dismiss-finding', STS_SECURITY_SYNC_DISMISS_FINDING.scope],
+  ])('only admits scoped Web tokens on %s', async (path, scope) => {
+    const { vars } = unstable_readConfig({ config: wranglerConfig });
+    const { env, getBundle, storeGet } = routeEnv(vars);
+    const headers = controlHeaders(scope);
+    const mixed = routeRequest(path, LEGACY_KEY);
+    mixed.headers.set('authorization', headers.authorization);
+    const refusal = await worker.fetch(mixed, env);
+    expect(refusal.status).toBe(400);
+    await expect(refusal.json()).resolves.toEqual({ error: 'invalid_request' });
+
+    const signed = routeRequest(path);
+    signed.headers.set('authorization', headers.authorization);
+    const accepted = await worker.fetch(signed, env);
+    expect(accepted.status).toBe(400);
+    await expect(accepted.json()).resolves.toEqual({
+      success: false,
+      error: 'Invalid JSON body',
+    });
+
+    const legacy = await worker.fetch(routeRequest(path, LEGACY_KEY), env);
+    expect(legacy.status).toBe(401);
+    expect(getBundle).not.toHaveBeenCalled();
+    expect(storeGet).not.toHaveBeenCalled();
+    expect(getWorkerDb).not.toHaveBeenCalled();
+  });
+});
+
+describe('routes that do not need an internal credential read', () => {
+  it.each<[string, RouteVars]>([
+    ['/internal/manual-sync', { MANUAL_SYNC_COMMAND_ROUTING_ENABLED: 'false' }],
+    ['/internal/dismiss-finding', { DISMISS_FINDING_COMMAND_ROUTING_ENABLED: 'false' }],
+  ])('answers 503 for %s with routing disabled before any read', async (path, disabled) => {
+    const { env, getBundle, storeGet } = routeEnv({ SECRETS_SOURCE: 'sts', ...disabled });
+
+    expect((await worker.fetch(routeRequest(path, LEGACY_KEY), env)).status).toBe(503);
+    expect(getBundle).not.toHaveBeenCalled();
+    expect(storeGet).not.toHaveBeenCalled();
+  });
+
+  it('reads no secret for health, the queue consumer or the six-hour dispatch under sts', async () => {
+    const { env, getBundle, storeGet } = routeEnv({ SECRETS_SOURCE: 'sts' });
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select: () => ({ from: () => ({ where: async () => [] }) }),
+    } as never);
+    vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const ack = vi.fn();
+
+    expect((await worker.fetch(new Request('https://security-sync.test/health'), env)).status).toBe(
+      200
+    );
+    await worker.queue(
+      {
+        queue: 'security-sync-jobs',
+        messages: [{ body: { invalid: true }, attempts: 1, ack, retry: vi.fn() }],
+      } as unknown as MessageBatch<SecuritySyncQueueMessage>,
+      env
+    );
+    await worker.scheduled(
+      { cron: '0 */6 * * *', scheduledTime: 0, noRetry: vi.fn() } as ScheduledController,
+      env
+    );
+
+    expect(ack).toHaveBeenCalledOnce();
+    expect(getBundle).not.toHaveBeenCalled();
+    expect(storeGet).not.toHaveBeenCalled();
   });
 });

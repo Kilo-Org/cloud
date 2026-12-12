@@ -4,20 +4,20 @@
   "private": true,
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "wrangler dev",
-    "start": "wrangler dev",
-    "test": "vitest run",
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
+    "start": "node --import tsx ../../dev/local/auth/worker.ts",
+    "test": "vitest run && vitest run --config vitest.node.config.ts",
     "cf-typegen": "wrangler types",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/notifications/src"
   },
   "devDependencies": {
-    "@cloudflare/vitest-pool-workers": "catalog:",
+    "@cloudflare/vitest-plugin": "catalog:",
     "@types/node": "catalog:",
     "@typescript/native-preview": "catalog:",
     "drizzle-kit": "catalog:",
     "typescript": "catalog:",
-    "vitest": "catalog:",
+    "vitest": "catalog:vitest5",
     "wrangler": "catalog:"
   },
   "dependencies": {
@@ -26,7 +26,12 @@
     "@kilocode/encryption": "workspace:*",
     "@kilocode/event-service": "workspace:*",
     "@kilocode/notifications": "workspace:*",
+    "@kilocode/secrets-client": "workspace:*",
+    "@kilocode/service-token-client": "workspace:*",
+    "@kilocode/uts-contracts": "workspace:*",
+    "@kilocode/sts-contracts": "workspace:*",
     "@kilocode/worker-utils": "workspace:*",
+    "@kilocode/worker-uts-auth": "workspace:*",
     "drizzle-orm": "catalog:",
     "expo-server-sdk": "6.1.0",
     "hono": "catalog:",

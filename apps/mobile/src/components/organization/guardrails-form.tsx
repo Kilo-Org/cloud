@@ -2,25 +2,18 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { View } from 'react-native';
 
-import { KILO_DEFAULT_POLICY_TEXT } from '@kilocode/app-shared/organizations';
 import { issueMessage } from '@/components/organization/guardrails-copy';
 import { InputGuardrailsSection } from '@/components/organization/guardrails-input-section';
-import {
-  OutputGuardrailsSection,
-  OutputGuardrailsUnavailableSection,
-} from '@/components/organization/guardrails-output-section';
 import { useMetadataLeaveGuard } from '@/components/profiles/use-metadata-leave-guard';
 import { AccessibleStatus } from '@/components/ui/accessible-status';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
-import { useConfirmDialog } from '@/components/ui/dialog';
 import { Text } from '@/components/ui/text';
 import { useCurrentUserId } from '@/lib/hooks/use-current-user-id';
 import { useSaveOrgGuardrails } from '@/lib/hooks/use-org-settings-queries';
 import { useSurfaceFeedback } from '@/lib/hooks/use-surface-feedback';
 import { configKey, draftsEqual } from '@/lib/organization/guardrails-config-key';
 import {
-  applyKiloDefaultPreset,
   buildUpdateInput,
   type GuardrailsDraft,
   isGuardrailsFormDraft,
@@ -68,26 +61,22 @@ export function GuardrailsForm({
   // must act.
   const save = useSaveOrgGuardrails(organizationId, canManageBilling);
   const { feedback, begin, clearWhere } = useSurfaceFeedback<SettingsSaveFailure>();
-  const outputAvailable = data.output_available;
   const { groups } = data;
   const config: OrgGuardrailsConfig = {
     enabled: data.enabled,
     group_id: data.group_id,
     detectors: data.detectors,
-    output: data.output,
   };
-  const serverKey = configKey(config, outputAvailable);
+  const serverKey = configKey(config);
   const [syncedKey, setSyncedKey] = useState(serverKey);
   const [baseline, setBaseline] = useState(() => toDraft(config));
   const [draft, setDraft] = useState(() => toDraft(config));
-  // The Kilo Default confirmation outlives the render that opened it, so a
-  // refetch can rebase the form while its sheet is up. The confirm has to write
-  // onto the rebased draft rather than the one the opening render closed over,
-  // so both writers keep this ref in step with the state they set.
+  // An edit has to build on the latest draft, including one a refetch rebased,
+  // rather than the one its render closed over, so both writers keep this ref in
+  // step with the state they set.
   const draftRef = useRef(draft);
-  // Both sections' text fields are uncontrolled: they read their `defaultValue`
-  // on mount, so replacing the whole draft (a rebase, a save's answer, Cancel)
-  // remounts them rather than leaving text the draft no longer holds.
+  // The section is remounted whenever the whole draft is replaced (a rebase, a
+  // save's answer, Cancel), so no local state outlives the draft it described.
   const [draftGeneration, setDraftGeneration] = useState(0);
   const replaceDraft = (next: GuardrailsDraft) => {
     draftRef.current = next;
@@ -121,7 +110,6 @@ export function GuardrailsForm({
     // or not the store has answered: `clear` writes through while loading.
     onDiscard: formDraft.clear,
   });
-  const { confirm, dialog: presetDialog } = useConfirmDialog();
 
   // The restore writes through `replaceDraft`, which is rebuilt every render
   // now that it also keeps `draftRef` in step; `restoredRef` already makes this
@@ -132,9 +120,9 @@ export function GuardrailsForm({
     }
     restoredRef.current = true;
     replaceDraft(restoredDraft);
-    guard.handleDirtyChange(!draftsEqual(restoredDraft, baseline, outputAvailable));
+    guard.handleDirtyChange(!draftsEqual(restoredDraft, baseline));
     // eslint-disable-next-line react-hooks/exhaustive-deps -- see above
-  }, [restoredDraft, guard, baseline, outputAvailable]);
+  }, [restoredDraft, guard, baseline]);
 
   // A refetch that moved the server's configuration rebases the form, unless
   // the form holds edits of its own: those win, and the next save replaces the
@@ -144,16 +132,16 @@ export function GuardrailsForm({
   if (serverKey !== syncedKey) {
     setSyncedKey(serverKey);
     const next = toDraft(config);
-    const clean = draftsEqual(draft, baseline, outputAvailable);
+    const clean = draftsEqual(draft, baseline);
     setBaseline(next);
     if (clean) {
       replaceDraft(next);
     }
-    guard.handleDirtyChange(!clean && !draftsEqual(draft, next, outputAvailable));
+    guard.handleDirtyChange(!clean && !draftsEqual(draft, next));
   }
 
-  const issues = guardrailsIssues(draft, outputAvailable);
-  const dirty = !draftsEqual(draft, baseline, outputAvailable);
+  const issues = guardrailsIssues(draft);
+  const dirty = !draftsEqual(draft, baseline);
   const firstIssue = issues[0];
   const editDraft = (update: (current: GuardrailsDraft) => GuardrailsDraft) => {
     clearWhere(() => true);
@@ -166,36 +154,7 @@ export function GuardrailsForm({
     // The whole draft, on every edit: a reload may follow any of them, and the
     // hook writes through while it still reports `loading`.
     formDraft.save(next);
-    guard.handleDirtyChange(!draftsEqual(next, baseline, outputAvailable));
-  };
-
-  const applyKiloDefaultPresetNow = () => {
-    editDraft(current => ({ ...current, detectors: applyKiloDefaultPreset(current.detectors) }));
-  };
-  // The preset overwrites the policy violation detector with Kilo's English
-  // text, and the field reads its draft only on mount. A reader who left the
-  // text empty loses nothing, so that press applies straight away. Text still
-  // on screen has to be confirmed, because the preset replaces it. Structured
-  // rules need no question: the preset keeps them, and switching the format
-  // back shows them again.
-  const applyKiloDefault = (afterApply: () => void) => {
-    const replacesText =
-      draft.detectors.policy_violation.policy_text.trim().length > 0 &&
-      draft.detectors.policy_violation.policy_text !== KILO_DEFAULT_POLICY_TEXT;
-    if (!replacesText) {
-      applyKiloDefaultPresetNow();
-      afterApply();
-      return;
-    }
-    confirm({
-      title: t('organizationGuardrails.applyKiloDefault'),
-      message: t('organizationGuardrails.applyKiloDefaultReplaceMessage'),
-      confirmLabel: t('common.apply'),
-      onConfirm: () => {
-        applyKiloDefaultPresetNow();
-        afterApply();
-      },
-    });
+    guard.handleDirtyChange(!draftsEqual(next, baseline));
   };
 
   const onSave = async () => {
@@ -206,7 +165,7 @@ export function GuardrailsForm({
     try {
       const result = await save.mutateAsync({
         organizationId,
-        ...buildUpdateInput(draft, outputAvailable),
+        ...buildUpdateInput(draft),
       });
       if (!attempt.owns()) {
         return;
@@ -215,9 +174,8 @@ export function GuardrailsForm({
         enabled: result.enabled,
         group_id: result.group_id,
         detectors: result.detectors,
-        output: result.output,
       };
-      setSyncedKey(configKey(saved, outputAvailable));
+      setSyncedKey(configKey(saved));
       const savedDraft = toDraft(saved);
       setBaseline(savedDraft);
       replaceDraft(savedDraft);
@@ -253,14 +211,6 @@ export function GuardrailsForm({
           <Text variant="caption">{t('organizationGuardrails.invalidSavedBody')}</Text>
         </Card>
       ) : null}
-      {outputAvailable && data.invalid_saved_output_detectors ? (
-        <Card className="gap-1 border border-destructive">
-          <Text className="text-sm font-medium text-foreground">
-            {t('organizationGuardrails.invalidSavedOutputTitle')}
-          </Text>
-          <Text variant="caption">{t('organizationGuardrails.invalidSavedOutputBody')}</Text>
-        </Card>
-      ) : null}
 
       <InputGuardrailsSection
         key={`input-${draftGeneration}`}
@@ -268,19 +218,7 @@ export function GuardrailsForm({
         groups={groups}
         disabled={saving}
         onChange={editDraft}
-        applyKiloDefault={applyKiloDefault}
       />
-
-      {outputAvailable ? (
-        <OutputGuardrailsSection
-          key={`output-${draftGeneration}`}
-          draft={draft}
-          disabled={saving}
-          onChange={editDraft}
-        />
-      ) : (
-        <OutputGuardrailsUnavailableSection />
-      )}
 
       <View className="gap-2">
         {/* The slot keeps its height whether or not a message shows, so the
@@ -319,7 +257,6 @@ export function GuardrailsForm({
         </View>
       </View>
       {guard.dialog}
-      {presetDialog}
     </View>
   );
 }

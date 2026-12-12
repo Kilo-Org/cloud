@@ -1,101 +1,37 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  KILO_API_AUDIENCE,
-  LEGACY_API_TOKEN_LIFETIMES_SECONDS,
-  isKiloCredentialExchangeEligible,
-  signKiloToken,
-  verifyKiloTokenForPolicy,
-} from '@kilocode/worker-utils';
+import { DEFAULT_UTS_SCOPE, parseApiTokenArgs } from '../app/api-token';
+import { LOCAL_UTS_SCOPES } from './local-user-token';
 
-import { apiTokenSigningParams, DEFAULT_EXPIRES_DAYS } from '../app/api-token';
-import { seedTokenSigningParams } from './token-signing';
-
-const TEST_SECRET = 'api-token-shape-test-secret';
-
-// The auth policy (getResourceDelegationAuthority in apps/web) verifies a
-// legacy bearer token with `claims.env === process.env.NODE_ENV` and
-// `isKiloCredentialExchangeEligible(..., { legacy: 'five-year-api' })` before
-// it mints any resource control token. A seed token that misses either check
-// made `session.sh cloud-enter` fail with 401/403 and left the device gate
-// without its scripted setup scene (2026-09-12, section
-// ios-app-terminates-while-remote-session-streams-reasoning).
-test('the default seed token carries the shape the policy accepts', async () => {
-  const params = apiTokenSigningParams(DEFAULT_EXPIRES_DAYS);
-
-  assert.equal(params.env, 'development');
-  assert.ok(
-    LEGACY_API_TOKEN_LIFETIMES_SECONDS.some(lifetime => lifetime === params.expiresInSeconds),
-    `default lifetime ${params.expiresInSeconds}s must be a legacy five-year API lifetime`
-  );
-
-  const { token } = await signKiloToken({
-    userId: '00000000-0000-0000-0000-000000000001',
-    pepper: 'pepper',
-    secret: TEST_SECRET,
-    ...params,
+test('the command defaults to the session write scope', () => {
+  assert.deepEqual(parseApiTokenArgs(['ada@example.com']), {
+    email: 'ada@example.com',
+    scope: DEFAULT_UTS_SCOPE,
   });
-  const auth = await verifyKiloTokenForPolicy(token, TEST_SECRET, {
-    audience: KILO_API_AUDIENCE,
-    mode: 'allow-legacy',
-  });
-
-  // The two checks the resource-delegation authority runs on a bearer token.
-  assert.equal(auth.claims.env, 'development');
-  assert.equal(
-    isKiloCredentialExchangeEligible(auth, { legacy: 'five-year-api' }),
-    true,
-    'the default seed token must be exchange-eligible so prepareSession accepts it'
-  );
+  assert.equal(DEFAULT_UTS_SCOPE, 'session-ingest:sessions.write');
 });
 
-test('a short-lived dev token is exchange-ineligible (the broken pre-fix shape)', async () => {
-  const params = apiTokenSigningParams(7);
-  assert.equal(params.expiresInSeconds, 7 * 24 * 60 * 60);
-  assert.ok(
-    !LEGACY_API_TOKEN_LIFETIMES_SECONDS.some(lifetime => lifetime === params.expiresInSeconds)
-  );
-
-  const { token } = await signKiloToken({
-    userId: '00000000-0000-0000-0000-000000000001',
-    pepper: 'pepper',
-    secret: TEST_SECRET,
-    ...params,
-  });
-  const auth = await verifyKiloTokenForPolicy(token, TEST_SECRET, {
-    audience: KILO_API_AUDIENCE,
-    mode: 'allow-legacy',
-  });
-  assert.equal(isKiloCredentialExchangeEligible(auth, { legacy: 'five-year-api' }), false);
-});
-
-test('seed signing params supply the local development env', async () => {
-  const previousNodeEnv = process.env.NODE_ENV;
-  process.env.NODE_ENV = 'production';
-  try {
-    const params = seedTokenSigningParams(3600);
-    assert.equal(params.expiresInSeconds, 3600);
-    assert.equal(params.env, 'development');
-    assert.equal(apiTokenSigningParams(DEFAULT_EXPIRES_DAYS).env, 'development');
-
-    const { token } = await signKiloToken({
-      userId: '00000000-0000-0000-0000-000000000001',
-      pepper: 'pepper',
-      secret: TEST_SECRET,
-      ...params,
-    });
-    const auth = await verifyKiloTokenForPolicy(token, TEST_SECRET, {
-      audience: KILO_API_AUDIENCE,
-      mode: 'allow-legacy',
-    });
-
-    assert.equal(auth.claims.env, 'development');
-  } finally {
-    if (previousNodeEnv === undefined) {
-      Reflect.deleteProperty(process.env, 'NODE_ENV');
-    } else {
-      process.env.NODE_ENV = previousNodeEnv;
-    }
+test('the command accepts every registered seed scope', () => {
+  for (const scope of LOCAL_UTS_SCOPES) {
+    assert.equal(parseApiTokenArgs(['ada@example.com', `--scope=${scope}`]).scope, scope);
   }
+});
+
+test('the command refuses a scope the shared helper cannot mint', () => {
+  assert.throws(
+    () => parseApiTokenArgs(['ada@example.com', '--scope=kilo-api:profile.read']),
+    /--scope must be one of/
+  );
+});
+
+test('the command no longer accepts the legacy lifetime or admin flags', () => {
+  assert.throws(
+    () => parseApiTokenArgs(['ada@example.com', '--expires-days=7']),
+    /Unknown argument: --expires-days=7/
+  );
+  assert.throws(
+    () => parseApiTokenArgs(['ada@example.com', '--admin']),
+    /Unknown argument: --admin/
+  );
 });

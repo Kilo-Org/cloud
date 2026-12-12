@@ -20,6 +20,7 @@ import type { AssistantAnswer } from '../../callbacks/assistant-answer.js';
 import { messageFailureText } from './failure-messages.js';
 import type { SessionMessage } from './messages.js';
 import { projectSettledMessageFailure, type ControlPlaneReportFacts } from './reports.js';
+import { selectWebhookCallbackAuth } from '../../callbacks/callback-auth.js';
 
 export const CALLBACK_OUTBOX_PREFIX = 'callback_outbox:';
 export const CALLBACK_ENQUEUE_MAX_ATTEMPTS = 5;
@@ -42,6 +43,7 @@ export type MessageCallbacksDependencies = {
   storage: CallbackStorage;
   getMetadata: () => SessionMetadata | null;
   getCallbackQueue: () => CallbackQueue | undefined;
+  getWebhookCallbackSenderAuth?: () => string | undefined;
   getAssistantAnswerForUserMessage: (
     sessionId: string,
     kiloSessionId: string,
@@ -97,6 +99,9 @@ function isCallbackJob(value: unknown): value is CallbackJob {
   }
   const payload = value.payload;
   return (
+    (value.webhookAuth === undefined ||
+      value.webhookAuth === 'sts' ||
+      value.webhookAuth === 'legacy') &&
     (!isWorkspaceCallbackTargetUrl(value.target.url) ||
       (isRecord(value.parentSession) &&
         typeof value.parentSession.userId === 'string' &&
@@ -324,6 +329,11 @@ export function createMessageCallbacks(
     try {
       const job = buildJob(message, metadata, target, facts);
       if (!job) return false;
+      const webhookAuth = selectWebhookCallbackAuth(
+        dependencies.getWebhookCallbackSenderAuth?.(),
+        target
+      );
+      if (webhookAuth !== undefined) job.webhookAuth = webhookAuth;
       fittedJob = fitCallbackJobToQueueLimit(job);
       if (fittedJob.status === 'too-large') {
         logger

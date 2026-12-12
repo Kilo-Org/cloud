@@ -7,6 +7,7 @@ import type { Env } from '../types.js';
 import type * as BalanceValidationModule from '../balance-validation.js';
 import type * as LoggerModule from '../logger.js';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import { serviceToken, stubKeySet, testSigner } from '../internal-service-auth.test-fixture.js';
 
 const { requireCurrentSessionAccessMock } = vi.hoisted(() => ({
   requireCurrentSessionAccessMock: vi.fn(),
@@ -35,7 +36,8 @@ const { balanceMiddleware } = await import('./balance.js');
 const { validateBalanceOnly } = await import('../balance-validation.js');
 const { createSessionManagementHandlers } =
   await import('../router/handlers/session-management.js');
-const { protectedProcedure, router, t } = await import('../router/auth.js');
+const { internalApiProtectedProcedure, protectedProcedure, router, t } =
+  await import('../router/auth.js');
 
 const INTERNAL_API_SECRET = 'internal-api-secret';
 
@@ -105,6 +107,13 @@ describe('balanceMiddleware', () => {
         calls.push('start');
         return { ok: true, validatedSessionAccess: ctx.validatedSessionAccess };
       }),
+      prepareSession: internalApiProtectedProcedure.mutation(() => ({ ok: true })),
+      updateSession: internalApiProtectedProcedure.mutation(() => ({ ok: true })),
+      cleanupSession: internalApiProtectedProcedure.mutation(() => ({ ok: true })),
+      initiateFromKilocodeSessionV2: t.procedure.mutation(() => {
+        calls.push('initiateFromKilocodeSessionV2');
+        return { ok: true };
+      }),
       send: protectedProcedure
         .input(value => value)
         .mutation(({ ctx, input }) => {
@@ -157,7 +166,12 @@ describe('balanceMiddleware', () => {
     app: Hono<HonoContext>,
     pathAndQuery: string,
     body: unknown,
-    options: { headers?: Record<string, string>; requestEnv?: Env } = {}
+    options: {
+      headers?: Record<string, string>;
+      requestEnv?: Env;
+      props?: unknown;
+      executionCtx?: ExecutionContext;
+    } = {}
   ) {
     return app.fetch(
       new Request(`https://worker.test${pathAndQuery}`, {
@@ -165,7 +179,9 @@ describe('balanceMiddleware', () => {
         body: typeof body === 'string' ? body : JSON.stringify(body),
         headers: { 'Content-Type': 'application/json', ...options.headers },
       }),
-      options.requestEnv ?? env
+      options.requestEnv ?? env,
+      options.executionCtx ??
+        (options.props === undefined ? undefined : ({ props: options.props } as ExecutionContext))
     );
   }
 
@@ -189,7 +205,12 @@ describe('balanceMiddleware', () => {
     expect(response.status).toBe(200);
     expect(calls).toEqual(['sendMessageV2']);
     expect(getToken).toHaveBeenCalledWith(scoped);
-    expect(validateBalanceOnly).toHaveBeenCalledWith('parent-runtime-token', undefined, requestEnv);
+    expect(validateBalanceOnly).toHaveBeenCalledWith(
+      'parent-runtime-token',
+      undefined,
+      requestEnv,
+      undefined
+    );
   });
 
   it('uses the exact organization and parent token for an organization follow-up', async () => {
@@ -219,7 +240,8 @@ describe('balanceMiddleware', () => {
     expect(validateBalanceOnly).toHaveBeenCalledWith(
       'parent-runtime-token',
       'org-scoped',
-      requestEnv
+      requestEnv,
+      undefined
     );
   });
 
@@ -319,6 +341,52 @@ describe('balanceMiddleware', () => {
     expect(calls).toEqual(['start']);
   });
 
+  it('requires the exact STS action and refuses a token beside the shared key', async () => {
+    const signer = await testSigner();
+    stubKeySet(signer);
+    try {
+      const { app } = createTrpcApp();
+      const headers = {
+        'x-kilo-service-authorization': await serviceToken(signer, {
+          scope: 'cloud-agent-next:session.prepare',
+        }),
+      };
+      const requestEnv = {
+        INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
+        STS_ENVIRONMENT: 'production',
+      } as Env;
+      const valid = await postTrpcApp(app, '/trpc/prepareSession', {}, { headers, requestEnv });
+      expect(valid.status).toBe(200);
+      const wrongAction = await postTrpcApp(
+        app,
+        '/trpc/updateSession',
+        {},
+        { headers, requestEnv }
+      );
+      expect(wrongAction.status).toBe(403);
+      const mixed = await postTrpcApp(
+        app,
+        '/trpc/prepareSession',
+        {},
+        {
+          headers: { ...headers, 'x-internal-api-key': INTERNAL_API_SECRET },
+          requestEnv,
+        }
+      );
+      expect(mixed.status).toBe(400);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('leaves a user-only mutation on the normal balance path', async () => {
+    const { app, calls } = createTrpcApp();
+    const response = await postTrpcApp(app, '/trpc/start', {}, {});
+    expect(response.status).toBe(200);
+    expect(validateBalanceOnly).toHaveBeenCalledOnce();
+    expect(calls).toEqual(['start']);
+  });
+
   it('rejects the skip header when the internal API key is invalid', async () => {
     const { app, calls } = createTrpcApp();
 
@@ -379,8 +447,8 @@ describe('balanceMiddleware', () => {
     });
 
     expect(response.status).toBe(402);
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-funded', env);
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-unfunded', env);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-funded', env, undefined);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-unfunded', env, undefined);
     expect(calls).toEqual([]);
   });
 
@@ -406,8 +474,8 @@ describe('balanceMiddleware', () => {
     expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
       expect.objectContaining({ cloudAgentSessionId: 'agent-unfunded' })
     );
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-unfunded', env);
-    expect(validateBalanceOnly).not.toHaveBeenCalledWith('token-123', 'org-funded', env);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-unfunded', env, undefined);
+    expect(validateBalanceOnly).not.toHaveBeenCalledWith('token-123', 'org-funded', env, undefined);
     expect(calls).toEqual([]);
   });
 
@@ -447,7 +515,7 @@ describe('balanceMiddleware', () => {
     });
 
     expect(response.status).toBe(207);
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-current', env);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-current', env, undefined);
     expect(requireCurrentSessionAccessMock).toHaveBeenCalledTimes(1);
     expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
       expect.objectContaining({ cloudAgentSessionId: 'agent-executed' })
@@ -464,7 +532,7 @@ describe('balanceMiddleware', () => {
     });
 
     expect(response.status).toBe(207);
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-current', env);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-current', env, undefined);
     expect(requireCurrentSessionAccessMock).toHaveBeenCalledWith(
       expect.objectContaining({ cloudAgentSessionId: 'agent-executed' })
     );
@@ -486,8 +554,8 @@ describe('balanceMiddleware', () => {
     });
 
     expect(response.status).toBe(402);
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', undefined, env);
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-unfunded', env);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', undefined, env, undefined);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-unfunded', env, undefined);
     expect(calls).toEqual([]);
   });
 
@@ -505,8 +573,8 @@ describe('balanceMiddleware', () => {
     });
 
     expect(response.status).toBe(402);
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-funded', env);
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', undefined, env);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-funded', env, undefined);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', undefined, env, undefined);
     expect(calls).toEqual([]);
   });
 
@@ -519,7 +587,7 @@ describe('balanceMiddleware', () => {
     });
 
     expect(validateBalanceOnly).toHaveBeenCalledTimes(1);
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-current', env);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-current', env, undefined);
   });
 
   it('uses each session organization in a batch of session mutations', async () => {
@@ -540,8 +608,8 @@ describe('balanceMiddleware', () => {
     });
 
     expect(response.status).toBe(402);
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-a', env);
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-b', env);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-a', env, undefined);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-b', env, undefined);
     expect(calls).toEqual([]);
   });
 
@@ -568,7 +636,7 @@ describe('balanceMiddleware', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', undefined, env);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', undefined, env, undefined);
   });
 
   it('does not apply balance to a read with the header present', async () => {
@@ -724,7 +792,7 @@ describe('balanceMiddleware', () => {
     });
 
     expect(response.status).toBe(200);
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', orgId, env);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', orgId, env, undefined);
   });
 
   it('validates caller-supplied organization context against the stored session scope', async () => {
@@ -740,7 +808,7 @@ describe('balanceMiddleware', () => {
       cloudAgentSessionId: 'agent-existing',
       expectedOrganizationId: 'org-requested',
     });
-    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-current', env);
+    expect(validateBalanceOnly).toHaveBeenCalledWith('token-123', 'org-current', env, undefined);
     await expect(response.json()).resolves.toMatchObject({
       validatedSessionAccess: {
         kiloUserId: 'user-123',

@@ -1,5 +1,5 @@
 /* eslint-disable max-lines -- one suite covers the loader's copy keys, its catalog diagnostics, and the three store-call outcomes (failure, deadline, zero-match) */
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   getAuthoredProductsErrorMessageKey,
@@ -16,7 +16,14 @@ import {
 } from './store-products-loader';
 import { type BackendStoreCreditProduct, type StoreProductFetchOptions } from './store-products';
 import { isStoreDeadlineError } from '@/lib/iap/store-call-deadline';
-import { TELEMETRY_DESCRIPTION_KEY } from '@/lib/telemetry/error-sink';
+import { reportAppError } from '@/lib/telemetry/app-error-reporting';
+import {
+  setBreadcrumbSink,
+  setTelemetrySink,
+  TELEMETRY_DESCRIPTION_KEY,
+  type TelemetryBreadcrumb,
+  type TelemetryEvent,
+} from '@/lib/telemetry/error-sink';
 
 type FetchStoreProducts = (
   productSkus: string[],
@@ -511,6 +518,122 @@ describe('StoreCreditProductsError telemetry', () => {
       'uncoded',
     ]);
     expect(error.message).toBe('Store credit pack lookup failed: unknown (uncoded)');
+  });
+});
+
+describe('store environment query failures', () => {
+  let events: TelemetryEvent[] = [];
+  let breadcrumbs: TelemetryBreadcrumb[] = [];
+
+  beforeEach(() => {
+    events = [];
+    breadcrumbs = [];
+    setTelemetrySink(event => {
+      events.push(event);
+    });
+    setBreadcrumbSink(breadcrumb => {
+      breadcrumbs.push(breadcrumb);
+    });
+  });
+
+  afterEach(() => {
+    setTelemetrySink(null);
+    setBreadcrumbSink(null);
+  });
+
+  /**
+   * A Play product query rejection as the store SDK raises it: expo-iap's
+   * `query-product` carrying the raw Play Billing response code.
+   */
+  function playQueryFailure(responseCode?: number): Error {
+    return Object.assign(new Error('Failed to query product'), {
+      name: '[expo-iap]: PurchaseError',
+      code: 'query-product',
+      ...(responseCode === undefined ? {} : { responseCode }),
+    });
+  }
+
+  async function loadAndReportPlay(cause: unknown): Promise<StoreCreditProductsError> {
+    const failure = await loadStoreCreditProducts({
+      storefront: 'play',
+      fetchStoreProducts: vi.fn().mockRejectedValue(cause),
+      loadBackendProducts: loadBackendProducts(),
+    }).catch((error: unknown) => error);
+    if (!(failure instanceof StoreCreditProductsError)) {
+      throw new Error('expected the loader to reject with a catalog error');
+    }
+    reportAppError(failure, { source: 'query', queryKey: ['credits', 'store-products'] });
+    return failure;
+  }
+
+  it.each([-2, 3, 12])(
+    'keeps Billing response code %i off the event and leaves a breadcrumb with the code',
+    async responseCode => {
+      const cause = playQueryFailure(responseCode);
+
+      const failure = await loadAndReportPlay(cause);
+
+      expect(events).toEqual([]);
+      expect(breadcrumbs).toHaveLength(1);
+      expect(breadcrumbs[0]).toMatchObject({
+        category: 'credits.store-products',
+        level: 'warning',
+        data: {
+          'credits.storefront': 'play',
+          'credits.store-error-response-code': responseCode,
+        },
+      });
+      // Reporting-only: the screen still receives the same typed failure and cause.
+      expect(failure.key).toBe(STORE_FAILURE_PLAY_KEY);
+      expect(failure.cause).toBe(cause);
+    }
+  );
+
+  it.each([4, 5, -1])(
+    'still reports Billing response code %i, which is not an environment condition',
+    async responseCode => {
+      await loadAndReportPlay(playQueryFailure(responseCode));
+
+      expect(events).toHaveLength(1);
+      expect(events[0]?.level).toBe('error');
+      expect(breadcrumbs).toEqual([]);
+    }
+  );
+
+  it('still reports a query failure that carries no Billing response code', async () => {
+    await loadAndReportPlay(playQueryFailure());
+
+    expect(events).toHaveLength(1);
+    expect(events[0]?.level).toBe('error');
+    expect(breadcrumbs).toEqual([]);
+  });
+
+  it('still reports a non-Play failure even when it carries a matching numeric code', async () => {
+    const failure = await loadStoreCreditProducts({
+      storefront: 'app_store',
+      fetchStoreProducts: vi.fn().mockRejectedValue(playQueryFailure(-2)),
+      loadBackendProducts: loadBackendProducts(),
+    }).catch((error: unknown) => error);
+
+    reportAppError(failure, { source: 'query', queryKey: ['credits', 'store-products'] });
+
+    expect(events).toHaveLength(1);
+    expect(events[0]?.level).toBe('error');
+    expect(breadcrumbs).toEqual([]);
+  });
+
+  it('keeps the successful zero-match answer reported', async () => {
+    const failure = await loadStoreCreditProducts({
+      storefront: 'play',
+      fetchStoreProducts: vi.fn().mockResolvedValue([]),
+      loadBackendProducts: loadBackendProducts(),
+    }).catch((error: unknown) => error);
+
+    reportAppError(failure, { source: 'query', queryKey: ['credits', 'store-products'] });
+
+    expect(events).toHaveLength(1);
+    expect(events[0]?.level).toBe('warning');
+    expect(breadcrumbs).toEqual([]);
   });
 });
 

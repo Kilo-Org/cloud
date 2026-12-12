@@ -14,7 +14,7 @@ type RefreshInput = {
   engineIdentity: string;
   repetitions: number;
   entries: readonly BenchmarkPair[];
-  mode: 'refresh' | 'repair_unavailable';
+  mode: 'refresh' | 'repair_unavailable' | 'readmit';
 };
 
 type RefreshedRow = {
@@ -123,7 +123,8 @@ export async function refreshCurrentProfiles(
   const selectedSql = `router = ?1 AND engine_identity = ?2 AND repetitions = ?3
       AND EXISTS (${availableSql}) AND status != 'running'
       AND NOT EXISTS (${runningSql})
-      AND (?5 = 'refresh' OR EXISTS (
+      AND (?5 <> 'readmit' OR ${failedSql})
+      AND (?5 IN ('refresh', 'readmit') OR EXISTS (
         SELECT 1 FROM json_each(?6) AS repairable
         WHERE json_extract(repairable.value, '$.run_id') = benchmark_profiles.run_id
           AND json_extract(repairable.value, '$.model') = benchmark_profiles.model
@@ -143,39 +144,45 @@ export async function refreshCurrentProfiles(
   const readmitted = entries.filter(
     entry =>
       entry.available &&
-      (input.mode === 'refresh' || repairableKeys.has(JSON.stringify([entry.model, entry.variant])))
+      (input.mode !== 'repair_unavailable' ||
+        repairableKeys.has(JSON.stringify([entry.model, entry.variant])))
   );
   // A reset marker must commit with the re-admission: the UPDATE's streak read uses the
-  // row's pre-update first_failed_at, which this update clears to NULL.
+  // row's pre-update first_failed_at, which this update clears to NULL. It runs FIRST,
+  // guarded by the UPDATE's own row selection, so its row is positive proof that THIS
+  // batch matched the current row — never a wall-clock stamp a concurrent writer can pass.
+  const batchId = crypto.randomUUID();
   const resetStatements = readmitted.map(entry =>
-    profileAdmissionResetStatement(db, {
-      router: input.router,
-      model: entry.model,
-      variant: entry.variant,
-      engineIdentity: input.engineIdentity,
-      repetitions: input.repetitions,
-      admittedAt: nowIso,
-      requestId: `${entry.model}:${entry.variant}`,
-    })
+    profileAdmissionResetStatement(
+      db,
+      {
+        router: input.router,
+        model: entry.model,
+        variant: entry.variant,
+        engineIdentity: input.engineIdentity,
+        repetitions: input.repetitions,
+        admittedAt: nowIso,
+        requestId: `${batchId}:${entry.model}:${entry.variant}`,
+      },
+      { sql: selectedSql, availableSql, bindings: selectionBindings }
+    )
   );
-  const [updatedResult] = await db.batch([
-    db
-      .prepare(`UPDATE benchmark_profiles SET
-      status = CASE WHEN (${availableSql}) THEN 'pending' ELSE 'unavailable' END,
-      failure_reason = CASE WHEN (${availableSql}) THEN NULL ELSE (${requestedSql('failureReason')}) END,
-      failure_class = CASE WHEN (${availableSql}) THEN NULL ELSE (${requestedSql('failureClass')}) END,
-      failure_attempts = CASE WHEN (${availableSql}) THEN 0 ELSE 1 END,
-      model_failure_attempts = 0,
-      first_failed_at = CASE WHEN (${availableSql}) THEN NULL ELSE ?7 END,
-      retry_after = NULL,
-      run_id = NULL,
-      completed_at = CASE WHEN (${availableSql}) THEN NULL ELSE ?7 END,
-      requested_at = ?7, updated_at = ?7,
-      invalidated_at = CASE WHEN ?5 = 'refresh'
-        AND status NOT IN ('failed', 'unavailable') THEN ?7 ELSE invalidated_at END
-    WHERE ${selectedSql} AND ((${availableSql}) OR NOT ${failedSql})
-    RETURNING model, variant, status`)
-      .bind(...selectionBindings, nowIso),
+  // A readmit must prove this batch matched the current row before clearing a sibling;
+  // a generic refresh keeps its catalog-based clear even with no current repetition row.
+  const siblingProofSql =
+    input.mode === 'readmit'
+      ? `      AND EXISTS (
+        SELECT 1 FROM profile_attempt_history AS history
+        WHERE history.router = ?1 AND history.model = benchmark_profiles.model
+          AND history.variant = benchmark_profiles.variant
+          AND history.engine_identity = ?2
+          AND history.run_id = 'admit:' || ?5 || ':' || ?6 || ':' ||
+            benchmark_profiles.model || ':' || benchmark_profiles.variant
+          AND history.outcome = 'reset'
+      )`
+      : '';
+  const batchResults = await db.batch([
+    ...resetStatements,
     // The failure streak is scope (router, model, effort, engine) across repetition
     // counts, so a re-admission must clear the pair's PERMANENT verdict at every
     // repetition count of this engine. Otherwise a stale permanent verdict on a row the
@@ -183,7 +190,8 @@ export async function refreshCurrentProfiles(
     // back. Retryable rows are left alone: their window and history still mean what they
     // said, and nothing uses them as a veto. Only available pairs are cleared (a catalog
     // refusal is not a re-admission), and no invalidation stamp is written, so compatible
-    // results stay reusable.
+    // results stay reusable. The reset row of THIS batch is the proof the current row was
+    // matched: a pair another writer moved out of the selection clears no sibling.
     db
       .prepare(`UPDATE benchmark_profiles SET
       status = 'pending', failure_reason = NULL, failure_class = NULL,
@@ -203,16 +211,35 @@ export async function refreshCurrentProfiles(
           AND chunk.model = benchmark_profiles.model
           AND chunk.variant = benchmark_profiles.variant
           AND chunk.status IN ('queued', 'active')
-      )`)
+      )
+${siblingProofSql}`)
       .bind(
         input.router,
         input.engineIdentity,
         input.repetitions,
         JSON.stringify(readmitted),
-        nowIso
+        nowIso,
+        ...(input.mode === 'readmit' ? [batchId] : [])
       ),
-    ...resetStatements,
+    db
+      .prepare(`UPDATE benchmark_profiles SET
+      status = CASE WHEN (${availableSql}) THEN 'pending' ELSE 'unavailable' END,
+      failure_reason = CASE WHEN (${availableSql}) THEN NULL ELSE (${requestedSql('failureReason')}) END,
+      failure_class = CASE WHEN (${availableSql}) THEN NULL ELSE (${requestedSql('failureClass')}) END,
+      failure_attempts = CASE WHEN (${availableSql}) THEN 0 ELSE 1 END,
+      model_failure_attempts = 0,
+      first_failed_at = CASE WHEN (${availableSql}) THEN NULL ELSE ?7 END,
+      retry_after = NULL,
+      run_id = NULL,
+      completed_at = CASE WHEN (${availableSql}) THEN NULL ELSE ?7 END,
+      requested_at = ?7, updated_at = ?7,
+      invalidated_at = CASE WHEN ?5 = 'refresh'
+        AND status NOT IN ('failed', 'unavailable') THEN ?7 ELSE invalidated_at END
+    WHERE ${selectedSql} AND ((${availableSql}) OR NOT ${failedSql})
+    RETURNING model, variant, status`)
+      .bind(...selectionBindings, nowIso),
   ]);
+  const updatedResult = batchResults[batchResults.length - 1];
   const updated = { results: (updatedResult?.results ?? []) as RefreshedRow[] };
   const result = { results: [...updated.results, ...refused.results] };
   if (

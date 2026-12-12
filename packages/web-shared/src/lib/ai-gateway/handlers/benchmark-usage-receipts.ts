@@ -8,9 +8,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { inArray } from 'drizzle-orm';
 import { microdollar_usage } from '@kilocode/db/schema';
-import { timingSafeEqual } from '@kilocode/encryption';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
 
 /**
  * The authenticated read that turns a deferred usage id into an actual charge.
@@ -24,9 +22,15 @@ import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
  * path wrote: the project must be the platform value or a canonical pool id. Any other row is
  * reported `pending` without its cost, payer or project, so the endpoint cannot be used to read
  * unrelated usage and cannot become a second billing path.
+ *
+ * `authorize` is the route's authentication: it runs first, before the body is read, and any
+ * response it returns is sent as is. There is no default.
  */
-export async function handleBenchmarkUsageReceipts(request: Request): Promise<Response> {
-  const unauthorized = authorize(request);
+export async function handleBenchmarkUsageReceipts(
+  request: Request,
+  authorize: (request: Request) => Promise<Response | null>
+): Promise<Response> {
+  const unauthorized = await authorize(request);
   if (unauthorized) return unauthorized;
 
   const parsed = BenchmarkUsageReceiptRequestSchema.safeParse(
@@ -85,13 +89,4 @@ export async function handleBenchmarkUsageReceipts(request: Request): Promise<Re
   });
 
   return Response.json({ receipts });
-}
-
-function authorize(request: Request): Response | null {
-  const presented =
-    request.headers.get('x-internal-api-key') ?? request.headers.get('x-internal-secret');
-  if (!INTERNAL_API_SECRET || !presented || !timingSafeEqual(presented, INTERNAL_API_SECRET)) {
-    return Response.json({ error: 'Unauthorized' }, { status: 401 });
-  }
-  return null;
 }

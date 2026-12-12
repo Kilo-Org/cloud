@@ -1,6 +1,7 @@
 import type { Metadata } from 'next';
 import { GitHubIntegrationDetails } from '@/components/integrations/GitHubIntegrationDetails';
 import { buildAppReturnOutcomeView } from '@/components/integrations/github-app-outcome';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import { requireAppShellUser } from '@/lib/app-shell/session';
 import { loadAppShellOrganization, readSearchParam } from '@/lib/app-shell/guards';
 import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
@@ -43,7 +44,8 @@ export default async function AppShellGitHubAppPage({ searchParams }: PageProps)
   }
 
   const organizationId = readSearchParam(search, 'organizationId');
-  if (organizationId && !(await loadAppShellOrganization(user, organizationId))) {
+  const organization = organizationId ? await loadAppShellOrganization(user, organizationId) : null;
+  if (organizationId && !organization) {
     return (
       <ShellOutcome
         kind="failure"
@@ -74,6 +76,16 @@ export default async function AppShellGitHubAppPage({ searchParams }: PageProps)
         kind={OUTCOME_KIND[view.kind]}
         title={view.title}
         description={view.description}
+      />
+    );
+  }
+
+  if (organization && !canManageOrganization(organization.role)) {
+    return (
+      <ShellOutcome
+        kind="failure"
+        title="Ask an organization owner or admin"
+        description="Only an organization owner or admin can install the Kilo GitHub App. Close this window and ask them to connect it for this organization."
       />
     );
   }

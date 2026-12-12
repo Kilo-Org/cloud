@@ -9,13 +9,13 @@ import { shellUser } from '@/tests/helpers/shell-user.helper';
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/user/find-user-by-id', () => ({ findUserById: jest.fn() }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
-  ensureOrganizationAccess: jest.fn(),
+  ensureMemberOrganizationAccess: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware', () => ({
   requireActiveSubscriptionOrTrial: jest.fn(),
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
-jest.mock('@/lib/app-shell/session', () => ({ requireAppShellUser: jest.fn() }));
+jest.mock('@/lib/app-shell/session', () => ({ readActiveAppShellSession: jest.fn() }));
 jest.mock('@/lib/integrations/oauth/routes', () => ({
   handlePlatformOAuthConnectForAppShell: jest.fn(),
   handlePlatformOAuthConnectPostForAppShell: jest.fn(),
@@ -24,13 +24,14 @@ jest.mock('@/lib/integrations/oauth/routes', () => ({
 // This repo's transform does not hoist `jest.mock` above the static imports, so
 // the mocked modules and the module under test are required here, after the
 // mocks are registered.
-const { requireAppShellUser } = jest.requireMock<typeof SessionModule>('@/lib/app-shell/session');
+const { readActiveAppShellSession } =
+  jest.requireMock<typeof SessionModule>('@/lib/app-shell/session');
 const { handlePlatformOAuthConnectForAppShell } = jest.requireMock<typeof RoutesModule>(
   '@/lib/integrations/oauth/routes'
 );
 const { GET } = jest.requireActual<typeof ConnectRouteModule>('./route');
 
-const mockRequireUser = jest.mocked(requireAppShellUser);
+const mockReadShell = jest.mocked(readActiveAppShellSession);
 const mockConnect = jest.mocked(handlePlatformOAuthConnectForAppShell);
 
 const ORGANIZATION_ID = '00000000-0000-4000-8000-000000000001';
@@ -45,7 +46,10 @@ function routeContext(platform: string) {
 
 beforeEach(() => {
   jest.resetAllMocks();
-  mockRequireUser.mockResolvedValue(shellUser('user-1'));
+  mockReadShell.mockResolvedValue({
+    user: shellUser('user-1'),
+    session: { userId: 'user-1', webSessionBinding: null, utsSessionId: 'uts-session' },
+  });
 });
 
 describe('GET /app-shell/connect/[platform]', () => {
@@ -80,7 +84,7 @@ describe('GET /app-shell/connect/[platform]', () => {
   });
 
   test('sends a browser with no shell session to the terminal page', async () => {
-    mockRequireUser.mockResolvedValue(null);
+    mockReadShell.mockResolvedValue(null);
 
     const response = await GET(connectRequest(), routeContext('slack'));
 

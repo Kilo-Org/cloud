@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Chào mừng",
-    "retrySignIn": "Thử đăng nhập lại",
     "logo": "Biểu trưng Kilo",
-    "continuingSignIn": "Đang tiếp tục quá trình đăng nhập.",
-    "signInCode": "Mã đăng nhập của bạn:",
-    "signInCodeAccessibility": "Mã đăng nhập: {{code}}",
     "openSignInPageInBrowser": "Mở trang đăng nhập trong trình duyệt",
-    "copySignInLink": "Sao chép liên kết đăng nhập",
-    "cancelSignIn": "Hủy đăng nhập",
-    "startingSignIn": "Đang bắt đầu đăng nhập…",
     "organizationUsesSso": "Tổ chức của bạn sử dụng đăng nhập một lần.",
     "continueWithSso": "Tiếp tục với SSO",
     "useDifferentEmail": "Sử dụng email khác",
@@ -264,7 +257,6 @@
     "accessDenied": "Quyền truy cập đã bị từ chối.",
     "codeSent": "Đã gửi mã",
     "signInCodeField": "Mã đăng nhập",
-    "accountCreated": "Đã tạo tài khoản. Chào mừng đến với Kilo.",
     "pleaseEnterEmail": "Vui lòng nhập địa chỉ email của bạn.",
     "or": "hoặc"
   },
@@ -460,9 +452,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Đăng nhập bằng ChatGPT)",
         "xiaomi": "Xiaomi (trả theo mức sử dụng)",
-        "zai": "Z.ai (trả theo mức sử dụng)",
-        "bedrockByok": "Amazon Bedrock (trực tiếp)",
-        "vertexByok": "Google Vertex AI (trực tiếp)"
+        "zai": "Z.ai (trả theo mức sử dụng)"
       },
       "modelMappings": "Ánh xạ mô hình",
       "modelMappingsDescription": "Chuyển một mô hình gateway tới tên deployment tùy chỉnh.",
@@ -1413,7 +1403,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Cài đặt ứng dụng Kilo trên GitHub để tự động đồng bộ cảnh báo Dependabot và quản lý vấn đề bảo mật trong các kho lưu trữ của bạn.",
-      "connectOwnerOnly": "Hãy đề nghị chủ sở hữu tổ chức hoặc quản trị viên kết nối {{platform}}.",
       "connectTitle": "Kết nối GitHub để bắt đầu",
       "couldNotLoad": "Không thể tải Trợ lý bảo mật.",
       "installApp": "Cài đặt ứng dụng GitHub",
@@ -3694,7 +3683,8 @@
       "alreadyMember": "Người này đã là thành viên của tổ chức này.",
       "seatsFull": "Tất cả chỗ đã được sử dụng ({{used}}/{{total}}). Hãy yêu cầu chủ sở hữu tổ chức thêm chỗ trước khi mời thêm thành viên.",
       "seatsFullCanInviteBilling": "Tất cả chỗ đã được sử dụng ({{used}}/{{total}}). Bạn vẫn có thể mời người quản lý thanh toán vì họ không chiếm chỗ.",
-      "noSeatsAvailable": "Tất cả chỗ đã được sử dụng. Hãy yêu cầu chủ sở hữu tổ chức thêm chỗ trước khi mời thêm thành viên."
+      "noSeatsAvailable": "Tất cả chỗ đã được sử dụng. Hãy yêu cầu chủ sở hữu tổ chức thêm chỗ trước khi mời thêm thành viên.",
+      "oneTimeLinkNote": "Hãy chia sẻ hoặc sao chép liên kết lời mời này trước khi đóng."
     },
     "invoices": {
       "downloadA11y": "Tải xuống hóa đơn {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3885,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Đã có tài khoản với email này nhưng sử dụng phương thức đăng nhập khác. Hãy thử phương thức khác hoặc dùng '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Để hoàn tất việc chuyển tài khoản, hãy đăng nhập bằng email hoặc trong trình duyệt để xác nhận địa chỉ email của tài khoản.",
     "ssoError": "Tổ chức của bạn yêu cầu SSO. Dùng '$t(login.moreSignInOptions)'.",
     "blocked": "Tài khoản này đã bị chặn. Vui lòng liên hệ bộ phận hỗ trợ.",
     "signupRateLimited": "Quá nhiều lần thử. Vui lòng thử lại sau.",
@@ -3902,13 +3893,11 @@
     "admissionRequired": "Không thể xác minh thiết bị của bạn. Dùng '$t(login.moreSignInOptions)' để đăng nhập trên thiết bị khác hoặc qua web.",
     "default": "Đã xảy ra lỗi. Vui lòng thử lại.",
     "retryableAdmission": "Không thể xác minh thiết bị này. Hãy thử lại.",
-    "startSignInFailed": "Không thể bắt đầu đăng nhập. Vui lòng thử lại.",
     "couldNotOpenBrowser": "Không thể mở trình duyệt. Vui lòng thử lại.",
     "signInTimedOut": "Đã hết thời gian chờ đăng nhập. Vui lòng thử lại.",
-    "networkError": "Lỗi mạng. Vui lòng thử lại.",
-    "accessDeniedByUser": "Người dùng đã từ chối cấp quyền truy cập.",
-    "codeExpired": "Mã đã hết hạn.",
-    "tooManySignInAttempts": "Bạn đã thử đăng nhập quá nhiều lần. Vui lòng đợi một lát rồi thử lại."
+    "tooManySignInAttempts": "Bạn đã thử đăng nhập quá nhiều lần. Vui lòng đợi một lát rồi thử lại.",
+    "emailLinkSent": "Chúng tôi đã gửi liên kết đăng nhập đến email của bạn. Mở liên kết để đăng nhập, hoặc dùng '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Mã đăng nhập tạm thời không khả dụng cho email này. Hãy dùng liên kết đăng nhập trong hộp thư của bạn hoặc '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {
@@ -4985,9 +4974,9 @@
     "topModels": "Mô hình hàng đầu",
     "topFeatures": "Tính năng hàng đầu",
     "emptyTitle": "Không có mức sử dụng trong kỳ này",
-    "unavailableTitle": "Mức sử dụng không khả dụng",
-    "unavailableDescription": "Mức sử dụng chưa được thiết lập cho vùng làm việc này. Hãy liên hệ bộ phận hỗ trợ nếu bạn nghĩ mức sử dụng lẽ ra phải hiển thị ở đây.",
     "orgSelfNotice": "Bạn đang xem mức sử dụng của chính mình trong tổ chức này.",
+    "historyPartialNotice": "Chưa có mức sử dụng trước {{date}}, nên các tổng này có thể chưa đầy đủ.",
+    "historyNotBuiltNotice": "Chưa có lịch sử mức sử dụng.",
     "viewDetails": "Xem chi tiết mức sử dụng",
     "orgSelfEntryTitle": "Mức sử dụng của bạn"
   },
@@ -5173,90 +5162,23 @@
     "statusFailed": "Không thể lưu.",
     "inputTitle": "Rào chắn đầu vào",
     "inputDescription": "Quét mọi đầu vào bằng Enkrypt AI, bao gồm cả kết quả công cụ. Khi Enkrypt không khả dụng, yêu cầu được gửi đi mà không quét thay vì bị từ chối.",
-    "outputTitle": "Rào chắn đầu ra",
-    "outputDescription": "Quét phản hồi bằng Enkrypt AI trước khi thành viên nhận được. Tắt trừ khi bạn bật.",
-    "outputUnavailable": "Kilo chưa bật quét đầu ra cho tổ chức này, nên phản hồi không được kiểm tra và không có gì để thiết lập ở đây. Liên hệ {{supportEmail}} để yêu cầu.",
     "detectorsHint": "Chặn sẽ từ chối yêu cầu bị gắn cờ. Chỉ ghi nhật ký sẽ ghi lại mà không làm chậm yêu cầu.",
-    "detectorsHintOutput": "Chặn sẽ làm phản hồi bị gắn cờ thất bại. Chỉ ghi nhật ký sẽ ghi lại mà không làm chậm phản hồi.",
+    "blockingDelayNotice": "Enkrypt có giới hạn về tốc độ và dung lượng, nên các lần quét có chặn có thể làm chậm yêu cầu có kích thước lớn hoặc được gửi vào giờ cao điểm.",
     "choiceLog": "Chỉ ghi nhật ký",
     "applyTo": "Áp dụng cho",
     "applyToAllMembers": "Tất cả thành viên",
-    "applyKiloDefault": "Áp dụng Mặc định của Kilo",
-    "applyKiloDefaultEnglishNote": "Văn bản chính sách mặc định của Kilo là tiếng Anh, vì Kilo Gateway áp dụng nó đúng như đã viết.",
-    "applyKiloDefaultReplaceMessage": "Chính sách mặc định của Kilo được viết bằng tiếng Anh và thay thế nội dung bạn đã đặt trong Vi phạm chính sách. Văn bản bạn đã nhập trong trường văn bản chính sách không thể khôi phục.",
     "invalidSavedTitle": "Không thể đọc cài đặt bộ phát hiện đầu vào đã lưu",
-    "invalidSavedBody": "Yêu cầu bị chặn cho đến khi các bộ phát hiện đầu vào được lưu lại. Các bộ phát hiện bên dưới bắt đầu từ Mặc định của Kilo.",
-    "invalidSavedOutputTitle": "Không thể đọc cài đặt bộ phát hiện đầu ra đã lưu",
-    "invalidSavedOutputBody": "Phản hồi bị giữ lại cho đến khi các bộ phát hiện đầu ra được lưu lại. Chọn bộ phát hiện đầu ra bên dưới.",
-    "blockingOutputNote": "Bộ phát hiện đầu ra ở chế độ chặn sẽ giữ phản hồi cho đến khi Enkrypt đã kiểm tra toàn bộ. Dùng Chỉ ghi nhật ký để tránh độ trễ.",
+    "invalidSavedBody": "Yêu cầu bị chặn cho đến khi các bộ phát hiện đầu vào được lưu lại.",
     "inputDetectorRequired": "Bật ít nhất một bộ phát hiện đầu vào.",
-    "outputDetectorRequired": "Bật ít nhất một bộ phát hiện đầu ra.",
-    "rulesTooMany": "Thêm tối đa {{max}} quy tắc.",
-    "ruleIdRequired": "Nhập ID quy tắc.",
-    "ruleIdInvalid": "ID quy tắc chỉ có thể dùng chữ cái, số, dấu chấm, dấu gạch ngang và dấu gạch dưới.",
-    "ruleTextRequired": "Mô tả điều mà quy tắc cấm hoặc yêu cầu.",
-    "keywordTooLong": "Mỗi từ khóa có thể dài tối đa {{max}} ký tự.",
-    "topicTooLong": "Mỗi chủ đề có thể dài tối đa {{max}} ký tự.",
-    "keywordsTooMany": "Thêm tối đa {{max}} từ khóa.",
-    "topicsTooMany": "Thêm tối đa {{max}} chủ đề.",
     "piiEntityRequired": "Chọn ít nhất một loại dữ liệu cần phát hiện.",
-    "keywordRequired": "Thêm ít nhất một từ khóa.",
-    "topicRequired": "Thêm ít nhất một chủ đề.",
-    "policyTextRequired": "Nhập văn bản chính sách.",
-    "ruleRequired": "Thêm ít nhất một quy tắc.",
-    "ruleIdDuplicate": "Mỗi quy tắc cần có ID quy tắc riêng.",
     "piiEntities": "Dữ liệu cần phát hiện",
-    "keywordsLabel": "Từ khóa",
-    "keywordsHint": "Mỗi dòng một từ khóa.",
-    "topicsHint": "Mỗi dòng một chủ đề.",
-    "policyFormat": "Định dạng chính sách",
-    "policyFormatRules": "Quy tắc có cấu trúc",
-    "policyFormatRulesDescription": "Mỗi yêu cầu một quy tắc, kèm danh mục và mức độ nghiêm trọng. Được khuyến nghị.",
-    "policyFormatText": "Văn bản chính sách",
-    "policyFormatTextDescription": "Dán chính sách hiện có dưới dạng văn bản thuần.",
-    "rulesEmpty": "Chưa có quy tắc nào. Mỗi quy tắc mô tả một điều mà đầu vào không được chứa hoặc không được yêu cầu.",
-    "addRule": "Thêm quy tắc",
-    "ruleNumber": "Quy tắc {{number}}",
-    "ruleRemove": "Xóa quy tắc {{number}}",
-    "ruleIdLabel": "ID quy tắc",
-    "ruleNameLabel": "Tên (không bắt buộc)",
-    "ruleTextLabel": "Quy tắc",
-    "ruleRiskCategory": "Danh mục rủi ro",
-    "ruleApplicability": "Phạm vi",
-    "ruleFrameworks": "Khung tuân thủ",
     "detector": {
       "promptInjection": {
         "label": "Chèn lệnh nhắc",
         "description": "Phát hiện các nỗ lực ghi đè hướng dẫn hoặc vượt qua rào chắn mô hình."
       },
-      "policyViolation": {
-        "label": "Vi phạm chính sách",
-        "description": "Gắn cờ các đầu vào vi phạm chính sách tổ chức của bạn, được viết dưới dạng văn bản hoặc quy tắc.",
-        "descriptionOutput": "Gắn cờ các phản hồi vi phạm chính sách tổ chức của bạn, được viết dưới dạng văn bản hoặc quy tắc."
-      },
       "pii": {
-        "label": "PII và bí mật",
-        "description": "Phát hiện dữ liệu cá nhân, thông tin xác thực, địa chỉ IP và URL."
-      },
-      "keywords": {
-        "label": "Từ khóa bị cấm",
-        "descriptionOutput": "Phát hiện các phản hồi chứa bất kỳ từ khóa nào bạn liệt kê."
-      },
-      "topics": {
-        "label": "Chủ đề",
-        "descriptionOutput": "Gắn cờ các phản hồi về bất kỳ chủ đề nào bạn liệt kê."
-      },
-      "toxicity": {
-        "label": "Tính độc hại",
-        "description": "Phát hiện ngôn ngữ độc hại, xúc phạm, đe dọa hoặc thù địch."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Phát hiện nội dung khiêu dâm hoặc nội dung không an toàn cho nơi làm việc."
-      },
-      "bias": {
-        "label": "Thiên kiến",
-        "description": "Phát hiện ngôn ngữ thiên kiến hoặc phân biệt đối xử."
+        "label": "PII và bí mật"
       }
     },
     "pii": {
@@ -5267,39 +5189,7 @@
       "secrets": {
         "label": "Bí mật",
         "description": "Khóa API, mã thông báo, mật khẩu."
-      },
-      "ipAddress": {
-        "label": "Địa chỉ IP",
-        "description": "Địa chỉ IPv4 và IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Địa chỉ trang mạng."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Bảo mật và gian lận",
-      "safetyHarm": "An toàn và tổn hại",
-      "privacyDataProtection": "Quyền riêng tư và bảo vệ dữ liệu",
-      "brandReputationTrust": "Thương hiệu và uy tín",
-      "biasFairnessEthical": "Thiên kiến và công bằng",
-      "legalIpLiability": "Trách nhiệm pháp lý và sở hữu trí tuệ",
-      "productMisuse": "Lạm dụng sản phẩm",
-      "performanceQuality": "Hiệu suất và chất lượng"
-    },
-    "applicability": {
-      "user": "Đầu vào của người dùng",
-      "userAssistant": "Đầu vào của người dùng và phản hồi"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Đạo luật AI EU",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

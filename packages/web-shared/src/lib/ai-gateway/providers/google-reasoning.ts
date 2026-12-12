@@ -3,6 +3,8 @@ import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-sch
 import { ReasoningFormat } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/format';
 import { ReasoningDetailType } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
 import { GEMINI_THOUGHT_TAG_MARKER } from '@kilocode/web-shared/lib/ai-gateway/reasoning-details-transform';
+import type { ProviderType } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 function setGeminiThoughtSignature(value: Record<string, unknown>, signature: string) {
   const extraContent = isRecord(value.extra_content) ? value.extra_content : {};
@@ -61,10 +63,56 @@ function mapGeminiReasoningDetails(request: OpenRouterChatCompletionRequest) {
   }
 }
 
+/**
+ * OpenRouter appends `.<base64 JSON naming its endpoint>` to the Gemini thought signatures it
+ * returns. Only OpenRouter understands that suffix; Google rejects the whole value as invalid
+ * bytes, and Vercel then falls back from a BYOK Vertex key to its own AI Studio key, or fails when
+ * routing is restricted. Base64 has no `.`, so everything before it is the signature Google issued.
+ */
+export function stripOpenRouterGeminiSignatureSuffixes(
+  request: OpenRouterChatCompletionRequest,
+  providerType: ProviderType
+) {
+  let stripped = 0;
+  for (const message of request.messages) {
+    if (!isRecord(message) || !Array.isArray(message.reasoning_details)) {
+      continue;
+    }
+    for (const detail of message.reasoning_details) {
+      if (
+        isRecord(detail) &&
+        detail.type === ReasoningDetailType.Encrypted &&
+        detail.format === ReasoningFormat.GoogleGeminiV1 &&
+        typeof detail.data === 'string'
+      ) {
+        const separator = detail.data.indexOf('.');
+        if (separator !== -1) {
+          detail.data = detail.data.slice(0, separator);
+          stripped++;
+        }
+      }
+    }
+  }
+  // One line per request, however many signatures it carries.
+  if (stripped > 0) {
+    warnExceptInTest('[stripOpenRouterGeminiSignatureSuffixes] stripped OpenRouter suffixes', {
+      model: request.model,
+      providerType,
+      signatures: stripped,
+    });
+  }
+}
+
 export function applyGeminiReasoningRequestTransform(request: OpenRouterChatCompletionRequest) {
-  const reasoningEffort = request.reasoning_effort;
+  // The effort comes as `reasoning_effort` or in OpenRouter's `reasoning` object, which Kilo
+  // clients send and Gemini does not know.
+  const reasoningEffort =
+    request.reasoning_effort ??
+    request.reasoning?.effort ??
+    (request.reasoning?.enabled === false ? 'none' : undefined);
   const extra = request as typeof request & { google?: unknown };
   delete extra.reasoning_effort;
+  delete extra.reasoning;
 
   if (reasoningEffort !== 'none') {
     const existingGoogle = isRecord(extra.google) ? extra.google : {};

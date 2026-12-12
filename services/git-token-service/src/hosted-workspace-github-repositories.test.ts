@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitHubTokenGenerationError, GitHubTokenService } from './github-token-service.js';
+import { HostedWorkspaceGitHubRepositories } from './hosted-workspace-github-repositories.js';
 import { GitTokenRPCEntrypoint } from './index.js';
 import { InstallationLookupService } from './installation-lookup-service.js';
 
@@ -471,5 +472,68 @@ describe('hosted workspace GitHub repository RPCs', () => {
       success: false,
       reason: 'temporarily_unavailable',
     });
+  });
+
+  it('reads the installation inventory through the egress for an enrolled installation', async () => {
+    const egressFetch = vi.fn<typeof fetch>(async () => inventory([primary]));
+    const forInstallation = vi.fn(async (installationId: string) =>
+      installationId === '123' ? egressFetch : null
+    );
+    const repositories = new HostedWorkspaceGitHubRepositories(
+      async () => installation,
+      {
+        getToken: async () => 'installation-token',
+        getFreshTokenForRepositorySelection: async () => 'primary-token',
+      },
+      { forInstallation }
+    );
+
+    await expect(repositories.list({ ...scope, page: 1 })).resolves.toEqual({
+      success: true,
+      repositories: [],
+    });
+    expect(egressFetch).toHaveBeenCalledOnce();
+    const signal = egressFetch.mock.calls[0]?.[1]?.signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(forInstallation).toHaveBeenCalledExactlyOnceWith('123', { signal });
+    expect(githubFetch).not.toHaveBeenCalled();
+  });
+
+  it('keeps an unenrolled installation inventory on the direct path', async () => {
+    githubFetch.mockResolvedValueOnce(inventory([primary]));
+    const repositories = new HostedWorkspaceGitHubRepositories(
+      async () => installation,
+      {
+        getToken: async () => 'installation-token',
+        getFreshTokenForRepositorySelection: async () => 'primary-token',
+      },
+      { forInstallation: async () => null }
+    );
+
+    await expect(repositories.list({ ...scope, page: 1 })).resolves.toMatchObject({
+      success: true,
+    });
+    expect(githubFetch).toHaveBeenCalledOnce();
+  });
+
+  it('never falls back to the direct path after an egress refusal', async () => {
+    const egressFetch = vi.fn(async () => {
+      throw new Error('egress refused');
+    });
+    const repositories = new HostedWorkspaceGitHubRepositories(
+      async () => installation,
+      {
+        getToken: async () => 'installation-token',
+        getFreshTokenForRepositorySelection: async () => 'primary-token',
+      },
+      { forInstallation: async () => egressFetch }
+    );
+
+    await expect(repositories.list({ ...scope, page: 1 })).resolves.toEqual({
+      success: false,
+      reason: 'temporarily_unavailable',
+    });
+    expect(egressFetch).toHaveBeenCalledOnce();
+    expect(githubFetch).not.toHaveBeenCalled();
   });
 });

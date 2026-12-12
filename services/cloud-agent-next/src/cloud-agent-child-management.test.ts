@@ -1,4 +1,5 @@
 import { TRPCError } from '@trpc/server';
+import { CLOUD_AGENT_SELF_TARGET_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
 import type * as CloudAgentAuthorityModule from '@kilocode/worker-utils/cloud-agent-authority';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -41,11 +42,6 @@ vi.mock('./control-plane/workspace/workspace-stub.js', () => ({
 
 vi.mock('./session-access.js', () => ({
   requireCurrentSessionAccess: requireCurrentSessionAccessMock,
-}));
-
-vi.mock('./utils/do-retry.js', () => ({
-  withDORetry: async (getStub: () => unknown, operation: (stub: unknown) => unknown) =>
-    operation(getStub()),
 }));
 
 const USER_ID = 'user_1';
@@ -318,14 +314,18 @@ describe('assertCloudAgentManagementRequest', () => {
 
   it('rejects the parent session as its own target', async () => {
     mockDirectChild();
-    await expectForbidden(
+    await expect(
       managementRequest({
         env: {} as never,
         authority: authority(),
         path: 'getSession',
         rawInput: { cloudAgentSessionId: PARENT_ID },
       })
-    );
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Cloud Agent target cannot be the parent session',
+      cause: { error: CLOUD_AGENT_SELF_TARGET_ERROR_CODE, retryable: false },
+    });
     expect(requireCurrentSessionAccessMock).not.toHaveBeenCalled();
   });
 

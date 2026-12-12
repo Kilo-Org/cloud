@@ -12,6 +12,12 @@ const cloudflareWorkersStub = new URL(
   import.meta.url
 ).pathname;
 
+/** `cloudflare:durable-objects` (the `retryable` RPC mark) is workerd-only too. */
+const cloudflareDurableObjectsStub = new URL(
+  './src/test-support/cloudflare-durable-objects-stub.ts',
+  import.meta.url
+).pathname;
+
 /** Serve `.sql` imports as raw text so tests run the real DO migrations. */
 function rawSql(): Plugin {
   return {
@@ -31,6 +37,7 @@ export default defineConfig({
   resolve: {
     alias: {
       'cloudflare:workers': cloudflareWorkersStub,
+      'cloudflare:durable-objects': cloudflareDurableObjectsStub,
     },
   },
   test: {

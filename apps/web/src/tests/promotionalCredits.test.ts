@@ -14,6 +14,8 @@ import { eq, desc } from 'drizzle-orm';
 import { millisecondsInDay, millisecondsInHour } from 'date-fns/constants';
 import { assertNoError } from '@kilocode/web-shared/lib/maybe-result';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+import { PromoCreditKeyUnavailableError } from '@kilocode/web-shared/lib/promoCreditEncryption';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 describe('grantCreditForCategory', () => {
   const mockUser: User = defineTestUser({});
@@ -27,6 +29,32 @@ describe('grantCreditForCategory', () => {
     expect(result.success).toBe(false);
     expect(result.message).toBe(SELF_SERVICE_PROMO_REDEMPTION_DISABLED_MESSAGE);
   });
+
+  it.each(['denied', 'blank'])(
+    'cannot grant a self-service code when the selected key is %s',
+    async failure => {
+      const activeKeyName = 'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2';
+      const read = jest.fn(async (_name: string, _envValue: string) => {
+        if (failure === 'denied') throw new Error('denied');
+        return ' \t';
+      });
+      const originalRead = globalThis.__kilocodeServerSecretRead;
+      const transaction = jest.spyOn(db, 'transaction');
+      installServerSecretRead(Object.assign(read, { fromSts: () => true }));
+      try {
+        await expect(
+          grantCreditForCategory(mockUser, {
+            credit_category: 'self-service-promo-fixture',
+            counts_as_selfservice: true,
+          })
+        ).rejects.toBeInstanceOf(PromoCreditKeyUnavailableError);
+        expect(read.mock.calls).toEqual([[activeKeyName, '']]);
+        expect(transaction).not.toHaveBeenCalled();
+      } finally {
+        globalThis.__kilocodeServerSecretRead = originalRead;
+      }
+    }
+  );
 
   it('should return error for non-existent credit category', async () => {
     const result = await grantCreditForCategory(mockUser, {

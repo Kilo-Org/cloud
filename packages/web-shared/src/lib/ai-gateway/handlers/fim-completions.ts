@@ -1,4 +1,10 @@
-import { MISTRAL_API_KEY, INCEPTION_API_KEY } from '@kilocode/web-shared/lib/config.server';
+import {
+  isOrganizationBot,
+  organizationBotUsageUserId,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-bot';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import z from 'zod';
@@ -8,22 +14,32 @@ import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
 import { sentryRootSpan } from '@kilocode/web-shared/lib/getRootSpan';
 import { applyUpstreamErrorPolicy } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-policy';
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
+import { getGatewayUserFromAuth } from './gateway-bearer';
+import { withGatewayOAuthChallenge } from '@kilocode/web-shared/lib/ai-gateway/oauth-discovery';
 import {
-  countAndStoreFimUsage,
-  extractFimPromptInfo,
-  extractHeaderAndLimitLength,
   invalidRequestResponse,
   malformedJsonResponse,
   temporarilyUnavailableResponse,
-  wrapInSafeNextResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import {
+  byokKiloCreditsFallbackRefusedResponse,
+  credentialUnreadableResponse,
+  kiloCreditsFallbackHint,
+} from '@kilocode/web-shared/lib/ai-gateway/byok-error-responses';
+import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
+import { rewriteModelResponse_Fim } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.fim';
+import { countAndStoreFimUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
+import { extractHeaderAndLimitLength } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
+import { extractFimPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/request-body-signals';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { getBYOKforOrganization, getBYOKforUser } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { byokOwner, getStoredByokKeys } from '@kilocode/web-shared/lib/ai-gateway/byok';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
+import type { ByokUnservableReason } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
+import type { BYOKResult } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import type { OrganizationSettings } from '@kilocode/db/schema-types';
 import type { UserByokProviderId } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/inference-provider-id';
 import { checkDirectProviderAccess } from '@kilocode/web-shared/lib/ai-gateway/direct-provider-access';
 import {
@@ -57,7 +73,6 @@ import {
 // must be routed to codestral.mistral.ai instead.
 const MISTRAL_LA_PLATEFORME_FIM_URL = 'https://api.mistral.ai/v1/fim/completions';
 const MISTRAL_CODESTRAL_FIM_URL = 'https://codestral.mistral.ai/v1/fim/completions';
-const INCEPTION_FIM_URL = 'https://api.inceptionlabs.ai/v1/fim/completions';
 const FIM_MAX_TOKENS_LIMIT = 1000;
 
 function resolveFimProvider(model: string): {
@@ -72,18 +87,8 @@ function resolveFimProvider(model: string): {
   };
 }
 
-function resolveFimUpstreamUrl(provider: FimProvider, usingCodestralByok: boolean): string {
-  if (provider === 'inception') return INCEPTION_FIM_URL;
+function resolveFimUpstreamUrl(usingCodestralByok: boolean): string {
   return usingCodestralByok ? MISTRAL_CODESTRAL_FIM_URL : MISTRAL_LA_PLATEFORME_FIM_URL;
-}
-
-function getSystemApiKey(provider: FimProvider): string | null {
-  switch (provider) {
-    case 'mistral':
-      return MISTRAL_API_KEY || null;
-    case 'inception':
-      return INCEPTION_API_KEY || null;
-  }
 }
 
 const FIMRequestBody = z.object({
@@ -103,12 +108,12 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const requesBodyTextPromise = request.text();
 
   const authSpan = startInactiveSpan({ name: 'auth-check' });
-  const caller = resolveGatewayCaller(
-    await getUserFromAuth({ adminOnly: false, expectedAudience: KILO_GATEWAY_AUDIENCE }),
-    { allowAnonymous: false, passThroughAuthFailure: true }
-  );
+  const caller = resolveGatewayCaller(await getGatewayUserFromAuth(request.headers), {
+    allowAnonymous: false,
+    passThroughAuthFailure: true,
+  });
   authSpan.end();
-  if (caller.kind === 'rejected') return caller.response;
+  if (caller.kind === 'rejected') return withGatewayOAuthChallenge(request, caller.response);
   const { user, organizationId } = caller;
   const requestBodyText = await requesBodyTextPromise;
   debugSaveProxyRequest(requestBodyText);
@@ -156,7 +161,10 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const bouncer = signedInBouncerRequest({
     ip: bareIpLiteral(rawClientIp(request)),
     ja4Digest: usageBase.context.fraudHeaders.http_x_vercel_ja4_digest,
-    userId: user.id,
+    userId:
+      isOrganizationBot(caller.botId) && organizationId
+        ? organizationBotUsageUserId(organizationId)
+        : user.id,
     organizationId,
     feature,
   });
@@ -164,22 +172,66 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   // Extract properties for usage context
   const promptInfo = extractFimPromptInfo(requestBody);
 
-  const byokProviderKeys: UserByokProviderId[] =
-    fimProvider === 'mistral' ? ['codestral', 'mistral'] : ['inception'];
+  const byokProviderKeys: UserByokProviderId[] = ['codestral', 'mistral'];
 
-  const userByok = organizationId
-    ? await getBYOKforOrganization(readDb, organizationId, byokProviderKeys)
-    : await getBYOKforUser(readDb, user.id, byokProviderKeys);
+  const storedKeys = await getStoredByokKeys(readDb, byokOwner(user.id, organizationId));
   // Keys arrive in `BYOK_KEY_ORDER`, so the key the owner ranked first serves the model; its
-  // provider also selects the upstream host.
-  const userByokEntry = userByok?.find(entry => byokProviderKeys.includes(entry.providerId));
+  // provider also selects the upstream host. A key the KMS service does not open yields to the next.
+  const fimKeys = storedKeys.keys.filter(key => byokProviderKeys.includes(key.providerId));
+  const byokUnservable: ByokUnservableReason[] = [];
+  let userByokEntry: BYOKResult | undefined;
+  let firstKeyError: { error: unknown } | undefined;
+  for (const key of fimKeys) {
+    // A key the owner turned off does not count as configured.
+    if (!key.isEnabled) continue;
+    try {
+      const decryption = await storedKeys.decrypt(key.providerId);
+      if (decryption.kind === 'decrypted') {
+        userByokEntry = decryption.credential;
+        break;
+      }
+      byokUnservable.push({
+        route: 'byok-key',
+        provider_id: key.providerId,
+        reason: 'unreadable-credential',
+      });
+    } catch (error) {
+      firstKeyError ??= { error };
+      byokUnservable.push({
+        route: 'byok-key',
+        provider_id: key.providerId,
+        reason: 'unusable-credential',
+      });
+    }
+  }
+  /**
+   * Without a key that serves, Kilo's own Mistral key serves the request. An enabled key that could
+   * not be used makes that a Kilo-credits fallback, which only the owner's setting allows.
+   * Autocomplete has no upstream failover, so a failing key's upstream error is returned as is.
+   */
+  const byokRefusal = (account: { settings?: OrganizationSettings }) => {
+    if (userByokEntry || byokUnservable.length === 0) return null;
+    const fallback = resolveByokKiloCreditsFallback(
+      organizationId ? { kind: 'organization', settings: account.settings } : { kind: 'user', user }
+    );
+    if (fallback) return null;
+    if (firstKeyError && byokUnservable.every(reason => reason.reason === 'unusable-credential')) {
+      throw firstKeyError.error;
+    }
+    return byokUnservable.every(reason => reason.reason === 'unreadable-credential')
+      ? credentialUnreadableResponse('byok', kiloCreditsFallbackHint(organizationId))
+      : byokKiloCreditsFallbackRefusedResponse(byokUnservable, organizationId);
+  };
 
+  // The one usage row of this request, which the response reports as its id.
+  const usageId = createUsageId();
   const usageContext: MicrodollarUsageContext = {
     ...usageBase.context,
+    usageId,
     api_kind: 'fim_completions',
     provider: fimProvider,
     requested_model: requestBody.model,
-    is_free: isFreeModel(requestBody.model),
+    is_free: await isFreeModel(requestBody.model),
     promptInfo,
     max_tokens: requestBody.max_tokens ?? null,
     isStreaming: requestBody.stream === true,
@@ -210,6 +262,8 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     provider: fimProvider,
     isFreeUsage: usageContext.is_free,
     hasByok: !!userByokEntry,
+    organizationBot: isOrganizationBot(caller.botId),
+    byokRefusal,
   });
   if (accessResult.rejection) return accessResult.rejection;
   const { balance, plan, payer } = accessResult.access;
@@ -223,9 +277,16 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   // (https://openrouter.ai/docs/guides/privacy/provider-logging). A new supported model must
   // carry the same classification.
 
-  const systemKey = getSystemApiKey(fimProvider);
-  const apiKey = userByokEntry?.decryptedAPIKey ?? systemKey;
-  const upstreamUrl = resolveFimUpstreamUrl(fimProvider, userByokEntry?.providerId === 'codestral');
+  let apiKey: string;
+  try {
+    apiKey = providerApiKeyHeaderValue(
+      userByokEntry?.decryptedAPIKey ?? (await readServerSecret('MISTRAL_API_KEY')),
+      'raw'
+    );
+  } catch {
+    return temporarilyUnavailableResponse();
+  }
+  const upstreamUrl = resolveFimUpstreamUrl(userByokEntry?.providerId === 'codestral');
 
   if (!apiKey) {
     return NextResponse.json(
@@ -260,10 +321,11 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const bodyForUpstream = {
     ...requestBody,
     model: upstreamModel,
-    // Inception reports usage in a stream only when asked. Mistral always does and accepts it.
+    // Mistral reports usage in a stream without being asked, and accepts the option.
     ...(requestBody.stream ? { stream_options: { include_usage: true } } : {}),
   };
 
+  const vercelRequestId = extractHeaderAndLimitLength(request, 'x-vercel-id');
   // Make upstream request to the resolved provider
   const upstream = await fetchUpstream({
     provider: { type: fimProvider, apiUrl: upstreamUrl, apiKey, apiKeyHeader: null },
@@ -271,7 +333,8 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
     method: 'POST',
     body: bodyForUpstream,
     signal: request.signal,
-    vercelRequestId: extractHeaderAndLimitLength(request, 'x-vercel-id'),
+    vercelRequestId,
+    requestErrorMessage: 'FIM provider request failed',
     durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });
   const ttfbMs = Math.max(0, Math.round(performance.now() - requestStartedAt));
@@ -326,5 +389,15 @@ export async function handleFimCompletionsRequest(request: NextRequest) {
   const accounting = countAndStoreFimUsage(clonedResponse, usageContext, fimRequestSpan);
   emitApiMetricsForResponse(metricsParams, accounting.statsPromise, requestStartedAt);
 
-  return upstreamErrorResponse ?? wrapInSafeNextResponse(proxyRes);
+  return (
+    upstreamErrorResponse ??
+    (await rewriteModelResponse_Fim({
+      response: proxyRes,
+      responseIds: archivedResponseIds(
+        usageId,
+        vercelRequestId,
+        accounting.statsPromise.then(stats => stats.messageId)
+      ),
+    }))
+  );
 }

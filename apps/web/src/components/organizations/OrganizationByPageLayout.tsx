@@ -3,7 +3,10 @@ import {
   getAuthorizedOrgContext,
   getAuthorizedOrgContextOrSupport,
 } from '@/lib/organizations/organization-auth';
+import { AdminStepUpGate } from '@/lib/admin/require-admin-page';
 import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
+import { AdminAccessDenied } from '@/app/admin/components/AdminAccessDenied';
+import { adminNetworkRefusalFor } from '@kilocode/web-shared/lib/admin/admin-network';
 import { signInUrlWithCallbackPath } from '@kilocode/web-shared/lib/user/server';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
 import type { Organization } from '@kilocode/db/schema';
@@ -20,7 +23,7 @@ export async function OrganizationByPageLayout({
   render,
   fullBleed = false,
   roles,
-  supportRead = false,
+  supportRead,
 }: {
   params: Promise<{ id: string }>;
   render: ({
@@ -31,20 +34,18 @@ export async function OrganizationByPageLayout({
     role: OrganizationRole;
     organization: Organization;
     isGlobalAdmin: boolean;
+    isSupport: boolean;
   }) => JSX.Element;
   roles?: readonly OrganizationRole[];
-  /**
-   * The organization dashboard is an allowlisted support read surface; other
-   * pages require membership.
-   */
-  supportRead?: boolean;
+  /** Exact support allowlist key. Pages that omit it require membership. */
+  supportRead?: '/organizations/[id]' | '/organizations/[id]/usage-details';
   /** When true, skip the PageContainer wrapper. */
   fullBleed?: boolean;
 }) {
   const { id } = await params;
   const organizationId = decodeURIComponent(id);
   const result = supportRead
-    ? await getAuthorizedOrgContextOrSupport(organizationId, '/organizations/[id]', roles, {
+    ? await getAuthorizedOrgContextOrSupport(organizationId, supportRead, roles, {
         surface: 'server-component',
       })
     : await getAuthorizedOrgContext(organizationId, roles, {
@@ -53,6 +54,16 @@ export async function OrganizationByPageLayout({
   if (!result.success) {
     if (result.nextResponse.status === 401) {
       redirect(await signInUrlWithCallbackPath());
+    }
+    // A staff grant that needs a fresh proof renders the ceremony, not a redirect.
+    if (result.stepUp) {
+      return <AdminStepUpGate requirement={result.stepUp} />;
+    }
+    // Staff off the admin network get the admin refusal, not a generic redirect.
+    if (result.adminNetworkDenial) {
+      return (
+        <AdminAccessDenied message={adminNetworkRefusalFor(result.adminNetworkDenial).message} />
+      );
     }
     const denial = result.denial;
     if (
@@ -66,7 +77,7 @@ export async function OrganizationByPageLayout({
         organizationId,
         organizationName,
         reason: denial.reason,
-        dashboardIsCurrent: supportRead,
+        dashboardIsCurrent: supportRead === '/organizations/[id]',
       });
       return (
         <SupportAccessNeeded
@@ -80,12 +91,19 @@ export async function OrganizationByPageLayout({
   }
   const { user, organization, access } = result.data;
   const isSupport = access.kind === 'support';
-  const role =
-    isSupportAccessEnabled() || isSupport ? user.role : user.is_admin ? 'owner' : user.role;
+  // The authorization result already carries any guarded staff grant.
+  const role = user.role;
+  const content = (
+    <>
+      {access.kind === 'support' && <SupportAccessBanner access={access} />}
+      {render({ role, organization, isGlobalAdmin: user.is_admin && !isSupport, isSupport })}
+    </>
+  );
+  // A read-only support report must not prompt staff to upgrade a customer's trial.
+  if (isSupport && supportRead === '/organizations/[id]/usage-details') return content;
   return (
     <OrganizationTrialWrapper organizationId={organization.id} role={role} fullBleed={fullBleed}>
-      {access.kind === 'support' && <SupportAccessBanner access={access} />}
-      {render({ role, organization, isGlobalAdmin: user.is_admin && !isSupport })}
+      {content}
     </OrganizationTrialWrapper>
   );
 }

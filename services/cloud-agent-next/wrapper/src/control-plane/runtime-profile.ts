@@ -265,13 +265,23 @@ async function stageRuntimeProfile(
     await fs.mkdir(path.dirname(skills), { recursive: true });
     options?.signal?.throwIfAborted();
     let hadSkills = false;
+    let copiedSkills = false;
     try {
       await fs.rename(skills, backup);
       hadSkills = true;
     } catch (error) {
-      if (!(error instanceof Error && 'code' in error && error.code === 'ENOENT')) throw error;
+      if (!(error instanceof Error && 'code' in error)) throw error;
+      if (error.code === 'EXDEV') {
+        // A directory restored into a container image layer can refuse rename.
+        await fs.cp(skills, backup, { recursive: true, verbatimSymlinks: true });
+        hadSkills = true;
+        copiedSkills = true;
+      } else if (error.code !== 'ENOENT') {
+        throw error;
+      }
     }
     try {
+      if (copiedSkills) await fs.rm(skills, { recursive: true, force: true });
       await fs.rename(stagedSkills, skills);
       options?.signal?.throwIfAborted();
       await commitRuntimeProfileConfig(stagedConfig, hasConfig, home);

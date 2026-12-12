@@ -1,3 +1,4 @@
+/* eslint-disable sort-keys -- the options object mirrors the runner's exported shape */
 /* eslint-disable max-lines */
 /* eslint-disable consistent-type-imports, no-unsafe-type-assertion, jest/no-untyped-mock-factory, no-useless-undefined, vitest/prefer-called-once, vitest/prefer-called-times, import/first -- test mock factories and fixture constraints */
 import { describe, expect, it, vi } from 'vitest';
@@ -95,7 +96,8 @@ describe('dangerous turn runner workflow wiring', () => {
       fetch: vi.fn() as never,
       model: 'test-model',
       selectedTabId: 7,
-      token: 'test-token',
+      getGatewayToken: () => Promise.resolve('test-token'),
+      getWebSearchToken: () => Promise.resolve('search-token'),
       updateAssistantMessage: vi.fn() as never,
       updateThinkingBlock: vi.fn() as never,
       ...overrides,

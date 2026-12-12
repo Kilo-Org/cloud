@@ -27,7 +27,9 @@ vi.mock('@/lib/trpc', async () => {
     }),
   };
 });
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => authState }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ ...authState, hasSession: authState.token != null }),
+}));
 // The assertions read on keys, so the copy layer answers each key with itself.
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 

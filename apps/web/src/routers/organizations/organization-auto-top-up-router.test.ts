@@ -3,6 +3,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   auto_top_up_configs,
   bouncer_credit_event_outbox,
+  organization_memberships,
   organization_service_fee_exemptions,
   organizations,
   stripe_service_fee_assessments,
@@ -18,12 +19,11 @@ import {
   DEFAULT_ORG_AUTO_TOP_UP_AMOUNT_CENTS,
   DEFAULT_ORG_AUTO_TOP_UP_THRESHOLD_CENTS,
 } from '@kilocode/web-shared/lib/autoTopUpConstants';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
 import type Stripe from 'stripe';
 
 // Mock Stripe client to avoid API calls in tests
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     paymentMethods: {
       retrieve: jest.fn(),
     },
@@ -38,8 +38,11 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
         expire: jest.fn().mockResolvedValue({}),
       },
     },
-  },
-}));
+  };
+  return { client, getStripeClient: async () => client };
+});
+
+const { client } = jest.requireMock<{ client: Stripe }>('@kilocode/web-shared/lib/stripe-client');
 
 describe('organization auto-top-up router', () => {
   let ownerUser: User;
@@ -323,6 +326,49 @@ describe('organization auto-top-up router', () => {
       expect(params.payment_intent_data?.metadata).toEqual(
         expect.objectContaining({ amountCents: '100000', thresholdCents: '50000' })
       );
+    });
+
+    it('enables auto-top-up on a child organization for a parent owner without a child membership', async () => {
+      const childOwner = await insertTestUser({
+        google_user_email: `${crypto.randomUUID()}@inherited-child-owner.example.com`,
+        is_admin: false,
+      });
+      const child = await createOrganization('Inherited Auto TopUp Child', childOwner.id);
+      await db
+        .update(organizations)
+        .set({ parent_organization_id: testOrg.id, require_seats: false })
+        .where(eq(organizations.id, child.id));
+      await db.insert(auto_top_up_configs).values({
+        owned_by_organization_id: child.id,
+        stripe_payment_method_id: 'pm_inherited_child',
+        amount_cents: 5000,
+      });
+
+      try {
+        const caller = await createCallerForUser(ownerUser.id);
+        const result = await caller.organizations.autoTopUp.toggle({
+          organizationId: child.id,
+          currentEnabled: false,
+        });
+
+        expect(result).toEqual({ enabled: true });
+        const childRow = await db.query.organizations.findFirst({
+          where: eq(organizations.id, child.id),
+        });
+        expect(childRow?.auto_top_up_enabled).toBe(true);
+      } finally {
+        await db
+          .delete(auto_top_up_configs)
+          .where(eq(auto_top_up_configs.owned_by_organization_id, child.id));
+        await db
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.organization_id, child.id));
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, child.id));
+        await db.delete(organizations).where(eq(organizations.id, child.id));
+      }
     });
 
     it('throws UNAUTHORIZED for non-owner members', async () => {

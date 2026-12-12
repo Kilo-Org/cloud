@@ -3,10 +3,11 @@ import { useFocusEffect } from 'expo-router';
 import { Check } from '@/components/ui/icons';
 import { type ReactNode, useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { BackHandler, Pressable, View } from 'react-native';
+import { BackHandler, Pressable, useWindowDimensions, View } from 'react-native';
 
 import { roleLabel } from '@/components/organization/member-row';
 import { getInviteSuccessMessage } from '@/components/organization/invited-member-row-state';
+import { InviteMemberResult } from '@/components/organization/invite-member-result';
 import {
   inviteEmailError,
   inviteEmailErrorMessages,
@@ -52,11 +53,25 @@ import { useFormSheetHeaderTopInset } from '@/lib/navigation/sheet-header-top-in
 // unchanged, so the native child order stays header-then-scroll.
 const PresentedContent = ({ children }: { children?: ReactNode }) => children;
 
+/**
+ * The shortest window whose invite form still opens focused.
+ *
+ * The compact Android cell is 640dp tall, and the software keyboard takes about
+ * 300dp of the full-detent sheet. Under that, the keyboard covers the selected
+ * `Member` row and the `Billing manager` option below it, so the form opens on
+ * a role list whose current choice the reader cannot see. A short window
+ * therefore waits for a tap on the field; a standard window (the 914dp cell)
+ * keeps the focus and the keyboard, which is the faster path when the whole
+ * form still fits above the keys.
+ */
+const INVITE_FORM_FOCUS_MIN_WINDOW_HEIGHT = 700;
+
 export function InviteMemberSheet() {
   const popOnce = usePopOnce();
   // The sheet header takes its top clearance from the one shared rule.
   const modalTopInset = useFormSheetHeaderTopInset();
   const { t, i18n } = useTranslation();
+  const windowHeight = useWindowDimensions().height;
   const colors = useThemeColors();
   const { organizationId, role: myRole, org, isResolving } = useOrgBoundary();
   const mutations = useOrganizationMutations(organizationId ?? '');
@@ -69,6 +84,8 @@ export function InviteMemberSheet() {
   const selectedRole = submittedInviteRole(myRole, role);
   const openedOnceRef = useRef(false);
   const [formEpoch, setFormEpoch] = useState(0);
+  /** The invite link, shown once: the member list stops carrying it after Phase 2. */
+  const [createdInviteUrl, setCreatedInviteUrl] = useState<string | null>(null);
   const resetInvite = mutations.invite.reset;
   // A rejected invite is rendered in localized copy, never as the server wrote
   // it: a schema rejection is a JSON issue array (internal code, raw pattern,
@@ -113,6 +130,7 @@ export function InviteMemberSheet() {
       setCanSubmit(false);
       setRole('member');
       setFormEpoch(epoch => epoch + 1);
+      setCreatedInviteUrl(null);
       submittedThisOpenRef.current = false;
       if (!invitePendingRef.current) {
         resetInvite();
@@ -148,6 +166,14 @@ export function InviteMemberSheet() {
       };
     }, [])
   );
+
+  if (createdInviteUrl !== null) {
+    return (
+      <PresentedContent>
+        <InviteMemberResult acceptInviteUrl={createdInviteUrl} onDone={popOnce} />
+      </PresentedContent>
+    );
+  }
 
   if (isResolving) {
     return (
@@ -211,12 +237,16 @@ export function InviteMemberSheet() {
     mutations.invite.mutate(
       { email, role: selectedRole },
       {
-        onSuccess: () => {
+        onSuccess: result => {
           captureEvent(ORGANIZATION_MEMBER_INVITED_EVENT, { role: selectedRole });
           announcingToast.success(getInviteSuccessMessage());
-          // The user can leave first (a Back the write outlived, the discard
-          // guard), so the success dismisses this route at most once.
-          popOnce();
+          // Keep the sheet up with the one-time link. Clearing the field and
+          // resetting the role leaves no dirty form, so Back closes cleanly
+          // without a discard confirmation.
+          emailRef.current = '';
+          setCanSubmit(false);
+          setRole('member');
+          setCreatedInviteUrl(result.acceptInviteUrl);
         },
       }
     );
@@ -263,7 +293,7 @@ export function InviteMemberSheet() {
             autoCorrect={false}
             autoComplete="email"
             textContentType="emailAddress"
-            autoFocus
+            autoFocus={windowHeight >= INVITE_FORM_FOCUS_MIN_WINDOW_HEIGHT}
             validate={inviteEmailError}
             alwaysReserve
             reserveErrorMessages={inviteEmailErrorMessages()}

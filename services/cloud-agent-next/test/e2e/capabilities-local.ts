@@ -984,6 +984,7 @@ export function createLocalScenarioEnvironment(options?: {
   };
 
   const databaseUrl = process.env.DATABASE_URL ?? process.env.POSTGRES_URL;
+  const wakeupProfileId = process.env.E2E_WAKEUP_PROFILE_ID;
   return {
     profile: 'local',
     requireControlPlaneSession: false,
@@ -999,6 +1000,7 @@ export function createLocalScenarioEnvironment(options?: {
     callbacks: createLocalCallbacks(),
     gates: { parkedStreamsSupported: true },
     ...(process.env.E2E_KILO2_DRAIN === '1' ? { kilo2Drain: { ready: true as const } } : {}),
+    ...(wakeupProfileId ? { cloudWakeups: { profileId: wakeupProfileId } } : {}),
     sandboxFaults: createLocalSandboxFaults(),
     controlPlaneRuntime: createLocalControlPlaneRuntime(),
     // The report row lives in Postgres; without a connection string the

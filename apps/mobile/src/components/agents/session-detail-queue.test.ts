@@ -647,6 +647,7 @@ function makeManager() {
       cloudStatus: { value: null },
       preparationAttempts: { value: [] },
       canSend: { value: true },
+      canInterrupt: { value: false },
       isReadOnly: { value: false },
       supportsAttachments: { value: true },
       activeQuestion: { value: null },

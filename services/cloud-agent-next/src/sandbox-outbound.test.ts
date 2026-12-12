@@ -417,31 +417,37 @@ describe('handleManagedScmOutbound', () => {
     await expect(response.text()).resolves.toBe(body);
   });
 
-  it('does not inspect or warn for a successful GitHub response', async () => {
-    const redeemGitHubSessionCapability = vi.fn().mockResolvedValue({
-      success: true,
-      authorization: REDEEMED_GIT_AUTHORIZATION,
-    });
-    const clone = vi.spyOn(Response.prototype, 'clone');
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('forwarded', { status: 200 })));
+  it.each([CAPABILITY, 'kgh3.opaque'])(
+    'does not inspect or warn for a successful redeemed GitHub response (%s)',
+    async capability => {
+      const redeemGitHubSessionCapability = vi.fn().mockResolvedValue({
+        success: true,
+        authorization: REDEEMED_GIT_AUTHORIZATION,
+      });
+      const clone = vi.spyOn(Response.prototype, 'clone');
+      const forward = vi.fn().mockResolvedValue(new Response('forwarded', { status: 200 }));
+      vi.stubGlobal('fetch', forward);
 
-    const response = await handleOutbound(
-      new Request('https://api.github.com/repos/acme/repo/pulls/1', {
-        headers: {
-          Authorization: `Bearer ${CAPABILITY}`,
-          'User-Agent': 'GitHub CLI 2.82.1',
-        },
-      }),
-      createEnv(redeemGitHubSessionCapability)
-    );
+      const response = await handleOutbound(
+        new Request('https://api.github.com/repos/acme/repo/pulls/1', {
+          headers: {
+            Authorization: `Bearer ${capability}`,
+            'User-Agent': 'GitHub CLI 2.82.1',
+          },
+        }),
+        createEnv(redeemGitHubSessionCapability)
+      );
 
-    expect(response.status).toBe(200);
-    expect(clone).not.toHaveBeenCalled();
-    expect(logging.logger.warn).not.toHaveBeenCalledWith(
-      'Managed GitHub upstream rate-limit response'
-    );
-    clone.mockRestore();
-  });
+      expect(response.status).toBe(200);
+      const forwarded = forward.mock.calls[0]?.[0] as Request;
+      expect(forwarded.headers.get('Authorization')).toBe(REDEEMED_GIT_AUTHORIZATION);
+      expect(clone).not.toHaveBeenCalled();
+      expect(logging.logger.warn).not.toHaveBeenCalledWith(
+        'Managed GitHub upstream rate-limit response'
+      );
+      clone.mockRestore();
+    }
+  );
 
   it('distinguishes upstream forwarding failures without logging their messages', async () => {
     const redeemGitHubSessionCapability = vi.fn().mockResolvedValue({
@@ -715,7 +721,7 @@ describe('handleManagedScmOutbound', () => {
   });
 
   it.each([
-    ['GitHub Git Basic', { Authorization: basicCredential('kgh3.opaque') }],
+    ['GitHub Git Basic', { Authorization: basicCredential('kgh42.opaque') }],
     ['GitHub API bearer', { Authorization: 'Bearer kgh42.opaque' }],
     ['GitLab Git Basic', { Authorization: basicCredential('kgl3.opaque', 'Basic', 'oauth2') }],
     ['GitLab API bearer', { Authorization: 'Bearer kgl42.opaque' }],
@@ -1142,6 +1148,72 @@ describe('handleManagedScmOutbound API authorization', () => {
   });
 });
 
+describe('handleManagedScmOutbound keeps sandbox traffic on the provider route', () => {
+  const ORGANIZATION = '11111111-1111-4111-8111-111111111111';
+
+  function routeEnv(redeem: ReturnType<typeof vi.fn>): Cloudflare.Env {
+    return {
+      GIT_TOKEN_SERVICE: { redeemGitHubSessionCapability: redeem },
+      // Present so a regression that re-enables shared egress would have everything it needs.
+      GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+      STS: { mintTokens: vi.fn() },
+    } as unknown as Cloudflare.Env;
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('sends a managed container API request to the direct provider fetch', async () => {
+    const directFetch = vi.fn(async (_input: RequestInfo | URL) => new Response('direct'));
+    vi.stubGlobal('fetch', directFetch);
+    const sts = { mintTokens: vi.fn() };
+    const redeem = vi.fn().mockResolvedValue({
+      success: true,
+      authorization: 'Bearer upstream-token',
+      installationId: '123',
+      source: 'installation',
+      appType: 'standard',
+      // A stale result from before the route field was removed must not divert the request.
+      egress: { route: 'shared', organizationId: ORGANIZATION },
+    });
+
+    const response = await handleOutbound(
+      new Request('https://api.github.com/repos/acme/repo/pulls/42', {
+        headers: { Authorization: `Bearer ${CAPABILITY}` },
+      }),
+      {
+        GIT_TOKEN_SERVICE: { redeemGitHubSessionCapability: redeem },
+        GITHUB_EGRESS_ORIGIN: 'https://egress.example.com',
+        STS: sts,
+      } as unknown as Cloudflare.Env
+    );
+
+    expect(await response.text()).toBe('direct');
+    expect(directFetch).toHaveBeenCalledOnce();
+    const forwarded = directFetch.mock.calls[0]?.[0] as Request;
+    expect(forwarded.url).toBe('https://api.github.com/repos/acme/repo/pulls/42');
+    expect(forwarded.headers.get('authorization')).toBe('Bearer upstream-token');
+    expect(sts.mintTokens).not.toHaveBeenCalled();
+  });
+
+  it('leaves an unmanaged container request unchanged', async () => {
+    const directFetch = vi.fn(async () => new Response('direct'));
+    vi.stubGlobal('fetch', directFetch);
+    const redeem = vi.fn();
+
+    const response = await handleOutbound(
+      new Request('https://example.com/anything'),
+      routeEnv(redeem)
+    );
+
+    expect(await response.text()).toBe('direct');
+    expect(redeem).not.toHaveBeenCalled();
+    expect(directFetch).toHaveBeenCalledOnce();
+  });
+});
+
 describe('handleManagedScmOutbound Bitbucket', () => {
   const BITBUCKET_CAPABILITY = 'kbb1.opaque';
   const REDEEMED_BITBUCKET_AUTHORIZATION = `Basic ${Buffer.from('x-token-auth:upstream-token').toString('base64')}`;
@@ -1551,7 +1623,7 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
   });
 
   it.each(['lookup', 'resolution', 'retry-exhausted'] as const)(
-    'fails closed and sanitizes %s errors before retry diagnostics',
+    'fails closed and sanitizes %s errors without an application retry',
     async failure => {
       const { env, resolveCredential, getByName, redemptions, forward } = fixture();
       const credential = createControlPlaneCredential('sbx_1', 'github');
@@ -1574,7 +1646,7 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
 
       expect(response.status).toBe(502);
       expect(await response.text()).toBe('SCM authorization unavailable');
-      expect(getByName).toHaveBeenCalledTimes(failure === 'retry-exhausted' ? 3 : 1);
+      expect(getByName).toHaveBeenCalledTimes(1);
       for (const redeem of Object.values(redemptions)) expect(redeem).not.toHaveBeenCalled();
       expect(forward).not.toHaveBeenCalled();
       const logs = serializedLogCalls();
@@ -1584,7 +1656,7 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
     }
   );
 
-  it('retries resolution using a fresh stub without duplicating broker redemption', async () => {
+  it('fails closed after one retryable resolution failure without duplicating broker redemption', async () => {
     const { env, resolveCredential, getByName, redemptions, forward } = fixture();
     const credential = createControlPlaneCredential('sbx_1', 'github');
     vi.stubGlobal('scheduler', { wait: vi.fn().mockResolvedValue(undefined) });
@@ -1599,11 +1671,11 @@ describe('handleManagedScmOutbound control-plane aliases', () => {
       env
     );
 
-    expect(response.status).toBe(200);
-    expect(getByName).toHaveBeenCalledTimes(2);
-    expect(resolveCredential).toHaveBeenCalledTimes(2);
-    expect(redemptions.github).toHaveBeenCalledOnce();
-    expect(forward).toHaveBeenCalledOnce();
+    expect(response.status).toBe(502);
+    expect(getByName).toHaveBeenCalledTimes(1);
+    expect(resolveCredential).toHaveBeenCalledTimes(1);
+    expect(redemptions.github).not.toHaveBeenCalled();
+    expect(forward).not.toHaveBeenCalled();
     expect(serializedLogCalls()).not.toContain(credential);
   });
 
@@ -1981,5 +2053,116 @@ describe('handleManagedScmOutbound bounded GitHub git rate-limit retry', () => {
 
     expect(response.status).toBe(502);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('handleManagedScmOutbound container outbound body limit', () => {
+  const RECEIVE_PACK_URL = 'https://github.com/acme/repo.git/git-receive-pack';
+  const BODY_LIMIT_BYTES = 104_857_600;
+  const PACK_BODY = 'synthetic-git-pack';
+
+  function githubRedeem() {
+    return vi.fn().mockResolvedValue({
+      success: true,
+      authorization: REDEEMED_GIT_AUTHORIZATION,
+    });
+  }
+
+  function receivePackRequest(contentLength: number): Request {
+    return new Request(RECEIVE_PACK_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: basicCredential(CAPABILITY),
+        'Content-Type': 'application/x-git-receive-pack-request',
+        'Content-Length': String(contentLength),
+      },
+      body: PACK_BODY,
+    });
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('names the container outbound limit when a declared push body exceeds it', async () => {
+    const forward = vi.fn().mockResolvedValue(new Response(null, { status: 413 }));
+    vi.stubGlobal('fetch', forward);
+
+    const response = await handleOutbound(
+      receivePackRequest(BODY_LIMIT_BYTES + 1),
+      createEnv(githubRedeem())
+    );
+
+    expect(response.status).toBe(413);
+    expect(await response.text()).toContain(
+      `the container outbound request-body limit of ${BODY_LIMIT_BYTES} bytes (100 MiB)`
+    );
+    expect(logging.logger.warn).toHaveBeenCalledExactlyOnceWith(
+      'Managed SCM push body rejected at the container outbound limit'
+    );
+    expect(logging.logger.withFields).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        route: 'git-receive-pack',
+        method: 'POST',
+        failureStage: 'container-outbound-body-limit',
+        upstreamStatus: 413,
+        bodyLimitBytes: BODY_LIMIT_BYTES,
+        declaredBodyBytes: BODY_LIMIT_BYTES + 1,
+        forwardedBodyBytes: null,
+      })
+    );
+  });
+
+  it('keeps the shared upstream line for a 413 with a small push body', async () => {
+    const upstream = new Response('synthetic upstream body', { status: 413 });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(upstream));
+
+    const response = await handleOutbound(
+      receivePackRequest(Buffer.byteLength(PACK_BODY)),
+      createEnv(githubRedeem())
+    );
+
+    expect(response).toBe(upstream);
+    expect(await response.text()).toBe('synthetic upstream body');
+    expect(logging.logger.warn).toHaveBeenCalledExactlyOnceWith(
+      'Managed SCM upstream error response'
+    );
+    expect(logging.logger.withFields).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ upstreamStatus: 413 })
+    );
+    const fields = JSON.stringify(logging.logger.withFields.mock.calls);
+    expect(fields).not.toContain('bodyLimitBytes');
+    expect(fields).not.toContain('container-outbound-body-limit');
+  });
+
+  it('leaves a non-push managed 413 unchanged above the same limit', async () => {
+    const upstream = new Response('synthetic lfs rejection', { status: 413 });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(upstream));
+
+    const response = await handleOutbound(
+      new Request('https://github.com/acme/repo.git/info/lfs/objects/batch', {
+        method: 'POST',
+        headers: {
+          Authorization: basicCredential(CAPABILITY),
+          'Content-Type': 'application/vnd.git-lfs+json',
+          'Content-Length': String(BODY_LIMIT_BYTES + 1),
+        },
+        body: '{"operation":"upload"}',
+      }),
+      createEnv(githubRedeem())
+    );
+
+    expect(response).toBe(upstream);
+    expect(await response.text()).toBe('synthetic lfs rejection');
+    expect(logging.logger.warn).toHaveBeenCalledExactlyOnceWith(
+      'Managed SCM upstream error response'
+    );
+    expect(logging.logger.withFields).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ route: 'git-lfs', upstreamStatus: 413 })
+    );
+    const fields = JSON.stringify(logging.logger.withFields.mock.calls);
+    expect(fields).not.toContain('bodyLimitBytes');
+    expect(fields).not.toContain('container-outbound-body-limit');
   });
 });

@@ -3,8 +3,8 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { i18n } from '@/i18n';
-import { getAuthTokenForRequest } from '@/lib/auth/token-owner';
-import { API_BASE_URL } from '@/lib/config';
+import { MobileUtsError } from '@/lib/auth/uts-error';
+import { gatewayAccessToken, gatewayOrigin } from '@/lib/auth/uts-api';
 import {
   type ModelOption,
   OpenRouterModelsResponseSchema,
@@ -15,7 +15,7 @@ import { TELEMETRY_DESCRIPTION_KEY, type TelemetryDescription } from '@/lib/tele
 
 const TRANSCRIPTION_MODELS_TIMEOUT_MS = 15_000;
 
-const TRANSCRIPTION_MODELS_PATH = '/api/gateway/transcription-models';
+const TRANSCRIPTION_MODELS_PATH = '/api/v1/transcription-models';
 
 /** Every way this fetch can fail, one fingerprint part each. */
 type TranscriptionModelsOutcome = 'timeout' | 'transport' | 'invalid-response' | `http.${number}`;
@@ -71,18 +71,27 @@ class TranscriptionModelsFetchError extends Error {
  * plain `Error` and grouping as an unattributed app-error event.
  */
 export async function fetchTranscriptionModels(organizationId?: string): Promise<ModelOption[]> {
-  const token = await getAuthTokenForRequest();
+  // The endpoint answers unfiltered when auth is missing, so a signed-out grant still reads the
+  // catalogue; only a keystore failure escapes, because it names a device that cannot be trusted.
+  let token: string | null = null;
+  try {
+    token = await gatewayAccessToken();
+  } catch (error) {
+    if (!(error instanceof MobileUtsError)) {
+      throw error;
+    }
+  }
   const controller = new AbortController();
   const timeoutId = setTimeout(() => {
     controller.abort();
   }, TRANSCRIPTION_MODELS_TIMEOUT_MS);
 
   try {
-    const response = await fetch(`${API_BASE_URL}${TRANSCRIPTION_MODELS_PATH}`, {
+    const response = await fetch(`${gatewayOrigin()}${TRANSCRIPTION_MODELS_PATH}`, {
       signal: controller.signal,
       headers: {
         Accept: 'application/json',
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(token === null ? {} : { Authorization: `Bearer ${token}` }),
         ...(organizationId ? { 'X-KiloCode-OrganizationId': organizationId } : {}),
       },
     });

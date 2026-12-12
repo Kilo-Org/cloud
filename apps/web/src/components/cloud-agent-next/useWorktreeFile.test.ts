@@ -151,7 +151,7 @@ function installDom() {
 describe('worktree-scoped saved changes and file hooks', () => {
   const scope: Scope = {
     userId: 'user-alice',
-    cloudAgentSessionId: 'workspace-chat-a',
+    cloudAgentSessionId: 'workspace_chat-a',
     worktreeId: 'worktree-a',
     path: 'src/file.ts',
   };
@@ -211,7 +211,7 @@ describe('worktree-scoped saved changes and file hooks', () => {
     'reuses fresh sibling summaries without another read in scope %s',
     async organizationId => {
       const first = { ...scope, organizationId };
-      const sibling = { ...first, cloudAgentSessionId: 'workspace-chat-b' };
+      const sibling = { ...first, cloudAgentSessionId: 'workspace_chat-b' };
       render([first]);
       await settle();
       render([first, sibling]);
@@ -227,7 +227,7 @@ describe('worktree-scoped saved changes and file hooks', () => {
     'refreshes stale sibling summaries and propagates newer revisions in scope %s using the selected session for access',
     async organizationId => {
       const first = { ...scope, organizationId };
-      const sibling = { ...first, cloudAgentSessionId: 'workspace-chat-b' };
+      const sibling = { ...first, cloudAgentSessionId: 'workspace_chat-b' };
       render([first]);
       await settle();
       expect(results.get(first.cloudAgentSessionId)?.state).toEqual(file(3));
@@ -316,7 +316,7 @@ describe('worktree-scoped saved changes and file hooks', () => {
     };
     select(scope);
     await settle();
-    const sibling = { ...scope, cloudAgentSessionId: 'workspace-chat-b' };
+    const sibling = { ...scope, cloudAgentSessionId: 'workspace_chat-b' };
     select(sibling);
     expect(results.get(sibling.cloudAgentSessionId)?.state).toEqual(file(3));
     expect(readFile).toHaveBeenCalledTimes(1);
@@ -338,7 +338,7 @@ describe('worktree-scoped saved changes and file hooks', () => {
   });
 
   it('reuses an unchanged file revision when the shared manifest advances', async () => {
-    const sibling = { ...scope, cloudAgentSessionId: 'workspace-chat-b' };
+    const sibling = { ...scope, cloudAgentSessionId: 'workspace_chat-b' };
     render([scope, sibling]);
     await settle();
     expect(readFile).toHaveBeenCalledTimes(1);
@@ -367,7 +367,7 @@ describe('worktree-scoped saved changes and file hooks', () => {
     render([first]);
     await settle();
     readChanges.mockResolvedValue(saved(1));
-    const other = { ...first, ...overrides, cloudAgentSessionId: 'workspace-chat-b' };
+    const other = { ...first, ...overrides, cloudAgentSessionId: 'workspace_chat-b' };
     render([first, other]);
     expect(results.get(other.cloudAgentSessionId)?.state).toEqual({ status: 'loading' });
     await settle();
@@ -380,7 +380,7 @@ describe('worktree-scoped saved changes and file hooks', () => {
     const first = { ...scope, worktreeId: undefined };
     render([first]);
     await settle();
-    const sibling = { ...first, cloudAgentSessionId: 'workspace-chat-b' };
+    const sibling = { ...first, cloudAgentSessionId: 'workspace_chat-b' };
     render([first, sibling]);
     expect(results.get(sibling.cloudAgentSessionId)?.state).toEqual({ status: 'loading' });
     await settle();
@@ -439,7 +439,7 @@ describe('worktree-scoped saved changes and file hooks', () => {
     const uncommitted: Scope = { ...scope, scope: 'uncommitted' };
     const base: Scope = {
       ...scope,
-      cloudAgentSessionId: 'workspace-chat-b',
+      cloudAgentSessionId: 'workspace_chat-b',
       scope: 'against-base-branch',
     };
     render([uncommitted, base]);
@@ -488,7 +488,7 @@ describe('worktree-scoped saved changes and file hooks', () => {
     readChanges.mockResolvedValue(savedWith([listEntry('src/file.ts', 3)], 3));
     const scoped: Scope = {
       ...scope,
-      cloudAgentSessionId: 'workspace-chat-b',
+      cloudAgentSessionId: 'workspace_chat-b',
       scope: 'uncommitted',
     };
     render([scope, scoped]);

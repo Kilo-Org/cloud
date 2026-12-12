@@ -45,7 +45,7 @@ permissions:
 
 jobs:
   gate:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 15
     outputs:
       ios_hash: ${{ steps.decide.outputs.ios_hash }}
@@ -54,7 +54,9 @@ jobs:
       need_android: ${{ steps.decide.outputs.need_android }}
       prefix: ${{ steps.decide.outputs.prefix }}
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           lfs: true
 
@@ -142,13 +144,15 @@ jobs:
   # job pays a small idle install on the shared store instead of saving it; the
   # macOS builds every building run waits for start ~one gate job sooner.
   prepare-harness-sdk:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       # No lfs: the harness SDK build reads the root install and its own
       # sources, and this matches the job in kilo-app CI and ci.yml that saves
       # the dist cache key this job restores.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -202,12 +206,14 @@ jobs:
   # platforms its install idles beside the skip instead of being saved by
   # waiting behind the gate.
   prepare-trpc:
-    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}
     timeout-minutes: 20
     steps:
       # No lfs, like the harness SDK producer and the two other declaration
       # producers whose cache key this job restores.
       - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b # v1
+        env:
+          BLACKSMITH_VM_ID: ''
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -240,7 +246,7 @@ jobs:
   ios:
     needs: [gate, prepare-harness-sdk, prepare-trpc]
     if: needs.gate.outputs.need_ios == 'true'
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-26
     timeout-minutes: 90
     # A pull_request run takes one slot per ref, so pull requests with the same
     # native inputs never cancel each other's pending build; the artifact
@@ -253,9 +259,12 @@ jobs:
       group: ${{ github.workflow }}-${{ github.event_name }}-ios-${{ github.event_name == 'pull_request' && github.ref || needs.gate.outputs.ios_hash }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          lfs: true
+      # No lfs: the build reads apps/mobile, the root install and the two
+      # downloaded dist trees, and every LFS file is a web video under
+      # apps/web/public.
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
@@ -304,6 +313,9 @@ jobs:
       # Linux but is consumed on macOS, and nothing else compares the two.
       - name: Verify the hashes are platform-independent
         if: steps.published.outputs.published != 'true'
+        env:
+          IOS_HASH: ${{ needs.gate.outputs.ios_hash }}
+          ANDROID_HASH: ${{ needs.gate.outputs.android_hash }}
         run: |
           set -euo pipefail
           check() {
@@ -313,8 +325,8 @@ jobs:
               exit 1
             fi
           }
-          check ios "${{ needs.gate.outputs.ios_hash }}"
-          check android "${{ needs.gate.outputs.android_hash }}"
+          check ios "$IOS_HASH"
+          check android "$ANDROID_HASH"
 
       - name: Expo prebuild
         if: steps.published.outputs.published != 'true'
@@ -339,6 +351,8 @@ jobs:
       # runtime cannot launch (see dev/local/mobile-remote-native.ts).
       - name: Package
         if: steps.published.outputs.published != 'true'
+        env:
+          IOS_HASH: ${{ needs.gate.outputs.ios_hash }}
         run: |
           set -euo pipefail
           products="$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator"
@@ -347,7 +361,7 @@ jobs:
           printf '{"xcodeBuildVersion":"%s","simulatorSdkVersion":"%s"}\n' "$xcode" "$sdk" \
             > "$products/toolchain.json"
           tar -C "$products" \
-            -czf "ios-${{ needs.gate.outputs.ios_hash }}.tar.gz" Kilo.app toolchain.json
+            -czf "ios-${IOS_HASH}.tar.gz" Kilo.app toolchain.json
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         if: steps.published.outputs.published != 'true'
@@ -361,7 +375,7 @@ jobs:
   android:
     needs: [gate, prepare-harness-sdk, prepare-trpc]
     if: needs.gate.outputs.need_android == 'true'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 60
     # Same slot rule as the ios job: one per ref for a pull_request run, one
     # per nativeHash for a push or workflow_dispatch run.
@@ -369,9 +383,10 @@ jobs:
       group: ${{ github.workflow }}-${{ github.event_name }}-android-${{ github.event_name == 'pull_request' && github.ref || needs.gate.outputs.android_hash }}
       cancel-in-progress: false
     steps:
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
-        with:
-          lfs: true
+      # No lfs, for the same reason as the ios checkout above.
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
 
       - name: Setup pnpm
         uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0

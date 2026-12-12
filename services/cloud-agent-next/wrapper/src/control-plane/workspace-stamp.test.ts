@@ -5,6 +5,7 @@ import path from 'node:path';
 import {
   classifyWorkspace,
   readWorkspaceStamp,
+  snapshotProvenanceMismatch,
   workspaceStampPath,
   writeWorkspaceStamp,
 } from './workspace-stamp.js';
@@ -53,6 +54,32 @@ describe('workspace stamp', () => {
     expect(await fs.readdir(path.join(directory, '.git'))).toEqual(['kilo-workspace.json']);
   });
 
+  it('does not follow a linked stamp or .git directory', async () => {
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(outside);
+    const privateFile = path.join(outside, 'kilo-workspace.json');
+    const original = JSON.stringify({ allocationId: 'outside', commit: '' });
+    await fs.writeFile(privateFile, original);
+
+    const stamp = workspaceStampPath(directory, true);
+    await fs.symlink(privateFile, stamp);
+    expect(await readWorkspaceStamp(directory)).toBeNull();
+    await writeWorkspaceStamp(directory, true, { allocationId: 'local', commit: '' });
+    expect(await readWorkspaceStamp(directory)).toMatchObject({ allocationId: 'local' });
+    expect(await fs.readFile(privateFile, 'utf8')).toBe(original);
+
+    const gitDir = path.join(directory, '.git');
+    await fs.rm(gitDir, { recursive: true });
+    await fs.symlink(outside, gitDir);
+    expect(await readWorkspaceStamp(directory)).toBeNull();
+    const error: unknown = await writeWorkspaceStamp(directory, true, {
+      allocationId: 'local',
+      commit: '',
+    }).catch(error => error);
+    expect(error).toMatchObject({ message: 'The workspace stamp directory could not be opened' });
+    expect(await fs.readFile(privateFile, 'utf8')).toBe(original);
+  });
+
   it('reads a missing, corrupt or foreign-shaped stamp as none', async () => {
     expect(await readWorkspaceStamp(directory)).toBeNull();
     const file = workspaceStampPath(directory, true);
@@ -66,6 +93,18 @@ describe('workspace stamp', () => {
     await fs.writeFile(file, JSON.stringify({ allocationId: 'a' }));
     expect(await readWorkspaceStamp(directory)).toBeNull();
     await fs.writeFile(file, 'ready\n');
+    expect(await readWorkspaceStamp(directory)).toBeNull();
+  });
+
+  it('rejects an oversized stamp even when the prefix is valid JSON', async () => {
+    const file = workspaceStampPath(directory, true);
+    await fs.writeFile(file, '{"allocationId":"a","commit":"c"}' + ' '.repeat(16 * 1024));
+    expect(await readWorkspaceStamp(directory)).toBeNull();
+  });
+
+  it.skipIf(process.platform !== 'linux')('returns without waiting for a FIFO writer', async () => {
+    const file = workspaceStampPath(directory, true);
+    expect(Bun.spawnSync(['mkfifo', file]).exitCode).toBe(0);
     expect(await readWorkspaceStamp(directory)).toBeNull();
   });
 
@@ -96,5 +135,41 @@ describe('workspace stamp', () => {
     expect(
       classifyWorkspace({ ...input, hasGit: true, stamp: { ...mine, workspacePrepared: false } })
     ).toBe('unstamped');
+  });
+
+  it('names the first snapshot provenance check a stamp fails', () => {
+    const workspaceId = 'worktree-1';
+    const snapshot = { sourceAllocationId: 'alloc-source', workspaceId, directory: '/workspace/a' };
+    const stamp = {
+      allocationId: 'alloc-source',
+      commit: 'c',
+      workspaceId,
+      directory: '/workspace/a',
+    };
+    const input = {
+      stamp,
+      snapshot,
+      directory: '/workspace/a',
+      scopeId: workspaceId,
+      allocationId: 'alloc-current',
+    };
+    expect(snapshotProvenanceMismatch(input)).toBeNull();
+    expect(
+      snapshotProvenanceMismatch({ ...input, stamp: { ...stamp, allocationId: 'alloc-current' } })
+    ).toBeNull();
+    expect(snapshotProvenanceMismatch({ ...input, stamp: null })).toBe('stamp_missing');
+    expect(
+      snapshotProvenanceMismatch({ ...input, stamp: { ...stamp, workspaceId: 'other' } })
+    ).toBe('workspace_id');
+    expect(
+      snapshotProvenanceMismatch({ ...input, stamp: { ...stamp, directory: '/workspace/b' } })
+    ).toBe('directory');
+    expect(
+      snapshotProvenanceMismatch({ ...input, snapshot: { ...snapshot, directory: '/workspace/b' } })
+    ).toBe('snapshot_directory');
+    expect(snapshotProvenanceMismatch({ ...input, scopeId: undefined })).toBe('scope');
+    expect(
+      snapshotProvenanceMismatch({ ...input, stamp: { ...stamp, allocationId: 'alloc-other' } })
+    ).toBe('allocation');
   });
 });

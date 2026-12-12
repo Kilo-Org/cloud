@@ -10,6 +10,10 @@ import type {
   EnkryptOutputGuardrailReport,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import { createAiProviderMetadataCapture } from '@kilocode/web-shared/lib/r2/kilo-routing-decision';
+import {
+  installServerSecretRead,
+  type ServerSecretRead,
+} from '@kilocode/web-shared/lib/server-secret';
 import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { FakeR2ClientModule } from '@kilocode/web-shared/tests/helpers/fake-r2.helper';
 
@@ -55,8 +59,8 @@ const decision: ProviderRoutingDecision = {
   },
 };
 
-async function runScheduledUpload() {
-  const callback = mockedAfter.mock.calls[0]?.[0];
+async function runScheduledUpload(index = 0) {
+  const callback = mockedAfter.mock.calls[index]?.[0];
   if (typeof callback !== 'function') throw new Error('Expected an after callback');
   await callback();
 }
@@ -89,9 +93,9 @@ test.each([
   'R2_AI_PROVIDER_METADATA_BUCKET_NAME',
   'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID',
   'R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY',
-])('does not archive without %s', name => {
+])('does not capture without %s', name => {
   delete process.env[name];
-  expect(createAiProviderMetadataCapture(USAGE_ID)).toBeUndefined();
+  expect(createAiProviderMetadataCapture(USAGE_ID, null)).toBeUndefined();
   expect(mockedAfter).not.toHaveBeenCalled();
   expect(fakeR2.send).not.toHaveBeenCalled();
   expect(console.debug).toHaveBeenCalledTimes(1);
@@ -106,8 +110,50 @@ test.each([
   );
 });
 
+test('reports a blank selected STS access key at upload time without uploading', async () => {
+  delete process.env.R2_AI_PROVIDER_METADATA_SECRET_ACCESS_KEY;
+  const read: ServerSecretRead = async () => '';
+  read.fromSts = () => true;
+  installServerSecretRead(read);
+  try {
+    const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+    expect(capture).toBeDefined();
+    capture?.captureRoutingDecision(decision);
+    expect(mockedAfter).toHaveBeenCalledTimes(1);
+
+    await runScheduledUpload();
+  } finally {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  }
+
+  expect(fakeR2.send).not.toHaveBeenCalled();
+  expect(errorExceptInTest).toHaveBeenCalledTimes(1);
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    '[kilo-routing-decision] failed to archive metadata',
+    expect.objectContaining({ stage: 'upload', errorType: 'SecretUnavailableError' })
+  );
+});
+
+test('reports a failed key read as an upload failure without uploading', async () => {
+  installServerSecretRead(async () => {
+    throw new Error('STS unavailable');
+  });
+  try {
+    createAiProviderMetadataCapture(USAGE_ID, null)?.captureRoutingDecision(decision);
+    await runScheduledUpload();
+  } finally {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  }
+
+  expect(fakeR2.send).not.toHaveBeenCalled();
+  expect(errorExceptInTest).toHaveBeenCalledWith(
+    '[kilo-routing-decision] failed to archive metadata',
+    expect.objectContaining({ stage: 'upload', errorType: 'Error' })
+  );
+});
+
 test('uploads a route-only decision after the response, keyed by the usage id', async () => {
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   expect(mockedAfter).not.toHaveBeenCalled();
   capture?.captureRoutingDecision(decision);
   expect(mockedAfter).toHaveBeenCalledTimes(1);
@@ -137,6 +183,33 @@ test('uploads a route-only decision after the response, keyed by the usage id', 
   });
 });
 
+test('signs each upload with the key pair read for it, so a rotated pair takes effect', async () => {
+  let accessKeyId = 'first-sts-key-id';
+  const read: ServerSecretRead = async name =>
+    name === 'R2_AI_PROVIDER_METADATA_ACCESS_KEY_ID' ? accessKeyId : 'sts-secret';
+  read.fromSts = () => true;
+  installServerSecretRead(read);
+  try {
+    createAiProviderMetadataCapture(USAGE_ID, null)?.captureRoutingDecision(decision);
+    await runScheduledUpload(0);
+    expect(fakeR2.credentials).toEqual({
+      accessKeyId: 'first-sts-key-id',
+      secretAccessKey: 'sts-secret',
+    });
+
+    // One capture schedules one archive, so the rotation is observed on a second capture.
+    accessKeyId = 'rotated-sts-key-id';
+    createAiProviderMetadataCapture(`${USAGE_ID}-rotated`, null)?.captureRoutingDecision(decision);
+    await runScheduledUpload(1);
+    expect(fakeR2.credentials).toEqual({
+      accessKeyId: 'rotated-sts-key-id',
+      secretAccessKey: 'sts-secret',
+    });
+  } finally {
+    globalThis.__kilocodeServerSecretRead = undefined;
+  }
+});
+
 test('combines full metadata fidelity and routing fields in exactly one PutObject', async () => {
   const metadata = {
     gateway: {
@@ -155,7 +228,7 @@ test('combines full metadata fidelity and routing fields in exactly one PutObjec
     },
     upstream: { additionalField: 'retained', array: [null, false, 4, 'unknown'] },
   };
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
   capture?.captureRoutingDecision({ ...decision, requested_model: 'ignored-repeat' });
   capture?.captureVercelMetadata({ provider_metadata: { superseded: true } });
@@ -212,7 +285,7 @@ test('adds the Enkrypt guardrail report read at upload time', async () => {
     ],
   };
   const report = jest.fn(async () => enkrypt);
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureEnkryptReport(report);
   capture?.captureRoutingDecision(decision);
   expect(report).not.toHaveBeenCalled();
@@ -228,7 +301,7 @@ test('adds the Enkrypt guardrail report read at upload time', async () => {
   });
 });
 
-test('adds the Enkrypt output guardrail report read at upload time', async () => {
+test('still parses Enkrypt output guardrail reports archived before output support was removed', () => {
   const enkryptOutput: EnkryptOutputGuardrailReport = {
     settings: {
       status: 'ready',
@@ -265,42 +338,20 @@ test('adds the Enkrypt output guardrail report read at upload time', async () =>
       },
     ],
   };
-  const report = jest.fn(async () => enkryptOutput);
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
-  capture?.captureEnkryptOutputReport(report);
-  capture?.captureRoutingDecision(decision);
-  expect(report).not.toHaveBeenCalled();
 
-  await runScheduledUpload();
-
-  expect(archivedRecord()).toEqual({
-    schema_version: 1,
-    usage_id: USAGE_ID,
-    created_at: expect.any(String),
-    ...decision,
-    enkrypt_output: enkryptOutput,
-  });
-});
-
-test('archives the input report when the Enkrypt output report fails', async () => {
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
-  capture?.captureEnkryptReport(async () => null);
-  capture?.captureEnkryptOutputReport(async () => {
-    throw new TypeError('boom');
-  });
-  capture?.captureRoutingDecision(decision);
-
-  await runScheduledUpload();
-
-  expect(archivedRecord()).not.toHaveProperty('enkrypt_output');
-  expect(errorExceptInTest).toHaveBeenCalledWith(
-    '[kilo-routing-decision] Enkrypt output report failed; archived without it',
-    { usageId: USAGE_ID, errorType: 'TypeError' }
-  );
+  expect(
+    KiloRoutingDecisionRecordSchema.parse({
+      schema_version: 1,
+      usage_id: USAGE_ID,
+      created_at: new Date().toISOString(),
+      ...decision,
+      enkrypt_output: enkryptOutput,
+    }).enkrypt_output
+  ).toEqual(enkryptOutput);
 });
 
 test('still archives the routing decision when the Enkrypt report fails', async () => {
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureEnkryptReport(async () => {
     throw new RangeError('Maximum call stack size exceeded');
   });
@@ -321,7 +372,7 @@ test('still archives the routing decision when the Enkrypt report fails', async 
 });
 
 test('omits the Enkrypt entry when no guardrail applied', async () => {
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureEnkryptReport(async () => null);
   capture?.captureRoutingDecision(decision);
 
@@ -348,7 +399,7 @@ test('adds the BYOK failover attempts', async () => {
       outcome: 'served',
     },
   ];
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
   capture?.captureByokFailoverAttempts(Promise.resolve(attempts));
 
@@ -365,7 +416,7 @@ test('adds the BYOK failover attempts', async () => {
 
 test('awaits the BYOK failover attempts at upload time', async () => {
   const attempts = Promise.withResolvers<ByokFailoverAttempt[]>();
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
   capture?.captureByokFailoverAttempts(attempts.promise);
   expect(fakeR2.send).not.toHaveBeenCalled();
@@ -391,7 +442,7 @@ test('awaits the BYOK failover attempts at upload time', async () => {
 });
 
 test('archives without the BYOK failover attempts when they fail to resolve', async () => {
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
   capture?.captureByokFailoverAttempts(Promise.reject(new Error('upstream error text')));
 
@@ -416,7 +467,7 @@ test.each([
   { name: 'none were captured', attempts: undefined },
   { name: 'an empty list was captured', attempts: Promise.resolve([]) },
 ])('omits the BYOK failover attempts when $name', async ({ attempts }) => {
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
   if (attempts) capture?.captureByokFailoverAttempts(attempts);
 
@@ -426,7 +477,7 @@ test.each([
 });
 
 test('does not register an archive from metadata or parser settlement without routing', async () => {
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureVercelMetadata({ provider_metadata: { captured: true } });
   capture?.waitFor(Promise.resolve());
   await Promise.resolve();
@@ -436,7 +487,7 @@ test('does not register an archive from metadata or parser settlement without ro
 
 test('defers serialization until the raw parser installed after routing settles', async () => {
   const parsing = Promise.withResolvers<unknown>();
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   const toJSON = jest.fn(() => ({ complete: true }));
   capture?.captureRoutingDecision(decision);
   capture?.waitFor(parsing.promise);
@@ -458,7 +509,7 @@ test('defers serialization until the raw parser installed after routing settles'
 
 test('normalizes rejected parsing without changing its rejection or dropping partial metadata', async () => {
   const parsing = Promise.withResolvers<unknown>();
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
   capture?.waitFor(parsing.promise);
   capture?.captureVercelMetadata({ provider_metadata: { partial: true } });
@@ -473,7 +524,7 @@ test('normalizes rejected parsing without changing its rejection or dropping par
 });
 
 test('handles an already rejected parsing promise without creating an unhandled rejection', async () => {
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
   capture?.waitFor(Promise.reject(new Error('parsing failed')));
 
@@ -494,7 +545,7 @@ test.each([
   'archives on $api_kind terminal $terminal while raw parsing remains pending',
   async ({ api_kind, terminal }) => {
     const parsing = Promise.withResolvers<unknown>();
-    const capture = createAiProviderMetadataCapture(USAGE_ID);
+    const capture = createAiProviderMetadataCapture(USAGE_ID, null);
     capture?.captureRoutingDecision({ ...decision, api_kind });
     capture?.waitFor(parsing.promise);
     capture?.captureVercelMetadata({ provider_metadata: { before: true } });
@@ -523,7 +574,7 @@ test.each([
 );
 
 test('omits the Vercel envelope when metadata is invalid', async () => {
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
   for (const metadata of [undefined, null, false, 42, 'invalid', []]) {
     capture?.captureVercelMetadata({ provider_metadata: metadata });
@@ -534,7 +585,7 @@ test('omits the Vercel envelope when metadata is invalid', async () => {
 });
 
 test('archives metadata without a response id', async () => {
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
   capture?.captureVercelMetadata({ provider_metadata: {} });
   await runScheduledUpload();
@@ -544,7 +595,7 @@ test('archives metadata without a response id', async () => {
 
 test('contains upload failures without logging the decision or the upstream error text', async () => {
   jest.spyOn(fakeR2, 'send').mockRejectedValue(new Error('sensitive upstream error text'));
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
   capture?.captureVercelMetadata({ provider_metadata: { private: 'private metadata' } });
 
@@ -573,7 +624,7 @@ test('includes safe S3 diagnostics without logging the raw service error', async
       message: 'sensitive upstream error text',
     })
   );
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
   capture?.captureVercelMetadata({ provider_metadata: { private: 'private metadata' } });
 
@@ -599,7 +650,7 @@ test('includes safe S3 diagnostics without logging the raw service error', async
 test('contains deferred serialization failures without sending an object', async () => {
   const metadata: Record<string, unknown> = {};
   metadata.circular = metadata;
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   capture?.captureRoutingDecision(decision);
   capture?.captureVercelMetadata({ provider_metadata: metadata });
 
@@ -616,7 +667,7 @@ test('reports a scheduling failure once without throwing or retrying registratio
   mockedAfter.mockImplementation(() => {
     throw new Error('after unavailable');
   });
-  const capture = createAiProviderMetadataCapture(USAGE_ID);
+  const capture = createAiProviderMetadataCapture(USAGE_ID, null);
   expect(() => capture?.captureRoutingDecision(decision)).not.toThrow();
   expect(() => capture?.captureRoutingDecision(decision)).not.toThrow();
   capture?.captureVercelMetadata({ provider_metadata: {} });
@@ -632,4 +683,171 @@ test('reports a scheduling failure once without throwing or retrying registratio
       errorType: 'Error',
     }
   );
+});
+
+describe('upstream id', () => {
+  test('is archived with the routing decision, and the first id wins', async () => {
+    const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+    capture?.captureRoutingDecision(decision);
+    capture?.captureUpstreamId('gen-first');
+    capture?.captureUpstreamId('gen-second');
+
+    await runScheduledUpload();
+
+    expect(fakeR2.send).toHaveBeenCalledTimes(1);
+    expect(archivedRecord()).toEqual({
+      schema_version: 1,
+      usage_id: USAGE_ID,
+      created_at: expect.any(String),
+      ...decision,
+      kilo: { upstream_id: 'gen-first' },
+    });
+  });
+
+  test('is archived when it was captured before the routing decision', async () => {
+    const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+    capture?.captureUpstreamId('gen-early');
+    capture?.captureRoutingDecision(decision);
+
+    await runScheduledUpload();
+
+    expect(archivedRecord().kilo?.upstream_id).toBe('gen-early');
+  });
+
+  test('is read at upload time, after the response', async () => {
+    const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+    capture?.captureRoutingDecision(decision);
+    const upload = runScheduledUpload();
+    capture?.captureUpstreamId('gen-late');
+    await upload;
+
+    expect(archivedRecord().kilo?.upstream_id).toBe('gen-late');
+  });
+
+  test('is omitted when none was captured', async () => {
+    const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+    capture?.captureRoutingDecision(decision);
+
+    await runScheduledUpload();
+
+    expect(archivedRecord()).not.toHaveProperty('kilo');
+  });
+
+  describe('fallback from usage accounting', () => {
+    test('is archived when nothing else captured an id', async () => {
+      const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+      capture?.captureRoutingDecision(decision);
+      capture?.captureUpstreamIdFallback(Promise.resolve('gen-from-accounting'));
+
+      await runScheduledUpload();
+
+      expect(archivedRecord().kilo?.upstream_id).toBe('gen-from-accounting');
+    });
+
+    test('yields to an id the rewrite captured, without being awaited', async () => {
+      const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+      capture?.captureRoutingDecision(decision);
+      capture?.captureUpstreamId('gen-from-rewrite');
+      // A fallback that never settles would hang the upload if it were awaited.
+      capture?.captureUpstreamIdFallback(new Promise(() => {}));
+
+      await runScheduledUpload();
+
+      expect(archivedRecord().kilo?.upstream_id).toBe('gen-from-rewrite');
+    });
+
+    test.each([
+      ['rejects', () => Promise.reject(new Error('gen-secret-id'))],
+      ['has no id', () => Promise.resolve(null)],
+      ['has an empty id', () => Promise.resolve('')],
+    ])('archives the decision without an upstream id when it %s', async (_name, fallback) => {
+      const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+      capture?.captureRoutingDecision(decision);
+      capture?.captureUpstreamIdFallback(fallback());
+
+      await runScheduledUpload();
+
+      expect(archivedRecord()).not.toHaveProperty('kilo');
+      expect(errorExceptInTest).not.toHaveBeenCalled();
+    });
+  });
+
+  test('does not by itself schedule an archive', () => {
+    createAiProviderMetadataCapture(USAGE_ID, null)?.captureUpstreamId('gen-only');
+
+    expect(mockedAfter).not.toHaveBeenCalled();
+    expect(fakeR2.send).not.toHaveBeenCalled();
+  });
+
+  test('is archived next to the Vercel metadata', async () => {
+    const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+    capture?.captureRoutingDecision(decision);
+    capture?.captureVercelMetadata({ provider_metadata: { gateway: { generationId: 'gen-v' } } });
+    capture?.captureUpstreamId('gen-v');
+
+    await runScheduledUpload();
+
+    expect(archivedRecord()).toEqual({
+      schema_version: 1,
+      usage_id: USAGE_ID,
+      created_at: expect.any(String),
+      ...decision,
+      kilo: { upstream_id: 'gen-v' },
+      vercel: { metadata: { gateway: { generationId: 'gen-v' } } },
+    });
+  });
+});
+
+describe('Vercel request id', () => {
+  const VERCEL_REQUEST_ID = 'fra1::sfo1::abcde-1765411200000-0123456789ab';
+
+  test('is archived under kilo next to the upstream id', async () => {
+    const capture = createAiProviderMetadataCapture(USAGE_ID, VERCEL_REQUEST_ID);
+    capture?.captureRoutingDecision(decision);
+    capture?.captureUpstreamId('gen-first');
+
+    await runScheduledUpload();
+
+    expect(archivedRecord()).toEqual({
+      schema_version: 1,
+      usage_id: USAGE_ID,
+      created_at: expect.any(String),
+      ...decision,
+      kilo: { upstream_id: 'gen-first', vercel_request_id: VERCEL_REQUEST_ID },
+    });
+  });
+
+  test('is archived when no upstream id was captured', async () => {
+    const capture = createAiProviderMetadataCapture(USAGE_ID, VERCEL_REQUEST_ID);
+    capture?.captureRoutingDecision(decision);
+
+    await runScheduledUpload();
+
+    const record = archivedRecord();
+    expect(record.kilo).toEqual({ vercel_request_id: VERCEL_REQUEST_ID });
+    expect(record.kilo).not.toHaveProperty('upstream_id');
+  });
+
+  test('is archived with the function region, also without an upstream id', async () => {
+    jest.replaceProperty(process, 'env', { ...process.env, VERCEL_REGION: 'sfo1' });
+    const capture = createAiProviderMetadataCapture(USAGE_ID, VERCEL_REQUEST_ID);
+    capture?.captureRoutingDecision(decision);
+
+    await runScheduledUpload();
+
+    expect(archivedRecord().kilo).toEqual({
+      vercel_request_id: VERCEL_REQUEST_ID,
+      vercel_region: 'sfo1',
+    });
+  });
+
+  test('is omitted when the request had none', async () => {
+    const capture = createAiProviderMetadataCapture(USAGE_ID, null);
+    capture?.captureRoutingDecision(decision);
+    capture?.captureUpstreamId('gen-first');
+
+    await runScheduledUpload();
+
+    expect(archivedRecord().kilo).toEqual({ upstream_id: 'gen-first' });
+  });
 });

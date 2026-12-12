@@ -1,0 +1,18 @@
+# The notifications Worker (services/notifications/wrangler.jsonc). Production only. The two
+# NOTIFICATIONS_ names live in /workloads/notifications; NEXTAUTH_SECRET
+# resolves from /shared. Its internal routes require STS tokens in production, so it reads no
+# shared secret. It reads the web app's glanceable agents snapshot with a
+# web:glanceable-snapshot.read token, and asks UTS which mobile delivery registrations' grants are
+# live with a uts:grants.live.read token before it sends to them.
+workload: notifications
+environments:
+  - production
+identity:
+  kind: worker-binding
+secrets:
+  - NOTIFICATIONS_APNS_PRIVATE_KEY
+  - NOTIFICATIONS_EXPO_ACCESS_TOKEN
+  - NEXTAUTH_SECRET
+scopes:
+  - web:glanceable-snapshot.read
+  - uts:grants.live.read

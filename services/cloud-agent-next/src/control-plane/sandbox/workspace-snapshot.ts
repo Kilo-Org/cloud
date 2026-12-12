@@ -1,6 +1,5 @@
 import { eq } from 'drizzle-orm';
 import { z } from 'zod';
-import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
 import type { Env } from '../../types.js';
 import { isOrgInList } from '../../sandbox-id.js';
 import type {
@@ -8,6 +7,13 @@ import type {
   ControlPlaneRouteSpec,
 } from '../../shared/control-plane-protocol.js';
 import type { ProviderAdapter } from '../../sandbox-control/provider.js';
+import {
+  snapshotProviderSchema,
+  workspaceSnapshotIdentitySchema,
+  type SnapshotProvider,
+  type WorkspaceSnapshotIdentity,
+} from '../../sandbox-control/snapshots.js';
+export { workspaceSnapshotIdentitySchema, type WorkspaceSnapshotIdentity };
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { SandboxWorkspaceSnapshotSchema } from '../../shared/sandbox-status.js';
 import type { AllocationState } from './allocation.js';
@@ -17,14 +23,9 @@ import { workspaceDiskAllocation, workspaceDiskSnapshots } from './sqlite-schema
 export const WORKSPACE_SNAPSHOT_IDLE_MS = 60_000;
 /** A captured workspace is restorable for 30 days. After that the descriptor is kept but unusable. */
 export const WORKSPACE_SNAPSHOT_TTL_MS = 30 * 24 * 60 * 60 * 1_000;
-export const workspaceSnapshotIdentitySchema = z.object({
-  sandboxId: z.string().min(1),
-  workspaceId: cloudAgentWorktreeIdSchema,
-  directory: z.string().min(1),
-  userId: z.string().min(1),
-  orgId: z.string().optional(),
-});
 const descriptorSchema = workspaceSnapshotIdentitySchema.extend({
+  provider: snapshotProviderSchema.default('cloudflare-containers'),
+  captureId: z.string().uuid().optional(),
   sourceAllocationId: z.string().min(1),
   snapshotId: z.string().min(1),
   baseImage: z.string().min(1),
@@ -38,8 +39,31 @@ const allocationSchema = z.object({
   invalidationGeneration: z.number().int().nonnegative().default(0),
   idleConnectionId: z.string().optional(),
   attemptedIdleAt: z.number().optional(),
+  captureId: z.uuid().optional(),
   lastMutationAt: z.number().nonnegative().default(0),
-  restore: z.object({ sourceAllocationId: z.string().min(1), confirmed: z.boolean() }).optional(),
+  /**
+   * A route for the owner directory reached ready on this allocation. The
+   * wrapper stamps the workspace with its allocation before it reports ready,
+   * so only a prepared allocation can become the next retained restore source.
+   */
+  prepared: z.literal(true).optional(),
+  /** Verified retained root whose previous preparation did not report success. */
+  retainedAllocationId: z.string().min(1).optional(),
+  restore: z
+    .object({
+      sourceAllocationId: z.string().min(1),
+      confirmed: z.boolean(),
+      confirmation: z.literal('hello').optional(),
+      attempt: z.union([z.literal(1), z.literal(2)]).optional(),
+      selected: descriptorSchema.optional(),
+      retryAfterStop: z.literal(true).optional(),
+      /**
+       * The source is the provider's retained disk, not a captured descriptor,
+       * so a failed restore has no capture time to offer.
+       */
+      retained: z.literal(true).optional(),
+    })
+    .optional(),
   /**
    * The most recent tail startup this allocation failed, so the recovery query
    * can offer "Start fresh" only on that failure. A new preparation allocates a
@@ -58,7 +82,6 @@ const runtimeIdentitySchema = z.object({
   image: z.enum(['all-in-one', 'runtime-free']),
 });
 export type WorkspaceSnapshotDescriptor = z.infer<typeof descriptorSchema>;
-export type WorkspaceSnapshotIdentity = z.infer<typeof workspaceSnapshotIdentitySchema>;
 export type WorkspaceSnapshotAllocation = z.infer<typeof allocationSchema>;
 export type WorkspaceSnapshotSelectionReason =
   | 'missing'
@@ -66,7 +89,9 @@ export type WorkspaceSnapshotSelectionReason =
   | 'ownership_mismatch'
   | 'runtime_mismatch'
   | 'expired'
+  | 'provider_mismatch'
   | 'image_unavailable'
+  | 'image_mismatch'
   | 'selected';
 export type WorkspaceSnapshotSelection =
   | { kind: 'selected'; descriptor: WorkspaceSnapshotDescriptor }
@@ -128,6 +153,68 @@ export function writeWorkspaceSnapshotAllocation(db: RouteDatabase, value: unkno
     .run();
 }
 
+/**
+ * The restore a new allocation inherits from a retained disk. The wrapper
+ * accepts it only when the workspace stamp names the source allocation. A
+ * prepared allocation restamped the workspace, so it is the source if it went
+ * idle. An allocation that never prepared left the stamp unchanged, so its own
+ * confirmed source carries forward.
+ */
+export function retainedWorkspaceRestore(
+  previous: WorkspaceSnapshotAllocation | undefined,
+  owner: WorkspaceSnapshotIdentity,
+  verifiedAllocationId?: string
+): { sourceAllocationId: string; confirmed: true } | undefined {
+  if (previous === undefined || !sameWorkspaceSnapshotIdentity(previous.owner, owner))
+    return undefined;
+  const verified = previous.allocationId === verifiedAllocationId;
+  if (previous.prepared === true && (verified || previous.idleConnectionId !== undefined)) {
+    return { sourceAllocationId: previous.allocationId, confirmed: true };
+  }
+  if (previous.prepared !== true && previous.restore?.confirmed === true) {
+    return { sourceAllocationId: previous.restore.sourceAllocationId, confirmed: true };
+  }
+  return undefined;
+}
+
+/**
+ * The disk record after "Start fresh": no restore source, no recovery offer,
+ * and no prepared mark, so the next allocation inherits no restore.
+ */
+export function discardedWorkspaceDisk(
+  disk: WorkspaceSnapshotAllocation
+): WorkspaceSnapshotAllocation {
+  return {
+    ...disk,
+    restore: undefined,
+    recovery: undefined,
+    prepared: undefined,
+    retainedAllocationId: undefined,
+  };
+}
+
+/** Record that a ready route on this allocation stamped the owner workspace. */
+export function markWorkspaceSnapshotPrepared(
+  db: RouteDatabase,
+  allocationId: string | null,
+  route: RouteRecord | null
+): void {
+  const disk = readWorkspaceSnapshotAllocation(db);
+  if (
+    disk === undefined ||
+    disk.prepared === true ||
+    disk.allocationId !== allocationId ||
+    route === null ||
+    route.credentialSource === null ||
+    !sameWorkspaceSnapshotIdentity(
+      disk.owner,
+      workspaceSnapshotIdentity(disk.owner.sandboxId, route.spec.directory, route.credentialSource)
+    )
+  )
+    return;
+  writeWorkspaceSnapshotAllocation(db, { ...disk, prepared: true });
+}
+
 export function clearWorkspaceSnapshotAllocation(db: RouteDatabase): void {
   db.delete(workspaceDiskAllocation).where(eq(workspaceDiskAllocation.id, 'current')).run();
 }
@@ -143,6 +230,14 @@ export function readWorkspaceSnapshot(db: RouteDatabase, workspaceId: string) {
   return parsed.success ? parsed.data : null;
 }
 
+export function writeWorkspaceSnapshot(db: RouteDatabase, descriptor: WorkspaceSnapshotDescriptor) {
+  const data = descriptorSchema.parse(descriptor);
+  db.insert(workspaceDiskSnapshots)
+    .values({ workspace_id: data.workspaceId, data })
+    .onConflictDoUpdate({ target: workspaceDiskSnapshots.workspace_id, set: { data } })
+    .run();
+}
+
 /**
  * The stored descriptor payload without validation, so a malformed descriptor is
  * still distinguishable from an absent one. A malformed descriptor is retained
@@ -156,10 +251,13 @@ export function readWorkspaceSnapshotRaw(db: RouteDatabase, workspaceId: string)
     .get()?.data;
 }
 
+/** The snapshot fields a status projection adds for one workspace identity. */
+export type WorkspaceSnapshotStatus = { workspaceSnapshot?: { capturedAt: number } };
+
 export function workspaceSnapshotStatus(
   db: RouteDatabase,
   identity: WorkspaceSnapshotIdentity | null
-): { workspaceSnapshot?: { capturedAt: number } } {
+): WorkspaceSnapshotStatus {
   if (identity === null) return {};
   const descriptor = readWorkspaceSnapshot(db, identity.workspaceId);
   return descriptor !== null && sameWorkspaceSnapshotIdentity(descriptor, identity)
@@ -215,7 +313,7 @@ export function selectWorkspaceSnapshotResult(
   db: RouteDatabase,
   identity: WorkspaceSnapshotIdentity,
   runtimeIdentity: string,
-  baseImage: string | null,
+  provider: SnapshotProvider,
   sessionId?: string
 ): WorkspaceSnapshotSelection {
   const raw = readWorkspaceSnapshotRaw(db, identity.workspaceId);
@@ -235,8 +333,8 @@ export function selectWorkspaceSnapshotResult(
           ? 'runtime_mismatch'
           : descriptor.capturedAt < Date.now() - WORKSPACE_SNAPSHOT_TTL_MS
             ? 'expired'
-            : baseImage === null
-              ? 'image_unavailable'
+            : descriptor.provider !== provider
+              ? 'provider_mismatch'
               : 'selected';
   logControlDiagnostic('workspace_snapshot_selection', {
     sandboxId: identity.sandboxId,
@@ -271,14 +369,14 @@ export function selectWorkspaceSnapshot(
   db: RouteDatabase,
   identity: WorkspaceSnapshotIdentity,
   runtimeIdentity: string,
-  baseImage: string | null,
+  provider: SnapshotProvider,
   sessionId?: string
 ): WorkspaceSnapshotDescriptor | null {
   const selection = selectWorkspaceSnapshotResult(
     db,
     identity,
     runtimeIdentity,
-    baseImage,
+    provider,
     sessionId
   );
   return selection.kind === 'selected' ? selection.descriptor : null;
@@ -287,6 +385,18 @@ export function selectWorkspaceSnapshot(
 export function snapshotRestorePending(db: RouteDatabase, allocationId: string | null): boolean {
   const disk = readWorkspaceSnapshotAllocation(db);
   return disk?.allocationId === allocationId && disk.restore?.confirmed === false;
+}
+
+export function pendingWorkspaceRestore(db: RouteDatabase, allocationId: string | null) {
+  const disk = readWorkspaceSnapshotAllocation(db);
+  if (
+    disk?.allocationId !== allocationId ||
+    disk.restore?.confirmed !== false ||
+    disk.restore.confirmation !== 'hello' ||
+    disk.restore.selected === undefined
+  )
+    return undefined;
+  return { ...disk, restore: { ...disk.restore, selected: disk.restore.selected } };
 }
 
 export function workspaceSnapshotFrame(
@@ -332,6 +442,7 @@ export function fenceWorkspaceSnapshot(
   writeWorkspaceSnapshotAllocation(db, {
     ...disk,
     invalidationGeneration: generation,
+    captureId: undefined,
     idleConnectionId: undefined,
     attemptedIdleAt: undefined,
     lastMutationAt: Date.now(),
@@ -404,12 +515,24 @@ export async function captureIdleWorkspaceSnapshot(input: {
   db: RouteDatabase;
   sandboxId: string;
   provider: NonNullable<ProviderAdapter['workspaceSnapshots']>;
-  idleMs: number;
+  signal?: AbortSignal;
+  idleMs: number | (() => number);
   read(): Promise<CaptureContext>;
   enqueue<T>(operation: () => Promise<T>): Promise<T>;
   eligible(route: RouteRecord): boolean;
+  /**
+   * A workspace-first sandbox has no chat route yet, and its persisted spec
+   * owns the disk identity, so it is a capture candidate on its own.
+   */
+  allowNoRoutes?: boolean;
+  /**
+   * A stop capture ignores the idle clock and the idle-connection marker: the
+   * caller is about to release compute and must know whether the disk is safe.
+   */
+  stopCapture?: boolean;
   stored(): Promise<void>;
-}): Promise<void> {
+}): Promise<'stored' | 'skipped' | 'failed'> {
+  if (!input.provider.capture) return 'skipped';
   const logCapture = (
     phase: string,
     fields: Record<string, string | number | boolean | null | undefined>
@@ -441,23 +564,38 @@ export async function captureIdleWorkspaceSnapshot(input: {
     if (state.kind !== 'connected') return reject('not_connected');
     if (state.providerRef === null) return reject('no_provider_ref');
     if (state.connectionId === null) return reject('no_connection');
-    if (state.lastActivityAt === null) return reject('no_activity');
+    if (state.lastActivityAt === null && input.stopCapture !== true) return reject('no_activity');
     if (disk === undefined) return reject('untracked');
     if (disk.allocationId !== state.allocationId) return reject('allocation_mismatch');
-    if (disk.idleConnectionId !== state.connectionId) return reject('idle_connection_mismatch');
-    if (Date.now() < workspaceSnapshotIdleAt(state, disk) + input.idleMs) return reject('not_idle');
+    if (input.stopCapture !== true && disk.idleConnectionId !== state.connectionId)
+      return reject('idle_connection_mismatch');
+    const idleMs = typeof input.idleMs === 'function' ? input.idleMs() : input.idleMs;
+    if (input.stopCapture !== true && Date.now() < workspaceSnapshotIdleAt(state, disk) + idleMs)
+      return reject('not_idle');
     if (!capable) return reject('not_capable');
-    if (live.length === 0) return reject('no_routes');
+    if (live.length === 0 && input.allowNoRoutes !== true) return reject('no_routes');
     if (live.some(route => route.state !== 'ready')) return reject('route_not_ready');
     if (!workspaceSnapshotRoutesEligible(routes, route => input.eligible(route)))
       return reject('route_ineligible');
-    return { ok: true as const, state, disk, routes, live, providerRef: state.providerRef };
+    return {
+      ok: true as const,
+      state,
+      disk,
+      routes,
+      live,
+      providerRef: state.providerRef,
+      allocationId: state.allocationId,
+      connectionId: state.connectionId,
+    };
   };
+  const captureId = crypto.randomUUID();
+  const signal = input.signal ?? new AbortController().signal;
   const fence = await input.enqueue(async () => {
     const current = await candidate();
     const reason = !current.ok
       ? current.reason
-      : current.disk.attemptedIdleAt === workspaceSnapshotIdleAt(current.state, current.disk)
+      : input.stopCapture !== true &&
+          current.disk.attemptedIdleAt === workspaceSnapshotIdleAt(current.state, current.disk)
         ? 'already_attempted'
         : undefined;
     if (!current.ok || reason !== undefined) {
@@ -470,48 +608,58 @@ export async function captureIdleWorkspaceSnapshot(input: {
     }
     writeWorkspaceSnapshotAllocation(input.db, {
       ...current.disk,
+      captureId,
       attemptedIdleAt: workspaceSnapshotIdleAt(current.state, current.disk),
     });
     return current;
   });
-  if (fence === null) return;
+  if (fence === null) return 'skipped';
   logCapture('started', {
     allocationId: fence.state.allocationId,
     connectionId: fence.state.connectionId,
     workspaceId: fence.disk.owner.workspaceId,
     sessionId: fence.live[0]?.sessionId,
   });
-  const result = await input.provider.capture(fence.providerRef, crypto.randomUUID());
+  const changed = (current: Awaited<ReturnType<typeof candidate>>): string | undefined => {
+    if (!current.ok) return current.reason;
+    if (current.allocationId !== fence.allocationId) return 'allocation_changed';
+    if (current.connectionId !== fence.connectionId) return 'connection_changed';
+    if (current.state.lastActivityAt !== fence.state.lastActivityAt) return 'activity_changed';
+    if (current.disk.invalidationGeneration !== fence.disk.invalidationGeneration)
+      return 'workspace_mutated';
+    if (!sameWorkspaceSnapshotIdentity(fence.disk.owner, current.disk.owner))
+      return 'ownership_changed';
+    if (
+      current.routes.length !== fence.routes.length ||
+      current.routes.some(
+        route =>
+          !fence.routes.some(
+            previous =>
+              previous.sessionId === route.sessionId && previous.attemptId === route.attemptId
+          )
+      )
+    )
+      return 'preparation_or_membership_changed';
+    if (signal.aborted || current.disk.captureId !== captureId) return 'capture_cancelled';
+  };
+  const result = await input.provider.capture(fence.providerRef, {
+    captureId,
+    workspace: fence.disk.owner,
+    allocationId: fence.allocationId,
+    connectionId: fence.connectionId,
+    signal,
+    isCurrent: () => input.enqueue(async () => changed(await candidate()) === undefined),
+  });
   logCapture('provider_result', {
     status: result.status,
     reason: result.status === 'failed' ? result.reason : undefined,
     allocationId: fence.state.allocationId,
     workspaceId: fence.disk.owner.workspaceId,
   });
-  if (result.status !== 'stored') return;
-  await input.enqueue(async () => {
+  if (result.status !== 'stored') return 'failed';
+  return input.enqueue(async () => {
     const current = await candidate();
-    const reason = !current.ok
-      ? current.reason
-      : current.state.allocationId !== fence.state.allocationId
-        ? 'allocation_changed'
-        : current.state.connectionId !== fence.state.connectionId
-          ? 'connection_changed'
-          : current.state.lastActivityAt !== fence.state.lastActivityAt
-            ? 'activity_changed'
-            : current.disk.invalidationGeneration !== fence.disk.invalidationGeneration
-              ? 'workspace_mutated'
-              : current.routes.length !== fence.routes.length ||
-                  current.routes.some(
-                    route =>
-                      !fence.routes.some(
-                        previous =>
-                          previous.sessionId === route.sessionId &&
-                          previous.attemptId === route.attemptId
-                      )
-                  )
-                ? 'preparation_or_membership_changed'
-                : undefined;
+    const reason = changed(current);
     if (reason !== undefined) {
       logControlDiagnostic('workspace_snapshot_capture_skipped', {
         sandboxId: input.sandboxId,
@@ -527,21 +675,19 @@ export async function captureIdleWorkspaceSnapshot(input: {
         expectedGeneration: fence.disk.invalidationGeneration,
         currentGeneration: current.disk?.invalidationGeneration,
       });
-      return;
+      return 'failed' as const;
     }
-    const data = descriptorSchema.parse({
+    const data = {
       ...fence.disk.owner,
-      sourceAllocationId: fence.state.allocationId,
+      provider: input.provider.provider,
+      captureId,
+      sourceAllocationId: fence.allocationId,
       runtimeIdentity: fence.disk.runtimeIdentity,
       snapshotId: result.snapshotId,
       baseImage: result.baseImage,
       capturedAt: result.capturedAt,
-    });
-    input.db
-      .insert(workspaceDiskSnapshots)
-      .values({ workspace_id: data.workspaceId, data })
-      .onConflictDoUpdate({ target: workspaceDiskSnapshots.workspace_id, set: { data } })
-      .run();
+    };
+    writeWorkspaceSnapshot(input.db, data);
     // A recovery offer names the descriptor that failed; a newer one replaces it,
     // so a pending "Start fresh" can never discard this capture.
     if (current.disk?.recovery !== undefined)
@@ -554,5 +700,6 @@ export async function captureIdleWorkspaceSnapshot(input: {
       capturedAt: data.capturedAt,
       sessionId: fence.live[0]?.sessionId,
     });
+    return 'stored' as const;
   });
 }

@@ -3,7 +3,7 @@ import type { WebhookBodySchema } from '@kilocode/worker-utils/webhook-body-vali
 import { BodyValidationField } from './BodyValidationField';
 
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSession } from 'next-auth/react';
+import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
 import {
   sandboxAllocationSchema,
   getSandboxAllocationRequest,
@@ -36,7 +36,7 @@ import { ProfileSelector } from '@/components/cloud-agent/ProfileSelector';
 import { environmentMembers, useCloudAgentEnvironments } from '@/hooks/useCloudAgentEnvironments';
 import { RepoProfileBindingsDialog } from '@/components/cloud-agent/RepoProfileBindingsDialog';
 import { RepositoryCombobox, type RepositoryOption } from '@/components/shared/RepositoryCombobox';
-import { LEGACY_MODE_OPTIONS, ModeCombobox } from '@/components/shared/ModeCombobox';
+import { ModeCombobox, NEXT_MODE_OPTIONS } from '@/components/shared/ModeCombobox';
 import { ModelCombobox, type ModelOption } from '@/components/shared/ModelCombobox';
 import { VariantCombobox } from '@/components/shared/VariantCombobox';
 import { InlineDeleteConfirmation } from '@/components/ui/inline-delete-confirmation';
@@ -57,7 +57,10 @@ import {
   CREATOR_WEBHOOK_SECRET_LENGTH_MESSAGE,
   webhookTriggerModeSchema,
 } from '@/lib/webhook-trigger-validation';
-import { triggerChatIdSchema } from '@kilocode/worker-utils/webhook-trigger-target';
+import {
+  supportsSkipIfRunning,
+  triggerChatIdSchema,
+} from '@kilocode/worker-utils/webhook-trigger-target';
 import { ExistingChatField } from './ExistingChatField';
 import { TimezoneSelector } from './TimezoneSelector';
 import { ScheduleBuilder } from './ScheduleBuilder';
@@ -66,11 +69,18 @@ import { Check, Clock, Copy, Loader2, Webhook } from 'lucide-react';
 import { toast } from 'sonner';
 
 const CUSTOM_AGENT_OPTION = '__custom_agent__';
-const BUILTIN_TRIGGER_MODE_OPTIONS = [
-  ...LEGACY_MODE_OPTIONS,
-  { value: 'plan', label: 'Plan', description: 'Plan and design solutions' },
-  { value: 'build', label: 'Build', description: 'Write and modify code' },
-];
+const BUILTIN_TRIGGER_MODE_OPTIONS = NEXT_MODE_OPTIONS;
+/**
+ * A saved trigger can still carry the Kilo v1 `architect` or `build` value. It
+ * dispatches as the repository agent of that name when the runtime registers
+ * one, otherwise as the runtime agent the mode stands for. Editing must keep it
+ * as a built-in instead of falling back to the free-form custom-agent field.
+ */
+const STORED_TRIGGER_MODE_VALUES = new Set<string>([
+  ...BUILTIN_TRIGGER_MODE_OPTIONS.map(option => option.value),
+  'architect',
+  'build',
+]);
 const TRIGGER_MODE_OPTIONS = [
   ...BUILTIN_TRIGGER_MODE_OPTIONS,
   {
@@ -101,6 +111,7 @@ export type TriggerFormData = {
   bodySchema?: WebhookBodySchema | null;
   autoCommit?: boolean;
   condenseOnComplete?: boolean;
+  skipIfRunning?: boolean;
   isActive?: boolean;
   webhookAuth: {
     enabled: boolean;
@@ -131,6 +142,7 @@ export type TriggerFormProps = {
     bodySchema?: WebhookBodySchema | null;
     autoCommit?: boolean;
     condenseOnComplete?: boolean;
+    skipIfRunning?: boolean;
     isActive?: boolean;
     webhookAuthHeader?: string;
     webhookAuthConfigured?: boolean;
@@ -191,7 +203,7 @@ export function TriggerForm({
   onRetryCapabilities,
   inboundUrl,
 }: TriggerFormProps) {
-  const { data: session } = useSession();
+  const viewer = useBrowserViewer();
   const isEditMode = formMode === 'edit';
   const [targetType, setTargetType] = useState<CloudAgentTarget>(
     initialData?.targetType ?? 'cloud_agent'
@@ -200,14 +212,13 @@ export function TriggerForm({
     initialData?.cloudAgentSessionId ?? ''
   );
   const isExistingChat = targetType === 'cloud_agent_chat';
+  const canSkipIfRunning = supportsSkipIfRunning(targetType);
   const [runAsCreator, setRunAsCreator] = useState(!!initialData?.executionUserId);
   const isOtherCreator =
-    isEditMode &&
-    !!initialData?.executionUserId &&
-    initialData.executionUserId !== session?.user?.id;
+    isEditMode && !!initialData?.executionUserId && initialData.executionUserId !== viewer.id;
   const creatorLabel = isOtherCreator
     ? 'Webhook creator'
-    : session?.user?.name || session?.user?.email || 'Your account';
+    : viewer.name || viewer.email || 'Your account';
 
   // Form state
   const [activationMode, setActivationMode] = useState<'webhook' | 'scheduled'>(
@@ -245,8 +256,7 @@ export function TriggerForm({
     !selectedEnvironment;
   const [agentMode, setAgentMode] = useState(initialData?.mode ?? 'ask');
   const [useCustomAgent, setUseCustomAgent] = useState(
-    !!initialData?.mode &&
-      !BUILTIN_TRIGGER_MODE_OPTIONS.some(option => option.value === initialData.mode)
+    !!initialData?.mode && !STORED_TRIGGER_MODE_VALUES.has(initialData.mode)
   );
   const agentModeResult = webhookTriggerModeSchema.safeParse(agentMode);
   const agentModeError = agentModeResult.success ? null : agentModeResult.error.issues[0].message;
@@ -310,6 +320,7 @@ export function TriggerForm({
   const [condenseOnComplete, setCondenseOnComplete] = useState(
     initialData?.condenseOnComplete ?? false
   );
+  const [skipIfRunning, setSkipIfRunning] = useState(initialData?.skipIfRunning ?? false);
   const [isActive, setIsActive] = useState(initialData?.isActive ?? true);
   const initialWebhookAuthConfigured = initialData?.webhookAuthConfigured ?? false;
   const [webhookAuthEnabled, setWebhookAuthEnabled] = useState(initialWebhookAuthConfigured);
@@ -333,10 +344,7 @@ export function TriggerForm({
       setGithubRepo(initialData.githubRepo);
       setEnvironmentId(initialData.environmentId ?? null);
       setAgentMode(initialData.mode ?? 'ask');
-      setUseCustomAgent(
-        !!initialData.mode &&
-          !BUILTIN_TRIGGER_MODE_OPTIONS.some(option => option.value === initialData.mode)
-      );
+      setUseCustomAgent(!!initialData.mode && !STORED_TRIGGER_MODE_VALUES.has(initialData.mode));
       setModel(initialData.model);
       setVariant(initialData.variant);
       setSandboxAllocation(initialData.sandboxAllocation ?? 'automatic');
@@ -346,6 +354,7 @@ export function TriggerForm({
       setBodySchemaValid(true);
       setAutoCommit(initialData.autoCommit ?? false);
       setCondenseOnComplete(initialData.condenseOnComplete ?? false);
+      setSkipIfRunning(initialData.skipIfRunning ?? false);
       setIsActive(initialData.isActive ?? true);
       setWebhookAuthEnabled(initialData.webhookAuthConfigured ?? false);
       setWebhookAuthHeader(initialData.webhookAuthHeader ?? '');
@@ -591,6 +600,7 @@ export function TriggerForm({
       ...(!isScheduled ? { bodySchema } : {}),
       autoCommit,
       condenseOnComplete,
+      skipIfRunning: canSkipIfRunning ? skipIfRunning : undefined,
       isActive: isEditMode ? isActive : undefined,
       webhookAuth: webhookAuthData,
     };
@@ -622,6 +632,8 @@ export function TriggerForm({
     promptTemplate,
     autoCommit,
     condenseOnComplete,
+    skipIfRunning,
+    canSkipIfRunning,
     isEditMode,
     isActive,
     webhookAuthEnabled,
@@ -1304,6 +1316,29 @@ export function TriggerForm({
                   Condense context on completion
                 </Label>
               </div>
+
+              {canSkipIfRunning && (
+                <div className="flex items-start gap-3">
+                  <Checkbox
+                    id="skipIfRunning"
+                    checked={skipIfRunning}
+                    onCheckedChange={checked => setSkipIfRunning(checked === true)}
+                    disabled={isLoading}
+                    className="mt-0.5"
+                    aria-describedby="skipIfRunningDescription"
+                  />
+                  <div className="space-y-1">
+                    <Label htmlFor="skipIfRunning" className="cursor-pointer font-normal">
+                      Skip if a previous run is still in progress
+                    </Label>
+                    <p id="skipIfRunningDescription" className="text-muted-foreground text-xs">
+                      {isScheduled
+                        ? 'Scheduled runs are skipped until the current run finishes.'
+                        : 'Webhook requests are acknowledged and skipped while a run is in progress.'}
+                    </p>
+                  </div>
+                </div>
+              )}
 
               {/* Active Toggle (edit mode only) */}
               {isEditMode && (

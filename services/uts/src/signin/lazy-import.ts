@@ -1,0 +1,212 @@
+import {
+  UTS_SIGN_IN_CREATE_PATH,
+  UTS_SIGN_IN_CREATE_SCOPE,
+  UTS_SIGN_IN_RESOLVE_PATH,
+  UTS_SIGN_IN_RESOLVE_SCOPE,
+  UtsSignInCreateResponseSchema,
+  UtsSignInResolveResponseSchema,
+  type UtsSignInCreateRequest,
+  type UtsSignInCreateResponse,
+  type UtsSignInResolveRequest,
+  type UtsSignInResolveResponse,
+} from '@kilocode/uts-contracts';
+import type { Env, UtsConfig } from '../env';
+import { postWeb } from '../web-internal';
+
+/**
+ * What this Worker can tell Web about the sign-in it just completed, beside the strict request
+ * body: the OAuth client it authenticated with (for a proof Web may record) and the answers this
+ * Worker understands.
+ */
+export type SignInResolveContext = {
+  providerClientId?: string;
+  /** When UTS's provider exchange completed, so Web records the real observation instant. */
+  observedAt?: string;
+};
+
+export type SignInResolver = (
+  input: UtsSignInResolveRequest,
+  context?: SignInResolveContext
+) => Promise<UtsSignInResolveResponse>;
+
+/** The Web create's caller: UTS asks Web to make the account a proven identity signs in to. */
+export type SignInCreator = (input: UtsSignInCreateRequest) => Promise<UtsSignInCreateResponse>;
+
+/** The step of the resolve call that refused it; ids and outcomes only, never a token or input. */
+type LazyImportStage = 'unavailable' | 'token' | 'request' | 'http' | 'response' | 'outcome';
+
+/**
+ * A fixed category of a failed step. An error's own name or message can quote a response body,
+ * which may hold account data, so only these categories reach a log line.
+ */
+type LazyImportError = 'timeout' | 'network' | 'threw' | 'invalid_json' | 'invalid_schema';
+
+type LazyImportFailure = {
+  stage: LazyImportStage;
+  reason: string;
+  elapsedMs: number;
+  /** The HTTP status of a refused answer. */
+  status?: number;
+  /** Why STS refused the token. */
+  deniedReason?: string;
+  error?: LazyImportError;
+};
+
+/**
+ * One line for a resolve the lazy import refused. The input names a provider subject, a WorkOS
+ * email or a passkey credential, so it never reaches the line; a token never does either.
+ */
+function logLazyImportFailed(failure: LazyImportFailure): void {
+  console.error(
+    JSON.stringify({
+      event: 'uts.signin.lazy_import_failed',
+      stage: failure.stage,
+      reason: failure.reason,
+      elapsedMs: failure.elapsedMs,
+      ...(failure.status === undefined ? {} : { status: failure.status }),
+      ...(failure.deniedReason === undefined ? {} : { deniedReason: failure.deniedReason }),
+      ...(failure.error === undefined ? {} : { error: failure.error }),
+    })
+  );
+}
+
+export function signInResolver(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: ExecutionContext
+): SignInResolver {
+  return async (input, signIn) => {
+    const startedAt = Date.now();
+    const elapsed = () => Date.now() - startedAt;
+    const posted = await postWeb(binding, config, context, {
+      scope: UTS_SIGN_IN_RESOLVE_SCOPE,
+      path: UTS_SIGN_IN_RESOLVE_PATH,
+      body: input,
+      headers: {
+        // Web answers `mailbox_unverified` only to a caller that names it: a Worker deployed
+        // before that answer would parse it as invalid and retry.
+        'x-uts-resolve-capabilities': 'mailbox_unverified',
+        ...(signIn?.providerClientId === undefined
+          ? {}
+          : { 'x-uts-provider-client': signIn.providerClientId }),
+        ...(signIn?.observedAt === undefined
+          ? {}
+          : { 'x-uts-provider-observed-at': signIn.observedAt }),
+      },
+    });
+    if (posted.status !== 'sent') {
+      logLazyImportFailed(
+        posted.status === 'request_failed'
+          ? { stage: 'request', reason: 'failed', elapsedMs: elapsed(), error: posted.reason }
+          : posted.status === 'token_failed'
+            ? {
+                stage: 'token',
+                reason: posted.reason,
+                elapsedMs: elapsed(),
+                ...(posted.deniedReason === undefined ? {} : { deniedReason: posted.deniedReason }),
+                ...(posted.reason === 'threw' ? { error: 'threw' } : {}),
+              }
+            : { stage: 'unavailable', reason: posted.reason, elapsedMs: elapsed() }
+      );
+      return { outcome: 'retry' };
+    }
+    const response = posted.response;
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      logLazyImportFailed({
+        stage: 'http',
+        reason: 'not_ok',
+        status: response.status,
+        elapsedMs: elapsed(),
+      });
+      return { outcome: 'retry' };
+    }
+    let text: string;
+    try {
+      text = await response.text();
+    } catch (error) {
+      logLazyImportFailed({
+        stage: 'request',
+        reason: 'body',
+        elapsedMs: elapsed(),
+        error:
+          error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+            ? 'timeout'
+            : 'network',
+      });
+      return { outcome: 'retry' };
+    }
+    let body: unknown;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      logLazyImportFailed({
+        stage: 'response',
+        reason: 'invalid',
+        elapsedMs: elapsed(),
+        error: 'invalid_json',
+      });
+      return { outcome: 'retry' };
+    }
+    const parsed = UtsSignInResolveResponseSchema.safeParse(body);
+    if (!parsed.success) {
+      logLazyImportFailed({
+        stage: 'response',
+        reason: 'invalid',
+        elapsedMs: elapsed(),
+        error: 'invalid_schema',
+      });
+      return { outcome: 'retry' };
+    }
+    if (parsed.data.outcome === 'retry') {
+      logLazyImportFailed({ stage: 'outcome', reason: 'retry', elapsedMs: elapsed() });
+    }
+    return parsed.data;
+  };
+}
+
+/**
+ * The Web create a sign-up calls once its card is confirmed. A failed step answers `retry`, so
+ * the card stays and the same admission id makes the next attempt idempotent; a Web refusal is
+ * parsed and handed back, so the card can show the matching step. The call waits longer than the
+ * resolve: it writes the account and may push the mirror's snapshot.
+ */
+export function signUpCreator(
+  binding: Env['STS'],
+  config: UtsConfig,
+  context: ExecutionContext
+): SignInCreator {
+  return async input => {
+    const startedAt = Date.now();
+    const failed = (stage: LazyImportStage, reason: string) => {
+      console.error(
+        JSON.stringify({
+          event: 'uts.signin.create_failed',
+          stage,
+          reason,
+          elapsedMs: Date.now() - startedAt,
+        })
+      );
+      return { outcome: 'retry' as const };
+    };
+    const posted = await postWeb(binding, config, context, {
+      scope: UTS_SIGN_IN_CREATE_SCOPE,
+      path: UTS_SIGN_IN_CREATE_PATH,
+      body: input,
+      timeoutMs: 10_000,
+    });
+    if (posted.status === 'unavailable') return failed('unavailable', posted.reason);
+    if (posted.status === 'token_failed') return failed('token', posted.reason);
+    if (posted.status === 'request_failed') return failed('request', posted.reason);
+    const response = posted.response;
+    if (!response.ok) {
+      await response.body?.cancel();
+      return failed('http', `status_${response.status}`);
+    }
+    const body = await response.json().catch(() => undefined);
+    const parsed = UtsSignInCreateResponseSchema.safeParse(body);
+    if (!parsed.success) return failed('response', 'invalid');
+    if (parsed.data.outcome === 'retry') return failed('outcome', 'retry');
+    return parsed.data;
+  };
+}

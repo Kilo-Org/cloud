@@ -1,0 +1,178 @@
+#!/usr/bin/env node
+// Decide whether one Vercel app's build inputs changed between the commit that
+// serves its environment and the release candidate.
+//
+// Prints one JSON document on stdout:
+//   { "role": "app", "workspace": "apps/web", "deploy": true, "reason": "..." }
+// and a human line on stderr. The decision always succeeds: every failure
+// (unreadable diff, detector failure, unreadable selection) prints
+// `deploy: true`, so a broken read costs a rebuild rather than a skipped one.
+//
+// Inputs are the attributes `scripts/affected-workspaces.mjs` resolves for CI —
+// a file in the workspace, a relative reference into it, a dependency-manifest
+// change whose closure reaches it, a root build input — plus the inputs the
+// detector cannot see:
+// - Markdown pages under apps/web: next.config.mjs compiles `*.md`/`*.mdx`
+//   pages into routes, while the detector treats Markdown as documentation;
+// - the root `.gitattributes`: the web checkout materializes LFS objects with
+//   it, so a change can change the build;
+// - the stage workflow and its CLI installer: they produce the staged
+//   deployment for both apps, so a change to either can change the artifacts.
+// A workspace whose own changes are all test files is not an input (its built
+// output cannot change), unless something else selects it.
+//
+// Every diff runs with `--no-renames`, so both sides of a move count: a module
+// moved out of an app still changes what that app builds.
+//
+// Usage: node scripts/vercel-app-decision.mjs --role <app|ai_gateway> \
+//          --live <sha> --target <sha>
+import { execFileSync } from 'node:child_process';
+import { realpathSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+const COMMIT = /^[0-9a-f]{40}$/;
+const DETECTOR = fileURLToPath(new URL('./affected-workspaces.mjs', import.meta.url));
+const STAGE_WORKFLOWS = [
+  '.github/workflows/stage-vercel-deployment.yml',
+  '.github/workflows/install-vercel-cli.yml',
+];
+
+const ROLES = {
+  app: {
+    workspace: 'apps/web',
+    extra: [
+      ['Markdown page under apps/web', [':(glob)apps/web/**/*.md', ':(glob)apps/web/**/*.mdx']],
+      ['root .gitattributes', ['.gitattributes']],
+      ['staged Vercel deployment workflow', STAGE_WORKFLOWS],
+    ],
+  },
+  ai_gateway: {
+    workspace: 'apps/ai-gateway',
+    extra: [['staged Vercel deployment workflow', STAGE_WORKFLOWS]],
+  },
+};
+
+const git = (cwd, ...args) =>
+  execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
+
+/** The first changed path among the role's extra inputs, or ''. */
+function extraInput(cwd, live, target, pathspecs) {
+  return (
+    git(cwd, 'diff', '--no-renames', '--name-only', live, target, '--', ...pathspecs)
+      .split('\n')
+      .filter(Boolean)[0] ?? ''
+  );
+}
+
+/** The detector's selection for `live..HEAD` in `cwd`, or null. */
+function detect(cwd, live) {
+  const stdout = execFileSync(process.execPath, [DETECTOR, live], {
+    cwd,
+    encoding: 'utf8',
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  for (const line of stdout.trim().split('\n').reverse()) {
+    if (!line.startsWith('{')) continue;
+    try {
+      return JSON.parse(line);
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+/**
+ * The decision for one app. `cwd` is a checkout whose HEAD is the candidate and
+ * whose full history includes `live`.
+ */
+export function decide({ role, live, target, cwd = process.cwd() }) {
+  const spec = ROLES[role];
+  const stage = reason => ({ role, workspace: spec?.workspace ?? '', deploy: true, reason });
+  const skip = reason => ({ role, workspace: spec?.workspace ?? '', deploy: false, reason });
+  if (!spec) return { role, workspace: '', deploy: true, reason: 'unknown-role' };
+
+  if (!COMMIT.test(String(target))) return stage('target commit is not a SHA');
+  if (!live) return stage('no serving commit');
+  if (!COMMIT.test(String(live))) return stage('serving commit is not a SHA');
+  if (live === target) return skip(`inputs unchanged since ${live}`);
+
+  for (const [name, pathspecs] of spec.extra) {
+    let path = '';
+    try {
+      path = extraInput(cwd, live, target, pathspecs);
+    } catch (error) {
+      return stage(`${name}: diff failed (${error?.message ?? error})`);
+    }
+    if (path) return stage(`${name}: \`${path}\``);
+  }
+
+  let selection;
+  try {
+    selection = detect(cwd, live);
+  } catch (error) {
+    return stage(`workspace detector failed (${error?.message ?? error})`);
+  }
+  if (!selection) return stage('workspace detector printed no selection');
+  if (selection.base_valid !== true) {
+    return stage('workspace detector could not read the serving commit');
+  }
+  if (selection.full !== false) {
+    return stage(
+      `workspace detector widened (${(selection.reasons ?? []).slice(0, 3).join('; ') || 'no attribution'})`
+    );
+  }
+
+  const dirs = Array.isArray(selection.dirs) ? selection.dirs : [];
+  if (!dirs.includes(spec.workspace)) return skip(`inputs unchanged since ${live}`);
+  const ownTestOnly = Array.isArray(selection.own_test_only_dirs)
+    ? selection.own_test_only_dirs
+    : [];
+  if (ownTestOnly.includes(spec.workspace)) {
+    return skip(`only tests changed in ${spec.workspace}`);
+  }
+  return stage(`inputs changed in ${spec.workspace}`);
+}
+
+function main(argv) {
+  const options = {};
+  for (let index = 0; index < argv.length; index += 1) {
+    if (!argv[index].startsWith('--')) continue;
+    const name = argv[index].slice(2);
+    const value = argv[index + 1];
+    if (value !== undefined && !value.startsWith('--')) {
+      options[name] = value;
+      index += 1;
+    }
+  }
+  if (!options.role) {
+    console.error(
+      'usage: vercel-app-decision.mjs --role <app|ai_gateway> --live <sha> --target <sha>'
+    );
+    return 2;
+  }
+
+  const decision = decide({
+    role: options.role,
+    live: options.live ?? '',
+    target: options.target ?? '',
+  });
+  console.error(
+    `${decision.workspace}: ${decision.deploy ? 'stage' : 'skip'} (${decision.reason})`
+  );
+  process.stdout.write(`${JSON.stringify(decision)}\n`);
+  return 0;
+}
+
+// A checkout reached through a symlink has a different argv path from the
+// module's real path; compare the real paths so the script still runs.
+const real = path => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return '';
+  }
+};
+if (real(process.argv[1]) === real(fileURLToPath(import.meta.url))) {
+  process.exitCode = main(process.argv.slice(2));
+}

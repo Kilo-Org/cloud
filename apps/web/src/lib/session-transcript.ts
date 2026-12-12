@@ -3,9 +3,10 @@ import 'server-only';
 import {
   fetchNativeSnapshot,
   projectNativeSnapshot,
+  type NativeSnapshotProjection,
 } from '@kilocode/cloud-agent-sdk/native-sync-snapshot';
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import {
   SESSION_TRANSCRIPT_TOKEN_AUDIENCE,
@@ -15,7 +16,16 @@ import {
 } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { SignJWT } from 'jose';
 import { z } from 'zod';
-import { fetchSessionSnapshot } from '@/lib/session-ingest-client';
+import {
+  fetchSessionMessagesPage,
+  fetchSessionSnapshot,
+  type SessionMessage,
+  type SessionSnapshot,
+} from '@/lib/session-ingest-client';
+import { fetchCloudAgentSessionHistory } from '@/lib/cloud-agent-session-history';
+import { sortSessionMessagesForDisplay } from '@/lib/cloud-agent-next/message-ordering';
+import { CONTROL_PLANE_UPSTREAM_BUDGET_MS } from '@/lib/bounded-service-fetch';
+import { pauseBeforeReplay, readPageWithRetry } from '@/lib/control-plane-page-retry';
 import { SESSION_SYNC_WORKER_URL } from '@/lib/web-config.server';
 
 type TranscriptSession = {
@@ -25,11 +35,25 @@ type TranscriptSession = {
   version: number;
 };
 
+/**
+ * A transcript read from one of its two mirrors. `null` is a tombstone
+ * (deleted in Session Sync); `missing` means this mirror has no record, which
+ * does not prove the session is gone, so the caller may read another source.
+ */
+export type SessionTranscript =
+  | {
+      source: 'sync';
+      messages: NativeSnapshotProjection['messages'];
+      incompleteMessageCount: number;
+    }
+  | { source: 'ingest'; messages: SessionSnapshot['messages'] }
+  | { source: 'missing' };
+
 const syncErrorSchema = z.object({ error: z.object({ code: z.string() }) });
 
 async function fetchSyncedTranscript({ sessionId, userId, organizationId }: TranscriptSession) {
-  const signingKey = new TextEncoder().encode(NEXTAUTH_SECRET);
-  const env = process.env.VERCEL_TARGET_ENV === 'staging' ? 'staging' : process.env.NODE_ENV;
+  const signingKey = new TextEncoder().encode(await readNextAuthSecret());
+  const env = process.env.NODE_ENV;
 
   async function request(path: string, init?: RequestInit) {
     const now = Math.floor(Date.now() / 1000);
@@ -74,11 +98,13 @@ async function fetchSyncedTranscript({ sessionId, userId, organizationId }: Tran
   );
 }
 
-export async function fetchSessionTranscript(session: TranscriptSession) {
+export async function fetchSessionTranscript(
+  session: TranscriptSession
+): Promise<SessionTranscript | null> {
   if (session.version === CLI_SESSION_VERSION_BY_RUNTIME_HARNESS.kilo2 && SESSION_SYNC_WORKER_URL) {
     try {
       const snapshot = await fetchSyncedTranscript(session);
-      if (!snapshot.session) return null;
+      if (!snapshot.session) return { source: 'missing' as const };
       const { messages, incompleteMessageIDs } = projectNativeSnapshot(snapshot);
       return {
         source: 'sync' as const,
@@ -93,5 +119,197 @@ export async function fetchSessionTranscript(session: TranscriptSession) {
   }
 
   const snapshot = await fetchSessionSnapshot(session.sessionId, session.userId);
-  return snapshot ? { source: 'ingest' as const, messages: snapshot.messages } : null;
+  return snapshot
+    ? { source: 'ingest' as const, messages: snapshot.messages }
+    : { source: 'missing' as const };
+}
+
+export type SessionTranscriptReadFailure = {
+  source: 'transcript' | 'cloud-agent' | 'ingest-history';
+  error: unknown;
+};
+
+export type SessionTranscriptRead = {
+  /** Display messages in conversation order. Empty only when no mirror has messages. */
+  messages: SessionMessage[];
+  /**
+   * Missing-content count to show. When a mirror returns messages, that mirror's
+   * count; otherwise the largest count any mirror reported. 0 when none.
+   */
+  incompleteMessageCount: number;
+  /** Which mirror answered; `empty` when no readable mirror had messages. */
+  source: 'sync' | 'ingest' | 'cloud-agent' | 'ingest-history' | 'empty';
+  /** Mirrors that did not answer, in read order. A later mirror may still serve the rows. */
+  failures: SessionTranscriptReadFailure[];
+};
+
+/**
+ * Read the messages a transcript viewer should show, tolerating a mirror gap.
+ *
+ * A Session Sync entity or a Session Ingest export that has no messages is not
+ * proof of an empty session: the export can be empty while the native messages
+ * are materialized, and a hosted workspace keeps them in its Cloud Agent DO.
+ * Both the admin trace and the Code Review terminal therefore fall back to the
+ * Cloud Agent DO (`workspace_` sessions) and then the bounded paged Session
+ * Ingest history the web transcript uses. An answer that reports omitted content
+ * without messages keeps its count and does not end the chain, because another
+ * mirror can still hold the rows; if no mirror returns messages, the largest
+ * count seen is returned. `null` is a Session Sync tombstone and stays
+ * empty: a deleted session is never resurrected from another mirror.
+ */
+export async function readSessionTranscriptForDisplay(
+  session: TranscriptSession & { cloudAgentSessionId: string | null }
+): Promise<SessionTranscriptRead> {
+  const failures: SessionTranscriptReadFailure[] = [];
+  let transcript: SessionTranscript | null | undefined;
+  try {
+    transcript = await fetchSessionTranscript(session);
+  } catch (error) {
+    failures.push({ source: 'transcript', error });
+  }
+
+  if (transcript === null) {
+    return { messages: [], incompleteMessageCount: 0, source: 'empty', failures };
+  }
+
+  let incompleteMessageCount =
+    transcript?.source === 'sync' ? transcript.incompleteMessageCount : 0;
+
+  if (
+    transcript !== undefined &&
+    transcript.source !== 'missing' &&
+    transcript.messages.length > 0
+  ) {
+    return {
+      messages:
+        transcript.source === 'ingest'
+          ? sortSessionMessagesForDisplay(transcript.messages)
+          : transcript.messages,
+      incompleteMessageCount,
+      source: transcript.source,
+      failures,
+    };
+  }
+
+  const workspaceSessionId = session.cloudAgentSessionId?.startsWith('workspace_')
+    ? session.cloudAgentSessionId
+    : undefined;
+  if (workspaceSessionId !== undefined) {
+    try {
+      const history = await fetchCloudAgentSessionHistory({
+        ownerUserId: session.userId,
+        organizationId: session.organizationId,
+        cloudAgentSessionId: workspaceSessionId,
+        kiloSessionId: session.sessionId,
+      });
+      if (history && history.messages.length > 0) {
+        return {
+          // The control-plane page carries the same `{ info, parts }` rows as the
+          // ingest snapshot; its SDK types are narrower than the loose wire shape.
+          messages: history.messages as unknown as SessionMessage[],
+          incompleteMessageCount: history.omittedItemCount,
+          source: 'cloud-agent',
+          failures,
+        };
+      }
+      incompleteMessageCount = Math.max(incompleteMessageCount, history?.omittedItemCount ?? 0);
+    } catch (error) {
+      failures.push({ source: 'cloud-agent', error });
+    }
+  }
+
+  try {
+    const history = await fetchSessionIngestHistory(session.sessionId, session.userId);
+    if (history && history.messages.length > 0) {
+      return {
+        messages: sortSessionMessagesForDisplay(history.messages),
+        incompleteMessageCount: history.omittedItemCount,
+        source: 'ingest-history',
+        failures,
+      };
+    }
+    incompleteMessageCount = Math.max(incompleteMessageCount, history?.omittedItemCount ?? 0);
+  } catch (error) {
+    failures.push({ source: 'ingest-history', error });
+  }
+
+  return {
+    messages: [],
+    incompleteMessageCount,
+    source: 'empty',
+    failures,
+  };
+}
+
+const INGEST_HISTORY_MAX_PAGES = 20;
+const INGEST_HISTORY_PAGE_LIMIT = 100;
+/** A typed retryable page refusal names an over-budget DO read; halve toward this floor. */
+const INGEST_HISTORY_MIN_PAGE_LIMIT = 10;
+
+export type SessionIngestHistory = {
+  messages: SessionMessage[];
+  omittedItemCount: number;
+};
+
+/**
+ * Read the bounded paged Session Ingest history the web and mobile transcripts
+ * use. The admin trace's export snapshot is unbounded and can fail or return
+ * no rows for a session this read still serves, so it is the fallback.
+ * Pages are newest-first and rows inside a page are oldest-first.
+ */
+export async function fetchSessionIngestHistory(
+  sessionId: string,
+  userId: string
+): Promise<SessionIngestHistory | null> {
+  const pages: SessionMessage[][] = [];
+  let omittedItemCount = 0;
+  let before: string | undefined;
+  let complete = false;
+  let pageLimit = INGEST_HISTORY_PAGE_LIMIT;
+  const deadlineAt = Date.now() + CONTROL_PLANE_UPSTREAM_BUDGET_MS;
+  for (let pageIndex = 0; pageIndex < INGEST_HISTORY_MAX_PAGES; pageIndex += 1) {
+    const remaining = deadlineAt - Date.now();
+    if (remaining <= 0) throw new Error('Session Ingest history exceeded the admin read budget');
+    let pageReads = 0;
+    const readPage = (limit: number) => {
+      pageReads += 1;
+      return fetchSessionMessagesPage(sessionId, userId, {
+        limit,
+        budgetMs: Math.max(0, deadlineAt - Date.now()),
+        ...(before === undefined ? {} : { before }),
+      });
+    };
+    let result = await readPageWithRetry(() => readPage(pageLimit), deadlineAt, 'session-ingest');
+    // A typed retryable answer is the worker's own single-observation refusal,
+    // not a verdict on the stored page; replay it once while the deadline holds.
+    // The page read ran over the DO's budget, so a smaller page is the retry
+    // that can actually succeed. One page gets one replay: when the thrown read
+    // already used it, this answer must not buy a third read.
+    if (
+      result?.history != null &&
+      'kind' in result.history &&
+      result.history.kind === 'retryable_failure' &&
+      pageReads === 1 &&
+      (await pauseBeforeReplay(deadlineAt))
+    ) {
+      pageLimit = Math.max(INGEST_HISTORY_MIN_PAGE_LIMIT, Math.floor(pageLimit / 2));
+      result = await readPage(pageLimit);
+    }
+    if (result === null || result.history === null) {
+      if (pageIndex === 0) return null;
+      throw new Error('Session Ingest history disappeared mid-read');
+    }
+    if ('kind' in result.history) {
+      throw new Error(`Session Ingest history read failed: ${result.history.kind}`);
+    }
+    pages.push(result.history.messages);
+    omittedItemCount += result.history.omittedItemCount;
+    if (result.history.nextCursor === null) {
+      complete = true;
+      break;
+    }
+    before = result.history.nextCursor;
+  }
+  if (!complete) throw new Error('Session Ingest history exceeds the admin read cap');
+  return { messages: pages.reverse().flat(), omittedItemCount };
 }

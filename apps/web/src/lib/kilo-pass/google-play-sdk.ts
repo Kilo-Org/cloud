@@ -5,12 +5,25 @@ import type { JWTInput } from 'google-auth-library';
 import * as z from 'zod';
 
 import { getEnvVariable, requireEnv } from '@kilocode/web-shared/lib/dotenvx';
+import { isConfirmedProductionRuntime } from '@kilocode/web-shared/lib/config.server';
+import { createVercelWifAuthClient } from '../gcp/vercel-wif-auth';
 
 export const GOOGLE_PLAY_PACKAGE_NAME = 'com.kilocode.kiloapp';
 
 const ANDROID_PUBLISHER_SCOPE = 'https://www.googleapis.com/auth/androidpublisher';
 
+/**
+ * The service account production impersonates through Vercel OIDC. The key is
+ * the cached client's identity, so a keyless client is never confused with one
+ * built from a static document.
+ */
+const GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT =
+  'kilo-pass-publisher@kilo-app-expo.iam.gserviceaccount.com';
+const VERCEL_WIF_CLIENT_KEY = 'vercel-wif';
+
 const GOOGLE_PLAY_CREDENTIALS_INVALID = 'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON is invalid';
+
+const GOOGLE_PLAY_PUBLISHER_ENV_NAME = 'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON';
 
 const GooglePlayServiceAccountSchema = z.looseObject({
   client_email: z.string().min(1),
@@ -39,11 +52,25 @@ function parseGooglePlayServiceAccountCredentials(json: string): JWTInput {
   return parsed.data;
 }
 
-export function createGooglePlayAndroidPublisherClient(): androidpublisher_v3.Androidpublisher {
-  const serviceAccountJson = requireEnv(
-    'GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON',
-    getEnvVariable('GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT_JSON')
-  );
+export async function createGooglePlayAndroidPublisherClient(): Promise<androidpublisher_v3.Androidpublisher> {
+  if (isConfirmedProductionRuntime()) {
+    // Production authenticates through Vercel OIDC and never reads a static key.
+    if (cachedPublisherClient?.key === VERCEL_WIF_CLIENT_KEY) {
+      return cachedPublisherClient.value;
+    }
+    const client = androidpublisher({
+      version: 'v3',
+      auth: createVercelWifAuthClient({
+        serviceAccountEmail: GOOGLE_PLAY_PUBLISHER_SERVICE_ACCOUNT,
+        scopes: [ANDROID_PUBLISHER_SCOPE],
+      }),
+    });
+    cachedPublisherClient = { key: VERCEL_WIF_CLIENT_KEY, value: client };
+    return client;
+  }
+
+  const serviceAccountJson = getEnvVariable(GOOGLE_PLAY_PUBLISHER_ENV_NAME);
+  requireEnv(GOOGLE_PLAY_PUBLISHER_ENV_NAME, serviceAccountJson);
   if (cachedPublisherClient?.key === serviceAccountJson) {
     return cachedPublisherClient.value;
   }
@@ -62,7 +89,7 @@ export async function getGooglePlayProductPurchase(
   productId: string,
   purchaseToken: string
 ): Promise<androidpublisher_v3.Schema$ProductPurchase> {
-  const client = createGooglePlayAndroidPublisherClient();
+  const client = await createGooglePlayAndroidPublisherClient();
   const response = await client.purchases.products.get({
     packageName: GOOGLE_PLAY_PACKAGE_NAME,
     productId,
@@ -75,7 +102,7 @@ export async function consumeGooglePlayProductPurchase(
   productId: string,
   purchaseToken: string
 ): Promise<void> {
-  const client = createGooglePlayAndroidPublisherClient();
+  const client = await createGooglePlayAndroidPublisherClient();
   try {
     await client.purchases.products.consume({
       packageName: GOOGLE_PLAY_PACKAGE_NAME,
@@ -93,7 +120,7 @@ export async function consumeGooglePlayProductPurchase(
 export async function getGooglePlayOrder(
   orderId: string
 ): Promise<androidpublisher_v3.Schema$Order> {
-  const client = createGooglePlayAndroidPublisherClient();
+  const client = await createGooglePlayAndroidPublisherClient();
   const response = await client.orders.get({
     packageName: GOOGLE_PLAY_PACKAGE_NAME,
     orderId,

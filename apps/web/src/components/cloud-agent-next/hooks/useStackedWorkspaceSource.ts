@@ -1,5 +1,7 @@
 import { skipToken, useQuery } from '@tanstack/react-query';
+import { TRPCClientError } from '@trpc/client';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import { GITHUB_IP_ALLOW_LIST_ERROR } from '@/lib/cloud-agent/github-branch-errors';
 import { useRawTRPCClient } from '@/lib/trpc/utils';
 
 /**
@@ -35,8 +37,13 @@ export function useStackedWorkspaceSource({
     staleTime: 15_000,
     retry: false,
   });
+  const { error } = query;
   return {
     ...query,
     source: query.data,
+    ipAllowListMessage:
+      error instanceof TRPCClientError && error.data?.upstreamCode === GITHUB_IP_ALLOW_LIST_ERROR
+        ? error.message
+        : null,
   };
 }

@@ -125,8 +125,9 @@ describe('SignInForm sign-in options', () => {
     expect(html).toContain('Continue with Email');
     // It renders inside the provider group, in the shared provider order, so it
     // reads as one option beside the others rather than a lone button.
-    expect(html.indexOf('Continue with Google')).toBeLessThan(
-      html.indexOf('Continue with ChatGPT')
+    expect(html.indexOf('Continue with Apple')).toBeLessThan(html.indexOf('Continue with ChatGPT'));
+    expect(html.indexOf('Continue with ChatGPT')).toBeLessThan(
+      html.indexOf('Continue with Google')
     );
   });
 

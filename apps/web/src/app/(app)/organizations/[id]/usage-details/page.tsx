@@ -9,13 +9,15 @@ export default async function OrganizationUsageStatsPage({
   return (
     <OrganizationByPageLayout
       params={params}
+      supportRead="/organizations/[id]/usage-details"
       fullBleed
-      render={({ organization, role }) => (
+      render={({ organization, role, isSupport }) => (
         <UsageAnalyticsDashboard
           context="organization"
           organizationId={organization.id}
           organizationName={organization.name}
           callerRole={role}
+          isSupport={isSupport}
           organizationPlan={organization.plan}
           isSalesDemo={organization.settings.is_sales_demo === true}
           title={`Usage — ${organization.name}`}

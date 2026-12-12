@@ -228,15 +228,8 @@
   },
   "login": {
     "welcome": "Vitajte",
-    "retrySignIn": "Znova sa prihlásiť",
     "logo": "Logo Kilo",
-    "continuingSignIn": "Prihlasovanie pokračuje.",
-    "signInCode": "Váš prihlasovací kód:",
-    "signInCodeAccessibility": "Prihlasovací kód: {{code}}",
     "openSignInPageInBrowser": "Otvoriť prihlasovaciu stránku v prehliadači",
-    "copySignInLink": "Kopírovať prihlasovací odkaz",
-    "cancelSignIn": "Zrušiť prihlásenie",
-    "startingSignIn": "Spúšťa sa prihlasovanie…",
     "organizationUsesSso": "Vaša organizácia používa jednotné prihlásenie.",
     "continueWithSso": "Pokračovať cez SSO",
     "useDifferentEmail": "Použiť iný e-mail",
@@ -265,7 +258,6 @@
     "signInCodeExpired": "Platnosť vášho prihlasovacieho kódu vypršala. Skúste to znova.",
     "accessDenied": "Prístup bol zamietnutý.",
     "codeSent": "Kód odoslaný",
-    "accountCreated": "Účet bol vytvorený. Vitajte v aplikácii Kilo.",
     "pleaseEnterEmail": "Zadajte svoju e-mailovú adresu.",
     "signInCodeField": "Prihlasovací kód",
     "or": "alebo"
@@ -462,9 +454,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Prihlásiť sa cez ChatGPT)",
         "xiaomi": "Xiaomi (platba podľa spotreby)",
-        "zai": "Z.ai (platba podľa spotreby)",
-        "bedrockByok": "Amazon Bedrock (priame účtovanie)",
-        "vertexByok": "Google Vertex AI (priame účtovanie)"
+        "zai": "Z.ai (platba podľa spotreby)"
       },
       "modelMappings": "Mapovania modelov",
       "modelMappingsDescription": "Presmeruj model brány na vlastný názov nasadenia.",
@@ -2106,7 +2096,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Nainštalujte aplikáciu Kilo na platforme GitHub na automatickú synchronizáciu upozornení zo služby Dependabot a správu bezpečnostných nálezov vo vašich repozitároch.",
-      "connectOwnerOnly": "Požiadajte vlastníka organizácie alebo správcu, aby pripojil {{platform}}.",
       "connectTitle": "Pripojte GitHub a začnite",
       "couldNotLoad": "Bezpečnostného agenta sa nepodarilo načítať.",
       "installApp": "Nainštalovať aplikáciu GitHub",
@@ -3826,7 +3815,8 @@
       "alreadyMember": "Táto osoba je už členom tejto organizácie.",
       "seatsFull": "Všetky miesta sú obsadené ({{used}}/{{total}}). Pred pozvaním ďalších členov požiadaj vlastníka organizácie o pridanie miest.",
       "seatsFullCanInviteBilling": "Všetky miesta sú obsadené ({{used}}/{{total}}). Stále môžeš pozvať správcov fakturácie, ktorí nezaberajú žiadne miesto.",
-      "noSeatsAvailable": "Všetky miesta sú obsadené. Pred pozvaním ďalších členov požiadaj vlastníka organizácie o pridanie miest."
+      "noSeatsAvailable": "Všetky miesta sú obsadené. Pred pozvaním ďalších členov požiadaj vlastníka organizácie o pridanie miest.",
+      "oneTimeLinkNote": "Zdieľaj alebo skopíruj tento odkaz na pozvánku pred zavretím."
     },
     "invoices": {
       "downloadA11y": "Stiahnuť faktúru {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -4025,6 +4015,7 @@
   },
   "authErrors": {
     "differentOauth": "Účet s touto e-mailovou adresou už existuje a používa iný spôsob prihlásenia. Skús iný spôsob alebo použi „$t(login.moreSignInOptions)“.",
+    "emailUnverified": "Ak chceš dokončiť prenos účtu, prihlás sa e-mailom alebo v prehliadači a potvrď e-mailovú adresu účtu.",
     "ssoError": "Tvoja organizácia vyžaduje SSO. Použi „$t(login.moreSignInOptions)“.",
     "blocked": "Tento účet bol zablokovaný. Kontaktuj podporu.",
     "signupRateLimited": "Príliš veľa pokusov. Skús to neskôr.",
@@ -4042,13 +4033,11 @@
     "admissionRequired": "Tvoje zariadenie sa nedá overiť. Použi „$t(login.moreSignInOptions)“ a prihlás sa na inom zariadení alebo cez web.",
     "default": "Vyskytla sa chyba. Skús to znova.",
     "retryableAdmission": "Toto zariadenie sa nepodarilo overiť. Skús to znova.",
-    "startSignInFailed": "Prihlásenie sa nepodarilo spustiť. Skús to znova.",
     "couldNotOpenBrowser": "Prehliadač sa nepodarilo otvoriť. Skús to znova.",
     "signInTimedOut": "Čas na prihlásenie vypršal. Skús to znova.",
-    "networkError": "Chyba siete. Skús to znova.",
-    "accessDeniedByUser": "Používateľ zamietol prístup.",
-    "codeExpired": "Platnosť kódu vypršala.",
-    "tooManySignInAttempts": "Príliš veľa pokusov o prihlásenie. Chvíľu počkaj a skús to znova."
+    "tooManySignInAttempts": "Príliš veľa pokusov o prihlásenie. Chvíľu počkaj a skús to znova.",
+    "emailLinkSent": "Poslali sme ti odkaz na prihlásenie na tvoj e-mail. Otvor ho a prihlás sa, alebo použi „$t(login.moreSignInOptions)“.",
+    "emailCodesStopped": "Prihlasovacie kódy sú pre tento e-mail dočasne nedostupné. Použi odkaz na prihlásenie v schránke alebo „$t(login.moreSignInOptions)“."
   },
   "models": {
     "auto": {
@@ -5173,9 +5162,9 @@
     "topModels": "Najpoužívanejšie modely",
     "topFeatures": "Najpoužívanejšie funkcie",
     "emptyTitle": "V tomto období žiadne využitie",
-    "unavailableTitle": "Využitie nie je k dispozícii",
-    "unavailableDescription": "Využitie nie je pre tento pracovný priestor nastavené. Ak očakávate, že sa tu využitie zobrazí, kontaktujte podporu.",
     "orgSelfNotice": "Vidíte svoje vlastné využitie v tejto organizácii.",
+    "historyPartialNotice": "Využitie pred {{date}} zatiaľ nie je k dispozícii, preto môžu byť tieto súčty neúplné.",
+    "historyNotBuiltNotice": "História využitia zatiaľ nie je k dispozícii.",
     "viewDetails": "Zobraziť podrobnosti o využití",
     "orgSelfEntryTitle": "Vaše využitie"
   },
@@ -5361,90 +5350,23 @@
     "statusFailed": "Nepodarilo sa uložiť.",
     "inputTitle": "Vstupné ochranné mechanizmy",
     "inputDescription": "Skenuje každý vstup pomocou Enkrypt AI vrátane výsledkov nástrojov. Keď je Enkrypt nedostupný, požiadavky sa odosielajú bez skenovania namiesto toho, aby boli odmietnuté.",
-    "outputTitle": "Výstupné ochranné mechanizmy",
-    "outputDescription": "Skenuje odpovede pomocou Enkrypt AI predtým, než ich členovia dostanú. Predvolene vypnuté, kým ich nezapnete.",
-    "outputUnavailable": "Kilo pre túto organizáciu nezapol skenovanie výstupu, takže odpovede sa nekontrolujú a tu nie je čo nastaviť. Ak o to chcete požiadať, kontaktujte {{supportEmail}}.",
     "detectorsHint": "Blokovanie odmietne označenú požiadavku. Voľba Iba zaznamenať ju len zaznamená bez zdržania požiadavky.",
-    "detectorsHintOutput": "Blokovanie spôsobí zlyhanie označenej odpovede. Voľba Iba zaznamenať ju len zaznamená bez zdržania odpovede.",
+    "blockingDelayNotice": "Enkrypt má obmedzenú rýchlosť a kapacitu, takže skenovanie s blokovaním môže zdržať veľké požiadavky alebo požiadavky odoslané v čase vysokého vyťaženia.",
     "choiceLog": "Iba zaznamenať",
     "applyTo": "Použiť na",
     "applyToAllMembers": "Všetci členovia",
-    "applyKiloDefault": "Použiť predvolené nastavenia Kilo",
-    "applyKiloDefaultEnglishNote": "Text predvolených zásad Kilo je v angličtine, pretože Kilo Gateway ich uplatňuje presne tak, ako sú napísané.",
-    "applyKiloDefaultReplaceMessage": "Predvolené zásady Kilo sú napísané v angličtine a nahradia to, čo ste nastavili v časti Porušenie zásad. Text, ktorý ste zadali do poľa textu zásad, sa nedá obnoviť.",
     "invalidSavedTitle": "Uložené nastavenia vstupných detektorov sa nedajú prečítať",
-    "invalidSavedBody": "Požiadavky sú blokované, kým sa vstupné detektory znova neuložia. Nižšie uvedené detektory vychádzajú z predvolených nastavení Kilo.",
-    "invalidSavedOutputTitle": "Uložené nastavenia výstupných detektorov sa nedajú prečítať",
-    "invalidSavedOutputBody": "Odpovede sa zadržiavajú, kým sa výstupné detektory znova neuložia. Nižšie vyberte výstupné detektory.",
-    "blockingOutputNote": "Blokujúci výstupný detektor zadrží odpoveď, kým ju Enkrypt celú neskontroluje. Ak sa chcete vyhnúť zdržaniu, použite Iba zaznamenať.",
+    "invalidSavedBody": "Požiadavky sú blokované, kým sa vstupné detektory znova neuložia.",
     "inputDetectorRequired": "Zapnite aspoň jeden vstupný detektor.",
-    "outputDetectorRequired": "Zapnite aspoň jeden výstupný detektor.",
-    "rulesTooMany": "Pridajte najviac {{max}} pravidiel.",
-    "ruleIdRequired": "Zadajte ID pravidla.",
-    "ruleIdInvalid": "ID pravidla môže obsahovať iba písmená, čísla, bodky, pomlčky a podčiarkniky.",
-    "ruleTextRequired": "Opíšte, čo pravidlo zakazuje alebo vyžaduje.",
-    "keywordTooLong": "Každé kľúčové slovo môže mať najviac {{max}} znakov.",
-    "topicTooLong": "Každá téma môže mať najviac {{max}} znakov.",
-    "keywordsTooMany": "Pridajte najviac {{max}} kľúčových slov.",
-    "topicsTooMany": "Pridajte najviac {{max}} tém.",
     "piiEntityRequired": "Vyberte aspoň jeden typ údajov na detekciu.",
-    "keywordRequired": "Pridajte aspoň jedno kľúčové slovo.",
-    "topicRequired": "Pridajte aspoň jednu tému.",
-    "policyTextRequired": "Zadajte text zásad.",
-    "ruleRequired": "Pridajte aspoň jedno pravidlo.",
-    "ruleIdDuplicate": "Každé pravidlo musí mať vlastné ID pravidla.",
     "piiEntities": "Údaje na detekciu",
-    "keywordsLabel": "Kľúčové slová",
-    "keywordsHint": "Jedno kľúčové slovo na riadok.",
-    "topicsHint": "Jedna téma na riadok.",
-    "policyFormat": "Formát zásad",
-    "policyFormatRules": "Štruktúrované pravidlá",
-    "policyFormatRulesDescription": "Jedno pravidlo na požiadavku s kategóriou a závažnosťou. Odporúčané.",
-    "policyFormatText": "Text zásad",
-    "policyFormatTextDescription": "Vložte existujúce zásady ako obyčajný text.",
-    "rulesEmpty": "Zatiaľ žiadne pravidlá. Každé pravidlo opisuje jednu vec, ktorú vstupy nesmú obsahovať ani sa na ňu pýtať.",
-    "addRule": "Pridať pravidlo",
-    "ruleNumber": "Pravidlo {{number}}",
-    "ruleRemove": "Odstrániť pravidlo {{number}}",
-    "ruleIdLabel": "ID pravidla",
-    "ruleNameLabel": "Názov (voliteľné)",
-    "ruleTextLabel": "Pravidlo",
-    "ruleRiskCategory": "Kategória rizika",
-    "ruleApplicability": "Rozsah",
-    "ruleFrameworks": "Rámce",
     "detector": {
       "promptInjection": {
         "label": "Injekcia pokynov",
         "description": "Detekuje pokusy prepísať pokyny alebo obísť bezpečnostné obmedzenia modelu."
       },
-      "policyViolation": {
-        "label": "Porušenie zásad",
-        "description": "Označuje vstupy, ktoré porušujú zásady vašej organizácie, zapísané ako text alebo pravidlá.",
-        "descriptionOutput": "Označuje odpovede, ktoré porušujú zásady vašej organizácie, zapísané ako text alebo pravidlá."
-      },
       "pii": {
-        "label": "PII a tajomstvá",
-        "description": "Detekuje osobné údaje, prihlasovacie údaje, IP adresy a URL adresy."
-      },
-      "keywords": {
-        "label": "Zakázané kľúčové slová",
-        "descriptionOutput": "Detekuje odpovede, ktoré obsahujú akékoľvek kľúčové slovo, ktoré uvediete."
-      },
-      "topics": {
-        "label": "Témy",
-        "descriptionOutput": "Označuje odpovede na akúkoľvek tému, ktorú uvediete."
-      },
-      "toxicity": {
-        "label": "Toxicita",
-        "description": "Detekuje toxický, urážlivý, vyhrážajúci sa alebo nenávistný jazyk."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Detekuje sexuálny alebo iný obsah nevhodný pre prácu."
-      },
-      "bias": {
-        "label": "Predpojatosť",
-        "description": "Detekuje predpojatý alebo diskriminačný jazyk."
+        "label": "PII a tajomstvá"
       }
     },
     "pii": {
@@ -5455,39 +5377,7 @@
       "secrets": {
         "label": "Tajomstvá",
         "description": "API kľúče, tokeny, heslá."
-      },
-      "ipAddress": {
-        "label": "IP adresy",
-        "description": "Adresy IPv4 a IPv6."
-      },
-      "url": {
-        "label": "URL adresy",
-        "description": "Webové adresy."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Bezpečnosť a podvody",
-      "safetyHarm": "Bezpečnosť a ujmy",
-      "privacyDataProtection": "Súkromie a ochrana údajov",
-      "brandReputationTrust": "Značka a reputácia",
-      "biasFairnessEthical": "Predpojatosť a spravodlivosť",
-      "legalIpLiability": "Právna zodpovednosť a zodpovednosť za duševné vlastníctvo",
-      "productMisuse": "Zneužitie produktu",
-      "performanceQuality": "Výkon a kvalita"
-    },
-    "applicability": {
-      "user": "Vstup používateľa",
-      "userAssistant": "Vstup používateľa a odpovede"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Akt EÚ o AI",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

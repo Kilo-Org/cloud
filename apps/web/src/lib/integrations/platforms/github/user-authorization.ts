@@ -2,15 +2,26 @@ import 'server-only';
 
 import { Octokit } from '@octokit/rest';
 import { captureException } from '@sentry/nextjs';
-import { and, eq } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { GIT_TOKEN_SERVICE_API_URL } from '@kilocode/web-shared/lib/config.server';
 import { kilocode_users, user_github_app_tokens } from '@kilocode/db/schema';
+import {
+  GITHUB_USER_TOKEN_SCOPE,
+  resolveGitHubForgeGrant,
+  retireGitHubForgeGrants,
+  type GitHubForgeGrantConsent,
+} from './forge-grant';
+import { isUnenrolledGitForgeFallbackEnabled, mintGitForgeToken } from '../git-forge-grants';
 import { getGitHubAppCredentials, type GitHubAppType } from './app-selector';
-import { disconnectStoredGitHubUserAuthorization } from './user-authorization-client';
-import { evictGitHubUserAccessTokenCache } from './user-token-client';
+import {
+  disconnectStoredGitHubUserAuthorization,
+  type DisconnectBrowserSession,
+} from './user-authorization-client';
 import { encryptUserGithubTokenEnvelope } from './user-token-envelope';
 import { storeGitHubIdentity } from './identity-store';
+import { isGitHubUserSigningKeyEnabled } from './personal-commit-signing';
 import {
   GitHubIdentityConflictError,
   isExpiredProvidedToken,
@@ -50,7 +61,16 @@ async function getAuthenticatedGitHubUser(accessToken: string) {
     authenticatedUserResponse = (await octokit.rest.users.getAuthenticated()).data;
   } catch (error) {
     logDevelopmentAuthorizationFailure('authenticated_user_request_failed');
-    throw error;
+    const message = 'GitHub user authorization authenticated user lookup failed';
+    if (
+      typeof error === 'object' &&
+      error !== null &&
+      'status' in error &&
+      typeof error.status === 'number'
+    ) {
+      throw Object.assign(new Error(`${message} (${error.status})`), { status: error.status });
+    }
+    throw new Error(message);
   }
   const authenticatedUser = GitHubAuthenticatedUserSchema.safeParse(authenticatedUserResponse);
   if (!authenticatedUser.success) {
@@ -61,7 +81,7 @@ async function getAuthenticatedGitHubUser(accessToken: string) {
 }
 
 async function exchangeGitHubUserAuthorizationCode(code: string, codeVerifier: string) {
-  const credentials = getGitHubAppCredentials('standard');
+  const credentials = await getGitHubAppCredentials('standard');
   if (!credentials.clientId || !credentials.clientSecret) {
     logDevelopmentAuthorizationFailure('missing_app_credentials', {
       hasClientId: Boolean(credentials.clientId),
@@ -86,7 +106,10 @@ async function exchangeGitHubUserAuthorizationCode(code: string, codeVerifier: s
     });
   } catch (error) {
     logDevelopmentAuthorizationFailure('token_exchange_request_failed');
-    throw error;
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }
+    throw new Error('GitHub user authorization exchange request failed');
   }
   if (!response.ok) {
     logDevelopmentAuthorizationFailure('token_exchange_http_error', { status: response.status });
@@ -96,9 +119,9 @@ async function exchangeGitHubUserAuthorizationCode(code: string, codeVerifier: s
   let responseBody: unknown;
   try {
     responseBody = await response.json();
-  } catch (error) {
+  } catch {
     logDevelopmentAuthorizationFailure('token_exchange_invalid_json');
-    throw error;
+    throw new Error('GitHub user authorization exchange returned invalid JSON');
   }
   const parsedTokens = GitHubUserTokenResponseSchema.safeParse(responseBody);
   if (!parsedTokens.success) {
@@ -120,6 +143,7 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
   code: string;
   codeVerifier: string;
   expected: GitHubIdentityPrecondition;
+  forgeGrantConsent?: GitHubForgeGrantConsent;
 }) {
   const { tokens, user } = await exchangeGitHubUserAuthorizationCode(
     input.code,
@@ -153,12 +177,13 @@ export async function exchangeAndStoreGitHubUserAuthorization(input: {
     async () => {
       const current = await getAuthenticatedGitHubUser(tokens.access_token);
       if (current.id !== user.id) throw new Error('GitHub authorization identity changed');
-    }
+    },
+    input.forgeGrantConsent
   );
   if (result.status === 'disconnect_existing_identity_first') {
     // This rejected App grant belongs to a different GitHub account. Never
     // revoke a grant already owned by another Kilo user or a provided token.
-    const credentials = getGitHubAppCredentials('standard');
+    const credentials = await getGitHubAppCredentials('standard');
     if (credentials.clientId && credentials.clientSecret) {
       const response = await fetch(
         `https://api.github.com/applications/${credentials.clientId}/grant`,
@@ -187,9 +212,14 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
       authorizationId: user_github_app_tokens.id,
       credentialVersion: user_github_app_tokens.credential_version,
       githubLogin: user_github_app_tokens.github_login,
+      githubUserId: user_github_app_tokens.github_user_id,
       revokedAt: user_github_app_tokens.revoked_at,
       credentialSource: user_github_app_tokens.credential_source,
       expiresAt: user_github_app_tokens.access_token_expires_at,
+      connectionGeneration: user_github_app_tokens.connection_generation,
+      signingKeyVersion: user_github_app_tokens.signing_key_version,
+      signingPublicKey: user_github_app_tokens.signing_public_key,
+      signingKeyUpdatedAt: user_github_app_tokens.signing_key_updated_at,
     })
     .from(kilocode_users)
     .leftJoin(
@@ -203,20 +233,96 @@ export async function getGitHubUserAuthorizationStatus(kiloUserId: string) {
     .limit(1);
   if (!row) throw new Error('github_identity_unavailable');
   const expired = isExpiredProvidedToken(row.credentialSource, row.expiresAt);
+  const connected = row.authorizationId !== null && row.revokedAt === null && !expired;
+  const grant = connected
+    ? await githubForgeGrantState(kiloUserId)
+    : { grantBound: false, grantReconnectRequired: false };
   return {
-    ...row,
+    authorizationId: row.authorizationId,
+    credentialVersion: row.credentialVersion,
+    githubLogin: row.githubLogin,
+    revokedAt: row.revokedAt,
+    credentialSource: row.credentialSource,
     expiresAt: row.expiresAt ? new Date(row.expiresAt).toISOString() : null,
-    connected: row.authorizationId !== null && row.revokedAt === null && !expired,
+    connected,
     revoked: row.revokedAt !== null || expired,
+    grantBound: grant.grantBound,
+    // Only a connection that must re-consent offers the reconnect gate. An unenrolled connection
+    // keeps working through the legacy fallback while the cutover flag permits it, so it is not
+    // asked to reconnect; a refused grant (or the fallback switched off) is.
+    grantReconnectRequired: grant.grantReconnectRequired,
+    // Connections made before the generation column existed cannot receive a
+    // signing grant until the user connects again.
+    reconnectRequired: row.authorizationId !== null && row.connectionGeneration === null,
+    signingKeyVersion: row.signingKeyVersion ?? 0,
+    signingKeyEnabled: await isGitHubUserSigningKeyEnabled(kiloUserId),
+    signingKey: row.signingPublicKey
+      ? {
+          publicKey: row.signingPublicKey,
+          updatedAt: row.signingKeyUpdatedAt
+            ? new Date(row.signingKeyUpdatedAt).toISOString()
+            : null,
+        }
+      : null,
+    commitEmail:
+      row.githubUserId && row.githubLogin
+        ? `${row.githubUserId}+${row.githubLogin}@users.noreply.github.com`
+        : null,
   };
+}
+
+/**
+ * The caller's live connection's `git-forge` state, read once per status. A binding grants the
+ * connection only while one mint still succeeds: a terminal UTS refusal (the subject was revoked
+ * by an API-key reset, a rotation or the grant itself) asks the account to reconnect, and a
+ * transient outage keeps the bound connection as it is. An unenrolled connection still answers
+ * through the legacy fallback while `UTS_FORGE_GRANT_UNENROLLED_FALLBACK` permits it, so it needs
+ * no reconnect; switching the fallback off makes the same connection require one. A deployment
+ * with no configured issuer, or a read that raced the connection away, answers "unbound but not
+ * needing a reconnect": a status read never fails on the grant state, and the reconnect the
+ * account can still start by hand re-mints the grant.
+ */
+async function githubForgeGrantState(
+  kiloUserId: string
+): Promise<{ grantBound: boolean; grantReconnectRequired: boolean }> {
+  try {
+    const resolved = await resolveGitHubForgeGrant(kiloUserId);
+    if (resolved.kind === 'bound') {
+      // A binding row alone does not prove the grant is still live: a subject revoked after an
+      // API-key reset or a rotation keeps its row but can never mint again. One mint is the
+      // probe; a terminal refusal is the reconnect the account can repair, while a transient
+      // UTS outage keeps the connection usable and never locks the user out of its status.
+      const minted = await mintGitForgeToken({
+        grantId: resolved.grantId,
+        scope: GITHUB_USER_TOKEN_SCOPE,
+        userId: kiloUserId,
+        org: null,
+        destination: GIT_TOKEN_SERVICE_API_URL,
+      });
+      return minted.kind === 'refused'
+        ? { grantBound: false, grantReconnectRequired: true }
+        : { grantBound: true, grantReconnectRequired: false };
+    }
+    if (resolved.kind === 'refused') return { grantBound: false, grantReconnectRequired: true };
+    if (resolved.kind === 'unenrolled') {
+      return {
+        grantBound: false,
+        grantReconnectRequired: !isUnenrolledGitForgeFallbackEnabled(),
+      };
+    }
+    return { grantBound: false, grantReconnectRequired: false };
+  } catch {
+    return { grantBound: false, grantReconnectRequired: false };
+  }
 }
 
 export async function disconnectGitHubUserAuthorization(
   kiloUserId: string,
-  expected: GitHubIdentityPrecondition
+  expected: GitHubIdentityPrecondition,
+  session?: DisconnectBrowserSession
 ): Promise<void> {
   try {
-    await disconnectStoredGitHubUserAuthorization(kiloUserId, expected);
+    await disconnectStoredGitHubUserAuthorization(kiloUserId, expected, session);
   } catch (error) {
     // A stale precondition is an expected outcome. The user reloads and retries.
     if (!(error instanceof GitHubIdentityConflictError)) {
@@ -225,11 +331,8 @@ export async function disconnectGitHubUserAuthorization(
       });
     }
     throw error;
-  } finally {
-    // The authorization may be gone even when the disconnect request failed
-    // partway, so the local cache entry is never trusted afterwards.
-    evictGitHubUserAccessTokenCache(kiloUserId);
   }
+  if (expected.authorizationId !== null) await retireGitHubForgeGrants(expected.authorizationId);
 }
 
 export async function revokeStoredGitHubUserAuthorization(
@@ -240,7 +343,15 @@ export async function revokeStoredGitHubUserAuthorization(
   if (appType !== 'standard') return null;
   const [authorization] = await db
     .update(user_github_app_tokens)
-    .set({ revoked_at: new Date().toISOString(), revocation_reason: reason })
+    .set({
+      revoked_at: new Date().toISOString(),
+      revocation_reason: reason,
+      // A later same-account reconnect must not silently reactivate the old key.
+      signing_key_encrypted: null,
+      signing_public_key: null,
+      signing_key_updated_at: null,
+      signing_key_version: sql`${user_github_app_tokens.signing_key_version} + 1`,
+    })
     .where(
       and(
         eq(user_github_app_tokens.github_user_id, githubUserId),
@@ -248,8 +359,8 @@ export async function revokeStoredGitHubUserAuthorization(
         eq(user_github_app_tokens.credential_source, 'github_app')
       )
     )
-    .returning({ kiloUserId: user_github_app_tokens.kilo_user_id });
+    .returning({ id: user_github_app_tokens.id, kiloUserId: user_github_app_tokens.kilo_user_id });
   if (!authorization) return null;
-  evictGitHubUserAccessTokenCache(authorization.kiloUserId);
-  return authorization;
+  await retireGitHubForgeGrants(authorization.id);
+  return { kiloUserId: authorization.kiloUserId };
 }

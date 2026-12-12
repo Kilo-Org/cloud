@@ -6,13 +6,22 @@ describe('redactSensitiveHeaders', () => {
     const input = {
       authorization: 'Bearer secret-jwt',
       'proxy-authorization': 'Basic cHJveHk6c2VjcmV0',
+      'x-aws-ec2-metadata-token': 'fixture',
+      'x-amz-security-token': 'fixture',
+      'cf-access-client-secret': 'fixture',
+      'cf-access-jwt-assertion': 'fixture',
       'x-api-key': 'provider-secret',
       cookie: 'session=abc123',
       'set-cookie': 'session=abc123; Path=/',
       'x-gitlab-token': 'glpat-secret',
+      'private-token': 'glpat-native',
+      'x-kilo-egress-identity': 'a'.repeat(64),
+      'x-kilo-egress-credential': 'egress-jwt',
       'x-hub-signature': 'sha1=abc',
       'x-hub-signature-256': 'sha256=def',
       'x-kilo-briefing-settlement': 'generation-capability',
+      'x-vercel-oidc-token': 'vercel-oidc-jwt',
+      'x-vercel-protection-bypass': 'bypass-secret',
       'content-type': 'application/json',
       'x-request-id': '123',
     };
@@ -22,13 +31,22 @@ describe('redactSensitiveHeaders', () => {
     expect(result).toEqual({
       authorization: '[REDACTED]',
       'proxy-authorization': '[REDACTED]',
+      'x-aws-ec2-metadata-token': '[REDACTED]',
+      'x-amz-security-token': '[REDACTED]',
+      'cf-access-client-secret': '[REDACTED]',
+      'cf-access-jwt-assertion': '[REDACTED]',
       'x-api-key': '[REDACTED]',
       cookie: '[REDACTED]',
       'set-cookie': '[REDACTED]',
       'x-gitlab-token': '[REDACTED]',
+      'private-token': '[REDACTED]',
+      'x-kilo-egress-identity': '[REDACTED]',
+      'x-kilo-egress-credential': '[REDACTED]',
       'x-hub-signature': '[REDACTED]',
       'x-hub-signature-256': '[REDACTED]',
       'x-kilo-briefing-settlement': '[REDACTED]',
+      'x-vercel-oidc-token': '[REDACTED]',
+      'x-vercel-protection-bypass': '[REDACTED]',
       'content-type': 'application/json',
       'x-request-id': '123',
     });
@@ -56,6 +74,22 @@ describe('redactSensitiveHeaders', () => {
 
   it('returns empty object for empty input', () => {
     expect(redactSensitiveHeaders({})).toEqual({});
+  });
+
+  it('redacts both STS service-token headers in any casing', () => {
+    const result = redactSensitiveHeaders({
+      'X-Kilo-Service-Authorization': 'Bearer service-jwt',
+      'X-KILO-BALANCE-BYPASS-AUTHORIZATION': 'Bearer bypass-jwt',
+      'x-skip-balance-check': 'true',
+      'x-kilo-caller': 'web',
+    });
+
+    expect(result).toEqual({
+      'X-Kilo-Service-Authorization': '[REDACTED]',
+      'X-KILO-BALANCE-BYPASS-AUTHORIZATION': '[REDACTED]',
+      'x-skip-balance-check': 'true',
+      'x-kilo-caller': 'web',
+    });
   });
 
   it('does not mutate the input', () => {

@@ -42,6 +42,10 @@ import {
 import { Skeleton } from '@/components/ui/skeleton';
 import { Text } from '@/components/ui/text';
 import { useAuth } from '@/lib/auth/auth-context';
+import {
+  awaitLogoutReconciliationSettled,
+  hasPendingPushUnregister,
+} from '@/lib/auth/logout-reconciliation';
 import { SCREEN_BODY_CLASS } from '@/lib/layout';
 import { STATE_ACTION_CLASS } from '@/lib/a11y/tap-target';
 import {
@@ -351,8 +355,8 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
   const queryClient = useQueryClient();
   const colors = useThemeColors();
   const { t } = useTranslation();
-  const { token: authToken } = useAuth();
-  const isAuthenticated = authToken != null;
+  const { hasSession, utsUserId } = useAuth();
+  const isAuthenticated = hasSession;
 
   const [enablePhase, setEnablePhase] = useState<EnablePhase>(null);
   // The permission read is a native round trip, and the busy flag renders only
@@ -638,6 +642,15 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
         toast.error(t('notifications.registrationFailed'));
         return;
       }
+      // A cleanup record that still owes this token an unregister owns its
+      // row: registering now would let that retry delete the fresh row, the
+      // same race the automatic reconciliation parks on. Wait out any
+      // in-flight cleanup first, then check what is still owed.
+      await awaitLogoutReconciliationSettled();
+      if (utsUserId !== undefined && (await hasPendingPushUnregister(utsUserId, token))) {
+        toast.error(t('notifications.registrationFailed'));
+        return;
+      }
       // The switch stays busy through token registration: the phase never leaves
       // `requesting-permission` while the token is being written.
       setEnablePhase('registering-token');
@@ -664,7 +677,7 @@ export function NotificationsScreen({ settingsTarget }: Readonly<SettingsTargetP
       setEnablePhase(null);
       lock.release();
     }
-  }, [queryClient, registerToken, t]);
+  }, [queryClient, registerToken, t, utsUserId]);
 
   const handleDisableNotifications = useCallback(() => {
     Alert.alert(

@@ -1,3 +1,5 @@
+import { setImmediate as settleNotification } from 'node:timers/promises';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { cloudAgentNextFeedbackRouter } from './cloud-agent-next-feedback-router';
 import type { User } from '@kilocode/db/schema';
 import type * as TRPC from '@trpc/server';
@@ -32,9 +34,7 @@ jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   ensureOrganizationAccess: jest.fn(),
 }));
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  SLACK_USER_FEEDBACK_WEBHOOK_URL: 'https://hooks.slack.invalid/feedback',
-}));
+// The notification is fire-and-forget: `settleNotification` lets its secret read and post settle.
 
 describe('Cloud Agent feedback Slack notification', () => {
   let fetchMock: jest.SpiedFunction<typeof fetch>;
@@ -43,12 +43,29 @@ describe('Cloud Agent feedback Slack notification', () => {
   });
 
   beforeEach(() => {
+    process.env.SLACK_USER_FEEDBACK_WEBHOOK_URL = 'https://hooks.slack.invalid/feedback';
     mockInsert.mockClear();
     fetchMock = jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response());
   });
 
   afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
     jest.restoreAllMocks();
+  });
+
+  it('reads the webhook URL per submission and skips Slack when it is not configured', async () => {
+    const read = jest.fn(async (_name: string, _envValue: string) => '');
+    installServerSecretRead(read);
+
+    await expect(caller.create({ feedback_text: 'feedback' })).resolves.toEqual({
+      id: 'feedback-id',
+    });
+    await settleNotification();
+    expect(read).toHaveBeenCalledWith(
+      'SLACK_USER_FEEDBACK_WEBHOOK_URL',
+      'https://hooks.slack.invalid/feedback'
+    );
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -58,6 +75,7 @@ describe('Cloud Agent feedback Slack notification', () => {
     const feedback = '``` <https://attacker.invalid|admin> <!channel> :smile:';
     await caller.create({ kilo_session_id: sessionId, feedback_text: feedback });
 
+    await settleNotification();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledWith(
       'https://hooks.slack.invalid/feedback',

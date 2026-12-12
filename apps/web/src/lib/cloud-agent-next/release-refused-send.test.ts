@@ -4,6 +4,7 @@ import { TRPCClientError } from '@trpc/client';
 import {
   CloudAgentBillingError,
   InsufficientCreditsError,
+  InvalidModelIdError,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { releaseRefusedSend, workerRefusalStatus } from './release-refused-send';
 
@@ -112,6 +113,24 @@ describe('releaseRefusedSend', () => {
     );
 
     expect(mockRelease).toHaveBeenCalledTimes(1);
+  });
+
+  it('returns the rows when the client refused an invalid model before the worker call', async () => {
+    await releaseRefusedSend(
+      {
+        attachments,
+        error: new InvalidModelIdError(),
+        kiloUserId: 'user-1',
+        linkedObjectKeys,
+      },
+      dependencies
+    );
+
+    expect(mockRelease).toHaveBeenCalledWith(
+      'user-1',
+      'f7c1f9a0-0000-4000-8000-000000000001',
+      linkedObjectKeys
+    );
   });
 
   it('returns the rows for a billing refusal but keeps them for a billing outage', async () => {

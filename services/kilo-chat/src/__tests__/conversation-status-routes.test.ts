@@ -1,3 +1,4 @@
+import { stsBinding } from '../test-support/sts';
 import { env } from 'cloudflare:test';
 import { describe, it, expect, vi } from 'vitest';
 import { Hono } from 'hono';
@@ -39,7 +40,7 @@ const SECRET = 'test-gateway-secret';
 function makeEnv(overrides: Partial<Env> = {}): Env {
   return {
     ...env,
-    GATEWAY_TOKEN_SECRET: { get: () => Promise.resolve(SECRET) },
+    STS: stsBinding({ GATEWAY_TOKEN_SECRET: SECRET }),
     ...overrides,
   } as unknown as Env;
 }

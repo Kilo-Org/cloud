@@ -184,15 +184,16 @@ type MountedFlow = {
 function mountFlow(props?: SignInFlowProps): MountedFlow {
   const dom = installDom();
   let root!: Root;
+  const probe = (nextProps?: SignInFlowProps) => createElement(FlowProbe, { props: nextProps });
   act(() => {
     root = createRoot(dom.container);
-    root.render(createElement(FlowProbe, { props }));
+    root.render(probe(props));
   });
   return {
     container: dom.container,
     root,
     render: nextProps => {
-      act(() => root.render(createElement(FlowProbe, { props: nextProps })));
+      act(() => root.render(probe(nextProps)));
     },
     cleanup: () => {
       act(() => root.unmount());
@@ -280,14 +281,14 @@ describe('useSignInFlow discovery cancellation', () => {
         expect(mounted.container.querySelector('#state')?.textContent).toBe('provider-select');
       } else if (nextAction === 'email') {
         expect(mockSendMagicLink).toHaveBeenCalledWith('old@example.com', expect.any(String));
-      } else if (nextAction === 'sso') {
-        expect(mockSignIn).toHaveBeenCalledWith(
-          'workos',
-          { callbackUrl: '/users/after-sign-in' },
-          { organization: 'org-stale' }
-        );
       } else {
-        expect(mockSignIn).toHaveBeenCalledWith('google', { callbackUrl: '/users/after-sign-in' });
+        // Only the NextAuth fallback surface renders this form, so SSO and OAuth choices
+        // continue on the NextAuth sign-in.
+        expect(mockSignIn.mock.calls).toEqual([
+          nextAction === 'sso'
+            ? ['workos', { callbackUrl: '/users/after-sign-in' }, { organization: 'org-stale' }]
+            : ['google', { callbackUrl: '/users/after-sign-in' }],
+        ]);
       }
       expect(mounted.container.querySelector('#error')?.textContent).toBe('');
     }

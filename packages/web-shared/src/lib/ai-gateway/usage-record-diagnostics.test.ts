@@ -3,6 +3,15 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 
 import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
+import {
+  CLASSIFICATION_SOURCE_CODES,
+  ROUTING_MODE_CODES,
+  ROUTING_MODE_OVERRIDE_CODES,
+  ROUTING_OUTCOME_CODES,
+  RoutingUsageMetadataSchema,
+  SWITCH_REASON_CODES,
+} from '@kilocode/usage-contracts';
+import type { RoutingUsageMetadata } from '@kilocode/usage-contracts';
 
 import {
   createPhaseTimer,
@@ -18,7 +27,8 @@ describe('shared usage completion observations', () => {
   const usage = {
     id: '3f2504e0-4f89-11d3-9a0c-0305e82c3301',
     created_at: '2026-04-29T01:16:12.945Z',
-    user_prompt_prefix: 'sensitive-prompt',
+    model: 'sensitive-served-model',
+    http_user_agent: 'sensitive-agent',
     secret: 'sensitive-secret',
   };
   const recorded = {
@@ -26,6 +36,7 @@ describe('shared usage completion observations', () => {
     createdAt: usage.created_at,
     newMicrodollarsUsed: 1234,
     wasRedelivery: false,
+    isFirstUsage: false,
   };
   let info: jest.SpiedFunction<typeof console.info>;
   let warn: jest.SpiedFunction<typeof console.warn>;
@@ -43,6 +54,347 @@ describe('shared usage completion observations', () => {
   });
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+  const autoMetadata = (
+    auto_model: string | null,
+    routing: Partial<RoutingUsageMetadata> = {}
+  ) => ({ ...RoutingUsageMetadataSchema.parse(routing), auto_model });
+
+  const freshPick = {
+    routing_outcome: ROUTING_OUTCOME_CODES.auto,
+    classification_source: CLASSIFICATION_SOURCE_CODES.fresh,
+    task_type: 1,
+    subtask_type: 1,
+    context_complexity: 1,
+    reasoning_complexity: 1,
+    risk_level: 1,
+    execution_mode: 1,
+    requires_tools: false,
+    picked_model: 'sensitive-picked-model',
+    routing_table_version: 'sensitive-version',
+    fresh_pick_model: 'sensitive-picked-model',
+    fresh_pick_mode: ROUTING_MODE_CODES.best_accuracy,
+    routing_mode_setting: ROUTING_MODE_CODES.best_accuracy,
+    routing_mode_source: 1,
+    routing_candidates: [
+      {
+        model: 'sensitive-picked-model',
+        variant: null,
+        accuracy: 0.9,
+        avgCostUsd: 0.1,
+        estimatedRequestCostUsd: null,
+      },
+    ],
+    routing_candidate_count: 1,
+    parent_session_id: 'sensitive-session',
+  } satisfies Partial<RoutingUsageMetadata>;
+
+  test.each([
+    ['kilo-auto/efficient', 'efficient', 'gateway', 'unknown'],
+    ['kilo-auto/balanced', 'efficient', 'writer_endpoint', 'region_handoff'],
+    ['kilo-auto/frontier', 'frontier', 'writer_endpoint', 'queue'],
+  ] as const)(
+    'reports expected fields on a first pick for %s',
+    async (alias, tier, entrypoint, writer_caller) => {
+      const metadata = autoMetadata(alias, freshPick);
+      expect(
+        await observeUsageRecordCompletion(
+          usage,
+          async () => recorded,
+          { entrypoint, writer_caller },
+          metadata
+        )
+      ).toBe(recorded);
+      expect(JSON.parse(info.mock.calls[0][0])).toMatchObject({
+        auto_routing_tier: tier,
+        routing_fields_expected: [
+          'routing_outcome',
+          'task_type',
+          'subtask_type',
+          'picked_model',
+          'routing_table_version',
+          'classification_source',
+          'fresh_pick_mode',
+          'routing_mode_setting',
+          'routing_mode_source',
+          'fresh_pick_model',
+          'routing_candidates',
+          'routing_candidate_count',
+          'context_complexity',
+          'reasoning_complexity',
+          'risk_level',
+          'execution_mode',
+          'requires_tools',
+        ],
+        routing_fields_missing: [],
+      });
+      expect(info.mock.calls[0][0]).not.toContain('sensitive-');
+    }
+  );
+
+  test('counts missing values on a switched cached pick without counting false as missing', async () => {
+    const metadata = autoMetadata('kilo-auto/frontier', {
+      ...freshPick,
+      classification_source: CLASSIFICATION_SOURCE_CODES.cache,
+      model_switched: true,
+      routing_mode_setting: ROUTING_MODE_CODES.cheapest,
+      risk_level: null,
+      picked_model: 'bad\0model',
+      routing_candidates: null,
+    });
+    await observeUsageRecordCompletion(usage, async () => recorded, undefined, metadata);
+    expect(JSON.parse(info.mock.calls[0][0])).toMatchObject({
+      routing_fields_missing: [
+        'picked_model',
+        'routing_candidates',
+        'risk_level',
+        'switch_reason',
+        'routing_mode_override',
+      ],
+    });
+  });
+
+  test('keeps job labels and ranking on a sticky answer while excluding classifier attributes', async () => {
+    const metadata = autoMetadata('kilo-auto/efficient', {
+      ...freshPick,
+      classification_source: CLASSIFICATION_SOURCE_CODES.sticky,
+      model_switched: false,
+      requires_tools: null,
+      risk_level: null,
+      fresh_pick_model: null,
+    });
+    await observeUsageRecordCompletion(usage, async () => recorded, undefined, metadata);
+    const event = JSON.parse(info.mock.calls[0][0]);
+    expect(event.routing_fields_expected).toEqual(
+      expect.arrayContaining(['task_type', 'routing_candidates', 'model_switched'])
+    );
+    expect(event.routing_fields_expected).not.toContain('requires_tools');
+    expect(event.routing_fields_expected).not.toContain('switch_reason');
+    expect(event.routing_fields_missing).toEqual(['fresh_pick_model']);
+  });
+
+  test('counts only fields backed by evidence on a static fallback', async () => {
+    const fallback = { routing_outcome: ROUTING_OUTCOME_CODES.fallback };
+    await observeUsageRecordCompletion(
+      usage,
+      async () => recorded,
+      undefined,
+      autoMetadata('kilo-auto/efficient', fallback)
+    );
+    await observeUsageRecordCompletion(
+      usage,
+      async () => recorded,
+      undefined,
+      autoMetadata('kilo-auto/efficient', { ...fallback, subtask_type: 1, requires_tools: false })
+    );
+    expect(JSON.parse(info.mock.calls[0][0])).toMatchObject({
+      routing_fields_expected: ['routing_outcome'],
+      routing_fields_missing: [],
+    });
+    expect(JSON.parse(info.mock.calls[1][0])).toMatchObject({
+      routing_fields_expected: [
+        'routing_outcome',
+        'task_type',
+        'subtask_type',
+        'context_complexity',
+        'reasoning_complexity',
+        'risk_level',
+        'execution_mode',
+        'requires_tools',
+      ],
+      routing_fields_missing: [
+        'task_type',
+        'context_complexity',
+        'reasoning_complexity',
+        'risk_level',
+        'execution_mode',
+      ],
+    });
+  });
+
+  test.each(['kilo-auto/efficient', 'kilo-auto/frontier'])(
+    'excludes a recorded %s answer saved as unavailable despite decision evidence',
+    async alias => {
+      for (const routing_outcome of [
+        ROUTING_OUTCOME_CODES.unavailable,
+        ROUTING_OUTCOME_CODES.fallback,
+      ]) {
+        await observeUsageRecordCompletion(
+          usage,
+          async () => recorded,
+          undefined,
+          autoMetadata(alias, { ...freshPick, routing_outcome })
+        );
+      }
+      expect(info).toHaveBeenCalledTimes(2);
+      const [unavailable, fallback] = info.mock.calls.map(([log]) => JSON.parse(log));
+      expect(unavailable).toMatchObject({ outcome: 'recorded' });
+      expect(unavailable).not.toHaveProperty('auto_routing_tier');
+      expect(unavailable).not.toHaveProperty('routing_fields_expected');
+      expect(unavailable).not.toHaveProperty('routing_fields_missing');
+      expect(fallback).toMatchObject({
+        auto_routing_tier: alias === 'kilo-auto/frontier' ? 'frontier' : 'efficient',
+        routing_fields_missing: [],
+      });
+      expect(fallback.routing_fields_expected).toEqual(
+        expect.arrayContaining(['routing_outcome', 'picked_model', 'requires_tools'])
+      );
+    }
+  );
+
+  test('uses a saved decision to expect a dispatch outcome even if that field is missing', async () => {
+    const metadata = autoMetadata('kilo-auto/frontier', { ...freshPick, routing_outcome: null });
+    await observeUsageRecordCompletion(usage, async () => recorded, undefined, metadata);
+    expect(JSON.parse(info.mock.calls[0][0])).toMatchObject({
+      routing_fields_missing: ['routing_outcome'],
+    });
+  });
+
+  test('includes a saved switch reason when the switch flag is missing', async () => {
+    const metadata = autoMetadata('kilo-auto/frontier', {
+      ...freshPick,
+      model_switched: null,
+      switch_reason: SWITCH_REASON_CODES.cost,
+    });
+    await observeUsageRecordCompletion(usage, async () => recorded, undefined, metadata);
+    const event = JSON.parse(info.mock.calls[0][0]);
+    expect(event.routing_fields_expected).toContain('switch_reason');
+    expect(event.routing_fields_missing).toEqual(['model_switched']);
+  });
+
+  test('counts a lost switch flag when the incumbent differed from the fresh winner', async () => {
+    const metadata = autoMetadata('kilo-auto/frontier', {
+      ...freshPick,
+      picked_model: 'retained-incumbent',
+      model_switched: null,
+    });
+    await observeUsageRecordCompletion(usage, async () => recorded, undefined, metadata);
+    const event = JSON.parse(info.mock.calls[0][0]);
+    expect(event.routing_fields_expected).not.toContain('switch_reason');
+    expect(event.routing_fields_missing).toEqual(['model_switched']);
+  });
+
+  test.each(['thinking', 'instant'])(
+    'expects the switch flag only when the saved %s variant differs from the fresh winner',
+    async pickedVariant => {
+      const metadata = autoMetadata('kilo-auto/frontier', {
+        ...freshPick,
+        classification_source: CLASSIFICATION_SOURCE_CODES.cache,
+        picked_variant: pickedVariant,
+        fresh_pick_variant: 'instant',
+        model_switched: null,
+      });
+      await observeUsageRecordCompletion(usage, async () => recorded, undefined, metadata);
+      const event = JSON.parse(info.mock.calls[0][0]);
+      expect(event.routing_fields_expected).not.toContain('switch_reason');
+      expect(event.routing_fields_missing).toEqual(
+        pickedVariant === 'thinking' ? ['model_switched'] : []
+      );
+    }
+  );
+
+  test.each(['picked_model', 'fresh_pick_model'] as const)(
+    'counts the missing switch flag when known variants differ and %s is missing',
+    async missingModel => {
+      const metadata = autoMetadata('kilo-auto/frontier', {
+        ...freshPick,
+        classification_source: CLASSIFICATION_SOURCE_CODES.cache,
+        [missingModel]: null,
+        picked_variant: 'thinking',
+        fresh_pick_variant: 'instant',
+        model_switched: null,
+      });
+      await observeUsageRecordCompletion(usage, async () => recorded, undefined, metadata);
+      const event = JSON.parse(info.mock.calls[0][0]);
+      expect(event.routing_fields_expected).not.toContain('switch_reason');
+      expect(event.routing_fields_missing).toEqual([missingModel, 'model_switched']);
+    }
+  );
+
+  test.each([
+    { variants: ['high'], count: 1, expected: true },
+    { variants: ['high', 'low'], count: 2, expected: true },
+    { variants: [null], count: 1, expected: false },
+    { variants: ['high', null], count: 2, expected: false },
+    { variants: ['high'], count: 2, expected: false },
+    { variants: [], count: 0, expected: false },
+  ])(
+    'infers a missing fresh variant when every candidate in a complete ranking has one: %j',
+    async ({ variants, count, expected }) => {
+      const metadata = autoMetadata('kilo-auto/frontier', {
+        ...freshPick,
+        routing_candidates: variants.map(variant => ({
+          ...freshPick.routing_candidates[0],
+          variant,
+        })),
+        routing_candidate_count: count,
+        fresh_pick_variant: null,
+      });
+      await observeUsageRecordCompletion(usage, async () => recorded, undefined, metadata);
+      const event = JSON.parse(info.mock.calls[0][0]);
+      expect(event.routing_fields_expected.includes('fresh_pick_variant')).toBe(expected);
+      expect(event.routing_fields_missing).toEqual(expected ? ['fresh_pick_variant'] : []);
+    }
+  );
+
+  test.each([
+    { fresh_pick_variant: 'high' },
+    { routing_mode_override: ROUTING_MODE_OVERRIDE_CODES.low_confidence },
+  ])('recognizes a fallback with a partial ranking snapshot: %j', async ranking => {
+    const metadata = autoMetadata('kilo-auto/efficient', {
+      routing_outcome: ROUTING_OUTCOME_CODES.fallback,
+      ...ranking,
+    });
+    await observeUsageRecordCompletion(usage, async () => recorded, undefined, metadata);
+    const event = JSON.parse(info.mock.calls[0][0]);
+    const [retainedField] = Object.keys(ranking);
+    expect(event.routing_fields_expected).toContain(retainedField);
+    expect(event.routing_fields_missing).toEqual(
+      expect.arrayContaining([
+        'picked_model',
+        'fresh_pick_model',
+        'routing_mode_setting',
+        'routing_candidates',
+      ])
+    );
+    expect(event.routing_fields_missing).not.toContain(retainedField);
+  });
+
+  test('omits routing coverage for legacy, classifier, manual, other strategies and unsuccessful writes', async () => {
+    const metadata = autoMetadata('kilo-auto/frontier', freshPick);
+    await observeUsageRecordCompletion(
+      usage,
+      async () => recorded,
+      undefined,
+      autoMetadata('kilo-auto/frontier')
+    );
+    await observeUsageRecordCompletion(
+      { ...usage, model: 'auto-routing/classifier' },
+      async () => recorded,
+      undefined,
+      metadata
+    );
+    for (const alias of [null, 'kilo-auto/free', 'kilo-auto/org', 'kilo-auto/custom/org/pool']) {
+      await observeUsageRecordCompletion(
+        usage,
+        async () => recorded,
+        undefined,
+        autoMetadata(alias, freshPick)
+      );
+    }
+    await observeUsageRecordCompletion(
+      usage,
+      async () => ({ ...recorded, wasRedelivery: true }),
+      undefined,
+      metadata
+    );
+    await observeUsageRecordCompletion(usage, async () => null, undefined, metadata);
+    expect(info).toHaveBeenCalledTimes(7);
+    expect(warn).toHaveBeenCalledTimes(1);
+    for (const [log] of [...info.mock.calls, ...warn.mock.calls]) {
+      expect(JSON.parse(log)).not.toHaveProperty('routing_fields_expected');
+    }
   });
 
   test.each([false, true])(
@@ -92,7 +444,7 @@ describe('shared usage completion observations', () => {
     { node: 'production', vercel: 'production', target: undefined, rate: 0.01 },
     { node: 'production', vercel: 'production', target: 'staging', rate: 0.01 },
     { node: 'test', vercel: 'production', target: 'staging', rate: 0.01 },
-    { node: 'production', vercel: undefined, target: 'staging', rate: 1 },
+    { node: 'production', vercel: undefined, target: 'staging', rate: 0.01 },
     { node: 'production', vercel: 'preview', target: undefined, rate: 1 },
     { node: 'production', vercel: 'development', target: undefined, rate: 1 },
     { node: 'production', vercel: undefined, target: undefined, rate: 0.01 },
@@ -166,7 +518,7 @@ describe('shared usage completion observations', () => {
     }
   );
 
-  test.each(['queue', 'queue_vercel'] as const)(
+  test.each(['queue', 'region_handoff'] as const)(
     'retains finite %s caller context without changing the write result',
     async writerCaller => {
       expect(
@@ -379,14 +731,14 @@ describe('stackFramesUnderHeader', () => {
     );
   });
 
-  // A user pasting a stack trace into their prompt is routine for a coding
-  // assistant, and `user_prompt_prefix` is interpolated into the message. Anchoring
-  // on the first frame-shaped line would start the slice inside the message and
-  // carry the remaining parameters — client IP, city — into the result.
-  test('does not leak parameters when the prompt itself contains a stack trace', () => {
-    const prompt = 'Fix this:\n    at handler (app.js:10:5)\n    at run (app.js:2:1)';
+  // A client-controlled value, such as a user agent, can contain a stack trace and
+  // is interpolated into the message. Anchoring on the first frame-shaped line would
+  // start the slice inside the message and carry the remaining parameters — client
+  // IP, city — into the result.
+  test('does not leak parameters when a parameter itself contains a stack trace', () => {
+    const userAgent = 'Fix this:\n    at handler (app.js:10:5)\n    at run (app.js:2:1)';
     const error = new Error(
-      `Failed query: WITH microdollar_usage_ins AS (...)\nparams: 3f5826e7,${prompt},134.82.68.167,Miami`
+      `Failed query: WITH microdollar_usage_ins AS (...)\nparams: 3f5826e7,${userAgent},134.82.68.167,Miami`
     );
     error.name = 'DrizzleQueryError';
 
@@ -452,7 +804,7 @@ describe('isUsageRowConflict', () => {
   test.each([
     'http_ip',
     'http_user_agent',
-    'system_prompt_prefix',
+    'system_prompt_kind',
     'ja4_digest',
     'vercel_ip_city',
     'finish_reason',

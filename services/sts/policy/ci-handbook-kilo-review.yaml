@@ -1,0 +1,14 @@
+workload: ci-handbook-kilo-review
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/handbook
+  repositoryId: '1070863450'
+  repositoryOwnerId: '201822503'
+  environment: Production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/handbook/.github/workflows/kilo-review.yml@refs/heads/main]
+  events: [workflow_dispatch]
+  directWorkflow: true
+scopes: [uts:bot-token.mint]
+secrets: []

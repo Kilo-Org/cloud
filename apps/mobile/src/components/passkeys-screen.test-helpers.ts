@@ -126,7 +126,9 @@ vi.mock('@/lib/trpc', () => ({
     },
   }),
 }));
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'test-token' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'test-token' }),
+}));
 // The screen reads the account on every render, so a test can sign it in as
 // someone else mid-flight and watch a late answer lose its owner.
 vi.mock('@/lib/hooks/use-current-user-id', () => ({

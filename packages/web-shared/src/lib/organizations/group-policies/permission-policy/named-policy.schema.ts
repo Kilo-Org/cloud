@@ -26,12 +26,14 @@ const clientConfigurationDocument = z.strictObject({
   disable_auto_approve: z.boolean().optional(),
   disable_telemetry: z.boolean().optional(),
   hide_session_dollar_values: z.boolean().optional(),
+  disable_client_byok: z.boolean().optional(),
 });
 
 export const EffectiveNamedClientConfigurationSchema = z.strictObject({
   disable_auto_approve: z.literal(true).optional(),
   disable_telemetry: z.literal(true).optional(),
   hide_session_dollar_values: z.literal(true).optional(),
+  disable_client_byok: z.literal(true).optional(),
 });
 
 export const NamedMemberPermissionPolicySchema = z
@@ -64,3 +66,23 @@ export const NamedPolicyDocumentSchema = z
   );
 
 export type NamedPolicyDocument = z.infer<typeof NamedPolicyDocumentSchema>;
+
+export const MAX_NAMED_POLICY_DRAFTS = 20;
+
+const namedPolicyDraftFields = {
+  id: z.uuid(),
+  name: z.string().min(1).max(80),
+  document: z.unknown(),
+  restrictToOrganization: z.boolean().optional(),
+};
+
+export const NamedPolicyDraftSchema = z.discriminatedUnion('type', [
+  z.strictObject({
+    ...namedPolicyDraftFields,
+    type: z.literal('create'),
+    kind: NamedPolicyKindSchema,
+  }),
+  z.strictObject({ ...namedPolicyDraftFields, type: z.literal('update') }),
+]);
+
+export type NamedPolicyDraft = z.infer<typeof NamedPolicyDraftSchema>;

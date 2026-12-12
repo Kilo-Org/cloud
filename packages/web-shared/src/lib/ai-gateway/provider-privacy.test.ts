@@ -4,6 +4,7 @@ import {
   getEffectiveProviderPrivacy,
   providerPreferencesSchema,
   providerPrivacySchema,
+  getOrganizationProviderPrivacy,
 } from './provider-privacy';
 import type { OpenRouterProviderConfig } from './providers/openrouter/types';
 
@@ -260,5 +261,28 @@ describe('providerPreferencesSchema', () => {
     { zdr: 'true' },
   ])('rejects malformed provider preferences: %j', provider => {
     expect(providerPreferencesSchema.safeParse(provider).success).toBe(false);
+  });
+});
+
+describe('getOrganizationProviderPrivacy', () => {
+  it.each(['allow', 'deny'] as const)('returns data_collection=%s', dataCollection => {
+    expect(getOrganizationProviderPrivacy({ data_collection: dataCollection })).toEqual({
+      data_collection: dataCollection,
+    });
+  });
+
+  it('leaves Enterprise model and provider restrictions to the member decision', () => {
+    expect(
+      getOrganizationProviderPrivacy({
+        provider_allow_list: ['openai', 'virtual'],
+        model_deny_list: ['anthropic/claude-3-opus'],
+        data_collection: 'deny',
+      })
+    ).toEqual({ data_collection: 'deny' });
+  });
+
+  it('returns no provider config without privacy settings', () => {
+    expect(getOrganizationProviderPrivacy(undefined)).toBeUndefined();
+    expect(getOrganizationProviderPrivacy({ provider_allow_list: ['openai'] })).toBeUndefined();
   });
 });

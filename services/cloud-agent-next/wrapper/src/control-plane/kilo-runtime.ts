@@ -323,6 +323,7 @@ export type KiloRuntimeOptions = {
   pidfileDirectory: string;
   log?: (message: string) => void;
   onNativeDiagnostic?: ControlDiagnosticReporter;
+  onTerminalDiagnostic?: ControlDiagnosticReporter;
   onEvent?: (event: KiloFeedEvent) => void;
   onHarnessActivity?: (event: HarnessActivityEvent) => void;
   onActivityChange?: () => void;
@@ -1044,6 +1045,7 @@ export function createKiloRuntime(options: KiloRuntimeOptions): KiloRuntime {
       directory: options.directory,
       readSnapshot: options.readSnapshot,
       log,
+      onTerminalDiagnostic: options.onTerminalDiagnostic,
     });
     const processId = nativeRuntimeId;
     activity = createRuntimeActivity({

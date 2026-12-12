@@ -302,6 +302,29 @@ describe('GET /admin/orphan-volume-scan', () => {
     expect(body.scanError).toContain('403');
     expect(body.volumes).toEqual([]);
   });
+
+  it('settles a malformed legacy sandboxId as doStatusError instead of throwing', async () => {
+    const { env } = makeEnv();
+    vi.mocked(fly.listVolumes).mockResolvedValue([flyVolume()]);
+
+    const params = new URLSearchParams({
+      userId: USER_ID,
+      instanceId: INSTANCE_ID,
+      sandboxId: 'legacy-not-base64!',
+    });
+    const response = await platform.request(`/admin/orphan-volume-scan?${params}`, {}, env);
+
+    // Deriving the DO key throws on the undecodable legacy sandbox ID. That
+    // must reject the DO arm of Promise.allSettled (reportable doStatusError),
+    // not abort the request and leave listVolumes floating.
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      doStatus: string | null;
+      doStatusError: string | null;
+    };
+    expect(body.doStatus).toBeNull();
+    expect(body.doStatusError).toBeTruthy();
+  });
 });
 
 describe('POST /admin/orphan-volume-destroy', () => {

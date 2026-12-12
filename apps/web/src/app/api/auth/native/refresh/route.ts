@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import { rotateRefreshToken } from '@/lib/auth/device-sessions';
+import { withCredentialIssuanceReceipt } from '@/lib/auth/credential-issuance-receipts';
+import { legacyCredentialIssuanceRefusal } from '@/lib/auth/legacy-credential-issuance';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 
 const requestSchema = z.object({
@@ -19,6 +21,9 @@ const requestSchema = z.object({
  *   400                                      — invalid request body
  */
 export const POST = withRestTiming('/api/auth/native/refresh', async (request: Request) => {
+  const refusal = legacyCredentialIssuanceRefusal();
+  if (refusal) return refusal;
+
   const body = await request.json().catch(() => undefined);
   const validation = requestSchema.safeParse(body);
 
@@ -34,12 +39,16 @@ export const POST = withRestTiming('/api/auth/native/refresh', async (request: R
     return NextResponse.json({ error: result.error }, { status: 401 });
   }
 
-  return NextResponse.json(
-    {
-      token: result.token,
-      refreshToken: result.refreshToken,
-      expiresIn: result.expiresIn,
-    },
-    { status: 200 }
+  // The rotation committed and signed the new pair before this response exists.
+  return withCredentialIssuanceReceipt(
+    NextResponse.json(
+      {
+        token: result.token,
+        refreshToken: result.refreshToken,
+        expiresIn: result.expiresIn,
+      },
+      { status: 200 }
+    ),
+    { route: 'native_refresh', returnedRefresh: true }
   );
 });

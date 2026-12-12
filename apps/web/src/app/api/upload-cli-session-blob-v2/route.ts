@@ -2,6 +2,7 @@ import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { eq, and } from 'drizzle-orm';
 import { cliSessions } from '@kilocode/db/schema';
@@ -22,7 +23,10 @@ const BodySchema = z.object({
 });
 
 export async function POST(request: NextRequest) {
-  const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
+  const { user, authFailedResponse } = await getUserFromAuth({
+    adminOnly: false,
+    uts: { scope: KILO_API_UTS_SCOPES.sessionsWrite },
+  });
   if (authFailedResponse) return authFailedResponse;
 
   let body: unknown;

@@ -1,4 +1,5 @@
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { eq, and, sql, desc } from 'drizzle-orm';
@@ -100,6 +101,18 @@ function matchesTarget(
 }
 
 export class AttributionTrackerDO extends DurableObject<Env> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    // Pure reads: they only select rows and write no state, so a replay returns the same answer.
+    // Every mutator stays unmarked: a replayed insert or delete would duplicate or destroy rows.
+    retryable(
+      this.prototype.getLinesAddedByHash,
+      this.prototype.getAttributionEvents,
+      this.prototype.getDebugData
+    );
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   private db: DrizzleSqliteDODatabase;
 
   constructor(ctx: DurableObjectState, env: Env) {

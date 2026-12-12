@@ -2,16 +2,19 @@
  * Hook for polling active CLI sessions from the session-ingest worker.
  */
 
-import { useEffect, useMemo } from 'react';
-import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect, useMemo, useRef } from 'react';
+import { skipToken, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import {
   cliConnectionDataSchema,
   heartbeatDataSchema,
+  sessionEventPayloadSchema,
   sessionsListDataSchema,
   type ActiveSessionWithConnectionData,
+  type SessionEventPayload,
 } from '@kilocode/cloud-agent-sdk/schemas';
 import { useUserWebConnection } from '../CloudAgentProvider';
+import { activeSessionsListOptions } from '../active-sessions-query';
 
 /**
  * A live row as the sidebar needs it: the connection wire shape plus the
@@ -20,12 +23,15 @@ import { useUserWebConnection } from '../CloudAgentProvider';
  * the live-row filters read `createdOnPlatform` and `organizationId`.
  */
 export type ActiveSession = ActiveSessionWithConnectionData & {
+  worktreeId?: string;
   createdOnPlatform?: string;
   organizationId?: string | null;
   createdAt?: string;
   updatedAt?: string;
   lastActivityAt?: string;
   statusUpdatedAt?: string;
+  scopedRosterWorktreeId?: string | null;
+  scopedRosterFence?: string;
 };
 
 type CliConnectionPayload = {
@@ -75,6 +81,7 @@ function getCliConnectionPayload(value: unknown): CliConnectionPayload | null {
  * `cli_sessions_v2` and a connection payload never carries.
  */
 const ENRICHED_FIELDS = [
+  'worktreeId',
   'createdOnPlatform',
   'createdAt',
   'updatedAt',
@@ -178,80 +185,248 @@ export function removeActiveSessionsForConnection(
   return currentSessions.filter(session => session.connectionId !== connectionId);
 }
 
+/** Push bursts coalesce into at most one roster read per window. */
+const ROSTER_PUSH_INVALIDATE_WINDOW_MS = 250;
+
+type RosterEventPayload = Extract<
+  SessionEventPayload,
+  {
+    type: 'session.created' | 'session.updated' | 'session.status.updated' | 'session.deleted';
+  }
+>;
+
+/**
+ * True when a pushed session event belongs to this roster's tenant, or touches
+ * a row the roster currently shows. Only then is its exact query invalidated.
+ */
+function pushMatchesRoster(
+  payload: RosterEventPayload,
+  scopeOrganizationId: string | null,
+  shownSessions: readonly ActiveSession[]
+): boolean {
+  const touchesShown = (sessionId: string) =>
+    shownSessions.some(session => session.id === sessionId);
+  if (payload.type === 'session.deleted') {
+    return (
+      payload.data.organizationId === scopeOrganizationId || touchesShown(payload.data.sessionId)
+    );
+  }
+  if (payload.type === 'session.status.updated') {
+    if ('session' in payload.data) {
+      const row = payload.data.session;
+      return row.organizationId === scopeOrganizationId || touchesShown(row.sessionId);
+    }
+    // The lightweight status frame carries no scope; it matches only a row the
+    // roster shows.
+    return touchesShown(payload.data.sessionId);
+  }
+  const row = payload.data.session;
+  return row.organizationId === scopeOrganizationId || touchesShown(row.sessionId);
+}
+
 type ActiveSessionsQueryData = {
   sessions: ActiveSession[];
 };
 
-export function useActiveSessions(): {
+export function useActiveSessions({
+  organizationId,
+  tenant,
+  scoped,
+  paused,
+}: {
+  organizationId?: string;
+  tenant?: string | null;
+  scoped: boolean;
+  paused: boolean;
+}): {
   activeSessions: ActiveSession[];
   isLoading: boolean;
+  rosterError?: 'retryable' | 'refused';
+  retryRoster: () => void;
 } {
   const trpc = useTRPC();
   const queryClient = useQueryClient();
   const sharedConnection = useUserWebConnection();
-  const activeSessionsQueryOptions = trpc.activeSessions.list.queryOptions();
-  const activeSessionsQueryKey = useMemo(() => trpc.activeSessions.list.queryKey(), [trpc]);
-  const { data, isLoading, refetch } = useQuery({
-    ...activeSessionsQueryOptions,
-    refetchInterval: 10_000,
+  const queryOptions = useMemo(
+    () => activeSessionsListOptions(trpc, { organizationId, tenant }),
+    [organizationId, tenant, trpc]
+  );
+  const suspended = paused || queryOptions.queryFn === skipToken;
+  // The roster reads a tenant-keyed cache entry; a push must invalidate that
+  // exact key, or the read lands in a cache nobody reads.
+  const activeSessionsQueryKey = queryOptions.queryKey;
+  const { data, error, isLoading, refetch } = useQuery({
+    ...queryOptions,
+    enabled: !suspended,
+    retry: scoped
+      ? (count, error) => count < 2 && error.data?.code === 'SERVICE_UNAVAILABLE'
+      : undefined,
+    // The UTS-scoped roster keeps the base poll: a tenant CLI claim or release
+    // reaches Postgres without a signal on the user socket.
+    refetchInterval: scoped
+      ? query =>
+          query.state.error && query.state.error.data?.code !== 'SERVICE_UNAVAILABLE'
+            ? false
+            : 10_000
+      : undefined,
     staleTime: 5_000,
   });
+  const rosterError =
+    scoped && !suspended && error
+      ? error.data?.code === 'SERVICE_UNAVAILABLE'
+        ? 'retryable'
+        : 'refused'
+      : undefined;
   const activeSessions = useMemo(
-    () => (data?.sessions ?? []).filter(isRootSession),
-    [data?.sessions]
+    () => (suspended || rosterError ? [] : (data?.sessions ?? []).filter(isRootSession)),
+    [data?.sessions, suspended, rosterError]
+  );
+
+  // The refetch identity and the query key can change on a re-render; a push's
+  // timer must survive that, or a busy turn never settles into one read.
+  const refetchRef = useRef(refetch);
+  refetchRef.current = refetch;
+  const queryKeyRef = useRef(activeSessionsQueryKey);
+  queryKeyRef.current = activeSessionsQueryKey;
+  const invalidationTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  useEffect(
+    () => () => {
+      for (const timer of invalidationTimers.current.values()) clearTimeout(timer);
+      invalidationTimers.current.clear();
+    },
+    []
   );
 
   useEffect(() => {
-    if (!sharedConnection) return;
+    // The UTS-scoped roster keeps the base poll and subscribes to nothing: a
+    // tenant CLI claim or release has no signal on this socket.
+    if (!sharedConnection || scoped || suspended) return;
+    const scopeOrganizationId = tenant ?? organizationId ?? null;
+    const tenantRestricted = scopeOrganizationId !== null;
+    const invalidateRoster = () => {
+      // One read per key per short window: a busy turn's session events do not
+      // become a read storm. Capture the key now: the scope can change before
+      // the window elapses, and the event belongs to the key it arrived under.
+      const key = queryKeyRef.current;
+      const keyHash = JSON.stringify(key);
+      if (invalidationTimers.current.has(keyHash)) return;
+      invalidationTimers.current.set(
+        keyHash,
+        setTimeout(() => {
+          invalidationTimers.current.delete(keyHash);
+          // Cancel first: a pending read without data is only awaited by
+          // invalidateQueries, not replaced. The invalidation then reads the
+          // pushed state, so the read after it wins.
+          void queryClient
+            .cancelQueries({ queryKey: key, exact: true })
+            .then(() => queryClient.invalidateQueries({ queryKey: key, exact: true }));
+        }, ROSTER_PUSH_INVALIDATE_WINDOW_MS)
+      );
+    };
+
+    // Both tenants read their own roster; only the unscoped personal roster may
+    // adopt account-wide relay rows.
     let pendingLiveUpdate = Promise.resolve();
     const updateCachedSessions = (
       update: (sessions: ActiveSession[]) => ActiveSession[],
       refetchAfterUpdate = false
     ) => {
+      // Capture the key when the event arrives, not when the queued write runs.
+      const key = queryKeyRef.current;
       pendingLiveUpdate = pendingLiveUpdate.then(async () => {
-        await queryClient.cancelQueries({ queryKey: activeSessionsQueryKey });
-        queryClient.setQueryData<ActiveSessionsQueryData>(activeSessionsQueryKey, current => ({
+        await queryClient.cancelQueries({ queryKey: key });
+        queryClient.setQueryData<ActiveSessionsQueryData>(key, current => ({
           sessions: update((current?.sessions ?? []).filter(isRootSession)),
         }));
-        if (refetchAfterUpdate) void refetch();
+        if (refetchAfterUpdate) void refetchRef.current();
       });
     };
     const refreshActiveSessions = () => {
+      const key = queryKeyRef.current;
       pendingLiveUpdate = pendingLiveUpdate.then(async () => {
-        await queryClient.cancelQueries({ queryKey: activeSessionsQueryKey });
-        void refetch();
+        await queryClient.cancelQueries({ queryKey: key });
+        void refetchRef.current();
       });
     };
-    return sharedConnection.onSystemEvent(event => {
-      if (event.event === 'sessions.list') {
-        const sessions = getRootSessionsFromListPayload(event.data);
-        if (sessions) {
-          updateCachedSessions(current => applyActiveSessionsList(current, sessions));
+
+    const unsubscribe = sharedConnection.onSystemEvent(event => {
+      if (
+        event.event === 'sessions.list' ||
+        event.event === 'sessions.heartbeat' ||
+        event.event === 'cli.connected' ||
+        event.event === 'cli.disconnected'
+      ) {
+        // Relay events are account-wide. A tenant-restricted roster cannot
+        // attribute them and reconciles its exact read, as the base hook did;
+        // the unscoped personal roster keeps the base cache handling.
+        if (tenantRestricted) {
+          void refetchRef.current({ cancelRefetch: false });
+          return;
         }
-      }
-      if (event.event === 'sessions.heartbeat') {
-        const payload = getRootSessionsFromHeartbeatPayload(event.data);
-        if (payload) {
-          updateCachedSessions(sessions => applyActiveSessionsHeartbeat(sessions, payload));
+        if (event.event === 'sessions.list') {
+          const sessions = getRootSessionsFromListPayload(event.data);
+          if (sessions) {
+            updateCachedSessions(current => applyActiveSessionsList(current, sessions));
+          }
         }
-      }
-      if (event.event === 'cli.disconnected') {
-        const payload = getCliConnectionPayload(event.data);
-        if (payload) {
-          updateCachedSessions(
-            sessions => removeActiveSessionsForConnection(sessions, payload.connectionId),
-            true
-          );
+        if (event.event === 'sessions.heartbeat') {
+          const payload = getRootSessionsFromHeartbeatPayload(event.data);
+          if (payload) {
+            updateCachedSessions(sessions => applyActiveSessionsHeartbeat(sessions, payload));
+          }
         }
+        if (event.event === 'cli.disconnected') {
+          const payload = getCliConnectionPayload(event.data);
+          if (payload) {
+            updateCachedSessions(
+              sessions => removeActiveSessionsForConnection(sessions, payload.connectionId),
+              true
+            );
+          }
+        }
+        if (event.event === 'cli.connected') refreshActiveSessions();
+        return;
       }
-      if (event.event === 'cli.connected') {
-        refreshActiveSessions();
-      }
+
+      const parsed = sessionEventPayloadSchema.safeParse({ type: event.event, data: event.data });
+      if (!parsed.success) return;
+      const payload = parsed.data;
+      if (
+        payload.type !== 'session.created' &&
+        payload.type !== 'session.updated' &&
+        payload.type !== 'session.status.updated' &&
+        payload.type !== 'session.deleted'
+      )
+        return;
+      const shownSessions = (
+        queryClient.getQueryData<ActiveSessionsQueryData>(activeSessionsQueryKey)?.sessions ?? []
+      ).filter(isRootSession);
+      if (pushMatchesRoster(payload, scopeOrganizationId, shownSessions)) invalidateRoster();
     });
-  }, [activeSessionsQueryKey, queryClient, refetch, sharedConnection]);
+
+    const offConnection = sharedConnection.onConnectionChange(connected => {
+      if (!connected) return;
+      // A dropped socket can miss a cli.disconnected, and the attach snapshot
+      // is the authoritative aggregate: converge with one exact read so a dead
+      // busy row cannot survive until focus or a later matching push.
+      const key = queryKeyRef.current;
+      void queryClient
+        .cancelQueries({ queryKey: key, exact: true })
+        .then(() => queryClient.invalidateQueries({ queryKey: key, exact: true }));
+    });
+
+    return () => {
+      unsubscribe();
+      offConnection();
+    };
+  }, [organizationId, queryClient, scoped, sharedConnection, suspended, tenant]);
 
   return {
     activeSessions,
     isLoading,
+    rosterError,
+    retryRoster: () => {
+      if (!suspended) void refetch();
+    },
   };
 }

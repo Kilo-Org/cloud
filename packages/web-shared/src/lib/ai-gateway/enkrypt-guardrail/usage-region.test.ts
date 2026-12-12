@@ -8,9 +8,7 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
-  INTERNAL_API_SECRET: 'test-internal-secret',
   USAGE_INGEST_URL: undefined,
-  USAGE_INGEST_PUBLISH_SECRET: undefined,
 }));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   ...jest.requireActual<object>('@kilocode/web-shared/lib/constants'),
@@ -51,6 +49,7 @@ const withOverriddenAppUrl = async (
   }
 };
 
+import { version } from 'uuid';
 import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
 import { isUSRegion } from '@kilocode/web-shared/lib/drizzle';
@@ -68,6 +67,10 @@ const nativeFetch = globalThis.fetch;
 const mockFetch = jest.fn() as jest.MockedFunction<typeof fetch>;
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    INTERNAL_API_SECRET: 'test-internal-secret',
+  });
   mockFetch.mockReset();
   globalThis.fetch = mockFetch;
 });
@@ -116,6 +119,7 @@ describe('recordEnkryptUsage region routing', () => {
       id: expect.any(String),
       occurredAt: expect.any(String),
     });
+    expect(version(body.id)).toBe(7);
     expect(await enkryptLedgerRows(usageRecord.organizationId)).toEqual([]);
     expect(await organizationMicrodollarsUsed(usageRecord.organizationId)).toBe(0);
   });

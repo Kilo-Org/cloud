@@ -22,6 +22,10 @@ const currentUser = vi.hoisted(() => ({
 vi.mock('react-native', () => ({
   View: 'View',
 }));
+vi.mock('expo-crypto', () => {
+  let n = 0;
+  return { randomUUID: () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, '0')}` };
+});
 vi.mock('expo-router', () => ({
   useRouter: () => ({ push }),
 }));
@@ -216,11 +220,12 @@ describe('AccountSettingsScreen', () => {
 
   it('asks before revoking every web session', async () => {
     const renderer = await mountAccount();
-
-    act(() => {
+    const pressBrowserSignOut = () => {
       (findConfigureRow(renderer, 'Sign out of all web sessions').props.onPress as () => void)();
+    };
+    act(() => {
+      pressBrowserSignOut();
     });
-
     expect(confirm).toHaveBeenCalledWith(
       expect.objectContaining({
         title: 'Sign out of all web sessions?',
@@ -229,15 +234,21 @@ describe('AccountSettingsScreen', () => {
       })
     );
     expect(signOutWeb).not.toHaveBeenCalled();
-
-    const asked = confirm.mock.calls.at(-1)?.[0] as { onConfirm: () => void } | undefined;
-    if (!asked) {
-      throw new Error('missing confirmation dialog');
-    }
+    const first = confirm.mock.calls.at(-1)?.[0] as { onConfirm: () => void };
     act(() => {
-      asked.onConfirm();
+      first.onConfirm();
     });
-    expect(signOutWeb).toHaveBeenCalledTimes(1);
+    expect(signOutWeb).toHaveBeenCalledWith({ attemptId: '00000000-0000-4000-8000-000000000001' });
+    act(() => {
+      pressBrowserSignOut();
+    });
+    const second = confirm.mock.calls.at(-1)?.[0] as { onConfirm: () => void };
+    act(() => {
+      second.onConfirm();
+    });
+    expect(signOutWeb).toHaveBeenLastCalledWith({
+      attemptId: '00000000-0000-4000-8000-000000000002',
+    });
   });
 
   it('reserves the rows with skeletons while the account read is pending', async () => {

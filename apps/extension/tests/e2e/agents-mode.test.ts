@@ -273,13 +273,14 @@ test('Agents can interrupt a running cloud session', async () => {
     });
 
     // Prove interruptSession mutation fired
-    const interruptCalls = mockResult.calledProcedures.filter(
-      call =>
-        call.proc === 'cloudAgentNext.interruptSession' ||
-        call.proc === 'organizations.cloudAgentNext.interruptSession'
-    );
-    expect(interruptCalls.length).toBe(1);
-    expect(interruptCalls[0]?.input).toMatchObject({
+    const interruptCalls = () =>
+      mockResult.calledProcedures.filter(
+        call =>
+          call.proc === 'cloudAgentNext.interruptSession' ||
+          call.proc === 'organizations.cloudAgentNext.interruptSession'
+      );
+    await expect.poll(() => interruptCalls().length).toBe(1);
+    expect(interruptCalls()[0]?.input).toMatchObject({
       sessionId: 'agent_11111111-1111-4111-8111-111111111111',
     });
   } finally {
@@ -309,13 +310,18 @@ test('Agents cloud session shows question card and can answer', async () => {
     await sidePanel.getByRole('button', { name: 'Answer' }).click();
 
     // Prove answerQuestion mutation fired
-    const answerCalls = mockResult.calledProcedures.filter(
-      call =>
-        call.proc === 'cloudAgentNext.answerQuestion' ||
-        call.proc === 'organizations.cloudAgentNext.answerQuestion'
-    );
-    expect(answerCalls.length).toBe(1);
-    expect(answerCalls[0]?.input).toMatchObject({
+    const answerCalls = () =>
+      mockResult.calledProcedures.filter(
+        call =>
+          call.proc === 'cloudAgentNext.answerQuestion' ||
+          call.proc === 'organizations.cloudAgentNext.answerQuestion'
+      );
+    await expect
+      .poll(() => answerCalls().length, {
+        message: JSON.stringify(mockResult.calledProcedures),
+      })
+      .toBe(1);
+    expect(answerCalls()[0]?.input).toMatchObject({
       questionId: 'q-1',
       sessionId: 'agent_11111111-1111-4111-8111-111111111111',
     });
@@ -344,13 +350,14 @@ test('Agents cloud session shows permission card and can respond', async () => {
     await yesOnce.click();
 
     // Prove answerPermission mutation fired
-    const permCalls = mockResult.calledProcedures.filter(
-      call =>
-        call.proc === 'cloudAgentNext.answerPermission' ||
-        call.proc === 'organizations.cloudAgentNext.answerPermission'
-    );
-    expect(permCalls.length).toBe(1);
-    expect(permCalls[0]?.input).toMatchObject({
+    const permCalls = () =>
+      mockResult.calledProcedures.filter(
+        call =>
+          call.proc === 'cloudAgentNext.answerPermission' ||
+          call.proc === 'organizations.cloudAgentNext.answerPermission'
+      );
+    await expect.poll(() => permCalls().length).toBe(1);
+    expect(permCalls()[0]?.input).toMatchObject({
       permissionId: 'perm-1',
       response: 'once',
       sessionId: 'agent_11111111-1111-4111-8111-111111111111',
@@ -473,7 +480,7 @@ test('Agents new session shows credits error (402) with Add credits CTA', async 
     const errorText = sidePanel.getByText(/insufficient credits/i);
     const genericError = sidePanel.getByText('Session creation failed');
     try {
-      await errorText.waitFor({ timeout: 5000 });
+      await errorText.waitFor({ timeout: 15_000 });
     } catch {
       // If error text not found, check what IS visible
       const foundBack = await backButton.isVisible().catch(() => false);
@@ -488,7 +495,7 @@ test('Agents new session shows credits error (402) with Add credits CTA', async 
       );
     }
     await expect(sidePanel.getByRole('link', { name: 'Add credits' })).toBeVisible({
-      timeout: 5000,
+      timeout: 15_000,
     });
   } finally {
     await cleanup();

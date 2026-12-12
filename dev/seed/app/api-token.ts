@@ -1,92 +1,49 @@
 import { kilocode_users } from '@kilocode/db/schema';
-import { signKiloToken } from '@kilocode/worker-utils';
 import { eq, or } from 'drizzle-orm';
 
 import { assertLocalSeedDatabase, getSeedDb } from '../lib/db';
 import { normalizeSeedEmail } from '../lib/email';
-import { seedTokenSigningParams } from '../lib/token-signing';
+import {
+  LOCAL_UTS_SCOPES,
+  isLocalUtsScope,
+  localUtsAccessToken,
+  type LocalUtsScope,
+} from '../lib/local-user-token';
 import { isValidEmail } from '../lib/users';
 import type { SeedResult } from '../index';
 
-export const usage = '<email> [options]';
+export const usage = '<email> [--scope=<scope>]';
 
-// Five years, matching generateApiToken()'s default in
-// packages/web-shared/src/lib/tokens.ts (TOKEN_EXPIRY.default / FIVE_YEARS_IN_SECONDS).
-// The resource-delegation policy (createControlTokenForRequest →
-// isKiloCredentialExchangeEligible, LEGACY_API_TOKEN_LIFETIMES_SECONDS in
-// @kilocode/worker-utils) only accepts legacy five-year API tokens for
-// credential exchange, so any other lifetime is rejected by control-token
-// routes such as cloudAgentNext.prepareSession with 403 "Unsupported legacy
-// credential context" — the 2026-09-12 failure of the delegation-protected
-// prepareSession probe.
-export const DEFAULT_EXPIRES_DAYS = 1825;
-const SECONDS_PER_DAY = 24 * 60 * 60;
-
-/**
- * The exact signing shape `generateApiToken()` mints in production, as the
- * local dev stack's policy expects it:
- *
- * - `expiresInSeconds` must be one of LEGACY_API_TOKEN_LIFETIMES_SECONDS, or
- *   control-token routes (cloudAgentNext.prepareSession and every other
- *   createControlTokenForRequest caller) reject the token with 403
- *   "Unsupported legacy credential context".
- * - `env` comes from `seedTokenSigningParams`, the helper every dev seed topic
- *   signs with, so a seed token names the local dev stack.
- */
-export function apiTokenSigningParams(expiresDays: number): {
-  expiresInSeconds: number;
-  env: string;
-} {
-  return seedTokenSigningParams(expiresDays * SECONDS_PER_DAY);
-}
+/** The scope a local client most often needs from this command. */
+export const DEFAULT_UTS_SCOPE: LocalUtsScope = 'session-ingest:sessions.write';
 
 function printUsage(): void {
   console.log(`Usage: pnpm dev:seed app:api-token ${usage}`);
   console.log('');
-  console.log('Mints a Kilo user API bearer token (HS256, version 3) for a local');
-  console.log('development user, signed with this worktree NEXTAUTH_SECRET. Use it to');
-  console.log('authenticate a local kilo CLI or API client as that user.');
+  console.log('Mints one local UTS access token for a synthetic local user. The token is');
+  console.log("issued by the worktree's local UTS stack for exactly one scope and its own");
+  console.log('service audience; it is not a legacy Kilo API token.');
   console.log('');
-  console.log('The token carries the shape generateApiToken() mints in production: a');
-  console.log('five-year legacy user API token with env="development" — the shape the');
-  console.log('resource-delegation policy accepts for control-token minting on the');
-  console.log('local dev stack. Override the lifetime with --expires-days only when the');
-  console.log('consumer never mints resource control tokens.');
+  console.log('The helper enrolls the synthetic account in the local identity store and');
+  console.log('runs the real authorization-code flow. Use the token only against this');
+  console.log('worktree local stack, and treat it as a secret.');
   console.log('');
-  console.log('Matches either google_user_email exactly or normalized_email.');
+  console.log('Matches either google_user_email exactly or normalized_email. The account');
+  console.log('must be synthetic (example.com / example.test).');
   console.log('');
   console.log('Options:');
-  console.log(
-    `  --expires-days=<number>   Token lifetime in days (default: ${DEFAULT_EXPIRES_DAYS})`
-  );
-  console.log(
-    '  --admin                   Include isAdmin=true in the token payload (control-token exchange rejects it)'
-  );
+  console.log(`  --scope=<scope>           One of: ${LOCAL_UTS_SCOPES.join(', ')}`);
+  console.log(`                            (default: ${DEFAULT_UTS_SCOPE})`);
   console.log('');
   console.log('Examples:');
   console.log('  pnpm dev:seed app:api-token ada@example.com');
   console.log('  pnpm -s dev:seed app:api-token ada@example.com --json | jq -r .token');
-  console.log('  pnpm dev:seed app:api-token ada@example.com --expires-days=30 --admin');
+  console.log('  pnpm dev:seed app:api-token ada@example.com --scope=session-ingest:sessions.read');
 }
 
-function parsePositiveInteger(value: string, flagName: string): number {
-  if (!/^\d+$/.test(value)) {
-    throw new Error(`${flagName} must be a positive integer`);
-  }
-  const parsed = Number(value);
-  if (!Number.isSafeInteger(parsed) || parsed <= 0) {
-    throw new Error(`${flagName} must be a positive safe integer`);
-  }
-  return parsed;
-}
+export type ApiTokenOptions = { email: string; scope: LocalUtsScope };
 
-type ApiTokenOptions = {
-  email: string;
-  expiresDays: number;
-  isAdmin: boolean;
-};
-
-function parseArgs(args: string[]): ApiTokenOptions {
+export function parseApiTokenArgs(args: string[]): ApiTokenOptions {
   const email = args[0]?.trim();
   if (!email || email === '--help' || email === '-h') {
     printUsage();
@@ -96,29 +53,24 @@ function parseArgs(args: string[]): ApiTokenOptions {
     throw new Error(`email is not a valid address: ${email}`);
   }
 
-  let expiresDays = DEFAULT_EXPIRES_DAYS;
-  let isAdmin = false;
-
+  let scope = DEFAULT_UTS_SCOPE;
   for (const arg of args.slice(1)) {
     if (arg === '--help' || arg === '-h') {
       printUsage();
       throw new Error('help requested');
     }
-    if (arg === '--admin') {
-      isAdmin = true;
-      continue;
-    }
-    if (arg.startsWith('--expires-days=')) {
-      expiresDays = parsePositiveInteger(
-        arg.slice('--expires-days='.length).trim(),
-        '--expires-days'
-      );
+    if (arg.startsWith('--scope=')) {
+      const value = arg.slice('--scope='.length).trim();
+      if (!isLocalUtsScope(value)) {
+        throw new Error(`--scope must be one of ${LOCAL_UTS_SCOPES.join(', ')}`);
+      }
+      scope = value;
       continue;
     }
     throw new Error(`Unknown argument: ${arg}`);
   }
 
-  return { email, expiresDays, isAdmin };
+  return { email, scope };
 }
 
 export async function run(...args: string[]): Promise<SeedResult | void> {
@@ -127,14 +79,7 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     return;
   }
 
-  const options = parseArgs(args);
-
-  const secret = process.env.NEXTAUTH_SECRET;
-  if (!secret) {
-    throw new Error(
-      'NEXTAUTH_SECRET is not set for this worktree. Ensure local env is prepared (pnpm dev:worktree:prepare).'
-    );
-  }
+  const options = parseApiTokenArgs(args);
 
   assertLocalSeedDatabase('app:api-token');
   const normalizedEmail = normalizeSeedEmail(options.email);
@@ -143,8 +88,6 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
     .select({
       userId: kilocode_users.id,
       email: kilocode_users.google_user_email,
-      apiTokenPepper: kilocode_users.api_token_pepper,
-      isAdmin: kilocode_users.is_admin,
     })
     .from(kilocode_users)
     .where(
@@ -168,25 +111,25 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   }
 
   const [user] = resolvedMatches;
+  if (!user) {
+    throw new Error(`No user found for email ${options.email}.`);
+  }
 
-  const { token, expiresAt } = await signKiloToken({
-    userId: user.userId,
-    pepper: user.apiTokenPepper,
-    secret,
-    ...apiTokenSigningParams(options.expiresDays),
-    extra: options.isAdmin ? { isAdmin: true } : undefined,
+  const accessToken = await localUtsAccessToken({
+    account: { userId: user.userId, email: user.email },
+    scope: options.scope,
   });
 
   console.log('');
-  console.log('This token authenticates a local client as the resolved user. Treat it as a');
-  console.log('secret and use it only against this worktree local stack.');
+  console.log('This token authenticates a local client as the resolved user for one');
+  console.log('scope. Treat it as a secret and use it only against this worktree.');
 
   return {
     userId: user.userId,
     email: user.email,
-    isAdmin: options.isAdmin,
-    expiresAt,
-    expiresDays: options.expiresDays,
-    token,
+    audience: accessToken.audience,
+    scope: accessToken.scope,
+    expiresAt: accessToken.expiresAt,
+    token: accessToken.token,
   };
 }

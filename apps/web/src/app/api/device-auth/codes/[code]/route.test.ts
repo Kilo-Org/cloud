@@ -137,6 +137,7 @@ describe('DELETE /api/device-auth/codes/[code] (deny with viewer token)', () => 
     jest.clearAllMocks();
     mockGetUserFromAuth.mockResolvedValue({ user: fakeUser, authFailedResponse: null });
     mockCheckRateLimit.mockResolvedValue({ rateLimited: false } as never);
+    mockDeny.mockResolvedValue({ requestId: 'device-auth-request-1' });
   });
 
   function createRequest(code: string, headers?: Record<string, string>) {
@@ -147,7 +148,7 @@ describe('DELETE /api/device-auth/codes/[code] (deny with viewer token)', () => 
   }
 
   test('returns 200 on successful deny', async () => {
-    mockVerifyToken.mockReturnValue({ code: 'ABCD-EFGH', userId: 'user-1' });
+    mockVerifyToken.mockResolvedValue({ code: 'ABCD-EFGH', userId: 'user-1' });
 
     const response = await DELETE(
       createRequest('ABCD-EFGH', { 'x-device-auth-viewer-token': 'valid-token' }),
@@ -159,7 +160,7 @@ describe('DELETE /api/device-auth/codes/[code] (deny with viewer token)', () => 
   });
 
   test('returns 403 when the viewer token cannot be verified', async () => {
-    mockVerifyToken.mockReturnValue(null);
+    mockVerifyToken.mockResolvedValue(null);
 
     const response = await DELETE(
       createRequest('ABCD-EFGH', { 'x-device-auth-viewer-token': 'expired-token' }),
@@ -171,7 +172,7 @@ describe('DELETE /api/device-auth/codes/[code] (deny with viewer token)', () => 
   });
 
   test('returns 403 when viewer token code does not match route code', async () => {
-    mockVerifyToken.mockReturnValue({ code: 'DIFFERENT', userId: 'user-1' });
+    mockVerifyToken.mockResolvedValue({ code: 'DIFFERENT', userId: 'user-1' });
 
     const response = await DELETE(
       createRequest('ABCD-EFGH', { 'x-device-auth-viewer-token': 'valid-token' }),
@@ -182,7 +183,7 @@ describe('DELETE /api/device-auth/codes/[code] (deny with viewer token)', () => 
   });
 
   test('returns 403 when viewer token userId does not match authenticated user', async () => {
-    mockVerifyToken.mockReturnValue({ code: 'ABCD-EFGH', userId: 'different-user' });
+    mockVerifyToken.mockResolvedValue({ code: 'ABCD-EFGH', userId: 'different-user' });
 
     const response = await DELETE(
       createRequest('ABCD-EFGH', { 'x-device-auth-viewer-token': 'valid-token' }),
@@ -206,7 +207,7 @@ describe('DELETE /api/device-auth/codes/[code] (deny with viewer token)', () => 
   });
 
   test('returns 429 when rate limited', async () => {
-    mockVerifyToken.mockReturnValue({ code: 'ABCD-EFGH', userId: 'user-1' });
+    mockVerifyToken.mockResolvedValue({ code: 'ABCD-EFGH', userId: 'user-1' });
     mockCheckRateLimit.mockResolvedValue({ rateLimited: true } as never);
 
     const response = await DELETE(
@@ -223,7 +224,7 @@ describe('DELETE /api/device-auth/codes/[code] (deny with viewer token)', () => 
   });
 
   test('returns 409 on second deny (controlled refusal, not 500)', async () => {
-    mockVerifyToken.mockReturnValue({ code: 'ABCD-EFGH', userId: 'user-1' });
+    mockVerifyToken.mockResolvedValue({ code: 'ABCD-EFGH', userId: 'user-1' });
     mockDeny.mockRejectedValue(
       new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.requestNotPending)
     );
@@ -241,7 +242,7 @@ describe('DELETE /api/device-auth/codes/[code] (deny with viewer token)', () => 
   });
 
   test('returns 404 when deny targets a non-existent request', async () => {
-    mockVerifyToken.mockReturnValue({ code: 'ABCD-EFGH', userId: 'user-1' });
+    mockVerifyToken.mockResolvedValue({ code: 'ABCD-EFGH', userId: 'user-1' });
     mockDeny.mockRejectedValue(
       new DeviceAuthRefusalError(DEVICE_AUTH_REFUSAL_CODES.requestNotFound)
     );
@@ -263,6 +264,7 @@ describe('DELETE /api/device-auth/codes/[code] (cancel from the device)', () => 
 
   beforeEach(() => {
     jest.clearAllMocks();
+    mockCancel.mockResolvedValue({ requestId: 'device-auth-request-1', changed: true });
   });
 
   function createRequest(code: string) {

@@ -117,7 +117,7 @@ describe('initial tab selection', () => {
         activeTabId: 4,
         inspectableTabs: [
           ...inspectableTabs,
-          { id: 4, url: 'http://localhost:3000/users/sign_in?next=%2Fdevice-auth' },
+          { id: 4, url: 'http://localhost:3000/users/sign_in?next=%2Fagents' },
         ],
       })
     ).toBe(1);
@@ -127,9 +127,7 @@ describe('initial tab selection', () => {
     expect(
       getInitialInspectableTabId({
         activeTabId: 4,
-        inspectableTabs: [
-          { id: 4, url: 'http://localhost:3000/users/sign_in?next=%2Fdevice-auth' },
-        ],
+        inspectableTabs: [{ id: 4, url: 'http://localhost:3000/users/sign_in?next=%2Fagents' }],
       })
     ).toBe(4);
   });

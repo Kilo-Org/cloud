@@ -6,7 +6,7 @@ import {
   parseKiloOrganizationsResponse,
   thinkingEffortLabel,
 } from './kilo-api-client';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
 
 const jsonResponse = (body: unknown, init: ResponseInit = {}): Response =>
   Response.json(body, {
@@ -149,6 +149,46 @@ describe('kilo API client', () => {
         name: 'Z Model',
         variants: ['high', 'low'],
       },
+    ]);
+  });
+
+  it('derives v2 variants from reasoning options and keeps explicit variants without them', () => {
+    expect(
+      parseKiloGatewayModelsResponse({
+        data: [
+          {
+            id: 'options-only',
+            name: 'Options Only',
+            opencode: {
+              ai_sdk_provider: 'anthropic',
+              reasoning_options: [{ type: 'effort', values: ['low', 'high', 'budget_tokens'] }],
+            },
+          },
+          {
+            id: 'explicit-wins',
+            name: 'Explicit Wins',
+            opencode: {
+              reasoning_options: [{ type: 'toggle' }],
+              variants: { high: {}, low: {} },
+            },
+          },
+          {
+            id: 'always-on',
+            name: 'Always On',
+            opencode: { reasoning_options: [] },
+          },
+          {
+            id: 'bad-options',
+            name: 'Bad Options',
+            opencode: { ai_sdk_provider: 7, reasoning_options: 'nope', variants: { medium: {} } },
+          },
+        ],
+      }).map(({ id, variants }) => ({ id, variants }))
+    ).toStrictEqual([
+      { id: 'always-on', variants: [] },
+      { id: 'bad-options', variants: ['medium'] },
+      { id: 'explicit-wins', variants: ['none', 'thinking'] },
+      { id: 'options-only', variants: ['low', 'high'] },
     ]);
   });
 

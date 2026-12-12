@@ -2,7 +2,9 @@ import 'server-only';
 
 import { randomUUID } from 'node:crypto';
 import { setTimeout } from 'node:timers/promises';
-import { ENKRYPT_API_KEY, ENKRYPT_SYNC_ENABLED } from '@kilocode/web-shared/lib/config.server';
+import { ENKRYPT_SYNC_ENABLED } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { invalidateModelStatsCache } from '@kilocode/web-shared/lib/model-stats/model-stats-cache';
 import { enkrypt_sync_state, modelStats } from '@kilocode/db/schema';
@@ -78,7 +80,13 @@ async function fetchScores(apiKey: string): Promise<unknown> {
 
 export async function syncEnkryptBenchmarks(): Promise<SyncEnkryptResult> {
   if (!ENKRYPT_SYNC_ENABLED) return { status: 'disabled' };
-  if (!ENKRYPT_API_KEY?.trim()) throw new EnkryptSyncError('configuration');
+  let apiKey: string;
+  try {
+    apiKey = providerApiKeyHeaderValue(await readServerSecret('ENKRYPT_API_KEY'), 'raw');
+  } catch {
+    throw new EnkryptSyncError('configuration');
+  }
+  if (!apiKey.trim()) throw new EnkryptSyncError('configuration');
 
   const attemptAt = new Date().toISOString();
   const attemptId = randomUUID();
@@ -111,7 +119,7 @@ export async function syncEnkryptBenchmarks(): Promise<SyncEnkryptResult> {
     if (!started) throw new EnkryptSyncError('superseded');
 
     stage = 'unexpected';
-    const value = await fetchScores(ENKRYPT_API_KEY);
+    const value = await fetchScores(apiKey);
     stage = 'response_validation';
     const parsed = parseEnkryptScores(value);
     counts = {

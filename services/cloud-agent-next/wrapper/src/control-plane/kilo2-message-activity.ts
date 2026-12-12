@@ -1,4 +1,5 @@
 import type { Kilo2Message } from '../../../src/shared/kilo2-conversation.js';
+import { isRecord } from '../../../src/shared/kilo-event.js';
 import type { ActivityPart, ActivitySnapshotMessage, ActivityTool } from './harness-activity.js';
 import { nativeTurnError } from './kilo2-native-error.js';
 
@@ -16,6 +17,7 @@ function toolActivity(
   const state = item.state;
   if (!item.id || !item.name || !state) return;
   const metadata = state.metadata ?? {};
+  const input = isRecord(state.input) ? state.input : {};
   const output =
     state.status === 'completed'
       ? (state.content ?? []).map(part => part.text ?? '').join('\n')
@@ -30,6 +32,14 @@ function toolActivity(
       : {}),
     ...(typeof output === 'string' ? { output } : {}),
     ...(state.status === 'error' ? { error: state.error?.message ?? 'Tool failed' } : {}),
+    // Transient: a completed shell tool's own command and exit, for the review
+    // publication classifier only.
+    ...(state.status === 'completed' && typeof input.command === 'string'
+      ? { command: input.command }
+      : {}),
+    ...(state.status === 'completed' && typeof metadata['exit'] === 'number'
+      ? { exit: metadata['exit'] }
+      : {}),
   };
 }
 

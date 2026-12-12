@@ -1,0 +1,311 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { testSts } from '../sts-test-fixture';
+import {
+  readHostedShareTranscript,
+  readHostedSessionRevision,
+  type HostedShareEnv,
+} from './hosted-share';
+
+const SECRET = 'next-auth-secret-for-tests-32-bytes';
+const SESSION_ID = 'ses_12345678901234567890123456';
+const USER_ID = 'oauth/hosted-share-owner';
+const CREATED_AT = '2026-08-19T09:00:00.000Z';
+const SHARED_AT = Date.parse('2026-08-19T10:00:00.000Z');
+
+function envWith(binding: Fetcher | undefined): HostedShareEnv {
+  return {
+    STS: testSts({ NEXTAUTH_SECRET: SECRET }),
+    ...(binding === undefined ? {} : { SESSION_SYNC: binding }),
+    WORKER_ENV: 'production',
+  };
+}
+
+function state(revision: number, position: number) {
+  return { version: 1, sessionID: SESSION_ID, deleted: false, position, revision };
+}
+
+function entity(kind: string, id: string, revision: number, value: unknown) {
+  return { kind, id, revision, value };
+}
+
+function page(entities: unknown[], revision: number, position: number) {
+  return { version: 1, sessionID: SESSION_ID, revision, position, entities, next: null };
+}
+
+function sessionEntityWith(revision: number, title: string) {
+  return entity('session', SESSION_ID, revision, {
+    id: SESSION_ID,
+    origin: { directory: '/workspace' },
+    title,
+    time: { created: 1, updated: 2 },
+  });
+}
+
+const sessionEntity = sessionEntityWith(1, 'Hosted chat');
+
+/** A published user message committed at revision 4. */
+const publishedMessage = entity('message', 'msg_published', 4, {
+  seq: 0,
+  message: { id: 'msg_published', type: 'user', time: { created: 10 }, text: 'published' },
+});
+const publishedPart = entity('message-part', 'msg_published/0', 4, {
+  messageID: 'msg_published',
+  ordinal: 0,
+  position: 1,
+  part: { type: 'text', text: 'published' },
+});
+
+/**
+ * A message committed after publication at revision 6. Its producer timestamp is earlier than the
+ * published message on purpose: only the committed revision may decide what a frozen share shows.
+ */
+const lateMessage = entity('message', 'msg_late', 6, {
+  seq: 1,
+  message: { id: 'msg_late', type: 'user', time: { created: 1 }, text: 'late' },
+});
+const latePart = entity('message-part', 'msg_late/0', 6, {
+  messageID: 'msg_late',
+  ordinal: 0,
+  position: 2,
+  part: { type: 'text', text: 'late' },
+});
+
+function sessionSyncBinding(options: {
+  withLateBatch: boolean;
+  session?: unknown;
+  extraEntities?: unknown[];
+  blobs?: Record<string, Uint8Array>;
+}): {
+  binding: Fetcher;
+  paths: string[];
+  signals: Array<AbortSignal | null | undefined>;
+} {
+  const paths: string[] = [];
+  const signals: Array<AbortSignal | null | undefined> = [];
+  const binding = {
+    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = new URL(String(input instanceof Request ? input.url : input));
+      paths.push(url.pathname);
+      signals.push(init?.signal);
+      if (url.pathname === `/v1/sessions/${SESSION_ID}`) {
+        return Response.json(state(6, 2));
+      }
+      if (url.pathname === `/v1/sessions/${SESSION_ID}/entities`) {
+        const entities: unknown[] = options.withLateBatch
+          ? [
+              options.session ?? sessionEntity,
+              publishedMessage,
+              publishedPart,
+              lateMessage,
+              latePart,
+            ]
+          : [options.session ?? sessionEntity, publishedMessage, publishedPart];
+        entities.push(...(options.extraEntities ?? []));
+        return Response.json(page(entities, 6, 2));
+      }
+      const blob = options.blobs?.[url.pathname];
+      if (blob) return new Response(blob);
+      return Response.json({ error: { code: 'not_found', message: 'not found' } }, { status: 404 });
+    },
+  } as unknown as Fetcher;
+  return { binding, paths, signals };
+}
+
+const identity = { sessionId: SESSION_ID, userId: USER_ID, organizationId: null };
+const publication = {
+  title: 'Hosted chat',
+  createdAt: CREATED_AT,
+  sharedAtMs: SHARED_AT,
+};
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+});
+
+describe('hosted share transcript', () => {
+  it('serves native messages up to the recorded publication revision without a cumulative diff', async () => {
+    const { binding } = sessionSyncBinding({ withLateBatch: true });
+
+    const read = await readHostedShareTranscript(envWith(binding), {
+      ...identity,
+      ...publication,
+      includeNewMessages: false,
+      syncRevision: 4,
+    });
+
+    expect(read.kind).toBe('snapshot');
+    if (read.kind !== 'snapshot') throw new Error('expected a snapshot');
+    const body = JSON.parse(read.body) as {
+      info: { id: string };
+      messages: { info: { id: string } }[];
+      sessionDiff: unknown[];
+    };
+    expect(body.info.id).toBe(SESSION_ID);
+    // The revision-6 assistant message is excluded even though its producer time is earlier.
+    expect(body.messages.map(message => message.info.id)).toEqual(['msg_published']);
+    expect(body.sessionDiff).toEqual([]);
+  });
+
+  it('synthesizes a publication header when a post-publish rename advanced the session entity', async () => {
+    const { binding } = sessionSyncBinding({
+      withLateBatch: true,
+      session: sessionEntityWith(6, 'Renamed after publish'),
+    });
+
+    const read = await readHostedShareTranscript(envWith(binding), {
+      ...identity,
+      ...publication,
+      includeNewMessages: false,
+      syncRevision: 4,
+    });
+
+    expect(read.kind).toBe('snapshot');
+    if (read.kind !== 'snapshot') throw new Error('expected a snapshot');
+    // Pre-publication messages still project without a metadata failure.
+    expect(read.body).toContain('msg_published');
+    expect(read.body).not.toContain('msg_late');
+    // The newer session entity and its title never reach the public body.
+    expect(read.body).not.toContain('Renamed after publish');
+    expect(JSON.parse(read.body).info).toEqual({ id: SESSION_ID });
+  });
+
+  it('fails closed when a frozen hosted share has no publication revision', async () => {
+    const { binding, paths } = sessionSyncBinding({ withLateBatch: true });
+
+    await expect(
+      readHostedShareTranscript(envWith(binding), {
+        ...identity,
+        ...publication,
+        includeNewMessages: false,
+        syncRevision: null,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'revision_missing' });
+    expect(paths).toEqual([]);
+  });
+
+  it('serves the current content for a live hosted share', async () => {
+    const { binding } = sessionSyncBinding({ withLateBatch: true });
+
+    const read = await readHostedShareTranscript(envWith(binding), {
+      ...identity,
+      ...publication,
+      includeNewMessages: true,
+      syncRevision: null,
+    });
+
+    expect(read.kind).toBe('snapshot');
+    if (read.kind !== 'snapshot') throw new Error('expected a snapshot');
+    const body = JSON.parse(read.body) as { messages: { info: { id: string } }[] };
+    expect(body.messages.map(message => message.info.id)).toEqual(['msg_published', 'msg_late']);
+  });
+
+  it('fails a public read closed when the entity response exceeds its bound', async () => {
+    const { binding } = sessionSyncBinding({
+      withLateBatch: false,
+      extraEntities: [
+        entity('message', 'msg_oversized', 4, {
+          id: 'msg_oversized',
+          type: 'user',
+          time: { created: 3 },
+          text: 'x'.repeat(9 * 1024 * 1024),
+        }),
+      ],
+    });
+
+    await expect(
+      readHostedShareTranscript(envWith(binding), {
+        ...identity,
+        ...publication,
+        includeNewMessages: true,
+        syncRevision: null,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
+  });
+
+  it('cancels a public read when the viewer disconnects before it starts', async () => {
+    const { binding, paths } = sessionSyncBinding({ withLateBatch: true });
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      readHostedShareTranscript(
+        envWith(binding),
+        {
+          ...identity,
+          ...publication,
+          includeNewMessages: true,
+          syncRevision: null,
+        },
+        undefined,
+        controller.signal
+      )
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'read_failed' });
+    // The native reader rejects on the aborted signal before it sends any request.
+    expect(paths).toEqual([]);
+  });
+
+  it('reads published attachments through the bounded asset reader', async () => {
+    const hash = 'e'.repeat(64);
+    const bytes = new Uint8Array([1, 2, 3]);
+    const fileMessage = entity('message', 'msg_file', 4, {
+      seq: 1,
+      message: {
+        id: 'msg_file',
+        type: 'user',
+        time: { created: 11 },
+        files: [{ mime: 'image/png', uri: `media:${hash}`, source: { type: 'inline' } }],
+      },
+    });
+    const asset = entity('asset', 'asset-file', 4, {
+      entity: { kind: 'message', id: 'msg_file' },
+      pointer: '/message/files/0',
+      reference: `media:${hash}`,
+      mime: 'image/png',
+      blob: { hash, bytes: bytes.byteLength },
+    });
+    const { binding, paths } = sessionSyncBinding({
+      withLateBatch: false,
+      extraEntities: [fileMessage, asset],
+      blobs: { [`/v1/sessions/${SESSION_ID}/blobs/${hash}`]: bytes },
+    });
+
+    const read = await readHostedShareTranscript(envWith(binding), {
+      ...identity,
+      ...publication,
+      includeNewMessages: false,
+      syncRevision: 4,
+    });
+
+    expect(read.kind).toBe('snapshot');
+    if (read.kind !== 'snapshot') throw new Error('expected a snapshot');
+    expect(paths).toContain(`/v1/sessions/${SESSION_ID}/blobs/${hash}`);
+    expect(read.body).toContain('data:image/png;base64,AQID');
+  });
+
+  it('reports an unavailable transcript without a Session Sync binding', async () => {
+    await expect(
+      readHostedShareTranscript(envWith(undefined), {
+        ...identity,
+        ...publication,
+        includeNewMessages: false,
+        syncRevision: 4,
+      })
+    ).resolves.toEqual({ kind: 'unavailable', reason: 'unconfigured' });
+  });
+});
+
+describe('hosted share revision', () => {
+  it('reads the committed revision from Session Sync', async () => {
+    const { binding } = sessionSyncBinding({ withLateBatch: false });
+    await expect(readHostedSessionRevision(envWith(binding), identity)).resolves.toBe(6);
+  });
+
+  it('answers null when the state read fails', async () => {
+    const binding = {
+      fetch: async () => {
+        throw new Error('unavailable');
+      },
+    } as unknown as Fetcher;
+    await expect(readHostedSessionRevision(envWith(binding), identity)).resolves.toBeNull();
+  });
+});

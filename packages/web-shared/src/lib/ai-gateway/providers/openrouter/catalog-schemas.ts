@@ -13,7 +13,10 @@ const OpenRouterProviderSchema = z.object({
     .object({
       /** Stores prompts for feedback or training; governed by `data_collection`. */
       training: z.boolean().optional(),
-      /** Stores prompts for any reason, including compliance; governed by `zdr`. */
+      /**
+       * Routinely stores prompts, including for compliance; governed by `zdr`. False still allows
+       * retention for abuse prevention.
+       */
       retainsPrompts: z.boolean().optional(),
       canPublish: z.boolean().optional(),
       termsOfServiceURL: z.string().optional(),

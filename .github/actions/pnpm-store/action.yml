@@ -24,4 +24,11 @@ runs:
 
     - name: Configure pnpm store
       shell: bash
-      run: echo "pnpm_config_store_dir=$GITHUB_WORKSPACE/node_modules/.pnpm-store" >> "$GITHUB_ENV"
+      run: |
+        {
+          echo "pnpm_config_store_dir=$GITHUB_WORKSPACE/node_modules/.pnpm-store"
+          echo "pnpm_config_fetch_retries=4"
+          echo "pnpm_config_fetch_timeout=90000"
+          echo "pnpm_config_fetch_retry_mintimeout=5000"
+          echo "pnpm_config_fetch_retry_maxtimeout=20000"
+        } >> "$GITHUB_ENV"

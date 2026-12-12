@@ -1,6 +1,6 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { stsBinding } from '../test-support/sts';
+import { describe, it, expect } from 'vitest';
 import { Hono } from 'hono';
-import { clearSecretCacheForTest } from '@kilocode/worker-utils';
 import type { AuthContext } from '../auth';
 import { botAuthMiddleware } from '../auth-bot';
 import { deriveGatewayToken } from '../lib/gateway-token';
@@ -16,17 +16,15 @@ function createApp() {
   return app;
 }
 
-function mockSecret(value: string | undefined) {
-  return { get: () => Promise.resolve(value ?? null) };
+function mockEnv(overrides: Partial<Env> = {}): Env {
+  return { STS: stsBinding({ GATEWAY_TOKEN_SECRET: SECRET }), ...overrides } as unknown as Env;
 }
 
-function mockEnv(overrides: Partial<Env> = {}): Env {
-  return { GATEWAY_TOKEN_SECRET: mockSecret(SECRET), ...overrides } as unknown as Env;
+function unavailableEnv(): Env {
+  return mockEnv({ STS: stsBinding({ GATEWAY_TOKEN_SECRET: undefined }) });
 }
 
 describe('botAuthMiddleware', () => {
-  beforeEach(() => clearSecretCacheForTest());
-
   it('returns 401 when no Authorization header', async () => {
     const app = createApp();
     const res = await app.fetch(
@@ -55,9 +53,7 @@ describe('botAuthMiddleware', () => {
         method: 'POST',
         headers: { authorization: 'Bearer some-token' },
       }),
-      mockEnv({
-        GATEWAY_TOKEN_SECRET: mockSecret(undefined) as unknown as Env['GATEWAY_TOKEN_SECRET'],
-      })
+      unavailableEnv()
     );
     expect(res.status).toBe(503);
   });

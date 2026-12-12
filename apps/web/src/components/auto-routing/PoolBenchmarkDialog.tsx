@@ -25,13 +25,13 @@ import { BenchmarkProgressPanel } from './BenchmarkProgressPanel';
 import { BenchmarkQuotePanel } from './BenchmarkQuotePanel';
 import { BenchmarkRoutingTable } from './BenchmarkRoutingTable';
 import {
-  BENCHMARK_PENDING_RECEIPT_POLL_INTERVAL_MS,
-  BENCHMARK_PROGRESS_POLL_INTERVAL_MS,
   type BenchmarkFailureCopy,
   type CasePageState,
   applyCasePage,
   beginCasePage,
+  benchmarkProgressRefetchInterval,
   benchmarkRequestErrorCopy,
+  benchmarkRetryDelay,
   casePageState,
   keepStartNotice,
   failCasePage,
@@ -84,17 +84,9 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
 
   const progressQuery = useQuery({
     ...trpc.customRouterBenchmarks.progress.queryOptions({ slug, organizationId, requestId }),
-    refetchInterval: current => {
-      const data = current.state.data;
-      if (data === undefined || data.status === 'empty') return false;
-      if (data.status === 'active' || data.status === 'preparing') {
-        return BENCHMARK_PROGRESS_POLL_INTERVAL_MS;
-      }
-      // A settled request may still have admitted calls with no receipt yet.
-      return (data.pendingModelRequests ?? 0) > 0
-        ? BENCHMARK_PENDING_RECEIPT_POLL_INTERVAL_MS
-        : false;
-    },
+    refetchInterval: current =>
+      benchmarkProgressRefetchInterval(current.state.data, { error: current.state.error }),
+    retryDelay: benchmarkRetryDelay,
   });
   // A quote is a read of the whole pool's missing work. Issue one only when the
   // pool has no benchmark request to show, or the owner explicitly asks.
@@ -102,10 +94,12 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
   const quoteQuery = useQuery({
     ...trpc.customRouterBenchmarks.quote.queryOptions({ slug, organizationId }),
     enabled: quoteEnabled,
+    retryDelay: benchmarkRetryDelay,
   });
   const tableQuery = useQuery({
     ...trpc.customRouterBenchmarks.table.queryOptions({ slug, organizationId }),
     enabled: tab === 'routing-table',
+    retryDelay: benchmarkRetryDelay,
   });
 
   const startMutation = useMutation(
@@ -139,6 +133,13 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
         setQuoteRequested(false);
         if (result.request.status !== 'empty') setRequestId(result.request.id);
         setShowQuote(false);
+        // The card reads this pool's latest request under the slug-only key, and the pool's
+        // entry statuses change when a benchmark starts. Both must refresh for the same page
+        // and for any other viewer/tab the list poll reaches.
+        void queryClient.invalidateQueries({
+          queryKey: trpc.customRouterBenchmarks.progress.queryKey({ slug, organizationId }),
+        });
+        void queryClient.invalidateQueries({ queryKey: customRoutersQueryKey(organizationId) });
       },
       onError: error => setStartFailure(benchmarkRequestErrorCopy(error)),
     })
@@ -149,7 +150,11 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
       onMutate: () => setPauseFailure(null),
       onSuccess: () => {
         // The paused receipt is the server's settlement on the next progress
-        // read; nothing about reserved credit is derived here.
+        // read; nothing about reserved credit is derived here. The slug-only key is the
+        // card's latest-request read, so it must refresh with the request-scoped one.
+        void queryClient.invalidateQueries({
+          queryKey: trpc.customRouterBenchmarks.progress.queryKey({ slug, organizationId }),
+        });
         void queryClient.invalidateQueries({
           queryKey: trpc.customRouterBenchmarks.progress.queryKey({
             slug,
@@ -186,14 +191,24 @@ export function PoolBenchmarkDialog({ router, organizationId, onClose }: Props) 
   }, [hasRequest]);
 
   useEffect(() => {
-    // A finished or paused request changed the pool's entry statuses and table.
-    if (progress?.status === 'completed' || progress?.status === 'paused') {
+    // A finished, failed or paused request changed the pool's entry statuses and table, and it
+    // is also the request the card reads under the slug-only key (the dialog names it), so that
+    // read must refresh too.
+    if (
+      progress?.status === 'completed' ||
+      progress?.status === 'paused' ||
+      progress?.status === 'failed'
+    ) {
       void queryClient.invalidateQueries({ queryKey: customRoutersQueryKey(organizationId) });
       void queryClient.invalidateQueries({
         queryKey: trpc.customRouterBenchmarks.table.queryKey({ slug, organizationId }),
       });
+      if (requestId !== undefined)
+        void queryClient.invalidateQueries({
+          queryKey: trpc.customRouterBenchmarks.progress.queryKey({ slug, organizationId }),
+        });
     }
-  }, [progress?.status, organizationId, queryClient, slug, trpc]);
+  }, [progress?.status, requestId, organizationId, queryClient, slug, trpc]);
 
   useEffect(() => {
     // The second-confirmation notice describes one request in flight and is dropped only when

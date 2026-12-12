@@ -53,7 +53,7 @@ describe('session tracking identifiers', () => {
     );
   });
 
-  const requests: GatewayRequest[] = [
+  const requests: Exclude<GatewayRequest, { kind: 'generate_content' }>[] = [
     { kind: 'chat_completions', body: { model: 'test-model', messages: [] } },
     { kind: 'messages', body: { model: 'test-model', messages: [], max_tokens: 100 } },
     { kind: 'responses', body: { model: 'test-model', input: 'Hello' } },
@@ -201,7 +201,7 @@ describe('generateOpenRouterUpstreamSafetyIdentifier', () => {
     expect(generateOpenRouterUpstreamSafetyIdentifier(userId)).toBeNull();
     expect(consoleError).toHaveBeenCalledTimes(1);
     expect(consoleError).toHaveBeenCalledWith(
-      '[generateOpenRouterUpstreamSafetyIdentifier] OPENROUTER_ORG_ID is not set, please run vercel env pull'
+      '[generateOpenRouterUpstreamSafetyIdentifier] OPENROUTER_ORG_ID is not set, please set it in .env.local'
     );
   });
 });

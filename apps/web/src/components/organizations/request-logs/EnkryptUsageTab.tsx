@@ -124,8 +124,8 @@ function EnkryptUsageTableRow({
         </div>
       </TableCell>
       <TableCell className="max-w-56">
-        <div className="truncate font-mono text-xs" title={row.model ?? undefined}>
-          {row.model ?? ABSENT_CELL}
+        <div className="truncate" title={row.requested_model ?? undefined}>
+          {row.requested_model ?? ABSENT_CELL}
         </div>
       </TableCell>
       <TableCell>{GUARDRAIL_LABELS[row.guardrail]}</TableCell>
@@ -141,7 +141,7 @@ function EnkryptUsageTableRow({
         {formatMicrodollarsAsUsd(row.charged_microdollars)}
       </TableCell>
       <TableCell className="text-right whitespace-nowrap tabular-nums">
-        {formatDurationMs(row.added_latency_ms)}
+        {formatDurationMs(row.latency_ms)}
       </TableCell>
       <TableCell className="max-w-56">
         <div className="truncate font-mono text-xs" title={row.session_id ?? undefined}>

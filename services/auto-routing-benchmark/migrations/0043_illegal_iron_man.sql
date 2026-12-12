@@ -1,0 +1,1 @@
+CREATE INDEX `IX_paid_benchmark_request_cases_case` ON `paid_benchmark_request_cases` (`engine_identity`,`model`,`variant`,`rep`,`case_id`) WHERE "paid_benchmark_request_cases"."status" IN ('queued', 'running');

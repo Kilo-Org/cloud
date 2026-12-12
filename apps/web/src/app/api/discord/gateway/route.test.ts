@@ -2,12 +2,9 @@ import { EventEmitter } from 'node:events';
 import { setImmediate } from 'node:timers/promises';
 import { NextRequest, type NextResponse } from 'next/server';
 import { Client, Events } from 'discord.js';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { GET } from './route';
 
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  CRON_SECRET: 'fixture-cron',
-  DISCORD_BOT_TOKEN: 'fixture-bot',
-}));
 jest.mock('@kilocode/web-shared/lib/constants', () => ({ APP_URL: 'http://localhost:3000' }));
 jest.mock('discord.js', () => ({
   Client: jest.fn(),
@@ -36,7 +33,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 
 type FixtureClient = EventEmitter & {
-  login: jest.Mock<Promise<string>, []>;
+  login: jest.Mock<Promise<string>, [string]>;
   destroy: jest.Mock<Promise<void>, []>;
 };
 
@@ -67,16 +64,19 @@ const clients: FixtureClient[] = [];
 const requests: Array<Promise<NextResponse>> = [];
 const fetchMock = jest.fn<Promise<Response>, Parameters<typeof fetch>>();
 const originalFetch = global.fetch;
+const originalSecretReader = globalThis.__kilocodeServerSecretRead;
 
 async function startListener() {
+  const previousClientCount = clients.length;
+  const previousOwner = mockListenerId;
   const request = GET(
     new NextRequest('http://localhost:3000/api/discord/gateway', {
       headers: { authorization: 'Bearer fixture-cron' },
     })
   );
   requests.push(request);
-  const client = clients[clients.length - 1];
-  const previousOwner = mockListenerId;
+  await until(() => clients.length > previousClientCount);
+  const client = clients[previousClientCount];
   client.emit(Events.ClientReady, { user: { id: botId } });
   await until(() => mockListenerId !== previousOwner);
   await setImmediate();
@@ -84,6 +84,11 @@ async function startListener() {
 }
 
 beforeEach(() => {
+  jest.replaceProperty(process, 'env', {
+    ...process.env,
+    CRON_SECRET: 'fixture-cron',
+    DISCORD_BOT_TOKEN: 'fixture-bot',
+  });
   jest.useFakeTimers({ doNotFake: ['nextTick', 'setImmediate', 'performance'] });
   mockListenerId = undefined;
   mockOwnerRead.mockImplementation(async () =>
@@ -94,7 +99,7 @@ beforeEach(() => {
   requests.length = 0;
   jest.mocked(Client).mockImplementation(() => {
     const client = Object.assign(new EventEmitter(), {
-      login: jest.fn(async () => 'fixture-bot'),
+      login: jest.fn<Promise<string>, [string]>().mockResolvedValue('fixture-bot'),
       destroy: jest.fn(async () => undefined),
     });
     clients.push(client);
@@ -109,6 +114,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  globalThis.__kilocodeServerSecretRead = originalSecretReader;
   mockListenerId = undefined;
   await jest.advanceTimersByTimeAsync(10_000);
   await Promise.all(requests);
@@ -118,7 +124,74 @@ afterEach(async () => {
   jest.clearAllMocks();
 });
 
+describe('Discord gateway cron authorization', () => {
+  it.each([
+    ['fixture-cron', 401, 'Unauthorized'],
+    [undefined, 500, 'CRON_SECRET not configured'],
+  ] as const)('rejects invalid authorization with secret %p', async (secret, status, body) => {
+    if (secret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = secret;
+
+    const response = await GET(
+      new NextRequest('http://localhost:3000/api/discord/gateway', {
+        headers: { authorization: 'Bearer fixture-wrong' },
+      })
+    );
+
+    expect(response.status).toBe(status);
+    expect(await response.text()).toBe(body);
+    expect(Client).not.toHaveBeenCalled();
+    expect(mockClaim).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
 describe('Discord gateway delivery', () => {
+  it('uses the same selected credential for login and forwarding', async () => {
+    const selectedToken = 'fixture-selected-bot';
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, env: string) => (name === 'DISCORD_BOT_TOKEN' ? selectedToken : env),
+        { fromSts: (name: string) => name === 'DISCORD_BOT_TOKEN' }
+      )
+    );
+
+    const { client } = await startListener();
+    expect(client.login).toHaveBeenCalledWith(selectedToken);
+    client.emit('raw', packet());
+    await until(() => fetchMock.mock.calls.length === 1);
+    expect(new Headers(fetchMock.mock.calls[0][1]?.headers).get('x-discord-gateway-token')).toBe(
+      selectedToken
+    );
+  });
+
+  it.each(['missing', 'denied', 'malformed'])('refuses a selected %s token', async reason => {
+    installServerSecretRead(
+      Object.assign(
+        async (name: string, env: string) => {
+          if (name === 'DISCORD_BOT_TOKEN') {
+            if (reason === 'malformed') return 'fixture-selected-bot\r\ninvalid';
+            throw new Error(`fixture ${reason}`);
+          }
+          return env;
+        },
+        { fromSts: (name: string) => name === 'DISCORD_BOT_TOKEN' }
+      )
+    );
+    const response = await GET(
+      new NextRequest('http://localhost:3000/api/discord/gateway', {
+        headers: { authorization: 'Bearer fixture-cron' },
+      })
+    );
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toEqual({
+      error: 'Discord Gateway credentials unavailable',
+    });
+    expect(Client).not.toHaveBeenCalled();
+    expect(mockClaim).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it('reserves bounded forwarding capacity', async () => {
     const { client } = await startListener();
     const pending: Array<PromiseWithResolvers<Response>> = [];
@@ -287,9 +360,9 @@ describe('Discord gateway delivery', () => {
   it('finishes a failed login', async () => {
     jest.mocked(Client).mockImplementationOnce(() => {
       const client = Object.assign(new EventEmitter(), {
-        login: jest.fn(async () => {
-          throw new Error('Fixture login failed');
-        }),
+        login: jest
+          .fn<Promise<string>, [string]>()
+          .mockRejectedValue(new Error('Fixture login failed')),
         destroy: jest.fn(async () => undefined),
       });
       clients.push(client);
@@ -301,6 +374,10 @@ describe('Discord gateway delivery', () => {
       })
     );
     expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toEqual({ error: 'Discord Gateway listener failed' });
+    expect(console.error).toHaveBeenCalledWith('[DiscordGateway] Gateway listener failed', {
+      listenerId: expect.any(String),
+    });
     expect(clients[0].destroy).toHaveBeenCalledTimes(1);
     expect(mockListenerId).toBeUndefined();
   });

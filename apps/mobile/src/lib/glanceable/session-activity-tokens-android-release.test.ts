@@ -24,8 +24,9 @@ import { SESSION_TOKEN_IDENTITY_KEY } from './widget-store';
  */
 
 const mocks = vi.hoisted(() => ({
-  register: vi.fn<(input: Record<string, unknown>) => Promise<void>>(),
-  unregister: vi.fn<(input: Record<string, unknown>) => Promise<void>>(),
+  register: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
+  unregister: vi.fn<(input: Record<string, unknown>) => Promise<{ success: boolean }>>(),
+  lookup: vi.fn(),
   deviceToken: 'ExponentPushToken[device]' as string | null,
 }));
 
@@ -34,6 +35,7 @@ vi.mock('@/lib/trpc', () => ({
     user: {
       registerActivityToken: { mutate: mocks.register },
       unregisterActivityToken: { mutate: mocks.unregister },
+      lookupDeliveryRegistrations: { query: mocks.lookup },
     },
   },
 }));
@@ -44,9 +46,8 @@ vi.mock('@/lib/auth/logout-reconciliation', () => ({
   hasPendingActivityUnregister: () => Promise.resolve(false),
 }));
 
-vi.mock('@/lib/auth/token-owner', () => ({
-  getAuthTokenForRequest: () => Promise.resolve('auth-token'),
-}));
+// A delete mints its authorization from the grant, which a Node test has none of.
+vi.mock('@/lib/auth/uts-api', () => ({ kiloApiAccessToken: () => Promise.resolve('auth-token') }));
 
 const CTX = { userId: 'user-1', organizationId: null };
 const FOLLOW = { sessionId: 'session-1', ...CTX };
@@ -65,8 +66,25 @@ const identityStore = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.deviceToken = 'ExponentPushToken[device]';
-  mocks.register.mockResolvedValue(undefined);
-  mocks.unregister.mockResolvedValue(undefined);
+  mocks.register.mockResolvedValue({ success: true });
+  mocks.unregister.mockResolvedValue({ success: true });
+  mocks.lookup.mockImplementation(async ({ activityTokens }: { activityTokens: string[] }) => {
+    await Promise.resolve();
+    return {
+      expo: null,
+      activity: activityTokens.flatMap(token =>
+        mocks.register.mock.calls
+          .map(([input]) => input)
+          .filter(input => input.token === token)
+          .map(input => ({
+            id: `reg:${token}:${typeof input.sessionId === 'string' ? input.sessionId : ''}`,
+            updatedAt: '1',
+            token,
+            sessionId: typeof input.sessionId === 'string' ? input.sessionId : null,
+          }))
+      ),
+    };
+  });
   stored.clear();
   stored.set(WIDGET_STORE_CLASS_MARKER.key, WIDGET_STORE_CLASS_MARKER.value);
   _resetAndroidSessionTokensForTests();
@@ -95,8 +113,7 @@ describe('releasing a row written by an earlier process', () => {
     await releaseAndroidSessionToken('session-1');
 
     expect(mocks.unregister).toHaveBeenCalledExactlyOnceWith({
-      token: 'ExponentPushToken[device]',
-      sessionId: 'session-1',
+      registrations: [{ id: 'reg:ExponentPushToken[device]:session-1', updatedAt: '1' }],
     });
   });
 
@@ -117,7 +134,11 @@ describe('releasing a row written by an earlier process', () => {
 
     await releaseAndroidSessionToken('session-1');
 
-    const deleted = mocks.unregister.mock.calls.map(call => call[0].token);
+    const deleted = mocks.unregister.mock.calls.flatMap(call =>
+      (call[0].registrations as { id: string }[]).map(row =>
+        row.id.slice(4, row.id.lastIndexOf(':'))
+      )
+    );
     expect(deleted).toHaveLength(2);
     expect(deleted).toEqual(
       expect.arrayContaining(['ExponentPushToken[device]', 'ExponentPushToken[rotated]'])
@@ -130,7 +151,7 @@ describe('releasing a row written by an earlier process', () => {
       expect(stored.get(SESSION_TOKEN_IDENTITY_KEY)).toContain('ExponentPushToken[device]');
     });
 
-    const gate = Promise.withResolvers<undefined>();
+    const gate = Promise.withResolvers<{ success: boolean }>();
     mocks.unregister.mockReturnValueOnce(gate.promise);
     const release = releaseAndroidSessionToken('session-1');
     await vi.waitFor(() => {
@@ -141,7 +162,7 @@ describe('releasing a row written by an earlier process', () => {
        and the release that follows may not retire it. */
     mocks.deviceToken = 'ExponentPushToken[second]';
     const refollow = registerAndroidSessionToken(FOLLOW);
-    gate.resolve(undefined);
+    gate.resolve({ success: true });
     await Promise.all([release, refollow]);
 
     // A restart, then another unfollow: the re-follow's identity still names its row.
@@ -154,8 +175,12 @@ describe('releasing a row written by an earlier process', () => {
 
     await releaseAndroidSessionToken('session-1');
 
-    expect(mocks.unregister.mock.calls.map(call => call[0].token)).toContain(
-      'ExponentPushToken[second]'
-    );
+    expect(
+      mocks.unregister.mock.calls.flatMap(call =>
+        (call[0].registrations as { id: string }[]).map(row =>
+          row.id.slice(4, row.id.lastIndexOf(':'))
+        )
+      )
+    ).toContain('ExponentPushToken[second]');
   });
 });

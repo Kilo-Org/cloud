@@ -20,10 +20,10 @@ type MetricDetailDrawerProps = {
   chartData: Array<{
     date: string;
     timestamp: number;
-    Frequency: number;
-    Depth: number;
-    Coverage: number;
-    total: number;
+    Frequency: number | null;
+    Depth: number | null;
+    Coverage: number | null;
+    total: number | null;
   }>;
 };
 
@@ -62,13 +62,6 @@ const getMetricInfo = (
         description:
           "A lot of dev work happens in the terminal—git operations, debugging, scripting. The CLI brings AI to those contexts. Teams that use both surfaces tend to show higher daily engagement because AI is available wherever they're working.",
         action: 'npm install -g @kilocode/cli',
-      },
-      {
-        title: 'Start with Autocomplete',
-        subtitle: 'Focus on Acceptance Rate',
-        description:
-          'Autocomplete is low-friction by design. Encouraging your team to lean on it for boilerplate, repetitive patterns, and common syntax builds the muscle memory that leads to consistent usage.',
-        action: null,
       },
       {
         title: 'Tie AI to Existing Routines',

@@ -9,7 +9,6 @@ import {
   type User,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
 import { retrieveSubscription } from '@/lib/stripe';
 import { organizationsSubscriptionRouter } from './organization-subscription-router';
 
@@ -20,8 +19,8 @@ jest.mock('@/lib/stripe', () => ({
   getPriceIdForPlanAndCycle: jest.fn(() => 'price_teams_annual'),
 }));
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     checkout: {
       sessions: {
         retrieve: jest.fn(),
@@ -33,8 +32,11 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
       update: jest.fn(),
       release: jest.fn(),
     },
-  },
-}));
+  };
+  return { client, getStripeClient: async () => client };
+});
+
+const { client } = jest.requireMock<{ client: Stripe }>('@kilocode/web-shared/lib/stripe-client');
 
 const organizationId = randomUUID();
 const subscriptionId = `sub_cycle_race_${randomUUID()}`;
@@ -481,5 +483,32 @@ describe('checkout session status of an organization', () => {
     ).rejects.toMatchObject(notFound);
 
     expect(client.checkout.sessions.retrieve).not.toHaveBeenCalled();
+  });
+});
+
+describe('billing history of an organization', () => {
+  it('reads an empty history without creating a Stripe customer', async () => {
+    await db.insert(organization_seats_purchases).values({
+      organization_id: organizationWithoutCustomerId,
+      subscription_stripe_id: `sub_history_${randomUUID()}`,
+      subscription_status: 'active',
+      seat_count: 1,
+      amount_usd: 18,
+      starts_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+    });
+    const caller = organizationsSubscriptionRouter.createCaller({
+      user,
+      headersList: new Headers(),
+    });
+
+    await expect(
+      caller.getBillingHistory({ organizationId: organizationWithoutCustomerId })
+    ).resolves.toEqual({ entries: [], hasMore: false, cursor: null });
+
+    const organization = await db.query.organizations.findFirst({
+      where: (table, { eq }) => eq(table.id, organizationWithoutCustomerId),
+    });
+    expect(organization?.stripe_customer_id).toBeNull();
   });
 });

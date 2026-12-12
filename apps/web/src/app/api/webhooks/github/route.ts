@@ -1,6 +1,6 @@
 import { NextRequest, after } from 'next/server';
 import { captureException } from '@sentry/nextjs';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { handleGitHubWebhook } from '@/lib/integrations/platforms/github/webhook-handler';
 import {
   assertGitHubInstallationRuntimeAuthorized,
@@ -71,7 +71,9 @@ export async function POST(request: NextRequest) {
 
   after(async () => {
     try {
-      const response = await bot.webhooks.github(botRequest, {
+      const response = await (
+        await getBot('github')
+      ).webhooks.github(botRequest, {
         waitUntil: task => after(() => task),
       });
 

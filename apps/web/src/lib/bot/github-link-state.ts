@@ -1,4 +1,6 @@
 import 'server-only';
+import { createHash } from 'node:crypto';
+import { getRedisClient } from '@kilocode/web-shared/lib/redis';
 import { createSignedToken, verifySignedToken } from '@/lib/signed-token';
 import { z } from 'zod';
 
@@ -44,14 +46,14 @@ function parseGitHubBotLinkState(
   };
 }
 
-export function createGitHubBotLinkState(
+export async function createGitHubBotLinkState(
   userId: string,
   installationId: string,
   callbackPath = '/github/link',
   githubAppType?: 'standard' | 'lite',
   platformIntegrationId?: string
-): string {
-  return createSignedToken({
+): Promise<string> {
+  return await createSignedToken({
     userId,
     installationId,
     callbackPath,
@@ -60,9 +62,37 @@ export function createGitHubBotLinkState(
   });
 }
 
-export function verifyGitHubBotLinkState(state: string | null): VerifiedGitHubBotLinkState | null {
-  return verifySignedToken(state, {
+export async function verifyGitHubBotLinkState(
+  state: string | null
+): Promise<VerifiedGitHubBotLinkState | null> {
+  return await verifySignedToken(state, {
     ttlSeconds: STATE_TTL_SECONDS,
     parse: parseGitHubBotLinkState,
   });
+}
+
+export async function rememberGitHubBotConsent(
+  state: string,
+  organizationId: string | null
+): Promise<void> {
+  const redis = await getRedisClient();
+  await redis.set(
+    `github-bot-consent:${createHash('sha256').update(state).digest('hex')}`,
+    { organizationId },
+    { ex: STATE_TTL_SECONDS }
+  );
+}
+
+export async function consumeGitHubBotConsent(
+  state: string,
+  organizationId: string | null
+): Promise<boolean> {
+  const redis = await getRedisClient();
+  const consent = await redis.getdel(
+    `github-bot-consent:${createHash('sha256').update(state).digest('hex')}`
+  );
+  return (
+    z.object({ organizationId: z.uuid().nullable() }).safeParse(consent).data?.organizationId ===
+    organizationId
+  );
 }

@@ -1,4 +1,11 @@
-import { timingSafeEqual } from '@kilocode/encryption';
+import {
+  STS_SECURITY_SYNC_DISMISS_FINDING,
+  STS_SECURITY_SYNC_MANUAL_SYNC,
+} from '@kilocode/sts-contracts';
+import {
+  createInternalServiceReceiver,
+  type InternalRouteContract,
+} from '@kilocode/worker-utils/internal-service-receiver';
 import { z } from 'zod';
 import {
   createOrFindSecurityAgentCommandByOperationKey,
@@ -25,7 +32,9 @@ import {
 import { eq, and, isNotNull, or } from 'drizzle-orm';
 import { SECURITY_SYNC_OWNER_BUDGET_MS, releaseOwnerSyncLease, syncOwner } from './sync';
 import { processSecurityFindingDismissal } from './dismiss';
+import { gitHubEgressFetchForOrganization } from './github-egress';
 import { runSecurityNotificationSweep } from './notifications/sweep';
+import { redactedRepoRef } from './log-redaction.js';
 
 const SecuritySyncOwnerSchema = z
   .object({
@@ -451,6 +460,11 @@ function syncCommandTerminalState(result: Awaited<ReturnType<typeof syncOwner>>)
   if (result.commandResultCode === 'GITHUB_TOKEN_UNAVAILABLE') {
     return { status: 'failed', resultCode: 'GITHUB_TOKEN_UNAVAILABLE' };
   }
+  // The token service denied the association without saying why; do not send the owner to a
+  // reauthorization flow that may not help. The web falls back to neutral failure copy.
+  if (result.commandResultCode === 'GITHUB_TOKEN_DENIED') {
+    return { status: 'failed', resultCode: 'GITHUB_TOKEN_DENIED' };
+  }
   if (result.commandResultCode === 'REPOSITORY_UNAVAILABLE' || result.staleRepos.length > 0) {
     return { status: 'failed', resultCode: 'REPOSITORY_UNAVAILABLE' };
   }
@@ -565,6 +579,8 @@ async function processSecurityDismissMessage(
     db,
     gitTokenService: env.GIT_TOKEN_SERVICE,
     message: parsed.data,
+    githubEgress: () =>
+      gitHubEgressFetchForOrganization(env, parsed.data.owner.organizationId ?? null),
   });
   const terminal = await transitionSecurityAgentCommandWithCurrentState(db, {
     commandId: parsed.data.commandId,
@@ -615,7 +631,6 @@ async function processSecuritySyncMessage(
     message.ack();
     return;
   }
-
   const db = getWorkerDb(env.HYPERDRIVE.connectionString, { statement_timeout: 30_000 });
   const startTime = Date.now();
   if (body.commandId) {
@@ -671,6 +686,11 @@ async function processSecuritySyncMessage(
       'SECURITY_NOTIFICATION_MATERIALIZATION_ENABLED'
     ),
     budgetMs: body.repoFullName ? undefined : SECURITY_SYNC_OWNER_BUDGET_MS,
+    githubEgress: () =>
+      gitHubEgressFetchForOrganization(
+        env,
+        'organizationId' in owner ? owner.organizationId : null
+      ),
   });
 
   if (result.staleChunk) {
@@ -784,15 +804,50 @@ async function processSecuritySyncMessage(
     ownerKey: body.ownerKey,
     synced: result.synced,
     errors: result.errors,
-    staleRepos: result.staleRepos,
+    staleRepos: result.staleRepos.map(redactedRepoRef),
     durationMs: Date.now() - startTime,
   });
 
   message.ack();
 }
 
+/** The web app's two routes here, each with its registered scope, sent only by `web`. */
+const WEB_ROUTES = {
+  manualSync: {
+    label: 'manual_sync',
+    scope: STS_SECURITY_SYNC_MANUAL_SYNC.scope,
+    workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
+  },
+  dismissFinding: {
+    label: 'dismiss_finding',
+    scope: STS_SECURITY_SYNC_DISMISS_FINDING.scope,
+    workloads: ['web'],
+    legacyHeader: 'x-internal-api-key',
+  },
+} as const satisfies Record<string, InternalRouteContract>;
+
+type WebRoute = (typeof WEB_ROUTES)[keyof typeof WEB_ROUTES];
+
+const receiver = createInternalServiceReceiver({
+  receiver: 'security-sync',
+  audience: STS_SECURITY_SYNC_MANUAL_SYNC.audience,
+  routes: Object.values(WEB_ROUTES),
+});
+
+function webInternalRefusal(
+  request: Request,
+  env: CloudflareEnv,
+  ctx: ExecutionContext | undefined,
+  route: WebRoute
+): Promise<Response | null> {
+  return receiver.admitSts(request, env, route, {
+    waitUntil: promise => ctx?.waitUntil(promise),
+  });
+}
+
 export default {
-  async fetch(request: Request, env: CloudflareEnv): Promise<Response> {
+  async fetch(request: Request, env: CloudflareEnv, ctx?: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
 
     if (request.method === 'GET' && url.pathname === '/health') {
@@ -803,6 +858,11 @@ export default {
       });
     }
 
+    if (request.method === 'GET' && url.pathname === '/.well-known/oauth-protected-resource') {
+      const metadata = receiver.stsProtectedResourceMetadata(env);
+      if (metadata !== null) return metadata;
+    }
+
     if (request.method === 'POST' && url.pathname === '/internal/manual-sync') {
       if (env.MANUAL_SYNC_COMMAND_ROUTING_ENABLED === 'false') {
         return jsonResponse(
@@ -810,14 +870,8 @@ export default {
           503
         );
       }
-      const [internalSecret, authHeader] = await Promise.all([
-        env.INTERNAL_API_SECRET.get(),
-        Promise.resolve(request.headers.get('x-internal-api-key')),
-      ]);
-
-      if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-        return jsonResponse({ success: false, error: 'Unauthorized' }, 401);
-      }
+      const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.manualSync);
+      if (refusal !== null) return refusal;
 
       let payload: unknown;
       try {
@@ -846,14 +900,8 @@ export default {
           503
         );
       }
-      const [internalSecret, authHeader] = await Promise.all([
-        env.INTERNAL_API_SECRET.get(),
-        Promise.resolve(request.headers.get('x-internal-api-key')),
-      ]);
-
-      if (!authHeader || !internalSecret || !timingSafeEqual(authHeader, internalSecret)) {
-        return jsonResponse({ success: false, error: 'Unauthorized' }, 401);
-      }
+      const refusal = await webInternalRefusal(request, env, ctx, WEB_ROUTES.dismissFinding);
+      if (refusal !== null) return refusal;
 
       let payload: unknown;
       try {

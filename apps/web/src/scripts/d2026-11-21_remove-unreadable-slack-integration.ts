@@ -27,7 +27,7 @@ import '../lib/load-env';
 import { and, eq } from 'drizzle-orm';
 import { db, closeAllDrizzleConnections } from '@kilocode/web-shared/lib/drizzle';
 import { platform_integrations, type SlackOAuthCredential } from '@kilocode/db/schema';
-import { parseKeyedEnvelope } from '@kilocode/encryption';
+import { parseKeyedEnvelope, type EnvelopePrivateKeySlots } from '@kilocode/encryption';
 import {
   SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME,
   type SlackCredentialOwner,
@@ -35,7 +35,6 @@ import {
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   SlackCredentialKeysetError,
-  isSlackCredentialEncryptionConfigured,
   requireSlackCredentialKeyset,
 } from '@/lib/integrations/platforms/slack/credential-keyset';
 import { SlackCredentialDecryptionError } from '@/lib/integrations/platforms/slack/credential-encryption';
@@ -120,47 +119,45 @@ function readOwner(integration: {
  * active key id, and a `decrypt` slot otherwise. A key id found nowhere means the
  * ciphertext was written under a keyset this process no longer holds.
  */
-function hasPrivateKeyFor(keyId: string): boolean {
-  const { privateKeys } = requireSlackCredentialKeyset();
+function hasPrivateKeyFor(keyId: string, privateKeys: EnvelopePrivateKeySlots): boolean {
   if (privateKeys.active.keyId === keyId && privateKeys.active.privateKeyPem) return true;
   return Boolean(privateKeys.decrypt?.some(slot => slot.keyId === keyId && slot.privateKeyPem));
 }
 
 /** Separates "this ciphertext is broken" from "we cannot read it right now". */
-function readEnvelope(ciphertext: string): EnvelopeState | null {
+function readEnvelope(
+  ciphertext: string,
+  privateKeys: EnvelopePrivateKeySlots
+): EnvelopeState | null {
+  let keyId: string;
   try {
-    const { keyId } = parseKeyedEnvelope(ciphertext, SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME);
-    return { keyId, privateKeyPresent: hasPrivateKeyFor(keyId) };
+    ({ keyId } = parseKeyedEnvelope(ciphertext, SLACK_OAUTH_CREDENTIAL_ENVELOPE_SCHEME));
   } catch {
     // A stored value that is not a valid envelope is not a credential at all, so there is
     // no decryption to attempt and no key to blame.
     return null;
   }
+  return { keyId, privateKeyPresent: hasPrivateKeyFor(keyId, privateKeys) };
 }
 
 /**
  * Attempts the decrypt for a row whose envelope looks readable, or whose missing key the
  * operator has explicitly confirmed as gone.
  */
-function attemptDecrypt(
+async function attemptDecrypt(
   credential: SlackOAuthCredential,
   owner: SlackCredentialOwner,
-  envelope: EnvelopeState
-): Decision {
+  envelope: EnvelopeState,
+  privateKeys: EnvelopePrivateKeySlots
+): Promise<Decision> {
   try {
-    const token = decryptSlackBotToken(credential, owner);
+    const token = await decryptSlackBotToken(credential, owner, privateKeys);
     return {
       action: 'skip',
       code: token === null ? 'stored_credential_revoked' : 'stored_credential_usable',
       envelope,
     };
   } catch (error) {
-    // A keyset problem is not evidence about this one credential: it fails every row the
-    // same way, so it must never reach the removal branch. The decryption error wraps the
-    // keyset error as its cause, which is why the check reads the cause too.
-    const cause = error instanceof Error ? error.cause : undefined;
-    if (cause instanceof SlackCredentialKeysetError) throw cause;
-    if (error instanceof SlackCredentialKeysetError) throw error;
     if (error instanceof SlackCredentialDecryptionError) return { action: 'remove', envelope };
     throw error;
   }
@@ -169,15 +166,16 @@ function attemptDecrypt(
 async function decide(
   integrationId: string,
   owner: SlackCredentialOwner,
-  confirmMissingKey: string | null
+  confirmMissingKey: string | null,
+  privateKeys: EnvelopePrivateKeySlots
 ): Promise<Decision> {
   const credential = await getSlackCredentialByIntegrationId(integrationId);
   if (!credential) return { action: 'skip', code: 'no_stored_credential' };
 
-  const envelope = readEnvelope(credential.access_token_encrypted);
+  const envelope = readEnvelope(credential.access_token_encrypted, privateKeys);
   if (!envelope) return { action: 'skip', code: 'ciphertext_invalid' };
 
-  if (envelope.privateKeyPresent) return attemptDecrypt(credential, owner, envelope);
+  if (envelope.privateKeyPresent) return attemptDecrypt(credential, owner, envelope, privateKeys);
 
   // Without the key the decrypt is guaranteed to fail on configuration, not on the
   // ciphertext, so failure here would say nothing about the credential. Only an operator
@@ -186,7 +184,7 @@ async function decide(
     return { action: 'skip', code: 'keyset_missing_private_key', envelope };
   }
 
-  return attemptDecrypt(credential, owner, envelope);
+  return attemptDecrypt(credential, owner, envelope, privateKeys);
 }
 
 async function main(): Promise<void> {
@@ -196,7 +194,11 @@ async function main(): Promise<void> {
 
   // Fail before touching a row: with no usable keyset every credential is undecryptable,
   // so the eligibility check below cannot tell a broken key from a stale ciphertext.
-  if (!isSlackCredentialEncryptionConfigured()) {
+  const keyset = await requireSlackCredentialKeyset().catch((error: unknown) => {
+    if (error instanceof SlackCredentialKeysetError) return null;
+    throw error;
+  });
+  if (!keyset) {
     console.error('Refused: keyset_not_configured');
     process.exitCode = 1;
     return;
@@ -231,7 +233,7 @@ async function main(): Promise<void> {
     integration.platform_installation_id ?? integration.platform_account_id ?? '(none)';
 
   const decision: Decision = owner
-    ? await decide(integrationId, owner, confirmMissingKey)
+    ? await decide(integrationId, owner, confirmMissingKey, keyset.privateKeys)
     : { action: 'skip', code: 'no_owner' };
   const envelope = decision.envelope;
 

@@ -2,6 +2,7 @@
 import { expect, test } from '@playwright/test';
 import { rm } from 'node:fs/promises';
 import {
+  openSettings,
   launchExtensionContext,
   seedExtensionAuth,
   startFixtureServer,
@@ -28,7 +29,7 @@ test('settings organization picker sends org context to the gateway', async () =
     await seedExtensionAuth(sidePanel);
     await sidePanel.reload();
 
-    await sidePanel.getByLabel('Settings').click();
+    await openSettings(sidePanel);
     await sidePanel.getByLabel('Credit account').selectOption('org-1');
     await sidePanel.getByLabel('Close settings').click();
 

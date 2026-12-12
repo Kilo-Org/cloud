@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Welkom",
-    "retrySignIn": "Opnieuw aanmelden",
     "logo": "Kilo-logo",
-    "continuingSignIn": "Je aanmelding wordt voortgezet.",
-    "signInCode": "Je aanmeldcode:",
-    "signInCodeAccessibility": "Aanmeldcode: {{code}}",
     "openSignInPageInBrowser": "Aanmeldpagina openen in de browser",
-    "copySignInLink": "Aanmeldlink kopiëren",
-    "cancelSignIn": "Aanmelden annuleren",
-    "startingSignIn": "Aanmelden starten…",
     "organizationUsesSso": "Je organisatie gebruikt eenmalige aanmelding (SSO).",
     "continueWithSso": "Doorgaan met SSO",
     "useDifferentEmail": "Ander e-mailadres gebruiken",
@@ -264,7 +257,6 @@
     "accessDenied": "De toegang is geweigerd.",
     "codeSent": "Code verzonden",
     "signInCodeField": "Aanmeldcode",
-    "accountCreated": "Account aangemaakt. Welkom bij Kilo.",
     "pleaseEnterEmail": "Voer je e-mailadres in.",
     "or": "of"
   },
@@ -460,9 +452,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Aanmelden met ChatGPT)",
         "xiaomi": "Xiaomi (betalen naar gebruik)",
-        "zai": "Z.ai (betalen naar gebruik)",
-        "bedrockByok": "Amazon Bedrock (rechtstreeks)",
-        "vertexByok": "Google Vertex AI (rechtstreeks)"
+        "zai": "Z.ai (betalen naar gebruik)"
       },
       "modelMappings": "Modelkoppelingen",
       "modelMappingsDescription": "Stuur een gatewaymodel door naar een aangepaste deploymentnaam.",
@@ -1413,7 +1403,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Installeer de Kilo GitHub-app om Dependabot-waarschuwingen automatisch te synchroniseren en beveiligingsbevindingen in je repositories te beheren.",
-      "connectOwnerOnly": "Vraag een organisatie-eigenaar of beheerder om {{platform}} te koppelen.",
       "connectTitle": "Koppel GitHub om te beginnen",
       "couldNotLoad": "De Beveiligingsagent kon niet worden geladen.",
       "installApp": "GitHub-app installeren",
@@ -3694,7 +3683,8 @@
       "alreadyMember": "Deze persoon is al lid van deze organisatie.",
       "seatsFull": "Alle plaatsen zijn in gebruik ({{used}}/{{total}}). Vraag een organisatie-eigenaar om plaatsen toe te voegen voordat je meer leden uitnodigt.",
       "seatsFullCanInviteBilling": "Alle plaatsen zijn in gebruik ({{used}}/{{total}}). Je kunt nog steeds factuurbeheerders uitnodigen, want zij nemen geen plaats in.",
-      "noSeatsAvailable": "Alle plaatsen zijn in gebruik. Vraag een organisatie-eigenaar om plaatsen toe te voegen voordat je meer leden uitnodigt."
+      "noSeatsAvailable": "Alle plaatsen zijn in gebruik. Vraag een organisatie-eigenaar om plaatsen toe te voegen voordat je meer leden uitnodigt.",
+      "oneTimeLinkNote": "Deel of kopieer deze uitnodigingslink voordat je sluit."
     },
     "invoices": {
       "downloadA11y": "Factuur {{number}}, {{amount}}, {{date}}, {{status}} downloaden",
@@ -3885,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Er bestaat al een account met dit e-mailadres dat een andere aanmeldmethode gebruikt. Probeer een andere methode of gebruik '$t(login.moreSignInOptions)'.",
+    "emailUnverified": "Bevestig het e-mailadres van je account door je aan te melden via e-mail of in je browser om de verhuizing van je account af te ronden.",
     "ssoError": "Je organisatie vereist SSO. Gebruik '$t(login.moreSignInOptions)'.",
     "blocked": "Dit account is geblokkeerd. Neem contact op met de klantenservice.",
     "signupRateLimited": "Te veel pogingen. Probeer het later opnieuw.",
@@ -3902,13 +3893,11 @@
     "admissionRequired": "Je apparaat kan niet worden geverifieerd. Gebruik '$t(login.moreSignInOptions)' om je op een ander apparaat of via de website aan te melden.",
     "default": "Er is iets misgegaan. Probeer het opnieuw.",
     "retryableAdmission": "Dit apparaat kon niet worden geverifieerd. Probeer het opnieuw.",
-    "startSignInFailed": "Het aanmelden kon niet worden gestart. Probeer het opnieuw.",
     "couldNotOpenBrowser": "De browser kon niet worden geopend. Probeer het opnieuw.",
     "signInTimedOut": "Het aanmelden duurde te lang. Probeer het opnieuw.",
-    "networkError": "Netwerkfout. Probeer het opnieuw.",
-    "accessDeniedByUser": "De gebruiker heeft de toegang geweigerd.",
-    "codeExpired": "De code is verlopen.",
-    "tooManySignInAttempts": "Te veel aanmeldpogingen. Wacht even en probeer het opnieuw."
+    "tooManySignInAttempts": "Te veel aanmeldpogingen. Wacht even en probeer het opnieuw.",
+    "emailLinkSent": "We hebben een aanmeldlink naar je e-mail gestuurd. Open deze om je aan te melden, of gebruik '$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "Aanmeldcodes zijn tijdelijk niet beschikbaar voor dit e-mailadres. Gebruik de aanmeldlink in je inbox of '$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {
@@ -4985,9 +4974,9 @@
     "topModels": "Topmodellen",
     "topFeatures": "Topfuncties",
     "emptyTitle": "Geen gebruik in deze periode",
-    "unavailableTitle": "Gebruik niet beschikbaar",
-    "unavailableDescription": "Gebruik is niet ingesteld voor deze workspace. Neem contact op met de ondersteuning als je hier gebruik verwacht te zien.",
     "orgSelfNotice": "Je ziet je eigen gebruik in deze organisatie.",
+    "historyPartialNotice": "Gebruik vóór {{date}} is nog niet beschikbaar, dus deze totalen zijn mogelijk onvolledig.",
+    "historyNotBuiltNotice": "De gebruiksgeschiedenis is nog niet beschikbaar.",
     "viewDetails": "Gebruiksdetails bekijken",
     "orgSelfEntryTitle": "Jouw gebruik"
   },
@@ -5173,90 +5162,23 @@
     "statusFailed": "Opslaan is mislukt.",
     "inputTitle": "Beveiligingsmaatregelen voor invoer",
     "inputDescription": "Scant elke invoer met Enkrypt AI, inclusief resultaten van hulpmiddelen. Wanneer Enkrypt niet beschikbaar is, worden verzoeken ongescand verzonden in plaats van afgewezen.",
-    "outputTitle": "Beveiligingsmaatregelen voor uitvoer",
-    "outputDescription": "Scant antwoorden met Enkrypt AI voordat leden ze ontvangen. Staat uit tenzij u het inschakelt.",
-    "outputUnavailable": "Kilo heeft het scannen van uitvoer voor deze organisatie niet ingeschakeld, dus antwoorden worden niet gecontroleerd en er is hier niets in te stellen. Neem contact op met {{supportEmail}} om het aan te vragen.",
     "detectorsHint": "Blokkeren wijst een gemarkeerd verzoek af. Alleen loggen registreert het zonder het verzoek te vertragen.",
-    "detectorsHintOutput": "Blokkeren laat een gemarkeerd antwoord mislukken. Alleen loggen registreert het zonder het antwoord te vertragen.",
+    "blockingDelayNotice": "Enkrypt heeft snelheids- en capaciteitslimieten, waardoor blokkerende scans grote verzoeken of verzoeken tijdens drukke periodes kunnen vertragen.",
     "choiceLog": "Alleen loggen",
     "applyTo": "Toepassen op",
     "applyToAllMembers": "Alle leden",
-    "applyKiloDefault": "Kilo-standaard toepassen",
-    "applyKiloDefaultEnglishNote": "De tekst van het Kilo-standaardbeleid is in het Engels, omdat de Kilo Gateway het toepast precies zoals het is geschreven.",
-    "applyKiloDefaultReplaceMessage": "Het Kilo-standaardbeleid is in het Engels geschreven en vervangt wat je bij Beleidsschending hebt ingesteld. De tekst die je in het veld voor beleidstekst hebt ingevuld, kan niet worden hersteld.",
     "invalidSavedTitle": "Opgeslagen instellingen voor invoerdetectoren kunnen niet worden gelezen",
-    "invalidSavedBody": "Verzoeken worden geblokkeerd totdat de invoerdetectoren opnieuw zijn opgeslagen. De onderstaande detectoren starten met Kilo-standaard.",
-    "invalidSavedOutputTitle": "Opgeslagen instellingen voor uitvoerdetectoren kunnen niet worden gelezen",
-    "invalidSavedOutputBody": "Antwoorden worden achtergehouden totdat de uitvoerdetectoren opnieuw zijn opgeslagen. Kies hieronder uitvoerdetectoren.",
-    "blockingOutputNote": "Een blokkerende uitvoerdetector houdt een antwoord tegen totdat Enkrypt het volledig heeft gecontroleerd. Gebruik Alleen loggen om de vertraging te voorkomen.",
+    "invalidSavedBody": "Verzoeken worden geblokkeerd totdat de invoerdetectoren opnieuw zijn opgeslagen.",
     "inputDetectorRequired": "Schakel ten minste één invoerdetector in.",
-    "outputDetectorRequired": "Schakel ten minste één uitvoerdetector in.",
-    "rulesTooMany": "Voeg maximaal {{max}} regels toe.",
-    "ruleIdRequired": "Voer een regel-ID in.",
-    "ruleIdInvalid": "Een regel-ID mag alleen letters, cijfers, punten, streepjes en liggende streepjes bevatten.",
-    "ruleTextRequired": "Beschrijf wat de regel verbiedt of vereist.",
-    "keywordTooLong": "Elk trefwoord mag maximaal {{max}} tekens bevatten.",
-    "topicTooLong": "Elk onderwerp mag maximaal {{max}} tekens bevatten.",
-    "keywordsTooMany": "Voeg maximaal {{max}} trefwoorden toe.",
-    "topicsTooMany": "Voeg maximaal {{max}} onderwerpen toe.",
     "piiEntityRequired": "Selecteer ten minste één type gegevens om te detecteren.",
-    "keywordRequired": "Voeg ten minste één trefwoord toe.",
-    "topicRequired": "Voeg ten minste één onderwerp toe.",
-    "policyTextRequired": "Voer de beleidstekst in.",
-    "ruleRequired": "Voeg ten minste één regel toe.",
-    "ruleIdDuplicate": "Elke regel heeft een eigen regel-ID nodig.",
     "piiEntities": "Te detecteren gegevens",
-    "keywordsLabel": "Trefwoorden",
-    "keywordsHint": "Eén trefwoord per regel.",
-    "topicsHint": "Eén onderwerp per regel.",
-    "policyFormat": "Beleidsformaat",
-    "policyFormatRules": "Gestructureerde regels",
-    "policyFormatRulesDescription": "Eén regel per vereiste, met een categorie en ernst. Aanbevolen.",
-    "policyFormatText": "Beleidstekst",
-    "policyFormatTextDescription": "Plak een bestaand beleid als platte tekst.",
-    "rulesEmpty": "Nog geen regels. Elke regel beschrijft één ding dat invoer niet mag bevatten of waar niet om mag worden gevraagd.",
-    "addRule": "Regel toevoegen",
-    "ruleNumber": "Regel {{number}}",
-    "ruleRemove": "Regel {{number}} verwijderen",
-    "ruleIdLabel": "Regel-ID",
-    "ruleNameLabel": "Naam (optioneel)",
-    "ruleTextLabel": "Regel",
-    "ruleRiskCategory": "Risicocategorie",
-    "ruleApplicability": "Bereik",
-    "ruleFrameworks": "Raamwerken",
     "detector": {
       "promptInjection": {
         "label": "Promptinjectie",
         "description": "Detecteert pogingen om instructies te overschrijven of het model te omzeilen."
       },
-      "policyViolation": {
-        "label": "Beleidsschending",
-        "description": "Markeert invoer die het beleid van uw organisatie schendt, of dat beleid nu als tekst of als regels is opgesteld.",
-        "descriptionOutput": "Markeert antwoorden die het beleid van uw organisatie schenden, of dat beleid nu als tekst of als regels is opgesteld."
-      },
       "pii": {
-        "label": "PII en geheimen",
-        "description": "Detecteert persoonsgegevens, inloggegevens, IP-adressen en URL's."
-      },
-      "keywords": {
-        "label": "Verboden trefwoorden",
-        "descriptionOutput": "Detecteert antwoorden die een van de trefwoorden bevatten die u opgeeft."
-      },
-      "topics": {
-        "label": "Onderwerpen",
-        "descriptionOutput": "Markeert antwoorden over elk onderwerp dat u opgeeft."
-      },
-      "toxicity": {
-        "label": "Toxiciteit",
-        "description": "Detecteert toxische, beledigende, bedreigende of haatdragende taal."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Detecteert seksuele of andere inhoud die niet geschikt is voor werk."
-      },
-      "bias": {
-        "label": "Vooringenomenheid",
-        "description": "Detecteert vooringenomen of discriminerende taal."
+        "label": "PII en geheimen"
       }
     },
     "pii": {
@@ -5267,39 +5189,7 @@
       "secrets": {
         "label": "Geheimen",
         "description": "API-sleutels, toegangstokens, wachtwoorden."
-      },
-      "ipAddress": {
-        "label": "IP-adressen",
-        "description": "IPv4- en IPv6-adressen."
-      },
-      "url": {
-        "label": "URL's",
-        "description": "Webadressen."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Beveiliging en fraude",
-      "safetyHarm": "Veiligheid en schade",
-      "privacyDataProtection": "Privacy en gegevensbescherming",
-      "brandReputationTrust": "Merk en reputatie",
-      "biasFairnessEthical": "Vooringenomenheid en eerlijkheid",
-      "legalIpLiability": "Juridische en IE-aansprakelijkheid",
-      "productMisuse": "Productmisbruik",
-      "performanceQuality": "Prestaties en kwaliteit"
-    },
-    "applicability": {
-      "user": "Gebruikersinvoer",
-      "userAssistant": "Gebruikersinvoer en antwoorden"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "AVG",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "EU-AI-verordening",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

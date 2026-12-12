@@ -1,0 +1,8 @@
+{
+  "workloads": {
+    "bouncer-watch": "Kilo-Org/bouncer"
+  },
+  "deploymentNames": {
+    "bouncer": "Kilo-Org/bouncer"
+  }
+}

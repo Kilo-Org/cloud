@@ -15,13 +15,12 @@
 import type { Context } from 'hono';
 import { projectSessionAccessHttpError, requireCurrentSessionAccess } from '../session-access.js';
 import { getSandboxControlStub } from '../sandbox-control/stub.js';
-import { getSandboxSessionStub, type SessionStub } from '../sandbox-session/session-stub.js';
-import type { CloudAgentSessionState } from '../persistence/types.js';
+import { readSessionMetadata } from '../sandbox-session/session-rpc.js';
+import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import type { HonoContext } from '../hono-context.js';
 import type { AllocationView } from '../control-plane/sandbox/allocation.js';
 import type { SandboxProviderConfiguration } from '../sandbox-control/provider.js';
 import type { AgentSandboxProvider, SessionId } from '../types.js';
-import { withDORetry } from '../utils/do-retry.js';
 
 export type AllocationInspection = {
   logicalSandboxId: string;
@@ -91,11 +90,7 @@ export async function handleAllocationInspect(c: Context<HonoContext>): Promise<
   }
 
   const getStub = () => getSandboxSessionStub(env, userId, sessionId);
-  const metadata = await withDORetry<SessionStub, CloudAgentSessionState | null>(
-    getStub,
-    stub => stub.getMetadata(),
-    'getMetadata'
-  );
+  const metadata = await readSessionMetadata(getStub());
   if (!metadata) {
     return new Response('Session not found', { status: 404 });
   }
@@ -107,10 +102,6 @@ export async function handleAllocationInspect(c: Context<HonoContext>): Promise<
     return new Response('Session has no sandbox', { status: 404 });
   }
 
-  const state = await withDORetry(
-    () => getSandboxControlStub(env, logicalSandboxId),
-    stub => stub.getAllocationState(),
-    'getAllocationState'
-  );
+  const state = await getSandboxControlStub(env, logicalSandboxId).getAllocationState();
   return Response.json(projectAllocationInspection(logicalSandboxId, state));
 }

@@ -1,14 +1,22 @@
 import { getWorkerDb } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
+import { decodeJwt } from 'jose';
 
 import { getCachedSecret } from './cached-secret';
+import { findActiveDeviceSession, deviceSessionIdSchema } from './device-session-auth';
 import { verifyKiloToken } from './kilo-token';
+import {
+  isKiloTokenPepperCurrent,
+  isKiloUserCredentialPepperCurrent,
+  type KiloTokenPepperClaims,
+} from './kilo-token-pepper';
 import { verifyKiloTokenForResource, type KiloResourceAudiencePolicy } from './kilo-token-policy';
 
 export type KiloBearerAuthResult = {
   userId: string;
   botId?: string;
+  deviceSessionId?: string;
 };
 
 export type KiloSecretBinding = {
@@ -22,6 +30,12 @@ export type GetKiloUserPepper = (
   connectionString: string,
   userId: string
 ) => Promise<KiloUserPepperResult | null | undefined>;
+
+export type GetActiveDeviceSession = (
+  connectionString: string,
+  deviceSessionId: string,
+  userId: string
+) => Promise<boolean>;
 
 type KiloBearerAudienceOptions =
   | {
@@ -55,28 +69,70 @@ export async function findKiloUserPepper(
   };
 }
 
+type KiloBearerVerificationParams = {
+  token: string | null;
+  nextAuthSecret: KiloSecretBinding | string;
+  workerEnv?: string;
+  connectionString: string;
+  getUserPepper?: GetKiloUserPepper;
+  getActiveDeviceSession?: GetActiveDeviceSession;
+  allowBlocked?: boolean;
+  onRefusal?: (reason: KiloBearerRefusal) => void;
+} & KiloBearerAudienceOptions;
+
+export type KiloBearerRefusal =
+  | 'missing_token'
+  | 'token_verification_failed'
+  | 'environment_mismatch'
+  | 'account_not_found'
+  | 'account_blocked'
+  | 'pepper_mismatch'
+  | 'device_session_revoked'
+  | 'device_session_claim_invalid';
+
+type PepperRule = (
+  claims: KiloTokenPepperClaims,
+  accountPepper: string | null,
+  nowSeconds: number
+) => boolean;
+
 /**
- * Verify a Kilo bearer against the account's current pepper and active state.
+ * Verify a Kilo user credential against the account's current pepper and active state. The token
+ * must carry a current `apiTokenPepper` claim (`isKiloUserCredentialPepperCurrent`).
  *
  * Returns null only for a credential the caller must not retry: malformed,
- * expired, wrong env, unknown user, blocked user, or a stale pepper.
+ * expired, wrong env, unknown user, blocked user, or a missing or stale pepper.
  * A dependency failure (secret store, database) throws, so a caller can map an
  * outage to a retryable 503 instead of reporting it as an invalid token.
  */
-export async function verifyKiloBearerAgainstCurrentPepper(
-  params: {
-    token: string | null;
-    nextAuthSecret: KiloSecretBinding | string;
-    workerEnv?: string;
-    connectionString: string;
-    getUserPepper?: GetKiloUserPepper;
-    allowBlocked?: boolean;
-  } & KiloBearerAudienceOptions
+export function verifyKiloBearerAgainstCurrentPepper(
+  params: KiloBearerVerificationParams
+): Promise<KiloBearerAuthResult | null> {
+  return verifyKiloBearer(params, isKiloUserCredentialPepperCurrent);
+}
+
+/**
+ * Like `verifyKiloBearerAgainstCurrentPepper`, but also accepts a short-lived internal assertion
+ * without a pepper claim (`isKiloTokenPepperCurrent`). Use it only on a receiver that the web or
+ * another Worker addresses such assertions to.
+ */
+export function verifyKiloBearerOrInternalAssertionAgainstCurrentPepper(
+  params: KiloBearerVerificationParams
+): Promise<KiloBearerAuthResult | null> {
+  return verifyKiloBearer(params, isKiloTokenPepperCurrent);
+}
+
+async function verifyKiloBearer(
+  params: KiloBearerVerificationParams,
+  isPepperCurrent: PepperRule
 ): Promise<KiloBearerAuthResult | null> {
   if (params.audience !== undefined && params.resourceAudience !== undefined) {
     throw new Error('Bearer audience and resource audience policies are mutually exclusive');
   }
-  if (!params.token) return null;
+  if (!params.token) {
+    params.onRefusal?.('missing_token');
+    return null;
+  }
 
   const getUserPepper = params.getUserPepper ?? findKiloUserPepper;
 
@@ -96,33 +152,72 @@ export async function verifyKiloBearerAgainstCurrentPepper(
           )
         : await verifyKiloTokenForResource(params.token, secret, params.resourceAudience);
   } catch {
+    params.onRefusal?.('token_verification_failed');
     return null;
   }
 
   // Env check is skipped only when the caller does not pass a workerEnv.
   // When workerEnv is set, a token without env (or with a mismatched env) fails.
   if (params.workerEnv && payload.env !== params.workerEnv) {
+    params.onRefusal?.('environment_mismatch');
     return null;
   }
 
-  const result = await getUserPepper(params.connectionString, payload.kiloUserId);
+  // A malformed session claim is refused before any lookup.
+  if (
+    payload.deviceSessionId !== undefined &&
+    !deviceSessionIdSchema.safeParse(payload.deviceSessionId).success
+  ) {
+    console.warn(JSON.stringify({ event: 'device_session_claim_invalid', stage: 'legacy_auth' }));
+    params.onRefusal?.('device_session_claim_invalid');
+    return null;
+  }
+
+  // The pepper and device-session reads are independent, so they share one
+  // round-trip window instead of stacking on the caller's budget.
+  const getActiveDeviceSession = params.getActiveDeviceSession ?? findActiveDeviceSession;
+  const [result, deviceSessionActive] = await Promise.all([
+    getUserPepper(params.connectionString, payload.kiloUserId),
+    payload.deviceSessionId === undefined
+      ? true
+      : getActiveDeviceSession(
+          params.connectionString,
+          payload.deviceSessionId,
+          payload.kiloUserId
+        ),
+  ]);
   if (!result) {
+    params.onRefusal?.('account_not_found');
     return null;
   }
 
   if (result.blocked && !params.allowBlocked) {
+    params.onRefusal?.('account_blocked');
     return null;
   }
 
-  // Pepper equality is skipped only when the claim is absent (internal
-  // service tokens). A present claim — string or null — is always compared.
-  if (payload.apiTokenPepper !== undefined && result.pepper !== payload.apiTokenPepper) {
+  // The projected payload drops `tokenPurpose` and `aud`; the signature is already verified.
+  const claims = { ...decodeJwt(params.token), ...payload };
+  if (!isPepperCurrent(claims, result.pepper, Math.floor(Date.now() / 1000))) {
+    params.onRefusal?.('pepper_mismatch');
+    return null;
+  }
+
+  // A token that claims a device session is valid only while that session is
+  // active and owned by the token's user. The default lookup is always used
+  // when the claim is present; the injectable form exists for tests and still
+  // runs the same check.
+  if (payload.deviceSessionId !== undefined && !deviceSessionActive) {
+    params.onRefusal?.('device_session_revoked');
     return null;
   }
 
   const authResult: KiloBearerAuthResult = { userId: payload.kiloUserId };
   if (payload.botId) {
     authResult.botId = payload.botId;
+  }
+  if (payload.deviceSessionId !== undefined) {
+    authResult.deviceSessionId = payload.deviceSessionId;
   }
   return authResult;
 }

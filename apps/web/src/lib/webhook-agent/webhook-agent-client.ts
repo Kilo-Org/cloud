@@ -1,10 +1,28 @@
 import type { WebhookBodySchema } from '@kilocode/worker-utils/webhook-body-validation';
 import type { WebhookTriggerTarget } from '@kilocode/worker-utils/webhook-trigger-target';
 import 'server-only';
-import { INTERNAL_API_SECRET, WEBHOOK_AGENT_URL } from '@kilocode/web-shared/lib/config.server';
+import { STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
+import {
+  WEBHOOK_AGENT_INGEST_SENDER_AUTH,
+  WEBHOOK_AGENT_URL,
+  isConfirmedProductionRuntime,
+} from '@kilocode/web-shared/lib/config.server';
+import { readInternalApiSecret } from '@kilocode/web-shared/lib/internal-api-secret';
+import {
+  resolveServiceSenderAuth,
+  serviceSenderHeaders,
+} from '@kilocode/web-shared/lib/service-sender-auth';
+import { parseInternalServiceUrl } from '@kilocode/web-shared/lib/internal-service-url';
 import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import type { SandboxAllocation } from '@kilocode/worker-utils/sandbox-allocation';
+import { TRPCError } from '@trpc/server';
 import * as z from 'zod';
+import {
+  CONTROL_PLANE_UPSTREAM_BUDGET_MS,
+  fetchWithinBudget,
+  readJsonWithinBudget,
+  withinBudget,
+} from '@/lib/bounded-service-fetch';
 
 /**
  * Response type for trigger config from the worker.
@@ -31,6 +49,7 @@ export type TriggerConfigResponse = {
   bodySchema?: WebhookBodySchema | null;
   autoCommit?: boolean;
   condenseOnComplete?: boolean;
+  skipIfRunning?: boolean;
   webhookAuthHeader?: string;
   webhookAuthConfigured: boolean;
   activationMode: 'webhook' | 'scheduled';
@@ -60,6 +79,7 @@ export type CreateTriggerInput = {
   bodySchema?: WebhookBodySchema | null;
   autoCommit?: boolean;
   condenseOnComplete?: boolean;
+  skipIfRunning?: boolean;
   webhookAuth?: {
     header: string;
     secret: string;
@@ -86,6 +106,7 @@ export type UpdateTriggerInput = {
   bodySchema?: WebhookBodySchema | null;
   autoCommit?: boolean | null;
   condenseOnComplete?: boolean | null;
+  skipIfRunning?: boolean;
   webhookAuth?: {
     header?: string | null;
     secret?: string | null;
@@ -134,6 +155,8 @@ const scheduledTriggerInvokeResponseSchema = z.object({
   }),
 });
 
+const scheduledTriggerInvokeFailureSchema = z.object({ error: z.string() });
+
 function buildNamespace(userId?: string, organizationId?: string): string {
   if (organizationId) {
     return `org/${organizationId}`;
@@ -154,19 +177,115 @@ function buildTriggerPath(namespace: string, triggerId: string): string {
   throw new Error(`Invalid namespace: ${namespace}`);
 }
 
-async function workerFetch<T>(path: string, options: RequestInit = {}): Promise<WorkerResponse<T>> {
-  const url = `${WEBHOOK_AGENT_URL}${path}`;
+const UNCONFIGURED_ERROR = 'Webhook agent worker is not configured';
 
-  const response = await fetch(url, {
-    ...options,
-    headers: {
-      'Content-Type': 'application/json',
-      'x-internal-api-key': INTERNAL_API_SECRET,
-      ...options.headers,
-    },
+/**
+ * False when no destination passed validation (see `webhookAgentBaseUrl`). Nothing is sent then:
+ * every worker call answers 503, and no inbound URL is built.
+ */
+export function isWebhookAgentConfigured(): boolean {
+  return webhookAgentBaseUrl() !== null;
+}
+
+/** What a trigger procedure throws when it refuses because the worker is not configured. */
+export function webhookTriggersUnavailable(): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: 'Webhook triggers are unavailable',
   });
+}
 
-  const body = (await response.json()) as { success?: boolean; data?: T; error?: string };
+/** The Worker's production origin, a custom domain (`services/webhook-agent-ingest/wrangler.jsonc`). */
+const WEBHOOK_AGENT_PRODUCTION_ORIGIN = 'https://hooks.kilosessions.ai';
+
+/**
+ * `WEBHOOK_AGENT_INGEST_SENDER_AUTH` (`service-sender-auth.ts`), the credential of every call to the
+ * worker's `/api/*` routes: Vercel production always sends only a
+ * `webhook-agent-ingest:internal.call` STS token (`resolveServiceSenderAuth` pins it), to the
+ * Worker's production origin only. The switch governs the other deployments: `legacy` sends the
+ * internal API secret in `x-internal-api-key`, as before (also when unset), and explicit `sts`
+ * sends the token.
+ */
+const webhookAgentSender = resolveServiceSenderAuth({
+  auth: WEBHOOK_AGENT_INGEST_SENDER_AUTH,
+  url: WEBHOOK_AGENT_URL,
+  productionOrigin: WEBHOOK_AGENT_PRODUCTION_ORIGIN,
+  runtime: process.env,
+});
+
+/**
+ * The one destination of both control requests and advertised inbound URLs: a confirmed production
+ * deployment sends only to the Worker's own origin, and only when the sender accepted it; elsewhere
+ * the configured URL passes the internal-service rule and keeps its path. A refused switch has no
+ * destination in any deployment, so nothing is sent and no inbound URL is advertised. Anything else
+ * is unconfigured, so a non-canonical production `WEBHOOK_AGENT_URL` is refused rather than
+ * advertised. Read per call, so the resolved destination always names the configuration in force.
+ */
+function webhookAgentBaseUrl(): string | null {
+  // A refused switch sends nothing anywhere: no destination is advertised either, so callers
+  // answer 503 rather than fail at the credential read on every request.
+  if (webhookAgentSender.kind === 'refused') return null;
+  if (!isConfirmedProductionRuntime()) {
+    const url = parseInternalServiceUrl(WEBHOOK_AGENT_URL);
+    if (url === null) return null;
+    // Keep a configured path (a preview proxy or a path-prefixed Worker), not just its origin.
+    return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
+  }
+  return webhookAgentSender.kind === 'sts' ? WEBHOOK_AGENT_PRODUCTION_ORIGIN : null;
+}
+
+/** An STS token is for the worker's origin only: a redirect fails rather than carry it on. */
+const STS_REQUEST: RequestInit = webhookAgentSender.kind === 'sts' ? { redirect: 'error' } : {};
+
+/**
+ * The credential headers of one worker call. Throws before anything is sent without one: a
+ * refused switch, or no token within `budgetMs`, so a cold mint cannot hold the call open.
+ */
+function workerHeaders(budgetMs: number): Promise<Record<string, string>> {
+  return withinBudget(
+    serviceSenderHeaders({
+      sender: webhookAgentSender,
+      variable: 'WEBHOOK_AGENT_INGEST_SENDER_AUTH',
+      label: 'webhook agent client',
+      request: STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL,
+      legacyHeaders: async () => ({ 'x-internal-api-key': await readInternalApiSecret() }),
+    }),
+    budgetMs
+  );
+}
+
+/** The scheduled-trigger invocation's one deadline: credential and request share it. */
+const INVOKE_TIMEOUT_MS = 30_000;
+
+async function workerFetch<T>(path: string, options: RequestInit = {}): Promise<WorkerResponse<T>> {
+  const baseUrl = webhookAgentBaseUrl();
+  if (baseUrl === null) {
+    return { success: false, error: UNCONFIGURED_ERROR, status: 503 };
+  }
+  // One internal-service budget covers the credential, the request and its body: a cold mint and a
+  // stalled body share it instead of adding up.
+  const startedAt = Date.now();
+  const url = `${baseUrl}${path}`;
+
+  const response = await fetchWithinBudget(
+    url,
+    {
+      ...options,
+      ...STS_REQUEST,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(await workerHeaders(CONTROL_PLANE_UPSTREAM_BUDGET_MS)),
+        ...options.headers,
+      },
+    },
+    { budgetMs: Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)) }
+  );
+
+  const body = await readJsonWithinBudget<{ success?: boolean; data?: T; error?: string }>(
+    response,
+    Math.max(0, CONTROL_PLANE_UPSTREAM_BUDGET_MS - (Date.now() - startedAt)),
+    CONTROL_PLANE_UPSTREAM_BUDGET_MS
+  );
 
   if (!response.ok) {
     console.error('Webhook agent worker request failed', {
@@ -316,25 +435,37 @@ export async function invokeWorkerScheduledTrigger(
   organizationId: string | undefined,
   triggerId: string
 ): Promise<
-  { success: true; requestId: string } | { success: false; error: string; status: number }
+  | { success: true; requestId: string }
+  | { success: false; error: string; status: number; runInProgress?: boolean }
 > {
   const namespace = buildNamespace(userId, organizationId);
   const path = `${buildTriggerPath(namespace, triggerId)}/invoke`;
+  const baseUrl = webhookAgentBaseUrl();
+  if (baseUrl === null) {
+    return { success: false, error: UNCONFIGURED_ERROR, status: 503 };
+  }
 
   try {
-    const response = await fetch(`${WEBHOOK_AGENT_URL}${path}`, {
+    const startedAt = Date.now();
+    const headers = await workerHeaders(INVOKE_TIMEOUT_MS);
+    const response = await fetch(`${baseUrl}${path}`, {
+      ...STS_REQUEST,
       method: 'POST',
-      headers: {
-        'x-internal-api-key': INTERNAL_API_SECRET,
-      },
-      signal: AbortSignal.timeout(30_000),
+      headers,
+      signal: AbortSignal.timeout(Math.max(1, INVOKE_TIMEOUT_MS - (Date.now() - startedAt))),
     });
 
     if (response.status !== 202) {
+      const failure = scheduledTriggerInvokeFailureSchema.safeParse(
+        await response.json().catch(() => null)
+      );
       return {
         success: false,
         error: 'Scheduled trigger invocation failed',
         status: response.status,
+        ...(failure.success && failure.data.error === 'RUN_IN_PROGRESS'
+          ? { runInProgress: true }
+          : {}),
       };
     }
 
@@ -411,11 +542,13 @@ export function buildInboundUrl(
   organizationId: string | undefined,
   triggerId: string
 ): string {
+  const baseUrl = webhookAgentBaseUrl();
+  if (baseUrl === null) throw webhookTriggersUnavailable();
   if (organizationId) {
-    return `${WEBHOOK_AGENT_URL}/inbound/org/${organizationId}/${triggerId}`;
+    return `${baseUrl}/inbound/org/${organizationId}/${triggerId}`;
   }
   if (userId) {
-    return `${WEBHOOK_AGENT_URL}/inbound/user/${encodeUserIdForPath(userId)}/${triggerId}`;
+    return `${baseUrl}/inbound/user/${encodeUserIdForPath(userId)}/${triggerId}`;
   }
   throw new Error('Either userId or organizationId must be provided');
 }

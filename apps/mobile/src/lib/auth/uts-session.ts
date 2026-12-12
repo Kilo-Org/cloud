@@ -1,0 +1,781 @@
+/* oxlint-disable max-lines -- the one UTS grant store keeps persistence, refresh, renewals, and revocation on the active owner */
+import { audienceOfScope, resourceOriginOf, UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
+import * as SecureStore from 'expo-secure-store';
+import { z } from 'zod';
+
+import { chainSave } from '@/lib/hooks/save-chain';
+
+import { deleteAccountMetadata } from './account-metadata-write';
+import { currentAuthEpoch, isCurrentAuthEpoch } from './auth-epoch';
+import { isSignOutTeardownActive } from './auth-transition-state';
+import { readStoredValueWithRetry } from './secure-store-read';
+import { deleteStoredValue, readStoredValue, writeStoredValue } from './secure-store-value';
+import { ACTIVE_USER_ID_KEY } from '@/lib/storage-keys';
+import { MOBILE_SCOPES, MOBILE_STARTUP_SCOPES, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
+import { MobileUtsError } from './uts-error';
+import {
+  exchangeHomeWidgetGrant,
+  nativeWidgetKeySchema,
+  readScopedTokens,
+  refreshGrantSchema,
+  requestUtsTokens,
+  revokeMobileGrant,
+  tokenSelection,
+} from './uts-protocol';
+
+/** Resolved per call: a test mock of expo-secure-store need not export the constant to import this. */
+function storageOptions() {
+  return { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
+}
+const recordSchema = z.discriminatedUnion('kind', [
+  z.strictObject({
+    kind: z.literal('grant'),
+    key: z.union([z.string().regex(/^[a-f0-9]{64}$/), nativeWidgetKeySchema]),
+    refreshToken: refreshGrantSchema,
+    /* Written from the first verified exchange. A record from before this field restores its
+       identity offline with an empty id and adopts the issuer's on the next verified refresh. */
+    grantId: z.string().min(1).optional(),
+  }),
+  z.strictObject({
+    kind: z.literal('revoking'),
+    refreshToken: refreshGrantSchema,
+    key: nativeWidgetKeySchema.optional(),
+  }),
+]);
+
+const retiredStagingRecordSchema = z.object({
+  key: z
+    .string()
+    .regex(/^native:staging:[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/),
+});
+
+type ScopedToken = { value: string; expiresAt: number };
+
+export type MobileUtsSession = {
+  key: string;
+  refreshToken: string;
+  subject: { userId: string; grantId: string };
+  tokens: Map<string, ScopedToken>;
+};
+
+type Active = {
+  session: MobileUtsSession;
+  epoch: number;
+  /* One renewal per scope key: a startup scope renewal registers every scope it mints, so a
+     concurrent read of a sibling scope joins it instead of starting its own. */
+  renewals: Map<string, Promise<Map<string, ScopedToken> | null>>;
+  /* Set once the issuer refuses a multi-scope startup batch `invalid_scope`: every later
+     renewal for this grant is single-scope, so an older grant never pays a doomed batch
+     attempt (and its retry) on each renewal. */
+  startupBatchRefused: boolean;
+};
+let active: Active | undefined = undefined;
+let onGrantRefused: ((epoch: number) => Promise<void>) | undefined = undefined;
+
+export function setMobileGrantRefusedHandler(
+  handler: (epoch: number) => Promise<void>
+): () => void {
+  onGrantRefused = handler;
+  return () => {
+    if (onGrantRefused === handler) {
+      onGrantRefused = undefined;
+    }
+  };
+}
+
+const RETIRED_STAGING_STORE_KEY = 'mobile.uts.credentials.v1.staging';
+
+function storeKey(): string {
+  return `mobile.uts.credentials.v1.${mobileUtsConfig().environment}`;
+}
+
+/**
+ * Purges any leftover grant stored under the retired staging namespace (and its native widget key)
+ * without contacting the removed staging issuer. Safe across upgrades to production or local dev.
+ */
+async function purgeRetiredStagingGrant(): Promise<void> {
+  const raw = await readStoredValueWithRetry(RETIRED_STAGING_STORE_KEY, storageOptions()).catch(
+    () => null
+  );
+  if (raw === null) {
+    return;
+  }
+  try {
+    const parsed = retiredStagingRecordSchema.safeParse(JSON.parse(raw));
+    if (parsed.success) {
+      const { deleteUtsWidgetKey } = await import('./uts-widget-key');
+      await deleteUtsWidgetKey(parsed.data.key)?.catch(() => undefined);
+    }
+  } catch {
+    // Malformed JSON has no recoverable widget key; discard below.
+  }
+  await deleteStoredValue(RETIRED_STAGING_STORE_KEY, storageOptions()).catch(() => undefined);
+}
+
+/**
+ * Whether this device holds a stored grant: `true`/`false`, or `undefined` when the store or the
+ * record could not be read. The iOS launch restore uses it to tell a signed-out device from one that
+ * is signed in but has not written its identity hint yet; a read that proves nothing must never end
+ * a Live Activity.
+ */
+export async function hasStoredMobileGrant(): Promise<boolean | undefined> {
+  let raw: string | null = null;
+  try {
+    raw = await readStoredValue(storeKey(), storageOptions());
+  } catch {
+    return undefined;
+  }
+  if (raw === null) {
+    return false;
+  }
+  try {
+    const parsed = recordSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data.kind === 'grant' : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function readRecord() {
+  const raw = await readStoredValueWithRetry(storeKey(), storageOptions());
+  if (raw === null) {
+    return null;
+  }
+  try {
+    const value: unknown = JSON.parse(raw);
+    const parsed = recordSchema.safeParse(value);
+    if (parsed.success) {
+      return parsed.data;
+    }
+  } catch {
+    throw new MobileUtsError('stored_grant_invalid');
+  }
+  throw new MobileUtsError('stored_grant_invalid');
+}
+
+/** Revokes the retired credential and deletes its widget key; a failure keeps the durable record. */
+async function revokeRetiredCredential(refreshToken: string, key?: string): Promise<void> {
+  const nativeKey = nativeWidgetKeySchema.safeParse(key);
+  const retireWidgetKey = async (): Promise<void> => {
+    if (!nativeKey.success) {
+      return;
+    }
+    // A software key must not load the native widget bindings at boot or teardown.
+    const { deleteUtsWidgetKey } = await import('./uts-widget-key');
+    await deleteUtsWidgetKey(nativeKey.data);
+  };
+  // Both parts settle before either is reported: a widget key that cannot be deleted
+  // must never leave the parent grant live at the issuer.
+  const [keyResult, revokeResult] = await Promise.allSettled([
+    retireWidgetKey(),
+    revokeMobileGrant(refreshToken),
+  ]);
+  // The durable `revoking` record stays until the next attempt settles both parts.
+  for (const result of [keyResult, revokeResult]) {
+    if (result.status === 'rejected') {
+      throw result.reason;
+    }
+  }
+}
+
+/**
+ * Clears the stored record; `false` when a replacement session owns the store now. Callers must
+ * serialize it with sign-in writes: a sign-in that lands while a revocation runs keeps its record.
+ */
+async function deleteRetiredRecord(refreshToken: string): Promise<boolean> {
+  const current = await readRecord().catch(() => null);
+  if (current === null || current.refreshToken !== refreshToken) {
+    return false;
+  }
+  await deleteStoredValue(storeKey(), storageOptions());
+  return true;
+}
+
+/** Revokes the retired credential, then removes its record; `false` when a replacement owns it. */
+async function clearRevokedRecord(refreshToken: string, key?: string): Promise<boolean> {
+  await revokeRetiredCredential(refreshToken, key);
+  return deleteRetiredRecord(refreshToken);
+}
+
+async function refresh(input: { key: string; refreshToken: string; scopes: readonly string[] }) {
+  const { key, refreshToken, scopes } = input;
+  const params = tokenSelection(scopes);
+  // The grant is personal: the issuer binds a token to an organization only for a
+  // grant issued for that organization, never from an `org` refresh parameter.
+  // Organization procedures admit the personal token and decide by membership.
+  params.set('grant_type', UTS_GRANT_TYPES.refreshToken);
+  params.set('refresh_token', refreshToken);
+  const response = await requestUtsTokens(key, params);
+  if (response.refresh_token !== undefined) {
+    throw new MobileUtsError('invalid_response');
+  }
+  return readScopedTokens(response, scopes);
+}
+
+/**
+ * One exchange for every named scope. A grant issued before one of the newer startup scopes
+ * existed refuses the whole batch `invalid_scope`; that refusal retries `requested` alone, so an
+ * older grant keeps working and is never retired for a scope it never consented to. Every other
+ * refusal, including `invalid_scope` on the one requested scope, reaches the caller.
+ */
+async function refreshScopes(input: {
+  key: string;
+  refreshToken: string;
+  scopes: readonly string[];
+  requested: string;
+}) {
+  const { key, refreshToken, scopes, requested } = input;
+  try {
+    return await refresh({ key, refreshToken, scopes });
+  } catch (error) {
+    if (
+      scopes.length === 1 ||
+      !(error instanceof MobileUtsError) ||
+      error.code !== 'invalid_scope'
+    ) {
+      throw error;
+    }
+    return refresh({ key, refreshToken, scopes: [requested] });
+  }
+}
+
+/**
+ * Refusals that mean this grant can no longer mint the requested scope, so only a fresh
+ * interactive sign-in can recover: the grant itself ended, or it never included this scope (a
+ * profile-only restore is still a valid grant for profile, but the issuer refuses it
+ * `invalid_scope` when Session Sync is first exchanged).
+ */
+function isScopeRefusal(error: unknown): error is MobileUtsError {
+  return (
+    error instanceof MobileUtsError &&
+    (error.code === 'invalid_grant' || error.code === 'invalid_scope')
+  );
+}
+
+/** A restore failure the network alone explains: a stale or refused grant stays terminal. */
+function isOfflineRestoreCandidate(error: unknown): boolean {
+  if (!(error instanceof MobileUtsError)) {
+    return true;
+  }
+  return (
+    error.code === 'server_error' ||
+    error.code === 'request_failed' ||
+    error.code === 'temporarily_unavailable'
+  );
+}
+
+/** The account hint written after an authoritative identity read, or undefined when unavailable. */
+async function readIdentityHint(): Promise<string | undefined> {
+  try {
+    return (await readStoredValue(ACTIVE_USER_ID_KEY)) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Removes the hint that would otherwise restore a refused account's identity offline. */
+async function clearIdentityHint(): Promise<void> {
+  await deleteAccountMetadata(ACTIVE_USER_ID_KEY).catch(() => undefined);
+}
+
+/**
+ * Retires a grant the issuer definitively refused. Every caller holds the auth-transition queue,
+ * so nothing can write the store between the restore's read and this write. The durable
+ * `revoking` record makes a later offline launch read the device as signed out instead of
+ * restoring the identity hint; that launch retries the remote revocation.
+ */
+async function retireRefusedGrant(record: {
+  readonly key: string;
+  readonly refreshToken: string;
+}): Promise<void> {
+  await writeStoredValue(
+    storeKey(),
+    JSON.stringify({
+      kind: 'revoking',
+      refreshToken: record.refreshToken,
+      key: nativeWidgetKeySchema.safeParse(record.key).data,
+    }),
+    storageOptions()
+  );
+  await clearIdentityHint();
+}
+
+/**
+ * Retires the grant a renewal proved the issuer no longer honours, even in a process with no React
+ * provider to report the refusal to. The auth-transition queue serializes it with sign-in and
+ * sign-out; the grant identity guard keeps a replacement record intact.
+ */
+async function retireRefusedRenewal(refreshToken: string, key: string): Promise<void> {
+  await chainSave('auth-transition', async () => {
+    const record = await readRecord().catch(() => null);
+    if (record?.kind !== 'grant' || record.refreshToken !== refreshToken) {
+      return;
+    }
+    await retireRefusedGrant({ key, refreshToken });
+  });
+}
+
+/** Restores the stored grant. Every caller holds the auth-transition queue. */
+export async function restoreMobileGrant(
+  epoch: number,
+  isRestoreCurrent: () => boolean
+): Promise<MobileUtsSession | null> {
+  // Best-effort upgrade cleanup runs off the active restore path so a SecureStore read error
+  // on the retired namespace never delays current-session startup.
+  void purgeRetiredStagingGrant();
+  const owner = active;
+  const record = await readRecord();
+  if (record === null) {
+    return null;
+  }
+  if (record.kind === 'revoking') {
+    // A signed-out launch never waits on the issuer: a slow or offline network must not stall the
+    // launch loader. The durable record and hint settle behind it; a failure keeps them for the
+    // next launch or sign-in, and the device stays signed out either way.
+    void (async () => {
+      try {
+        await revokeRetiredCredential(record.refreshToken, record.key);
+        // The delete joins the auth-transition queue, so a sign-in that lands meanwhile keeps its
+        // own record and hint.
+        await chainSave('auth-transition', async () => {
+          if (await deleteRetiredRecord(record.refreshToken)) {
+            await clearIdentityHint();
+          }
+        });
+      } catch {
+        /* The durable record stays for the next attempt. */
+      }
+    })();
+    return null;
+  }
+  const { key, refreshToken } = record;
+  try {
+    /* The profile token is what restore needs. A batch refused `invalid_scope` for a newer
+       startup scope retries with profile alone inside `refreshScopes`, so only a refused profile
+       scope reaches the retirement below. */
+    const { subject, tokens } = await refreshScopes({
+      key,
+      refreshToken,
+      scopes: MOBILE_STARTUP_SCOPES,
+      requested: PROFILE_SCOPE,
+    });
+    await rememberGrantIdLocked(refreshToken, subject.grantId);
+    return { key, refreshToken, subject, tokens };
+  } catch (error) {
+    if (isScopeRefusal(error) && isCurrentAuthEpoch(epoch) && isRestoreCurrent()) {
+      // A superseded restore must not overwrite a newer record: only the current auth transition
+      // retires the grant. A storage failure must not mask the refusal this restore reports.
+      if (
+        owner?.epoch === epoch &&
+        owner.session.refreshToken === refreshToken &&
+        active === owner
+      ) {
+        active = undefined;
+      }
+      // The refusal is terminal: retire the record and hint before the provider reports the
+      // session ended, so a later offline launch cannot restore signed-in UI.
+      await retireRefusedGrant(record).catch(() => undefined);
+    }
+    if (!isScopeRefusal(error) && isOfflineRestoreCandidate(error) && isRestoreCurrent()) {
+      // Offline launch: the grant cannot mint a token, but the stored report and the
+      // identity hint still name the account the person signed in as. Restore that
+      // identity so cached screens stay signed in; tokens are minted again on reconnect.
+      const userId = await readIdentityHint();
+      if (userId !== undefined) {
+        return {
+          key,
+          refreshToken,
+          subject: { userId, grantId: record.grantId ?? '' },
+          tokens: new Map(),
+        };
+      }
+    }
+    throw error;
+  }
+}
+
+let headlessRestore: Promise<boolean> | undefined = undefined;
+
+/**
+ * Adopt the stored grant in a process with no React provider (a widget, a push, or a headless
+ * approval action), so its UTS tokens can be minted after a cold start. Restores once, restores the
+ * same owner every caller sees, and never rejects.
+ */
+export function ensureMobileGrantRestored(): Promise<boolean> {
+  if (active !== undefined) {
+    return Promise.resolve(true);
+  }
+  if (isSignOutTeardownActive()) {
+    return Promise.resolve(false);
+  }
+  headlessRestore ??= (async () => {
+    try {
+      // The restore writes the grant id it learns, so it holds the auth-transition queue like the
+      // provider's restore and every sign-in, renewal and sign-out: a sign-out queued behind it
+      // cannot be undone by that write, and one ordered before it wins.
+      return await chainSave('auth-transition', async () => {
+        if (active !== undefined) {
+          return true;
+        }
+        if (isSignOutTeardownActive()) {
+          return false;
+        }
+        const epoch = currentAuthEpoch();
+        const session = await restoreMobileGrant(epoch, () => isCurrentAuthEpoch(epoch));
+        if (session === null) {
+          return false;
+        }
+        publishMobileGrant(session, epoch);
+        return true;
+      });
+    } catch {
+      return false;
+    } finally {
+      headlessRestore = undefined;
+    }
+  })();
+  return headlessRestore;
+}
+
+function assertSignInNotCancelled(signal: AbortSignal): void {
+  if (signal.aborted) {
+    throw new MobileUtsError('superseded');
+  }
+}
+
+export async function persistMobileGrant(
+  session: MobileUtsSession,
+  signal: AbortSignal,
+  prepareAccount?: () => Promise<void>
+): Promise<void> {
+  assertSignInNotCancelled(signal);
+  if (active && isCurrentAuthEpoch(active.epoch)) {
+    throw new MobileUtsError('superseded');
+  }
+  await prepareAccount?.();
+  assertSignInNotCancelled(signal);
+  const previous = await readRecord();
+  if (previous !== null) {
+    await clearRevokedRecord(previous.refreshToken, previous.key);
+  }
+  const { key, refreshToken } = session;
+  // An abandoned staged record only carries a revocation obligation.
+  await writeStoredValue(
+    storeKey(),
+    JSON.stringify({
+      kind: 'revoking',
+      refreshToken,
+      key: nativeWidgetKeySchema.safeParse(key).data,
+    }),
+    storageOptions()
+  );
+  assertSignInNotCancelled(signal);
+  // The final native write cannot be interrupted. Once it starts, the auth
+  // transition owns completion even if the form unmounts. A remount waits
+  // for that transition before restoring the account.
+  const grantId = session.subject.grantId;
+  await writeStoredValue(
+    storeKey(),
+    JSON.stringify({
+      kind: 'grant',
+      key,
+      refreshToken,
+      ...(grantId === '' ? {} : { grantId }),
+    }),
+    storageOptions()
+  );
+}
+
+/**
+ * Writes the issuer's grant id into the stored record when it is missing or has moved. Every
+ * caller holds the auth-transition queue: the provider's restore and the headless restore both run
+ * inside it, so a sign-out ordered behind that step cannot be overwritten by this write.
+ */
+async function rememberGrantIdLocked(refreshToken: string, grantId: string): Promise<void> {
+  if (grantId === '') {
+    return;
+  }
+  const record = await readRecord().catch(() => null);
+  if (record?.kind !== 'grant') {
+    return;
+  }
+  if (record.refreshToken !== refreshToken) {
+    return;
+  }
+  if (record.grantId === grantId) {
+    return;
+  }
+  await writeStoredValue(
+    storeKey(),
+    JSON.stringify({ ...record, grantId }),
+    storageOptions()
+  ).catch(() => undefined);
+}
+
+/** The same backfill from a renewal, which runs outside the auth-transition queue. */
+function rememberGrantId(refreshToken: string, grantId: string): Promise<void> {
+  return chainSave('auth-transition', () => rememberGrantIdLocked(refreshToken, grantId));
+}
+
+export function publishMobileGrant(session: MobileUtsSession, epoch: number): void {
+  active = { session, epoch, renewals: new Map(), startupBatchRefused: false };
+}
+
+export async function retireMobileGrant(): Promise<void> {
+  await purgeRetiredStagingGrant();
+  let record: z.infer<typeof recordSchema> | null = null;
+  try {
+    record = await readRecord();
+  } catch (error) {
+    if (!(error instanceof MobileUtsError) || error.code !== 'stored_grant_invalid') {
+      throw error;
+    }
+    // Clean up any local retired staging widget key before discarding the unreadable record.
+    const raw = await readStoredValueWithRetry(storeKey(), storageOptions()).catch(() => null);
+    if (raw !== null) {
+      try {
+        const parsed = retiredStagingRecordSchema.safeParse(JSON.parse(raw));
+        if (parsed.success) {
+          const { deleteUtsWidgetKey } = await import('./uts-widget-key');
+          await deleteUtsWidgetKey(parsed.data.key)?.catch(() => undefined);
+        }
+      } catch {
+        // Malformed JSON has no recoverable widget key; discard below.
+      }
+    }
+    await deleteStoredValue(storeKey(), storageOptions());
+    active = undefined;
+    return;
+  }
+  const refreshToken = record?.refreshToken;
+  if (!refreshToken) {
+    return;
+  }
+  await writeStoredValue(
+    storeKey(),
+    JSON.stringify({
+      kind: 'revoking',
+      refreshToken,
+      key: nativeWidgetKeySchema.safeParse(record?.key).data,
+    }),
+    storageOptions()
+  );
+  active = undefined;
+  // If the network is down, the durable retirement cannot restore the account.
+  // The next sign-in retries revocation before it can replace this record.
+  await clearRevokedRecord(refreshToken, record?.key).catch(() => undefined);
+}
+
+export function widgetGrantOwner(userId: string, epoch: number): string {
+  const owner = active;
+  if (
+    !owner ||
+    owner.epoch !== epoch ||
+    owner.session.subject.userId !== userId ||
+    !isCurrentAuthEpoch(epoch) ||
+    isSignOutTeardownActive()
+  ) {
+    throw new MobileUtsError('superseded');
+  }
+  if (!nativeWidgetKeySchema.safeParse(owner.session.key).success) {
+    throw new MobileUtsError('widget_scope_not_consented');
+  }
+  return owner.session.key;
+}
+
+export function issueMobileWidgetGrant(
+  context: { userId: string; organizationId: string | null },
+  epoch: number,
+  key: string
+) {
+  const owner = active;
+  if (!owner || widgetGrantOwner(context.userId, epoch) !== key) {
+    throw new MobileUtsError('superseded');
+  }
+  return exchangeHomeWidgetGrant({
+    ...context,
+    key,
+    parentRefresh: owner.session.refreshToken,
+    parentGrantId: owner.session.subject.grantId,
+  });
+}
+
+/** A held token is served until it has less than the 30 s renewal margin left. */
+function isTokenFresh(token: ScopedToken | undefined): token is ScopedToken {
+  return token !== undefined && Date.now() < token.expiresAt - 30_000;
+}
+
+/**
+ * The scopes one renewal should mint together: the requested scope, plus every other startup
+ * scope without a fresh token and without a renewal already in flight. A cold launch mints the
+ * startup scopes in one call, so their tokens lapse together; renewing one after the access TTL
+ * would otherwise fire one `POST /token` and DPoP proof per scope.
+ */
+function renewalScopes(owner: Active, scope: string): string[] {
+  if (owner.startupBatchRefused || !MOBILE_STARTUP_SCOPES.includes(scope)) {
+    return [scope];
+  }
+  return MOBILE_STARTUP_SCOPES.filter(
+    candidate =>
+      candidate === scope ||
+      (!owner.renewals.has(candidate) && !isTokenFresh(owner.session.tokens.get(candidate)))
+  );
+}
+
+/** The token one caller asked for out of a renewed batch. */
+function requestedToken(tokens: Map<string, ScopedToken>, scope: string): string {
+  const token = tokens.get(scope);
+  if (token === undefined) {
+    /* Defensive guard: readScopedTokens requires every renewed scope in the response. */
+    throw new MobileUtsError('invalid_scope');
+  }
+  return token.value;
+}
+
+/**
+ * Renews the owner for one requested scope and every startup scope batched with it. Every waiter
+ * shares this exchange, so the refusal and retirement handling runs once, never once per caller.
+ */
+async function renewOwner(input: {
+  owner: Active;
+  scope: string;
+  scopes: readonly string[];
+}): Promise<Map<string, ScopedToken> | null> {
+  const { owner, scope, scopes } = input;
+  const { session, epoch } = owner;
+  try {
+    const { subject, tokens } = await refresh({
+      key: session.key,
+      refreshToken: session.refreshToken,
+      scopes,
+    });
+    if (active !== owner || !isCurrentAuthEpoch(epoch) || isSignOutTeardownActive()) {
+      throw new MobileUtsError('superseded');
+    }
+    const token = tokens.get(scope);
+    /* A record written before the grant id was persisted, or an offline restore without one,
+       learns the issuer's id from this first verified exchange; every later renewal must agree. */
+    const adopting = session.subject.grantId === '';
+    if (
+      token === undefined ||
+      subject.userId !== session.subject.userId ||
+      (!adopting && subject.grantId !== session.subject.grantId)
+    ) {
+      throw new MobileUtsError('invalid_response');
+    }
+    if (adopting) {
+      session.subject = subject;
+      await rememberGrantId(session.refreshToken, subject.grantId);
+    }
+    for (const [renewedScope, renewed] of tokens) {
+      session.tokens.set(renewedScope, renewed);
+    }
+    return tokens;
+  } catch (error) {
+    if (scopes.length > 1 && error instanceof MobileUtsError && error.code === 'invalid_scope') {
+      owner.startupBatchRefused = true;
+      return null;
+    }
+    /* A scope the grant cannot mint is refused for that call alone — a batch refusal already
+      returned null so every waiter retries its own scope — and clearing the session would sign
+      the account out over an optional permission. Only a grant the issuer no longer honours
+      (`invalid_grant`) ends it. */
+    if (
+      error instanceof MobileUtsError &&
+      error.code === 'invalid_grant' &&
+      active === owner &&
+      isCurrentAuthEpoch(epoch) &&
+      !isSignOutTeardownActive()
+    ) {
+      active = undefined;
+      /* No provider may be mounted (a widget, a push, an approval action): retire the refused
+         grant durably before the refusal is reported, so a later launch reads signed out. */
+      await retireRefusedRenewal(session.refreshToken, session.key).catch(() => undefined);
+      await onGrantRefused?.(epoch);
+    }
+    throw error;
+  }
+}
+
+async function renewAccess(input: {
+  owner: Active;
+  scope: string;
+}): Promise<Map<string, ScopedToken> | null> {
+  const { owner, scope } = input;
+  const scopes = renewalScopes(owner, scope);
+  const renewal = renewOwner({ owner, scope, scopes });
+  /* Registered before the first await: a concurrent read of any scope in the batch — the
+     requested one included — joins this exchange instead of starting a second one. Every waiter
+     holds the same promise. */
+  for (const renewedScope of scopes) {
+    owner.renewals.set(renewedScope, renewal);
+  }
+  try {
+    return await renewal;
+  } finally {
+    /* Identity-guarded: a finishing batch must not delete a sibling's single-scope renewal
+       that replaced its entry while the batch was settling. */
+    for (const renewedScope of scopes) {
+      if (owner.renewals.get(renewedScope) === renewal) {
+        owner.renewals.delete(renewedScope);
+      }
+    }
+  }
+}
+
+async function awaitScopeToken(owner: Active, scope: string, epoch: number): Promise<string> {
+  const cached = owner.session.tokens.get(scope);
+  if (isTokenFresh(cached)) {
+    return cached.value;
+  }
+  const existing = owner.renewals.get(scope);
+  const tokens = await (existing ?? renewAccess({ owner, scope }));
+  if (tokens !== null) {
+    return requestedToken(tokens, scope);
+  }
+  /* A multi-scope startup batch was refused `invalid_scope` and latched `startupBatchRefused`:
+     every waiter (originator and joined siblings alike) exits the batch cleanly and runs or
+     joins an independent single-scope renewal for its own scope (or returns an already-fresh
+     token if another caller just renewed it). */
+  if (
+    active !== owner ||
+    owner.epoch !== epoch ||
+    !isCurrentAuthEpoch(epoch) ||
+    isSignOutTeardownActive()
+  ) {
+    throw new MobileUtsError('resource_not_available');
+  }
+  if (existing !== undefined && owner.renewals.get(scope) === existing) {
+    owner.renewals.delete(scope);
+  }
+  return awaitScopeToken(owner, scope, epoch);
+}
+
+/** A token for one scope from the personal grant. */
+export async function mobileAccessToken(
+  scope: string,
+  origin: string,
+  epoch: number
+): Promise<string> {
+  const { environment } = mobileUtsConfig();
+  if (active === undefined && !isSignOutTeardownActive()) {
+    // A headless caller (widget, push, approval action) has no provider to adopt the stored grant.
+    await ensureMobileGrantRestored();
+  }
+  const owner = active;
+  if (
+    !owner ||
+    owner.epoch !== epoch ||
+    !isCurrentAuthEpoch(epoch) ||
+    isSignOutTeardownActive() ||
+    !MOBILE_SCOPES.includes(scope) ||
+    resourceOriginOf(environment, audienceOfScope(scope)) !== origin
+  ) {
+    throw new MobileUtsError('resource_not_available');
+  }
+  const cached = owner.session.tokens.get(scope);
+  if (isTokenFresh(cached)) {
+    return cached.value;
+  }
+  return awaitScopeToken(owner, scope, epoch);
+}

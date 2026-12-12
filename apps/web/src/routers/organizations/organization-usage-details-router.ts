@@ -20,17 +20,19 @@ import {
 import { getOrganizationMembers } from '@kilocode/web-shared/lib/organizations/organizations';
 import { TRPCError } from '@trpc/server';
 import {
-  getAgentInteractionsPerDay,
   getCloudAgentSessionsPerDay,
   getCodeReviewsPerDay,
 } from '@kilocode/web-shared/lib/organizations/organization-usage';
+import {
+  AdoptionInteractionsUnavailableError,
+  getAgentInteractionsPerDay,
+} from '@/lib/organizations/ai-adoption-interactions';
 import {
   isBoundedReadError,
   withBoundedReplicaRead,
 } from '@kilocode/web-shared/lib/organizations/bounded-replica-read';
 import { roundAIAdoptionDateRange } from '@/lib/organizations/ai-adoption-date-range';
 import { readCachedAIAdoption, writeCachedAIAdoption } from '@/lib/organizations/ai-adoption-cache';
-import { getAutocompleteAcceptedSuggestionsPerDay } from '@/lib/organizations/posthog-autocomplete-queries';
 import {
   buildActivityDataMaps,
   generateDailyTimeseries,
@@ -105,9 +107,10 @@ const AIAdoptionTimeseriesOutputSchema = z.object({
   timeseries: z.array(
     z.object({
       datetime: z.string().datetime(),
-      frequency: z.number(),
-      depth: z.number(),
-      coverage: z.number(),
+      // Null on a day with no member activity, so it shows as a gap rather than a zero score.
+      frequency: z.number().nullable(),
+      depth: z.number().nullable(),
+      coverage: z.number().nullable(),
     })
   ),
   weeklyTrends: z
@@ -139,7 +142,7 @@ const AIAdoptionTimeseriesOutputSchema = z.object({
     })
   ),
   isNewOrganization: z.boolean(), // True if first activity was < 3 days ago
-  // True when a replica read was cancelled by its time bounds; the series above are empty.
+  // True when a source could not be read completely; the series above are empty.
   unavailable: z.boolean(),
 });
 
@@ -183,36 +186,25 @@ async function computeAIAdoptionTimeseries(
 
   // Extend start date by 14 days for 7-day lookback window + week-over-week comparison
   const extendedStartDate = new Date(startDate);
-  extendedStartDate.setDate(extendedStartDate.getDate() - 14);
+  extendedStartDate.setUTCDate(extendedStartDate.getUTCDate() - 14);
   const extendedStartDateStr = extendedStartDate.toISOString();
 
-  // Get user emails for PostHog query
-  const userEmails = members.map(m => m.email);
-
   // Fetch all component data in parallel
-  const [agentInteractionsData, autocompleteData, cloudAgentSessionsData, codeReviewsData] =
-    await Promise.all([
-      withBoundedReplicaRead(tx =>
-        getAgentInteractionsPerDay(organizationId, extendedStartDateStr, endDate, tx)
-      ),
-      getAutocompleteAcceptedSuggestionsPerDay({
-        organizationId,
-        userEmails,
-        startDate: extendedStartDateStr,
-        endDate,
-      }),
-      withBoundedReplicaRead(tx =>
-        getCloudAgentSessionsPerDay(organizationId, extendedStartDateStr, endDate, tx)
-      ),
-      withBoundedReplicaRead(tx =>
-        getCodeReviewsPerDay(organizationId, extendedStartDateStr, endDate, tx)
-      ),
-    ]);
+  const [agentInteractionsData, cloudAgentSessionsData, codeReviewsData] = await Promise.all([
+    withBoundedReplicaRead(tx =>
+      getAgentInteractionsPerDay(organizationId, extendedStartDateStr, endDate, tx)
+    ),
+    withBoundedReplicaRead(tx =>
+      getCloudAgentSessionsPerDay(organizationId, extendedStartDateStr, endDate, tx)
+    ),
+    withBoundedReplicaRead(tx =>
+      getCodeReviewsPerDay(organizationId, extendedStartDateStr, endDate, tx)
+    ),
+  ]);
 
   // Build activity data maps
   const activityData = buildActivityDataMaps(
     agentInteractionsData,
-    autocompleteData,
     cloudAgentSessionsData,
     codeReviewsData
   );
@@ -239,7 +231,6 @@ async function computeAIAdoptionTimeseries(
   // Look at the earliest activity across all data sources
   const allDates = [
     ...agentInteractionsData.map(d => d.date),
-    ...autocompleteData.map(d => d.date),
     ...cloudAgentSessionsData.map(d => d.date),
     ...codeReviewsData.map(d => d.date).filter(Boolean),
   ].sort();
@@ -338,10 +329,17 @@ export const organizationsUsageDetailsRouter = createTRPCRouter({
 
       try {
         const result = await computeAIAdoptionTimeseries(organizationId, startDate, endDate);
-        // The degraded result is never cached, so the next request retries the replica.
+        // The degraded result is never cached, so the next request retries the sources.
         if (result.members > 0) await writeCachedAIAdoption(cacheKey, result.response);
         return result.response;
       } catch (error) {
+        if (error instanceof AdoptionInteractionsUnavailableError) {
+          console.warn('AI adoption interactions unavailable', {
+            organizationId,
+            missingHour: error.missingHour,
+          });
+          return UNAVAILABLE_AI_ADOPTION;
+        }
         if (!isBoundedReadError(error)) throw error;
         console.warn('AI adoption reads exceeded the replica bounds', {
           organizationId,

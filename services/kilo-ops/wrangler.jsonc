@@ -3,8 +3,9 @@
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "name": "kilo-ops",
   "main": "src/worker.ts",
-  "compatibility_date": "2026-02-24",
+  "compatibility_date": "2026-06-03",
   "compatibility_flags": ["nodejs_compat"],
+  "logpush": true,
   "placement": { "mode": "smart" },
   "observability": {
     "enabled": true,
@@ -15,11 +16,9 @@
       "persist": true,
       "invocation_logs": true,
     },
-    "traces": {
-      "enabled": true,
-      "persist": true,
-      "head_sampling_rate": 1,
-    },
+    // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts).
+    "traces": { "enabled": false },
   },
   "upload_source_maps": true,
   "routes": [
@@ -60,16 +59,16 @@
     "GF_SERVER_ROOT_URL": "https://ops.kiloapps.io/",
   },
 
-  "secrets_store_secrets": [
+  // STS serves the runtime secret bundle over the account-internal binding. `props.caller` is what
+  // STS authorizes on and must equal this Worker's top-level name; services/sts/policy/kilo-ops.yaml
+  // grants the Analytics Engine token and Grafana key that production reads from it.
+  // Wrangler does not carry `services` into env blocks; env.dev has no STS or Analytics token.
+  "services": [
     {
-      "binding": "CF_ANALYTICS_API_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "O11Y_CF_AE_API_TOKEN",
-    },
-    {
-      "binding": "GF_SECRET_KEY",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "GF_SECRET_KEY",
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "kilo-ops" },
     },
   ],
 
@@ -78,6 +77,13 @@
   },
   "env": {
     "dev": {
+      "logpush": true,
+      "routes": [],
+      "workers_dev": false,
+      "preview_urls": false,
+      "triggers": {
+        "crons": [],
+      },
       "vars": {
         "ENVIRONMENT": "development",
         "CF_ACCESS_TEAM": "engineering-e11",
@@ -99,14 +105,15 @@
       ],
       "secrets_store_secrets": [
         {
-          "binding": "CF_ANALYTICS_API_KEY",
-          "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-          "secret_name": "O11Y_CF_AE_API_TOKEN",
-        },
-        {
           "binding": "GF_SECRET_KEY",
           "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-          "secret_name": "GF_SECRET_KEY",
+          // A fresh random Grafana secret key for dev deployments only. The dev block binds no
+          // Analytics Engine token: none has been minted for dev, and a non-production block of a
+          // config that binds STS reads no production-named store secret
+          // (services/sts/test/repo/worker-configs.ts), so dev runs the analytics proxy off and
+          // src/worker.ts answers "not configured" for it. Adding a `_DEV` entry and its dev
+          // binding turns the proxy back on with no code change.
+          "secret_name": "GF_SECRET_KEY_DEV",
         },
       ],
     },

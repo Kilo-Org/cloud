@@ -16,11 +16,15 @@ import {
   type CloudAgentSessionScopeAssertion,
   type CloudAgentSessionScopeV2,
 } from '@kilocode/session-ingest-contracts';
-import { hasOrganizationAccess, zodJsonValidator, withDORetry } from '@kilocode/worker-utils';
+import { hasOrganizationAccess, zodJsonValidator } from '@kilocode/worker-utils';
 
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { handleDirectIngestRequest } from '../ingest/direct-ingest';
-import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
+import {
+  mapSessionEventRow,
+  notifyUserSessionEvent,
+  type SessionEventExecutionContext,
+} from '../session-events';
 import {
   resolveScopedChildSession,
   resolveScopedCreateParent,
@@ -29,6 +33,7 @@ import {
 } from '../services/cloud-agent-worktree-scope';
 import { getSessionExport } from '../services/session-export';
 import { resolveAccessibleKiloSession } from '../services/session-access';
+import { sessionRetirementForCreation } from '../services/session-creation-fence';
 import { applyReportedSessionTitle, reportSessionTitleSchema } from '../services/session-title';
 import { canCreateCliSessionForUser } from '../services/user-session-admission';
 import { isWorktreeDeleting } from '../services/worktree-deletion';
@@ -84,7 +89,9 @@ function getRequestBodyStream(request: Request): ReadableStream<Uint8Array> {
   });
 }
 
-function getOptionalExecutionContext(c: Context<ApiContext>): ExecutionContext | undefined {
+function getOptionalExecutionContext(
+  c: Context<ApiContext>
+): SessionEventExecutionContext | undefined {
   try {
     return c.executionCtx;
   } catch (error) {
@@ -110,7 +117,14 @@ async function handleV1Create(
 
   const kiloUserId = c.get('user_id');
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
+  const parentSessionId = body.parentSessionId ?? assertion.rootKiloSessionId;
   const result = await db.transaction(async tx => {
+    const retirement = await sessionRetirementForCreation(tx, {
+      kiloUserId,
+      sessionId: body.sessionId,
+      parentSessionId,
+    });
+    if (retirement.kind === 'retired') return { status: 'session_deleted' } as const;
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
       return { status: 'user_not_admitted' } as const;
     }
@@ -164,7 +178,6 @@ async function handleV1Create(
         );
     }
 
-    const parentSessionId = body.parentSessionId ?? assertion.rootKiloSessionId;
     if (parentSessionId === body.sessionId) return { status: 'conflict' } as const;
     if (parentSessionId !== assertion.rootKiloSessionId) {
       const [parent] = await tx
@@ -312,6 +325,12 @@ async function handleV2Create(
   const kiloUserId = c.get('user_id');
   const db = getWorkerDb(c.env.HYPERDRIVE.connectionString);
   const result = await db.transaction(async tx => {
+    const retirement = await sessionRetirementForCreation(tx, {
+      kiloUserId,
+      sessionId: body.sessionId,
+      parentSessionId,
+    });
+    if (retirement.kind === 'retired') return { status: 'session_deleted' } as const;
     if (!(await canCreateCliSessionForUser(tx, kiloUserId))) {
       return { status: 'user_not_admitted' } as const;
     }
@@ -404,6 +423,9 @@ async function handleV2Create(
   if (result.status === 'user_not_admitted') {
     return c.json({ success: false, error: 'User account not found' }, 403);
   }
+  if (result.status === 'session_deleted') {
+    return c.json({ success: false, error: 'session_deleted' }, 409);
+  }
   if (result.status === 'root_not_found' || result.status === 'worktree_deleting') {
     return c.json({ success: false, error: 'session_not_found' }, 404);
   }
@@ -450,16 +472,11 @@ async function warmScopedSessionAccessCache(
   }
 ): Promise<void> {
   try {
-    await withDORetry(
-      () => getSessionAccessCacheDO(c.env, { kiloUserId: params.kiloUserId }),
-      sessionCache =>
-        sessionCache.putValidated({
-          sessionId: params.sessionId,
-          organizationId: params.organizationId,
-          cloudAgentSessionScopeId: params.cloudAgentSessionScopeId,
-        }),
-      'SessionAccessCacheDO.putValidated'
-    );
+    await getSessionAccessCacheDO(c.env, { kiloUserId: params.kiloUserId }).putValidated({
+      sessionId: params.sessionId,
+      organizationId: params.organizationId,
+      cloudAgentSessionScopeId: params.cloudAgentSessionScopeId,
+    });
   } catch (error) {
     console.error('Failed to warm session access cache after scoped session bootstrap', {
       kiloUserId: params.kiloUserId,
@@ -477,12 +494,16 @@ async function respondToV1Create(
     | { status: 'user_not_admitted' }
     | { status: 'root_not_found' }
     | { status: 'conflict' }
+    | { status: 'session_deleted' }
     | { status: 'created'; row: typeof cli_sessions_v2.$inferSelect }
     | { status: 'adopted'; row: typeof cli_sessions_v2.$inferSelect }
     | { status: 'existing'; row: typeof cli_sessions_v2.$inferSelect }
 ) {
   if (result.status === 'user_not_admitted') {
     return c.json({ success: false, error: 'User account not found' }, 403);
+  }
+  if (result.status === 'session_deleted') {
+    return c.json({ success: false, error: 'session_deleted' }, 409);
   }
   if (result.status === 'root_not_found') {
     return c.json({ success: false, error: 'session_not_found' }, 404);

@@ -22,6 +22,7 @@
   // frames from this origin, and nothing uses a workers.dev one.
   "workers_dev": false,
   "preview_urls": false,
+  "logpush": true,
   "routes": [
     {
       "pattern": "pages.kilousercontent.com",

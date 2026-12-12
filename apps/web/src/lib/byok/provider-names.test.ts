@@ -53,6 +53,14 @@ describe('BYOK provider lists', () => {
     ).toEqual([]);
   });
 
+  test.each([
+    ['gmicloud', 'GMI Cloud (no longer supported)'],
+    ['perplexity', 'Perplexity (no longer supported)'],
+  ])('names a stored key of the removed %s provider without offering it', (providerId, name) => {
+    expect(getByokProviderDisplayName(providerId)).toBe(name);
+    expect(BYOK_PROVIDERS.map(provider => provider.id as string)).not.toContain(providerId);
+  });
+
   test('falls back to the id for a name inherited from the object prototype', () => {
     // A stored provider id is an unconstrained string, so an id like
     // "constructor" must reach the id itself and never an inherited member.

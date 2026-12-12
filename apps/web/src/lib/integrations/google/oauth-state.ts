@@ -83,15 +83,25 @@ export type VerifiedGoogleOAuthState = GoogleOAuthStatePayload & {
   userId: string;
 };
 
-export function createGoogleOAuthState(payload: GoogleOAuthStatePayload, userId: string): string {
+export async function createGoogleOAuthState(
+  payload: GoogleOAuthStatePayload,
+  userId: string
+): Promise<string> {
   const encodedPayload = Buffer.from(JSON.stringify(payload)).toString('base64url');
-  return createOAuthState(`${GOOGLE_OAUTH_STATE_PREFIX}${encodedPayload}`, userId, undefined, {
-    provider: 'google',
-  });
+  return await createOAuthState(
+    `${GOOGLE_OAUTH_STATE_PREFIX}${encodedPayload}`,
+    userId,
+    undefined,
+    {
+      provider: 'google',
+    }
+  );
 }
 
-export function verifyGoogleOAuthState(state: string | null): VerifiedGoogleOAuthState | null {
-  const verified = verifyOAuthState(state);
+export async function verifyGoogleOAuthState(
+  state: string | null
+): Promise<VerifiedGoogleOAuthState | null> {
+  const verified = await verifyOAuthState(state);
   if (!verified) return null;
 
   if (!verified.owner.startsWith(GOOGLE_OAUTH_STATE_PREFIX) || verified.provider !== 'google') {

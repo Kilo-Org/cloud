@@ -9,7 +9,10 @@ import {
   resolveGatewayTranscriptionModelId,
 } from './native-gateway-voice-input';
 
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
+}));
 vi.mock('expo-file-system', () => ({
   UploadType: { BINARY_CONTENT: 0, MULTIPART: 1 },
   File: class {

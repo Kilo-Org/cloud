@@ -54,7 +54,9 @@ vi.mock('@/lib/trpc', () => ({
 // The role read observes `organizations.list` through the hook that owns that
 // entry's options, and that hook reads the auth token. Only the token matters
 // here, so the auth module stays out of this node project.
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'token' }),
+}));
 
 function capabilityFor(scope: string) {
   // eslint-disable-next-line react-hooks/rules-of-hooks -- the mocked hooks have no React state; this mirrors use-code-reviewer.test.ts

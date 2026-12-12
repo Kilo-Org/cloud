@@ -1,9 +1,14 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { SignJWT } from 'jose';
 
 import { clearSecretCacheForTest } from './cached-secret';
-import { signKiloToken } from './kilo-token';
-import { verifyKiloBearerAgainstCurrentPepper, type KiloUserPepperResult } from './kilo-token-auth';
+import { KILO_TOKEN_MAX_LIFETIME_SECONDS, signKiloToken } from './kilo-token';
+import {
+  verifyKiloBearerAgainstCurrentPepper,
+  verifyKiloBearerOrInternalAssertionAgainstCurrentPepper,
+  type KiloUserPepperResult,
+} from './kilo-token-auth';
+import { signModernKiloToken } from './kilo-token-policy';
 
 const TEST_JWT_SECRET = 'test-secret-that-is-long-enough-for-hs256';
 
@@ -129,6 +134,22 @@ describe('verifyKiloBearerAgainstCurrentPepper', () => {
     await expect(verifyToken(token)).resolves.toBeNull();
   });
 
+  it('revokes a leaked user token when the pepper rotates from null to a value', async () => {
+    userResultByUserId.set('user-xyz-789', { pepper: null, blocked: false });
+    const { token } = await signKiloToken({
+      userId: 'user-xyz-789',
+      pepper: null,
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: KILO_TOKEN_MAX_LIFETIME_SECONDS,
+      env: 'production',
+    });
+    await expect(verifyToken(token)).resolves.toEqual({ userId: 'user-xyz-789' });
+
+    userResultByUserId.set('user-xyz-789', { pepper: 'pepper-rotated', blocked: false });
+
+    await expect(verifyToken(token)).resolves.toBeNull();
+  });
+
   it('rejects tokens for a blocked account when the pepper also matches', async () => {
     userResultByUserId.set('user-xyz-789', {
       pepper: 'pepper-current',
@@ -177,7 +198,7 @@ describe('verifyKiloBearerAgainstCurrentPepper', () => {
       verifyKiloBearerAgainstCurrentPepper({
         token,
         nextAuthSecret: { get: async () => TEST_JWT_SECRET },
-        workerEnv: 'staging',
+        workerEnv: 'development',
         connectionString: 'postgres://test',
         getUserPepper,
       })
@@ -304,7 +325,7 @@ describe('verifyKiloBearerAgainstCurrentPepper', () => {
     expect(lookupCount).toBe(0);
   });
 
-  it('compares present resource-token pepper claims against a non-null stored pepper', async () => {
+  it('requires a current resource-token pepper claim against a non-null stored pepper', async () => {
     const tokens = await Promise.all([
       signKiloToken({
         userId: 'user-xyz-789',
@@ -347,7 +368,7 @@ describe('verifyKiloBearerAgainstCurrentPepper', () => {
     };
 
     for (const [token, result] of [
-      [tokens[0]!.token, { userId: 'user-xyz-789' }],
+      [tokens[0]!.token, null],
       [tokens[1]!.token, null],
       [tokens[2]!.token, null],
       [tokens[3]!.token, { userId: 'user-xyz-789' }],
@@ -405,7 +426,7 @@ describe('verifyKiloBearerAgainstCurrentPepper', () => {
         pepper: 'pepper-current',
         secret: TEST_JWT_SECRET,
         expiresInSeconds: 3600,
-        env: 'staging',
+        env: 'development',
         audience: 'resource-audience',
       }),
     ]);
@@ -490,20 +511,36 @@ describe('internal service tokens (no apiTokenPepper, no env)', () => {
     userResultByUserId.set('user-xyz-789', { pepper: 'pepper-current', blocked: false });
   });
 
-  async function signInternalToken(): Promise<string> {
-    const now = Math.floor(Date.now() / 1000);
-    return new SignJWT({
+  async function signInternalToken(
+    options: { lifetimeSeconds?: number; issuedAt?: boolean; issuedAtOffsetSeconds?: number } = {}
+  ): Promise<string> {
+    const issuedAt = Math.floor(Date.now() / 1000) + (options.issuedAtOffsetSeconds ?? 0);
+    const signer = new SignJWT({
       version: 3,
       kiloUserId: 'user-xyz-789',
     })
       .setProtectedHeader({ alg: 'HS256' })
-      .setIssuedAt(now)
-      .setExpirationTime(now + 3600)
-      .sign(new TextEncoder().encode(TEST_JWT_SECRET));
+      .setExpirationTime(issuedAt + (options.lifetimeSeconds ?? 3600));
+    return (options.issuedAt === false ? signer : signer.setIssuedAt(issuedAt)).sign(
+      new TextEncoder().encode(TEST_JWT_SECRET)
+    );
+  }
+
+  async function signModernInternalToken(issuedAtOffsetSeconds = 0): Promise<string> {
+    const { token } = await signModernKiloToken({
+      userId: 'user-xyz-789',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
+      audience: 'session-ingest',
+      tokenPurpose: 'internal-service',
+      credentialExchange: false,
+      now: new Date(Date.now() + issuedAtOffsetSeconds * 1000),
+    });
+    return token;
   }
 
   function verifyInternalToken(token: string, workerEnv?: string) {
-    return verifyKiloBearerAgainstCurrentPepper({
+    return verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
       token,
       nextAuthSecret: { get: async () => TEST_JWT_SECRET },
       ...(workerEnv ? { workerEnv } : {}),
@@ -512,8 +549,82 @@ describe('internal service tokens (no apiTokenPepper, no env)', () => {
     });
   }
 
+  function verifyModernInternalToken(token: string) {
+    return verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
+      token,
+      nextAuthSecret: TEST_JWT_SECRET,
+      connectionString: 'postgres://test',
+      getUserPepper,
+      resourceAudience: { audience: 'session-ingest', mode: 'allow-legacy' },
+    });
+  }
+
   it('succeeds when workerEnv is omitted and the user is active', async () => {
     const token = await signInternalToken();
+
+    await expect(verifyInternalToken(token)).resolves.toEqual({ userId: 'user-xyz-789' });
+  });
+
+  it('accepts a modern audience-bound internal-service assertion without a pepper claim', async () => {
+    const token = await signModernInternalToken();
+
+    await expect(verifyModernInternalToken(token)).resolves.toEqual({ userId: 'user-xyz-789' });
+  });
+
+  it('refuses legacy and modern claimless assertions at the user-credential verifier', async () => {
+    const legacy = await signInternalToken({ lifetimeSeconds: 300 });
+    const modern = await signModernInternalToken();
+
+    await expect(verifyToken(legacy)).resolves.toBeNull();
+    await expect(
+      verifyKiloBearerAgainstCurrentPepper({
+        token: modern,
+        nextAuthSecret: TEST_JWT_SECRET,
+        connectionString: 'postgres://test',
+        getUserPepper,
+        resourceAudience: { audience: 'session-ingest', mode: 'allow-legacy' },
+      })
+    ).resolves.toBeNull();
+    userResultByUserId.set('user-xyz-789', { pepper: null, blocked: false });
+    await expect(
+      verifyKiloBearerAgainstCurrentPepper({
+        token: legacy,
+        nextAuthSecret: TEST_JWT_SECRET,
+        connectionString: 'postgres://test',
+        getUserPepper,
+      })
+    ).resolves.toBeNull();
+  });
+
+  it('rejects a claimless token that lives longer than one hour for an account with a pepper', async () => {
+    const token = await signInternalToken({ lifetimeSeconds: 157_680_000 });
+
+    await expect(verifyInternalToken(token)).resolves.toBeNull();
+  });
+
+  it('rejects a claimless long-lived token for an account without a pepper', async () => {
+    userResultByUserId.set('user-xyz-789', { pepper: null, blocked: false });
+    const token = await signInternalToken({ lifetimeSeconds: 3601 });
+
+    await expect(verifyInternalToken(token)).resolves.toBeNull();
+  });
+
+  it('rejects a claimless token without an issue time', async () => {
+    const token = await signInternalToken({ issuedAt: false, lifetimeSeconds: 300 });
+
+    await expect(verifyInternalToken(token)).resolves.toBeNull();
+  });
+
+  it('rejects legacy and modern claimless assertions issued more than a minute ahead', async () => {
+    const legacy = await signInternalToken({ lifetimeSeconds: 300, issuedAtOffsetSeconds: 120 });
+    const modern = await signModernInternalToken(3000);
+
+    await expect(verifyInternalToken(legacy)).resolves.toBeNull();
+    await expect(verifyModernInternalToken(modern)).resolves.toBeNull();
+  });
+
+  it('accepts a claimless assertion issued within the clock-skew allowance', async () => {
+    const token = await signInternalToken({ lifetimeSeconds: 300, issuedAtOffsetSeconds: 30 });
 
     await expect(verifyInternalToken(token)).resolves.toEqual({ userId: 'user-xyz-789' });
   });
@@ -533,27 +644,79 @@ describe('internal service tokens (no apiTokenPepper, no env)', () => {
 });
 
 describe('C15 deviceSessionId compatibility', () => {
+  const deviceSessionId = '11111111-1111-4111-8111-111111111111';
+
   beforeEach(() => {
     clearSecretCacheForTest();
     userResultByUserId.clear();
     userResultByUserId.set('user-xyz-789', { pepper: 'pepper-current', blocked: false });
   });
 
-  it('accepts a token carrying deviceSessionId claim', async () => {
-    const now = Math.floor(Date.now() / 1000);
-    const token = await new SignJWT({
-      version: 3,
-      kiloUserId: 'user-xyz-789',
-      apiTokenPepper: 'pepper-current',
+  async function signDeviceToken(id: string) {
+    return signKiloToken({
+      userId: 'user-xyz-789',
+      pepper: 'pepper-current',
+      secret: TEST_JWT_SECRET,
+      expiresInSeconds: 3600,
       env: 'production',
-      tokenSource: 'kilo-chat',
-      deviceSessionId: 'session-abc-123',
-    })
-      .setProtectedHeader({ alg: 'HS256' })
-      .setIssuedAt(now)
-      .setExpirationTime(now + 3600)
-      .sign(new TextEncoder().encode(TEST_JWT_SECRET));
+      extra: { deviceSessionId: id },
+    });
+  }
 
-    await expect(verifyToken(token)).resolves.toEqual({ userId: 'user-xyz-789' });
+  function verifyDeviceToken(
+    token: string,
+    getActiveDeviceSession: (connection: string, id: string, userId: string) => Promise<boolean>
+  ) {
+    return verifyKiloBearerAgainstCurrentPepper({
+      token,
+      nextAuthSecret: { get: async () => TEST_JWT_SECRET },
+      workerEnv: 'production',
+      connectionString: 'postgres://test',
+      getUserPepper,
+      getActiveDeviceSession,
+    });
+  }
+
+  it('accepts a token whose device session is active and returns the session id', async () => {
+    const { token } = await signDeviceToken(deviceSessionId);
+    const lookup = vi.fn(async () => true);
+
+    await expect(verifyDeviceToken(token, lookup)).resolves.toEqual({
+      userId: 'user-xyz-789',
+      deviceSessionId,
+    });
+    expect(lookup).toHaveBeenCalledWith('postgres://test', deviceSessionId, 'user-xyz-789');
+  });
+
+  it('rejects missing, revoked and foreign-owner sessions', async () => {
+    const { token } = await signDeviceToken(deviceSessionId);
+
+    await expect(verifyDeviceToken(token, async () => false)).resolves.toBeNull();
+  });
+
+  it('rejects a malformed device session id without querying', async () => {
+    const { token } = await signDeviceToken('not-a-uuid');
+    const lookup = vi.fn(async () => true);
+
+    await expect(verifyDeviceToken(token, lookup)).resolves.toBeNull();
+    expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('propagates a device-session lookup failure instead of reporting an invalid token', async () => {
+    const { token } = await signDeviceToken(deviceSessionId);
+
+    await expect(
+      verifyDeviceToken(token, async () => {
+        throw new Error('connection refused');
+      })
+    ).rejects.toThrow('connection refused');
+  });
+
+  it('does not query a device session for a token without the claim', async () => {
+    const { token } = await signToken({ pepper: 'pepper-current', tokenSource: 'kilo-chat' });
+    const lookup = vi.fn(async () => true);
+
+    await expect(verifyDeviceToken(token, lookup)).resolves.toEqual({ userId: 'user-xyz-789' });
+    expect(lookup).not.toHaveBeenCalled();
   });
 });

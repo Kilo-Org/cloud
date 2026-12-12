@@ -85,6 +85,12 @@ const storedStatusSchema = z.object({
 export function createSessionListStatusOutbox(input: {
   storage: Pick<DurableObjectStorage, 'kv'>;
   publish: (update: PublishCloudAgentSessionStatusParams) => Promise<void>;
+  /**
+   * The Session Sync summary mirror of the same snapshot: status and activity only, never the
+   * native rename (that is the CLI's title, not the user's override). A failure is recorded by the
+   * sink and does not stop the ingest publication.
+   */
+  publishMetadata?: (update: PublishCloudAgentSessionStatusParams) => Promise<unknown>;
 }) {
   let inFlight: Promise<void> | undefined;
   const current = () => {
@@ -202,6 +208,11 @@ export function createSessionListStatusOutbox(input: {
         PUBLISH_TIMEOUT_MS,
         'Session status publish timed out'
       );
+      // The mirror is a second sink of the same committed snapshot. It runs after the ingest
+      // publication so a slow mirror never delays the status the session card already shows.
+      if (input.publishMetadata !== undefined) {
+        await input.publishMetadata(pending.update).catch(() => undefined);
+      }
       if (current()?.update.transitionId === pending.update.transitionId) {
         input.storage.kv.put(LIST_STATUS_KEY, { ...pending, dueAt: null });
       }

@@ -16,11 +16,13 @@ const classifiedIncrementWriters = {
   'services/kiloclaw-billing/src/lifecycle.ts': 'included_kiloclaw_renewal',
   'apps/web/src/app/admin/api/organizations/[id]/consume-credits/route.ts':
     'excluded_development_consume_route',
+  'apps/web/src/app/api/dev/consume-credits/route.ts': 'excluded_development_fixture',
   'apps/web/src/routers/admin-router.ts': 'excluded_development_balance_jitter',
   'dev/seed/kiloclaw/fake-instance.ts': 'excluded_development_seed',
 } as const;
 
-const rawSqlIncrement = /\bSET\s+microdollars_used\s*=\s*microdollars_used\s*\+/;
+const rawSqlIncrement =
+  /\bSET\s+microdollars_used\s*=\s*(?:microdollars_used|\$\{[\w$]+\.microdollars_used\})\s*\+/;
 const drizzleIncrement = /\bmicrodollars_used\s*:\s*sql`[^`]*\bmicrodollars_used\b[^`]*\+/;
 
 function listTypeScriptFiles(directory: string): string[] {

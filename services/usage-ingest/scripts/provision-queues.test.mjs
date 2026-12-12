@@ -50,13 +50,11 @@ function withoutHedge(queues) {
   };
 }
 
-function writeConfig(path, environment, { hedged, enkrypt, mutate }) {
+function writeConfig(path, _environment, { hedged, enkrypt, mutate }) {
   const config = structuredClone(experimental_readRawConfig({ config: configPath }).rawConfig);
-  for (const selected of [config, config.env.staging]) {
-    if (!enkrypt) selected.queues = withoutEnkrypt(selected.queues);
-    if (!hedged) selected.queues = withoutHedge(selected.queues);
-  }
-  mutate?.(environment === 'staging' ? config.env.staging : config);
+  if (!enkrypt) config.queues = withoutEnkrypt(config.queues);
+  if (!hedged) config.queues = withoutHedge(config.queues);
+  mutate?.(config);
   const text = JSON.stringify(config, null, 2);
   writeFileSync(path, text);
   return text;
@@ -68,7 +66,7 @@ async function createFixture(
   environment,
   { hedged = false, enkrypt = true, seedTagged = true } = {}
 ) {
-  const suffix = environment === 'staging' ? '-staging' : '';
+  const suffix = '';
   const globalSource = `usage-ingest-processing${suffix}`;
   const globalDlq = `usage-ingest-processing-dlq${suffix}`;
   const source = `${globalSource}-eu`;
@@ -250,6 +248,9 @@ async function createFixture(
         if (f.fault === 'incomplete') result_info = undefined;
       } else {
         result = [...queues.values()].find(q => q.queue_id === url.pathname.split('/').at(-1));
+        if (result && f.fault === `EU hedge readback ${result.queue_name}`) {
+          result = { ...result, jurisdiction: 'eu' };
+        }
         if (f.fault === 'omitted enkrypt delivery pause' && result?.queue_name === enkryptSource) {
           result = structuredClone(result);
           delete result.settings.delivery_paused;
@@ -293,9 +294,9 @@ async function createFixture(
   return f;
 }
 
-for (const environment of ['staging', 'production'])
-  describe(environment, () => {
-    const suffix = environment === 'staging' ? '-staging' : '';
+for (const environment of ['production'])
+  describe(environment, { concurrency: 2 }, () => {
+    const suffix = '';
     const globalSource = `usage-ingest-processing${suffix}`;
     const globalDlq = `usage-ingest-processing-dlq${suffix}`;
     const source = `${globalSource}-eu`;
@@ -504,11 +505,15 @@ for (const environment of ['staging', 'production'])
       };
       await assert.rejects(
         prepareQueues('preview', { token: 'synthetic-token', request }),
-        /staging or production/
+        /requires production/
+      );
+      await assert.rejects(
+        prepareQueues('staging', { token: 'synthetic-token', request }),
+        /requires production/
       );
       await assert.rejects(
         prepareQueues(undefined, { token: 'synthetic-token', request }),
-        /staging or production/
+        /requires production/
       );
       await assert.rejects(prepareQueues(environment, { token: '', request }), /TOKEN is required/);
       assert.equal(calls, 0);
@@ -699,10 +704,7 @@ for (const environment of ['staging', 'production'])
     });
 
     test('only the selected environment namespace can be changed', async t => {
-      const otherSource =
-        environment === 'production'
-          ? 'usage-ingest-processing-staging'
-          : 'usage-ingest-processing';
+      const otherSource = 'usage-ingest-processing-other';
       const f = await fixture(t, [globalSource, otherSource]);
       f.queues.get(globalSource).consumers = [{ ...owned }];
       f.queues.get(otherSource).consumers = [{ ...owned, script: 'other-environment-worker' }];
@@ -713,9 +715,59 @@ for (const environment of ['staging', 'production'])
       assert.ok(f.queues.has(source) && f.queues.has(dlq));
     });
 
-    describe('stall hedge configuration', () => {
+    describe('stall hedge configuration', { concurrency: 1 }, () => {
       const hedged = (t, existing) => createFixture(t, existing, environment, { hedged: true });
       const writes = f => f.calls.filter(c => c.method !== 'GET');
+
+      for (const name of [globalDlq, globalSource]) {
+        test(`EU-bound existing hedge ${name} stops before any mutation`, async t => {
+          for (const existing of [[name], [dlq, source, globalDlq, globalSource]]) {
+            const f = await hedged(t, existing);
+            f.queues.get(name).jurisdiction = 'eu';
+            const before = structuredClone([...f.queues.values()]);
+            await assert.rejects(f.cli(), error =>
+              error.stderr.includes(`Global hedge queue ${name} is EU-bound`)
+            );
+            assert.deepEqual(writes(f), []);
+            assert.deepEqual([...f.queues.values()], before);
+          }
+        });
+
+        test(`EU-bound created hedge ${name} readback stops further mutation`, async t => {
+          const existing = [dlq, source, ...(name === globalSource ? [globalDlq] : [])];
+          const f = await createFixture(t, existing, environment, {
+            hedged: true,
+            seedTagged: false,
+          });
+          for (const queue of f.queues.values()) {
+            queue.settings.message_retention_period = maxRetention;
+          }
+          f.fault = `EU hedge readback ${name}`;
+          await assert.rejects(f.cli(), error =>
+            error.stderr.includes(`Global hedge queue ${name} is EU-bound`)
+          );
+          assert.deepEqual(
+            writes(f).map(c => [c.method, c.name]),
+            [['POST', name]]
+          );
+          assert.deepEqual([...f.queues.keys()], [...existing, name]);
+        });
+      }
+
+      test('other hedge jurisdiction metadata preserves existing preparation behavior', async t => {
+        for (const jurisdiction of [null, 'us', 'fedramp', 'unknown']) {
+          const f = await hedged(t, [dlq, source, globalDlq, globalSource]);
+          for (const name of [globalDlq, globalSource]) {
+            f.queues.get(name).jurisdiction = jurisdiction;
+          }
+          f.queues.get(dlq).settings.message_retention_period = maxRetention;
+          f.queues.get(globalDlq).settings.message_retention_period = maxRetention;
+          const before = structuredClone([...f.queues.values()]);
+          await f.cli();
+          assert.deepEqual(writes(f), []);
+          assert.deepEqual([...f.queues.values()], before);
+        }
+      });
 
       test('the committed config declares the hedge pair; the legacy fixture does not', async t => {
         const current = await hedged(t, []);
@@ -888,10 +940,7 @@ for (const environment of ['staging', 'production'])
 
       const hedgeProducer = selected =>
         selected.queues.producers.find(p => p.binding === 'USAGE_INGEST_HEDGE_QUEUE');
-      const otherGlobal =
-        environment === 'production'
-          ? 'usage-ingest-processing-staging'
-          : 'usage-ingest-processing';
+      const otherGlobal = 'usage-ingest-processing-other';
       for (const [name, mutate] of [
         ['hedge producer without its consumer', s => s.queues.consumers.pop()],
         [
@@ -949,7 +998,7 @@ for (const environment of ['staging', 'production'])
         });
     });
 
-    describe('dedicated tagged queue (Enkrypt and Exa fallback)', () => {
+    describe('dedicated tagged queue (Enkrypt and Exa fallback)', { concurrency: 1 }, () => {
       const enkryptSource = `usage-ingest-enkrypt${suffix}-eu`;
       const enkryptDlq = `usage-ingest-enkrypt-dlq${suffix}-eu`;
       const committed = (t, existing) =>
@@ -959,7 +1008,7 @@ for (const environment of ['staging', 'production'])
 
       test('the committed config declares the Enkrypt pair beside the EU and hedge pairs', () => {
         const raw = experimental_readRawConfig({ config: configPath }).rawConfig;
-        const selected = environment === 'staging' ? raw.env.staging : raw;
+        const selected = raw;
         assert.deepEqual(
           selected.queues.producers.filter(p => p.binding.startsWith('USAGE_INGEST_ENKRYPT_')),
           [
@@ -1292,7 +1341,6 @@ for (const environment of ['staging', 'production'])
         );
       });
 
-      const otherSuffix = environment === 'staging' ? '' : '-staging';
       const enkryptProducer = s =>
         s.queues.producers.find(p => p.binding === 'USAGE_INGEST_ENKRYPT_QUEUE');
       const enkryptDlqProducer = s =>
@@ -1326,10 +1374,10 @@ for (const environment of ['staging', 'production'])
           },
         ],
         [
-          "Enkrypt producer and consumer on the other environment's queue",
+          'Enkrypt producer and consumer on a foreign queue',
           s => {
-            enkryptProducer(s).queue = `usage-ingest-enkrypt${otherSuffix}-eu`;
-            enkryptConsumerOf(s).queue = `usage-ingest-enkrypt${otherSuffix}-eu`;
+            enkryptProducer(s).queue = 'usage-ingest-enkrypt-other-eu';
+            enkryptConsumerOf(s).queue = 'usage-ingest-enkrypt-other-eu';
           },
         ],
         [

@@ -5,7 +5,7 @@ import {
   verifyKiloTokenForPolicy,
   verifyKiloTokenForResource,
 } from '@kilocode/worker-utils/kilo-token-policy';
-import { NEXTAUTH_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import {
   deleteSession,
   fetchSessionMessagesPage,
@@ -82,7 +82,7 @@ function bearerToken(init: RequestInit | undefined): string {
 }
 
 function verifiedClaims(token: string): jwt.JwtPayload {
-  const claims = jwt.verify(token, NEXTAUTH_SECRET, { algorithms: ['HS256'] });
+  const claims = jwt.verify(token, getEnvVariable('NEXTAUTH_SECRET'), { algorithms: ['HS256'] });
   if (typeof claims === 'string') throw new Error('Expected JWT payload claims');
   return claims;
 }
@@ -128,16 +128,23 @@ describe('session-ingest client token issuance', () => {
       public_id: null,
     });
     await expect(unshareSession(sessionId, userId)).resolves.toBeUndefined();
-    await expect(deleteSession(sessionId, userId)).resolves.toBeUndefined();
+    await expect(deleteSession(sessionId, userId)).resolves.toBe('complete');
     await expect(
-      notifyCliSessionRenamed({ sessionId, title: 'Renamed session', userId })
+      notifyCliSessionRenamed({
+        sessionId,
+        title: 'Renamed session',
+        organizationId: null,
+        credential: userId,
+      })
     ).resolves.toEqual({ delivered: false });
 
     expect(mockFetch).toHaveBeenCalledTimes(6);
     const tokens = mockFetch.mock.calls.map(([, init]) => bearerToken(init));
     expect(tokens).toHaveLength(6);
+    const renameToken = tokens[5]!;
 
-    for (const token of tokens) {
+    // The five non-rename flows keep the existing issuance contract under the flag.
+    for (const token of tokens.slice(0, 5)) {
       const claims = verifiedClaims(token);
       expect(claims.version).toBe(3);
       expect(claims.kiloUserId).toBe(userId);
@@ -150,13 +157,13 @@ describe('session-ingest client token issuance', () => {
       expect(claims.organizationId).toBeUndefined();
 
       await expect(
-        verifyKiloTokenForResource(token, NEXTAUTH_SECRET, {
+        verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
           audience: SESSION_INGEST_AUDIENCE,
           mode: 'allow-legacy',
         })
       ).resolves.toMatchObject({ kiloUserId: userId });
 
-      const policyAuth = await verifyKiloTokenForPolicy(token, NEXTAUTH_SECRET, {
+      const policyAuth = await verifyKiloTokenForPolicy(token, getEnvVariable('NEXTAUTH_SECRET'), {
         audience: SESSION_INGEST_AUDIENCE,
         mode: 'allow-legacy',
       });
@@ -169,7 +176,7 @@ describe('session-ingest client token issuance', () => {
           credentialExchange: false,
         });
         await expect(
-          verifyKiloTokenForResource(token, NEXTAUTH_SECRET, {
+          verifyKiloTokenForResource(token, getEnvVariable('NEXTAUTH_SECRET'), {
             audience: 'session-ingest:user-deletion',
             mode: 'required',
           })
@@ -180,6 +187,25 @@ describe('session-ingest client token issuance', () => {
         expect(claims.credentialExchange).toBeUndefined();
       }
     }
+
+    // The rename relay is purpose-labelled on its own path whatever the global flag is.
+    const renameClaims = verifiedClaims(renameToken);
+    expect(renameClaims).toMatchObject({
+      version: 3,
+      kiloUserId: userId,
+      aud: SESSION_INGEST_AUDIENCE,
+      tokenPurpose: 'internal-service',
+      credentialExchange: false,
+    });
+    expect(renameClaims.exp! - renameClaims.iat!).toBe(60 * 60);
+    expect(renameClaims.env).toBeUndefined();
+    expect(renameClaims.apiTokenPepper).toBeUndefined();
+    await expect(
+      verifyKiloTokenForResource(renameToken, getEnvVariable('NEXTAUTH_SECRET'), {
+        audience: SESSION_INGEST_AUDIENCE,
+        mode: 'allow-legacy',
+      })
+    ).resolves.toMatchObject({ kiloUserId: userId });
 
     expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
       `https://session-ingest.test.invalid/api/session/${sessionId}/export`,

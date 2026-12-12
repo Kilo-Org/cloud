@@ -2,6 +2,7 @@ import 'server-only';
 import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { cloudAgentWorktreeIdSchema } from '@kilocode/session-ingest-contracts';
+import { type SidebarOperation } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { TRPCError } from '@trpc/server';
 import { and, eq, isNull, type AnyColumn, type SQL } from 'drizzle-orm';
 import * as z from 'zod';
@@ -12,6 +13,11 @@ import {
 } from '@/lib/cloud-agent-next/cloud-agent-client';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { baseProcedure, type TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
+import {
+  assertOrganizationSso,
+  assertSignedOrganizationScope,
+} from '@kilocode/web-shared/routers/organizations/utils';
+import { queueWorkspaceUpdates } from '@/lib/cloud-agent/session-events';
 
 export const uuidSchema = z.uuid().transform(id => id.toLowerCase());
 
@@ -68,51 +74,58 @@ async function revalidateScopedFolderAccess(
     tokenSource: 'cloud-agent',
   });
   const client = createCloudAgentNextClient(token);
-  const signedOrganizationId = authority.organizationId ?? undefined;
 
-  if (procedure === 'workspaceFolders.list') {
-    await client
-      .listChildSessions({
-        limit: 1,
-        ...(signedOrganizationId === undefined ? {} : { organizationId: signedOrganizationId }),
+  let operation: SidebarOperation = { type: 'list' };
+  if (procedure === 'workspaceFolders.moveWorktree') {
+    const target = z
+      .object({
+        cloudAgentSessionId: workspaceSessionIdSchema,
+        worktreeId: cloudAgentWorktreeIdSchema,
       })
-      .catch(rethrowCloudAgentError);
-    return;
+      .safeParse(rawInput);
+    if (!target.success) {
+      throw new TRPCError({ code: 'BAD_REQUEST', message: 'A child workspace is required' });
+    }
+    operation = {
+      type: 'move',
+      childSessionId: target.data.cloudAgentSessionId,
+      worktreeId: target.data.worktreeId,
+    };
   }
-
-  const target = z
-    .object({
-      cloudAgentSessionId: workspaceSessionIdSchema,
-      worktreeId: cloudAgentWorktreeIdSchema,
-    })
-    .safeParse(rawInput);
-  if (!target.success) {
-    throw new TRPCError({ code: 'BAD_REQUEST', message: 'A child workspace is required' });
+  const derived = z
+    .strictObject({ proof: z.string().min(1).max(8192) })
+    .safeParse(await client.authorizeWorkspaceSidebar({ operation }).catch(rethrowCloudAgentError));
+  if (!derived.success) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Workspace authority is temporarily unavailable',
+    });
   }
-  if (target.data.cloudAgentSessionId === authority.parentSessionId) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
-  }
-
-  const session = await client
-    .getSession(target.data.cloudAgentSessionId, signedOrganizationId)
-    .catch(rethrowCloudAgentError);
-  if (
-    session.worktreeId !== target.data.worktreeId ||
-    session.userId !== ctx.user.id ||
-    (signedOrganizationId === undefined
-      ? session.orgId != null
-      : session.orgId !== signedOrganizationId)
-  ) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Worktree not found' });
+  const verified = z.strictObject({ verified: z.literal(true) }).safeParse(
+    await client
+      .authorizeWorkspaceSidebar({
+        operation,
+        proof: derived.data.proof,
+      })
+      .catch(rethrowCloudAgentError)
+  );
+  if (!verified.success) {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Workspace authority is temporarily unavailable',
+    });
   }
 }
 
 export const cloudAgentSidebarScopeProcedure = baseProcedure
   .input(scopeInputSchema)
   .use(async ({ ctx, input, path, type, getRawInput, next }) => {
+    assertSignedOrganizationScope(ctx, input.organizationId ?? undefined);
+    if (input.organizationId !== null) await assertOrganizationSso(ctx, input.organizationId);
     await revalidateScopedFolderAccess(ctx, path, input.organizationId, await getRawInput());
-    return db.transaction(async tx => {
-      const scope: SidebarScope = { userId: ctx.user.id, organizationId: input.organizationId };
+    const scope: SidebarScope = { userId: ctx.user.id, organizationId: input.organizationId };
+    const changedWorktreeIds = new Set<string>();
+    const committed = await db.transaction(async tx => {
       const [user] = await tx
         .select({ blockedReason: kilocode_users.blocked_reason })
         .from(kilocode_users)
@@ -141,8 +154,13 @@ export const cloudAgentSidebarScopeProcedure = baseProcedure
         }
       }
 
-      const result = await next({ ctx: { sidebarDb: tx, sidebarScope: scope } });
+      const result = await next({
+        ctx: { sidebarDb: tx, sidebarScope: scope, changedWorktreeIds },
+      });
       if (!result.ok) throw result.error;
       return result;
     });
+    if (type === 'mutation' && changedWorktreeIds.size > 0)
+      queueWorkspaceUpdates(scope, [...changedWorktreeIds]);
+    return committed;
   });

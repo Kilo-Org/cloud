@@ -47,12 +47,19 @@ import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
  */
 const VERDICT_CACHE_VERSION = 6;
 
-export const ENKRYPT_VERDICT_CACHE_TTL_SECONDS = 7 * 24 * 60 * 60;
+/**
+ * How long a genuine verdict stays cached. An allow stays cached this long after it was last used:
+ * each request that finds it renews it to this TTL; see `refreshRequestVerdicts`. A block is never
+ * renewed and expires this long after its scan, so a false positive lapses even while the content
+ * keeps being sent, which is exactly what hits a block.
+ */
+export const ENKRYPT_VERDICT_CACHE_TTL_SECONDS = 24 * 60 * 60;
 
 /**
  * How long content whose scan Enkrypt failed is cached as allowed. Deliberately short: long enough
  * that the following steps of a conversation do not resend the same content to an Enkrypt that is
  * already failing, short enough that the content is rescanned soon, once Enkrypt has recovered.
+ * Hits never renew it.
  */
 export const ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS = 5 * 60;
 
@@ -76,6 +83,12 @@ export type EnkryptVerdictCacheStore = {
     value: EnkryptVerdictCacheEntry['verdict'],
     options: { ex: number } & ({ nx: true } | { nx?: never })
   ): Promise<unknown>;
+  /**
+   * Resets the TTL of each of `keys` to `ex` seconds, but only of a key that still holds an allow
+   * and has more than `minRemainingMs` milliseconds left, so neither a block, including one that
+   * replaced the allow since the lookup, nor a failed scan's short-lived allow is ever renewed.
+   */
+  refresh(keys: string[], options: { ex: number; minRemainingMs: number }): Promise<unknown>;
 };
 
 export type EnkryptGuardrailRequest = EnkryptScanContext & {
@@ -100,6 +113,12 @@ type ScanDependencies = EnkryptDetectDependencies & {
    * the entry can be written while the scan goes on. The same object is also in the part's result.
    */
   onCacheEntry?: (entry: EnkryptVerdictCacheEntry) => void;
+  /**
+   * Called once, after every lookup and before any call starts, with the keys of the cached allows
+   * the request found, each once, so their TTLs can be renewed with `refreshRequestVerdicts`.
+   * Cached blocks are left out; see `ENKRYPT_VERDICT_CACHE_TTL_SECONDS`.
+   */
+  onCacheHits?: (keys: string[]) => void;
 };
 
 function configHash(config: ReadyConfig): Buffer {
@@ -168,8 +187,11 @@ function cachedVerdict(
 
 type CachedVerdict = EnkryptVerdictCacheEntry['verdict'];
 
-/** The verdict cache of a request, when it is used: with a store and a ready configuration. */
-type VerdictCache = { store: EnkryptVerdictCacheStore; config: ReadyConfig };
+/**
+ * The verdict cache of a request, when it is used: with a store and a ready configuration. `hits`
+ * collects the keys of the allows its lookups found.
+ */
+type VerdictCache = { store: EnkryptVerdictCacheStore; config: ReadyConfig; hits: Set<string> };
 
 /** A unit and its verdict cache key, or null when the cache is not used. */
 type KeyedUnit = ScanUnit & { key: string | null };
@@ -181,9 +203,10 @@ function keyedUnits(
   request: EnkryptScanContext,
   part: RequestPart,
   segments: RequestSegment[],
-  cache: VerdictCache | null
+  cache: VerdictCache | null,
+  maxScanCharacters: number
 ): KeyedUnit[] {
-  return scanUnits(segments).map(unit => ({
+  return scanUnits(segments, maxScanCharacters).map(unit => ({
     ...unit,
     key: cache ? verdictCacheKey(request, cache.config, part, unit.text) : null,
   }));
@@ -206,7 +229,9 @@ async function lookup(
     const values = await cache.store.mget(keys);
     keys.forEach((key, index) => {
       const verdict = cachedVerdict(values[index], cache.config);
-      if (verdict) verdicts.set(key, verdict);
+      if (!verdict) return;
+      verdicts.set(key, verdict);
+      if (verdict === 'allow') cache.hits.add(key);
     });
     return { status: verdicts.size > 0 ? 'hit' : 'miss', verdicts };
   } catch (error) {
@@ -306,8 +331,13 @@ function newestFirst(scans: EnkryptGuardrailScan[], calls: CallUnit[]): EnkryptG
  * verdict, every later step of the conversation would resend the same content to an Enkrypt that is
  * already failing, and with the usual TTL it would stay unscanned for days. With the short TTL it is
  * rescanned soon anyway.
+ *
+ * A call that was never made is not cached, whether the Enkrypt rate limit refused it or the
+ * request's deadline left no time to start it: it sent nothing to Enkrypt, so caching it spares
+ * Enkrypt nothing and only delays the scan. A later request that sends the content tries it again.
  */
 function isFailedAllow({ verdict, report }: EnkryptGuardrailScanResult): boolean {
+  if (report.attempts === 0) return false;
   if (verdict.action === 'fail_open') return true;
   return (
     verdict.action === 'allow' &&
@@ -539,10 +569,11 @@ async function planSegmentsPart(
   part: EnkryptSegmentsPart,
   segments: RequestSegment[],
   request: EnkryptScanContext,
-  cache: VerdictCache | null
+  cache: VerdictCache | null,
+  maxScanCharacters: number
 ): Promise<PartPlan> {
   const rendered = segments.map(renderSegment);
-  const keyed = keyedUnits(request, part, segments, cache);
+  const keyed = keyedUnits(request, part, segments, cache, maxScanCharacters);
   const { status, verdicts } = await lookup(request.organizationId, keyed, cache);
   const units = withVerdicts(keyed, verdicts);
   const totalCharacters = joinSegments(rendered).length;
@@ -760,13 +791,14 @@ type ToolPlan = {
 async function planTools(
   tools: RequestToolDefinition[],
   request: EnkryptScanContext,
-  cache: VerdictCache | null
+  cache: VerdictCache | null,
+  maxScanCharacters: number
 ): Promise<PartPlan> {
   const { config } = request;
   const toolUnits = tools.map(tool => ({
     tool,
     rendered: tool.segments.map(renderSegment),
-    units: keyedUnits(request, 'tools', tool.segments, cache),
+    units: keyedUnits(request, 'tools', tool.segments, cache, maxScanCharacters),
   }));
   const { status, verdicts } = await lookup(
     request.organizationId,
@@ -919,25 +951,30 @@ async function planTools(
  * soon as it finishes, so a concurrent request of the organization, such as a parallel subagent
  * with the same system prompt and tools, can already use it while this scan goes on; the part's
  * result holds the same entry object. A call the deadline leaves no time to start is not made, and
- * fails like one that ran out of time. They all share one deadline, started
+ * fails like one that ran out of time, but caches nothing, so the next request tries it again; see
+ * `isFailedAllow`. They all share one deadline, started
  * before the lookups unless `deps.deadline` is given, so the part results arrive within
  * `deps.timeoutMs` plus the lookup.
  */
 export async function scanRequestWithVerdictCache(
   { parts, ...request }: EnkryptGuardrailRequest,
-  { store, onCacheEntry, ...deps }: ScanDependencies
+  { store, onCacheEntry, onCacheHits, ...deps }: ScanDependencies
 ): Promise<EnkryptCachedScanResult[]> {
   const scanDeps: EnkryptDetectDependencies = {
     ...deps,
     deadline: deps.deadline ?? AbortSignal.timeout(deps.timeoutMs),
   };
   const { config } = request;
-  const cache = store && config.status === 'ready' ? { store, config } : null;
+  const cache =
+    store && config.status === 'ready' ? { store, config, hits: new Set<string>() } : null;
   const [tools, system, conversation] = await Promise.all([
-    parts.tools.length > 0 ? planTools(parts.tools, request, cache) : null,
-    parts.system.length > 0 ? planSegmentsPart('system', parts.system, request, cache) : null,
-    planSegmentsPart('conversation', parts.conversation, request, cache),
+    parts.tools.length > 0 ? planTools(parts.tools, request, cache, deps.maxScanCharacters) : null,
+    parts.system.length > 0
+      ? planSegmentsPart('system', parts.system, request, cache, deps.maxScanCharacters)
+      : null,
+    planSegmentsPart('conversation', parts.conversation, request, cache, deps.maxScanCharacters),
   ]);
+  if (cache && cache.hits.size > 0) onCacheHits?.([...cache.hits]);
   const plans = [tools, system, conversation].filter(plan => plan !== null);
   const scanOrder = [conversation, system, tools].flatMap(plan => plan?.scanOrder ?? []);
   const unitOfScan = new Map(plans.flatMap(plan => [...plan.unitOfScan]));
@@ -984,5 +1021,30 @@ export async function rememberRequestVerdict(
       error: error instanceof Error ? error.message : String(error),
     });
     return 'failed';
+  }
+}
+
+/**
+ * Renews the TTL of cached allows a request used, so an allow stays cached for
+ * `ENKRYPT_VERDICT_CACHE_TTL_SECONDS` after its last use. A key that holds a block is not renewed.
+ * Nor is a key with no more than `ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS` left: that is the
+ * short-lived allow of a failed scan, which must expire so the content is rescanned, or a genuine
+ * allow unused for nearly the whole TTL, which may as well expire. Never rejects; a failed renewal
+ * is logged.
+ */
+export async function refreshRequestVerdicts(
+  keys: string[],
+  store: EnkryptVerdictCacheStore
+): Promise<void> {
+  try {
+    await store.refresh(keys, {
+      ex: ENKRYPT_VERDICT_CACHE_TTL_SECONDS,
+      minRemainingMs: ENKRYPT_FAILED_SCAN_CACHE_TTL_SECONDS * 1_000,
+    });
+  } catch (error) {
+    warnExceptInTest('[enkrypt-guardrail] verdict cache refresh failed', {
+      keys: keys.length,
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 }

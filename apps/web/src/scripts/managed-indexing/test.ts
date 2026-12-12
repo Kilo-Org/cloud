@@ -1,14 +1,12 @@
 import { readdirSync, readFileSync, statSync } from 'fs';
-import { eq } from 'drizzle-orm';
 import { join, relative, resolve } from 'path';
-import { createHash } from 'crypto';
+import { createHash, randomBytes } from 'crypto';
 import { homedir } from 'os';
 import pLimit from 'p-limit';
-import { getAuthToken } from '@/scripts/lib/auth';
-import { generateApiToken } from '@kilocode/web-shared/lib/tokens';
+import { decodeJwt } from 'jose';
+import { KILO_API_INDEXING_SCOPES, UtsAccessTokenClaimsSchema } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users } from '@kilocode/db/schema';
+import { streamIndexedChunks } from '../../lib/managed-index-chunking';
 
 type ManifestResponse = {
   organizationId: string | null;
@@ -19,29 +17,49 @@ type ManifestResponse = {
   lastUpdated: string;
 };
 
-type SearchResult = {
-  id: string;
-  filePath: string;
-  startLine: number;
-  endLine: number;
-  score: number;
-  gitBranch: string;
-  fromPreferredBranch: boolean;
-};
+const SearchResultSchema = z.object({
+  filePath: z.string(),
+  startLine: z.number(),
+  endLine: z.number(),
+  score: z.number(),
+  gitBranch: z.string(),
+});
 
-type UploadResult = {
-  success: boolean;
-  chunksProcessed?: number;
-  error?: string;
-};
+type SearchResult = z.infer<typeof SearchResultSchema>;
+
+type UploadResult =
+  | { success: true; chunksProcessed?: number; fileHash: string; probe: string | null }
+  | { success: false; error: string };
+
+/**
+ * A search probe built from the exact text the server indexes for an actual chunk — the
+ * shared `streamIndexedChunks` path decodes, chunks and truncates the sent bytes exactly
+ * as the upload route does — so the required search hit proves the fixture's code is
+ * findable rather than depending on sample queries. Null when no indexed chunk carries
+ * enough searchable text.
+ */
+export async function fixtureProbe(
+  stream: ReadableStream<Uint8Array<ArrayBuffer>>
+): Promise<string | null> {
+  for await (const { text } of streamIndexedChunks(stream, {
+    filePath: 'probe',
+    organizationId: 'probe',
+    projectId: 'probe',
+    gitBranch: 'probe',
+    isBaseBranch: true,
+  })) {
+    const words = text.match(/[A-Za-z][A-Za-z0-9_]{2,}/g) ?? [];
+    if (words.length >= 4) return words.slice(0, 12).join(' ');
+  }
+  return null;
+}
 
 type AuthConfig = {
-  authToken: string;
+  tokens: { enabled: string; manifest: string; search: string; upsert: string; delete: string };
   baseUrl: string;
   organizationId: string | null;
 };
 
-const DEFAULT_GIT_BRANCH = 'main';
 const DEFAULT_SEARCHES = [
   { name: 'Organization Role Changes', query: 'organization change role permissions member' },
   { name: 'Token Usage Tracking', query: 'tracking spend on token usage billing' },
@@ -51,30 +69,132 @@ const DEFAULT_SEARCHES = [
   { name: 'Self-search', query: 'script to test qdrant' },
 ];
 
-async function getAuthConfig(organizationId: string): Promise<AuthConfig> {
-  console.log('🔑 Generating authentication token...');
-  if (z.uuid().safeParse(organizationId).success) {
-    console.log(`   Organization ID: ${organizationId}`);
-    const authToken = await getAuthToken(organizationId);
-    const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000';
-    console.log('   ✅ Token generated successfully');
-    return { authToken, baseUrl, organizationId };
-  } else {
-    const user = await db
-      .select()
-      .from(kilocode_users)
-      .where(eq(kilocode_users.google_user_email, organizationId))
-      .limit(1);
-    if (!user || user.length === 0) {
-      throw new Error(`User with email ${organizationId} not found`);
-    }
+function isLocalOrigin(value: string): boolean {
+  if (!URL.canParse(value)) return false;
+  const url = new URL(value);
+  return (
+    url.protocol === 'http:' &&
+    ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) &&
+    !url.username &&
+    !url.password &&
+    (value === url.origin || value === `${url.origin}/`)
+  );
+}
 
-    console.log(`   User Email: ${organizationId}`);
-    const authToken = generateApiToken(user[0]);
-    const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'http://localhost:3000';
-    console.log('   ✅ Token generated successfully');
-    return { authToken, baseUrl, organizationId: null };
+function fixtureToken(variable: string, scope: string, organizationId: string | null) {
+  const token = process.env[variable];
+  if (!token) throw new Error(`Missing fixture credential ${variable}`);
+  const claims = (() => {
+    try {
+      return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
+    } catch {
+      return undefined;
+    }
+  })();
+  if (
+    !claims ||
+    !isLocalOrigin(claims.iss) ||
+    claims.aud !== 'kilo-api' ||
+    claims.client_id !== 'kilo-web' ||
+    claims.scope !== scope ||
+    claims.act !== undefined ||
+    !claims.sid ||
+    claims.exp <= Math.floor(Date.now() / 1000) ||
+    (claims.org ?? null) !== organizationId
+  ) {
+    throw new Error(`Wrong fixture credential ${variable}`);
   }
+  return { token, subject: claims.sub };
+}
+
+function getAuthConfig(target: string): AuthConfig {
+  const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'http://127.0.0.1:3000';
+  if (!isLocalOrigin(baseUrl))
+    throw new Error('Managed indexing smoke requires a local Web origin');
+  const organizationId = target === 'personal' ? null : z.uuid().parse(target).toLowerCase();
+  const enabled = fixtureToken(
+    'INDEXING_FIXTURE_ENABLED_TOKEN',
+    KILO_API_INDEXING_SCOPES.enabled,
+    organizationId
+  );
+  const manifest = fixtureToken(
+    'INDEXING_FIXTURE_MANIFEST_TOKEN',
+    KILO_API_INDEXING_SCOPES.manifest,
+    organizationId
+  );
+  const search = fixtureToken(
+    'INDEXING_FIXTURE_SEARCH_TOKEN',
+    KILO_API_INDEXING_SCOPES.search,
+    organizationId
+  );
+  const upsert = fixtureToken(
+    'INDEXING_FIXTURE_UPSERT_TOKEN',
+    KILO_API_INDEXING_SCOPES.upsert,
+    organizationId
+  );
+  const deletion = fixtureToken(
+    'INDEXING_FIXTURE_DELETE_TOKEN',
+    KILO_API_INDEXING_SCOPES.delete,
+    organizationId
+  );
+  const subject = enabled.subject;
+  if (
+    manifest.subject !== subject ||
+    search.subject !== subject ||
+    upsert.subject !== subject ||
+    deletion.subject !== subject
+  ) {
+    throw new Error('Managed indexing fixture credentials must name one account');
+  }
+  return {
+    baseUrl: new URL(baseUrl).origin,
+    organizationId,
+    tokens: {
+      enabled: enabled.token,
+      manifest: manifest.token,
+      search: search.token,
+      upsert: upsert.token,
+      delete: deletion.token,
+    },
+  };
+}
+
+/** A fresh project and branch per run, so one run never sees or deletes another run's index. */
+export function fixtureTargets(projectId: string): { projectId: string; gitBranch: string } {
+  const runId = `${Date.now().toString(36)}-${randomBytes(4).toString('hex')}`;
+  return { projectId: `${projectId}-smoke-${runId}`, gitBranch: `smoke/${runId}` };
+}
+
+/** The fixture's TypeScript files; refuses an empty fixture before any index write happens. */
+export function requireTypeScriptFiles(dir: string): string[] {
+  const files = findTypeScriptFiles(dir);
+  if (files.length === 0) {
+    throw new Error(`No TypeScript files under ${dir}; refusing to write to an empty fixture`);
+  }
+  return files;
+}
+
+/**
+ * Uploaded paths the manifest does not cover, one per distinct content hash. The manifest is
+ * keyed by hash, so byte-identical uploads share one entry — under either of their paths —
+ * and a healthy index then covers every distinct hash exactly once.
+ */
+export function manifestMissingUploads(
+  manifest: { files: Record<string, string> },
+  uploads: ReadonlyArray<{ fileHash: string; filePath: string }>
+): string[] {
+  const pathsByHash = new Map<string, string[]>();
+  for (const { fileHash, filePath } of uploads) {
+    pathsByHash.set(fileHash, [...(pathsByHash.get(fileHash) ?? []), filePath]);
+  }
+  const missing: string[] = [];
+  for (const [fileHash, filePaths] of pathsByHash) {
+    const indexedPath = manifest.files[fileHash];
+    if (indexedPath === undefined || !filePaths.includes(indexedPath)) {
+      missing.push(...filePaths.slice(0, 1));
+    }
+  }
+  return missing;
 }
 
 function findTypeScriptFiles(dir: string): string[] {
@@ -109,8 +229,10 @@ async function uploadFile(
   baseUrl: string,
   authToken: string
 ): Promise<UploadResult> {
+  // Hash the exact bytes being sent, once. The manifest check and the search probe below
+  // carry only what this upload sent, so a file changing on disk mid-run cannot skew either.
   const fileContent = readFileSync(filePath);
-  const fileHash = computeFileHash(filePath);
+  const fileHash = createHash('sha256').update(fileContent).digest('hex');
   const workspaceRoot = process.cwd();
   const relativeFilePath = relative(workspaceRoot, filePath);
 
@@ -129,7 +251,10 @@ async function uploadFile(
   formData.append('isBaseBranch', 'true');
 
   try {
-    const response = await fetch(`${baseUrl}/api/code-indexing/upsert-by-file`, {
+    const url = new URL('/api/code-indexing/upsert-by-file', baseUrl);
+    if (organizationId) url.searchParams.set('organizationId', organizationId);
+    const response = await fetch(url, {
+      redirect: 'error',
       method: 'PUT',
       body: formData,
       headers: {
@@ -146,13 +271,71 @@ async function uploadFile(
     }
 
     const data = await response.json();
-    return { success: true, chunksProcessed: data.chunksProcessed };
+    return {
+      success: true,
+      chunksProcessed: data.chunksProcessed,
+      fileHash,
+      probe: await fixtureProbe(file.stream()),
+    };
   } catch (error) {
     return {
       success: false,
       error: error instanceof Error ? error.message : 'Unknown error',
     };
   }
+}
+
+async function fetchEnabled(auth: AuthConfig): Promise<void> {
+  const url = new URL('/api/code-indexing/enabled', auth.baseUrl);
+  if (auth.organizationId) url.searchParams.set('organizationId', auth.organizationId);
+  const response = await fetch(url, {
+    method: 'GET',
+    redirect: 'error',
+    headers: { Authorization: `Bearer ${auth.tokens.enabled}` },
+  });
+  const body: unknown = await response.json().catch(() => null);
+  const enabled =
+    typeof body === 'object' && body !== null && 'enabled' in body ? body.enabled : undefined;
+  if (!response.ok || enabled !== true) {
+    throw new Error(`Managed indexing is not enabled for this index: HTTP ${response.status}`);
+  }
+  console.log('✅ Enabled probe accepted');
+}
+
+async function deleteFiles(
+  auth: AuthConfig,
+  projectId: string,
+  gitBranch: string,
+  filePaths: string[]
+): Promise<void> {
+  const response = await fetch(`${auth.baseUrl}/api/code-indexing/delete`, {
+    method: 'POST',
+    redirect: 'error',
+    headers: {
+      Authorization: `Bearer ${auth.tokens.delete}`,
+      'Content-Type': 'application/json',
+    },
+    body: JSON.stringify({
+      ...(auth.organizationId && { organizationId: auth.organizationId }),
+      projectId,
+      gitBranch,
+      filePaths,
+    }),
+  });
+  const body: unknown = await response.json().catch(() => null);
+  const succeeded =
+    typeof body === 'object' && body !== null && 'success' in body ? body.success : undefined;
+  if (!response.ok || succeeded !== true) {
+    throw new Error(`Delete refused: HTTP ${response.status}`);
+  }
+  const deletedFiles =
+    typeof body === 'object' && body !== null && 'deletedFiles' in body ? body.deletedFiles : 0;
+  if (deletedFiles !== filePaths.length) {
+    throw new Error(
+      `Delete removed ${typeof deletedFiles === 'number' ? deletedFiles : 0} of ${filePaths.length} uploaded files`
+    );
+  }
+  console.log(`✅ Delete accepted: ${deletedFiles} files`);
 }
 
 async function fetchManifest(
@@ -169,48 +352,54 @@ async function fetchManifest(
 
   const response = await fetch(url.toString(), {
     method: 'GET',
+    redirect: 'error',
     headers: {
       Authorization: `Bearer ${authToken}`,
     },
   });
 
   if (!response.ok) {
-    // If manifest doesn't exist yet (404), return empty manifest
-    if (response.status === 404 || response.status === 400) {
-      return {
-        organizationId,
-        projectId,
-        gitBranch,
-        files: {},
-        totalFiles: 0,
-        lastUpdated: new Date().toISOString(),
-      };
-    }
     const errorData = await response.json().catch(() => ({ error: 'Unknown error' }));
     throw new Error(errorData.error || errorData.message || `HTTP ${response.status}`);
   }
 
-  return response.json() as Promise<ManifestResponse>;
+  const parsed = z
+    .object({
+      organizationId: z.string().nullable(),
+      projectId: z.string(),
+      gitBranch: z.string(),
+      files: z.record(z.string(), z.string()),
+      totalFiles: z.number(),
+      lastUpdated: z.string(),
+    })
+    .safeParse(await response.json());
+  if (!parsed.success) throw new Error('Manifest returned an unexpected body');
+  return parsed.data;
 }
 
 async function performSearch(
   query: string,
   organizationId: string | null,
   projectId: string,
+  gitBranch: string,
   baseUrl: string,
   authToken: string
 ): Promise<SearchResult[]> {
   const response = await fetch(`${baseUrl}/api/code-indexing/search`, {
     method: 'POST',
+    redirect: 'error',
     headers: {
       Authorization: `Bearer ${authToken}`,
       'Content-Type': 'application/json',
     },
+    // This run's branch is both the preferred and the fallback branch, so the search can
+    // only see files this run uploaded to it, never an older index on another branch.
     body: JSON.stringify({
       ...(organizationId && { organizationId }),
       projectId,
       query,
-      fallbackBranch: DEFAULT_GIT_BRANCH,
+      preferBranch: gitBranch,
+      fallbackBranch: gitBranch,
     }),
   });
 
@@ -233,7 +422,9 @@ async function performSearch(
     throw new Error(errorMessage);
   }
 
-  return response.json() as Promise<SearchResult[]>;
+  const parsed = z.array(SearchResultSchema).safeParse(await response.json());
+  if (!parsed.success) throw new Error('Search returned an unexpected body');
+  return parsed.data;
 }
 
 function displaySearchResults(searchName: string, query: string, results: SearchResult[]): void {
@@ -253,57 +444,18 @@ function displaySearchResults(searchName: string, query: string, results: Search
 }
 
 async function indexFiles(
-  organizationId: string | null,
+  auth: AuthConfig,
   projectId: string,
   gitBranch: string,
-  baseUrl: string,
-  authToken: string,
   folderPath: string
-): Promise<void> {
+): Promise<{ uploadedPaths: string[]; probe: { query: string; filePaths: string[] } | null }> {
+  const { organizationId, baseUrl, tokens } = auth;
   console.log('🚀 Starting code indexing...');
   console.log(`   Organization ID: ${organizationId}`);
   console.log(`   Project ID: ${projectId}`);
   console.log(`   Git Branch: ${gitBranch}`);
   console.log(`   Base URL: ${baseUrl}`);
   console.log('');
-
-  console.log('📋 Fetching existing manifest...');
-  let existingManifest: ManifestResponse;
-  try {
-    existingManifest = await fetchManifest(
-      organizationId,
-      projectId,
-      gitBranch,
-      baseUrl,
-      authToken
-    );
-    console.log(
-      `   Found ${Object.keys(existingManifest.files).length} files in existing manifest`
-    );
-  } catch (error) {
-    console.error(
-      '   ⚠️  Could not fetch manifest:',
-      error instanceof Error ? error.message : error
-    );
-    console.log('   Proceeding to index all files...');
-    existingManifest = {
-      organizationId,
-      projectId,
-      gitBranch,
-      files: {},
-      totalFiles: 0,
-      lastUpdated: new Date().toISOString(),
-    };
-  }
-  console.log('');
-
-  // Create a map of file paths to their file hash signatures
-  // Note: manifest is fileHash -> filePath, but we need filePath -> fileHash
-  // If a file appears multiple times with different hashes, we keep the most recent (last one)
-  const manifestMap = new Map<string, string>();
-  for (const [fileHash, filePath] of Object.entries(existingManifest.files)) {
-    manifestMap.set(filePath, fileHash);
-  }
 
   let srcDir: string;
   if (folderPath.startsWith('~/')) {
@@ -315,9 +467,30 @@ async function indexFiles(
   }
   console.log(`📂 Scanning for TypeScript files in: ${srcDir}`);
 
-  const allFiles = findTypeScriptFiles(srcDir);
+  // Refuse an empty fixture before any index read or write: its uploads would be zero and a
+  // later delete with no paths erases the whole project branch.
+  const allFiles = requireTypeScriptFiles(srcDir);
   console.log(`   Found ${allFiles.length} TypeScript files`);
   console.log('');
+
+  console.log('📋 Fetching existing manifest...');
+  const existingManifest = await fetchManifest(
+    organizationId,
+    projectId,
+    gitBranch,
+    baseUrl,
+    tokens.manifest
+  );
+  console.log(`   Found ${Object.keys(existingManifest.files).length} files in existing manifest`);
+  console.log('');
+
+  // Create a map of file paths to their file hash signatures
+  // Note: manifest is fileHash -> filePath, but we need filePath -> fileHash
+  // If a file appears multiple times with different hashes, we keep the most recent (last one)
+  const manifestMap = new Map<string, string>();
+  for (const [fileHash, filePath] of Object.entries(existingManifest.files)) {
+    manifestMap.set(filePath, fileHash);
+  }
 
   console.log('🔍 Checking which files need indexing...');
   const filesToUpload = allFiles.filter(file => {
@@ -347,14 +520,15 @@ async function indexFiles(
   console.log(`   ⏭️  ${skippedCount} files already indexed (skipped)`);
   console.log('');
 
+  // Every uploaded path stays recorded for cleanup; the manifest is later checked per hash.
+  const uploaded: Array<{ fileHash: string; filePath: string }> = [];
   if (filesToUpload.length === 0) {
     console.log('✅ All files are already indexed!');
     console.log('');
-    return;
+    return { uploadedPaths: [], probe: null };
   }
 
   console.log('📤 Indexing files (up to 10 concurrent requests)...');
-  let successCount = 0;
   let totalChunks = 0;
   let completedCount = 0;
 
@@ -375,68 +549,124 @@ async function indexFiles(
         projectId,
         gitBranch,
         baseUrl,
-        authToken
+        tokens.upsert
       );
 
       completedCount++;
 
       if (result.success) {
-        successCount++;
         totalChunks += result.chunksProcessed || 0;
         console.log(`✅ ${result.chunksProcessed} chunks`);
       } else {
         console.log(`❌ ${result.error}`);
-        console.error('');
-        console.error(`❌ Failed to index file: ${relPath}`);
-        console.error(`   Error: ${result.error}`);
-        console.error('');
-        console.error('Exiting early due to upload failure.');
-        process.exit(1);
       }
 
-      return result;
+      return { relPath, result };
     });
   });
 
-  await Promise.all(uploadPromises);
+  const uploads = await Promise.all(uploadPromises);
+  const failed = uploads.filter(upload => !upload.result.success);
+  let probeSource: { query: string; fileHash: string } | null = null;
+  for (const { relPath, result } of uploads) {
+    if (!result.success) continue;
+    // The hash of the bytes this upload sent; nothing here reads the file again.
+    uploaded.push({ fileHash: result.fileHash, filePath: relPath });
+    // Only an upload the server actually chunked can be found again by its probe.
+    if (probeSource === null && result.probe !== null && (result.chunksProcessed ?? 0) > 0) {
+      probeSource = { query: result.probe, fileHash: result.fileHash };
+    }
+  }
+  // Any identical copy of the probe chunk is a hit for it, so the probe carries every
+  // uploaded path sharing its hash.
+  const probe =
+    probeSource === null
+      ? null
+      : {
+          query: probeSource.query,
+          filePaths: uploaded
+            .filter(({ fileHash }) => fileHash === probeSource.fileHash)
+            .map(({ filePath }) => filePath),
+        };
 
   console.log('');
   console.log(`📊 Indexing complete:`);
-  console.log(`   ✅ Success: ${successCount} files`);
+  console.log(`   ✅ Success: ${uploaded.length} files`);
   console.log(`   ⏭️  Skipped: ${skippedCount} files`);
   console.log(`   📦 Total chunks: ${totalChunks}`);
   console.log('');
 
-  console.log('📋 Fetching final manifest...');
-  try {
-    const startTime = Date.now();
-    const manifest = await fetchManifest(organizationId, projectId, gitBranch, baseUrl, authToken);
-    const elapsedTime = Date.now() - startTime;
-
-    const distinctFilesCount = Object.keys(manifest.files).length;
-    console.log('');
-    console.log(`📊 Final Manifest:`);
-    console.log(`   Distinct files: ${distinctFilesCount}`);
-    console.log(`   Fetch time: ${elapsedTime}ms`);
-    console.log('');
-  } catch (error) {
-    console.error('');
-    console.error('❌ Error fetching manifest:', error instanceof Error ? error.message : error);
+  if (failed.length > 0) {
+    throw new Error(
+      `Indexing failed for ${failed.length} file(s): ${failed
+        .map(({ relPath, result }) => `${relPath} (${result.success ? 'unknown' : result.error})`)
+        .join(', ')}`
+    );
   }
+
+  console.log('📋 Fetching final manifest...');
+  const startTime = Date.now();
+  const manifest = await fetchManifest(
+    organizationId,
+    projectId,
+    gitBranch,
+    baseUrl,
+    tokens.manifest
+  );
+
+  const missing = manifestMissingUploads(manifest, uploaded);
+  if (missing.length > 0) {
+    throw new Error(
+      `Manifest is missing ${missing.length} uploaded file(s): ${missing.join(', ')}`
+    );
+  }
+
+  console.log(`   Distinct files: ${Object.keys(manifest.files).length}`);
+  console.log(`   Fetch time: ${Date.now() - startTime}ms`);
+  console.log('');
+  return { uploadedPaths: uploaded.map(({ filePath }) => filePath), probe };
 }
 
 async function runSearches(
   organizationId: string | null,
   projectId: string,
+  gitBranch: string,
+  probe: { query: string; filePaths: string[] } | null,
   baseUrl: string,
   authToken: string
 ): Promise<void> {
   console.log('\n🔍 Starting code search...');
   console.log(`   Organization ID: ${organizationId}`);
   console.log(`   Project ID: ${projectId}`);
+  console.log(`   Git Branch: ${gitBranch}`);
   console.log(`   Base URL: ${baseUrl}`);
 
   const searchTimings: Array<{ query: string; name: string; timeMs: number }> = [];
+  const failures: string[] = [];
+  let matchedProbeFile = false;
+
+  // The required hit: a probe built from an uploaded chunk must find that chunk's file on
+  // this run's branch. The sample queries below stay on show but carry no hit requirement.
+  if (probe === null) {
+    failures.push('no uploaded fixture file could supply a search probe');
+  } else {
+    try {
+      const results = await performSearch(
+        probe.query,
+        organizationId,
+        projectId,
+        gitBranch,
+        baseUrl,
+        authToken
+      );
+      displaySearchResults('Fixture probe', probe.query, results);
+      matchedProbeFile = results.some(
+        result => result.gitBranch === gitBranch && probe.filePaths.includes(result.filePath)
+      );
+    } catch (error) {
+      failures.push(`Fixture probe: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  }
 
   for (const search of DEFAULT_SEARCHES) {
     try {
@@ -445,6 +675,7 @@ async function runSearches(
         search.query,
         organizationId,
         projectId,
+        gitBranch,
         baseUrl,
         authToken
       );
@@ -454,8 +685,10 @@ async function runSearches(
 
       displaySearchResults(search.name, search.query, results);
     } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      failures.push(`${search.name}: ${message}`);
       console.log(`\n❌ ${search.name}`);
-      console.log(`   Error: ${error instanceof Error ? error.message : String(error)}`);
+      console.log(`   Error: ${message}`);
     }
   }
 
@@ -468,6 +701,14 @@ async function runSearches(
     console.log('   ─────────────────────────────────────────────────────────────────');
   }
 
+  if (!matchedProbeFile) {
+    failures.push('the fixture probe search found no match for its file on the run branch');
+  }
+
+  if (failures.length > 0) {
+    throw new Error(`Search failed for ${failures.length} query(ies): ${failures.join('; ')}`);
+  }
+
   console.log('\n✨ Search complete!');
 }
 
@@ -476,15 +717,48 @@ export async function run(
   projectId: string = 'test-project',
   folderPath: string = './src'
 ): Promise<void> {
-  const { authToken, baseUrl, organizationId } = await getAuthConfig(orgId);
+  const auth = getAuthConfig(orgId);
 
-  const gitBranch = DEFAULT_GIT_BRANCH;
+  // A fresh project and branch per run: the fixture never reads or deletes another run's index.
+  const targets = fixtureTargets(projectId);
+  console.log(`Fixture project: ${targets.projectId}`);
+  console.log(`Fixture branch: ${targets.gitBranch}`);
 
-  // First, index files
-  await indexFiles(organizationId, projectId, gitBranch, baseUrl, authToken, folderPath);
+  // Every operation, with its own exact scope: enabled, then the index work, then delete.
+  await fetchEnabled(auth);
 
-  // Then, perform searches
-  await runSearches(organizationId, projectId, baseUrl, authToken);
+  // A manifest refusal inside indexFiles throws before this point, with no cleanup: a later
+  // run's fresh project and branch never touch whatever that refused run left behind.
+  const { uploadedPaths, probe } = await indexFiles(
+    auth,
+    targets.projectId,
+    targets.gitBranch,
+    folderPath
+  );
+
+  // Clean up only what this run uploaded; an empty list would delete the whole branch.
+  if (uploadedPaths.length === 0) {
+    throw new Error('No file was uploaded this run; refusing to delete anything');
+  }
+
+  // Once the final manifest has passed, the uploads are this run's to remove even when a
+  // search fails; the search failure is rethrown after cleanup, so the run still fails.
+  let searchFailure: unknown;
+  try {
+    await runSearches(
+      auth.organizationId,
+      targets.projectId,
+      targets.gitBranch,
+      probe,
+      auth.baseUrl,
+      auth.tokens.search
+    );
+  } catch (error) {
+    searchFailure = error;
+    console.error('❌ Search failed; cleaning up this run’s uploads before failing the run');
+  }
+  await deleteFiles(auth, targets.projectId, targets.gitBranch, uploadedPaths);
+  if (searchFailure !== undefined) throw searchFailure;
 
   console.log('\n✨ Test complete!');
 }

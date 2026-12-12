@@ -39,11 +39,16 @@ const NON_SHELL_LINK_PATTERNS: { pattern: RegExp; why: string }[] = [
   { pattern: /router\.(push|replace)\(/, why: 'the shell never navigates away' },
   { pattern: /window\.location\.(href\s*=|assign\()/, why: 'the shell never navigates away' },
   {
-    pattern: /\/credits|\/subscriptions|\/byok|\/pricing|\/invoices|\/users\/sign_in/,
-    why: 'purchase surfaces and the full-web sign-in page live outside the shell',
+    pattern: /\/credits|\/subscriptions|\/byok|\/pricing|\/invoices/,
+    why: 'purchase surfaces live outside the shell',
   },
+  { pattern: /\/users\/sign_in/, why: 'the full-web sign-in page lives outside the shell' },
 ];
 
+/**
+ * No file may leave the shell: a signed-out browser signs in on the shell's
+ * own page, which returns it to the start route.
+ */
 describe('app shell boundary', () => {
   test('renders no navigation and no link', () => {
     const html = renderToStaticMarkup(
@@ -128,9 +133,9 @@ const REUSED_COMPONENTS: {
   },
   {
     file: join(WEB_SRC, 'components/profile/LoginMethodsCard.tsx'),
-    allowedNonShellPaths: ['/connected-accounts'],
+    allowedNonShellPaths: ['/connected-accounts', 'kilo.ai'],
     reason:
-      'The default callback path; the shell passes `/app-shell/connected-accounts` so the round trip returns inside the shell.',
+      'The default callback path; the shell passes `/app-shell/connected-accounts` so the round trip returns inside the shell. `app.kilo.ai` is plain text shown when the shell sets `readOnly`.',
   },
   {
     file: join(WEB_SRC, 'components/profile/ConnectedAccountsCard.tsx'),

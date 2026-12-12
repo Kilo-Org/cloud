@@ -31,6 +31,8 @@ type MockStatusData = {
   connected: boolean;
   revoked?: boolean;
   reconnectRequired?: boolean;
+  /** The GitHub status read's reconnect signal, as the server reports it. */
+  grantReconnectRequired?: boolean;
   /** The GitLab status read's connected instance, as the server reports it. */
   integration?: { instanceUrl: string } | null;
 };
@@ -504,6 +506,39 @@ describe.each(['ios', 'android'])('PR-review connect gate on %s', os => {
       expect(emptyState.props.title).toBe(`Connect ${noun}`);
     }
   );
+
+  it('opens the review for a connected GitHub account the legacy fallback still serves', () => {
+    // The account is connected but carries no grant; while the unenrolled fallback is active the
+    // server reports no reconnect, so the gate must NOT block a previously working review.
+    queryResult.data = {
+      connected: true,
+      grantReconnectRequired: false,
+    };
+    const renderer = mount('github', null);
+
+    expect(renderer.root.findAllByType('ReviewContent')).toHaveLength(1);
+    expect(renderer.root.findAllByType('EmptyState')).toHaveLength(0);
+    expect(renderer.root.findAllByType('StateAction')).toHaveLength(0);
+  });
+
+  it('asks a connected GitHub account with a refused grant to reconnect', () => {
+    queryResult.data = { connected: true, grantReconnectRequired: true };
+    const renderer = mount('github', null);
+
+    // The live connection cannot mint a token, so the review subtree never
+    // mounts: the reconnect CTA is the only way to bind the grant.
+    expect(renderer.root.findByType('EmptyState').props.title).toBe('Reconnect GitHub');
+    expect(renderer.root.findAllByType('ReviewContent')).toHaveLength(0);
+    expect(renderer.root.findAllByType('StateAction')).toHaveLength(1);
+  });
+
+  it('opens the review for a connected GitHub account that holds its grant', () => {
+    queryResult.data = { connected: true, grantReconnectRequired: false };
+    const renderer = mount('github', null);
+
+    expect(renderer.root.findAllByType('ReviewContent')).toHaveLength(1);
+    expect(renderer.root.findAllByType('EmptyState')).toHaveLength(0);
+  });
 
   it('a personal GitLab reconnect CTA opens the personal integration page', async () => {
     platform.OS = 'android';

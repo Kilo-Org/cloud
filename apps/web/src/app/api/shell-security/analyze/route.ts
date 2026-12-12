@@ -3,6 +3,7 @@ import { NextResponse } from 'next/server';
 import { after } from 'next/server';
 import * as z from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { captureException } from '@sentry/nextjs';
 import {
   ShellSecurityRequestSchema,
@@ -14,6 +15,7 @@ import {
 import {
   checkShellSecurityRateLimit,
   recordShellSecurityScan,
+  type RateLimitResult,
 } from '@/lib/shell-security/rate-limiter';
 import { trackShellSecurityScanCompleted } from '@/lib/shell-security/posthog-tracking';
 
@@ -65,10 +67,25 @@ function errorResponse(
   );
 }
 
+// A failed rate-limit read or scan write can carry the account id and public IP in its query
+// parameters. On a UTS request that error stops here: the log names only the phase, and the
+// caller gets the fixed `internal_error`.
+function utsScanStoreFailure(phase: 'rate_limit' | 'record'): NextResponse<ShellSecurityError> {
+  console.error('[ShellSecurity] scan store failed', { phase });
+  const response = errorResponse(
+    'internal_error',
+    'The security checkup is temporarily unavailable.',
+    500
+  );
+  response.headers.set('cache-control', 'no-store');
+  return response;
+}
+
 export async function POST(request: NextRequest) {
   // 1. Auth
-  const { user, authFailedResponse, organizationId } = await getUserFromAuth({
+  const { user, authFailedResponse, organizationId, userBearerFamily } = await getUserFromAuth({
     adminOnly: false,
+    uts: { scope: KILO_API_UTS_SCOPES.shellSecurityAnalyze },
   });
   if (authFailedResponse) return authFailedResponse;
 
@@ -106,17 +123,33 @@ export async function POST(request: NextRequest) {
   // Log the incoming version fingerprint so we have day-1 observability of
   // what plugin and OpenClaw versions are calling us. We don't branch on
   // this yet, but future schema changes will use these values to decide
-  // how to interpret a given payload.
-  console.log('[ShellSecurity] scan', {
-    userId: user.id,
-    pluginVersion: payload.source.pluginVersion,
-    openclawVersion: payload.source.openclawVersion,
-    sourcePlatform: payload.source.platform,
-    sourceMethod: payload.source.method,
-  });
+  // how to interpret a given payload. A UTS request logs only the schema's
+  // closed enums: its account id and any caller-chosen version text stay out.
+  const utsBearer = userBearerFamily === 'uts';
+  console.log(
+    '[ShellSecurity] scan',
+    utsBearer
+      ? {
+          sourcePlatform: payload.source.platform,
+          sourceMethod: payload.source.method,
+        }
+      : {
+          userId: user.id,
+          pluginVersion: payload.source.pluginVersion,
+          openclawVersion: payload.source.openclawVersion,
+          sourcePlatform: payload.source.platform,
+          sourceMethod: payload.source.method,
+        }
+  );
 
   // 5. Rate limit (DB-backed, survives restarts, shared across replicas)
-  const rateLimit = await checkShellSecurityRateLimit(user.id);
+  let rateLimit: RateLimitResult;
+  try {
+    rateLimit = await checkShellSecurityRateLimit(user.id);
+  } catch (error) {
+    if (!utsBearer) throw error;
+    return utsScanStoreFailure('rate_limit');
+  }
   if (!rateLimit.allowed) {
     return errorResponse(
       'rate_limited',
@@ -129,32 +162,42 @@ export async function POST(request: NextRequest) {
   // so the rate limit counter is accurate under concurrent requests).
   // Scan rows are also how we measure remaining traffic before removing
   // the rest of the feature.
-  await recordShellSecurityScan(user.id, organizationId ?? undefined, payload);
+  try {
+    await recordShellSecurityScan(user.id, organizationId ?? undefined, payload);
+  } catch (error) {
+    if (!utsBearer) throw error;
+    return utsScanStoreFailure('record');
+  }
 
   // 7. Fire PostHog event (non-blocking — analytics don't need to block the
   // response). Kept so scan-volume dashboards keep working through the EOL
   // wind-down; finding counts reflect the stub report, not a real analysis.
-  after(() => {
-    try {
-      trackShellSecurityScanCompleted({
-        distinctId: user.id,
-        userId: user.id,
-        organizationId: organizationId ?? undefined,
-        sourcePlatform: payload.source.platform,
-        sourceMethod: payload.source.method,
-        pluginVersion: payload.source.pluginVersion,
-        openclawVersion: payload.source.openclawVersion,
-        findingsCritical: EOL_REPORT.summary.critical,
-        findingsWarn: EOL_REPORT.summary.warn,
-        findingsInfo: EOL_REPORT.summary.info,
-        grade: EOL_REPORT.grade,
-        score: EOL_REPORT.score,
-        publicIp: payload.publicIp,
-      });
-    } catch (err) {
-      captureException(err, { tags: { source: 'shell_security_posthog' } });
-    }
-  });
+  // A PostHog event needs a distinct id and this one carries the account,
+  // organization and public IP, so a UTS request sends none: its scan is
+  // counted by the row recorded above.
+  if (!utsBearer) {
+    after(() => {
+      try {
+        trackShellSecurityScanCompleted({
+          distinctId: user.id,
+          userId: user.id,
+          organizationId: organizationId ?? undefined,
+          sourcePlatform: payload.source.platform,
+          sourceMethod: payload.source.method,
+          pluginVersion: payload.source.pluginVersion,
+          openclawVersion: payload.source.openclawVersion,
+          findingsCritical: EOL_REPORT.summary.critical,
+          findingsWarn: EOL_REPORT.summary.warn,
+          findingsInfo: EOL_REPORT.summary.info,
+          grade: EOL_REPORT.grade,
+          score: EOL_REPORT.score,
+          publicIp: payload.publicIp,
+        });
+      } catch (err) {
+        captureException(err, { tags: { source: 'shell_security_posthog' } });
+      }
+    });
+  }
 
   // 8. Return the static discontinuation notice
   const response: ShellSecurityResponse = {

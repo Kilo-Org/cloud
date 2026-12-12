@@ -1,17 +1,52 @@
-import { afterEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 
+const mockConfig = { WEBHOOK_AGENT_URL: 'https://webhook-agent.test' };
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-secret',
-  WEBHOOK_AGENT_URL: 'https://webhook-agent.test',
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
+  get WEBHOOK_AGENT_URL() {
+    return mockConfig.WEBHOOK_AGENT_URL;
+  },
 }));
 
-import {
-  createWorkerTrigger,
-  getWorkerTrigger,
-  getWorkerRequest,
-  invokeWorkerScheduledTrigger,
-  updateWorkerTrigger,
-} from './webhook-agent-client';
+import type * as WebhookAgentClient from './webhook-agent-client';
+
+type Client = typeof WebhookAgentClient;
+let buildInboundUrl!: Client['buildInboundUrl'];
+let createWorkerTrigger!: Client['createWorkerTrigger'];
+let deleteWorkerTrigger!: Client['deleteWorkerTrigger'];
+let getWorkerTrigger!: Client['getWorkerTrigger'];
+let getWorkerRequest!: Client['getWorkerRequest'];
+let invokeWorkerScheduledTrigger!: Client['invokeWorkerScheduledTrigger'];
+let isWebhookAgentConfigured!: Client['isWebhookAgentConfigured'];
+let listWorkerRequests!: Client['listWorkerRequests'];
+let updateWorkerTrigger!: Client['updateWorkerTrigger'];
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
+
+// `jest` comes from '@jest/globals', so the mock above is not hoisted above a static import.
+// Loading the client here makes it read the mocked config instead of the real one.
+beforeAll(async () => {
+  ({
+    buildInboundUrl,
+    createWorkerTrigger,
+    deleteWorkerTrigger,
+    getWorkerTrigger,
+    getWorkerRequest,
+    invokeWorkerScheduledTrigger,
+    isWebhookAgentConfigured,
+    listWorkerRequests,
+    updateWorkerTrigger,
+  } = await import('./webhook-agent-client'));
+});
 
 describe('webhook agent client variant forwarding', () => {
   afterEach(() => {
@@ -363,6 +398,23 @@ describe('scheduled trigger invocation', () => {
     });
   });
 
+  it('flags a worker conflict caused by a run in progress', async () => {
+    jest
+      .spyOn(global, 'fetch')
+      .mockResolvedValue(
+        new Response(JSON.stringify({ success: false, error: 'RUN_IN_PROGRESS' }), { status: 409 })
+      );
+
+    await expect(
+      invokeWorkerScheduledTrigger('user-1', undefined, 'scheduled-trigger')
+    ).resolves.toEqual({
+      success: false,
+      error: 'Scheduled trigger invocation failed',
+      status: 409,
+      runInProgress: true,
+    });
+  });
+
   it('handles malformed successful responses safely', async () => {
     jest.spyOn(global, 'fetch').mockResolvedValue(
       new Response(JSON.stringify({ success: true, data: { requestId: 'not-a-uuid' } }), {
@@ -393,5 +445,214 @@ describe('scheduled trigger invocation', () => {
     });
 
     expect(fetchSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('unconfigured webhook agent worker', () => {
+  afterEach(() => {
+    mockConfig.WEBHOOK_AGENT_URL = 'https://webhook-agent.test';
+    jest.restoreAllMocks();
+  });
+
+  // '' is what config.server resolves outside production when the URL is unset or production.
+  it.each(['', 'http://webhook-agent.test', '/relative'])(
+    'sends nothing and builds no URL for %j',
+    async value => {
+      mockConfig.WEBHOOK_AGENT_URL = value;
+      const fetchSpy = jest.spyOn(global, 'fetch').mockRejectedValue(new Error('no network'));
+      const unavailable = {
+        success: false,
+        error: 'Webhook agent worker is not configured',
+        status: 503,
+      };
+
+      expect(isWebhookAgentConfigured()).toBe(false);
+      await expect(
+        createWorkerTrigger('user-1', undefined, 'trigger', {
+          targetType: 'cloud_agent',
+          githubRepo: 'owner/repo',
+          mode: 'code',
+          model: 'model',
+          promptTemplate: 'Run task',
+        })
+      ).resolves.toEqual({ ...unavailable, isConflict: false });
+      // Not 404: callers delete their PostgreSQL row on a confirmed missing trigger.
+      await expect(getWorkerTrigger('user-1', undefined, 'trigger')).resolves.toEqual({
+        found: 'error',
+        error: unavailable.error,
+        status: 503,
+      });
+      await expect(
+        updateWorkerTrigger('user-1', undefined, 'trigger', { isActive: false })
+      ).resolves.toEqual({ ...unavailable, isNotFound: false });
+      await expect(deleteWorkerTrigger('user-1', undefined, 'trigger')).resolves.toEqual({
+        success: false,
+        error: unavailable.error,
+      });
+      await expect(listWorkerRequests('user-1', undefined, 'trigger')).resolves.toEqual({
+        ...unavailable,
+        isNotFound: false,
+      });
+      await expect(getWorkerRequest('user-1', undefined, 'trigger', 'request')).resolves.toEqual(
+        unavailable
+      );
+      await expect(invokeWorkerScheduledTrigger('user-1', undefined, 'trigger')).resolves.toEqual(
+        unavailable
+      );
+      expect(() => buildInboundUrl('user-1', undefined, 'trigger')).toThrow(
+        expect.objectContaining({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Webhook triggers are unavailable',
+        })
+      );
+      expect(fetchSpy).not.toHaveBeenCalled();
+    }
+  );
+
+  it('builds inbound URLs from a configured nonproduction origin', () => {
+    mockConfig.WEBHOOK_AGENT_URL = 'http://localhost:8793';
+    expect(buildInboundUrl(undefined, 'org-id', 'trigger')).toBe(
+      'http://localhost:8793/inbound/org/org-id/trigger'
+    );
+  });
+});
+
+describe('webhook agent client credential in Vercel production', () => {
+  const originalEnv = { ...process.env };
+  const originalUrl = mockConfig.WEBHOOK_AGENT_URL;
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    mockConfig.WEBHOOK_AGENT_URL = originalUrl;
+    jest.dontMock('@kilocode/web-shared/lib/sts-service-tokens');
+    jest.restoreAllMocks();
+  });
+
+  it('pins the STS credential even when the switch is unset', async () => {
+    jest.resetModules();
+    // Confirmed production sends only to the Worker's own origin.
+    mockConfig.WEBHOOK_AGENT_URL = 'https://hooks.kilosessions.ai';
+    const mint = jest.fn<(environment: string, request: unknown) => Promise<string>>();
+    mint.mockResolvedValue('webhook-token');
+    jest.doMock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+      ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
+      stsCallerToken: mint,
+    }));
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    process.env.INTERNAL_API_SECRET = 'test-secret';
+    const { getWorkerTrigger: get } = await import('./webhook-agent-client');
+    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ success: true, data: { triggerId: 'trigger-1' } }), {
+        status: 200,
+      })
+    );
+
+    await expect(get(undefined, 'org-id', 'trigger-1')).resolves.toMatchObject({ found: true });
+
+    expect(mint).toHaveBeenCalledWith('production', {
+      audience: 'webhook-agent-ingest',
+      scope: 'webhook-agent-ingest:internal.call',
+    });
+    const headers = new Headers(fetchSpy.mock.calls[0]?.[1]?.headers);
+    expect(headers.get('authorization')).toBe('Bearer webhook-token');
+    expect(headers.has('x-internal-api-key')).toBe(false);
+    expect(String(fetchSpy.mock.calls[0]?.[0])).toMatch(/^https:\/\/hooks\.kilosessions\.ai\//);
+  });
+
+  it('refuses any other configured origin in confirmed production', async () => {
+    jest.resetModules();
+    mockConfig.WEBHOOK_AGENT_URL = 'https://webhook-agent.example.test';
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    const { getWorkerTrigger: get, isWebhookAgentConfigured: configured } =
+      await import('./webhook-agent-client');
+    const fetchSpy = jest.spyOn(global, 'fetch');
+
+    // Not a destination: the validated base is null, so nothing is sent or advertised.
+    expect(configured()).toBe(false);
+    await expect(get(undefined, 'org-id', 'trigger-1')).resolves.toEqual({
+      found: 'error',
+      error: 'Webhook agent worker is not configured',
+      status: 503,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('advertises only the production origin in confirmed production', async () => {
+    jest.resetModules();
+    mockConfig.WEBHOOK_AGENT_URL = 'https://hooks.kilosessions.ai';
+    process.env.VERCEL_ENV = 'production';
+    process.env.VERCEL_TARGET_ENV = 'production';
+    const { buildInboundUrl: inbound, isWebhookAgentConfigured: configured } =
+      await import('./webhook-agent-client');
+
+    expect(configured()).toBe(true);
+    expect(inbound('user-1', undefined, 'trigger')).toBe(
+      'https://hooks.kilosessions.ai/inbound/user/user-1/trigger'
+    );
+  });
+});
+
+describe('webhook agent client destination outside confirmed production', () => {
+  const originalEnv = { ...process.env };
+  const originalUrl = mockConfig.WEBHOOK_AGENT_URL;
+
+  afterEach(() => {
+    process.env = { ...originalEnv };
+    mockConfig.WEBHOOK_AGENT_URL = originalUrl;
+    jest.restoreAllMocks();
+  });
+
+  it('is unconfigured when a preview deployment refuses the sts switch', async () => {
+    jest.resetModules();
+    mockConfig.WEBHOOK_AGENT_URL = 'https://webhook-agent.example.test';
+    process.env.VERCEL_ENV = 'preview';
+    process.env.VERCEL_TARGET_ENV = 'preview';
+    process.env.WEBHOOK_AGENT_INGEST_SENDER_AUTH = 'sts';
+    // Re-imported so the module resolves its sender switch from the environment this test sets.
+    const {
+      buildInboundUrl: inbound,
+      createWorkerTrigger: create,
+      isWebhookAgentConfigured: configured,
+    } = await import('./webhook-agent-client');
+    const fetchSpy = jest.spyOn(global, 'fetch');
+
+    // The switch has no credential to send off production, so the URL is not a destination.
+    expect(configured()).toBe(false);
+    expect(() => inbound('user-1', undefined, 'trigger')).toThrow(
+      expect.objectContaining({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Webhook triggers are unavailable',
+      })
+    );
+    await expect(
+      create('user-1', undefined, 'trigger', { promptTemplate: 'Run task' })
+    ).resolves.toEqual({
+      success: false,
+      error: 'Webhook agent worker is not configured',
+      status: 503,
+      isConflict: false,
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('keeps the configured path of a nonproduction destination', async () => {
+    jest.resetModules();
+    mockConfig.WEBHOOK_AGENT_URL = 'https://preview.example/hooks/';
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    delete process.env.WEBHOOK_AGENT_INGEST_SENDER_AUTH;
+    // Re-imported so the module reads this test's URL instead of the beforeAll instance's.
+    const { buildInboundUrl: inbound, isWebhookAgentConfigured: configured } =
+      await import('./webhook-agent-client');
+
+    expect(configured()).toBe(true);
+    expect(inbound('user-1', undefined, 'trigger')).toBe(
+      'https://preview.example/hooks/inbound/user/user-1/trigger'
+    );
+    expect(inbound(undefined, 'org-id', 'trigger')).toBe(
+      'https://preview.example/hooks/inbound/org/org-id/trigger'
+    );
   });
 });

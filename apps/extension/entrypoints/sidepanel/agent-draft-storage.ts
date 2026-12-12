@@ -1,4 +1,5 @@
 import { storage } from '#imports';
+import { scopedStoreKey } from '@/src/shared/account-scope';
 import { z } from 'zod';
 
 const draftStorageKey = 'local:kiloAgentDrafts';
@@ -23,7 +24,8 @@ const getDraftSnapshot = () => {
   return snapshot;
 };
 
-const writeDrafts = (): Promise<void> => storage.setItem(draftStorageKey, getDraftSnapshot());
+const writeDrafts = (): Promise<void> =>
+  storage.setItem(scopedStoreKey(draftStorageKey), getDraftSnapshot());
 
 let isWriteInFlight = false;
 let hasPendingWrite = false;
@@ -60,7 +62,7 @@ const flushDrafts = async (): Promise<void> => {
 export const hydrateStoredDrafts = async (): Promise<Record<string, string>> => {
   if (!isHydrated) {
     const generation = hydrateGeneration;
-    const parsed = draftsSchema.safeParse(await storage.getItem(draftStorageKey));
+    const parsed = draftsSchema.safeParse(await storage.getItem(scopedStoreKey(draftStorageKey)));
 
     // A sign-out cleared the drafts while this read was in flight: its reset wins, so the map it removed must not be restored.
     if (generation !== hydrateGeneration) {
@@ -103,7 +105,7 @@ export const clearStoredDrafts = async (): Promise<void> => {
   isHydrated = true;
 
   try {
-    await storage.removeItem(draftStorageKey);
+    await storage.removeItem(scopedStoreKey(draftStorageKey));
   } catch {
     // The in-memory reset above already keeps the drafts from crossing accounts.
   }

@@ -8,7 +8,7 @@ import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegrationById,
 } from '@/lib/bot/platform-helpers';
-import { botPlatforms } from '@/lib/bot/platforms';
+import { getBotPlatform } from '@/lib/bot/platforms';
 import { getLinearUserOAuthUrl } from '@/lib/integrations/linear-service';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 
@@ -45,7 +45,7 @@ function errorPage(title: string, message: string, status: number): Response {
  */
 export async function GET(request: NextRequest) {
   const token = request.nextUrl.searchParams.get('token');
-  const verifiedToken = verifyLinearLinkToken(token);
+  const verifiedToken = await verifyLinearLinkToken(token);
 
   if (!verifiedToken) {
     return errorPage(
@@ -79,7 +79,7 @@ export async function GET(request: NextRequest) {
     return errorPage('Link Failed', 'No matching Linear integration was found.', 404);
   }
 
-  if (!botPlatforms.require(PLATFORM.LINEAR).isEnabledForBot(integration)) {
+  if (!(await getBotPlatform(PLATFORM.LINEAR)).isEnabledForBot(integration)) {
     return errorPage(
       'Link Unavailable',
       'Linear linking is not enabled for this integration.',
@@ -91,7 +91,7 @@ export async function GET(request: NextRequest) {
     return errorPage('Access Denied', 'You do not have access to this Linear integration.', 403);
   }
 
-  const state = createLinearBotLinkState({
+  const state = await createLinearBotLinkState({
     userId: user.id,
     platformIntegrationId: integration.id,
     organizationId: verifiedToken.organizationId,

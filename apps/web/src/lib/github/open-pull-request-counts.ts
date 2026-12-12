@@ -2,7 +2,10 @@ import 'server-only';
 
 import * as z from 'zod';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
-import { GITHUB_ADMIN_STATS_TOKEN } from '@kilocode/web-shared/lib/config.server';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+import { readGitHubAdminJson } from '@/lib/integrations/platforms/github/admin-response';
+import { gitHubEgressFetchForKiloOrganization } from '@/lib/integrations/platforms/github/egress';
+import { withGitHubAdminStatsToken } from '@/lib/github/sts-admin-stats-token';
 
 type OpenPullRequestCounts = {
   totalOpenPullRequests: number;
@@ -350,32 +353,28 @@ function isBotGithubUser(user: GithubUserLite): boolean {
   return user.type === 'Bot';
 }
 
-function getGithubTokenOrThrow(): string {
-  if (!GITHUB_ADMIN_STATS_TOKEN) {
-    throw new Error(
-      'Missing env var GITHUB_ADMIN_STATS_TOKEN; required for admin GitHub PR counts.'
-    );
-  }
-  return GITHUB_ADMIN_STATS_TOKEN;
-}
-
 async function githubRequest(url: string, init?: RequestInit): Promise<Response> {
-  const token = getGithubTokenOrThrow();
-  return fetchWithBackoff(
-    url,
-    {
-      ...init,
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: `Bearer ${token}`,
-        'X-GitHub-Api-Version': '2022-11-28',
-        ...(init?.headers ?? {}),
+  const egress = await gitHubEgressFetchForKiloOrganization();
+  return await withGitHubAdminStatsToken(token =>
+    fetchWithBackoff(
+      url,
+      {
+        ...init,
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: providerApiKeyHeaderValue(token, 'bearer'),
+          'User-Agent': 'kilo-cloud-web',
+          'X-GitHub-Api-Version': '2022-11-28',
+          ...(init?.headers ?? {}),
+        },
       },
-    },
-    {
-      retryResponse: r => r.status === 429 || r.status >= 500,
-      maxDelayMs: 10_000,
-    }
+      {
+        retryResponse: r => r.status === 429 || r.status >= 500,
+        maxDelayMs: 10_000,
+        requestErrorMessage: 'GitHub admin PR counts request failed',
+        ...(egress === null ? {} : { fetch: egress }),
+      }
+    )
   );
 }
 
@@ -394,15 +393,11 @@ async function listOpenPullRequestAuthors(options: {
     url.searchParams.set('per_page', String(perPage));
     url.searchParams.set('page', String(page));
 
-    const response = await githubRequest(url.toString());
-    if (!response.ok) {
-      const bodyText = await response.text().catch(() => '');
-      throw new Error(
-        `GitHub list pulls failed: ${response.status} ${response.statusText}${bodyText ? ` - ${bodyText}` : ''}`
-      );
-    }
-
-    const json = LIST_PULL_REQUESTS_RESPONSE_SCHEMA.parse(await response.json());
+    const json = await readGitHubAdminJson(
+      await githubRequest(url.toString()),
+      LIST_PULL_REQUESTS_RESPONSE_SCHEMA,
+      'list pulls'
+    );
     for (const pr of json) {
       if (pr.draft && !options.includeDrafts) continue;
       const user = pr.user;
@@ -420,7 +415,9 @@ export type OpenPullRequestApiSummary = z.infer<typeof LIST_PULL_REQUESTS_SUMMAR
 export function parseGithubListPullRequestsSummaryResponse(
   json: unknown
 ): OpenPullRequestApiSummary[] {
-  return LIST_PULL_REQUESTS_SUMMARY_RESPONSE_SCHEMA.parse(json);
+  const parsed = LIST_PULL_REQUESTS_SUMMARY_RESPONSE_SCHEMA.safeParse(json);
+  if (!parsed.success) throw new Error('GitHub list pulls returned an invalid response');
+  return parsed.data;
 }
 
 async function listOpenPullRequests(options: {
@@ -438,15 +435,11 @@ async function listOpenPullRequests(options: {
     url.searchParams.set('per_page', String(perPage));
     url.searchParams.set('page', String(page));
 
-    const response = await githubRequest(url.toString());
-    if (!response.ok) {
-      const bodyText = await response.text().catch(() => '');
-      throw new Error(
-        `GitHub list pulls failed: ${response.status} ${response.statusText}${bodyText ? ` - ${bodyText}` : ''}`
-      );
-    }
-
-    const json = parseGithubListPullRequestsSummaryResponse(await response.json());
+    const json = await readGitHubAdminJson(
+      await githubRequest(url.toString()),
+      LIST_PULL_REQUESTS_SUMMARY_RESPONSE_SCHEMA,
+      'list pulls'
+    );
     if (options.includeDrafts) {
       prs.push(...json);
     } else {
@@ -486,15 +479,11 @@ async function fetchOrgMembers(org: string): Promise<Set<string>> {
       url.searchParams.set('per_page', String(perPage));
       url.searchParams.set('page', String(page));
 
-      const response = await githubRequest(url.toString(), { method: 'GET' });
-      if (!response.ok) {
-        const bodyText = await response.text().catch(() => '');
-        throw new Error(
-          `GitHub list org members failed: ${response.status} ${response.statusText}${bodyText ? ` - ${bodyText}` : ''}`
-        );
-      }
-
-      const members = ORG_MEMBERS_SCHEMA.parse(await response.json());
+      const members = await readGitHubAdminJson(
+        await githubRequest(url.toString(), { method: 'GET' }),
+        ORG_MEMBERS_SCHEMA,
+        'list org members'
+      );
       for (const member of members) {
         logins.add(member.login.toLowerCase());
       }
@@ -569,15 +558,11 @@ async function listIssueCommentAuthorLoginsForPullRequest(options: {
   url.searchParams.set('per_page', String(options.perPage));
   url.searchParams.set('page', String(options.page));
 
-  const response = await githubRequest(url.toString(), { method: 'GET' });
-  if (!response.ok) {
-    const bodyText = await response.text().catch(() => '');
-    throw new Error(
-      `GitHub list issue comments failed: ${response.status} ${response.statusText}${bodyText ? ` - ${bodyText}` : ''}`
-    );
-  }
-
-  const json = ISSUE_COMMENTS_RESPONSE_SCHEMA.parse(await response.json());
+  const json = await readGitHubAdminJson(
+    await githubRequest(url.toString(), { method: 'GET' }),
+    ISSUE_COMMENTS_RESPONSE_SCHEMA,
+    'list issue comments'
+  );
   const logins: string[] = [];
   for (const comment of json) {
     const login = comment.user?.login;
@@ -598,15 +583,11 @@ async function listReviewCommentAuthorLoginsForPullRequest(options: {
   url.searchParams.set('per_page', String(options.perPage));
   url.searchParams.set('page', String(options.page));
 
-  const response = await githubRequest(url.toString(), { method: 'GET' });
-  if (!response.ok) {
-    const bodyText = await response.text().catch(() => '');
-    throw new Error(
-      `GitHub list review comments failed: ${response.status} ${response.statusText}${bodyText ? ` - ${bodyText}` : ''}`
-    );
-  }
-
-  const json = REVIEW_COMMENTS_RESPONSE_SCHEMA.parse(await response.json());
+  const json = await readGitHubAdminJson(
+    await githubRequest(url.toString(), { method: 'GET' }),
+    REVIEW_COMMENTS_RESPONSE_SCHEMA,
+    'list review comments'
+  );
   const logins: string[] = [];
   for (const comment of json) {
     const login = comment.user?.login;
@@ -627,15 +608,11 @@ async function listPullRequestReviewApproverLoginsForPullRequest(options: {
   url.searchParams.set('per_page', String(options.perPage));
   url.searchParams.set('page', String(options.page));
 
-  const response = await githubRequest(url.toString(), { method: 'GET' });
-  if (!response.ok) {
-    const bodyText = await response.text().catch(() => '');
-    throw new Error(
-      `GitHub list pull request reviews failed: ${response.status} ${response.statusText}${bodyText ? ` - ${bodyText}` : ''}`
-    );
-  }
-
-  const json = PULL_REQUEST_REVIEWS_RESPONSE_SCHEMA.parse(await response.json());
+  const json = await readGitHubAdminJson(
+    await githubRequest(url.toString(), { method: 'GET' }),
+    PULL_REQUEST_REVIEWS_RESPONSE_SCHEMA,
+    'list pull request reviews'
+  );
   const reviews: Array<{ state: string; userLogin: string }> = [];
 
   for (const review of json) {
@@ -1062,15 +1039,11 @@ async function listMergedPullRequests(options: {
     url.searchParams.set('per_page', String(perPage));
     url.searchParams.set('page', String(page));
 
-    const response = await githubRequest(url.toString());
-    if (!response.ok) {
-      const bodyText = await response.text().catch(() => '');
-      throw new Error(
-        `GitHub list pulls failed: ${response.status} ${response.statusText}${bodyText ? ` - ${bodyText}` : ''}`
-      );
-    }
-
-    const json = CLOSED_PULL_REQUESTS_RESPONSE_SCHEMA.parse(await response.json());
+    const json = await readGitHubAdminJson(
+      await githubRequest(url.toString()),
+      CLOSED_PULL_REQUESTS_RESPONSE_SCHEMA,
+      'list pulls'
+    );
 
     // Filter to only merged PRs
     const mergedInBatch = json.filter(pr => pr.merged_at !== null);
@@ -1182,15 +1155,11 @@ async function listRecentlyClosedPullRequests(options: {
     url.searchParams.set('per_page', String(perPage));
     url.searchParams.set('page', String(page));
 
-    const response = await githubRequest(url.toString());
-    if (!response.ok) {
-      const bodyText = await response.text().catch(() => '');
-      throw new Error(
-        `GitHub list pulls failed: ${response.status} ${response.statusText}${bodyText ? ` - ${bodyText}` : ''}`
-      );
-    }
-
-    const json = CLOSED_PULL_REQUESTS_RESPONSE_SCHEMA.parse(await response.json());
+    const json = await readGitHubAdminJson(
+      await githubRequest(url.toString()),
+      CLOSED_PULL_REQUESTS_RESPONSE_SCHEMA,
+      'list pulls'
+    );
     prs.push(...json);
 
     if (json.length < perPage) return prs;

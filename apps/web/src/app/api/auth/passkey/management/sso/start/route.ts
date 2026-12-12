@@ -1,27 +1,22 @@
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 
-import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { withRestTiming } from '@kilocode/web-shared/lib/observability/request-timing';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
-import { captureMessage } from '@sentry/nextjs';
 
+import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
 import {
-  countAdmissionCondition,
-  requireAdmissionPayload,
-  verifyAdmissionAsync,
-} from '@/lib/auth/native-admission';
-import {
+  admitPasskeyManagementCaller,
   createPasskeyManagementSsoRequest,
-  hasActiveNativeDeviceSession,
 } from '@/lib/auth/passkey-management';
 
 const START_PATH = '/api/auth/passkey/management/sso/start';
 
 const requestSchema = z.object({
   operation: z.enum(['enroll', 'rename', 'remove']),
+  admission: z.unknown().optional(),
 });
 
 /**
@@ -37,50 +32,21 @@ const requestSchema = z.object({
  * verified here rather than on every poll: this is the only leg that writes.
  */
 export const POST = withRestTiming(START_PATH, async (request: Request) => {
-  const auth = await getUserFromAuth({
-    adminOnly: false,
-    requestHeaders: request.headers,
-    requestPathname: START_PATH,
-  });
-  if (auth.authFailedResponse) {
-    return auth.authFailedResponse;
-  }
-  if (!auth.user) {
-    return NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 });
-  }
-  if (auth.credential !== 'human_bearer' || !auth.deviceSessionId) {
-    return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
-  }
-  const deviceSessionId = auth.deviceSessionId;
-  if (!(await hasActiveNativeDeviceSession({ deviceSessionId, userId: auth.user.id }))) {
-    return NextResponse.json({ error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' }, { status: 403 });
-  }
+  const caller = await admitPasskeyManagementCaller(request, START_PATH);
+  if (!caller.ok) return caller.response;
+  const { user, binding } = caller;
 
-  const rawBody: unknown = await request.json().catch(() => undefined);
-  const parsed = requestSchema.safeParse(rawBody);
+  const parsed = requestSchema.safeParse(await request.json().catch(() => undefined));
   if (!parsed.success) {
     return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
   }
 
-  const admissionPayload = requireAdmissionPayload(rawBody as Record<string, unknown>);
-  if (!admissionPayload) {
-    countAdmissionCondition('native_admission_missing');
-    return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
-  }
-  try {
-    const verified = await verifyAdmissionAsync(admissionPayload);
-    if (!verified.ok) {
-      countAdmissionCondition('native_admission_refused');
-      return NextResponse.json({ error: verified.errorCode }, { status: 403 });
-    }
-  } catch {
-    captureMessage('native_admission_unavailable');
-    return NextResponse.json({ error: 'INTERNAL_ERROR' }, { status: 500 });
-  }
+  const admission = await verifyNativeAdmissionOrRefuse(parsed.data);
+  if (!admission.ok) return admission.response;
 
   // SSO is a proof only for accounts that must sign in through it. Everyone
   // else proves this change with the email code or a passkey assertion.
-  const domain = getLowerDomainFromEmail(auth.user.google_user_email);
+  const domain = getLowerDomainFromEmail(user.google_user_email);
   const authority = domain
     ? await resolveSsoAuthorityForDomain(domain)
     : ({ status: 'not_required' } as const);
@@ -92,8 +58,8 @@ export const POST = withRestTiming(START_PATH, async (request: Request) => {
   }
 
   const pending = await createPasskeyManagementSsoRequest({
-    userId: auth.user.id,
-    deviceSessionId,
+    userId: user.id,
+    binding,
     operation: parsed.data.operation,
     ssoOrganizationId: authority.sourceOrganizationId,
   });

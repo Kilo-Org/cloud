@@ -1,0 +1,94 @@
+import {
+  STS_ISSUERS,
+  STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
+} from '@kilocode/sts-contracts';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
+import { securityAnalysisResultApi } from './security-analysis-result';
+
+const { lookup, readText } = vi.hoisted(() => ({
+  lookup: vi.fn(),
+  readText: vi.fn(async () => ({ kind: 'value', text: 'Bounded analysis result' })),
+}));
+
+vi.mock('@kilocode/db/client', () => ({
+  getWorkerDb: () => ({
+    select: () => ({
+      from: () => {
+        const query = { innerJoin: () => query, where: () => ({ limit: lookup }) };
+        return query;
+      },
+    }),
+  }),
+}));
+vi.mock('../dos/SessionIngestDO', () => ({
+  getSessionIngestDO: () => ({ readLatestAssistantResult: readText }),
+}));
+
+const fixture = {
+  findingId: '6b09f898-0ed1-4b20-ac77-d77bfc84a396',
+  claim: '9d4e3e28-3c30-4df2-a789-5d72102a44cf',
+  cloudAgentSessionId: 'agent_fixture',
+  kiloSessionId: 'ses_12345678901234567890123456',
+};
+const attempt = { claim: fixture.claim, userId: 'usr_fixture' };
+const { scope } = STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ;
+const issuer = STS_ISSUERS.production;
+let signer: TestSigner;
+
+beforeAll(async () => {
+  signer = await testSigner();
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.stubGlobal('fetch', async (input: RequestInfo | URL) => {
+    const url = input instanceof Request ? input.url : String(input);
+    expect(url).toBe(`${issuer}/.well-known/jwks.json`);
+    return Response.json(signer.jwks);
+  });
+  lookup.mockResolvedValue([attempt]);
+});
+
+afterEach(() => vi.unstubAllGlobals());
+
+async function readResult(workload = 'security-auto-analysis', claim = fixture.claim) {
+  const token = await signToken(
+    signer,
+    serviceClaims({ issuer, workload, audience: 'session-ingest', scope })
+  );
+  return securityAnalysisResultApi.request(
+    '/internal/security-analysis/result',
+    {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...fixture, claim }),
+    },
+    { STS_ENVIRONMENT: 'production', HYPERDRIVE: { connectionString: 'fixture' } }
+  );
+}
+
+describe('scoped security analysis result read', () => {
+  it('rejects other workloads and deterministic restart claims without reading a result', async () => {
+    expect((await readResult('web')).status).toBe(403);
+    expect(
+      (await readResult('security-auto-analysis', `manual-restart:${fixture.claim}`)).status
+    ).toBe(400);
+    expect(lookup).not.toHaveBeenCalled();
+    expect(readText).not.toHaveBeenCalled();
+  });
+
+  it('requires the current private claim and returns only the result text', async () => {
+    expect((await readResult('security-auto-analysis', crypto.randomUUID())).status).toBe(404);
+    expect(readText).not.toHaveBeenCalled();
+    const result = await readResult();
+    expect(result.status).toBe(200);
+    expect(result.headers.get('cache-control')).toBe('no-store');
+    await expect(result.json()).resolves.toEqual({ text: 'Bounded analysis result' });
+  });
+});

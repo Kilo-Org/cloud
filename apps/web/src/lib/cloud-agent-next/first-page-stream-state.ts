@@ -1,8 +1,14 @@
 import 'server-only';
 import type { PreparationAttempt } from '@kilocode/cloud-agent-sdk';
-import type { User } from '@kilocode/db/schema';
+import { SESSION_ID_RE } from '@cloud-agent-shared/protocol';
+import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import { createCloudAgentNextClient } from '@/lib/cloud-agent-next/cloud-agent-client';
+import {
+  readNativeUtsFirstPageStreamState,
+  readUtsFirstPageStreamState,
+} from './personal-session-read';
+import type { ScopedBrowserContext } from './scoped-browser-client';
 
 export type FirstPageStreamState = {
   /** The latest stored event id, so the first connect replays from it. */
@@ -11,15 +17,28 @@ export type FirstPageStreamState = {
   preparationAttempts: PreparationAttempt[];
 };
 
-/**
- * Reads the stream state a session's first transcript page carries. Each read
- * fails open to an empty value: the stream still delivers both later.
- */
+type FirstPageContext = ScopedBrowserContext & Pick<TRPCContext, 'userBearerFamily'>;
+
+/** Reads the stream state the session's first transcript page carries. */
 export async function readFirstPageStreamState(
-  ctx: { user: User; headersList?: Headers | undefined },
+  ctx: FirstPageContext,
   organizationId: string | null,
   cloudAgentSessionId: string
 ): Promise<FirstPageStreamState> {
+  if (!SESSION_ID_RE.test(cloudAgentSessionId)) {
+    return { watermarkEventId: null, preparationAttempts: [] };
+  }
+
+  // A verified native UTS request reads over its own forwarded bearer, never the legacy
+  // control-token mint.
+  if (ctx.userBearerFamily === 'uts') {
+    return readNativeUtsFirstPageStreamState(ctx, cloudAgentSessionId);
+  }
+
+  if (organizationId === null && ctx.scopedUtsBrowserSession === true) {
+    return readUtsFirstPageStreamState(ctx, cloudAgentSessionId);
+  }
+
   let client: ReturnType<typeof createCloudAgentNextClient>;
   try {
     const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {

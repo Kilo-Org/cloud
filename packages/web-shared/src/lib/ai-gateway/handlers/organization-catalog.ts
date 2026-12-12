@@ -13,12 +13,14 @@ import {
 /**
  * The custom routers usable with the given personal or organization scope. A listing
  * failure answers no routers so the catalog still serves; the route that asked keeps its
- * own failure behaviour for the rest of its work.
+ * own failure behaviour for the rest of its work. Callers that must tell a lookup outage
+ * apart from a genuinely absent router pass `requireLookup` to rethrow instead.
  */
 export async function usableCustomRouters(params: {
-  userId: string;
+  userId: string | null;
   organizationId: string | null;
   endpoint: string;
+  requireLookup?: boolean;
 }): Promise<CustomRouterDefinition[]> {
   try {
     return await listUsableCustomRouters({
@@ -34,6 +36,7 @@ export async function usableCustomRouters(params: {
         organizationId: params.organizationId,
       },
     });
+    if (params.requireLookup) throw error;
     return [];
   }
 }
@@ -48,19 +51,31 @@ export async function organizationMemberCatalog(params: {
   kiloUserId: string;
   countryCode: string | null;
   endpoint: string;
+  fromDb?: typeof readDb;
+  requireCustomRouterLookup?: boolean;
+  /** An organization bot key: organization-scoped routers and shared-services connections only. */
+  organizationBot?: boolean;
 }): Promise<OpenRouterModelsResponse> {
   const result = await getAvailableModelsForOrganization(
     params.organizationId,
-    { type: 'member', kiloUserId: params.kiloUserId },
+    // An organization bot key is not a member: organization-level policy only, no member groups.
+    params.organizationBot === true
+      ? { type: 'defaultAccess' }
+      : { type: 'member', kiloUserId: params.kiloUserId },
     'member',
-    { fromDb: readDb, countryCode: params.countryCode }
+    {
+      fromDb: params.fromDb ?? readDb,
+      countryCode: params.countryCode,
+      organizationBot: params.organizationBot === true,
+    }
   );
   const [models, customRouters] = await Promise.all([
     addAutoRoutingModels(result.data),
     usableCustomRouters({
-      userId: params.kiloUserId,
+      userId: params.organizationBot === true ? null : params.kiloUserId,
       organizationId: params.organizationId,
       endpoint: params.endpoint,
+      ...(params.requireCustomRouterLookup && { requireLookup: true }),
     }),
   ]);
   return { ...result, data: addCustomRouterModels(models, customRouters) };

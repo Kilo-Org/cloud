@@ -1,3 +1,4 @@
+import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
@@ -331,6 +332,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * List all profiles for the current user or organization.
    */
   list: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(z.object({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileSummarySchema))
     .query(async ({ ctx, input }) => {
@@ -347,6 +349,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Personal default takes precedence over org default.
    */
   listCombined: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(z.object({ organizationId: z.uuid() }))
     .output(
       z.object({
@@ -358,9 +361,15 @@ export const agentProfilesRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       await ensureOrganizationAccess(ctx, input.organizationId);
 
+      // An organization-delegated credential reads only its organization's
+      // collection: the personal collection is another tenant's data.
+      const organizationDelegated =
+        ctx.signedOrganizationId !== undefined || ctx.utsSignedOrganizationId !== undefined;
       const [orgProfiles, personalProfiles] = await Promise.all([
         profileService.listProfiles(db, { type: 'organization', id: input.organizationId }),
-        profileService.listProfiles(db, { type: 'user', id: ctx.user.id }),
+        organizationDelegated
+          ? []
+          : profileService.listProfiles(db, { type: 'user', id: ctx.user.id }),
       ]);
 
       const effectiveDefault =
@@ -377,6 +386,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Get a single profile by ID.
    */
   get: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(ProfileResponseSchema)
     .query(async ({ ctx, input }) => {
@@ -396,6 +406,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * client's request budget on bytes the screen never reads.
    */
   overview: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(ProfileSummarySchema)
     .query(async ({ ctx, input }) => {
@@ -414,6 +425,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * companion files) is not part of that decision.
    */
   agents: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileAgentResponseSchema))
     .query(async ({ ctx, input }) => {
@@ -432,6 +444,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * collection the screen never renders cannot take the whole screen down.
    */
   vars: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileVarResponseSchema))
     .query(async ({ ctx, input }) => {
@@ -444,6 +457,7 @@ export const agentProfilesRouter = createTRPCRouter({
 
   /** A single profile's setup commands, in sequence order. See `vars`. */
   commands: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileCommandResponseSchema))
     .query(async ({ ctx, input }) => {
@@ -456,6 +470,7 @@ export const agentProfilesRouter = createTRPCRouter({
 
   /** A single profile's MCP servers, env/header values masked. See `vars`. */
   mcpServers: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileMcpServerResponseSchema))
     .query(async ({ ctx, input }) => {
@@ -468,6 +483,7 @@ export const agentProfilesRouter = createTRPCRouter({
 
   /** A single profile's skills. See `vars`. */
   skills: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileSkillResponseSchema))
     .query(async ({ ctx, input }) => {
@@ -480,6 +496,7 @@ export const agentProfilesRouter = createTRPCRouter({
 
   /** A single profile's slash commands, in display order. See `vars`. */
   kiloCommands: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileKiloCommandResponseSchema))
     .query(async ({ ctx, input }) => {
@@ -498,6 +515,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * carries, so it reads this rather than `get`, which ships every collection.
    */
   instructions: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.array(ProfileInstructionResponseSchema))
     .query(async ({ ctx, input }) => {
@@ -519,6 +537,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * `PRECONDITION_FAILED`, whose sentence the dialog shows as the reason.
    */
   create: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileNameSchema.extend({
         organizationId: z.uuid().optional(),
@@ -570,6 +589,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Update profile metadata (name, description).
    */
   update: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -595,6 +615,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Returns an error if the profile is referenced by webhook triggers.
    */
   delete: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -625,6 +646,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Set a profile as the default for the user/org.
    */
   setAsDefault: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -640,6 +662,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Clear the default status from a profile.
    */
   clearDefault: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(ProfileIdSchema.extend({ organizationId: z.uuid().optional() }))
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ ctx, input }) => {
@@ -656,6 +679,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * If isSecret is true, the value is encrypted before storage.
    */
   setVar: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -684,6 +708,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Delete an environment variable.
    */
   deleteVar: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -704,6 +729,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Set commands for a profile (replaces all existing commands).
    */
   setCommands: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -723,6 +749,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Bind an environment profile to a repository.
    */
   bindToRepo: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       z.object({
         organizationId: z.uuid().optional(),
@@ -749,6 +776,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Remove the profile binding for a repository.
    */
   unbindRepo: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       z.object({
         organizationId: z.uuid().optional(),
@@ -768,6 +796,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * List all repo-profile bindings for the current user or organization.
    */
   listRepoBindings: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesRead })
     .input(
       z.object({
         organizationId: z.uuid().optional(),
@@ -789,6 +818,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * and stored inline in the server's config jsonb.
    */
   createMcp: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -827,6 +857,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * input are plaintext; they are encrypted before write.
    */
   updateMcp: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -865,6 +896,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Delete an MCP server.
    */
   deleteMcp: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -885,6 +917,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Toggle an MCP server's enabled flag.
    */
   setMcpEnabled: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -915,6 +948,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * companion files extracted from an uploaded archive by the client).
    */
   createCustomSkill: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -978,6 +1012,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Update a skill's fields (name, description, rawMarkdown, files, enabled).
    */
   updateSkill: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1010,6 +1045,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Delete a skill from a profile.
    */
   deleteSkill: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1030,6 +1066,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Toggle a skill's enabled flag.
    */
   setSkillEnabled: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1060,6 +1097,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * `KILO_CONFIG_CONTENT.agent.<slug>` at session preparation time.
    */
   createAgent: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1097,6 +1135,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Update an agent's fields (slug, name, config).
    */
   updateAgent: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1137,6 +1176,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Delete an agent from a profile.
    */
   deleteAgent: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1156,6 +1196,7 @@ export const agentProfilesRouter = createTRPCRouter({
   // ============ KILO COMMANDS ============
 
   createKiloCommand: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1195,6 +1236,7 @@ export const agentProfilesRouter = createTRPCRouter({
     }),
 
   updateKiloCommand: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1235,6 +1277,7 @@ export const agentProfilesRouter = createTRPCRouter({
     }),
 
   deleteKiloCommand: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1257,6 +1300,7 @@ export const agentProfilesRouter = createTRPCRouter({
     }),
 
   setKiloCommandEnabled: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1281,6 +1325,7 @@ export const agentProfilesRouter = createTRPCRouter({
     }),
 
   reorderKiloCommands: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1309,6 +1354,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * materialized as `.kilocode/rules/<name>.md` at session preparation time.
    */
   createInstruction: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1332,6 +1378,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Update an instruction's fields (name, content).
    */
   updateInstruction: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1358,6 +1405,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Delete an instruction from a profile.
    */
   deleteInstruction: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1383,6 +1431,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * Toggle an instruction's enabled flag.
    */
   setInstructionEnabled: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1414,6 +1463,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * decoding and validation; the client only supplies the raw base64 ZIP.
    */
   previewConfigImport: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),
@@ -1436,6 +1486,7 @@ export const agentProfilesRouter = createTRPCRouter({
    * so apply cannot bypass the preview's validation.
    */
   applyConfigImport: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.agentProfilesWrite })
     .input(
       ProfileIdSchema.extend({
         organizationId: z.uuid().optional(),

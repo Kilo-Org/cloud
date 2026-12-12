@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 import { handleSecureProxyRequest } from './secure-proxy';
+import type * as CredentialAdmission from './credential-admission';
 
 const originalFetch = global.fetch;
-const originalSecret = process.env.KILO_AI_GATEWAY_SECURE_PROXY_SECRET;
-const PROXY_SECRET = 'proxy-secret';
+
+vi.mock('./credential-admission', async importOriginal => ({
+  ...(await importOriginal<typeof CredentialAdmission>()),
+  createServiceTokenAdmission: () => async () => null,
+}));
+
 const VALID_UPSTREAM_BODY = {
   kilo_secure_proxy: { url: 'https://llm.example.com', headers: {} },
 };
@@ -13,7 +18,6 @@ function proxyRequest(body: unknown, headers: Record<string, string> = {}) {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      authorization: `Bearer ${PROXY_SECRET}`,
       ...headers,
     },
     body: typeof body === 'string' ? body : JSON.stringify(body),
@@ -34,7 +38,6 @@ function onlyFetchCall(fetchMock: Mock<typeof fetch>) {
 
 describe('handleSecureProxyRequest', () => {
   beforeEach(() => {
-    process.env.KILO_AI_GATEWAY_SECURE_PROXY_SECRET = PROXY_SECRET;
     vi.spyOn(console, 'log').mockImplementation(() => {});
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -42,31 +45,7 @@ describe('handleSecureProxyRequest', () => {
 
   afterEach(() => {
     global.fetch = originalFetch;
-    process.env.KILO_AI_GATEWAY_SECURE_PROXY_SECRET = originalSecret;
     vi.restoreAllMocks();
-  });
-
-  it.each([
-    ['a missing authorization header', { authorization: '' }],
-    ['a wrong secret', { authorization: 'Bearer wrong-secret' }],
-    ['the secret without the Bearer scheme', { authorization: PROXY_SECRET }],
-  ])('rejects %s without calling upstream', async (_description, headers) => {
-    const fetchMock = mockUpstream(new Response('{}'));
-
-    const response = await handleSecureProxyRequest(proxyRequest(VALID_UPSTREAM_BODY, headers));
-
-    expect(response.status).toBe(401);
-    expect(fetchMock).not.toHaveBeenCalled();
-  });
-
-  it('rejects every request when the secret is not configured', async () => {
-    delete process.env.KILO_AI_GATEWAY_SECURE_PROXY_SECRET;
-    const fetchMock = mockUpstream(new Response('{}'));
-
-    const response = await handleSecureProxyRequest(proxyRequest(VALID_UPSTREAM_BODY));
-
-    expect(response.status).toBe(500);
-    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('forwards the body without the config to the configured URL with the configured headers', async () => {
@@ -108,6 +87,8 @@ describe('handleSecureProxyRequest', () => {
         headers: {
           'content-type': 'text/event-stream',
           'request-id': 'req-1',
+          'retry-after': '7',
+          'retry-after-ms': '6500',
           'set-cookie': 'upstream=1',
           'x-upstream-secret': 'leak',
         },
@@ -124,6 +105,8 @@ describe('handleSecureProxyRequest', () => {
     await expect(response.text()).resolves.toBe('data: hello\n\n');
     expect(response.headers.get('content-type')).toBe('text/event-stream');
     expect(response.headers.get('request-id')).toBe('req-1');
+    expect(response.headers.get('retry-after')).toBe('7');
+    expect(response.headers.get('retry-after-ms')).toBe('6500');
     expect(response.headers.get('content-encoding')).toBe('identity');
     expect(response.headers.get('set-cookie')).toBeNull();
     expect(response.headers.get('x-upstream-secret')).toBeNull();

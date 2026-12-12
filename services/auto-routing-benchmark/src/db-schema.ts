@@ -128,6 +128,11 @@ export const benchmarkRuns = sqliteTable(
     // during the deploy overlap is recognized and fenced — wall clock proves nothing.
     // NULL means never claimable, initializable or dispatchable again.
     admission_marker: text('admission_marker'),
+    // Hash of the paid-request plan the run's scheduler chunks were materialized from. The
+    // initializer reads the run's chunk rows only when this differs from the plan it is
+    // handed, so a resumed pass over an unchanged plan stays a bounded prefix scan instead
+    // of re-reading every row it has written.
+    plan_fingerprint: text('plan_fingerprint'),
   },
   table => [
     // Decider queues run several runs at once; a classifier run derives one winner.
@@ -137,6 +142,8 @@ export const benchmarkRuns = sqliteTable(
     index('IX_benchmark_runs_running')
       .on(table.router, table.kind, table.purpose)
       .where(sql`${table.status} = 'running'`),
+    // The admin run list pages one router's runs newest-first.
+    index('IX_benchmark_runs_router_started').on(table.router, table.started_at),
   ]
 );
 
@@ -284,10 +291,16 @@ export const schedulerChunks = sqliteTable(
     attempts: integer('attempts').notNull().default(0),
     throttle_deferrals: integer('throttle_deferrals').notNull().default(0),
     catalog_deferrals: integer('catalog_deferrals').notNull().default(0),
+    // Automatic re-attempts that made no billed call: a lease loss, a crash, or a wait on
+    // another executor's generation. Bounds those re-attempts for both purposes, so a block
+    // cannot re-queue forever; a block reaching the bound fails into the manual retry path.
+    lease_reclaims: integer('lease_reclaims').notNull().default(0),
   },
   table => [
     index('IX_scheduler_chunks_pending').on(table.status, table.available_at),
-    index('IX_scheduler_chunks_run').on(table.run_id),
+    // Serves both the run-scoped reads and the initializer's keyset page: `(run_id, id)` has
+    // `run_id` as its leftmost prefix, so it replaces the old single-column index.
+    index('IX_scheduler_chunks_run_id').on(table.run_id, table.id),
     // Lane-head dispatch: a lane is one (run, model, variant, rep) chunk chain, and
     // `(available_at, chunk)` orders its runnable head. This prefix lets a claim
     // find each lane's next runnable chunk by index seek instead of scanning the
@@ -304,6 +317,11 @@ export const schedulerChunks = sqliteTable(
     uniqueIndex('UQ_scheduler_chunks_live_slot')
       .on(table.slot)
       .where(sql`${table.status} IN ('queued', 'active')`),
+    // The legacy exhausted-pending sweep starts from `attempts >= 1`, so unstarted backlog
+    // rows are never read. The maintenance window upstream keeps it off every dispatch pass.
+    index('IX_scheduler_chunks_pending_attempts')
+      .on(table.status, table.attempts)
+      .where(sql`${table.status} = 'pending'`),
   ]
 );
 
@@ -358,7 +376,7 @@ export const schedulerDispatchLock = sqliteTable('scheduler_dispatch_lock', {
 export const schedulerCooldowns = sqliteTable(
   'scheduler_cooldowns',
   {
-    scope: text('scope').$type<'model' | 'provider' | 'catalog'>().notNull(),
+    scope: text('scope').$type<'model' | 'provider' | 'catalog' | 'maintenance'>().notNull(),
     key: text('key').notNull(),
     until: integer('until').notNull(),
   },
@@ -945,6 +963,20 @@ export const paidBenchmarkRequestCases = sqliteTable(
       ],
     }),
     index('IX_paid_benchmark_request_cases_status').on(table.request_id, table.status),
+    // Case-key lookup for a settled run that closes a generation without a graded result:
+    // its staged request rows must be found without scanning every live request.
+    index('IX_paid_benchmark_request_cases_case')
+      .on(table.engine_identity, table.model, table.variant, table.rep, table.case_id)
+      .where(sql`${table.status} IN ('queued', 'running')`),
+    // Pair-scoped reconciliation: request, pair, then the status/reason columns the
+    // EXISTS/NOT EXISTS pair probes read. Covering, so each probe stops at one row.
+    index('IX_paid_benchmark_request_cases_pair').on(
+      table.request_id,
+      table.model,
+      table.variant,
+      table.status,
+      table.reason
+    ),
   ]
 );
 
@@ -989,6 +1021,11 @@ export const benchmarkCaseRuns = sqliteTable(
     }),
     index('IX_benchmark_case_runs_executor').on(table.executor_run_id),
     index('IX_benchmark_case_runs_status').on(table.status, table.updated_at),
+    // The sticky coverage latch: find a pair's still-uncovered live slots without
+    // scanning every terminal row of the table.
+    index('IX_benchmark_case_runs_uncovered')
+      .on(table.engine_identity, table.model, table.variant)
+      .where(sql`${table.status} IN ('queued', 'running') AND ${table.platform_covered} = 0`),
   ]
 );
 
@@ -1081,6 +1118,27 @@ export const paidModelRequests = sqliteTable(
       table.generation
     ),
     index('IX_paid_model_requests_state').on(table.state, table.updated_at),
+    // Receipt acceptance looks a request up by its gateway assignment.
+    index('IX_paid_model_requests_assignment')
+      .on(table.assignment_id)
+      .where(sql`${table.assignment_id} IS NOT NULL`),
+    // One payer's admitted calls in updated order, which is the bounded receipt read's
+    // exact access; the pool-account guard shares the owner prefix.
+    index('IX_paid_model_requests_admitted_owner')
+      .on(table.owner_type, table.owner_id, table.updated_at, table.id)
+      .where(sql`${table.state} = 'admitted'`),
+    // A request's outstanding admitted calls, without reading every admitted row.
+    index('IX_paid_model_requests_admitted_pool')
+      .on(table.pool_request_id)
+      .where(sql`${table.state} = 'admitted' AND ${table.platform_covered} = 0`),
+    // Admin payer-split breakdown by paying pool request across every state (not only
+    // admitted): covers pool_request_id, owner_type, owner_id, and id so payer reads
+    // drive from paid_model_requests without scanning paid_benchmark_request_cases.
+    index('IX_paid_model_requests_pool_payer')
+      .on(table.pool_request_id, table.owner_type, table.owner_id, table.id, table.platform_covered)
+      .where(
+        sql`${table.pool_request_id} IS NOT NULL AND ${table.platform_covered} = 0 AND ${table.owner_id} IS NOT NULL`
+      ),
   ]
 );
 

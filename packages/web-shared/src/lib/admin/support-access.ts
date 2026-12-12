@@ -166,6 +166,13 @@ function writeEntries(entries: readonly WriteEntry[]): SupportAllowEntry[] {
 const ORGANIZATION_READS: readonly ReadEntry[] = [
   ['organizations.withMembers'],
   ['organizations.usageStats'],
+  ['usageAnalytics.getCoverage'],
+  ['usageAnalytics.getSummary', 'billing'],
+  ['usageAnalytics.getTimeseries', 'billing'],
+  ['usageAnalytics.getBreakdown', 'billing'],
+  ['usageAnalytics.getTable', 'billing'],
+  ['usageAnalytics.getBenchmarkCharges', 'billing'],
+  ['usageAnalytics.resolveOrgUsers', 'billing'],
   ['organizations.creditTransactions'],
   ['organizations.creditTransactionsPage'],
   ['organizations.getCreditBlocks'],
@@ -224,7 +231,10 @@ const REST_READS: readonly ReadEntry[] = [
   ['/api/organizations/[id]/browser-policy'],
 ];
 
-const SERVER_COMPONENT_READS: readonly ReadEntry[] = [['/organizations/[id]']];
+const SERVER_COMPONENT_READS: readonly ReadEntry[] = [
+  ['/organizations/[id]'],
+  ['/organizations/[id]/usage-details'],
+];
 
 const ORGANIZATION_WRITES: readonly WriteEntry[] = [
   ['organizations.settings.updateAllowLists', 'manage'],
@@ -262,7 +272,6 @@ export const SUPPORT_WRITE_ALLOWLIST: readonly SupportAllowEntry[] =
 export const SUPPORT_NEVER_KEYS: readonly string[] = [
   '/api/organizations/[id]/user-tokens',
   '/api/auth/resource-token',
-  '/api/cloud-agent/sessions/stream-ticket',
   '/api/claw/openclaw-export',
   '/data-exports',
   '/payments/topup',
@@ -277,19 +286,32 @@ export const SUPPORT_NEVER_KEYS: readonly string[] = [
   'organizations.subscription.changeBillingCycle',
   'organizations.subscription.getCustomerPortalUrl',
   'organizations.subscription.getSubscriptionStripeUrl',
+  'organizations.billingDetails.get',
+  'organizations.billingDetails.updateCustomer',
+  'organizations.billingDetails.addTaxId',
+  'organizations.billingDetails.deleteTaxId',
   'organizations.kiloPass.createCheckout',
   'organizations.kiloPass.cancel',
   'organizations.admin.delete',
   'organizations.bitbucket.connect',
   'organizations.bitbucket.replaceToken',
   'organizations.sso.createConfig',
-  'organizations.sso.updateSsoDomain',
+  'organizations.sso.addSsoDomain',
+  'organizations.sso.removeSsoDomain',
   'organizations.sso.deleteConfig',
   'organizations.members.invite',
   'organizations.members.update',
   'organizations.members.remove',
   'organizations.members.setChildMemberships',
   'githubApps.cancelPendingInstallation',
+  'gitlab.connectWithPAT',
+  'dolthub.getInstallationCredentials',
+  'organizations.reviewAgent.rotateGitLabWebhookSecret',
+  'byok.create',
+  'byok.update',
+  'byok.delete',
+  'organizations.vercelCompute.add',
+  'organizations.vercelCompute.remove',
   'organizations.cloudAgentNext.createWorktreeChat',
   'organizations.kiloclaw.createAgent',
   'organizations.kiloclaw.destroy',
@@ -356,6 +378,7 @@ export function isSupportAccessEnabled(): boolean {
  */
 export type SupportStepUpCredential =
   | 'session'
+  | 'uts_session'
   | 'human_bearer'
   | 'delegated_workload'
   | 'service_assertion';
@@ -373,8 +396,15 @@ export type SupportStepUpPort = {
     actionClass: SupportActionClass;
     /** The organization the action acts on. A write proof is bound to it. */
     organizationId: string;
+    /**
+     * What a `support_approval` proof is bound to beside the organization: the grant it
+     * approves and the window it issues, so a proof confirmed for one grant or duration
+     * covers no other. Required for `support_approval`.
+     */
+    approval?: { grantId: string; durationSeconds: number };
     credential?: SupportStepUpCredential;
     webSessionId?: string | null;
+    utsPasskeyVerifiedAt?: Date | null;
     route?: string | null;
     method?: string | null;
     surface?: SupportSurface;

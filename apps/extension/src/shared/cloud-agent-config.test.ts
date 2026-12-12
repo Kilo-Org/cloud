@@ -86,7 +86,7 @@ describe('getSessionIngestWsUrl', () => {
 
   it('returns local serve fallback during serve when no override', () => {
     withStubbedEnv({ COMMAND: 'serve' });
-    expect(getSessionIngestWsUrl()).toBe('ws://localhost:8800');
+    expect(getSessionIngestWsUrl()).toBe('ws://localhost:8821');
   });
 
   it('override takes precedence over serve fallback', () => {

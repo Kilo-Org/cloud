@@ -2,10 +2,11 @@ import { egressRequestSupported } from '@kilocode/worker-utils/sandbox-provider-
 import { TRPCError } from '@trpc/server';
 import { egressAuditStore } from '../../egress/sandbox-egress.js';
 import { withLogTags } from '../../logger.js';
-import type { SessionMetadata } from '../../persistence/session-metadata.js';
+import type {} from '../../persistence/session-metadata.js';
+import { readSessionMetadata } from '../../sandbox-session/session-rpc.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
-import { withDORetry } from '../../utils/do-retry.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { cloudAgentManagedProcedure } from '../auth.js';
 import { GetEgressAuditInput, GetEgressAuditOutput } from '../schemas.js';
 
@@ -16,19 +17,23 @@ export function createSessionEgressAuditHandlers() {
       .output(GetEgressAuditOutput)
       .query(({ input, ctx }) =>
         withLogTags({ source: 'getEgressAudit' }, async () => {
+          const tenant = expectedSessionOrganizationId(ctx);
+          if (
+            tenant !== undefined &&
+            input.organizationId !== undefined &&
+            tenant !== input.organizationId
+          ) {
+            throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+          }
           const access = await requireCurrentSessionAccess({
             env: ctx.env,
             kiloUserId: ctx.userId,
             cloudAgentSessionId: input.cloudAgentSessionId,
-            ...(input.organizationId === undefined
-              ? {}
-              : { expectedOrganizationId: input.organizationId }),
+            expectedOrganizationId: tenant === undefined ? input.organizationId : tenant,
           });
 
-          const metadata = await withDORetry(
-            () => getSandboxSessionStub(ctx.env, ctx.userId, input.cloudAgentSessionId),
-            async (session): Promise<SessionMetadata | null> => session.getMetadata(),
-            'getMetadata'
+          const metadata = await readSessionMetadata(
+            getSandboxSessionStub(ctx.env, ctx.userId, input.cloudAgentSessionId)
           );
           if (!metadata) {
             throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
@@ -65,11 +70,10 @@ export function createSessionEgressAuditHandlers() {
             });
           }
 
-          return withDORetry(
-            () => egressAuditStore(ctx.env, { logicalSandboxId: sandboxId }),
-            sandbox => sandbox.getEgressAudit({ cursor: input.cursor, limit: input.limit }),
-            'getEgressAudit'
-          );
+          return egressAuditStore(ctx.env, { logicalSandboxId: sandboxId }).getEgressAudit({
+            cursor: input.cursor,
+            limit: input.limit,
+          });
         })
       ),
   };

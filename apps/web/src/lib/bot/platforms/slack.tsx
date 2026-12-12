@@ -257,7 +257,7 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
     },
     isEnabledForBot: () => true,
     canHandleMessage: () => true,
-    async promptLinkAccount({ thread, message, identity, state }) {
+    async promptLinkAccount({ thread, message, identity, state, platformIntegration }) {
       const { thread_ts, ts } = (message as Message<SlackEvent>).raw;
       const isChannelLevel = !thread_ts || thread_ts === ts;
       const target = isChannelLevel ? thread.channel : thread;
@@ -266,6 +266,10 @@ export function createSlackBotPlatform(slackAdapter: SlackAdapter): BotPlatform 
         'token',
         await createLinkAccountToken({
           identity,
+          installation: {
+            id: platformIntegration.id,
+            organizationId: platformIntegration.owned_by_organization_id,
+          },
           thread: thread.toJSON(),
           message: message.toJSON(),
           state,

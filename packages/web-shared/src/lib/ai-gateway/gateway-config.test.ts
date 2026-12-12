@@ -4,6 +4,9 @@ import {
   GatewayConfigSchema,
   GatewayConfigInputSchema,
   GatewayOrganizationFeaturesConfigSchema,
+  GatewayEnkryptLimitsConfigSchema,
+  EnkryptLimitsInputSchema,
+  DEFAULT_ENKRYPT_LIMITS,
   OrganizationFeaturesInputSchema,
   NOTE_MAX_LENGTH,
   VERCEL_ROUTING_OPT_OUT_MODEL_MAX_LENGTH,
@@ -201,8 +204,7 @@ describe('GatewayConfigInputSchema', () => {
 describe('GatewayOrganizationFeaturesConfigSchema', () => {
   test('enables no feature for a configuration without organization features', () => {
     expect(GatewayOrganizationFeaturesConfigSchema.parse({}).organization_features).toEqual({
-      experimental_byok: [],
-      enkrypt_output_guardrail: [],
+      byok_private_providers: [],
       gateway_settings: [],
       org_permission_policy: [],
     });
@@ -211,11 +213,10 @@ describe('GatewayOrganizationFeaturesConfigSchema', () => {
   test('fills features missing from a saved configuration', () => {
     expect(
       GatewayOrganizationFeaturesConfigSchema.parse({
-        organization_features: { experimental_byok: ['00000000-0000-4000-8000-000000000001'] },
+        organization_features: { byok_private_providers: ['00000000-0000-4000-8000-000000000001'] },
       }).organization_features
     ).toEqual({
-      experimental_byok: ['00000000-0000-4000-8000-000000000001'],
-      enkrypt_output_guardrail: [],
+      byok_private_providers: ['00000000-0000-4000-8000-000000000001'],
       gateway_settings: [],
       org_permission_policy: [],
     });
@@ -225,13 +226,14 @@ describe('GatewayOrganizationFeaturesConfigSchema', () => {
     expect(
       GatewayOrganizationFeaturesConfigSchema.parse({
         organization_features: {
-          experimental_byok: [],
+          byok_private_providers: [],
+          enkrypt_output_guardrail: ['00000000-0000-4000-8000-000000000001'],
+          experimental_byok: ['00000000-0000-4000-8000-000000000001'],
           request_logs: ['00000000-0000-4000-8000-000000000001'],
         },
       }).organization_features
     ).toEqual({
-      experimental_byok: [],
-      enkrypt_output_guardrail: [],
+      byok_private_providers: [],
       gateway_settings: [],
       org_permission_policy: [],
     });
@@ -243,12 +245,11 @@ test('lowercases stored organization IDs', () => {
     GatewayOrganizationFeaturesConfigSchema.parse({
       organization_features: {
         gateway_settings: ['9D278969-5453-4AE3-A51F-A8D2274A7B56'],
-        enkrypt_output_guardrail: ['9D278969-5453-4AE3-A51F-A8D2274A7B56'],
+        byok_private_providers: ['9D278969-5453-4AE3-A51F-A8D2274A7B56'],
       },
     }).organization_features
   ).toEqual({
-    experimental_byok: [],
-    enkrypt_output_guardrail: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
+    byok_private_providers: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
     gateway_settings: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
     org_permission_policy: [],
   });
@@ -258,11 +259,10 @@ describe('OrganizationFeaturesInputSchema', () => {
   test('lowercases and deduplicates organization IDs', () => {
     expect(
       OrganizationFeaturesInputSchema.parse({
-        experimental_byok: [
+        byok_private_providers: [
           '9D278969-5453-4AE3-A51F-A8D2274A7B56',
           '9d278969-5453-4ae3-a51f-a8d2274a7b56',
         ],
-        enkrypt_output_guardrail: ['9D278969-5453-4AE3-A51F-A8D2274A7B56'],
         gateway_settings: [],
         org_permission_policy: [
           '9D278969-5453-4AE3-A51F-A8D2274A7B56',
@@ -270,8 +270,7 @@ describe('OrganizationFeaturesInputSchema', () => {
         ],
       })
     ).toEqual({
-      experimental_byok: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
-      enkrypt_output_guardrail: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
+      byok_private_providers: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
       gateway_settings: [],
       org_permission_policy: ['9d278969-5453-4ae3-a51f-a8d2274a7b56'],
     });
@@ -280,10 +279,65 @@ describe('OrganizationFeaturesInputSchema', () => {
   test('rejects an entry that is not an organization ID', () => {
     expect(
       OrganizationFeaturesInputSchema.safeParse({
-        experimental_byok: ['kilo'],
-        enkrypt_output_guardrail: [],
+        byok_private_providers: ['kilo'],
         gateway_settings: [],
         org_permission_policy: [],
+      }).success
+    ).toBe(false);
+  });
+});
+
+describe('GatewayEnkryptLimitsConfigSchema', () => {
+  test('defaults to 1,000 calls per minute, a 60-second timeout and 100,000-character scans', () => {
+    expect(GatewayEnkryptLimitsConfigSchema.parse({}).enkrypt).toEqual({
+      calls_per_minute: 1_000,
+      timeout_ms: 60_000,
+      max_scan_characters: 100_000,
+    });
+    expect(DEFAULT_ENKRYPT_LIMITS).toEqual(GatewayEnkryptLimitsConfigSchema.parse({}).enkrypt);
+  });
+
+  test('reads stored limits, and an invalid one as its default', () => {
+    expect(
+      GatewayEnkryptLimitsConfigSchema.parse({
+        enkrypt: {
+          calls_per_minute: 50,
+          timeout_ms: 0,
+          max_scan_characters: 'x',
+        },
+      }).enkrypt
+    ).toEqual({
+      calls_per_minute: 50,
+      timeout_ms: 60_000,
+      max_scan_characters: 100_000,
+    });
+    expect(GatewayEnkryptLimitsConfigSchema.parse({ enkrypt: 'x' }).enkrypt).toEqual(
+      DEFAULT_ENKRYPT_LIMITS
+    );
+  });
+});
+
+describe('EnkryptLimitsInputSchema', () => {
+  test('accepts limits within bounds', () => {
+    const limits = {
+      calls_per_minute: 1,
+      timeout_ms: 1_000,
+      max_scan_characters: 20_000,
+    };
+    expect(EnkryptLimitsInputSchema.parse(limits)).toEqual(limits);
+  });
+
+  test.each([
+    { calls_per_minute: 0 },
+    { calls_per_minute: 1.5 },
+    { timeout_ms: 999 },
+    { timeout_ms: 300_001 },
+    { max_scan_characters: 19_999 },
+  ])('rejects %o', override => {
+    expect(
+      EnkryptLimitsInputSchema.safeParse({
+        ...DEFAULT_ENKRYPT_LIMITS,
+        ...override,
       }).success
     ).toBe(false);
   });

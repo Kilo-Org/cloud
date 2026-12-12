@@ -4,7 +4,12 @@ import {
   setAgentEnabledForOwner,
   type AgentConfigOwner,
 } from '@/lib/agent-config/db/agent-configs';
+import { TRPCError } from '@trpc/server';
+import type { DeferredWorkGrantSettlement } from '@/lib/agent-config/db/agent-configs';
+import { settleFailedCodeReviewWrite } from '@/lib/code-reviews/settle-failed-selection';
+import { enrollSelectedGitLabProjects } from '@/lib/integrations/gitlab-service';
 import { createDefaultCodeReviewConfig } from './core/default-config';
+import type { ReviewWorkGrantConsent } from './work-grant-consent';
 
 /**
  * Enables or disables Code Reviewer for one owner and platform.
@@ -22,11 +27,82 @@ export async function setCodeReviewEnabled(params: {
   platform: string;
   isEnabled: boolean;
   createdBy: string;
+  workGrantConsent?: ReviewWorkGrantConsent;
 }): Promise<{ changed: boolean }> {
   const existingConfig = await getAgentConfigForOwner(params.owner, 'code_review', params.platform);
 
   if (existingConfig) {
-    await setAgentEnabledForOwner(params.owner, 'code_review', params.platform, params.isEnabled);
+    const written = await setAgentEnabledForOwner(
+      params.owner,
+      'code_review',
+      params.platform,
+      params.isEnabled,
+      params.workGrantConsent,
+      // Only an enable waits on enrolment; a disable has nothing to enrol, so its settlement
+      // runs inline instead of being held for a publish that would never come.
+      { deferRetirements: params.platform === 'gitlab' && params.isEnabled }
+    );
+    if (params.platform === 'gitlab' && params.isEnabled) {
+      // Run the reviewer work-grant settlement inside enrolment's final fenced
+      // transaction, so the `runtime_state` swap and outbox retirements commit
+      // atomically with the forge binding; publish the retirements only after that
+      // commit. When enrolment never reaches its binding write, settle standalone
+      // instead. Any failure before the atomic commit leaves the previous enable
+      // state, binding and grants in step: restore only the flag and fail retryably,
+      // so toggling again re-runs settlement and enrolment from the previous state.
+      let settlement: DeferredWorkGrantSettlement = { outcome: 'none', retirements: [] };
+      const settleAndThrow = async (error: unknown): Promise<never> => {
+        await settleFailedCodeReviewWrite({
+          owner: params.owner,
+          platform: params.platform,
+          previousConfig: written?.predecessor ?? existingConfig,
+          writtenConfigRevision: written?.config_revision,
+          writtenUpdatedAt: written?.updated_at,
+          inserted: false,
+          // A failed enable restores only the flag: the rest of the row is this toggle's own
+          // write and must not be rolled back with it.
+          restore: 'is_enabled',
+        });
+        throw error instanceof TRPCError
+          ? error
+          : new TRPCError({
+              code: 'INTERNAL_SERVER_ERROR',
+              message: 'Code review could not finish enabling. Try again.',
+              cause: error,
+            });
+      };
+      try {
+        await enrollSelectedGitLabProjects(
+          params.owner,
+          params.createdBy,
+          async tx => {
+            settlement = await written.runDeferredSettlement(tx);
+            return settlement.outcome !== 'superseded';
+          },
+          {
+            id: written.id,
+            configRevision: written.config_revision,
+            updatedAt: written.updated_at,
+          }
+        );
+      } catch (error) {
+        await settleAndThrow(error);
+      }
+      if (settlement.outcome === 'none') {
+        try {
+          settlement = await written.runDeferredSettlement();
+        } catch (error) {
+          await settleAndThrow(error);
+        }
+      }
+      if (settlement.outcome === 'superseded') {
+        throw new TRPCError({
+          code: 'CONFLICT',
+          message: 'Code review settings were changed by a newer save. Reload and try again.',
+        });
+      }
+      await written.publishStagedRetirements(settlement.retirements);
+    }
     return { changed: existingConfig.is_enabled !== params.isEnabled };
   }
 
@@ -38,6 +114,7 @@ export async function setCodeReviewEnabled(params: {
     platform: params.platform,
     createdBy: params.createdBy,
     config: createDefaultCodeReviewConfig(),
+    workGrantConsent: params.workGrantConsent,
   });
   return { changed: true };
 }

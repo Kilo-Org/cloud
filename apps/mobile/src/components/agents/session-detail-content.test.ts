@@ -834,7 +834,9 @@ const showActionSheetWithOptions = vi.hoisted(() =>
 vi.mock('@expo/react-native-action-sheet', () => ({
   useActionSheet: () => ({ showActionSheetWithOptions }),
 }));
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'token' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'token' }),
+}));
 const globalContext = vi.hoisted(() => ({
   organizationId: 'global-org',
   isLoaded: true,

@@ -21,6 +21,20 @@ export function isPublicCustomLlm(
   return definition.public !== undefined;
 }
 
+/** Whether the custom LLM serves only users who accepted its data terms. */
+export function requiresCustomLlmDataConsent(definition: CustomLlmDefinition): boolean {
+  return isPublicCustomLlm(definition) && definition.public.require_data_consent === true;
+}
+
+/** Whether anonymous callers may use the custom LLM, provided its public id is also free. */
+export function allowsAnonymousCustomLlm(definition: CustomLlmDefinition): boolean {
+  return (
+    isPublicCustomLlm(definition) &&
+    definition.public.require_authentication !== true &&
+    !requiresCustomLlmDataConsent(definition)
+  );
+}
+
 export type PartnerCustomLlmDefinition = CustomLlmDefinition & {
   partner: NonNullable<CustomLlmDefinition['partner']>;
   pricing: NonNullable<CustomLlmDefinition['pricing']>;

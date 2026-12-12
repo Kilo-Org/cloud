@@ -6,6 +6,7 @@ import {
 } from '@kilocode/worker-utils/gitlab-credential';
 import { describe, expect, it } from 'vitest';
 import { GitLabCredentialCrypto } from './gitlab-credential-crypto.js';
+import { testSts } from './sts-test-fixture';
 
 function keyConfiguration() {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', {
@@ -20,7 +21,9 @@ function keyConfiguration() {
     env: {
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_KEY_ID: 'active',
       BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PUBLIC_KEY: Buffer.from(publicKey).toString('base64'),
-      BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
+      STS: testSts({
+        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY: Buffer.from(privateKey).toString('base64'),
+      }),
     },
   };
 }
@@ -50,8 +53,7 @@ describe('GitLabCredentialCrypto', () => {
     await expect(
       new GitLabCredentialCrypto({
         ...keys.env,
-        BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY:
-          differentKeys.env.BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY,
+        STS: differentKeys.env.STS,
       }).auditKeyIdentity()
     ).resolves.toEqual({ status: 'configuration_error' });
   });

@@ -6,6 +6,7 @@ import { z } from 'zod';
 import migrations from './drizzle/migrations.js';
 import {
   cloudAgentChildSessions,
+  cloudWakeups,
   controlPlaneMessages,
   costBackfillState,
   eventMutationCursor,
@@ -26,12 +27,13 @@ const snapshotSchema = z.object({
   prevId: z.string(),
   tables: z.record(z.string(), tableSchema),
 });
-const snapshots = ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008'].map(version =>
-  snapshotSchema.parse(
-    JSON.parse(
-      readFileSync(new URL(`./drizzle/meta/${version}_snapshot.json`, import.meta.url), 'utf8')
+const snapshots = ['0001', '0002', '0003', '0004', '0005', '0006', '0007', '0008', '0009'].map(
+  version =>
+    snapshotSchema.parse(
+      JSON.parse(
+        readFileSync(new URL(`./drizzle/meta/${version}_snapshot.json`, import.meta.url), 'utf8')
+      )
     )
-  )
 );
 
 describe('restored history migration bundle', () => {
@@ -71,6 +73,7 @@ describe('restored history migration bundle', () => {
     if (final === undefined) throw new Error('Missing final snapshot');
     const tables = [
       cloudAgentChildSessions,
+      cloudWakeups,
       events,
       eventMutationCursor,
       historyImport,
@@ -96,6 +99,7 @@ describe('restored history migration bundle', () => {
       '0006_confused_shiva',
       '0007_session_cost_totals',
       '0008_message_settlement',
+      '0009_cloud_wakeups',
     ]);
     expect(Object.keys(migrations.migrations)).toEqual([
       'm0000',
@@ -107,6 +111,7 @@ describe('restored history migration bundle', () => {
       'm0006',
       'm0007',
       'm0008',
+      'm0009',
     ]);
     expect(migrations.migrations.m0003).toContain('UPDATE `events` SET `mutation_cursor` = `id`');
     expect(migrations.migrations.m0003).toContain('coalesce(max(`mutation_cursor`), 0)');

@@ -174,6 +174,18 @@ export function benchmarkGatewayAssignmentParts(assignment: BenchmarkGatewayAssi
   ];
 }
 
+/** The Gateway rejects the request before reading credentials or attempting admission. */
+export const BenchmarkCaseInferenceMisconfiguredSchema = z.object({
+  error: z.object({
+    code: z.literal('server_misconfigured'),
+    reason: z.literal('server_misconfigured'),
+    retryable: z.literal(false),
+  }),
+});
+export type BenchmarkCaseInferenceMisconfigured = z.infer<
+  typeof BenchmarkCaseInferenceMisconfiguredSchema
+>;
+
 /**
  * Why the gateway refused before any provider call, or why it could not admit. `payment_refused`
  * and `payer_unavailable` are decided by the gateway itself (authoritative balance/membership);

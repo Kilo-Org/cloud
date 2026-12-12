@@ -1,5 +1,8 @@
+import { bytesToBase64url, base64urlToBytes } from '@kilocode/worker-utils/base64url';
+import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
+import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
-import { and, desc, eq, lt, or } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNotNull, isNull, lt, or, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { z } from 'zod';
@@ -17,6 +20,7 @@ import {
   type Tenant,
 } from '../protocol';
 import * as erasure from './session-sync/user-erasure';
+import { toSessionSummary, summaryUpsertInputSchema, target } from './session-sync/summary';
 
 const inputSchema = z.strictObject({
   tenant: tenantSchema,
@@ -28,6 +32,53 @@ const inputSchema = z.strictObject({
     .max(LIMITS.sessionBlobBytes + LIMITS.sessionInlineBytes),
 });
 
+const summariesInputSchema = z.strictObject({
+  tenant: tenantSchema,
+  sessionIds: z.array(sessionIDSchema).min(1).max(200),
+});
+
+const listInputSchema = z.strictObject({
+  tenant: tenantSchema,
+  activeOrRecentSince: z.number().int().nonnegative().optional(),
+  search: z.string().min(1).max(256).optional(),
+  createdOnPlatform: z.string().min(1).max(64).optional(),
+  cloudAgentOnly: z.boolean().optional(),
+  cursor: z.string().min(1).max(4096).optional(),
+  limit: z.number().int().min(1).max(200).optional(),
+});
+
+const lookupInputSchema = z
+  .strictObject({
+    sessionID: sessionIDSchema.optional(),
+    cloudAgentSessionId: z.string().min(1).max(256).optional(),
+  })
+  .refine(value => value.sessionID !== undefined || value.cloudAgentSessionId !== undefined, {
+    message: 'One of sessionID or cloudAgentSessionId is required',
+  });
+
+const LIST_DEFAULT_LIMIT = 50;
+/** Statuses that keep a waiting session visible in an active/recent list. */
+const ACTIVE_SESSION_STATUSES = ['busy', 'question', 'permission', 'retry'] as const;
+/** 90 IDs plus the two tenant binds stay below the DO SQLite 100-parameter cap. */
+const SUMMARY_QUERY_CHUNK = 90;
+const cursorTupleSchema = z.tuple([z.number().int().nonnegative(), z.string().max(2048)]);
+
+function encodeCursor(activityAt: number, target: string): string {
+  return bytesToBase64url(new TextEncoder().encode(JSON.stringify([activityAt, target])));
+}
+
+function decodeCursor(value: string): { activityAt: number; target: string } | undefined {
+  try {
+    const decoded: unknown = JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(base64urlToBytes(value))
+    );
+    const parsed = cursorTupleSchema.safeParse(decoded);
+    return parsed.success ? { activityAt: parsed.data[0], target: parsed.data[1] } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function configured(value: string | undefined, fallback: number): number {
   if (value === undefined) return fallback;
   const parsed = Number(value);
@@ -35,8 +86,17 @@ function configured(value: string | undefined, fallback: number): number {
   return parsed;
 }
 
-/** Serializes tenant admission; the personal tenant also owns its creator's erasure index. */
+/** Serializes tenant admission; the personal tenant also owns its creator's summary index. */
 export class SessionSyncTenantDO extends DurableObject<Env> {
+  /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+  static {
+    retryable(this.prototype.listCreatedSessions);
+    retryable(this.prototype.getSessionSummaries);
+    retryable(this.prototype.listSessionSummaries);
+    retryable(this.prototype.lookupSession);
+  }
+  /* oxlint-enable typescript/unbound-method */
+
   private db;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -117,7 +177,65 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
     const { tenant, sessionID } = parsed.data;
     this.db
       .delete(createdSessions)
-      .where(eq(createdSessions.target, JSON.stringify([tenant.type, tenant.id, sessionID])))
+      .where(eq(createdSessions.target, target(tenant, sessionID)))
+      .run();
+    return ok(null);
+  }
+
+  /**
+   * Replaces one created session's summary columns. A stale delivery cannot regress a newer
+   * summary: a live update applies only when its `updated_at` is at least the stored value, and a
+   * tombstoned row never becomes live again. Only account erasure removes a row, so a deleted
+   * session's tombstone survives a delayed live delivery whose snapshot predates the delete.
+   */
+  async upsertSessionSummary(input: unknown): Promise<Result<null>> {
+    const parsed = summaryUpsertInputSchema.safeParse(input);
+    if (!parsed.success) return fail('invalid_request', 'Invalid session summary');
+    if (this.db.select().from(userErasure).get())
+      return fail('session_deleted', 'The account was deleted');
+    const { principal, sessionID, summary } = parsed.data;
+    const tenant = principal.tenant;
+    const values = {
+      target: target(tenant, sessionID),
+      tenant_type: tenant.type,
+      tenant_id: tenant.id,
+      session_id: sessionID,
+      created_at: Date.now(),
+      title: summary.title,
+      status: summary.status,
+      status_updated_at: summary.statusUpdatedAt,
+      updated_at: summary.updatedAt,
+      last_activity_at: summary.lastActivityAt,
+      cloud_agent_session_id: summary.cloudAgentSessionId,
+      created_on_platform: summary.createdOnPlatform,
+      deleted_at: summary.deletedAt,
+    };
+    const set = {
+      title: values.title,
+      status: values.status,
+      status_updated_at: values.status_updated_at,
+      updated_at: values.updated_at,
+      last_activity_at: values.last_activity_at,
+      cloud_agent_session_id: values.cloud_agent_session_id,
+      created_on_platform: values.created_on_platform,
+      deleted_at: values.deleted_at,
+    };
+    if (values.deleted_at !== null) {
+      this.db
+        .update(createdSessions)
+        .set(set)
+        .where(eq(createdSessions.target, values.target))
+        .run();
+      return ok(null);
+    }
+    this.db
+      .insert(createdSessions)
+      .values(values)
+      .onConflictDoUpdate({
+        target: createdSessions.target,
+        set,
+        where: sql`${createdSessions.deleted_at} IS NULL AND excluded.updated_at >= ${createdSessions.updated_at}`,
+      })
       .run();
     return ok(null);
   }
@@ -143,15 +261,18 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
       .select()
       .from(createdSessions)
       .where(
-        before
-          ? or(
-              lt(createdSessions.created_at, before.createdAt),
-              and(
-                eq(createdSessions.created_at, before.createdAt),
-                lt(createdSessions.target, before.target)
+        and(
+          isNull(createdSessions.deleted_at),
+          before === undefined
+            ? undefined
+            : or(
+                lt(createdSessions.created_at, before.createdAt),
+                and(
+                  eq(createdSessions.created_at, before.createdAt),
+                  lt(createdSessions.target, before.target)
+                )
               )
-            )
-          : undefined
+        )
       )
       .orderBy(desc(createdSessions.created_at), desc(createdSessions.target))
       .limit(limit + 1)
@@ -168,6 +289,128 @@ export class SessionSyncTenantDO extends DurableObject<Env> {
         rows.length > limit && last ? { createdAt: last.created_at, target: last.target } : null,
     });
   }
+
+  /**
+   * One batched summary read; the input order is preserved and unknown IDs are omitted. The
+   * queries are chunked because Cloudflare DO SQLite caps a statement at 100 bound parameters.
+   */
+  async getSessionSummaries(input: unknown): Promise<Result<{ summaries: SessionSummary[] }>> {
+    const parsed = summariesInputSchema.safeParse(input);
+    if (!parsed.success) return fail('invalid_request', 'Invalid session summary lookup');
+    if (this.db.select().from(userErasure).get()) return ok({ summaries: [] });
+    const { tenant, sessionIds } = parsed.data;
+    const ids = [...new Set(sessionIds)];
+    const rows: Array<typeof createdSessions.$inferSelect> = [];
+    for (let index = 0; index < ids.length; index += SUMMARY_QUERY_CHUNK) {
+      const chunk = ids.slice(index, index + SUMMARY_QUERY_CHUNK);
+      rows.push(
+        ...this.db
+          .select()
+          .from(createdSessions)
+          .where(
+            and(
+              eq(createdSessions.tenant_type, tenant.type),
+              eq(createdSessions.tenant_id, tenant.id),
+              inArray(createdSessions.session_id, chunk),
+              isNull(createdSessions.deleted_at)
+            )
+          )
+          .all()
+      );
+    }
+    const byID = new Map(rows.map(row => [row.session_id, row]));
+    return ok({
+      summaries: ids.flatMap(id => {
+        const row = byID.get(id);
+        return row === undefined ? [] : [toSessionSummary(row)];
+      }),
+    });
+  }
+
+  /** A tenant-scoped, activity-ordered page with an opaque continuation cursor. */
+  async listSessionSummaries(
+    input: unknown
+  ): Promise<Result<{ summaries: SessionSummary[]; nextCursor: string | null }>> {
+    const parsed = listInputSchema.safeParse(input);
+    if (!parsed.success) return fail('invalid_request', 'Invalid session list request');
+    if (this.db.select().from(userErasure).get()) {
+      return ok({ summaries: [], nextCursor: null });
+    }
+    const query = parsed.data;
+    const cursor = query.cursor === undefined ? undefined : decodeCursor(query.cursor);
+    if (query.cursor !== undefined && cursor === undefined) {
+      return fail('invalid_request', 'Invalid session list cursor');
+    }
+    const limit = query.limit ?? LIST_DEFAULT_LIMIT;
+    const conditions = [
+      eq(createdSessions.tenant_type, query.tenant.type),
+      eq(createdSessions.tenant_id, query.tenant.id),
+      isNull(createdSessions.deleted_at),
+    ];
+    if (query.activeOrRecentSince !== undefined) {
+      // An active waiting session stays visible even when its last activity is older than the
+      // cutoff; an old idle session drops out.
+      const activeOrRecent = or(
+        gte(createdSessions.last_activity_at, query.activeOrRecentSince),
+        inArray(createdSessions.status, [...ACTIVE_SESSION_STATUSES])
+      );
+      if (activeOrRecent !== undefined) conditions.push(activeOrRecent);
+    }
+    if (query.search !== undefined) {
+      conditions.push(
+        sql`instr(lower(${createdSessions.title}), ${query.search.toLowerCase()}) > 0`
+      );
+    }
+    if (query.createdOnPlatform !== undefined) {
+      conditions.push(eq(createdSessions.created_on_platform, query.createdOnPlatform));
+    }
+    if (query.cloudAgentOnly === true) {
+      conditions.push(isNotNull(createdSessions.cloud_agent_session_id));
+    }
+    if (cursor !== undefined) {
+      conditions.push(
+        sql`(${createdSessions.last_activity_at} < ${cursor.activityAt} OR (${createdSessions.last_activity_at} = ${cursor.activityAt} AND ${createdSessions.target} < ${cursor.target}))`
+      );
+    }
+    const rows = this.db
+      .select()
+      .from(createdSessions)
+      .where(and(...conditions))
+      .orderBy(desc(createdSessions.last_activity_at), desc(createdSessions.target))
+      .limit(limit + 1)
+      .all();
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    return ok({
+      summaries: page.map(toSessionSummary),
+      nextCursor:
+        rows.length > limit && last ? encodeCursor(last.last_activity_at, last.target) : null,
+    });
+  }
+
+  /** Finds one of the user's created sessions by either identifier, across its tenants. */
+  async lookupSession(input: unknown): Promise<Result<SessionSummary | null>> {
+    const parsed = lookupInputSchema.safeParse(input);
+    if (!parsed.success) return fail('invalid_request', 'Invalid session lookup');
+    if (this.db.select().from(userErasure).get()) return ok(null);
+    const matches = [
+      ...(parsed.data.sessionID === undefined
+        ? []
+        : [eq(createdSessions.session_id, parsed.data.sessionID)]),
+      ...(parsed.data.cloudAgentSessionId === undefined
+        ? []
+        : [eq(createdSessions.cloud_agent_session_id, parsed.data.cloudAgentSessionId)]),
+    ];
+    const row = this.db
+      .select()
+      .from(createdSessions)
+      .where(and(isNull(createdSessions.deleted_at), or(...matches)))
+      .orderBy(desc(createdSessions.last_activity_at), desc(createdSessions.target))
+      .limit(1)
+      .get();
+    return ok(row === undefined ? null : toSessionSummary(row));
+  }
+
   async eraseUser(input: unknown): Promise<Result<null>> {
     return erasure.begin(this.db, this.ctx, input);
   }

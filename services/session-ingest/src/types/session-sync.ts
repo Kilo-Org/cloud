@@ -84,6 +84,7 @@ export const SessionItemSchema = z.discriminatedUnion('type', [
   }),
   z.object({
     type: z.literal('session_diff'),
+    orgId: z.uuid().nullable().optional(),
     data: z.array(z.looseObject({})),
   }),
   z.object({

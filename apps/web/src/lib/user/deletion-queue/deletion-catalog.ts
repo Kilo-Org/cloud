@@ -43,6 +43,8 @@ const V3_TEARDOWN_KEYS = [
   UserDeletionStepKey.Posthog,
 ] as const;
 
+const V4_TEARDOWN_KEYS = [...V2_TEARDOWN_KEYS, UserDeletionStepKey.Iterable] as const;
+
 export const USER_DELETION_CATALOG_V1 = [
   {
     stepKey: UserDeletionStepKey.KiloclawDestroy,
@@ -229,10 +231,105 @@ export const USER_DELETION_CATALOG_V3 = [
   },
 ] as const satisfies readonly UserDeletionCatalogEntry[];
 
+export const USER_DELETION_CATALOG_V4 = [
+  {
+    stepKey: UserDeletionStepKey.KiloclawDestroy,
+    phase: UserDeletionPhase.Teardown,
+    maxOrdinaryAttempts: USER_DELETION_MAX_ORDINARY_ATTEMPTS,
+    dependsOn: [],
+    allowsManualVerification: true,
+  },
+  {
+    stepKey: UserDeletionStepKey.Customerio,
+    phase: UserDeletionPhase.Teardown,
+    maxOrdinaryAttempts: USER_DELETION_MAX_ORDINARY_ATTEMPTS,
+    dependsOn: [],
+    allowsManualVerification: true,
+  },
+  {
+    stepKey: UserDeletionStepKey.CliV1Blobs,
+    phase: UserDeletionPhase.Teardown,
+    maxOrdinaryAttempts: USER_DELETION_MAX_ORDINARY_ATTEMPTS,
+    dependsOn: [],
+    allowsManualVerification: true,
+  },
+  {
+    stepKey: UserDeletionStepKey.CliV2Sessions,
+    phase: UserDeletionPhase.Teardown,
+    maxOrdinaryAttempts: USER_DELETION_MAX_ORDINARY_ATTEMPTS,
+    dependsOn: [],
+    allowsManualVerification: true,
+  },
+  {
+    stepKey: UserDeletionStepKey.UsagePromptPrefixes,
+    phase: UserDeletionPhase.Teardown,
+    maxOrdinaryAttempts: USER_DELETION_MAX_ORDINARY_ATTEMPTS,
+    dependsOn: [],
+    allowsManualVerification: false,
+  },
+  {
+    stepKey: UserDeletionStepKey.Posthog,
+    phase: UserDeletionPhase.Teardown,
+    maxOrdinaryAttempts: USER_DELETION_MAX_ORDINARY_ATTEMPTS,
+    dependsOn: [],
+    allowsManualVerification: true,
+  },
+  {
+    stepKey: UserDeletionStepKey.Substack,
+    phase: UserDeletionPhase.Teardown,
+    maxOrdinaryAttempts: USER_DELETION_MAX_ORDINARY_ATTEMPTS,
+    dependsOn: [],
+    allowsManualVerification: true,
+  },
+  {
+    stepKey: UserDeletionStepKey.Iterable,
+    phase: UserDeletionPhase.Teardown,
+    maxOrdinaryAttempts: USER_DELETION_MAX_ORDINARY_ATTEMPTS,
+    dependsOn: [],
+    allowsManualVerification: true,
+  },
+  {
+    stepKey: UserDeletionStepKey.Anonymize,
+    phase: UserDeletionPhase.Anonymize,
+    maxOrdinaryAttempts: USER_DELETION_MAX_ORDINARY_ATTEMPTS,
+    dependsOn: V4_TEARDOWN_KEYS,
+    allowsManualVerification: false,
+  },
+  {
+    stepKey: UserDeletionStepKey.PylonReply,
+    phase: UserDeletionPhase.Finalize,
+    maxOrdinaryAttempts: USER_DELETION_MAX_ORDINARY_ATTEMPTS,
+    dependsOn: [...V4_TEARDOWN_KEYS, UserDeletionStepKey.Anonymize],
+    allowsManualVerification: true,
+  },
+  {
+    stepKey: UserDeletionStepKey.PylonFinalize,
+    phase: UserDeletionPhase.Finalize,
+    maxOrdinaryAttempts: USER_DELETION_MAX_ORDINARY_ATTEMPTS,
+    dependsOn: [UserDeletionStepKey.PylonReply],
+    allowsManualVerification: true,
+  },
+  {
+    stepKey: UserDeletionStepKey.CompletionEmail,
+    phase: UserDeletionPhase.Finalize,
+    maxOrdinaryAttempts: USER_DELETION_MAX_ORDINARY_ATTEMPTS,
+    dependsOn: [...V4_TEARDOWN_KEYS, UserDeletionStepKey.Anonymize],
+    allowsManualVerification: true,
+  },
+  {
+    stepKey: UserDeletionStepKey.PylonContact,
+    phase: UserDeletionPhase.Finalize,
+    maxOrdinaryAttempts: USER_DELETION_MAX_ORDINARY_ATTEMPTS,
+    dependsOn: [UserDeletionStepKey.PylonFinalize, UserDeletionStepKey.CompletionEmail],
+    allowsManualVerification: true,
+  },
+] as const satisfies readonly UserDeletionCatalogEntry[];
+
 export function catalogForVersion(version: number): readonly UserDeletionCatalogEntry[] {
   if (version === 1) return USER_DELETION_CATALOG_V1;
   if (version === 2) return USER_DELETION_CATALOG_V2;
   if (version === USER_DELETION_ID_ONLY_CATALOG_VERSION) return USER_DELETION_CATALOG_V3;
+  if (version === USER_DELETION_CATALOG_VERSION) return USER_DELETION_CATALOG_V4;
   throw new Error(`Unsupported user deletion catalog version ${version}`);
 }
 

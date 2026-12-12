@@ -9,8 +9,7 @@
  * subset of `input_tokens` — the same relationship `prodCacheReadShare` uses —
  * so uncached input is the difference.
  *
- * Auth: shared internal secret over `Authorization: Bearer <secret>`, the
- * header services/auto-routing-benchmark sends.
+ * Production requires the benchmark worker's `web:auto-routing.production-profile.read` token.
  *
  * URL: GET /api/internal/auto-routing-benchmark/production-profile
  */
@@ -21,12 +20,10 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import { auto_model, microdollar_usage, microdollar_usage_metadata } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
-import { timingSafeEqual } from '@kilocode/encryption';
-import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { eq, sql, and } from 'drizzle-orm';
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
+import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
 
 const AUTO_MODEL_ID = 'kilo-auto/efficient';
 // The usage tables are large: a multi-day scan times out on the replica, while
@@ -34,10 +31,12 @@ const AUTO_MODEL_ID = 'kilo-auto/efficient';
 const WINDOW_HOURS = 6;
 
 export async function GET(req: NextRequest) {
-  const token = extractBearerToken(req.headers.get('authorization'));
-  if (!INTERNAL_API_SECRET || !token || !timingSafeEqual(token, INTERNAL_API_SECRET)) {
-    return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-  }
+  const auth = await authorizeInternalStsOnlyRequest(
+    req,
+    'auto_routing_production_profile',
+    'auto_routing_benchmark_production_profile'
+  );
+  if (auth instanceof Response) return auth;
 
   const windowStart = sql`NOW() - make_interval(hours => ${WINDOW_HOURS}::int)`;
   const perSession = db

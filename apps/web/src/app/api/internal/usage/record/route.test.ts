@@ -1,10 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { beforeEach, afterEach, describe, expect, test } from '@jest/globals';
+import { alias } from 'drizzle-orm/pg-core';
 import { eq } from 'drizzle-orm';
 import { NextRequest } from 'next/server';
 
 import { POST } from './route';
-import { INTERNAL_API_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { deliverUsageEventWireBody } from '@kilocode/web-shared/lib/bouncer/client';
 import { dispatchQueuedBouncerUsageEvents } from '@kilocode/web-shared/lib/bouncer/dispatch-usage-event-outbox';
@@ -15,13 +16,22 @@ import {
   kilocode_users,
   microdollar_usage,
   microdollar_usage_metadata,
+  routing_model,
+  routing_variant,
+  routing_table_version,
 } from '@kilocode/db/schema';
-import { UsageRecordRequestSchema, type UsageRecordRequest } from '@kilocode/usage-contracts';
+import {
+  UsageRecordRequestSchema,
+  toUsageRecordWireBody,
+  type UsageRecordRequest,
+} from '@kilocode/usage-contracts';
 
 jest.mock('@kilocode/web-shared/lib/bouncer/client', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/bouncer/client'),
   deliverUsageEventWireBody: jest.fn(),
 }));
+
+const internalApiSecret = getEnvVariable('INTERNAL_API_SECRET');
 
 const deliver = jest.mocked(deliverUsageEventWireBody);
 
@@ -46,7 +56,7 @@ async function write(payload: UsageRecordRequest) {
   const response = await POST(
     new NextRequest('http://localhost/api/internal/usage/record', {
       method: 'POST',
-      headers: { 'x-internal-api-key': INTERNAL_API_SECRET },
+      headers: { 'x-internal-api-key': internalApiSecret },
       body: JSON.stringify(payload),
     })
   );
@@ -87,6 +97,66 @@ beforeEach(() => {
 });
 afterEach(() => {
   jest.restoreAllMocks();
+});
+
+test('queue writer resolves opaque routing keys and bills replay once with independent nulls', async () => {
+  for (const values of [
+    {
+      picked_model: 'queue/Case Model',
+      fresh_pick_model: 'queue/Case Model',
+      picked_variant: 'queue/variant',
+      fresh_pick_variant: 'queue/variant',
+      routing_table_version: 'queue/version',
+    },
+    {
+      picked_model: null,
+      fresh_pick_model: 'queue/model-only',
+      picked_variant: 'queue/variant-only',
+      fresh_pick_variant: null,
+      routing_table_version: null,
+    },
+  ]) {
+    const payload = await fixture();
+    Object.assign(payload.metadata, values);
+    for (const status of ['recorded', 'duplicate']) {
+      const response = await POST(
+        new NextRequest('http://localhost/api/internal/usage/record', {
+          method: 'POST',
+          headers: { 'x-internal-api-key': internalApiSecret, 'x-usage-write-source': 'queue' },
+          body: JSON.stringify(toUsageRecordWireBody(payload)),
+        })
+      );
+      expect(response.status).toBe(200);
+      expect((await response.json()).status).toBe(status);
+    }
+    await expectOneCharge(payload);
+    const pm = alias(routing_model, 'queue_picked_model');
+    const fm = alias(routing_model, 'queue_fresh_model');
+    const pv = alias(routing_variant, 'queue_picked_variant');
+    const fv = alias(routing_variant, 'queue_fresh_variant');
+    const [stored] = await db
+      .select({
+        picked_model: pm.routing_model,
+        fresh_pick_model: fm.routing_model,
+        picked_variant: pv.routing_variant,
+        fresh_pick_variant: fv.routing_variant,
+        routing_table_version: routing_table_version.routing_table_version,
+      })
+      .from(microdollar_usage_metadata)
+      .leftJoin(pm, eq(pm.routing_model_id, microdollar_usage_metadata.picked_model_id))
+      .leftJoin(fm, eq(fm.routing_model_id, microdollar_usage_metadata.fresh_pick_model_id))
+      .leftJoin(pv, eq(pv.routing_variant_id, microdollar_usage_metadata.picked_variant_id))
+      .leftJoin(fv, eq(fv.routing_variant_id, microdollar_usage_metadata.fresh_pick_variant_id))
+      .leftJoin(
+        routing_table_version,
+        eq(
+          routing_table_version.routing_table_version_id,
+          microdollar_usage_metadata.routing_table_version_id
+        )
+      )
+      .where(eq(microdollar_usage_metadata.id, payload.core.id));
+    expect(stored).toEqual(values);
+  }
 });
 
 describe('usage writer post-commit Bouncer delivery', () => {

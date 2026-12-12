@@ -1,0 +1,24 @@
+import { type Window, windowRetryAfter } from '../windows';
+
+/**
+ * The per-handle limit of the browser-session API (design 3): each isolate lets one session handle
+ * make at most 60 calls a minute across `read`, `token`, `end`, `end-all`, `devices/list` and
+ * `devices/revoke`, counted before the statement runs. The BFF calls UTS only when its cached
+ * session record is missing or a token for the needed audience has under 2 minutes left
+ * (design 5.3), so a handle that goes past 60 a minute is a loop or abuse; the answer is 429
+ * `slow_down` with the seconds until the window ends. The count is plain data in the isolate: a
+ * caller spread over many isolates gets more, which the client assertion's single-use `jti` and
+ * the store bound.
+ */
+export const CALLS_PER_MINUTE_PER_HANDLE = 60;
+
+export type HandleWindows = Map<string, Window>;
+
+/** Null when one more call fits the handle's window (and counts it), else the `Retry-After`. */
+export function handleRetryAfter(
+  windows: HandleWindows,
+  handleKey: string,
+  now: number
+): number | null {
+  return windowRetryAfter(windows, CALLS_PER_MINUTE_PER_HANDLE, handleKey, now);
+}

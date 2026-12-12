@@ -28,7 +28,7 @@ export const MAX_FILTER_VALUE_LENGTH = 256;
 /**
  * Pools the benchmark charges view renders at once. A caller's own benchmark
  * spend comes from pools they confirmed, so this is far above any realistic
- * count while keeping the grouped Snowflake result bounded.
+ * count while keeping the grouped result bounded.
  */
 export const MAX_BENCHMARK_POOLS = 100;
 
@@ -78,19 +78,27 @@ const FilterValuesSchema = z
   .max(MAX_FILTER_VALUES)
   .optional();
 
+/**
+ * One organization id, canonical lowercase. Query and row keys come from the
+ * database's canonical spelling, so a request has to name the same spelling or
+ * an upper-case UUID would silently match no organization. `overwrite` keeps the
+ * field's UUID schema, which these public inputs publish as OpenAPI.
+ */
+const OrganizationIdSchema = z.uuid().overwrite(id => id.toLowerCase());
+
 const FiltersShape = {
   startDate: z.iso.datetime(),
   endDate: z.iso.datetime(),
   granularity: GranularitySchema,
   costSource: CostSourceSchema.default('cost'),
-  organizationId: z.uuid().optional(),
+  organizationId: OrganizationIdSchema.optional(),
   /**
    * Aggregate usage across multiple organizations (a parent org plus its
    * children). When set and non-empty, this takes precedence over
    * `organizationId` and is always treated as an org-wide view. The caller must
    * have owner/billing_manager access to every listed org.
    */
-  organizationIds: z.array(z.uuid()).max(MAX_SCOPE_ORGANIZATION_IDS).optional(),
+  organizationIds: z.array(OrganizationIdSchema).max(MAX_SCOPE_ORGANIZATION_IDS).optional(),
   personalScope: z.enum(['personal-only', 'include-orgs']).default('personal-only'),
   viewAs: z.enum(['self', 'org-wide']).default('self'),
   features: FilterValuesSchema,
@@ -108,6 +116,18 @@ const FiltersShape = {
    * columns, so this selects a billing category, it does not widen scope.
    */
   benchmarkProjects: z.boolean().optional(),
+  /**
+   * Accept totals that leave out usage before the built history starts. By
+   * default a request whose `startDate` is before `getCoverage`'s `startDate`
+   * fails with `PRECONDITION_FAILED` when the account or organization existed
+   * before then, because the totals would silently miss its earlier usage.
+   */
+  allowPartialHistory: z
+    .boolean()
+    .optional()
+    .describe(
+      'Accept totals that leave out usage before the built history starts. Without it, a startDate before getCoverage.startDate fails with PRECONDITION_FAILED when the account or organization existed before then.'
+    ),
   excludedFeatures: FilterValuesSchema,
   excludedModels: FilterValuesSchema,
   excludedAutoModels: FilterValuesSchema,
@@ -252,7 +272,7 @@ export const BenchmarkChargesInputSchema = refineUsageWindow(
 );
 
 const BenchmarkModelChargeSchema = z.object({
-  /** Concrete dispatched model, as recorded on the usage row. */
+  /** The usage `model` dimension; benchmark calls request the concrete model they dispatch. */
   model: z.string(),
   costMicrodollars: z.number(),
   requestCount: z.number(),
@@ -279,6 +299,32 @@ export const BenchmarkPoolChargeSchema = z.object({
   otherModelsRequestCount: z.number(),
 });
 export type BenchmarkPoolCharge = z.infer<typeof BenchmarkPoolChargeSchema>;
+
+/**
+ * The scope whose history `getCoverage` checks: the caller's own account by
+ * default, or the organizations the dashboard shows. `organizationIds` takes
+ * precedence, as in the analytics filters.
+ */
+export const CoverageInputSchema = z
+  .object({
+    organizationId: OrganizationIdSchema.optional(),
+    organizationIds: z.array(OrganizationIdSchema).max(MAX_SCOPE_ORGANIZATION_IDS).optional(),
+  })
+  .optional();
+
+/**
+ * The half-open window of usage history every analytics query is clamped to:
+ * `startDate` inclusive, `endDate` exclusive, usually after the current hour.
+ * Both are null when no history is available. `historyIncomplete` is true when the
+ * scope's account or organization already existed before the window starts, so
+ * it likely has usage that is not built yet.
+ */
+export const CoverageOutputSchema = z.object({
+  startDate: z.iso.datetime().nullable(),
+  endDate: z.iso.datetime().nullable(),
+  historyIncomplete: z.boolean(),
+});
+export type CoverageOutput = z.infer<typeof CoverageOutputSchema>;
 
 export const BenchmarkChargesOutputSchema = z.object({
   /** `empty` means the caller has no benchmark charges in this window. */

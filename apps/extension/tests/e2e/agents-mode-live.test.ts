@@ -2,9 +2,12 @@
 import { expect, test } from '@playwright/test';
 import type { BrowserContext, Page } from '@playwright/test';
 import { rm } from 'node:fs/promises';
-import { z } from 'zod';
-import { launchExtensionContext, startFixtureServer } from './extension-context-fixture';
-import { getExtensionStorage } from './tab-selection-e2e-helpers';
+import {
+  confirmLocalUtsApp,
+  establishLocalUtsSession,
+  launchExtensionContext,
+  startFixtureServer,
+} from './extension-context-fixture';
 
 const runLive = process.env['EXTENSION_LOCAL_BACKEND_E2E'] === '1';
 test.skip(!runLive, 'local backend only');
@@ -12,9 +15,18 @@ test.skip(!runLive, 'local backend only');
 test.setTimeout(150_000);
 
 const localBackendUrl = process.env['LOCAL_BACKEND_ORIGIN'] ?? 'http://localhost:3000';
-const localUserEmail = process.env['LOCAL_USER_EMAIL'] ?? 'fl@fl.fl';
 
-const signInWithLocalDeviceAuth = async ({
+interface SignedInSession {
+  /** The first bearer the panel sent to `/api/trpc`, once an Agents view has loaded. */
+  token: () => Promise<string>;
+}
+
+/**
+ * Sign in through the local UTS. The development hand-off approves the authorization it opened,
+ * so the panel returns to a mounted Agents surface with no code to type. The sign-in also records
+ * the bearer the panel sends, which is the live credential the session list reads with.
+ */
+const signInToUts = async ({
   context,
   extensionId,
   sidePanel,
@@ -22,64 +34,51 @@ const signInWithLocalDeviceAuth = async ({
   context: BrowserContext;
   extensionId: string;
   sidePanel: Page;
-}): Promise<void> => {
+}): Promise<SignedInSession> => {
+  await establishLocalUtsSession(context, localBackendUrl);
   await sidePanel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
-  const codeLocator = sidePanel.getByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/u).first();
-  let codeText: string | null = null;
+  const tokens: string[] = [];
 
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    await sidePanel.getByRole('button', { name: 'Sign in' }).click();
-
-    const didShowCode = await codeLocator
-      .waitFor({ state: 'visible', timeout: 20_000 })
-      .then(() => true)
-      .catch(() => false);
-
-    if (didShowCode) {
-      codeText = await codeLocator.textContent();
-      break;
-    }
-
-    await expect(sidePanel.getByRole('alert')).toBeVisible();
-  }
-
-  const code = codeText?.trim();
-
-  if (code === undefined || code === '') {
-    throw new Error('Device auth code was not visible.');
-  }
-
-  const authPage = await context.newPage();
-  const callbackPath = `/device-auth?code=${encodeURIComponent(code)}&app=1`;
-  let authOrigin = localBackendUrl;
-
-  try {
-    const probe = await context.request.get(`${localBackendUrl}/users/after-sign-in`, {
-      maxRedirects: 0,
-    });
-    const { location } = probe.headers();
+  sidePanel.on('request', request => {
+    const { pathname } = new URL(request.url());
+    const { authorization } = request.headers();
 
     if (
-      probe.status() >= 300 &&
-      probe.status() < 400 &&
-      location !== undefined &&
-      location !== ''
+      pathname.startsWith('/api/trpc/activeSessions.list') &&
+      authorization?.startsWith('Bearer ') === true
     ) {
-      authOrigin = new URL(location).origin;
+      tokens.push(authorization.slice('Bearer '.length));
     }
-  } catch {
-    // Fall back to localBackendUrl
-  }
+  });
 
-  await authPage.goto(
-    `${authOrigin}/users/sign_in?fakeUser=${encodeURIComponent(localUserEmail)}&callbackPath=${encodeURIComponent(callbackPath)}`
-  );
-  // The post-login redirect can swallow the Authorize click; retry until the panel logs in.
   await expect(async () => {
-    await authPage.getByRole('button', { name: 'Authorize' }).click({ timeout: 10_000 });
+    const results = await Promise.allSettled([
+      confirmLocalUtsApp(context),
+      sidePanel.getByRole('button', { name: 'Sign in' }).click({ timeout: 10_000 }),
+    ]);
+    const failure = results.find(result => result.status === 'rejected');
+    if (failure !== undefined && failure.status === 'rejected') {
+      throw failure.reason instanceof Error ? failure.reason : new Error(String(failure.reason));
+    }
     await expect(sidePanel.getByLabel('Message agent')).toBeVisible({ timeout: 10_000 });
   }).toPass({ timeout: 90_000 });
-  await authPage.close();
+
+  return {
+    token: async () => {
+      for (let attempt = 0; attempt < 60; attempt += 1) {
+        const [token] = tokens;
+
+        if (token !== undefined) {
+          return token;
+        }
+
+        // eslint-disable-next-line no-await-in-loop -- polls for the Agents reads
+        await sidePanel.waitForTimeout(500);
+      }
+
+      throw new Error('the panel made no authenticated API request to read a token from');
+    },
+  };
 };
 
 /**
@@ -458,23 +457,6 @@ const decideCloudForm = async (sidePanel: Page): Promise<string | null> => {
   return null;
 };
 
-const extensionAuthStorageSchema = z.object({
-  kiloAuth: z.object({ token: z.string().min(1) }),
-});
-
-/** The extension's own API bearer token, read from its storage. */
-const readExtensionToken = async (sidePanel: Page): Promise<string> => {
-  const stored = extensionAuthStorageSchema.safeParse(
-    await getExtensionStorage(sidePanel, ['kiloAuth'])
-  );
-
-  if (!stored.success) {
-    throw new Error('the extension stored no kiloAuth token the session lists can use');
-  }
-
-  return stored.data.kiloAuth.token;
-};
-
 /** Session ids the user already has, from both lists the Agents view reads. */
 const listSessionIds = async (
   context: BrowserContext,
@@ -539,7 +521,7 @@ test('live local backend: remote CLI agent covers start, reopen, queue, and stop
     await targetPage.goto(fixture.url);
 
     const sidePanel = await context.newPage();
-    await signInWithLocalDeviceAuth({ context, extensionId, sidePanel });
+    const session = await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Message agent')).toBeVisible({ timeout: 15_000 });
 
     await sidePanel.getByRole('tab', { name: 'Agents' }).click();
@@ -548,7 +530,7 @@ test('live local backend: remote CLI agent covers start, reopen, queue, and stop
     });
 
     const nonce = `p${process.pid}-${Date.now().toString(36)}`;
-    const token = await readExtensionToken(sidePanel);
+    const token = await session.token();
     const idsBeforeCreate = await listSessionIds(context, token);
 
     // Start: spawn onto the connected CLI instance.
@@ -596,7 +578,7 @@ test('live local backend: cloud agent covers start, reopen, queue, and stop', as
     await targetPage.goto(fixture.url);
 
     const sidePanel = await context.newPage();
-    await signInWithLocalDeviceAuth({ context, extensionId, sidePanel });
+    await signInToUts({ context, extensionId, sidePanel });
     await expect(sidePanel.getByLabel('Message agent')).toBeVisible({ timeout: 15_000 });
 
     await sidePanel.getByRole('tab', { name: 'Agents' }).click();

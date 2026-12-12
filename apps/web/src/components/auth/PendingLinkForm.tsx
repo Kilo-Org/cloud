@@ -1,16 +1,32 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
-import { signIn, signOut } from 'next-auth/react';
+import { signIn } from 'next-auth/react';
+import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import * as z from 'zod';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
 import { AuthProviderIdSchema, getProviderById } from '@/lib/auth/provider-metadata';
 import { SignInButton } from '@/components/auth/SigninButton';
 import { PasskeySignInButton } from '@/components/auth/sign-in/PasskeySignInButton';
 import { TurnstileView } from '@/components/auth/sign-in/TurnstileView';
+import {
+  SignInMethodCodeDialog,
+  SignInMethodCodeStepError,
+  type SignInMethodChallenge,
+} from '@/components/profile/SignInMethodCodeDialog';
+import {
+  SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES,
+  SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR,
+  SignInMethodChangeRefusedError,
+  isSignInMethodChangeRefusalCode,
+} from '@/lib/auth/sign-in-method-change-codes';
 
 const COMPLETE_URL = '/api/auth/pending-link/complete';
+/** A sign-in that returns to the completion route, which then confirms the pending link. */
+const SIGN_IN_TO_COMPLETE_URL = `/users/sign_in?callbackPath=${encodeURIComponent(COMPLETE_URL)}`;
+/** The page code for a session the server could not check: the link is kept for a retry. */
+const SESSION_UNAVAILABLE = 'SESSION_UNAVAILABLE';
 
 const summarySchema = z.object({
   provider: AuthProviderIdSchema,
@@ -44,6 +60,8 @@ export function pendingLinkErrorMessage(error: string): string {
   switch (error) {
     case 'SESSION_REQUIRED':
       return 'Sign in first, then come back to finish adding this method.';
+    case SESSION_UNAVAILABLE:
+      return 'Your sign-in could not be checked. Nothing changed and this request is kept. Try again.';
     case 'WRONG_ACCOUNT':
       return 'You signed in with a different account.';
     case 'LINKING-FAILED':
@@ -99,6 +117,7 @@ export function PendingLinkForm({
   initialError?: string;
   confirm?: boolean;
 }) {
+  const signOutBrowser = useBrowserSignOut();
   const [view, setView] = useState<ViewState>({ kind: 'loading' });
   const [code, setCode] = useState('');
   const [codeSent, setCodeSent] = useState(false);
@@ -112,7 +131,12 @@ export function PendingLinkForm({
   const [busy, setBusy] = useState(false);
   const [pendingProvider, setPendingProvider] = useState<AuthProviderId | null>(null);
   const [turnstileAttemptId, setTurnstileAttemptId] = useState(0);
+  // The one Turnstile attempt that may still act. Back and Retry move it on, so a widget or a
+  // verification that answers late cannot start a sign-in the person already left.
+  const activeTurnstileAttempt = useRef(0);
   const [turnstileError, setTurnstileError] = useState(false);
+  const [isCodeDialogOpen, setIsCodeDialogOpen] = useState(false);
+  const [codeChallenge, setCodeChallenge] = useState<SignInMethodChallenge | null>(null);
 
   const load = useCallback(async () => {
     setView({ kind: 'loading' });
@@ -140,6 +164,12 @@ export function PendingLinkForm({
   useEffect(() => {
     void load();
   }, [load]);
+
+  useEffect(() => {
+    return () => {
+      activeTurnstileAttempt.current += 1;
+    };
+  }, []);
 
   const sendCode = useCallback(async () => {
     setBusy(true);
@@ -223,41 +253,110 @@ export function PendingLinkForm({
     }
   }, [code]);
 
+  /** Shows a refused completion that the code dialog does not explain. */
+  const showCompleteError = useCallback((error: string) => {
+    if (error === 'EXPIRED') {
+      setView({ kind: 'expired' });
+    } else if (isTerminalError(error)) {
+      setTerminalError(error);
+    } else if (error === 'WRONG_ACCOUNT' || error === 'SESSION_REQUIRED') {
+      setBannerError(error);
+    } else {
+      setRetryableError(pendingLinkErrorMessage(error));
+    }
+  }, []);
+
+  /**
+   * Asks the server to attach the identity. Navigates on success and returns
+   * null; otherwise returns the error code.
+   */
+  const postComplete = useCallback(
+    async (proof?: { code: string; challengeId: string }): Promise<string | null> => {
+      const response = await fetch(
+        COMPLETE_URL,
+        proof
+          ? {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(proof),
+            }
+          : { method: 'POST' }
+      );
+      if (response.ok) {
+        const parsed = completeResponseSchema.safeParse(await response.json().catch(() => null));
+        if (!parsed.success) return 'LINKING-FAILED';
+        window.location.assign(parsed.data.redirectTo);
+        return null;
+      }
+      // The server could not check the session; it kept the link and its cookie for a retry.
+      if (response.status === 503) return SESSION_UNAVAILABLE;
+      const parsed = errorResponseSchema.safeParse(await response.json().catch(() => null));
+      return parsed.success ? parsed.data.error : 'UNKNOWN';
+    },
+    []
+  );
+
   const confirmComplete = useCallback(async () => {
     setBusy(true);
     setRetryableError(null);
     try {
-      const response = await fetch(COMPLETE_URL, { method: 'POST' });
-      if (response.ok) {
-        const parsed = completeResponseSchema.safeParse(await response.json());
-        if (!parsed.success) {
-          setRetryableError(pendingLinkErrorMessage('LINKING-FAILED'));
-          return;
-        }
-        window.location.assign(parsed.data.redirectTo);
-        return;
-      }
-      const parsed = errorResponseSchema.safeParse(await response.json().catch(() => null));
-      const error = parsed.success ? parsed.data.error : 'UNKNOWN';
-      if (error === 'EXPIRED') {
-        setView({ kind: 'expired' });
-      } else if (isTerminalError(error)) {
-        setTerminalError(error);
-      } else if (error === 'WRONG_ACCOUNT' || error === 'SESSION_REQUIRED') {
-        setBannerError(error);
-      } else {
-        setRetryableError(pendingLinkErrorMessage(error));
-      }
+      const error = await postComplete();
+      if (error) showCompleteError(error);
     } catch {
       setRetryableError(pendingLinkErrorMessage('LINKING-FAILED'));
     } finally {
       setBusy(false);
     }
+  }, [postComplete, showCompleteError]);
+
+  // An existing-account link is confirmed with the code emailed to the
+  // account, like a link from Connected accounts. A refusal of the code goes
+  // back to the dialog, which shows it there or hands it to `onError`. A failure
+  // that did not refuse the code (a dropped request, an unchecked session) keeps
+  // the dialog open with the code intact, so the person can confirm again.
+  const completeWithCode = useCallback(
+    async (code: string, challengeId: string) => {
+      setRetryableError(null);
+      let error: string | null;
+      try {
+        error = await postComplete({ code, challengeId });
+      } catch {
+        throw new SignInMethodCodeStepError(
+          'The change could not be confirmed. Check your connection and try again.'
+        );
+      }
+      if (!error) return;
+      if (error === SESSION_UNAVAILABLE) {
+        throw new SignInMethodCodeStepError(pendingLinkErrorMessage(error));
+      }
+      if (isSignInMethodChangeRefusalCode(error)) throw new SignInMethodChangeRefusedError(error);
+      showCompleteError(error);
+    },
+    [postComplete, showCompleteError]
+  );
+
+  const showCodeStepPageError = useCallback((pageError: string) => {
+    if (pageError === SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR) {
+      setBannerError(pageError);
+      return;
+    }
+    setRetryableError(
+      SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[pageError] ?? pendingLinkErrorMessage(pageError)
+    );
+  }, []);
+
+  /** Starts a fresh Turnstile attempt; every earlier one becomes stale. */
+  const startTurnstileAttempt = useCallback(() => {
+    activeTurnstileAttempt.current += 1;
+    setTurnstileAttemptId(activeTurnstileAttempt.current);
+    setTurnstileError(false);
   }, []);
 
   const handleTurnstileSuccess = useCallback(
-    async (token: string) => {
-      if (!pendingProvider) return;
+    async (token: string, attemptId: number) => {
+      const provider = pendingProvider;
+      const isActive = () => attemptId === activeTurnstileAttempt.current;
+      if (!provider || !isActive()) return;
       setBusy(true);
       try {
         const verifyResponse = await fetch('/api/auth/verify-turnstile', {
@@ -268,15 +367,16 @@ export function PendingLinkForm({
         const verifyResult = z
           .object({ success: z.boolean() })
           .safeParse(await verifyResponse.json().catch(() => null));
+        if (!isActive()) return;
         if (!verifyResponse.ok || !verifyResult.success || !verifyResult.data.success) {
           setTurnstileError(true);
           return;
         }
-        await signIn(pendingProvider, { callbackUrl: COMPLETE_URL });
+        await signIn(provider, { callbackUrl: COMPLETE_URL });
       } catch {
-        setTurnstileError(true);
+        if (isActive()) setTurnstileError(true);
       } finally {
-        setBusy(false);
+        if (isActive()) setBusy(false);
       }
     },
     [pendingProvider]
@@ -288,14 +388,19 @@ export function PendingLinkForm({
         turnstileError={turnstileError}
         isVerifying={busy}
         attemptId={turnstileAttemptId}
-        onSuccess={token => void handleTurnstileSuccess(token)}
-        onError={() => setTurnstileError(true)}
-        onRetry={() => {
-          setTurnstileError(false);
-          setTurnstileAttemptId(id => id + 1);
+        onSuccess={(token, attemptId) => void handleTurnstileSuccess(token, attemptId)}
+        onError={attemptId => {
+          if (attemptId === activeTurnstileAttempt.current) setTurnstileError(true);
         }}
+        onRetry={startTurnstileAttempt}
         pendingSignIn={pendingProvider}
-        onBack={() => setPendingProvider(null)}
+        onBack={() => {
+          // Leaving cancels the attempt: a verification still in flight cannot sign in.
+          activeTurnstileAttempt.current += 1;
+          setBusy(false);
+          setTurnstileError(false);
+          setPendingProvider(null);
+        }}
         backButtonText="account linking"
       />
     );
@@ -388,7 +493,7 @@ export function PendingLinkForm({
       </p>
       <button
         type="button"
-        onClick={() => void signOut({ callbackUrl: '/users/pending-link' })}
+        onClick={() => void signOutBrowser({ callbackUrl: '/users/pending-link' })}
         className="underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
       >
         Sign out and retry
@@ -399,13 +504,26 @@ export function PendingLinkForm({
     <div role="alert" className="mb-6 rounded-md bg-red-950 p-4 text-sm text-red-300">
       <p className="mb-3">{pendingLinkErrorMessage('SESSION_REQUIRED')}</p>
       <Link
-        href="/users/sign_in"
+        href={SIGN_IN_TO_COMPLETE_URL}
         className="underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
       >
         Go to sign in
       </Link>
     </div>
   );
+  const reauthBanner = bannerError === SIGN_IN_METHOD_REAUTH_REQUIRED_ERROR && (
+    <div role="alert" className="mb-6 rounded-md bg-red-950 p-4 text-sm text-red-300">
+      <p className="mb-3">{SIGN_IN_METHOD_CHANGE_ERROR_MESSAGES[bannerError]}</p>
+      <button
+        type="button"
+        onClick={() => void signOutBrowser({ callbackUrl: '/users/pending-link' })}
+        className="underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
+      >
+        Sign out and sign in again
+      </button>
+    </div>
+  );
+  const needsEmailedCode = summary.kind === 'existing_account';
 
   if (confirm) {
     return (
@@ -415,16 +533,29 @@ export function PendingLinkForm({
         </h1>
         <p className="text-muted-foreground mb-8 text-center text-sm">
           Add {providerName} ({identityLabel}) to {summary.accountEmail}?
+          {needsEmailedCode && ` We will email a code to ${summary.accountEmail} to confirm.`}
         </p>
         {wrongAccountBanner}
         {sessionRequiredBanner}
+        {reauthBanner}
         {retryableError && (
           <p role="alert" className="mb-6 rounded-md bg-red-950 p-4 text-sm text-red-300">
             {retryableError}
           </p>
         )}
         <div className="flex flex-col gap-3">
-          <SignInButton onClick={() => void confirmComplete()} disabled={busy}>
+          <SignInButton
+            onClick={() => {
+              if (!needsEmailedCode) {
+                void confirmComplete();
+                return;
+              }
+              setRetryableError(null);
+              setBannerError(null);
+              setIsCodeDialogOpen(true);
+            }}
+            disabled={busy}
+          >
             Add {providerName}
           </SignInButton>
           <Link
@@ -434,6 +565,18 @@ export function PendingLinkForm({
             Not now
           </Link>
         </div>
+        {needsEmailedCode && (
+          <SignInMethodCodeDialog
+            open={isCodeDialogOpen}
+            change="link"
+            provider={summary.provider}
+            challenge={codeChallenge}
+            onChallengeChange={setCodeChallenge}
+            onOpenChange={setIsCodeDialogOpen}
+            onError={showCodeStepPageError}
+            onVerified={completeWithCode}
+          />
+        )}
       </div>
     );
   }
@@ -521,8 +664,7 @@ export function PendingLinkForm({
               <SignInButton
                 key={method}
                 onClick={() => {
-                  setTurnstileError(false);
-                  setTurnstileAttemptId(id => id + 1);
+                  startTurnstileAttempt();
                   setPendingProvider(method);
                 }}
               >
@@ -534,7 +676,7 @@ export function PendingLinkForm({
           {hasPasskey && <PasskeySignInButton callbackUrl={COMPLETE_URL} />}
           {hasPageOnlyMethod && (
             <Link
-              href={`/users/sign_in?callbackPath=${encodeURIComponent(COMPLETE_URL)}`}
+              href={SIGN_IN_TO_COMPLETE_URL}
               className="text-muted-foreground block text-center text-sm underline pointer-coarse:inline-flex pointer-coarse:min-h-11 pointer-coarse:items-center"
             >
               Continue on the sign-in page

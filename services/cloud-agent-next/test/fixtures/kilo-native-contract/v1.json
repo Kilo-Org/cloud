@@ -98,6 +98,7 @@
     { "code": "KILO_ANSWER_RETRY_REQUIRED", "status": 409 },
     { "code": "KILO_PROMPT_PAYMENT_REQUIRED", "status": 402 },
     { "code": "KILO_BILLING_BLOCKED", "status": 409 },
+    { "code": "KILO_WORKSPACE_STOP_RETRY_REQUIRED", "status": 409 },
     { "code": "KILO_BILLING_UNAVAILABLE", "status": 503 }
   ],
   "limits": {
@@ -176,6 +177,13 @@
           }
         }
       ]
+    },
+    "workspaceStopRetry": {
+      "status": 409,
+      "body": {
+        "error": "KILO_WORKSPACE_STOP_RETRY_REQUIRED",
+        "message": "Could not stop workspace preparation. Try Stop again."
+      }
     },
     "liveRuntimeUnavailable": {
       "status": 503,

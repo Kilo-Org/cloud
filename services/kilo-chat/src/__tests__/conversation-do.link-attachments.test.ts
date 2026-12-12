@@ -100,11 +100,7 @@ describe('ConversationDO.createMessage with attachment blocks', () => {
           head: typeof instance.env.MEDIA_BUCKET.head;
         };
         const originalHead = bucket.head;
-        const originalAccessKeyGet = instance.env.R2_ACCESS_KEY_ID.get;
-        const originalSecretKeyGet = instance.env.R2_SECRET_ACCESS_KEY.get;
         bucket.head = vi.fn(async () => null);
-        instance.env.R2_ACCESS_KEY_ID.get = vi.fn(async () => 'AKIA-TEST');
-        instance.env.R2_SECRET_ACCESS_KEY.get = vi.fn(async () => 'SECRET-TEST');
         try {
           return await instance.createMessage({
             senderId: 'user-A',
@@ -120,8 +116,6 @@ describe('ConversationDO.createMessage with attachment blocks', () => {
           });
         } finally {
           bucket.head = originalHead;
-          instance.env.R2_ACCESS_KEY_ID.get = originalAccessKeyGet;
-          instance.env.R2_SECRET_ACCESS_KEY.get = originalSecretKeyGet;
         }
       });
 

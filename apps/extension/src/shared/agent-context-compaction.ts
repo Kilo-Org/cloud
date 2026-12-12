@@ -4,7 +4,7 @@ import {
   isPersistedScreenshotStub,
   isViewportScreenshotValue,
 } from './agent-conversation-persistence';
-import type { FetchLike } from './auth';
+import type { FetchLike } from './kilo-api-url';
 import { fetchKiloGatewayChatCompletionStream } from './kilo-api-client';
 import type { KiloGatewayChatMessage } from './kilo-gateway-chat-client';
 

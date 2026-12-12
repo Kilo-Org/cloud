@@ -1,13 +1,50 @@
 import { TRPCError } from '@trpc/server';
-import { submitManualFindingDismissal } from './manual-dismiss-client';
+import type * as StsTokens from '@kilocode/web-shared/lib/sts-service-tokens';
+import type * as Client from './manual-dismiss-client';
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-internal-secret',
-  SECURITY_SYNC_WORKER_URL: 'https://security-sync.test',
+  // Loopback: outside confirmed production the always-STS sender mints only for a loopback
+  // Worker (and refuses a remote origin instead of sending the shared secret).
+  SECURITY_SYNC_WORKER_URL: 'http://localhost:8795',
+}));
+
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  stsCallerToken: jest.fn(),
+  stsTokenFailure: () => ({ errorName: 'FixtureMintFailure' }),
 }));
 
 const mockFetch = jest.fn();
 global.fetch = mockFetch;
+
+let submitManualFindingDismissal: typeof Client.submitManualFindingDismissal;
+
+const deploymentEnv = ['VERCEL_ENV', 'VERCEL_TARGET_ENV'] as const;
+const savedDeploymentEnv = Object.fromEntries(deploymentEnv.map(name => [name, process.env[name]]));
+
+beforeAll(async () => {
+  // `resolveServiceSenderAuth` reads the runtime once, when the module loads; only the local
+  // development pair (no Vercel deployment) selects the loopback STS issuer.
+  for (const name of deploymentEnv) delete process.env[name];
+  ({ submitManualFindingDismissal } = await import('./manual-dismiss-client'));
+});
+
+afterAll(() => {
+  for (const name of deploymentEnv) {
+    const value = savedDeploymentEnv[name];
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
+  }
+});
+
+function mockMint() {
+  return jest.mocked(
+    jest.requireMock<typeof StsTokens>('@kilocode/web-shared/lib/sts-service-tokens').stsCallerToken
+  );
+}
+
+beforeEach(() => {
+  mockMint().mockReset().mockResolvedValue('test-sts-token');
+});
 
 describe('submitManualFindingDismissal', () => {
   beforeEach(() => {
@@ -45,12 +82,13 @@ describe('submitManualFindingDismissal', () => {
     });
 
     expect(mockFetch).toHaveBeenCalledWith(
-      'https://security-sync.test/internal/dismiss-finding',
+      'http://localhost:8795/internal/dismiss-finding',
       expect.objectContaining({
         method: 'POST',
+        redirect: 'error',
         headers: {
           'content-type': 'application/json',
-          'x-internal-api-key': 'test-internal-secret',
+          Authorization: 'Bearer test-sts-token',
         },
       })
     );
@@ -153,8 +191,8 @@ describe('submitManualFindingDismissal', () => {
     expect((captured as TRPCError).code).toBe('BAD_GATEWAY');
     expect((captured as TRPCError).message).toContain('502');
     expect((captured as TRPCError).message).not.toContain('boom');
-    expect((captured as TRPCError).message).not.toContain('security-sync.test');
-    expect((captured as TRPCError).message).not.toContain('test-internal-secret');
+    expect((captured as TRPCError).message).not.toContain('localhost:8795');
+    expect((captured as TRPCError).message).not.toContain('test-sts-token');
   });
 
   it('classifies the known disabled-routing 503 as a definitive pre-acceptance rejection (PRECONDITION_FAILED)', async () => {
@@ -183,8 +221,8 @@ describe('submitManualFindingDismissal', () => {
     expect((captured as TRPCError).message).toContain('503');
     // The known body is matched, never echoed back into the message.
     expect((captured as TRPCError).message).not.toContain('disabled');
-    expect((captured as TRPCError).message).not.toContain('security-sync.test');
-    expect((captured as TRPCError).message).not.toContain('test-internal-secret');
+    expect((captured as TRPCError).message).not.toContain('localhost:8795');
+    expect((captured as TRPCError).message).not.toContain('test-sts-token');
   });
 
   it('keeps a 503 with a non-matching body ambiguous transport (BAD_GATEWAY)', async () => {
@@ -235,8 +273,8 @@ describe('submitManualFindingDismissal', () => {
     expect(captured).toBeInstanceOf(TRPCError);
     expect((captured as TRPCError).code).toBe('PRECONDITION_FAILED');
     expect((captured as TRPCError).message).not.toContain('invalid');
-    expect((captured as TRPCError).message).not.toContain('security-sync.test');
-    expect((captured as TRPCError).message).not.toContain('test-internal-secret');
+    expect((captured as TRPCError).message).not.toContain('localhost:8795');
+    expect((captured as TRPCError).message).not.toContain('test-sts-token');
   });
 
   it('classifies a non-JSON body as ambiguous transport (BAD_GATEWAY)', async () => {
@@ -285,8 +323,8 @@ describe('submitManualFindingDismissal', () => {
     }
     expect(captured).toBeInstanceOf(TRPCError);
     expect((captured as TRPCError).code).toBe('BAD_GATEWAY');
-    expect((captured as TRPCError).message).not.toContain('security-sync.test');
-    expect((captured as TRPCError).message).not.toContain('test-internal-secret');
+    expect((captured as TRPCError).message).not.toContain('localhost:8795');
+    expect((captured as TRPCError).message).not.toContain('test-sts-token');
   });
 });
 
@@ -298,7 +336,6 @@ describe('submitManualFindingDismissal env configuration', () => {
   it('throws a stable PRECONDITION_FAILED TRPCError when SECURITY_SYNC_WORKER_URL is empty (not a raw Error)', async () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      INTERNAL_API_SECRET: 'test-internal-secret',
       SECURITY_SYNC_WORKER_URL: '',
     }));
     const mod = await import('./manual-dismiss-client');
@@ -318,15 +355,15 @@ describe('submitManualFindingDismissal env configuration', () => {
     expect((captured as { name?: string }).name).toBe('TRPCError');
     expect((captured as { code?: string }).code).toBe('PRECONDITION_FAILED');
     expect((captured as Error).message).toBe('Security service is not configured');
-    expect((captured as Error).message).not.toContain('test-internal-secret');
+    expect((captured as Error).message).not.toContain('test-sts-token');
   });
 
-  it('throws a stable PRECONDITION_FAILED TRPCError when INTERNAL_API_SECRET is empty (not a raw Error)', async () => {
+  it('throws a stable PRECONDITION_FAILED TRPCError when the STS mint fails (not a raw Error)', async () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
-      INTERNAL_API_SECRET: '',
-      SECURITY_SYNC_WORKER_URL: 'https://security-sync.test',
+      SECURITY_SYNC_WORKER_URL: 'http://localhost:8795',
     }));
+    mockMint().mockRejectedValue(new Error('mint denied'));
     const mod = await import('./manual-dismiss-client');
     let captured: unknown;
     try {
@@ -343,6 +380,7 @@ describe('submitManualFindingDismissal env configuration', () => {
     expect(captured).toBeDefined();
     expect((captured as { name?: string }).name).toBe('TRPCError');
     expect((captured as { code?: string }).code).toBe('PRECONDITION_FAILED');
-    expect((captured as Error).message).toBe('Security service is not configured');
+    expect((captured as Error).message).toBe('Security service is unavailable');
+    expect((captured as Error).message).not.toContain('mint denied');
   });
 });

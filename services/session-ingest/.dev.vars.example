@@ -1,3 +1,5 @@
 DIRECT_INGEST_PERCENT="0"
-DIRECT_INGEST_USER_IDS=""
 DIRECT_INGEST_MAX_BYTES="4194304"
+# Production wrangler.jsonc deploys the shared web-route receiver as sts-only; bare local
+# `wrangler dev` has no production STS origin and needs dual acceptance for local Web requests.
+SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT="legacy-and-sts"

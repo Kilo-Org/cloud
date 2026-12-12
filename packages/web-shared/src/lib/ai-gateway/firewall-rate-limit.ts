@@ -1,7 +1,6 @@
 import 'server-only';
 import { captureMessage } from '@sentry/nextjs';
 import { checkRateLimit } from '@vercel/firewall';
-import type { NextRequest } from 'next/server';
 
 /**
  * A missing rule disables the cap for every request an instance serves, so one
@@ -35,7 +34,7 @@ type FirewallRateLimitRule = {
  * the caller's credentials.
  */
 export async function isFirewallRateLimited(
-  request: NextRequest,
+  request: Pick<Request, 'headers' | 'url'>,
   rule: FirewallRateLimitRule
 ): Promise<boolean> {
   const host = request.headers.get('host') ?? new URL(request.url).host;

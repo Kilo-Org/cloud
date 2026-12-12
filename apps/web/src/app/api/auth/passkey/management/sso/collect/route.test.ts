@@ -57,7 +57,7 @@ function authenticate(user: User, deviceSessionId: string | undefined) {
 async function startRequest(kiloUserId: string, deviceSessionId: string): Promise<string> {
   const started = await createPasskeyManagementSsoRequest({
     userId: kiloUserId,
-    deviceSessionId,
+    binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
     operation: 'rename',
     ssoOrganizationId: ORGANIZATION_ID,
   });
@@ -71,6 +71,7 @@ describe('POST /api/auth/passkey/management/sso/collect', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: ORGANIZATION_ID,
+      workosOrganizationId: null,
     });
   });
 
@@ -111,7 +112,7 @@ describe('POST /api/auth/passkey/management/sso/collect', () => {
       validatePasskeyManagementAuthorization({
         token: body.authorization,
         userId: user.id,
-        deviceSessionId,
+        binding: { kind: 'device-session', deviceSessionId: deviceSessionId },
         operation: 'rename',
       })
     ).resolves.toBe(true);
@@ -143,7 +144,12 @@ describe('POST /api/auth/passkey/management/sso/collect', () => {
     ['no longer requires SSO', { status: 'not_required', domain: 'example.com' } as const],
     [
       'requires another organization',
-      { status: 'required', domain: 'example.com', sourceOrganizationId: 'org_other' } as const,
+      {
+        status: 'required',
+        domain: 'example.com',
+        sourceOrganizationId: 'org_other',
+        workosOrganizationId: null,
+      } as const,
     ],
   ])('refuses collection once the domain %s', async (_label, authority) => {
     const user = await insertTestUser();

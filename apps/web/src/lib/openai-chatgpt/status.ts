@@ -21,6 +21,12 @@ export const OpenAiChatGptStatusSchema = z.object({
   subject: z.string().optional(),
   connectedAt: z.string().optional(),
   /**
+   * Whether requests use a `connected` connection. A person can turn it off
+   * without disconnecting it; routing then skips it until it is turned back on.
+   * Set only for the `connected` state.
+   */
+  enabled: z.boolean().optional(),
+  /**
    * The current ChatGPT plan usage limit. Absent means no limit is known or the
    * recorded one has expired, so a client renders the usage-limit message only
    * when this is present.

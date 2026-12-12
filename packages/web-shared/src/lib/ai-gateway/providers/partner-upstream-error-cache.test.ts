@@ -1,6 +1,7 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 import { after } from 'next/server';
-import { redisClient } from '@kilocode/web-shared/lib/redis';
+import { getDeferredRedisClient, getReplicaReadRedisClient } from '@kilocode/web-shared/lib/redis';
+import type { RedisClient } from '@kilocode/web-shared/lib/redis';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   getPartnerSession,
@@ -10,15 +11,28 @@ import {
 } from './partner-upstream-error-cache';
 
 jest.mock('next/server', () => ({ after: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/redis', () => ({
-  redisClient: { exists: jest.fn(), set: jest.fn() },
-}));
+jest.mock('@kilocode/web-shared/lib/redis', () => {
+  const redisClient = { exists: jest.fn(), set: jest.fn() };
+  return {
+    redisClient,
+    getRedisClient: jest.fn(async () => {
+      throw new Error('session caches use the replica read and deferred clients');
+    }),
+    getReplicaReadRedisClient: jest.fn(async () => redisClient),
+    getDeferredRedisClient: jest.fn(async () => redisClient),
+  };
+});
 
+const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
+  '@kilocode/web-shared/lib/redis'
+);
 const mockedAfter = jest.mocked(after);
+const mockedGetReplicaReadRedisClient = jest.mocked(getReplicaReadRedisClient);
+const mockedGetDeferredRedisClient = jest.mocked(getDeferredRedisClient);
 const mockedExists = jest.mocked(redisClient.exists);
 const mockedSet = jest.mocked(redisClient.set);
 
-const session = { userId: 'user-1', partnerId: 'acme/model', promptCacheKey: 'session-1' };
+const session = { userId: 'user-1', partnerId: 'acme/model', sessionId: 'session-1' };
 
 async function runAfterTasks() {
   for (const [task] of mockedAfter.mock.calls) {
@@ -53,7 +67,7 @@ describe('getPartnerSession', () => {
     };
     expect(getPartnerSession(request, 'task-1', 'user-1', 'acme/model')).toEqual({
       ...session,
-      promptCacheKey: 'task-1',
+      sessionId: 'task-1',
     });
     expect(
       getPartnerSession(
@@ -62,7 +76,17 @@ describe('getPartnerSession', () => {
         'user-1',
         'acme/model'
       )
-    ).toEqual({ ...session, promptCacheKey: 'task-1' });
+    ).toEqual({ ...session, sessionId: 'task-1' });
+  });
+
+  it.each<[string, GatewayRequest]>([
+    ['messages', { kind: 'messages', body: { model: 'm', messages: [], max_tokens: 1 } }],
+    ['generateContent', { kind: 'generate_content', body: { model: 'm', contents: [] } }],
+  ])('identifies a %s session by the task id', (_name, request) => {
+    expect(getPartnerSession(request, 'task-1', 'user-1', 'acme/model')).toEqual({
+      ...session,
+      sessionId: 'task-1',
+    });
   });
 
   it.each([
@@ -71,7 +95,10 @@ describe('getPartnerSession', () => {
       'an empty prompt cache key',
       { kind: 'chat_completions', body: { model: 'm', messages: [], prompt_cache_key: '' } },
     ],
-    ['a messages request', { kind: 'messages', body: { model: 'm', messages: [], max_tokens: 1 } }],
+    [
+      'a messages request without a task id',
+      { kind: 'messages', body: { model: 'm', messages: [], max_tokens: 1 } },
+    ],
   ] as const)('returns null for %s', (_name, request) => {
     expect(getPartnerSession(request as never, null, 'user-1', 'acme/model')).toBeNull();
   });
@@ -91,6 +118,7 @@ describe('partner upstream error cache', () => {
       { ex: PARTNER_UPSTREAM_ERROR_TTL_SECONDS }
     );
     expect(PARTNER_UPSTREAM_ERROR_TTL_SECONDS).toBe(300);
+    expect(mockedGetDeferredRedisClient).toHaveBeenCalledTimes(1);
   });
 
   it('keys each caller, partner and prompt cache key separately', async () => {
@@ -98,7 +126,7 @@ describe('partner upstream error cache', () => {
     rememberPartnerUpstreamError(session);
     rememberPartnerUpstreamError({ ...session, userId: 'user-2' });
     rememberPartnerUpstreamError({ ...session, partnerId: 'acme/other' });
-    rememberPartnerUpstreamError({ ...session, promptCacheKey: 'session-2' });
+    rememberPartnerUpstreamError({ ...session, sessionId: 'session-2' });
     await runAfterTasks();
 
     expect(new Set(mockedSet.mock.calls.map(([key]) => key)).size).toBe(4);
@@ -144,5 +172,90 @@ describe('partner upstream error cache', () => {
     await expect(hasRecentPartnerUpstreamError(session)).resolves.toBe(false);
     rememberPartnerUpstreamError(session);
     await expect(runAfterTasks()).resolves.toBeUndefined();
+  });
+
+  describe('read deadline', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+    });
+
+    afterEach(() => {
+      jest.useRealTimers();
+    });
+
+    it.each(['resolves', 'rejects'] as const)(
+      'misses at 200 ms when credential acquisition %s late without starting Redis',
+      async outcome => {
+        const acquisition = Promise.withResolvers<RedisClient>();
+        mockedGetReplicaReadRedisClient.mockReturnValueOnce(acquisition.promise);
+        const settled = jest.fn();
+        const read = hasRecentPartnerUpstreamError(session).then(settled);
+
+        await jest.advanceTimersByTimeAsync(199);
+        expect(settled).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledWith(false);
+
+        if (outcome === 'resolves') acquisition.resolve(redisClient);
+        else acquisition.reject(new Error('late credential failure'));
+        await jest.advanceTimersByTimeAsync(0);
+        await read;
+        expect(mockedExists).not.toHaveBeenCalled();
+        expect(mockedAfter).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['resolves', 'rejects'] as const)(
+      'spends only the remaining budget on EXISTS and ignores a command that %s late',
+      async outcome => {
+        const acquisition = Promise.withResolvers<RedisClient>();
+        const command = Promise.withResolvers<number>();
+        mockedGetReplicaReadRedisClient.mockReturnValueOnce(acquisition.promise);
+        mockedExists.mockReturnValueOnce(command.promise);
+        const settled = jest.fn();
+        const read = hasRecentPartnerUpstreamError(session).then(settled);
+
+        await jest.advanceTimersByTimeAsync(150);
+        acquisition.resolve(redisClient);
+        await jest.advanceTimersByTimeAsync(49);
+        expect(mockedExists).toHaveBeenCalledTimes(1);
+        expect(settled).not.toHaveBeenCalled();
+        await jest.advanceTimersByTimeAsync(1);
+        expect(settled).toHaveBeenCalledWith(false);
+
+        if (outcome === 'resolves') command.resolve(1);
+        else command.reject(new Error('late Redis failure'));
+        await jest.advanceTimersByTimeAsync(0);
+        await read;
+        expect(mockedAfter).not.toHaveBeenCalled();
+      }
+    );
+
+    it.each(['credentials', 'EXISTS'] as const)(
+      'treats late %s as a miss even before the timer callback runs',
+      async boundary => {
+        const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
+        try {
+          if (boundary === 'credentials') {
+            mockedGetReplicaReadRedisClient.mockImplementationOnce(async () => {
+              clock.mockReturnValue(200);
+              return redisClient;
+            });
+          } else {
+            mockedExists.mockImplementationOnce(async () => {
+              clock.mockReturnValue(200);
+              return 1;
+            });
+          }
+
+          await expect(hasRecentPartnerUpstreamError(session)).resolves.toBe(false);
+          expect(mockedExists).toHaveBeenCalledTimes(boundary === 'credentials' ? 0 : 1);
+          expect(mockedAfter).not.toHaveBeenCalled();
+          expect(jest.getTimerCount()).toBe(0);
+        } finally {
+          clock.mockRestore();
+        }
+      }
+    );
   });
 });

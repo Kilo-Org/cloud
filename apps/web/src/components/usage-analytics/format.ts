@@ -57,3 +57,18 @@ export function humanize(value: string): string {
     .map(w => w.charAt(0).toUpperCase() + w.slice(1).toLowerCase())
     .join(' ');
 }
+
+const utcDateTimeFormat = new Intl.DateTimeFormat(undefined, {
+  timeZone: 'UTC',
+  month: 'short',
+  day: 'numeric',
+  year: 'numeric',
+  hour: '2-digit',
+  minute: '2-digit',
+  hourCycle: 'h23',
+});
+
+/** A UTC date and time such as "Nov 1, 2026, 00:00"; callers append "UTC". */
+export function formatUtcDateTime(iso: string): string {
+  return utcDateTimeFormat.format(new Date(iso));
+}

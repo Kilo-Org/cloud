@@ -1,52 +1,86 @@
-import { describe, expect, jest, test } from '@jest/globals';
+import { afterEach, describe, expect, jest, test } from '@jest/globals';
 
-/**
- * Decrypts every encrypted self-service entry except one chosen ciphertext,
- * which throws. Failing exactly one value is what lets the test distinguish
- * "skip only the undecryptable entry" from "drop every encrypted entry on the
- * first failure"; a mock that throws for every ciphertext leaves
- * `selfServicePromos` empty and cannot tell the two apart.
- */
-const decryptCalls: string[] = [];
-let failingCiphertext: string | undefined;
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
+import type * as EncryptionModule from '@kilocode/web-shared/lib/encryption';
+import type { PromoCreditCategoryConfig } from './PromoCreditCategoryConfig';
 
-const mockDecryptPromoCode = jest.fn((encrypted: string): string => {
-  decryptCalls.push(encrypted);
-  failingCiphertext ??= encrypted;
-  if (encrypted === failingCiphertext) {
-    throw new Error('Unsupported state or unable to authenticate data');
-  }
-  return `decrypted:${encrypted}`;
-});
+const ACTIVE_KEY_NAME = 'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2';
+const INITIAL_KEY = 'fixture-key-a';
+const ROTATED_KEY = 'fixture-key-b';
+const originalRead = globalThis.__kilocodeServerSecretRead;
 
-jest.mock('@kilocode/web-shared/lib/promoCreditEncryption', () => ({
-  decryptPromoCode: (encrypted: string) => mockDecryptPromoCode(encrypted),
+function installPromoKeyRead() {
+  const read = jest.fn(async (_name: string, _envValue: string): Promise<string> => INITIAL_KEY);
+  installServerSecretRead(
+    Object.assign(read, { fromSts: (name: string) => name === ACTIVE_KEY_NAME })
+  );
+  return read;
+}
+
+const mockDecryptPromoCode = jest.fn((encrypted: string, key: string) => `${key}:${encrypted}`);
+jest.mock('@kilocode/web-shared/lib/encryption', () => ({
+  ...jest.requireActual<typeof EncryptionModule>('@kilocode/web-shared/lib/encryption'),
+  decryptWithSymmetricKey: (encrypted: string, key: string) => mockDecryptPromoCode(encrypted, key),
 }));
 
 const FAILURE_LOG =
   'Failed to decrypt a self-service promo credit category; skipping it. Check CREDIT_CATEGORIES_ENCRYPTION_KEY_V2 / CREDIT_CATEGORIES_ENCRYPTION_KEY.';
 
-/**
- * Decrypting the whole self-service promo catalogue runs at module scope, so a
- * single undecryptable value used to throw while the module was being imported.
- * Because sign-in imports this module transitively, that made every native auth
- * route return 500. An undecryptable entry must instead be skipped and reported,
- * while the entries that did decrypt stay in the catalogue.
- */
+afterEach(() => {
+  globalThis.__kilocodeServerSecretRead = originalRead;
+  mockDecryptPromoCode.mockClear();
+});
+
+// Isolate catalogue imports to test import-time reads and start with an empty cache in each case.
 describe('promoCreditCategories decryption failures', () => {
-  test('keeps the entries that did decrypt and skips only the undecryptable one', () => {
+  test('defers the key on import and requires it for strict but not display lookups', async () => {
+    const read = installPromoKeyRead();
+    await jest.isolateModulesAsync(async () => {
+      const { createPromoCreditCategoryDisplayLookup, getPromoCreditCategory } =
+        await import('./promoCreditCategories');
+      expect(read).not.toHaveBeenCalled();
+      await expect(createPromoCreditCategoryDisplayLookup()('custom')).resolves.toMatchObject({
+        credit_category: 'custom',
+      });
+      expect(read).not.toHaveBeenCalled();
+      read.mockRejectedValueOnce(new Error('denied'));
+      await expect(getPromoCreditCategory('custom')).rejects.toThrow(
+        /^Promo credit category encryption key is unavailable$/
+      );
+      expect(read.mock.calls).toEqual([[ACTIVE_KEY_NAME, '']]);
+      expect(mockDecryptPromoCode).not.toHaveBeenCalled();
+    });
+  });
+
+  test('does not treat a secret read failure as a bad ciphertext', async () => {
+    const read = installPromoKeyRead();
+    read.mockRejectedValueOnce(new Error('provider diagnostics must not escape'));
+    await jest.isolateModulesAsync(async () => {
+      const { getPromoCreditCategories } = await import('./promoCreditCategories');
+      await expect(getPromoCreditCategories()).rejects.toThrow(
+        /^Promo credit category encryption key is unavailable$/
+      );
+      expect(mockDecryptPromoCode).not.toHaveBeenCalled();
+    });
+  });
+
+  test('keeps the entries that did decrypt and skips only the undecryptable one', async () => {
+    installPromoKeyRead();
+    mockDecryptPromoCode.mockImplementationOnce(() => {
+      throw new Error('Unsupported state or unable to authenticate data');
+    });
     const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      decryptCalls.length = 0;
-      failingCiphertext = undefined;
-      let categories: readonly { credit_category: string }[] = [];
-      jest.isolateModules(() => {
-        // eslint-disable-next-line @typescript-eslint/no-require-imports, @typescript-eslint/no-var-requires
-        categories = require('./promoCreditCategories').promoCreditCategories;
+      let categories: readonly PromoCreditCategoryConfig[] = [];
+      await jest.isolateModulesAsync(async () => {
+        const { getPromoCreditCategories } = await import('./promoCreditCategories');
+        categories = await getPromoCreditCategories();
       });
 
       // More than one entry exists, so the positive assertions below can only
       // pass if the non-failing entries were actually decrypted and kept.
+      const decryptCalls = mockDecryptPromoCode.mock.calls.map(([ciphertext]) => ciphertext);
+      const [failingCiphertext] = decryptCalls;
       expect(decryptCalls.length).toBeGreaterThan(1);
       expect(failingCiphertext).toBeDefined();
 
@@ -55,24 +89,68 @@ describe('promoCreditCategories decryption failures', () => {
         call => typeof call[0] === 'string' && call[0].includes(FAILURE_LOG)
       );
       expect(failureLogs).toHaveLength(1);
-      expect(failureLogs[0]?.[1]).toBeInstanceOf(Error);
+      expect(failureLogs[0]).toEqual([FAILURE_LOG]);
 
       const creditCategories = categories.map(category => category.credit_category);
       // The offending ciphertext is the only one missing; every other encrypted
       // entry survives as its decrypted category.
       const decryptedCategories = creditCategories.filter(category =>
-        category.startsWith('decrypted:')
+        category.startsWith(`${INITIAL_KEY}:`)
       );
       expect(decryptedCategories).toHaveLength(decryptCalls.length - 1);
       for (const ciphertext of decryptCalls) {
         if (ciphertext === failingCiphertext) {
-          expect(creditCategories).not.toContain(`decrypted:${ciphertext}`);
+          expect(creditCategories).not.toContain(`${INITIAL_KEY}:${ciphertext}`);
         } else {
-          expect(creditCategories).toContain(`decrypted:${ciphertext}`);
+          expect(creditCategories).toContain(`${INITIAL_KEY}:${ciphertext}`);
         }
       }
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  test('uses cached codes only for the current available key', async () => {
+    const read = installPromoKeyRead();
+    await jest.isolateModulesAsync(async () => {
+      const {
+        createPromoCreditCategoryDisplayLookup,
+        getPromoCreditCategories,
+        getPromoCreditCategory,
+      } = await import('./promoCreditCategories');
+      const initial = await getPromoCreditCategories();
+      const initialCode = initial.find(category =>
+        category.credit_category.startsWith(`${INITIAL_KEY}:`)
+      );
+      if (!initialCode) throw new Error('Expected a decrypted promo fixture');
+      const firstBatchSize = mockDecryptPromoCode.mock.calls.length;
+      expect(firstBatchSize).toBeGreaterThan(1);
+
+      await expect(getPromoCreditCategory(initialCode.credit_category)).resolves.toBe(initialCode);
+      await expect(getPromoCreditCategories()).resolves.toEqual(initial);
+      expect(mockDecryptPromoCode).toHaveBeenCalledTimes(firstBatchSize);
+      expect(read.mock.calls).toEqual(Array.from({ length: 3 }, () => [ACTIVE_KEY_NAME, '']));
+
+      read.mockRejectedValueOnce(new Error('denied'));
+      await expect(getPromoCreditCategory(initialCode.credit_category)).rejects.toThrow(
+        /^Promo credit category encryption key is unavailable$/
+      );
+      read.mockRejectedValueOnce(new Error('denied'));
+      const lookupForDisplay = createPromoCreditCategoryDisplayLookup();
+      await expect(lookupForDisplay(initialCode.credit_category)).resolves.toBeUndefined();
+      expect(mockDecryptPromoCode).toHaveBeenCalledTimes(firstBatchSize);
+
+      read.mockResolvedValue(ROTATED_KEY);
+      await expect(getPromoCreditCategory(initialCode.credit_category)).resolves.toBeUndefined();
+      const rotatedCode = initialCode.credit_category.replace(INITIAL_KEY, ROTATED_KEY);
+      await expect(getPromoCreditCategory(rotatedCode)).resolves.toMatchObject({
+        credit_category: rotatedCode,
+      });
+      expect(mockDecryptPromoCode).toHaveBeenCalledTimes(2 * firstBatchSize);
+
+      read.mockResolvedValue(INITIAL_KEY);
+      await expect(getPromoCreditCategories()).resolves.toEqual(initial);
+      expect(mockDecryptPromoCode).toHaveBeenCalledTimes(3 * firstBatchSize);
+    });
   });
 });

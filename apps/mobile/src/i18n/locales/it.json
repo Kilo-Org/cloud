@@ -227,15 +227,8 @@
   },
   "login": {
     "welcome": "Benvenuto",
-    "retrySignIn": "Riprova ad accedere",
     "logo": "Logo di Kilo",
-    "continuingSignIn": "L'accesso è in fase di completamento.",
-    "signInCode": "Il tuo codice di accesso:",
-    "signInCodeAccessibility": "Codice di accesso: {{code}}",
     "openSignInPageInBrowser": "Apri la pagina di accesso nel browser",
-    "copySignInLink": "Copia il link di accesso",
-    "cancelSignIn": "Annulla l'accesso",
-    "startingSignIn": "Avvio dell'accesso…",
     "organizationUsesSso": "La tua organizzazione usa l'accesso unico (SSO).",
     "continueWithSso": "Continua con SSO",
     "useDifferentEmail": "Usa un altro indirizzo email",
@@ -265,7 +258,6 @@
     "accessDenied": "Accesso negato.",
     "codeSent": "Codice inviato",
     "signInCodeField": "Codice di accesso",
-    "accountCreated": "Account creato. Benvenuto su Kilo.",
     "pleaseEnterEmail": "Inserisci il tuo indirizzo email.",
     "or": "o"
   },
@@ -461,9 +453,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Accedi con ChatGPT)",
         "xiaomi": "Xiaomi (a consumo)",
-        "zai": "Z.ai (a consumo)",
-        "bedrockByok": "Amazon Bedrock (diretto)",
-        "vertexByok": "Google Vertex AI (diretto)"
+        "zai": "Z.ai (a consumo)"
       },
       "modelMappings": "Mappature dei modelli",
       "modelMappingsDescription": "Indirizza un modello del gateway verso un nome di deployment personalizzato.",
@@ -1396,7 +1386,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Installa l'app GitHub di Kilo per sincronizzare automaticamente gli avvisi di Dependabot e gestire le segnalazioni di sicurezza nei tuoi repository.",
-      "connectOwnerOnly": "Chiedi a un proprietario o amministratore dell'organizzazione di connettere {{platform}}.",
       "connectTitle": "Connetti GitHub per iniziare",
       "couldNotLoad": "Impossibile caricare l'Agente di sicurezza.",
       "installApp": "Installa l'app GitHub",
@@ -3762,7 +3751,8 @@
       "alreadyMember": "Questa persona è già un membro di questa organizzazione.",
       "seatsFull": "Tutti i posti sono in uso ({{used}}/{{total}}). Chiedi a un proprietario dell'organizzazione di aggiungere posti prima di invitare altri membri.",
       "seatsFullCanInviteBilling": "Tutti i posti sono in uso ({{used}}/{{total}}). Puoi comunque invitare responsabili della fatturazione, che non occupano un posto.",
-      "noSeatsAvailable": "Tutti i posti sono in uso. Chiedi a un proprietario dell'organizzazione di aggiungere posti prima di invitare altri membri."
+      "noSeatsAvailable": "Tutti i posti sono in uso. Chiedi a un proprietario dell'organizzazione di aggiungere posti prima di invitare altri membri.",
+      "oneTimeLinkNote": "Condividi o copia questo link di invito prima di chiudere."
     },
     "invoices": {
       "downloadA11y": "Scarica la fattura {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3955,6 +3945,7 @@
   },
   "authErrors": {
     "differentOauth": "Esiste già un account con questa email e un metodo di accesso diverso. Prova un altro metodo oppure usa \"$t(login.moreSignInOptions)\".",
+    "emailUnverified": "Per completare il trasferimento dell’account, conferma il suo indirizzo email accedendo via email o dal browser.",
     "ssoError": "La tua organizzazione richiede l'accesso tramite SSO. Usa «$t(login.moreSignInOptions)».",
     "blocked": "Questo account è stato bloccato. Contatta l'assistenza.",
     "signupRateLimited": "Troppi tentativi. Riprova più tardi.",
@@ -3972,13 +3963,11 @@
     "admissionRequired": "Impossibile verificare il tuo dispositivo. Usa \"$t(login.moreSignInOptions)\" per accedere da un altro dispositivo o tramite il web.",
     "default": "Si è verificato un errore. Riprova.",
     "retryableAdmission": "Impossibile verificare questo dispositivo. Riprova.",
-    "startSignInFailed": "Impossibile avviare l'accesso. Riprova.",
     "couldNotOpenBrowser": "Impossibile aprire il browser. Riprova.",
     "signInTimedOut": "Il tempo disponibile per accedere è scaduto. Riprova.",
-    "networkError": "Errore di rete. Riprova.",
-    "accessDeniedByUser": "L'utente ha negato l'accesso.",
-    "codeExpired": "Il codice è scaduto.",
-    "tooManySignInAttempts": "Troppi tentativi di accesso. Attendi e riprova."
+    "tooManySignInAttempts": "Troppi tentativi di accesso. Attendi e riprova.",
+    "emailLinkSent": "Ti abbiamo inviato un link di accesso via email. Aprilo per accedere, oppure usa \"$t(login.moreSignInOptions)\".",
+    "emailCodesStopped": "I codici di accesso sono temporaneamente non disponibili per questa email. Usa il link di accesso nella tua casella di posta oppure \"$t(login.moreSignInOptions)\"."
   },
   "models": {
     "auto": {
@@ -5079,9 +5068,9 @@
     "topModels": "Modelli più usati",
     "topFeatures": "Funzionalità più usate",
     "emptyTitle": "Nessun utilizzo in questo periodo",
-    "unavailableTitle": "Utilizzo non disponibile",
-    "unavailableDescription": "L'utilizzo non è configurato per questo spazio di lavoro. Contatta l'assistenza se ti aspetti di vedere l'utilizzo qui.",
     "orgSelfNotice": "Stai visualizzando il tuo utilizzo in questa organizzazione.",
+    "historyPartialNotice": "L'utilizzo precedente al {{date}} non è ancora disponibile, quindi questi totali potrebbero essere incompleti.",
+    "historyNotBuiltNotice": "La cronologia di utilizzo non è ancora disponibile.",
     "viewDetails": "Visualizza dettagli utilizzo",
     "orgSelfEntryTitle": "Il tuo utilizzo"
   },
@@ -5267,90 +5256,23 @@
     "statusFailed": "Impossibile salvare.",
     "inputTitle": "Protezioni per gli input",
     "inputDescription": "Analizza ogni input con Enkrypt AI, inclusi i risultati degli strumenti. Quando Enkrypt non è disponibile, le richieste vengono inviate senza analisi anziché rifiutate.",
-    "outputTitle": "Protezioni per le risposte",
-    "outputDescription": "Analizza le risposte con Enkrypt AI prima che i membri le ricevano. Disattivate a meno che tu non le attivi.",
-    "outputUnavailable": "Kilo non ha attivato l'analisi delle risposte per questa organizzazione, quindi le risposte non vengono controllate e qui non c'è nulla da impostare. Contatta {{supportEmail}} per richiederla.",
     "detectorsHint": "L'opzione Blocca rifiuta una richiesta segnalata. L'opzione Solo registrazione la registra senza ritardare la richiesta.",
-    "detectorsHintOutput": "L'opzione Blocca fa fallire una risposta segnalata. L'opzione Solo registrazione la registra senza ritardare la risposta.",
+    "blockingDelayNotice": "Enkrypt ha limiti di velocità e capacità, quindi le analisi con blocco possono ritardare le richieste di grandi dimensioni o inviate nei momenti di maggior traffico.",
     "choiceLog": "Solo registrazione",
     "applyTo": "Applica a",
     "applyToAllMembers": "Tutti i membri",
-    "applyKiloDefault": "Applica il predefinito Kilo",
-    "applyKiloDefaultEnglishNote": "Il testo del criterio predefinito di Kilo è in inglese, perché Kilo Gateway lo applica esattamente così com'è scritto.",
-    "applyKiloDefaultReplaceMessage": "Il criterio predefinito di Kilo è scritto in inglese e sostituisce quello che hai impostato in Violazione dei criteri. Il testo inserito nel campo del testo dei criteri non può essere recuperato.",
     "invalidSavedTitle": "Impossibile leggere le impostazioni salvate dei rilevatori di input",
-    "invalidSavedBody": "Le richieste vengono bloccate finché i rilevatori di input non vengono salvati di nuovo. I rilevatori seguenti partono dal predefinito Kilo.",
-    "invalidSavedOutputTitle": "Impossibile leggere le impostazioni salvate dei rilevatori delle risposte",
-    "invalidSavedOutputBody": "Le risposte vengono trattenute finché i rilevatori delle risposte non vengono salvati di nuovo. Scegli i rilevatori delle risposte qui sotto.",
-    "blockingOutputNote": "Un rilevatore bloccante delle risposte trattiene una risposta finché Enkrypt non l'ha controllata tutta. Usa Solo registrazione per evitare il ritardo.",
+    "invalidSavedBody": "Le richieste vengono bloccate finché i rilevatori di input non vengono salvati di nuovo.",
     "inputDetectorRequired": "Attiva almeno un rilevatore di input.",
-    "outputDetectorRequired": "Attiva almeno un rilevatore delle risposte.",
-    "rulesTooMany": "Aggiungi fino a {{max}} regole.",
-    "ruleIdRequired": "Inserisci un identificativo della regola.",
-    "ruleIdInvalid": "Un identificativo della regola può usare solo lettere, numeri, punti, trattini e trattini bassi.",
-    "ruleTextRequired": "Descrivi ciò che la regola vieta o richiede.",
-    "keywordTooLong": "Ogni parola chiave può contenere fino a {{max}} caratteri.",
-    "topicTooLong": "Ogni argomento può contenere fino a {{max}} caratteri.",
-    "keywordsTooMany": "Aggiungi fino a {{max}} parole chiave.",
-    "topicsTooMany": "Aggiungi fino a {{max}} argomenti.",
     "piiEntityRequired": "Seleziona almeno un tipo di dati da rilevare.",
-    "keywordRequired": "Aggiungi almeno una parola chiave.",
-    "topicRequired": "Aggiungi almeno un argomento.",
-    "policyTextRequired": "Inserisci il testo dei criteri.",
-    "ruleRequired": "Aggiungi almeno una regola.",
-    "ruleIdDuplicate": "Ogni regola deve avere il proprio ID regola.",
     "piiEntities": "Dati da rilevare",
-    "keywordsLabel": "Parole chiave",
-    "keywordsHint": "Una parola chiave per riga.",
-    "topicsHint": "Un argomento per riga.",
-    "policyFormat": "Formato dei criteri",
-    "policyFormatRules": "Regole strutturate",
-    "policyFormatRulesDescription": "Una regola per requisito, con una categoria e una gravità. Consigliato.",
-    "policyFormatText": "Testo dei criteri",
-    "policyFormatTextDescription": "Incolla criteri esistenti come testo semplice.",
-    "rulesEmpty": "Nessuna regola per ora. Ogni regola descrive un elemento che gli input non devono contenere o richiedere.",
-    "addRule": "Aggiungi regola",
-    "ruleNumber": "Regola {{number}}",
-    "ruleRemove": "Rimuovi regola {{number}}",
-    "ruleIdLabel": "Identificativo regola",
-    "ruleNameLabel": "Nome (facoltativo)",
-    "ruleTextLabel": "Regola",
-    "ruleRiskCategory": "Categoria di rischio",
-    "ruleApplicability": "Ambito",
-    "ruleFrameworks": "Quadri normativi",
     "detector": {
       "promptInjection": {
         "label": "Iniezione di prompt",
         "description": "Rileva tentativi di ignorare le istruzioni o aggirare le protezioni del modello."
       },
-      "policyViolation": {
-        "label": "Violazione dei criteri",
-        "description": "Segnala gli input che violano i criteri della tua organizzazione, espressi come testo o regole.",
-        "descriptionOutput": "Segnala le risposte che violano i criteri della tua organizzazione, espressi come testo o regole."
-      },
       "pii": {
-        "label": "PII e segreti",
-        "description": "Rileva dati personali, credenziali, indirizzi IP e URL."
-      },
-      "keywords": {
-        "label": "Parole chiave vietate",
-        "descriptionOutput": "Rileva le risposte che contengono una qualsiasi delle parole chiave che elenchi."
-      },
-      "topics": {
-        "label": "Argomenti",
-        "descriptionOutput": "Segnala le risposte su qualsiasi argomento che elenchi."
-      },
-      "toxicity": {
-        "label": "Tossicità",
-        "description": "Rileva linguaggio tossico, offensivo, minaccioso o di odio."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Rileva contenuti sessuali o comunque non adatti al lavoro."
-      },
-      "bias": {
-        "label": "Pregiudizio",
-        "description": "Rileva linguaggio prevenuto o discriminatorio."
+        "label": "PII e segreti"
       }
     },
     "pii": {
@@ -5361,39 +5283,7 @@
       "secrets": {
         "label": "Segreti",
         "description": "Chiavi API, token, password."
-      },
-      "ipAddress": {
-        "label": "Indirizzi IP",
-        "description": "Indirizzi IPv4 e IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Indirizzi web."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Sicurezza e frode",
-      "safetyHarm": "Incolumità e danni",
-      "privacyDataProtection": "Riservatezza e protezione dei dati",
-      "brandReputationTrust": "Marchio e reputazione",
-      "biasFairnessEthical": "Pregiudizio ed equità",
-      "legalIpLiability": "Responsabilità legale e di proprietà intellettuale",
-      "productMisuse": "Uso improprio del prodotto",
-      "performanceQuality": "Prestazioni e qualità"
-    },
-    "applicability": {
-      "user": "Input dell'utente",
-      "userAssistant": "Input dell'utente e risposte"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Regolamento sull'IA dell'UE",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

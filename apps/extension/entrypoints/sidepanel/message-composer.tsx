@@ -19,6 +19,7 @@ export const MessageComposer = ({
   activeConversationId,
   blockedReason,
   canSend,
+  isHydrated,
   isRunning,
   mode,
   onStop,
@@ -27,6 +28,7 @@ export const MessageComposer = ({
   activeConversationId: string;
   blockedReason?: string | undefined;
   canSend: boolean;
+  isHydrated: boolean;
   isRunning: boolean;
   mode: AgentMode;
   onStop: () => void;
@@ -82,6 +84,7 @@ export const MessageComposer = ({
       </label>
       <textarea
         className="type-body min-h-20 w-full resize-none rounded-md border border-border-strong bg-input-bg px-3 py-2 text-foreground outline-none transition placeholder:text-foreground-subtle focus-visible:ring-2 focus-visible:ring-brand-primary-ring focus-visible:ring-offset-2 focus-visible:ring-offset-surface-background"
+        disabled={!isHydrated && !isRunning}
         id="agent-message"
         onChange={(event: ChangeEvent<HTMLTextAreaElement>) => {
           setDraft(event.currentTarget.value);

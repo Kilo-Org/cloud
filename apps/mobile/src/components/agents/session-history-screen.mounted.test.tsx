@@ -379,7 +379,9 @@ vi.mock('@/lib/trpc', () => ({
     },
   }),
 }));
-vi.mock('@/lib/auth/auth-context', () => ({ useAuth: () => ({ token: 'account' }) }));
+vi.mock('@/lib/auth/auth-context', () => ({
+  useAuth: () => ({ hasSession: true, token: 'account' }),
+}));
 // The shared scope control reaches the skeleton (expo-linear-gradient) and the
 // theme colors (expo-router themes); neither is the subject of this suite.
 vi.mock('@/components/ui/skeleton', () => ({ Skeleton: 'Skeleton' }));

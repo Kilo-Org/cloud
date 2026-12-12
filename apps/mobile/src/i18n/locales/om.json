@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Baga nagaan dhufte",
-    "retrySignIn": "Irra deebi'ii seeni",
     "logo": "Mallattoo Kilo",
-    "continuingSignIn": "Adeemsi seensaa kee itti fufaa jira.",
-    "signInCode": "Koodii seensaa kee:",
-    "signInCodeAccessibility": "Koodii seensaa: {{code}}",
     "openSignInPageInBrowser": "Fuula seensaa biraawzarii keessatti bani",
-    "copySignInLink": "Geessituu seensaa garagalchi",
-    "cancelSignIn": "Seensa haqi",
-    "startingSignIn": "Seensa jalqabaa jira…",
     "organizationUsesSso": "Dhaabbanni kee seensa yeroo tokkoo fayyadama.",
     "continueWithSso": "SSO fayyadamuun itti fufi",
     "useDifferentEmail": "Imeelii biraa fayyadami",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "Yeroon koodii seensaa kee darbeera. Irra deebi'ii yaali.",
     "accessDenied": "Hayyamni seensaa dhorkameera.",
     "codeSent": "Koodiin ergame",
-    "accountCreated": "Herregni uumameera. Baga gara Kilo dhufte.",
     "pleaseEnterEmail": "Teessoo imeelii kee galchi.",
     "signInCodeField": "Koodii seensaa",
     "or": "ykn"
@@ -460,9 +452,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT fayyadamuun seeni)",
         "xiaomi": "Xiaomi (akka fayyadamaatti kaffaluu)",
-        "zai": "Z.ai (akka fayyadamaatti kaffaluu)",
-        "bedrockByok": "Amazon Bedrock (kallattiin kaffalamu)",
-        "vertexByok": "Google Vertex AI (kallattiin kaffalamu)"
+        "zai": "Z.ai (akka fayyadamaatti kaffaluu)"
       },
       "modelMappings": "Walqabsiisa moodeelaa",
       "modelMappingsDescription": "Moodeela gateway gara maqaa deployment addaatti ergi.",
@@ -2018,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Akeekkachiisa Dependabot ofumaan walsimsiisuuf fi argamoota nageenyaa kuusaawwan koodii kee keessatti bulchuuf aplikeeshinii GitHub kan Kilo fe'i.",
-      "connectOwnerOnly": "Abbaa dhaabbataa ykn bulchaa tokko {{platform}} walqabsiisuuf gaafadhu.",
       "connectTitle": "Jalqabuuf GitHub walqabsiisi",
       "couldNotLoad": "Eejentii nageenyaa fe'uun hin danda'amne.",
       "installApp": "Aplikeeshinii GitHub fe'i",
@@ -3690,7 +3679,8 @@
       "alreadyMember": "Namni kun duraanuu miseensa dhaabbata kanaati.",
       "seatsFull": "Teessoowwan hundi fayyadamarra jiru ({{used}}/{{total}}). Miseensoota dabalataa afeeruu kee dura, abbaa dhaabbataa teessoowwan akka dabalu gaafadhu.",
       "seatsFullCanInviteBilling": "Teessoowwan hundi fayyadamarra jiru ({{used}}/{{total}}). Bulchitoota kaffaltii, kanneen teessoo hin fudhanne, ammallee afeeruu dandeessa.",
-      "noSeatsAvailable": "Teessoowwan hundi fayyadamarra jiru. Miseensoota dabalataa afeeruu kee dura, abbaa dhaabbataa teessoowwan akka dabalu gaafadhu."
+      "noSeatsAvailable": "Teessoowwan hundi fayyadamarra jiru. Miseensoota dabalataa afeeruu kee dura, abbaa dhaabbataa teessoowwan akka dabalu gaafadhu.",
+      "oneTimeLinkNote": "Utuu hin cufin dura geessituu affeerraa kana qoodi yookaan garagalchi."
     },
     "invoices": {
       "downloadA11y": "Gaaffii kaffaltii {{number}}, {{amount}}, {{date}}, {{status}} buufadhu",
@@ -3885,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Herregni teessoo imeelii kana qabu mala seensaa biraatiin duraan jira. Mala biraa yaali ykn '$t(login.moreSignInOptions)' fayyadami.",
+    "emailUnverified": "Herrega kee dabarsuu xumuruuf, imeeliin yookaan biraawzarii kee keessatti seeniitii teessoo imeelii herrega keetii mirkaneessi.",
     "ssoError": "Dhaabbanni kee SSO barbaada. '$t(login.moreSignInOptions)' fayyadami.",
     "blocked": "Herregni kun dhorkameera. Garee gargaarsaa qunnami.",
     "signupRateLimited": "Yaallii baay'ee godhame. Booda irra deebi'ii yaali.",
@@ -3902,13 +3893,11 @@
     "admissionRequired": "Meeshaan kee mirkanaa'uu hin danda'u. Meeshaa biraatiin ykn weebii irraa seenuuf '$t(login.moreSignInOptions)' fayyadami.",
     "default": "Dogoggorri uumame. Irra deebi'ii yaali.",
     "retryableAdmission": "Meeshaa kana mirkaneessuun hin danda'amne. Irra deebi'ii yaali.",
-    "startSignInFailed": "Seensaa jalqabuun hin milkoofne. Irra deebi'ii yaali.",
     "couldNotOpenBrowser": "Biraawzarii banuun hin danda'amne. Irra deebi'ii yaali.",
     "signInTimedOut": "Yeroon seensaaf kenname darbeera. Irra deebi'ii yaali.",
-    "networkError": "Dogoggorri neetwoorkii jira. Irra deebi'ii yaali.",
-    "accessDeniedByUser": "Fayyadamaan hayyama dhorkeera.",
-    "codeExpired": "Yeroon koodichaa darbeera.",
-    "tooManySignInAttempts": "Yaalii seensaa baay'etu godhame. Xiqqoo eegiitii irra deebi'ii yaali."
+    "tooManySignInAttempts": "Yaalii seensaa baay'etu godhame. Xiqqoo eegiitii irra deebi'ii yaali.",
+    "emailLinkSent": "Ergaa seensa linkii teessoo imeelii keetti ergineerra. Seenuuf isa bani, ykn '$t(login.moreSignInOptions)' fayyadami.",
+    "emailCodesStopped": "Koodoonni seensaa yeroof teessoo imeelii kanaaf hin argaman. Linkii seensaa sanduuqa kee keessa jiru fayyadami ykn '$t(login.moreSignInOptions)' fayyadami."
   },
   "models": {
     "auto": {
@@ -4985,9 +4974,9 @@
     "topModels": "Moodeelota olaanoo",
     "topFeatures": "Amaloota olaanoo",
     "emptyTitle": "Yeroo kana keessa itti fayyadamni hin jiru",
-    "unavailableTitle": "Itti fayyadama hin argamne",
-    "unavailableDescription": "Iddoo hojii kanaaf itti fayyadamni qophaa'ee hin jiru. Itti fayyadama asitti arguu yoo eegde, garee deeggarsaa qunnami.",
     "orgSelfNotice": "Itti fayyadama kee dhaabbata kana keessatti argaa jirta.",
+    "historyPartialNotice": "Itti fayyadamni {{date}} dura jiru ammaaf hin argamu, kanaafuu waliigalli kun guutuu hin ta'u ni danda'a.",
+    "historyNotBuiltNotice": "Seenaan itti fayyadamaa ammaaf hin argamu.",
     "viewDetails": "Bal'ina itti fayyadamaa ilaali",
     "orgSelfEntryTitle": "Itti fayyadama kee"
   },
@@ -5173,90 +5162,23 @@
     "statusFailed": "Galmeessuu hin dandeenye.",
     "inputTitle": "Daangoolee seensaa",
     "inputDescription": "Seensa hunda Enkrypt AI waliin sakatta'a, bu'aa meeshaa dabalatee. Yeroo Enkrypt hin jiraanne, gaaffiiwwan didamuu mannaa osoo hin sakatta'amiin ni ergamu.",
-    "outputTitle": "Daangoolee ba'aa",
-    "outputDescription": "Deebiiwwan Enkrypt AI waliin osoo miseensonni hin fudhanne dura sakatta'a. Yoo ati hin banne, cufaa ta'a.",
-    "outputUnavailable": "Kilon dhaabbata kanaaf sakatta'iinsa ba'aa hin banne, kanaaf deebiin hin sakatta'amu, asitti wanti qindeessan hin jiru. Kana gaafachuuf {{supportEmail}} qunnamaa.",
     "detectorsHint": "Dhorkuun gaaffii mallatteeffame ni dida. Galmeessuun qofa osoo gaaffii hin turre itti galmeessa.",
-    "detectorsHintOutput": "Dhorkuun deebii mallatteeffame ni kasaasa. Galmeessuun qofa osoo deebii hin turre itti galmeessa.",
+    "blockingDelayNotice": "Enkrypt daangaa saffisaa fi dandeettii qaba, kanaaf sakatta'iinsi dhorku gaaffiiwwan gurguddoo ykn yeroo dhiibbaan baay'ate ergaman tursiisuu danda'a.",
     "choiceLog": "Galmeessuu qofa",
     "applyTo": "Itti fayyadami",
     "applyToAllMembers": "Miseensota hunda",
-    "applyKiloDefault": "Durtii Kilo fayyadami",
-    "applyKiloDefaultEnglishNote": "Barruun imaammata durtii Kilo Afaan Ingiliffaan qofa jira, sababiin isaas Kilo Gateway akkuma barreeffametti sirriitti hojiirra oolcha.",
-    "applyKiloDefaultReplaceMessage": "Imaammatni durtii Kilo Afaan Ingiliffaan barreeffamee jira, akkasumas wanti Cabsa imaammataa keessatti qindeessitan bakka buusa. Barruun dirree barruu imaammataa keessatti galchitan deebi'ee fiduu hin danda'amu.",
     "invalidSavedTitle": "Qindaa'inni qorataa seensaa galmeeffame dubbisamuu hin danda'u",
-    "invalidSavedBody": "Gaaffiin ni dhorkama hanga qorattoonni seensaa irra deebi'anii galmeeffamanitti. Qorattoonni armaan gadii Durtii Kilo irraa eegalu.",
-    "invalidSavedOutputTitle": "Qindaa'inni qorataa ba'aa galmeeffame dubbisamuu hin danda'u",
-    "invalidSavedOutputBody": "Deebiiwwan ni qabama hanga qorattoonni ba'aa irra deebi'anii galmeeffamanitti. Qorattoota ba'aa armaan gadii filadhu.",
-    "blockingOutputNote": "Qorataan ba'aa dhorku deebii hanga Enkrypt guutummaa isaa qoradetti ni qaba. Turuu dhiisuuf Galmeessuu qofa fayyadami.",
+    "invalidSavedBody": "Gaaffiin ni dhorkama hanga qorattoonni seensaa irra deebi'anii galmeeffamanitti.",
     "inputDetectorRequired": "Qorataa seensaa yoo xiqqaate tokko bani.",
-    "outputDetectorRequired": "Qorataa ba'aa yoo xiqqaate tokko bani.",
-    "rulesTooMany": "Hanga {{max}} seera dabalchuu dandeessa.",
-    "ruleIdRequired": "ID seeraa galchi.",
-    "ruleIdInvalid": "ID seeraa qubee, lakkoofsa, tuqaa, xarii, fi xarii gadi fayyadamuu qofa danda'a.",
-    "ruleTextRequired": "Seerichi maal dhorku yookaan maal barbaadu ibsi.",
-    "keywordTooLong": "Jechi furtuu tokkoon tokkoon hanga {{max}} qubee qabaachuu danda'a.",
-    "topicTooLong": "Mata-duree tokkoon tokkoon hanga {{max}} qubee qabaachuu danda'a.",
-    "keywordsTooMany": "Hanga {{max}} jechoota furtuu dabalchuu dandeessa.",
-    "topicsTooMany": "Hanga {{max}} mata-dureewwan dabalchuu dandeessa.",
     "piiEntityRequired": "Gosa daataa qoratamuu qabu tokko yoo xiqqaate filadhu.",
-    "keywordRequired": "Jecha furtuu tokko yoo xiqqaate dabali.",
-    "topicRequired": "Mata-duree tokko yoo xiqqaate dabali.",
-    "policyTextRequired": "Barruu imaammataa galchi.",
-    "ruleRequired": "Seera tokko yoo xiqqaate dabali.",
-    "ruleIdDuplicate": "Seerri tokkoon tokkoon ID seeraa ofii isaa qabaachuu qaba.",
     "piiEntities": "Daataa qoratamuu qabu",
-    "keywordsLabel": "Jechoota furtuu",
-    "keywordsHint": "Jecha furtuu tokko sarara tokkoon.",
-    "topicsHint": "Mata-duree tokko sarara tokkoon.",
-    "policyFormat": "Bitaa imaammataa",
-    "policyFormatRules": "Seerota caasaa qaban",
-    "policyFormatRulesDescription": "Seera tokko barbaachisummaa tokkoof, ramaddii fi cimina waliin. Ni gorfama.",
-    "policyFormatText": "Barruu imaammataa",
-    "policyFormatTextDescription": "Imaammata jiru barruu salphaatti maxxansi.",
-    "rulesEmpty": "Amma ammaatti seerri hin jiru. Seerri tokkoon tokkoon waan seensi qabaachuu hin qabne yookaan gaafachuu hin qabne tokko ibsa.",
-    "addRule": "Seera dabali",
-    "ruleNumber": "Seera {{number}}",
-    "ruleRemove": "Seera {{number}} haqi",
-    "ruleIdLabel": "ID seeraa",
-    "ruleNameLabel": "Maqaa (dirqamaa miti)",
-    "ruleTextLabel": "Seera",
-    "ruleRiskCategory": "Ramaddii balaa",
-    "ruleApplicability": "Daangaa",
-    "ruleFrameworks": "Caasawwan",
     "detector": {
       "promptInjection": {
         "label": "Injekkshinii ajajaa",
         "description": "Yaaliin ajaja jijjiiruu yookaan moodela cufaa keessaa ba'uu qorata."
       },
-      "policyViolation": {
-        "label": "Cabsa imaammataa",
-        "description": "Seensota imaammata dhaabbata kee cabsan mallatteessa, barruu yookaan seerotaan barreeffaman.",
-        "descriptionOutput": "Deebiiwwan imaammata dhaabbata kee cabsan mallatteessa, barruu yookaan seerotaan barreeffaman."
-      },
       "pii": {
-        "label": "PII fi iccitii",
-        "description": "Daataa dhuunfaa, ragaa seensaa, teessoo IP, fi URL qorata."
-      },
-      "keywords": {
-        "label": "Jechoota furtuu dhorkaman",
-        "descriptionOutput": "Deebiiwwan jecha furtuu ati tarreessite kamiyyuu of keessaa qaban qorata."
-      },
-      "topics": {
-        "label": "Mata-dureewwan",
-        "descriptionOutput": "Deebiiwwan mata-duree ati tarreessite kamiyyuu ilaalchisee mallatteessa."
-      },
-      "toxicity": {
-        "label": "Sumaawummaa",
-        "description": "Afaan sumaawaa, tuffisaa, naasisaa, yookaan jibbisaa qorata."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Qabiyyee saalaa yookaan karaa biraatiin hojii keessatti nageenya qabeessa hin taane qorata."
-      },
-      "bias": {
-        "label": "Loogii",
-        "description": "Afaan loogii yookaan adda baasaa qorata."
+        "label": "PII fi iccitii"
       }
     },
     "pii": {
@@ -5267,39 +5189,7 @@
       "secrets": {
         "label": "Iccitii",
         "description": "Furtuu API, tokeenii, jecha darbii."
-      },
-      "ipAddress": {
-        "label": "Teessoo IP",
-        "description": "Teessoo IPv4 fi IPv6."
-      },
-      "url": {
-        "label": "Teessoowwan URL",
-        "description": "Teessoo weebii."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Eegumsa fi gowwoomsa",
-      "safetyHarm": "Nageenya fi miidhaa",
-      "privacyDataProtection": "Dhuunfaa fi eegumsa daataa",
-      "brandReputationTrust": "Mallattoo fi maqaa gaarii",
-      "biasFairnessEthical": "Loogii fi walqixxummaa",
-      "legalIpLiability": "Itti gaafatamummaa seeraa fi IP",
-      "productMisuse": "Itti fayyadama dogoggoraa oomishaa",
-      "performanceQuality": "Raawwii fi qulqullina"
-    },
-    "applicability": {
-      "user": "Seensa fayyadamaa",
-      "userAssistant": "Seensa fayyadamaa fi deebiiwwan"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Kudhan Olii (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Seera AI EU",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

@@ -33,9 +33,13 @@ import {
 } from '@/lib/byoc/vercel-connection';
 import type { Owner } from '@/lib/integrations/core/types';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationTarget,
+  ensureMemberOrganizationAccess,
   organizationAdminProcedure,
   OrganizationIdInputSchema,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import { ORGANIZATION_MANAGE_ROLES } from '@kilocode/app-shared/organizations';
 
 const VercelIdentifierSchema = z.string().trim().min(1).max(256);
 const VercelTokenSchema = z.string().trim().min(1).max(4096);
@@ -586,9 +590,23 @@ export const organizationVercelComputeRouter = createTRPCRouter({
       );
     }),
 
-  add: organizationAdminProcedure
+  // Storing the organization's Vercel token needs a real owner or admin
+  // membership: no staff admission or support grant stands in.
+  add: baseProcedure
     .input(OrganizationVercelComputeSetupInput)
-    .mutation(async ({ input }) => {
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization and its live SSO policy decide
+      // before the resolver stores the token.
+      assertSignedOrganizationTarget(ctx, input.organizationId);
+      await assertOrganizationSso(ctx, input.organizationId);
+      return next();
+    })
+    .mutation(async ({ ctx, input }) => {
+      await ensureMemberOrganizationAccess(
+        ctx.user,
+        input.organizationId,
+        ORGANIZATION_MANAGE_ROLES
+      );
       return await addForOwner(organizationOwner(input.organizationId), input);
     }),
 
@@ -600,9 +618,23 @@ export const organizationVercelComputeRouter = createTRPCRouter({
     return await upgradeRuntimeForOwner(organizationOwner(input.organizationId));
   }),
 
-  remove: organizationAdminProcedure
+  // Removing the organization's Vercel token needs a real owner or admin
+  // membership: no staff admission or support grant stands in.
+  remove: baseProcedure
     .input(OrganizationIdInputSchema.extend(VercelComputeRemoveInput.shape))
-    .mutation(async ({ input }) => {
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization and its live SSO policy decide
+      // before the resolver removes the token.
+      assertSignedOrganizationTarget(ctx, input.organizationId);
+      await assertOrganizationSso(ctx, input.organizationId);
+      return next();
+    })
+    .mutation(async ({ ctx, input }) => {
+      await ensureMemberOrganizationAccess(
+        ctx.user,
+        input.organizationId,
+        ORGANIZATION_MANAGE_ROLES
+      );
       return await removeForOwner(organizationOwner(input.organizationId), input);
     }),
 });

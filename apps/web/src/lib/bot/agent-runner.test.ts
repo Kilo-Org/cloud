@@ -33,6 +33,10 @@ import {
 } from '@/lib/slack-bot/gitlab-repository-context';
 import { recordBotRequestCloudAgentSession } from '@/lib/bot/request-logging';
 import { resolveOrganizationBotModel } from '@/lib/bot/organization-model';
+import { botInferenceAuthorization } from './inference-authorization';
+import { botCloudAgentToken, BotCloudAgentReconnectRequired } from './cloud-agent-authorization';
+import { generateCloudAgentWorkflowToken } from '@/lib/auth/kilo-token-signing';
+import { generateApiToken } from '@/lib/auth/kilo-token-signing';
 
 type AgentOptions = {
   instructions: string;
@@ -66,14 +70,20 @@ jest.mock('ai', () => ({
 jest.mock('@ai-sdk/openai-compatible', () => ({
   createOpenAICompatible: () => ({ chatModel: jest.fn() }),
 }));
+jest.mock('./inference-authorization', () => ({
+  botInferenceAuthorization: jest.fn(async () => null),
+}));
+jest.mock('./cloud-agent-authorization', () => ({
+  botCloudAgentToken: jest.fn(async () => null),
+  BotCloudAgentReconnectRequired: class BotCloudAgentReconnectRequired extends Error {},
+}));
+jest.mock('@/lib/bot/state', () => ({ getBotState: jest.fn() }));
 jest.mock('@/lib/bot/platforms', () => ({
-  botPlatforms: {
-    requireByAdapter: () => ({
-      documentationUrl: 'https://kilo.ai/docs',
-      getConversationContext: () => mockGetConversationContext(),
-      getRequesterInfo: async () => ({ displayName: 'Requester', platform: 'github' }),
-    }),
-  },
+  getBotPlatform: async () => ({
+    documentationUrl: 'https://kilo.ai/docs',
+    getConversationContext: () => mockGetConversationContext(),
+    getRequesterInfo: async () => ({ displayName: 'Requester', platform: 'github' }),
+  }),
 }));
 jest.mock('@/lib/bot/organization-model', () => ({
   resolveOrganizationBotModel: jest.fn(
@@ -144,20 +154,22 @@ jest.mock('@/lib/integrations/platforms/github/adapter', () => ({
 jest.mock('@/lib/integrations/github/runtime-authorization', () => ({
   assertGitHubInstallationRuntimeAuthorized: jest.fn(),
 }));
-jest.mock('@/lib/web-config.server', () => ({ CALLBACK_TOKEN_SECRET: 'callback-secret' }));
+beforeEach(() => {
+  process.env.CALLBACK_TOKEN_SECRET = 'callback-secret';
+});
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   APP_URL: 'https://app.example.test',
 }));
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
-  generateApiToken: () => 'auth-token',
-  generateCloudAgentWorkflowToken: () => 'workflow-token',
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  generateApiToken: jest.fn(async () => 'auth-token'),
+  generateCloudAgentWorkflowToken: jest.fn(async () => 'workflow-token'),
   TOKEN_EXPIRY: { oneHour: 3600 },
 }));
 jest.mock('@/lib/auth/cloud-agent-workflow-user', () => ({
   prepareCloudAgentWorkflowUser: async (user: User) => user,
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/is-free-model', () => ({
-  isFreeModel: () => false,
+  isFreeModel: async () => false,
 }));
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
 jest.mock(
@@ -230,6 +242,7 @@ function runParams(platform: 'github' | 'slack' | 'linear' = 'github') {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.mocked(botCloudAgentToken).mockResolvedValue(null);
   toolInput = { prompt: 'Review PR #42 without changing it', mode: 'ask' };
   mockGenerate.mockImplementation(async () => {
     const result = await agentOptions().tools.spawnCloudAgentSession.execute(toolInput);
@@ -437,6 +450,47 @@ describe.each(['initial', 'continuation'] as const)('GitHub %s execution', execu
   });
 });
 
+describe('Cloud Agent launch token', () => {
+  function launchParams() {
+    const params: Parameters<typeof runBotAgent>[0] = runParams();
+    delete params.rawMessage;
+    return params;
+  }
+
+  it('mints once and sends that token to both prepare and initiate', async () => {
+    jest.mocked(botCloudAgentToken).mockResolvedValue('uts-launch-token');
+
+    await runBotAgent(launchParams());
+
+    expect(botCloudAgentToken).toHaveBeenCalledTimes(1);
+    expect(botCloudAgentToken).toHaveBeenCalledWith(
+      expect.objectContaining({
+        platform: 'github',
+        integrationId: 'bot-integration-1',
+        subject: 'user-1',
+        organizationId: 'org-1',
+        operation: 'launch',
+      })
+    );
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+    expect(createCloudAgentNextClient).toHaveBeenCalledTimes(1);
+    expect(createCloudAgentNextClient).toHaveBeenCalledWith('uts-launch-token');
+    expect(mockPrepareSession).toHaveBeenCalledTimes(1);
+    expect(mockInitiateFromPreparedSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuses before dispatch when the grant needs reconnecting, with no legacy fallback', async () => {
+    jest.mocked(botCloudAgentToken).mockRejectedValue(new BotCloudAgentReconnectRequired());
+
+    const result = await runBotAgent(launchParams());
+
+    expect(result.startedCloudAgentSession).toBe(false);
+    expect(generateCloudAgentWorkflowToken).not.toHaveBeenCalled();
+    expect(createCloudAgentNextClient).not.toHaveBeenCalled();
+    expect(mockPrepareSession).not.toHaveBeenCalled();
+  });
+});
+
 it('can bind the repository from trusted webhook metadata', async () => {
   const params = runParams();
   params.platformIntegration.platform_installation_id = 'installation-1';
@@ -473,6 +527,18 @@ it('says nothing about attachments when none were referenced', async () => {
   await runBotAgent(runParams());
 
   expect(mockGenerate.mock.calls[0]?.[0]).toEqual({ prompt: 'Review the current pull request' });
+});
+
+it('does not sign the legacy inference credential when a UTS sender is armed', async () => {
+  jest.mocked(generateApiToken).mockClear();
+  jest.mocked(botInferenceAuthorization).mockResolvedValueOnce({
+    baseURL: 'https://gateway.example.test/api/openrouter',
+    fetch: globalThis.fetch,
+  });
+  mockGenerate.mockResolvedValueOnce({ text: 'answer' });
+  const result = await runBotAgent(runParams('slack'));
+  expect(result.finalText).toBe('answer');
+  expect(generateApiToken).not.toHaveBeenCalled();
 });
 
 describe.each(['slack', 'linear'] as const)('%s repository selection', platform => {

@@ -1,3 +1,4 @@
+import { readProviderSecret } from '../../secrets';
 import type { KiloClawEnv } from '../../types';
 import type { FlyClientConfig } from '../../fly/client';
 import type { FlyMachineConfig, FlyVolume } from '../../fly/types';
@@ -1280,8 +1281,10 @@ export async function syncStatusFromLiveCheck(
 
   try {
     const appName = state.flyAppName ?? env.FLY_APP_NAME;
-    if (!appName || !env.FLY_API_TOKEN) return;
-    const flyConfig = { apiToken: env.FLY_API_TOKEN, appName };
+    if (!appName) return;
+    const apiToken = await readProviderSecret(env, 'FLY_API_TOKEN');
+    if (!apiToken) return;
+    const flyConfig = { apiToken, appName };
 
     const machine = await fly.getMachine(flyConfig, state.flyMachineId);
     await backfillMachineSizeFromFlyConfig(ctx, env, state, machine, 'live-check');

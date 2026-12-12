@@ -114,7 +114,7 @@ function distribution(durations: number[]): Dist {
 async function main(): Promise<void> {
   const { values } = parseArgs({
     options: {
-      url: { type: 'string', default: 'http://localhost:8810' },
+      url: { type: 'string', default: 'http://127.0.0.1:8810' },
       sessions: { type: 'string', default: '36' },
       concurrency: { type: 'string', default: '3' },
       'turn-gap-ms': { type: 'string', default: '1000' },
@@ -125,13 +125,13 @@ async function main(): Promise<void> {
   });
   if (values.help) {
     console.log(
-      'Usage: pnpm --filter auto-routing replay --user-id <dev-user-id> [--url http://localhost:8810] [--sessions 36] [--concurrency 3] [--turn-gap-ms 1000] [--out replay.json]\n' +
-        'Set INTERNAL_API_SECRET in the environment. Each session sends cold, warm_new_turn, and exact_repeat requests in order, waiting between turns outside the timed region to allow background cache writes to finish. Requests time out after 30 seconds. Percentiles use nearest rank over all attempts, including errors.'
+      'Usage: pnpm --filter auto-routing replay --user-id <dev-user-id> [--url http://127.0.0.1:8810] [--sessions 36] [--concurrency 3] [--turn-gap-ms 1000] [--out replay.json]\n' +
+        'Set AUTO_ROUTING_DECIDE_STS_TOKEN to an AI Gateway STS service token scoped to auto-routing:decide. Use https://auto-routing.kiloapps.io or a numeric loopback origin without proxy settings. Each session sends cold, warm_new_turn, and exact_repeat requests in order, waiting between turns outside the timed region. Requests time out after 30 seconds. An auth refusal aborts the run without writing a report.'
     );
     return;
   }
-  const secret = process.env.INTERNAL_API_SECRET;
-  if (!secret) throw new Error('INTERNAL_API_SECRET must be set');
+  const token = process.env.AUTO_ROUTING_DECIDE_STS_TOKEN?.trim();
+  if (!token) throw new Error('AUTO_ROUTING_DECIDE_STS_TOKEN must be set');
   const userId = values['user-id']?.trim();
   if (!userId) throw new Error('--user-id is required; pass a seeded local user ID');
   const sessions = positiveInteger(values.sessions, '--sessions');
@@ -141,17 +141,35 @@ async function main(): Promise<void> {
     throw new Error('--turn-gap-ms must be an integer between 0 and 2147483647');
   }
   const url = new URL(values.url);
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
-    throw new Error('--url must be an HTTP(S) worker URL without credentials');
+  const loopback =
+    (url.protocol === 'http:' || url.protocol === 'https:') &&
+    (url.hostname === '127.0.0.1' || url.hostname === '[::1]');
+  if (
+    (!loopback && url.origin !== 'https://auto-routing.kiloapps.io') ||
+    url.username ||
+    url.password ||
+    url.pathname !== '/' ||
+    url.search ||
+    url.hash
+  ) {
+    throw new Error('--url must be https://auto-routing.kiloapps.io or a numeric loopback origin');
   }
-  if (url.search || url.hash) throw new Error('--url must not contain a query or fragment');
-  const target = url.toString().replace(/\/+$/, '');
+  if (
+    loopback &&
+    Object.keys(process.env).some(name =>
+      /^(?:NODE_USE_ENV_PROXY|(?:HTTPS?|ALL)_PROXY)$/i.test(name)
+    )
+  ) {
+    throw new Error('Loopback replay requires proxy environment variables to be unset');
+  }
+  const target = url.origin;
   const startedAt = new Date().toISOString();
   const samples: Record<Scenario, Samples> = {
     cold: { durations: [], errors: 0, costUsd: 0 },
     warm_new_turn: { durations: [], errors: 0, costUsd: 0 },
     exact_repeat: { durations: [], errors: 0, costUsd: 0 },
   };
+  const abort = new AbortController();
 
   async function measure(scenario: Scenario, payload: string): Promise<void> {
     const started = performance.now();
@@ -159,11 +177,17 @@ async function main(): Promise<void> {
     try {
       const response = await fetch(`${target}/decide`, {
         method: 'POST',
-        headers: { authorization: `Bearer ${secret}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: payload,
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.any([abort.signal, AbortSignal.timeout(30_000)]),
         redirect: 'error',
       });
+      if (response.status === 401 || response.status === 403) {
+        abort.abort(
+          new Error(`/decide refused the scoped STS credential (HTTP ${response.status})`)
+        );
+        abort.signal.throwIfAborted();
+      }
       failed = !response.ok;
       if (response.ok) {
         const result: unknown = await response.json();
@@ -183,6 +207,7 @@ async function main(): Promise<void> {
         await response.arrayBuffer();
       }
     } catch {
+      abort.signal.throwIfAborted();
       failed = true;
     }
     samples[scenario].durations.push(performance.now() - started);
@@ -199,14 +224,14 @@ async function main(): Promise<void> {
     const identity = { userId, sessionId: randomUUID(), machineId: randomUUID() };
     const body = chatBody(firstCase);
     await measure('cold', JSON.stringify(decidePayload(body, identity)));
-    await delay(turnGapMs);
+    await delay(turnGapMs, undefined, { signal: abort.signal });
     body.messages.push(
       { role: 'assistant', content: 'The requested work is complete. What should I work on next?' },
       { role: 'user', content: nextCase.input.userPromptPrefix }
     );
     const warmPayload = JSON.stringify(decidePayload(body, identity));
     await measure('warm_new_turn', warmPayload);
-    await delay(turnGapMs);
+    await delay(turnGapMs, undefined, { signal: abort.signal });
     await measure('exact_repeat', warmPayload);
   }
 

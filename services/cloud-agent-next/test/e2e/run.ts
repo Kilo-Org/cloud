@@ -49,7 +49,6 @@ import {
   bootstrapDeployedProfile,
   createControlTokenProvider,
   fetchStreamTicket,
-  type DeployedAuth,
 } from './deployed-auth.js';
 import type { LifecycleResult } from './lifecycle.js';
 import {
@@ -462,21 +461,14 @@ async function runLocalHttp(parsed: ParsedArgs): Promise<void> {
     process.exit(2);
   }
 
-  const env = bootstrapDeployedProfile();
-  const auth = env.auth;
-  const controlTokens = createControlTokenProvider({
-    backendUrl: env.backendUrl,
-    sourceToken: auth.token,
-  });
-  await controlTokens.getToken();
   const config = {
-    ...buildDeployedConfig(env, auth, {
-      ...(process.env.E2E_GIT_URL ? { gitUrl: process.env.E2E_GIT_URL } : {}),
-      ...(process.env.E2E_MODEL ? { model: process.env.E2E_MODEL } : {}),
-      getBearerToken: controlTokens.getToken,
+    ...buildDeployedConfig(bootstrapDeployedProfile(), {
+      gitUrl: process.env.E2E_GIT_URL,
+      model: process.env.E2E_MODEL,
     }),
     ...(allocation === undefined ? {} : { sandboxAllocation: allocation }),
   };
+  await config.getBearerToken();
 
   const result = await runSharedScenario(definition, {
     config,
@@ -484,7 +476,7 @@ async function runLocalHttp(parsed: ParsedArgs): Promise<void> {
     api,
     env: createLocalHttpScenarioEnvironment({
       surfaceUrl: config.workerUrl,
-      bearerToken: auth.token,
+      getBearerToken: config.getBearerToken,
       internalApiSecret: config.internalApiSecret,
       credentialContainmentEnabled: credentialContainmentEnabled(loadDevVars(SERVICE_PACKAGE_DIR)),
       ...(allocation === undefined ? {} : { expectedAllocation: allocation }),
@@ -504,30 +496,27 @@ async function runLocalHttp(parsed: ParsedArgs): Promise<void> {
  */
 export function buildDeployedConfig(
   env: DeployedProfileEnv,
-  auth: DeployedAuth,
-  overrides: {
-    gitUrl?: string;
-    model?: string;
-    getBearerToken?: () => Promise<string>;
-  } = {}
-): DriverConfig {
+  overrides: { gitUrl?: string | undefined; model?: string | undefined } = {}
+) {
+  const { backendUrl, auth } = env;
+  const controlTokens = createControlTokenProvider({ backendUrl, sourceToken: auth.token });
   return {
-    ...DEFAULT_CONFIG,
     user: {
       id: auth.identity.userId,
       ...(auth.identity.email === undefined ? {} : { email: auth.identity.email }),
     },
-    bearerToken: auth.token,
-    ...(overrides.getBearerToken === undefined ? {} : { getBearerToken: overrides.getBearerToken }),
-    fetchStreamTicket: sessionId =>
-      fetchStreamTicket({ backendUrl: env.backendUrl, token: auth.token, sessionId }),
+    getBearerToken: controlTokens.getToken,
+    fetchStreamTicket: (sessionId: string) =>
+      fetchStreamTicket({ backendUrl, token: auth.token, sessionId }),
     skipBalanceCheck: true,
     workerUrl: env.workerUrl,
     internalApiSecret: env.e2eInternalApiSecret,
     fakeLlmUrl: env.fakeLlmUrl,
-    gitUrl: overrides.gitUrl ?? DEFAULT_CONFIG.gitUrl,
-    model: overrides.model ?? DEFAULT_CONFIG.model,
-  };
+    // An empty environment value means unset, exactly as the base callers
+    // filtered it out; only a non-empty override replaces the default.
+    gitUrl: overrides.gitUrl || DEFAULT_CONFIG.gitUrl,
+    model: overrides.model || DEFAULT_CONFIG.model,
+  } satisfies DriverConfig;
 }
 
 /**
@@ -558,21 +547,14 @@ async function runDeployed(parsed: ParsedArgs): Promise<void> {
     process.exit(2);
   }
 
-  const env = bootstrapDeployedProfile();
-  const auth = env.auth;
-  const controlTokens = createControlTokenProvider({
-    backendUrl: env.backendUrl,
-    sourceToken: auth.token,
-  });
-  await controlTokens.getToken();
   const config = {
-    ...buildDeployedConfig(env, auth, {
-      ...(process.env.E2E_GIT_URL ? { gitUrl: process.env.E2E_GIT_URL } : {}),
-      ...(process.env.E2E_MODEL ? { model: process.env.E2E_MODEL } : {}),
-      getBearerToken: controlTokens.getToken,
+    ...buildDeployedConfig(bootstrapDeployedProfile(), {
+      gitUrl: process.env.E2E_GIT_URL,
+      model: process.env.E2E_MODEL,
     }),
     ...(allocation === undefined ? {} : { sandboxAllocation: allocation }),
   };
+  await config.getBearerToken();
 
   const result = await runSharedScenario(definition, {
     config,
@@ -580,7 +562,7 @@ async function runDeployed(parsed: ParsedArgs): Promise<void> {
     api,
     env: createDeployedScenarioEnvironment({
       surfaceUrl: config.workerUrl,
-      bearerToken: auth.token,
+      getBearerToken: config.getBearerToken,
       internalApiSecret: config.internalApiSecret,
       ...(allocation === undefined ? {} : { expectedAllocation: allocation }),
     }),

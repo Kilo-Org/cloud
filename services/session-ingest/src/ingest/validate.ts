@@ -9,6 +9,7 @@ export type IngestPayloadValidationResult =
       ok: true;
       items: SessionDataItem[];
       dataArray: DataArrayState;
+      uniqueDataArray: boolean;
       validItemCount: number;
       skippedItemCount: number;
       totalValidItemBytes: number;
@@ -52,6 +53,7 @@ export function validateAndParseIngestPayload(bytes: Uint8Array): IngestPayloadV
     ok: true,
     items,
     dataArray: extractor.getDataArray(),
+    uniqueDataArray: extractor.hasUniqueDataArray(),
     validItemCount: items.length,
     skippedItemCount,
     totalValidItemBytes,

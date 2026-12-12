@@ -1,5 +1,6 @@
 import { describe, expect, test } from '@jest/globals';
 import { z } from 'zod';
+import { CustomPricingConfigSchema } from '@kilocode/db/schema-types';
 import { deepStrict } from './deep-strict';
 
 describe('deepStrict', () => {
@@ -94,6 +95,26 @@ describe('deepStrict', () => {
     expect(schema.safeParse({ kind: 'a', foo: 'x', typo: 1 }).success).toBe(false);
     expect(schema.safeParse({ kind: 'a', foo: 'x' }).success).toBe(true);
     expect(schema.safeParse({ kind: 'b', bar: 1 }).success).toBe(true);
+  });
+
+  test('rejects unknown keys inside defaulted values and keeps the default', () => {
+    const schema = deepStrict(
+      z.object({
+        items: z.array(z.object({ id: z.string() })).default([]),
+      })
+    );
+    expect(schema.safeParse({ items: [{ id: 'a', typo: 1 }] }).success).toBe(false);
+    expect(schema.safeParse({ items: [{ id: 'a' }] }).success).toBe(true);
+    const first = schema.parse({});
+    const second = schema.parse({});
+    expect(first).toEqual({ items: [] });
+    expect(first.items).not.toBe(second.items);
+  });
+
+  test('accepts the custom pricing config schema', () => {
+    const schema = deepStrict(CustomPricingConfigSchema);
+    expect(schema.safeParse({}).success).toBe(true);
+    expect(schema.safeParse({ free_models: ['a/b'], typo: 1 }).success).toBe(false);
   });
 
   test('rejects deeply nested unknown keys', () => {

@@ -39,6 +39,8 @@ After startup or reuse, obtain actual ports from `.dev-port`, `pnpm dev:status -
 
 A worktree on a port offset runs its own database container and starts empty. Run `pnpm test:db` for migrations, then seed the data the task needs. Read the connection string from this worktree's `.env.local`; never assume port 5432.
 
+The model catalog also starts empty, so gateway routing, model lists, and admin custom LLM saves fail until it is filled (the web log shows `[getGatewayModels] no OpenRouter models found in the database`). Sign in as an admin (see "Fake login"), open `/admin/gateway`, and on the Sync Providers tab run **Metadata cache refresh**, then **Provider and model sync**. These syncs fetch live upstream catalogs, so they are not a `pnpm dev:seed` topic. The crons in `apps/web/vercel.json` run every 5 minutes only on Vercel, and nothing schedules them locally, so run these by hand.
+
 Run `pnpm test:db` before `pnpm test` in a worktree. It writes this worktree's database to `apps/web/.env.test.local`, which is the only file the Jest setup loads that can hold it. Without that file, Jest runs against port 5432 and drops a sibling worktree's test databases.
 
 ## Fake login
@@ -57,7 +59,7 @@ Admin pages ask for a passkey when `ADMIN_STEP_UP_ENABLED=true`. Exporting the v
 
 ## Browser testing
 
-Run Playwright headless. Open a visible browser window only when the user asks for one.
+Run Playwright headless. Open a visible browser window only when the user asks for one. The agent's built-in browser tools (`browser_*`) open a visible browser, so use a Playwright script instead; `@playwright/test` resolves from `apps/web`.
 
 Organization request log details show provider routing only when `R2_ACCOUNT_ID` and the `R2_AI_PROVIDER_METADATA_*` variables in `.env.local` are set; there is no local emulator.
 

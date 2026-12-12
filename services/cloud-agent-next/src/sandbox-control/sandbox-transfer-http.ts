@@ -1,6 +1,7 @@
 import type { Context } from 'hono';
 import type { HonoContext } from '../hono-context.js';
-import { resolveSecret } from '../auth.js';
+import { readCloudAgentNextSecret } from '../secrets.js';
+import { requestContext } from '../request-context.js';
 import {
   controlLogIdentitySchema,
   type ControlLogIdentity,
@@ -83,7 +84,9 @@ export async function authorizeTransfer(
   const identity = routeIdentity(c);
   if (!identity.success) return c.text('Invalid transfer identity', 400);
   const authorization = c.req.header('Authorization') ?? null;
-  const secret = await resolveSecret(c.env.NEXTAUTH_SECRET);
+  const secret = await readCloudAgentNextSecret(c.env, 'NEXTAUTH_SECRET', requestContext(c)).catch(
+    () => null
+  );
   const grant = validateSandboxTransferGrant(authorization, secret);
   if (grant) {
     if (!matchesIdentity(grant.identity, identity.data)) {
@@ -115,7 +118,7 @@ export type StreamToBucketResult =
   | { status: 'too_large' }
   | { status: 'missing_body' }
   | { status: 'hash_mismatch' }
-  | { status: 'storage_unavailable' };
+  | { status: 'storage_unavailable'; error?: unknown };
 
 /**
  * Streams a request body into R2 without buffering. R2 verifies the declared
@@ -149,6 +152,6 @@ export async function streamToBucket(
     if (error instanceof Error && /sha-?256|checksum/i.test(error.message)) {
       return { status: 'hash_mismatch' };
     }
-    return { status: 'storage_unavailable' };
+    return { status: 'storage_unavailable', error };
   }
 }

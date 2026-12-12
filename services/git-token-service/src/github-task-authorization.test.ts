@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { GitHubTaskGrant } from '@kilocode/worker-utils/github-task-grant';
 import { authorizeGitHubTaskRequest, type GitHubTaskRequest } from './github-task-policy.js';
@@ -22,11 +23,12 @@ const auth: GetCloudAgentAuthForRepoSuccess = {
   installationId: '123',
   accountLogin: 'acme',
   appType: 'standard',
+  ownedByOrganizationId: null,
   gitAuthor: { name: 'Person', email: 'person@example.test' },
 };
 const env = {
   GITHUB_APP_CLIENT_ID: 'synthetic-client',
-  GITHUB_APP_CLIENT_SECRET: 'synthetic-secret',
+  STS: testSts({ GITHUB_APP_CLIENT_SECRET: 'synthetic-secret' }),
 };
 const tokens = { getToken: vi.fn(), getTokenForRepositoryIds: vi.fn() };
 const fetchMock = vi.fn();

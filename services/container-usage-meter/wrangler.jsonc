@@ -17,17 +17,25 @@
   "observability": {
     "enabled": true,
     "logs": { "enabled": true, "head_sampling_rate": 1 },
-    "traces": { "enabled": true, "head_sampling_rate": 0.01 },
+    // Traces stay off: a trace records outbound URLs, and a Worker that binds STS records none
+    // (services/sts/test/repo/worker-configs.ts).
+    "traces": { "enabled": false },
   },
   "vars": {
+    // Fixes where a runtime secret read goes (src/secrets.ts): `production` sends the balance-alert
+    // STS token and reads no secret; `development` (local dev sets it in .dev.vars) reads the
+    // Secrets Store binding below. Any other value refuses every read.
+    "WORKER_ENV": "production",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
+    // Production pins the balance-alert sender to STS; WEB_INTERNAL_AUTH governs a
+    // non-production deployment only (a development deployment keeps the shared secret).
     "CONTAINER_BILLING_SERVICES": "cloud-agent-next",
     "CONTAINER_BILLING_USER_IDS": "",
     "CONTAINER_BILLING_ORG_IDS": "",
-    "CONTAINER_BILLING_CLOUD_AGENT_USER_IDS": "f1a848ca-bade-48d8-a5ad-1042d08651e6",
     "CONTAINER_BILLING_CLOUD_AGENT_ORG_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "CONTAINER_BILLING_WARN_REMAINING_MICRODOLLARS": "10000000",
   },
+  // STS serves CONTAINER_BILLING_CLOUD_AGENT_USER_IDS (personal Cloud Agent payers).
   "triggers": {
     "crons": ["*/5 * * * *"],
   },
@@ -38,11 +46,14 @@
       "localConnectionString": "postgres://postgres:postgres@localhost:5432/postgres",
     },
   ],
-  "secrets_store_secrets": [
+  // STS serves the payer allowlist and mints the balance-alert service token. The caller must
+  // match this Worker's name and its policy in services/sts/policy/container-usage-meter.yaml.
+  "services": [
     {
-      "binding": "INTERNAL_API_SECRET_PROD",
-      "store_id": "342a86d9e3a94da698e82d0c6e2a36f0",
-      "secret_name": "INTERNAL_API_SECRET_PROD",
+      "binding": "STS",
+      "service": "sts",
+      "entrypoint": "SecretsBroker",
+      "props": { "caller": "container-usage-meter" },
     },
   ],
 }

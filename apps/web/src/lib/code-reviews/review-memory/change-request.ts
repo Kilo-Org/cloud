@@ -17,6 +17,7 @@ import {
   fetchGitHubRootTextFileAtRef,
   generateGitHubInstallationToken,
 } from '@/lib/integrations/platforms/github/adapter';
+import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
 import {
   EDITABLE_PROPOSAL_STATUSES,
   getProposal,
@@ -112,11 +113,13 @@ export async function approveAndOpenReviewMemoryChangeRequest(input: {
       AbortSignal.timeout(GITHUB_REQUEST_TIMEOUT_MS)
     );
     const token = tokenData.token;
+    const egress = await gitHubEgressFetchForInstallation(integration.platform_installation_id);
     const existingPullRequest = await fetchGitHubPullRequestForHeadBranch({
       token,
       owner: repoOwner,
       repo,
       headBranch: branchName,
+      egress,
     });
     if (existingPullRequest) {
       const resumed = await markProposalChangeRequestOpened({
@@ -130,6 +133,7 @@ export async function approveAndOpenReviewMemoryChangeRequest(input: {
       token,
       owner: repoOwner,
       repo,
+      egress,
     });
     const existingReviewMd = await fetchGitHubRootTextFileAtRef({
       token,
@@ -137,6 +141,7 @@ export async function approveAndOpenReviewMemoryChangeRequest(input: {
       repo,
       path: REVIEW_MEMORY_TARGET_FILE_PATH,
       ref: defaultBranch,
+      egress,
     });
     const integrationResult = await generateIntegratedReviewGuidanceWithGateway({
       owner: input.owner,
@@ -162,6 +167,7 @@ export async function approveAndOpenReviewMemoryChangeRequest(input: {
       repo,
       branchName,
       baseBranch: defaultBranch,
+      egress,
     });
     await createOrUpdateGitHubRootTextFile({
       token,
@@ -171,6 +177,7 @@ export async function approveAndOpenReviewMemoryChangeRequest(input: {
       branch: branchName,
       message: 'Update REVIEW.md guidance',
       content: integrationResult.updatedReviewMd,
+      egress,
     });
     const pullRequest = await createGitHubPullRequest({
       token,
@@ -180,6 +187,7 @@ export async function approveAndOpenReviewMemoryChangeRequest(input: {
       body: buildChangeRequestBody(proposal),
       headBranch: branchName,
       baseBranch: defaultBranch,
+      egress,
     });
     const opened = await markProposalChangeRequestOpened({
       proposalId: proposal.id,

@@ -4,7 +4,10 @@ import React, { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { QueryClient, QueryClientProvider, skipToken } from '@tanstack/react-query';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
-import type { usePreviewServices as UsePreviewServices } from './use-preview';
+import type {
+  usePreviewServices as UsePreviewServices,
+  usePreviewUrlTemplate as UsePreviewUrlTemplate,
+} from './use-preview';
 
 type PreviewResult = {
   services: Array<{ port: number; name: string; description?: string }>;
@@ -18,6 +21,8 @@ const worktreeTarget = { worktreeId } satisfies PreviewTarget;
 
 const mockPersonalList = jest.fn<() => Promise<PreviewResult>>();
 const mockOrganizationList = jest.fn<() => Promise<PreviewResult>>();
+const mockPreviewOptions =
+  jest.fn<() => Promise<{ enabled: false } | { enabled: true; urlTemplate: string }>>();
 
 function listOptions(
   kind: 'personal' | 'organization',
@@ -35,6 +40,13 @@ const mockTrpc = {
     listPreviewServices: {
       queryOptions: jest.fn((input: unknown) => listOptions('personal', input, mockPersonalList)),
     },
+    getPreviewOptions: {
+      queryOptions: jest.fn((input: unknown) =>
+        input === skipToken
+          ? { queryKey: ['preview-options', 'skip'], queryFn: skipToken }
+          : { queryKey: ['preview-options', input], queryFn: mockPreviewOptions }
+      ),
+    },
   },
   organizations: {
     cloudAgentNext: {
@@ -50,9 +62,10 @@ const mockTrpc = {
 jest.mock('@/lib/trpc/utils', () => ({ useTRPC: () => mockTrpc }));
 
 let usePreviewServices: typeof UsePreviewServices;
+let usePreviewUrlTemplate: typeof UsePreviewUrlTemplate;
 
 beforeAll(async () => {
-  ({ usePreviewServices } = await import('./use-preview'));
+  ({ usePreviewServices, usePreviewUrlTemplate } = await import('./use-preview'));
 });
 
 type ObservedOptions = {
@@ -228,5 +241,110 @@ describe('usePreviewServices', () => {
     expect(mockTrpc.cloudAgentNext.listPreviewServices.queryOptions).toHaveBeenCalledWith(
       skipToken
     );
+  });
+});
+
+type PreviewOptionsQueryOptions = {
+  staleTime?: number;
+  retry?: (failureCount: number, error: unknown) => boolean;
+  refetchOnWindowFocus?: (query: { state: { error: unknown } }) => boolean;
+  refetchOnReconnect?: (query: { state: { error: unknown } }) => boolean;
+};
+
+describe('usePreviewUrlTemplate', () => {
+  let root: Root;
+  let dom: ReturnType<typeof installDom>;
+  let queryClient: QueryClient;
+  let latest: string | null | undefined;
+
+  function Harness({ target }: { target: PreviewTarget }) {
+    latest = usePreviewUrlTemplate(target, undefined);
+    return null;
+  }
+
+  function render(target: PreviewTarget) {
+    act(() =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(Harness, { target })
+        )
+      )
+    );
+  }
+
+  async function settle() {
+    for (let index = 0; index < 5; index++) {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    }
+  }
+
+  function options(): PreviewOptionsQueryOptions {
+    const query = queryClient
+      .getQueryCache()
+      .getAll()
+      .find(candidate => candidate.options.queryKey?.[0] === 'preview-options');
+    if (!query) throw new Error('preview options query was not registered');
+    return query.options as unknown as PreviewOptionsQueryOptions;
+  }
+
+  beforeEach(() => {
+    dom = installDom();
+    root = createRoot(dom.container);
+    queryClient = new QueryClient({
+      defaultOptions: { queries: { gcTime: Infinity, retryDelay: 0 } },
+    });
+    latest = undefined;
+    mockPreviewOptions.mockReset();
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    queryClient.clear();
+    dom.cleanup();
+  });
+
+  it('retries and refetches only a retryable service failure, never a terminal refusal', async () => {
+    render(sessionTarget);
+    await settle();
+
+    const observed = options();
+    const retryable = { data: { code: 'SERVICE_UNAVAILABLE' } };
+    expect(observed.staleTime).toBe(Infinity);
+    expect(observed.retry?.(0, retryable)).toBe(true);
+    expect(observed.retry?.(1, retryable)).toBe(true);
+    expect(observed.retry?.(2, retryable)).toBe(false);
+    for (const code of ['UNAUTHORIZED', 'FORBIDDEN']) {
+      expect(observed.retry?.(0, { data: { code } })).toBe(false);
+    }
+    expect(observed.retry?.(0, new Error('network down'))).toBe(false);
+
+    const focus = (error: unknown) =>
+      observed.refetchOnWindowFocus?.({ state: { error } }) ?? false;
+    const reconnect = (error: unknown) =>
+      observed.refetchOnReconnect?.({ state: { error } }) ?? false;
+    for (const read of [focus, reconnect]) {
+      expect(read(retryable)).toBe(true);
+      expect(read({ data: { code: 'FORBIDDEN' } })).toBe(false);
+      expect(read(undefined)).toBe(false);
+    }
+  });
+
+  it('returns the Worker answer only when preview is enabled', async () => {
+    mockPreviewOptions.mockResolvedValue({
+      enabled: true,
+      urlTemplate: 'https://w{port}.preview.test',
+    });
+    render(sessionTarget);
+    await settle();
+    expect(latest).toBe('https://w{port}.preview.test');
+
+    mockPreviewOptions.mockResolvedValue({ enabled: false });
+    render(worktreeTarget);
+    await settle();
+    expect(latest).toBeNull();
   });
 });

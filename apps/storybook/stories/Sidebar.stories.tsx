@@ -69,6 +69,7 @@ type SidebarStoryItem = {
 };
 
 const mockUser = {
+  id: 'storybook-sidebar-user',
   google_user_name: 'Jean du Plessis',
   google_user_email: 'jean@kilo.ai',
   google_user_image_url: '',

@@ -40,6 +40,7 @@ const world = vi.hoisted(() => ({
 
 vi.mock('@/lib/config', () => world.config);
 vi.mock('@/lib/auth/token-owner', () => ({ getAuthTokenForRequest: world.token }));
+vi.mock('@/lib/auth/uts-api', () => ({ kiloMcpAccessToken: world.token }));
 vi.mock('@/lib/auth/auth-epoch', () => ({ currentAuthEpoch: () => world.epoch }));
 vi.mock('@/lib/persist/encrypted-kv', () => ({
   getItem: async (scope: string, k: string) => {

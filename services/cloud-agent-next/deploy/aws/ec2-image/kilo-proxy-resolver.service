@@ -1,0 +1,14 @@
+[Unit]
+Description=Kilo stack proxy public resolver
+ConditionPathExists=/etc/kilo/proxy.env
+Wants=network-online.target
+Requires=kilo-role.service
+After=network-online.target kilo-role.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/opt/kilo/proxy/pin-resolver
+
+[Install]
+WantedBy=multi-user.target

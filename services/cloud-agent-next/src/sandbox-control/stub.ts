@@ -9,7 +9,10 @@ export function isSandboxControlId(value: string): boolean {
 
 export function getSandboxControlStub(
   env: Pick<Env, 'SANDBOX_CONTROL'>,
-  sandboxId: string
+  sandboxId: string,
+  options?: DurableObjectNamespaceGetDurableObjectOptions
 ): DurableObjectStub<SandboxControlV2> {
-  return env.SANDBOX_CONTROL.getByName(sandboxId);
+  return options
+    ? env.SANDBOX_CONTROL.getByName(sandboxId, options)
+    : env.SANDBOX_CONTROL.getByName(sandboxId);
 }

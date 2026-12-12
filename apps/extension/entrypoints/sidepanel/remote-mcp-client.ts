@@ -238,12 +238,11 @@ export const connectAndPersistRemoteMcpServer = async ({
 }): Promise<readonly RemoteMcpServer[] | undefined> => {
   const updated = await connectRemoteMcpServer({ fetch: fetchFn, server, storageArea });
 
-  return updateRemoteMcpStore(storageArea, freshStore => {
+  const outcome = await updateRemoteMcpStore(storageArea, freshStore => {
     const freshServer = freshStore.servers.find(found => found.id === server.id);
     if (freshServer === undefined) {
       return { result: undefined, store: freshStore };
     }
-
     const nextStore = upsertRemoteMcpServer(freshStore, {
       ...freshServer,
       cachedTools: updated.cachedTools,
@@ -251,9 +250,9 @@ export const connectAndPersistRemoteMcpServer = async ({
       lastError: updated.lastError,
       status: updated.status,
     });
-
     return { result: nextStore.servers, store: nextStore };
   });
+  return outcome.status === 'applied' ? outcome.result : undefined;
 };
 
 /*

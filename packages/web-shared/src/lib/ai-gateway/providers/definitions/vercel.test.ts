@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, jest, test } from '@jest/globals';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { resolveProviderApiKey } from './gateway-provider';
 import { createUserVercelAiGatewayProvider, VERCEL_AI_GATEWAY } from './vercel';
 
 const originalApiKey = process.env.VERCEL_AI_GATEWAY_API_KEY;
@@ -11,6 +12,17 @@ afterEach(() => {
 });
 
 describe('createUserVercelAiGatewayProvider', () => {
+  test('does not serve generateContent', () => {
+    expect(VERCEL_AI_GATEWAY.supportedChatApis).toEqual([
+      'chat_completions',
+      'responses',
+      'messages',
+    ]);
+    expect(createUserVercelAiGatewayProvider('key').supportedChatApis).not.toContain(
+      'generate_content'
+    );
+  });
+
   test('serves the Vercel AI Gateway with the supplied key and the singleton routing', () => {
     const provider: Provider = createUserVercelAiGatewayProvider('factory-test-key');
 
@@ -37,13 +49,17 @@ describe('createUserVercelAiGatewayProvider', () => {
 });
 
 describe('VERCEL_AI_GATEWAY', () => {
-  test('binds the key that is present before the module is imported', async () => {
-    process.env.VERCEL_AI_GATEWAY_API_KEY = 'stubbed-vercel-key';
-    jest.resetModules();
+  test('names the gateway key instead of holding its value', () => {
+    expect(VERCEL_AI_GATEWAY.apiKey).toEqual({ serverSecret: 'AI_GATEWAY_PROVIDER_API_KEY' });
+  });
 
-    // The import-time environment read is the subject, so the module must load here.
-    const imported = await import('./vercel');
+  test('reads the key per request, so a rotated value applies without a reload', async () => {
+    process.env.VERCEL_AI_GATEWAY_API_KEY = 'first-vercel-key';
+    await expect(resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey)).resolves.toBe('first-vercel-key');
 
-    expect(imported.VERCEL_AI_GATEWAY.apiKey).toBe('stubbed-vercel-key');
+    process.env.VERCEL_AI_GATEWAY_API_KEY = 'rotated-vercel-key';
+    await expect(resolveProviderApiKey(VERCEL_AI_GATEWAY.apiKey)).resolves.toBe(
+      'rotated-vercel-key'
+    );
   });
 });

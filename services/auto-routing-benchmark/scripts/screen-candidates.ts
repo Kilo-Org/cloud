@@ -48,6 +48,8 @@ const ScreeningModelSchema = BenchmarkModelCatalogSchema.shape.data.element.exte
       variants: z
         .record(z.string(), BenchmarkCatalogVariantsSchema.valueType.passthrough())
         .optional(),
+      reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
+      ai_sdk_provider: z.string().nullable().catch(null).optional(),
     })
     .optional(),
 });

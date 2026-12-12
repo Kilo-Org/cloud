@@ -7,10 +7,9 @@ import type {
   ControlPlaneControlResult,
   ControlPlaneNativeOperation,
 } from '../shared/control-plane-protocol.js';
-import type { SandboxSessionV2 } from '../control-plane/session/session-do.js';
+import type {} from '../control-plane/session/session-do.js';
 import type { Env } from '../types.js';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
-import { withDORetry } from '../utils/do-retry.js';
 import {
   projectPublicStructuredPaths,
   publicCloudAgentDirectory,
@@ -217,11 +216,7 @@ export type DefaultNativeLiveReaderDeps = {
 /** Production reader: one allowlisted read on the Session DO; never wakes compute. */
 export function defaultNativeLiveReader(deps: DefaultNativeLiveReaderDeps): NativeLiveReader {
   return operation =>
-    withDORetry<DurableObjectStub<SandboxSessionV2>, ControlPlaneControlResult>(
-      () => getSandboxSessionStub(deps.env, deps.userId, deps.cloudAgentSessionId),
-      stub => stub.kiloRequest(operation),
-      'kiloRequest'
-    );
+    getSandboxSessionStub(deps.env, deps.userId, deps.cloudAgentSessionId).kiloRequest(operation);
 }
 
 /**

@@ -31,6 +31,7 @@ export type RecordedWorkspaceStop = {
  */
 export class FakeSessionPeer {
   readonly routeUpdates: RecordedRouteUpdate[] = [];
+  readonly workspacePreparationSettled: string[] = [];
   readonly events: RecordedEvents[] = [];
   readonly outcomes: ControlPlaneOutcome[] = [];
   readonly workspaceStops: RecordedWorkspaceStop[] = [];
@@ -39,7 +40,13 @@ export class FakeSessionPeer {
   readonly worktreeChanges: Array<{ sessionId: string; notification: WorktreeChangesReady }> = [];
   /** Every notification in arrival order, across kinds. */
   readonly received: Array<{
-    kind: 'route' | 'events' | 'outcome' | 'workspace_stopped' | 'worktree_changes';
+    kind:
+      | 'route'
+      | 'events'
+      | 'outcome'
+      | 'workspace_stopped'
+      | 'worktree_changes'
+      | 'workspace-preparation-settled';
     sessionId: string;
   }> = [];
   /** Delegation expiry this peer reports, so handoff selection is controllable. */
@@ -49,6 +56,11 @@ export class FakeSessionPeer {
   forSession(sessionId: string): ControlPlaneSessionPeer {
     return {
       onRoute: async update => {
+        if (update.state === 'workspace-preparation-settled') {
+          this.received.push({ kind: update.state, sessionId });
+          this.workspacePreparationSettled.push(sessionId);
+          return;
+        }
         this.received.push({ kind: 'route', sessionId });
         this.routeUpdates.push({ sessionId, update });
       },
@@ -143,6 +155,9 @@ export function installFakeRuntimeProxyPeer(
     const peer = peerFor(ownerId, sessionId);
     if (peer === null) return null;
     return {
+      changeWakeup: (command, scope) =>
+        peer.changeWakeup?.(command, scope) ??
+        Promise.resolve({ ok: false, error: 'No wakeup peer' }),
       onRoute: update => peer.onRoute(update),
       onWorkspaceStopped: payload => peer.onWorkspaceStopped(payload),
       onEvents: notification => peer.onEvents(notification),

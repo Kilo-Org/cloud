@@ -1,6 +1,7 @@
 import { JSON_SCHEMA, load } from 'js-yaml';
 import pLimit from 'p-limit';
 import type { ReviewGuidelineImport } from '@kilocode/db/schema-types';
+import type { GitHubEgressFetch } from '@kilocode/github-egress-client';
 import { fetchGitHubRepositoryDefaultBranchSha } from '@/lib/integrations/platforms/github/adapter';
 import { fetchGitHubRegularFileAtCommit } from '@/lib/integrations/platforms/github/regular-file-at-commit';
 import {
@@ -85,6 +86,8 @@ export async function resolveReviewGuidelines(params: {
   baseRef: string;
   allowedRepositories: readonly string[];
   githubToken?: string;
+  /** Sends imported guideline reads through the shared egress; absent keeps the direct path. */
+  githubFetch?: GitHubEgressFetch | null;
 }): Promise<RepositoryReviewInstructionsLookup> {
   if (params.rawContent === null) return unusedRepositoryReviewInstructionsLookup();
   const { body, entries } = parseFrontMatter(params.rawContent);
@@ -127,13 +130,27 @@ export async function resolveReviewGuidelines(params: {
       try {
         let sha = sourceShas.get(repository);
         if (!sha) {
-          sha = limit(() => fetchGitHubRepositoryDefaultBranchSha({ token, owner, repo }));
+          sha = limit(() =>
+            fetchGitHubRepositoryDefaultBranchSha({
+              token,
+              owner,
+              repo,
+              egress: params.githubFetch,
+            })
+          );
           sourceShas.set(repository, sha);
         }
         metadata.sha = await sha;
         const commitSha = metadata.sha;
         const raw = await limit(() =>
-          fetchGitHubRegularFileAtCommit({ token, owner, repo, path: parsed.path, commitSha })
+          fetchGitHubRegularFileAtCommit({
+            token,
+            owner,
+            repo,
+            path: parsed.path,
+            commitSha,
+            egress: params.githubFetch,
+          })
         );
         metadata.status = raw === null ? 'not_found' : 'imported';
         result.content = raw === null ? '' : parseFrontMatter(raw).body;

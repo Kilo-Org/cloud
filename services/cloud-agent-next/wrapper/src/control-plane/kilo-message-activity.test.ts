@@ -92,6 +92,44 @@ describe('Kilo v1 message activity', () => {
     });
   });
 
+  it('keeps a completed shell command and exit, and drops them while running', () => {
+    const tool = (state: Record<string, unknown>) =>
+      kiloActivity('message.part.updated', {
+        part: {
+          id: 'prt_bash',
+          messageID: 'msg_1',
+          sessionID: 'ses_1',
+          type: 'tool',
+          callID: 'call_bash',
+          tool: 'bash',
+          state,
+        },
+      })[0];
+    expect(
+      tool({
+        status: 'completed',
+        input: { command: 'glab api --method POST projects/acme/widgets/merge_requests/7/notes' },
+        metadata: { exit: 0 },
+      })
+    ).toMatchObject({
+      part: {
+        tool: {
+          command: 'glab api --method POST projects/acme/widgets/merge_requests/7/notes',
+          exit: 0,
+        },
+      },
+    });
+    const running = tool({
+      status: 'running',
+      input: { command: 'echo pending' },
+      metadata: { exit: 0 },
+    });
+    expect(running).toMatchObject({ part: { tool: { status: 'running' } } });
+    const runningTool = (running as { part: { tool: Record<string, unknown> } }).part.tool;
+    expect(runningTool.command).toBeUndefined();
+    expect(runningTool.exit).toBeUndefined();
+  });
+
   it('maps a message read with its supported parts', () => {
     expect(
       kiloSnapshotMessage({

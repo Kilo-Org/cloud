@@ -11,6 +11,7 @@ import {
   platform_integrations,
 } from '@kilocode/db/schema';
 import { organizationWorkflowGitHubConnectionSql } from '@kilocode/db';
+import { hasGitHubReviewRepositoryAssignmentForOrganization } from '@/lib/integrations/github/review-repository-assignments';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { and, eq, isNull, notExists, or } from 'drizzle-orm';
 
@@ -97,9 +98,17 @@ type RuntimeAssociation = GitHubInstallationHolderState & {
  * associations always store their role, so the flag cannot widen a personal
  * lookup.
  */
+export type GitHubRuntimePurpose = 'workflow' | 'agent' | 'management' | 'code_review';
+
 type RuntimeAuthorizationOptions = {
-  purpose?: 'workflow' | 'agent' | 'management';
+  purpose?: GitHubRuntimePurpose;
   resolvedOrganizationWorkflowConnection?: boolean;
+  /**
+   * Set only after the caller verified that the association's organization has
+   * a repository assignment on this installation. An agent-only association is
+   * delegated for code review work exactly by such an assignment.
+   */
+  delegatedCodeReview?: boolean;
 };
 
 /**
@@ -153,12 +162,13 @@ export function getGitHubRuntimeAssociationRejectionReason(
     (integration.github_connection_role === null &&
       integration.owned_by_organization_id !== null &&
       options?.resolvedOrganizationWorkflowConnection === true);
+  const agentOnlyPurpose =
+    options?.purpose === 'agent' ||
+    options?.purpose === 'management' ||
+    (options?.purpose === 'code_review' && options?.delegatedCodeReview === true);
   if (
     !isWorkflowConnection &&
-    !(
-      integration.github_connection_role === 'agent_only' &&
-      (options?.purpose === 'agent' || options?.purpose === 'management')
-    )
+    !(integration.github_connection_role === 'agent_only' && agentOnlyPurpose)
   )
     return 'sharing_not_allowed';
   if (integration.github_installation_id !== null) {
@@ -187,7 +197,8 @@ export async function assertGitHubInstallationRuntimeAuthorized(
   installationId: string,
   appType: GitHubAppType,
   expectedIntegrationId?: string,
-  purpose: 'workflow' | 'agent' | 'management' = 'workflow'
+  purpose: GitHubRuntimePurpose = 'workflow',
+  repositoryId?: number
 ): Promise<void> {
   const exactAssociationId =
     expectedIntegrationId && expectedIntegrationId.length > 0 ? expectedIntegrationId : undefined;
@@ -287,6 +298,18 @@ export async function assertGitHubInstallationRuntimeAuthorized(
     )
     .limit(exactAssociationId !== undefined ? 1 : 2);
 
+  const delegatedCodeReview =
+    purpose === 'code_review' &&
+    associations.length === 1 &&
+    associations[0].integration.github_connection_role === 'agent_only' &&
+    associations[0].integration.owned_by_organization_id !== null &&
+    associations[0].integration.github_installation_id !== null
+      ? await hasGitHubReviewRepositoryAssignmentForOrganization(
+          associations[0].integration.github_installation_id,
+          associations[0].integration.owned_by_organization_id,
+          repositoryId
+        )
+      : false;
   const reason =
     associations.length > 1
       ? 'ambiguous_association'
@@ -296,6 +319,7 @@ export async function assertGitHubInstallationRuntimeAuthorized(
           // without a role is the organization workflow connection it
           // resolved, not a shared association this caller may not use.
           resolvedOrganizationWorkflowConnection: !allowAgentOnly,
+          delegatedCodeReview,
         });
   if (reason) {
     throw new GitHubRuntimeAuthorizationError(reason, {

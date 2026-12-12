@@ -2,6 +2,11 @@ jest.mock('@/lib/slack-bot/model-allow-list', () => ({
   getDefaultAllowedModel: jest.fn(),
 }));
 
+jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/config.server'),
+  LINEAR_CLIENT_ID: 'fixture-client-id',
+}));
+
 import { afterEach, beforeAll, beforeEach, describe, expect, test } from '@jest/globals';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { organizations, platform_integrations } from '@kilocode/db/schema';
@@ -12,10 +17,39 @@ import { PLATFORM, INTEGRATION_STATUS } from '@/lib/integrations/core/constants'
 import { DEFAULT_BOT_MODEL } from '@/lib/bot/constants';
 import { getDefaultAllowedModel } from '@/lib/slack-bot/model-allow-list';
 import {
+  exchangeLinearOAuthCode,
   LinearWorkspaceAlreadyConnectedError,
   retirePreviousLinearWorkspace,
   upsertLinearInstallation,
 } from './linear-service';
+
+describe('exchangeLinearOAuthCode', () => {
+  beforeEach(() => {
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      LINEAR_CLIENT_SECRET: 'fixture-secret',
+    });
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test.each([
+    ['synthetic-linear-json-marker', 'Linear token exchange returned invalid JSON'],
+    ['null', 'Linear token exchange returned no access_token'],
+    [
+      '{"access_token":["synthetic-linear-payload-marker"]}',
+      'Linear token exchange returned no access_token',
+    ],
+  ])('reports fixed errors for invalid token responses', async (body, message) => {
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(body));
+
+    const result = exchangeLinearOAuthCode('fixture-code');
+    await expect(result).rejects.toHaveProperty('message', message);
+    await expect(result).rejects.not.toHaveProperty('cause');
+  });
+});
 
 describe('upsertLinearInstallation', () => {
   let user: User;

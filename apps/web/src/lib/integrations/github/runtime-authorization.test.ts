@@ -10,6 +10,21 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: { select: jest.fn() } }));
 
+const mockHasGitHubReviewRepositoryAssignmentForOrganization = jest.fn();
+
+jest.mock('@/lib/integrations/github/review-repository-assignments', () => ({
+  hasGitHubReviewRepositoryAssignmentForOrganization: (
+    githubInstallationId: string,
+    organizationId: string,
+    repositoryId?: number
+  ) =>
+    mockHasGitHubReviewRepositoryAssignmentForOrganization(
+      githubInstallationId,
+      organizationId,
+      repositoryId
+    ),
+}));
+
 const association = {
   integration: {
     id: 'integration-1',
@@ -177,6 +192,23 @@ describe('isGitHubRuntimeAssociationAuthorized', () => {
     expect(isGitHubRuntimeAssociationAuthorized(shared, { purpose: 'agent' })).toBe(true);
     expect(
       getGitHubRuntimeAssociationRejectionReason(shared, { purpose: 'management' })
+    ).toBeNull();
+  });
+
+  it('admits an agent-only association for delegated Code Review work only', () => {
+    const shared = {
+      ...association,
+      integration: { ...association.integration, github_connection_role: 'agent_only' as const },
+      installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+    };
+    expect(getGitHubRuntimeAssociationRejectionReason(shared, { purpose: 'code_review' })).toBe(
+      'sharing_not_allowed'
+    );
+    expect(
+      getGitHubRuntimeAssociationRejectionReason(shared, {
+        purpose: 'code_review',
+        delegatedCodeReview: true,
+      })
     ).toBeNull();
   });
 
@@ -529,6 +561,55 @@ describe('runtime rejection diagnostics', () => {
     // An empty string is falsy, so it must behave exactly like "no expectedIntegrationId"
     // (the generic, exclusive-only path) rather than being treated as an exact id to match.
     expect(limit).toHaveBeenCalledWith(2);
+  });
+
+  it('requires a repository assignment for delegated Code Review runtime access', async () => {
+    const delegatedAssociation = {
+      ...association,
+      integration: {
+        ...association.integration,
+        owned_by_user_id: null,
+        owned_by_organization_id: 'organization-1',
+        github_connection_role: 'agent_only' as const,
+      },
+      installation: { ...association.installation!, sharing_mode: 'web_cloud_agent' as const },
+      userRecordId: null,
+    };
+    const query = {
+      from: jest.fn().mockReturnThis(),
+      leftJoin: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      limit: jest.fn().mockResolvedValue([delegatedAssociation]),
+    };
+    jest
+      .mocked(db.select)
+      .mockClear()
+      .mockReturnValue(query as never);
+
+    mockHasGitHubReviewRepositoryAssignmentForOrganization.mockResolvedValueOnce(false);
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        'installation-1',
+        'lite',
+        'integration-1',
+        'code_review'
+      )
+    ).rejects.toMatchObject({ reason: 'sharing_not_allowed' });
+
+    mockHasGitHubReviewRepositoryAssignmentForOrganization.mockResolvedValueOnce(true);
+    await expect(
+      assertGitHubInstallationRuntimeAuthorized(
+        'installation-1',
+        'lite',
+        'integration-1',
+        'code_review'
+      )
+    ).resolves.toBeUndefined();
+    expect(mockHasGitHubReviewRepositoryAssignmentForOrganization).toHaveBeenCalledWith(
+      association.integration.github_installation_id,
+      'organization-1',
+      undefined
+    );
   });
 
   it('requires both an exact association and trusted purpose for secondary runtime access', async () => {

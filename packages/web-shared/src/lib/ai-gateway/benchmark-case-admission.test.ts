@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, jest } from '@jest/globals';
+import { describe, it, expect, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 import {
   BENCHMARK_ADMISSION_HEADER,
   BENCHMARK_ASSIGNMENT_HEADER,
@@ -10,22 +10,60 @@ import {
   type BenchmarkGatewayAssignment,
 } from '@kilocode/auto-routing-contracts';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
+import { StsTokenTimeoutError } from '@kilocode/web-shared/lib/sts-service-tokens';
+import type { stsServiceTokenWithin } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 const mockFetch = jest.fn<typeof fetch>();
 let mockWorkerUrl = 'https://benchmark.internal';
+let mockAuth: string | undefined;
+const mockReadSecret = jest.fn<() => Promise<string>>();
+const mockReadToken = jest.fn<typeof stsServiceTokenWithin>();
+const mockWaitUntil = jest.fn();
+const PRODUCTION_ORIGIN = 'https://benchmark.example';
+const STS_TOKEN = 'case-admit-sts-token';
+const PRODUCTION_GATEWAY = {
+  KILO_STS_WORKLOAD: 'ai-gateway',
+  VERCEL_ENV: 'production',
+  VERCEL_TARGET_ENV: 'production',
+};
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
+  AUTO_ROUTING_BENCHMARK_PRODUCTION_ORIGIN: PRODUCTION_ORIGIN,
+  get AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH() {
+    return mockAuth;
+  },
   get AUTO_ROUTING_BENCHMARK_WORKER_URL() {
     return mockWorkerUrl;
   },
 }));
+jest.mock('@kilocode/web-shared/lib/internal-api-secret', () => ({
+  readInternalApiSecret: mockReadSecret,
+}));
+jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/sts-service-tokens'),
+  stsServiceTokenWithin: mockReadToken,
+  stsTokenFailure: () => ({ errorName: 'ServiceTokenError' }),
+}));
+jest.mock('@vercel/functions', () => ({ waitUntil: mockWaitUntil }));
 
-import {
-  BENCHMARK_ASSIGNMENT_TTL_MS,
-  benchmarkRefusalResponse,
-  requestBenchmarkAdmission,
-  signedModelViolation,
-  verifyBenchmarkAssignment,
-} from './benchmark-case-admission';
+import type * as BenchmarkCaseAdmission from './benchmark-case-admission';
+
+type Admission = typeof BenchmarkCaseAdmission;
+let BENCHMARK_ASSIGNMENT_TTL_MS!: Admission['BENCHMARK_ASSIGNMENT_TTL_MS'];
+let benchmarkRefusalResponse!: Admission['benchmarkRefusalResponse'];
+let requestBenchmarkAdmission!: Admission['requestBenchmarkAdmission'];
+let signedModelViolation!: Admission['signedModelViolation'];
+let verifyBenchmarkAssignment!: Admission['verifyBenchmarkAssignment'];
+
+// `jest` comes from '@jest/globals', so the mocks above are not hoisted above a static import.
+beforeAll(async () => {
+  ({
+    BENCHMARK_ASSIGNMENT_TTL_MS,
+    benchmarkRefusalResponse,
+    requestBenchmarkAdmission,
+    signedModelViolation,
+    verifyBenchmarkAssignment,
+  } = await import('./benchmark-case-admission'));
+});
 
 const SECRET = 'test-internal-secret';
 const ROUTER_ID = '6f1c2f3a-1111-4a2b-8c3d-4e5f60718293';
@@ -172,6 +210,126 @@ describe('requestBenchmarkAdmission', () => {
   beforeEach(() => {
     mockFetch.mockReset();
     mockWorkerUrl = 'https://benchmark.internal';
+    mockAuth = undefined;
+    mockReadSecret.mockReset().mockResolvedValue(SECRET);
+    mockReadToken.mockReset().mockResolvedValue(STS_TOKEN);
+    mockWaitUntil.mockClear();
+    jest.replaceProperty(process, 'env', { ...process.env, ...PRODUCTION_GATEWAY });
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+    jest.restoreAllMocks();
+  });
+
+  it.each([undefined, '', 'legacy'])(
+    'keeps the legacy wire request when the switch is %j',
+    async auth => {
+      mockAuth = auth;
+      const value = assignment();
+      mockFetch.mockResolvedValue(Response.json({ decision: 'admit' }));
+      expect(await requestBenchmarkAdmission(value, { fetchImpl: mockFetch })).toBeNull();
+      expect(mockReadSecret).toHaveBeenCalledTimes(1);
+      expect(mockReadToken).not.toHaveBeenCalled();
+      expect(mockFetch).toHaveBeenCalledWith('https://benchmark.internal/internal/case-admit', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${SECRET}` },
+        body: JSON.stringify({ phase: 'admit', assignment: value, usageId: value.usageId }),
+        signal: expect.any(AbortSignal),
+      });
+    }
+  );
+
+  it('admits an HMAC-verified assignment with an STS Bearer and no shared secret', async () => {
+    mockAuth = 'sts';
+    mockWorkerUrl = PRODUCTION_ORIGIN;
+    const value = assignment();
+    const verified = await verifyBenchmarkAssignment(await signedHeaders(value), SECRET);
+    expect(verified).toEqual({ ok: true, assignment: value });
+    if (!verified.ok) throw new Error('Expected a verified assignment');
+
+    mockFetch.mockResolvedValue(Response.json({ decision: 'admit' }));
+    expect(
+      await requestBenchmarkAdmission(verified.assignment, { fetchImpl: mockFetch })
+    ).toBeNull();
+    expect(mockReadToken).toHaveBeenCalledTimes(1);
+    expect(mockReadToken).toHaveBeenCalledWith(
+      'production',
+      {
+        audience: 'auto-routing-benchmark',
+        scope: 'auto-routing-benchmark:case-inference',
+      },
+      { timeoutMs: 2_000 }
+    );
+    expect(mockReadSecret).not.toHaveBeenCalled();
+    expect(mockFetch).toHaveBeenCalledWith(`${PRODUCTION_ORIGIN}/internal/case-admit`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${STS_TOKEN}` },
+      body: JSON.stringify({ phase: 'admit', assignment: value, usageId: value.usageId }),
+      signal: expect.any(AbortSignal),
+      redirect: 'error',
+    });
+  });
+
+  it.each([
+    ['unknown switch', 'dual', PRODUCTION_ORIGIN, PRODUCTION_GATEWAY],
+    ['different origin', 'sts', 'https://other.example', PRODUCTION_GATEWAY],
+    ['plaintext origin', 'sts', 'http://localhost', PRODUCTION_GATEWAY],
+    ['web workload', 'sts', PRODUCTION_ORIGIN, { ...PRODUCTION_GATEWAY, KILO_STS_WORKLOAD: 'web' }],
+    [
+      'staging',
+      'sts',
+      PRODUCTION_ORIGIN,
+      {
+        ...PRODUCTION_GATEWAY,
+        VERCEL_ENV: 'preview',
+        VERCEL_TARGET_ENV: 'staging',
+      },
+    ],
+  ])('refuses %s before reading either credential', async (_name, auth, url, runtime) => {
+    mockAuth = auth;
+    mockWorkerUrl = url;
+    Object.assign(process.env, runtime);
+    expect(await requestBenchmarkAdmission(assignment(), { fetchImpl: mockFetch })).toEqual({
+      reason: 'admission_unavailable',
+      retryable: true,
+    });
+    expect(mockReadToken).not.toHaveBeenCalled();
+    expect(mockReadSecret).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('does not send anything or fall back to legacy on a failed STS mint', async () => {
+    mockAuth = 'sts';
+    mockWorkerUrl = PRODUCTION_ORIGIN;
+    mockReadToken.mockRejectedValue(new Error('STS unavailable'));
+    expect(await requestBenchmarkAdmission(assignment(), { fetchImpl: mockFetch })).toEqual({
+      reason: 'admission_unavailable',
+      retryable: true,
+    });
+    expect(mockReadToken).toHaveBeenCalledTimes(1);
+    expect(mockReadSecret).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('refuses a cold mint that misses the wait bound', async () => {
+    mockAuth = 'sts';
+    mockWorkerUrl = PRODUCTION_ORIGIN;
+    mockReadToken.mockRejectedValue(new StsTokenTimeoutError());
+    expect(await requestBenchmarkAdmission(assignment(), { fetchImpl: mockFetch })).toEqual({
+      reason: 'admission_unavailable',
+      retryable: true,
+    });
+    expect(mockReadToken).toHaveBeenCalledWith(
+      'production',
+      {
+        audience: 'auto-routing-benchmark',
+        scope: 'auto-routing-benchmark:case-inference',
+      },
+      { timeoutMs: 2_000 }
+    );
+    expect(mockFetch).not.toHaveBeenCalled();
+    expect(mockReadSecret).not.toHaveBeenCalled();
   });
 
   it('sends the configured secret as a Bearer and is admitted by the Worker boundary', async () => {
@@ -240,15 +398,53 @@ describe('requestBenchmarkAdmission', () => {
   });
 
   it('treats an unreachable or malformed callback as admission_unavailable', async () => {
+    const options = { secret: SECRET, fetchImpl: mockFetch, workerUrl: mockWorkerUrl };
     mockFetch.mockRejectedValue(new Error('network down'));
-    expect(
-      await requestBenchmarkAdmission(assignment(), { secret: SECRET, fetchImpl: mockFetch })
-    ).toEqual({ reason: 'admission_unavailable', retryable: true });
+    expect(await requestBenchmarkAdmission(assignment(), options)).toEqual({
+      reason: 'admission_unavailable',
+      retryable: true,
+    });
 
     mockFetch.mockResolvedValue(new Response('not json', { status: 500 }));
+    expect(await requestBenchmarkAdmission(assignment(), options)).toEqual({
+      reason: 'admission_unavailable',
+      retryable: true,
+    });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  });
+
+  // '' is what config.server resolves outside production when the URL is unset or production.
+  it.each(['', 'http://benchmark.internal', '/relative'])(
+    'sends no callback when the configured Worker URL is %j',
+    async value => {
+      expect(
+        await requestBenchmarkAdmission(assignment(), {
+          secret: SECRET,
+          fetchImpl: mockFetch,
+          workerUrl: value,
+        })
+      ).toEqual({ reason: 'admission_unavailable', retryable: true });
+      expect(mockFetch).not.toHaveBeenCalled();
+    }
+  );
+
+  // The production caller (llm-proxy) passes no workerUrl, so the module's configured URL decides.
+  it('posts to the configured Worker URL when no override is given', async () => {
+    mockFetch.mockResolvedValue(
+      new Response(JSON.stringify({ decision: 'admit' }), { status: 200 })
+    );
+    expect(
+      await requestBenchmarkAdmission(assignment(), { secret: SECRET, fetchImpl: mockFetch })
+    ).toBeNull();
+    expect(mockFetch.mock.calls[0]?.[0]).toBe('https://benchmark.internal/internal/case-admit');
+  });
+
+  it('sends no callback when the configured Worker URL is unconfigured', async () => {
+    mockWorkerUrl = '';
     expect(
       await requestBenchmarkAdmission(assignment(), { secret: SECRET, fetchImpl: mockFetch })
     ).toEqual({ reason: 'admission_unavailable', retryable: true });
+    expect(mockFetch).not.toHaveBeenCalled();
   });
 });
 

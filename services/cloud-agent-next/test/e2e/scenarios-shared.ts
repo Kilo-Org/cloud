@@ -39,6 +39,7 @@ import {
 } from './client.js';
 import { resolveFakeAdminToken } from './fake-llm-admin.js';
 import type { LifecycleArgs, LifecycleResult } from './lifecycle.js';
+import { workerAccessHeaders } from './worker-access.js';
 import type { CapabilityName, ScenarioEnvironment } from './scenario-capabilities.js';
 import { FAILURE_SHARED_SCENARIOS } from './scenarios-shared-failures.js';
 import { CALLBACK_SHARED_SCENARIOS } from './scenarios-shared-callbacks.js';
@@ -474,41 +475,49 @@ async function deleteOwningWorkspace(
 /**
  * Cleanup for one started session. Both requests are attempted independently
  * and each is bounded; a failure is reported but never thrown, so it never
- * changes the caller's `result.ok`. `interruptSession` is bounded by
- * `CLEANUP_TIMEOUT_MS`; `deleteSession` gets the larger
- * `DELETE_SESSION_TIMEOUT_MS` (see that constant for the client-budget caveat).
- * `label` names the caller in the diagnostic.
+ * changes the caller's `result.ok`. The return value is the deletion outcome
+ * only: an interrupt that fails after the session is deleted still returns
+ * `true`, so a caller that owns a local row can delete it. A caller that keeps
+ * a local row must key that decision on this value and give local cleanup
+ * guidance itself. `interruptSession` is bounded by `CLEANUP_TIMEOUT_MS`;
+ * `deleteSession` gets the larger `DELETE_SESSION_TIMEOUT_MS` (see that
+ * constant for the client-budget caveat). `label` names the caller in the
+ * diagnostic.
  */
 export async function cleanupRemoteSession(
   config: DriverConfig,
   sessionId: string,
   label: string,
   kiloSessionId?: string
-): Promise<void> {
-  const failures: string[] = [];
+): Promise<boolean> {
   try {
     await interruptSession(config, sessionId, AbortSignal.timeout(CLEANUP_TIMEOUT_MS));
   } catch (error) {
-    failures.push(`interruptSession: ${errorMessage(error)}`);
+    console.error(
+      `${label} interrupt failed (interruptSession: ${errorMessage(error)}); ` +
+        `workspace=${sessionId}; ses=${kiloSessionId ?? 'unknown'}; the session may still be running`
+    );
   }
   try {
     await deleteSession(config, sessionId, AbortSignal.timeout(DELETE_SESSION_TIMEOUT_MS));
+    return true;
   } catch (error) {
     const message = errorMessage(error);
     if (message.includes(WORKSPACE_REQUIRES_ROOT_SESSION)) {
       // The last root of a hosted workspace is removed only with its workspace.
       const failure = await deleteOwningWorkspace(config, sessionId);
-      if (failure !== null) failures.push(failure);
-    } else {
-      failures.push(`deleteSession: ${message}`);
+      if (failure === null) return true;
+      console.error(
+        `${label} cleanup failed (${failure}); workspace=${sessionId}; ` +
+          `ses=${kiloSessionId ?? 'unknown'}`
+      );
+      return false;
     }
-  }
-  for (const failure of failures) {
     console.error(
-      `${label} cleanup failed (${failure}); workspace=${sessionId}; ses=${kiloSessionId ?? 'unknown'}; ` +
-        'one cli_sessions_v2 row for this session is retained and is cleaned up later through the web delete flow ' +
-        '(which targets the PRODUCTION Worker, not this one) after e2e cleanup finishes'
+      `${label} cleanup failed (deleteSession: ${message}); workspace=${sessionId}; ` +
+        `ses=${kiloSessionId ?? 'unknown'}`
     );
+    return false;
   }
 }
 
@@ -905,7 +914,9 @@ export function classifyAuthProbe(
 /**
  * Send one probe with its own deadline, so a hung request cannot stall the
  * probe set. The deadline is a parameter only so a test can observe the abort;
- * the scenario always uses the module bound.
+ * the scenario always uses the module bound. On the deployed stack the probe
+ * also carries the Access service token, so it reaches the fake LLM's own
+ * bearer checks; an Access login redirect is a refusal, never followed.
  */
 export async function sendAuthProbe(
   probe: AuthProbe,
@@ -914,7 +925,8 @@ export async function sendAuthProbe(
   try {
     const response = await fetch(probe.url, {
       method: probe.method,
-      headers: probe.headers,
+      headers: { ...workerAccessHeaders(probe.url), ...probe.headers },
+      redirect: 'manual',
       signal: AbortSignal.timeout(timeoutMs),
     });
     return { status: response.status };

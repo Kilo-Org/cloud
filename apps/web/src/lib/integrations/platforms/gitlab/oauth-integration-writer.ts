@@ -10,6 +10,11 @@ import {
   platform_integrations,
   platform_oauth_credentials,
 } from '@kilocode/db/schema';
+import { retireGitLabForgeGrantMetadata } from './forge-grant';
+import {
+  fenceInstallationWorkGrants,
+  removedWorkGrantRepositories,
+} from '@kilocode/db/unattended-work-grants';
 import { and, eq, isNull } from 'drizzle-orm';
 import { encryptGitLabOAuthCredentials } from './credential-encryption';
 import {
@@ -19,11 +24,13 @@ import {
 import {
   gitlabProjectTokensUnsettledMessage,
   listProjectIdsWithStoredTokens,
+  PROJECT_TOKEN_SETTLEMENT_BUDGET_MS,
   readStoredInstanceUrl,
   retireProjectCredentialsForReplacedAccount,
+  settleUnrevokedProjectTokenHandlesForInstance,
   storedInstanceUrlChanges,
 } from './project-token-handles';
-import { isDefaultGitLabInstanceUrl } from './instance-url';
+import { buildGitLabPlatformRepositoryId, isDefaultGitLabInstanceUrl } from './instance-url';
 import {
   ensureStoredProjectTokensSettledBeforeInstanceChange,
   gitLabCredentialActor,
@@ -140,8 +147,20 @@ export async function storeGitLabOAuthIntegration(
       input.providerBaseUrl
     );
     if (instanceChangeRequested) {
+      const retained = await settleUnrevokedProjectTokenHandlesForInstance({
+        integrationId: existing.id,
+        instanceUrl: input.providerBaseUrl,
+        userToken: input.accessToken,
+        signal: AbortSignal.timeout(PROJECT_TOKEN_SETTLEMENT_BUDGET_MS),
+      });
+      if (retained.blockingProjectIds.length > 0) {
+        throw new TRPCError({
+          code: 'PRECONDITION_FAILED',
+          message: gitlabProjectTokensUnsettledMessage(retained.blockingProjectIds),
+        });
+      }
       await ensureStoredProjectTokensSettledBeforeInstanceChange(
-        existing,
+        { ...existing, metadata: retained.metadata },
         gitLabCredentialActor(input.owner, input.authorizedByUserId)
       );
     }
@@ -154,9 +173,11 @@ export async function storeGitLabOAuthIntegration(
         .select({
           platform_account_id: platform_integrations.platform_account_id,
           platform_installation_id: platform_integrations.platform_installation_id,
+          repositories: platform_integrations.repositories,
         })
         .from(platform_integrations)
         .where(eq(platform_integrations.id, integrationId))
+        .for('update')
         .limit(1);
       previousAccountId =
         currentIntegration?.platform_account_id ??
@@ -191,6 +212,7 @@ export async function storeGitLabOAuthIntegration(
         }
       }
 
+      const retirement = retireGitLabForgeGrantMetadata(currentMetadata);
       await mutateGitLabMetadataInTransaction(tx, integrationId, {
         set: {
           webhook_secret: changedInstance
@@ -203,12 +225,14 @@ export async function storeGitLabOAuthIntegration(
           ...(input.oauthClientId && input.oauthClientSecret
             ? { client_id: input.oauthClientId }
             : {}),
+          ...(retirement.set ?? {}),
         },
         delete: [
           'access_token',
           'refresh_token',
           'token_expires_at',
           'client_secret',
+          ...retirement.delete,
           ...(isDefaultGitLabInstanceUrl(input.providerBaseUrl) ? ['gitlab_instance_url'] : []),
           ...(input.oauthClientId && input.oauthClientSecret ? [] : ['client_id']),
           ...(changedInstance ? ['configured_webhooks', 'project_tokens'] : []),
@@ -232,11 +256,30 @@ export async function storeGitLabOAuthIntegration(
           auth_invalid_reason: null,
           suspended_at: null,
           suspended_by: null,
-          repositories: input.repositories,
+          repositories:
+            input.repositories ??
+            (changedInstance || changedAccount ? null : (currentIntegration?.repositories ?? null)),
           repositories_synced_at: repositoriesSyncedAt,
           updated_at: new Date().toISOString(),
         })
         .where(eq(platform_integrations.id, integrationId));
+      if (changedInstance || changedAccount) {
+        await fenceInstallationWorkGrants(tx, [integrationId]);
+      } else {
+        await fenceInstallationWorkGrants(
+          tx,
+          [integrationId],
+          removedWorkGrantRepositories(
+            currentIntegration?.repositories ?? null,
+            input.repositories
+          ).map(projectId =>
+            buildGitLabPlatformRepositoryId({
+              instanceUrl: input.providerBaseUrl,
+              projectId: Number(projectId),
+            })
+          )
+        );
+      }
 
       if (changedInstance) {
         await tx

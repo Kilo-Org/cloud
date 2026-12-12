@@ -1,0 +1,138 @@
+# Kilo-Org/cloud's production Worker deploys: the jobs of deploy-workers.yml (called by
+# deploy-production.yml or worker-version-deploy.yml, or dispatched on its own) in GitHub
+# environment production, when the
+# repository variable DEPLOY_TOKEN_SOURCE is `sts` (README "Cloudflare deploy tokens"). One token per
+# deploy job; maxPerRun counts the limits per run, because one run deploys up to 29 Workers in
+# parallel (W5). workflow_run with the other events in production relies on the Q71 carve-out
+# (Q71b, decided by Igor 2026-11-27; Q71_CLOUDFLARE_DEPLOY_CARVE_OUT in src/policy/schema.ts).
+workload: ci-deploy-cloud
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: production
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main]
+  # deploy-production.yml and worker-version-deploy.yml call it; a manual dispatch runs it itself.
+  callerWorkflowRefs:
+    - Kilo-Org/cloud/.github/workflows/deploy-production.yml@refs/heads/main
+    - Kilo-Org/cloud/.github/workflows/worker-version-deploy.yml@refs/heads/main
+    - Kilo-Org/cloud/.github/workflows/deploy-workers.yml@refs/heads/main
+  events: [workflow_run, schedule, workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: cloudflare-deploy
+    permissionSet: cloud-workers-deploy
+    permissionGroups:
+      - { id: e086da7e2179491d91ee5f35b3ca210a, name: Workers Scripts Write, scope: account }
+      - { id: bdbcd690c763475a985e8641dddc09f7, name: Workers Containers Write, scope: account }
+      - { id: 28f4b596e7d643029c524985477ae49a, name: Workers Routes Write, scope: zone }
+      - { id: c8fed203ed3043cba015a93ad1616f1f, name: Zone Read, scope: zone }
+      - { id: 366f57075ffc42689627bcf8242a1b6d, name: Queues Write, scope: account }
+      - { id: 09b2857d1c31407795e75e3fed8617a1, name: D1 Write, scope: account }
+      - { id: bf7481a1826f439697cb59a20b22293e, name: Workers R2 Storage Write, scope: account }
+    # Only the zones of the committed production route and custom-domain configs.
+    zones:
+      - '9f7103cbcadbe93a052c120f231e8507' # kiloapps.io
+      - '1417bcc629d528e478b1da6615ea3799' # kiloapps.ai
+      - '3edc43fcb932d0f7678af035a2dc1faf' # kiloclaw.ai
+      - '947a49e543b03ac79e48ac4d37159165' # kilosessions.ai
+      - 'c37507f74abf24160449831e998a03cc' # kilousercontent.com
+    # Every production Worker deploy-workers.yml deploys through this policy: the parallel matrix,
+    # the manual single-Worker dispatch, and the pinned-version path. o11y deploys through its own
+    # workflow and policy (ci-deploy-o11y.yaml) because its Pipelines bindings need the
+    # account-wide Workers Scripts Write group; sts, uts and uts-feed deploy through their own
+    # workflows and policies (ci-deploy-sts.yaml, ci-deploy-uts.yaml, ci-deploy-uts-feed.yaml) so
+    # their tokens are scoped to one script tag and no job here can ask for them. STS rollback floor:
+    # never pin sts to a version created before 2026-12-09T20:07:00Z (the first release that
+    # bundled ci-deploy-sts.yaml); deploy-sts.yml enforces that floor on every pin.
+    # scripts/deployment-workflows.test.mjs holds these names plus the dedicated policies' to the
+    # services/*/wrangler.jsonc ones it discovers.
+    intendedScripts:
+      - audit-relay
+      - auto-routing
+      - auto-routing-benchmark
+      - cloud-agent-next
+      - cloudflare-gmail-push
+      - cloudflare-scim-sync
+      - cloudflare-security-sync
+      - cloudflare-webhook-agent-ingest
+      - container-usage-meter
+      - event-service
+      - git-token-service
+      - internal-read-proxy
+      - kilo-ai-attribution
+      - kilo-chat
+      - kilo-code-review-worker
+      - kilo-mcp
+      - kilo-ops
+      - kiloclaw # Manual-only; the Worker deploy does not publish instance images.
+      - kiloclaw-billing
+      - kiloclaw-inbound-email
+      - latency-ingest
+      - model-eval-ingest
+      - models-health-check
+      - web-health-check
+      - notifications
+      - nteract-pages-outputs
+      - pages-dev
+      - security-auto-analysis
+      - session-ingest
+      - session-sync
+      - usage-ingest
+      # Manual-only (deploy-workers.yml EXCLUDED): no automatic deploy.
+      - user-data-export
+    # Each Worker's Cloudflare script tag, from `GET /accounts/<account>/workers/scripts` on
+    # 2026-12-08 (non-secret resource ids, like the zone ids above). A deploy job that names its
+    # Worker gets a token scoped to that one tag (`Individual Workers Editor`) instead of the
+    # account-wide Workers Scripts Write. A Worker missing here, or a name outside this mapping,
+    # is refused rather than minted account-wide.
+    scriptTags:
+      audit-relay: '154c59e51d944e0bbd17e07a3eb5e334'
+      auto-routing: 'b1c7fc7e1dc64dbbbf775550bef6a86b'
+      auto-routing-benchmark: '0f8732bb28094ecd8b00b54b852c230a'
+      cloud-agent-next: 'c9d11be997b14c28934f5ba5161bfa96'
+      cloudflare-gmail-push: '502b983a765b4819ab604b52fd330c2e'
+      cloudflare-scim-sync: '1132f25eee5c4623809d1232b736323d'
+      cloudflare-security-sync: 'db2f8664b27b4f9aa53b0a7720a20848'
+      cloudflare-webhook-agent-ingest: '3db47d729bda418584f8f2f51c6e0df7'
+      container-usage-meter: '0d1e121a25154bffba58853f1bbf0fe7'
+      event-service: 'd6285142e8ca400e9de7b4768de616dc'
+      git-token-service: '1d7d9dc2e643450588d4f449446cb6ee'
+      internal-read-proxy: 'cec5847b0e364a1389272729d561a5cf'
+      kilo-ai-attribution: '0d16175d7d81442f9502882ce4374f28'
+      kilo-chat: 'e221ac48a3d84fe9a03a6ea432f3a0d3'
+      kilo-code-review-worker: 'b7585ace2e1145db97e2f411241dc4ea'
+      kilo-mcp: 'd29b6d8ba9dd4798b935305683b55e25'
+      kilo-ops: '250e65a6c58340a4b6cbae806cc9b31d'
+      kiloclaw: '9889c4fa567048e3801f182a4f0f8972'
+      kiloclaw-billing: '1d33a6700dce437da1d2babe7d53f739'
+      kiloclaw-inbound-email: '5d290745bebf41d387336b573956aa97'
+      latency-ingest: '8c6033e858144f09ae5de7b12bab0b3c'
+      model-eval-ingest: '9abd5f98253a49dcad6422d43933d630'
+      models-health-check: '4154bc6c9b014dbca6d75be9df574849'
+      notifications: 'fa80d7059fe04d2cba772ef978f4fd4a'
+      nteract-pages-outputs: '6047c7e689be4dd189485ea30e53a8a4'
+      pages-dev: '7ea4c926712940f7b876f0696958075e'
+      security-auto-analysis: '526d83d6de6f4c3399040eb22cae456f'
+      session-ingest: '091660b37a55478bb50d404ae783bdee'
+      session-sync: '1182b07e50c141a58735fb31ec200541'
+      usage-ingest: 'd55976fa42504a22ae2342b35136dff2'
+      user-data-export: '1e0c3d78e3504347a8b9a493c6598266'
+      web-health-check: 'e4bb9d4283c04cc081136dda49232229'
+    intendedRoutes:
+      - 'ai-attribution.kiloapps.io/*'
+      - 'ops.kiloapps.io/*'
+      - '*.cloud-agent.kiloapps.ai/*'
+      - '*.kiloclaw.ai/*'
+    # 1 hour: all 12 mint sites revoke in an `if: always()` step, normally 2-30 s after the mint,
+    # but two paths legitimately hold this token longer. The cloud-agent-next runtime token polls
+    # up to 40 minutes for the exact-SHA handoff (TEMPORARY_CREDENTIAL_POLL_MS), and
+    # auto-routing-benchmark drains up to 20 minutes and rolls out up to 15. A shorter TTL would
+    # fail those deploys; a token whose revoke never ran expires within the hour.
+    ttlSeconds: 3600
+    maxActive: 2
+    maxPerHour: 12
+    maxPerRun: 40

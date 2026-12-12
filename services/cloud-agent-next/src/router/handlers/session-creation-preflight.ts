@@ -1,6 +1,10 @@
 import { TRPCError } from '@trpc/server';
 import type { WorkerDb } from '@kilocode/db/client';
 import {
+  awsNetworkSecretReferences,
+  recordEnvironmentSecretRead,
+} from '../../environment-secret-reads.js';
+import {
   ENVIRONMENT_SETUP_LIMITS,
   getBuiltinAgentSettings,
   getModelContextLimits,
@@ -34,6 +38,7 @@ import {
   sandboxAllocationSchema,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import { getPgDb } from '../../db/pg.js';
+import { assertHostedTenant, effectiveHostedTenant } from '../../hosted-tenant.js';
 import { assertKiloModelAvailable } from '../../model-validation.js';
 import { SessionProfileBundleSchema } from '../../persistence/schemas.js';
 import type { SessionProfileBundle } from '../../session-profile.js';
@@ -45,7 +50,7 @@ import {
   assertEnvironmentRepositoriesAccess,
   assertRepositoryAccessBeforeSessionCreation,
 } from '../../session/validate-repository-access.js';
-import type { TRPCContext } from '../../types.js';
+import type { Env, TRPCContext } from '../../types.js';
 import { isBuiltinMode } from '../schemas.js';
 import { resolveHostedWorkspaceRepositories } from './hosted-workspace-repositories.js';
 import { assertOrganizationMembership } from './organization-membership.js';
@@ -55,9 +60,13 @@ import {
   workspaceSpawnContextSchema,
   type WorkspaceSpawnConfiguration,
 } from '../../cloud-agent-authority.js';
-import { withDORetry } from '../../utils/do-retry.js';
 import { validateBalanceOnly } from '../../balance-validation.js';
-import { timingSafeEqual } from '@kilocode/encryption';
+import {
+  assertOrganizationAutomationAdmitted,
+  automationAdmissionOrigin,
+} from '../../session/organization-admission.js';
+import { SKIP_BALANCE_CHECK_HEADER, decideBalanceBypass } from '../../internal-service-auth.js';
+import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { isRepositoryAgentOrigin } from '../../shared/agent-modes.js';
 import { logger } from '../../logger.js';
 import { NETWORK_SECRET_LIMITS } from '@kilocode/worker-utils/network-secrets';
@@ -81,6 +90,10 @@ export type ProfileResolutionPolicy = {
 export function profileResolutionPolicyForSessionCreateOrigin(
   createdOnPlatform: string | undefined
 ): ProfileResolutionPolicy {
+  // A sandbox-v1 workspace names its profile explicitly; it never inherits the
+  // Web default layers.
+  if (createdOnPlatform === 'sandbox-v1')
+    return { defaultProfileResolution: 'explicit-profile-only' };
   return {
     defaultProfileResolution:
       createdOnPlatform !== undefined && IMPLICIT_PROFILE_RESOLUTION_ORIGINS.has(createdOnPlatform)
@@ -121,6 +134,50 @@ function environmentOwnerForSession(
  * A setup or verification session names its binding instead; that resolves the
  * run's draft even on an origin that has no implicit defaults.
  */
+type EnvironmentLookup = Parameters<typeof loadEnvironmentForSession>[1];
+
+/**
+ * Prove the AWS secret references a start just read survive cleanup. The marker must commit
+ * before the reference is accepted; if it cannot be recorded the start fails rather than run
+ * with a reference the cleanup may already have deleted. After the marker commits, the
+ * environment is read again: a cleanup that ran in between shows as a missing environment or
+ * changed references, and the start is refused.
+ */
+async function protectAwsSecretReferences(
+  env: Pick<Env, 'ENVIRONMENT_BUILD'>,
+  db: WorkerDb,
+  environment: EnvironmentForSession,
+  lookup: EnvironmentLookup
+): Promise<void> {
+  const before = awsNetworkSecretReferences(environment.layer);
+  if (before === '[]') return;
+  try {
+    await recordEnvironmentSecretRead(
+      env,
+      environment.reference.owner,
+      environment.reference.environmentId
+    );
+  } catch {
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'The environment secret protection could not be recorded; retry',
+    });
+  }
+  const refreshed = await loadEnvironmentForSession(db, {
+    ...lookup,
+    environmentId: environment.reference.environmentId,
+  });
+  if (
+    refreshed.status !== 'match' ||
+    awsNetworkSecretReferences(refreshed.environment.layer) !== before
+  ) {
+    throw new TRPCError({
+      code: 'CONFLICT',
+      message: 'The environment changed while the session was being prepared; retry',
+    });
+  }
+}
+
 async function resolveEnvironment(
   ctx: Pick<TRPCContext, 'env' | 'userId'>,
   input: SessionCreateRequest,
@@ -137,7 +194,8 @@ async function resolveEnvironment(
   const repository = launchRepositoryIdentity(input.repository);
   if (!repository) return null;
 
-  const resolution = await loadEnvironmentForSession(db ?? getPgDb(ctx.env), {
+  const database = db ?? getPgDb(ctx.env);
+  const lookup: EnvironmentLookup = {
     owner: environmentOwnerForSession(ctx, input),
     repository,
     ...(binding
@@ -148,9 +206,11 @@ async function resolveEnvironment(
       : input.requestedEnvironment
         ? { environmentId: input.requestedEnvironment.id }
         : {}),
-  });
+  };
+  const resolution = await loadEnvironmentForSession(database, lookup);
   switch (resolution.status) {
     case 'match':
+      await protectAwsSecretReferences(ctx.env, database, resolution.environment, lookup);
       return resolution.environment;
     case 'none':
       return null;
@@ -572,9 +632,16 @@ export type SessionCreationPolicyOptions = {
 
 type SessionCreationContext = Pick<
   TRPCContext,
-  'env' | 'userId' | 'authToken' | 'cloudAgentAuthority'
+  | 'env'
+  | 'userId'
+  | 'authToken'
+  | 'botWorkGrant'
+  | 'cloudAgentAuthority'
+  | 'executionCtx'
+  | 'internalServiceWorkload'
+  | 'hostedTenant'
 > &
-  Partial<Pick<TRPCContext, 'request'>>;
+  Partial<Pick<TRPCContext, 'request' | 'utsPrepareBearer'>>;
 type EndpointValidator = (request: SessionCreateRequest) => void | Promise<void>;
 
 /**
@@ -674,10 +741,10 @@ export async function preflightSessionCreation(
       // The workspace records the policy it was created with; the environment's
       // current settings do not apply to an existing workspace.
       const workspace = workspaceSpawnContextSchema.parse(
-        await withDORetry(
-          () => getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId),
-          stub => stub.getSpawnContext(authority),
-          'getSpawnContext'
+        await Promise.resolve(
+          getWorkspaceStub(ctx.env, ctx.userId, authority.parentSessionId).getSpawnContext(
+            authority
+          )
         )
       );
       token = workspace.token;
@@ -695,18 +762,34 @@ export async function preflightSessionCreation(
       ...request.options,
       createdOnPlatform: parentCreatedOnPlatform,
     };
-    const internalApiKey = ctx.request?.headers.get('x-internal-api-key');
-    const skipBalance =
-      ctx.request?.headers.get('x-skip-balance-check') === 'true' &&
-      typeof ctx.env.INTERNAL_API_SECRET === 'string' &&
-      internalApiKey !== undefined &&
-      internalApiKey !== null &&
-      timingSafeEqual(internalApiKey, ctx.env.INTERNAL_API_SECRET);
+    let skipBalance = false;
+    if (ctx.request?.headers.get(SKIP_BALANCE_CHECK_HEADER) === 'true') {
+      const bypass = await decideBalanceBypass({
+        site: 'authority_preflight',
+        request: ctx.request,
+        env: ctx.env,
+        executionCtx: ctx.executionCtx,
+        userId: ctx.userId,
+        authToken: ctx.authToken,
+        delegatedAuthority: true,
+        actionWorkload: ctx.internalServiceWorkload,
+      });
+      if (bypass.kind === 'sts') {
+        observeInternalAuth(
+          'cloud-agent-next',
+          'authority_balance_bypass',
+          'sts',
+          callerLabel(bypass.workload)
+        );
+      }
+      skipBalance = bypass.kind === 'sts' || (bypass.kind === 'legacy' && bypass.admitted);
+    }
     if (!skipBalance) {
       const balance = await validateBalanceOnly(
         token,
         authority.organizationId ?? undefined,
-        ctx.env
+        ctx.env,
+        ctx.executionCtx
       );
       if (!balance.success)
         throw new TRPCError({
@@ -716,10 +799,32 @@ export async function preflightSessionCreation(
     }
   }
   const organizationId = request.options?.kilocodeOrganizationId;
+  assertHostedTenant(effectiveHostedTenant(ctx), organizationId);
   let db: WorkerDb | undefined;
   if (organizationId) {
     db = getPgDb(ctx.env);
     await assertOrganizationMembership(db, ctx.userId, organizationId);
+    const automationOrigin = automationAdmissionOrigin({
+      ...(ctx.internalServiceWorkload === undefined
+        ? {}
+        : { internalServiceWorkload: ctx.internalServiceWorkload }),
+      ...(ctx.botWorkGrant === undefined ? {} : { botGrantPlatform: ctx.botWorkGrant.platform }),
+      ...(request.options?.createdOnPlatform === undefined
+        ? {}
+        : { createdOnPlatform: request.options.createdOnPlatform }),
+    });
+    // An automation run for an access-blocked organization would register a
+    // session the runtime profile cannot serve, and its first turn would fail
+    // with organization_unavailable after a sandbox existed. The gate reads the
+    // current plan on every creation, so renewal needs no stored state.
+    if (automationOrigin !== null) {
+      await assertOrganizationAutomationAdmitted({
+        db,
+        organizationId,
+        origin: automationOrigin,
+        procedure,
+      });
+    }
   }
 
   if (policyOptions?.hostedAdditionalRepositoryIds?.length) {
@@ -813,9 +918,15 @@ export async function preflightSessionCreation(
   // authorization exists. The AI gateway enforces the same requirement for the
   // session at inference time (`resolveProviderAndPolicy` ->
   // `getEffectiveModelDecision`).
-  if (resolvedRequest.initialTurn?.type === 'prompt' && !isPolicyBearingAuthToken(ctx.authToken)) {
+  if (
+    resolvedRequest.initialTurn?.type === 'prompt' &&
+    !ctx.utsPrepareBearer &&
+    !ctx.botWorkGrant &&
+    !isPolicyBearingAuthToken(ctx.authToken)
+  ) {
     await assertKiloModelAvailable({
       env: ctx.env,
+      ctx: ctx.executionCtx,
       submittedModel: resolvedRequest.agent.model,
       originalToken: ctx.authToken,
       originalOrganizationId: resolvedRequest.options?.kilocodeOrganizationId,

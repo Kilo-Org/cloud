@@ -5,7 +5,7 @@
 import { createElement } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render } from '@testing-library/react';
-import type { StoredAuth } from '@/src/shared/auth';
+import type { SignedInAccount } from '@/src/shared/account-credential';
 import type { KiloGatewayModelOption } from '@/src/shared/kilo-api-client';
 import { ModelPicker } from './model-picker';
 import { useModelPreferences } from './use-model-preferences';
@@ -14,7 +14,7 @@ vi.mock('./use-model-preferences', () => ({
   useModelPreferences: vi.fn(),
 }));
 
-const auth: StoredAuth = { token: 'token-1', userEmail: 'user@kilo.ai' };
+const auth: SignedInAccount = { email: 'user@kilo.ai', identity: 'uts:grant-1' };
 
 const gatewayModel = (id: string, name: string, isPreferred = false): KiloGatewayModelOption => ({
   id,

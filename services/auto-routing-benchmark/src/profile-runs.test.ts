@@ -111,6 +111,7 @@ vi.mock('./db', async importOriginal => {
     countCaseResultsByLane: vi.fn(),
     listLaneFailures: vi.fn(),
     getCaseResults: vi.fn(),
+    getCaseResultsWithCopiedSlots: vi.fn(),
     getExistingCaseResultIds: vi.fn(),
     reuseDeciderCaseResults: vi.fn(),
     getSummaries: vi.fn(),
@@ -138,6 +139,7 @@ import {
   countCaseResultsByLane,
   existsNewerCompletedRun,
   getCaseResults,
+  getCaseResultsWithCopiedSlots,
   getConfigRows,
   getExistingCaseResultIds,
   reuseDeciderCaseResults,
@@ -422,6 +424,7 @@ beforeEach(() => {
           measurement_revision: run.measurement_revision ?? ACTIVE_MEASUREMENT_REVISION,
           // The insert SQL stamps the provenance marker itself; `startRun` is not given it.
           admission_marker: 'admitted:test',
+          plan_fingerprint: null,
           status: 'running',
           completed_at: null,
           error: null,
@@ -455,6 +458,10 @@ beforeEach(() => {
   vi.mocked(replaceModelSummaries).mockResolvedValue(undefined);
   vi.mocked(saveRoutingTable).mockResolvedValue(undefined);
   vi.mocked(getCaseResults).mockResolvedValue([]);
+  vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+    rows: [],
+    copiedSlots: new Set(),
+  });
   vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([]);
   // Settled platform queue: nothing pending or running, so publishing is allowed.
   vi.mocked(countCurrentProfilesByStatus).mockResolvedValue([]);
@@ -497,6 +504,7 @@ const RUN_ROW_BASE = {
   measurement_revision: 2,
   // Provenance marker: `retireLegacyRuns` treats a running run without one as legacy work.
   admission_marker: 'admitted:test',
+  plan_fingerprint: null,
 };
 
 /**
@@ -865,6 +873,7 @@ describe('decider run completion', () => {
       attempts: 1,
       throttle_deferrals: 0,
       catalog_deferrals: 0,
+      lease_reclaims: 0,
     });
     await processJob(env, {
       runId,
@@ -882,7 +891,10 @@ describe('decider run completion', () => {
     vi.mocked(countCaseResultsByLane).mockResolvedValue([
       { model: 'vendor/m', variant: 'xhigh', rep: 0, n: DECIDER_CASES.length },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue(await caseRowsFor(runId, 'vendor/m', 'xhigh'));
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: await caseRowsFor(runId, 'vendor/m', 'xhigh'),
+      copiedSlots: new Set(),
+    });
 
     await finalizeVia(runId, 'vendor/m', 'xhigh');
 
@@ -940,7 +952,10 @@ describe('decider run completion', () => {
         failure_class: 'provider_unavailable',
       },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue(await caseRowsFor(runId, 'vendor/a', ''));
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: await caseRowsFor(runId, 'vendor/a', ''),
+      copiedSlots: new Set(),
+    });
 
     await finalizeVia(runId, 'vendor/a', null);
 
@@ -991,7 +1006,10 @@ describe('decider run completion', () => {
         failure_class: null,
       },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue(await caseRowsFor(runId, 'platform/a', ''));
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: await caseRowsFor(runId, 'platform/a', ''),
+      copiedSlots: new Set(),
+    });
 
     await finalizeVia(runId, 'platform/a', null);
 
@@ -1013,7 +1031,10 @@ describe('decider run completion', () => {
     vi.mocked(countCaseResultsByLane).mockResolvedValue([
       { model: 'platform/a', variant: '', rep: 0, n: DECIDER_CASES.length },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue(await caseRowsFor(runId, 'platform/a', ''));
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: await caseRowsFor(runId, 'platform/a', ''),
+      copiedSlots: new Set(),
+    });
     vi.mocked(listReadyCurrentProfilesForEntries).mockResolvedValue([
       { model: 'platform/a', variant: '', run_id: runId },
       { model: 'platform/b', variant: 'high', run_id: runId },
@@ -1506,7 +1527,10 @@ describe('decider run completion', () => {
         failure_class: 'provider_unavailable',
       },
     ]);
-    vi.mocked(getCaseResults).mockResolvedValue([...xRows, ...yRows]);
+    vi.mocked(getCaseResultsWithCopiedSlots).mockResolvedValue({
+      rows: [...xRows, ...yRows],
+      copiedSlots: new Set(),
+    });
 
     await finalizeVia(runId, 'vendor/x', null);
 
@@ -2672,6 +2696,7 @@ it('dispatches every claim of one scheduler pass and stops when a pass claims no
     attempts: 1,
     throttle_deferrals: 0,
     catalog_deferrals: 0,
+    lease_reclaims: 0,
   };
   vi.mocked(claimScheduledChunks)
     .mockResolvedValueOnce([claim, { ...claim, id: 'claim-2', token: 'claim-token-2' }])

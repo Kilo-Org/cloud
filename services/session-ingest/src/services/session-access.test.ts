@@ -20,6 +20,9 @@ vi.mock('../dos/SessionAccessCacheDO', () => ({
   getSessionAccessCacheDO: vi.fn(() => sessionCache),
 }));
 
+const readRetirement = vi.hoisted(() => vi.fn());
+vi.mock('./session-creation-fence', () => ({ readCommittedSessionRetirement: readRetirement }));
+
 const { resolveAccessibleKiloSession } = await import('./session-access');
 
 const env = {
@@ -29,6 +32,7 @@ const env = {
 describe('resolveAccessibleKiloSession', () => {
   beforeEach(() => {
     vi.resetAllMocks();
+    readRetirement.mockResolvedValue(false);
   });
 
   it('denies a session when the user no longer has current access', async () => {
@@ -125,6 +129,19 @@ describe('resolveAccessibleKiloSession', () => {
     expect(sessionCache.putValidated).not.toHaveBeenCalled();
   });
 
+  it('does not reuse a warm admission when retirement cannot be checked', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    sessionCache.getAccess.mockResolvedValue({
+      sessionId,
+      organizationId: null,
+      cloudAgentSessionScopeId: null,
+    });
+    readRetirement.mockRejectedValue(new Error('retirement unavailable'));
+    await expect(
+      resolveAccessibleKiloSession(env, { kiloUserId: 'usr_member', kiloSessionId: sessionId })
+    ).rejects.toThrow('retirement unavailable');
+  });
+
   it('reuses a recently validated organization access result', async () => {
     sessionCache.getAccess.mockResolvedValue({
       sessionId: 'ses_12345678901234567890123456',
@@ -164,6 +181,33 @@ describe('resolveAccessibleKiloSession', () => {
       cloudAgentSessionScopeId: 'cloud-agent-session-scope-1',
     });
     expect(queryAccessibleKiloSessionWithSessionScopeMock).not.toHaveBeenCalled();
+  });
+
+  it('resolves a rowless personal chat through the manifest-first lookup', async () => {
+    queryAccessibleKiloSessionWithSessionScopeMock.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: null,
+      cloudAgentSessionScopeId: 'workspace_11111111-1111-4111-8111-111111111111',
+    });
+
+    await expect(
+      resolveAccessibleKiloSession(env, {
+        kiloUserId: 'usr_owner',
+        kiloSessionId: 'ses_12345678901234567890123456',
+        personalOnly: true,
+      })
+    ).resolves.toEqual({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: null,
+      cloudAgentSessionScopeId: 'workspace_11111111-1111-4111-8111-111111111111',
+    });
+    // The personal-only read never trusts the access cache and asks for the personal scope.
+    expect(sessionCache.getAccess).not.toHaveBeenCalled();
+    expect(queryAccessibleKiloSessionWithSessionScopeMock).toHaveBeenCalledWith(expect.anything(), {
+      kiloUserId: 'usr_owner',
+      kiloSessionId: 'ses_12345678901234567890123456',
+      expectedOrganizationId: null,
+    });
   });
 
   it('falls back to authoritative access for a stale session scope cache entry', async () => {

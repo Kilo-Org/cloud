@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { readCloudAgentErrorFields } from './cloud-agent-error';
+import { readCloudAgentErrorFields, sessionReadUnavailableMessage } from './cloud-agent-error';
 
 describe('readCloudAgentErrorFields', () => {
   it('reads code and httpStatus from data', () => {
@@ -66,5 +66,25 @@ describe('readCloudAgentErrorFields', () => {
 
   it.each([null, undefined, 'boom', 42])('returns no fields for the non-object %j', error => {
     expect(readCloudAgentErrorFields(error)).toEqual({ answeredByServer: false });
+  });
+});
+
+describe('sessionReadUnavailableMessage', () => {
+  function workerError(code: string, message: string): Error {
+    return Object.assign(new Error(message), { data: { code, httpStatus: 503 } });
+  }
+
+  it('recognizes the workspace artifacts read copy', () => {
+    expect(
+      sessionReadUnavailableMessage(
+        workerError('SERVICE_UNAVAILABLE', 'Workspace artifacts are temporarily unavailable')
+      )
+    ).toBe('Workspace artifacts are temporarily unavailable');
+  });
+
+  it('keeps a not-found artifacts answer out of the retryable class', () => {
+    expect(sessionReadUnavailableMessage(workerError('NOT_FOUND', 'Session not found'))).toBe(
+      undefined
+    );
   });
 });

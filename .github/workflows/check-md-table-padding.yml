@@ -7,6 +7,8 @@ on:
       - '.github/workflows/check-md-table-padding.yml'
   workflow_dispatch:
 
+permissions: {}
+
 # Cancel in-progress runs when a new commit is pushed to the same PR
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -20,12 +22,14 @@ jobs:
     # already the base repo, so the guard is a no-op there and only blocks the
     # fork-triggerable path.
     if: github.repository == 'Kilo-Org/cloud'
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 10
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: useblacksmith/checkout@41cdeedae8edb2e684ba22896a5fd2a3cb85db6b
+        env:
+          BLACKSMITH_VM_ID: ''
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0

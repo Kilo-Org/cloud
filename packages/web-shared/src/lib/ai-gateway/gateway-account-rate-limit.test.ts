@@ -13,6 +13,20 @@ import { gatewayRateLimitKey, isGatewayAccountRateLimited } from './gateway-acco
 const mockCheckRateLimit = jest.mocked(checkRateLimit);
 const mockCaptureMessage = jest.mocked(captureMessage);
 const mockValidateAuthorizationHeader = jest.mocked(validateAuthorizationHeader);
+
+const verifiedUser = {
+  kiloUserId: 'user-123',
+  apiTokenPepper: null,
+  organizationId: undefined,
+  organizationRole: undefined,
+  internalApiUse: undefined,
+  createdOnPlatform: undefined,
+  botId: undefined,
+  tokenSource: undefined,
+  deviceSessionId: undefined,
+  cloudAgentAuthority: undefined,
+  cloudAgentRuntimeProxied: false,
+};
 const request = new NextRequest('https://gateway.example.com/api/gateway/chat/completions', {
   headers: {
     authorization: 'Bearer token',
@@ -31,42 +45,39 @@ describe('gatewayRateLimitKey', () => {
     jest.clearAllMocks();
   });
 
-  it('keys on the signed account id, so rotating the address does not buy an allowance', () => {
-    mockValidateAuthorizationHeader.mockReturnValue({ kiloUserId: 'user-123' } as ReturnType<
-      typeof validateAuthorizationHeader
-    >);
+  it('keys on the signed account id, so rotating the address does not buy an allowance', async () => {
+    mockValidateAuthorizationHeader.mockResolvedValue(verifiedUser);
 
-    expect(gatewayRateLimitKey(authed('t'), '1.1.1.1')).toBe('user-123');
-    expect(gatewayRateLimitKey(authed('t'), '2.2.2.2')).toBe('user-123');
+    await expect(gatewayRateLimitKey(authed('t'), '1.1.1.1')).resolves.toBe('user-123');
+    await expect(gatewayRateLimitKey(authed('t'), '2.2.2.2')).resolves.toBe('user-123');
   });
 
-  it('never resolves the account, so the cap costs no database read', () => {
-    mockValidateAuthorizationHeader.mockReturnValue({ kiloUserId: 'user-123' } as ReturnType<
-      typeof validateAuthorizationHeader
-    >);
+  it('never resolves the account, so the cap costs no database read', async () => {
+    mockValidateAuthorizationHeader.mockResolvedValue(verifiedUser);
 
-    gatewayRateLimitKey(authed('t'), '1.1.1.1');
+    await gatewayRateLimitKey(authed('t'), '1.1.1.1');
 
     // The signature check is the whole account lookup. Anything more would be a
     // query, which is the cost this cap exists to avoid.
     expect(mockValidateAuthorizationHeader).toHaveBeenCalledTimes(1);
   });
 
-  it('counts an unsigned request as the address', () => {
-    expect(gatewayRateLimitKey(new Headers(), '1.1.1.1')).toBe('anon:1.1.1.1');
+  it('counts an unsigned request as the address', async () => {
+    await expect(gatewayRateLimitKey(new Headers(), '1.1.1.1')).resolves.toBe('anon:1.1.1.1');
     expect(mockValidateAuthorizationHeader).not.toHaveBeenCalled();
   });
 
-  it('counts a token that fails validation as the address', () => {
-    mockValidateAuthorizationHeader.mockReturnValue({ error: 'Invalid token' } as ReturnType<
-      typeof validateAuthorizationHeader
-    >);
+  it('counts a token that fails validation as the address', async () => {
+    mockValidateAuthorizationHeader.mockResolvedValue({
+      error: 'Invalid token',
+      reason: 'invalid_token',
+    });
 
-    expect(gatewayRateLimitKey(authed('forged'), '1.1.1.1')).toBe('anon:1.1.1.1');
+    await expect(gatewayRateLimitKey(authed('forged'), '1.1.1.1')).resolves.toBe('anon:1.1.1.1');
   });
 
-  it('survives a request with no address', () => {
-    expect(gatewayRateLimitKey(new Headers(), undefined)).toBe('anon:');
+  it('survives a request with no address', async () => {
+    await expect(gatewayRateLimitKey(new Headers(), undefined)).resolves.toBe('anon:');
   });
 });
 

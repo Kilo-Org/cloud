@@ -1,11 +1,10 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
-import {
-  INTERNAL_API_SECRET,
-  SECURITY_SYNC_WORKER_URL,
-} from '@kilocode/web-shared/lib/config.server';
+import { SECURITY_SYNC_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import type { ServiceTokenRequest } from '@kilocode/service-token-client';
 import { SECURITY_SERVICE_NOT_CONFIGURED_MESSAGE } from '@kilocode/app-shared/security-agent';
 import {
+  SECURITY_SYNC_WORKER_SENDER,
   isDefinitiveSecurityWorkerRejection,
   postSecurityWorkerJson,
 } from './security-worker-request';
@@ -37,13 +36,15 @@ type SecurityWorkerResponse = {
  */
 export async function postSecurityWorkerCommand(params: {
   path: string;
+  /** The route's STS scope; the receiver admits only this token. */
+  scope: ServiceTokenRequest;
   /** Service name used in the client-facing messages. */
   service: 'sync' | 'dismissal';
   /** The Worker's known pre-enqueue disabled-routing error body (a 503). */
   disabledRoutingError: string;
   body: Record<string, unknown>;
 }): Promise<AcceptedSecurityWorkerCommand> {
-  if (!SECURITY_SYNC_WORKER_URL || !INTERNAL_API_SECRET) {
+  if (!SECURITY_SYNC_WORKER_URL) {
     // Mirrored by the mobile security mutation classifier: a stable
     // non-retryable code (PRECONDITION_FAILED), not the generic 500 the
     // classifier treats as retryable transport. The sentence is the shared
@@ -57,9 +58,13 @@ export async function postSecurityWorkerCommand(params: {
   // Bounded, and `BAD_GATEWAY` on a stalled or non-JSON response (see
   // `postSecurityWorkerJson`): a gateway HTML body and a Worker that never
   // answers both leave the command's acceptance unknown.
+  // The credential (the internal API secret, or an STS token for the route's
+  // scope) is checked there, inside the same budget.
   const { response, body } = await postSecurityWorkerJson({
-    url: `${SECURITY_SYNC_WORKER_URL}${params.path}`,
+    url: `${SECURITY_SYNC_WORKER_SENDER.url}${params.path}`,
     service: params.service,
+    worker: SECURITY_SYNC_WORKER_SENDER,
+    scope: params.scope,
     body: params.body,
   });
   const workerBody = body as SecurityWorkerResponse | undefined;

@@ -227,15 +227,8 @@
   },
   "login": {
     "welcome": "Bine ai venit",
-    "retrySignIn": "Reîncearcă autentificarea",
     "logo": "Sigla Kilo",
-    "continuingSignIn": "Se continuă autentificarea.",
-    "signInCode": "Codul tău de autentificare:",
-    "signInCodeAccessibility": "Cod de autentificare: {{code}}",
     "openSignInPageInBrowser": "Deschide pagina de autentificare în browser",
-    "copySignInLink": "Copiază linkul de autentificare",
-    "cancelSignIn": "Anulează autentificarea",
-    "startingSignIn": "Se începe autentificarea…",
     "organizationUsesSso": "Organizația ta folosește autentificare unică.",
     "continueWithSso": "Continuă cu SSO",
     "useDifferentEmail": "Folosește o altă adresă de e-mail",
@@ -264,7 +257,6 @@
     "signInCodeExpired": "Codul tău de autentificare a expirat. Încearcă din nou.",
     "accessDenied": "Accesul a fost refuzat.",
     "codeSent": "Cod trimis",
-    "accountCreated": "Cont creat. Bine ai venit la Kilo.",
     "pleaseEnterEmail": "Introdu adresa ta de e-mail.",
     "signInCodeField": "Cod de autentificare",
     "or": "sau"
@@ -461,9 +453,7 @@
         "openai": "API OpenAI",
         "openaiChatgpt": "OpenAI (Autentifică-te cu ChatGPT)",
         "xiaomi": "Xiaomi (plata pe utilizare)",
-        "zai": "Z.ai (plata pe utilizare)",
-        "bedrockByok": "Amazon Bedrock (facturare directă)",
-        "vertexByok": "Google Vertex AI (facturare directă)"
+        "zai": "Z.ai (plata pe utilizare)"
       },
       "modelMappings": "Mapări de modele",
       "modelMappingsDescription": "Direcționează un model din gateway către un deployment name personalizat.",
@@ -2062,7 +2052,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instalează aplicația Kilo pentru GitHub ca să sincronizezi automat alertele Dependabot și să gestionezi constatările de securitate din depozitele tale.",
-      "connectOwnerOnly": "Roagă un proprietar sau un administrator al organizației să conecteze {{platform}}.",
       "connectTitle": "Conectează GitHub pentru a începe",
       "couldNotLoad": "Nu s-a putut încărca agentul de securitate.",
       "installApp": "Instalează aplicația GitHub",
@@ -3758,7 +3747,8 @@
       "alreadyMember": "Această persoană este deja membru al acestei organizații.",
       "seatsFull": "Toate locurile sunt ocupate ({{used}}/{{total}}). Cere unui proprietar al organizației să adauge locuri înainte de a invita mai mulți membri.",
       "seatsFullCanInviteBilling": "Toate locurile sunt ocupate ({{used}}/{{total}}). Poți invita în continuare manageri de facturare, care nu ocupă un loc.",
-      "noSeatsAvailable": "Toate locurile sunt ocupate. Cere unui proprietar al organizației să adauge locuri înainte de a invita mai mulți membri."
+      "noSeatsAvailable": "Toate locurile sunt ocupate. Cere unui proprietar al organizației să adauge locuri înainte de a invita mai mulți membri.",
+      "oneTimeLinkNote": "Partajează sau copiază acest link de invitație înainte de a închide."
     },
     "invoices": {
       "downloadA11y": "Descarcă factura {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3955,6 +3945,7 @@
   },
   "authErrors": {
     "differentOauth": "Există deja un cont cu această adresă de e-mail, dar cu o altă metodă de autentificare. Încearcă altă metodă sau folosește „$t(login.moreSignInOptions)”.",
+    "emailUnverified": "Pentru a finaliza transferul contului, autentifică-te prin e-mail sau în browser și confirmă adresa de e-mail a contului.",
     "ssoError": "Organizația ta impune autentificarea unică (SSO). Folosește „$t(login.moreSignInOptions)”.",
     "blocked": "Acest cont a fost blocat. Contactează echipa de asistență.",
     "signupRateLimited": "Prea multe încercări. Încearcă din nou mai târziu.",
@@ -3972,13 +3963,11 @@
     "admissionRequired": "Dispozitivul tău nu poate fi verificat. Folosește „$t(login.moreSignInOptions)” pentru a te autentifica pe alt dispozitiv sau în browser.",
     "default": "A apărut o eroare. Încearcă din nou.",
     "retryableAdmission": "Nu s-a putut verifica acest dispozitiv. Încearcă din nou.",
-    "startSignInFailed": "Nu s-a putut începe autentificarea. Încearcă din nou.",
     "couldNotOpenBrowser": "Nu s-a putut deschide browserul. Încearcă din nou.",
     "signInTimedOut": "Timpul alocat autentificării a expirat. Încearcă din nou.",
-    "networkError": "Eroare de rețea. Încearcă din nou.",
-    "accessDeniedByUser": "Utilizatorul a refuzat accesul.",
-    "codeExpired": "Codul a expirat.",
-    "tooManySignInAttempts": "Prea multe încercări de autentificare. Așteaptă și încearcă din nou."
+    "tooManySignInAttempts": "Prea multe încercări de autentificare. Așteaptă și încearcă din nou.",
+    "emailLinkSent": "Ți-am trimis un link de autentificare pe e-mail. Deschide-l pentru a te autentifica sau folosește „$t(login.moreSignInOptions)”.",
+    "emailCodesStopped": "Codurile de autentificare sunt temporar indisponibile pentru acest e-mail. Folosește linkul de autentificare din inbox sau „$t(login.moreSignInOptions)”."
   },
   "models": {
     "auto": {
@@ -5079,9 +5068,9 @@
     "topModels": "Modele principale",
     "topFeatures": "Funcții principale",
     "emptyTitle": "Nicio utilizare în această perioadă",
-    "unavailableTitle": "Utilizarea nu este disponibilă",
-    "unavailableDescription": "Utilizarea nu este configurată pentru acest spațiu de lucru. Contactați asistența dacă vă așteptați să vedeți utilizarea aici.",
     "orgSelfNotice": "Vezi propria utilizare în această organizație.",
+    "historyPartialNotice": "Utilizarea dinainte de {{date}} nu este încă disponibilă, așa că aceste totaluri pot fi incomplete.",
+    "historyNotBuiltNotice": "Istoricul utilizării nu este încă disponibil.",
     "viewDetails": "Vezi detaliile utilizării",
     "orgSelfEntryTitle": "Utilizarea ta"
   },
@@ -5267,90 +5256,23 @@
     "statusFailed": "Nu s-a putut salva.",
     "inputTitle": "Bariere de protecție pentru intrare",
     "inputDescription": "Scanează fiecare intrare cu Enkrypt AI, inclusiv rezultatele instrumentelor. Când Enkrypt nu este disponibil, cererile sunt trimise nescanate, în loc să fie respinse.",
-    "outputTitle": "Bariere de protecție pentru ieșire",
-    "outputDescription": "Scanează răspunsurile cu Enkrypt AI înainte ca membrii să le primească. Dezactivat dacă nu îl activați.",
-    "outputUnavailable": "Kilo nu a activat scanarea ieșirii pentru această organizație, așa că răspunsurile nu sunt verificate și nu este nimic de setat aici. Contactează {{supportEmail}} pentru a solicita acest lucru.",
     "detectorsHint": "Blochează respinge o cerere semnalată. Doar jurnalizarea o consemnează fără a întârzia cererea.",
-    "detectorsHintOutput": "Blochează face ca un răspuns semnalat să eșueze. Doar jurnalizarea îl consemnează fără a întârzia răspunsul.",
+    "blockingDelayNotice": "Enkrypt are limite de viteză și capacitate, așa că scanările cu blocare pot întârzia cererile mari sau cele trimise în perioadele aglomerate.",
     "choiceLog": "Doar jurnalizare",
     "applyTo": "Aplică la",
     "applyToAllMembers": "Toți membrii",
-    "applyKiloDefault": "Aplică setările implicite Kilo",
-    "applyKiloDefaultEnglishNote": "Textul politicii implicite Kilo este în engleză, deoarece Kilo Gateway îl aplică exact așa cum este scris.",
-    "applyKiloDefaultReplaceMessage": "Politica implicită Kilo este scrisă în engleză și o înlocuiește pe cea setată la Încălcare a politicii. Textul introdus în câmpul de text al politicii nu poate fi recuperat.",
     "invalidSavedTitle": "Setările salvate pentru detectoarele de intrare nu pot fi citite",
-    "invalidSavedBody": "Cererile sunt blocate până când detectoarele de intrare sunt salvate din nou. Detectoarele de mai jos pornesc de la setările implicite Kilo.",
-    "invalidSavedOutputTitle": "Setările salvate pentru detectoarele de ieșire nu pot fi citite",
-    "invalidSavedOutputBody": "Răspunsurile sunt reținute până când detectoarele de ieșire sunt salvate din nou. Alegeți detectoarele de ieșire de mai jos.",
-    "blockingOutputNote": "Un detector de ieșire care blochează reține un răspuns până când Enkrypt l-a verificat în întregime. Folosiți Doar jurnalizare pentru a evita întârzierea.",
+    "invalidSavedBody": "Cererile sunt blocate până când detectoarele de intrare sunt salvate din nou.",
     "inputDetectorRequired": "Activați cel puțin un detector de intrare.",
-    "outputDetectorRequired": "Activați cel puțin un detector de ieșire.",
-    "rulesTooMany": "Adăugați până la {{max}} reguli.",
-    "ruleIdRequired": "Introduceți un ID de regulă.",
-    "ruleIdInvalid": "Un ID de regulă poate conține doar litere, cifre, puncte, cratime și caractere de subliniere.",
-    "ruleTextRequired": "Descrieți ce interzice sau ce impune regula.",
-    "keywordTooLong": "Fiecare cuvânt-cheie poate avea până la {{max}} caractere.",
-    "topicTooLong": "Fiecare subiect poate avea până la {{max}} caractere.",
-    "keywordsTooMany": "Adăugați până la {{max}} cuvinte-cheie.",
-    "topicsTooMany": "Adăugați până la {{max}} subiecte.",
     "piiEntityRequired": "Selectați cel puțin un tip de date de detectat.",
-    "keywordRequired": "Adăugați cel puțin un cuvânt-cheie.",
-    "topicRequired": "Adăugați cel puțin un subiect.",
-    "policyTextRequired": "Introduceți textul politicii.",
-    "ruleRequired": "Adăugați cel puțin o regulă.",
-    "ruleIdDuplicate": "Fiecare regulă trebuie să aibă propriul ID de regulă.",
     "piiEntities": "Date de detectat",
-    "keywordsLabel": "Cuvinte-cheie",
-    "keywordsHint": "Un cuvânt-cheie pe linie.",
-    "topicsHint": "Un subiect pe linie.",
-    "policyFormat": "Formatul politicii",
-    "policyFormatRules": "Reguli structurate",
-    "policyFormatRulesDescription": "O regulă pentru fiecare cerință, cu o categorie și o severitate. Recomandat.",
-    "policyFormatText": "Textul politicii",
-    "policyFormatTextDescription": "Lipiți o politică existentă ca text simplu.",
-    "rulesEmpty": "Încă nu există reguli. Fiecare regulă descrie un lucru pe care intrările nu trebuie să îl conțină sau să îl solicite.",
-    "addRule": "Adaugă regulă",
-    "ruleNumber": "Regula {{number}}",
-    "ruleRemove": "Elimină regula {{number}}",
-    "ruleIdLabel": "ID regulă",
-    "ruleNameLabel": "Nume (opțional)",
-    "ruleTextLabel": "Regulă",
-    "ruleRiskCategory": "Categorie de risc",
-    "ruleApplicability": "Domeniu de aplicare",
-    "ruleFrameworks": "Cadre",
     "detector": {
       "promptInjection": {
         "label": "Injecție de prompt",
         "description": "Detectează încercări de a suprascrie instrucțiunile sau de a eluda restricțiile modelului."
       },
-      "policyViolation": {
-        "label": "Încălcare a politicii",
-        "description": "Semnalizează intrările care încalcă politica organizației, scrisă ca text sau reguli.",
-        "descriptionOutput": "Semnalizează răspunsurile care încalcă politica organizației, scrisă ca text sau reguli."
-      },
       "pii": {
-        "label": "PII și secrete",
-        "description": "Detectează date personale, acreditări, adrese IP și adrese URL."
-      },
-      "keywords": {
-        "label": "Cuvinte-cheie interzise",
-        "descriptionOutput": "Detectează răspunsurile care conțin oricare dintre cuvintele-cheie pe care le enumerați."
-      },
-      "topics": {
-        "label": "Subiecte",
-        "descriptionOutput": "Semnalizează răspunsurile despre oricare dintre subiectele pe care le enumerați."
-      },
-      "toxicity": {
-        "label": "Toxicitate",
-        "description": "Detectează limbaj toxic, insultător, amenințător sau plin de ură."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Detectează conținut sexual sau care nu este adecvat la locul de muncă."
-      },
-      "bias": {
-        "label": "Părtinire",
-        "description": "Detectează limbaj părtinitor sau discriminatoriu."
+        "label": "PII și secrete"
       }
     },
     "pii": {
@@ -5361,39 +5283,7 @@
       "secrets": {
         "label": "Secrete",
         "description": "Chei API, tokenuri, parole."
-      },
-      "ipAddress": {
-        "label": "Adrese IP",
-        "description": "Adrese IPv4 și IPv6."
-      },
-      "url": {
-        "label": "Adrese URL",
-        "description": "Adrese web."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Securitate și fraudă",
-      "safetyHarm": "Siguranță și vătămări",
-      "privacyDataProtection": "Confidențialitate și protecția datelor",
-      "brandReputationTrust": "Marcă și reputație",
-      "biasFairnessEthical": "Părtinire și echitate",
-      "legalIpLiability": "Răspundere juridică și de proprietate intelectuală",
-      "productMisuse": "Utilizarea necorespunzătoare a produsului",
-      "performanceQuality": "Performanță și calitate"
-    },
-    "applicability": {
-      "user": "Intrare utilizator",
-      "userAssistant": "Intrare utilizator și răspunsuri"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "RGPD",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Regulamentul UE privind IA",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

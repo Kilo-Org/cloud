@@ -4,9 +4,10 @@ import { useState, type ReactNode } from 'react';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { useTRPC } from '@/lib/trpc/utils';
 import { toast } from 'sonner';
-import { Bell, RefreshCw } from 'lucide-react';
+import { ChevronDown, RefreshCw, TriangleAlert } from 'lucide-react';
 import { formatDistanceToNow } from 'date-fns';
 import { Button } from '@/components/ui/button';
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Table,
@@ -23,13 +24,80 @@ function formatDuration(ms: number) {
   return `${(ms / 1000).toFixed(1)}s`;
 }
 
-function CompletedAt({ completedAt }: { completedAt: string | null | undefined }) {
+function CompletedAt({
+  completedAt,
+  stale = false,
+}: {
+  completedAt: string | null | undefined;
+  stale?: boolean;
+}) {
   if (!completedAt) {
     return <span className="text-muted-foreground">Not recorded</span>;
   }
   const date = new Date(completedAt);
+  const relative = formatDistanceToNow(date, { addSuffix: true });
+  if (!stale) {
+    return <span title={date.toLocaleString()}>{relative}</span>;
+  }
   return (
-    <span title={date.toLocaleString()}>{formatDistanceToNow(date, { addSuffix: true })}</span>
+    <span
+      className="text-status-warning inline-flex items-center gap-1 font-medium"
+      title={`${date.toLocaleString()}. No run has completed in over an hour, although the cron runs every 5 minutes.`}
+    >
+      <TriangleAlert className="text-status-warning-icon size-3.5 shrink-0" aria-hidden />
+      {relative}
+      <span className="sr-only"> (out of date)</span>
+    </span>
+  );
+}
+
+type StaleMetadataSource = { url: string; updated_at: string | null };
+
+function StaleMetadataSources({
+  count,
+  sources,
+}: {
+  count: number;
+  sources: StaleMetadataSource[];
+}) {
+  const hidden = count - sources.length;
+  return (
+    <Collapsible className="mt-2">
+      <CollapsibleTrigger className="text-status-warning group focus-visible:ring-ring inline-flex items-center gap-1 rounded-sm text-xs font-medium focus-visible:ring-2 focus-visible:outline-none">
+        <TriangleAlert className="text-status-warning-icon size-3.5 shrink-0" aria-hidden />
+        {count === 1
+          ? '1 source has not refreshed in over a day'
+          : `${count} sources have not refreshed in over a day`}
+        <ChevronDown
+          className="size-3.5 shrink-0 transition-transform group-data-[state=open]:rotate-180 motion-reduce:transition-none"
+          aria-hidden
+        />
+      </CollapsibleTrigger>
+      <CollapsibleContent>
+        <ul className="mt-2 space-y-1 text-xs">
+          {sources.map(source => (
+            <li key={source.url} className="flex gap-3">
+              <span
+                className="text-muted-foreground w-16 shrink-0"
+                title={source.updated_at ? new Date(source.updated_at).toLocaleString() : undefined}
+              >
+                {source.updated_at ? formatDistanceToNow(new Date(source.updated_at)) : 'Never'}
+              </span>
+              <span className="font-mono break-all">{source.url}</span>
+            </li>
+          ))}
+        </ul>
+        {hidden > 0 && (
+          <p className="text-muted-foreground mt-1 text-xs">
+            and {hidden} more; the oldest sources are listed first
+          </p>
+        )}
+        <p className="text-muted-foreground mt-1 text-xs">
+          Ages are time since the last successful refresh; never means no copy is stored. The
+          gateway keeps serving the stored copy; check Vercel logs for why these sources fail.
+        </p>
+      </CollapsibleContent>
+    </Collapsible>
   );
 }
 
@@ -39,17 +107,17 @@ function JobRow({
   status,
   manualResult,
   run,
-  testAlert,
+  stale,
 }: {
   name: string;
   description: string;
   status: ReactNode;
   manualResult: string | null;
   run: { onClick: () => void; pending: boolean; disabled: boolean };
-  testAlert: { onClick: () => void; pending: boolean; disabled: boolean };
+  stale: boolean;
 }) {
   return (
-    <TableRow>
+    <TableRow className={stale ? 'bg-status-warning-surface' : undefined}>
       <TableCell className="whitespace-normal">
         <div className="font-medium">{name}</div>
         <div className="text-muted-foreground text-xs">{description}</div>
@@ -70,16 +138,6 @@ function JobRow({
             <RefreshCw className={run.pending ? 'animate-spin' : undefined} />
             {run.pending ? 'Running...' : 'Run'}
           </Button>
-          <Button
-            size="sm"
-            variant="outline"
-            onClick={testAlert.onClick}
-            disabled={testAlert.disabled}
-            aria-label={`Post test alert for ${name.toLowerCase()}`}
-          >
-            <Bell />
-            {testAlert.pending ? 'Posting...' : 'Test alert'}
-          </Button>
         </div>
       </TableCell>
     </TableRow>
@@ -97,17 +155,6 @@ export function SyncProvidersContent() {
     trpc.admin.syncProviders.getManualSyncEnabled.queryOptions()
   );
   const manualSyncDisabled = manualSyncEnabledQuery.data !== true;
-
-  const testAlertMutation = useMutation(
-    trpc.admin.syncProviders.postTestStaleAlert.mutationOptions({
-      onSuccess: () => {
-        toast.success('Posted a test alert to the Cloud alerts channel');
-      },
-      onError: error => {
-        toast.error(error.message || 'Could not post the test alert');
-      },
-    })
-  );
 
   const metadataCacheRefreshMutation = useMutation(
     trpc.admin.syncProviders.triggerMetadataCacheRefresh.mutationOptions({
@@ -166,14 +213,7 @@ export function SyncProvidersContent() {
   );
 
   const lastSync = lastSyncQuery.data;
-  const pendingTestAlertJob = testAlertMutation.isPending
-    ? testAlertMutation.variables.job
-    : undefined;
-  const testAlert = (job: SyncJob) => ({
-    onClick: () => testAlertMutation.mutate({ job }),
-    pending: pendingTestAlertJob === job,
-    disabled: testAlertMutation.isPending,
-  });
+  const staleMetadataSourceCount = lastSync?.metadata_cache_stale_source_count ?? 0;
 
   return (
     <Card>
@@ -181,9 +221,8 @@ export function SyncProvidersContent() {
         <CardTitle>Sync jobs</CardTitle>
         <CardDescription>
           Crons run each job every 5 minutes, so manual runs are for local development
-          {manualSyncEnabledQuery.data === false && ' and are disabled here'}. Test alerts post a
-          labeled message to the Cloud alerts channel from any environment; real stale alerts post
-          only from production.
+          {manualSyncEnabledQuery.data === false && ' and are disabled here'}. A job is flagged when
+          it has not completed in over an hour; check Vercel logs for its errors.
         </CardDescription>
       </CardHeader>
       <CardContent>
@@ -201,13 +240,22 @@ export function SyncProvidersContent() {
               description="Stores the raw upstream catalogs that the syncs and the gateway read."
               status={
                 <>
-                  <CompletedAt completedAt={lastSync?.metadata_cache_newest_updated_at} />
+                  <CompletedAt
+                    completedAt={lastSync?.metadata_cache_newest_updated_at}
+                    stale={lastSync?.metadata_cache_newest_updated_stale}
+                  />
                   {lastSync?.metadata_cache_oldest_updated_at && (
                     <span className="text-muted-foreground">
                       {' '}
                       · oldest source{' '}
                       <CompletedAt completedAt={lastSync.metadata_cache_oldest_updated_at} />
                     </span>
+                  )}
+                  {staleMetadataSourceCount > 0 && (
+                    <StaleMetadataSources
+                      count={staleMetadataSourceCount}
+                      sources={lastSync?.metadata_cache_stale_sources ?? []}
+                    />
                   )}
                 </>
               }
@@ -217,14 +265,20 @@ export function SyncProvidersContent() {
                 pending: metadataCacheRefreshMutation.isPending,
                 disabled: manualSyncDisabled,
               }}
-              testAlert={testAlert('metadata_cache')}
+              stale={
+                (lastSync?.metadata_cache_newest_updated_stale ?? false) ||
+                staleMetadataSourceCount > 0
+              }
             />
             <JobRow
               name="Provider and model sync"
               description="Builds the OpenRouter and Vercel AI Gateway provider and model catalog."
               status={
                 <>
-                  <CompletedAt completedAt={lastSync?.completed_at} />
+                  <CompletedAt
+                    completedAt={lastSync?.completed_at}
+                    stale={lastSync?.completed_stale}
+                  />
                   {lastSync?.total_providers != null && (
                     <span className="text-muted-foreground">
                       {' '}
@@ -239,19 +293,24 @@ export function SyncProvidersContent() {
                 pending: syncMutation.isPending,
                 disabled: manualSyncDisabled,
               }}
-              testAlert={testAlert('providers')}
+              stale={lastSync?.completed_stale ?? false}
             />
             <JobRow
               name="Direct BYOK model list sync"
               description="Stores the model list of each direct BYOK provider."
-              status={<CompletedAt completedAt={lastSync?.direct_byok_completed_at} />}
+              status={
+                <CompletedAt
+                  completedAt={lastSync?.direct_byok_completed_at}
+                  stale={lastSync?.direct_byok_completed_stale}
+                />
+              }
               manualResult={manualResults.direct_byok ?? null}
               run={{
                 onClick: () => directByokSyncMutation.mutate(),
                 pending: directByokSyncMutation.isPending,
                 disabled: manualSyncDisabled,
               }}
-              testAlert={testAlert('direct_byok')}
+              stale={lastSync?.direct_byok_completed_stale ?? false}
             />
           </TableBody>
         </Table>

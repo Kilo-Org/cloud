@@ -23,7 +23,7 @@ export type ExaUsageFallbackOutcome =
  * Whether a failed direct write can still reach durable storage through the queue. Callers use
  * this to reserve invocation time only for a publication that can actually happen.
  */
-export function isExaUsageQueueFallbackAvailable(): boolean {
+export function isExaUsageQueueFallbackAvailable(): Promise<boolean> {
   return isExaUsagePublicationConfigured();
 }
 

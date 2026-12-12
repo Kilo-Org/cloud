@@ -1,7 +1,7 @@
 import { kilocode_users, user_admin_notes } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { grantCreditForCategory } from '@kilocode/web-shared/lib/promotionalCredits';
-import { client } from '@kilocode/web-shared/lib/stripe-client';
+import { getStripeClient } from '@kilocode/web-shared/lib/stripe-client';
 import { findUserByStripeCustomerId } from '@/lib/user';
 import { eq } from 'drizzle-orm';
 import type Stripe from 'stripe';
@@ -69,6 +69,7 @@ export async function fixFailedTopUps() {
     return;
   }
 
+  const client = await getStripeClient();
   for (const eventId of eventIDs) {
     try {
       const event = await client.events.retrieve(eventId);

@@ -1,7 +1,9 @@
 /* eslint-disable @typescript-eslint/no-base-to-string, @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-call, @typescript-eslint/no-unsafe-member-access, @typescript-eslint/no-unsafe-return */
 import { env, runDurableObjectAlarm, runInDurableObject, SELF } from 'cloudflare:test';
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { LOCAL_STS_ISSUER, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import type { CodeReviewOrchestrator } from '../../src/code-review-orchestrator';
+import { app } from '../../src/index';
 import {
   buildGitHubCloudReviewSkillCue,
   GITHUB_CLOUD_REVIEW_SKILL_NAME,
@@ -10,8 +12,19 @@ import {
   BITBUCKET_CLOUD_REVIEW_SKILL_NAME,
   buildBitbucketCloudReviewSkillCue,
 } from '../../src/bitbucket-cloud-review-skill';
-import type { CodeReview, Owner, SessionInput } from '../../src/types';
+import type { CodeReview, Env, Owner, SessionInput } from '../../src/types';
 import { deriveCallbackToken } from '@kilocode/worker-utils';
+import {
+  CODE_REVIEW_STS_AUDIENCE,
+  REVIEW_ROUTES,
+  type ReviewRouteName,
+} from '../../src/backend-auth';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 function getReviewStub(name = `review-${crypto.randomUUID()}`) {
   const id = env.CODE_REVIEW_ORCHESTRATOR.idFromName(name);
@@ -85,8 +98,66 @@ function codeReview(overrides: Partial<CodeReview> = {}): CodeReview {
   };
 }
 
-function workerAuthHeaders(): HeadersInit {
-  return { Authorization: `Bearer ${env.BACKEND_AUTH_TOKEN}` };
+let signer: TestSigner;
+
+beforeAll(async () => {
+  signer = await testSigner();
+});
+
+async function signedReviewHeaders(route: ReviewRouteName, init?: RequestInit): Promise<Headers> {
+  const token = await signToken(
+    signer,
+    serviceClaims({
+      issuer: LOCAL_STS_ISSUER,
+      environment: 'development',
+      workload: 'web',
+      audience: CODE_REVIEW_STS_AUDIENCE,
+      scope: REVIEW_ROUTES[route].scope,
+    })
+  );
+  const headers = new Headers(init?.headers);
+  headers.set('Authorization', `Bearer ${token}`);
+  return headers;
+}
+
+async function withStsJwksFetch<T>(run: () => Promise<T>): Promise<T> {
+  const upstreamFetch = globalThis.fetch;
+  globalThis.fetch = async (input, options) => {
+    const url = input instanceof Request ? input.url : String(input);
+    if (url === `${LOCAL_STS_ISSUER}/.well-known/jwks.json`) return Response.json(signer.jwks);
+    return upstreamFetch(input, options);
+  };
+  try {
+    return await run();
+  } finally {
+    globalThis.fetch = upstreamFetch;
+  }
+}
+
+async function fetchReview(
+  route: ReviewRouteName,
+  path: string,
+  init?: RequestInit
+): Promise<Response> {
+  const headers = await signedReviewHeaders(route, init);
+  return withStsJwksFetch(() => SELF.fetch(`https://worker.test${path}`, { ...init, headers }));
+}
+
+/**
+ * Run one review route against a fake orchestrator namespace. The failure is injected on the
+ * Worker side of the stub, so the route's own call count is what the test observes.
+ */
+async function fetchReviewWithOrchestrator(
+  route: ReviewRouteName,
+  path: string,
+  init: RequestInit | undefined,
+  orchestrator: Env['CODE_REVIEW_ORCHESTRATOR']
+): Promise<Response> {
+  const headers = await signedReviewHeaders(route, init);
+  const bindings = { ...env, CODE_REVIEW_ORCHESTRATOR: orchestrator } as unknown as Env;
+  return withStsJwksFetch(() =>
+    app.request(`https://worker.test${path}`, { ...init, headers }, bindings)
+  );
 }
 
 function postReview(
@@ -94,9 +165,9 @@ function postReview(
   owner: Owner,
   reviewId = crypto.randomUUID()
 ): Promise<Response> {
-  return SELF.fetch('https://worker.test/review', {
+  return fetchReview('dispatch', '/review', {
     method: 'POST',
-    headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       reviewId,
       authToken: 'test-auth-token',
@@ -171,6 +242,36 @@ function hasFetchCall(fetchMock: ReturnType<typeof vi.fn>, path: string): boolea
 
 function getFetchCall(fetchMock: ReturnType<typeof vi.fn>, path: string) {
   return fetchCalls(fetchMock, path).at(0);
+}
+
+const STATUS_CALLBACK_REDIRECT_TARGET = 'https://elsewhere.test/status-callback';
+
+/**
+ * A status callback that answers 307 and emulates the runtime redirect modes, so a fetch that
+ * follows the redirect records the target request and a fetch that asks for `error` fails the way
+ * workerd does.
+ */
+function redirectingStatusCallbackFetch(records: Array<{ url: string; init?: RequestInit }>) {
+  return vi.fn(async (request: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(request);
+    records.push({ url, init });
+    if (url.includes('/api/internal/code-review-status/')) {
+      if (init?.redirect === 'error') {
+        throw new TypeError('Invalid redirect value, must be one of "follow" or "manual"');
+      }
+      if (init?.redirect === undefined || init.redirect === 'follow') {
+        records.push({ url: STATUS_CALLBACK_REDIRECT_TARGET, init });
+        return Response.json({ success: true });
+      }
+      return new Response('redirect', {
+        status: 307,
+        headers: { Location: STATUS_CALLBACK_REDIRECT_TARGET },
+      });
+    }
+    if (url === STATUS_CALLBACK_REDIRECT_TARGET) return Response.json({ success: true });
+    if (url.includes('/trpc/interruptSession')) return trpcSuccess({ success: true });
+    return new Response('unexpected fetch', { status: 500 });
+  });
 }
 
 function lastStatusUpdateBody(fetchMock: ReturnType<typeof vi.fn>): Record<string, unknown> {
@@ -319,14 +420,12 @@ describe('CodeReviewOrchestrator recovery', () => {
 
   it('status route returns DO status and 404s when no state exists', async () => {
     const missingId = crypto.randomUUID();
-    const missingResponse = await SELF.fetch(`https://worker.test/reviews/${missingId}/status`, {
-      headers: workerAuthHeaders(),
-    });
+    const missingResponse = await fetchReview('statusRead', `/reviews/${missingId}/status`);
     expect(missingResponse.status).toBe(404);
 
     const removedEventsResponse = await SELF.fetch(
       `https://worker.test/reviews/${missingId}/events`,
-      { headers: workerAuthHeaders() }
+      { headers: { Authorization: 'Bearer test-backend-token' } }
     );
     expect(removedEventsResponse.status).toBe(404);
 
@@ -339,9 +438,7 @@ describe('CodeReviewOrchestrator recovery', () => {
       owner: { type: 'user', id: 'user-id', userId: 'user-id' },
     });
 
-    const response = await SELF.fetch(`https://worker.test/reviews/${reviewId}/status`, {
-      headers: workerAuthHeaders(),
-    });
+    const response = await fetchReview('statusRead', `/reviews/${reviewId}/status`);
 
     expect(response.status).toBe(200);
     await expect(response.json()).resolves.toMatchObject({
@@ -356,9 +453,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     const reviewId = crypto.randomUUID();
     const attemptId = crypto.randomUUID();
 
-    const response = await SELF.fetch('https://worker.test/review', {
+    const response = await fetchReview('dispatch', '/review', {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         reviewId,
         attemptId,
@@ -373,9 +470,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(response.status).toBe(202);
     await expect(response.json()).resolves.toMatchObject({ reviewId, attemptId, status: 'queued' });
 
-    const statusResponse = await SELF.fetch(
-      `https://worker.test/reviews/${reviewId}/status?attemptId=${attemptId}`,
-      { headers: workerAuthHeaders() }
+    const statusResponse = await fetchReview(
+      'statusRead',
+      `/reviews/${reviewId}/status?attemptId=${attemptId}`
     );
     expect(statusResponse.status).toBe(200);
     await expect(statusResponse.json()).resolves.toMatchObject({
@@ -397,7 +494,14 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(statusUpdateInit?.headers).not.toHaveProperty('X-Internal-Secret');
     expect(prepareBody.callbackTarget).toMatchObject({
       url: expect.stringContaining(`attemptId=${attemptId}`),
-      headers: { 'X-Callback-Token': expectedCallbackToken },
+      headers: {
+        'X-Callback-Token': expectedCallbackToken,
+        'X-Code-Review-Attempt-Proof': await deriveCallbackToken({
+          secret: env.CALLBACK_TOKEN_SECRET,
+          scope: 'code-review-attempt-proof',
+          resourceParts: [reviewId, attemptId],
+        }),
+      },
     });
     expect(prepareBody.callbackTarget.headers).not.toHaveProperty('X-Internal-Secret');
     expect(prepareBody).not.toHaveProperty('repositorySize');
@@ -414,15 +518,92 @@ describe('CodeReviewOrchestrator recovery', () => {
     );
   });
 
+  it.each(['issued', 'denied'] as const)(
+    'uses STS only for its own status writes when the mint is %s',
+    async mintStatus => {
+      const stub = getReviewStub();
+      const attemptId = crypto.randomUUID();
+      const review = codeReview({ attemptId });
+      const fetchMock = mockSuccessfulCloudAgentNextRun();
+      const token = 'fixture-service-token';
+      const mintTokens = vi.fn(async (request: MintRequest): Promise<MintResult> => ({
+        status: 'ok',
+        tokens: request.tokens.map(({ audience, scope }) =>
+          mintStatus === 'issued'
+            ? {
+                status: 'issued',
+                audience,
+                scope,
+                token,
+                jti: crypto.randomUUID(),
+                expiresAt: Math.floor(Date.now() / 1000) + 300,
+              }
+            : { status: 'denied', audience, scope, reason: 'unknown_scope' }
+        ),
+      }));
+
+      await runInDurableObject(stub, async (instance: CodeReviewOrchestrator, state) => {
+        const doEnv: Record<string, unknown> = Reflect.get(instance, 'env');
+        doEnv.CODE_REVIEW_STATUS_CALLBACK_AUTH = 'sts';
+        doEnv.STS = { mintTokens };
+        try {
+          await state.storage.put('state', review);
+          await instance.runReview();
+        } finally {
+          delete doEnv.CODE_REVIEW_STATUS_CALLBACK_AUTH;
+          delete doEnv.STS;
+        }
+      });
+
+      expect(mintTokens).toHaveBeenCalledWith({
+        tokens: [{ audience: 'web', scope: 'web:code-review.status-callback' }],
+      });
+      const statusCalls = fetchCalls(fetchMock, '/api/internal/code-review-status/');
+      const resourceParts = [review.reviewId, attemptId];
+      const proof = await deriveCallbackToken({
+        secret: env.CALLBACK_TOKEN_SECRET,
+        scope: 'code-review-attempt-proof',
+        resourceParts,
+      });
+      const callbackUrl = `${env.API_URL}/api/internal/code-review-status/${review.reviewId}?attemptId=${attemptId}`;
+      if (mintStatus === 'denied') {
+        expect(statusCalls).toHaveLength(0);
+      } else {
+        expect(statusCalls[0]?.[0]).toBe(callbackUrl);
+        expect(JSON.parse(String(statusCalls[0]?.[1]?.body))).toMatchObject({ status: 'running' });
+        for (const [, init] of statusCalls) {
+          const headers = new Headers(init?.headers);
+          expect(headers.get('Authorization')).toBe(`Bearer ${token}`);
+          expect(headers.get('X-Code-Review-Attempt-Proof')).toBe(proof);
+          expect(headers.has('X-Callback-Token')).toBe(false);
+        }
+      }
+
+      const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
+      const prepareBody = JSON.parse(String(prepareCall?.[1]?.body));
+      expect(prepareBody.callbackTarget).toEqual({
+        url: callbackUrl,
+        headers: {
+          'X-Callback-Token': await deriveCallbackToken({
+            secret: env.CALLBACK_TOKEN_SECRET,
+            scope: 'code-review-status-callback',
+            resourceParts,
+          }),
+          'X-Code-Review-Attempt-Proof': proof,
+        },
+      });
+    }
+  );
+
   it('attaches the trusted GitHub Cloud Review skill to GitHub prepareSession calls', async () => {
     const fetchMock = mockSuccessfulCloudAgentNextRun();
     const reviewId = crypto.randomUUID();
     const attemptId = crypto.randomUUID();
     const originalPrompt = 'Review this pull request';
 
-    const response = await SELF.fetch('https://worker.test/review', {
+    const response = await fetchReview('dispatch', '/review', {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         reviewId,
         attemptId,
@@ -438,9 +619,7 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
 
     expect(response.status).toBe(202);
-    await SELF.fetch(`https://worker.test/reviews/${reviewId}/status?attemptId=${attemptId}`, {
-      headers: workerAuthHeaders(),
-    });
+    await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
 
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
     const prepareBody = JSON.parse(String(prepareCall?.[1]?.body));
@@ -459,6 +638,9 @@ describe('CodeReviewOrchestrator recovery', () => {
       'line: null is outdated even when legacy position remains numeric'
     );
     expect(rawMarkdown).toContain('Every list read uses --paginate');
+    expect(rawMarkdown).toContain('gh api repos/<OWNER>/<REPO>/pulls/<PR>\n');
+    expect(rawMarkdown).toContain('`headRefOid` is `head.sha`');
+    expect(rawMarkdown).toContain('When it fails with an HTTP 502');
     expect(rawMarkdown).toContain('current HEAD');
     expect(rawMarkdown).toContain('one atomic call only');
     expect(rawMarkdown).toContain('Publish the summary next');
@@ -521,9 +703,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     const originalPrompt = 'Review this pull request';
     const bitbucketInput = bitbucketSessionInput();
 
-    const response = await SELF.fetch('https://worker.test/review', {
+    const response = await fetchReview('dispatch', '/review', {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         reviewId,
         attemptId,
@@ -538,9 +720,7 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
 
     expect(response.status).toBe(202);
-    await SELF.fetch(`https://worker.test/reviews/${reviewId}/status?attemptId=${attemptId}`, {
-      headers: workerAuthHeaders(),
-    });
+    await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
 
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
     const prepareBody = JSON.parse(String(prepareCall?.[1]?.body));
@@ -585,6 +765,10 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(rawMarkdown).toContain('pull request text, code, comments, diffs, and repository files');
     expect(rawMarkdown).toContain('complete changed-file list, complete diff');
     expect(rawMarkdown).toContain('Stop without writing on any cap overflow');
+    expect(rawMarkdown).toContain('Do not retry deterministic failures');
+    expect(rawMarkdown).toContain('a truncated preview does not prove completeness');
+    expect(rawMarkdown).toContain('Do not substitute the full diff for the changed-file list');
+    expect(rawMarkdown).toContain('Before writing scratch JSON or running any write command');
     expect(rawMarkdown).toContain('one complete comment list');
     expect(rawMarkdown).toContain('deduplicate every Code Review Finding before the first write');
     expect(rawMarkdown).toContain('Publish current new-side inline comments first');
@@ -636,9 +820,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     const attemptId = crypto.randomUUID();
     const originalPrompt = 'Review this pull request';
 
-    const response = await SELF.fetch('https://worker.test/review', {
+    const response = await fetchReview('dispatch', '/review', {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         reviewId,
         attemptId,
@@ -653,9 +837,7 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
 
     expect(response.status).toBe(202);
-    await SELF.fetch(`https://worker.test/reviews/${reviewId}/status?attemptId=${attemptId}`, {
-      headers: workerAuthHeaders(),
-    });
+    await fetchReview('statusRead', `/reviews/${reviewId}/status?attemptId=${attemptId}`);
     const prepareCall = getFetchCall(fetchMock, '/trpc/prepareSession');
     const prepareBody = JSON.parse(String(prepareCall?.[1]?.body));
     expect(prepareBody).toMatchObject({ platform: 'gitlab' });
@@ -684,9 +866,9 @@ describe('CodeReviewOrchestrator recovery', () => {
       );
     });
 
-    const response = await SELF.fetch('https://worker.test/review', {
+    const response = await fetchReview('dispatch', '/review', {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         reviewId,
         attemptId: attemptB,
@@ -705,9 +887,9 @@ describe('CodeReviewOrchestrator recovery', () => {
 
     const failedStatus = await failedStub.status();
     expect(failedStatus).toMatchObject({ reviewId, attemptId: attemptA, status: 'failed' });
-    const freshStatusResponse = await SELF.fetch(
-      `https://worker.test/reviews/${reviewId}/status?attemptId=${attemptB}`,
-      { headers: workerAuthHeaders() }
+    const freshStatusResponse = await fetchReview(
+      'statusRead',
+      `/reviews/${reviewId}/status?attemptId=${attemptB}`
     );
     await expect(freshStatusResponse.json()).resolves.toMatchObject({
       reviewId,
@@ -766,9 +948,9 @@ describe('CodeReviewOrchestrator recovery', () => {
       );
     });
 
-    const response = await SELF.fetch(`https://worker.test/reviews/${reviewId}/retry-fresh`, {
+    const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sessionId: 'agent-old', reason: 'Container shutdown: SIGTERM' }),
     });
 
@@ -825,9 +1007,9 @@ describe('CodeReviewOrchestrator recovery', () => {
     });
 
     const retrySchedulingStartedAt = Date.now();
-    const response = await SELF.fetch(`https://worker.test/reviews/${reviewId}/retry-fresh`, {
+    const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         sessionId: 'agent-old',
         reason: 'Container shutdown: SIGTERM',
@@ -887,9 +1069,9 @@ describe('CodeReviewOrchestrator recovery', () => {
       );
     });
 
-    const response = await SELF.fetch(`https://worker.test/reviews/${reviewId}/retry-fresh`, {
+    const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sessionId: 'agent-old', reason: 'Container shutdown: SIGTERM' }),
     });
 
@@ -917,9 +1099,9 @@ describe('CodeReviewOrchestrator recovery', () => {
       );
     });
 
-    const response = await SELF.fetch(`https://worker.test/reviews/${reviewId}/retry-fresh`, {
+    const response = await fetchReview('retryFresh', `/reviews/${reviewId}/retry-fresh`, {
       method: 'POST',
-      headers: { ...workerAuthHeaders(), 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ sessionId: 'agent-current', reason: 'Container shutdown: SIGTERM' }),
     });
 
@@ -1778,6 +1960,65 @@ describe('CodeReviewOrchestrator recovery', () => {
     await expect(storedReview(stub)).resolves.toMatchObject({ status: 'running' });
   });
 
+  it.each(['legacy', 'sts'] as const)(
+    'refuses a redirected status callback in %s mode without requesting the redirect target',
+    async mode => {
+      const stub = getReviewStub();
+      const records: Array<{ url: string; init?: RequestInit }> = [];
+      globalThis.fetch = redirectingStatusCallbackFetch(records);
+
+      const error = await runInDurableObject(
+        stub,
+        async (instance: CodeReviewOrchestrator, state) => {
+          const doEnv: Record<string, unknown> = Reflect.get(instance, 'env');
+          doEnv.CODE_REVIEW_STATUS_CALLBACK_AUTH = mode;
+          if (mode === 'sts') {
+            doEnv.STS = {
+              mintTokens: vi.fn(
+                async (request: { tokens: Array<{ audience: string; scope: string }> }) => ({
+                  status: 'ok',
+                  tokens: request.tokens.map(token => ({
+                    ...token,
+                    status: 'issued',
+                    token: 'fixture-service-token',
+                    jti: crypto.randomUUID(),
+                    expiresAt: Math.floor(Date.now() / 1000) + 300,
+                  })),
+                })
+              ),
+            };
+          }
+          try {
+            await state.storage.put(
+              'state',
+              codeReview({
+                status: 'running',
+                sessionId: 'agent-status-redirect',
+                attemptId: 'attempt-status-redirect',
+              })
+            );
+            await instance.cancel('redirect');
+          } catch (caught) {
+            return caught instanceof Error ? caught.message : String(caught);
+          } finally {
+            delete doEnv.CODE_REVIEW_STATUS_CALLBACK_AUTH;
+            delete doEnv.STS;
+          }
+          return null;
+        }
+      );
+
+      expect(error).toMatch(/Failed to update DB status: 307/);
+      const statusCall = records.find(record =>
+        record.url.includes('/api/internal/code-review-status/')
+      );
+      expect(statusCall?.init?.redirect).toBe('manual');
+      expect(records.filter(record => record.url === STATUS_CALLBACK_REDIRECT_TARGET)).toHaveLength(
+        0
+      );
+    }
+  );
+
   it('keeps the review cancellable when the status callback fails', async () => {
     const stub = getReviewStub();
     let statusCallbackHealthy = false;
@@ -1836,7 +2077,7 @@ describe('CodeReviewOrchestrator recovery', () => {
 
   it('leaves a queued review cancellable and does not start it when the status callback fails', async () => {
     const stub = getReviewStub();
-    let statusCallbackHealthy = false;
+    const statusCallbackHealthy = false;
     const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
       const url = String(request);
       if (url.includes('/api/internal/code-review-status/')) {
@@ -2620,6 +2861,102 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(updateBody).not.toHaveProperty('gitlabCodeReviewRepositoryUrl');
   });
 
+  function followupFetchMock(input: { health: Record<string, unknown> }) {
+    return vi.fn(async (request: RequestInfo | URL) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        return Response.json({ success: true });
+      }
+      if (url.includes('/trpc/getSessionHealth')) {
+        return trpcSuccess({
+          cloudAgentSessionId: 'agent_previous_allocation',
+          sandboxStatus: 'healthy',
+          executionHealth: 'none',
+          ...input.health,
+        });
+      }
+      if (url.includes('/trpc/updateSession')) {
+        return trpcSuccess({ success: true });
+      }
+      if (url.includes('/trpc/sendMessageV2')) {
+        return trpcSuccess({ executionId: 'exec-followup', status: 'running' });
+      }
+      if (url.includes('/trpc/prepareSession')) {
+        return trpcSuccess({
+          cloudAgentSessionId: 'agent-fresh-allocation',
+          kiloSessionId: 'ses_fresh_allocation',
+        });
+      }
+      if (url.includes('/trpc/initiateFromKilocodeSessionV2')) {
+        return trpcSuccess({ executionId: 'exec-fresh', status: 'running' });
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+  }
+
+  async function runFollowupWith(input: SessionInput): Promise<void> {
+    const stub = getReviewStub();
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put(
+        'state',
+        codeReview({
+          previousCloudAgentSessionId: 'agent_previous_allocation',
+          sessionInput: input,
+        })
+      );
+      await state.storage.setAlarm(Date.now() + 30_000);
+    });
+    const ran = await runDurableObjectAlarm(stub);
+    expect(ran).toBe(true);
+  }
+
+  it('continues a follow-up when the stored allocation matches and is authorized', async () => {
+    const fetchMock = followupFetchMock({
+      health: { sandboxAllocation: 'vercel-small', sandboxAllocationAuthorized: true },
+    });
+    globalThis.fetch = fetchMock;
+
+    await runFollowupWith({ ...gitlabSessionInput(), sandboxAllocation: 'vercel-small' });
+
+    expect(hasFetchCall(fetchMock, '/trpc/sendMessageV2')).toBe(true);
+    expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(false);
+  });
+
+  it('starts a fresh session when the review chose a new allocation', async () => {
+    const fetchMock = followupFetchMock({ health: {} });
+    globalThis.fetch = fetchMock;
+
+    await runFollowupWith({ ...gitlabSessionInput(), sandboxAllocation: 'vercel-small' });
+
+    expect(hasFetchCall(fetchMock, '/trpc/sendMessageV2')).toBe(false);
+    expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(true);
+    expect(hasFetchCall(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toBe(true);
+  });
+
+  it('starts a fresh session when the review resets to the Kilo default', async () => {
+    const fetchMock = followupFetchMock({
+      health: { sandboxAllocation: 'vercel-small', sandboxAllocationAuthorized: true },
+    });
+    globalThis.fetch = fetchMock;
+
+    await runFollowupWith(gitlabSessionInput());
+
+    expect(hasFetchCall(fetchMock, '/trpc/sendMessageV2')).toBe(false);
+    expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(true);
+  });
+
+  it('starts a fresh session when the stored allocation is no longer authorized', async () => {
+    const fetchMock = followupFetchMock({
+      health: { sandboxAllocation: 'vercel-small', sandboxAllocationAuthorized: false },
+    });
+    globalThis.fetch = fetchMock;
+
+    await runFollowupWith({ ...gitlabSessionInput(), sandboxAllocation: 'vercel-small' });
+
+    expect(hasFetchCall(fetchMock, '/trpc/sendMessageV2')).toBe(false);
+    expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(true);
+  });
+
   it('skips continuation and prepares a fresh session when previous sandbox is unreachable', async () => {
     const stub = getReviewStub();
     const previousSessionId = 'agent_previous_unreachable';
@@ -3308,7 +3645,40 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it('terminal cleanup alarm still deletes storage', async () => {
+  it('keeps the queued state when the status write fails', async () => {
+    const stub = getReviewStub();
+    const review = codeReview();
+    const fetchMock = vi.fn(
+      async () => new Response('cloud-agent should not be called', { status: 500 })
+    );
+    globalThis.fetch = fetchMock;
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+        await state.storage.put('state', review);
+      });
+
+      await runInDurableObject(stub, async (instance, state) => {
+        const fault = vi
+          .spyOn(state.storage, 'put')
+          .mockRejectedValue(new Error('state write failed'));
+        try {
+          await expect(instance.runReview()).rejects.toThrow('state write failed');
+          // A failed write leaves storage and the cache on the previous state.
+          expect(await state.storage.get<CodeReview>('state')).toEqual(review);
+          expect((await instance.getStatus())?.status).toBe('queued');
+        } finally {
+          fault.mockRestore();
+        }
+      });
+
+      expect(fetchMock).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('terminal cleanup alarm deletes storage and the warm cache', async () => {
     const stub = getReviewStub();
 
     await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
@@ -3319,6 +3689,7 @@ describe('CodeReviewOrchestrator recovery', () => {
           completedAt: new Date().toISOString(),
         })
       );
+      await state.storage.put('sentinel', 'deleteAll must remove this too');
       await state.storage.setAlarm(Date.now() + 60_000);
     });
 
@@ -3327,8 +3698,142 @@ describe('CodeReviewOrchestrator recovery', () => {
     expect(ran).toBe(true);
     const stored = await runInDurableObject(
       stub,
-      async (_instance: CodeReviewOrchestrator, state) => state.storage.get('state')
+      async (_instance: CodeReviewOrchestrator, state) => ({
+        keys: [...(await state.storage.list()).keys()],
+        alarm: await state.storage.getAlarm(),
+      })
     );
-    expect(stored).toBeUndefined();
+    expect(stored).toEqual({ keys: [], alarm: null });
+
+    // The object stays warm; it must not answer for the deleted review from memory.
+    await expect(stub.getStatus()).resolves.toBeNull();
+    // Read the rejection in-process: a rejected RPC promise warns as an unhandled rejection in
+    // workerd even when the assertion catches it.
+    await expect(
+      runInDurableObject(stub, async instance => {
+        try {
+          await instance.status();
+          return null;
+        } catch (error) {
+          return error instanceof Error ? error.message : String(error);
+        }
+      })
+    ).resolves.toBe('Review not found');
+  });
+});
+
+describe('native Durable Object retry policy', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('repeats empty getStatus and status reads without writing', async () => {
+    const stub = getReviewStub();
+
+    await expect(stub.getStatus()).resolves.toBeNull();
+    await expect(stub.getStatus()).resolves.toBeNull();
+    try {
+      await stub.status();
+      expect.unreachable('status() must reject when no state exists');
+    } catch (error) {
+      expect(String(error)).toContain('Review not found');
+    }
+    await expect(stub.getStatus()).resolves.toBeNull();
+
+    await expect(storedReview(stub)).resolves.toBeUndefined();
+    await expect(storedAlarm(stub)).resolves.toBeNull();
+  });
+
+  it('returns identical state on repeated getStatus and status reads', async () => {
+    const stub = getReviewStub();
+    const review = codeReview({
+      status: 'running',
+      sessionId: 'agent-reading',
+      cliSessionId: 'ses_reading',
+      startedAt: '2026-12-07T10:00:00.000Z',
+    });
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put('state', review);
+    });
+
+    const first = await stub.getStatus();
+    const second = await stub.getStatus();
+    const third = await stub.status();
+
+    expect(first).toMatchObject({
+      reviewId: review.reviewId,
+      status: 'running',
+      sessionId: 'agent-reading',
+      cliSessionId: 'ses_reading',
+    });
+    expect(second).toEqual(first);
+    expect(third).toEqual(first);
+    await expect(storedReview(stub)).resolves.toEqual(review);
+    await expect(storedAlarm(stub)).resolves.toBeNull();
+  });
+
+  const failureModes: Array<{ retryable?: boolean; overloaded?: boolean }> = [
+    { retryable: true },
+    { retryable: true, overloaded: true },
+    { overloaded: true },
+  ];
+
+  function fakeOrchestrator(
+    method: 'start' | 'cancel',
+    failure: { retryable?: boolean; overloaded?: boolean }
+  ) {
+    const operation = vi
+      .fn()
+      .mockRejectedValue(Object.assign(new Error('transient DO failure'), failure));
+    const namespace = {
+      idFromName: vi.fn((name: string) => `fake:${name}`),
+      get: vi.fn(() => ({ [method]: operation })),
+    } as unknown as Env['CODE_REVIEW_ORCHESTRATOR'];
+    return { namespace, operation };
+  }
+
+  it.each(failureModes)('runs start once when the DO fails with %o', async failure => {
+    const { namespace, operation } = fakeOrchestrator('start', failure);
+
+    const response = await fetchReviewWithOrchestrator(
+      'dispatch',
+      '/review',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          reviewId: crypto.randomUUID(),
+          authToken: 'test-auth-token',
+          sessionInput: sessionInput(),
+          owner: personalOwner(),
+          agentVersion: 'v2',
+        }),
+      },
+      namespace
+    );
+
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toMatchObject({ error: 'Internal server error' });
+  });
+
+  it.each(failureModes)('runs cancel once when the DO fails with %o', async failure => {
+    const { namespace, operation } = fakeOrchestrator('cancel', failure);
+
+    const response = await fetchReviewWithOrchestrator(
+      'cancel',
+      `/reviews/${crypto.randomUUID()}/cancel`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason: 'stop' }),
+      },
+      namespace
+    );
+
+    expect(operation).toHaveBeenCalledTimes(1);
+    expect(response.status).toBe(500);
+    await expect(response.json()).resolves.toMatchObject({ error: 'Internal server error' });
   });
 });

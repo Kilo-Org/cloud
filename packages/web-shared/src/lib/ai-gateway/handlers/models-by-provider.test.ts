@@ -110,7 +110,7 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    const response = await handleModelsByProviderRequest();
+    const response = await handleModelsByProviderRequest(new Request('http://localhost'));
 
     expect(response.headers.get('Cache-Control')).toBe('private, max-age=0, must-revalidate');
     await expect(response.json()).resolves.toEqual(snapshot);
@@ -124,7 +124,7 @@ describe('handleModelsByProviderRequest', () => {
     });
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    const response = await handleModelsByProviderRequest();
+    const response = await handleModelsByProviderRequest(new Request('http://localhost'));
 
     expect(response.headers.get('Cache-Control')).toBe('private, no-store');
     expect(mockResolvePolicy).toHaveBeenCalledTimes(1);
@@ -161,7 +161,7 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockResolvedValue({ user: { id: 'user-1' }, organizationId: 'org-1' });
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    const response = await handleModelsByProviderRequest();
+    const response = await handleModelsByProviderRequest(new Request('http://localhost'));
 
     // `routed/model` is not served by `synthetic` in the Kilo route index; the key's provider decides.
     await expect(response.json()).resolves.toEqual({
@@ -177,8 +177,8 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    await handleModelsByProviderRequest();
-    await handleModelsByProviderRequest();
+    await handleModelsByProviderRequest(new Request('http://localhost'));
+    await handleModelsByProviderRequest(new Request('http://localhost'));
 
     expect(mockFetchSnapshot).toHaveBeenCalledTimes(1);
   });
@@ -188,6 +188,8 @@ describe('handleModelsByProviderRequest', () => {
     mockGetUserFromAuth.mockRejectedValue(new Error('unauthenticated'));
     const { handleModelsByProviderRequest } = await loadHandler();
 
-    await expect(handleModelsByProviderRequest()).rejects.toThrow(/No models data found/);
+    await expect(handleModelsByProviderRequest(new Request('http://localhost'))).rejects.toThrow(
+      /No models data found/
+    );
   });
 });

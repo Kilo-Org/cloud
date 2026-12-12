@@ -1,4 +1,4 @@
-import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type { PlatformIntegration } from '@kilocode/db';
 import type { CloudAgentAttachments } from '@/lib/cloud-agent/constants';
 import type {
@@ -17,6 +17,7 @@ import type SpawnCloudAgentSession from './spawn-cloud-agent-session';
 import { INSUFFICIENT_CREDITS_RESPONSE } from '@/lib/cloud-agent-next/run-session';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { deriveCallbackToken } from '@kilocode/worker-utils/callback-token';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 
 const mockGetGitHubIntegrationById =
   jest.fn<(...args: unknown[]) => Promise<PlatformIntegration | null>>();
@@ -52,10 +53,6 @@ const mockCreateCloudAgentNextClient = jest.fn<(...args: unknown[]) => unknown>(
 const mockCreateCloudAgentNextClientForModel = jest.fn<(...args: unknown[]) => unknown>();
 const mockComputeCloudAgentNextBalanceCheckEligibility =
   jest.fn<(...args: unknown[]) => Promise<{ isFree: boolean; hasUserByokAvailable: boolean }>>();
-
-jest.mock('@/lib/web-config.server', () => ({
-  CALLBACK_TOKEN_SECRET: 'callback-secret',
-}));
 
 jest.mock('@kilocode/web-shared/lib/constants', () => ({
   APP_URL: 'https://app.example.test',
@@ -206,6 +203,7 @@ describe('spawnCloudAgentSession delegation', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+    process.env.CALLBACK_TOKEN_SECRET = 'callback-secret';
     mockComputeCloudAgentNextBalanceCheckEligibility.mockResolvedValue({
       isFree: false,
       hasUserByokAvailable: false,
@@ -260,57 +258,79 @@ describe('spawnCloudAgentSession delegation', () => {
     mockReleaseRefusedAttachmentsFn.mockResolvedValue(undefined);
   });
 
-  it('delegates GitHub profile resolution while preserving repository and organization context', async () => {
-    const onSessionReady = jest.fn();
-
-    await spawnCloudAgentSession(
-      { githubRepo: 'owner/repo', prompt: 'Use the files', mode: 'code' },
-      'model',
-      organizationIntegration,
-      'auth-token',
-      'request-1',
-      onSessionReady,
-      { attachments, chatPlatform: 'slack' }
-    );
-
-    const prepareInput = mockPrepareSession.mock.calls[0]?.[0];
-    expect(prepareInput).toEqual(
-      expect.objectContaining({
-        githubRepo: 'owner/repo',
-        githubIntegrationId: 'github-association-1',
-        kilocodeOrganizationId: 'organization-1',
-        createdOnPlatform: 'slack',
-        attachments,
-        callbackTarget: expect.objectContaining({
-          url: expect.stringContaining('/api/internal/bot-session-callback/request-1'),
-          headers: {
-            'X-Bot-Callback-Token': await deriveCallbackToken({
-              secret: 'callback-secret',
-              scope: 'bot-session-callback',
-              resourceParts: ['request-1'],
-            }),
-          },
-        }),
-      })
-    );
-    expect(prepareInput).not.toHaveProperty('images');
-    expect(prepareInput).not.toHaveProperty('githubToken');
-    for (const field of profileDerivedInlineFields) {
-      expect(prepareInput).not.toHaveProperty(field);
-    }
-    expect(mockCreateCloudAgentNextClient).toHaveBeenCalledWith('auth-token');
-    expect(mockGetGitHubIntegrationById).toHaveBeenCalledWith(
-      { type: 'org', id: 'organization-1' },
-      'github-association-1'
-    );
-    expect(mockInitiateFromPreparedSession).toHaveBeenCalledWith({
-      cloudAgentSessionId: 'cloud-session-1',
-    });
-    expect(onSessionReady).toHaveBeenCalledWith({
-      cloudAgentSessionId: 'cloud-session-1',
-      kiloSessionId: 'kilo-session-1',
-    });
+  const originalSecretReader = globalThis.__kilocodeServerSecretRead;
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = originalSecretReader;
   });
+
+  it.each(['env', 'sts'] as const)(
+    'preserves GitHub context with a %s callback credential',
+    async source => {
+      const secret = source === 'sts' ? '  fixture-selected-callback-key\n' : 'callback-secret';
+      if (source === 'sts') {
+        installServerSecretRead(
+          Object.assign(
+            async (name: string, env: string) => (name === 'CALLBACK_TOKEN_SECRET' ? secret : env),
+            { fromSts: (name: string) => name === 'CALLBACK_TOKEN_SECRET' }
+          )
+        );
+      }
+      const onSessionReady = jest.fn();
+
+      await spawnCloudAgentSession(
+        { githubRepo: 'owner/repo', prompt: 'Use the files', mode: 'code' },
+        'model',
+        organizationIntegration,
+        'auth-token',
+        'request-1',
+        onSessionReady,
+        { attachments, chatPlatform: 'slack' }
+      );
+
+      const prepareInput = mockPrepareSession.mock.calls[0]?.[0];
+      expect(prepareInput).toEqual(
+        expect.objectContaining({
+          githubRepo: 'owner/repo',
+          githubIntegrationId: 'github-association-1',
+          kilocodeOrganizationId: 'organization-1',
+          createdOnPlatform: 'slack',
+          attachments,
+          callbackTarget: expect.objectContaining({
+            url: expect.stringContaining('/api/internal/bot-session-callback/request-1'),
+            headers: {
+              'X-Bot-Callback-Token': await deriveCallbackToken({
+                secret,
+                scope: 'bot-session-callback',
+                resourceParts: ['request-1'],
+              }),
+              'X-Bot-Callback-Proof': await deriveCallbackToken({
+                secret,
+                scope: 'bot-session-callback-proof',
+                resourceParts: ['request-1', '0'],
+              }),
+            },
+          }),
+        })
+      );
+      expect(prepareInput).not.toHaveProperty('images');
+      expect(prepareInput).not.toHaveProperty('githubToken');
+      for (const field of profileDerivedInlineFields) {
+        expect(prepareInput).not.toHaveProperty(field);
+      }
+      expect(mockCreateCloudAgentNextClient).toHaveBeenCalledWith('auth-token');
+      expect(mockGetGitHubIntegrationById).toHaveBeenCalledWith(
+        { type: 'org', id: 'organization-1' },
+        'github-association-1'
+      );
+      expect(mockInitiateFromPreparedSession).toHaveBeenCalledWith({
+        cloudAgentSessionId: 'cloud-session-1',
+      });
+      expect(onSessionReady).toHaveBeenCalledWith({
+        cloudAgentSessionId: 'cloud-session-1',
+        kiloSessionId: 'kilo-session-1',
+      });
+    }
+  );
 
   it('rejects a session target when the triggering account cannot write to it', async () => {
     mockAuthorizeGitHubRepositoryFn.mockResolvedValue({

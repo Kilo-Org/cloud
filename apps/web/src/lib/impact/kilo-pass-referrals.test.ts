@@ -38,13 +38,14 @@ jest.mock('@/lib/impact/advocate', () => {
   };
 });
 
-jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
-  client: {
+jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
+  const client = {
     subscriptions: {
       update: jest.fn(async () => ({})),
     },
-  },
-}));
+  };
+  return { getStripeClient: async () => client };
+});
 
 jest.mock('@sentry/nextjs', () => ({
   captureException: jest.fn(),

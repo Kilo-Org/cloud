@@ -4,11 +4,9 @@ import { code_indexing_manifest, organizations, kilocode_users } from '@kilocode
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getTableName, sql } from 'drizzle-orm';
 import * as z from 'zod';
-import {
-  QDRANT_HOST,
-  QDRANT_API_KEY,
-  QDRANT_CLUSTER_RAM_GB,
-} from '@kilocode/web-shared/lib/config.server';
+import { QDRANT_HOST, QDRANT_CLUSTER_RAM_GB } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret, serverSecretFromSts } from '@kilocode/web-shared/lib/server-secret';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
 import { chunkCountToSizeKbSql } from '@/lib/code-indexing/util';
 import {
   CODE_INDEXING_GONE_MESSAGE,
@@ -126,6 +124,71 @@ const ClusterStatusSchema = z.object({
   qdrantVersion: z.string(),
   uptime: z.string(),
 });
+
+const TelemetryCollectionSchema = z
+  .object({
+    vectors: z.number().nullish(),
+    optimizers_status: z.string().nullish(),
+  })
+  .nullish();
+
+const QdrantTelemetrySchema = z.object({
+  status: z.string().optional(),
+  result: z
+    .object({
+      memory: z
+        .object({
+          active_bytes: z.number().nullish(),
+          allocated_bytes: z.number().nullish(),
+          metadata_bytes: z.number().nullish(),
+          resident_bytes: z.number().nullish(),
+          retained_bytes: z.number().nullish(),
+        })
+        .nullish(),
+      app: z
+        .object({
+          version: z.string().nullish(),
+          startup: z.string().nullish(),
+          system: z
+            .object({
+              distribution: z.string().nullish(),
+              distribution_version: z.string().nullish(),
+              is_docker: z.boolean().nullish(),
+              cores: z.number().nullish(),
+              disk_size: z.number().nullish(),
+              cpu_flags: z.string().nullish(),
+            })
+            .nullish(),
+        })
+        .nullish(),
+      cluster: z
+        .object({
+          status: z
+            .object({
+              role: z.string().nullish(),
+              number_of_peers: z.number().nullish(),
+              pending_operations: z.number().nullish(),
+              consensus_thread_status: z
+                .object({ consensus_thread_status: z.string().nullish() })
+                .nullish(),
+            })
+            .nullish(),
+        })
+        .nullish(),
+      collections: z.object({ collections: z.array(z.unknown()).nullish() }).nullish(),
+    })
+    .nullish(),
+});
+
+async function parseQdrantTelemetry(response: Response) {
+  try {
+    const { result } = QdrantTelemetrySchema.parse(await response.json());
+    const firstCollection = TelemetryCollectionSchema.parse(result?.collections?.collections?.[0]);
+    return { result, firstCollection };
+  } catch {
+    throw new Error('Qdrant telemetry returned an invalid response');
+  }
+}
 
 export const codeIndexingAdminRouter = createTRPCRouter({
   getSummaryStats: codeIndexingAdminProcedure
@@ -297,27 +360,35 @@ export const codeIndexingAdminRouter = createTRPCRouter({
 
   getClusterStatus: codeIndexingAdminProcedure.output(ClusterStatusSchema).query(async () => {
     const telemetryUrl = `https://${QDRANT_HOST}/telemetry?details_level=1`;
-    const telemetryResponse = await fetch(telemetryUrl, {
-      method: 'GET',
-      headers: {
-        'api-key': QDRANT_API_KEY || '',
-      },
+    const secretName = 'QDRANT_API_KEY';
+    const apiKey = await readServerSecret(secretName).catch((error: unknown) => {
+      if (!serverSecretFromSts(secretName)) throw error;
+      throw new Error('Qdrant platform credential is unavailable');
     });
-
-    if (!telemetryResponse.ok) {
-      throw new Error(`Failed to fetch telemetry: ${telemetryResponse.statusText}`);
+    let telemetryResponse: Response;
+    try {
+      telemetryResponse = await fetch(telemetryUrl, {
+        method: 'GET',
+        headers: { 'api-key': providerApiKeyHeaderValue(apiKey, 'raw') },
+      });
+    } catch {
+      throw new Error('Qdrant telemetry request failed');
     }
 
-    const telemetryData = await telemetryResponse.json();
+    if (!telemetryResponse.ok) {
+      throw new Error(`Failed to fetch telemetry: ${telemetryResponse.status}`);
+    }
 
-    const memory = telemetryData.result?.memory || {};
+    const { result, firstCollection } = await parseQdrantTelemetry(telemetryResponse);
+
+    const memory = result?.memory || {};
     const memoryActiveBytes = memory.active_bytes || 0;
     const memoryAllocatedBytes = memory.allocated_bytes || 0;
     const memoryMetadataBytes = memory.metadata_bytes || 0;
     const memoryResidentBytes = memory.resident_bytes || 0;
     const memoryRetainedBytes = memory.retained_bytes || 0;
 
-    const system = telemetryData.result?.app?.system || {};
+    const system = result?.app?.system || {};
     const distribution = system.distribution || 'unknown';
     const distributionVersion = system.distribution_version || 'unknown';
     const isDocker = system.is_docker || false;
@@ -327,7 +398,7 @@ export const codeIndexingAdminRouter = createTRPCRouter({
     const totalDiskBytes = system.disk_size || 0;
     const cpuFlags = system.cpu_flags || 'unknown';
 
-    const app = telemetryData.result?.app || {};
+    const app = result?.app || {};
     const qdrantVersion = app.version || 'unknown';
     const startupTime = app.startup || '';
 
@@ -335,27 +406,15 @@ export const codeIndexingAdminRouter = createTRPCRouter({
       ? `${Math.floor((Date.now() - new Date(startupTime).getTime()) / (1000 * 60 * 60 * 24))} days`
       : 'unknown';
 
-    const cluster = telemetryData.result?.cluster?.status || {};
+    const cluster = result?.cluster?.status || {};
     const clusterRole = cluster.role || 'unknown';
     const clusterPeers = cluster.number_of_peers || 0;
     const clusterPendingOperations = cluster.pending_operations || 0;
     const consensusStatus = cluster.consensus_thread_status?.consensus_thread_status || 'unknown';
 
-    // Note: The telemetry response doesn't include collection names in the collections array
-    // We need to get this info from the cluster info or use the total vectors count
-    const collectionsData = telemetryData.result?.collections || {};
-    const collections = collectionsData.collections || [];
-
-    // Sum up all vectors across collections as a fallback
-    // In the actual response, collections don't have id/name fields
-    let mainCollectionPoints = 0;
-    let mainCollectionOptimizersStatus = 'unknown';
-
-    if (collections.length > 0) {
-      const firstCollection = collections[0];
-      mainCollectionPoints = firstCollection?.vectors || 0;
-      mainCollectionOptimizersStatus = firstCollection?.optimizers_status || 'unknown';
-    }
+    // Telemetry does not include collection names, so use the first collection as before.
+    const mainCollectionPoints = firstCollection?.vectors || 0;
+    const mainCollectionOptimizersStatus = firstCollection?.optimizers_status || 'unknown';
 
     const manifestTableName = getTableName(code_indexing_manifest);
     const { rows } = await db.execute(sql`

@@ -15,7 +15,7 @@ import {
   releasePendingUploads,
   releaseUnadmittedUploads,
 } from '@/lib/r2/cloud-agent-pending-uploads';
-import { r2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
+import { getR2Client, r2CloudAgentAttachmentsBucketName } from '@kilocode/web-shared/lib/r2/client';
 import { captureException } from '@sentry/nextjs';
 import type { Attachment, Message } from 'chat';
 import { randomUUID } from 'crypto';
@@ -369,7 +369,9 @@ export async function extractAndUploadAttachments(
       // refresh the reserved row in place, keeping its key.
       admittedKey = await admitPendingUpload({ ...admittedUpload, byteSize: data.byteLength });
 
-      await r2Client.send(
+      await (
+        await getR2Client()
+      ).send(
         new PutObjectCommand({
           Bucket: r2CloudAgentAttachmentsBucketName,
           Key: admittedKey,

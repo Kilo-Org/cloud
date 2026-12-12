@@ -4,6 +4,7 @@ import { pendingLinkErrorMessage } from './PendingLinkForm';
 describe('pendingLinkErrorMessage', () => {
   test.each([
     'SESSION_REQUIRED',
+    'SESSION_UNAVAILABLE',
     'WRONG_ACCOUNT',
     'LINKING-FAILED',
     'ACCOUNT-ALREADY-LINKED',

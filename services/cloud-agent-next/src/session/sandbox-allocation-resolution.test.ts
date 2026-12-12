@@ -9,7 +9,9 @@ import {
   requestedSandboxAllocation,
   resolveSavedSandboxAllocation,
   withSavedSandboxAllocation,
+  withTrustedCodeReviewAllocationFallback,
 } from './sandbox-allocation-resolution.js';
+import { CODE_REVIEW_WORKLOAD } from '../session-identity.js';
 import type {
   SessionCreateRequest,
   SessionRepositoryRequest,
@@ -91,6 +93,7 @@ function resolve(
     capability?: 'review' | 'remediation';
     environmentAllocation?: string;
     readiness?: { vercelUnavailableReason?: string };
+    ctx?: { waitUntil(promise: Promise<unknown>): void };
   } = {}
 ) {
   return resolveSavedSandboxAllocation({
@@ -101,6 +104,7 @@ function resolve(
     ...(args.capability ? { capability: args.capability } : {}),
     ...(args.environmentAllocation ? { environmentAllocation: args.environmentAllocation } : {}),
     ...(args.readiness ? { readiness: args.readiness } : {}),
+    ...(args.ctx ? { ctx: args.ctx } : {}),
   });
 }
 
@@ -324,8 +328,18 @@ describe('resolveSavedSandboxAllocation', () => {
     );
     expect(fetchByocVercelEnrollmentMock).toHaveBeenCalledWith(
       { ...env, BYOC_VERCEL_IDS: owner.orgId },
-      owner.orgId
+      owner.orgId,
+      undefined
     );
+  });
+
+  it('hands its invocation context to the BYOC enrollment lookup', async () => {
+    getSandboxAllocationCandidatesMock.mockResolvedValue({ contextAllocation: 'vercel-small' });
+    const ctx = { waitUntil: vi.fn() };
+    const byocEnv = { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env;
+
+    await expect(resolve({ env: byocEnv, ctx })).resolves.toBe('vercel-small');
+    expect(fetchByocVercelEnrollmentMock).toHaveBeenCalledWith(byocEnv, owner.orgId, ctx);
   });
 
   it('resolves a saved Vercel choice from BYOC enrollment without the selection allowlist', async () => {
@@ -761,5 +775,63 @@ describe('assertEnvironmentSupportsSandbox', () => {
     for (const environment of [v1, undefined]) {
       expect(() => assertEnvironmentSupportsSandbox({ environment, allocation })).not.toThrow();
     }
+  });
+});
+
+describe('withTrustedCodeReviewAllocationFallback', () => {
+  const reviewArgs = {
+    env: { ...env, BYOC_VERCEL_IDS: owner.orgId } as Env,
+    userId: owner.userId,
+    repositoryType: 'github' as const,
+    billingOrigin: 'code-review',
+    internalServiceWorkload: CODE_REVIEW_WORKLOAD,
+  };
+  const reviewRequest = () =>
+    ({
+      agent: { mode: 'code', model: 'kilo/test' },
+      repository: { type: 'github', repo: 'acme/repo' },
+      options: { createdOnPlatform: 'code-review', kilocodeOrganizationId: owner.orgId },
+      runtime: { sandboxAllocation: 'vercel-small' },
+    }) as SessionCreateRequest;
+
+  function enrolledWith(runtimeDigest: string | null | undefined) {
+    fetchByocVercelEnrollmentMock.mockResolvedValue({
+      organizationId: owner.orgId,
+      credentialId: 'f47ac10b-58cc-4372-a567-0e02b2c3d4ad',
+      setupStatus: 'ready',
+      ...(runtimeDigest === undefined ? {} : { runtimeDigest }),
+    });
+  }
+
+  it('keeps a review Vercel allocation on the snapshot the review tools need', async () => {
+    enrolledWith(await vercelRuntimeBaseDigest());
+
+    const input = await withTrustedCodeReviewAllocationFallback(reviewRequest(), reviewArgs);
+
+    expect(input.runtime?.sandboxAllocation).toBe('vercel-small');
+  });
+
+  it.each([
+    ['an older base digest', 'downloaded-base-v1:older'],
+    ['no stored digest', null],
+    ['an older web response', undefined],
+  ] as const)('drops a review Vercel allocation with %s', async (_name, runtimeDigest) => {
+    enrolledWith(runtimeDigest);
+
+    const input = await withTrustedCodeReviewAllocationFallback(reviewRequest(), reviewArgs);
+
+    expect(input.runtime?.sandboxAllocation).toBeUndefined();
+    expect(input.savedSandboxAllocation).toBeNull();
+  });
+
+  it('leaves a caller that is not the trusted review worker to the refusal', async () => {
+    enrolledWith('downloaded-base-v1:older');
+
+    const input = await withTrustedCodeReviewAllocationFallback(reviewRequest(), {
+      ...reviewArgs,
+      internalServiceWorkload: undefined,
+    });
+
+    expect(input.runtime?.sandboxAllocation).toBe('vercel-small');
   });
 });

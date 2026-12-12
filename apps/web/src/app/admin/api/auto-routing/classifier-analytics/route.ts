@@ -2,6 +2,7 @@ import { AutoRoutingAnalyticsPeriodSchema } from '@kilocode/auto-routing-contrac
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { getAutoRoutingClassifierAnalytics } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-admin-client';
+import { workerAdminResponseInit } from '@kilocode/web-shared/lib/ai-gateway/worker-admin-fetch';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 
 export async function GET(request: NextRequest) {
@@ -15,5 +16,5 @@ export async function GET(request: NextRequest) {
   }
 
   const result = await getAutoRoutingClassifierAnalytics(parsedPeriod.data);
-  return NextResponse.json(result.body, { status: result.status });
+  return NextResponse.json(result.body, workerAdminResponseInit(result));
 }

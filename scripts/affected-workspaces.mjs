@@ -3,8 +3,10 @@
 //
 // Usage: node scripts/affected-workspaces.mjs <base-sha> [--worktree]
 //        node scripts/affected-workspaces.mjs --groups
-// Prints JSON: { base, base_valid, full, reasons, full_checks, dirs, packages,
-// test_only_dirs, test_only_packages, test_only_files }, where `base` is the
+// Prints JSON: { base, base_valid, full, reasons, full_checks, dirs,
+// deploy_dirs, packages, test_only_dirs, test_only_packages, test_only_files,
+// own_test_only_dirs },
+// where `base` is the
 // revision the selection was computed for and `base_valid` is false when the
 // checkout could not read it, so the selection widened to every workspace
 // instead of attributing the change. `dirs` is also the selection the test
@@ -14,7 +16,12 @@
 // reuses it within one CI run, and typecheck-all.sh's incremental run and its CI
 // groups both decide from it. With `--worktree` the comparison covers the
 // working tree instead of the committed head, so a local run selects edits that
-// are not committed yet.
+// are not committed yet. `own_test_only_dirs` names the workspaces whose own
+// change is test files alone and that no reader closure reached: a consumer that
+// builds those workspaces can skip them, while `dirs` still lists them for the
+// checks that run their tests.
+// The diff runs with `--no-renames`, so both sides of a move count: a file
+// moved out of a workspace still changed that workspace.
 // With --groups it instead prints the CI matrix groups for the selection JSON on
 // standard input.
 //
@@ -78,7 +85,6 @@ const CHECK_INPUTS = [
 // consulted before GLOBAL, so it attributes a path even when a broad GLOBAL
 // pattern also covers it.
 const OWNED = [
-  [/^scripts\/web-env\//, 'apps/web'],
   // `dev/tsconfig.json` is one of the programs the web typecheck group runs, and
   // a change to the program or to a file it includes selects the group that
   // checks it. The subdirectories stay neutral: no program covers them.
@@ -98,12 +104,23 @@ const OWNED = [
   [/^scripts\/trpc-declaration-key\.mjs$/, 'packages/trpc'],
 ];
 
-// [pattern, workspace]: files whose change also affects a workspace, beyond
-// the workspace that owns the file.
+// [pattern, workspace]: files whose change affects a workspace's build and
+// checks beyond the workspace that owns the file.
 const EXTRA_INPUTS = [
   // The ai-gateway build copies these web app files (the build-ai-gateway job
   // in ci.yml).
   [/^apps\/web\/\.env(\.test)?$/, 'apps/ai-gateway'],
+];
+
+// [pattern, workspace]: files whose change affects only a workspace's checks
+// (not its deployed bundle), beyond the workspace that owns the file.
+const EXTRA_CHECK_INPUTS = [
+  // The STS and UTS repository suites (services/sts/test/repo,
+  // services/uts/test/repo) read every Worker config to check how each one
+  // reaches STS, the audit relay and UTS, so a config change in any workspace
+  // runs both suites in CI without redeploying either Worker.
+  [/(^|\/)wrangler[^/]*\.(json|jsonc|toml)$/, 'services/sts'],
+  [/(^|\/)wrangler[^/]*\.(json|jsonc|toml)$/, 'services/uts'],
 ];
 
 // Root paths that no typecheck or lint reads. OWNED is consulted first, so a
@@ -285,10 +302,16 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
   const testScripted = new Set(
     items.filter(item => item.manifest?.scripts?.test).map(item => item.dir)
   );
-  // readers.get(x): workspaces that read workspace x
+  // readers.get(x): workspaces that read workspace x (CI checks).
+  // runtimeReaders.get(x): workspaces whose non-test files or manifest depend
+  // on workspace x (deployments).
   const readers = new Map(dirs.map(dir => [dir, new Set()]));
+  const runtimeReaders = new Map(dirs.map(dir => [dir, new Set()]));
   const read = (reader, dir) => {
     if (reader && dir && reader !== dir) readers.get(dir).add(reader);
+  };
+  const readRuntime = (reader, dir) => {
+    if (reader && dir && reader !== dir) runtimeReaders.get(dir).add(reader);
   };
   for (const { dir, manifest } of items) {
     for (const field of [
@@ -298,19 +321,22 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
       'optionalDependencies',
     ]) {
       for (const [name, version] of Object.entries(manifest[field] ?? {})) {
-        if (String(version).startsWith('workspace:')) read(dir, dirOf.get(name));
+        if (String(version).startsWith('workspace:')) {
+          const targetDir = dirOf.get(name);
+          read(dir, targetDir);
+          readRuntime(dir, targetDir);
+        }
       }
     }
-    read(
-      owner(
-        dirs.filter(other => other !== dir),
-        dir
-      ),
+    const parent = owner(
+      dirs.filter(other => other !== dir),
       dir
     );
+    read(parent, dir);
+    readRuntime(parent, dir);
   }
   // Root paths (outside every workspace) that a workspace reads, with the test
-  // file that reads it as data, if one does.
+  // file that reads it as data (if one does) and whether the reader is a test.
   const rootReads = [];
   // [reader, workspace, test file, target]: the test file reads `target` in the
   // workspace as data.
@@ -318,10 +344,13 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
   for (const [file, target, asPath] of references) {
     const from = owner(dirs, file);
     const to = owner(dirs, target);
-    const testFile = asPath && TEST_FILE.test(file) ? file : null;
+    const isTest = TEST_FILE.test(file);
+    const testFile = asPath && isTest ? file : null;
     if (to && testFile) testReads.push([from, to, file, target]);
-    else if (to) read(from, to);
-    else if (from) rootReads.push([target, from, testFile]);
+    else if (to) {
+      read(from, to);
+      if (!isTest) readRuntime(from, to);
+    } else if (from) rootReads.push([target, from, testFile, isTest]);
   }
   // One entry per reading test file and changed file: the test reads `changed`
   // through `target`, in `workspace`.
@@ -333,10 +362,13 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
     const reading = rootReads.filter(
       ([target]) => file === target || file.startsWith(`${target}/`)
     );
-    for (const [target, reader, testFile] of reading) {
+    for (const [target, reader, testFile, isTest] of reading) {
       if (testFile) {
         tested.push({ reader, readerFile: testFile, target, workspace: null, changed: file });
-      } else changed.add(reader);
+      } else {
+        changed.add(reader);
+        if (!isTest) runtimeChanged.add(reader);
+      }
     }
     return reading.length > 0;
   };
@@ -344,6 +376,7 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
   const reasons = [];
   const fullChecks = new Set();
   const changed = new Set();
+  const runtimeChanged = new Set();
   // Workspaces whose own changed files are all test files. They join the
   // selection without their readers, unless something else adds them to
   // `changed`.
@@ -353,7 +386,10 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
     if (dir) {
       if (!file.endsWith('.md')) {
         if (TEST_FILE.test(file)) testOnlyChanged.add(dir);
-        else changed.add(dir);
+        else {
+          changed.add(dir);
+          runtimeChanged.add(dir);
+        }
       }
       for (const [reader, workspace, testFile, target] of testReads) {
         if (file.startsWith(`${workspace}/`)) {
@@ -361,6 +397,12 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
         }
       }
       for (const [pattern, reader] of EXTRA_INPUTS) {
+        if (pattern.test(file) && readers.has(reader)) {
+          changed.add(reader);
+          runtimeChanged.add(reader);
+        }
+      }
+      for (const [pattern, reader] of EXTRA_CHECK_INPUTS) {
         if (pattern.test(file) && readers.has(reader)) changed.add(reader);
       }
       continue;
@@ -392,11 +434,17 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
         reasons.push(`${file} changes a dependency patch that no workspace resolves`);
         continue;
       }
-      for (const consumer of consumers) changed.add(consumer);
+      for (const consumer of consumers) {
+        changed.add(consumer);
+        runtimeChanged.add(consumer);
+      }
       continue;
     }
     const rootRead = readRootPath(file);
-    if (owned) changed.add(owned[1]);
+    if (owned) {
+      changed.add(owned[1]);
+      runtimeChanged.add(owned[1]);
+    }
     if (owned || rootRead || isNeutral(file)) continue;
     reasons.push(`${file} is outside every workspace`);
   }
@@ -419,8 +467,21 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
     affected.add(dir);
     queue.push(...readers.get(dir));
   }
-  // A narrowed workspace that the closure reached anyway already fans out: it
-  // reads another changed workspace, so its readers see that change through it.
+  // Runtime-only closure for deployments: excludes test-file cross-workspace
+  // imports, test-only EXTRA_CHECK_INPUTS, and own test-only changes.
+  const deployAffected = new Set(full ? dirs : []);
+  const deployQueue = full ? [] : [...runtimeChanged];
+  while (deployQueue.length) {
+    const dir = deployQueue.pop();
+    if (deployAffected.has(dir)) continue;
+    deployAffected.add(dir);
+    deployQueue.push(...runtimeReaders.get(dir));
+  }
+  // A narrowed workspace that the reader closure reached anyway already fans
+  // out: it reads another changed workspace, so its readers see that change
+  // through it. One the closure did not reach changed nothing but its own test
+  // files: its built output is unchanged, so a build consumer may skip it.
+  const ownTestOnly = narrowed.filter(dir => !affected.has(dir));
   for (const dir of narrowed) affected.add(dir);
   // Workspaces that only need their tests run, with the test files that read
   // changed data.
@@ -440,15 +501,22 @@ export function selectAffected({ items, changedFiles, dependencyDirs, references
     // Checks that must cover every workspace, even when `full` is false.
     full_checks: full ? ['lint', 'typecheck'] : [...fullChecks].sort(),
     dirs: [...affected].sort(),
+    // Runtime-only workspaces whose deployed output can change: excludes
+    // test-file cross-workspace imports, test-only EXTRA_CHECK_INPUTS, and
+    // test-only workspace changes.
+    deploy_dirs: [...deployAffected].sort(),
     packages: [...affected].map(dir => nameOf.get(dir)).sort(),
     test_only_dirs: [...testOnly.keys()].sort(),
     test_only_packages: [...testOnly.keys()].map(dir => nameOf.get(dir)).sort(),
     test_only_files: [...testOnly.values()].flatMap(files => [...files]).sort(),
+    // Workspaces whose own change is test files alone and that no reader
+    // closure reached: a consumer that builds the workspace, rather than
+    // typechecking or linting it, can skip them.
+    own_test_only_dirs: ownTestOnly.sort(),
   };
 }
 
-// Workspaces whose typecheck runs beside apps/web (scripts/web-env rides along
-// with it).
+// Workspaces whose typecheck runs beside apps/web.
 const TYPECHECK_WEB_PACKAGES = ['web', '@kilocode/storybook'];
 
 // Workspaces that another check owns: the web and trpc groups, kilo-app CI and
@@ -507,7 +575,7 @@ function detect(base, worktree) {
       }
     })();
   const changedFiles = valid
-    ? git('diff', '--name-only', ...(worktree ? [base] : [base, 'HEAD']))
+    ? git('diff', '--no-renames', '--name-only', ...(worktree ? [base] : [base, 'HEAD']))
         .split('\n')
         .filter(Boolean)
     : ['<no base revision>'];

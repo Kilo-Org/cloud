@@ -14,13 +14,14 @@ jest.mock('next/server', () => {
   };
 });
 
-jest.mock('@/lib/bot', () => ({
-  bot: {
+jest.mock('@/lib/bot', () => {
+  const bot = {
     webhooks: {
       github: (request: Request, options: unknown) => mockGithubWebhook(request, options),
     },
-  },
-}));
+  };
+  return { getBot: async () => bot };
+});
 
 jest.mock('@/lib/integrations/platforms/github/webhook-handler', () => ({
   handleGitHubWebhook: (request: Request, appType: string) =>

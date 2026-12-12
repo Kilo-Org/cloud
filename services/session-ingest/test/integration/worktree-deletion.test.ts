@@ -115,7 +115,9 @@ describe('worktree session cleanup in Workers', () => {
       expect(drizzle(state.storage).select().from(ingestMeta).all()).toEqual([
         { key: 'deleted', value: 'true' },
       ]);
-      await expect(instance.resetCloneStage()).rejects.toThrow('Session deleted');
+      await expect(instance.resetCloneStage(kiloUserId, sessionId)).rejects.toThrow(
+        'Session deleted'
+      );
       expect(await state.storage.getAlarm()).toBeNull();
     });
   });

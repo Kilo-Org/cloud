@@ -4,9 +4,14 @@ import { TRPCError, type TRPC_ERROR_CODE_KEY } from '@trpc/server';
 import { containerLimitError } from '../../../src/container-limit-test-helpers.js';
 import { SandboxContainers } from '../../../src/sandbox-containers/SandboxContainers.js';
 import { instrumentCloudAgentDurableObject } from '../../../src/sentry.js';
+import { markRetryable } from '../../../src/utils/retryable-registry.js';
 import type { Env } from '../../../src/types.js';
 
 export class SentryDurableObjectProbe extends DurableObject<Env> {
+  static {
+    markRetryable(this.prototype.markedRead);
+  }
+
   #name: string | undefined;
   #constructorClient = getClient();
   #releaseFailure?: () => void;
@@ -35,6 +40,10 @@ export class SentryDurableObjectProbe extends DurableObject<Env> {
     return value;
   }
 
+  markedRead(value: number): number {
+    return value;
+  }
+
   rpcSyncFailure(): void {
     throw new RangeError('private-sync-rpc-failure');
   }
@@ -43,6 +52,10 @@ export class SentryDurableObjectProbe extends DurableObject<Env> {
     await this.ctx.storage.get('constructed');
     if (code) throw new TRPCError({ code, message: 'private-trpc-failure' });
     throw new TypeError('private-async-rpc-failure');
+  }
+
+  rpcRejectsUndefined(): Promise<void> {
+    return Promise.reject();
   }
 
   async heldFailure(kind: 'type' | 'range' | 'syntax'): Promise<void> {

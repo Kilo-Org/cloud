@@ -1,4 +1,5 @@
-import { describe, expect, it, jest, beforeEach, afterEach } from '@jest/globals';
+import '@/tests/setup/mock-device-session-realtime';
+import { describe, expect, it, beforeEach, afterEach, jest } from '@jest/globals';
 import type Stripe from 'stripe';
 
 import { db, cleanupDbForTest } from '@kilocode/web-shared/lib/drizzle';
@@ -42,7 +43,7 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
     },
     errors,
   };
-  return { client: stripeMock, __stripeMock: stripeMock };
+  return { getStripeClient: async () => stripeMock, __stripeMock: stripeMock };
 });
 
 type AnyMock = ReturnType<typeof jest.fn>;

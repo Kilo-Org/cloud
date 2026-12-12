@@ -1,6 +1,6 @@
 import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
-import { ensureOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
+import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import { captureException, captureMessage } from '@sentry/nextjs';
 import { safeCallbackContext } from '@/lib/integrations/oauth/callback-safety';
@@ -50,7 +50,7 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
 
     // 2. Identify the caller: a web session, or the app shell's signed state
     // plus the flow cookie its connect route set for this exact attempt.
-    const verified = verifyOAuthState(state);
+    const verified = await verifyOAuthState(state);
     const actor = await resolveOAuthCallbackActor({ request, rawState: state, verified });
     if (actor.status === 'unauthenticated') {
       return NextResponse.redirect(
@@ -70,7 +70,7 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
 
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(
+          await buildIntegrationOAuthRedirectPathFromState(
             PLATFORM.DISCORD,
             state,
             `error=${encodeURIComponent(error)}`
@@ -91,7 +91,11 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
 
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(PLATFORM.DISCORD, state, 'error=missing_code'),
+          await buildIntegrationOAuthRedirectPathFromState(
+            PLATFORM.DISCORD,
+            state,
+            'error=missing_code'
+          ),
           APP_URL
         )
       );
@@ -139,7 +143,7 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
     // connection carries a shared bot token and model policy, so it needs the
     // organization role that governs the integration, not just membership.
     if (owner.type === 'org') {
-      await ensureOrganizationAccess({ user }, owner.id, ORGANIZATION_BILLING_ROLES);
+      await ensureMemberOrganizationAccess(user, owner.id, ORGANIZATION_BILLING_ROLES);
     } else {
       // For user-owned integrations, verify it's the same user
       if (user.id !== owner.id) {
@@ -193,7 +197,7 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
 
         return NextResponse.redirect(
           new URL(
-            buildIntegrationOAuthRedirectPathFromState(
+            await buildIntegrationOAuthRedirectPathFromState(
               PLATFORM.DISCORD,
               state,
               'error=bot_not_in_server'
@@ -237,7 +241,7 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
       if (error instanceof DiscordGuildAlreadyConnectedError) {
         return NextResponse.redirect(
           new URL(
-            buildIntegrationOAuthRedirectPathFromState(
+            await buildIntegrationOAuthRedirectPathFromState(
               PLATFORM.DISCORD,
               state,
               'error=workspace_already_connected'
@@ -293,7 +297,7 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
 
         return NextResponse.redirect(
           new URL(
-            buildIntegrationOAuthRedirectPathFromState(
+            await buildIntegrationOAuthRedirectPathFromState(
               PLATFORM.DISCORD,
               state,
               'error=bot_not_in_server'
@@ -340,7 +344,7 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
     if (denialCode) {
       return NextResponse.redirect(
         new URL(
-          buildIntegrationOAuthRedirectPathFromState(
+          await buildIntegrationOAuthRedirectPathFromState(
             PLATFORM.DISCORD,
             state,
             `error=${denialCode}`
@@ -360,7 +364,7 @@ export async function handleDiscordOAuthCallback(request: NextRequest) {
 
     return NextResponse.redirect(
       new URL(
-        buildIntegrationOAuthRedirectPathFromState(
+        await buildIntegrationOAuthRedirectPathFromState(
           PLATFORM.DISCORD,
           state,
           'error=installation_failed'

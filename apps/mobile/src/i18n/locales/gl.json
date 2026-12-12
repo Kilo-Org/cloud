@@ -226,15 +226,8 @@
   },
   "login": {
     "welcome": "Benvido",
-    "retrySignIn": "Volver iniciar sesión",
     "logo": "Logotipo de Kilo",
-    "continuingSignIn": "Estase a continuar co inicio de sesión.",
-    "signInCode": "O teu código de inicio de sesión:",
-    "signInCodeAccessibility": "Código de inicio de sesión: {{code}}",
     "openSignInPageInBrowser": "Abrir a páxina de inicio de sesión no navegador",
-    "copySignInLink": "Copiar a ligazón de inicio de sesión",
-    "cancelSignIn": "Cancelar o inicio de sesión",
-    "startingSignIn": "Iniciando sesión…",
     "organizationUsesSso": "A túa organización usa o inicio de sesión único.",
     "continueWithSso": "Continuar con SSO",
     "useDifferentEmail": "Usar outro enderezo de correo",
@@ -263,7 +256,6 @@
     "signInCodeExpired": "O teu código de inicio de sesión caducou. Téntao de novo.",
     "accessDenied": "Denegouse o acceso.",
     "codeSent": "Código enviado",
-    "accountCreated": "Conta creada. Benvido a Kilo.",
     "pleaseEnterEmail": "Introduce o teu enderezo de correo.",
     "signInCodeField": "Código de inicio de sesión",
     "or": "ou"
@@ -460,9 +452,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Iniciar sesión con ChatGPT)",
         "xiaomi": "Xiaomi (pago por uso)",
-        "zai": "Z.ai (pago por uso)",
-        "bedrockByok": "Amazon Bedrock (directo)",
-        "vertexByok": "Google Vertex AI (directo)"
+        "zai": "Z.ai (pago por uso)"
       },
       "modelMappings": "Correspondencias de modelos",
       "modelMappingsDescription": "Envía un modelo da pasarela a un nome de despregamento personalizado.",
@@ -2018,7 +2008,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Instala a aplicación de Kilo en GitHub para sincronizar automaticamente os avisos de Dependabot e xestionar os achados de seguridade nos teus repositorios.",
-      "connectOwnerOnly": "Pídelle a un propietario ou administrador da organización que conecte {{platform}}.",
       "connectTitle": "Conecta GitHub para comezar",
       "couldNotLoad": "Non se puido cargar o axente de seguridade.",
       "installApp": "Instalar a aplicación de GitHub",
@@ -3690,7 +3679,8 @@
       "alreadyMember": "Esta persoa xa é membro desta organización.",
       "seatsFull": "Todas as prazas están en uso ({{used}}/{{total}}). Pídelle a un propietario da organización que engada prazas antes de convidar máis membros.",
       "seatsFullCanInviteBilling": "Todas as prazas están en uso ({{used}}/{{total}}). Aínda podes convidar xestores de facturación, que non ocupan ningunha praza.",
-      "noSeatsAvailable": "Todas as prazas están en uso. Pídelle a un propietario da organización que engada prazas antes de convidar máis membros."
+      "noSeatsAvailable": "Todas as prazas están en uso. Pídelle a un propietario da organización que engada prazas antes de convidar máis membros.",
+      "oneTimeLinkNote": "Comparte ou copia esta ligazón de invitación antes de pechar."
     },
     "invoices": {
       "downloadA11y": "Descargar factura {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3885,6 +3875,7 @@
   },
   "authErrors": {
     "differentOauth": "Xa existe unha conta con este enderezo de correo que usa outro método de inicio de sesión. Proba outro método ou usa «$t(login.moreSignInOptions)».",
+    "emailUnverified": "Para rematar de transferir a túa conta, confirma o seu enderezo de correo iniciando sesión por correo electrónico ou no navegador.",
     "ssoError": "A túa organización require SSO. Usa \"$t(login.moreSignInOptions)\".",
     "blocked": "Esta conta bloqueouse. Contacta co servizo de asistencia.",
     "signupRateLimited": "Demasiados intentos. Téntao de novo máis tarde.",
@@ -3902,13 +3893,11 @@
     "admissionRequired": "Non se pode verificar o teu dispositivo. Usa \"$t(login.moreSignInOptions)\" para iniciar sesión noutro dispositivo ou a través da web.",
     "default": "Produciuse un erro. Téntao de novo.",
     "retryableAdmission": "Non se puido verificar este dispositivo. Téntao de novo.",
-    "startSignInFailed": "Non se puido comezar o proceso de inicio de sesión. Téntao de novo.",
     "couldNotOpenBrowser": "Non se puido abrir o navegador. Téntao de novo.",
     "signInTimedOut": "Esgotouse o tempo para iniciar sesión. Téntao de novo.",
-    "networkError": "Erro de rede. Téntao de novo.",
-    "accessDeniedByUser": "O usuario denegou o acceso.",
-    "codeExpired": "O código caducou.",
-    "tooManySignInAttempts": "Demasiados intentos de inicio de sesión. Agarda e téntao de novo."
+    "tooManySignInAttempts": "Demasiados intentos de inicio de sesión. Agarda e téntao de novo.",
+    "emailLinkSent": "Enviamosche unha ligazón de inicio de sesión ao teu correo. Ábrea para iniciar sesión ou usa \"$t(login.moreSignInOptions)\".",
+    "emailCodesStopped": "Os códigos de inicio de sesión non están dispoñibles temporalmente para este correo. Usa a ligazón de inicio de sesión da túa caixa de entrada ou \"$t(login.moreSignInOptions)\"."
   },
   "models": {
     "auto": {
@@ -4985,9 +4974,9 @@
     "topModels": "Modelos principais",
     "topFeatures": "Funcións principais",
     "emptyTitle": "Sen uso neste período",
-    "unavailableTitle": "Uso non dispoñible",
-    "unavailableDescription": "O uso non está configurado para este espazo de traballo. Contacta co servizo de asistencia se esperas ver aquí datos de uso.",
     "orgSelfNotice": "Estás a ver o teu propio uso nesta organización.",
+    "historyPartialNotice": "O uso anterior ao {{date}} aínda non está dispoñible, polo que estes totais poden estar incompletos.",
+    "historyNotBuiltNotice": "O historial de uso aínda non está dispoñible.",
     "viewDetails": "Ver detalles do uso",
     "orgSelfEntryTitle": "O teu uso"
   },
@@ -5173,90 +5162,23 @@
     "statusFailed": "Non se puido gardar.",
     "inputTitle": "Barreiras de seguridade da entrada",
     "inputDescription": "Analiza cada entrada con Enkrypt AI, incluídos os resultados das ferramentas. Cando Enkrypt non está dispoñible, as solicitudes envíanse sen analizar en lugar de rexeitarse.",
-    "outputTitle": "Barreiras de seguridade da saída",
-    "outputDescription": "Analiza as respostas con Enkrypt AI antes de que os membros as reciban. Desactivado a menos que o actives.",
-    "outputUnavailable": "Kilo non activou a análise da saída para esta organización, así que as respostas non se comproban e aquí non hai nada que configurar. Contacta con {{supportEmail}} para solicitalo.",
     "detectorsHint": "Bloquear rexeita unha solicitude sinalada. Só rexistrar limítase a rexistrala sen atrasar a solicitude.",
-    "detectorsHintOutput": "Bloquear fai fallar unha resposta sinalada. Só rexistrar limítase a rexistrala sen atrasar a resposta.",
+    "blockingDelayNotice": "Enkrypt ten límites de velocidade e capacidade, polo que as análises con bloqueo poden atrasar as solicitudes grandes ou enviadas en momentos de moita actividade.",
     "choiceLog": "Só rexistrar",
     "applyTo": "Aplicar a",
     "applyToAllMembers": "Todos os membros",
-    "applyKiloDefault": "Aplicar o predeterminado de Kilo",
-    "applyKiloDefaultEnglishNote": "O texto da política predeterminada de Kilo está en inglés, porque Kilo Gateway aplícaa exactamente tal e como está escrita.",
-    "applyKiloDefaultReplaceMessage": "A política predeterminada de Kilo está escrita en inglés e substitúe o que estableciches en Vulneración da política. O texto que introduciches no campo de texto da política non se pode recuperar.",
     "invalidSavedTitle": "Non se poden ler os axustes gardados dos detectores de entrada",
-    "invalidSavedBody": "As solicitudes bloquéanse ata que se garden de novo os detectores de entrada. Os detectores de abaixo parten do predeterminado de Kilo.",
-    "invalidSavedOutputTitle": "Non se poden ler os axustes gardados dos detectores de saída",
-    "invalidSavedOutputBody": "As respostas retéñense ata que se garden de novo os detectores de saída. Escolle os detectores de saída a continuación.",
-    "blockingOutputNote": "Un detector de saída de bloqueo retén unha resposta ata que Enkrypt a comprobe por completo. Usa Só rexistrar para evitar o atraso.",
+    "invalidSavedBody": "As solicitudes bloquéanse ata que se garden de novo os detectores de entrada.",
     "inputDetectorRequired": "Activa polo menos un detector de entrada.",
-    "outputDetectorRequired": "Activa polo menos un detector de saída.",
-    "rulesTooMany": "Engade ata {{max}} regras.",
-    "ruleIdRequired": "Introduce un ID de regra.",
-    "ruleIdInvalid": "Un ID de regra só pode usar letras, números, puntos, guións e guións baixos.",
-    "ruleTextRequired": "Describe o que a regra prohibe ou require.",
-    "keywordTooLong": "Cada palabra clave pode ter ata {{max}} caracteres.",
-    "topicTooLong": "Cada tema pode ter ata {{max}} caracteres.",
-    "keywordsTooMany": "Engade ata {{max}} palabras clave.",
-    "topicsTooMany": "Engade ata {{max}} temas.",
     "piiEntityRequired": "Selecciona polo menos un tipo de datos que detectar.",
-    "keywordRequired": "Engade polo menos unha palabra clave.",
-    "topicRequired": "Engade polo menos un tema.",
-    "policyTextRequired": "Introduce o texto da política.",
-    "ruleRequired": "Engade polo menos unha regra.",
-    "ruleIdDuplicate": "Cada regra necesita o seu propio ID de regra.",
     "piiEntities": "Datos que detectar",
-    "keywordsLabel": "Palabras clave",
-    "keywordsHint": "Unha palabra clave por liña.",
-    "topicsHint": "Un tema por liña.",
-    "policyFormat": "Formato da política",
-    "policyFormatRules": "Regras estruturadas",
-    "policyFormatRulesDescription": "Unha regra por requisito, cunha categoría e unha severidade. Recomendado.",
-    "policyFormatText": "Texto da política",
-    "policyFormatTextDescription": "Pega unha política existente como texto plano.",
-    "rulesEmpty": "Aínda non hai regras. Cada regra describe algo que as entradas non deben conter nin solicitar.",
-    "addRule": "Engadir regra",
-    "ruleNumber": "Regra {{number}}",
-    "ruleRemove": "Eliminar regra {{number}}",
-    "ruleIdLabel": "ID da regra",
-    "ruleNameLabel": "Nome (opcional)",
-    "ruleTextLabel": "Regra",
-    "ruleRiskCategory": "Categoría de risco",
-    "ruleApplicability": "Ámbito",
-    "ruleFrameworks": "Marcos",
     "detector": {
       "promptInjection": {
         "label": "Inxección de instrucións",
         "description": "Detecta intentos de anular as instrucións ou de eludir as restricións do modelo."
       },
-      "policyViolation": {
-        "label": "Vulneración da política",
-        "description": "Sinala entradas que incumpren a política da túa organización, escrita como texto ou regras.",
-        "descriptionOutput": "Sinala respostas que incumpren a política da túa organización, escrita como texto ou regras."
-      },
       "pii": {
-        "label": "PII e segredos",
-        "description": "Detecta datos persoais, credenciais, enderezos IP e URL."
-      },
-      "keywords": {
-        "label": "Palabras clave prohibidas",
-        "descriptionOutput": "Detecta respostas que conteñan calquera palabra clave que indiques."
-      },
-      "topics": {
-        "label": "Temas",
-        "descriptionOutput": "Sinala respostas sobre calquera tema que indiques."
-      },
-      "toxicity": {
-        "label": "Toxicidade",
-        "description": "Detecta linguaxe tóxica, insultante, ameazante ou odiosa."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Detecta contido sexual ou que non é apto para o traballo."
-      },
-      "bias": {
-        "label": "Sesgo",
-        "description": "Detecta linguaxe sesgada ou discriminatoria."
+        "label": "PII e segredos"
       }
     },
     "pii": {
@@ -5267,39 +5189,7 @@
       "secrets": {
         "label": "Segredos",
         "description": "Chaves de API, testemuños de acceso, contrasinais."
-      },
-      "ipAddress": {
-        "label": "Enderezos IP",
-        "description": "Enderezos IPv4 e IPv6."
-      },
-      "url": {
-        "label": "URL",
-        "description": "Enderezos web."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Seguridade e fraude",
-      "safetyHarm": "Seguridade e danos",
-      "privacyDataProtection": "Privacidade e protección de datos",
-      "brandReputationTrust": "Marca e reputación",
-      "biasFairnessEthical": "Sesgo e equidade",
-      "legalIpLiability": "Responsabilidade legal e de propiedade intelectual",
-      "productMisuse": "Uso indebido do produto",
-      "performanceQuality": "Rendemento e calidade"
-    },
-    "applicability": {
-      "user": "Entrada do usuario",
-      "userAssistant": "Entrada do usuario e respostas"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "RGPD",
-      "ccpa": "CCPA",
-      "owasp": "OWASP: 10 principais riscos dos grandes modelos de linguaxe (2025)",
-      "nist": "Marco de xestión de riscos de IA do NIST",
-      "euAiAct": "Regulamento de IA da UE",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

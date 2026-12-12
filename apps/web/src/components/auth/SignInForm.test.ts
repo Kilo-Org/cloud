@@ -3,6 +3,7 @@ import { jest } from '@jest/globals';
 import React, { createElement } from 'react';
 import type { ReactElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
+import { BrowserSessionModeContext } from '@/lib/auth/browser-sign-out';
 
 // @swc/jest compiles JSX with the classic runtime, and the nested
 // SsoAccountMismatchNotice imports no React default, so its
@@ -26,10 +27,20 @@ jest.mock('@/components/auth/sign-in/EmailInputForm', () => ({
 }));
 
 jest.mock('@/components/auth/sign-in/PasskeySignInButton', () => ({
-  PasskeySignInButton: ({ callbackUrl }: { callbackUrl?: string }) =>
+  PasskeySignInButton: ({
+    callbackUrl,
+    checkBrowserSession,
+  }: {
+    callbackUrl?: string;
+    checkBrowserSession?: boolean;
+  }) =>
     createElement(
       'button',
-      { 'data-testid': 'passkey-signin', 'data-callback-url': callbackUrl },
+      {
+        'data-testid': 'passkey-signin',
+        'data-callback-url': callbackUrl,
+        'data-scoped': checkBrowserSession,
+      },
       'Sign in with a passkey'
     ),
 }));
@@ -70,7 +81,9 @@ jest.mock('@/hooks/useSignInFlow', () => ({
             lastLogin: '2026-01-01T00:00:00.000Z',
           }
         : null,
-      showEmailInput: returning ? false : Boolean(ssoMode) || !isSignUp,
+      showEmailInput: returning
+        ? searchParams.__showEmail === 'true'
+        : Boolean(ssoMode) || !isSignUp,
       email: '',
       isVerifying: false,
       availableProviders: [],
@@ -203,6 +216,22 @@ describe('SignInForm Enterprise SSO navigation', () => {
 });
 
 describe('SignInForm passkey sign-in placement', () => {
+  it.each<{ isSignUp?: boolean; searchParams: Record<string, string> }>([
+    { isSignUp: true, searchParams: { signup: 'true' } },
+    { searchParams: { __tier: 'returning', provider: 'google' } },
+    { searchParams: { __tier: 'returning', provider: 'workos' } },
+  ])('routes every existing sign-in placement through the scoped passkey handoff', props => {
+    const plain = renderToStaticMarkup(createElement(SignInForm, props));
+    const scoped = renderToStaticMarkup(
+      createElement(
+        BrowserSessionModeContext.Provider,
+        { value: 'uts' },
+        createElement(SignInForm, props)
+      )
+    );
+    expect(plain).toContain('data-scoped="false"');
+    expect(scoped).toContain('data-scoped="true"');
+  });
   it('offers the passkey above the OAuth providers on explicit sign-up', () => {
     const html = renderToStaticMarkup(
       createElement(SignInForm, {

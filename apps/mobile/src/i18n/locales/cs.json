@@ -228,15 +228,8 @@
   },
   "login": {
     "welcome": "Vítejte",
-    "retrySignIn": "Zkusit přihlášení znovu",
     "logo": "Logo Kilo",
-    "continuingSignIn": "Přihlašování pokračuje.",
-    "signInCode": "Váš přihlašovací kód:",
-    "signInCodeAccessibility": "Přihlašovací kód: {{code}}",
     "openSignInPageInBrowser": "Otevřít přihlašovací stránku v prohlížeči",
-    "copySignInLink": "Kopírovat přihlašovací odkaz",
-    "cancelSignIn": "Zrušit přihlášení",
-    "startingSignIn": "Zahajuje se přihlašování…",
     "organizationUsesSso": "Vaše organizace používá jednotné přihlášení.",
     "continueWithSso": "Pokračovat přes SSO",
     "useDifferentEmail": "Použít jiný e-mail",
@@ -265,7 +258,6 @@
     "signInCodeExpired": "Platnost vašeho přihlašovacího kódu vypršela. Zkuste to prosím znovu.",
     "accessDenied": "Přístup byl zamítnut.",
     "codeSent": "Kód odeslán",
-    "accountCreated": "Účet byl vytvořen. Vítejte v aplikaci Kilo.",
     "pleaseEnterEmail": "Zadejte prosím svou e-mailovou adresu.",
     "signInCodeField": "Přihlašovací kód",
     "or": "nebo"
@@ -462,9 +454,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Přihlásit se přes ChatGPT)",
         "xiaomi": "Xiaomi (platba podle spotřeby)",
-        "zai": "Z.ai (platba podle spotřeby)",
-        "bedrockByok": "Amazon Bedrock (přímé účtování)",
-        "vertexByok": "Google Vertex AI (přímé účtování)"
+        "zai": "Z.ai (platba podle spotřeby)"
       },
       "modelMappings": "Mapování modelů",
       "modelMappingsDescription": "Přesměrujte model brány na vlastní název nasazení.",
@@ -2106,7 +2096,6 @@
     },
     "scopeEntry": {
       "connectDescription": "Nainstalujte aplikaci Kilo na GitHubu. Umožní vám automaticky synchronizovat upozornění Dependabot a spravovat bezpečnostní nálezy ve vašich repozitářích.",
-      "connectOwnerOnly": "Požádejte vlastníka organizace nebo správce, aby připojil {{platform}}.",
       "connectTitle": "Začněte připojením GitHubu",
       "couldNotLoad": "Bezpečnostního agenta se nepodařilo načíst.",
       "installApp": "Nainstalovat aplikaci GitHub",
@@ -3826,7 +3815,8 @@
       "alreadyMember": "Tato osoba je již členem této organizace.",
       "seatsFull": "Všechna místa jsou obsazena ({{used}}/{{total}}). Než pozvete další členy, požádejte vlastníka organizace o přidání míst.",
       "seatsFullCanInviteBilling": "Všechna místa jsou obsazena ({{used}}/{{total}}). Stále však můžete pozvat správce fakturace, kteří žádné místo nezabírají.",
-      "noSeatsAvailable": "Všechna místa jsou obsazena. Než pozvete další členy, požádejte vlastníka organizace o přidání míst."
+      "noSeatsAvailable": "Všechna místa jsou obsazena. Než pozvete další členy, požádejte vlastníka organizace o přidání míst.",
+      "oneTimeLinkNote": "Sdílejte nebo zkopírujte tento odkaz na pozvánku před zavřením."
     },
     "invoices": {
       "downloadA11y": "Stáhnout fakturu {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -4025,6 +4015,7 @@
   },
   "authErrors": {
     "differentOauth": "Účet s tímto e-mailem už existuje a používá jiný způsob přihlášení. Zkus jiný způsob nebo vyber „$t(login.moreSignInOptions)“.",
+    "emailUnverified": "Přihlas se e-mailem nebo v prohlížeči. Tím potvrdíš e-mailovou adresu a dokončíš převod účtu.",
     "ssoError": "Tvá organizace vyžaduje SSO. Vyber „$t(login.moreSignInOptions)“.",
     "blocked": "Tento účet je zablokovaný. Obrať se na podporu.",
     "signupRateLimited": "Proběhlo příliš mnoho pokusů. Zkus to později.",
@@ -4042,13 +4033,11 @@
     "admissionRequired": "Tvé zařízení nelze ověřit. Vyber „$t(login.moreSignInOptions)“ a přihlas se na jiném zařízení nebo přes web.",
     "default": "Něco se pokazilo. Zkus to prosím znovu.",
     "retryableAdmission": "Toto zařízení se nepodařilo ověřit. Zkus to znovu.",
-    "startSignInFailed": "Přihlášení se nepodařilo zahájit. Zkus to znovu.",
     "couldNotOpenBrowser": "Prohlížeč se nepodařilo otevřít. Zkus to znovu.",
     "signInTimedOut": "Vypršel časový limit pro přihlášení. Zkus to znovu.",
-    "networkError": "Došlo k chybě sítě. Zkus to znovu.",
-    "accessDeniedByUser": "Uživatel zamítl přístup.",
-    "codeExpired": "Platnost kódu vypršela.",
-    "tooManySignInAttempts": "Proběhlo příliš mnoho pokusů o přihlášení. Chvíli počkej a zkus to znovu."
+    "tooManySignInAttempts": "Proběhlo příliš mnoho pokusů o přihlášení. Chvíli počkej a zkus to znovu.",
+    "emailLinkSent": "Poslali jsme ti přihlašovací odkaz na e-mail. Otevři ho a přihlas se, nebo použij „$t(login.moreSignInOptions)“.",
+    "emailCodesStopped": "Přihlašovací kódy jsou pro tento e-mail dočasně nedostupné. Použij přihlašovací odkaz ve své schránce nebo „$t(login.moreSignInOptions)“."
   },
   "models": {
     "auto": {
@@ -5173,9 +5162,9 @@
     "topModels": "Nejpoužívanější modely",
     "topFeatures": "Nejpoužívanější funkce",
     "emptyTitle": "V tomto období žádné využití",
-    "unavailableTitle": "Využití není k dispozici",
-    "unavailableDescription": "Využití pro tento pracovní prostor není nastaveno. Pokud zde očekáváte údaje o využití, kontaktujte podporu.",
     "orgSelfNotice": "Vidíte své vlastní využití v této organizaci.",
+    "historyPartialNotice": "Využití před {{date}} zatím není k dispozici, proto mohou být tyto součty neúplné.",
+    "historyNotBuiltNotice": "Historie využití zatím není k dispozici.",
     "viewDetails": "Zobrazit podrobnosti o využití",
     "orgSelfEntryTitle": "Vaše využití"
   },
@@ -5361,90 +5350,23 @@
     "statusFailed": "Uložení se nezdařilo.",
     "inputTitle": "Ochranná pravidla pro vstup",
     "inputDescription": "Kontroluje každý vstup pomocí Enkrypt AI, včetně výsledků nástrojů. Když je Enkrypt nedostupný, požadavky se odesílají bez kontroly, místo aby byly odmítnuty.",
-    "outputTitle": "Ochranná pravidla pro výstup",
-    "outputDescription": "Kontroluje odpovědi pomocí Enkrypt AI dříve, než je členové obdrží. Je vypnuto, dokud ho nezapnete.",
-    "outputUnavailable": "Kilo pro tuto organizaci nezapnul skenování výstupu, takže odpovědi se nekontrolují a zde není co nastavit. Chcete-li o to požádat, kontaktujte {{supportEmail}}.",
     "detectorsHint": "Možnost Blokovat označený požadavek odmítne. Možnost Jen zaznamenat ho pouze zaznamená, aniž by požadavek zdržela.",
-    "detectorsHintOutput": "Možnost Blokovat způsobí selhání označené odpovědi. Možnost Jen zaznamenat ji pouze zaznamená, aniž by odpověď zdržela.",
+    "blockingDelayNotice": "Enkrypt má omezenou rychlost i kapacitu, takže kontroly s blokováním mohou zdržet velké požadavky nebo požadavky odeslané v době vysokého vytížení.",
     "choiceLog": "Jen zaznamenat",
     "applyTo": "Použít pro",
     "applyToAllMembers": "Všichni členové",
-    "applyKiloDefault": "Použít výchozí nastavení Kilo",
-    "applyKiloDefaultEnglishNote": "Text výchozích zásad Kilo je v angličtině, protože Kilo Gateway je uplatňuje přesně tak, jak jsou napsané.",
-    "applyKiloDefaultReplaceMessage": "Výchozí zásady Kilo jsou napsané v angličtině a nahradí to, co jste nastavili v části Porušení zásad. Text, který jste zadali do pole textu zásad, nelze obnovit.",
     "invalidSavedTitle": "Uložené nastavení vstupních detektorů nelze načíst",
-    "invalidSavedBody": "Požadavky jsou blokovány, dokud vstupní detektory znovu neuložíte. Detektory níže vycházejí z výchozího nastavení Kilo.",
-    "invalidSavedOutputTitle": "Uložené nastavení výstupních detektorů nelze načíst",
-    "invalidSavedOutputBody": "Odpovědi jsou zadržovány, dokud výstupní detektory znovu neuložíte. Výstupní detektory vyberte níže.",
-    "blockingOutputNote": "Blokující výstupní detektor zadrží odpověď, dokud ji Enkrypt celou nezkontroluje. Zdržení se vyhnete volbou Jen zaznamenat.",
+    "invalidSavedBody": "Požadavky jsou blokovány, dokud vstupní detektory znovu neuložíte.",
     "inputDetectorRequired": "Zapněte alespoň jeden vstupní detektor.",
-    "outputDetectorRequired": "Zapněte alespoň jeden výstupní detektor.",
-    "rulesTooMany": "Maximální počet pravidel je {{max}}.",
-    "ruleIdRequired": "Zadejte ID pravidla.",
-    "ruleIdInvalid": "ID pravidla může obsahovat jen písmena, číslice, tečky, pomlčky a podtržítka.",
-    "ruleTextRequired": "Popište, co pravidlo zakazuje nebo vyžaduje.",
-    "keywordTooLong": "Každé klíčové slovo může mít nejvýše {{max}} znaků.",
-    "topicTooLong": "Každé téma může mít nejvýše {{max}} znaků.",
-    "keywordsTooMany": "Přidejte nejvýše {{max}} klíčových slov.",
-    "topicsTooMany": "Přidejte nejvýše {{max}} témat.",
     "piiEntityRequired": "Vyberte alespoň jeden typ dat k detekci.",
-    "keywordRequired": "Přidejte alespoň jedno klíčové slovo.",
-    "topicRequired": "Přidejte alespoň jedno téma.",
-    "policyTextRequired": "Zadejte text zásad.",
-    "ruleRequired": "Přidejte alespoň jedno pravidlo.",
-    "ruleIdDuplicate": "Každé pravidlo musí mít vlastní ID pravidla.",
     "piiEntities": "Data k detekci",
-    "keywordsLabel": "Klíčová slova",
-    "keywordsHint": "Jedno klíčové slovo na řádek.",
-    "topicsHint": "Jedno téma na řádek.",
-    "policyFormat": "Formát zásad",
-    "policyFormatRules": "Strukturovaná pravidla",
-    "policyFormatRulesDescription": "Jedno pravidlo pro každou podmínku, s kategorií a závažností. Doporučeno.",
-    "policyFormatText": "Text zásad",
-    "policyFormatTextDescription": "Vložte existující zásady jako prostý text.",
-    "rulesEmpty": "Zatím žádná pravidla. Každé pravidlo popisuje jednu věc, kterou vstupy nesmí obsahovat ani o ni žádat.",
-    "addRule": "Přidat pravidlo",
-    "ruleNumber": "Pravidlo {{number}}",
-    "ruleRemove": "Odebrat pravidlo {{number}}",
-    "ruleIdLabel": "ID pravidla",
-    "ruleNameLabel": "Název (nepovinné)",
-    "ruleTextLabel": "Pravidlo",
-    "ruleRiskCategory": "Kategorie rizika",
-    "ruleApplicability": "Rozsah",
-    "ruleFrameworks": "Rámce",
     "detector": {
       "promptInjection": {
         "label": "Injektáž promptu",
         "description": "Detekuje pokusy přepsat instrukce nebo obejít omezení modelu (jailbreak)."
       },
-      "policyViolation": {
-        "label": "Porušení zásad",
-        "description": "Označuje vstupy, které porušují zásady vaší organizace zadané jako text nebo pravidla.",
-        "descriptionOutput": "Označuje odpovědi, které porušují zásady vaší organizace zadané jako text nebo pravidla."
-      },
       "pii": {
-        "label": "Osobní a tajné údaje",
-        "description": "Detekuje osobní údaje, přihlašovací údaje, IP adresy a URL adresy."
-      },
-      "keywords": {
-        "label": "Zakázaná klíčová slova",
-        "descriptionOutput": "Detekuje odpovědi, které obsahují kterékoli z uvedených klíčových slov."
-      },
-      "topics": {
-        "label": "Témata",
-        "descriptionOutput": "Označuje odpovědi týkající se kteréhokoli z uvedených témat."
-      },
-      "toxicity": {
-        "label": "Toxicita",
-        "description": "Detekuje toxický, urážlivý, výhružný nebo nenávistný jazyk."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "Detekuje sexuální nebo jinak nevhodný obsah (NSFW)."
-      },
-      "bias": {
-        "label": "Předpojatost",
-        "description": "Detekuje předpojatý nebo diskriminační jazyk."
+        "label": "Osobní a tajné údaje"
       }
     },
     "pii": {
@@ -5455,39 +5377,7 @@
       "secrets": {
         "label": "Tajné údaje",
         "description": "Klíče API, tokeny, hesla."
-      },
-      "ipAddress": {
-        "label": "IP adresy",
-        "description": "Adresy IPv4 a IPv6."
-      },
-      "url": {
-        "label": "URL adresy",
-        "description": "Webové adresy."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "Zabezpečení a podvody",
-      "safetyHarm": "Bezpečnost a újma",
-      "privacyDataProtection": "Soukromí a ochrana dat",
-      "brandReputationTrust": "Značka a pověst",
-      "biasFairnessEthical": "Předpojatost a férovost",
-      "legalIpLiability": "Právní odpovědnost a duševní vlastnictví",
-      "productMisuse": "Zneužití produktu",
-      "performanceQuality": "Výkon a kvalita"
-    },
-    "applicability": {
-      "user": "Vstup uživatele",
-      "userAssistant": "Vstup uživatele a odpovědi"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "Akt EU o umělé inteligenci",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

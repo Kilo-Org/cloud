@@ -281,11 +281,6 @@ const KNOWN_HINTS: Record<string, DeletionAttentionHint> = {
     title: 'Completion email provider is not configured',
     action: 'Repair the Mailgun configuration, then use Retry to send the completion email.',
   },
-  completion_email_rejected: {
-    title: 'Completion email recipient was rejected',
-    action:
-      'Investigate the recipient address and NeverBounce result, then Mark done with evidence when appropriate.',
-  },
   completion_email_ambiguous: {
     title: 'Completion email delivery is ambiguous',
     action:

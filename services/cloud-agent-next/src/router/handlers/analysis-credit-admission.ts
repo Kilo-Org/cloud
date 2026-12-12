@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { TRPCError } from '@trpc/server';
+import { authorizeBotSession, botGrantDenied } from '../../bot-work-grant.js';
 import { validateBalanceOnly } from '../../balance-validation.js';
 import { protectedProcedure } from '../auth.js';
 
@@ -30,7 +32,39 @@ export const getAnalysisCreditAdmission = protectedProcedure
   .input(z.object({ organizationId: z.string().uuid().optional() }).strict())
   .output(analysisCreditAdmissionResultSchema)
   .query(async ({ input, ctx }) => {
-    const balance = await validateBalanceOnly(ctx.authToken, input.organizationId, ctx.env);
+    const grant = ctx.botWorkGrant;
+    if (grant) {
+      if (
+        grant.platform !== 'security-agent' ||
+        !grant.launch ||
+        (input.organizationId ?? null) !== grant.binding.organizationId
+      )
+        throw botGrantDenied();
+      try {
+        await authorizeBotSession({
+          env: ctx.env,
+          ctx: ctx.executionCtx,
+          binding: grant.binding,
+          phase: 'credit',
+          sessionId: grant.launch.sessionId,
+        });
+        return { outcome: 'admitted' as const };
+      } catch (error) {
+        if (error instanceof TRPCError && error.code === 'PAYMENT_REQUIRED') {
+          return { outcome: 'insufficient_credits' as const, message: error.message };
+        }
+        if (error instanceof TRPCError && error.code === 'SERVICE_UNAVAILABLE') {
+          return { outcome: 'unavailable' as const, message: error.message };
+        }
+        throw error;
+      }
+    }
+    const balance = await validateBalanceOnly(
+      ctx.authToken,
+      input.organizationId,
+      ctx.env,
+      ctx.executionCtx
+    );
     if (balance.success) return { outcome: 'admitted' as const };
     return balance.status === 402
       ? { outcome: 'insufficient_credits' as const, message: balance.message }

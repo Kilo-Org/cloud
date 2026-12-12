@@ -1,5 +1,4 @@
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
-import { withDORetry } from '../utils/do-retry.js';
 import { getSandboxControlStub } from './stub.js';
 import { builderNetworkSecretEnvironmentId } from '../network-secrets/builder-scope.js';
 
@@ -16,34 +15,16 @@ export async function resolveOutboundCredential(
       retryable: error instanceof Error && Reflect.get(error, 'retryable') === true,
     });
   if (builderEnvironmentId !== null) {
-    return withDORetry(
-      () => env.ENVIRONMENT_BUILD.getByName(builderEnvironmentId),
-      async stub => {
-        try {
-          return await stub.resolveCredential(input);
-        } catch (error) {
-          throw sanitize(error);
-        }
-      },
-      'resolveControlPlaneCredential'
-    );
+    try {
+      return await env.ENVIRONMENT_BUILD.getByName(builderEnvironmentId).resolveCredential(input);
+    } catch (error) {
+      throw sanitize(error);
+    }
   }
   if (!env.SANDBOX_CONTROL) return null;
-  return withDORetry(
-    () => {
-      try {
-        return getSandboxControlStub(env, parsed.sandboxId);
-      } catch (error) {
-        throw sanitize(error);
-      }
-    },
-    async stub => {
-      try {
-        return await stub.resolveCredential(input);
-      } catch (error) {
-        throw sanitize(error);
-      }
-    },
-    'resolveControlPlaneCredential'
-  );
+  try {
+    return await getSandboxControlStub(env, parsed.sandboxId).resolveCredential(input);
+  } catch (error) {
+    throw sanitize(error);
+  }
 }

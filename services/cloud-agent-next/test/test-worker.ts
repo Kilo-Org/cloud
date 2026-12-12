@@ -20,6 +20,10 @@ import type {
   SendCloudAgentSessionNotificationResult,
 } from '../src/notifications-binding.js';
 import { createTestSessionIngestDouble } from './integration/helpers/session-ingest-double.js';
+import {
+  createTestSessionSyncDouble,
+  createTestStsDouble,
+} from './integration/helpers/session-sync-double.js';
 import { isSandboxControlId } from '../src/sandbox-control/stub';
 import { admitSandboxWrapperUpgrade } from '../src/sandbox-control/socket-admission.js';
 import { admitPreviewTunnelUpgrade } from '../src/preview-tunnel/tunnel-admission.js';
@@ -67,20 +71,40 @@ const notificationsStub = createNotificationsStub();
 
 // The Workers-runtime suite binds no `SESSION_INGEST` service and no Postgres,
 // so replace the binding with a storage-backed double. Integration tests seed it
-// through `runInDurableObject` on this same Durable Object.
+// through `runInDurableObject` on this same Durable Object. `SESSION_SYNC` and
+// `STS` are replaced the same way so `/kilo/session` reads its tenant from a
+// Session Sync double instead of taking a production fallback.
 export class UserKiloFacade extends RealUserKiloFacade {
   constructor(ctx: DurableObjectState, env: Env) {
-    super(ctx, { ...env, SESSION_INGEST: createTestSessionIngestDouble(ctx.storage) });
+    super(ctx, {
+      ...env,
+      SESSION_INGEST: createTestSessionIngestDouble(ctx.storage),
+      SESSION_SYNC: createTestSessionSyncDouble(ctx.storage),
+      STS: createTestStsDouble(),
+    });
   }
 }
 
 // The test Worker binds the production `SANDBOX_CONTROL`/`SANDBOX_SESSION`
 // names to the control-plane V2 classes, matching production after the C1c flip.
-export { SandboxControlV2, SandboxSessionV2 };
+export { SandboxControlV2 };
+
+/**
+ * The Session DO publishes to `SESSION_INGEST`; the workers suite binds no such
+ * service, so give it the same storage-backed double the facade uses. Without
+ * this, live-state publication paths are unreachable in integration tests.
+ */
+export class SandboxSessionV2TestDouble extends SandboxSessionV2 {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, { ...env, SESSION_INGEST: createTestSessionIngestDouble(ctx.storage) });
+  }
+}
+export { SandboxSessionV2TestDouble as SandboxSessionV2 };
 export { CloudAgentWorkspaceDO } from '../src/control-plane/workspace/workspace-do.js';
 export { EnvironmentBuild } from '../src/environment-build/environment-build-do.js';
 export { SandboxContainers } from '../src/sandbox-containers/SandboxContainers.js';
 export { PreviewPortTestDO } from './integration/helpers/preview-port-test-do.js';
+export { LegacyOutcomeSessionProbe } from './integration/helpers/legacy-outcome-session-probe.js';
 export {
   SentryBillingAdmissionContainer,
   SentrySessionProbe,
@@ -90,6 +114,8 @@ export {
   SentryDisabledProbe,
 } from './integration/helpers/sentry-durable-object.js';
 export { PreviewTunnel } from '../src/preview-tunnel/preview-tunnel-do.js';
+export { AwsStackProxy } from '../src/aws-stack-proxy/aws-stack-proxy-do.js';
+export { VercelSnapshotBuild } from '../src/persistence/VercelSnapshotBuild.js';
 
 type TestEnv = {
   CLOUD_AGENT_REPORT_QUEUE: Queue<CloudAgentQueueReport>;

@@ -350,15 +350,26 @@ describe('ChatInput finalize failure', () => {
     const render = (
       canInterrupt: boolean,
       disabled: boolean,
-      options: { withHandler?: boolean; isStreaming?: boolean; isPreparing?: boolean } = {}
+      options: {
+        withHandler?: boolean;
+        isStreaming?: boolean;
+        isPreparing?: boolean;
+        canRetryStop?: boolean;
+      } = {}
     ) => {
-      const { withHandler = true, isStreaming = true, isPreparing = false } = options;
+      const {
+        withHandler = true,
+        isStreaming = true,
+        isPreparing = false,
+        canRetryStop = false,
+      } = options;
       act(() => {
         root.render(
           createElement(ChatInput, {
             onSend: jest.fn(async () => true),
             onStop: withHandler ? onStop : undefined,
             canInterrupt,
+            canRetryStop,
             disabled,
             isStreaming,
             isPreparing,
@@ -433,6 +444,11 @@ describe('ChatInput finalize failure', () => {
 
       render(true, false, { withHandler: false });
       expect(stopButton().hasAttribute('disabled')).toBe(true);
+
+      render(true, true, { isStreaming: false, isPreparing: false, canRetryStop: true });
+      expect(stopButton().hasAttribute('disabled')).toBe(false);
+      act(() => stopButton().click());
+      expect(onStop).toHaveBeenCalledTimes(3);
     } finally {
       act(() => root.unmount());
       dom.cleanup();

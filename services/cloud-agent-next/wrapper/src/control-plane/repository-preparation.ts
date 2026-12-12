@@ -15,7 +15,12 @@ import { credentialFreeGitUrl } from '../control/git-credentials.js';
 import { createOutputRedactor } from '../redact-output.js';
 import { isSyntheticReviewRef } from '../git-review-ref.js';
 import { isBloblessReviewCloneEligible, createGitProgressReporter } from '../session-bootstrap.js';
-import type { ExecResult, ProcessOptions, ProcessOutputStream } from '../utils.js';
+import {
+  isTimeoutTermination,
+  type ExecResult,
+  type ProcessOptions,
+  type ProcessOutputStream,
+} from '../utils.js';
 
 /**
  * Repository preparation shared by session preparation (`prepare.ts`) and the
@@ -29,6 +34,7 @@ import type { ExecResult, ProcessOptions, ProcessOutputStream } from '../utils.j
 /** Spec §7 "Setup commands": current per-command limits. */
 export const SETUP_COMMAND_INACTIVITY_TIMEOUT_MS = 5 * 60_000;
 export const SETUP_COMMAND_HARD_TIMEOUT_MS = 8 * 60_000;
+export const LOCAL_GIT_TIMEOUT_MS = 30_000;
 /** Spec §7 "Clone or fetch": network errors get 3 attempts with backoff. */
 const CLONE_RETRY_ATTEMPTS = 3;
 const CLONE_RETRY_BACKOFF_MS = [1_000, 2_000];
@@ -88,8 +94,31 @@ export function managedGitHubPreparationGitArgs(
   return [...MANAGED_GITHUB_PREPARATION_GIT_CONFIG];
 }
 
-function isNetworkFailure(subtype: WorkspaceFailureSubtype | undefined): boolean {
-  return subtype === 'git_network_failed' || subtype === 'git_rate_limited';
+/**
+ * The remote refusals a bounded retry can clear: a transport failure, a rate
+ * limit, or a remote HTTP 5xx. Every other failure is a decision about access,
+ * the repository or the branch, which the same request cannot change.
+ */
+function isRetryableRemoteFailure(
+  subtype: WorkspaceFailureSubtype | undefined
+): subtype is 'git_network_failed' | 'git_rate_limited' | 'git_remote_server_error' {
+  return (
+    subtype === 'git_network_failed' ||
+    subtype === 'git_rate_limited' ||
+    subtype === 'git_remote_server_error'
+  );
+}
+
+/**
+ * The git subcommand of a remote command, after any leading `-c key=value`
+ * pairs. The callers build these argument lists, so the result is always a
+ * command word; this keeps a retry diagnostic from naming `fetch` for an
+ * `ls-remote` or a bare-repository `init`.
+ */
+function remoteGitOperation(args: string[]): string {
+  let index = 0;
+  while (index < args.length && args[index] === '-c') index += 2;
+  return args[index] ?? 'remote';
 }
 
 export type RunSetupCommand = (
@@ -107,6 +136,12 @@ export type RepositoryPreparationDeps = {
   mkdir: (directory: string) => Promise<void>;
   hasGit: (directory: string) => Promise<boolean>;
   log: (message: string) => void;
+  /**
+   * The subtype a timed-out `headCommit` reports. The session preparation
+   * selects it from the launch gate; the environment builder omits it and keeps
+   * the legacy `workspace_setup_unknown`.
+   */
+  headCommitTimeoutSubtype?: WorkspaceFailureSubtype;
 };
 
 export type CloneInput = {
@@ -116,6 +151,7 @@ export type CloneInput = {
   branchMode?: ControlPlaneRouteSpec['branchMode'];
   git: RepositoryGit | undefined;
   directory: string;
+  cloneCwd?: string;
   env: Record<string, string>;
   redact: (text: string) => string;
   signal: AbortSignal;
@@ -151,8 +187,16 @@ export type RepositoryPreparation = {
     signal: AbortSignal
   ) => Promise<ExecResult>;
   cloneRepository: (input: CloneInput) => Promise<void>;
-  runSetupCommands: (input: SetupCommandsInput) => Promise<ControlPlaneCommandFailure[]>;
-  headCommit: (directory: string, env: Record<string, string>) => Promise<string>;
+  runSetupCommands: (
+    input: SetupCommandsInput,
+    execute?: RunSetupCommand
+  ) => Promise<ControlPlaneCommandFailure[]>;
+  headCommit: (
+    directory: string,
+    env: Record<string, string>,
+    signal: AbortSignal,
+    execute?: RepositoryPreparationDeps['runGit']
+  ) => Promise<string>;
 };
 
 const SETUP_COMMAND_LABEL: Record<ControlPlaneSetupCommandKind, string> = {
@@ -165,8 +209,24 @@ export function createRepositoryPreparation(
   deps: RepositoryPreparationDeps
 ): RepositoryPreparation {
   const { runGit, runSetup, sleep, mkdir, hasGit, log } = deps;
+  const headCommitTimeoutSubtype = deps.headCommitTimeoutSubtype ?? 'workspace_setup_unknown';
 
-  /** Runs a git command that talks to the remote; a network failure retries with backoff. */
+  /**
+   * The only evidence that a transient remote refusal recovered is the retry
+   * itself, so name the operation, the attempt and the failure class. Every
+   * value is bounded; no URL, ref, path or token enters the line.
+   */
+  function logRemoteRetry(
+    operation: string,
+    attempt: number,
+    subtype: WorkspaceFailureSubtype
+  ): void {
+    log(
+      `control-plane remote git retry operation=${operation} attempt=${attempt + 1} of=${CLONE_RETRY_ATTEMPTS} subtype=${subtype}`
+    );
+  }
+
+  /** Runs a git command that talks to the remote; a retryable remote failure retries with backoff. */
   async function runNetworkGit(
     args: string[],
     options: ProcessOptions,
@@ -179,7 +239,9 @@ export function createRepositoryPreparation(
       last = await runGit(args, options);
       if (last.exitCode === 0) return last;
       const failure = gitOperationError(last, 'clone', redact);
-      if (!isNetworkFailure(failure.subtype) || attempt === CLONE_RETRY_ATTEMPTS) return last;
+      const { subtype } = failure;
+      if (!isRetryableRemoteFailure(subtype) || attempt === CLONE_RETRY_ATTEMPTS) return last;
+      logRemoteRetry(remoteGitOperation(args), attempt, subtype);
       await sleep(CLONE_RETRY_BACKOFF_MS[attempt - 1] ?? 0, signal);
     }
     return last as ExecResult;
@@ -222,6 +284,7 @@ export function createRepositoryPreparation(
             directory,
           ],
           {
+            cwd: input.cloneCwd,
             env,
             inheritEnv: false,
             signal,
@@ -260,7 +323,9 @@ export function createRepositoryPreparation(
           break;
         }
         lastError = gitOperationError(cloned, 'clone', redact, gitRoute);
-        if (!isNetworkFailure(lastError.subtype) || attempt === CLONE_RETRY_ATTEMPTS) break;
+        const { subtype } = lastError;
+        if (!isRetryableRemoteFailure(subtype) || attempt === CLONE_RETRY_ATTEMPTS) break;
+        logRemoteRetry('clone', attempt, subtype);
         await sleep(CLONE_RETRY_BACKOFF_MS[attempt - 1] ?? 0, signal);
       }
       if (lastError) throw lastError;
@@ -282,7 +347,8 @@ export function createRepositoryPreparation(
   }
 
   async function runSetupCommands(
-    input: SetupCommandsInput
+    input: SetupCommandsInput,
+    execute = runSetup
   ): Promise<ControlPlaneCommandFailure[]> {
     const { commands, kind, directory, env, redact, signal, onEvent, logContext } = input;
     const label = SETUP_COMMAND_LABEL[kind];
@@ -325,7 +391,8 @@ export function createRepositoryPreparation(
         }
       );
       const startedAt = Date.now();
-      const result = await runSetup(command, directory, env, output.onOutput, signal);
+      const result = await execute(command, directory, env, output.onOutput, signal);
+      signal.throwIfAborted();
       output.flush();
       const elapsedMs = result.elapsedMs ?? Date.now() - startedAt;
       if (result.exitCode !== 0) {
@@ -376,12 +443,29 @@ export function createRepositoryPreparation(
     return failures;
   }
 
-  async function headCommit(directory: string, env: Record<string, string>): Promise<string> {
-    const result = await runGit(['rev-parse', 'HEAD'], {
+  async function headCommit(
+    directory: string,
+    env: Record<string, string>,
+    signal: AbortSignal,
+    execute = runGit
+  ): Promise<string> {
+    signal.throwIfAborted();
+    const result = await execute(['rev-parse', 'HEAD'], {
       cwd: directory,
       env,
       inheritEnv: false,
+      timeoutMs: LOCAL_GIT_TIMEOUT_MS,
+      signal,
     });
+    signal.throwIfAborted();
+    if (isTimeoutTermination(result)) {
+      throw new WrapperBootstrapError({
+        code: 'WORKSPACE_SETUP_FAILED',
+        subtype: headCommitTimeoutSubtype,
+        message: 'Reading the repository commit timed out',
+        retryable: true,
+      });
+    }
     return result.exitCode === 0 ? result.stdout.trim() : '';
   }
 

@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 
-import { cloudflareTest } from '@cloudflare/vitest-pool-workers';
+import { cloudflareTest } from '@cloudflare/vitest-plugin';
 import { defineConfig } from 'vitest/config';
 
 function fixPgCjsDependencies() {
@@ -30,6 +30,11 @@ export default defineConfig({
     cloudflareTest({
       wrangler: {
         configPath: './wrangler.test.jsonc',
+      },
+      miniflare: {
+        outboundService() {
+          throw new Error('External fetch is disabled for webhook integration tests');
+        },
       },
     }),
   ],

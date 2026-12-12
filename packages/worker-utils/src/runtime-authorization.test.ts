@@ -1,9 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeJwt } from 'jose';
-import { signModernKiloToken } from './kilo-token-policy.js';
+import { signModernKiloToken, verifyKiloTokenForPolicy } from './kilo-token-policy.js';
 import {
+  checkRuntimeAuthorization,
   createRuntimeAuthorization,
+  createRuntimeAuthorizationForAdmission,
   renewRuntimeAuthorization,
+  renewRuntimeToken,
   sealRuntimeAuthorization,
   unsealRuntimeAuthorization,
   RuntimeAuthorizationExpiredError,
@@ -132,20 +135,176 @@ describe('runtime authorization', () => {
     liveDeviceSessions.clear();
   });
   afterEach(() => vi.useRealTimers());
-  it('creates a bound authorization and issues a runtime-only audience token', async () => {
+  it('creates a bound authorization and issues one runtime-only token per destination', async () => {
     const control = await admission();
     const result = await createRuntimeAuthorization({
       ...commonInput,
       token: control.token,
+      audienceMode: 'per-destination',
     });
 
     expect(result.authorization.bindings.userPepperDigest).not.toContain('user-pepper');
-    expect(decodeJwt(result.token)).toMatchObject({
-      aud: ['kilo-api', 'kilo-gateway', 'session-ingest'],
-      tokenPurpose: 'delegated-workload',
-      credentialExchange: false,
-      runtimeAuthorization: { id: result.authorization.id, resourceId: 'session' },
+    const destinations = ['kilo-api', 'kilo-gateway', 'session-ingest'] as const;
+    expect(new Set(destinations.map(destination => result.tokens[destination])).size).toBe(3);
+    for (const destination of destinations) {
+      const token = result.tokens[destination];
+      expect(decodeJwt(token)).toMatchObject({
+        aud: destination,
+        tokenPurpose: 'delegated-workload',
+        credentialExchange: false,
+        runtimeAuthorization: { id: result.authorization.id, resourceId: 'session' },
+        exp: decodeJwt(result.tokens['kilo-api']).exp,
+      });
+      await expect(
+        verifyKiloTokenForPolicy(token, secret, { audience: destination, mode: 'required' })
+      ).resolves.toMatchObject({ userId: 'user' });
+      const others = [...destinations, 'cloud-agent-next'].filter(value => value !== destination);
+      for (const other of others) {
+        await expect(
+          verifyKiloTokenForPolicy(token, secret, { audience: other, mode: 'allow-legacy' })
+        ).rejects.toThrow();
+      }
+    }
+  });
+
+  it('seals a destination from a verified admission without any bearer', async () => {
+    const result = await createRuntimeAuthorizationForAdmission({
+      ...commonInput,
+      admission: {
+        userId: 'user',
+        pepper: 'user-pepper',
+        organizationId: 'org',
+        tokenSource: 'cloud-agent',
+      },
     });
+
+    expect(result.authorization).toMatchObject({
+      userId: 'user',
+      authorizationUserId: 'user',
+      organizationId: 'org',
+      resourceId: 'session',
+      source: { admissionSource: 'user', tokenSource: 'cloud-agent' },
+    });
+    expect(decodeJwt(result.tokens['kilo-api'])).toMatchObject({
+      tokenPurpose: 'delegated-workload',
+      runtimeAuthorization: { id: result.authorization.id },
+    });
+  });
+
+  it('reuses one principal and membership lookup when a user authorizes itself', async () => {
+    const lookups = { principal: [] as string[], membership: [] as string[] };
+    const counting: RuntimeAuthorizationAdapters = {
+      getPrincipal: vi.fn(async ({ userId }) => {
+        lookups.principal.push(userId);
+        return principals.get(userId) ?? null;
+      }),
+      getMembership: vi.fn(async ({ organizationId, userId }) => {
+        lookups.membership.push(`${organizationId}:${userId}`);
+        return memberships.get(`${organizationId}:${userId}`) ?? null;
+      }),
+      isDeviceSessionActive: vi.fn(async () => true),
+    };
+
+    const result = await createRuntimeAuthorizationForAdmission({
+      ...commonInput,
+      adapters: counting,
+      admission: {
+        userId: 'user',
+        pepper: 'user-pepper',
+        organizationId: 'org',
+        createdOnPlatform: 'cli',
+      },
+    });
+
+    expect(result.authorization.source.createdOnPlatform).toBe('cli');
+    // One lookup per call, not one per principal: the admitted user is its own authorizer.
+    expect(lookups.principal).toEqual(['user']);
+    expect(lookups.membership).toEqual(['org:user']);
+    await checkRuntimeAuthorization({
+      ...commonInput,
+      adapters: counting,
+      authorization: result.authorization,
+    });
+    // Renewal deduplicates the same way: one principal and one membership lookup.
+    expect(lookups.principal).toEqual(['user', 'user']);
+    expect(lookups.membership).toEqual(['org:user', 'org:user']);
+  });
+
+  it('refuses a verified admission whose account pepper changed or organization differs', async () => {
+    for (const admissionInput of [
+      { userId: 'user', pepper: 'rotated-away', organizationId: 'org' },
+      { userId: 'user', pepper: null, organizationId: 'org' },
+      { userId: 'user', pepper: 'user-pepper', organizationId: 'other-org' },
+      { userId: 'user', pepper: 'user-pepper' },
+    ]) {
+      await expect(
+        createRuntimeAuthorizationForAdmission({ ...commonInput, admission: admissionInput })
+      ).rejects.toThrow('Invalid runtime admission');
+    }
+  });
+
+  it('issues the earlier combined token unless per-destination tokens are requested', async () => {
+    const created = await createRuntimeAuthorization({
+      ...commonInput,
+      token: (await admission()).token,
+    });
+    const renewed = await renewRuntimeAuthorization({
+      ...commonInput,
+      authorization: created.authorization,
+      audienceMode: 'combined',
+    });
+    const perDestination = await renewRuntimeAuthorization({
+      ...commonInput,
+      authorization: created.authorization,
+      audienceMode: 'per-destination',
+    });
+
+    for (const { tokens } of [created, renewed]) {
+      expect(tokens['kilo-gateway']).toBe(tokens['kilo-api']);
+      expect(tokens['session-ingest']).toBe(tokens['kilo-api']);
+      expect(decodeJwt(tokens['kilo-api']).aud).toEqual([
+        'kilo-api',
+        'kilo-gateway',
+        'session-ingest',
+      ]);
+    }
+    expect(decodeJwt(perDestination.tokens['session-ingest']).aud).toBe('session-ingest');
+    await expect(
+      renewRuntimeAuthorization({
+        ...commonInput,
+        authorization: created.authorization,
+        audienceMode: 'both' as never,
+      })
+    ).rejects.toThrow();
+  });
+
+  it('renews one destination token, or only checks, after the same live checks', async () => {
+    const created = await createRuntimeAuthorization({
+      ...commonInput,
+      token: (await admission()).token,
+    });
+    const renewal = { ...commonInput, authorization: created.authorization };
+    const single = await renewRuntimeToken({
+      ...renewal,
+      audienceMode: 'per-destination',
+      destination: 'kilo-gateway',
+    });
+    expect(decodeJwt(single.token).aud).toBe('kilo-gateway');
+    const combined = await renewRuntimeToken({ ...renewal, destination: 'kilo-gateway' });
+    expect(decodeJwt(combined.token).aud).toEqual(['kilo-api', 'kilo-gateway', 'session-ingest']);
+    await expect(checkRuntimeAuthorization(renewal)).resolves.toBeUndefined();
+
+    principals.set('user', { ...principals.get('user')!, apiTokenPepper: 'rotated-pepper' });
+    for (const attempt of [
+      () => checkRuntimeAuthorization(renewal),
+      () => renewRuntimeToken({ ...renewal, destination: 'kilo-api' }),
+    ]) {
+      await expect(attempt()).rejects.toBeInstanceOf(RuntimeAuthorizationRevokedError);
+    }
+    const expired = new Date(created.authorization.delegationExpiresAt);
+    await expect(checkRuntimeAuthorization({ ...renewal, now: expired })).rejects.toBeInstanceOf(
+      RuntimeAuthorizationExpiredError
+    );
   });
 
   it.each([
@@ -214,7 +373,7 @@ describe('runtime authorization', () => {
       );
       expect(persisted).toEqual(created.authorization);
       const renewed = await renewRuntimeAuthorization({ ...common, authorization: persisted });
-      for (const token of [created.token, renewed.token]) {
+      for (const token of [...Object.values(created.tokens), ...Object.values(renewed.tokens)]) {
         expect(decodeJwt(token)).toMatchObject({
           apiTokenPepper: null,
           tokenPurpose: 'delegated-workload',
@@ -249,7 +408,9 @@ describe('runtime authorization', () => {
     });
 
     expect(cloudAgent.authorization.delegationExpiresAt).toBe('2026-01-02T00:00:00.000Z');
-    expect(decodeJwt(cloudAgent.token).exp).toBe(Date.UTC(2026, 0, 1, 1) / 1000);
+    for (const token of Object.values(cloudAgent.tokens)) {
+      expect(decodeJwt(token).exp).toBe(Date.UTC(2026, 0, 1, 1) / 1000);
+    }
   });
 
   it('accepts a shorter delegation lifetime but never one beyond the resource maximum', async () => {
@@ -291,7 +452,9 @@ describe('runtime authorization', () => {
       now: renewalTime,
     });
 
-    expect(decodeJwt(renewed.token).exp).toBe(Date.UTC(2026, 0, 2) / 1000);
+    for (const token of Object.values(renewed.tokens)) {
+      expect(decodeJwt(token).exp).toBe(Date.UTC(2026, 0, 2) / 1000);
+    }
     expect(renewed.expiresAt).toBe('2026-01-02T00:00:00.000Z');
   });
 
@@ -367,7 +530,7 @@ describe('runtime authorization', () => {
   });
 
   it('rejects admission tokens minted for another environment or without an environment', async () => {
-    const foreign = await admission({ env: 'staging' });
+    const foreign = await admission({ env: 'development' });
     await expect(
       createRuntimeAuthorization({ ...commonInput, token: foreign.token })
     ).rejects.toThrow('Invalid runtime admission');
@@ -384,7 +547,9 @@ describe('runtime authorization', () => {
       token: (await admission({ env: 'development' })).token,
     });
     expect(result.authorization.env).toBe('development');
-    expect(decodeJwt(result.token).env).toBe('development');
+    for (const token of Object.values(result.tokens)) {
+      expect(decodeJwt(token).env).toBe('development');
+    }
   });
 
   it('reports an environment mismatch as its own admission diagnostic', async () => {
@@ -392,7 +557,7 @@ describe('runtime authorization', () => {
     await expect(
       createRuntimeAuthorization({
         ...commonInput,
-        token: (await admission({ env: 'staging' })).token,
+        token: (await admission({ env: 'development' })).token,
         onAdmissionRejected,
       })
     ).rejects.toThrow('Invalid runtime admission');
@@ -403,7 +568,7 @@ describe('runtime authorization', () => {
     await expect(
       createRuntimeAuthorization({
         ...commonInput,
-        token: (await admission({ env: 'staging' })).token,
+        token: (await admission({ env: 'development' })).token,
         onAdmissionRejected: () => {
           throw new Error('private-logger-error');
         },

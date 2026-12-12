@@ -8,6 +8,7 @@ import {
 import {
   createSandboxTerminalBridge,
   terminalWrapperIdSchema,
+  type SandboxTerminalLookup,
   type SandboxTerminalRecord,
 } from '../../sandbox-session/terminal-bridge.js';
 import {
@@ -28,6 +29,7 @@ import type {
   ControlPlaneTerminalInput,
 } from '../../shared/control-plane-protocol.js';
 import { isTerminalSessionEligible } from '../../terminal/access.js';
+import type { UtsSocketRevocationChecker } from '../../uts-socket-revocation.js';
 
 const TERMINAL_PREFIX = 'control_terminal:';
 const TERMINAL_OPERATION_PREFIX = 'control_terminal_operation:';
@@ -87,6 +89,9 @@ export type ControlPlaneTerminalsDeps = {
     sandboxId: string,
     input: ControlPlaneTerminalInput
   ) => Promise<ControlPlaneControlResult>;
+  /** Rechecks a UTS-opened terminal socket's grant against the revocation feed. */
+  checkUtsRevoked?: UtsSocketRevocationChecker;
+  armUtsSocketAlarm?: () => Promise<void>;
 };
 
 function denied<T>(reason: string): OperationResult<T> {
@@ -168,11 +173,12 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     await clearCompleted(current.ptyId);
   }
 
-  async function getTerminal(ptyId: string): Promise<SandboxTerminalRecord | undefined> {
+  async function getTerminal(ptyId: string): Promise<SandboxTerminalLookup> {
     const record = await readRecord(ptyId);
     if (!record) return undefined;
     const wrapperId = await deps.getWrapperId();
-    if (wrapperId === undefined || record.wrapperId !== wrapperId) return undefined;
+    if (wrapperId === undefined) return 'wrapper-unavailable';
+    if (record.wrapperId !== wrapperId) return undefined;
     return record;
   }
 
@@ -564,6 +570,8 @@ export function createControlPlaneTerminals(deps: ControlPlaneTerminalsDeps) {
     reportActivity: async () => undefined,
     markEnded,
     resolveDirectory: () => deps.getDirectory(),
+    ...(deps.checkUtsRevoked === undefined ? {} : { checkUtsRevoked: deps.checkUtsRevoked }),
+    ...(deps.armUtsSocketAlarm === undefined ? {} : { armUtsSocketAlarm: deps.armUtsSocketAlarm }),
   });
 
   return {

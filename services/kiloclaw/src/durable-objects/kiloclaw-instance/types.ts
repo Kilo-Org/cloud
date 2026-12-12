@@ -1,3 +1,4 @@
+import { readProviderSecret } from '../../secrets';
 import type { KiloClawEnv } from '../../types';
 import type {
   GoogleCredentials,
@@ -188,8 +189,12 @@ export function getAppKey(state: { userId: string | null; sandboxId: string | nu
   throw new Error('Cannot derive app key: no sandboxId or userId');
 }
 
-export function getFlyConfig(env: KiloClawEnv, state: InstanceMutableState): FlyClientConfig {
-  if (!env.FLY_API_TOKEN) {
+export async function getFlyConfig(
+  env: KiloClawEnv,
+  state: InstanceMutableState
+): Promise<FlyClientConfig> {
+  const apiToken = await readProviderSecret(env, 'FLY_API_TOKEN');
+  if (!apiToken) {
     throw new Error('FLY_API_TOKEN is not configured');
   }
   const appName =
@@ -200,7 +205,7 @@ export function getFlyConfig(env: KiloClawEnv, state: InstanceMutableState): Fly
     throw new Error('No Fly app name: flyAppName not set and FLY_APP_NAME not configured');
   }
   return {
-    apiToken: env.FLY_API_TOKEN,
+    apiToken,
     appName,
   };
 }

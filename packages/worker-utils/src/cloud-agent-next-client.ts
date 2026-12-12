@@ -14,17 +14,70 @@ import {
 } from '@kilocode/db/schema-types';
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
+import { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import { z } from 'zod';
 import type { EgressMode } from './egress-allowlist.js';
-import type { SandboxAllocationInput } from './sandbox-allocation.js';
+import {
+  sandboxAllocationSchema,
+  type SandboxAllocation,
+  type SandboxAllocationInput,
+} from './sandbox-allocation';
 import {
   GetEgressAuditResponseSchema,
   type GetEgressAuditInput,
   type GetEgressAuditResponse,
 } from './egress-audit';
 
+export { UNCONFIRMED_SESSION_REGISTRATION_MESSAGE };
+
+const UnconfirmedSessionRegistrationResponseSchema = z.object({
+  error: z.object({
+    message: z.literal(UNCONFIRMED_SESSION_REGISTRATION_MESSAGE),
+    data: z.object({ code: z.literal('SERVICE_UNAVAILABLE') }),
+  }),
+});
+
+export class UnconfirmedSessionRegistrationError extends Error {
+  constructor() {
+    super(UNCONFIRMED_SESSION_REGISTRATION_MESSAGE);
+    this.name = 'UnconfirmedSessionRegistrationError';
+  }
+}
+
+export function readUnconfirmedSessionRegistration(
+  status: number,
+  body: string
+): UnconfirmedSessionRegistrationError | undefined {
+  if (status !== 503) return undefined;
+  let payload: unknown;
+  try {
+    payload = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  return UnconfirmedSessionRegistrationResponseSchema.safeParse(payload).success
+    ? new UnconfirmedSessionRegistrationError()
+    : undefined;
+}
+
 // ---------------------------------------------------------------------------
 // Types — aligned with cloud-agent-next tRPC router contracts
 // ---------------------------------------------------------------------------
+
+/**
+ * The characters a Cloud Agent model ID may contain. The worker's
+ * `modelIdSchema` and the web client's pre-flight check share this rule, so a
+ * value one side accepts is never refused by the other.
+ */
+export const MODEL_ID_PATTERN = /^[a-zA-Z0-9._\-/:~]+$/;
+export const MODEL_ID_MAX_LENGTH = 255;
+export const MODEL_ID_FORMAT_DESCRIPTION =
+  'Model ID can only contain alphanumeric characters, dots, dashes, underscores, slashes, colons, and tildes';
+
+/** Whether a value is a complete model ID: not empty, not too long, allowed characters only. */
+export function isValidModelId(model: string): boolean {
+  return model.length > 0 && model.length <= MODEL_ID_MAX_LENGTH && MODEL_ID_PATTERN.test(model);
+}
 
 export type CallbackTarget = {
   url: string;
@@ -67,6 +120,7 @@ export type CloudAgentPrepareSessionInput = {
   bitbucketPullRequestId?: number;
   bitbucketExpectedHeadSha?: string;
   githubPullRequestNumber?: number;
+  gitlabMergeRequestIid?: number;
   kilocodeOrganizationId?: string;
   envVars?: Record<string, string>;
   mcpServers?: Record<string, unknown>;
@@ -154,6 +208,14 @@ export type CloudAgentSessionHealthOutput = {
   executionHealth: CloudAgentSessionExecutionHealth;
   activeExecutionStatus?: CloudAgentActiveExecutionStatus;
   activeExecutionId?: string;
+  /** The compute allocation the session's stored metadata pins, when it has one. */
+  sandboxAllocation?: SandboxAllocation;
+  /**
+   * Code review only: whether the stored allocation is still offered to the
+   * owner for review work. Absent from an older Worker; the caller then reuses
+   * only the default placement.
+   */
+  sandboxAllocationAuthorized?: boolean;
 };
 
 export type CloudAgentInterruptInput = {
@@ -248,17 +310,20 @@ function isCloudAgentActiveExecutionStatus(
   );
 }
 
+type SendRequest = (url: string, init: RequestInit) => Promise<Response>;
+
 /**
  * Parse a tRPC JSON-RPC envelope and return `result.data`, throwing on
  * non-200 responses or unexpected shapes.
  */
 async function trpcPost<T>(
+  sendRequest: SendRequest,
   url: string,
   headers: Record<string, string>,
   body: unknown,
   procedure: string
 ): Promise<T> {
-  const response = await fetch(url, {
+  const response = await sendRequest(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify(body),
@@ -330,12 +395,19 @@ export type CloudAgentNextFetchClient = {
  * internal API key, skip-balance-check, etc.) because different procedures
  * require different auth levels.
  */
-export function createCloudAgentNextFetchClient(baseUrl: string): CloudAgentNextFetchClient {
+export function createCloudAgentNextFetchClient(
+  baseUrl: string,
+  fetcher?: { fetch(request: Request): Promise<Response> }
+): CloudAgentNextFetchClient {
   const trpc = (procedure: string) => `${baseUrl}/trpc/${procedure}`;
+  const sendRequest: SendRequest = fetcher
+    ? (url, init) => fetcher.fetch(new Request(url, { ...init, redirect: 'manual' }))
+    : (url, init) => fetch(url, { ...init, redirect: 'manual' });
 
   return {
     async prepareSession(headers, input) {
       const data = await trpcPost<Record<string, unknown>>(
+        sendRequest,
         trpc('prepareSession'),
         headers,
         input,
@@ -351,6 +423,7 @@ export function createCloudAgentNextFetchClient(baseUrl: string): CloudAgentNext
 
     async initiateFromPreparedSession(headers, input) {
       const data = await trpcPost<Record<string, unknown>>(
+        sendRequest,
         trpc('initiateFromKilocodeSessionV2'),
         headers,
         input,
@@ -365,11 +438,12 @@ export function createCloudAgentNextFetchClient(baseUrl: string): CloudAgentNext
     },
 
     async updateSession(headers, input) {
-      await trpcPost<unknown>(trpc('updateSession'), headers, input, 'updateSession');
+      await trpcPost<unknown>(sendRequest, trpc('updateSession'), headers, input, 'updateSession');
     },
 
     async sendMessageV2(headers, input) {
       const data = await trpcPost<Record<string, unknown>>(
+        sendRequest,
         trpc('sendMessageV2'),
         headers,
         input,
@@ -385,6 +459,7 @@ export function createCloudAgentNextFetchClient(baseUrl: string): CloudAgentNext
 
     async getSessionHealth(headers, input) {
       const data = await trpcPost<Record<string, unknown>>(
+        sendRequest,
         trpc('getSessionHealth'),
         headers,
         input,
@@ -398,7 +473,11 @@ export function createCloudAgentNextFetchClient(baseUrl: string): CloudAgentNext
         (data.sandboxId !== undefined && typeof data.sandboxId !== 'string') ||
         (data.activeExecutionId !== undefined && typeof data.activeExecutionId !== 'string') ||
         (data.activeExecutionStatus !== undefined &&
-          !isCloudAgentActiveExecutionStatus(data.activeExecutionStatus))
+          !isCloudAgentActiveExecutionStatus(data.activeExecutionStatus)) ||
+        (data.sandboxAllocation !== undefined &&
+          !sandboxAllocationSchema.safeParse(data.sandboxAllocation).success) ||
+        (data.sandboxAllocationAuthorized !== undefined &&
+          typeof data.sandboxAllocationAuthorized !== 'boolean')
       ) {
         throw new Error(
           `Unexpected getSessionHealth response shape: ${JSON.stringify(data).slice(0, 500)}`
@@ -415,11 +494,18 @@ export function createCloudAgentNextFetchClient(baseUrl: string): CloudAgentNext
       if (data.activeExecutionStatus !== undefined) {
         health.activeExecutionStatus = data.activeExecutionStatus;
       }
+      if (data.sandboxAllocation !== undefined) {
+        health.sandboxAllocation = sandboxAllocationSchema.parse(data.sandboxAllocation);
+      }
+      if (data.sandboxAllocationAuthorized !== undefined) {
+        health.sandboxAllocationAuthorized = data.sandboxAllocationAuthorized;
+      }
       return health;
     },
 
     async interruptSession(headers, input) {
       return trpcPost<CloudAgentInterruptOutput>(
+        sendRequest,
         trpc('interruptSession'),
         headers,
         input,
@@ -430,7 +516,7 @@ export function createCloudAgentNextFetchClient(baseUrl: string): CloudAgentNext
     async getEgressAudit(headers, input) {
       const url = new URL(trpc('getEgressAudit'));
       url.searchParams.set('input', JSON.stringify(input));
-      const response = await fetch(url.toString(), { method: 'GET', headers });
+      const response = await sendRequest(url.toString(), { method: 'GET', headers });
       if (!response.ok) {
         throw new CloudAgentNextError('getEgressAudit', response.status, await response.text());
       }

@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { egressDomainSchema } from './egress-allowlist';
+import type { SandboxProviderId } from './sandbox-provider-capabilities';
 import {
   GITHUB_CAPABILITY_HOSTS,
   BITBUCKET_API_ORIGIN,
@@ -74,13 +75,39 @@ export const networkSecretEnvelopeSchema = z.object({
   version: z.literal(1),
 });
 
+/**
+ * An EC2 stack keeps the value in its own SSM Parameter Store; Postgres keeps only this reference.
+ * The parameter is stable for the secret's lifetime. Each edit adds a version, and a session pins
+ * the version it started with.
+ */
+/** One secret's SSM parameter in its stack. Each secret keeps its name across value changes. */
+export const awsNetworkSecretParameterSchema = z
+  .string()
+  .regex(/^\/kilo\/[0-9a-f-]{36}\/secrets\/[0-9a-f-]{36}$/);
+
+export const awsNetworkSecretRefSchema = z
+  .object({
+    installation: z.uuid(),
+    parameter: awsNetworkSecretParameterSchema,
+    version: z.number().int().min(1),
+  })
+  .strict()
+  .refine(ref => ref.parameter.startsWith(`/kilo/${ref.installation}/secrets/`));
+export type AwsNetworkSecretRef = z.infer<typeof awsNetworkSecretRefSchema>;
+
+const storedNetworkSecretSchema = z.union([
+  networkSecretStoredPolicySchema.extend({ envelope: networkSecretEnvelopeSchema }),
+  networkSecretStoredPolicySchema.extend({ aws: awsNetworkSecretRefSchema }),
+]);
+export type StoredNetworkSecret = z.infer<typeof storedNetworkSecretSchema>;
+
 export const networkSecretsSchema = z
   .record(
     z
       .string()
       .max(128)
       .regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
-    networkSecretStoredPolicySchema.extend({ envelope: networkSecretEnvelopeSchema })
+    storedNetworkSecretSchema
   )
   .refine(
     secrets => Object.keys(secrets).length <= NETWORK_SECRET_LIMITS.MAX_SECRETS,
@@ -105,6 +132,65 @@ export type NetworkSecretPolicy = z.infer<typeof networkSecretPolicySchema>;
 export type NetworkSecrets = z.infer<typeof networkSecretsSchema>;
 export type NetworkSecretInput = z.infer<typeof networkSecretInputSchema>;
 export type NetworkSecretChange = z.infer<typeof networkSecretChangeSchema>;
+
+/** Where a sandbox provider reads network secret values: Worker-decrypted envelopes or its own SSM. */
+export type NetworkSecretStore = 'envelope' | 'aws';
+
+/**
+ * The deliberate refusals that explain where a user must use their stored secrets.
+ * Callers show these messages, so they are user-facing answers and not failures.
+ */
+export const NETWORK_SECRET_STORE_REJECTION_MESSAGES = {
+  unsupported_provider: 'Network secrets require a Cloudflare or AWS EC2 sandbox',
+  stored_by_kilo:
+    'These network secrets are stored by Kilo. Save them again in an environment that uses your AWS compute.',
+  stored_in_aws:
+    'These network secrets are stored in your AWS account. Use them with your AWS compute.',
+} as const;
+
+const networkSecretStoreRejectionMessages: readonly string[] = Object.values(
+  NETWORK_SECRET_STORE_REJECTION_MESSAGES
+);
+
+/** True when `message` is one of the refusals that tell the user where to use stored secrets. */
+export function isNetworkSecretStoreRejectionMessage(message: string): boolean {
+  return networkSecretStoreRejectionMessages.includes(message);
+}
+
+/**
+ * The one rule for which stored secrets a sandbox can use. `null` means the provider cannot use
+ * network secrets. Returns the reason to show, or null when every secret fits the store.
+ */
+/** Cloudflare containers decrypt envelopes in the Worker; an EC2 stack proxy reads its own SSM. */
+export function networkSecretStoreFor(provider: SandboxProviderId): NetworkSecretStore | null {
+  if (provider === 'cloudflare-containers') return 'envelope';
+  if (provider === 'aws-ec2') return 'aws';
+  return null;
+}
+
+/** Every save, session, allocation and grant gate asks this, so the provider rule has one owner. */
+export function networkSecretProviderError(
+  provider: SandboxProviderId,
+  secrets: Readonly<Record<string, unknown>> | readonly unknown[] | undefined
+): string | null {
+  return networkSecretStoreError(networkSecretStoreFor(provider), secrets);
+}
+
+export function networkSecretStoreError(
+  store: NetworkSecretStore | null,
+  secrets: Readonly<Record<string, unknown>> | readonly unknown[] | undefined
+): string | null {
+  const values = Object.values(secrets ?? {});
+  if (values.length === 0) return null;
+  if (store === null) return NETWORK_SECRET_STORE_REJECTION_MESSAGES.unsupported_provider;
+  const storedIn = (secret: unknown, field: NetworkSecretStore) =>
+    typeof secret === 'object' && secret !== null && field in secret;
+  if (store === 'aws' && values.some(secret => !storedIn(secret, 'aws')))
+    return NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_by_kilo;
+  if (store === 'envelope' && values.some(secret => !storedIn(secret, 'envelope')))
+    return NETWORK_SECRET_STORE_REJECTION_MESSAGES.stored_in_aws;
+  return null;
+}
 
 export function assertNetworkSecretDestinations(
   secrets: NetworkSecrets,

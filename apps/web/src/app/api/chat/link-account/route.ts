@@ -1,4 +1,6 @@
-import { bot } from '@/lib/bot';
+import { getBot, restoreBotThread } from '@/lib/bot';
+import { getBotState } from '@/lib/bot/state';
+import { enrollBotGrant } from '@/lib/bot-grants';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { captureException } from '@sentry/nextjs';
 import { after } from 'next/server';
@@ -13,9 +15,9 @@ import {
   canKiloUserAccessPlatformIntegration,
   getPlatformIntegration,
 } from '@/lib/bot/platform-helpers';
-import { botPlatforms } from '@/lib/bot/platforms';
+import { getBotPlatform } from '@/lib/bot/platforms';
 import { processLinkedMessage } from '@/lib/bot/run';
-import { Message, ThreadImpl, type Thread } from 'chat';
+import { Message, type Thread } from 'chat';
 import type { User } from '@kilocode/db';
 
 const LINK_ACCOUNT_PATH = '/api/chat/link-account';
@@ -97,8 +99,9 @@ async function verifyLinkRequest(token: string | null) {
     };
   }
 
-  await bot.initialize();
-  const linkPayload = await verifyLinkToken(bot.getState(), token);
+  const state = getBotState();
+  await state.connect();
+  const linkPayload = await verifyLinkToken(state, token);
 
   if (!linkPayload) {
     return {
@@ -113,7 +116,7 @@ async function verifyLinkRequest(token: string | null) {
 
   const { identity } = linkPayload;
 
-  if (!botPlatforms.require(identity.platform).usesGenericLinkAccountRoute) {
+  if (!(await getBotPlatform(identity.platform)).usesGenericLinkAccountRoute) {
     return {
       ok: false as const,
       response: errorPage(
@@ -124,7 +127,7 @@ async function verifyLinkRequest(token: string | null) {
     };
   }
 
-  return { ok: true as const, token, linkPayload };
+  return { ok: true as const, token, linkPayload, state };
 }
 
 /**
@@ -132,21 +135,18 @@ async function verifyLinkRequest(token: string | null) {
  * platform installation. For org-owned integrations the user must be
  * an org member; for user-owned integrations only the owner may link.
  */
-async function verifyIntegrationAccess(
-  identity: PlatformIdentity,
-  kiloUserId: string
-): Promise<{ ok: true } | { ok: false; error: string }> {
+async function verifyIntegrationAccess(identity: PlatformIdentity, kiloUserId: string) {
   const integration = await getPlatformIntegration(identity);
 
   if (!integration) {
-    return { ok: false, error: 'No matching integration found for this platform.' };
+    return { ok: false as const, error: 'No matching integration found for this platform.' };
   }
 
   if (!(await canKiloUserAccessPlatformIntegration(integration, kiloUserId))) {
-    return { ok: false, error: 'This integration has invalid ownership data.' };
+    return { ok: false as const, error: 'This integration has invalid ownership data.' };
   }
 
-  return { ok: true };
+  return { ok: true as const, integration };
 }
 
 /**
@@ -190,6 +190,12 @@ export async function GET(request: Request) {
   if (!access.ok) {
     return errorPage('Access Denied', access.error, 403);
   }
+  if (
+    identity.platform === 'slack' &&
+    (linkPayload.installation?.id !== access.integration.id ||
+      linkPayload.installation.organizationId !== access.integration.owned_by_organization_id)
+  )
+    return errorPage('Link Expired', 'Return to the chat to request a new link.', 400);
 
   return page(
     'Link your Kilo account',
@@ -200,6 +206,7 @@ export async function GET(request: Request) {
     Kilo account: <strong>${escapeHtml(user.google_user_email)}</strong>
   </p>
   <p>Only continue if you asked Kilo for this link in your own ${escapeHtml(identity.platform)} conversation.</p>
+  ${identity.platform === 'slack' ? '<p>By linking, you allow Kilo to use your account for AI requests and Cloud Agent sessions when you ask the bot in this workspace, until you unlink or lose access.</p>' : ''}
   <form method="post" action="${LINK_ACCOUNT_PATH}">
     <input type="hidden" name="token" value="${escapeHtml(token)}">
     <button type="submit" style="font:inherit;padding:8px 16px">Link account</button>
@@ -243,7 +250,7 @@ export async function POST(request: Request) {
     return checked.response;
   }
 
-  const { token, linkPayload } = checked;
+  const { token, linkPayload, state } = checked;
   const { contextKey, identity, thread, message } = linkPayload;
 
   const { user, authFailedResponse } = await getUserFromAuth({ adminOnly: false });
@@ -263,9 +270,13 @@ export async function POST(request: Request) {
     return errorPage('Access Denied', access.error, 403);
   }
 
+  const bot = await getBot(identity.platform);
+  await bot.initialize();
+  const linkedThread = restoreBotThread(bot, thread);
+
   // Consume before writing so a link completes exactly once, even when two
   // requests for the same token arrive together.
-  if (!(await consumeLinkAccountContext(bot.getState(), contextKey))) {
+  if (!(await consumeLinkAccountContext(state, contextKey))) {
     return errorPage(
       'Link Already Used',
       'This link has already been used. Please go back to your chat and mention Kilo again to get a new link.',
@@ -273,11 +284,33 @@ export async function POST(request: Request) {
     );
   }
 
-  await linkKiloUser(bot.getState(), identity, user.id);
+  if (identity.platform === 'slack') {
+    if (
+      linkPayload.installation?.id !== access.integration.id ||
+      linkPayload.installation.organizationId !== access.integration.owned_by_organization_id
+    ) {
+      return errorPage('Link Expired', 'Return to the chat to request a new link.', 400);
+    }
+    const enrolled = await enrollBotGrant(request, {
+      platform: 'slack',
+      integrationId: access.integration.id,
+      providerInstallationId: identity.teamId,
+      providerAccountId: identity.userId,
+      organizationId: access.integration.owned_by_organization_id,
+      subject: user.id,
+    });
+    if (enrolled !== 'linked') {
+      return errorPage(
+        'Link Failed',
+        'Kilo could not authorize this link. Return to the chat to request a new link.',
+        enrolled === 'denied' ? 403 : 503
+      );
+    }
+  }
 
-  after(() =>
-    reprocessLinkedMessage(identity, ThreadImpl.fromJSON(thread), Message.fromJSON(message), user)
-  );
+  await linkKiloUser(state, identity, user.id);
+
+  after(() => reprocessLinkedMessage(identity, linkedThread, Message.fromJSON(message), user));
 
   return page(
     'Account linked',
@@ -296,7 +329,9 @@ async function reprocessLinkedMessage(
     const platformIntegration = await getPlatformIntegration(identity);
     if (!platformIntegration) return;
 
-    await botPlatforms.require(platformIntegration.platform).withAuthContext({
+    await (
+      await getBotPlatform(thread.adapter)
+    ).withAuthContext({
       platformIntegration,
       fn: async () => {
         await processLinkedMessage({

@@ -1,5 +1,6 @@
 'use client';
 
+import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Arrow as PopoverArrow } from '@radix-ui/react-popover';
@@ -224,7 +225,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
         isFree: model.isFree,
         mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
         hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
+        variants: findModelVariantKeys(model.opencode, model.id),
       })),
     [allModels]
   );
@@ -264,6 +265,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     enabled: Boolean(stackedTarget),
   });
   const stackedSource = stackedSourceQuery.data;
+  const stackIpAllowListMessage = stackedTarget ? stackedSourceQuery.ipAllowListMessage : null;
   const [mode, setMode] = useState<AgentMode>('code');
   const [model, setModel] = useState<string>('');
   const [variant, setVariant] = useState<string | undefined>(undefined);
@@ -1191,6 +1193,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     !isPromptTooLong &&
     !publicRepoUrlError &&
     displayModel.length > 0 &&
+    !stackIpAllowListMessage &&
     (!stackedTarget ||
       (Boolean(stackedSource) &&
         (stackedSource?.platform === 'git' ? hasPublicRepo : selectedRepo.length > 0))) &&
@@ -1200,6 +1203,12 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
   const handleStartSession = useCallback(() => {
     const guard = creationGuardRef.current;
     if (!guard || !guard.tryBegin()) return;
+
+    if (stackIpAllowListMessage) {
+      toast.error(stackIpAllowListMessage);
+      guard.end();
+      return;
+    }
 
     if (
       !prompt.trim() ||
@@ -1338,6 +1347,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     selectedRepo,
     selectedGitHubIntegrationId,
     sessionEnvironment.selection,
+    stackIpAllowListMessage,
     stackedTarget,
     stackedSource,
     stackedSourceQuery.isError,
@@ -1405,9 +1415,6 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     setIsGitHubIdentityHintDismissed(true);
   }, []);
 
-  // ---------------------------------------------------------------------------
-  // Integration missing view
-  // ---------------------------------------------------------------------------
   // Dev-only: with the public-repo path enabled, render the composer without an
   // integration so a public repository URL can be used instead.
   if (isIntegrationMissing && !isPublicRepoDevEnabled) {
@@ -1429,9 +1436,6 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // Render
-  // ---------------------------------------------------------------------------
   return (
     <div className="relative flex h-full flex-col items-center px-4 pt-16">
       <SetPageTitle title="Cloud Agent">
@@ -2010,10 +2014,11 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
               />
             </div>
           </div>
-          {stackedTarget && !stackedSource && stackedSourceQuery.isError && (
+          {(stackIpAllowListMessage ||
+            (stackedTarget && !stackedSource && stackedSourceQuery.isError)) && (
             <p className="text-status-destructive text-xs" role="status">
-              This workspace is being deleted or no longer exists. Remove the stack target and start
-              a normal session.
+              {stackIpAllowListMessage ??
+                'This workspace is being deleted or no longer exists. Remove the stack target and start a normal session.'}
             </p>
           )}
           {!organizationId && (

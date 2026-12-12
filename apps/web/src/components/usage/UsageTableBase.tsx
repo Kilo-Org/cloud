@@ -2,6 +2,7 @@
 import React, { useMemo, useState } from 'react';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { cn } from '@/lib/utils';
 import { ChevronDown, ChevronRight, ChevronUp, ChevronsUpDown } from 'lucide-react';
 
@@ -29,6 +30,8 @@ type UsageTableBaseProps = {
   columns: UsageTableColumn[];
   data: UsageTableRow[];
   emptyMessage?: string;
+  /** Shows skeleton rows instead of the data or the empty message. */
+  loading?: boolean;
   headerContent?: React.ReactNode;
   headerActions?: React.ReactNode;
   /** When true, column headers become clickable to toggle sort. */
@@ -42,6 +45,7 @@ export function UsageTableBase({
   columns,
   data,
   emptyMessage = 'No data available',
+  loading = false,
   headerContent,
   headerActions,
   sortable = false,
@@ -262,8 +266,16 @@ export function UsageTableBase({
           </table>
         </div>
 
-        {sortedData.length === 0 && (
-          <div className="text-muted-foreground px-6 py-12 text-center">{emptyMessage}</div>
+        {loading ? (
+          <div className="space-y-2 px-6 py-4" role="status" aria-label="Loading">
+            {Array.from({ length: 6 }, (_, i) => (
+              <Skeleton key={i} className="h-8 w-full" />
+            ))}
+          </div>
+        ) : (
+          sortedData.length === 0 && (
+            <div className="text-muted-foreground px-6 py-12 text-center">{emptyMessage}</div>
+          )
         )}
       </CardContent>
     </Card>

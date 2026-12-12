@@ -1,24 +1,26 @@
 import { SignJWT } from 'jose';
 import { z } from 'zod';
 import { verifyKiloTokenSignature } from './kilo-token-verification';
-import { Sha256HexDigestSchema } from './runtime-authorization-contract';
+import {
+  RuntimeTokenDestinationSchema,
+  Sha256HexDigestSchema,
+} from './runtime-authorization-contract';
 import { sha256Hex } from './sha256';
 
 export const RUNTIME_PROXY_ATTESTATION_HEADER = 'X-Kilo-Runtime-Proxy-Attestation';
 export const RUNTIME_PROXY_ATTESTATION_ISSUER = 'kilocode-runtime-proxy';
 export const RUNTIME_PROXY_ATTESTATION_TYPE = 'cloud-agent-next-runtime-proxy';
 export const RUNTIME_PROXY_ATTESTATION_VERSION = 1;
-export const RUNTIME_PROXY_ATTESTATION_MAX_AGE_SECONDS = 30;
-/** Verifiers accept longer signed lifetimes so they can deploy before issuers extend them. */
-export const RUNTIME_PROXY_ATTESTATION_MAX_ACCEPTED_AGE_SECONDS = 120;
+/**
+ * Deploy all verifiers with the higher bound before increasing the issued lifetime.
+ * Roll back issuers first: older verifiers reject proofs with a lifetime above their bound.
+ */
+export const RUNTIME_PROXY_ATTESTATION_MAX_AGE_SECONDS = 120;
 /** Sanity bound on the untrusted header value in characters, checked before any JWT parsing runs. */
 export const RUNTIME_PROXY_ATTESTATION_MAX_VALUE_LENGTH = 4096;
 
-export const RuntimeProxyAttestationAudienceSchema = z.enum([
-  'kilo-api',
-  'kilo-gateway',
-  'session-ingest',
-]);
+/** An attestation names the one destination whose runtime token it accompanies. */
+export const RuntimeProxyAttestationAudienceSchema = RuntimeTokenDestinationSchema;
 export type RuntimeProxyAttestationAudience = z.infer<typeof RuntimeProxyAttestationAudienceSchema>;
 
 export const CloudAgentNextRuntimeAuthorizationClaimSchema = z
@@ -49,7 +51,7 @@ const runtimeProxyAttestationClaims = z
   .superRefine((claims, ctx) => {
     if (
       claims.exp <= claims.iat ||
-      claims.exp - claims.iat > RUNTIME_PROXY_ATTESTATION_MAX_ACCEPTED_AGE_SECONDS
+      claims.exp - claims.iat > RUNTIME_PROXY_ATTESTATION_MAX_AGE_SECONDS
     ) {
       ctx.addIssue({ code: 'custom', message: 'Invalid runtime proxy attestation lifetime' });
     }

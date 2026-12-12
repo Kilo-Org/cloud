@@ -3,7 +3,7 @@
 // Default `React` is required by Jest's SWC classic JSX transform; production
 // uses the automatic JSX runtime from tsconfig.
 import React, { useState, type FormEvent } from 'react';
-import { signOut } from 'next-auth/react';
+import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 import { useMutation } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { useTRPC } from '@/lib/trpc/utils';
@@ -24,6 +24,7 @@ type DialogStep = 'confirm' | 'code';
 
 export function DeleteAccountDialog() {
   const trpc = useTRPC();
+  const signOutBrowser = useBrowserSignOut();
   const [open, setOpen] = useState(false);
   const [step, setStep] = useState<DialogStep>('confirm');
   const [challengeId, setChallengeId] = useState<string | null>(null);
@@ -44,7 +45,7 @@ export function DeleteAccountDialog() {
     trpc.user.requestAccountDeletion.mutationOptions({
       onSuccess: async () => {
         toast.success('Account deletion has started. Completion will be confirmed by email.');
-        await signOut({ callbackUrl: '/users/sign_in' });
+        await signOutBrowser({ callbackUrl: '/users/sign_in' });
       },
       onError: error => toast.error(error.message),
     })

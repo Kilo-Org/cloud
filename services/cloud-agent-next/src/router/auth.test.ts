@@ -4,8 +4,10 @@ import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { z } from 'zod';
 
 import {
+  cloudAgentAllocationOffersReadProcedure,
   cloudAgentAuthorityProcedure,
   cloudAgentManagedProcedure,
+  cloudAgentSessionReadProcedure,
   internalApiProtectedProcedure,
   protectedProcedure,
   publicProcedure,
@@ -158,6 +160,15 @@ describe('scoped Cloud Agent Worker authorization', () => {
     ).resolves.toEqual({ owner: 'owner' });
   });
 
+  it('does not turn raw props into caller admission inside the router', async () => {
+    const executionCtx = { props: { caller: 'kilo-code-review-worker' }, waitUntil: vi.fn() };
+    const scoped = scopedRouter.createCaller({
+      ...context(),
+      executionCtx,
+    });
+    await expect(scoped.prepareSession(input)).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
   it('refuses every other procedure, including public and internal endpoints', async () => {
     const caller = scopedRouter.createCaller(context('internal-fixture'));
     await expect(caller.updateSession(input)).rejects.toMatchObject({ code: 'FORBIDDEN' });
@@ -218,7 +229,10 @@ describe('Cloud Agent management procedures', () => {
     expiresAt: Math.floor(Date.now() / 1000) + 3600,
   };
   const managementRouter = t.router({
-    getSession: cloudAgentManagedProcedure.input(z.unknown()).query(({ input }) => input),
+    getSession: cloudAgentSessionReadProcedure.input(z.unknown()).query(({ input }) => input),
+    getMessageResult: cloudAgentManagedProcedure.query(() => 'unreachable'),
+    start: protectedProcedure.mutation(() => 'unreachable'),
+    updateSession: internalApiProtectedProcedure.mutation(() => 'unreachable'),
     listChildSessions: cloudAgentAuthorityProcedure.input(z.unknown()).query(({ input }) => input),
   });
   const context = (withAuthority = true): TRPCContext => ({
@@ -228,7 +242,6 @@ describe('Cloud Agent management procedures', () => {
     authToken: 'verified-management-fixture',
     ...(withAuthority ? { cloudAgentAuthority: authority } : {}),
   });
-
   beforeEach(() => {
     assertCloudAgentManagementRequestMock.mockReset();
     assertCloudAgentManagementRequestMock.mockResolvedValue(undefined);
@@ -261,6 +274,23 @@ describe('Cloud Agent management procedures', () => {
     expect(assertCloudAgentManagementRequestMock).not.toHaveBeenCalled();
   });
 
+  it('keeps the verified read identity out of ordinary, managed, and internal procedures', async () => {
+    const caller = managementRouter.createCaller({
+      ...context(false),
+      env: { INTERNAL_API_SECRET: 'internal-fixture' } as TRPCContext['env'],
+      request: new Request('https://worker.test/trpc/updateSession', {
+        headers: { 'x-internal-api-key': 'internal-fixture' },
+      }),
+      userId: '',
+      authToken: '',
+      utsSessionReaderUserId: 'owner',
+    });
+    await expect(caller.getSession('only this read')).resolves.toBe('only this read');
+    await expect(caller.getMessageResult()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(caller.start()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(caller.updateSession()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
   it('rejects management-list callers without an authority', async () => {
     await expect(
       managementRouter.createCaller(context(false)).listChildSessions({})
@@ -276,5 +306,51 @@ describe('Cloud Agent management procedures', () => {
         .createCaller(context())
         .getSession({ cloudAgentSessionId: 'workspace_child' })
     ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+});
+
+describe('scoped customer-procedure admission', () => {
+  const router = t.router({
+    getSandboxSelectionOptions: cloudAgentAllocationOffersReadProcedure.query(() => 'ok'),
+    other: protectedProcedure.query(() => 'ok'),
+  });
+  const anonymous = {
+    env: {} as TRPCContext['env'],
+    request: new Request('https://worker.test/trpc/getSandboxSelectionOptions'),
+    userId: '',
+    authToken: '',
+  } as TRPCContext;
+
+  it('admits the offers read only with the offers identity', async () => {
+    await expect(
+      router
+        .createCaller({ ...anonymous, utsAllocationOffersUserId: 'owner' })
+        .getSandboxSelectionOptions()
+    ).resolves.toBe('ok');
+    await expect(
+      router
+        .createCaller({ ...anonymous, utsSessionReaderUserId: 'owner' })
+        .getSandboxSelectionOptions()
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  it('admits a dispatched kilo-api write identity only on the write procedures', async () => {
+    const writes = t.router({
+      sendMessageV2: protectedProcedure.query(() => 'ok'),
+      answerPermission: protectedProcedure.query(() => 'ok'),
+      getMessageResult: cloudAgentManagedProcedure.query(() => 'ok'),
+      updateSession: protectedProcedure.query(() => 'ok'),
+    });
+    const caller = writes.createCaller({ ...anonymous, utsSessionReaderUserId: 'owner' });
+    await expect(caller.sendMessageV2()).resolves.toBe('ok');
+    await expect(caller.answerPermission()).resolves.toBe('ok');
+    await expect(caller.getMessageResult()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(caller.updateSession()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+  });
+
+  it('keeps the offers identity out of every other procedure', async () => {
+    await expect(
+      router.createCaller({ ...anonymous, utsAllocationOffersUserId: 'owner' }).other()
+    ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 });

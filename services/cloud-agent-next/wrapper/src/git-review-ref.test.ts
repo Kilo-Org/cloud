@@ -1,5 +1,71 @@
 import { describe, expect, it } from 'bun:test';
-import { checkoutSyntheticReviewRef, isSyntheticReviewRef } from './git-review-ref';
+import {
+  checkoutSyntheticReviewRef,
+  isSyntheticReviewRef,
+  type ReviewCheckoutProbe,
+  type ReviewCheckoutTimings,
+} from './git-review-ref';
+import type { ExecResult, ProcessOptions } from './utils';
+
+const GITATTRIBUTES_ENTRY = `100644 blob ${'a'.repeat(40)}\t.gitattributes\0`;
+
+function result(exitCode = 0, stdout = '', stderr = ''): ExecResult {
+  return { exitCode, stdout, stderr };
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+function reviewGit(
+  options: {
+    checkout?: ExecResult;
+    checkoutOutputs?: string[];
+    attributes?: string;
+    probeDelayMs?: number;
+    onCall?: (args: string[], processOptions?: ProcessOptions) => void;
+  } = {}
+) {
+  return async (args: string[], processOptions?: ProcessOptions): Promise<ExecResult> => {
+    options.onCall?.(args, processOptions);
+    if (args[0] === 'fetch') return result();
+    if (args[0] === '--no-lazy-fetch') {
+      if (options.probeDelayMs !== undefined) await delay(options.probeDelayMs);
+      if (args[1] === 'ls-tree' && args.includes('-r')) {
+        processOptions?.onOutput?.('stdout', 'blob\0blob\0tree\0');
+        return result(0, 'blob\0blob\0tree\0');
+      }
+      if (args[1] === 'ls-tree') return result(0, GITATTRIBUTES_ENTRY);
+      if (args[1] === 'cat-file') return result(0, options.attributes ?? '* filter=lfs\n');
+    }
+    for (const output of options.checkoutOutputs ?? []) {
+      processOptions?.onOutput?.('stderr', output);
+    }
+    return options.checkout ?? result();
+  };
+}
+
+async function collectDiagnostics(
+  runGit: (args: string[], processOptions?: ProcessOptions) => Promise<ExecResult>
+): Promise<{ timings: ReviewCheckoutTimings; probe: ReviewCheckoutProbe }> {
+  let timings: ReviewCheckoutTimings | undefined;
+  let probe: ReviewCheckoutProbe | undefined;
+  const settled = Promise.withResolvers<ReviewCheckoutProbe>();
+  await checkoutSyntheticReviewRef({
+    runGit,
+    workspacePath: '/workspace',
+    branchName: 'refs/pull/7/head',
+    onReviewCheckout: value => {
+      timings = value;
+    },
+    onReviewCheckoutProbe: value => {
+      probe = value;
+      settled.resolve(value);
+    },
+  });
+  if (timings === undefined) throw new Error('missing checkout timings');
+  return { timings, probe: probe ?? (await settled.promise) };
+}
 
 describe('git review refs', () => {
   it('recognizes provider-owned pull and merge-request refs only', () => {
@@ -89,24 +155,159 @@ describe('git review refs', () => {
 
     expect(failure).toMatchObject({
       subtype: 'git_rate_limited',
-      gitFailure: 'matcher=git_rate_limited http=429 operation=checkout route=managed',
+      gitFailure:
+        'matcher=git_rate_limited http=429 operation=checkout route=managed termination=nonzero_exit',
     });
   });
 
-  it('checks out FETCH_HEAD after a successful fetch', async () => {
-    const calls: string[][] = [];
-    await checkoutSyntheticReviewRef({
-      runGit: async args => {
-        calls.push(args);
-        return { stdout: '', stderr: '', exitCode: 0 };
-      },
-      workspacePath: '/workspace',
-      branchName: 'refs/merge-requests/99/head',
-    });
+  it('checks out FETCH_HEAD within the base bounds and reports timings and probe', async () => {
+    const calls: { args: string[]; options?: ProcessOptions }[] = [];
+    const { timings, probe } = await collectDiagnostics(
+      reviewGit({ onCall: (args, processOptions) => calls.push({ args, options: processOptions }) })
+    );
 
-    expect(calls).toEqual([
-      ['fetch', '--progress', 'origin', 'refs/merge-requests/99/head'],
-      ['checkout', '--progress', '-B', 'refs/merge-requests/99/head', 'FETCH_HEAD'],
+    const fetch = calls.find(call => call.args[0] === 'fetch');
+    const checkout = calls.find(call => call.args[0] === 'checkout');
+    expect(fetch?.args).toEqual(['fetch', '--progress', 'origin', 'refs/pull/7/head']);
+    expect(checkout?.args).toEqual([
+      'checkout',
+      '--progress',
+      '-B',
+      'refs/pull/7/head',
+      'FETCH_HEAD',
     ]);
+    // The fetch prints progress, so a silent fetch is a stall.
+    expect(fetch?.options).toMatchObject({
+      inactivityTimeoutMs: 120_000,
+      hardTimeoutMs: 300_000,
+    });
+    // The checkout downloads a blobless clone's missing blobs through a
+    // promisor fetch that prints no progress under a pipe, so only its
+    // wall-clock bound applies.
+    expect(checkout?.options).toMatchObject({ hardTimeoutMs: 300_000 });
+    expect(checkout?.options).not.toHaveProperty('inactivityTimeoutMs');
+    expect(timings).toMatchObject({
+      reviewRefFetchMs: expect.any(Number),
+      checkoutMs: expect.any(Number),
+    });
+    expect(probe).toEqual({ treeEntryCount: 3, rootLfsRule: 'declared' });
+  });
+
+  it('probes only local metadata with lazy fetching disabled', async () => {
+    const calls: string[][] = [];
+    await collectDiagnostics(reviewGit({ onCall: args => calls.push(args) }));
+
+    const probes = calls.filter(args => args[0] === '--no-lazy-fetch');
+    expect(probes).toEqual([
+      ['--no-lazy-fetch', 'ls-tree', '-r', '-z', '--format=%(objecttype)', 'FETCH_HEAD'],
+      ['--no-lazy-fetch', 'ls-tree', '-z', 'FETCH_HEAD', '--', '.gitattributes'],
+      ['--no-lazy-fetch', 'cat-file', 'blob', 'a'.repeat(40)],
+    ]);
+    expect(calls.some(args => args.includes('-l'))).toBe(false);
+  });
+
+  it('reports timings and the settled probe when the checkout hits its timeout', async () => {
+    let timings: ReviewCheckoutTimings | undefined;
+    let probe: ReviewCheckoutProbe | undefined;
+    const settled = Promise.withResolvers<ReviewCheckoutProbe>();
+    let failure: unknown;
+    try {
+      await checkoutSyntheticReviewRef({
+        runGit: reviewGit({
+          checkout: { exitCode: 124, stdout: '', stderr: '', terminationReason: 'hard_timeout' },
+        }),
+        workspacePath: '/workspace',
+        branchName: 'refs/pull/7/head',
+        onReviewCheckout: value => {
+          timings = value;
+        },
+        onReviewCheckoutProbe: value => {
+          probe = value;
+          settled.resolve(value);
+        },
+      });
+    } catch (error) {
+      failure = error;
+    }
+
+    expect(failure).toMatchObject({ subtype: 'git_checkout_timeout' });
+    expect(timings).toMatchObject({
+      reviewRefFetchMs: expect.any(Number),
+      checkoutMs: expect.any(Number),
+    });
+    expect(probe ?? (await settled.promise)).toEqual({
+      treeEntryCount: 3,
+      rootLfsRule: 'declared',
+    });
+  });
+
+  it('does not wait for a slow probe before returning the checkout result', async () => {
+    let timings: ReviewCheckoutTimings | undefined;
+    const settled = Promise.withResolvers<ReviewCheckoutProbe>();
+    const startedAt = performance.now();
+    await checkoutSyntheticReviewRef({
+      runGit: reviewGit({ probeDelayMs: 150 }),
+      workspacePath: '/workspace',
+      branchName: 'refs/pull/7/head',
+      onReviewCheckout: value => {
+        timings = value;
+      },
+      onReviewCheckoutProbe: value => settled.resolve(value),
+    });
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(100);
+    expect(timings).toBeDefined();
+    expect((await settled.promise).rootLfsRule).toBe('declared');
+  });
+
+  it('keeps a slow probe from changing the checkout timeout classification', async () => {
+    let timings: ReviewCheckoutTimings | undefined;
+    const settled = Promise.withResolvers<ReviewCheckoutProbe>();
+    let failure: unknown;
+    const startedAt = performance.now();
+    try {
+      await checkoutSyntheticReviewRef({
+        runGit: reviewGit({
+          probeDelayMs: 150,
+          checkout: { exitCode: 124, stdout: '', stderr: '', terminationReason: 'hard_timeout' },
+        }),
+        workspacePath: '/workspace',
+        branchName: 'refs/pull/7/head',
+        onReviewCheckout: value => {
+          timings = value;
+        },
+        onReviewCheckoutProbe: value => settled.resolve(value),
+      });
+    } catch (error) {
+      failure = error;
+    }
+    const elapsedMs = performance.now() - startedAt;
+
+    expect(elapsedMs).toBeLessThan(100);
+    expect(failure).toMatchObject({ subtype: 'git_checkout_timeout' });
+    expect(timings).toBeDefined();
+    expect((await settled.promise).rootLfsRule).toBe('declared');
+  });
+
+  it('records the last phase before the UI report throttle', async () => {
+    const { timings } = await collectDiagnostics(
+      reviewGit({ checkoutOutputs: ['Receiving objects: 10%', 'Updating files: 5%'] })
+    );
+
+    expect(timings.checkoutPhase).toBe('updating_files');
+  });
+
+  const lfsCases: Array<[string, 'declared' | 'not_declared' | 'unknown']> = [
+    ['*.bin filter=lfs\n', 'declared'],
+    ['*.bin filter=lfs -text\n', 'declared'],
+    ['# *.bin filter=lfs\n', 'not_declared'],
+    ['*.bin filter=lfs-custom\n', 'not_declared'],
+    ['*.bin diff=lfs\n', 'not_declared'],
+    ['filter=lfs\n', 'not_declared'],
+  ];
+  it.each(lfsCases)('parses the root LFS rule %j as %s', async (attributes, expected) => {
+    const { probe } = await collectDiagnostics(reviewGit({ attributes }));
+    expect(probe.rootLfsRule).toBe(expected);
   });
 });

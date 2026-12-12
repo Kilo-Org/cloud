@@ -1,0 +1,26 @@
+# The changelog-history pull request: the `open-pr` job of kilo-app-changelog-history.yml,
+# in its own environment so the rewrite job (which mints the gateway catalog token and runs
+# the rewrite script) never mints a GitHub App token. GitHub environment
+# kilo-app-changelog-pr admits main only; the job opens or refreshes one PR and
+# nothing else, with a short-lived Kilo Maintainer app installation token, because the
+# repository refuses a GITHUB_TOKEN pull-request create.
+workload: ci-kilo-app-changelog-pr
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/cloud
+  repositoryId: '1145038391'
+  repositoryOwnerId: '201822503'
+  environment: kilo-app-changelog-pr
+  refs: [refs/heads/main]
+  jobWorkflowRefs: [Kilo-Org/cloud/.github/workflows/kilo-app-changelog-history.yml@refs/heads/main]
+  events: [workflow_dispatch]
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud]
+    permissions:
+      contents: read
+      pull_requests: write
+    maxPerHour: 4

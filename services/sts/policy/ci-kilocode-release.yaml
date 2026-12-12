@@ -1,0 +1,32 @@
+# kilocode release: the `release-push`, `package-managers` and `jetbrains-pin` jobs of publish.yml
+# in the protected `release-keys` environment (kilocode CI design 6). The AUR key bundle and
+# short-lived Kilo Maintainer installation tokens.
+# legacySubject: Kilo-Org/kilocode still issues the default subject (npm/cli#9969); see
+# GITHUB_LEGACY_SUBJECT_REPOSITORY in src/policy/schema.ts for why and how to upgrade.
+workload: ci-kilocode-release
+environments:
+  - production
+identity:
+  kind: github-oidc
+  repository: Kilo-Org/kilocode
+  repositoryId: '946087422'
+  repositoryOwnerId: '201822503'
+  legacySubject: true
+  environment: release-keys
+  jobWorkflowRefs:
+    - Kilo-Org/kilocode/.github/workflows/publish.yml@refs/heads/main
+  events:
+    - workflow_dispatch
+secrets:
+  - KILOCODE_AUR_KEY
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories:
+      - Kilo-Org/kilocode
+      - Kilo-Org/homebrew-tap
+    permissions:
+      contents: write
+      pull_requests: write
+    maxPerHour: 6
+    maxPerRun: 6

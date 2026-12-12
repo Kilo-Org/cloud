@@ -30,6 +30,7 @@ describe('reserved environment keys', () => {
       'CLOUD_AGENT_SENTRY_ENVIRONMENT',
       'SANDBOX_TRANSFER_URL',
       'SANDBOX_TRANSFER_GRANT',
+      'CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE',
       'XDG_DATA_HOME',
       'KILOCODE_TOKEN',
       'KILO_PLATFORM',

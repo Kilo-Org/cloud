@@ -1,0 +1,5 @@
+{
+  "name": "encryption-test",
+  "main": "test/worker/entry.ts",
+  "compatibility_date": "2026-06-03",
+}

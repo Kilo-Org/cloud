@@ -227,15 +227,8 @@
   },
   "login": {
     "welcome": "ברוך הבא",
-    "retrySignIn": "ניסיון כניסה חוזר",
     "logo": "לוגו Kilo",
-    "continuingSignIn": "תהליך הכניסה נמשך.",
-    "signInCode": "קוד הכניסה שלך:",
-    "signInCodeAccessibility": "קוד כניסה: {{code}}",
     "openSignInPageInBrowser": "פתיחת דף הכניסה בדפדפן",
-    "copySignInLink": "העתקת קישור הכניסה",
-    "cancelSignIn": "ביטול הכניסה",
-    "startingSignIn": "הכניסה מתחילה…",
     "organizationUsesSso": "הארגון שלך משתמש בכניסה יחידה (SSO).",
     "continueWithSso": "המשך באמצעות SSO",
     "useDifferentEmail": "שימוש בכתובת דוא״ל אחרת",
@@ -265,7 +258,6 @@
     "accessDenied": "הגישה נדחתה.",
     "codeSent": "הקוד נשלח",
     "signInCodeField": "קוד כניסה",
-    "accountCreated": "החשבון נוצר. ברוך הבא ל-Kilo.",
     "pleaseEnterEmail": "הזן את כתובת הדוא״ל שלך.",
     "or": "או"
   },
@@ -461,9 +453,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (כניסה באמצעות ChatGPT)",
         "xiaomi": "Xiaomi (תשלום לפי שימוש)",
-        "zai": "Z.ai (תשלום לפי שימוש)",
-        "bedrockByok": "Amazon Bedrock (ישיר)",
-        "vertexByok": "Google Vertex AI (ישיר)"
+        "zai": "Z.ai (תשלום לפי שימוש)"
       },
       "modelMappings": "מיפויי מודלים",
       "modelMappingsDescription": "ניתוב מודל gateway לשם פריסה מותאם אישית.",
@@ -1430,7 +1420,6 @@
     },
     "scopeEntry": {
       "connectDescription": "התקן את אפליקציית Kilo ב-GitHub כדי לסנכרן אוטומטית התראות Dependabot ולנהל ממצאי אבטחה בכל המאגרים שלך.",
-      "connectOwnerOnly": "בקש מבעל הארגון או מנהל לחבר את {{platform}}.",
       "connectTitle": "חיבור GitHub לתחילת העבודה",
       "couldNotLoad": "לא ניתן לטעון את סוכן האבטחה.",
       "installApp": "התקנת אפליקציית GitHub",
@@ -3762,7 +3751,8 @@
       "alreadyMember": "אדם זה כבר חבר בארגון הזה.",
       "seatsFull": "כל המושבים בשימוש ({{used}}/{{total}}). יש לבקש מאחד מבעלי הארגון להוסיף מושבים לפני הזמנת חברים נוספים.",
       "seatsFullCanInviteBilling": "כל המושבים בשימוש ({{used}}/{{total}}). עדיין אפשר להזמין מנהלי חיוב, שאינם תופסים מושב.",
-      "noSeatsAvailable": "כל המושבים בשימוש. יש לבקש מאחד מבעלי הארגון להוסיף מושבים לפני הזמנת חברים נוספים."
+      "noSeatsAvailable": "כל המושבים בשימוש. יש לבקש מאחד מבעלי הארגון להוסיף מושבים לפני הזמנת חברים נוספים.",
+      "oneTimeLinkNote": "יש לשתף או להעתיק את הקישור להזמנה לפני הסגירה."
     },
     "invoices": {
       "downloadA11y": "הורדת חשבונית {{number}}, {{amount}}, {{date}}, {{status}}",
@@ -3955,6 +3945,7 @@
   },
   "authErrors": {
     "differentOauth": "כבר קיים חשבון עם כתובת האימייל הזו שמשתמש בשיטת התחברות אחרת. נסה שיטה אחרת או בחר ב-'$t(login.moreSignInOptions)'.",
+    "emailUnverified": "כדי להשלים את העברת החשבון, יש להתחבר באמצעות אימייל או דרך הדפדפן ולאמת את כתובת האימייל של החשבון.",
     "ssoError": "הארגון שלך דורש התחברות באמצעות SSO. בחר ב-'$t(login.moreSignInOptions)'.",
     "blocked": "החשבון הזה נחסם. פנה לתמיכה.",
     "signupRateLimited": "יותר מדי ניסיונות. נסה שוב מאוחר יותר.",
@@ -3972,13 +3963,11 @@
     "admissionRequired": "לא ניתן לאמת את המכשיר שלך. בחר ב-'$t(login.moreSignInOptions)' כדי להתחבר ממכשיר אחר או דרך האתר.",
     "default": "משהו השתבש. אפשר לנסות שוב.",
     "retryableAdmission": "לא ניתן היה לאמת את המכשיר הזה. נסה שוב.",
-    "startSignInFailed": "לא ניתן היה להתחיל את ההתחברות. נסה שוב.",
     "couldNotOpenBrowser": "לא ניתן היה לפתוח את הדפדפן. נסה שוב.",
     "signInTimedOut": "תם הזמן שהוקצב להתחברות. נסה שוב.",
-    "networkError": "שגיאת רשת. נסה שוב.",
-    "accessDeniedByUser": "המשתמש דחה את בקשת הגישה.",
-    "codeExpired": "תוקף הקוד פג.",
-    "tooManySignInAttempts": "יותר מדי ניסיונות התחברות. המתן ונסה שוב."
+    "tooManySignInAttempts": "יותר מדי ניסיונות התחברות. המתן ונסה שוב.",
+    "emailLinkSent": "שלחנו לך קישור התחברות לכתובת האימייל שלך. פתח אותו כדי להתחבר, או השתמש ב-'$t(login.moreSignInOptions)'.",
+    "emailCodesStopped": "קודי ההתחברות אינם זמינים באופן זמני עבור כתובת אימייל זו. השתמש בקישור ההתחברות שבתיבת הדואר שלך או ב-'$t(login.moreSignInOptions)'."
   },
   "models": {
     "auto": {
@@ -5079,9 +5068,9 @@
     "topModels": "מודלים מובילים",
     "topFeatures": "תכונות מובילות",
     "emptyTitle": "אין שימוש בתקופה זו",
-    "unavailableTitle": "השימוש אינו זמין",
-    "unavailableDescription": "השימוש אינו מוגדר עבור סביבת העבודה הזו. פנו לתמיכה אם אתם מצפים לראות כאן נתוני שימוש.",
     "orgSelfNotice": "מוצג השימוש שלך בארגון זה.",
+    "historyPartialNotice": "השימוש לפני {{date}} עדיין אינו זמין, ולכן ייתכן שהסכומים האלה חלקיים.",
+    "historyNotBuiltNotice": "היסטוריית השימוש עדיין אינה זמינה.",
     "viewDetails": "הצגת פרטי השימוש",
     "orgSelfEntryTitle": "השימוש שלך"
   },
@@ -5267,90 +5256,23 @@
     "statusFailed": "לא ניתן היה לשמור.",
     "inputTitle": "מעקות בטיחות לקלט",
     "inputDescription": "סורק כל קלט עם Enkrypt AI, כולל תוצאות כלים. כאשר Enkrypt אינו זמין, בקשות נשלחות ללא סריקה במקום להידחות.",
-    "outputTitle": "מעקות בטיחות לפלט",
-    "outputDescription": "סורק תגובות עם Enkrypt AI לפני שחברי הארגון מקבלים אותן. כבוי אלא אם תפעיל אותו.",
-    "outputUnavailable": "Kilo לא הפעילה סריקת פלט עבור הארגון הזה, לכן התגובות אינן נבדקות ואין כאן מה להגדיר. צרו קשר עם {{supportEmail}} כדי לבקש זאת.",
     "detectorsHint": "חסימה דוחה בקשה שסומנה. רישום בלבד מתעד אותה בלי לעכב את הבקשה.",
-    "detectorsHintOutput": "חסימה מכשילה תגובה שסומנה. רישום בלבד מתעד אותה בלי לעכב את התגובה.",
+    "blockingDelayNotice": "ל-Enkrypt יש מגבלות מהירות וקיבולת, ולכן סריקות חוסמות עלולות לעכב בקשות גדולות או בקשות שנשלחות בשעות עומס.",
     "choiceLog": "רישום בלבד",
     "applyTo": "החל על",
     "applyToAllMembers": "כל החברים",
-    "applyKiloDefault": "החל את ברירת המחדל של Kilo",
-    "applyKiloDefaultEnglishNote": "טקסט מדיניות ברירת המחדל של Kilo הוא באנגלית, מפני ש-Kilo Gateway מחיל אותו בדיוק כפי שנכתב.",
-    "applyKiloDefaultReplaceMessage": "מדיניות ברירת המחדל של Kilo כתובה באנגלית ומחליפה את מה שהגדרת בהפרת מדיניות. אי אפשר לשחזר את הטקסט שהזנת בשדה טקסט המדיניות.",
     "invalidSavedTitle": "לא ניתן לקרוא את הגדרות גלאי הקלט השמורות",
-    "invalidSavedBody": "בקשות חסומות עד שגלאי הקלט יישמרו מחדש. הגלאים שלמטה מתחילים מברירת המחדל של Kilo.",
-    "invalidSavedOutputTitle": "לא ניתן לקרוא את הגדרות גלאי הפלט השמורות",
-    "invalidSavedOutputBody": "תגובות נחסמות עד שגלאי הפלט יישמרו מחדש. בחר גלאי פלט למטה.",
-    "blockingOutputNote": "גלאי פלט חוסם מעכב תגובה עד ש-Enkrypt יבדוק את כולה. השתמש ברישום בלבד כדי להימנע מהעיכוב.",
+    "invalidSavedBody": "בקשות חסומות עד שגלאי הקלט יישמרו מחדש.",
     "inputDetectorRequired": "הפעל לפחות גלאי קלט אחד.",
-    "outputDetectorRequired": "הפעל לפחות גלאי פלט אחד.",
-    "rulesTooMany": "הוסף עד {{max}} כללים.",
-    "ruleIdRequired": "הזן מזהה כלל.",
-    "ruleIdInvalid": "מזהה כלל יכול להשתמש רק באותיות, מספרים, נקודות, מקפים וקווים תחתונים.",
-    "ruleTextRequired": "תאר מה הכלל אוסר או מחייב.",
-    "keywordTooLong": "כל מילת מפתח יכולה להיות באורך של עד {{max}} תווים.",
-    "topicTooLong": "כל נושא יכול להיות באורך של עד {{max}} תווים.",
-    "keywordsTooMany": "הוסף עד {{max}} מילות מפתח.",
-    "topicsTooMany": "הוסף עד {{max}} נושאים.",
     "piiEntityRequired": "בחר לפחות סוג נתונים אחד לזיהוי.",
-    "keywordRequired": "הוסף לפחות מילת מפתח אחת.",
-    "topicRequired": "הוסף לפחות נושא אחד.",
-    "policyTextRequired": "הזן את טקסט המדיניות.",
-    "ruleRequired": "הוסף לפחות כלל אחד.",
-    "ruleIdDuplicate": "כל כלל צריך מזהה כלל משלו.",
     "piiEntities": "נתונים לזיהוי",
-    "keywordsLabel": "מילות מפתח",
-    "keywordsHint": "מילת מפתח אחת בכל שורה.",
-    "topicsHint": "נושא אחד בכל שורה.",
-    "policyFormat": "פורמט מדיניות",
-    "policyFormatRules": "כללים מובנים",
-    "policyFormatRulesDescription": "כלל אחד לכל דרישה, עם קטגוריה וחומרה. מומלץ.",
-    "policyFormatText": "טקסט מדיניות",
-    "policyFormatTextDescription": "הדבק מדיניות קיימת כטקסט פשוט.",
-    "rulesEmpty": "אין כללים עדיין. כל כלל מתאר דבר אחד שאסור שקלטים יכילו או יבקשו.",
-    "addRule": "הוסף כלל",
-    "ruleNumber": "כלל {{number}}",
-    "ruleRemove": "הסר כלל {{number}}",
-    "ruleIdLabel": "מזהה כלל",
-    "ruleNameLabel": "שם (אופציונלי)",
-    "ruleTextLabel": "כלל",
-    "ruleRiskCategory": "קטגוריית סיכון",
-    "ruleApplicability": "היקף",
-    "ruleFrameworks": "מסגרות",
     "detector": {
       "promptInjection": {
         "label": "הזרקת פרומפט",
         "description": "מזהה ניסיונות לעקוף הוראות או לפרוץ את המודל."
       },
-      "policyViolation": {
-        "label": "הפרת מדיניות",
-        "description": "מסמן קלטים שמפרים את מדיניות הארגון שלך, שנכתבה כטקסט או ככללים.",
-        "descriptionOutput": "מסמן תגובות שמפרות את מדיניות הארגון שלך, שנכתבה כטקסט או ככללים."
-      },
       "pii": {
-        "label": "PII וסודות",
-        "description": "מזהה נתונים אישיים, אישורי גישה, כתובות IP וכתובות URL."
-      },
-      "keywords": {
-        "label": "מילות מפתח אסורות",
-        "descriptionOutput": "מזהה תגובות שמכילות מילת מפתח כלשהי שתפרט."
-      },
-      "topics": {
-        "label": "נושאים",
-        "descriptionOutput": "מסמן תגובות בנושא כלשהו שתפרט."
-      },
-      "toxicity": {
-        "label": "רעילות",
-        "description": "מזהה שפה רעילה, מעליבה, מאיימת או שנאתית."
-      },
-      "nsfw": {
-        "label": "NSFW",
-        "description": "מזהה תוכן מיני או תוכן שאינו בטוח לעבודה."
-      },
-      "bias": {
-        "label": "הטיה",
-        "description": "מזהה שפה מוטה או מפלה."
+        "label": "PII וסודות"
       }
     },
     "pii": {
@@ -5361,39 +5283,7 @@
       "secrets": {
         "label": "סודות",
         "description": "מפתחות API, אסימונים וסיסמאות."
-      },
-      "ipAddress": {
-        "label": "כתובות IP",
-        "description": "כתובות IPv4 ו-IPv6."
-      },
-      "url": {
-        "label": "כתובות URL",
-        "description": "כתובות אינטרנט."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "אבטחה והונאה",
-      "safetyHarm": "בטיחות ונזק",
-      "privacyDataProtection": "פרטיות והגנת מידע",
-      "brandReputationTrust": "מותג ומוניטין",
-      "biasFairnessEthical": "הטיה והגינות",
-      "legalIpLiability": "אחריות משפטית וקניין רוחני",
-      "productMisuse": "שימוש לרעה במוצר",
-      "performanceQuality": "ביצועים ואיכות"
-    },
-    "applicability": {
-      "user": "קלט משתמש",
-      "userAssistant": "קלט משתמש ותגובות"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "עשרת המובילים של OWASP LLM (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "חוק הבינה המלאכותית של האיחוד האירופי",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

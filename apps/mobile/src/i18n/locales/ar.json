@@ -230,15 +230,8 @@
   },
   "login": {
     "welcome": "مرحبًا بك",
-    "retrySignIn": "إعادة محاولة تسجيل الدخول",
     "logo": "شعار Kilo",
-    "continuingSignIn": "جارٍ متابعة تسجيل الدخول.",
-    "signInCode": "رمز تسجيل الدخول الخاص بك:",
-    "signInCodeAccessibility": "رمز تسجيل الدخول: {{code}}",
     "openSignInPageInBrowser": "فتح صفحة تسجيل الدخول في المتصفح",
-    "copySignInLink": "نسخ رابط تسجيل الدخول",
-    "cancelSignIn": "إلغاء تسجيل الدخول",
-    "startingSignIn": "جارٍ بدء تسجيل الدخول…",
     "organizationUsesSso": "تستخدم مؤسستك تسجيل الدخول الموحّد.",
     "continueWithSso": "المتابعة بتسجيل الدخول الموحّد (SSO)",
     "useDifferentEmail": "استخدام بريد إلكتروني مختلف",
@@ -268,7 +261,6 @@
     "accessDenied": "تم رفض الوصول.",
     "codeSent": "تم إرسال الرمز",
     "signInCodeField": "رمز تسجيل الدخول",
-    "accountCreated": "تم إنشاء الحساب. مرحبًا بك في Kilo.",
     "pleaseEnterEmail": "أدخل عنوان بريدك الإلكتروني.",
     "or": "أو"
   },
@@ -464,9 +456,7 @@
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (تسجيل الدخول عبر ChatGPT)",
         "xiaomi": "Xiaomi (الدفع حسب الاستخدام)",
-        "zai": "Z.ai (الدفع حسب الاستخدام)",
-        "bedrockByok": "Amazon Bedrock (مباشر)",
-        "vertexByok": "Google Vertex AI (مباشر)"
+        "zai": "Z.ai (الدفع حسب الاستخدام)"
       },
       "modelMappings": "تعيينات النماذج",
       "modelMappingsDescription": "وجّه نموذجًا من البوابة إلى اسم نشر مخصص.",
@@ -1481,7 +1471,6 @@
     },
     "scopeEntry": {
       "connectDescription": "ثبّت تطبيق Kilo على GitHub لمزامنة تنبيهات Dependabot تلقائيًا وإدارة النتائج الأمنية في مستودعاتك.",
-      "connectOwnerOnly": "اطلب من مالك المؤسسة أو المشرف ربط {{platform}}.",
       "connectTitle": "اربط GitHub للبدء",
       "couldNotLoad": "تعذّر تحميل وكيل الأمان.",
       "installApp": "تثبيت تطبيق GitHub",
@@ -3966,7 +3955,8 @@
       "alreadyMember": "هذا الشخص عضو بالفعل في هذه المؤسسة.",
       "seatsFull": "جميع المقاعد مستخدمة ({{used}}/{{total}}). اطلب من أحد مالكي المؤسسة إضافة مقاعد قبل دعوة المزيد من الأعضاء.",
       "seatsFullCanInviteBilling": "جميع المقاعد مستخدمة ({{used}}/{{total}}). لا يزال بإمكانك دعوة مديري الفوترة، فهم لا يشغلون أي مقعد.",
-      "noSeatsAvailable": "جميع المقاعد مستخدمة. اطلب من أحد مالكي المؤسسة إضافة مقاعد قبل دعوة المزيد من الأعضاء."
+      "noSeatsAvailable": "جميع المقاعد مستخدمة. اطلب من أحد مالكي المؤسسة إضافة مقاعد قبل دعوة المزيد من الأعضاء.",
+      "oneTimeLinkNote": "شارك رابط الدعوة هذا أو انسخه قبل الإغلاق."
     },
     "invoices": {
       "downloadA11y": "تنزيل الفاتورة {{number}}، {{amount}}، {{date}}، {{status}}",
@@ -4165,6 +4155,7 @@
   },
   "authErrors": {
     "differentOauth": "يوجد حساب بهذا البريد الإلكتروني مسجل بطريقة تسجيل دخول مختلفة. جرّب طريقة أخرى أو استخدم \"$t(login.moreSignInOptions)\".",
+    "emailUnverified": "أكّد عنوان البريد الإلكتروني لحسابك بتسجيل الدخول عبر البريد الإلكتروني أو في متصفحك لإكمال نقل حسابك.",
     "ssoError": "تتطلب مؤسستك تسجيل الدخول الموحّد (SSO). استخدم «$t(login.moreSignInOptions)».",
     "blocked": "تم حظر هذا الحساب. تواصل مع الدعم.",
     "signupRateLimited": "تجاوزت الحد المسموح للمحاولات. حاول مرة أخرى لاحقًا.",
@@ -4182,13 +4173,11 @@
     "admissionRequired": "لا يمكن التحقق من جهازك. استخدم \"$t(login.moreSignInOptions)\" لتسجيل الدخول على جهاز آخر أو عبر الويب.",
     "default": "حدث خطأ ما. حاول مرة أخرى.",
     "retryableAdmission": "تعذّر التحقق من هذا الجهاز. حاول مرة أخرى.",
-    "startSignInFailed": "تعذّر بدء تسجيل الدخول. حاول مرة أخرى.",
     "couldNotOpenBrowser": "تعذّر فتح المتصفح. حاول مرة أخرى.",
     "signInTimedOut": "انتهت مهلة تسجيل الدخول. حاول مرة أخرى.",
-    "networkError": "حدث خطأ في الشبكة. حاول مرة أخرى.",
-    "accessDeniedByUser": "رفض المستخدم منح صلاحية الوصول.",
-    "codeExpired": "انتهت صلاحية الرمز.",
-    "tooManySignInAttempts": "تجاوزت الحد المسموح لمحاولات تسجيل الدخول. انتظر قليلًا وحاول مرة أخرى."
+    "tooManySignInAttempts": "تجاوزت الحد المسموح لمحاولات تسجيل الدخول. انتظر قليلًا وحاول مرة أخرى.",
+    "emailLinkSent": "أرسلنا رابطًا لتسجيل الدخول إلى بريدك الإلكتروني. افتحه لتسجيل الدخول، أو استخدم \"$t(login.moreSignInOptions)\".",
+    "emailCodesStopped": "رموز تسجيل الدخول غير متاحة مؤقتًا لهذا البريد الإلكتروني. استخدم رابط تسجيل الدخول في صندوق الوارد أو \"$t(login.moreSignInOptions)\"."
   },
   "models": {
     "auto": {
@@ -5361,9 +5350,9 @@
     "topModels": "أكثر النماذج استخدامًا",
     "topFeatures": "أكثر الميزات استخدامًا",
     "emptyTitle": "لا يوجد استخدام في هذه الفترة",
-    "unavailableTitle": "الاستخدام غير متاح",
-    "unavailableDescription": "لم يتم إعداد الاستخدام لمساحة العمل هذه. تواصل مع الدعم إذا كنت تتوقع ظهور الاستخدام هنا.",
     "orgSelfNotice": "أنت تشاهد استخدامك الخاص في هذه المؤسسة.",
+    "historyPartialNotice": "الاستخدام قبل {{date}} غير متاح بعد، لذا قد تكون هذه الإجماليات غير مكتملة.",
+    "historyNotBuiltNotice": "سجل الاستخدام غير متاح بعد.",
     "viewDetails": "عرض تفاصيل الاستخدام",
     "orgSelfEntryTitle": "استخدامك"
   },
@@ -5549,90 +5538,23 @@
     "statusFailed": "تعذّر الحفظ.",
     "inputTitle": "ضوابط حماية المدخلات",
     "inputDescription": "يفحص كل المدخلات باستخدام Enkrypt AI، بما فيها نتائج الأدوات. عندما تكون Enkrypt غير متاحة، تُرسَل الطلبات دون فحص بدلًا من رفضها.",
-    "outputTitle": "ضوابط حماية المخرجات",
-    "outputDescription": "يفحص الردود باستخدام Enkrypt AI قبل أن يتلقاها الأعضاء. يبقى معطّلًا ما لم تفعّله.",
-    "outputUnavailable": "لم تفعّل Kilo فحص المخرجات لهذه المؤسسة، لذا لا تُفحص الردود ولا يوجد شيء يمكن ضبطه هنا. تواصل مع {{supportEmail}} لطلب ذلك.",
     "detectorsHint": "يرفض خيار «حظر» الطلب المُبلَّغ عنه. أما «تسجيل فقط» فيسجّله دون تأخير الطلب.",
-    "detectorsHintOutput": "يُفشل خيار «حظر» الرد المُبلَّغ عنه. أما «تسجيل فقط» فيسجّله دون تأخير الرد.",
+    "blockingDelayNotice": "لدى Enkrypt حدود للسرعة والسعة، لذا قد يؤخّر الفحص مع «حظر» الطلبات الكبيرة أو المُرسَلة في أوقات الذروة.",
     "choiceLog": "تسجيل فقط",
     "applyTo": "تطبيق على",
     "applyToAllMembers": "كل الأعضاء",
-    "applyKiloDefault": "تطبيق إعدادات Kilo الافتراضية",
-    "applyKiloDefaultEnglishNote": "نص السياسة الافتراضي من Kilo مكتوب بالإنجليزية، لأن Kilo Gateway يطبقه تمامًا كما هو مكتوب.",
-    "applyKiloDefaultReplaceMessage": "سياسة Kilo الافتراضية مكتوبة بالإنجليزية وتحل محل ما ضبطته في انتهاك السياسة. لا يمكن استعادة النص الذي أدخلته في حقل نص السياسة.",
     "invalidSavedTitle": "تتعذّر قراءة إعدادات كواشف المدخلات المحفوظة",
-    "invalidSavedBody": "تُحظر الطلبات إلى أن تُحفظ كواشف المدخلات مجددًا. تبدأ الكواشف أدناه من إعدادات Kilo الافتراضية.",
-    "invalidSavedOutputTitle": "تتعذّر قراءة إعدادات كواشف المخرجات المحفوظة",
-    "invalidSavedOutputBody": "تُحجب الردود إلى أن تُحفظ كواشف المخرجات مجددًا. اختر كواشف المخرجات أدناه.",
-    "blockingOutputNote": "يحتجز كاشف المخرجات المضبوط على الحظر الردَّ إلى أن تفحصه Enkrypt بالكامل. استخدم «تسجيل فقط» لتجنّب التأخير.",
+    "invalidSavedBody": "تُحظر الطلبات إلى أن تُحفظ كواشف المدخلات مجددًا.",
     "inputDetectorRequired": "فعّل كاشف مدخلات واحدًا على الأقل.",
-    "outputDetectorRequired": "فعّل كاشف مخرجات واحدًا على الأقل.",
-    "rulesTooMany": "أضف ما يصل إلى {{max}} قاعدة.",
-    "ruleIdRequired": "أدخل معرّف القاعدة.",
-    "ruleIdInvalid": "لا يمكن أن يحتوي معرّف القاعدة إلا على أحرف وأرقام ونقاط وشرطات وشرطات سفلية.",
-    "ruleTextRequired": "صِف ما تمنعه القاعدة أو تشترطه.",
-    "keywordTooLong": "يمكن أن تصل كل كلمة مفتاحية إلى {{max}} حرف كحد أقصى.",
-    "topicTooLong": "يمكن أن يصل كل موضوع إلى {{max}} حرف كحد أقصى.",
-    "keywordsTooMany": "أضف ما يصل إلى {{max}} كلمة مفتاحية.",
-    "topicsTooMany": "أضف ما يصل إلى {{max}} موضوعًا.",
     "piiEntityRequired": "حدّد نوعًا واحدًا على الأقل من البيانات المطلوب اكتشافها.",
-    "keywordRequired": "أضف كلمة مفتاحية واحدة على الأقل.",
-    "topicRequired": "أضف موضوعًا واحدًا على الأقل.",
-    "policyTextRequired": "أدخل نص السياسة.",
-    "ruleRequired": "أضف قاعدة واحدة على الأقل.",
-    "ruleIdDuplicate": "تحتاج كل قاعدة إلى معرّف قاعدة خاص بها.",
     "piiEntities": "البيانات المطلوب اكتشافها",
-    "keywordsLabel": "الكلمات المفتاحية",
-    "keywordsHint": "كلمة مفتاحية واحدة في كل سطر.",
-    "topicsHint": "موضوع واحد في كل سطر.",
-    "policyFormat": "تنسيق السياسة",
-    "policyFormatRules": "قواعد منظَّمة",
-    "policyFormatRulesDescription": "قاعدة واحدة لكل متطلب، مع فئة ومستوى خطورة. موصى به.",
-    "policyFormatText": "نص السياسة",
-    "policyFormatTextDescription": "الصق سياسة موجودة كنص عادي.",
-    "rulesEmpty": "لا توجد قواعد بعد. تصف كل قاعدة شيئًا واحدًا يجب ألا تحتويه المدخلات أو تطلبه.",
-    "addRule": "إضافة قاعدة",
-    "ruleNumber": "القاعدة {{number}}",
-    "ruleRemove": "إزالة القاعدة {{number}}",
-    "ruleIdLabel": "معرّف القاعدة",
-    "ruleNameLabel": "الاسم (اختياري)",
-    "ruleTextLabel": "القاعدة",
-    "ruleRiskCategory": "فئة المخاطر",
-    "ruleApplicability": "النطاق",
-    "ruleFrameworks": "الأطر",
     "detector": {
       "promptInjection": {
         "label": "حقن الموجّهات",
         "description": "يكتشف محاولات تجاوز التعليمات أو كسر حماية النموذج."
       },
-      "policyViolation": {
-        "label": "انتهاك السياسة",
-        "description": "يُبلغ عن المدخلات التي تنتهك سياسة مؤسستك، المكتوبة كنص أو كقواعد.",
-        "descriptionOutput": "يُبلغ عن الردود التي تنتهك سياسة مؤسستك، المكتوبة كنص أو كقواعد."
-      },
       "pii": {
-        "label": "البيانات الشخصية والأسرار",
-        "description": "يكتشف البيانات الشخصية وبيانات الاعتماد وعناوين IP وعناوين URL."
-      },
-      "keywords": {
-        "label": "الكلمات المحظورة",
-        "descriptionOutput": "يكتشف الردود التي تحتوي على أي كلمة مفتاحية تدرجها."
-      },
-      "topics": {
-        "label": "المواضيع",
-        "descriptionOutput": "يُبلغ عن الردود التي تتناول أي موضوع تدرجه."
-      },
-      "toxicity": {
-        "label": "اللغة السامة",
-        "description": "يكتشف اللغة السامة أو المهينة أو المهدِّدة أو التي تحض على الكراهية."
-      },
-      "nsfw": {
-        "label": "محتوى غير لائق (NSFW)",
-        "description": "يكتشف المحتوى الجنسي أو غير اللائق لبيئة العمل."
-      },
-      "bias": {
-        "label": "التحيّز",
-        "description": "يكتشف اللغة المتحيّزة أو التمييزية."
+        "label": "البيانات الشخصية والأسرار"
       }
     },
     "pii": {
@@ -5643,39 +5565,7 @@
       "secrets": {
         "label": "الأسرار",
         "description": "مفاتيح API والرموز المميّزة وكلمات المرور."
-      },
-      "ipAddress": {
-        "label": "عناوين IP",
-        "description": "عناوين IPv4 وIPv6."
-      },
-      "url": {
-        "label": "عناوين URL",
-        "description": "عناوين الويب."
       }
-    },
-    "riskCategory": {
-      "securityFraud": "الأمن والاحتيال",
-      "safetyHarm": "السلامة والضرر",
-      "privacyDataProtection": "الخصوصية وحماية البيانات",
-      "brandReputationTrust": "العلامة التجارية والسمعة",
-      "biasFairnessEthical": "التحيّز والإنصاف",
-      "legalIpLiability": "المسؤولية القانونية والملكية الفكرية",
-      "productMisuse": "إساءة استخدام المنتج",
-      "performanceQuality": "الأداء والجودة"
-    },
-    "applicability": {
-      "user": "مدخلات المستخدم",
-      "userAssistant": "مدخلات المستخدم والردود"
-    },
-    "framework": {
-      "hipaa": "HIPAA",
-      "finra": "FINRA",
-      "gdpr": "GDPR",
-      "ccpa": "CCPA",
-      "owasp": "OWASP LLM Top 10 (2025)",
-      "nist": "NIST AI RMF",
-      "euAiAct": "قانون الاتحاد الأوروبي للذكاء الاصطناعي",
-      "iso": "ISO/IEC 42001"
     }
   },
   "organizationModelAccess": {

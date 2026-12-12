@@ -16,15 +16,21 @@ import type * as runtimeModule from './tool-summary-translation-runtime';
  * request's own deadline, which never fires in these tests.
  */
 
-const { getAuthTokenForRequest, getItemAsync, readMock, writeMock } = vi.hoisted(() => ({
-  getAuthTokenForRequest: vi.fn(),
+const { gatewayAccessToken, getItemAsync, readMock, writeMock } = vi.hoisted(() => ({
+  gatewayAccessToken: vi.fn<(epoch?: number) => Promise<string>>(),
   getItemAsync: vi.fn(),
   readMock: vi.fn(),
   writeMock: vi.fn(),
 }));
 
-vi.mock('@/lib/config', () => ({ API_BASE_URL: 'https://api.example.com' }));
-vi.mock('@/lib/auth/token-owner', () => ({ getAuthTokenForRequest }));
+vi.mock('@/lib/config', () => ({
+  API_BASE_URL: 'https://api.example.com',
+  WEB_BASE_URL: 'https://api.example.com',
+}));
+vi.mock('@/lib/auth/uts-api', () => ({
+  gatewayAccessToken,
+  gatewayOrigin: () => 'https://api.example.com',
+}));
 vi.mock('expo-secure-store', () => ({ getItemAsync }));
 vi.mock('@/lib/persist/tool-summary-translation-cache', () => ({
   readToolSummaryTranslations: readMock,
@@ -60,7 +66,7 @@ async function loadRuntime(): Promise<{
 /** The batch window closed and the client is inside its credential read. */
 async function dispatchBatch(): Promise<void> {
   await vi.advanceTimersByTimeAsync(50);
-  expect(getAuthTokenForRequest).toHaveBeenCalledTimes(1);
+  expect(gatewayAccessToken).toHaveBeenCalledTimes(1);
 }
 
 /** Drains the client's promise chain after the batch's last await answers. */
@@ -73,7 +79,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.stubGlobal('fetch', fetchMock);
   fetchMock.mockReset();
-  getAuthTokenForRequest.mockReset();
+  gatewayAccessToken.mockReset();
   getItemAsync.mockReset();
   readMock.mockReset();
   writeMock.mockReset();
@@ -91,7 +97,7 @@ afterEach(() => {
 describe('tool summary translation batch scope', () => {
   it('translates a batch while the account and configuration stay current', async () => {
     const { mod } = await loadRuntime();
-    getAuthTokenForRequest.mockResolvedValue('token-of-the-account');
+    gatewayAccessToken.mockResolvedValue('token-of-the-account');
     mod.setConfig({ enabled: true, model: MODEL });
 
     mod.ensureTranslation({ itemId: 'part-1', text: SUMMARY, language: 'de', model: MODEL });
@@ -107,8 +113,8 @@ describe('tool summary translation batch scope', () => {
 
   it('sends nothing when the account epoch moves during the credential read', async () => {
     const { mod, epoch } = await loadRuntime();
-    const token = Promise.withResolvers<string | null>();
-    getAuthTokenForRequest.mockReturnValue(token.promise);
+    const token = Promise.withResolvers<string>();
+    gatewayAccessToken.mockReturnValue(token.promise);
     mod.setConfig({ enabled: true, model: MODEL });
 
     mod.ensureTranslation({ itemId: 'part-1', text: SUMMARY, language: 'de', model: MODEL });
@@ -124,7 +130,7 @@ describe('tool summary translation batch scope', () => {
 
   it('drops work queued under an earlier account epoch', async () => {
     const { mod, epoch } = await loadRuntime();
-    getAuthTokenForRequest.mockResolvedValue('token-of-the-next-account');
+    gatewayAccessToken.mockResolvedValue('token-of-the-next-account');
     mod.setConfig({ enabled: true, model: MODEL });
 
     mod.ensureTranslation({ itemId: 'part-1', text: SUMMARY, language: 'de', model: MODEL });
@@ -134,15 +140,15 @@ describe('tool summary translation batch scope', () => {
     await vi.advanceTimersByTimeAsync(50);
     await settleBatch();
 
-    expect(getAuthTokenForRequest).not.toHaveBeenCalled();
+    expect(gatewayAccessToken).not.toHaveBeenCalled();
     expect(mod.getQueueSize()).toBe(0);
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('sends nothing when the memory reset lands during the credential read', async () => {
     const { mod } = await loadRuntime();
-    const token = Promise.withResolvers<string | null>();
-    getAuthTokenForRequest.mockReturnValue(token.promise);
+    const token = Promise.withResolvers<string>();
+    gatewayAccessToken.mockReturnValue(token.promise);
     mod.setConfig({ enabled: true, model: MODEL });
 
     mod.ensureTranslation({ itemId: 'part-1', text: SUMMARY, language: 'de', model: MODEL });
@@ -156,8 +162,8 @@ describe('tool summary translation batch scope', () => {
 
   it('sends nothing when the opt-in changes during the credential read', async () => {
     const { mod } = await loadRuntime();
-    const token = Promise.withResolvers<string | null>();
-    getAuthTokenForRequest.mockReturnValue(token.promise);
+    const token = Promise.withResolvers<string>();
+    gatewayAccessToken.mockReturnValue(token.promise);
     mod.setConfig({ enabled: true, model: MODEL });
 
     mod.ensureTranslation({ itemId: 'part-1', text: SUMMARY, language: 'de', model: MODEL });

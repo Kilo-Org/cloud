@@ -6,6 +6,7 @@ import {
   buildControlPlaneMessagePayload,
   buildControlPlaneRegisterInput,
   buildControlPlanePromptPayload,
+  buildControlPlaneSandboxSelection,
 } from './control-plane-session-input.js';
 import { buildControlPlaneSessionRegistration } from '../control-plane/session/registration.js';
 import { controlPlaneSandboxSelectionSchema } from '../control-plane/session/sandbox-selection.js';
@@ -132,15 +133,27 @@ describe('buildControlPlaneMessagePayload custom mode', () => {
     });
   }
 
-  it('accepts the mode a custom-mode session stored', async () => {
+  it('keeps a stored custom-mode session in the payload for the runtime', async () => {
+    // The v2 harness has no synthetic `custom` agent and runs the mode as Code.
+    // A v1 session still receives the slug, so the payload keeps the selection.
     const payload = await buildWithStoredMode('custom');
     expect(payload.agent.mode).toBe('custom');
   });
 
-  it('accepts an override that repeats the stored custom mode', async () => {
+  it('keeps an override that repeats the stored custom mode', async () => {
     const payload = await buildWithStoredMode('custom', 'custom');
     expect(payload.agent.mode).toBe('custom');
   });
+
+  it.each(['architect', 'build'])(
+    'keeps the %s mode for the runtime boundary to resolve',
+    async mode => {
+      // A repository or profile agent can carry these names; only the runtime
+      // knows which agents it registers, so the payload keeps the selected mode.
+      const payload = await buildWithStoredMode(mode);
+      expect(payload.agent.mode).toBe(mode);
+    }
+  );
 
   it('refuses custom mode on a session created without it', async () => {
     // A message cannot add the appended system prompt `custom` runs, so only
@@ -501,5 +514,38 @@ describe('buildControlPlaneCreateInput', () => {
 
     expect(input.metadata.agent?.model).toBe(FULL_MODEL);
     expect(input.message.agent.model).toBe('fake-deterministic');
+  });
+});
+
+describe('buildControlPlaneSandboxSelection AWS size', () => {
+  function metadataFor(allocation: 'aws-ec2-8g' | 'aws-ec2-8g-4vcpu' | 'aws-ec2-16g') {
+    return {
+      workspace: {
+        sandboxProvider: 'aws-ec2',
+        sandboxAllocation: allocation,
+        sandboxProviderBinding: {
+          kind: 'aws-ec2',
+          source: { kind: 'byoc', userId: 'user-1', credentialId: 'cred-1' },
+        },
+      },
+    } as unknown as SessionMetadata;
+  }
+
+  const selection = (allocation: 'aws-ec2-8g' | 'aws-ec2-8g-4vcpu' | 'aws-ec2-16g') =>
+    buildControlPlaneSandboxSelection(metadataFor(allocation), {} as Env, 'sbx-test' as never);
+
+  it('omits the legacy template default so a stored selection and a retry agree', () => {
+    expect(selection('aws-ec2-8g').configuration).toEqual({ provider: 'aws-ec2' });
+  });
+
+  it('pins a non-default size', () => {
+    expect(selection('aws-ec2-8g-4vcpu').configuration).toEqual({
+      provider: 'aws-ec2',
+      instanceType: 'c7i.xlarge',
+    });
+    expect(selection('aws-ec2-16g').configuration).toEqual({
+      provider: 'aws-ec2',
+      instanceType: 'm7i.xlarge',
+    });
   });
 });

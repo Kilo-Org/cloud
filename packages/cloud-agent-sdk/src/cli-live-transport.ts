@@ -2,9 +2,10 @@
  * CLI live transport - consumes a shared user web connection and translates
  * one remote CLI session into normalized transport events and commands.
  */
-import { normalizeCliEvent, isChatEvent } from './normalizer';
+import { normalizeCliEvent, isChatEvent, type ChatEvent } from './normalizer';
 import {
   replaySnapshotPage,
+  replayStoredMessages,
   sessionSnapshotFailureMessage,
   snapshotPageFromSnapshot,
   type SessionSnapshotFailure,
@@ -21,6 +22,7 @@ import { parseExitSessionResponse } from './exit-session';
 import {
   cliConnectionDataSchema,
   heartbeatDataSchema,
+  kiloSessionIdSchema,
   remoteModelCatalogV1Schema,
   sessionsListDataSchema,
 } from './schemas';
@@ -53,6 +55,7 @@ import {
 type CliLiveTransportConfig = {
   kiloSessionId: KiloSessionId;
   userWebConnection: UserWebConnection;
+  hasPartBaseline?: (messageId: string, partId: string) => boolean;
   fetchSnapshot?:
     | ((
         kiloSessionId: KiloSessionId,
@@ -784,9 +787,19 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
         const previousOwnerConnectionId = ownerConnectionId;
         ownerConnectionId = null;
         resetOwnerState(previousOwnerConnectionId);
-        let resyncTimer: ReturnType<typeof setTimeout> | null = null;
+        let resyncTimer: ReturnType<typeof setTimeout> | undefined;
+        const pendingRefreshes = new Map<KiloSessionId, number>();
+        type PartDelta = Extract<ChatEvent, { type: 'message.part.delta' }>;
+        type ChildRecovery = {
+          messages: Map<string, boolean>;
+          parts: Set<string>;
+          deferredDeltas: Map<string, PartDelta[]>;
+          deferredDeltaCount: number;
+        };
+        const touchedChildren = new Map<string, ChildRecovery>();
 
         let bufferedCliEvents: UserWebCliEvent[] | null = [];
+        let readSessionId = config.kiloSessionId;
         let bufferedEventsFromSupersededSnapshot: UserWebCliEvent[] = [];
         let snapshotReplayGeneration = 0;
         // The read that currently gates live delivery, if any.
@@ -821,21 +834,55 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
             handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
           }
           sink.onReplayComplete?.();
+          schedulePendingRefresh();
         };
 
-        const replayCurrentSnapshot = (reportError: boolean): void => {
+        function releaseChildDeltas(touched: ChildRecovery): void {
+          for (const [partId, deltas] of touched.deferredDeltas) {
+            if (touched.parts.has(partId)) continue;
+            for (const event of deltas) {
+              if (touched.messages.get(event.messageId) === true) continue;
+              touched.parts.add(partId);
+              sink.onChatEvent(event);
+            }
+          }
+          touched.deferredDeltas.clear();
+        }
+
+        const replayCurrentSnapshot = (
+          reportError: boolean,
+          sessionId = config.kiloSessionId
+        ): void => {
+          const isRoot = sessionId === config.kiloSessionId;
+          const touched = isRoot
+            ? undefined
+            : (touchedChildren.get(sessionId) ?? {
+                messages: new Map<string, boolean>(),
+                parts: new Set<string>(),
+                deferredDeltas: new Map<string, PartDelta[]>(),
+                deferredDeltaCount: 0,
+              });
+          if (touched) touchedChildren.set(sessionId, touched);
+          const finishRead = () => {
+            if (isRoot) {
+              drainBufferedCliEvents();
+            } else {
+              touchedChildren.delete(sessionId);
+              if (touched) releaseChildDeltas(touched);
+              schedulePendingRefresh();
+            }
+          };
           snapshotReplayGeneration += 1;
           const expectedSnapshotReplayGeneration = snapshotReplayGeneration;
           cancelSnapshotRead();
-          if (bufferedCliEvents !== null) {
-            bufferedEventsFromSupersededSnapshot.push(...bufferedCliEvents);
+          readSessionId = sessionId;
+          if (isRoot) {
+            if (bufferedCliEvents) bufferedEventsFromSupersededSnapshot.push(...bufferedCliEvents);
+            bufferedCliEvents = [];
           }
-          bufferedCliEvents = [];
 
           if (!config.fetchSnapshot && !config.fetchSnapshotPage) {
-            bufferedCliEvents = [...bufferedEventsFromSupersededSnapshot];
-            bufferedEventsFromSupersededSnapshot = [];
-            drainBufferedCliEvents();
+            finishRead();
             return;
           }
 
@@ -855,12 +902,14 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
               const message = error instanceof Error ? error.message : 'Failed to fetch snapshot';
               config.onError?.(message, failure);
             }
-            bufferedCliEvents = [
-              ...bufferedEventsFromSupersededSnapshot,
-              ...(bufferedCliEvents ?? []),
-            ];
-            bufferedEventsFromSupersededSnapshot = [];
-            drainBufferedCliEvents();
+            if (isRoot) {
+              bufferedCliEvents = [
+                ...bufferedEventsFromSupersededSnapshot,
+                ...(bufferedCliEvents ?? []),
+              ];
+              bufferedEventsFromSupersededSnapshot = [];
+            }
+            finishRead();
           };
 
           const isCurrent = (): boolean =>
@@ -940,68 +989,159 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
               if (!settleAttempt()) return;
               if (!settleSnapshotRead(read)) return;
               if (!isCurrent()) return;
-              if (!initialPageRecorded) {
+              if (isRoot && !initialPageRecorded) {
                 initialPageRecorded = true;
                 config.onInitialPageLoaded?.(page);
               }
-              bufferedEventsFromSupersededSnapshot = [];
-              replaySnapshotPage(sink, page);
-              drainBufferedCliEvents();
+              if (isRoot) {
+                bufferedEventsFromSupersededSnapshot = [];
+                replaySnapshotPage(sink, page);
+              } else if (page.info.id === sessionId && touched) {
+                replayStoredMessages(page.messages, event => {
+                  if (event.type === 'message.updated' && touched.messages.has(event.info.id))
+                    return;
+                  if (event.type === 'message.part.updated') {
+                    if (
+                      touched.messages.get(event.part.messageID) === true ||
+                      touched.parts.has(event.part.id)
+                    )
+                      return;
+                    // CLI deltas carry no offset or sequence, so a stored part might already include them.
+                    touched.deferredDeltas.delete(event.part.id);
+                  }
+                  sink.onChatEvent(event);
+                });
+              }
+              finishRead();
             };
             const onRejection = (error: unknown): void => {
               settleFailure(error, undefined, true);
             };
 
             if (config.fetchSnapshotPage) {
-              void config
-                .fetchSnapshotPage(config.kiloSessionId, { signal: controller.signal })
-                .then(page => {
-                  if (page && page.kind === 'success') {
-                    onPage(page);
-                    return;
-                  }
-                  if (page === null) {
-                    settleFailure(new Error('Session not found'), undefined, false);
-                    return;
-                  }
-                  const failure = sessionSnapshotFailureMessage(page.kind);
-                  settleFailure(
-                    new Error(failure.message),
-                    failure,
-                    page.kind === 'retryable_failure'
-                  );
-                }, onRejection);
+              void config.fetchSnapshotPage(sessionId, { signal: controller.signal }).then(page => {
+                if (page && page.kind === 'success') {
+                  onPage(page);
+                  return;
+                }
+                if (page === null) {
+                  settleFailure(new Error('Session not found'), undefined, false);
+                  return;
+                }
+                const failure = sessionSnapshotFailureMessage(page.kind);
+                settleFailure(
+                  new Error(failure.message),
+                  failure,
+                  page.kind === 'retryable_failure'
+                );
+              }, onRejection);
               return;
             }
 
             if (config.fetchSnapshot) {
-              void config
-                .fetchSnapshot(config.kiloSessionId, { signal: controller.signal })
-                .then(snapshot => {
-                  onPage(snapshotPageFromSnapshot(snapshot));
-                }, onRejection);
+              void config.fetchSnapshot(sessionId, { signal: controller.signal }).then(snapshot => {
+                onPage(snapshotPageFromSnapshot(snapshot));
+              }, onRejection);
             }
           };
           attemptRead();
         };
 
+        function schedulePendingRefresh(): void {
+          clearTimeout(resyncTimer);
+          resyncTimer = undefined;
+          if (snapshotRead || expectedGeneration !== generation) return;
+          let nextSession: KiloSessionId | undefined;
+          let nextDue = Infinity;
+          for (const [sessionId, due] of pendingRefreshes) {
+            if (due < nextDue) {
+              nextSession = sessionId;
+              nextDue = due;
+            }
+          }
+          if (nextSession === undefined) return;
+          const sessionId = nextSession;
+          resyncTimer = setTimeout(
+            () => {
+              resyncTimer = undefined;
+              pendingRefreshes.delete(sessionId);
+              replayCurrentSnapshot(false, sessionId);
+            },
+            Math.max(0, nextDue - Date.now())
+          );
+        }
+
         replayCurrentSnapshot(true);
         const offCli = config.userWebConnection.onCliEvent(config.kiloSessionId, msg => {
-          const normalized = normalizeCliEvent(msg.event, msg.data);
-          const shouldBufferForSnapshot =
-            normalized &&
-            (isChatEvent(normalized) ||
-              normalized.type === 'session.created' ||
-              normalized.type === 'session.updated');
-          if (shouldBufferForSnapshot && bufferedCliEvents !== null) {
-            if (bufferedCliEvents.length < CLI_SNAPSHOT_BUFFER_MAX_EVENTS - 1) {
-              bufferedCliEvents.push(msg);
+          if (msg.event === 'session.transcript.invalidate') {
+            const target =
+              msg.sessionId === config.kiloSessionId
+                ? config.kiloSessionId
+                : msg.parentSessionId === config.kiloSessionId
+                  ? kiloSessionIdSchema.safeParse(msg.sessionId).data
+                  : undefined;
+            if (target) {
+              pendingRefreshes.set(target, Date.now() + RECONNECT_RESYNC_DELAY_MS);
+              schedulePendingRefresh();
+            }
+            return;
+          }
+          if (msg.sessionId !== config.kiloSessionId) {
+            const touched = touchedChildren.get(msg.sessionId);
+            if (touched) {
+              if (msg.parentSessionId !== config.kiloSessionId) return;
+              const event = normalizeCliEvent(msg.event, msg.data);
+              switch (event?.type) {
+                case 'message.updated':
+                  if (!touched.messages.has(event.info.id))
+                    touched.messages.set(event.info.id, false);
+                  break;
+                case 'message.removed':
+                  touched.messages.set(event.messageId, true);
+                  break;
+                case 'message.part.updated':
+                  touched.parts.add(event.part.id);
+                  break;
+                case 'message.part.delta': {
+                  if (config.hasPartBaseline?.(event.messageId, event.partId)) {
+                    touched.parts.add(event.partId);
+                    break;
+                  }
+                  if (touched.deferredDeltaCount === CLI_SNAPSHOT_BUFFER_MAX_EVENTS) {
+                    if (touched.deferredDeltas.size > 0) releaseChildDeltas(touched);
+                    touched.parts.add(event.partId);
+                    break;
+                  }
+                  const pending = touched.deferredDeltas.get(event.partId);
+                  if (pending) pending.push(event);
+                  else touched.deferredDeltas.set(event.partId, [event]);
+                  touched.deferredDeltaCount++;
+                  return;
+                }
+                case 'message.part.removed':
+                  touched.parts.add(event.partId);
+                  break;
+              }
+              if (event) {
+                if (isChatEvent(event)) sink.onChatEvent(event);
+                else sink.onServiceEvent(event);
+              }
               return;
             }
-            // Pushing would reach the cap, so the read is stalled: release the
-            // buffer through the read's failure path and deliver this event
-            // live, after it.
-            snapshotRead?.fail();
+          } else if (bufferedCliEvents) {
+            const event = normalizeCliEvent(msg.event, msg.data);
+            if (
+              event &&
+              (isChatEvent(event) ||
+                event.type === 'session.created' ||
+                event.type === 'session.updated')
+            ) {
+              if (bufferedCliEvents.length < CLI_SNAPSHOT_BUFFER_MAX_EVENTS - 1) {
+                bufferedCliEvents.push(msg);
+                return;
+              }
+              snapshotRead?.fail();
+            }
           }
           handleEventMessage(msg.sessionId, msg.parentSessionId, msg.event, msg.data);
         });
@@ -1014,16 +1154,16 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           // heartbeat / sessions.list either re-advertises the capability or
           // explicitly denies it.
           publishCapabilities(undefined);
+          if (snapshotRead && readSessionId !== config.kiloSessionId) {
+            pendingRefreshes.set(readSessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS);
+          }
           replayCurrentSnapshot(false);
           // The snapshot store lags the live stream, and the CLI only forwards
           // events "from now" after a resubscribe — parts finalized while the
           // socket was dead are in neither. One delayed re-sync picks them up
           // once persistence catches up.
-          if (resyncTimer) clearTimeout(resyncTimer);
-          resyncTimer = setTimeout(() => {
-            resyncTimer = null;
-            replayCurrentSnapshot(false);
-          }, RECONNECT_RESYNC_DELAY_MS);
+          pendingRefreshes.set(config.kiloSessionId, Date.now() + RECONNECT_RESYNC_DELAY_MS);
+          schedulePendingRefresh();
           if (ownerConnectionId) {
             discoverModels(ownerConnectionId);
             discoverCommands(ownerConnectionId);
@@ -1037,7 +1177,7 @@ function createCliLiveTransport(config: CliLiveTransportConfig): TransportFactor
           if (released) return;
           released = true;
           cancelSnapshotRead();
-          if (resyncTimer) clearTimeout(resyncTimer);
+          clearTimeout(resyncTimer);
           offCli();
           offSystem();
           offReconnect();

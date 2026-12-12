@@ -1,0 +1,244 @@
+import {
+  INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES,
+  INTERNAL_READ_PROXY_PATHS,
+  InternalReadProxyDbExplainRequestSchema,
+  InternalReadProxyDbQueryRequestSchema,
+  type AuditEvent,
+  type InternalReadProxyKnownService,
+  type InternalReadProxyOperation,
+  type InternalReadProxyServiceError,
+} from '@kilocode/sts-contracts';
+import type { z } from 'zod';
+import { analyticsEngineRoute } from './analytics-engine/query';
+import { axiomAplRoute } from './axiom/query';
+import {
+  executeReadOnlyExplain,
+  executeReadOnlyQueryEncoded,
+  type ExecuteQueryOptions,
+  type executeReadOnlyQuery,
+} from './db/query';
+import { analyzeSingleStatementSql, type AnalyzedSql } from './db/sql-sanitize';
+import type { Env } from './env';
+import { r2Routes } from './r2/routes';
+import { sentryRoutes } from './sentry/routes';
+import type { AuthenticateTokenOutcome } from './token-ledger';
+import { sha256Hex } from './token-ledger';
+
+/** Request metadata every `query.*` audit event of a route carries after `operation`. */
+export type RouteAuditMetadata = AuditEvent['data']['attributes'];
+
+/** A successful answer; the post-execution audit records `durationMs`, `rowCount`, `truncated`. */
+export type RouteOkResult = {
+  status: 'ok';
+  durationMs: number;
+  rowCount?: number;
+  truncated?: boolean;
+};
+export type RouteResult = RouteOkResult | InternalReadProxyServiceError;
+export type RouteExecutionOutput = {
+  result: RouteResult;
+  bytesOut: number;
+  /** Pre-encoded UTF-8 JSON body for `result` whose byte length equals `bytesOut`. */
+  encodedBody: Uint8Array;
+};
+
+const ENCODER = new TextEncoder();
+
+/**
+ * Encodes `result` to JSON once. When `maxBytes` is set and an `ok` result exceeds it, the
+ * encoded refusal (`response_too_large`) is returned instead, so callers never re-encode.
+ */
+export function encodeRouteOutput<Result extends RouteResult>(
+  result: Result,
+  maxBytes?: number
+): RouteExecutionOutput {
+  const encodedBody = ENCODER.encode(JSON.stringify(result));
+  if (result.status === 'ok' && maxBytes !== undefined && encodedBody.byteLength > maxBytes) {
+    const refusal: InternalReadProxyServiceError = { status: 'response_too_large' };
+    const refusalBody = ENCODER.encode(JSON.stringify(refusal));
+    return { result: refusal, bytesOut: refusalBody.byteLength, encodedBody: refusalBody };
+  }
+  return { result, bytesOut: encodedBody.byteLength, encodedBody };
+}
+
+/** Runs the admitted request; `hardDeadlineMs` is the absolute epoch deadline it must finish by. */
+export type RouteExecutor = (options: { hardDeadlineMs: number }) => Promise<RouteExecutionOutput>;
+
+export type RouteConnectionRefusal =
+  | Exclude<InternalReadProxyServiceError, { status: 'forbidden' }>
+  | (Extract<InternalReadProxyServiceError, { status: 'forbidden' }> & { target?: string });
+
+export type AuthenticatedToken = Extract<AuthenticateTokenOutcome, { status: 'ok' }>;
+
+/** Who admitted the request: an admin `kilo_irp_` token, or an STS workload JWT (Sentry only). */
+export type QueryPrincipal =
+  | { kind: 'admin-token'; token: AuthenticatedToken }
+  | { kind: 'workload'; workload: string };
+
+/** Backends a test replaces; production uses the real implementations. */
+export type RouteDeps = {
+  executeQuery?: typeof executeReadOnlyQuery;
+  executeExplain?: typeof executeReadOnlyExplain;
+  /** The upstream HTTP client of upstream-backed routes. */
+  fetch?: typeof fetch;
+};
+
+/** Keeps background work (a secret bundle revalidation) alive past the response. */
+export type WaitUntil = (promise: Promise<unknown>) => void;
+
+export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> = {
+  service: S;
+  operation: InternalReadProxyOperation<S>;
+  bodySchema: z.ZodType<Body>;
+  invalidBodyMessage: string;
+  buildAuditMetadata(body: Body): Promise<RouteAuditMetadata>;
+  /**
+   * Resolves the backend closure (binding or isolate-cached STS secret) before atomic ledger
+   * admission so `admitExecution` can commit `query.admitted` in one transaction. The returned
+   * executor runs ONLY after atomic admission succeeds, and no secret ever reaches the caller.
+   */
+  connect(
+    env: Env,
+    deps: RouteDeps,
+    body: Body,
+    waitUntil: WaitUntil,
+    principal: QueryPrincipal
+  ): Promise<RouteExecutor | RouteConnectionRefusal>;
+};
+
+/** A validated request bound to its route. */
+export type RouteRequest = {
+  buildAuditMetadata(): Promise<RouteAuditMetadata>;
+  connect(
+    env: Env,
+    deps: RouteDeps,
+    waitUntil: WaitUntil,
+    principal: QueryPrincipal
+  ): Promise<RouteExecutor | RouteConnectionRefusal>;
+};
+
+export type ProxyRoute = {
+  service: InternalReadProxyKnownService;
+  operation: string;
+  invalidBodyMessage: string;
+  /** `null` when the body fails the route's schema. */
+  parse(value: unknown): RouteRequest | null;
+};
+
+function defineRoute<S extends InternalReadProxyKnownService, Body>(
+  route: ProxyRouteDefinition<S, Body>
+): ProxyRoute {
+  return {
+    service: route.service,
+    operation: route.operation,
+    invalidBodyMessage: route.invalidBodyMessage,
+    parse(value) {
+      const parsed = route.bodySchema.safeParse(value);
+      if (!parsed.success) return null;
+      const body = parsed.data;
+      return {
+        buildAuditMetadata: () => route.buildAuditMetadata(body),
+        connect: (env, deps, waitUntil, principal) =>
+          route.connect(env, deps, body, waitUntil, principal),
+      };
+    },
+  };
+}
+
+/** The DB query and explain routes share one connect shape and a single SQL lexing pass. */
+function dbRoute<Body extends { sql: string }>(
+  operation: InternalReadProxyOperation<'db'>,
+  bodySchema: z.ZodType<Body>,
+  invalidBodyMessage: string,
+  runWithOptions: (
+    deps: RouteDeps,
+    connectionString: string,
+    body: Body,
+    options: ExecuteQueryOptions
+  ) => Promise<RouteExecutionOutput>
+): ProxyRoute {
+  return {
+    service: 'db',
+    operation,
+    invalidBodyMessage,
+    parse(value) {
+      const parsed = bodySchema.safeParse(value);
+      if (!parsed.success) return null;
+      const body = parsed.data;
+      let analyzed: AnalyzedSql | undefined;
+      const getAnalyzed = (): AnalyzedSql => (analyzed ??= analyzeSingleStatementSql(body.sql));
+      return {
+        async buildAuditMetadata() {
+          return {
+            sqlSha256: await sha256Hex(body.sql),
+            sqlLength: ENCODER.encode(body.sql).byteLength,
+            sqlPreview: getAnalyzed().preview,
+          };
+        },
+        async connect(env, deps) {
+          const connectionString = env.DB_REPLICA?.connectionString;
+          if (!connectionString) return DB_REPLICA_UNAVAILABLE;
+          return async ({ hardDeadlineMs }) =>
+            await runWithOptions(deps, connectionString, body, {
+              hardDeadlineMs,
+              preNormalized: getAnalyzed().normalized,
+            });
+        },
+      };
+    },
+  };
+}
+
+const DB_REPLICA_UNAVAILABLE: InternalReadProxyServiceError = {
+  status: 'unavailable',
+  retryAfterSeconds: 30,
+};
+
+const ROUTES: ReadonlyMap<string, ProxyRoute> = new Map<string, ProxyRoute>([
+  [INTERNAL_READ_PROXY_PATHS.analyticsEngineSql, defineRoute(analyticsEngineRoute)],
+  [
+    INTERNAL_READ_PROXY_PATHS.dbQuery,
+    dbRoute(
+      'query',
+      InternalReadProxyDbQueryRequestSchema,
+      'invalid DB query body',
+      async (deps, connectionString, body, options) => {
+        if (deps.executeQuery !== undefined) {
+          return encodeRouteOutput(
+            await deps.executeQuery(connectionString, body, options),
+            INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES
+          );
+        }
+        const { result, preEncodedBody } = await executeReadOnlyQueryEncoded(
+          connectionString,
+          body,
+          options
+        );
+        return preEncodedBody !== undefined
+          ? { result, bytesOut: preEncodedBody.byteLength, encodedBody: preEncodedBody }
+          : encodeRouteOutput(result, INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES);
+      }
+    ),
+  ],
+  [
+    INTERNAL_READ_PROXY_PATHS.dbExplain,
+    dbRoute(
+      'explain',
+      InternalReadProxyDbExplainRequestSchema,
+      'invalid DB explain body',
+      async (deps, connectionString, body, options) =>
+        encodeRouteOutput(
+          await (deps.executeExplain ?? executeReadOnlyExplain)(connectionString, body, options),
+          INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES
+        )
+    ),
+  ],
+  [INTERNAL_READ_PROXY_PATHS.axiomApl, defineRoute(axiomAplRoute)],
+  ...sentryRoutes(defineRoute),
+  ...r2Routes(defineRoute),
+]);
+
+/** The data-plane route registered at exactly `pathname`. */
+export function findRoute(pathname: string): ProxyRoute | undefined {
+  return ROUTES.get(pathname);
+}

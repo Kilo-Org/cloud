@@ -126,9 +126,14 @@ describe('frozen legacy GitHub request policy', () => {
     ['POST', 'https://github.com/acme/repo.git/info/lfs/locks/verify'],
     ['POST', 'https://github.com/acme/repo.git/info/lfs/locks/42/unlock'],
   ])('preserves the recorded credential for %s %s', (method, url) => {
+    const parsed = new URL(url);
     expect(validateLegacyGitHubRequest(method, url, repository)).toEqual({
       failure: null,
       credential: 'pinned',
+      ...(parsed.hostname === 'api.github.com' && parsed.pathname === '/graphql'
+        ? { isGraphql: true, requiresScopedExchange: true }
+        : {}),
+      ...(parsed.hostname === 'npm.pkg.github.com' ? { requiresScopedExchange: true } : {}),
     });
   });
   it('requires a user credential and authoritative repository ID for an attachment', () => {
@@ -137,6 +142,7 @@ describe('frozen legacy GitHub request policy', () => {
       failure: null,
       credential: 'user',
       repositoryId: 1145038391,
+      requiresScopedExchange: true,
     });
     expect(
       validateLegacyGitHubRequest('POST', url, { ...repository, permissionScope: 'repository' })
@@ -165,6 +171,108 @@ describe('frozen legacy GitHub request policy', () => {
   ])('rejects malformed transport %s', (url, failure) => {
     expect(validateLegacyGitHubRequest('GET', url, repository)).toEqual({ failure });
   });
+  it.each([
+    ['POST', 'https://api.github.com/repos/acme/repo/pulls'],
+    ['POST', 'https://api.github.com/repos/acme/repo/pulls/42/reviews'],
+    ['POST', 'https://api.github.com/repos/acme/repo/pulls/42/comments'],
+    ['POST', 'https://api.github.com/repos/acme/repo/pulls/42/comments/7/replies'],
+    ['POST', 'https://api.github.com/repos/acme/repo/pulls/42/requested_reviewers'],
+    ['PATCH', 'https://api.github.com/repos/acme/repo/pulls/42'],
+    ['PATCH', 'https://api.github.com/repos/acme/repo/pulls/comments/9'],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/pulls/comments/9'],
+    ['POST', 'https://api.github.com/repos/acme/repo/pulls/42/reviews/7/events'],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/pulls/42/reviews/7'],
+    ['POST', 'https://api.github.com/repos/acme/repo/pulls/comments/9/reactions'],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/pulls/comments/9/reactions/5'],
+    ['PUT', 'https://api.github.com/repos/acme/repo/pulls/42/merge'],
+    ['POST', 'https://api.github.com/repos/acme/repo/issues'],
+    ['PATCH', 'https://api.github.com/repos/acme/repo/issues/7'],
+    ['POST', 'https://api.github.com/repos/acme/repo/issues/7/comments'],
+    ['PATCH', 'https://api.github.com/repos/acme/repo/issues/comments/9'],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/issues/comments/9'],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/issues/7/assignees'],
+    ['POST', 'https://api.github.com/repos/acme/repo/issues/7/assignees'],
+    ['POST', 'https://api.github.com/repos/acme/repo/issues/7/reactions'],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/issues/7/reactions/5'],
+    ['POST', 'https://api.github.com/repos/acme/repo/issues/comments/9/reactions'],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/issues/comments/9/reactions/5'],
+    ['POST', 'https://api.github.com/repos/acme/repo/issues/7/labels'],
+    ['PUT', 'https://api.github.com/repos/acme/repo/issues/7/labels'],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/issues/7/labels/bug'],
+    ['PATCH', 'https://api.github.com/repos/acme/repo/labels/kind%2Fbug'],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/labels/kind%2Fbug'],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/issues/7/labels/kind%2Fbug'],
+    ['POST', 'https://api.github.com/repos/acme/repo/labels'],
+    ['PATCH', 'https://api.github.com/repos/acme/repo/labels/bug'],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/labels/bug'],
+    ['POST', 'https://api.github.com/repos/acme/repo/git/refs'],
+    ['POST', 'https://api.github.com/repos/acme/repo/git/blobs'],
+    ['POST', 'https://api.github.com/repos/acme/repo/git/trees'],
+    ['POST', 'https://api.github.com/repos/acme/repo/git/commits'],
+    ['PATCH', 'https://api.github.com/repos/acme/repo/git/refs/heads/main'],
+    ['POST', 'https://api.github.com/repos/acme/repo/merges'],
+    ['PUT', 'https://api.github.com/repos/acme/repo/contents/docs/a.md'],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/contents/docs/a.md'],
+    ['POST', 'https://api.github.com/repos/acme/repo/releases'],
+    ['PATCH', 'https://api.github.com/repos/acme/repo/releases/1'],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/releases/assets/9'],
+    ['POST', 'https://uploads.github.com/repos/acme/repo/releases/1/assets?name=asset.zip'],
+    ['DELETE', 'https://uploads.github.com/repos/acme/repo/releases/assets/9'],
+  ])('allows the repository write %s %s', (method, url) => {
+    expect(validateLegacyGitHubRequest(method, url, repository)).toEqual({
+      failure: null,
+      credential: 'pinned',
+    });
+  });
+
+  it.each([
+    ['POST', 'https://api.github.com/repos/acme/repo/hooks'],
+    ['PATCH', 'https://api.github.com/repos/acme/repo'],
+    ['PATCH', 'https://api.github.com/repos/acme/repo/hooks/1'],
+    ['PUT', 'https://api.github.com/repos/acme/repo/actions/permissions'],
+    ['PUT', 'https://api.github.com/repos/acme/repo/actions/secrets/DEPLOY_TOKEN'],
+    ['POST', 'https://api.github.com/repos/acme/repo/actions/workflows/ci.yml/dispatches'],
+    ['POST', 'https://api.github.com/repos/acme/repo/actions/runs/9/rerun'],
+    ['PUT', 'https://api.github.com/repos/acme/repo/environments/production'],
+    ['PUT', 'https://api.github.com/repos/acme/repo/branches/main/protection'],
+    ['PUT', 'https://api.github.com/repos/acme/repo/collaborators/other'],
+    ['POST', 'https://api.github.com/repos/acme/repo/keys'],
+    ['POST', 'https://api.github.com/repos/acme/repo/transfer'],
+    ['POST', 'https://api.github.com/repos/acme/repo/pages'],
+    ['PUT', 'https://api.github.com/repos/acme/repo/vulnerability-alerts'],
+    ['PUT', 'https://api.github.com/repos/acme/repo/properties/values'],
+    ['DELETE', 'https://api.github.com/repos/acme/repo'],
+    ['PUT', 'https://uploads.github.com/repos/acme/repo/releases/1/assets'],
+    ['POST', 'https://uploads.github.com/repos/acme/repo/hooks'],
+    ['DELETE', 'https://uploads.github.com/repos/acme/repo'],
+  ])('rejects repository administration %s %s', (method, url) => {
+    expect(validateLegacyGitHubRequest(method, url, repository)).toEqual({
+      failure: 'invalid_upstream_request',
+    });
+  });
+
+  it.each([
+    [
+      'PATCH',
+      'https://api.github.com/repos/acme/repo/labels/..%2F..%2Fhooks',
+      'invalid_upstream_url',
+    ],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/labels/%2e%2e', 'invalid_upstream_request'],
+    [
+      'DELETE',
+      'https://api.github.com/repos/acme/repo/issues/7/labels/..%2f..%2f..%2fsettings',
+      'invalid_upstream_url',
+    ],
+    [
+      'PATCH',
+      'https://api.github.com/repos/acme/repo/labels/kind%2F..%2F..%2Fcollaborators',
+      'invalid_upstream_url',
+    ],
+    ['DELETE', 'https://api.github.com/repos/acme/repo/labels/%252e%252e', 'invalid_upstream_url'],
+  ])('rejects traversal in label names %s %s', (method, url, failure) => {
+    expect(validateLegacyGitHubRequest(method, url, repository)).toEqual({ failure });
+  });
+
   it('canonicalizes the method and decoded repository path', () => {
     const parsed = parseGitHubCapabilityRequest(
       'post',

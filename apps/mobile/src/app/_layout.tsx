@@ -217,12 +217,14 @@ function RootLayoutNav({
 }>) {
   const {
     token,
+    utsUserId,
     isLoading: authLoading,
     isSigningOut,
     signOut,
     restoreFailed,
     retryRestore,
   } = useAuth();
+  const hasSession = token != null || utsUserId != null;
   const { updateRequired } = useForceUpdate();
   const [fontsLoaded, fontsError] = useFonts({
     JetBrainsMono_500Medium,
@@ -267,15 +269,18 @@ function RootLayoutNav({
   const { hasLoaded: languageHasLoaded } = useLanguagePreference();
   const { t } = useTranslation();
   const {
-    userId,
-    email,
+    userId: readUserId,
+    email: readEmail,
     isLoading: userIdLoading,
     isError: userIdError,
     error: userIdQueryError,
     isUnreachable: userIdUnreachable,
     isFetching: userIdFetching,
     refetch: refetchUserId,
-  } = useCurrentUserId({ enabled: token != null });
+  } = useCurrentUserId({ enabled: hasSession });
+  const otherAccount = utsUserId != null && readUserId != null && readUserId !== utsUserId;
+  const userId = otherAccount ? undefined : readUserId;
+  const email = otherAccount ? undefined : readEmail;
   // A cold start that cannot reach the API has no confirmed account once the
   // read cache holding the last confirmation has expired. The identity hint
   // names the account the restored credentials belong to (see
@@ -293,7 +298,7 @@ function RootLayoutNav({
   const offlineUserId = userId === undefined && userIdUnreachable ? restoredUserId : null;
   const accountUserId = userId ?? offlineUserId ?? undefined;
   const identityLoading = userIdLoading && offlineUserId === null;
-  const identityError = userIdError && offlineUserId === null;
+  const identityError = otherAccount || (userIdError && offlineUserId === null);
   const blockedAccountExplanation = useSyncExternalStore(
     subscribeBlockedAccount,
     getBlockedAccountExplanation
@@ -309,7 +314,7 @@ function RootLayoutNav({
   useBlockedAccountFromAccountRead({
     error: userIdQueryError,
     userId,
-    enabled: token != null,
+    enabled: hasSession,
     fetching: userIdFetching,
     // Every query refused while the account was blocked holds a cached
     // failure, so the reveal would show stale error cards until each surface
@@ -362,7 +367,7 @@ function RootLayoutNav({
       authState = 'loading';
     } else if (userIdError) {
       authState = 'error';
-    } else if (token && userId) {
+    } else if (hasSession && userId) {
       authState = 'signed_in';
     }
     setSentryContext({
@@ -376,7 +381,7 @@ function RootLayoutNav({
     isSigningOut,
     needsConsent,
     optionalConsent,
-    token,
+    hasSession,
     userId,
     userIdError,
     userIdLoading,
@@ -445,13 +450,13 @@ function RootLayoutNav({
     if (themeHasLoaded) {
       markStartup('theme_ready');
     }
-    if (token != null && !identityLoading) {
+    if (hasSession && !identityLoading) {
       markStartup('user_ready');
     }
     if (consentChecked) {
       markStartup('consent_ready');
     }
-  }, [authLoading, fontsReady, themeHasLoaded, token, identityLoading, consentChecked]);
+  }, [authLoading, fontsReady, themeHasLoaded, hasSession, identityLoading, consentChecked]);
 
   useEffect(() => {
     if (themeHasLoaded) {
@@ -480,7 +485,7 @@ function RootLayoutNav({
   // bootstrap decision, so the two never restate the guards differently.
   const shellGate = useMemo<ShellReadyForShareInput>(
     () => ({
-      hasToken: token != null,
+      hasToken: hasSession,
       isLoading,
       updateRequired,
       inAuthGroup,
@@ -494,7 +499,7 @@ function RootLayoutNav({
       onConsentReviewRoute,
     }),
     [
-      token,
+      hasSession,
       isLoading,
       updateRequired,
       inAuthGroup,
@@ -515,7 +520,7 @@ function RootLayoutNav({
     let cancelled = false;
 
     async function checkConsent() {
-      if (!token || !accountUserId) {
+      if (!hasSession || !accountUserId) {
         setConsentChecked(false);
         setNeedsConsent(false);
         setOptionalConsentState(false);
@@ -558,10 +563,10 @@ function RootLayoutNav({
     return () => {
       cancelled = true;
     };
-  }, [token, accountUserId, consentCheckRetryKey]);
+  }, [hasSession, token, utsUserId, accountUserId, consentCheckRetryKey]);
 
   useEffect(() => {
-    if (!token || !accountUserId) {
+    if (!hasSession || !accountUserId) {
       return undefined;
     }
 
@@ -576,15 +581,14 @@ function RootLayoutNav({
     });
 
     return unsubscribe;
-  }, [token, accountUserId]);
+  }, [hasSession, token, utsUserId, accountUserId]);
 
   useTrackingPermissionPrompt(
-    optionalConsent &&
-      shouldStartAnalytics({ hasToken: token != null, consentChecked, needsConsent })
+    optionalConsent && shouldStartAnalytics({ hasToken: hasSession, consentChecked, needsConsent })
   );
   useAnalyticsConsentGate({
     authLoading,
-    hasToken: token != null,
+    hasToken: hasSession,
     userIdLoading,
     consentChecked,
     consentCheckFailed: consentCheckError != null,
@@ -595,7 +599,7 @@ function RootLayoutNav({
   });
   // Screen capture must wait for consent: analytics eligibility is decided
   // only after the account's consent decision has loaded without error.
-  const bootstrapSettled = token != null && consentChecked && !needsConsent && !consentCheckError;
+  const bootstrapSettled = hasSession && consentChecked && !needsConsent && !consentCheckError;
   useScreenTracking(bootstrapSettled);
 
   // Memoized because the repair effect below keys on it: a plain call would
@@ -914,13 +918,13 @@ function RootLayoutNav({
       return;
     }
     drainStartupTimings({
-      hasToken: token != null,
+      hasToken: hasSession,
       consentChecked,
       needsConsent,
       optionalConsent,
       postHogReady,
     });
-  }, [startupFinished, token, consentChecked, needsConsent, optionalConsent, postHogReady]);
+  }, [startupFinished, hasSession, consentChecked, needsConsent, optionalConsent, postHogReady]);
 
   // Always keep Slot mounted so Expo Router's navigation tree stays
   // initialised — returning null unmounts it and breaks router.replace.
@@ -947,11 +951,11 @@ function RootLayoutNav({
   // sign-in publishes credentials, so gating on it would hold the surface over
   // the login screen forever. Once the token clears, `hidden` owns the window
   // until the login route mounts, so the surface is continuous either way.
-  const signingOutWindow = startupFinished && isSigningOut && token != null;
+  const signingOutWindow = startupFinished && isSigningOut && hasSession;
   const showBootstrapLoading = shouldShowBootstrapLoading({
     startupFinished,
     hidden,
-    signingOut: isSigningOut && token != null,
+    signingOut: isSigningOut && hasSession,
   });
 
   // The wait surface owns the screen for a sign-out's whole teardown too, so
@@ -1208,7 +1212,7 @@ function RootLayoutNav({
             // A live token means the session that was refused is still there,
             // so the retry has an account to re-read. Without one the refresh
             // route's refusal already tore the session down.
-            canRetry={token != null}
+            canRetry={hasSession}
             retrying={userIdFetching}
             onRetry={refetchUserId}
             onContactSupport={() => {

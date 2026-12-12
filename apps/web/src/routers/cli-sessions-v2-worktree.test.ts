@@ -9,6 +9,7 @@ import {
   github_branch_pull_requests,
   organization_memberships,
   organizations,
+  operation_ledgers,
   type CliSessionV2,
   type NewCliSessionV2,
   type NewCloudAgentSessionRun,
@@ -17,13 +18,19 @@ import {
 import type { CloudAgentWorktreeId } from '@kilocode/session-ingest-contracts';
 import { TRPCClientError } from '@trpc/client';
 import type * as TrpcServerModule from '@trpc/server';
-import { and, eq, inArray, isNotNull, or } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, or, sql } from 'drizzle-orm';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import type { cliSessionsV2Router } from './cli-sessions-v2-router';
 import type {
   DeleteWorktreeInput,
   DeleteWorktreeOutput,
 } from '@/lib/cloud-agent-next/cloud-agent-client';
+
+import type {
+  deleteScopedHostedWorkspaceSession,
+  deleteScopedSession,
+} from '@/lib/cloud-agent-next/scoped-personal-delete';
+import type { triggerBatchReviewDecisionFetchIfNeeded } from '@/lib/integrations/platforms/github/batch-review-decisions';
 
 const UUID = '12345678-1234-4234-9234-123456789abc';
 const ORGANIZATION_ID = '9a283301-b75d-4375-a1ba-e319a02e18b7';
@@ -39,29 +46,46 @@ const GIT_URL = 'https://github.com/worktree-tests/repository';
 const BRANCH = 'feature/worktree';
 const PR_URL = `${GIT_URL}/pull/42`;
 
-const mockRuntimeDelete = jest.fn<(sessionId: string) => Promise<{ success: boolean }>>();
+const mockRuntimeDelete =
+  jest.fn<(sessionId: string, kiloSessionId?: string) => Promise<{ success: boolean }>>();
 const mockHostedRuntimeDelete = jest.fn<
-  (input: { workspaceId: string; sessionId: string; operationKey: string }) => Promise<{
+  (input: {
+    workspaceId: string;
+    sessionId: string;
+    kiloSessionId?: string;
+    operationKey: string;
+  }) => Promise<{
     success: true;
     workspaceId: string;
     sessionId: string;
     cleanup: 'complete' | 'pending';
   }>
 >();
+const mockScopedHostedDelete = jest.fn<typeof deleteScopedHostedWorkspaceSession>();
+const mockScopedSessionDelete = jest.fn<typeof deleteScopedSession>();
 const mockWorktreeDelete = jest.fn<(input: DeleteWorktreeInput) => Promise<DeleteWorktreeOutput>>();
+const mockDeleteScopedSoleWorktree =
+  jest.fn<(ctx: TRPCContext, input: DeleteWorktreeInput) => Promise<DeleteWorktreeOutput>>();
 const mockGetRuntimeSession = jest.fn<(sessionId: string) => Promise<Record<string, unknown>>>();
-const mockDeleteSessionIngest = jest.fn<(sessionId: string, userId: string) => Promise<void>>();
+const mockDeleteSessionIngest =
+  jest.fn<
+    (
+      sessionId: string,
+      userId: string,
+      options?: { personalCloudSessionId: string }
+    ) => Promise<void>
+  >();
 const mockFetchSessionSnapshot = jest.fn<() => Promise<null>>();
 const mockCaptureException = jest.fn();
 const afterCallbacks: Array<() => void | Promise<void>> = [];
-const mockBatchReviewDecisionFetch =
-  jest.fn<(pending: boolean, owner: { userId: string; organizationId: string | null }) => void>();
+const mockBatchReviewDecisionFetch = jest.fn<typeof triggerBatchReviewDecisionFetchIfNeeded>();
 const mockGenerateCloudAgentToken = jest.fn((_user: User) => 'cloud-agent-token');
 const mockCreateCloudAgentNextClient = jest.fn((_token: string) => ({
   deleteSession: mockRuntimeDelete,
   deleteHostedWorkspaceSession: mockHostedRuntimeDelete,
   deleteWorktree: mockWorktreeDelete,
   getSession: mockGetRuntimeSession,
+  getSessionIfPresent: mockGetRuntimeSession,
 }));
 
 jest.mock('@kilocode/web-shared/lib/trpc/init', () => {
@@ -83,8 +107,18 @@ jest.mock('@/lib/cloud-agent-next/cloud-agent-client', () => ({
   createCloudAgentNextClient: mockCreateCloudAgentNextClient,
 }));
 
-jest.mock('@kilocode/web-shared/lib/tokens', () => ({
-  generateApiToken: jest.fn(() => 'cloud-agent-token'),
+jest.mock('@/lib/cloud-agent-next/scoped-sole-worktree-delete', () => ({
+  deleteScopedSoleWorktree: mockDeleteScopedSoleWorktree,
+}));
+
+jest.mock('@/lib/cloud-agent-next/scoped-personal-delete', () => ({
+  hostedWorkspaceSessionDeleteOperationKey: jest.fn(() => UUID),
+  deleteScopedHostedWorkspaceSession: mockScopedHostedDelete,
+  deleteScopedSession: mockScopedSessionDelete,
+}));
+
+jest.mock('@/lib/auth/kilo-token-signing', () => ({
+  generateApiToken: jest.fn(async () => 'cloud-agent-token'),
 }));
 
 jest.mock('@/lib/auth/resource-delegation', () => ({
@@ -122,13 +156,69 @@ jest.mock('@/lib/integrations/platforms/github/batch-review-decisions', () => ({
 
 jest.mock('@/lib/cloud-agent/session-events', () => ({
   notifyCliSessionRenamed: jest.fn(),
+  queueWorkspaceUpdates: jest.fn(),
 }));
+
+// A manifest-only workspace takes its titles and status from Session Sync; this suite fixes the
+// answer so the database shape stays the subject. A test may override it to model a chat the
+// summary index has not adopted.
+jest.mock('@/lib/cloud-agent/session-sync-summaries', () => {
+  const actual = jest.requireActual('@/lib/cloud-agent/session-sync-summaries') as Record<
+    string,
+    unknown
+  >;
+  return {
+    ...actual,
+    getHostedSessionSummaries: jest.fn(async (_scope: unknown, ids: readonly string[]) => ({
+      ok: true,
+      value: ids.map(id => ({
+        sessionID: id,
+        tenant: { type: 'user', id: 'user-1' },
+        title: `title ${id}`,
+        status: 'idle',
+        statusUpdatedAt: null,
+        createdAt: 1,
+        updatedAt: 2,
+        lastActivityAt: 2,
+        cloudAgentSessionId: null,
+        createdOnPlatform: 'cloud-agent-web',
+      })),
+    })),
+  };
+});
 
 jest.mock('next/server', () => ({
   after: (callback: () => void | Promise<void>) => {
     afterCallbacks.push(callback);
   },
 }));
+
+/** A Session Sync summary for one chat, for a test whose workspace becomes manifest-backed. */
+function hostedSummary(sessionID: string, title: string) {
+  return {
+    sessionID,
+    tenant: { type: 'user', id: 'user-1' },
+    title,
+    status: 'idle',
+    statusUpdatedAt: null,
+    createdAt: 1,
+    updatedAt: 2,
+    lastActivityAt: 2,
+    cloudAgentSessionId: null,
+    createdOnPlatform: 'cloud-agent-web',
+  };
+}
+
+/** The next exact-id summary read answers these titles instead of the suite default. */
+function mockHostedSummariesOnce(summaries: readonly unknown[]): void {
+  jest
+    .requireMock<{
+      getHostedSessionSummaries: jest.Mock<
+        (scope: unknown, ids: readonly string[]) => Promise<{ ok: true; value: unknown[] }>
+      >;
+    }>('@/lib/cloud-agent/session-sync-summaries')
+    .getHostedSessionSummaries.mockResolvedValueOnce({ ok: true, value: [...summaries] });
+}
 
 type WorktreeCaller = ReturnType<typeof cliSessionsV2Router.createCaller>;
 let createCaller: (ctx: TRPCContext) => WorktreeCaller;
@@ -147,6 +237,7 @@ const ownershipRow = {
   profile_id: null,
   cloud_agent_session_scope_id: null,
   cloud_agent_worktree_id: WORKTREE_ID,
+  ingest_scope_revision: null,
   created_on_platform: 'cloud-agent-web',
   git_url: null,
   git_branch: null,
@@ -164,6 +255,10 @@ const ownershipRow = {
   live_summary: null,
   briefing_excerpt: null,
   briefing_excerpt_scope_changed_at: null,
+  live_roster_fence: null,
+  live_roster_claim_incarnation: null,
+  live_roster_claim_fence: null,
+  live_roster_lease_expires_at: null,
   created_at: INITIAL_TIME,
   updated_at: INITIAL_TIME,
 } satisfies CliSessionV2;
@@ -244,6 +339,7 @@ beforeEach(async () => {
       )
     );
   await db.delete(cli_sessions_v2).where(inArray(cli_sessions_v2.kilo_user_id, userIds));
+  await db.delete(operation_ledgers).where(inArray(operation_ledgers.kilo_user_id, userIds));
   await db
     .delete(cloud_agent_worktrees)
     .where(inArray(cloud_agent_worktrees.kilo_user_id, userIds));
@@ -258,6 +354,10 @@ beforeEach(async () => {
         ])
       )
     );
+  await db
+    .update(organizations)
+    .set({ deleted_at: null })
+    .where(eq(organizations.id, ORGANIZATION_ID));
   await db
     .delete(organization_memberships)
     .where(inArray(organization_memberships.kilo_user_id, userIds));
@@ -430,6 +530,7 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
     expect(mockHostedRuntimeDelete).toHaveBeenCalledWith({
       workspaceId: WORKTREE_ID,
       sessionId: WORKSPACE_ID,
+      kiloSessionId: SESSION_ID,
       operationKey: expect.any(String),
     });
     expect(mockRuntimeDelete).not.toHaveBeenCalled();
@@ -448,6 +549,7 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
     expect(mockHostedRuntimeDelete).toHaveBeenCalledWith({
       workspaceId: WORKTREE_ID,
       sessionId: WORKSPACE_ID,
+      kiloSessionId: SESSION_ID,
       operationKey: UUID,
     });
   });
@@ -470,6 +572,60 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
     expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
   });
 
+  it('answers a rowless retry from the committed hosted delete ledger', async () => {
+    const { sql } = await import('drizzle-orm');
+    await db
+      .delete(cli_sessions_v2)
+      .where(
+        and(eq(cli_sessions_v2.session_id, SESSION_ID), eq(cli_sessions_v2.kilo_user_id, user.id))
+      );
+    await db.insert(operation_ledgers).values({
+      kilo_user_id: user.id,
+      domain: 'session',
+      intent: 'delete_hosted_session',
+      operation_key: `delete_hosted:${SESSION_ID}`,
+      taxonomy: 'safe-retry',
+      status: 'admitted',
+      canonical_result: { kiloSessionId: SESSION_ID, eraseCommitted: true, hostedBindings: [] },
+      lease_expires_at: sql`now() + interval '2 minutes'`,
+      expires_at: sql`now() + interval '30 days'`,
+    });
+
+    await expect(createCaller({ user }).delete({ session_id: SESSION_ID })).resolves.toEqual({
+      success: true,
+      session_id: SESSION_ID,
+      cleanup: 'pending',
+    });
+
+    expect(mockRuntimeDelete).not.toHaveBeenCalled();
+    expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+  });
+
+  it('refuses a personal-only bearer an organization deletion from the ledger', async () => {
+    const { sql } = await import('drizzle-orm');
+    await db
+      .delete(cli_sessions_v2)
+      .where(
+        and(eq(cli_sessions_v2.session_id, SESSION_ID), eq(cli_sessions_v2.kilo_user_id, user.id))
+      );
+    await db.insert(operation_ledgers).values({
+      kilo_user_id: user.id,
+      domain: 'session',
+      intent: 'delete_hosted_session',
+      operation_key: `delete_hosted:${SESSION_ID}`,
+      organization_id: ORGANIZATION_ID,
+      taxonomy: 'safe-retry',
+      status: 'completed',
+      canonical_result: { kiloSessionId: SESSION_ID, eraseCommitted: true, hostedBindings: [] },
+      lease_expires_at: sql`now() + interval '2 minutes'`,
+      expires_at: sql`now() + interval '30 days'`,
+    });
+
+    await expect(
+      createCaller({ user, userBearerFamily: 'uts' }).delete({ session_id: SESSION_ID })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+  });
+
   it('surfaces a final-root conflict before deleting the ownership row', async () => {
     mockHostedRuntimeDelete.mockRejectedValueOnce(
       new TRPCClientError('workspace_requires_root_session', {
@@ -486,6 +642,29 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
     await expect(createCaller({ user }).delete({ session_id: SESSION_ID })).rejects.toMatchObject({
       code: 'CONFLICT',
       message: 'workspace_requires_root_session',
+    });
+
+    expect(await readSessions()).toHaveLength(1);
+    expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('forwards a retryable ingest delete without a diagnostic capture', async () => {
+    mockHostedRuntimeDelete.mockRejectedValueOnce(
+      new TRPCClientError('session_delete_retry', {
+        result: {
+          error: {
+            code: -32603,
+            message: 'session_delete_retry',
+            data: { code: 'CONFLICT' },
+          },
+        },
+      })
+    );
+
+    await expect(createCaller({ user }).delete({ session_id: SESSION_ID })).rejects.toMatchObject({
+      code: 'CONFLICT',
+      message: 'session_delete_retry',
     });
 
     expect(await readSessions()).toHaveLength(1);
@@ -539,6 +718,108 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
     expect(mockRuntimeDelete).not.toHaveBeenCalled();
   });
 
+  it('does not fall back after refusing the scoped hosted deletion', async () => {
+    mockScopedHostedDelete.mockRejectedValueOnce(new Error('scoped delete refused'));
+    const caller = createCaller({ user, scopedUtsBrowserSession: true });
+    const browserKey = '12345678-1234-4234-9234-123456789abd';
+    await expect(
+      caller.delete({ session_id: SESSION_ID, operationKey: browserKey })
+    ).rejects.toThrow('scoped delete refused');
+    expect(mockScopedHostedDelete).toHaveBeenCalledWith(expect.anything(), {
+      workspaceId: WORKTREE_ID,
+      sessionId: WORKSPACE_ID,
+      kiloSessionId: SESSION_ID,
+      operationKey: UUID,
+    });
+    expect(mockHostedRuntimeDelete).not.toHaveBeenCalled();
+    expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Ingest row retryable until scoped runtime teardown is acknowledged', async () => {
+    await db
+      .update(cli_sessions_v2)
+      .set({ cloud_agent_worktree_id: null })
+      .where(eq(cli_sessions_v2.session_id, SESSION_ID));
+    const caller = createCaller({ user, scopedUtsBrowserSession: true });
+    mockScopedSessionDelete.mockRejectedValueOnce(new Error('acknowledgment lost'));
+    await expect(caller.delete({ session_id: SESSION_ID })).rejects.toThrow('acknowledgment lost');
+    expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+    mockScopedSessionDelete.mockResolvedValueOnce({ success: true });
+    await expect(caller.delete({ session_id: SESSION_ID })).resolves.toMatchObject({
+      cleanup: 'complete',
+    });
+    expect(mockScopedSessionDelete).toHaveBeenNthCalledWith(2, expect.anything(), {
+      sessionId: WORKSPACE_ID,
+      kiloSessionId: SESSION_ID,
+    });
+    expect(mockRuntimeDelete).not.toHaveBeenCalled();
+    expect(mockDeleteSessionIngest).toHaveBeenCalledWith(SESSION_ID, USER_ID, {
+      personalCloudSessionId: WORKSPACE_ID,
+    });
+  });
+
+  it('reports hosted cleanup as pending across browser keys until the durable acknowledgment', async () => {
+    try {
+      await db
+        .delete(cli_sessions_v2)
+        .where(
+          and(eq(cli_sessions_v2.session_id, SESSION_ID), eq(cli_sessions_v2.kilo_user_id, USER_ID))
+        );
+      const deadline = new Date(Date.now() + 60_000).toISOString();
+      await db.insert(operation_ledgers).values({
+        operation_key: UUID,
+        kilo_user_id: USER_ID,
+        domain: 'session',
+        intent: 'delete_workspace_session',
+        resource_key: WORKTREE_ID,
+        taxonomy: 'safe-retry',
+        status: 'reconcile_pending',
+        expires_at: deadline,
+        lease_expires_at: deadline,
+        canonical_result: {
+          cloudAgentSessionId: WORKSPACE_ID,
+          kiloSessionId: SESSION_ID,
+          generation: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+        },
+      });
+      const caller = createCaller({ user, scopedUtsBrowserSession: true });
+      const browserKey = '12345678-1234-4234-9234-123456789abd';
+      await expect(
+        caller.delete({ session_id: SESSION_ID, operationKey: browserKey })
+      ).resolves.toEqual({
+        success: true,
+        session_id: SESSION_ID,
+        cleanup: 'pending',
+      });
+      await db
+        .update(operation_ledgers)
+        .set({ status: 'completed' })
+        .where(
+          and(
+            eq(operation_ledgers.operation_key, UUID),
+            eq(operation_ledgers.kilo_user_id, USER_ID)
+          )
+        );
+      await expect(caller.delete({ session_id: SESSION_ID })).resolves.toEqual({
+        success: true,
+        session_id: SESSION_ID,
+        cleanup: 'complete',
+      });
+      expect(mockScopedHostedDelete).not.toHaveBeenCalled();
+      expect(mockHostedRuntimeDelete).not.toHaveBeenCalled();
+      expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+    } finally {
+      await db
+        .delete(operation_ledgers)
+        .where(
+          and(
+            eq(operation_ledgers.operation_key, UUID),
+            eq(operation_ledgers.kilo_user_id, USER_ID)
+          )
+        );
+    }
+  });
+
   describe('legacy runtime deletion', () => {
     async function readLegacySession() {
       const [session] = await db
@@ -566,21 +847,22 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
         'a generic Worker failure',
         () => mockRuntimeDelete.mockRejectedValueOnce(new Error('Worker unavailable')),
       ],
-    ])('continues ingest cleanup with pending cleanup after %s', async (_label, arrangeFailure) => {
+    ])('retains ownership and skips ingest cleanup after %s', async (_label, arrangeFailure) => {
       await makeLegacySession();
       arrangeFailure();
 
-      await expect(createCaller({ user }).delete({ session_id: SESSION_ID })).resolves.toEqual({
-        success: true,
-        session_id: SESSION_ID,
-        cleanup: 'pending',
-      });
+      await expect(createCaller({ user }).delete({ session_id: SESSION_ID })).rejects.toMatchObject(
+        {
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Cloud Agent could not confirm session deletion',
+        }
+      );
 
       expect(mockHostedRuntimeDelete).not.toHaveBeenCalled();
-      expect(mockRuntimeDelete).toHaveBeenCalledWith(WORKSPACE_ID);
-      expect(mockDeleteSessionIngest).toHaveBeenCalledWith(SESSION_ID, user.id);
+      expect(mockRuntimeDelete).toHaveBeenCalledWith(WORKSPACE_ID, SESSION_ID);
+      expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
       expect(mockCaptureException).toHaveBeenCalled();
-      expect(await readLegacySession()).toBeUndefined();
+      expect(await readLegacySession()).toBeDefined();
     });
 
     it('reports complete cleanup when legacy runtime deletion succeeds', async () => {
@@ -592,7 +874,7 @@ describe('cliSessionsV2 worktree projections and session deletion', () => {
         cleanup: 'complete',
       });
 
-      expect(mockRuntimeDelete).toHaveBeenCalledWith(WORKSPACE_ID);
+      expect(mockRuntimeDelete).toHaveBeenCalledWith(WORKSPACE_ID, SESSION_ID);
       expect(mockDeleteSessionIngest).toHaveBeenCalledWith(SESSION_ID, user.id);
       expect(mockCaptureException).not.toHaveBeenCalled();
     });
@@ -723,6 +1005,207 @@ describe('cliSessionsV2 latest run outcomes', () => {
       expect(mockGetRuntimeSession).not.toHaveBeenCalled();
     }
   );
+
+  it('returns a workspace whose chats exist only in the manifest', async () => {
+    const manifestWorktreeId = 'worktree_cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const manifestSessionId = 'ses_cccccccccccccccccccccccccc';
+    const manifestCloudId = 'workspace_cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: manifestWorktreeId,
+      kilo_user_id: user.id,
+      name: 'Manifest only workspace',
+      git_url: 'https://github.com/o/r',
+      git_branch: 'feature/manifest',
+      session_manifest: [
+        {
+          sessionId: manifestSessionId,
+          cloudAgentSessionId: manifestCloudId,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+
+    const details = await createCaller({ user }).worktreeDetails({
+      worktreeIds: [manifestWorktreeId],
+      organizationId: null,
+    });
+
+    expect(details.worktrees[manifestWorktreeId]).toMatchObject({
+      name: 'Manifest only workspace',
+      branch: 'feature/manifest',
+      sessions: [
+        expect.objectContaining({
+          sessionId: manifestSessionId,
+          sessionStatus: 'idle',
+        }),
+      ],
+    });
+  });
+
+  it('keeps a PG-only backfilled chat with its legacy status and workspace title', async () => {
+    const backfilledWorktreeId = newWorktreeId();
+    const backfilledSessionId = 'ses_dddddddddddddddddddddddddd';
+    const backfilledCloudId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: backfilledWorktreeId,
+      kilo_user_id: user.id,
+      name: 'Backfilled workspace',
+      git_url: 'https://github.com/o/r',
+      git_branch: 'feature/backfill',
+      session_manifest: [
+        {
+          sessionId: backfilledSessionId,
+          cloudAgentSessionId: backfilledCloudId,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    });
+    // The manifest names the chat but Session Sync never adopted it, so only its scoped legacy
+    // row carries the title and status the sidebar already shows.
+    await insertSession({
+      session_id: backfilledSessionId,
+      cloud_agent_session_id: backfilledCloudId,
+      cloud_agent_worktree_id: backfilledWorktreeId,
+      status: 'idle',
+      title: 'Delta legacy title',
+    });
+    // This suite registers its module mocks before it imports the router, so the mock module is
+    // read through the registry rather than a static import that would load the real one.
+    jest
+      .requireMock<{
+        getHostedSessionSummaries: jest.Mock<
+          (scope: unknown, ids: readonly string[]) => Promise<{ ok: true; value: unknown[] }>
+        >;
+      }>('@/lib/cloud-agent/session-sync-summaries')
+      .getHostedSessionSummaries.mockResolvedValueOnce({ ok: true, value: [] });
+
+    const details = await createCaller({ user }).worktreeDetails({
+      worktreeIds: [backfilledWorktreeId],
+      organizationId: null,
+    });
+
+    const worktree = details.worktrees[backfilledWorktreeId];
+    expect(worktree.sessions).toEqual([
+      expect.objectContaining({ sessionId: backfilledSessionId, sessionStatus: 'idle' }),
+    ]);
+    expect(worktree.defaultTitle).toBe('Delta legacy title');
+  });
+
+  it('titles a workspace from its earliest chat, not from a later summarized one', async () => {
+    const titledWorktreeId = newWorktreeId();
+    const firstSessionId = 'ses_dddddddddddddddddddddddddd';
+    const laterSessionId = 'ses_eeeeeeeeeeeeeeeeeeeeeeeeee';
+    const firstCloudId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddd01';
+    const laterCloudId = 'workspace_dddddddd-dddd-4ddd-8ddd-dddddddddd02';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: titledWorktreeId,
+      kilo_user_id: user.id,
+      git_url: 'https://github.com/o/r',
+      git_branch: 'feature/title',
+      session_manifest: [
+        {
+          sessionId: firstSessionId,
+          cloudAgentSessionId: firstCloudId,
+          createdAt: '2026-01-01T00:00:00.000Z',
+        },
+        {
+          sessionId: laterSessionId,
+          cloudAgentSessionId: laterCloudId,
+          createdAt: '2026-01-02T00:00:00.000Z',
+        },
+      ],
+    });
+    await insertSession({
+      session_id: firstSessionId,
+      cloud_agent_session_id: firstCloudId,
+      cloud_agent_worktree_id: titledWorktreeId,
+      status: 'idle',
+      title: 'First legacy title',
+    });
+    // Only the later chat has a summary; the earliest chat is still waiting for its own.
+    jest
+      .requireMock<{
+        getHostedSessionSummaries: jest.Mock<
+          (scope: unknown, ids: readonly string[]) => Promise<{ ok: true; value: unknown[] }>
+        >;
+      }>('@/lib/cloud-agent/session-sync-summaries')
+      .getHostedSessionSummaries.mockResolvedValueOnce({
+        ok: true,
+        value: [
+          {
+            sessionID: laterSessionId,
+            tenant: { type: 'user', id: 'user-1' },
+            title: 'Later chat title',
+            status: 'idle',
+            statusUpdatedAt: null,
+            createdAt: 2,
+            updatedAt: 3,
+            lastActivityAt: 3,
+            cloudAgentSessionId: laterCloudId,
+            createdOnPlatform: 'cloud-agent-web',
+          },
+        ],
+      });
+
+    const details = await createCaller({ user }).worktreeDetails({
+      worktreeIds: [titledWorktreeId],
+      organizationId: null,
+    });
+
+    expect(details.worktrees[titledWorktreeId].defaultTitle).toBe('First legacy title');
+  });
+
+  it('keeps an older legacy root beside a newer manifest chat on a partially backfilled workspace', async () => {
+    const manifestWorktreeId = newWorktreeId();
+    const manifestSessionId = 'ses_cccccccccccccccccccccccccc';
+    const manifestCloudId = 'workspace_cccccccc-cccc-4ccc-8ccc-cccccccccccc';
+    const olderSessionId = 'ses_eeeeeeeeeeeeeeeeeeeeeeeeee';
+    const olderCloudId = 'workspace_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
+    await db.insert(cloud_agent_worktrees).values({
+      worktree_id: manifestWorktreeId,
+      kilo_user_id: user.id,
+      git_url: 'https://github.com/o/r',
+      git_branch: 'feature/partial',
+      session_manifest: [
+        {
+          sessionId: manifestSessionId,
+          cloudAgentSessionId: manifestCloudId,
+          createdAt: '2026-01-02T00:00:00.000Z',
+        },
+      ],
+    });
+    // The manifest chat also has a stale legacy row; the manifest/Session Sync answer wins.
+    await insertSession({
+      session_id: manifestSessionId,
+      cloud_agent_session_id: manifestCloudId,
+      cloud_agent_worktree_id: manifestWorktreeId,
+      status: 'busy',
+      title: 'Stale legacy title',
+    });
+    await insertSession({
+      session_id: olderSessionId,
+      cloud_agent_session_id: olderCloudId,
+      cloud_agent_worktree_id: manifestWorktreeId,
+      status: 'question',
+      title: 'Older pre-manifest chat',
+      created_at: '2026-01-01T00:00:00.000Z',
+      updated_at: '2026-01-01T00:00:00.000Z',
+    });
+
+    const details = await createCaller({ user }).worktreeDetails({
+      worktreeIds: [manifestWorktreeId],
+      organizationId: null,
+    });
+
+    const sessions = details.worktrees[manifestWorktreeId].sessions;
+    expect(sessions.find(session => session.sessionId === manifestSessionId)).toMatchObject({
+      sessionStatus: 'idle',
+    });
+    expect(sessions.find(session => session.sessionId === olderSessionId)).toMatchObject({
+      sessionStatus: 'question',
+    });
+    expect(sessions).toHaveLength(2);
+  });
 
   it('returns nulls without run telemetry or a cloud session and isolates sibling outcomes', async () => {
     const sibling = await insertSession({ cloud_agent_session_id: null });
@@ -1094,6 +1577,9 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
       .update(cli_sessions_v2)
       .set({ title: 'New automatic first title' })
       .where(eq(cli_sessions_v2.session_id, SESSION_ID));
+    // The rename above created the workspace manifest, so the detail read now takes its title
+    // from Session Sync; in production that summary carries the renamed chat title.
+    mockHostedSummariesOnce([hostedSummary(SESSION_ID, 'New automatic first title')]);
     const reloaded = await createCaller({ user }).worktreeDetails({
       worktreeIds: [WORKTREE_ID],
       organizationId: null,
@@ -1130,6 +1616,7 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
         .where(eq(cli_sessions_v2.session_id, SESSION_ID));
       const oldest = await insertSession({
         organization_id: organizationId,
+        cloud_agent_session_id: 'agent_legacy_session',
         created_at: '2020-01-02 03:04:05.678+00',
       });
       await insertSession({
@@ -1140,6 +1627,12 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
       await insertSession({
         organization_id: organizationId === null ? ORGANIZATION_ID : null,
         created_at: '2010-01-01T00:00:00.000Z',
+      });
+      await insertSession({
+        organization_id: organizationId,
+        parent_session_id: oldest.session_id,
+        cloud_agent_session_id: null,
+        cloud_agent_session_scope_id: 'agent_legacy_session',
       });
       const sessionsBeforeRename = await readSessions();
       expect(await readWorktree()).toBeUndefined();
@@ -1157,6 +1650,14 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
         kilo_user_id: USER_ID,
         organization_id: organizationId,
         name: 'Historical worktree',
+        session_manifest: [
+          {
+            sessionId: oldest.session_id,
+            cloudAgentSessionId: 'agent_legacy_session',
+            createdAt: '2020-01-02T03:04:05.678Z',
+          },
+          { sessionId: SESSION_ID, cloudAgentSessionId: WORKSPACE_ID, createdAt: INITIAL_TIME },
+        ],
       });
       expect(worktree.created_at).toBe(oldest.created_at);
       expect(await readSessions()).toEqual(sessionsBeforeRename);
@@ -1182,6 +1683,41 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
     expect((await readSessions())[0].title).toBe(ownershipRow.title);
   });
 
+  it('rolls back a first rename when the last root is concurrently deleted', async () => {
+    const locked = Promise.withResolvers<number>();
+    const release = Promise.withResolvers<void>();
+    const deletion = db.transaction(async tx => {
+      await tx.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, SESSION_ID));
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid() AS pid`);
+      locked.resolve(rows[0].pid);
+      await release.promise;
+    });
+    const pid = await locked.promise;
+    const rename = createCaller({ user }).renameWorktree({
+      worktreeId: WORKTREE_ID,
+      organizationId: null,
+      name: 'Disappearing worktree',
+    });
+    const result = Promise.allSettled([rename]);
+    try {
+      let blocked = false;
+      for (let attempt = 0; attempt < 2_000 && !blocked; attempt++) {
+        const { rows } = await db.execute(sql`
+          SELECT 1 FROM pg_stat_activity WHERE datname = current_database()
+          AND wait_event_type = 'Lock' AND ${pid} = ANY(pg_blocking_pids(pid))
+        `);
+        blocked = rows.length > 0;
+      }
+      expect(blocked).toBe(true);
+    } finally {
+      release.resolve();
+      await deletion;
+      await result;
+    }
+    await expect(rename).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    expect(await readWorktree()).toBeUndefined();
+  });
+
   it('requires an existing owned worktree and never inserts metadata for a foreign or missing group', async () => {
     const missingId = newWorktreeId();
     await expect(
@@ -1196,6 +1732,13 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
         worktreeId: missingId,
         organizationId: null,
         name: 'Missing name',
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    await expect(
+      createCaller({ user }).renameWorktree({
+        worktreeId: missingId,
+        organizationId: crypto.randomUUID(),
+        name: 'Missing organization',
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
     expect(
@@ -1227,7 +1770,7 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
 
   it('enforces owner and exact personal/organization scope for worktree reads and renames', async () => {
     const orgWorktreeId = newWorktreeId();
-    await insertSession({
+    const orgSession = await insertSession({
       cloud_agent_worktree_id: orgWorktreeId,
       organization_id: ORGANIZATION_ID,
       title: 'Organization first chat',
@@ -1271,6 +1814,9 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
         ],
       },
     });
+    // The rename created the organization workspace manifest; its detail title now comes from the
+    // Session Sync summary, which carries the chat title.
+    mockHostedSummariesOnce([hostedSummary(orgSession.session_id, 'Organization first chat')]);
     expect(
       (
         await caller.worktreeDetails({
@@ -1312,40 +1858,50 @@ describe('cliSessionsV2 worktreeDetails and persistent names', () => {
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
 
-  it('requires current organization membership even for an owner marked as a Kilo admin', async () => {
-    await db
-      .update(cli_sessions_v2)
-      .set({ organization_id: ORGANIZATION_ID })
-      .where(eq(cli_sessions_v2.session_id, SESSION_ID));
-    await createCaller({ user }).renameWorktree({
-      worktreeId: WORKTREE_ID,
-      organizationId: ORGANIZATION_ID,
-      name: 'Owned org group',
-    });
-    await db
-      .delete(organization_memberships)
-      .where(
-        and(
-          eq(organization_memberships.kilo_user_id, USER_ID),
-          eq(organization_memberships.organization_id, ORGANIZATION_ID)
-        )
-      );
+  it.each(['removed membership', 'deleted organization'])(
+    'soft-hides a worktree with %s even for a Kilo admin',
+    async loss => {
+      await db
+        .update(cli_sessions_v2)
+        .set({ organization_id: ORGANIZATION_ID })
+        .where(eq(cli_sessions_v2.session_id, SESSION_ID));
+      await createCaller({ user }).renameWorktree({
+        worktreeId: WORKTREE_ID,
+        organizationId: ORGANIZATION_ID,
+        name: 'Owned org group',
+      });
+      if (loss === 'deleted organization') {
+        await db
+          .update(organizations)
+          .set({ deleted_at: INITIAL_TIME })
+          .where(eq(organizations.id, ORGANIZATION_ID));
+      } else {
+        await db
+          .delete(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.kilo_user_id, USER_ID),
+              eq(organization_memberships.organization_id, ORGANIZATION_ID)
+            )
+          );
+      }
 
-    for (const currentUser of [user, { ...user, is_admin: true }]) {
-      const caller = createCaller({ user: currentUser });
-      await expect(
-        caller.worktreeDetails({ worktreeIds: [WORKTREE_ID], organizationId: ORGANIZATION_ID })
-      ).resolves.toEqual({ worktrees: {} });
-      await expect(
-        caller.renameWorktree({
-          worktreeId: WORKTREE_ID,
-          organizationId: ORGANIZATION_ID,
-          name: 'No longer authorized',
-        })
-      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      for (const currentUser of [user, { ...user, is_admin: true }]) {
+        const caller = createCaller({ user: currentUser });
+        await expect(
+          caller.worktreeDetails({ worktreeIds: [WORKTREE_ID], organizationId: ORGANIZATION_ID })
+        ).resolves.toEqual({ worktrees: {} });
+        await expect(
+          caller.renameWorktree({
+            worktreeId: WORKTREE_ID,
+            organizationId: ORGANIZATION_ID,
+            name: 'No longer authorized',
+          })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+      }
+      expect((await readWorktree()).name).toBe('Owned org group');
     }
-    expect((await readWorktree()).name).toBe('Owned org group');
-  });
+  );
 
   it.each([false, true])(
     'refuses renames and hides deleting metadata (completed=%s)',
@@ -1417,18 +1973,33 @@ describe('cliSessionsV2 worktree PR projection', () => {
       ).resolves.toEqual({ worktrees: {} });
       expect(afterCallbacks).toHaveLength(0);
 
+      const batch = Promise.withResolvers<void>();
+      mockBatchReviewDecisionFetch.mockReturnValueOnce(batch.promise);
       const details = await caller.worktreeDetails({ worktreeIds: [WORKTREE_ID], organizationId });
       expect(details.worktrees[WORKTREE_ID].prSession?.associatedPr?.reviewDecisionPending).toBe(
         true
       );
       expect(mockBatchReviewDecisionFetch).not.toHaveBeenCalled();
       expect(afterCallbacks).toHaveLength(1);
-      await Promise.all(afterCallbacks.splice(0).map(callback => callback()));
+      expect(afterCallbacks.shift()?.()).toBe(batch.promise);
       expect(mockBatchReviewDecisionFetch).toHaveBeenCalledTimes(1);
       expect(mockBatchReviewDecisionFetch).toHaveBeenCalledWith(true, {
         userId: USER_ID,
         organizationId,
       });
+      batch.resolve();
+
+      const listBatch = Promise.withResolvers<void>();
+      mockBatchReviewDecisionFetch.mockReturnValueOnce(listBatch.promise);
+      await caller.list({ worktreeId: WORKTREE_ID, organizationId, fetchReviewDecision: true });
+      expect(mockBatchReviewDecisionFetch).toHaveBeenCalledTimes(1);
+      expect(afterCallbacks).toHaveLength(1);
+      expect(afterCallbacks.shift()?.()).toBe(listBatch.promise);
+      expect(mockBatchReviewDecisionFetch).toHaveBeenNthCalledWith(2, true, {
+        userId: USER_ID,
+        organizationId,
+      });
+      listBatch.resolve();
 
       await db
         .update(github_branch_pull_requests)
@@ -1996,6 +2567,57 @@ describe('cliSessionsV2 worktree API validation', () => {
 });
 
 describe('cliSessionsV2 deleteWorktree adapter', () => {
+  it('selects only guarded personal scoped-cookie deletes and never retries with legacy', async () => {
+    const guarded = {
+      worktreeId: WORKTREE_ID,
+      organizationId: null,
+      onlyIfSoleSessionId: SESSION_ID,
+    };
+    const scopedContext = { user, scopedUtsBrowserSession: true as const };
+    const conflict = TRPCClientError.from({
+      error: { code: -32009, message: 'worktree_membership_changed', data: { code: 'CONFLICT' } },
+    });
+    const result: DeleteWorktreeOutput = {
+      success: true,
+      deletedSessionIds: [SESSION_ID],
+      cleanup: 'pending',
+    };
+    try {
+      mockDeleteScopedSoleWorktree.mockResolvedValue(result);
+      await expect(createCaller(scopedContext).deleteWorktree(guarded)).resolves.toEqual(result);
+      expect(mockDeleteScopedSoleWorktree).toHaveBeenLastCalledWith(scopedContext, {
+        worktreeId: WORKTREE_ID,
+        onlyIfSoleSessionId: SESSION_ID,
+      });
+
+      await createCaller({ user, browserSessionFamily: 'uts' }).deleteWorktree(guarded);
+      await createCaller({
+        user,
+        headersList: new Headers({ authorization: 'Bearer fixture' }),
+      }).deleteWorktree(guarded);
+      await createCaller(scopedContext).deleteWorktree({
+        ...guarded,
+        organizationId: ORGANIZATION_ID,
+      });
+      await createCaller(scopedContext).deleteWorktree({
+        worktreeId: WORKTREE_ID,
+        organizationId: null,
+      });
+      expect(mockGenerateCloudAgentToken).toHaveBeenCalledTimes(4);
+      expect(mockDeleteScopedSoleWorktree).toHaveBeenCalledTimes(1);
+
+      mockDeleteScopedSoleWorktree.mockRejectedValueOnce(conflict);
+      await expect(createCaller(scopedContext).deleteWorktree(guarded)).rejects.toMatchObject({
+        code: 'CONFLICT',
+        message: 'worktree_membership_changed',
+      });
+      expect(mockGenerateCloudAgentToken).toHaveBeenCalledTimes(4);
+      expect(mockDeleteSessionIngest).not.toHaveBeenCalled();
+    } finally {
+      mockDeleteScopedSoleWorktree.mockReset();
+    }
+  });
+
   it.each([null, ORGANIZATION_ID])(
     'forwards the authenticated exact scope without per-session deletion: %p',
     async organizationId => {

@@ -1,12 +1,12 @@
+import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { NextResponse } from 'next/server';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { runOrganizationPassBonusRepairCron } from '@/lib/kilo-pass-org/bonus-repair-cron';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 
-if (!CRON_SECRET) throw new Error('CRON_SECRET is not configured in environment variables');
-
 export async function GET(request: Request) {
-  if (request.headers.get('authorization') !== `Bearer ${CRON_SECRET}`) {
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+  if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
     sentryLogger(
       'cron',
       'warning'

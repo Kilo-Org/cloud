@@ -8,6 +8,7 @@ import {
   type ExecApprovalDecision,
 } from '@kilocode/kilo-chat';
 import { DurableObject } from 'cloudflare:workers';
+import { retryable } from 'cloudflare:durable-objects';
 import { z } from 'zod';
 import { logger } from '../util/logger';
 import { contentBlocksToText } from '../util/content';
@@ -41,6 +42,7 @@ import { eq, lt, gte, desc, and, sql, inArray } from 'drizzle-orm';
 import { attachments, conversation, members, messages, reactions } from '../db/conversation-schema';
 import { buildAttachmentR2Key } from '../util/attachment-key';
 import { pushEventToHumanMembers } from '../services/event-push';
+import { readKiloChatSecret } from '../secrets';
 import migrations from '../../drizzle/conversation/migrations';
 import { monotonicFactory } from 'ulid';
 
@@ -317,6 +319,29 @@ export class ConversationDO extends DurableObject<Env> {
   // window is rare and doesn't affect the common case.
   private webhookChain: Promise<unknown> = Promise.resolve();
 
+  // Native automatic retries may re-run a marked method after a disconnect
+  // that happened after it started. Only methods that read state and write
+  // nothing belong here: every writer below (createMessage, editMessage,
+  // deleteMessage, reactions, titles, membership changes, initAttachment,
+  // destroyAndReturnMembers, notifyDeliveryFailed, redeliverMessage,
+  // revertActionResolution, executeAction, alarm) stays unmarked so a
+  // redelivered call cannot duplicate an effect.
+  static {
+    /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
+    retryable(
+      this.prototype.getInfo,
+      this.prototype.isMember,
+      this.prototype.getMessage,
+      this.prototype.getLatestNonDeletedMessageId,
+      this.prototype.resolveMarkRead,
+      this.prototype.listMessages,
+      this.prototype.listMessagesIfMember,
+      this.prototype.setTyping,
+      this.prototype.getAttachmentForRead
+    );
+    /* oxlint-enable typescript/unbound-method */
+  }
+
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.db = drizzle(ctx.storage, { logger: false });
@@ -374,8 +399,8 @@ export class ConversationDO extends DurableObject<Env> {
     // R2 binding sees the object. Fall back to the same S3-compatible API path
     // used for the upload so we still reject truly missing objects.
     const [accessKeyId, secretAccessKey] = await Promise.all([
-      this.env.R2_ACCESS_KEY_ID.get().catch(() => null),
-      this.env.R2_SECRET_ACCESS_KEY.get().catch(() => null),
+      readKiloChatSecret(this.env, 'R2_ACCESS_KEY_ID', this.ctx).catch(() => null),
+      readKiloChatSecret(this.env, 'R2_SECRET_ACCESS_KEY', this.ctx).catch(() => null),
     ]);
     if (!accessKeyId || !secretAccessKey) return null;
 

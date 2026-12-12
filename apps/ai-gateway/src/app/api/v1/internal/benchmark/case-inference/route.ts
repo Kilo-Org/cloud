@@ -9,4 +9,4 @@ export const POST = withRestTiming(
   (request: Request) => handleBenchmarkCaseInference(request)
 );
 
-export const maxDuration = 800;
+export const maxDuration = 1800;

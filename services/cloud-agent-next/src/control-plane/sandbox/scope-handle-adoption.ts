@@ -3,6 +3,10 @@ import {
   MAX_CLOUD_AGENT_SESSION_SCOPE_MEMBER_ROOTS,
 } from '@kilocode/session-ingest-contracts';
 import type { SessionCredentialGrant } from '../../sandbox-control/session-credentials.js';
+import type {
+  RuntimeProxyGrantDenial,
+  RuntimeProxyGrantIssuance,
+} from '../../runtime-credential-proxy-rpc.js';
 
 /** A handle with its JWT expiry, as the claim step needs it. */
 export type ExpiringHandle = { handle: string; exp: number };
@@ -215,7 +219,11 @@ export class CanonicalHandleMinter<TPeer, TFence> {
   private readonly inFlight = new Map<string, Promise<CanonicalHandleMint | null>>();
 
   constructor(
-    private readonly mint: (peer: TPeer, fence: TFence) => Promise<string | null>,
+    private readonly mint: (
+      peer: TPeer,
+      fence: TFence,
+      attemptId: string
+    ) => Promise<RuntimeProxyGrantIssuance>,
     private readonly claimsFor: (
       handle: string
     ) => Promise<{ exp: number; sessionId: string } | null>
@@ -226,19 +234,30 @@ export class CanonicalHandleMinter<TPeer, TFence> {
   }
 
   /** Mints one handle through `peer` and reads its signed JWT facts. */
-  async direct(peer: TPeer, fence: TFence): Promise<CanonicalHandleMint | null> {
-    const handle = await this.mint(peer, fence);
-    if (handle === null) return null;
+  async direct(
+    peer: TPeer,
+    fence: TFence,
+    attemptId: string
+  ): Promise<CanonicalHandleMint | RuntimeProxyGrantDenial | null> {
+    const handle = await this.mint(peer, fence, attemptId);
+    if (typeof handle !== 'string') return handle;
     const claims = await this.claimsFor(handle);
     if (claims === null) return null;
     return { handle, exp: claims.exp * 1000, issuerSessionId: claims.sessionId };
   }
 
   /** Deduplicates concurrent preparers onto one mint for `key`. */
-  async shared(key: string, peer: TPeer, fence: TFence): Promise<CanonicalHandleMint | null> {
+  async shared(
+    key: string,
+    peer: TPeer,
+    fence: TFence,
+    attemptId: string
+  ): Promise<CanonicalHandleMint | null> {
     const inFlight = this.inFlight.get(key);
     if (inFlight !== undefined) return inFlight;
-    const mint = this.direct(peer, fence);
+    const mint = this.direct(peer, fence, attemptId).then(result =>
+      result !== null && 'handle' in result ? result : null
+    );
     this.inFlight.set(key, mint);
     try {
       return await mint;

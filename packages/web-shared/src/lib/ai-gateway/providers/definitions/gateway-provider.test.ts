@@ -1,6 +1,10 @@
-import { describe, expect, test } from '@jest/globals';
+import { afterEach, describe, expect, test } from '@jest/globals';
 import { dropThinkingBlocksOnPrefixMismatch } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/thinking-block-binding';
-import { defineGatewayProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
+import {
+  defineGatewayProvider,
+  resolveProviderApiKey,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import type {
   Provider,
@@ -63,7 +67,7 @@ describe('defineGatewayProvider transformRequest', () => {
     const provider = defineGatewayProvider({
       type: 'openrouter',
       apiUrl: 'https://example.test/api',
-      apiKey: 'k',
+      apiKey: { serverSecret: 'OPENROUTER_API_KEY' },
     });
     const request = makeMessagesRequest();
     const extraHeaders: Record<string, string> = {};
@@ -80,7 +84,7 @@ describe('defineGatewayProvider transformRequest', () => {
     const provider = defineGatewayProvider({
       type: 'openrouter',
       apiUrl: 'https://example.test/api',
-      apiKey: 'k',
+      apiKey: { serverSecret: 'OPENROUTER_API_KEY' },
       transformRequest: dropThinkingBlocksOnPrefixMismatch,
     });
     const request = makeMessagesRequest();
@@ -93,5 +97,50 @@ describe('defineGatewayProvider transformRequest', () => {
       block_binding: { prefix_mismatch_behavior: 'drop_block' },
     });
     expect(extraHeaders['anthropic-beta']).toBe('thinking-binding-controls-2026-08-01');
+  });
+});
+
+describe('resolveProviderApiKey', () => {
+  const originalApiKey = process.env.OPENROUTER_API_KEY;
+
+  afterEach(() => {
+    globalThis.__kilocodeServerSecretRead = undefined;
+    if (originalApiKey === undefined) delete process.env.OPENROUTER_API_KEY;
+    else process.env.OPENROUTER_API_KEY = originalApiKey;
+  });
+
+  test('sends a literal key as given, without a secret read', async () => {
+    const reads: string[] = [];
+    installServerSecretRead(async name => {
+      reads.push(name);
+      return 'unexpected';
+    });
+
+    await expect(resolveProviderApiKey('user-byok-key')).resolves.toBe('user-byok-key');
+    expect(reads).toEqual([]);
+  });
+
+  test('reads a named key as required through the installed read', async () => {
+    const reads: Array<[string, string]> = [];
+    installServerSecretRead(async (name, envValue) => {
+      reads.push([name, envValue]);
+      return 'key-from-sts';
+    });
+
+    await expect(resolveProviderApiKey({ serverSecret: 'OPENROUTER_API_KEY' })).resolves.toBe(
+      'key-from-sts'
+    );
+    expect(reads).toEqual([['OPENROUTER_API_KEY', originalApiKey ?? '']]);
+  });
+
+  test('rejects when the installed read fails, without using the environment', async () => {
+    process.env.OPENROUTER_API_KEY = 'environment-openrouter-key';
+    installServerSecretRead(async () => {
+      throw new Error('sts unavailable');
+    });
+
+    await expect(resolveProviderApiKey({ serverSecret: 'OPENROUTER_API_KEY' })).rejects.toThrow(
+      /^OpenRouter credential unavailable$/
+    );
   });
 });

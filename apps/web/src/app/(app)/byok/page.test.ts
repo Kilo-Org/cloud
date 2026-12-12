@@ -32,6 +32,10 @@ jest.mock('@/components/organizations/byok/ClaudeBillingCard', () => ({
   ClaudeBillingCard: () => null,
 }));
 
+jest.mock('@/components/organizations/byok/ByokKiloCreditsFallbackCard', () => ({
+  ByokKiloCreditsFallbackCard: () => null,
+}));
+
 const { default: PersonalBYOKPage } = require('./page') as {
   default: () => ReactElement;
 };

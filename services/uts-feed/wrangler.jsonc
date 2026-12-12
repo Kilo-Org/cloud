@@ -1,0 +1,112 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  // The UTS feed Worker: the UTS key set now, the revocation feed later. It runs without
+  // placement, so a reader far from Frankfurt is served near itself (design 5.2).
+  // Top level is production; `wrangler dev --env local` uses the local block below.
+  "name": "uts-feed",
+  "account_id": "e115e769bcdd4c3d66af59d3332cb394",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-06-10",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "dev": {
+    "port": 8801,
+    "local_protocol": "http",
+  },
+  // Traces stay off, as in every UTS Worker. Invocation logs keep a 5 percent head sample, the log
+  // budget approved for the HTTPS feed, where every read is one invocation (services/uts/test/repo
+  // checks at most 0.05). Every env block inherits this.
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "invocation_logs": true, "head_sampling_rate": 0.05 },
+    "traces": { "enabled": false },
+  },
+  "logpush": true,
+  "routes": [
+    {
+      "pattern": "uts-feed.kiloapps.io",
+      "zone_name": "kiloapps.io",
+      "custom_domain": true,
+    },
+  ],
+  // This deployment's version id keys the feed's data-center cache, so no other Worker on the zone
+  // can read or plant an entry (src/revocation.ts). Every env block binds it too.
+  "version_metadata": { "binding": "CF_VERSION_METADATA" },
+  // The HTTPS feed (head, list, bootstrap) admits the production Gateway's STS read token.
+  "vars": {
+    "UTS_ENVIRONMENT": "production",
+    "STS_URL": "https://sts.kiloapps.io",
+  },
+  "ratelimits": [
+    {
+      "name": "HTTPS_FEED_LIMITER",
+      "namespace_id": "1035",
+      "simple": { "limit": 3600, "period": 10 },
+    },
+    {
+      "name": "HTTPS_FEED_UPSTREAM_LIMITER",
+      "namespace_id": "1036",
+      "simple": { "limit": 40, "period": 10 },
+    },
+  ],
+  // The mint Worker's SignerKeys and FeedReads entrypoints. Each answers only the caller named
+  // here, which must be this block's deployed name (services/uts/test/repo checks both). Placement
+  // does not apply to a named entrypoint, so the reads run where this Worker runs. FeedReads reads
+  // the two feed objects, which only the mint Worker binds.
+  "services": [
+    {
+      "binding": "UTS_MINT",
+      "service": "uts",
+      "entrypoint": "SignerKeys",
+      "props": { "caller": "uts-feed" },
+    },
+    {
+      "binding": "UTS_FEED_READS",
+      "service": "uts",
+      "entrypoint": "FeedReads",
+      "props": { "caller": "uts-feed" },
+    },
+    {
+      "binding": "UTS_WIDGET_GRANTS",
+      "service": "uts",
+      "entrypoint": "WidgetGrantReads",
+      "props": { "caller": "uts-feed" },
+    },
+  ],
+  "env": {
+    // Local development only; no deploy workflow targets this name.
+    "local": {
+      "name": "uts-feed-local",
+      "logpush": true,
+      "workers_dev": false,
+      "routes": [],
+      "version_metadata": { "binding": "CF_VERSION_METADATA" },
+      // `sts-local`: the development STS on loopback, signing with its own keys.
+      "vars": {
+        "UTS_ENVIRONMENT": "development",
+        "STS_URL": "http://localhost:8825",
+      },
+      "services": [
+        {
+          "binding": "UTS_MINT",
+          "service": "uts-local",
+          "entrypoint": "SignerKeys",
+          "props": { "caller": "uts-feed-local" },
+        },
+        {
+          "binding": "UTS_FEED_READS",
+          "service": "uts-local",
+          "entrypoint": "FeedReads",
+          "props": { "caller": "uts-feed-local" },
+        },
+        {
+          "binding": "UTS_WIDGET_GRANTS",
+          "service": "uts-local",
+          "entrypoint": "WidgetGrantReads",
+          "props": { "caller": "uts-feed-local" },
+        },
+      ],
+    },
+  },
+}

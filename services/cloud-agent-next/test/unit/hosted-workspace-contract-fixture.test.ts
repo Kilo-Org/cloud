@@ -133,6 +133,11 @@ const repositorySelectionFixtureSchema = fixtureSchema
   })
   .strict();
 
+const deletionIdentityFixtureSchema = repositorySelectionFixtureSchema
+  .omit({ contractVersion: true, baseContractVersion: true })
+  .extend({ contractVersion: z.literal(6), baseContractVersion: z.literal(5) })
+  .strict();
+
 type SchemaLike = {
   parse(value: unknown): unknown;
 };
@@ -296,6 +301,9 @@ describe('hosted workspace contract fixture', () => {
       expectFieldLists(fixture.requests, {
         ...requestSchemas,
         createHostedWorkspace: CreateHostedWorkspaceInput.omit({ additionalRepositoryIds: true }),
+        deleteHostedWorkspaceSession: DeleteHostedWorkspaceSessionInput.omit({
+          kiloSessionId: true,
+        }),
       });
       const create = fixture.requests.find(entry => entry.procedure === 'createHostedWorkspace');
       expect(
@@ -357,6 +365,23 @@ describe('hosted workspace contract fixture', () => {
     for (const { code, message } of selection.errors) {
       expect(source, `${code}: ${message}`).toContain(message);
     }
+  });
+
+  it('validates the v6 identity-pinned session delete while v5 deletes still parse', async () => {
+    const deletion = deletionIdentityFixtureSchema.parse(
+      JSON.parse(await readFile(path.join(fixtureDir, 'v6.json'), 'utf8'))
+    );
+    const { fixture, source } = await loadFixture(4);
+    expectFieldLists(deletion.requests, requestSchemas);
+    for (const { code, message } of deletion.errors) {
+      expect(source, `${code}: ${message}`).toContain(message);
+    }
+    const previous = fixture.requests.find(
+      entry => entry.procedure === 'deleteHostedWorkspaceSession'
+    );
+    expect(
+      DeleteHostedWorkspaceSessionInput.parse(previous?.example).kiloSessionId
+    ).toBeUndefined();
   });
 
   it('pins the deletion manifest version and rejects an unknown version', async () => {

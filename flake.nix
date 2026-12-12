@@ -33,7 +33,6 @@
             nodejs_24
             corepack_24
             dotenvx
-            _1password-cli
             postgresql_18
             wrangler
             flyctl

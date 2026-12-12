@@ -43,13 +43,14 @@ const LEGAL_LINK_ACTIONS: readonly {
 ];
 
 /**
- * Keeps the refusal that no further code can clear. The token route answers `INVALID_CODE` for an
- * address the OTP route silently refused, so a resent code never arrives and typing another one
- * cannot succeed; clearing the message on either step would leave the person with the dead end and
- * no control naming the way out. The untagged (retryable) refusals still retire on that step.
+ * Keeps the refusal that no further code can clear: an address no account holds (`link_required`),
+ * and one whose codes are stopped (`codes_stopped`). A resent code never arrives and typing another
+ * cannot succeed for either, so clearing the message on a code edit or a resend would leave the
+ * person with the dead end and no control naming the way out. The other refusals (a wrong code, an
+ * exhausted code, a retryable failure) still retire on that step.
  */
 const survivesCodeStepRetry = (refusal: EmailCodeRefusal | undefined) =>
-  refusal?.recovery === 'options' ? refusal : undefined;
+  refusal?.deadEnd === true ? refusal : undefined;
 
 export function IdleAuth({
   start,
@@ -129,10 +130,11 @@ export function IdleAuth({
     `${t('common.privacyPolicy')}${t('login.termsSuffix')}`;
   const [view, setView] = useState<'main' | 'otp'>('main');
   /**
-   * The code step's last verify refusal. A refusal without a tag is retryable, so typing or a
-   * resend retires it; one tagged `recovery: 'options'` outlives both, because the dead end it
-   * reports — a silently refused address, or the admission gate — is not something another code
-   * can clear. Only Back, entering the step afresh, or a pending link taking over ends it.
+   * The code step's last verify refusal. A refusal without the dead-end tag is retryable, so
+   * typing or a resend retires it; one tagged `deadEnd` outlives both, because the dead end it
+   * reports — an address no account holds, or one whose codes are stopped — is not something
+   * another code can clear. Only Back, entering the step afresh, or a pending link taking over
+   * ends it.
    */
   const [verifyRefusal, setVerifyRefusal] = useState<EmailCodeRefusal | undefined>(undefined);
   // Bumps on every user step that retires a refusal (edit, resend, back), so a
@@ -314,10 +316,10 @@ export function IdleAuth({
         // a terminal verify refusal is kept on the step, so it must not mask a resend failure that
         // lands after it, which would make the tap look like it did nothing.
         error={pendingLinkFailure?.message ?? verifyRefusal?.message}
-        // The refusal's data tag decides, never the message: both refusals a code
-        // cannot clear — the admission gate and a silently refused address — show
-        // the other sign-in methods their copy names. The handler is always passed,
-        // so a missing tag only hides the control.
+        // The refusal's data tag decides, never the message: every refusal whose copy
+        // names the other sign-in methods — a wrong code, an address no account
+        // holds, and codes stopped for an address — shows that control. The handler
+        // is always passed, so a missing tag only hides it.
         recovery={verifyRefusal?.recovery}
         onAlternativeSignIn={() => void startBrowserAuth()}
         alternativeSignInStarting={browserAuthStarting}

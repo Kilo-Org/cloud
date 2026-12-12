@@ -1,0 +1,56 @@
+{
+  "dev-stack": {
+    "secrets": [],
+    "scopes": [
+      "fake-llm:fixture.control",
+      "cloud-agent-next:session.prepare",
+      "cloud-agent-next:session.update",
+      "cloud-agent-next:balance.bypass",
+      "cloud-agent-e2e:allocation.inspect",
+      "cloud-agent-e2e:callbacks.mint",
+      "cloud-agent-e2e:callbacks.read",
+      "cloud-agent-e2e:callbacks.delete"
+    ]
+  },
+  "git-token-service-dev": {
+    "secrets": [
+      "SCM_SESSION_CAPABILITY_ENCRYPTION_KEY",
+      "BITBUCKET_CLIENT_SECRET",
+      "GITHUB_APP_PRIVATE_KEY",
+      "GITHUB_LITE_APP_PRIVATE_KEY",
+      "GITHUB_APP_CLIENT_SECRET",
+      "GITLAB_CLIENT_SECRET",
+      "BITBUCKET_OAUTH_CREDENTIAL_ACTIVE_PRIVATE_KEY",
+      "USER_GITHUB_APP_TOKEN_ACTIVE_PRIVATE_KEY"
+    ],
+    "scopes": []
+  },
+  "kilo-chat-local": {
+    "secrets": ["NEXTAUTH_SECRET"],
+    "scopes": []
+  },
+  "ai-gateway": {
+    "secrets": ["OPENROUTER_API_KEY"]
+  },
+  "audit-relay": {
+    "secrets": ["AUDIT_RELAY_SLACK_WEBHOOK_PAGE"]
+  },
+  "auto-routing": {
+    "secrets": ["INTERNAL_API_SECRET"]
+  },
+  "auto-routing-benchmark": {
+    "secrets": ["INTERNAL_API_SECRET"]
+  },
+  "cloud-agent-next": {
+    "scopes": ["uts:sandbox-grant.issue", "uts:sandbox-token.mint"]
+  },
+  "kilo-code-review-worker": {
+    "secrets": ["INTERNAL_API_SECRET"]
+  },
+  "o11y": {
+    "secrets": ["O11Y_CF_AE_API_TOKEN"]
+  },
+  "session-ingest": {
+    "secrets": ["INTERNAL_API_SECRET"]
+  }
+}

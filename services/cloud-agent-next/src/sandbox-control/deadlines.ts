@@ -16,6 +16,6 @@ export const DEADLINE_MS = {
   idleStopLeaseMargin: 60_000,
 } as const;
 
-export function leaseAtLeastMs(): number {
-  return DEADLINE_MS.idleStop + DEADLINE_MS.idleStopLeaseMargin;
+export function leaseAtLeastMs(idleMs: number = DEADLINE_MS.idleStop): number {
+  return idleMs + DEADLINE_MS.idleStopLeaseMargin;
 }

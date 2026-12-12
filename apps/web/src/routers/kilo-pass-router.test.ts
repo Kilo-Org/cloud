@@ -2,9 +2,12 @@ import type * as BouncerClient from '@kilocode/web-shared/lib/bouncer/client';
 import type * as KiloPassPriceIds from '@kilocode/web-shared/lib/kilo-pass/stripe-price-ids.server';
 import { describe, expect, it, beforeAll, beforeEach, afterEach, jest } from '@jest/globals';
 
-import { db } from '@kilocode/web-shared/lib/drizzle';
+import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
+  cloud_billing_sku,
+  compute_usage_charge,
   credit_transactions,
+  exa_usage_log,
   kilo_pass_issuance_items,
   kilo_pass_issuances,
   kilo_pass_pause_events,
@@ -19,7 +22,6 @@ import {
   kiloclaw_subscriptions,
   kilocode_users,
   microdollar_usage,
-  microdollar_usage_daily,
   user_affiliate_attributions,
 } from '@kilocode/db/schema';
 import {
@@ -40,7 +42,7 @@ import {
   ImpactReferralRewardStatus,
   ImpactReferralWinningTouchType,
 } from '@kilocode/db/schema-types';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, eq, isNull, sql } from 'drizzle-orm';
 import crypto from 'crypto';
 import {
   computeMonthlyCadenceBonusPercent,
@@ -54,7 +56,10 @@ import {
 } from '@kilocode/web-shared/lib/kilo-pass/constants';
 
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import type { insertMicrodollarUsageWithDailyRollup as insertMicrodollarUsageWithDailyRollupType } from '@kilocode/web-shared/tests/helpers/microdollar-usage.helper';
+import { recommendKiloPassTierFromAverageMonthlyUsageUsd } from '@/lib/kilo-pass/recommend-tier';
+import { clearUsageCoverageCacheForTest } from '@/lib/usage-analytics/coverage';
+import { insertUsageDaily, recordUsageDays } from '@/tests/helpers/usage-daily.helper';
+import { insertUsageHourly, recordUsageHours } from '@/tests/helpers/usage-hourly.helper';
 import type { BillingHistoryEntry } from '@/lib/subscriptions/subscription-center';
 import type Stripe from 'stripe';
 import type dayjsType from 'dayjs';
@@ -431,7 +436,7 @@ jest.mock('@kilocode/web-shared/lib/stripe-client', () => {
   };
 
   return {
-    client: stripeMock,
+    getStripeClient: async () => stripeMock,
     __stripeMock: stripeMock,
   };
 });
@@ -537,6 +542,7 @@ async function insertBaseCreditsIssuance(params: {
     | KiloPassIssuanceItemKind.PromoFirstMonth50Pct
     | KiloPassIssuanceItemKind.ReferralBonus;
   bonusAmountUsd?: number;
+  bonusCreatedAt?: string;
 }): Promise<void> {
   const issuedMonth = new Date().toISOString().slice(0, 7);
   const issueMonth = params.issueMonth ?? `${issuedMonth}-01`;
@@ -599,7 +605,7 @@ async function insertBaseCreditsIssuance(params: {
         amount_microdollars: 500_000,
         is_free: true,
         description: `kilo-pass-bonus-test-${Date.now()}`,
-        created_at: params.createdAt,
+        created_at: params.bonusCreatedAt ?? params.createdAt,
       })
       .returning({ id: credit_transactions.id });
 
@@ -613,7 +619,7 @@ async function insertBaseCreditsIssuance(params: {
       credit_transaction_id: bonusCreditTxn.id,
       amount_usd: params.bonusAmountUsd ?? 5,
       bonus_percent_applied: 0.5,
-      created_at: params.createdAt,
+      created_at: params.bonusCreatedAt ?? params.createdAt,
     });
   }
 
@@ -1165,9 +1171,10 @@ describe('kiloPassRouter', () => {
     });
 
     it('keeps unlocked state when a bonus-like item exists and the threshold is null', async () => {
+      freezeKiloPassClock('2026-06-15T12:00:00.000Z');
       const stripeMock = getStripeMock();
-      const currentPeriodEndSeconds = 1_700_123_456;
-      const currentPeriodStartSeconds = currentPeriodEndSeconds - 2_592_000;
+      const currentPeriodEndSeconds = Date.parse('2026-07-01T00:00:00.000Z') / 1000;
+      const currentPeriodStartSeconds = Date.parse('2026-06-01T00:00:00.000Z') / 1000;
       stripeMock.subscriptions.retrieve.mockResolvedValue({
         id: 'sub_test_monthly_bonus_issued',
         status: 'active',
@@ -1196,7 +1203,10 @@ describe('kiloPassRouter', () => {
         subscriptionId,
         kiloUserId: user.id,
         kiloPassThreshold: null,
+        issueMonth: '2026-06-01',
+        createdAt: '2026-06-01T00:00:00.000Z',
         bonusKind: KiloPassIssuanceItemKind.Bonus,
+        bonusCreatedAt: '2026-06-02T00:00:00.000Z',
       });
 
       const caller = await createCallerForUser(user.id);
@@ -2323,6 +2333,280 @@ describe('kiloPassRouter', () => {
       // The current monthly base baseline excludes the earlier $10 and includes the later $5.
       expect(result.subscription?.currentPeriodUsageUsd).toBe(5);
     });
+
+    it.each([
+      {
+        scenario: 'counts inference, hosting, Exa and compute but excludes Coding Plan debits',
+        inference: 4_000_000,
+        hosting: 1_500_000,
+        exa: 1_000_000,
+        compute: 2_000_000,
+        expectedUsd: 8.5,
+      },
+      {
+        scenario: 'rounds the combined fractional-cent usage once',
+        inference: 4_000,
+        hosting: 1_000,
+        exa: 2_000,
+        compute: 1_000,
+        expectedUsd: 0.01,
+      },
+    ])(
+      'when the latest base issuance predates the period, $scenario',
+      async ({ inference, hosting, exa, compute, expectedUsd }) => {
+        freezeKiloPassClock('2026-06-15T12:00:00.000Z');
+        const stripeMock = getStripeMock();
+        const stripeSubscriptionId = `sub_test_${crypto.randomUUID()}`;
+        stripeMock.subscriptions.retrieve.mockResolvedValue({
+          id: stripeSubscriptionId,
+          status: 'active',
+          items: {
+            data: [
+              {
+                current_period_start: Date.parse('2026-06-01T00:00:00.000Z') / 1000,
+                current_period_end: Date.parse('2026-07-01T00:00:00.000Z') / 1000,
+              },
+            ],
+          },
+        });
+
+        const user = await insertTestUser();
+        const { id: subscriptionId } = await insertSubscription({
+          kiloUserId: user.id,
+          stripeSubscriptionId,
+          tier: KiloPassTier.Tier19,
+          cadence: KiloPassCadence.Monthly,
+          status: 'active',
+          currentStreakMonths: 1,
+          startedAt: '2026-01-01T00:00:00.000Z',
+        });
+        await insertBaseCreditsIssuance({
+          subscriptionId,
+          kiloUserId: user.id,
+          issueMonth: '2026-05-01',
+          stripeInvoiceId: `in_test_${crypto.randomUUID()}`,
+          createdAt: '2026-05-01T00:00:00.000Z',
+          usageBaselineMicrodollars: 10_000_000,
+        });
+        await db.insert(microdollar_usage).values([
+          {
+            kilo_user_id: user.id,
+            organization_id: null,
+            cost: 10_000_000,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_write_tokens: 0,
+            cache_hit_tokens: 0,
+            created_at: '2026-05-15T00:00:00.000Z',
+          },
+          {
+            kilo_user_id: user.id,
+            organization_id: null,
+            cost: inference,
+            input_tokens: 0,
+            output_tokens: 0,
+            cache_write_tokens: 0,
+            cache_hit_tokens: 0,
+            created_at: '2026-06-10T00:00:00.000Z',
+          },
+        ]);
+        const codingPlanDebit = 6_000_000;
+        await db.insert(credit_transactions).values([
+          {
+            id: crypto.randomUUID(),
+            kilo_user_id: user.id,
+            amount_microdollars: -hosting,
+            is_free: true,
+            description: 'KiloClaw hosting test deduction',
+            credit_category: `kiloclaw-subscription:${user.id}`,
+            created_at: '2026-06-11T00:00:00.000Z',
+          },
+          {
+            id: crypto.randomUUID(),
+            kilo_user_id: user.id,
+            amount_microdollars: -codingPlanDebit,
+            is_free: false,
+            description: 'Coding Plan test deduction',
+            credit_category: `coding-plan:test:${user.id}`,
+            created_at: '2026-06-12T00:00:00.000Z',
+          },
+        ]);
+        await db
+          .update(kilocode_users)
+          .set({
+            microdollars_used: 21_000_000 + inference + hosting + exa + compute + codingPlanDebit,
+          })
+          .where(eq(kilocode_users.id, user.id));
+
+        // The test harness provisions rolling partitions, not the frozen June window.
+        for (const partitionedTable of ['exa_usage_log', 'compute_usage_charge']) {
+          await db.execute(
+            sql.raw(
+              `CREATE TABLE IF NOT EXISTS "${partitionedTable}_2026_06" PARTITION OF "${partitionedTable}" FOR VALUES FROM ('2026-06-01') TO ('2026-07-01')`
+            )
+          );
+        }
+        await db.insert(exa_usage_log).values([
+          {
+            kilo_user_id: user.id,
+            path: '/search',
+            cost_microdollars: exa,
+            charged_to_balance: true,
+            created_at: '2026-06-05T00:00:00.000Z',
+          },
+          {
+            kilo_user_id: user.id,
+            path: '/search',
+            cost_microdollars: 1_000_000,
+            charged_to_balance: true,
+            created_at: '2026-05-20T00:00:00.000Z',
+          },
+          {
+            kilo_user_id: user.id,
+            path: '/search',
+            cost_microdollars: 2_000_000,
+            charged_to_balance: false,
+            created_at: '2026-06-06T00:00:00.000Z',
+          },
+        ]);
+        await db
+          .insert(cloud_billing_sku)
+          .values({
+            id: 'kilo-pass-test-compute-sku',
+            name: 'Kilo Pass test compute',
+            unit: 'second',
+            rate_cents_per_unit: '1',
+          })
+          .onConflictDoNothing();
+        await db.insert(compute_usage_charge).values({
+          usage_source: 'container_usage_segment',
+          usage_source_id: user.id,
+          user_id: user.id,
+          cloud_billing_sku_id: 'kilo-pass-test-compute-sku',
+          quantity: '600',
+          rate_cents_per_unit: '1',
+          amount_microdollars: compute,
+          created_at: '2026-06-08T00:00:00.000Z',
+        });
+
+        const result = await (await createCallerForUser(user.id)).kiloPass.getState();
+
+        expect(result.subscription?.currentPeriodUsageUsd).toBe(expectedUsd);
+      }
+    );
+
+    it('keeps counter-delta usage when the base issuance is in the current period', async () => {
+      freezeKiloPassClock('2026-06-15T12:00:00.000Z');
+      const stripeMock = getStripeMock();
+      stripeMock.subscriptions.retrieve.mockResolvedValue({
+        id: 'sub_test_current_base_issuance',
+        status: 'active',
+        items: {
+          data: [
+            {
+              current_period_start: Date.parse('2026-06-01T00:00:00.000Z') / 1000,
+              current_period_end: Date.parse('2026-07-01T00:00:00.000Z') / 1000,
+            },
+          ],
+        },
+      });
+
+      const user = await insertTestUser({
+        google_user_email: 'kilo-pass-get-state-current-base-issuance@example.com',
+      });
+      const { id: subscriptionId } = await insertSubscription({
+        kiloUserId: user.id,
+        stripeSubscriptionId: 'sub_test_current_base_issuance',
+        tier: KiloPassTier.Tier19,
+        cadence: KiloPassCadence.Monthly,
+        status: 'active',
+        currentStreakMonths: 1,
+        startedAt: '2026-01-01T00:00:00.000Z',
+      });
+      await insertBaseCreditsIssuance({
+        subscriptionId,
+        kiloUserId: user.id,
+        issueMonth: '2026-06-01',
+        stripeInvoiceId: 'in_test_current_base_issuance',
+        createdAt: '2026-06-02T00:00:00.000Z',
+        usageBaselineMicrodollars: 10_000_000,
+      });
+      await db.insert(microdollar_usage).values({
+        kilo_user_id: user.id,
+        organization_id: null,
+        cost: 2_000_000,
+        input_tokens: 0,
+        output_tokens: 0,
+        cache_write_tokens: 0,
+        cache_hit_tokens: 0,
+        created_at: '2026-06-10T00:00:00.000Z',
+      });
+      await db
+        .update(kilocode_users)
+        .set({ microdollars_used: 13_000_000 })
+        .where(eq(kilocode_users.id, user.id));
+
+      const result = await (await createCallerForUser(user.id)).kiloPass.getState();
+
+      expect(result.subscription?.currentPeriodUsageUsd).toBe(3);
+    });
+
+    it.each([
+      ['before', '2026-05-01T00:00:00.000Z'],
+      ['after', '2026-06-02T00:00:00.000Z'],
+    ])(
+      'does not report a bonus on a previous-period base as issued when added %s renewal',
+      async (timing, bonusCreatedAt) => {
+        freezeKiloPassClock('2026-06-15T12:00:00.000Z');
+        const stripeMock = getStripeMock();
+        const stripeSubscriptionId = `sub_test_stale_bonus_item_${timing}`;
+        stripeMock.subscriptions.retrieve.mockResolvedValue({
+          id: stripeSubscriptionId,
+          status: 'active',
+          items: {
+            data: [
+              {
+                current_period_start: Date.parse('2026-06-01T00:00:00.000Z') / 1000,
+                current_period_end: Date.parse('2026-07-01T00:00:00.000Z') / 1000,
+              },
+            ],
+          },
+        });
+
+        const user = await insertTestUser();
+        const { id: subscriptionId } = await insertSubscription({
+          kiloUserId: user.id,
+          stripeSubscriptionId,
+          tier: KiloPassTier.Tier19,
+          cadence: KiloPassCadence.Monthly,
+          status: 'active',
+          currentStreakMonths: 1,
+          startedAt: '2026-01-01T00:00:00.000Z',
+        });
+        await insertBaseCreditsIssuance({
+          subscriptionId,
+          kiloUserId: user.id,
+          issueMonth: '2026-05-01',
+          stripeInvoiceId: `in_test_stale_bonus_item_${timing}`,
+          createdAt: '2026-05-01T00:00:00.000Z',
+          bonusKind: KiloPassIssuanceItemKind.Bonus,
+          bonusAmountUsd: 5,
+          bonusCreatedAt,
+          usageBaselineMicrodollars: 10_000_000,
+        });
+
+        const result = await (await createCallerForUser(user.id)).kiloPass.getState();
+
+        expect(result.subscription?.isBonusUnlocked).toBe(false);
+        expect(result.subscription?.isBonusAvailableToUnlock).toBe(true);
+        expect(result.subscription?.currentPeriodBonus).toEqual({
+          status: 'available',
+          kind: null,
+          actualAmountUsd: null,
+          projectedAmountUsd: expect.any(Number),
+        });
+      }
+    );
   });
 
   describe('isEligibleForFirstMonthPromo in getState', () => {
@@ -2368,89 +2652,85 @@ describe('kiloPassRouter', () => {
   });
 
   describe('getAverageMonthlyUsageLast3Months', () => {
-    let insertMicrodollarUsageWithDailyRollup: typeof insertMicrodollarUsageWithDailyRollupType;
-
-    beforeAll(async () => {
-      ({ insertMicrodollarUsageWithDailyRollup } =
-        await import('@kilocode/web-shared/tests/helpers/microdollar-usage.helper'));
-    });
+    const cutoff = '2026-02-28T00:00:00Z';
+    const builtEnd = '2026-05-31T11:00:00Z';
 
     beforeEach(async () => {
-      // eslint-disable-next-line drizzle/enforce-delete-with-where
-      await db.delete(microdollar_usage_daily);
-      // eslint-disable-next-line drizzle/enforce-delete-with-where
-      await db.delete(microdollar_usage);
+      await cleanupDbForTest();
+      clearUsageCoverageCacheForTest();
+      freezeKiloPassClock('2026-05-31T15:30:00Z');
     });
 
-    it('returns 0 when there is no usage in the last 3 months', async () => {
-      const user = await insertTestUser({
-        google_user_email: 'kilo-pass-avg-usage-empty@example.com',
-      });
+    it('keeps the zero-usage recommendation when the whole window is covered', async () => {
+      const user = await insertTestUser();
+      await recordUsageHours(cutoff, builtEnd);
 
       const caller = await createCallerForUser(user.id);
       const result = await caller.kiloPass.getAverageMonthlyUsageLast3Months();
 
       expect(result).toEqual({ averageMonthlyUsageUsd: 0 });
+      expect(recommendKiloPassTierFromAverageMonthlyUsageUsd(result)).toBe(KiloPassTier.Tier49);
     });
 
-    it('returns average monthly usage based on personal usage only (excluding org)', async () => {
-      const user = await insertTestUser({
-        google_user_email: 'kilo-pass-avg-usage-personal-only@example.com',
-      });
+    it('includes the month-end cutoff day and recent built hours, then rounds the average', async () => {
+      const user = await insertTestUser();
+      const userNumericId = user.user_numeric_id;
+      const previousHour = '2026-02-27T23:00:00Z';
+      await recordUsageHours(previousHour, builtEnd);
+      await recordUsageDays('2026-02-28', '2026-03-01');
+      await insertUsageHourly({ userNumericId, hour: previousHour, cost: 90_000_000 });
+      await insertUsageDaily({ userNumericId, day: '2026-02-28', cost: 147_000_000 });
+      await insertUsageHourly({ userNumericId, hour: '2026-05-31T10:00:00Z', cost: 20_000 });
 
-      // personal-only total in last 3 months: $30 (org $60 is excluded) => average $10/month
-      const now = new Date().toISOString();
-      await insertMicrodollarUsageWithDailyRollup([
-        {
-          kilo_user_id: user.id,
-          organization_id: null,
-          cost: 30_000_000,
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_write_tokens: 0,
-          cache_hit_tokens: 0,
-          created_at: now,
-        },
-        {
-          kilo_user_id: user.id,
-          organization_id: crypto.randomUUID(),
-          cost: 60_000_000,
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_write_tokens: 0,
-          cache_hit_tokens: 0,
-          created_at: now,
-        },
-      ]);
+      const caller = await createCallerForUser(user.id);
+      const result = await caller.kiloPass.getAverageMonthlyUsageLast3Months();
+
+      expect(result).toEqual({ averageMonthlyUsageUsd: 49.01 });
+      expect(recommendKiloPassTierFromAverageMonthlyUsageUsd(result)).toBe(KiloPassTier.Tier199);
+    });
+
+    it("counts only the caller's charged personal cost", async () => {
+      const user = await insertTestUser();
+      const other = await insertTestUser();
+      const userNumericId = user.user_numeric_id;
+      await recordUsageHours(cutoff, builtEnd);
+      await insertUsageHourly({
+        userNumericId,
+        hour: cutoff,
+        cost: 30_000_000,
+        marketCost: 150_000_000,
+      });
+      await insertUsageHourly({
+        userNumericId,
+        hour: cutoff,
+        organizationNumericId: 1,
+        cost: 60_000_000,
+      });
+      await insertUsageHourly({
+        userNumericId: other.user_numeric_id,
+        hour: cutoff,
+        cost: 90_000_000,
+      });
 
       const caller = await createCallerForUser(user.id);
       const result = await caller.kiloPass.getAverageMonthlyUsageLast3Months();
 
       expect(result).toEqual({ averageMonthlyUsageUsd: 10 });
+      expect(recommendKiloPassTierFromAverageMonthlyUsageUsd(result)).toBe(KiloPassTier.Tier19);
     });
 
-    it('excludes usage older than 3 months', async () => {
-      const user = await insertTestUser({
-        google_user_email: 'kilo-pass-avg-usage-excludes-old@example.com',
-      });
-
-      await insertMicrodollarUsageWithDailyRollup([
-        {
-          kilo_user_id: user.id,
-          organization_id: null,
-          cost: 99_000_000,
-          input_tokens: 0,
-          output_tokens: 0,
-          cache_write_tokens: 0,
-          cache_hit_tokens: 0,
-          created_at: new Date(Date.now() - 1000 * 60 * 60 * 24 * 120).toISOString(),
-        },
-      ]);
+    it.each([
+      { history: 'missing', start: null, end: builtEnd },
+      { history: 'incomplete', start: '2026-02-28T01:00:00Z', end: builtEnd },
+      { history: 'stale', start: cutoff, end: '2026-05-30T00:00:00Z' },
+    ])('does not report zero spend for $history history', async ({ start, end }) => {
+      const user = await insertTestUser();
+      if (start) await recordUsageHours(start, end);
 
       const caller = await createCallerForUser(user.id);
-      const result = await caller.kiloPass.getAverageMonthlyUsageLast3Months();
-
-      expect(result).toEqual({ averageMonthlyUsageUsd: 0 });
+      await expect(caller.kiloPass.getAverageMonthlyUsageLast3Months()).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+      });
     });
   });
 

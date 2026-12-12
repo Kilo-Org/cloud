@@ -6,6 +6,7 @@ import { GitHubIdentityConflictError } from '@kilocode/db/github-identity';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { consumeGitHubUserAuthorizationState } from '@/lib/integrations/platforms/github/user-authorization-state';
 import { exchangeAndStoreGitHubUserAuthorization } from '@/lib/integrations/platforms/github/user-authorization';
+import { githubForgeGrantConsent } from '@/lib/integrations/platforms/github/forge-grant';
 import { oauthStateHash, validOAuthCode } from '@/lib/integrations/oauth/callback-safety';
 
 function redirectWithStatus(key: 'success' | 'error', value: string): NextResponse {
@@ -73,6 +74,7 @@ export async function GET(request: NextRequest) {
       code,
       codeVerifier: state.codeVerifier,
       expected: state.expected,
+      forgeGrantConsent: githubForgeGrantConsent(request.headers, user.id),
     });
     if (result.status !== 'connected') {
       return redirectWithStatus('error', result.status);

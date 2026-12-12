@@ -1,6 +1,13 @@
 import type { NextRequest } from 'next/server';
 import { after, NextResponse } from 'next/server';
-import { isLegacyBotCallbackTokenAllowed, matchBotCallbackToken } from '@/lib/bot/callback-token';
+import {
+  isLegacyBotCallbackTokenAllowed,
+  matchBotCallbackToken,
+  verifyBotCallbackProof,
+} from '@/lib/bot/callback-token';
+import { authorizeInternalServiceRequest } from '@/lib/internal-api-auth';
+import { z } from 'zod';
+import { callerLabel, observeInternalAuth } from '@kilocode/worker-utils/internal-auth-observation';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   bot_requests,
@@ -9,7 +16,7 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
-import { bot } from '@/lib/bot';
+import { getBot } from '@/lib/bot';
 import { MAX_ITERATIONS } from '@/lib/bot/constants';
 import {
   claimBotRequestCloudAgentSessionGroupContinuation,
@@ -23,7 +30,7 @@ import {
 import { parseBotCallbackStep } from '@/lib/bot/step-budget';
 import { escapeClosingTag, truncate } from '@/lib/bot/platforms/shared';
 import { runBotAgent, type BotAgentMessageLike } from '@/lib/bot/agent-runner';
-import { botPlatforms } from '@/lib/bot/platforms';
+import { getBotPlatform } from '@/lib/bot/platforms';
 import {
   getPlatformIntegrationById,
   PlatformIntegrationNotFoundError,
@@ -33,21 +40,19 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import type { Thread } from 'chat';
 import { GitHubRuntimeAuthorizationError } from '@/lib/integrations/github/runtime-authorization';
 
-type ExecutionCallbackPayload = {
-  sessionId: string;
-  cloudAgentSessionId: string;
-  executionId: string;
-  status: 'completed' | 'failed' | 'interrupted';
-  errorMessage?: string;
-  kiloSessionId?: string;
-  lastSeenBranch?: string;
-  lastAssistantMessageText?: string;
-  recentActivity?: string;
-};
-
-type TerminalCallbackStatus = ExecutionCallbackPayload['status'];
-const MISSING_FINAL_SUMMARY = 'missing-final-summary';
 const MAX_CALLBACK_TEXT_LENGTH = 12_000;
+const ExecutionCallbackPayloadSchema = z.object({
+  cloudAgentSessionId: z.string().min(1),
+  executionId: z.string().optional(),
+  status: z.string().min(1),
+  errorMessage: z.string().optional(),
+  kiloSessionId: z.string().optional(),
+  lastAssistantMessageText: z.string().optional().catch(undefined),
+  recentActivity: z.string().max(MAX_CALLBACK_TEXT_LENGTH).optional().catch(undefined),
+});
+type ExecutionCallbackPayload = z.infer<typeof ExecutionCallbackPayloadSchema>;
+type TerminalCallbackStatus = 'completed' | 'failed' | 'interrupted';
+const MISSING_FINAL_SUMMARY = 'missing-final-summary';
 
 async function getBotRequest(botRequestId: string) {
   const [request] = await db
@@ -63,16 +68,8 @@ function logCallback(message: string, extra?: Record<string, unknown>) {
   console.log('[BotSessionCallback]', message, extra ?? {});
 }
 
-function parseTerminalCallbackStatus(status: unknown): TerminalCallbackStatus | undefined {
-  if (status === 'completed' || status === 'failed' || status === 'interrupted') {
-    return status;
-  }
-
-  if (typeof status === 'string') {
-    return 'failed';
-  }
-
-  return undefined;
+function parseTerminalCallbackStatus(status: string): TerminalCallbackStatus {
+  return status === 'completed' || status === 'interrupted' ? status : 'failed';
 }
 
 async function completeBotRequest(params: {
@@ -165,7 +162,8 @@ async function postBotThreadMessage(params: {
     platformIntegrationId: params.platformIntegration.id,
   });
 
-  const posted = await botPlatforms.require(params.platformIntegration.platform).withAuthContext({
+  const platform = await getBotPlatform(params.thread.adapter);
+  const posted = await platform.withAuthContext({
     platformIntegration: params.platformIntegration,
     fn: async () => await params.thread.post({ markdown: params.markdown }),
   });
@@ -180,7 +178,8 @@ async function startBotThreadTyping(params: {
   thread: Thread;
   platformIntegration: PlatformIntegration;
 }): Promise<void> {
-  await botPlatforms.require(params.platformIntegration.platform).withAuthContext({
+  const platform = await getBotPlatform(params.thread.adapter);
+  await platform.withAuthContext({
     platformIntegration: params.platformIntegration,
     fn: async () => await params.thread.startTyping('Processing Cloud Agent result...'),
   });
@@ -200,7 +199,8 @@ async function continueBotAgentAfterCallback(params: {
     throw new Error(`Bot callback could not find user ${params.requestRow.created_by}`);
   }
 
-  return await botPlatforms.require(params.platformIntegration.platform).withAuthContext({
+  const platform = await getBotPlatform(params.thread.adapter);
+  return await platform.withAuthContext({
     platformIntegration: params.platformIntegration,
     fn: async () => {
       const originalMessage = await Promise.resolve(
@@ -208,9 +208,8 @@ async function continueBotAgentAfterCallback(params: {
           params.thread.id,
           params.requestRow.platform_message_id
         ) ?? null
-      ).catch(error => {
+      ).catch(() => {
         console.warn('[BotSessionCallback] Failed to fetch original platform message:', {
-          error,
           platform: params.platformIntegration.platform,
           threadId: params.thread.id,
           messageId: params.requestRow.platform_message_id,
@@ -233,6 +232,7 @@ async function continueBotAgentAfterCallback(params: {
       return await runBotAgent({
         thread: params.thread,
         message: callbackMessage,
+        callbackSourceMessage: originalMessage ?? undefined,
         platformIntegration: params.platformIntegration,
         user,
         botRequestId: params.botRequestId,
@@ -775,24 +775,39 @@ export async function POST(
 ) {
   try {
     const { botRequestId } = await params;
-    const tokenMatch = await matchBotCallbackToken({
-      botRequestId,
-      token: req.headers.get('X-Bot-Callback-Token'),
-    });
-
-    if (!tokenMatch) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
-    }
-
-    const payload = (await req.json()) as Partial<ExecutionCallbackPayload>;
-    if (
-      typeof payload.recentActivity !== 'string' ||
-      payload.recentActivity.length > MAX_CALLBACK_TEXT_LENGTH
-    ) {
-      delete payload.recentActivity;
-    }
-    const callbackSessionId = payload.cloudAgentSessionId;
     const callbackStepCount = parseBotCallbackStep(req.nextUrl.searchParams.get('currentStep'));
+    const legacy = { compatibilityToken: false };
+    const admission = await authorizeInternalServiceRequest(
+      req,
+      'bot_session_callback',
+      'bot_session_callback',
+      async () => {
+        const match = await matchBotCallbackToken({
+          botRequestId,
+          token: req.headers.get('X-Bot-Callback-Token'),
+        });
+        legacy.compatibilityToken = match === 'legacy';
+        return match ? null : NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+    );
+    if (admission instanceof NextResponse) return admission;
+    if (admission.credential === 'sts') {
+      const proof = req.headers.get('X-Bot-Callback-Proof');
+      if (
+        !proof ||
+        !z.uuid().safeParse(botRequestId).success ||
+        !(await verifyBotCallbackProof(proof, botRequestId, callbackStepCount))
+      ) {
+        return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+      }
+    }
+
+    const parsed = ExecutionCallbackPayloadSchema.safeParse(await req.json());
+    if (!parsed.success) {
+      return NextResponse.json({ error: 'Invalid callback payload' }, { status: 400 });
+    }
+    const payload = parsed.data;
+    const callbackSessionId = payload.cloudAgentSessionId;
 
     logCallback('Received callback request', {
       botRequestId,
@@ -802,27 +817,27 @@ export async function POST(
       callbackStepCount,
     });
 
-    if (!payload.status || !callbackSessionId) {
-      logCallback('Rejecting callback due to missing fields', {
-        botRequestId,
-        status: payload.status,
-        callbackSessionId,
-      });
-      return NextResponse.json(
-        { error: 'Missing required fields: status and cloudAgentSessionId' },
-        { status: 400 }
-      );
-    }
-
     const requestRow = await getBotRequest(botRequestId);
     if (!requestRow) {
       logCallback('Bot request not found for callback', { botRequestId });
       return NextResponse.json({ error: 'Bot request not found' }, { status: 404 });
     }
 
-    if (tokenMatch === 'legacy' && !isLegacyBotCallbackTokenAllowed(requestRow.created_at)) {
+    if (legacy.compatibilityToken && !isLegacyBotCallbackTokenAllowed(requestRow.created_at)) {
       logCallback('Rejecting callback signed with the compatibility derivation', { botRequestId });
       return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
+
+    if (legacy.compatibilityToken) {
+      // The compatibility derivation authenticates under the same `CALLBACK_TOKEN_SECRET`, so it is
+      // an internal shared secret (design section 9.4, item 9); counted only after the cutoff gate
+      // above accepted it.
+      observeInternalAuth(
+        'web',
+        'bot_session_callback',
+        'legacy_shared_secret',
+        callerLabel(req.headers.get('x-kilo-caller'))
+      );
     }
 
     const completedStepCount = Math.max(callbackStepCount, requestRow.steps?.length ?? 0);
@@ -843,8 +858,21 @@ export async function POST(
       cloudAgentSessionId: callbackSessionId,
     });
     const isLegacyCallback = requestRow.cloud_agent_session_id === callbackSessionId;
+    if (
+      admission.credential === 'sts' &&
+      trackedCallbackSession &&
+      (trackedCallbackSession.callback_step !== callbackStepCount ||
+        (payload.kiloSessionId &&
+          trackedCallbackSession.kilo_session_id &&
+          payload.kiloSessionId !== trackedCallbackSession.kilo_session_id))
+    ) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    }
 
     if (!trackedCallbackSession && !isLegacyCallback) {
+      if (admission.credential === 'sts') {
+        return NextResponse.json({ error: 'Session not registered for callback' }, { status: 503 });
+      }
       logCallback('Ignoring callback for untracked Cloud Agent session', {
         botRequestId,
         storedCloudAgentSessionId: requestRow.cloud_agent_session_id,
@@ -873,7 +901,7 @@ export async function POST(
         completedStepCount,
       });
       try {
-        if (childSessionStatus && trackedCallbackSession) {
+        if (trackedCallbackSession) {
           try {
             const updated = await markBotRequestCloudAgentSessionTerminalStrict({
               botRequestId,
@@ -883,7 +911,7 @@ export async function POST(
               kiloSessionId: payload.kiloSessionId,
               errorMessage:
                 childSessionStatus === 'failed' && payload.status !== 'failed'
-                  ? `Unknown callback status: ${String(payload.status)}`
+                  ? `Unknown callback status: ${payload.status}`
                   : payload.errorMessage,
             });
             if (!updated) {
@@ -940,10 +968,11 @@ export async function POST(
           });
           return;
         }
+        const bot = await getBot(platformIntegration.platform);
         await bot.initialize();
         const thread = bot.thread(requestRow.platform_thread_id);
 
-        const botPlatform = botPlatforms.require(platformIntegration.platform);
+        const botPlatform = await getBotPlatform(thread.adapter);
         const stopIndicator = await botPlatform.withAuthContext({
           platformIntegration,
           fn: async () =>
@@ -960,7 +989,7 @@ export async function POST(
           if (payload.status === 'completed') {
             workComplete = await handleCompletedCallback(
               botRequestId,
-              { ...(payload as ExecutionCallbackPayload), cloudAgentSessionId: callbackSessionId },
+              payload,
               startedAt,
               requestRow,
               platformIntegration,
@@ -974,7 +1003,7 @@ export async function POST(
           if (payload.status === 'failed' || payload.status === 'interrupted') {
             workComplete = await handleFailedCallback(
               botRequestId,
-              { ...(payload as ExecutionCallbackPayload), cloudAgentSessionId: callbackSessionId },
+              payload,
               startedAt,
               requestRow,
               platformIntegration,
@@ -987,10 +1016,9 @@ export async function POST(
           workComplete = await handleFailedCallback(
             botRequestId,
             {
-              ...(payload as ExecutionCallbackPayload),
-              cloudAgentSessionId: callbackSessionId,
+              ...payload,
               status: 'failed',
-              errorMessage: `Unknown callback status: ${String(payload.status)}`,
+              errorMessage: `Unknown callback status: ${payload.status}`,
             },
             startedAt,
             requestRow,
@@ -1029,9 +1057,7 @@ export async function POST(
               status: payload.status,
               cloudAgentSessionId: callbackSessionId,
               executionId: payload.executionId,
-              hasLastAssistantMessageText: Boolean(
-                getFinalMessageFromCallbackPayload(payload as ExecutionCallbackPayload)
-              ),
+              hasLastAssistantMessageText: Boolean(getFinalMessageFromCallbackPayload(payload)),
             },
           },
         });

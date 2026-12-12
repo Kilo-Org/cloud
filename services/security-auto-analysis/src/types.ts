@@ -139,6 +139,7 @@ export type SecurityFindingAnalysis = {
   triageModel?: string;
   analysisModel?: string;
   triggeredByUserId?: string;
+  resultReadAuth?: 'sts';
   correlationId?: string;
 };
 

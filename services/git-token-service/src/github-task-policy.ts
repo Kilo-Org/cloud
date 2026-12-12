@@ -14,8 +14,7 @@ import {
   githubLfsBatchSchema,
   githubLfsLockVerificationSchema,
 } from '@kilocode/worker-utils/github-task-lfs';
-
-export const MAX_GITHUB_TASK_JSON_BYTES = 256 * 1024;
+import { MAX_GITHUB_TASK_JSON_BYTES } from '@kilocode/worker-utils/scm-capability-contract';
 
 export type GitHubTaskRequest = {
   method: string;

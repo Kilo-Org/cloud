@@ -4,9 +4,15 @@
     "types": [
       "@types/node",
       "@cloudflare/workers-types",
+      "../../auto-routing/src/bindings.d.ts",
       "../../auto-routing/worker-configuration.d.ts",
       "../worker-configuration.d.ts"
     ]
   },
-  "include": ["router-runtime.ts", "router-isolated-worker.ts", "render-deployed-custom-table.ts"]
+  "include": [
+    "../src/bindings.d.ts",
+    "router-runtime.ts",
+    "router-isolated-worker.ts",
+    "render-deployed-custom-table.ts"
+  ]
 }

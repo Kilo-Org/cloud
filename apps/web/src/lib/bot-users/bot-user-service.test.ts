@@ -154,7 +154,7 @@ describe('ensureInternalBotUser', () => {
     expect(orgIds).toEqual([orgA.id, orgB.id].sort());
   });
 
-  it('keeps an existing membership role instead of inserting a duplicate', async () => {
+  it('refuses a changed membership role instead of adopting it', async () => {
     const org = await newOrganization();
     const slug = `t-${randomUUID().slice(0, 8)}`;
     const { user } = await ensureInternalBotUser({
@@ -167,7 +167,9 @@ describe('ensureInternalBotUser', () => {
       .set({ role: 'owner' })
       .where(eq(organization_memberships.kilo_user_id, user.id));
 
-    await ensureInternalBotUser({ slug, displayName: 'Test Bot', organizationId: org.id });
+    await expect(
+      ensureInternalBotUser({ slug, displayName: 'Test Bot', organizationId: org.id })
+    ).rejects.toThrow(InternalBotUnusableError);
 
     const memberships = await membershipsOf(user.id);
     expect(memberships).toHaveLength(1);

@@ -24,7 +24,7 @@ function getStripe(): Stripe {
   const secretKey = process.env.STRIPE_SECRET_KEY;
   if (!secretKey) {
     throw new Error(
-      'STRIPE_SECRET_KEY is not set. Run `vercel env pull` so dev seeds can create Stripe ' +
+      'STRIPE_SECRET_KEY is not set. Set it in `.env.local` so dev seeds can create Stripe ' +
         'customers and subscriptions (the real signup flow does the same).'
     );
   }

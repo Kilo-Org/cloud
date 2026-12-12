@@ -768,10 +768,12 @@ describe('refreshGlanceableSnapshot delivery window', () => {
     ).resolves.toBe(now + GLANCEABLE_DELIVERY_MIN_INTERVAL_MS);
     expect(h.builds).toBe(2);
     expect(h.expoSends).toHaveLength(2);
+    // The provider's error text never reaches the log, only the fixed label.
     expect(warnSpy).toHaveBeenCalledWith(
       'Glanceable trailing refresh failed',
-      expect.objectContaining({ error: 'The bearer token is invalid.' })
+      expect.objectContaining({ error: 'notifications_glanceable_refresh_failed (Error)' })
     );
+    expect(JSON.stringify(warnSpy.mock.calls)).not.toContain('bearer token');
     expect(await h.storage.get(deliveryKey('user-failed-send', null))).toEqual({
       deliveredAt: base + GLANCEABLE_DELIVERY_MIN_INTERVAL_MS,
       outcome: 'failed',
@@ -1159,7 +1161,7 @@ describe('refreshGlanceableSnapshot delivery window', () => {
     ).resolves.toBe(now + GLANCEABLE_DELIVERY_MIN_INTERVAL_MS);
     expect(warnSpy).toHaveBeenCalledWith(
       'Glanceable trailing refresh failed',
-      expect.objectContaining({ error: 'route down' })
+      expect.objectContaining({ error: 'notifications_glanceable_refresh_failed (Error)' })
     );
     // The record was consumed before the refresh; the rejected build must put it
     // back with a fresh deadline or the deferred counts are gone for good.
@@ -1328,7 +1330,7 @@ describe('refreshGlanceableSnapshot delivery window', () => {
     ).resolves.toBeNull();
     expect(warnSpy).toHaveBeenCalledWith(
       'Glanceable trailing refresh sweep failed',
-      expect.objectContaining({ error: 'storage unavailable' })
+      expect.objectContaining({ error: 'notifications_glanceable_refresh_failed (Error)' })
     );
     expect(h.builds).toBe(0);
   });
@@ -1526,7 +1528,7 @@ describe('NotificationChannelDO alarm glanceable flush', () => {
     expect(rejections).toBe(1);
     expect(warnSpy).toHaveBeenCalledWith(
       'Glanceable trailing refresh sweep failed',
-      expect.objectContaining({ error: 'storage unavailable' })
+      expect.objectContaining({ error: 'notifications_glanceable_refresh_failed (Error)' })
     );
     // A failing flush no longer skips the sweep's storage reclamation.
     expect(result.idem).toBeUndefined();

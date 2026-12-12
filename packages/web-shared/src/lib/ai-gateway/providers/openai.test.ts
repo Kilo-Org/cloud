@@ -2,7 +2,10 @@ import type {
   GatewayRequest,
   GatewayResponsesRequest,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
-import { applyOpenAiModelSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
+import {
+  applyOpenAiModelSettings,
+  replaceMaxTokensWithMaxCompletionTokens,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openai';
 
 const LONG_ID = 'call_'.repeat(13);
 const MAX_LENGTH_ID = 'x'.repeat(64);
@@ -102,5 +105,36 @@ describe('applyOpenAiModelSettings tool call ids', () => {
     expect(() => applyOpenAiModelSettings(request)).not.toThrow();
     expect(request).toEqual(original);
     expect(warn).not.toHaveBeenCalled();
+  });
+});
+
+describe('replaceMaxTokensWithMaxCompletionTokens', () => {
+  it('renames max_tokens', () => {
+    const body = { model: 'gpt-5.4-nano', messages: [], max_tokens: 256 };
+
+    replaceMaxTokensWithMaxCompletionTokens(body);
+
+    expect(body).toEqual({ model: 'gpt-5.4-nano', messages: [], max_completion_tokens: 256 });
+  });
+
+  it('keeps max_completion_tokens when both are set', () => {
+    const body = {
+      model: 'gpt-5.4-nano',
+      messages: [],
+      max_tokens: 256,
+      max_completion_tokens: 64,
+    };
+
+    replaceMaxTokensWithMaxCompletionTokens(body);
+
+    expect(body).toEqual({ model: 'gpt-5.4-nano', messages: [], max_completion_tokens: 64 });
+  });
+
+  it('leaves a request without max_tokens unchanged', () => {
+    const body = { model: 'gpt-5.4-nano', messages: [] };
+
+    replaceMaxTokensWithMaxCompletionTokens(body);
+
+    expect(body).toEqual({ model: 'gpt-5.4-nano', messages: [] });
   });
 });

@@ -16,20 +16,29 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-test('requires the three sandbox-facing local ports', () => {
-  assert.throws(() => parsePublicTunnelPorts(['8794', '3000']), /Usage: start-public-tunnels/);
+test('requires the four sandbox-facing local ports', () => {
+  assert.throws(
+    () => parsePublicTunnelPorts(['8794', '3000', '8800']),
+    /Usage: start-public-tunnels/
+  );
 });
 
-test('builds worker, nextjs, and session-ingest tunnels', () => {
-  assert.deepEqual(publicTunnelSpecs(parsePublicTunnelPorts(['8794', '3000', '8800'])), [
+test('builds worker, nextjs, session-ingest, and kilo-mcp tunnels', () => {
+  const specs = publicTunnelSpecs(parsePublicTunnelPorts(['8794', '3000', '8800', '8815']));
+  assert.deepEqual(specs, [
     { label: 'worker', port: '8794', key: 'WORKER_URL' },
     { label: 'nextjs', port: '3000', key: 'KILOCODE_BACKEND_BASE_URL' },
     { label: 'session-ingest', port: '8800', key: 'KILO_SESSION_INGEST_URL' },
+    { label: 'kilo-mcp', port: '8815', key: 'CLOUD_AGENT_MCP_URL_OVERRIDE', suffix: '/mcp' },
   ]);
+  assert.equal(
+    envValueForCapturedUrl(specs[3], 'https://abc.trycloudflare.com'),
+    'https://abc.trycloudflare.com/mcp'
+  );
 });
 
 test('adds a fake-llm tunnel with the /api suffix when that port is present', () => {
-  const specs = publicTunnelSpecs(parsePublicTunnelPorts(['8794', '3000', '8800', '8811']));
+  const specs = publicTunnelSpecs(parsePublicTunnelPorts(['8794', '3000', '8800', '8815', '8811']));
   const fakeLlm = specs.find(spec => spec.label === 'fake-llm');
   assert.ok(fakeLlm);
   assert.deepEqual(fakeLlm, {

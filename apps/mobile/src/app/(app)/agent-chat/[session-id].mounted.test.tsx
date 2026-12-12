@@ -229,7 +229,7 @@ vi.mock('@/lib/hooks/use-route-foreground-refresh', () => ({
 }));
 
 vi.mock('@/lib/auth/auth-context', () => ({
-  useAuth: () => authState,
+  useAuth: () => ({ ...authState, hasSession: authState.token != null }),
 }));
 
 vi.mock('@/lib/trpc', () => ({

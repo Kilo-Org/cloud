@@ -1,91 +1,107 @@
-import { z } from 'zod';
+import { sql } from 'drizzle-orm';
 
+import { isInfrastructureModel, resolveModelLab } from '@/lib/leaderboard-model-lab';
+import { createPublicReport, publicReportOptions } from '@/lib/public-report';
+import { readDb } from '@kilocode/web-shared/lib/drizzle';
 import {
-  createPublicSnowflakeReport,
-  publicSnowflakeReportOptions,
-} from '@/lib/public-snowflake-report';
-import { LEADERBOARD_PROVIDER_RACE_REDIS_KEY } from '@kilocode/web-shared/lib/redis-keys';
+  HISTORICAL_PROVIDER_RACE,
+  LIVE_PROVIDER_RACE_START,
+  providerRaceSchema,
+  type ProviderRace,
+} from './leaderboard-provider-race-data';
 
-// Weekly token volume per model lab, from a fixed start date through the most
-// recent complete week. Grouped at week x model_provider_company x
-// is_open_weights so a single payload drives both the per-lab "race" view and
-// an open-weight vs proprietary toggle. model_provider_company and
-// is_open_weights are maintained in the dbt model_dim seed (kilocode-dbt), so
-// the lab mapping lives in one place rather than being re-derived here.
-// The partial current week is excluded so every returned week is complete.
-// Infrastructure-artifact BYOK model ids are excluded here (not in the base
-// dbt model, which stays complete): URI/path ids (s3://, gs://, ...), ckpt:
-// checkpoint refs, and HuggingFace class names (e.g. AtlasForCausalLM). These
-// are customers pointing Kilo at their own checkpoints/endpoints - single-org
-// noise that cannot be attributed to a model lab and would otherwise dominate
-// the "other" bucket.
-const LEADERBOARD_PROVIDER_RACE_QUERY = `
+type WeeklyModelUsageRow = {
+  week_start: string;
+  model: string | null;
+  requested_model: string | null;
+  tokens: number;
+};
+
+const DAYS_PER_WEEK = 7;
+
+/**
+ * Tokens per UTC week (Monday start) and served and requested model, from
+ * LIVE_PROVIDER_RACE_START up to the current week, which is left out until it
+ * is over. A week is complete once all its days are recorded in
+ * `usage_daily_days`, so a week with a missing day, such as one the daily
+ * rollup has not built yet, is left out rather than shown short. The weeks
+ * before LIVE_PROVIDER_RACE_START come from HISTORICAL_PROVIDER_RACE instead.
+ * The dimension ids are summed first and only the grouped rows are joined to
+ * `usage_model`.
+ */
+const LIVE_START_DAY = sql`${LIVE_PROVIDER_RACE_START}::date`;
+const CURRENT_WEEK_START_DAY = sql`date_trunc('week', now() at time zone 'UTC')::date`;
+
+const LIVE_WEEKLY_MODEL_USAGE_QUERY = sql`
 select
-    to_char(date_trunc('week', ud.usage_date), 'YYYY-MM-DD') as week_start
-    , ud.model_provider_company as provider
-    , ud.is_open_weights
-    , sum(ud.total_tokens) as tokens
-from usage_daily as ud
-where
-    ud.usage_date >= '2025-07-01'
-    and date_trunc('week', ud.usage_date) < date_trunc('week', current_date())
-    and ud.total_tokens > 0
-    and not (
-        ud.model like '%://%'
-        or ud.model ilike 'ckpt:%'
-        or ud.model ilike '%ForCausalLM'
-    )
-group by 1, 2, 3
-order by 1, 4 desc;
+    to_char(weekly.week_start, 'YYYY-MM-DD') as week_start
+    , model.usage_model as model
+    , requested_model.usage_model as requested_model
+    , weekly.tokens::float8 as tokens
+from (
+  select
+      date_trunc('week', daily.day)::date as week_start
+      , daily.model_id
+      , daily.requested_model_id
+      , sum(daily.input_tokens + daily.output_tokens) as tokens
+  from usage_daily as daily
+  where
+      daily.day >= ${LIVE_START_DAY}
+      and daily.day < ${CURRENT_WEEK_START_DAY}
+      and date_trunc('week', daily.day)::date in (
+          select date_trunc('week', days.day)::date
+          from usage_daily_days as days
+          where
+              days.day >= ${LIVE_START_DAY}
+              and days.day < ${CURRENT_WEEK_START_DAY}
+          group by 1
+          having count(*) = ${DAYS_PER_WEEK}
+      )
+  group by 1, 2, 3
+) as weekly
+left join usage_model as model on model.usage_model_id = weekly.model_id
+left join usage_model as requested_model on requested_model.usage_model_id = weekly.requested_model_id
+where weekly.tokens > 0
 `;
 
-const providerRaceSchema = z.array(
-  z.object({
-    weekStart: z.string().regex(/^\d{4}-\d{2}-\d{2}$/),
-    provider: z.string().min(1),
-    isOpenWeights: z.boolean().nullable(),
-    tokens: z.number(),
-  })
-);
+/** Sums weekly model usage by lab, oldest week first, then by tokens, descending. */
+function aggregateProviderRace(rows: WeeklyModelUsageRow[]): ProviderRace {
+  const usageByKey = new Map<string, ProviderRace[number]>();
 
-type ProviderRace = z.infer<typeof providerRaceSchema>;
-
-// is_open_weights is maintained in the dbt model_dim seed and is NULL for
-// unmapped models (the ones bucketed as provider = 'other'). Only the explicit
-// 'true'/'false' strings map to a boolean; anything else (NULL from the SQL API,
-// or a future mapping gap) becomes null so the client can distinguish "unknown"
-// from a confirmed closed-weight lab instead of silently bucketing gaps as closed.
-function parseOpenWeights(raw: string): boolean | null {
-  if (raw === 'true') return true;
-  if (raw === 'false') return false;
-  return null;
-}
-
-function parseProviderRace(rows: string[][]): ProviderRace {
-  return rows.map(row => {
-    const [weekStart, provider, rawOpenWeights, rawTokens] = row;
-    const tokens = Number(rawTokens);
-
-    if (!weekStart || !provider || !Number.isFinite(tokens)) {
-      throw new Error('Snowflake returned an invalid provider race row');
+  for (const row of rows) {
+    if (isInfrastructureModel(row.model ?? row.requested_model ?? '')) continue;
+    const { provider, isOpenWeights } = resolveModelLab(row.model, row.requested_model);
+    const key = `${row.week_start}\0${provider}\0${isOpenWeights}`;
+    const existing = usageByKey.get(key);
+    if (existing) {
+      existing.tokens += row.tokens;
+    } else {
+      usageByKey.set(key, {
+        weekStart: row.week_start,
+        provider,
+        isOpenWeights,
+        tokens: row.tokens,
+      });
     }
+  }
 
-    return providerRaceSchema.element.parse({
-      weekStart,
-      provider,
-      isOpenWeights: parseOpenWeights(rawOpenWeights),
-      tokens,
-    });
-  });
+  return [...usageByKey.values()].sort(
+    (left, right) =>
+      left.weekStart.localeCompare(right.weekStart) ||
+      right.tokens - left.tokens ||
+      left.provider.localeCompare(right.provider) ||
+      Number(left.isOpenWeights) - Number(right.isOpenWeights)
+  );
 }
 
-export const GET = createPublicSnowflakeReport({
-  cacheKey: LEADERBOARD_PROVIDER_RACE_REDIS_KEY,
+export const GET = createPublicReport({
   errorMessage: 'Failed to fetch leaderboard provider race',
-  parseRows: parseProviderRace,
-  query: LEADERBOARD_PROVIDER_RACE_QUERY,
+  load: async () => {
+    const { rows } = await readDb.execute<WeeklyModelUsageRow>(LIVE_WEEKLY_MODEL_USAGE_QUERY);
+    return [...HISTORICAL_PROVIDER_RACE, ...aggregateProviderRace(rows)];
+  },
   schema: providerRaceSchema,
   source: 'public-leaderboard-provider-race-api',
 });
 
-export const OPTIONS = publicSnowflakeReportOptions;
+export const OPTIONS = publicReportOptions;

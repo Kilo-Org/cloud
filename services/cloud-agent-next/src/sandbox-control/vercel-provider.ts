@@ -9,6 +9,7 @@ import {
   type VercelSandboxSession,
 } from '../agent-sandbox/vercel/vercel-sandbox-rest-client.js';
 import type { VercelSandboxRuntimeConfig } from '../agent-sandbox/vercel/vercel-runtime-config.js';
+import type { SecretsExecutionContext } from '@kilocode/secrets-client';
 import { DEADLINE_MS } from './deadlines.js';
 import { logControlDiagnostic } from './diagnostics.js';
 import type { SecretBinding } from '../auth.js';
@@ -26,6 +27,7 @@ import type { ObserveResult } from './provider.js';
 import type { ProviderAdapter, ProviderCreateIntent } from './provider.js';
 import { ProviderCreationError, SandboxNetworkPolicyError } from './provider.js';
 import { CONTROL_WRAPPER_LOG_PATH } from './container-paths.js';
+import { readControlWrapperLog } from './control-wrapper-log.js';
 
 const LOG_MAX_BYTES = 1024 * 1024;
 
@@ -164,6 +166,8 @@ function buildSandboxNetworkPolicy(
 export function createVercelProviderAdapter(deps: {
   sandboxName: string;
   env?: { WORKER_URL?: string; NEXTAUTH_SECRET?: SecretBinding };
+  /** The invocation's context, for a secret read's bundle revalidation. */
+  ctx?: SecretsExecutionContext;
   restrictedEgress?: VercelRestrictedEgress;
   config?: VercelSandboxRuntimeConfig;
   restClient?: VercelControlRestClient;
@@ -208,7 +212,9 @@ export function createVercelProviderAdapter(deps: {
   const controlNetworkPolicy = async (grants: readonly SessionCredentialGrant[]) => {
     const sandboxId = grants[0]?.sandboxId;
     const originProof =
-      sandboxId === undefined ? null : await runtimeProxyOriginProof(deps.env ?? {}, sandboxId);
+      sandboxId === undefined
+        ? null
+        : await runtimeProxyOriginProof(deps.env ?? {}, sandboxId, deps.ctx);
     return buildSandboxNetworkPolicy(
       grants,
       await deps.readAcceptedRuntimeProxyHandles?.(),
@@ -234,7 +240,7 @@ export function createVercelProviderAdapter(deps: {
   };
 
   return {
-    environmentSnapshots: 'create',
+    environmentSnapshots: { provider: 'vercel', phase: 'create' },
     ensureBillingAdmission,
     describeRuntime(ref) {
       const parsed = decodeOwnedProviderRef(ref);
@@ -407,12 +413,15 @@ export function createVercelProviderAdapter(deps: {
       const parsed = decodeOwnedProviderRef(ref);
       if (parsed === null) return `vercel ${ref}`;
       try {
-        const bytes = await withTimeout(
-          restClient.readFile(parsed.sessionId, CONTROL_WRAPPER_LOG_PATH, LOG_MAX_BYTES),
+        return await withTimeout(
+          readControlWrapperLog(path =>
+            restClient
+              .readFile(parsed.sessionId, path, LOG_MAX_BYTES)
+              .then(bytes => new TextDecoder().decode(bytes))
+          ),
           DEADLINE_MS.stopAttempt,
           'Vercel sandbox logs timed out'
         );
-        return new TextDecoder().decode(bytes);
       } catch {
         return `vercel ${parsed.sessionId} logs unavailable`;
       }

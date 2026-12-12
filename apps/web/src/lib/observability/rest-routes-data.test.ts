@@ -12,8 +12,10 @@ jest.mock('next/headers', () => ({
 
 jest.mock('@/lib/device-auth/device-auth', () => {
   class DeviceAuthPendingLimitError extends Error {}
+  class LegacyDeviceApprovalRetiredError extends Error {}
   return {
     DeviceAuthPendingLimitError,
+    LegacyDeviceApprovalRetiredError,
     ...jest.requireActual('@/lib/device-auth/refusal-codes'),
     createDeviceAuthRequest: jest.fn(),
     pollDeviceAuthRequest: jest.fn(),
@@ -128,6 +130,7 @@ function expectSingleTimingLine(route: string, method: string, ok = true) {
 describe('REST data routes emit one api_timing line', () => {
   test('POST /api/device-auth/codes', async () => {
     mockCreateDeviceAuthRequest.mockResolvedValue({
+      requestId: 'device-auth-request-1',
       code: 'poll-value-for-the-requesting-client',
       userCode: 'ABCD-EFGH',
       deviceCode: 'device-secret',

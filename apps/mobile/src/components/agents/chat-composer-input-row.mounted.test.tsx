@@ -36,6 +36,7 @@ vi.mock('@/components/ui/activity-indicator', () => ({
 }));
 vi.mock('@/components/ui/text', () => ({ Text: 'Text' }));
 vi.mock('@/components/ui/icons', () => ({
+  AlertCircle: 'AlertCircle',
   ArrowUp: 'ArrowUp',
   CornerDownLeft: 'CornerDownLeft',
   Paperclip: 'Paperclip',
@@ -108,6 +109,32 @@ describe('ChatComposerInputRow mounted — iOS writing-tools lock', () => {
     renderer.unmount();
   });
 
+  it('shows the workspace retry prompt and keeps Stop enabled when sending is disabled', async () => {
+    const message = 'Could not stop workspace preparation. Try Stop again.';
+    const onStop = vi.fn<() => void>();
+    const renderer = await renderRow(
+      {
+        inputEditable: true,
+        isStreaming: false,
+        hasSendableContent: true,
+        disabled: true,
+        canRetryStop: true,
+        onStop,
+      },
+      { type: 'error', message, timestamp: 1 }
+    );
+
+    expect(findAllByType(renderer.root, 'Text').some(node => node.props.children === message)).toBe(
+      true
+    );
+    const stop = findByAccessibilityLabel(renderer.root, 'Stop generating');
+    expect(stop?.props.accessibilityState).toEqual({ disabled: false });
+    const press = stop?.props.onPress as (() => void) | undefined;
+    press?.();
+    expect(onStop).toHaveBeenCalledOnce();
+    renderer.unmount();
+  });
+
   it('keeps the microphone mounted beside Stop while streaming', async () => {
     const renderer = await renderRow({
       inputEditable: true,
@@ -119,6 +146,32 @@ describe('ChatComposerInputRow mounted — iOS writing-tools lock', () => {
     expect(findAllByType(renderer.root, 'VoiceInputButton')).toHaveLength(1);
     expect(findByAccessibilityLabel(renderer.root, 'Stop generating')).not.toBeNull();
 
+    renderer.unmount();
+  });
+
+  it('allows both Stop and Send with a sendable draft after an unconfirmed Stop', async () => {
+    const onStop = vi.fn<() => void>();
+    const onSubmit = vi.fn<() => void>();
+    const renderer = await renderRow({
+      inputEditable: true,
+      inputEmpty: false,
+      isStreaming: true,
+      hasSendableContent: true,
+      canSend: true,
+      canRetryStop: true,
+      onStop,
+      onSubmit,
+    });
+    const stop = findByAccessibilityLabel(renderer.root, 'Stop generating');
+    const send = findByAccessibilityLabel(renderer.root, 'Send message');
+    expect(stop?.props.disabled).toBe(false);
+    expect(send?.props.disabled).toBe(false);
+    const pressStop = stop?.props.onPress as (() => void) | undefined;
+    const pressSend = send?.props.onPress as (() => void) | undefined;
+    pressStop?.();
+    pressSend?.();
+    expect(onStop).toHaveBeenCalledOnce();
+    expect(onSubmit).toHaveBeenCalledOnce();
     renderer.unmount();
   });
 

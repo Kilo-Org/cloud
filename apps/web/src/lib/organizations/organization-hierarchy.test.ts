@@ -2,7 +2,7 @@ import { randomUUID } from 'crypto';
 import { afterEach, describe, expect, test } from '@jest/globals';
 import { eq } from 'drizzle-orm';
 
-import { organizations } from '@kilocode/db/schema';
+import { organization_sso_domains, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 
 describe('organization hierarchy', () => {
@@ -18,9 +18,13 @@ describe('organization hierarchy', () => {
   test('allows child organizations to reference a parent organization with SSO', async () => {
     const [parentOrganization] = await db
       .insert(organizations)
-      .values({ name: 'Parent Organization', sso_domain: 'example.com' })
+      .values({ name: 'Parent Organization' })
       .returning({ id: organizations.id });
     createdOrganizationIds.push(parentOrganization.id);
+    await db.insert(organization_sso_domains).values({
+      organization_id: parentOrganization.id,
+      domain: 'example.com',
+    });
 
     const [childOrganization] = await db
       .insert(organizations)

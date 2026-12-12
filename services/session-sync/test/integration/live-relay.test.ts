@@ -4,11 +4,17 @@ import {
   runInDurableObject,
   waitOnExecutionContext,
 } from 'cloudflare:test';
+import {
+  SESSION_SYNC_LIVE_AUDIENCE,
+  sessionSyncRelayResource,
+} from '@kilocode/worker-utils/cloud-agent-session-sync';
 import { eq, gte } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 
+import { app } from '../../src/app';
+import * as auth from '../../src/auth';
 import {
   relayCommands,
   relayRates,
@@ -21,7 +27,7 @@ import type { Env } from '../../src/env';
 import { LIVE_LIMITS } from '../../src/live/protocol';
 import { mintTicket, type LiveRole, type LiveTicket } from '../../src/live/ticket';
 import type { Principal } from '../../src/protocol';
-import { grant, newSessionID, personal, testEnv } from '../helpers';
+import { client, grant, newSessionID, personal, testEnv } from '../helpers';
 
 const envelopeSchema = z.object({
   v: z.literal(1),
@@ -252,6 +258,97 @@ it('verifies tickets inside the DO and rejects tickets routed to another tenant/
   }
   expect((await fixture.stub.fetch(new Request('https://relay.test/'))).status).toBe(426);
 });
+
+it('upgrades a registered relay with its one-use viewer ticket', async () => {
+  const { principal, sessionID } = await setup();
+  const registered = await client(principal).register(sessionID, crypto.randomUUID());
+  expect(registered.ok).toBe(true);
+  await registered.arrayBuffer();
+  vi.spyOn(auth, 'authorizeUtsAccount').mockResolvedValue(undefined);
+  const token = 'A'.repeat(43);
+  const marker = await sessionSyncRelayResource('viewer', sessionID);
+  let used = false;
+  const receiverEnv: Env = {
+    ...testEnv,
+    UTS_TICKETS: {
+      async redeem(value, audience, purpose, resource) {
+        if (
+          used ||
+          value !== token ||
+          audience !== SESSION_SYNC_LIVE_AUDIENCE ||
+          purpose !== 'stream' ||
+          resource !== marker
+        ) {
+          return { status: 'invalid_ticket' };
+        }
+        used = true;
+        return {
+          status: 'redeemed',
+          redemption: {
+            sub: principal.userID,
+            sid: crypto.randomUUID(),
+            client_id: 'kilo-cli',
+            purpose,
+            audience,
+            resource,
+          },
+        };
+      },
+    },
+  };
+  const connect = (role: 'viewer' | 'runner') =>
+    app.request(
+      `/v1/sessions/${sessionID}/live?role=${role}`,
+      { headers: { upgrade: 'websocket', authorization: `Bearer ${token}` } },
+      receiverEnv
+    );
+  expect((await connect('runner')).status).toBe(401);
+  const response = await connect('viewer');
+  expect(response.status).toBe(101);
+  if (!response.webSocket) throw new Error('Missing relay WebSocket');
+  expect((await inbox(response.webSocket).next('hello')).body).toMatchObject({
+    runnerConnected: false,
+  });
+  expect((await connect('viewer')).status).toBe(401);
+});
+
+it.each(['relay', 'presence'])(
+  'does not dispatch a %s command after its grant expires',
+  async kind => {
+    const { principal, sessionID, command } = await setup();
+    const registered = await client(principal).register(sessionID, crypto.randomUUID());
+    expect(registered.ok).toBe(true);
+    await registered.arrayBuffer();
+    const token = await grant(principal);
+    const clock = vi.spyOn(Date, 'now');
+    const later = Date.now() + 61_000;
+    let read = false;
+    const body = new ReadableStream(
+      {
+        pull(controller) {
+          read = true;
+          clock.mockReturnValue(later);
+          controller.enqueue(new TextEncoder().encode(JSON.stringify(command('expired-grant'))));
+          controller.close();
+        },
+      },
+      { highWaterMark: 0 }
+    );
+    const path =
+      kind === 'relay'
+        ? `/v1/sessions/${sessionID}/commands`
+        : '/v1/presence/instances/fixture-instance/commands';
+    const response = await app.request(
+      path,
+      { method: 'POST', headers: { authorization: `Bearer ${token}` }, body },
+      testEnv
+    );
+    clock.mockRestore();
+    expect(read).toBe(true);
+    expect(response.status).toBe(401);
+    expect(await response.json()).toMatchObject({ error: { code: 'invalid_grant' } });
+  }
+);
 
 it('accepts bearer tickets, replaces the same runner, and reports ISO reconnect/reauth deadlines', async () => {
   const fixture = await setup();
@@ -1773,3 +1870,112 @@ it.each(['invalid', 'closed', 'deserialize-throws'] as const)(
     expect((await closed).code).toBe(corruption === 'closed' ? 1000 : 1008);
   }
 );
+
+it.each([1004, 0])('normalizes a peer close code the wire rejects: %i', async code => {
+  const fixture = await setup();
+  const runner = await fixture.connect('runner');
+  const closed = whenClosed(runner.ws);
+  await runInDurableObject(fixture.stub, (instance, state) =>
+    instance.webSocketClose(
+      relaySocket(state, attachment => attachment.ticket.role === 'runner'),
+      code,
+      'Peer sent a reserved code',
+      false
+    )
+  );
+  expect((await closed).code).toBe(1000);
+});
+
+it('cuts an over-long peer close reason on a character boundary', async () => {
+  const fixture = await setup();
+  const runner = await fixture.connect('runner');
+  const closed = whenClosed(runner.ws);
+  await runInDurableObject(fixture.stub, (instance, state) =>
+    instance.webSocketClose(
+      relaySocket(state, attachment => attachment.ticket.role === 'runner'),
+      1000,
+      '🎉'.repeat(50),
+      false
+    )
+  );
+  const event = await closed;
+  expect(event.code).toBe(1000);
+  const bytes = new TextEncoder().encode(event.reason).length;
+  expect(bytes).toBeGreaterThan(0);
+  expect(bytes).toBeLessThanOrEqual(123);
+});
+
+it('finishes relay cleanup when the transport close throws', async () => {
+  const fixture = await setup();
+  const runner = await fixture.connect('runner');
+  const closed = whenClosed(runner.ws);
+  await runInDurableObject(fixture.stub, async (instance, state) => {
+    const server = relaySocket(state, attachment => attachment.ticket.role === 'runner');
+    const realClose = server.close.bind(server);
+    server.close = () => {
+      throw new Error('Synthetic already-closed transport');
+    };
+    try {
+      await expect(instance.webSocketClose(server, 1000, 'gone', false)).resolves.toBeUndefined();
+    } finally {
+      server.close = realClose;
+      realClose(1000, 'Test finished');
+    }
+  });
+  await closed;
+});
+
+it('skips the migrator when the relay schema already holds the newest entry', async () => {
+  const fixture = await setup();
+  const statements = await runInDurableObject(fixture.stub, async (_instance, state) => {
+    const exec = vi.spyOn(state.storage.sql, 'exec');
+    const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+    try {
+      new SessionRelayDO(state, testEnv);
+      const initialization = initialize.mock.results.at(-1);
+      if (initialization?.type !== 'return')
+        throw new Error('Relay initialization was not captured');
+      await initialization.value;
+      return exec.mock.calls.map(([statement]) => String(statement));
+    } finally {
+      exec.mockRestore();
+      initialize.mockRestore();
+    }
+  });
+  const migrationTable = statements.filter(statement => statement.includes('__drizzle_migrations'));
+  expect(migrationTable).toHaveLength(1);
+  expect(migrationTable[0]).toMatch(/^select created_at from __drizzle_migrations/i);
+});
+
+it('runs the migrator when the relay schema is absent', async () => {
+  const principal = personal(`relay-${crypto.randomUUID()}`);
+  const stub = getRelayStub(testEnv, principal.tenant, newSessionID());
+  const statements = await runInDurableObject(stub, async (_instance, state) => {
+    for (const table of [
+      'relay_state',
+      'relay_commands',
+      'relay_rates',
+      'relay_watches',
+      '__drizzle_migrations',
+    ])
+      state.storage.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+    const exec = vi.spyOn(state.storage.sql, 'exec');
+    const initialize = vi.spyOn(state, 'blockConcurrencyWhile');
+    try {
+      new SessionRelayDO(state, testEnv);
+      const initialization = initialize.mock.results.at(-1);
+      if (initialization?.type !== 'return')
+        throw new Error('Relay initialization was not captured');
+      await initialization.value;
+      return exec.mock.calls.map(([statement]) => String(statement));
+    } finally {
+      exec.mockRestore();
+      initialize.mockRestore();
+    }
+  });
+  expect(
+    statements.some(
+      statement => /create table/i.test(statement) && statement.includes('relay_state')
+    )
+  ).toBe(true);
+});

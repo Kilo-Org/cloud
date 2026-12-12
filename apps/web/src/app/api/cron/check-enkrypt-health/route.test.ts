@@ -1,11 +1,7 @@
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  get CRON_SECRET() {
-    return mockCronSecret;
-  },
   get ENKRYPT_SYNC_ENABLED() {
     return mockEnabled;
   },
-  ENKRYPT_API_KEY: 'test-key',
 }));
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
@@ -45,7 +41,6 @@ import { sendAdminSlackNotification } from '@kilocode/web-shared/lib/slack/admin
 import vercelConfig from '../../../../../vercel.json';
 import { GET, maxDuration } from './route';
 
-let mockCronSecret: string | undefined = 'cron-secret';
 let mockEnabled = true;
 const mockRead = jest.fn<Promise<unknown[]>, []>();
 const mockHealth = jest.mocked(getEnkryptSyncHealth);
@@ -117,9 +112,13 @@ describe('GET /api/cron/check-enkrypt-health', () => {
         jest.requireActual<typeof EnkryptStatus>('@/lib/model-stats/enkrypt-status')
           .getEnkryptSyncHealth
       );
-    mockCronSecret = 'cron-secret';
     mockEnabled = true;
-    jest.replaceProperty(process, 'env', { NODE_ENV: 'test', VERCEL_ENV: 'production' });
+    jest.replaceProperty(process, 'env', {
+      NODE_ENV: 'test',
+      VERCEL_ENV: 'production',
+      CRON_SECRET: 'cron-secret',
+      ENKRYPT_API_KEY: 'test-key',
+    });
     jest.useFakeTimers().setSystemTime(new Date(now));
   });
 
@@ -156,7 +155,8 @@ describe('GET /api/cron/check-enkrypt-health', () => {
   });
 
   it.each([undefined, ''])('rejects an unconfigured secret %p', async secret => {
-    mockCronSecret = secret;
+    if (secret === undefined) delete process.env.CRON_SECRET;
+    else process.env.CRON_SECRET = secret;
     expect((await GET(request(`Bearer ${secret}`))).status).toBe(401);
     expect(mockHealth).not.toHaveBeenCalled();
     expect(createScheduledJobRun).not.toHaveBeenCalled();

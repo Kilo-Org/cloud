@@ -3,7 +3,7 @@ import { eq } from 'drizzle-orm';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { generateCloudAgentWorkflowToken } from '@kilocode/web-shared/lib/tokens';
+import { generateCloudAgentWorkflowToken } from '@/lib/auth/kilo-token-signing';
 import { prepareCloudAgentWorkflowUser } from './cloud-agent-workflow-user';
 
 const issuance = { enabled: true };
@@ -23,7 +23,7 @@ test('preserves a null pepper and issues modern review admission with the persis
   expect(prepared.api_token_pepper).toBeNull();
   expect(prepared.api_token_pepper).toBe(persisted.api_token_pepper);
   const claims = jwt.decode(
-    generateCloudAgentWorkflowToken(prepared, { tokenSource: 'code-review', expiresIn: 3600 })
+    await generateCloudAgentWorkflowToken(prepared, { tokenSource: 'code-review', expiresIn: 3600 })
   );
   expect(claims).toMatchObject({
     aud: 'cloud-agent-next',

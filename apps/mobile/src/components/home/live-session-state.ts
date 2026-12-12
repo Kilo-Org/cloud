@@ -12,10 +12,10 @@ export type LiveSessionContext = Omit<ReturnType<typeof useLiveSessionContext>, 
 /** Both live surfaces use the same admission rules, independent of session queries. */
 export function useLiveSessionContext() {
   const { t } = useTranslation();
-  const { token, isLoading, isSigningOut } = useAuth();
+  const { hasSession, isLoading, isSigningOut } = useAuth();
   const { organizationId, isLoaded } = useOrganization();
   const boundary = useOrgBoundary();
-  const accountReady = Boolean(token) && !isLoading && !isSigningOut;
+  const accountReady = hasSession && !isLoading && !isSigningOut;
   const isError = accountReady && isLoaded && organizationId !== null && boundary.isError;
   const isResolving =
     isLoading ||

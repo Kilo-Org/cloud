@@ -1,0 +1,3 @@
+ALTER TABLE "passkey_management_authorizations" ALTER COLUMN "device_session_id" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "passkey_management_authorizations" ADD COLUMN "uts_sid" text;--> statement-breakpoint
+ALTER TABLE "passkey_management_authorizations" ADD CONSTRAINT "check_passkey_management_authorizations_binding" CHECK (num_nonnulls("passkey_management_authorizations"."device_session_id", "passkey_management_authorizations"."uts_sid") = 1);

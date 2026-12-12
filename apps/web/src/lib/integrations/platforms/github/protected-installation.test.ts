@@ -38,7 +38,7 @@ describe('the forge fixture installation guard', () => {
 
   test('protects nothing when the stack names no fixture installation', async () => {
     delete process.env[FORGE_FIXTURE_INSTALLATION_IDS_ENV];
-    jest.mocked(getGitHubAppCredentials).mockReturnValue({
+    jest.mocked(getGitHubAppCredentials).mockResolvedValue({
       appId: '',
       appName: 'KiloConnect',
       clientId: '',

@@ -110,12 +110,14 @@ export async function evaluateStepUp(
     return { state: { status: 'session_unbound' }, proof: null, passkeyCount: 0 };
   }
 
+  const passkeyCount = await countPasskeys(params.userId, fromDb);
+  // Read the clock after the passkey count: a slow count must not let a proof that expired
+  // during it pass the expiry and recency checks below.
   const now = params.now ?? new Date();
   const nowIso = now.toISOString();
   const sessionIdHash = hashWebSessionId(params.webSessionId);
   const policy = stepUpPolicyFor(params.actionClass);
   const operationClass = isOperationStepUpClass(params.actionClass);
-  const passkeyCount = await countPasskeys(params.userId, fromDb);
 
   // The three session-binding predicates every proof read shares. The
   // latestProof fallback below reuses them on purpose: it must see proofs in
@@ -238,7 +240,7 @@ export async function evaluateStepUp(
  * intake. Safe to call inside an existing transaction.
  */
 export async function revokeStepUpProofs(
-  userId: string,
+  users: string | readonly string[],
   reason: string,
   fromDb: DrizzleConnection = db,
   now: Date = new Date()
@@ -248,7 +250,9 @@ export async function revokeStepUpProofs(
     .set({ revoked_at: now.toISOString(), revoked_reason: reason })
     .where(
       and(
-        eq(session_step_up_proofs.kilo_user_id, userId),
+        typeof users === 'string'
+          ? eq(session_step_up_proofs.kilo_user_id, users)
+          : inArray(session_step_up_proofs.kilo_user_id, users),
         isNull(session_step_up_proofs.revoked_at)
       )
     )

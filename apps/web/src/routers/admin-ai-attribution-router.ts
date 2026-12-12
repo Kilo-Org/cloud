@@ -4,6 +4,7 @@ import * as z from 'zod';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { code_indexing_manifest } from '@kilocode/db/schema';
 import { eq, and, ilike, desc, sql } from 'drizzle-orm';
+import { inputFieldTarget } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 
 const GetDebugDataSchema = z.object({
   organization_id: z.string(),
@@ -53,7 +54,6 @@ export const adminAIAttributionRouter = createTRPCRouter({
       whereConditions.push(ilike(code_indexing_manifest.project_id, `%${search}%`));
     }
 
-    // Get distinct projects with their most recent created_at
     const results = await db
       .select({
         project_id: code_indexing_manifest.project_id,
@@ -80,7 +80,6 @@ export const adminAIAttributionRouter = createTRPCRouter({
       whereConditions.push(ilike(code_indexing_manifest.file_path, `%${search}%`));
     }
 
-    // Get distinct file paths with their most recent created_at
     const results = await db
       .select({
         file_path: code_indexing_manifest.file_path,
@@ -107,7 +106,6 @@ export const adminAIAttributionRouter = createTRPCRouter({
       whereConditions.push(ilike(code_indexing_manifest.git_branch, `%${search}%`));
     }
 
-    // Get distinct branches with their most recent created_at
     const results = await db
       .select({
         git_branch: code_indexing_manifest.git_branch,
@@ -122,7 +120,16 @@ export const adminAIAttributionRouter = createTRPCRouter({
     return results.map(r => r.git_branch);
   }),
 
-  deleteAttribution: adminProcedure.input(DeleteAttributionSchema).mutation(async ({ input }) => {
-    return deleteAIAttribution(input);
-  }),
+  deleteAttribution: adminProcedure
+    .meta({
+      adminAudit: {
+        kind: 'declarative',
+        action: 'ai_attribution.attribution.delete',
+        target: inputFieldTarget('organization', 'organization_id'),
+      },
+    })
+    .input(DeleteAttributionSchema)
+    .mutation(async ({ input }) => {
+      return deleteAIAttribution(input);
+    }),
 });

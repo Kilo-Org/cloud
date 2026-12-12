@@ -1,0 +1,76 @@
+import {
+  KILO_API_MCP_CALL_SCOPE,
+  isPersonalRuntimeControlScope,
+  UtsAccessTokenClaimsSchema,
+  UtsProcedureTargetSchema,
+} from '@kilocode/uts-contracts';
+import type { z } from 'zod';
+
+/** Design 5.7 header: `alg: EdDSA`, `typ: at+jwt`, and the signing key's `kid`. */
+export const UTS_TOKEN_ALG = 'EdDSA';
+export const UTS_TOKEN_TYPE = 'at+jwt';
+
+/**
+ * The longest lifetime any UTS-signed token has: the bench CI bot token, the bot token and the
+ * sandbox fallback token live 1 hour (design 5.3). A retired key stays published until this plus 10
+ * minutes after it stopped signing, so the signer refuses any claim set that would outlive it.
+ */
+export const UTS_MAX_TOKEN_LIFETIME_SECONDS = 60 * 60;
+
+export const SignableClaimsSchema = UtsAccessTokenClaimsSchema.refine(
+  claims => isPersonalRuntimeControlScope(claims.scope) === (claims.cloud_session !== undefined),
+  'personal runtime controls must name a Cloud Agent session'
+)
+
+  .refine(
+    claims =>
+      claims.target === undefined ||
+      (claims.scope === KILO_API_MCP_CALL_SCOPE &&
+        claims.workflow_grant === undefined &&
+        UtsProcedureTargetSchema.safeParse(claims.target).success &&
+        claims.act !== undefined &&
+        claims.act.act === undefined &&
+        claims.act.sub === claims.req &&
+        claims.exp - claims.iat <= 300) ||
+      (claims.workflow_grant === true &&
+        claims.sid !== undefined &&
+        claims.act !== undefined &&
+        claims.act.act === undefined &&
+        claims.act.sub === claims.req &&
+        claims.exp - claims.iat <= 300),
+    'a bound target requires a short-lived work grant or MCP call and a single requesting actor'
+  )
+  .refine(
+    claims =>
+      claims.workflow_root === undefined ||
+      (claims.target !== undefined && claims.sid !== claims.workflow_root),
+    'a workflow root must accompany a distinct bound child'
+  )
+  .refine(claims => {
+    if (claims.automation_runtime !== true) return claims.workflow_source === undefined;
+    return (
+      claims.client_id === 'kilo-web' &&
+      claims.aud === 'kilo-gateway' &&
+      claims.scope === 'kilo-gateway:inference' &&
+      claims.act?.sub === 'cloud-agent-next' &&
+      claims.req === 'cloud-agent-next' &&
+      claims.workflow_grant === true &&
+      claims.workflow_root !== undefined &&
+      claims.sid !== undefined &&
+      claims.target === `workspace_${claims.sid}` &&
+      claims.workflow_source !== claims.workflow_root &&
+      claims.workflow_source !== claims.sid &&
+      claims.bot_purpose === undefined &&
+      claims.bot_provider === undefined &&
+      (claims.bot_user === undefined ||
+        (claims.workflow_source === undefined &&
+          claims.org !== undefined &&
+          claims.sub === `bot-webhook-${claims.org}`))
+    );
+  }, 'an automation lease requires one bound workspace and requesting worker')
+
+  .refine(
+    claims => claims.exp - claims.iat <= UTS_MAX_TOKEN_LIFETIME_SECONDS,
+    'lifetime over the UTS maximum'
+  );
+export type SignableClaims = z.infer<typeof SignableClaimsSchema>;

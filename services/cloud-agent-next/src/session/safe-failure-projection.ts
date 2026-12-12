@@ -9,6 +9,7 @@ import {
   type CloudAgentSafeFailure,
   type WorkspaceFailureSubtype,
 } from '@kilocode/worker-utils/cloud-agent-failure';
+import { assistantFailureMessage } from '../shared/assistant-failure.js';
 import type {
   SessionMessageFailureCode,
   SessionMessageFailureStage,
@@ -71,10 +72,16 @@ export function projectSafeFailure(
   const suppliedMessage = source.safeFailureMessage
     ?.trim()
     .slice(0, SAFE_FAILURE_MESSAGE_MAX_LENGTH);
-  const message = subtype
+  let message = subtype
     ? boundedWorkspaceMessage(subtype, suppliedMessage)
-    : suppliedMessage ||
-      (source.failureCode === undefined ? undefined : genericFailureMessage(source.failureCode));
+    : suppliedMessage || undefined;
+  if (!message && source.failureCode) {
+    message =
+      source.failureCode === 'assistant_error' &&
+      source.assistantFailureReason === 'model_catalog_unavailable'
+        ? assistantFailureMessage(source.assistantFailureReason)
+        : genericFailureMessage(source.failureCode);
+  }
 
   if (
     source.failureStage === undefined &&

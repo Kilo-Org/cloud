@@ -1,6 +1,10 @@
 import path from 'node:path';
 
-import { CONTROL_PLANE_SANDBOX_PERMISSION } from '../../../src/shared/control-plane-permission.js';
+import { BITBUCKET_REVIEW_TARGET_ENV } from '../../../src/shared/bitbucket-review-target.js';
+import {
+  CONTROL_PLANE_SANDBOX_PERMISSION,
+  NATIVE_WAKEUP_DENIALS,
+} from '../../../src/shared/control-plane-permission.js';
 import type {
   ControlPlaneRouteSpec,
   ControlPlaneSessionCredentialsPayload,
@@ -23,8 +27,9 @@ import {
   CLOUD_WEB_SEARCH_PROVIDER_ENV,
   RESERVED_ENV_VARS,
   RESERVED_ENV_VAR_PREFIXES,
-  SYSTEM_GIT_CONFIG_ENV,
+  buildSystemGitConfigEnv,
   isStrippedGitConfigEnvVar,
+  type GitSigningEnvironment,
 } from '../../../src/shared/runtime-environment.js';
 import { kiloServerEnvForOrigin } from '../../../src/shared/kilo-server-env.js';
 import { type WrapperKiloClient } from '../kilo-api.js';
@@ -55,8 +60,9 @@ const BITBUCKET_METADATA_ENV_VARS = new Set([
   'KILO_BITBUCKET_REPOSITORY_SLUG',
   'KILO_BITBUCKET_WORKSPACE_UUID',
   'KILO_BITBUCKET_REPOSITORY_UUID',
+  BITBUCKET_REVIEW_TARGET_ENV,
 ]);
-const INHERITED_GIT_CREDENTIALS = new Set([
+export const INHERITED_GIT_CREDENTIALS = new Set([
   'GH_TOKEN',
   'GITHUB_TOKEN',
   'GITLAB_TOKEN',
@@ -110,6 +116,8 @@ export function buildWorktreeKiloEnvironment(
     | 'webSearchProvider'
   > & {
     cloudAgentMcp?: ControlPlaneSessionCredentialsPayload['cloudAgentMcp'];
+    /** Present only when the Worker authorized personal commit signing for this workspace. */
+    gitSigning?: GitSigningEnvironment;
   }
 ): Record<string, string> {
   const env: Record<string, string> = {};
@@ -144,7 +152,11 @@ export function buildWorktreeKiloEnvironment(
   let config = JSON.stringify({
     autoupdate: false,
     snapshot: false,
-    permission: { ...CONTROL_PLANE_SANDBOX_PERMISSION, ...runtimeConfig?.permission },
+    permission: {
+      ...CONTROL_PLANE_SANDBOX_PERMISSION,
+      ...runtimeConfig?.permission,
+      ...NATIVE_WAKEUP_DENIALS,
+    },
     provider: {
       kilo: {
         options: {
@@ -238,7 +250,7 @@ export function buildWorktreeKiloEnvironment(
     // read-only helper: the wrapper's own clone/fetch, the Kilo CLI and the
     // workspace terminal. The credential itself lives in the per-session record,
     // never in `origin`. Pinned last so profile values cannot displace it.
-    ...SYSTEM_GIT_CONFIG_ENV,
+    ...buildSystemGitConfigEnv(runtimeConfig?.gitSigning),
     GIT_TERMINAL_PROMPT: '0',
   };
 }

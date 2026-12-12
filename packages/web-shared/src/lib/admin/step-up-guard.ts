@@ -1,6 +1,7 @@
 import 'server-only';
 import { TRPCError } from '@trpc/server';
 import {
+  isBrowserSessionCredential,
   StepUpRequiredError,
   type AdminStepUpDecision,
   type AdminStepUpState,
@@ -29,6 +30,12 @@ export type RunStepUpGuardParams = {
   userId: string;
   credential: PrivilegedCredentialKind;
   webSessionId?: string | null;
+  /**
+   * When a UTS browser session carries `amr` including `'passkey'`, its `auth_time` (verified
+   * directly by UTS). Satisfies session-class step-up within `policy.maxAgeMs`; never satisfies
+   * operation-class single-use step-up.
+   */
+  utsPasskeyVerifiedAt?: Date | null;
   actionClass: PrivilegedActionClass;
   /** The target account or organization this request acts on, when known. */
   target: PrivilegedTarget;
@@ -37,6 +44,33 @@ export type RunStepUpGuardParams = {
   method: string | null;
   surface: StepUpSurface;
 };
+
+const UTS_PASSKEY_CLOCK_SKEW_MS = 60_000;
+
+/**
+ * Projects a UTS browser session's own passkey verification into a fresh session-class
+ * `AdminStepUpState`, or `null` when absent, stale, or for an operation-class action.
+ */
+export function freshUtsSessionStepUpState(
+  utsPasskeyVerifiedAt: Date | null | undefined,
+  actionClass: PrivilegedActionClass,
+  now: Date = new Date()
+): Extract<AdminStepUpState, { status: 'fresh' }> | null {
+  if (isOperationStepUpClass(actionClass)) return null;
+  if (!(utsPasskeyVerifiedAt instanceof Date)) return null;
+  const verifiedMs = utsPasskeyVerifiedAt.getTime();
+  if (!Number.isFinite(verifiedMs)) return null;
+  const policy = stepUpPolicyFor(actionClass);
+  const nowMs = now.getTime();
+  if (verifiedMs > nowMs + UTS_PASSKEY_CLOCK_SKEW_MS) return null;
+  if (nowMs - verifiedMs > policy.maxAgeMs) return null;
+  return {
+    status: 'fresh',
+    method: 'webauthn_uv',
+    verifiedAt: utsPasskeyVerifiedAt.toISOString(),
+    expiresAt: new Date(verifiedMs + policy.maxAgeMs).toISOString(),
+  };
+}
 
 export function stepUpErrorCodeForState(state: AdminStepUpState): StepUpErrorCode {
   switch (state.status) {
@@ -128,27 +162,38 @@ export function stepUpDecisionCovers(
   return decision.target.id === target.id;
 }
 
-function deny(params: {
+type StepUpRefusalParams = {
   code: StepUpErrorCode;
   actionClass: PrivilegedActionClass;
   /** The operation a retry must name, when the refusal can name one. */
   operation: StepUpOperation | null;
-  message: string;
-}): never {
+};
+
+/**
+ * The cause of a step-up refusal: what the tRPC formatter exposes as
+ * `data.stepUp` and what a REST refusal returns as its `stepUp` body.
+ */
+export function stepUpRequirement(params: StepUpRefusalParams): StepUpRequiredError {
   const policy = stepUpPolicyFor(params.actionClass);
+  return new StepUpRequiredError({
+    code: params.code,
+    actionClass: params.actionClass,
+    purpose: policy.purpose,
+    maxAgeSeconds: Math.round(policy.maxAgeMs / 1000),
+    binding:
+      params.operation && isOperationStepUpClass(params.actionClass)
+        ? refusalBinding(params.actionClass, params.operation)
+        : null,
+  });
+}
+
+export const BROWSER_SESSION_REQUIRED_MESSAGE = 'MFA requires a browser session';
+
+function deny(params: StepUpRefusalParams & { message: string }): never {
   throw new TRPCError({
     code: 'FORBIDDEN',
     message: params.message,
-    cause: new StepUpRequiredError({
-      code: params.code,
-      actionClass: params.actionClass,
-      purpose: policy.purpose,
-      maxAgeSeconds: Math.round(policy.maxAgeMs / 1000),
-      binding:
-        params.operation && isOperationStepUpClass(params.actionClass)
-          ? refusalBinding(params.actionClass, params.operation)
-          : null,
-    }),
+    cause: stepUpRequirement(params),
   });
 }
 
@@ -175,7 +220,7 @@ export function stepUpRefusalPayload(cause: StepUpRequiredError): StepUpRequirem
  * class and operation, so it can be used once.
  *
  * Failures:
- * - non-session credential → BEARER_NOT_ALLOWED
+ * - a credential that is not a browser session → BEARER_NOT_ALLOWED
  * - no live proof → MFA_REQUIRED / MFA_EXPIRED / NOT_ENROLLED / SESSION_UNBOUND
  * - evaluation or persistence error → STEP_UP_UNAVAILABLE (fail closed)
  */
@@ -185,12 +230,12 @@ export async function runStepUpGuard(params: RunStepUpGuardParams): Promise<Admi
   // A bearer credential can never complete step-up, whatever operation it
   // names, so refuse it before the operation is resolved: its reason must not
   // depend on whether the caller also knows its route and method.
-  if (params.credential !== 'session') {
+  if (!isBrowserSessionCredential(params.credential)) {
     deny({
       code: 'BEARER_NOT_ALLOWED',
       actionClass: params.actionClass,
       operation: null,
-      message: 'MFA requires a browser session',
+      message: BROWSER_SESSION_REQUIRED_MESSAGE,
     });
   }
 
@@ -201,6 +246,11 @@ export async function runStepUpGuard(params: RunStepUpGuardParams): Promise<Admi
     surface: params.surface,
     target: params.target,
   });
+
+  if (params.credential === 'uts_session' && params.webSessionId) {
+    const utsFresh = freshUtsSessionStepUpState(params.utsPasskeyVerifiedAt, params.actionClass);
+    if (utsFresh !== null) return utsFresh;
+  }
 
   let state: AdminStepUpState;
   try {

@@ -248,6 +248,47 @@ export function useSetParentOrganization(organizationId: string) {
   );
 }
 
+function useDirectoryBindingInvalidation(organizationId: string) {
+  const queryClient = useQueryClient();
+  const invalidate = useInvalidateAllOrganizationData();
+  const trpc = useTRPC();
+
+  return (childOrganizationId: string) => {
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.admin.getHierarchy.queryKey({ organizationId }),
+    });
+    void queryClient.invalidateQueries({
+      queryKey: trpc.organizations.admin.getHierarchy.queryKey({
+        organizationId: childOrganizationId,
+      }),
+    });
+    void queryClient.invalidateQueries({ queryKey: ['admin-organizations'] });
+    void invalidate();
+  };
+}
+
+export function useBindDirectoryGroup(organizationId: string) {
+  const invalidateDirectoryBinding = useDirectoryBindingInvalidation(organizationId);
+  const trpc = useTRPC();
+
+  return useMutation(
+    trpc.organizations.admin.bindDirectoryGroup.mutationOptions({
+      onSuccess: (_data, variables) => invalidateDirectoryBinding(variables.organizationId),
+    })
+  );
+}
+
+export function useUnbindDirectoryGroup(organizationId: string) {
+  const invalidateDirectoryBinding = useDirectoryBindingInvalidation(organizationId);
+  const trpc = useTRPC();
+
+  return useMutation(
+    trpc.organizations.admin.unbindDirectoryGroup.mutationOptions({
+      onSuccess: (_data, variables) => invalidateDirectoryBinding(variables.organizationId),
+    })
+  );
+}
+
 export function useCreateAdminOrganization(parentOrganizationId?: string) {
   const queryClient = useQueryClient();
   const invalidate = useInvalidateAllOrganizationData();

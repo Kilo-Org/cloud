@@ -36,7 +36,9 @@ export class MilvusIndexStorage {
     const filter = `organization_id == "${escapeFilterValue(params.organizationId)}" && project_id == "${escapeFilterValue(params.projectId)}" && git_branch == "${escapeFilterValue(params.gitBranch)}" && file_path == "${escapeFilterValue(params.filePath)}"`;
 
     const start = Date.now();
-    await getMilvusClient().delete({
+    await (
+      await getMilvusClient()
+    ).delete({
       collection_name: this.collectionName,
       filter,
     });
@@ -75,7 +77,9 @@ export class MilvusIndexStorage {
     const filter = filterParts.join(' && ');
 
     const start = Date.now();
-    await getMilvusClient().delete({
+    await (
+      await getMilvusClient()
+    ).delete({
       collection_name: this.collectionName,
       filter,
     });
@@ -112,7 +116,9 @@ export class MilvusIndexStorage {
     const beforeTimestamp = params.beforeDate.getTime();
     const filter = `organization_id == "${escapeFilterValue(params.organizationId)}" && created_at < ${beforeTimestamp}`;
 
-    await getMilvusClient().delete({
+    await (
+      await getMilvusClient()
+    ).delete({
       collection_name: this.collectionName,
       filter,
     });
@@ -154,7 +160,9 @@ export class MilvusIndexStorage {
     });
 
     const start = Date.now();
-    await getMilvusClient().upsert({
+    await (
+      await getMilvusClient()
+    ).upsert({
       collection_name: this.collectionName,
       data,
     });
@@ -184,7 +192,9 @@ export class MilvusIndexStorage {
 
     // Fetch more results than needed to allow for grouping by file_path
     const start = Date.now();
-    const searchResults = await getMilvusClient().search({
+    const searchResults = await (
+      await getMilvusClient()
+    ).search({
       collection_name: this.collectionName,
       data: [embedding],
       limit: 200,

@@ -1,40 +1,332 @@
+const mockHeaders = jest.fn<Promise<Headers>, []>();
+
+jest.mock('next/headers', () => ({
+  headers: () => mockHeaders(),
+  cookies: jest.fn(),
+}));
+
+const mockGetServerSession = jest.fn();
+
+jest.mock('next-auth', () => ({
+  __esModule: true,
+  ...jest.requireActual('next-auth'),
+  getServerSession: (...args: unknown[]) => mockGetServerSession(...args),
+}));
+
+const mockRedirect = jest.fn((url: string) => {
+  throw new Error(`NEXT_REDIRECT:${url}`);
+});
+
+jest.mock('next/navigation', () => ({
+  ...jest.requireActual('next/navigation'),
+  redirect: (url: string) => mockRedirect(url),
+}));
+
+jest.mock('@/lib/user', () => ({ ensureHasValidStytch: jest.fn() }));
+jest.mock('@/lib/auth/new-sign-in-check', () => ({
+  scheduleNewSignInCheck: jest.fn(async () => {}),
+}));
+jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/organizations/organizations'),
+  acceptOrganizationInvite: jest.fn(),
+}));
+
 import * as React from 'react';
-import { getUserFromAuthOrRedirect } from '@kilocode/web-shared/lib/user/server';
+import { createHash, randomUUID } from 'node:crypto';
+import { eq } from 'drizzle-orm';
+import { organization_sso_domains, organizations, type User } from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   acceptOrganizationInvite,
   ORGANIZATION_INVITATION_SSO_AUTHENTICATION_REQUIRED,
 } from '@kilocode/web-shared/lib/organizations/organizations';
-import { getServerSession } from 'next-auth';
+import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  browserSessionSetup,
+  completeBrowserSignIn,
+  startBrowserSignIn,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  createFakeUts,
+  generateKiloWebTestKey,
+  type FakeSignIn,
+  type FakeUts,
+} from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
+import { signTestApiToken } from '@kilocode/web-shared/tests/helpers/api-token.helper';
+import { scopedNextAuthSessionCookie } from '@/tests/helpers/scoped-nextauth-session.helper';
 import AcceptInvitePage from './page';
 
-jest.mock('@/lib/user/next-auth-options', () => ({ authOptions: {} }));
-jest.mock('@/lib/user', () => ({ ensureHasValidStytch: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuthOrRedirect: jest.fn() }));
-jest.mock('next-auth', () => ({ getServerSession: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
-  acceptOrganizationInvite: jest.fn(),
-  ORGANIZATION_INVITATION_SSO_AUTHENTICATION_REQUIRED: 'sso-session-required',
-}));
+const TOKEN = 'invite-token';
+const SIGN_IN_URL = '/users/sign_in?callbackPath=%2Fusers%2Faccept-invite%2Finvite-token';
+const REDIRECT_URI = 'http://localhost:3000/api/auth/uts/callback';
+const READ_PATH = '/account/browser-sessions/read';
+const SWITCH_VARIABLES = ['UTS_KILO_WEB_CLIENT_KEY'] as const;
 
-describe('accept invite page', () => {
-  beforeEach(() => {
-    Object.assign(globalThis, { React });
-    jest.mocked(getUserFromAuthOrRedirect).mockResolvedValue({ id: 'user-id' } as never);
-    jest.mocked(getServerSession).mockResolvedValue(null as never);
+let uts: FakeUts;
+let fetchSpy: jest.SpyInstance;
+
+beforeEach(async () => {
+  Object.assign(globalThis, { React });
+  mockHeaders.mockReset();
+  mockGetServerSession.mockReset();
+  mockRedirect.mockClear();
+  jest
+    .mocked(acceptOrganizationInvite)
+    .mockReset()
+    .mockResolvedValue({ success: false, error: 'Invitation has expired' });
+  const key = await generateKiloWebTestKey();
+  uts = createFakeUts(key);
+  process.env.UTS_KILO_WEB_CLIENT_KEY = key.privateJwk;
+  fetchSpy = jest.spyOn(globalThis, 'fetch').mockImplementation(uts.fetch);
+});
+
+afterEach(() => {
+  for (const name of SWITCH_VARIABLES) delete process.env[name];
+  delete process.env.VERCEL_TARGET_ENV;
+  jest.restoreAllMocks();
+});
+
+/** The session cookie of a sign-in accepted through the fake UTS and the app's own admission. */
+async function signInThroughUts(user: User, signIn?: FakeSignIn): Promise<string> {
+  const setup = browserSessionSetup();
+  if (setup === null) throw new Error('expected a development setup');
+  const { location, setCookie } = startBrowserSignIn(setup, '/');
+  const transaction = setCookie.split(';')[0];
+  const { verifier } = JSON.parse(
+    Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+  ) as { verifier: string };
+  const code = uts.issueCode(
+    user.id,
+    REDIRECT_URI,
+    createHash('sha256').update(verifier).digest('base64url'),
+    signIn
+  );
+  const outcome = await completeBrowserSignIn(
+    setup,
+    new Request(
+      `${REDIRECT_URI}?${new URLSearchParams({
+        code,
+        state: new URL(location).searchParams.get('state') ?? '',
+        iss: uts.issuer,
+      })}`,
+      { headers: { cookie: transaction } }
+    )
+  );
+  if (outcome.kind !== 'signed_in') throw new Error(`expected signed_in, got ${outcome.kind}`);
+  return `${setup.cookies.session}=${outcome.credential}`;
+}
+
+/** A member of a domain whose organization requires SSO, and that organization. */
+async function ssoMember() {
+  const owner = await insertTestUser();
+  const domain = `sso-${randomUUID().slice(0, 8)}.example`;
+  const workOsOrganization = `org_${randomUUID().replaceAll('-', '')}`;
+  const organization = await createTestOrganization(`SSO ${domain}`, owner.id, 0);
+  await db
+    .update(organizations)
+    .set({ external_org_id: workOsOrganization })
+    .where(eq(organizations.id, organization.id));
+  await db.insert(organization_sso_domains).values({ organization_id: organization.id, domain });
+  const member = await insertTestUser({ google_user_email: `person@${domain}` });
+  const signIn: FakeSignIn = {
+    amr: ['sso'],
+    sso_connection: 'conn_1',
+    sso_organization: workOsOrganization,
+  };
+  return { member, organization, signIn };
+}
+
+function requestWith(headers: Record<string, string>) {
+  mockHeaders.mockResolvedValue(new Headers(headers));
+}
+
+function legacySession(user: User, provenance: { authProvider: string; sso?: string }) {
+  mockGetServerSession.mockResolvedValue({
+    user: { id: user.id },
+    kiloUserId: user.id,
+    webSessionPepper: user.web_session_pepper,
+    webSessionId: 'legacy-session',
+    authenticatedAt: 1,
+    authProvider: provenance.authProvider,
+    ssoSourceOrganizationId: provenance.sso,
   });
+}
 
+function renderPage() {
+  return AcceptInvitePage({ params: Promise.resolve({ token: TOKEN }) });
+}
+
+function utsReads() {
+  return uts.calls.filter(call => call.path === READ_PATH).length;
+}
+
+describe('an invite rejected after UTS sign-in', () => {
   test.each([
     [ORGANIZATION_INVITATION_SSO_AUTHENTICATION_REQUIRED, true],
     ['Invitation is for a different email address', false],
     ['Invitation has expired', false],
   ])('uses the acceptance reason to select the sign-in action', async (error, requireSso) => {
+    const user = await insertTestUser();
+    requestWith({ cookie: await signInThroughUts(user) });
     jest.mocked(acceptOrganizationInvite).mockResolvedValue({ success: false, error });
-    const page = await AcceptInvitePage({ params: Promise.resolve({ token: 'invite-token' }) });
+
+    const page = await renderPage();
     const card = page.props.children;
     const button = card.props.children[2];
-    expect(button.props).toEqual({ callbackPath: '/users/accept-invite/invite-token', requireSso });
-    expect(getUserFromAuthOrRedirect).toHaveBeenCalledWith(
-      '/users/sign_in?callbackPath=%2Fusers%2Faccept-invite%2Finvite-token'
-    );
+    expect(button.props).toEqual({
+      callbackPath: '/users/accept-invite/invite-token',
+      requireSso,
+      expectedUserId: user.id,
+    });
+    expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
+      provider: undefined,
+      ssoSourceOrganizationId: undefined,
+    });
+  });
+});
+
+describe.each([
+  ['with the switch off', { UTS_BROWSER_SESSIONS: undefined }],
+  ['outside a serving deployment', { VERCEL_TARGET_ENV: 'preview' }],
+])('the NextAuth browser session %s', (_case, env) => {
+  beforeEach(() => {
+    jest.replaceProperty(process, 'env', { ...process.env, ...env });
+  });
+
+  test('gives its provenance as before and a UTS cookie is ignored', async () => {
+    const user = await insertTestUser();
+    requestWith({ cookie: 'kilo-web-session=ignored; next-auth.session-token=x' });
+    legacySession(user, { authProvider: 'workos', sso: 'org-1' });
+
+    await renderPage();
+    expect(acceptOrganizationInvite).toHaveBeenCalledTimes(1);
+    expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
+      provider: 'workos',
+      ssoSourceOrganizationId: 'org-1',
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test('no session redirects to sign-in before any acceptance', async () => {
+    requestWith({});
+    mockGetServerSession.mockResolvedValue(null);
+
+    await expect(renderPage()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
+    expect(acceptOrganizationInvite).not.toHaveBeenCalled();
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+  });
+
+  test('a bearer-only request cannot accept a browser invitation', async () => {
+    const user = await insertTestUser();
+    requestWith({
+      authorization: `Bearer ${signTestApiToken(user, undefined, { expiresIn: 3600 })}`,
+    });
+
+    await expect(renderPage()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
+    expect(acceptOrganizationInvite).not.toHaveBeenCalled();
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+  });
+});
+
+describe('UTS browser sessions on: one browser read decides account and provenance', () => {
+  test('a UTS session accepts as its own account with its verified SSO organization, read once', async () => {
+    const { member, organization, signIn } = await ssoMember();
+    const other = await insertTestUser();
+    const cookie = await signInThroughUts(member, signIn);
+    requestWith({ cookie: `${cookie}; next-auth.session-token=x` });
+    legacySession(other, { authProvider: 'workos', sso: 'org-of-another-cookie' });
+    uts.calls.length = 0;
+    // Any later read of the session fails; only the admitting read may decide provenance.
+    fetchSpy.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith(READ_PATH) && utsReads() >= 1) {
+        uts.failNext(READ_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
+      }
+      return uts.fetch(input, init);
+    });
+
+    await renderPage();
+    expect(acceptOrganizationInvite).toHaveBeenCalledTimes(1);
+    expect(acceptOrganizationInvite).toHaveBeenCalledWith(member.id, TOKEN, {
+      provider: 'workos',
+      ssoSourceOrganizationId: organization.id,
+    });
+    expect(utsReads()).toBe(1);
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+  });
+
+  test('a UTS session that signed in without SSO gives no provenance, whatever NextAuth cookie the browser holds', async () => {
+    const user = await insertTestUser();
+    const cookie = await signInThroughUts(user);
+    requestWith({ cookie: `${cookie}; next-auth.session-token=x` });
+    legacySession(user, { authProvider: 'workos', sso: 'org-of-a-nextauth-cookie' });
+
+    await renderPage();
+    expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
+      provider: undefined,
+      ssoSourceOrganizationId: undefined,
+    });
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+  });
+
+  test('an existing scoped NextAuth session supplies the account and its own provenance', async () => {
+    const user = await insertTestUser();
+    requestWith({ cookie: await scopedNextAuthSessionCookie(user, 'workos', 'org-1') });
+
+    await renderPage();
+    expect(acceptOrganizationInvite).toHaveBeenCalledTimes(1);
+    expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
+      provider: 'workos',
+      ssoSourceOrganizationId: 'org-1',
+    });
+    expect(mockGetServerSession).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  test.each<[string, (bearer: User, browser: User) => Promise<Record<string, string>>]>([
+    [
+      'a bearer of one account with a NextAuth SSO session of another',
+      async (bearer, browser) => {
+        return {
+          authorization: `Bearer ${signTestApiToken(bearer, undefined, { expiresIn: 3600 })}`,
+          cookie: await scopedNextAuthSessionCookie(browser, 'workos', 'org-of-the-cookie'),
+        };
+      },
+    ],
+    [
+      'a bearer of one account with a UTS SSO session of another',
+      async (bearer, browser) => {
+        legacySession(browser, { authProvider: 'workos', sso: 'org-of-the-cookie' });
+        const { member, signIn } = await ssoMember();
+        return {
+          authorization: `Bearer ${signTestApiToken(bearer, undefined, { expiresIn: 3600 })}`,
+          cookie: `${await signInThroughUts(member, signIn)}; next-auth.session-token=x`,
+        };
+      },
+    ],
+    ['no session at all', async () => ({})],
+  ])('%s is sent to sign-in before any acceptance', async (_, request) => {
+    const bearer = await insertTestUser();
+    const browser = await insertTestUser();
+    requestWith(await request(bearer, browser));
+    uts.calls.length = 0;
+
+    await expect(renderPage()).rejects.toThrow(`NEXT_REDIRECT:${SIGN_IN_URL}`);
+    expect(acceptOrganizationInvite).not.toHaveBeenCalled();
+    expect(utsReads()).toBe(0);
+  });
+
+  test('a UTS outage is the retry page, never an acceptance or a sign-in redirect', async () => {
+    const { member, signIn } = await ssoMember();
+    const cookie = await signInThroughUts(member, signIn);
+    requestWith({ cookie: `${cookie}; next-auth.session-token=x` });
+    legacySession(member, { authProvider: 'workos', sso: 'org-of-the-cookie' });
+    uts.failNext(READ_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
+
+    await expect(renderPage()).rejects.toBeInstanceOf(SessionCheckUnavailableError);
+    expect(acceptOrganizationInvite).not.toHaveBeenCalled();
+    expect(mockRedirect).not.toHaveBeenCalled();
+    expect(mockGetServerSession).not.toHaveBeenCalled();
   });
 });

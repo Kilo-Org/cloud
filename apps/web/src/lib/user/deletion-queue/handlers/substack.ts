@@ -209,7 +209,9 @@ export const handleSubstack: DeletionHandler = async ({ request, step, context }
 
     let parsed: SubstackCredentialParseResult;
     try {
-      parsed = parseSubstackCredential(decryptDeletionCredential(credential.encrypted_material));
+      parsed = parseSubstackCredential(
+        await decryptDeletionCredential(credential.encrypted_material)
+      );
     } catch (error) {
       if (error instanceof DeletionCryptoError) {
         return { kind: 'manual_action_required', errorCode: 'credential_missing' };

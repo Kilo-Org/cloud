@@ -5,7 +5,7 @@ Use this guide when a local Cloud Agent flow stalls, a sandbox behaves unexpecte
 ## Log Locations
 
 - Worker, Durable Object, router, queue, stream, ingest, callback, and sandbox-control logs are emitted by Wrangler and normally land in `dev/logs/cloud-agent-next.log`.
-- The control wrapper runs inside the sandbox container. Its durable debug log is `/tmp/kilocode-control-wrapper.log` (`CONTROL_WRAPPER_LOG_PATH`, configured through `WRAPPER_LOG_PATH`).
+- The control wrapper runs inside the sandbox container. Its durable debug log is `/opt/kilo-cloud/logs/kilocode-control-wrapper.log` (`CONTROL_WRAPPER_LOG_PATH`, configured through `WRAPPER_LOG_PATH`). Sandboxes started before this path was introduced still write `/tmp/kilocode-control-wrapper.log`.
 - Kilo CLI logs inside the sandbox live under `/tmp/kilo-worktrees/<home>/.local/share/kilo/log/*.log`.
 - Kilo v2 uses the runtime's actual home, commonly `/home/<id>/.local/share/kilo2/log/opencode.log`.
   `/root/.local/share/kilo2/log/opencode.log` can contain only the version probe;
@@ -30,7 +30,8 @@ Useful Worker-log landmarks include:
 - `Wrapper ingest WebSocket accepted`
 - `Client stream WebSocket accepted for setup`
 - `Session message terminalized`
-- `Runtime credential proxy request failed` (`logTag: runtime_proxy_request_failed`): one record per failed Kilo credential-proxy request. `rejectionStage: route` with `pathShape` means the facade has no allowlist entry for that path and answered 404 without an upstream call. When Kilo v2 then cannot load its model catalog, the run fails with `failure_reason = model_catalog_unavailable` (platform) and the user sees "The Kilo model catalog could not be loaded".
+- `Runtime credential proxy request failed` (`logTag: runtime_proxy_request_failed`): one record per failed Kilo credential-proxy request. `rejectionStage: route` with `pathShape` means the facade has no allowlist entry for that path and answered 404 without an upstream call. When Kilo v2 then cannot load its model catalog, the run fails with `failure_reason = model_catalog_unavailable` (platform) and the user sees "The Kilo model catalog could not be loaded". For a 401 or 403 upstream status, `upstreamErrorCode` and `upstreamErrorExcerpt` name the provider's error code and a redacted message prefix. For a 429, `upstreamErrorCode` names the provider error, and `upstreamErrorExcerpt` is one fixed label from a short closed table (`tokens per minute limit`, `requests per minute limit`, `quota exceeded`, `provider overloaded`, `concurrency limit`) when the structured provider message or code matches. The provider message text itself is never logged; an unrecognized message leaves only the code and headers.
+- `Container egress WebSocket attempt` (`logTag: container_egress_websocket_attempt`): one record per container outbound request with `Upgrade: websocket`, written after the handshake. It carries the destination `host` only (never a path, query, header or body), `method`, `status`, `durationMs` and `threw`. A platform egress record for an upgrade with no matching Worker record means the request never reached the `ContainersOutbound` handler. `threw: true` with `status: 0` means the handler ran and the send failed without an HTTP response.
 
 ## Worker Logs
 
@@ -89,11 +90,11 @@ docker ps --format '{{.ID}} {{.Names}} {{.Image}} {{.Status}}'
 
 ## Read Wrapper Logs Inside the Sandbox
 
-The control wrapper writes one log file under `/tmp`:
+The control wrapper writes one log file under `/opt/kilo-cloud/logs`:
 
 ```bash
-docker exec <container-id> sh -c 'ls -t /tmp/kilocode-control-wrapper*.log 2>/dev/null'
-docker exec <container-id> sh -c 'tail -n 200 /tmp/kilocode-control-wrapper.log'
+docker exec <container-id> sh -c 'ls -t /opt/kilo-cloud/logs/kilocode-control-wrapper*.log 2>/dev/null'
+docker exec <container-id> sh -c 'tail -n 200 /opt/kilo-cloud/logs/kilocode-control-wrapper.log'
 ```
 
 High-value wrapper landmarks:
@@ -147,7 +148,7 @@ Cloudflare sandbox session directories often contain process stdout/stderr artif
 For longer inspection, copy logs out of the container:
 
 ```bash
-docker cp <container-id>:/tmp/kilocode-control-wrapper.log /tmp/cloud-agent-wrapper.log
+docker cp <container-id>:/opt/kilo-cloud/logs/kilocode-control-wrapper.log /tmp/cloud-agent-wrapper.log
 ```
 
 Kilo database or WAL files can also be copied when investigating persistence visibility, but do this only for local debugging and avoid treating copied state as authoritative after the container continues running.
@@ -156,7 +157,9 @@ Kilo database or WAL files can also be copied when investigating persistence vis
 
 Control-plane sessions upload a bounded wrapper/Kilo file archive plus JSON records from the current wrapper: `wrapper.lifecycle`, `session.execution`, `control.workload`, `control.upload`, and `control.request` for worktree deletion only (`worktree.prepareDeletion`, `worktree.delete`, with `stage`, `worktreeId`, and `sessionCount`). Those records exclude prompts, assistant/tool content, raw errors, credentials, and URLs. The file archive can contain prompts and code. `session.sync` and `accepted_reconciliation` are from the replaced wrapper and are not emitted.
 
-The process is `kilocode-control-plane-wrapper.js`, started by `kilocode-control-plane-supervisor.sh`. Its log file is `/tmp/kilocode-control-wrapper.log` (`CONTROL_WRAPPER_LOG_PATH`). The wrapper uploads JSON batches to the existing R2 bucket every five seconds and when a batch fills.
+The process is `kilocode-control-plane-wrapper.js`, started by `kilocode-control-plane-supervisor.sh`. Its log file is `/opt/kilo-cloud/logs/kilocode-control-wrapper.log` (`CONTROL_WRAPPER_LOG_PATH`). The wrapper uploads JSON batches to the existing R2 bucket every five seconds and when a batch fills.
+
+Cold agent board reads emit `control.request` records with `boardRead`: `startup_retry`, `recovered`, `unsupported`, `readiness_failed`, or `retry_failed`. An abort while reading the first HTTP 400 error type emits `initial_discriminator_aborted`. Warm reads do not emit these records. After a new batch is stored, the Worker logs these outcomes with `logTag: agent_board_startup`. It logs only the outcome, elapsed time, validated session ID, and authorized sandbox ID. In Axiom, count the Worker records by `boardRead`. Buffer pressure or abrupt shutdown before upload can lose records.
 
 The same file uploader includes the wrapper log and native logs in one `files.tar.gz` archive.
 It scans `.local/share/kilo/log` and `.local/share/kilo2/log` beneath each runtime home.
@@ -200,7 +203,7 @@ Uploads are best effort: an abrupt kill or network failure can lose unuploaded r
 
 `worktreeId` identifies the shared checkout and chat group; `sessionId` is the Cloud Agent chat ID and `kiloSessionId` is the Kilo session ID. Worker `worktree_chat_*` events cover admission, progress, reconciliation, settlement, and the result, correlating the source and resulting chats with the existing worktree. Their durations are phase-local; a reconciliation-pending result describes required recovery, while the separate reconciliation and settlement records report persistence outcomes. Wrapper attachment does not receive an explicit worktree ID, so join its chat IDs with Worker records rather than treating a credential `scopeId` or directory as the worktree identity.
 
-Worker `worktree_ownership` records distinguish `exclusive`, `shared`, and `unresolved` decisions and identify the evidence used. Unresolved ownership is not proof of sharing or permission to destroy a sandbox. `worktree_cleanup_location` confirms resources cleaned at one runtime location; it is not overall deletion completion. Only `worktree_deletion` with `result=completed` or `result=replayed` confirms the complete deletion request.
+Worker `worktree_ownership` records distinguish `exclusive`, `shared`, and `unresolved` decisions and identify the evidence used. Unresolved ownership is not proof of sharing or permission to destroy a sandbox. `worktree_cleanup_location` confirms resources cleaned at one runtime location; it is not overall deletion completion. Only `worktree_deletion` with `result=completed` or `result=replayed` confirms the complete deletion request. `worktree_deletion_retry` reports the scheduled sweep's batch: `due`, `completed`, `pending` and `failed` counts, plus one `result=failed` record with `worktreeId` and error class for a resumed deletion that hit a hard failure.
 
 ## Interpreting Common States
 
@@ -219,7 +222,7 @@ Worker `worktree_ownership` records distinguish `exclusive`, `shared`, and `unre
     `ContainerControlConnection upgrade returned retryable status` (503),
     or `Container is not listening to port …` in
     `dev/logs/cloud-agent-next.log`, then read the wrapper log inside the
-    sandbox (`/tmp/kilocode-control-wrapper.log`) for bootstrap/import detail. The
+    sandbox (`/opt/kilo-cloud/logs/kilocode-control-wrapper.log`) for bootstrap/import detail. The
     503 from the container control connection means the Docker container's
     control plane isn't ready — this is an environmental issue under Docker
     Desktop load, not a code regression. If the failure is transient, suspect

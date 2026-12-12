@@ -30,7 +30,7 @@
 # APP_URL_OVERRIDE, NEXTAUTH_URL, and KILOCLAW_API_URL.
 # TUNNEL_UPDATE_APP_ENV=true
 
-# RSA private key for agent env var encryption (get from 1Password, engineering vault)
+# RSA private key for agent env var encryption
 # AGENT_ENV_VARS_PRIVATE_KEY=
 
 # How to display the 3 dev processes:

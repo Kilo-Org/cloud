@@ -1,3 +1,4 @@
+import { testSts } from './sts-test-fixture';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { getWorkerDb } from '@kilocode/db/client';
 import { createAppAuth } from '@octokit/auth-app';
@@ -97,10 +98,12 @@ describe('final GitHub broker provenance with real lookup and token issuance', (
         {
           HYPERDRIVE: { connectionString: 'postgres://test' },
           GITHUB_APP_ID: 'synthetic-app',
-          GITHUB_APP_PRIVATE_KEY: 'synthetic-key',
+          STS: testSts({
+            GITHUB_APP_PRIVATE_KEY: 'synthetic-key',
+            SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
+          }),
           GITHUB_APP_SLUG: 'synthetic-app',
           GITHUB_APP_BOT_USER_ID: '123',
-          SCM_SESSION_CAPABILITY_ENCRYPTION_KEY: Buffer.alloc(32, 7).toString('base64'),
         } as unknown as CloudflareEnv
       );
       const result = await broker.issueGitHubSessionCapability({

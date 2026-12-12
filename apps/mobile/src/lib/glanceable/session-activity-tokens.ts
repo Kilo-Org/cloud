@@ -9,7 +9,11 @@ import { trpcClient } from '@/lib/trpc';
 
 import { getGlanceableDelivery, type GlanceableActivity } from './sink-registry';
 import { enqueueTokenMutation } from './token-mutation-queue';
-import { deleteActivityTokens, readUnregisterAuthToken } from './unregister-session';
+import {
+  deleteActivityTokens,
+  noteObservedRegistration,
+  readUnregisterAuthToken,
+} from './unregister-session';
 
 /**
  * The push tokens of the followed session cards (`ios_session_activity`,
@@ -86,13 +90,14 @@ async function registerToken(
       }
       sessionActivityTokens.add(token);
       const previous = registration.registeredToken;
-      await trpcClient.user.registerActivityToken.mutate({
+      const answer = await trpcClient.user.registerActivityToken.mutate({
         token,
         kind: 'ios_session_activity',
         platform: 'ios',
         organizationId: registration.organizationId,
         sessionId: registration.sessionId,
       });
+      noteObservedRegistration(token, registration.sessionId, answer.registration);
       registration.registeredToken = token;
       return previous;
     });

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import {
   buildScheduledJobFailureEvent,
   buildScheduledJobSuccessEvent,
@@ -6,7 +7,6 @@ import {
   emitScheduledJobEvent,
   type ScheduledJobMetadata,
 } from '@kilocode/worker-utils/scheduled-job-observability';
-import { CRON_SECRET } from '@kilocode/web-shared/lib/config.server';
 import { isCronAuthorizationValid } from '@/lib/cron-auth';
 import { runScheduledBackfills } from '@/lib/backfills/scheduled';
 
@@ -16,7 +16,8 @@ export const maxDuration = 300;
 const WORK_BUDGET_MS = 180_000;
 
 export async function GET(request: Request) {
-  if (!isCronAuthorizationValid(request.headers.get('authorization'), CRON_SECRET)) {
+  const cronSecret = await readServerSecret('CRON_SECRET').catch(() => '');
+  if (!isCronAuthorizationValid(request.headers.get('authorization'), cronSecret)) {
     return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
   }
   const run = createScheduledJobRun({

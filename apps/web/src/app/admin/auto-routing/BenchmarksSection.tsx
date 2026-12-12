@@ -1,6 +1,7 @@
 'use client';
 
 import { adminFetch } from '@/lib/admin/admin-fetch';
+import type { ModelVariantSource } from '@kilocode/app-shared/model-variants';
 
 import {
   BENCHMARK_CONTAINER_BUDGET,
@@ -36,6 +37,7 @@ import {
 } from '@kilocode/auto-routing-contracts';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { adminRetryDelay } from './admin-fetch';
 import { toast } from 'sonner';
 import { ChevronDown, ChevronRight, Play, Plus, RotateCcw, Save, Trash2 } from 'lucide-react';
 import { useModelSelectorList } from '@/lib/hooks/use-openrouter-models';
@@ -76,7 +78,7 @@ import { entryMentionsModel, runMentionsModel } from './admin-time';
 import { AdminTimeLabel } from './AdminTimeLabel';
 import { SchedulerConfigCard } from './SchedulerConfigCard';
 import { BenchmarkRequestsSection } from './BenchmarkRequestsSection';
-import { FailedModels } from './FailedModelsTable';
+import { FailedModels, countRetryablePlatformFailedEntries } from './FailedModelsTable';
 import {
   formatAccuracy,
   formatRunProgress,
@@ -167,7 +169,9 @@ export type BenchmarkModelOption = ModelOption & { measuredModelId?: string };
 
 type BenchmarkCatalogModel = Parameters<typeof toEligibleModelOptions>[0][number] & {
   alias_target?: string;
-  opencode?: { variants?: Parameters<typeof getReasoningVariantKeys>[0] } | null;
+  opencode?: ModelVariantSource<
+    NonNullable<Parameters<typeof getReasoningVariantKeys>[0]>[string]
+  > | null;
 };
 
 /** Mirrors `platformRegistryEntries`: an alias counts only through a concrete catalog target. */
@@ -181,7 +185,7 @@ export function toBenchmarkModelOptions(models: BenchmarkCatalogModel[]): Benchm
     return {
       ...option,
       measuredModelId: measured.id,
-      reasoningVariants: getReasoningVariantKeys(measured.opencode?.variants),
+      reasoningVariants: getReasoningVariantKeys(measured.opencode?.variants ?? undefined),
     };
   });
 }
@@ -307,11 +311,15 @@ async function fetchBenchmarkRegistry(router: AutoRouter) {
   return parseAdminResponse(response, BenchmarkRegistryResponseSchema);
 }
 
-async function requeueBenchmarkRegistry(scope: BenchmarkQueueSelector, router: AutoRouter) {
+async function requeueBenchmarkRegistry(
+  scope: BenchmarkQueueSelector,
+  router: AutoRouter,
+  options?: { ignoreBackoff?: boolean }
+) {
   const response = await adminFetch('/admin/api/auto-routing/benchmark-registry', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ scope, router }),
+    body: JSON.stringify({ scope, router, ignoreBackoff: options?.ignoreBackoff ?? false }),
   });
   return parseAdminResponse(response, RequeueBenchmarkRegistryResponseSchema);
 }
@@ -1217,6 +1225,7 @@ export function RunSummariesPanel({ run, router }: { run: BenchmarkRun; router: 
     queryFn: () => fetchBenchmarkRunSummaries(run.id, router),
     staleTime: running ? 0 : Infinity,
     refetchInterval: running ? RUNS_POLL_INTERVAL_MS : false,
+    retryDelay: adminRetryDelay,
   });
   const summaries = summariesQuery.data?.summaries ?? [];
   const modelTotals = resolveModelTotals(summaries, summariesQuery.data?.modelTotals);
@@ -1851,6 +1860,7 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
   const configQuery = useQuery({
     queryKey: ['auto-routing', 'benchmark-config', router],
     queryFn: () => fetchBenchmarkConfig(router),
+    retryDelay: adminRetryDelay,
   });
 
   // One request per poll: the worker reports whether any run of this router is
@@ -1862,16 +1872,19 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
       query.state.data && responseRunningRunIds(query.state.data).length > 0
         ? RUNS_POLL_INTERVAL_MS
         : false,
+    retryDelay: adminRetryDelay,
   });
 
   const registryQuery = useQuery({
     queryKey: ['auto-routing', 'benchmark-registry', router],
     queryFn: () => fetchBenchmarkRegistry(router),
+    retryDelay: adminRetryDelay,
   });
 
   const routingTableQuery = useQuery({
     queryKey: ['auto-routing', 'benchmark-routing-table', router],
     queryFn: () => fetchBenchmarkRoutingTable(router),
+    retryDelay: adminRetryDelay,
   });
 
   // Undefined while a newly selected filter loads, so switching filters is not
@@ -1958,20 +1971,24 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
     },
   });
 
+  const retryablePlatformFailedCount = registryQuery.data
+    ? countRetryablePlatformFailedEntries(registryQuery.data)
+    : 0;
+
   const requeueMutation = useMutation({
-    mutationFn: (scope: BenchmarkQueueSelector) => requeueBenchmarkRegistry(scope, router),
+    mutationFn: () => requeueBenchmarkRegistry('platform', router, { ignoreBackoff: true }),
     onSuccess: data => {
       toast.success(
         data.requeued === 0
-          ? 'No retryable entries are due for a retry'
-          : `${data.requeued} retryable ${data.requeued === 1 ? 'entry' : 'entries'} requeued`
+          ? 'No models requeued'
+          : `${data.requeued} failed platform ${data.requeued === 1 ? 'model' : 'models'} requeued`
       );
       void queryClient.invalidateQueries({
         queryKey: ['auto-routing', 'benchmark-registry', router],
       });
     },
     onError: (error: unknown) => {
-      toast.error(error instanceof Error ? error.message : 'Failed to requeue entries');
+      toast.error(error instanceof Error ? error.message : 'Failed to requeue failed models');
     },
   });
 
@@ -2084,16 +2101,43 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
             {registryQuery.isLoading ? (
               <Skeleton className="h-20 w-full" />
             ) : registryQuery.error ? (
-              <div className="border-destructive/40 bg-destructive/10 text-destructive rounded-md border px-3 py-2 text-sm">
-                {registryQuery.error instanceof Error
-                  ? registryQuery.error.message
-                  : 'Failed to load registry'}
+              <div className="border-destructive/40 bg-destructive/10 text-destructive flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-sm">
+                <span>
+                  {registryQuery.error instanceof Error
+                    ? registryQuery.error.message
+                    : 'Failed to load registry'}
+                </span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={registryQuery.isFetching}
+                  onClick={() => void registryQuery.refetch()}
+                >
+                  Retry
+                </Button>
               </div>
             ) : registryQuery.data ? (
               <>
                 <RegistrySummary data={registryQuery.data} router={router} />
                 <div className="flex flex-col gap-2">
-                  <h3 className="text-sm font-medium">Failed models</h3>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-sm font-medium">Failed models</h3>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={requeueMutation.isPending || retryablePlatformFailedCount === 0}
+                      onClick={() => requeueMutation.mutate()}
+                    >
+                      <RotateCcw className="size-4" />
+                      {requeueMutation.isPending
+                        ? 'Requeuing…'
+                        : retryablePlatformFailedCount > 0
+                          ? `Requeue failed models (${retryablePlatformFailedCount})`
+                          : 'Requeue failed models'}
+                    </Button>
+                  </div>
                   <FailedModels router={router} entries={filteredFailedEntries} />
                 </div>
               </>
@@ -2109,15 +2153,6 @@ export function RouterBenchmarksSection({ router }: { router: AutoRouter }) {
               >
                 <Play className="size-4" />
                 Run platform queue
-              </Button>
-              <Button
-                type="button"
-                variant="outline"
-                disabled={requeueMutation.isPending}
-                onClick={() => requeueMutation.mutate('platform')}
-              >
-                <RotateCcw className="size-4" />
-                Requeue retryable
               </Button>
             </div>
             <p className="text-muted-foreground text-xs">

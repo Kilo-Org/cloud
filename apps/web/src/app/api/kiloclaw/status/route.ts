@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { KiloClawUserClient } from '@/lib/kiloclaw/kiloclaw-user-client';
 import { KiloClawApiError } from '@/lib/kiloclaw/kiloclaw-internal-client';
-import { generateApiToken, TOKEN_EXPIRY } from '@kilocode/web-shared/lib/tokens';
+import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import {
   getActiveInstance,
   getActiveOrgInstance,
@@ -30,7 +30,7 @@ export async function GET() {
       );
     }
 
-    const token = generateApiToken(user, undefined, {
+    const token = await generateApiToken(user, undefined, {
       expiresIn: TOKEN_EXPIRY.fiveMinutes,
     });
     const client = new KiloClawUserClient(token);

@@ -6,6 +6,7 @@
 // sentences, matched whole; anything unrecognized falls back to the localized
 // generic line, and a raw server sentence never reaches a screen.
 
+import { ORGANIZATION_TRIAL_EXPIRED_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
 import { REVIEW_MEMORY_CHANGE_REQUEST_ERROR_COPY } from '@kilocode/app-shared/code-review';
 import {
   SLACK_DISCONNECT_NEEDS_SUPPORT_MESSAGE,
@@ -26,9 +27,11 @@ const MODEL_UNAVAILABLE_MESSAGE = 'Selected model is not available for this clou
 /**
  * The organization subscription gate (`requireActiveSubscriptionOrTrial` in
  * `packages/web-shared`): the trial passed its enforcement window and no seat
- * subscription replaced it, so every organization mutation is refused.
+ * subscription replaced it, so every organization mutation is refused. The
+ * sentence is shared with Cloud Agent automation's admission refusal, which
+ * refuses a run for the same state.
  */
-export const ORGANIZATION_TRIAL_EXPIRED_MESSAGE = 'Organization trial has expired.';
+export { ORGANIZATION_TRIAL_EXPIRED_MESSAGE };
 
 /** `organizations.members.invite`: the address already belongs to a member. */
 export const ORGANIZATION_MEMBER_EXISTS_MESSAGE =

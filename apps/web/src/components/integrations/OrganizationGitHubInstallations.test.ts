@@ -95,7 +95,7 @@ test('agent-only model help points to actual Slack and Cloud Agent model selecti
   const html = renderToStaticMarkup(
     React.createElement(OrganizationGitHubInstallations, { organizationId: 'org-1' })
   );
-  expect(html).toContain('Agent access');
+  expect(html).toContain('assigned Code Review');
   expect(html).toContain('Choose the Slack model in Slack integration settings');
   expect(html).toContain('Cloud Agent model in the session');
   expect(html).not.toContain('github-model-selector');

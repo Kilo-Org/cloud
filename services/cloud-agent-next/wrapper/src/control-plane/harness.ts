@@ -10,6 +10,10 @@ import type { RestoreRoots } from '../restore-roots.js';
 import type { WrapperKiloClient } from '../kilo-api.js';
 import type { BackgroundActivityInventory } from '../../../src/shared/background-activity.js';
 import type { AgentBoard } from '../../../src/shared/agent-board.js';
+import type { ControlDiagnosticReporter } from '../../../src/shared/control-diagnostics.js';
+
+/** The runtime's harness does not serve this native operation. */
+export class UnsupportedOperationError extends Error {}
 
 export type HarnessSession = { sessionId: string; directory: string; signal?: AbortSignal };
 export type HarnessPrompt = HarnessSession & {
@@ -23,6 +27,7 @@ export type HarnessPrompt = HarnessSession & {
   variant?: string;
   /** Server-owned context the model reads before the prompt. */
   context?: string;
+  wakeup?: { instruction: string | null; firing?: true };
 };
 export type HarnessObservationInput = {
   directory: string;
@@ -39,8 +44,15 @@ export type HarnessTerminal = {
   status: 'running' | 'exited';
   pid: number;
 };
+export type HarnessTerminalConnection = {
+  socket: WebSocket;
+  /** Sent to the browser before any socket message, to restore the screen. */
+  greeting?: string;
+};
 export type HarnessTerminals = {
   createPty(input: {
+    /** The Kilo session that owns the terminal. */
+    sessionId: string;
     cwd: string;
     title: string;
     env: Record<string, string>;
@@ -51,7 +63,12 @@ export type HarnessTerminals = {
     directory?: string
   ): Promise<HarnessTerminal>;
   deletePty(id: string, directory?: string): Promise<boolean>;
-  connectPty(id: string, directory: string): WebSocket;
+  /** `attachmentId` is unique to one browser connection. */
+  connectPty(
+    id: string,
+    directory: string,
+    attachmentId: string
+  ): Promise<HarnessTerminalConnection>;
   isIdle(directory: string, signal: AbortSignal): Promise<boolean>;
 };
 
@@ -72,13 +89,15 @@ export type HarnessReads = Pick<
   getAgentBoard?: (
     sessionId: string,
     directory: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    onDiagnostic?: ControlDiagnosticReporter
   ) => Promise<AgentBoard>;
   /** Kilo v1 message rows. Other harnesses keep native messages in Cloud history. */
   getRecentSessionMessages?: WrapperKiloClient['getRecentSessionMessages'];
 };
 
 export type Harness = {
+  clearWakeupInstruction?(sessionId: string): Promise<void>;
   /** Safe to open siblings without suppressing later session-ingest file restoration. */
   supportsHistoryPreload?: boolean;
   open(

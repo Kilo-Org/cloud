@@ -21,10 +21,9 @@
  * pause between two versions (default 3 s) so one run does not burst the
  * gateway; the tests set it to 0.
  * `.github/workflows/kilo-app-changelog-history.yml` runs this script with a
- * token minted from the existing `MCP_CATALOG_TOKEN_SECRET` shared secret and
- * opens the resulting PR. The file is written even when some versions failed
- * validation, so a second run retries only those, and the run exits 3 (partial)
- * rather than 1 when at least one version was curated.
+ * token minted from STS and opens the resulting PR. The file is written even
+ * when some versions failed validation, so a second run retries only those, and
+ * the run exits 3 (partial) rather than 1 when at least one version was curated.
  *
  * Exit codes:
  *   0 - every reader-facing version is curated

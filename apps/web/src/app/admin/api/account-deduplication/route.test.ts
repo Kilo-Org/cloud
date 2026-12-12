@@ -2,7 +2,10 @@ import { NextRequest } from 'next/server';
 import { kilocode_users } from '@kilocode/db';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  defineTestUser,
+  defineTestUserInsert,
+} from '@kilocode/web-shared/tests/helpers/user.helper';
 import { GET, MAX_ACCOUNTS_PER_GROUP, type AccountDeduplicationResponse } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
@@ -39,7 +42,7 @@ beforeEach(async () => {
     .values(
       groups.flatMap(group =>
         group.reasons.map(blocked_reason =>
-          defineTestUser({ normalized_email: group.email, blocked_reason })
+          defineTestUserInsert({ normalized_email: group.email, blocked_reason })
         )
       )
     );
@@ -83,7 +86,7 @@ describe('admin account review results', () => {
       .insert(kilocode_users)
       .values(
         Array.from({ length: largeGroupSize }, () =>
-          defineTestUser({ normalized_email: largeEmail })
+          defineTestUserInsert({ normalized_email: largeEmail })
         )
       );
 
@@ -107,7 +110,7 @@ describe('admin account review results', () => {
       oldestFirst
         .slice()
         .reverse()
-        .map(created_at => defineTestUser({ normalized_email: largeEmail, created_at }))
+        .map(created_at => defineTestUserInsert({ normalized_email: largeEmail, created_at }))
     );
 
     const result = await getPage({});

@@ -1,12 +1,29 @@
-import { readBoundedRequestBodyBytes } from '../bounded-request-body.js';
+import { GITHUB_LFS_CONTENT_TYPE } from '@kilocode/worker-utils/github-task-lfs';
+import {
+  GITHUB_TASK_CAPABILITY_PREFIX,
+  MAX_GITHUB_LEGACY_GRAPHQL_BYTES,
+  MAX_GITHUB_TASK_JSON_BYTES,
+} from '@kilocode/worker-utils/scm-capability-contract';
+import {
+  consumeBoundedRequestBodyBytes,
+  readBoundedRequestBodyBytes,
+} from '../bounded-request-body.js';
 import {
   GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS,
   GITHUB_RATE_LIMIT_MAX_RETRY_TOTAL_WAIT_MS,
   inspectGitHubRateLimitResponse,
   resolveGitHubRateLimitRetryDelayMs,
+  type GitHubRateLimitDiagnostic,
 } from '../github-rate-limit-diagnostics.js';
 import type { GitTokenService } from '../types.js';
 import type { ResolvedScmCapability } from './authorization.js';
+import {
+  containerOutboundBodyLimitCause,
+  containerOutboundBodyLimitResponse,
+  countForwardedRequestBodyBytes,
+  declaredRequestBodyBytes,
+  isManagedReceivePackPost,
+} from './container-outbound-body-limit.js';
 import {
   classifyDiagnosticError,
   classifyScmRoute,
@@ -58,14 +75,119 @@ function supportsBitbucketSessionCapabilityRedemption(
   );
 }
 
+type RedemptionParams = {
+  capability: string;
+  outboundContainerId: string;
+  requestMethod: string;
+  requestUrl: string;
+  requestContentType?: string;
+  requestBody?: Uint8Array;
+};
+type GitHubRedemption = Extract<
+  Awaited<ReturnType<GitHubTokenRedemptionBinding['redeemGitHubSessionCapability']>>,
+  { success: true }
+>;
+/** Upstream credential headers for one managed SCM request. */
+export type RedeemedScmHeaders = {
+  headers: Record<string, string | undefined>;
+  /** GitLab accepts PRIVATE-TOKEN; a redeemed request must not also carry the alias in it. */
+  removePrivateToken: boolean;
+  github?: GitHubRedemption;
+};
+const PROVIDER_LABELS = { github: 'GitHub', gitlab: 'GitLab', bitbucket: 'Bitbucket' } as const;
+
+async function redeem(
+  provider: ResolvedScmCapability['provider'],
+  tokenService: unknown,
+  params: RedemptionParams
+): Promise<RedeemedScmHeaders | { unsupported: true } | { rejected: string }> {
+  if (provider === 'github') {
+    if (!supportsGitHubSessionCapabilityRedemption(tokenService)) return { unsupported: true };
+    const result = await tokenService.redeemGitHubSessionCapability(params);
+    if (!result.success) return { rejected: result.reason };
+    return {
+      headers: { authorization: result.authorization ?? undefined },
+      removePrivateToken: false,
+      github: result,
+    };
+  }
+  if (provider === 'gitlab') {
+    if (!supportsGitLabSessionCapabilityRedemption(tokenService)) return { unsupported: true };
+    const result = await tokenService.redeemGitLabSessionCapability(params);
+    if (!result.success) return { rejected: result.reason };
+    return { headers: result.headers, removePrivateToken: true };
+  }
+  if (!supportsBitbucketSessionCapabilityRedemption(tokenService)) return { unsupported: true };
+  const result = await tokenService.redeemBitbucketSessionCapability(params);
+  if (!result.success) return { rejected: result.reason };
+  return { headers: result.headers, removePrivateToken: false };
+}
+
+/**
+ * Redeems an admitted capability into the credential headers for one request. The caller sends
+ * the request; this function only logs the redemption stage that failed, never a credential.
+ */
+export async function redeemScmCapabilityHeaders(
+  target: { method: string; url: string; contentType?: string; body?: Uint8Array },
+  tokenService: unknown,
+  capability: ResolvedScmCapability,
+  outboundContainerId: string
+): Promise<RedeemedScmHeaders | undefined> {
+  const label = PROVIDER_LABELS[capability.provider];
+  const logFields = {
+    ...getSafeRequestLogFields(new Request(target.url, { method: target.method })),
+    provider: capability.provider,
+    capabilityVersion: getCapabilityVersion(capability.capability),
+    outboundContainerId,
+  };
+  let result: Awaited<ReturnType<typeof redeem>>;
+  try {
+    result = await redeem(capability.provider, tokenService, {
+      capability: capability.capability,
+      outboundContainerId,
+      requestMethod: target.method,
+      requestUrl: target.url,
+      ...(target.contentType === undefined ? {} : { requestContentType: target.contentType }),
+      ...(target.body === undefined ? {} : { requestBody: target.body }),
+    });
+  } catch (error) {
+    logDiagnostic(
+      'warn',
+      { ...logFields, failureStage: 'redemption-rpc', errorClass: classifyDiagnosticError(error) },
+      `Managed ${label} outbound redemption failed`
+    );
+    return undefined;
+  }
+  if ('unsupported' in result) {
+    logDiagnostic(
+      'warn',
+      { ...logFields, failureStage: 'redemption-binding' },
+      `Managed ${label} outbound redemption unavailable`
+    );
+    return undefined;
+  }
+  if ('rejected' in result) {
+    logDiagnostic(
+      'warn',
+      { ...logFields, failureStage: 'redemption-policy', reason: result.rejected },
+      `Managed ${label} outbound redemption rejected`
+    );
+    return undefined;
+  }
+  return result;
+}
+
 async function forwardRedeemedRequest(
   request: Request,
   headersToApply: Record<string, string | undefined>,
-  removeGitLabPrivateToken = false
+  options?: { removeGitLabPrivateToken?: boolean; body?: Uint8Array }
 ): Promise<Response> {
   const headers = new Headers(request.headers);
   headers.delete('Authorization');
-  if (removeGitLabPrivateToken) headers.delete('PRIVATE-TOKEN');
+  if (options?.removeGitLabPrivateToken) headers.delete('PRIVATE-TOKEN');
+  if (options?.body !== undefined) {
+    headers.set('Content-Length', String(options.body.byteLength));
+  }
   for (const [name, value] of Object.entries(headersToApply)) {
     if (value !== undefined) headers.set(name, value);
   }
@@ -73,6 +195,7 @@ async function forwardRedeemedRequest(
     new Request(request, {
       headers,
       redirect: 'manual',
+      ...(options?.body === undefined ? {} : { body: options.body }),
     })
   );
 }
@@ -128,309 +251,248 @@ async function forwardGitHubGitWithRateLimitReset(
   return response;
 }
 
-async function handleManagedGitHubOutbound(
+async function forwardGitHub(
   request: Request,
-  tokenService: unknown,
-  capability: { capability: string },
-  outboundContainerId: string
-): Promise<Response> {
-  const logFields = {
-    ...getSafeRequestLogFields(request),
-    provider: 'github',
-    capabilityVersion: getCapabilityVersion(capability.capability),
-    outboundContainerId,
+  headersToApply: RedeemedScmHeaders['headers'],
+  requestBody: Uint8Array | undefined
+) {
+  if (!isGitHubGitUploadRetryableRequest(request))
+    return forwardRedeemedRequest(request, headersToApply, { body: requestBody });
+  if (request.method !== 'POST')
+    return forwardGitHubGitWithRateLimitReset(
+      () => request,
+      headersToApply,
+      GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS
+    );
+  const bodyBytes =
+    requestBody ?? (await readBoundedRequestBodyBytes(request, GITHUB_GIT_RETRY_MAX_BODY_BYTES));
+  // Over the replay cap: forward once unchanged and return the real response.
+  if (bodyBytes === undefined) return forwardRedeemedRequest(request, headersToApply);
+  return forwardGitHubGitWithRateLimitReset(
+    () =>
+      new Request(request.url, {
+        method: request.method,
+        headers: request.headers,
+        body: bodyBytes,
+      }),
+    headersToApply,
+    GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS
+  );
+}
+
+/**
+ * A GitHub 403 carries both rate-limit and permission refusals. Only a 429 status, an
+ * exhausted quota, a limit body signal, or retry-after is rate-limit evidence.
+ */
+function hasGitHubRateLimitEvidence(
+  status: number,
+  diagnostic: GitHubRateLimitDiagnostic | undefined
+): boolean {
+  if (status === 429) return true;
+  if (!diagnostic) return false;
+  return (
+    diagnostic.quotaClass !== 'unknown' ||
+    diagnostic.bodySignal === 'too_many_requests' ||
+    diagnostic.githubRetryAfter !== undefined
+  );
+}
+
+async function logGitHubUpstreamError(
+  response: Response,
+  logFields: Record<string, unknown>,
+  redemption: GitHubRedemption | undefined
+) {
+  let diagnostic: GitHubRateLimitDiagnostic | undefined;
+  try {
+    diagnostic = await inspectGitHubRateLimitResponse(response);
+  } catch {
+    diagnostic = undefined;
+  }
+  const correlationFields = {
+    ...logFields,
+    githubInstallationId: redemption?.installationId ?? null,
+    githubAuthSource: redemption?.source ?? null,
+    githubAppType: redemption?.appType ?? null,
+    upstreamStatus: response.status,
   };
-
-  if (!supportsGitHubSessionCapabilityRedemption(tokenService)) {
-    logDiagnostic(
-      'warn',
-      { ...logFields, failureStage: 'redemption-binding' },
-      'Managed GitHub outbound redemption unavailable'
-    );
-    return new Response('GitHub authorization unavailable', { status: 502 });
-  }
-
-  let result: Awaited<ReturnType<GitHubTokenRedemptionBinding['redeemGitHubSessionCapability']>>;
-  try {
-    result = await tokenService.redeemGitHubSessionCapability({
-      capability: capability.capability,
-      outboundContainerId,
-      requestMethod: request.method,
-      requestUrl: request.url,
-    });
-  } catch (error) {
+  if (hasGitHubRateLimitEvidence(response.status, diagnostic)) {
     logDiagnostic(
       'warn',
       {
-        ...logFields,
-        failureStage: 'redemption-rpc',
-        errorClass: classifyDiagnosticError(error),
-      },
-      'Managed GitHub outbound redemption failed'
-    );
-    return new Response('GitHub authorization unavailable', { status: 502 });
-  }
-
-  if (!result.success) {
-    logDiagnostic(
-      'warn',
-      { ...logFields, failureStage: 'redemption-policy', reason: result.reason },
-      'Managed GitHub outbound redemption rejected'
-    );
-    return new Response('GitHub authorization unavailable', { status: 502 });
-  }
-
-  const headersToApply = { authorization: result.authorization ?? undefined };
-  let response: Response;
-  try {
-    if (!isGitHubGitUploadRetryableRequest(request)) {
-      response = await forwardRedeemedRequest(request, headersToApply);
-    } else if (request.method === 'POST') {
-      const bodyBytes = await readBoundedRequestBodyBytes(request, GITHUB_GIT_RETRY_MAX_BODY_BYTES);
-      if (bodyBytes === undefined) {
-        // Over the replay cap: forward once unchanged and return the real response.
-        response = await forwardRedeemedRequest(request, headersToApply);
-      } else {
-        response = await forwardGitHubGitWithRateLimitReset(
-          () =>
-            new Request(request.url, {
-              method: request.method,
-              headers: request.headers,
-              body: bodyBytes,
-            }),
-          headersToApply,
-          GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS
-        );
-      }
-    } else {
-      response = await forwardGitHubGitWithRateLimitReset(
-        () => request,
-        headersToApply,
-        GITHUB_RATE_LIMIT_MAX_RETRY_ATTEMPTS
-      );
-    }
-  } catch (error) {
-    logDiagnostic(
-      'warn',
-      {
-        ...logFields,
-        failureStage: 'upstream-forward',
-        errorClass: classifyDiagnosticError(error),
-      },
-      'Managed GitHub outbound forwarding failed'
-    );
-    return new Response('GitHub authorization unavailable', { status: 502 });
-  }
-
-  if (response.status === 403 || response.status === 429) {
-    let rateLimitDiagnostic;
-    try {
-      rateLimitDiagnostic = await inspectGitHubRateLimitResponse(response);
-    } catch {
-      rateLimitDiagnostic = undefined;
-    }
-    logDiagnostic(
-      'warn',
-      {
-        ...logFields,
-        githubInstallationId: result.installationId ?? null,
-        githubAuthSource: result.source ?? null,
-        githubAppType: result.appType ?? null,
-        upstreamStatus: response.status,
-        quotaClass: rateLimitDiagnostic?.quotaClass ?? 'unknown',
-        bodySignal: rateLimitDiagnostic?.bodySignal ?? 'none',
-        ...(rateLimitDiagnostic
+        ...correlationFields,
+        quotaClass: diagnostic?.quotaClass ?? 'unknown',
+        bodySignal: diagnostic?.bodySignal ?? 'none',
+        ...(diagnostic
           ? {
-              githubRateLimitLimit: rateLimitDiagnostic.githubRateLimitLimit,
-              githubRateLimitRemaining: rateLimitDiagnostic.githubRateLimitRemaining,
-              githubRateLimitUsed: rateLimitDiagnostic.githubRateLimitUsed,
-              githubRateLimitReset: rateLimitDiagnostic.githubRateLimitReset,
-              githubRateLimitResource: rateLimitDiagnostic.githubRateLimitResource,
-              githubRetryAfter: rateLimitDiagnostic.githubRetryAfter,
+              githubRateLimitLimit: diagnostic.githubRateLimitLimit,
+              githubRateLimitRemaining: diagnostic.githubRateLimitRemaining,
+              githubRateLimitUsed: diagnostic.githubRateLimitUsed,
+              githubRateLimitReset: diagnostic.githubRateLimitReset,
+              githubRateLimitResource: diagnostic.githubRateLimitResource,
+              githubRetryAfter: diagnostic.githubRetryAfter,
             }
           : {}),
       },
       'Managed GitHub upstream rate-limit response'
     );
-  } else if (response.status >= 400) {
-    logDiagnostic(
-      'warn',
-      { ...logFields, upstreamStatus: response.status },
-      'Managed SCM upstream error response'
-    );
+    return;
   }
-  return response;
+  logDiagnostic(
+    'info',
+    {
+      ...correlationFields,
+      quotaClass: diagnostic?.quotaClass ?? 'unknown',
+      bodySignal: diagnostic?.bodySignal ?? 'none',
+      accessSignal: diagnostic?.accessSignal ?? 'none',
+    },
+    'Managed GitHub upstream access denied'
+  );
 }
 
-async function handleManagedGitLabOutbound(
-  request: Request,
-  tokenService: unknown,
-  capability: { capability: string },
-  outboundContainerId: string
-): Promise<Response> {
-  const logFields = {
-    ...getSafeRequestLogFields(request),
-    provider: 'gitlab',
-    capabilityVersion: getCapabilityVersion(capability.capability),
-    outboundContainerId,
-  };
-
-  if (!supportsGitLabSessionCapabilityRedemption(tokenService)) {
-    logDiagnostic(
-      'warn',
-      { ...logFields, failureStage: 'redemption-binding' },
-      'Managed GitLab outbound redemption unavailable'
-    );
-    return new Response('GitLab authorization unavailable', { status: 502 });
-  }
-
-  let result: Awaited<ReturnType<GitLabTokenRedemptionBinding['redeemGitLabSessionCapability']>>;
+function isGitHubGraphqlPost(request: Request): boolean {
+  if (request.method !== 'POST') return false;
   try {
-    result = await tokenService.redeemGitLabSessionCapability({
-      capability: capability.capability,
-      outboundContainerId,
-      requestMethod: request.method,
-      requestUrl: request.url,
-    });
-  } catch (error) {
-    logDiagnostic(
-      'warn',
-      {
-        ...logFields,
-        failureStage: 'redemption-rpc',
-        errorClass: classifyDiagnosticError(error),
-      },
-      'Managed GitLab outbound redemption failed'
-    );
-    return new Response('GitLab authorization unavailable', { status: 502 });
+    const url = new URL(request.url);
+    return url.hostname === 'api.github.com' && url.pathname === '/graphql';
+  } catch {
+    return false;
   }
-
-  if (!result.success) {
-    logDiagnostic(
-      'warn',
-      { ...logFields, failureStage: 'redemption-policy', reason: result.reason },
-      'Managed GitLab outbound redemption rejected'
-    );
-    return new Response('GitLab authorization unavailable', { status: 502 });
-  }
-
-  let response: Response;
-  try {
-    response = await forwardRedeemedRequest(request, result.headers, true);
-  } catch (error) {
-    logDiagnostic(
-      'warn',
-      {
-        ...logFields,
-        failureStage: 'upstream-forward',
-        errorClass: classifyDiagnosticError(error),
-      },
-      'Managed GitLab outbound forwarding failed'
-    );
-    return new Response('GitLab authorization unavailable', { status: 502 });
-  }
-
-  if (response.status >= 400) {
-    logDiagnostic(
-      'warn',
-      { ...logFields, upstreamStatus: response.status },
-      'Managed SCM upstream error response'
-    );
-  }
-  return response;
 }
 
-async function handleManagedBitbucketOutbound(
-  request: Request,
-  tokenService: unknown,
-  capability: { capability: string },
-  outboundContainerId: string
-): Promise<Response> {
-  const logFields = {
-    ...getSafeRequestLogFields(request),
-    provider: 'bitbucket',
-    capabilityVersion: getCapabilityVersion(capability.capability),
-    outboundContainerId,
-  };
+/**
+ * The container outbound handler caps one outbound request body (Cloudflare platform default,
+ * 100 MiB) and the account can raise it. Only the containers path sets this, and only a
+ * receive-pack POST is classified. The Worker names the observed 413 and never rejects a body
+ * itself.
+ */
+export type ScmForwardingOptions = {
+  containerOutboundRequestBodyLimitBytes?: number;
+};
 
-  if (!supportsBitbucketSessionCapabilityRedemption(tokenService)) {
-    logDiagnostic(
-      'warn',
-      { ...logFields, failureStage: 'redemption-binding' },
-      'Managed Bitbucket outbound redemption unavailable'
-    );
-    return new Response('Bitbucket authorization unavailable', { status: 502 });
-  }
-
-  let result: Awaited<
-    ReturnType<BitbucketTokenRedemptionBinding['redeemBitbucketSessionCapability']>
-  >;
-  try {
-    result = await tokenService.redeemBitbucketSessionCapability({
-      capability: capability.capability,
-      outboundContainerId,
-      requestMethod: request.method,
-      requestUrl: request.url,
-    });
-  } catch (error) {
-    logDiagnostic(
-      'warn',
-      { ...logFields, failureStage: 'redemption-rpc', errorClass: classifyDiagnosticError(error) },
-      'Managed Bitbucket outbound redemption failed'
-    );
-    return new Response('Bitbucket authorization unavailable', { status: 502 });
-  }
-
-  if (!result.success) {
-    logDiagnostic(
-      'warn',
-      { ...logFields, failureStage: 'redemption-policy', reason: result.reason },
-      'Managed Bitbucket outbound redemption rejected'
-    );
-    return new Response('Bitbucket authorization unavailable', { status: 502 });
-  }
-
-  let response: Response;
-  try {
-    response = await forwardRedeemedRequest(request, result.headers);
-  } catch (error) {
-    logDiagnostic(
-      'warn',
-      {
-        ...logFields,
-        failureStage: 'upstream-forward',
-        errorClass: classifyDiagnosticError(error),
-      },
-      'Managed Bitbucket outbound forwarding failed'
-    );
-    return new Response('Bitbucket authorization unavailable', { status: 502 });
-  }
-
-  if (response.status >= 400) {
-    logDiagnostic(
-      'warn',
-      { ...logFields, upstreamStatus: response.status },
-      'Managed SCM upstream error response'
-    );
-  }
-  return response;
-}
-
-/** The caller must admit the provider identity and resolve any alias before calling this entry. */
-export function forwardResolvedScmCapability(
+/**
+ * The caller must admit the provider identity and resolve any alias before calling this entry.
+ * The redeemed credential travels on the provider's direct path. No sandbox-selected request may
+ * use the shared GitHub egress; only fixed Kilo backend operations do.
+ */
+export async function forwardResolvedScmCapability(
   request: Request,
   tokenService: unknown,
   capability: ResolvedScmCapability,
-  outboundContainerId: string
+  outboundContainerId: string,
+  options?: ScmForwardingOptions
 ): Promise<Response> {
   const headers = new Headers(request.headers);
   headers.set('Host', new URL(request.url).host);
   request = new Request(request, { headers });
-  if (capability.provider === 'github') {
-    return handleManagedGitHubOutbound(request, tokenService, capability, outboundContainerId);
+  const configuredBodyLimitBytes = options?.containerOutboundRequestBodyLimitBytes;
+  const bodyLimitBytes =
+    configuredBodyLimitBytes !== undefined && isManagedReceivePackPost(request)
+      ? configuredBodyLimitBytes
+      : undefined;
+  const declaredBodyBytes = bodyLimitBytes === undefined ? null : declaredRequestBodyBytes(request);
+  // Workers derives the outgoing framing from the body source, so a pass-through stream would
+  // turn a fixed-length push into a chunked upload. Keep that request unchanged and count only
+  // an unknown-length body.
+  const countedBody =
+    bodyLimitBytes === undefined || declaredBodyBytes !== null
+      ? undefined
+      : countForwardedRequestBodyBytes(request);
+  if (countedBody) request = countedBody.request;
+  const label = PROVIDER_LABELS[capability.provider];
+  const unavailable = () => new Response(`${label} authorization unavailable`, { status: 502 });
+  const logFields = {
+    ...getSafeRequestLogFields(request),
+    provider: capability.provider,
+    capabilityVersion: getCapabilityVersion(capability.capability),
+    outboundContainerId,
+  };
+  const isTaskCapability =
+    capability.provider === 'github' &&
+    capability.capability.startsWith(GITHUB_TASK_CAPABILITY_PREFIX);
+  const isLegacyGraphql =
+    capability.provider === 'github' && !isTaskCapability && isGitHubGraphqlPost(request);
+  const requestContentType =
+    isTaskCapability || isLegacyGraphql
+      ? (request.headers.get('Content-Type') ?? undefined)
+      : undefined;
+  const mediaType = requestContentType?.split(';', 1)[0].trim().toLowerCase();
+  let requestBody: Uint8Array | undefined;
+  // The policy inspects JSON payloads (and kgh3 LFS JSON); Git packs and uploads stay streaming.
+  if (
+    request.body &&
+    (mediaType === 'application/json' ||
+      (isTaskCapability && mediaType === GITHUB_LFS_CONTENT_TYPE))
+  ) {
+    const limit = isLegacyGraphql ? MAX_GITHUB_LEGACY_GRAPHQL_BYTES : MAX_GITHUB_TASK_JSON_BYTES;
+    requestBody = await consumeBoundedRequestBodyBytes(request, limit);
+    if (requestBody === undefined) {
+      logDiagnostic(
+        'warn',
+        { ...logFields, failureStage: 'redemption-body' },
+        'Managed GitHub outbound request body unavailable'
+      );
+      return unavailable();
+    }
   }
-  if (capability.provider === 'bitbucket') {
-    return handleManagedBitbucketOutbound(request, tokenService, capability, outboundContainerId);
+  const redeemed = await redeemScmCapabilityHeaders(
+    {
+      method: request.method,
+      url: request.url,
+      contentType: requestContentType,
+      body: requestBody,
+    },
+    tokenService,
+    capability,
+    outboundContainerId
+  );
+  if (!redeemed) return unavailable();
+  let response: Response;
+  try {
+    response =
+      capability.provider === 'github'
+        ? await forwardGitHub(request, redeemed.headers, requestBody)
+        : await forwardRedeemedRequest(request, redeemed.headers, {
+            removeGitLabPrivateToken: redeemed.removePrivateToken,
+          });
+  } catch (error) {
+    logDiagnostic(
+      'warn',
+      {
+        ...logFields,
+        failureStage: 'upstream-forward',
+        errorClass: classifyDiagnosticError(error),
+      },
+      `Managed ${label} outbound forwarding failed`
+    );
+    return unavailable();
   }
-  return handleManagedGitLabOutbound(request, tokenService, capability, outboundContainerId);
+  const bodyLimitCause =
+    bodyLimitBytes === undefined
+      ? undefined
+      : containerOutboundBodyLimitCause(response.status, bodyLimitBytes, {
+          declaredBodyBytes,
+          forwardedBodyBytes: countedBody?.forwardedBodyBytes() ?? null,
+        });
+  if (capability.provider === 'github' && (response.status === 403 || response.status === 429))
+    await logGitHubUpstreamError(response, logFields, redeemed.github);
+  else if (bodyLimitCause) {
+    logDiagnostic(
+      'warn',
+      {
+        ...logFields,
+        failureStage: 'container-outbound-body-limit',
+        upstreamStatus: response.status,
+        ...bodyLimitCause,
+      },
+      'Managed SCM push body rejected at the container outbound limit'
+    );
+    void response.body?.cancel().catch(() => {});
+    return containerOutboundBodyLimitResponse(bodyLimitCause.bodyLimitBytes);
+  } else if (response.status >= 400)
+    logDiagnostic(
+      'warn',
+      { ...logFields, upstreamStatus: response.status },
+      'Managed SCM upstream error response'
+    );
+  return response;
 }

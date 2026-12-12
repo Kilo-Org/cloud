@@ -3,18 +3,24 @@ import {
   createUserVercelAiGatewayProvider,
   VERCEL_AI_GATEWAY,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
-import { OPENROUTER } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
+import {
+  createUserOpenRouterProvider,
+  OPENROUTER,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/openrouter';
 import { applyVercelSettings } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import {
   applyPreferredProvider,
   applyProviderSpecificLogic,
   applyReasoningDetailsTransform,
-  getIgnoredProviders,
+  remainingOnlyProviders,
   removeModelsFallback,
   removeUnsupportedRequestServiceTier,
   withIgnoredProviders,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
-import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
+import type {
+  GatewayRequest,
+  OpenRouterChatCompletionRequest,
+} from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import {
   ReasoningDetailsTransform,
   type BYOKResult,
@@ -23,13 +29,9 @@ import {
 import { GEMMA_4_26B_A4B_IT_FREE_ID } from '@kilocode/web-shared/lib/ai-gateway/providers/google';
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import { EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order';
+import { TEST_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
+import type * as ByokOnlyProvidersHelper from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
 import type { PreferredProviderOrderConfig } from '@kilocode/db/schema-types';
-import { getCustomPricing } from '@kilocode/web-shared/lib/ai-gateway/custom-pricing.constants';
-import { TEST_CUSTOM_PRICING_CONFIG } from '@kilocode/web-shared/tests/helpers/custom-pricing.helper';
-
-function customPricingFor(model: string) {
-  return getCustomPricing(TEST_CUSTOM_PRICING_CONFIG, model);
-}
 
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/vercel', () => ({
   applyVercelSettings: jest.fn(),
@@ -44,13 +46,28 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache', 
       ? 'vendor/model-2'
       : model === '~vendor/free-latest'
         ? 'vendor/model:free'
-        : model
+        : model === '~meta/muse-ember-latest'
+          ? 'meta/muse-ember-1.1:free'
+          : model
   ),
 }));
 
 const USER_GATEWAY_TEST_MODEL = 'vendor/user-gateway-test-model';
 const USER_GATEWAY_TEST_ORDER = ['google-vertex', 'amazon-bedrock'];
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config', () => ({
+  ...jest.requireActual<object>('@kilocode/web-shared/lib/ai-gateway/custom-pricing-config'),
+  getCustomPricingConfig: jest.fn(async () => ({ free_models: [], expensive_models: [] })),
+}));
+
+jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+  getByokOnlyProvidersConfig: jest.fn(
+    async () =>
+      jest.requireActual<typeof ByokOnlyProvidersHelper>(
+        '@kilocode/web-shared/tests/helpers/byok-only-providers.helper'
+      ).TEST_BYOK_ONLY_PROVIDERS_CONFIG
+  ),
+}));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config', () => ({
   getPreferredProviderOrderConfig: jest.fn(async () => ({
     rules: [
@@ -99,21 +116,13 @@ function makeMessagesRequest(model: string): Extract<GatewayRequest, { kind: 'me
 }
 
 describe('removeUnsupportedRequestServiceTier', () => {
-  it.each([
-    {
-      model: 'google/gemini-3.8-flash',
-      reason: 'non-fallback custom pricing',
-    },
-    {
-      model: GEMMA_4_26B_A4B_IT_FREE_ID,
-      reason: 'auto small free model',
-    },
-  ])('removes and logs the request-level tier for $reason', ({ model, reason }) => {
+  it('removes and logs the request-level tier for the auto small free model', () => {
+    const model = GEMMA_4_26B_A4B_IT_FREE_ID;
     const request = makeRequest(model);
     request.body.service_tier = 'priority';
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-    removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+    removeUnsupportedRequestServiceTier(model, request);
 
     expect(request.body.service_tier).toBeUndefined();
     expect(warn).toHaveBeenCalledWith(
@@ -122,7 +131,7 @@ describe('removeUnsupportedRequestServiceTier', () => {
         model,
         requestKind: 'chat_completions',
         serviceTier: 'priority',
-        reason,
+        reason: 'auto small free model',
       }
     );
     warn.mockRestore();
@@ -131,12 +140,12 @@ describe('removeUnsupportedRequestServiceTier', () => {
   it.each(['auto', 'default', 'flex', 'priority', 'scale'] as const)(
     'records the recognized tier verbatim (%s)',
     tier => {
-      const model = 'google/gemini-3.8-flash';
+      const model = GEMMA_4_26B_A4B_IT_FREE_ID;
       const request = makeRequest(model);
       request.body.service_tier = tier;
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBeUndefined();
       expect(warn).toHaveBeenCalledWith(
@@ -150,12 +159,12 @@ describe('removeUnsupportedRequestServiceTier', () => {
   it.each(['unrecognized-tier', 'constructor', '__proto__', 42, null] as const)(
     'records only a recognized tier value (%s)',
     tier => {
-      const model = 'google/gemini-3.8-flash';
+      const model = GEMMA_4_26B_A4B_IT_FREE_ID;
       const request = makeRequest(model);
       request.body.service_tier = tier as unknown as typeof request.body.service_tier;
       const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBeUndefined();
       expect(warn).toHaveBeenCalledWith(
@@ -164,20 +173,20 @@ describe('removeUnsupportedRequestServiceTier', () => {
           model,
           requestKind: 'chat_completions',
           serviceTier: 'unrecognized',
-          reason: 'non-fallback custom pricing',
+          reason: 'auto small free model',
         }
       );
       warn.mockRestore();
     }
   );
 
-  it.each(['moonshotai/kimi-k3', 'vendor/standard-model'])(
+  it.each(['google/gemini-3.8-flash', 'vendor/standard-model'])(
     'preserves the request-level tier for %s',
     model => {
       const request = makeRequest(model);
       request.body.service_tier = 'priority';
 
-      removeUnsupportedRequestServiceTier(model, request, customPricingFor(model));
+      removeUnsupportedRequestServiceTier(model, request);
 
       expect(request.body.service_tier).toBe('priority');
     }
@@ -334,7 +343,7 @@ describe('applyProviderSpecificLogic recursive tool schemas', () => {
 });
 
 describe('applyProviderSpecificLogic top-level tool schema combinators', () => {
-  async function applyToTool(model: string) {
+  async function applyToTool(model: string, modelFamilyId?: string) {
     const request = makeMessagesRequest(model);
     request.body.tools = [
       {
@@ -349,7 +358,7 @@ describe('applyProviderSpecificLogic top-level tool schema combinators', () => {
     ];
 
     await applyProviderSpecificLogic({
-      provider: makeProvider(null),
+      provider: { ...makeProvider(null), ...(modelFamilyId !== undefined && { modelFamilyId }) },
       requestedModel: model,
       requestToMutate: request,
       extraHeaders: {},
@@ -365,6 +374,15 @@ describe('applyProviderSpecificLogic top-level tool schema combinators', () => {
 
     return request.body.tools[0];
   }
+
+  it('classifies a private provider model by the model family id its provider names', async () => {
+    const claude = await applyToTool('private-a1b2c3d4e5/prod-sonnet', 'claude-sonnet-5-5@default');
+    const other = await applyToTool('private-a1b2c3d4e5/claude-lookalike', 'vendor/model');
+
+    expect(claude).toMatchObject({ input_schema: { required: ['notebook_id'] } });
+    expect(claude).not.toHaveProperty('input_schema.oneOf');
+    expect(other).toHaveProperty('input_schema.oneOf');
+  });
 
   it('removes top-level combinators for Claude models', async () => {
     const tool = await applyToTool('anthropic/claude-opus-5.5');
@@ -506,6 +524,77 @@ describe('applyProviderSpecificLogic Gemini tool schemas', () => {
 
     expect(properties).toEqual({
       align: { anyOf: [{ type: 'string' }], nullable: true, enum: ['left', 'null'] },
+    });
+  });
+});
+
+describe('applyProviderSpecificLogic OpenRouter Gemini signature suffixes', () => {
+  const model = 'google/gemini-4-neon';
+  const googleSignature = 'AY89a1+FAKE/SIGNATURE==';
+  const openRouterSignature = `${googleSignature}.eyJlbmRwb2ludF9zbHVnIjoiZmFrZSJ9`;
+
+  async function apply(provider: Provider) {
+    const request = makeRequest(model);
+    request.body.messages.push(
+      {
+        role: 'assistant',
+        content: '',
+        tool_calls: [
+          { id: 'call_1', type: 'function', function: { name: 'read', arguments: '{}' } },
+        ],
+        reasoning_details: [
+          {
+            type: 'reasoning.encrypted',
+            format: 'google-gemini-v1',
+            id: 'call_1',
+            data: openRouterSignature,
+          },
+          { type: 'reasoning.encrypted', format: 'unknown', data: 'other.data' },
+        ],
+      } as never,
+      { role: 'tool', tool_call_id: 'call_1', content: 'done' }
+    );
+    await applyProviderSpecificLogic({
+      provider,
+      requestedModel: model,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok: null,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    return request.body.messages[1];
+  }
+
+  it('keeps the suffix for OpenRouter, which reads it', async () => {
+    const message = await apply(OPENROUTER);
+
+    expect(message).toMatchObject({
+      reasoning_details: [{ data: openRouterSignature }, { data: 'other.data' }],
+    });
+  });
+
+  it('strips the suffix for Vercel', async () => {
+    const message = await apply(VERCEL_AI_GATEWAY);
+
+    expect(message).toMatchObject({
+      reasoning_details: [{ data: googleSignature }, { data: 'other.data' }],
+    });
+  });
+
+  it('sends direct Gemini routes the signature Google issued', async () => {
+    const message = await apply({
+      ...makeProvider(ReasoningDetailsTransform.GeminiThought),
+      type: 'custom',
+    });
+
+    expect(message).toMatchObject({
+      tool_calls: [{ extra_content: { google: { thought_signature: googleSignature } } }],
     });
   });
 });
@@ -1535,7 +1624,7 @@ describe('applyProviderSpecificLogic paid server features', () => {
     expect(request.body).not.toHaveProperty('plugins');
     expect(warn).toHaveBeenCalledWith(
       '[applyProviderSpecificLogic] Removed paid server features from free or BYOK request',
-      expect.objectContaining({ model, removedToolTypes: ['vercel:perplexity_search'] })
+      expect.objectContaining({ model, removedToolCount: 1 })
     );
     warn.mockRestore();
   });
@@ -1555,9 +1644,9 @@ describe('applyPreferredProvider', () => {
     model => {
       const request = makeRequest(model);
 
-      applyPreferredProvider(config, model, request.body, true);
+      applyPreferredProvider(config, TEST_BYOK_ONLY_PROVIDERS_CONFIG, model, request.body, true);
 
-      expect(request.body.provider).toEqual({ order: ['openai'] });
+      expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
     }
   );
 
@@ -1565,16 +1654,22 @@ describe('applyPreferredProvider', () => {
     const model = 'openai/gpt-oss-120b';
     const request = makeRequest(model);
 
-    applyPreferredProvider(config, model, request.body, false);
+    applyPreferredProvider(config, TEST_BYOK_ONLY_PROVIDERS_CONFIG, model, request.body, false);
 
     expect(request.body.provider).toBeUndefined();
   });
 
   it('does not set a provider order without a stored config', () => {
-    const model = 'openai/gpt-5.5';
+    const model = 'moonshotai/kimi-k3';
     const request = makeRequest(model);
 
-    applyPreferredProvider(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG, model, request.body, true);
+    applyPreferredProvider(
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      model,
+      request.body,
+      true
+    );
 
     expect(request.body.provider).toBeUndefined();
   });
@@ -1583,7 +1678,13 @@ describe('applyPreferredProvider', () => {
     const model = 'openai/gpt-5.5';
     const request = makeRequest(model);
 
-    applyPreferredProvider(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG, model, request.body, false);
+    applyPreferredProvider(
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      model,
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ ignore: ['amazon-bedrock'] });
   });
@@ -1592,7 +1693,13 @@ describe('applyPreferredProvider', () => {
     const model = 'anthropic/claude-sonnet-4.5';
     const request = makeRequest(model);
 
-    applyPreferredProvider(EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG, model, request.body, false);
+    applyPreferredProvider(
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      model,
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ ignore: ['anthropic'] });
   });
@@ -1600,7 +1707,13 @@ describe('applyPreferredProvider', () => {
   it('prefers Vertex then Bedrock and ignores Anthropic for Fable', () => {
     const request = makeRequest('anthropic/claude-fable-5');
 
-    applyPreferredProvider(config, 'anthropic/claude-fable-5', request.body, false);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-fable-5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       order: ['google-vertex', 'amazon-bedrock'],
@@ -1611,7 +1724,13 @@ describe('applyPreferredProvider', () => {
   it('does not ignore Anthropic for Claude when Anthropic is allowed', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, true);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      true
+    );
 
     expect(request.body.provider).toEqual({ order: ['google-vertex', 'amazon-bedrock'] });
   });
@@ -1620,7 +1739,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
     request.body.provider = { order: ['anthropic'], ignore: ['azure', 'anthropic'] };
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       order: ['anthropic'],
@@ -1631,23 +1756,41 @@ describe('applyPreferredProvider', () => {
   it('ignores Amazon Bedrock instead of Anthropic for OpenAI models', () => {
     const request = makeRequest('openai/gpt-5.5');
 
-    applyPreferredProvider(config, 'openai/gpt-5.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'openai/gpt-5.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
   });
 
-  it('does not ignore Amazon Bedrock for OpenAI models when the organization is a non-trial enterprise', () => {
+  it('ignores Amazon Bedrock for OpenAI models even when the organization is a non-trial enterprise', () => {
     const request = makeRequest('openai/gpt-5.5');
 
-    applyPreferredProvider(config, 'openai/gpt-5.5', request.body, true);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'openai/gpt-5.5',
+      request.body,
+      true
+    );
 
-    expect(request.body.provider).toEqual({ order: ['openai'] });
+    expect(request.body.provider).toEqual({ order: ['openai'], ignore: ['amazon-bedrock'] });
   });
 
   it('does not ignore Amazon Bedrock for gpt-oss', () => {
     const request = makeRequest('openai/gpt-oss-120b');
 
-    applyPreferredProvider(config, 'openai/gpt-oss-120b', request.body, false);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'openai/gpt-oss-120b',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toBeUndefined();
   });
@@ -1656,7 +1799,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
     request.body.provider = { zdr: true };
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       zdr: true,
@@ -1669,7 +1818,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('moonshotai/kimi-k3');
     request.body.provider = { only: ['alibaba'], order: ['alibaba'] };
 
-    applyPreferredProvider(config, 'moonshotai/kimi-k3', request.body, false);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'moonshotai/kimi-k3',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({ only: ['alibaba'], order: ['alibaba'] });
   });
@@ -1678,7 +1833,13 @@ describe('applyPreferredProvider', () => {
     const request = makeRequest('anthropic/claude-sonnet-4.5');
     Object.assign(request.body, { provider: 'lmstudio' });
 
-    applyPreferredProvider(config, 'anthropic/claude-sonnet-4.5', request.body, false);
+    applyPreferredProvider(
+      config,
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG,
+      'anthropic/claude-sonnet-4.5',
+      request.body,
+      false
+    );
 
     expect(request.body.provider).toEqual({
       order: ['google-vertex', 'amazon-bedrock'],
@@ -1745,6 +1906,215 @@ describe('applyProviderSpecificLogic Anthropic provider ignore', () => {
   });
 });
 
+describe('applyProviderSpecificLogic mandatory Muse reasoning', () => {
+  const model = 'meta/muse-ember-1.1:free';
+  const openRouterRoutes = [
+    { name: 'a Kilo OpenRouter key', provider: OPENROUTER, userByok: null },
+    {
+      name: 'a user OpenRouter key',
+      provider: createUserOpenRouterProvider('user-key'),
+      userByok: [{ providerId: 'openrouter', decryptedAPIKey: 'user-key' }] satisfies BYOKResult[],
+    },
+  ];
+
+  async function apply<Request extends GatewayRequest>(
+    request: Request,
+    provider: Provider = OPENROUTER,
+    userByok: BYOKResult[] | null = null,
+    requestedModel = request.body.model ?? model
+  ): Promise<Request['body']> {
+    await applyProviderSpecificLogic({
+      provider,
+      requestedModel,
+      requestToMutate: request,
+      extraHeaders: {},
+      userByok,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+    return request.body;
+  }
+
+  function makeDisabledChatRequest(requestModel = model) {
+    const request = makeRequest(requestModel);
+    request.body.reasoning_effort = 'none';
+    request.body.reasoning = { effort: 'none', enabled: false };
+    return request;
+  }
+
+  function expectNoChatReasoningDisable(body: OpenRouterChatCompletionRequest) {
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body).toMatchObject({ model, messages: [{ role: 'user', content: 'hello' }] });
+  }
+
+  it.each(openRouterRoutes)(
+    'drops disabled Chat Completions reasoning on $name',
+    async ({ provider, userByok }) => {
+      expectNoChatReasoningDisable(await apply(makeDisabledChatRequest(), provider, userByok));
+    }
+  );
+
+  it.each([
+    'meta/muse-ember-1.1',
+    'meta/muse-ember',
+    'meta/muse-spark-1.3',
+    'meta/muse-spark-1.3-contributor',
+    'meta/muse-wonder',
+    'meta/muse-glimmer-30b:batch',
+  ])('drops disabled Chat Completions reasoning for %s', async museModel => {
+    const body = await apply(makeDisabledChatRequest(museModel));
+
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body.model).toBe(museModel);
+  });
+
+  it('matches the served model id case-insensitively', async () => {
+    const body = await apply(makeDisabledChatRequest('Meta/Muse-Ember-1.1:FREE'));
+
+    expect(body).not.toHaveProperty('reasoning_effort');
+    expect(body).not.toHaveProperty('reasoning');
+    expect(body.model).toBe('Meta/Muse-Ember-1.1:FREE');
+  });
+
+  it('matches the model a latest alias is pinned to', async () => {
+    expectNoChatReasoningDisable(await apply(makeDisabledChatRequest('~meta/muse-ember-latest')));
+  });
+
+  it('keeps valid efforts, visibility settings, history, and other fields', async () => {
+    const request = makeRequest(model);
+    const assistantWithReasoning = {
+      role: 'assistant' as const,
+      content: 'Hi.',
+      reasoning: 'Greet back.',
+    };
+    request.body.messages = [
+      { role: 'user', content: 'hello' },
+      assistantWithReasoning,
+      { role: 'user', content: 'Continue.' },
+    ];
+    request.body.reasoning_effort = 'low';
+    request.body.reasoning = { effort: 'high', exclude: true, enabled: false };
+    request.body.include_reasoning = false;
+    request.body.temperature = 0.2;
+
+    const body = await apply(request);
+
+    expect(body.reasoning).toEqual({ effort: 'high', exclude: true });
+    expect(body).toMatchObject({
+      model,
+      messages: [
+        { role: 'user', content: 'hello' },
+        { role: 'assistant', content: 'Hi.', reasoning: 'Greet back.' },
+        { role: 'user', content: 'Continue.' },
+      ],
+      reasoning_effort: 'low',
+      reasoning: { effort: 'high', exclude: true },
+      include_reasoning: false,
+      temperature: 0.2,
+    });
+  });
+
+  it('keeps a reasoning object that still hides reasoning', async () => {
+    const request = makeRequest(model);
+    request.body.reasoning = { enabled: false, exclude: true };
+
+    expect((await apply(request)).reasoning).toEqual({ exclude: true });
+  });
+
+  it.each(openRouterRoutes)(
+    'drops a disabled Responses effort and keeps the summary on $name',
+    async ({ provider, userByok }) => {
+      const input = [
+        { role: 'user' as const, content: 'hello' },
+        {
+          type: 'reasoning' as const,
+          id: 'rs_1',
+          summary: [{ type: 'summary_text' as const, text: 'Greeted.' }],
+          encrypted_content: 'FAKE_ENCRYPTED_CONTENT',
+        },
+        { role: 'user' as const, content: 'Continue.' },
+      ];
+      const reasoning = { effort: 'none' as const, summary: 'detailed' as const, enabled: false };
+      const request: Extract<GatewayRequest, { kind: 'responses' }> = {
+        kind: 'responses',
+        body: { model, input: structuredClone(input), reasoning, max_output_tokens: 1_000 },
+      };
+
+      const body = await apply(request, provider, userByok);
+
+      expect(body.reasoning).toEqual({ summary: 'detailed' });
+      expect(body).toMatchObject({ model, input, max_output_tokens: 1_000 });
+    }
+  );
+
+  it('keeps a valid Responses effort', async () => {
+    const request: Extract<GatewayRequest, { kind: 'responses' }> = {
+      kind: 'responses',
+      body: { model, input: 'hello', reasoning: { effort: 'minimal' } },
+    };
+
+    const body = await apply(request);
+
+    expect(body).toMatchObject({ reasoning: { effort: 'minimal', summary: 'auto' } });
+  });
+
+  it.each(openRouterRoutes)(
+    'drops disabled Messages thinking on $name',
+    async ({ provider, userByok }) => {
+      const request = makeMessagesRequest(model);
+      request.body.thinking = { type: 'disabled' };
+      request.body.temperature = 0.2;
+
+      const body = await apply(request, provider, userByok);
+
+      expect(body).not.toHaveProperty('thinking');
+      expect(body).toMatchObject({
+        model,
+        max_tokens: 2_048,
+        messages: [{ role: 'user', content: 'hello' }],
+        temperature: 0.2,
+      });
+    }
+  );
+
+  it('keeps enabled Messages thinking and its effort', async () => {
+    const request = makeMessagesRequest(model);
+    request.body.thinking = { type: 'adaptive' };
+    request.body.output_config = { effort: 'high' };
+
+    const body = await apply(request);
+
+    expect(body).toMatchObject({
+      thinking: { type: 'adaptive', display: 'summarized' },
+      output_config: { effort: 'high' },
+    });
+  });
+
+  it.each([
+    { name: 'another model on OpenRouter', provider: OPENROUTER, model: 'openai/gpt-5.6-sol' },
+    { name: 'Muse on Vercel', provider: VERCEL_AI_GATEWAY, model },
+    {
+      name: 'Muse on a direct provider',
+      provider: { ...makeProvider(null), type: 'custom' as const },
+      model,
+    },
+  ])('leaves disabled reasoning unchanged for $name', async ({ provider, model }) => {
+    const body = await apply(makeDisabledChatRequest(model), provider);
+
+    expect(body).toMatchObject({
+      reasoning_effort: 'none',
+      reasoning: { effort: 'none', enabled: false },
+    });
+  });
+});
+
 describe('withIgnoredProviders', () => {
   it('returns the provider unchanged when nothing is ignored', () => {
     const provider = { order: ['openai'] };
@@ -1762,18 +2132,125 @@ describe('withIgnoredProviders', () => {
   });
 });
 
-describe('getIgnoredProviders', () => {
+describe('remainingOnlyProviders', () => {
   it.each([
-    ['anthropic/claude-opus-5', false, ['anthropic']],
-    ['anthropic/claude-opus-5', true, []],
-    ['openai/gpt-5.5', false, ['amazon-bedrock']],
-    ['openai/gpt-5.5', true, []],
-    ['openai/gpt-oss-120b', false, []],
-    ['moonshotai/kimi-k3', false, []],
-  ] as const)(
-    'for %s with non-trial enterprise=%s returns %j',
-    (model, isNonTrialEnterprise, expected) => {
-      expect(getIgnoredProviders(model, isNonTrialEnterprise)).toEqual(expected);
-    }
-  );
+    ['no only list', undefined, ['amazon-bedrock'], null],
+    ['an empty only list', [], ['amazon-bedrock'], null],
+    ['an only list of ignored providers', ['amazon-bedrock'], ['amazon-bedrock'], []],
+    ['a non-canonical ignored slug', ['Amazon-Bedrock/fp8'], ['amazon-bedrock'], []],
+    ['another provider', ['amazon-bedrock', 'azure'], ['amazon-bedrock'], ['azure']],
+    ['nothing ignored', ['amazon-bedrock'], [], ['amazon-bedrock']],
+  ] as const)('with %s', (_name, only, ignored, expected) => {
+    expect(remainingOnlyProviders(only, ignored)).toEqual(expected);
+  });
+});
+
+describe('applyProviderSpecificLogic cold-default fail-closed', () => {
+  it('throws GatewayRoutingConfigUnavailableError for Kilo-paid gateway requests when preferredProviderOrderConfig failed cold, while allowing user BYOK', async () => {
+    jest.resetModules();
+    // Module boundary test: isolate a fresh cold-default createCachedFetch instance.
+    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
+    const coldPreferredOrder = createCachedFetch(
+      async () => {
+        throw new Error('STS unavailable');
+      },
+      60_000,
+      EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG,
+      { name: 'preferredProviderOrderConfig' }
+    );
+    jest.doMock(
+      '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config',
+      () => ({ getPreferredProviderOrderConfig: coldPreferredOrder })
+    );
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+      getByokOnlyProvidersConfig: jest.fn(async () => ({ rules: [] })),
+    }));
+    const { applyProviderSpecificLogic: applyIsolated } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic');
+    const { GatewayRoutingConfigUnavailableError } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/routing-config');
+
+    const makeInput = (userByok: BYOKResult[] | null) => ({
+      provider: OPENROUTER,
+      requestedModel: 'anthropic/claude-opus-5.5',
+      requestToMutate: {
+        kind: 'chat_completions' as const,
+        body: {
+          model: 'anthropic/claude-opus-5.5',
+          messages: [{ role: 'user', content: 'hi' }],
+        },
+      } as GatewayRequest,
+      extraHeaders: {},
+      userByok,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+
+    await expect(applyIsolated(makeInput(null))).rejects.toBeInstanceOf(
+      GatewayRoutingConfigUnavailableError
+    );
+    await expect(
+      applyIsolated(makeInput([{ decryptedAPIKey: 'sk-byok', providerId: 'anthropic' }]))
+    ).resolves.toBeUndefined();
+  });
+
+  it('throws GatewayRoutingConfigUnavailableError for Kilo-paid gateway requests when byokOnlyProvidersConfig failed cold, while allowing user BYOK', async () => {
+    jest.resetModules();
+    // Module boundary test: isolate a fresh cold-default createCachedFetch instance.
+    const { createCachedFetch } = await import('@kilocode/web-shared/lib/cached-fetch');
+    const coldByokOnly = createCachedFetch(
+      async () => {
+        throw new Error('STS unavailable');
+      },
+      60_000,
+      { rules: [] },
+      { name: 'byokOnlyProvidersConfig' }
+    );
+    jest.doMock(
+      '@kilocode/web-shared/lib/ai-gateway/providers/preferred-provider-order-config',
+      () => ({
+        getPreferredProviderOrderConfig: jest.fn(async () => EMPTY_PREFERRED_PROVIDER_ORDER_CONFIG),
+      })
+    );
+    jest.doMock('@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers-config', () => ({
+      getByokOnlyProvidersConfig: coldByokOnly,
+    }));
+    const { applyProviderSpecificLogic: applyIsolated } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic');
+    const { GatewayRoutingConfigUnavailableError } =
+      await import('@kilocode/web-shared/lib/ai-gateway/providers/routing-config');
+
+    const makeInput = (userByok: BYOKResult[] | null) => ({
+      provider: OPENROUTER,
+      requestedModel: 'anthropic/claude-opus-5.5',
+      requestToMutate: {
+        kind: 'chat_completions' as const,
+        body: {
+          model: 'anthropic/claude-opus-5.5',
+          messages: [{ role: 'user', content: 'hi' }],
+        },
+      } as GatewayRequest,
+      extraHeaders: {},
+      userByok,
+      originalHeaders: EmptyFraudDetectionHeaders,
+      userId: 'user-1',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      dataRegion: null,
+    });
+
+    await expect(applyIsolated(makeInput(null))).rejects.toBeInstanceOf(
+      GatewayRoutingConfigUnavailableError
+    );
+    await expect(
+      applyIsolated(makeInput([{ decryptedAPIKey: 'sk-byok', providerId: 'anthropic' }]))
+    ).resolves.toBeUndefined();
+  });
 });

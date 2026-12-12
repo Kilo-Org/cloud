@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import {
+  cloudAgentWorktreeProvider,
   canDestroyCloudAgentWorktreeSandboxResultSchema,
   cloudAgentWorktreeIdSchema,
   cloudAgentWorktreeLocationSchema,
@@ -9,11 +10,10 @@ import {
   type CloudAgentWorktreeLocation,
   type UnresolvedCloudAgentSandboxOwner,
 } from '@kilocode/session-ingest-contracts';
-import { DEFAULT_DO_RETRY_CONFIG } from '@kilocode/worker-utils';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { getSandboxProvider, type SessionMetadata } from '../persistence/session-metadata';
 import { getSandboxSessionStub } from '../sandbox-session/session-stub';
 import { isControlSession } from '../session-identity';
-import { withDORetry } from '../utils/do-retry';
 import type { Env } from '../types';
 import { logControlDiagnostic } from './diagnostics';
 
@@ -37,7 +37,10 @@ export function sessionRuntimeLocator(metadata: SessionMetadata): SessionRuntime
     organizationId: metadata.identity.orgId ?? null,
     sessionId: metadata.auth.kiloSessionId ?? null,
     worktreeId: metadata.workspace.worktreeId ?? null,
-    location: { sandboxId: metadata.workspace.sandboxId, provider: getSandboxProvider(metadata) },
+    location: {
+      sandboxId: metadata.workspace.sandboxId,
+      provider: cloudAgentWorktreeProvider(getSandboxProvider(metadata)),
+    },
   });
 }
 
@@ -95,15 +98,15 @@ function lookupSessionRuntimeLocator(
   session: UnresolvedCloudAgentSandboxOwner['sessions'][number],
   deadlineAt: number
 ): Promise<SessionRuntimeLocator | null> {
-  return withDORetry(
-    () => getSandboxSessionStub(env, params.kiloUserId, session.cloudAgentSessionId),
-    async stub => {
-      const metadata = await stub.getMetadata();
-      return metadata === null ? null : sessionRuntimeLocator(metadata);
-    },
-    'getMetadata',
-    { ...DEFAULT_DO_RETRY_CONFIG, scope: { deadlineAt } }
-  ).then(value => sessionRuntimeLocatorSchema.nullable().parse(value));
+  return withCallScope({ deadlineAt }, async () => {
+    const metadata = await getSandboxSessionStub(
+      env,
+      params.kiloUserId,
+      session.cloudAgentSessionId,
+      { retry: stubRetryForDeadline(deadlineAt) }
+    ).getMetadata();
+    return metadata === null ? null : sessionRuntimeLocator(metadata);
+  }).then(value => sessionRuntimeLocatorSchema.nullable().parse(value));
 }
 
 function matchesTarget(candidate: CloudAgentWorktreeLocation, target: CloudAgentWorktreeLocation) {

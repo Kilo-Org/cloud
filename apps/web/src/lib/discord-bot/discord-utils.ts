@@ -1,6 +1,13 @@
 import 'server-only';
-import { DISCORD_BOT_TOKEN } from '@kilocode/web-shared/lib/config.server';
+import { z } from 'zod';
+import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
+import { readDiscordBotToken } from './credentials';
 import { buildDiscordApiUrl, isDiscordSnowflake, parseDiscordSnowflake } from './discord-id';
+
+const DiscordMemberSchema = z.object({
+  nick: z.string().nullish(),
+  user: z.object({ username: z.string().optional() }).nullish(),
+});
 
 /**
  * Strip the bot's own mention from a Discord message.
@@ -20,11 +27,14 @@ export async function replaceDiscordUserMentionsWithNames(
   text: string,
   guildId: string
 ): Promise<string> {
-  if (!DISCORD_BOT_TOKEN) return text;
+  const botToken = await readDiscordBotToken();
+  if (!botToken) return text;
 
   let validatedGuildId: string;
+  let authorization: string;
   try {
     validatedGuildId = parseDiscordSnowflake(guildId, 'guild ID');
+    authorization = `Bot ${providerApiKeyHeaderValue(botToken, 'raw')}`;
   } catch {
     return text;
   }
@@ -44,13 +54,15 @@ export async function replaceDiscordUserMentionsWithNames(
         const response = await fetch(
           buildDiscordApiUrl(['guilds', validatedGuildId, 'members', userId]),
           {
-            headers: { Authorization: `Bot ${DISCORD_BOT_TOKEN}` },
+            headers: { Authorization: authorization },
           }
         );
         if (response.ok) {
-          const member = (await response.json()) as { nick?: string; user?: { username?: string } };
-          const name = member.nick || member.user?.username || userId;
-          nameMap.set(userId, name);
+          const member = DiscordMemberSchema.safeParse(await response.json());
+          if (member.success) {
+            const name = member.data.nick || member.data.user?.username || userId;
+            nameMap.set(userId, name);
+          }
         }
       } catch {
         // Silently skip failures -- the mention ID stays in the text

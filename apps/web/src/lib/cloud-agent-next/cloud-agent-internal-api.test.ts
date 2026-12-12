@@ -1,15 +1,12 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it } from '@jest/globals';
 
 // These mocks must use the global `jest` (not the one imported from
 // `@jest/globals`): the transform hoists `jest.mock` above the imports only
 // when it resolves to the global, and the module under test reads both values
 // at load time.
 jest.mock('@kilocode/web-shared/lib/dotenvx', () => ({
-  getEnvVariable: () => 'http://cloud-agent-next',
-}));
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  INTERNAL_API_SECRET: 'test-secret',
+  getEnvVariable: (name: string) =>
+    name === 'CLOUD_AGENT_NEXT_API_URL' ? 'http://cloud-agent-next' : (process.env[name] ?? ''),
 }));
 
 // The jest setup file loads these shared modules before this test file runs, and
@@ -17,6 +14,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 // registry so the module under test reads the mocked values.
 jest.resetModules();
 
+import { installServerSecretRead } from '@kilocode/web-shared/lib/server-secret';
 import { ServiceFetchTimeoutError } from '../bounded-service-fetch';
 import {
   cleanupVercelSnapshotBuild,
@@ -26,6 +24,17 @@ import {
   getVercelRuntimeIdentity,
   readCloudAgentWidgetApprovalKey,
 } from './cloud-agent-internal-api';
+
+const originalInternalApiSecret = process.env.INTERNAL_API_SECRET;
+
+beforeEach(() => {
+  process.env.INTERNAL_API_SECRET = 'test-secret';
+});
+
+afterEach(() => {
+  if (originalInternalApiSecret === undefined) delete process.env.INTERNAL_API_SECRET;
+  else process.env.INTERNAL_API_SECRET = originalInternalApiSecret;
+});
 
 describe('closeCloudAgentOrgStreams', () => {
   const originalFetch = global.fetch;
@@ -209,6 +218,52 @@ describe('readCloudAgentWidgetApprovalKey', () => {
     expect(error).toBe(callerReason);
     expect(error).not.toBeInstanceOf(ServiceFetchTimeoutError);
     expect(jest.getTimerCount()).toBe(0);
+  });
+
+  describe('with the web app read installed', () => {
+    afterEach(() => {
+      globalThis.__kilocodeServerSecretRead = undefined;
+    });
+
+    it('sends the installed secret under the same deadline', async () => {
+      const fetchMock = respond(new Response(JSON.stringify({ approvalKey: 'b'.repeat(64) })));
+      installServerSecretRead(async () => 'sts-delivered-secret');
+
+      await readCloudAgentWidgetApprovalKey(input);
+
+      expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
+        'content-type': 'application/json',
+        'x-internal-api-key': 'sts-delivered-secret',
+      });
+    });
+
+    it('lets the caller abort end a pending secret read and never sends afterwards', async () => {
+      const fetchMock = respond(new Response(JSON.stringify({ approvalKey: 'b'.repeat(64) })));
+      const secret = Promise.withResolvers<string>();
+      installServerSecretRead(() => secret.promise);
+      const caller = new AbortController();
+      const callerReason = new Error('request went away');
+
+      const outcome = readCloudAgentWidgetApprovalKey(input, caller.signal).catch(
+        (error: unknown) => error
+      );
+      caller.abort(callerReason);
+
+      expect(await outcome).toBe(callerReason);
+      secret.resolve('late-secret');
+      await new Promise(resolve => setImmediate(resolve));
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('ends a secret read that outlasts the widget budget without a request', async () => {
+      const fetchMock = respond(new Response(JSON.stringify({ approvalKey: 'b'.repeat(64) })));
+      installServerSecretRead(() => new Promise<string>(() => undefined));
+
+      const error = await readCloudAgentWidgetApprovalKey(input).catch((cause: unknown) => cause);
+
+      expect((error as Error).name).toBe('TimeoutError');
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 });
 

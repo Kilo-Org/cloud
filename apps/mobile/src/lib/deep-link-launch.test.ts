@@ -535,6 +535,37 @@ describe('deep-link-launch', () => {
       expect(getPendingDeepLink()).toBe('/(app)/(tabs)/(3_profile)');
     });
 
+    it('leaves a pending destination intact if the keychain refuses a read while locked', async () => {
+      const href = '/(app)/(tabs)/(3_profile)';
+      store.set(
+        PENDING_DEEP_LINK_KEY,
+        JSON.stringify({ href, source: 'notification', storedAt: Date.now(), userId: null })
+      );
+      secureStoreMock.getItemAsync.mockRejectedValueOnce(
+        new Error(
+          "Calling the 'getValueWithKeyAsync' function has failed\n→ Caused by: User interaction is not allowed."
+        )
+      );
+
+      await restorePersistedPendingDeepLink();
+      expect(Sentry.captureException).not.toHaveBeenCalled();
+      expect(getPendingDeepLinkSnapshot()).toBeNull();
+
+      await restorePersistedPendingDeepLink();
+      expect(getPendingDeepLink()).toBe(href);
+    });
+
+    it('reports an unrelated pending-link read failure', async () => {
+      const error = new Error('Keychain item cannot be decoded');
+      secureStoreMock.getItemAsync.mockRejectedValueOnce(error);
+
+      await restorePersistedPendingDeepLink();
+
+      expect(Sentry.captureException).toHaveBeenCalledExactlyOnceWith(error, {
+        tags: { 'error.subsystem': 'deep_link', 'error.operation': 'read_pending_link' },
+      });
+    });
+
     it('marks a record an earlier process persisted as restored', async () => {
       store.set(
         PENDING_DEEP_LINK_KEY,

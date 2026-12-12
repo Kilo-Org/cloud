@@ -1,4 +1,5 @@
 import { drizzle } from 'drizzle-orm/node-postgres';
+import type { Logger } from 'drizzle-orm/logger';
 import pg, { types } from 'pg';
 import * as schema from './schema';
 import { getDatabaseClientConfig } from './database-url';
@@ -36,7 +37,7 @@ export type CreateDrizzleClientOptions = {
     Partial<pg.PoolConfig>,
     'types' | 'connectionString' | 'user' | 'password' | 'host' | 'port' | 'database' | 'ssl'
   >;
-  logger?: boolean;
+  logger?: boolean | Logger;
   /**
    * Replaces the TLS settings that `getDatabaseClientConfig` derives from the connection string
    * and `DATABASE_CA`. The override is intentional: local and test PostgreSQL servers are often

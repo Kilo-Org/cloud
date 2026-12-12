@@ -1,4 +1,5 @@
 import type { WorkspaceFailureSubtype } from '../../src/shared/wrapper-bootstrap.js';
+import type { ControlPlaneGitFailure } from '../../src/shared/control-plane-protocol.js';
 
 export type WrapperBootstrapErrorCode =
   | 'WORKSPACE_RECONCILIATION_FAILED'
@@ -11,10 +12,22 @@ export class WrapperBootstrapError extends Error {
   readonly detail?: string;
   /**
    * Bounded, allowlisted key=value provenance for a classified git failure
-   * (`matcher`/`http`/`operation`/`route`). Never carries raw output, URLs,
+   * (`matcher`/`http`/`operation`/`route`/`termination`). Never carries raw output, URLs,
    * paths or credentials. Wrapper-local; not part of any wire frame.
    */
   readonly gitFailure?: string;
+  /**
+   * The same classifier decision as `gitFailure`, structured for the failure
+   * frame. Present only for an unmatched clone or checkout refusal, so a matched
+   * subtype never repeats its own evidence on the wire.
+   */
+  readonly gitFailureEvidence?: ControlPlaneGitFailure;
+  /**
+   * How many `refs/remotes/origin/*` branches a fresh clone had when a requested
+   * branch was absent from it. Only the count crosses the wire, on the failure
+   * frame; the clone is never inspected for names.
+   */
+  readonly remoteBranchRefCount?: number;
   readonly retryable: boolean;
 
   constructor(options: {
@@ -23,6 +36,8 @@ export class WrapperBootstrapError extends Error {
     message: string;
     detail?: string;
     gitFailure?: string;
+    gitFailureEvidence?: ControlPlaneGitFailure;
+    remoteBranchRefCount?: number;
     retryable: boolean;
   }) {
     super(options.message);
@@ -31,6 +46,8 @@ export class WrapperBootstrapError extends Error {
     this.subtype = options.subtype;
     this.detail = options.detail;
     this.gitFailure = options.gitFailure;
+    this.gitFailureEvidence = options.gitFailureEvidence;
+    this.remoteBranchRefCount = options.remoteBranchRefCount;
     this.retryable = options.retryable;
   }
 }

@@ -12,6 +12,10 @@ type UsageQueryParams = {
   scope: 'user' | 'org' | 'admin';
   period: string | null;
   timeoutMs?: number;
+  /** Leaves the database error message, which names the query's bound parameters, out of the log. */
+  omitErrorMessage?: boolean;
+  /** Runs every statement of `queryFn` in one read-only snapshot. */
+  snapshot?: boolean;
 };
 
 function parseTimeoutEnv(envKey: string, fallback: number): number {
@@ -28,9 +32,21 @@ function defaultTimeoutForScope(scope: 'user' | 'org' | 'admin'): number {
   return parseTimeoutEnv('USAGE_QUERY_TIMEOUT_USER_MS', 5_000);
 }
 
+const QUERY_CANCELED = '57014';
+
+/** Whether `error`, or an error it wraps, is PostgreSQL cancelling a statement, as `statement_timeout` does. */
+function isStatementTimeout(error: unknown): boolean {
+  let current = error;
+  for (let depth = 0; depth < 3 && typeof current === 'object' && current !== null; depth++) {
+    if ('code' in current && current.code === QUERY_CANCELED) return true;
+    current = 'cause' in current ? current.cause : undefined;
+  }
+  return false;
+}
+
 export async function timedUsageQuery<T>(
   params: UsageQueryParams,
-  queryFn: (tx: DbInstance) => Promise<T>
+  queryFn: (tx: DbInstance, options: { timeoutMs: number }) => Promise<T>
 ): Promise<T> {
   const rawTimeout = params.timeoutMs ?? defaultTimeoutForScope(params.scope);
   const timeoutMs = Math.max(0, Math.trunc(rawTimeout));
@@ -41,12 +57,15 @@ export async function timedUsageQuery<T>(
   let rowCount = 0;
 
   try {
+    const config = params.snapshot
+      ? ({ isolationLevel: 'repeatable read', accessMode: 'read only' } as const)
+      : undefined;
     const result = await params.db.transaction(async tx => {
       // SET doesn't accept parameterized values in PostgreSQL; timeoutMs is
       // validated as a finite integer above, so raw interpolation is safe here.
       await tx.execute(sql.raw(`SET LOCAL statement_timeout = '${timeoutMs}'`));
-      return queryFn(tx as unknown as DbInstance);
-    });
+      return queryFn(tx as unknown as DbInstance, { timeoutMs });
+    }, config);
 
     rowCount = Array.isArray(result) ? result.length : 1;
     return result;
@@ -58,7 +77,10 @@ export async function timedUsageQuery<T>(
         queryLabel: params.queryLabel,
         scope: params.scope,
         period: params.period,
-        message: error instanceof Error ? error.message : String(error),
+        reason: isStatementTimeout(error) ? 'timeout' : 'query_failed',
+        ...(!params.omitErrorMessage && {
+          message: error instanceof Error ? error.message : String(error),
+        }),
       })
     );
     throw new TRPCError({
@@ -76,6 +98,7 @@ export async function timedUsageQuery<T>(
         period: params.period,
         durationMs,
         rowCount,
+        timeoutMs,
       })
     );
   }

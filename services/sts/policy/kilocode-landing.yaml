@@ -1,0 +1,11 @@
+workload: kilocode-landing
+environments: [production]
+identity:
+  kind: vercel-oidc
+  teamSlug: kilocode
+  teamId: team_ItxRShuUkJaEd9GmXMEEgunb
+  projectId: prj_Z7Vq949IRB5i3VG2moWvHC76yTff
+  projectName: kilocode-landing
+  environments: [production]
+secrets: [ENTERPRISE_WEBHOOK_URL, IMPACT_AUTH_TOKEN, LAUNCH_PARTNER_WEBHOOK_URL, PYLON_API_TOKEN]
+localOnlySecrets: [ENTERPRISE_WEBHOOK_URL, LAUNCH_PARTNER_WEBHOOK_URL]

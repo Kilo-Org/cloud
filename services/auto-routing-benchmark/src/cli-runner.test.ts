@@ -6,6 +6,8 @@ import {
   DECIDER_CLI_TIMEOUT_MS,
   PAID_GENERATION_HEADER,
   cancelDeciderCase,
+  caseInferenceProxyProblem,
+  catalogLoadFailureDetail,
   checkPaidCaseAdmission,
   decodePaidGenerationHeader,
   destroyDeciderCliContainer,
@@ -325,6 +327,76 @@ describe('CLI catalog load failures', () => {
     expect(isCatalogLoadFailureResult(result)).toBe(true);
     expect(isExactModelUnavailableResult(result, 'candidate/model')).toBe(false);
     expect(result.unavailableModelId).toBeUndefined();
+  });
+});
+
+describe('catalog load failure detail', () => {
+  const prefix = 'Model not found: kilo/candidate/model. Failed to load the Kilo model catalog';
+
+  it.each([
+    [`${prefix} (HTTP 404).`, 'http_404'],
+    [`${prefix} (HTTP 503).`, 'http_503'],
+    [`${prefix} (network).`, 'network'],
+    [`${prefix} (schema).`, 'schema'],
+    [`${prefix} (unauthorized).`, 'unauthorized'],
+    ['No models are currently available.', 'empty'],
+    [`\u001b[31m${prefix} (HTTP 404).\u001b[0m`, 'http_404'],
+  ])('classifies %j as %s', (stderrTail, expected) => {
+    expect(catalogLoadFailureDetail({ stderrTail })).toBe(expected);
+  });
+
+  it('returns null for unrelated stderr instead of echoing its text', () => {
+    const stderrTail = 'Provider API failed (network). Check your connection and credentials.';
+    expect(catalogLoadFailureDetail({ stderrTail })).toBeNull();
+    expect(catalogLoadFailureDetail({ stderrTail: '' })).toBeNull();
+  });
+});
+
+describe('case-inference proxy catalog validation', () => {
+  const proxy = {
+    url: 'https://worker.test/case-inference',
+    authorization: 'Bearer capability-token',
+    invocation: 'invocation',
+    catalog: {
+      url: 'https://catalog.test',
+      authorization: 'Bearer catalog-token',
+      organizationId: 'benchmark-org',
+      organizationAuthorization: 'Bearer organization-token',
+    },
+  };
+
+  it('accepts a complete organization catalog pair', () => {
+    expect(caseInferenceProxyProblem(proxy)).toBeNull();
+  });
+
+  it('keeps the catalog transport valid without an organization pair', () => {
+    expect(
+      caseInferenceProxyProblem({
+        ...proxy,
+        catalog: { url: proxy.catalog.url, authorization: proxy.catalog.authorization },
+      })
+    ).toBeNull();
+  });
+
+  it.each([
+    { organizationId: undefined },
+    { organizationAuthorization: undefined },
+    { organizationId: '' },
+    { organizationId: '.' },
+    { organizationId: '..' },
+    { organizationId: 'org/other' },
+    { organizationId: 'org other' },
+    { organizationId: 'org%2Fother' },
+    { organizationId: 'org?other' },
+    { organizationAuthorization: 'organization-token' },
+    { organizationAuthorization: 'Bearer ' },
+  ])('rejects an incomplete or unsafe organization catalog pair: %j', overrides => {
+    expect(
+      caseInferenceProxyProblem({
+        ...proxy,
+        catalog: { ...proxy.catalog, ...overrides },
+      })
+    ).toBe('catalog organization transport must be a safe organization id with a bearer token');
   });
 });
 
@@ -834,6 +906,7 @@ describe('trusted case stop', () => {
       'cancelled',
       'not_live',
       'infra_unavailable',
+      'server_misconfigured',
       'model_permanently_failed',
     ]);
   });
@@ -844,6 +917,7 @@ describe('trusted case stop', () => {
     ['cancelled', 499],
     ['not_live', 409],
     ['infra_unavailable', 503],
+    ['server_misconfigured', 500],
     ['model_permanently_failed', 409],
   ] as const)('trusts a Worker refusal carrying %s', (reason, status) => {
     const response = new Response('{}', {

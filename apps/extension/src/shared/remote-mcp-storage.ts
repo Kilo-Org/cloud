@@ -1,5 +1,6 @@
 /* eslint-disable max-lines */
 import { z } from 'zod';
+import { accountScopeGeneration, scopedStoreKey } from './account-scope';
 import type {
   RemoteMcpAuth,
   RemoteMcpCachedTool,
@@ -14,8 +15,8 @@ export const REMOTE_MCP_STORAGE_KEY = 'local:kiloRemoteMcpServers';
 type MaybePromise<Value> = Promise<Value> | Value;
 
 export interface RemoteMcpStorageArea {
-  getItem(key: typeof REMOTE_MCP_STORAGE_KEY): MaybePromise<unknown>;
-  setItem(key: typeof REMOTE_MCP_STORAGE_KEY, value: RemoteMcpStore): MaybePromise<void>;
+  getItem(key: `local:${string}`): MaybePromise<unknown>;
+  setItem(key: `local:${string}`, value: RemoteMcpStore): MaybePromise<void>;
 }
 
 export type RemoteMcpServerDraft = Pick<
@@ -183,16 +184,28 @@ export const normalizeRemoteMcpStore = (value: unknown): RemoteMcpStore => {
   };
 };
 
+const loadRemoteMcpStoreFromKey = async (
+  storageArea: RemoteMcpStorageArea,
+  key: `local:${string}`
+): Promise<RemoteMcpStore> => normalizeRemoteMcpStore(await storageArea.getItem(key));
+
 export const loadRemoteMcpStore = async (
   storageArea: RemoteMcpStorageArea
-): Promise<RemoteMcpStore> =>
-  normalizeRemoteMcpStore(await storageArea.getItem(REMOTE_MCP_STORAGE_KEY));
+): Promise<RemoteMcpStore> => {
+  // Capture the account's key before the await.
+  // An account switch during the read must not hand the new account the previous account's servers.
+  const key = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  const store = await loadRemoteMcpStoreFromKey(storageArea, key);
+  return accountScopeGeneration() === generation ? store : { servers: [] };
+};
 
 export const saveRemoteMcpStore = async (
   storageArea: RemoteMcpStorageArea,
   store: RemoteMcpStore
 ): Promise<void> => {
-  await storageArea.setItem(REMOTE_MCP_STORAGE_KEY, normalizeRemoteMcpStore(store));
+  const key = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
+  await storageArea.setItem(key, normalizeRemoteMcpStore(store));
 };
 
 const storeUpdateChain = createSerialAsyncChain();
@@ -202,24 +215,55 @@ export interface RemoteMcpStoreUpdate<Result> {
   readonly store: RemoteMcpStore;
 }
 
+/**
+ * The outcome of a serialized update. `superseded` means the account changed
+ * while the update was queued or in flight: its credential-bearing result
+ * belongs to the previous account, so callers must not publish it into the
+ * shared atom or act on it (connect, OAuth) in the new account's panel.
+ */
+export type RemoteMcpStoreUpdateOutcome<Result> =
+  | { readonly status: 'applied'; readonly result: Result }
+  | { readonly status: 'superseded' };
+
 /*
  * Serialized load-modify-save: a stale save would drop another caller's write; a
  * no-op update is not rewritten. The callback returns the store to persist next to
  * the value its caller needs, so a caller never reads a snapshot taken outside the
  * chain and never keeps its result in a mutable outer variable.
+ *
+ * The account key and switch generation are captured synchronously, before
+ * the update joins the chain. A switch at any point (before the load, before
+ * the write, or while the write is in flight) resolves `superseded` instead
+ * of the stale result, so the old account's servers never land under the new
+ * account's key or in its UI.
  */
 export const updateRemoteMcpStore = <Result>(
   storageArea: RemoteMcpStorageArea,
   update: (store: RemoteMcpStore) => RemoteMcpStoreUpdate<Result>
-): Promise<Result> =>
-  storeUpdateChain.enqueue(async () => {
-    const store = await loadRemoteMcpStore(storageArea);
+): Promise<RemoteMcpStoreUpdateOutcome<Result>> => {
+  const key = scopedStoreKey(REMOTE_MCP_STORAGE_KEY);
+  const generation = accountScopeGeneration();
+  return storeUpdateChain.enqueue(async () => {
+    if (accountScopeGeneration() !== generation) {
+      return { status: 'superseded' };
+    }
+    const store = await loadRemoteMcpStoreFromKey(storageArea, key);
+    if (accountScopeGeneration() !== generation) {
+      return { status: 'superseded' };
+    }
     const { result, store: next } = update(store);
     if (next !== store) {
-      await saveRemoteMcpStore(storageArea, next);
+      if (accountScopeGeneration() !== generation) {
+        return { status: 'superseded' };
+      }
+      await storageArea.setItem(key, normalizeRemoteMcpStore(next));
     }
-    return result;
+    if (accountScopeGeneration() !== generation) {
+      return { status: 'superseded' };
+    }
+    return { result, status: 'applied' };
   });
+};
 
 const createId = (): string => crypto.randomUUID();
 

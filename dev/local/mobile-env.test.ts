@@ -131,21 +131,12 @@ test('prepares loopback URLs when the dev host is localhost', () => {
   fs.rmSync(root, { recursive: true, force: true });
 });
 
-test('copies the primary worktree root env when a secondary worktree is missing it', () => {
+test('requires a root env in this worktree before preparing mobile development', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'kilo-mobile-env-'));
-  const primary = path.join(root, 'primary');
-  const secondary = path.join(root, 'secondary');
-  fs.mkdirSync(primary);
-  fs.mkdirSync(secondary);
-  fs.writeFileSync(path.join(primary, '.env.local'), 'NEXTAUTH_SECRET=secret\n');
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
-  ensureRootEnv(secondary, [primary, secondary]);
-
-  assert.equal(
-    fs.readFileSync(path.join(secondary, '.env.local'), 'utf8'),
-    'NEXTAUTH_SECRET=secret\n'
-  );
-  fs.rmSync(root, { recursive: true, force: true });
+  assert.throws(() => ensureRootEnv(root), /Run pnpm dev:setup-env/);
+  assert.equal(fs.existsSync(path.join(root, '.env.local')), false);
 });
 
 test('prepares mobile URLs before returning values for the Metro tmux environment', () => {

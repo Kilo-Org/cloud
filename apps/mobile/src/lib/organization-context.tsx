@@ -156,7 +156,10 @@ type OrganizationState = Pick<OrganizationContextValue, 'selection' | 'isSaving'
 const OrganizationContext = createContext<OrganizationContextValue | undefined>(undefined);
 
 export function OrganizationProvider({ children }: { readonly children: ReactNode }) {
-  const { token } = useAuth();
+  // A UTS grant holds no single bearer, so the provider keys its restore and saves on the
+  // signed-in account instead of a token that is never present.
+  const { hasSession, utsUserId } = useAuth();
+  const token = hasSession ? (utsUserId ?? 'uts-session') : undefined;
   const {
     data: organizations,
     isFetched: organizationsFetched,

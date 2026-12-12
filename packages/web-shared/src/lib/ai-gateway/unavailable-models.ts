@@ -21,6 +21,14 @@ const getConfiguredUnavailableModelIds = createCachedFetch(readUnavailableModelI
   name: 'unavailableModelIds',
 });
 
+export async function getConfiguredUnavailableModelIdSet(): Promise<ReadonlySet<string>> {
+  return new Set(await getConfiguredUnavailableModelIds());
+}
+
+export async function isConfiguredUnavailableModel(modelId: string): Promise<boolean> {
+  return (await getConfiguredUnavailableModelIdSet()).has(modelId);
+}
+
 export async function getUnavailableModelIds(): Promise<ReadonlySet<string>> {
   return new Set([AUTO_SMALL_TARGET_MODELS.free, ...(await getConfiguredUnavailableModelIds())]);
 }

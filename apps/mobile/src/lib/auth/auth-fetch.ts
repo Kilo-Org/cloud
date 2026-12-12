@@ -179,7 +179,10 @@ async function sendAuthAttempt(
 /** File the one terminal event a refusal earns, when it earns one. */
 function reportIfTerminal(path: AuthTerminalRoute, failure: PostAuthFailure): void {
   if (failure.terminal && failure.httpStatus !== undefined) {
-    reportAuthTerminalFailure(path, failure.httpStatus);
+    // The parsed server code is what tells an attempt route's 403 refusals
+    // apart (a blocked account, a refused admission): the same status would
+    // otherwise collapse them into one claim.
+    reportAuthTerminalFailure(path, failure.httpStatus, { code: failure.errorCode });
   }
 }
 

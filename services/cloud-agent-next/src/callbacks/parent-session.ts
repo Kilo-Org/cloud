@@ -9,7 +9,6 @@ import {
 import { requireCurrentSessionAccess } from '../session-access.js';
 import { fetchSessionMetadata } from '../session/metadata.js';
 import { getWorkspaceStub } from '../control-plane/workspace/workspace-stub.js';
-import { withDORetry } from '../utils/do-retry.js';
 import { isCanonicalMessageId } from '../session/message-id.js';
 import { preflightAndQueuePromptMessage } from '../session/queue-message.js';
 import type { Env } from '../types.js';
@@ -78,11 +77,7 @@ export async function resolveCallbackWorkspace(
   ) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'Child session lineage unavailable' });
   }
-  const workspace = await withDORetry(
-    () => getWorkspaceStub(env, userId, workspaceSessionId),
-    stub => stub.describe(),
-    'describe'
-  );
+  const workspace = await getWorkspaceStub(env, userId, workspaceSessionId).describe();
   if (
     (workspace.state !== 'active' && workspace.state !== 'expired') ||
     workspace.organizationId !== (child.identity.orgId ?? null)

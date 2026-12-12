@@ -1281,9 +1281,6 @@ export function createTurnManager(deps: TurnManagerDeps) {
     const runtime = deps.runtimes.get(turn.route.runtimeKey);
     if (runtime === undefined) return;
     const sessionId = turn.route.sessionId;
-    // One turn runs one commit. A prompt that explicitly turns off push keeps
-    // the commit local, so the stricter value wins for the whole turn.
-    const autoPush = turn.prompts.every(entry => entry.payload.finalization?.autoPush !== false);
     const outcomes = await autoCommitRoots({
       roots: turn.route.roots,
       autoCommit,
@@ -1291,7 +1288,6 @@ export function createTurnManager(deps: TurnManagerDeps) {
         kiloClient: turn.completion ? client : runtime.client,
         messageId: turn.assistantMessageId ?? lastReceivedMessageId(turn),
         userMessageId: lastReceivedMessageId(turn),
-        autoPush,
         env: runtime.env,
         ...(turn.route.secretEnvKeys === undefined
           ? {}

@@ -5770,17 +5770,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const prompt = { ...(withNote ?? message) };
       if (prompt.wakeup !== undefined && this.readAttachment(socket)?.cloudWakeups !== true)
         delete prompt.wakeup;
-      // A wrapper without the automatic-git capability rejects `autoPush` and
-      // would publish a commit the user asked to keep local. The same wrapper
-      // receives an observed branch as an explicit branch and could permit an
-      // auto-commit after an agent switch, so keep auto-commit off there too.
+      // A wrapper without the automatic-git capability receives an observed
+      // branch as an explicit branch and could permit an auto-commit after an
+      // agent switch, so keep auto-commit off there.
       if (prompt.finalization !== undefined && this.readAttachment(socket)?.autoGit !== true) {
-        const { autoPush, ...finalization } = prompt.finalization;
         prompt.finalization = {
-          ...finalization,
-          ...(autoPush === false || routeHasObservedBranch(route.spec)
-            ? { autoCommit: false }
-            : {}),
+          ...prompt.finalization,
+          ...(routeHasObservedBranch(route.spec) ? { autoCommit: false } : {}),
         };
       }
       const sent = this.trySendFrame(socket, {

@@ -232,7 +232,7 @@ function routeSpec(overrides: Partial<ControlPlaneRouteSpec> = {}): ControlPlane
 }
 
 type FinalizationExtra = {
-  finalization?: { autoCommit?: boolean; autoPush?: boolean; condenseOnComplete?: boolean };
+  finalization?: { autoCommit?: boolean; condenseOnComplete?: boolean };
 };
 
 function promptPayload(
@@ -3136,10 +3136,9 @@ describe('turn finalization', () => {
       secretEnvKeys?: unknown;
       signal?: AbortSignal;
       messageId?: string;
-      autoPush?: boolean;
     }> = [];
     const h = createHarness({
-      runAutoCommit: (async (opts: { env?: unknown; signal?: AbortSignal; autoPush?: boolean }) => {
+      runAutoCommit: (async (opts: { env?: unknown; signal?: AbortSignal }) => {
         autoCommitCalls.push(opts);
         return new Promise(() => undefined);
       }) as never,
@@ -3147,16 +3146,12 @@ describe('turn finalization', () => {
     const spec = routeSpec({ secretEnvKeys: ['DATABASE_URL'] });
     h.registerRoute(spec);
     h.setEnv(spec, { FOO: 'bar', DATABASE_URL: 'db-secret' });
-    h.manager.submit(
-      SESSION_ID,
-      promptPayload('m1', { finalization: { autoCommit: true, autoPush: false } })
-    );
+    h.manager.submit(SESSION_ID, promptPayload('m1', { finalization: { autoCommit: true } }));
     await settle();
     h.manager.observeKiloEvent(completedKiloTurn());
     await settle();
     expect(autoCommitCalls).toHaveLength(1);
     expect(autoCommitCalls[0].messageId).toBe('m1');
-    expect(autoCommitCalls[0].autoPush).toBe(false);
     expect(autoCommitCalls[0].env).toEqual({ FOO: 'bar', DATABASE_URL: 'db-secret' });
     expect(autoCommitCalls[0].secretEnvKeys).toEqual(['DATABASE_URL']);
     h.manager.abort(SESSION_ID);

@@ -37,7 +37,6 @@ const {
   getWebSearchPreferenceMock: vi.fn(async () => 'default'),
   getAutoGitSettingsMock: vi.fn(async () => ({
     autoCommit: true,
-    autoPush: true,
     autoBranch: true,
   })),
   loadEnvironmentForSessionMock: vi.fn(),
@@ -548,7 +547,7 @@ describe('session creation preflight', () => {
     expect(endpointValidator).toHaveBeenCalledWith(resolved);
     expect(resolved).toEqual({
       ...input,
-      finalization: { autoCommit: true, autoPush: true, autoBranch: true },
+      finalization: { autoCommit: true, autoBranch: true },
       profile: {
         ...input.profile,
         resolved: {
@@ -1817,7 +1816,6 @@ describe('user automatic git settings', () => {
   it('applies the saved defaults to a web session with no explicit choice', async () => {
     getAutoGitSettingsMock.mockResolvedValueOnce({
       autoCommit: false,
-      autoPush: false,
       autoBranch: true,
     });
 
@@ -1830,7 +1828,6 @@ describe('user automatic git settings', () => {
     expect(getAutoGitSettingsMock).toHaveBeenCalledWith(db, context.userId);
     expect(resolved.finalization).toEqual({
       autoCommit: false,
-      autoPush: false,
       autoBranch: true,
     });
   });
@@ -1838,14 +1835,13 @@ describe('user automatic git settings', () => {
   it('keeps an explicit per-session choice over the saved defaults', async () => {
     getAutoGitSettingsMock.mockResolvedValueOnce({
       autoCommit: false,
-      autoPush: false,
       autoBranch: true,
     });
 
     const resolved = await preflightSessionCreation(
       request({
         options: { createdOnPlatform: 'cloud-agent-web' },
-        finalization: { autoCommit: true, autoPush: true, autoBranch: false },
+        finalization: { autoCommit: true, autoBranch: false },
       }),
       context,
       'prepareSession'
@@ -1853,7 +1849,6 @@ describe('user automatic git settings', () => {
 
     expect(resolved.finalization).toEqual({
       autoCommit: true,
-      autoPush: true,
       autoBranch: false,
     });
   });
@@ -1872,7 +1867,6 @@ describe('user automatic git settings', () => {
   it('applies the personal defaults to an organization session', async () => {
     getAutoGitSettingsMock.mockResolvedValueOnce({
       autoCommit: true,
-      autoPush: false,
       autoBranch: true,
     });
 
@@ -1889,7 +1883,6 @@ describe('user automatic git settings', () => {
 
     expect(resolved.finalization).toEqual({
       autoCommit: true,
-      autoPush: false,
       autoBranch: true,
     });
   });
@@ -1908,7 +1901,6 @@ describe('user automatic git settings', () => {
 
     expect(resolved.finalization).toEqual({
       autoCommit: false,
-      autoPush: false,
       autoBranch: true,
     });
     expect(withFields).toHaveBeenCalledWith({

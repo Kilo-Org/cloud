@@ -261,7 +261,6 @@ const MetadataAgentSchema = z
 const MetadataFinalizationSchema = z
   .object({
     autoCommit: z.boolean().optional(),
-    autoPush: z.boolean().optional(),
     autoBranch: z.boolean().optional(),
     condenseOnComplete: z.boolean().optional(),
     gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),

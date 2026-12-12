@@ -1,5 +1,5 @@
 {
-  "id": "9edaccb1-73ab-49e5-ab39-d951e0458079",
+  "id": "218f851a-3cf2-438f-a9d5-f418125d60de",
   "prevId": "8f63cac3-0013-4882-abd1-ea68380564c0",
   "version": "7",
   "dialect": "postgresql",
@@ -10178,13 +10178,6 @@
         },
         "auto_commit": {
           "name": "auto_commit",
-          "type": "boolean",
-          "primaryKey": false,
-          "notNull": true,
-          "default": true
-        },
-        "auto_push": {
-          "name": "auto_push",
           "type": "boolean",
           "primaryKey": false,
           "notNull": true,

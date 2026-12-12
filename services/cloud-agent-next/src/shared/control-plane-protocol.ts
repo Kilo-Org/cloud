@@ -1002,7 +1002,6 @@ const controlPlanePromptPayloadBaseSchema = z
     finalization: z
       .object({
         autoCommit: z.boolean().optional(),
-        autoPush: z.boolean().optional(),
         condenseOnComplete: z.boolean().optional(),
       })
       .strict()
@@ -1493,11 +1492,11 @@ const controlPlaneHelloFrameSchema = z
     gitFailureEvidence: z.literal(true).optional(),
     /**
      * Optional capability: the wrapper understands the automatic-git fields:
-     * `finalization.autoPush`, the route `branchMode: 'default'` and
-     * `requestedBranch`, and the outcome `branch` / `branchRepoFullName`. The
-     * Worker sends and echoes those only when the wrapper advertised it, so an
-     * older wrapper never rejects a strict frame. `autoBranch` is not a wire
-     * field: the Worker derives the route mode from it.
+     * the route `branchMode: 'default'` and `requestedBranch`, and the outcome
+     * `branch` / `branchRepoFullName`. The Worker sends and echoes those only
+     * when the wrapper advertised it, so an older wrapper never rejects a
+     * strict frame. `autoBranch` is not a wire field: the Worker derives the
+     * route mode from it.
      */
     autoGit: z.literal(true).optional(),
     /**

@@ -638,7 +638,6 @@ export const cloudAgentNextRouter = createTRPCRouter({
           cloudAgentSessionId: input.cloudAgentSessionId,
           payload: input.payload,
           autoCommit: input.autoCommit,
-          autoPush: input.autoPush,
           attachments,
           messageId: input.messageId,
         });

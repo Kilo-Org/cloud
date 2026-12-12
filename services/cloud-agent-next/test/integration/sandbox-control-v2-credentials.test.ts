@@ -5070,40 +5070,6 @@ describe('automatic git capability', () => {
   );
 
   it.each([false, true])(
-    'keeps push off from becoming a push on a non-capable wrapper: %s',
-    async autoGit => {
-      const provider = createFakeProvider();
-      const stub = await setup(provider);
-      const { wrapper } = await prepareWarmRoute(
-        stub,
-        provider,
-        prepareInput(SESSION),
-        'worktree',
-        {
-          autoGit,
-        }
-      );
-
-      expect(
-        await stub.deliver({
-          sessionId: SESSION,
-          messages: [
-            { ...promptPayload('m1'), finalization: { autoCommit: true, autoPush: false } },
-          ],
-        })
-      ).toBe('sent');
-
-      const frame = await wrapper.nextSkipping(['session.credentials']);
-      if (frame?.type !== 'session.prompt') throw new Error('missing prompt frame');
-      if (autoGit) {
-        expect(frame.payload.finalization).toEqual({ autoCommit: true, autoPush: false });
-      } else {
-        expect(frame.payload.finalization).toEqual({ autoCommit: false });
-      }
-    }
-  );
-
-  it.each([false, true])(
     'keeps auto-commit off for an observed branch on a non-capable wrapper: %s',
     async autoGit => {
       const provider = createFakeProvider();

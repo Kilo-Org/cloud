@@ -21,7 +21,7 @@ describe('DefaultSandboxSection eligibility failure', () => {
       contextAllocation: 'cloudflare-containers-standard-4',
       builtinAgents: {},
       modelContextLimits: {},
-      autoGit: { autoCommit: true, autoPush: true, autoBranch: true },
+      autoGit: { autoCommit: true, autoBranch: true },
       repositories: [],
       capabilities: null,
       capabilitiesByPlatform: { github: null, gitlab: null },

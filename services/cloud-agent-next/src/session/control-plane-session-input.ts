@@ -116,11 +116,10 @@ export async function buildControlPlaneMessagePayload(input: {
     input.agentOverride?.variant ?? (keepsStoredModel ? input.metadata.agent?.variant : undefined);
   // The automatic git defaults are recorded at creation and apply to every
   // later turn of that session. A turn that names a value still wins, so a
-  // client can opt out of auto-commit or auto-push for one message.
+  // client can opt out of auto-commit for one message.
   const storedFinalization = input.metadata.finalization;
   const finalization = {
     autoCommit: input.finalization?.autoCommit ?? storedFinalization?.autoCommit,
-    autoPush: input.finalization?.autoPush ?? storedFinalization?.autoPush,
     condenseOnComplete: input.finalization?.condenseOnComplete,
   };
   return buildControlPlanePromptPayload({
@@ -128,9 +127,7 @@ export async function buildControlPlaneMessagePayload(input: {
     turn: input.turn,
     attachments,
     finalization:
-      finalization.autoCommit === undefined &&
-      finalization.autoPush === undefined &&
-      finalization.condenseOnComplete === undefined
+      finalization.autoCommit === undefined && finalization.condenseOnComplete === undefined
         ? undefined
         : finalization,
     agent: {
@@ -187,9 +184,6 @@ export function buildControlPlanePromptPayload(input: {
             ...(input.finalization.autoCommit === undefined
               ? {}
               : { autoCommit: input.finalization.autoCommit }),
-            ...(input.finalization.autoPush === undefined
-              ? {}
-              : { autoPush: input.finalization.autoPush }),
             ...(input.finalization.condenseOnComplete === undefined
               ? {}
               : { condenseOnComplete: input.finalization.condenseOnComplete }),

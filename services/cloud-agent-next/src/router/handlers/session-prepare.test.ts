@@ -115,7 +115,7 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => {
     ...actual,
     mergeProfileConfiguration: mergeProfileConfigurationMock,
     getBuiltinAgentSettings: getBuiltinAgentSettingsMock,
-    getAutoGitSettings: async () => ({ autoCommit: true, autoPush: true, autoBranch: true }),
+    getAutoGitSettings: async () => ({ autoCommit: true, autoBranch: true }),
     getWebSearchPreference: async () => 'default',
     loadEnvironmentForSession: loadEnvironmentForSessionMock,
   };
@@ -1274,7 +1274,6 @@ describe('prepareSession operation-ledger admission gate', () => {
       finalization: {
         ...unresolved.finalization,
         autoCommit: true,
-        autoPush: true,
         autoBranch: true,
       },
       profile: {

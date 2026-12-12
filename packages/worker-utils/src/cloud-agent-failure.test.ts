@@ -271,6 +271,20 @@ describe('classifyCloudAgentFailure', () => {
     }
   });
 
+  it('keeps a confirmed account quota in the limit bucket regardless of ownership', () => {
+    for (const providerOwnership of [...CLOUD_AGENT_PROVIDER_OWNERSHIPS, undefined]) {
+      expect(
+        classifyCloudAgentFailure({
+          source: 'run',
+          stage: 'agent_activity',
+          code: 'assistant_error',
+          assistantReason: 'account_quota_exceeded',
+          providerOwnership,
+        })
+      ).toEqual({ responsibility: 'provider', reason: 'rate_limited' });
+    }
+  });
+
   it.each(['assistant_error', 'model_missing'] as const)(
     'attributes an unavailable model on %s to the provider regardless of ownership',
     code => {
@@ -585,6 +599,16 @@ const ASSISTANT_FAILURE_CLASSIFICATIONS: ReadonlyArray<{
   },
   {
     match: { code: ['assistant_error'], assistantReason: ['rate_limited'] },
+    expected: { responsibility: 'provider', reason: 'rate_limited' },
+  },
+  {
+    // A confirmed account quota is a limit on the model-serving path, so it
+    // keeps the provider bucket. The Code Review outcome reads the assistant
+    // reason itself to count it as an account limit.
+    match: {
+      code: ['assistant_error', 'model_missing'],
+      assistantReason: ['account_quota_exceeded'],
+    },
     expected: { responsibility: 'provider', reason: 'rate_limited' },
   },
   {

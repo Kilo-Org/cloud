@@ -6,6 +6,18 @@ import type {
 } from '@kilocode/worker-utils/cloud-agent-failure';
 
 export const NATIVE_CHATGPT_USAGE_LIMIT_TYPE = 'provider.chatgpt-limit';
+/**
+ * The native runtime's own tokens for an exhausted allowance. They are explicit
+ * quota evidence from its `QuotaExceeded` branch: a `provider.rate-limit` 429
+ * does not prove a quota. `provider.quota` is absent because it arrives as a
+ * 402 and classifies as insufficient credits.
+ */
+const NATIVE_ACCOUNT_QUOTA_TYPES: ReadonlySet<string> = new Set([
+  'provider.free-limit',
+  'provider.budget-limit',
+  'provider.model-budget-limit',
+  'provider.go-limit',
+]);
 
 const ASSISTANT_FAILURE_MESSAGES = {
   insufficient_credits: 'Assistant request failed: insufficient credits',
@@ -23,6 +35,7 @@ const ASSISTANT_FAILURE_MESSAGES = {
   structured_output: 'The model response did not match the required format',
   model_catalog_unavailable: 'The Kilo model catalog could not be loaded',
   chatgpt_usage_limit: 'The ChatGPT usage limit was reached; check usage in ChatGPT settings',
+  account_quota_exceeded: 'The usage limit for this account is reached. Try again later',
   organization_unavailable: 'The organization for this session is not available to this account',
   variant_unsupported: 'The selected model does not support the selected variant',
   unknown: 'Assistant request failed',
@@ -152,7 +165,8 @@ export function classifyAssistantFailure(
   defaultProviderOwnership: CloudAgentProviderOwnership = 'unknown'
 ): AssistantFailureClassification {
   const message = assistantFailureText(source).toLocaleLowerCase();
-  const gatewayErrorType = readGatewayErrorType(source);
+  const gatewayBody = readGatewayErrorBody(source);
+  const gatewayErrorType = gatewayBody?.errorType;
   const providerOwnership =
     /\[byok\]/i.test(message) || gatewayErrorType === 'byok_error'
       ? 'byok'
@@ -179,7 +193,10 @@ export function classifyAssistantFailure(
   // response body, so its wording can accidentally match a provider-reason
   // pattern (an `upstream_disconnect` body says "gateway timeout"). The
   // structured `error_type` is the origin tag and is read before that text.
+  // Explicit quota evidence is checked first so a generic 429 status cannot
+  // overwrite it.
   const reason =
+    (hasExplicitAccountQuota(source, gatewayBody) ? 'account_quota_exceeded' : undefined) ??
     classifyGatewayOrigin(gatewayErrorType) ??
     (isNativeChatGptUsageLimit ? 'chatgpt_usage_limit' : undefined) ??
     (specificMessageReason ? messageReason : undefined) ??
@@ -378,9 +395,88 @@ function classifySdkStatus(source: unknown): CloudAgentAssistantFailureReason | 
  * The body is provider-influenced on the passthrough path, so it is read only to
  * select a reason from a fixed set and is never retained or copied into a
  * message. The frame sanitizer bounds the body elsewhere; the read is bounded
- * again here so a large body is never parsed.
+ * again here so a large body is never parsed. The value stays equal to the
+ * shared conversation contract's response-body bound.
  */
-const GATEWAY_ERROR_BODY_MAX_LENGTH = 4096;
+const BOUNDED_ERROR_BODY_MAX_LENGTH = 4096;
+
+/**
+ * Bounded provider `code`/`type` values that name an exhausted quota rather
+ * than a transient per-minute rate limit. The value is accepted only from these
+ * exact fields: a provider that only returns an HTTP 429 stays unattributed.
+ */
+const PROVIDER_QUOTA_CODES: ReadonlySet<string> = new Set(['insufficient_quota']);
+
+/**
+ * The gateway's own allowance refusal is a 429 with this `error_type`. Because
+ * passthrough bodies keep upstream fields verbatim, the `account_quota` marker
+ * is accepted only in that exact shape.
+ */
+const GATEWAY_ACCOUNT_QUOTA_ERROR_TYPE = 'rate_limit_exceeded';
+const GATEWAY_ACCOUNT_QUOTA_STATUS = 429;
+
+type BoundedErrorBodyEvidence = {
+  errorType: string | undefined;
+  /** The gateway's allowance marker, accepted only in the shape it emits. */
+  accountQuota: boolean;
+  /** An explicit provider quota code, independent of the marker shape. */
+  providerQuota: boolean;
+};
+
+function hasProviderQuotaCode(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const record = value as Record<string, unknown>;
+  return (
+    (typeof record.code === 'string' && PROVIDER_QUOTA_CODES.has(record.code)) ||
+    (typeof record.type === 'string' && PROVIDER_QUOTA_CODES.has(record.type))
+  );
+}
+
+function bodyHttpStatus(record: Record<string, unknown>): number | undefined {
+  for (const value of [record.status, record.statusCode, record.code])
+    if (typeof value === 'number' && Number.isInteger(value)) return value;
+  return undefined;
+}
+
+/** Parse a bounded error body for the fixed evidence fields. */
+function parseBoundedErrorBody(
+  body: string,
+  status?: number
+): BoundedErrorBodyEvidence | undefined {
+  if (body.length === 0 || body.length > BOUNDED_ERROR_BODY_MAX_LENGTH) return undefined;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  if (typeof parsed !== 'object' || parsed === null) return undefined;
+  const record = parsed as Record<string, unknown>;
+  const errorType = typeof record.error_type === 'string' ? record.error_type : undefined;
+  const knownStatus = status ?? bodyHttpStatus(record);
+  return {
+    errorType,
+    // The gateway's own allowance marker, accepted only when the same body has
+    // the emitted rate-limit shape and no known non-429 status.
+    accountQuota:
+      record.account_quota === true &&
+      errorType === GATEWAY_ACCOUNT_QUOTA_ERROR_TYPE &&
+      (knownStatus === undefined || knownStatus === GATEWAY_ACCOUNT_QUOTA_STATUS),
+    providerQuota: hasProviderQuotaCode(record) || hasProviderQuotaCode(record.error),
+  };
+}
+
+/**
+ * True when an HTTP error body carries a confirmed account quota: the gateway's
+ * allowance marker in its emitted shape, or an explicit provider quota code.
+ * Used by the native error adapter, which sees the runtime's `response.body`
+ * but not the typed failure.
+ */
+export function hasAccountQuotaBodyEvidence(body: string | undefined, status?: number): boolean {
+  if (body === undefined) return false;
+  const evidence = parseBoundedErrorBody(body, status);
+  return evidence !== undefined && (evidence.accountQuota || evidence.providerQuota);
+}
 
 function classifyGatewayOrigin(
   errorType: string | undefined
@@ -395,27 +491,39 @@ function classifyGatewayOrigin(
   }
 }
 
-function readGatewayErrorType(source: unknown): string | undefined {
+function readGatewayErrorBody(source: unknown): BoundedErrorBodyEvidence | undefined {
   if (typeof source !== 'object' || source === null || !('data' in source)) return undefined;
   const data = source.data;
   if (typeof data !== 'object' || data === null || !('responseBody' in data)) return undefined;
   const body = data.responseBody;
+  if (typeof body !== 'string') return undefined;
+  const status =
+    'statusCode' in data && typeof data.statusCode === 'number' && Number.isInteger(data.statusCode)
+      ? data.statusCode
+      : undefined;
+  return parseBoundedErrorBody(body, status);
+}
+
+/**
+ * Three bounded signals confirm a quota: the gateway's allowance marker or an
+ * explicit provider quota code in the error body, and the native runtime's
+ * quota tokens. Everything else, including an HTTP 429 from a provider, stays
+ * unattributed.
+ */
+function hasExplicitAccountQuota(
+  source: unknown,
+  body: BoundedErrorBodyEvidence | undefined
+): boolean {
   if (
-    typeof body !== 'string' ||
-    body.length === 0 ||
-    body.length > GATEWAY_ERROR_BODY_MAX_LENGTH
+    typeof source === 'object' &&
+    source !== null &&
+    'type' in source &&
+    typeof source.type === 'string' &&
+    NATIVE_ACCOUNT_QUOTA_TYPES.has(source.type)
   ) {
-    return undefined;
+    return true;
   }
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(body);
-  } catch {
-    return undefined;
-  }
-  if (typeof parsed !== 'object' || parsed === null || !('error_type' in parsed)) return undefined;
-  const errorType = parsed.error_type;
-  return typeof errorType === 'string' ? errorType : undefined;
+  return body?.accountQuota === true || body?.providerQuota === true;
 }
 
 function classifyAssistantFailureText(message: string): CloudAgentAssistantFailureReason {

@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionMessage } from './messages.js';
 import { buildControlPlaneMessageReport, projectSettledMessageFailure } from './reports.js';
-import { classifyAssistantFailure } from '../../shared/assistant-failure.js';
+import {
+  assistantFailureMessage,
+  classifyAssistantFailure,
+} from '../../shared/assistant-failure.js';
 
 function message(
   overrides: Partial<SessionMessage> & Pick<SessionMessage, 'state'>
@@ -48,6 +51,22 @@ describe('projectSettledMessageFailure', () => {
       code: 'assistant_error',
       assistantReason: 'model_catalog_unavailable',
       message: 'The Kilo model catalog could not be loaded',
+    });
+  });
+
+  it('projects a confirmed account quota through the terminal callback', () => {
+    const settled = message({
+      state: 'failed',
+      acceptedAt: 1,
+      reason: assistantFailureMessage('account_quota_exceeded'),
+    });
+
+    expect(
+      projectSettledMessageFailure(settled, { assistantReason: 'account_quota_exceeded' })
+    ).toMatchObject({
+      stage: 'agent_activity',
+      code: 'assistant_error',
+      assistantReason: 'account_quota_exceeded',
     });
   });
 

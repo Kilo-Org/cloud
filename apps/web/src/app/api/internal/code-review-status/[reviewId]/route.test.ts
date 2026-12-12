@@ -1626,6 +1626,32 @@ describe('POST /api/internal/code-review-status/[reviewId]', () => {
       );
     });
 
+    it('records a confirmed account quota separately from an unattributed rate limit', async () => {
+      mockGetCodeReviewById.mockResolvedValue(makeReview());
+
+      await POST(
+        makeRequest({
+          cloudAgentSessionId: 'agent_1',
+          status: 'failed',
+          errorMessage: 'The usage limit for this account is reached. Try again later',
+          failure: {
+            stage: 'agent_activity',
+            code: 'assistant_error',
+            assistantReason: 'account_quota_exceeded',
+            message: 'The usage limit for this account is reached. Try again later',
+          },
+        }),
+        makeParams(REVIEW_ID)
+      );
+
+      expect(mockUpdateCodeReviewAttemptForCallback).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'failed',
+          terminalReason: 'assistant_account_quota_exceeded',
+        })
+      );
+    });
+
     it.each([
       {
         assistantReason: 'rate_limited',

@@ -137,35 +137,42 @@ export type WebSessionStateWithProof = {
   proofAccepted: boolean;
 };
 
+type BrowserSessionRow = typeof browserSessions.$inferSelect;
+
+/**
+ * One raw `sessionStateWithAssertion` row. Every session column carries its schema type (so a
+ * schema column addition or type change is a compile error at the mapping below, not a silent
+ * cast), widened with null only where the LEFT JOIN anchor can produce it.
+ */
 type SessionStateRow = {
   id: string | null;
-  account_id: string | null;
-  token_hash: Buffer | null;
-  auth_time: string | null;
-  amr: string[] | null;
-  created_at: string | null;
-  last_seen_at: string | null;
-  idle_expires_at: string | null;
-  expires_at: string | null;
-  user_agent: string | null;
-  client_ip: string | null;
-  asn: number | null;
-  country: string | null;
-  city: string | null;
-  status: string | null;
-  revoked_at: string | null;
-  revoke_reason: string | null;
-  denied_audited_at: string | null;
-  cleanup_kept_at: string | null;
-  device_key_hash: Buffer | null;
-  handle_hash: Buffer | null;
-  handle_issued_at: string | null;
-  handle_auth_time: string | null;
-  handle_amr: string[] | null;
-  sso_connection_id: string | null;
-  sso_organization_id: string | null;
-  selected_sso_activation: string | null;
-  handle_step_up_purpose: string | null;
+  account_id: BrowserSessionRow['accountId'] | null;
+  token_hash: BrowserSessionRow['tokenHash'];
+  auth_time: BrowserSessionRow['authTime'] | null;
+  amr: BrowserSessionRow['amr'] | null;
+  created_at: BrowserSessionRow['createdAt'] | null;
+  last_seen_at: BrowserSessionRow['lastSeenAt'] | null;
+  idle_expires_at: BrowserSessionRow['idleExpiresAt'] | null;
+  expires_at: BrowserSessionRow['expiresAt'] | null;
+  user_agent: BrowserSessionRow['userAgent'];
+  client_ip: BrowserSessionRow['clientIp'];
+  asn: BrowserSessionRow['asn'];
+  country: BrowserSessionRow['country'];
+  city: BrowserSessionRow['city'];
+  status: BrowserSessionRow['status'] | null;
+  revoked_at: BrowserSessionRow['revokedAt'];
+  revoke_reason: BrowserSessionRow['revokeReason'];
+  denied_audited_at: BrowserSessionRow['deniedAuditedAt'];
+  cleanup_kept_at: BrowserSessionRow['cleanupKeptAt'];
+  device_key_hash: BrowserSessionRow['deviceKeyHash'];
+  handle_hash: BrowserSessionRow['handleHash'];
+  handle_issued_at: BrowserSessionRow['handleIssuedAt'];
+  handle_auth_time: BrowserSessionRow['handleAuthTime'];
+  handle_amr: BrowserSessionRow['handleAmr'];
+  sso_connection_id: BrowserSessionRow['ssoConnectionId'];
+  sso_organization_id: BrowserSessionRow['ssoOrganizationId'];
+  selected_sso_activation: BrowserSessionRow['selectedSsoActivation'];
+  handle_step_up_purpose: BrowserSessionRow['handleStepUpPurpose'];
   session_live: boolean | null;
   account_active: boolean | null;
   account_held: boolean | null;
@@ -179,8 +186,8 @@ type SessionStateRow = {
  * The `webSessionState` snapshot and the assertion spend in one statement: the `proof` CTE
  * inserts the proof only where `consume` holds over the same snapshot, and the outer anchor
  * keeps one row (with `proof_accepted`) even when no session matches the handle. The raw row is
- * the boundary here: a present session's NOT NULL columns cannot be null, so the mapped session
- * is asserted once rather than per field.
+ * the boundary here: a present session's NOT NULL columns cannot be null, so one guard over
+ * them narrows the row before the typed mapping below.
  */
 async function sessionStateWithAssertion(
   db: UtsDb,
@@ -239,10 +246,24 @@ async function sessionStateWithAssertion(
     LEFT JOIN state AS s ON true
   `);
   const row = rows[0];
-  if (row === undefined || row.id === null) {
+  // A present session's NOT NULL columns cannot be null: the guard both proves that here and
+  // narrows every required field, so the typed literal below needs no cast and a schema column
+  // addition fails compilation until this mapping names it.
+  if (
+    row === undefined ||
+    row.id === null ||
+    row.account_id === null ||
+    row.auth_time === null ||
+    row.amr === null ||
+    row.created_at === null ||
+    row.last_seen_at === null ||
+    row.idle_expires_at === null ||
+    row.expires_at === null ||
+    row.status === null
+  ) {
     return { state: undefined, proofAccepted: row?.proof_accepted ?? false };
   }
-  const session = {
+  const session: BrowserSessionRow = {
     id: row.id,
     accountId: row.account_id,
     tokenHash: row.token_hash,
@@ -271,7 +292,7 @@ async function sessionStateWithAssertion(
     ssoOrganizationId: row.sso_organization_id,
     selectedSsoActivation: row.selected_sso_activation,
     handleStepUpPurpose: row.handle_step_up_purpose,
-  } as typeof browserSessions.$inferSelect;
+  };
   return {
     state: {
       session,

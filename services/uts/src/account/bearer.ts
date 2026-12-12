@@ -262,6 +262,30 @@ type AccessTokenCheck =
   | { status: 'invalid' }
   | { status: 'unavailable' };
 
+/**
+ * Imported signer keys by `${kid}:${x}`, so a verification does not re-import the same JWK on
+ * every request. Only resolved keys are stored (never a promise), bounded to the newest 128
+ * entries; a signing key is public material, so caching it per isolate leaks nothing.
+ */
+const importedKeyCache = new Map<string, CryptoKey>();
+const IMPORTED_KEY_CACHE_MAX = 128;
+
+async function importKeyCached(kid: string, jwk: UtsPublicJwk) {
+  const cacheKey = `${kid}:${jwk.x}`;
+  const cached = importedKeyCache.get(cacheKey);
+  if (cached !== undefined) return cached;
+  const imported = await importJWK(jwk, 'EdDSA');
+  if (imported instanceof CryptoKey) {
+    if (importedKeyCache.size >= IMPORTED_KEY_CACHE_MAX) {
+      const oldest = importedKeyCache.keys().next();
+      if (!oldest.done) importedKeyCache.delete(oldest.value);
+    }
+    importedKeyCache.set(cacheKey, imported);
+    return imported;
+  }
+  return imported;
+}
+
 export async function verifyUtsAccessToken(
   token: string,
   config: UtsConfig,
@@ -285,7 +309,7 @@ export async function verifyUtsAccessToken(
 
   let payload;
   try {
-    const verified = await jwtVerify(token, await importJWK(found.key, 'EdDSA'), {
+    const verified = await jwtVerify(token, await importKeyCached(kid.data, found.key), {
       algorithms: ['EdDSA'],
       typ: UTS_ACCESS_TOKEN_TYPE,
       issuer: config.endpoints.issuer,

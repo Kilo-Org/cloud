@@ -17,20 +17,12 @@ const INFLIGHT_POLL_MS = 5;
  * ever stored here: the request that owns the read publishes its plain answer (or its failure)
  * into the slot, and every other request polls the slot or gives up at the deadline above.
  */
-type InflightSlot = {
+type InflightSlot<Result> = {
   startedAt: number;
   done: boolean;
   failed: boolean;
-  result: unknown;
+  result: Result | undefined;
 };
-
-/**
- * The in-flight SSO reads of this isolate, shared by every memoized wrapper instance because
- * each request builds its own wrapper: one slot per cache key, deleted as soon as its owner
- * settles or a waiter abandons it. A slot whose owner was cancelled never settles; the TTL
- * above is what frees its key.
- */
-const inflightReads = new Map<string, InflightSlot>();
 
 function memoizedPort<Request, Response>(
   keyOf: (request: Request) => string | null,
@@ -39,6 +31,10 @@ function memoizedPort<Request, Response>(
 ) {
   const entries = new Map<string, { response: Response; expiresAt: number }>();
   const generations = new Map<string, number>();
+  // This port's own in-flight reads: one slot per cache key, deleted as soon as its owner
+  // settles or a waiter abandons it. A slot whose owner was cancelled never settles; the TTL
+  // above is what frees its key. Port-local so one port's reset never clears another's slots.
+  const inflightReads = new Map<string, InflightSlot<Response>>();
   let sequence = 0;
 
   const trim = (map: Map<string, unknown>, cap: number) => {
@@ -66,23 +62,24 @@ function memoizedPort<Request, Response>(
         if (coalesce) {
           // One HTTP read per key at a time: a request that misses while another read of the
           // same key runs polls that read's plain-data slot instead of opening a second call.
-          // The poll ends at the slot's TTL, and a failed or abandoned slot falls through to
-          // a read of its own, so no waiter ever serves an answer nobody produced.
-          for (;;) {
-            const slot = inflightReads.get(key);
-            if (slot === undefined) break;
-            if (slot.done && !slot.failed) return slot.result as Response;
-            if (slot.done || Date.now() - slot.startedAt >= INFLIGHT_TTL_MS) {
-              if (inflightReads.get(key) === slot) inflightReads.delete(key);
-              break;
+          // The poll is bounded by the slot's own deadline (one wait, no loop), and a failed
+          // or abandoned slot falls through to a read of its own, so no waiter ever serves an
+          // answer nobody produced.
+          const slot = inflightReads.get(key);
+          if (slot !== undefined) {
+            if (slot.done && !slot.failed && slot.result !== undefined) return slot.result;
+            if (!slot.done && Date.now() - slot.startedAt < INFLIGHT_TTL_MS) {
+              const deadline = slot.startedAt + INFLIGHT_TTL_MS;
+              while (!slot.done && Date.now() < deadline) {
+                const slept = Promise.withResolvers<void>();
+                setTimeout(slept.resolve, INFLIGHT_POLL_MS);
+                await slept.promise;
+              }
+              const cached = entries.get(key);
+              if (cached !== undefined && Date.now() < cached.expiresAt) return cached.response;
+              if (slot.done && !slot.failed && slot.result !== undefined) return slot.result;
             }
-            const deadline = Date.now() + INFLIGHT_TTL_MS;
-            while (!slot.done && Date.now() < deadline) {
-              const slept = Promise.withResolvers<void>();
-              setTimeout(slept.resolve, INFLIGHT_POLL_MS);
-              await slept.promise;
-            }
-            if (slot.done && !slot.failed) return slot.result as Response;
+            if (inflightReads.get(key) === slot) inflightReads.delete(key);
           }
         }
 
@@ -92,7 +89,7 @@ function memoizedPort<Request, Response>(
         generations.delete(key);
         generations.set(key, generation);
         trim(generations, MAX_CACHE_ENTRIES * 2);
-        const slot: InflightSlot | null = coalesce
+        const slot: InflightSlot<Response> | null = coalesce
           ? { startedAt: Date.now(), done: false, failed: false, result: undefined }
           : null;
         if (slot !== null) {

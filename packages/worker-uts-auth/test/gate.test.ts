@@ -162,6 +162,37 @@ describe('each bearer family routes to its own path', () => {
       'Bearer error="invalid_token", resource_metadata="https://example.kiloapps.io/.well-known/oauth-protected-resource"'
     );
   });
+
+  it('refuses an EdDSA at+jwt bearer with a malformed payload instead of sending it to legacy', async () => {
+    const { decide } = await setup();
+    const utsHeader = btoa(JSON.stringify({ alg: 'EdDSA', typ: 'at+jwt' }))
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    const malformedPayload = btoa('not json')
+      .replace(/\+/g, '-')
+      .replace(/\//g, '_')
+      .replace(/=+$/, '');
+    const token = `${utsHeader}.${malformedPayload}.c2ln`;
+    expect(userBearerFamily(token)).toBe('uts');
+    const refused = await refusal(decide(token));
+    expect([refused.status, refused.reason]).toEqual([401, 'malformed_token']);
+    expect(refused.body).toEqual({ error: 'invalid_token' });
+  });
+
+  it('refuses a whitespace-bearing kilo_pat_ or kilo_bot_ bearer instead of sending it to legacy', async () => {
+    const { decide } = await setup();
+    for (const token of [
+      `kilo_pat_${'A'.repeat(49)} extra`,
+      `kilo_bot_${'A'.repeat(49)} extra`,
+      `kilo_pat_${'A'.repeat(20)} ${'B'.repeat(28)}`,
+    ]) {
+      expect(userBearerFamily(token)).toBe('uts');
+      const refused = await refusal(decide(token));
+      expect([refused.status, refused.reason]).toEqual([401, 'malformed_token']);
+      expect(refused.body).toEqual({ error: 'invalid_token' });
+    }
+  });
 });
 
 describe('signed feed fixtures', () => {

@@ -281,6 +281,21 @@ function fallbackPorts(
 }
 
 /**
+ * The MCP organization pending-interactions scope gate, shared by the browser-session routes
+ * and the OAuth service so `/account/browser-sessions/token` enforces the exact same rollout
+ * gate as every other token route: the two MCP scopes stay unserved until STS grants Web both
+ * the STS liveness lookup and the forward token and both receivers are deployed.
+ */
+function gatedScopes(config: UtsConfig, scopes: ScopeRegistry): ScopeRegistry {
+  if (config.mcpOrgPendingInteractions === true) return scopes;
+  return scope =>
+    scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
+    scope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+      ? null
+      : scopes(scope);
+}
+
+/**
  * The browser-session routes' deps alone, so a BFF request never builds the whole OAuth,
  * sign-in and exchange dependency graph. The memoized authority ports are built only when an
  * organization-bound statement actually invokes one of them; an account-only route (a session
@@ -310,7 +325,7 @@ function browserSessionDeps(
     keys: () => webClientKeys(env),
     sessions: webSessionAccess(connectionString, ctx, lazyPorts),
     sign: options?.signer ?? signerAccess(env, config),
-    scopes: options?.scopes ?? utsScopeEntry,
+    scopes: gatedScopes(config, options?.scopes ?? utsScopeEntry),
     publish: feedPublisher(env, config, ctx),
     windows: browserSessionWindows,
     now: Date.now,
@@ -329,17 +344,20 @@ function lookupRoute<Store, Answer>(
   ctx: ExecutionContext,
   config: UtsConfig,
   store: (connectionString: string, ctx: ExecutionContext, target: PatLookupTarget) => Store,
-  lookup: (hash: string, store: Store, inFlightCap: number) => Promise<Answer>
+  lookup: (hash: string, store: Store, inFlightCap: number, targetKey: string) => Promise<Answer>
 ): (hash: string, target: PatLookupTarget) => Promise<LookupAnswer<Answer>> {
   return async (hash, target) => {
     const binding = patStoreBinding(env);
     if (binding.kind === 'unprovisioned') {
       return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
     }
+    const targetKey =
+      `${target.audience}:${target.scope ?? ''}:` + [...(target.scopes ?? [])].sort().join(',');
     return await lookup(
       hash,
       store(binding.connectionString, ctx, target),
-      patLookupsInFlight(config)
+      patLookupsInFlight(config),
+      targetKey
     );
   };
 }
@@ -703,7 +721,9 @@ async function handleMintRequest(
     return await handleLookup(request, {
       environment: config.environment,
       callers: sandbox ? callers.sandboxPatLookupCallers : callers.patLookupCallers,
-      lookup: lookupRoute(env, ctx, config, identityStorePatLookup, lookupPatHash),
+      lookup: lookupRoute(env, ctx, config, identityStorePatLookup, (hash, store, cap, targetKey) =>
+        lookupPatHash(hash, store, cap, undefined, undefined, targetKey)
+      ),
       touch: patLastUsedTouch(env, ctx),
     });
   }
@@ -711,7 +731,14 @@ async function handleMintRequest(
     return await handleBotKeyLookup(request, {
       environment: config.environment,
       callers: deployedOf().patLookupCallers,
-      lookup: lookupRoute(env, ctx, config, identityStoreBotKeyLookup, lookupBotKeyHash),
+      lookup: lookupRoute(
+        env,
+        ctx,
+        config,
+        identityStoreBotKeyLookup,
+        (hash, store, cap, targetKey) =>
+          lookupBotKeyHash(hash, store, cap, undefined, undefined, targetKey)
+      ),
       touch: botKeyLastUsedTouch(env, ctx),
     });
   }
@@ -761,16 +788,7 @@ async function handleMintRequest(
       config,
       {
         ...mintOf(),
-        scopes(scope) {
-          if (
-            (scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE ||
-              scope === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) &&
-            !mcpOrgPendingEnabled
-          ) {
-            return null;
-          }
-          return mintOf().scopes(scope);
-        },
+        scopes: gatedScopes(config, mintOf().scopes),
       },
       secrets
     ));
@@ -898,9 +916,6 @@ async function handleMintRequest(
     if (service.kind === 'ready') {
       const response = await handleOAuthRequest(request, pathname, service.deps);
       if (response !== null) return response;
-    } else if (isBrowserSessionPath(pathname)) {
-      // The web BFF reads this as "not yet", never as "no such session".
-      return webClientUnavailable();
     }
   }
   const canary = {

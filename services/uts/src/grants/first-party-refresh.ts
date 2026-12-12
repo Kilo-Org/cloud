@@ -11,8 +11,9 @@ import {
 import { and, eq, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import { deviceSessions, refreshGrants } from '../db/schema';
+import { authorityHolds, deviceSessions, refreshGrants } from '../db/schema';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { tryLockSubjectShared } from '../subjects/authority-locks';
 import {
   authorityForBoundRow,
   cliOrgAuthorityIsCurrent,
@@ -98,28 +99,14 @@ function grantProofIsCurrent(
  * instead of the terminal refusal that would make a client delete its credentials.
  */
 async function subjectHoldState(tx: UtsDb, subject: string): Promise<'temporary' | 'held' | null> {
-  const { rows } = await tx.execute<{ ok: boolean; held: boolean; saved_status: string | null }>(
-    sql`
-    WITH locked AS MATERIALIZED (
-      SELECT pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) AS ok
-    )
-    SELECT
-      locked.ok,
-      CASE WHEN locked.ok THEN EXISTS (
-        SELECT 1 FROM uts.authority_holds AS h
-        WHERE h.subject = ${subject} AND h.state = 'prepared'
-      ) ELSE false END AS held,
-      CASE WHEN locked.ok THEN (
-        SELECT h.saved_status FROM uts.authority_holds AS h
-        WHERE h.subject = ${subject} AND h.state = 'prepared' LIMIT 1
-      ) ELSE NULL END AS saved_status
-    FROM locked
-  `
-  );
-  const row = rows[0];
-  if (row === undefined || !row.ok) return 'temporary';
-  if (!row.held) return null;
-  return row.saved_status === 'active' ? 'temporary' : 'held';
+  if (!(await tryLockSubjectShared(tx, subject))) return 'temporary';
+  const [row] = await tx
+    .select({ savedStatus: authorityHolds.savedStatus })
+    .from(authorityHolds)
+    .where(and(eq(authorityHolds.subject, subject), eq(authorityHolds.state, 'prepared')))
+    .limit(1);
+  if (!row) return null;
+  return row.savedStatus === 'active' ? 'temporary' : 'held';
 }
 
 export async function refreshFirstParty(

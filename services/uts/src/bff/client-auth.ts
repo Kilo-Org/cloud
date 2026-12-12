@@ -92,8 +92,9 @@ export async function webClientKeys(
   // requests each parse on their own and publish their result when it settles, and a parse
   // that throws (a failed import) is never cached. A result for a value a newer request has
   // already replaced does not overwrite the newer cache entry.
+  const previous = parsedClient;
   const keys = await parseKeys(raw);
-  if (parsedClient === null || parsedClient.raw === raw) parsedClient = { raw, keys };
+  if (parsedClient === previous || parsedClient?.raw === raw) parsedClient = { raw, keys };
   return keys;
 }
 

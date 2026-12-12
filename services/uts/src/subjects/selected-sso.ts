@@ -2,13 +2,14 @@ import { createHash } from 'node:crypto';
 import { KILO_API_UTS_SCOPES, KILO_CLI_CLIENT_ID, type UtsOrgRole } from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
 import { IdentityStoreError, type UtsDb } from '../db/client';
-import { browserSessions } from '../db/schema';
+import { authorityHolds, browserSessions } from '../db/schema';
 import {
   browserSessionProofMatches,
   proofMatches,
   type OrgAuthority,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
+import { tryLockSubjectShared } from './authority-locks';
 
 export function isCliOrgPermissionPolicy(
   clientId: string,
@@ -49,20 +50,13 @@ export function orgAuthorityUnavailable(): never {
  * is the zero-mirror fence a selected-organization answer reads.
  */
 export async function subjectAuthorityHeld(tx: UtsDb, subject: string): Promise<boolean> {
-  const { rows } = await tx.execute<{ locked: boolean; held?: boolean }>(sql`
-    WITH guard AS MATERIALIZED (
-      SELECT pg_try_advisory_xact_lock_shared(hashtextextended('uts.subject:' || ${subject}::text, 0)) AS locked
-    )
-    SELECT
-      guard.locked,
-      CASE WHEN guard.locked THEN EXISTS (
-        SELECT 1 FROM uts.authority_holds AS h
-        WHERE h.subject = ${subject} AND h.state = 'prepared'
-      ) ELSE false END AS held
-    FROM guard
-  `);
-  const row = rows[0];
-  return row === undefined || !row.locked || row.held === true;
+  if (!(await tryLockSubjectShared(tx, subject))) return true;
+  const [hold] = await tx
+    .select({ subject: authorityHolds.subject })
+    .from(authorityHolds)
+    .where(and(eq(authorityHolds.subject, subject), eq(authorityHolds.state, 'prepared')))
+    .limit(1);
+  return hold !== undefined;
 }
 
 /**

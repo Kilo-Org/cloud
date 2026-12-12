@@ -39,7 +39,7 @@ const TODAY_PARTITION = partitionFor(0);
 
 /** `(txid, id) > (last_txid, last_id)`, as EXPLAIN prints it inside an index condition. */
 const ROW_COMPARISON =
-  /ROW\((\w+\.)?txid, (\w+\.)?id\) > ROW\(watermark\.last_txid, watermark\.last_id\)/;
+  /ROW\((\w+\.)?txid, (\w+\.)?id\) > ROW\(watermark(?:_\d+)?\.last_txid, watermark(?:_\d+)?\.last_id\)/;
 
 const PlanNodeSchema: z.ZodType<PlanNode> = z.lazy(() =>
   z.looseObject({
@@ -143,14 +143,21 @@ describe('audit reads at volume', () => {
         `EXECUTE relay_read(3, ${AUDIT_BATCH_MAX_EVENTS})`
       );
       const scans = nodes.filter(node => node['Relation Name']?.startsWith('audit_events_'));
-      expect(scans.map(scan => scan['Relation Name']).sort()).toEqual(await partitions());
+      // RELAY_READ is the production combined statement: each partition is probed by the
+      // eligible lateral read and again by the waiting probe in the CASE branch, so a
+      // partition appears twice. Dedupe before comparing to the partition list; every scan
+      // below must still be the same index probe.
+      expect([...new Set(scans.map(scan => scan['Relation Name']))].sort()).toEqual(
+        await partitions()
+      );
       for (const scan of scans) {
-        expect(scan['Node Type']).toBe('Index Scan');
+        expect(['Index Scan', 'Index Only Scan']).toContain(scan['Node Type']);
         expect(scan['Index Name']).toBe(`${scan['Relation Name']}_shard_txid_id_idx`);
         expect(scan['Index Cond']).toMatch(ROW_COMPARISON);
       }
-      const relayed = scans.find(scan => scan['Relation Name'] === OLD_PARTITION);
-      expect(relayed?.['Actual Rows']).toBe(0);
+      const relayed = scans.filter(scan => scan['Relation Name'] === OLD_PARTITION);
+      expect(relayed.length).toBeGreaterThan(0);
+      for (const scan of relayed) expect(scan['Actual Rows']).toBe(0);
       console.info(
         `relay read (generic plan) over ${OLD_ROWS} relayed and ${NEW_ROWS} new rows: ${executionMs} ms`
       );

@@ -32,9 +32,8 @@ export type InspectedJws = {
 function parseHeader(text: string): JwsHeader | null {
   try {
     const parsed: unknown = JSON.parse(text);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
-      ? (parsed as JwsHeader)
-      : null;
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return null;
+    return Object.fromEntries(Object.entries(parsed));
   } catch {
     return null;
   }

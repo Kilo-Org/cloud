@@ -119,9 +119,9 @@ The entrypoint does not read the signer objects itself. It asks one of 8 key-set
 outside its jurisdiction answers `misconfigured`. Each isolate draws its shard at random once, so
 feed isolates spread evenly over the 8 shards. Each shard holds:
 
-- a copy of its last combined answer, in memory, served for 2 seconds, with one read in flight; a
+- a copy of its last combined answer, in memory, served for 5 seconds, with one read in flight; a
   request that needs that read polls for it. The 16 signer objects therefore see at most 8 reads
-  per 2 seconds, however many feed isolates ask;
+  per 5 seconds, however many feed isolates ask;
 - every signer's last good keys, in memory and in its KV storage (public keys only). A signer whose
   call fails, or whose object refuses to load, answers those keys with their own `readAt` while
   they are under 24 hours old, and its failure after that; each failure is logged with the read
@@ -912,7 +912,7 @@ mints one short-lived access token per destination scope from it (`src/sandbox/`
 Every account route takes a UTS access token for the `uts` audience with the route's scope and a
 `sid` (`src/account/bearer.ts`): `EdDSA` under a `uts-token-` key that the isolate's key-set shard
 holds, read through an isolate copy of the key list (one Durable Object call per isolate per 10
-seconds, or per 2 seconds while tokens name a kid the copy lacks, so a flood of forged tokens costs
+seconds, or per 5 seconds while tokens name a kid the copy lacks, so a flood of forged tokens costs
 no call each), `typ` `at+jwt`, the issuer, 60 seconds of skew and
 the claim profile, and a client that the scope registry allows for the scope (`kilo-cli` or
 `kilo-web` only). A PAT names no session, so it is refused there. Each action is one statement that
@@ -1861,8 +1861,8 @@ feed object answers, terminal deletion and the audit rows.
   `wrangler.test.jsonc`): key lifecycle with time travel, signing and verification with `jose`, key
   persistence across restarts, rotation by alarm, an overdue rotation and a lost alarm, emergency
   removal by direct call, the RPC surface, the SignerKeys entrypoint over real service bindings
-  (its caller check) and the key-set shards (their names, their 2-second copy with one read in
-  flight, at most one signer read per shard per 2 seconds under many concurrent isolates, and the
+  (its caller check) and the key-set shards (their names, their 5-second copy with one read in
+  flight, at most one signer read per shard per 5 seconds under many concurrent isolates, and the
   held keys of a failed signer), metadata, DPoP proofs, the signer's batch signing, every OAuth
   endpoint against a recording grant store and feed publisher, the feed objects (keys kept across
   restarts, no head without a good backfill, refused names), the publisher and the `FeedReads`

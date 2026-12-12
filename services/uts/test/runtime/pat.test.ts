@@ -72,6 +72,47 @@ describe('the PAT lookup', () => {
     }
   });
 
+  it('does not coalesce concurrent lookups of one hash for different targets', async () => {
+    // INFERENCE_TARGET and SANDBOX_V1_PAT_TARGET filter the same hash differently: sharing one
+    // slot would let the inference answer resolve (or refuse) a sandbox lookup.
+    const limiter = lookupLimiter();
+    const hash = await hashOf(createSecret('pat'));
+    const inference = row();
+    const { promise: gate, resolve } = Promise.withResolvers<void>();
+    let inferenceCalls = 0;
+    let sandboxCalls = 0;
+    const first = lookupPatHash(
+      hash,
+      async () => {
+        inferenceCalls += 1;
+        await gate;
+        return inference;
+      },
+      MAX_PAT_LOOKUPS_IN_FLIGHT,
+      limiter,
+      Date.now(),
+      'gateway:inference'
+    );
+    const second = lookupPatHash(
+      hash,
+      async () => {
+        sandboxCalls += 1;
+        await gate;
+        return null;
+      },
+      MAX_PAT_LOOKUPS_IN_FLIGHT,
+      limiter,
+      Date.now(),
+      'cloud-agent-next:sandbox'
+    );
+    resolve();
+    const [inferenceAnswer, sandboxAnswer] = await Promise.all([first, second]);
+    expect(inferenceCalls).toBe(1);
+    expect(sandboxCalls).toBe(1);
+    expect(inferenceAnswer.status).toBe('found');
+    expect(sandboxAnswer).toEqual({ status: 'not_found' });
+  });
+
   it('answers unavailable when the identity store fails, whatever the failure', async () => {
     for (const failure of ['retryable', 'permanent'] as const) {
       const result = await lookupPatHash(

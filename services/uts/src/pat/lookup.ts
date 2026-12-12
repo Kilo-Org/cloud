@@ -153,11 +153,16 @@ async function lookupHash<Row>(
   store: (hash: Uint8Array) => Promise<Row | null>,
   inFlightCap: number,
   limiter: LookupLimiter,
-  now: number
+  now: number,
+  targetKey = ''
 ): Promise<LookupOutcome<Row>> {
   if (!PAT_HASH_RE.test(hash)) return { status: 'not_found' };
+  const callerDeadline = Date.now() + PAT_LOOKUP_DEADLINE_MS;
   for (const [lease, startedAt] of limiter.leases) {
     if (now - startedAt >= PAT_LOOKUP_LEASE_MS) limiter.leases.delete(lease);
+  }
+  for (const [key, slot] of limiter.inflight) {
+    if (now - slot.startedAt >= PAT_LOOKUP_DEADLINE_MS) limiter.inflight.delete(key);
   }
   if (limiter.leases.size >= inFlightCap) {
     return { status: 'rate_limited', retryAfterSeconds: RATE_LIMITED_RETRY_SECONDS };
@@ -165,29 +170,30 @@ async function lookupHash<Row>(
   const lease = limiter.nextLease;
   limiter.nextLease += 1;
   limiter.leases.set(lease, now);
-  const inflightKey = `${event}:${hash}`;
+  const inflightKey = `${event}:${targetKey}:${hash}`;
   // A timed-out lookup's database work keeps running, so its lease stays taken until that work
   // settles; the lease lapse above still bounds a lookup whose promises never settle.
   let held = false;
   try {
-    for (;;) {
-      const slot = limiter.inflight.get(inflightKey);
-      if (slot === undefined || slot.done || now - slot.startedAt >= PAT_LOOKUP_DEADLINE_MS) {
-        break;
+    const existing = limiter.inflight.get(inflightKey);
+    if (existing !== undefined) {
+      if (!existing.done && now - existing.startedAt < PAT_LOOKUP_DEADLINE_MS) {
+        // Wait at most once: until the slot's own deadline or this caller's, whichever is first.
+        const waitUntil = Math.min(existing.startedAt + PAT_LOOKUP_DEADLINE_MS, callerDeadline);
+        while (!existing.done && Date.now() < waitUntil) {
+          const slept = Promise.withResolvers<void>();
+          setTimeout(slept.resolve, INFLIGHT_POLL_MS);
+          await slept.promise;
+        }
+        if (existing.done && existing.outcome !== undefined) {
+          // The key names the credential kind and target, so the published outcome is this
+          // call's `Row`.
+          return existing.outcome as LookupOutcome<Row>;
+        }
       }
-      const pollDeadline = Date.now() + PAT_LOOKUP_DEADLINE_MS;
-      while (!slot.done && Date.now() < pollDeadline) {
-        const slept = Promise.withResolvers<void>();
-        setTimeout(slept.resolve, INFLIGHT_POLL_MS);
-        await slept.promise;
-      }
-      if (slot.done && slot.outcome !== undefined) {
-        // The key names the credential kind, so the published outcome is this call's `Row`.
-        return slot.outcome as LookupOutcome<Row>;
-      }
-      if (limiter.inflight.get(inflightKey) === slot) limiter.inflight.delete(inflightKey);
+      if (limiter.inflight.get(inflightKey) === existing) limiter.inflight.delete(inflightKey);
     }
-    const slot: LookupInflight = { startedAt: now, done: false, outcome: undefined };
+    const slot: LookupInflight = { startedAt: Date.now(), done: false, outcome: undefined };
     limiter.inflight.set(inflightKey, slot);
     let outcome: LookupOutcome<Row>;
     const deadline = Promise.withResolvers<typeof TIMED_OUT>();
@@ -234,9 +240,10 @@ export async function lookupPatHash(
   store: PatLookupStore,
   inFlightCap: number,
   limiter: LookupLimiter = ISOLATE_LIMITER,
-  now: number = Date.now()
+  now: number = Date.now(),
+  targetKey?: string
 ): Promise<UtsPatLookupResult> {
-  const answer = await lookupHash('pat_lookup', hash, store, inFlightCap, limiter, now);
+  const answer = await lookupHash('pat_lookup', hash, store, inFlightCap, limiter, now, targetKey);
   if (answer.status !== 'row') return answer;
   const { row } = answer;
   return {
@@ -258,9 +265,18 @@ export async function lookupBotKeyHash(
   store: BotKeyLookupStore,
   inFlightCap: number,
   limiter: LookupLimiter = ISOLATE_LIMITER,
-  now: number = Date.now()
+  now: number = Date.now(),
+  targetKey?: string
 ): Promise<UtsBotKeyLookupResult> {
-  const answer = await lookupHash('bot_key_lookup', hash, store, inFlightCap, limiter, now);
+  const answer = await lookupHash(
+    'bot_key_lookup',
+    hash,
+    store,
+    inFlightCap,
+    limiter,
+    now,
+    targetKey
+  );
   if (answer.status !== 'row') return answer;
   const { row } = answer;
   return {

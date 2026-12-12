@@ -1,3 +1,4 @@
+import { createExecutionContext } from 'cloudflare:test';
 import {
   BrowserSessionEndAllSchema,
   BrowserSessionEndSchema,
@@ -7,6 +8,7 @@ import {
   BrowserSessionTokenSchema,
   DeviceListSchema,
   DeviceRevokeSchema,
+  KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_WEB_RECOVERY_REQUEST_TYP,
   UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
@@ -34,6 +36,7 @@ import type { WebSession, WebSessionAccess, WebSessionStore } from '../../src/bf
 import type { UtsConfig } from '../../src/env';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
+import { handleRequest } from '../../src/http';
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import { s256Challenge } from '../../src/oauth/pkce';
 import { signInHandoff } from '../../src/signin/handoff';
@@ -48,7 +51,7 @@ import {
   testScopes,
 } from './oauth-support';
 import { fakeSignIn } from './signin-support';
-import { config } from './test-env';
+import { config, env } from './test-env';
 
 /**
  * The web BFF `kilo-web` at the token endpoint and the browser-session API: client assertions,
@@ -539,6 +542,25 @@ describe('browser-session API', () => {
     ...(await assertionFields(`${ISSUER}${path(name)}`)),
     session_handle: handle,
     ...extra,
+  });
+
+  it('gates the MCP pending-interactions scope on the deployed handleRequest wiring', async () => {
+    // The deployed entry serves browser-session paths through browserSessionDeps, not the OAuth
+    // service: the MCP rollout gate must refuse the scope there exactly as on the token route,
+    // before any session statement runs (the dummy identity-store port would only 503).
+    const response = await handleRequest(
+      formRequest(
+        path('token'),
+        await fields('token', {
+          scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+          resource: ISSUER,
+        })
+      ),
+      { ...env, KILO_WEB_CLIENT_JWKS: KEY.jwks },
+      createExecutionContext()
+    );
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_scope');
   });
 
   it('reads a live session and refuses every other handle with invalid_session', async () => {

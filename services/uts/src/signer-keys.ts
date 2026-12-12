@@ -54,13 +54,6 @@ export const KEY_SET_SHARD_DEADLINE_MS = 8 * 1000;
 const WAIT_STEP_MS = 5;
 
 /**
- * A restarted shard with no copy serves its persisted held keys without waiting only when the
- * newest held read is at least this old. A fresher held set has just been read, so the caller
- * that starts the next read awaits it and a rotation or removal reflects on that very call.
- */
-const COLD_HELD_SWR_MIN_AGE_MS = 15_000;
-
-/**
  * A shard stores its held keys when any signer's kids change, and otherwise at most once per this
  * long. A restarted shard counts each signer's 24-hour hold from the stored read time, which is at
  * most this much earlier than that signer's last good read, so a restart can shorten a hold but
@@ -341,63 +334,23 @@ function finishRead(
 
 /**
  * The answer for one request to a shard. A copy under 5 seconds old answers at once. Otherwise
- * the request waits for the read in flight, or starts the next read itself; a read that finishes
- * late never replaces a newer copy or newer held keys. A read starts only when the copy is 5
- * seconds old and no read is in flight, so `readSigners` runs at most once per 5 seconds.
- *
- * With a `waitUntil` callback (the shard's own), a waiter during a read in flight serves the
- * stale copy or held keys at once instead of polling, and a restarted shard whose persisted
- * held keys are complete but at least 15 seconds old serves them while its first read runs in
- * the background. The caller that starts a read otherwise awaits it, so a rotation or a removed
- * kid reflects on that very call, as release tests pin.
+ * the request waits for the read in flight, or starts the next read itself and awaits it; a read
+ * that finishes late never replaces a newer copy or newer held keys. A read starts only when the
+ * copy is 5 seconds old and no read is in flight, so `readSigners` runs at most once per 5
+ * seconds. Held keys are used only when that awaited/waited-for read fails or misses its deadline
+ * (`waitForRead`/`combineSignerKeys`), never served stale while a healthy read is in flight, so a
+ * rotation or a removed kid reflects within the copy plus read bound (17 seconds).
  */
 export async function signerKeysAnswer(
   cache: SignerKeysCache,
-  readSigners: ReadSigners,
-  waitUntil?: (pending: Promise<unknown>) => void
+  readSigners: ReadSigners
 ): Promise<SignerKeysAnswer> {
   const now = Date.now();
   if (cache.copy !== null && now - cache.copy.readAt < SIGNER_KEYS_COPY_MS) {
     return cache.copy.answer;
   }
   if (cache.read.status === 'reading' && now - cache.read.startedAt < SIGNER_READ_DEADLINE_MS) {
-    if (waitUntil !== undefined) {
-      if (cache.copy !== null) return cache.copy.answer;
-      if (
-        cache.held.signers.some(
-          entry => entry !== null && now - entry.readAt < UTS_SIGNER_KEYS_HOLD_MS
-        )
-      ) {
-        return answerFromHeld(cache, now);
-      }
-    }
     return await waitForRead(cache, cache.read.startedAt);
-  }
-  if (cache.copy === null && waitUntil !== undefined) {
-    const heldEntries = [...cache.held.signers, ...cache.held.feeds];
-    const complete =
-      heldEntries.length > 0 &&
-      heldEntries.every(entry => entry !== null && now - entry.readAt < UTS_SIGNER_KEYS_HOLD_MS);
-    const newest = heldEntries.reduce(
-      (latest, entry) => Math.max(latest, entry?.readAt ?? Number.NEGATIVE_INFINITY),
-      Number.NEGATIVE_INFINITY
-    );
-    if (complete && now - newest >= COLD_HELD_SWR_MIN_AGE_MS) {
-      const stale = answerFromHeld(cache, now);
-      cache.read = { status: 'reading', startedAt: now };
-      const pending = (async () => {
-        try {
-          return finishRead(cache, now, await readSigners(now));
-        } catch {
-          if (cache.read.status === 'reading' && cache.read.startedAt === now) {
-            cache.read = { status: 'idle' };
-          }
-          return stale;
-        }
-      })();
-      waitUntil(pending);
-      return stale;
-    }
   }
   cache.read = { status: 'reading', startedAt: now };
   return finishRead(cache, now, await readSigners(now));

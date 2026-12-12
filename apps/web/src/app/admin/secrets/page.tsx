@@ -214,7 +214,11 @@ export default function AdminSecretsPage() {
           window.history.replaceState(
             null,
             '',
-            scrubbedReauthUrl(window.location.pathname, window.location.search, window.location.hash)
+            scrubbedReauthUrl(
+              window.location.pathname,
+              window.location.search,
+              window.location.hash
+            )
           );
         } catch {
           // History is unavailable in this DOM.

@@ -679,9 +679,7 @@ describe('getHeld', () => {
 
   it('refuses an invalid scope or mismatched audience without calling STS', () => {
     const { transport } = scripted(issueAll());
-    expect(
-      client(transport).getHeld({ audience: 'web', scope: 'Not a scope' })
-    ).toMatchObject({
+    expect(client(transport).getHeld({ audience: 'web', scope: 'Not a scope' })).toMatchObject({
       status: 'unavailable',
       error: { reason: 'denied', deniedReason: 'invalid_request', code: 'configuration' },
     });

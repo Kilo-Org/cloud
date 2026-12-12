@@ -374,7 +374,6 @@ describe('shared exchanged token (D10)', () => {
     }
   });
 
-
   it('exchanges once per instance when the cache keeps nothing', async () => {
     const { calls, exchange } = fakeExchange({ budget: 100 });
     const nothing: SharedCache = {

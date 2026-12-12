@@ -418,11 +418,7 @@ export class SharedExchangedToken {
     return true;
   }
 
-  async get(
-    baseToken: string,
-    audience: string,
-    exchange: Exchange
-  ): Promise<SharedTokenResult> {
+  async get(baseToken: string, audience: string, exchange: Exchange): Promise<SharedTokenResult> {
     const settings = this.settings;
     const { cache, clock } = this;
     const started = clock.now();

@@ -1643,7 +1643,7 @@ test('an exhausted or unreadable scheduled read uses a verified receipt first', 
 test('health fails closed when no scheduled success exists and workflow created_at is absent', async () => {
   const stub = stubFetch({ scheduleRows: [], healthRows: [] });
   const missingCreatedAt = async (url, init) => {
-    if (url.endsWith(`/actions/workflows/${WATCH_WORKFLOW}`)) {
+    if (url.endsWith('/actions/workflows/sts-deployment-watch.yml')) {
       return new Response(JSON.stringify({ id: 1 }), {
         status: 200,
         headers: { 'content-type': 'application/json' },

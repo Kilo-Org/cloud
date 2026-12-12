@@ -51,7 +51,7 @@ async function readBounded(
   maxBytes: number,
   options: BoundedBodyReadOptions | undefined
 ): Promise<InternalReadResult> {
-  const reader = stream.getReader();
+  let reader: ReadableStreamDefaultReader<unknown> | undefined;
   const interrupted = Promise.withResolvers<'timeout' | 'aborted'>();
   const onAbort = () => interrupted.resolve('aborted');
   options?.signal?.addEventListener('abort', onAbort, { once: true });
@@ -61,6 +61,7 @@ async function readBounded(
       : setTimeout(() => interrupted.resolve('timeout'), options.deadlineMs);
 
   try {
+    reader = stream.getReader();
     if (options?.signal?.aborted === true) {
       void cancelReader(reader);
       return { ok: false, reason: 'aborted' };
@@ -110,7 +111,7 @@ async function readBounded(
   } finally {
     clearTimeout(handle);
     options?.signal?.removeEventListener('abort', onAbort);
-    reader.releaseLock();
+    reader?.releaseLock();
   }
 }
 

@@ -295,7 +295,7 @@ export async function redeemLiveTicket(
     resource,
   });
   if (check.kind === 'invalid') return { ok: false, retryable: false };
-  if (check.kind === 'unavailable') return { ok: false, retryable: check.reason !== 'refused' };
+  if (check.kind === 'unavailable') return { ok: false, retryable: check.retryable };
   if (check.accountId.length > 255) return { ok: false, retryable: false };
   const tenant = tenantSchema.safeParse(
     check.organizationId === null

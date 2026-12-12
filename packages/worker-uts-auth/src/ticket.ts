@@ -24,8 +24,8 @@ export type UtsTicketRedeemerBinding = {
 /**
  * `redeemed`: UTS consumed the ticket in the same statement that checked it, for exactly this
  * audience, purpose and resource, while its source grant or browser session was live. `invalid`:
- * a rejected ticket or a permanent store failure. `unavailable`: the redemption could not run
- * or its outcome is unknown. A binding refusal is identified for callers that cannot retry it.
+ * a rejected ticket. `unavailable`: a redemption failure or unknown outcome, with `retryable`
+ * false for an explicit binding refusal or permanent store failure.
  */
 export type UtsTicketRedemption =
   | {
@@ -37,7 +37,7 @@ export type UtsTicketRedemption =
       sourceExpiresAt?: number;
     }
   | { kind: 'invalid' }
-  | { kind: 'unavailable'; reason?: 'refused' };
+  | { kind: 'unavailable'; retryable: boolean };
 
 /** A UTS ticket is 32 random bytes as base64url; a legacy entry ticket is a JWT. */
 export function isUtsTicket(ticket: string): boolean {
@@ -65,11 +65,13 @@ export async function redeemUtsTicket(
     TicketRedeemResultSchema,
     UTS_TICKET_REDEEM_TIMEOUT_MS
   );
-  if (timed.status !== 'ok') return { kind: 'unavailable' };
+  if (timed.status !== 'ok') return { kind: 'unavailable', retryable: true };
   const answer = timed.data;
-  if (answer.status === 'invalid_ticket' || answer.status === 'failed') return { kind: 'invalid' };
-  if (answer.status === 'refused') return { kind: 'unavailable', reason: 'refused' };
-  if (answer.status === 'unavailable') return { kind: 'unavailable' };
+  if (answer.status === 'invalid_ticket') return { kind: 'invalid' };
+  if (answer.status === 'unavailable') return { kind: 'unavailable', retryable: true };
+  if (answer.status === 'refused' || answer.status === 'failed') {
+    return { kind: 'unavailable', retryable: false };
+  }
   const redemption = answer.redemption;
   if (
     redemption.audience !== expected.audience ||

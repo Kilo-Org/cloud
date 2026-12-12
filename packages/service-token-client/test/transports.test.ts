@@ -340,6 +340,57 @@ describe('failure codes', () => {
     });
   }
 
+  it('times out without posting when the initial identity arrives after the request deadline', async () => {
+    const token = Promise.withResolvers<string>();
+    const getIdentityToken = vi.fn(() => token.promise);
+    const fetchFn = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(Response.json(issued({ tokens: [WEB] })));
+    const tokens = http(fetchFn, getIdentityToken);
+
+    const reading = tokens.get(WEB).catch((caught: unknown) => caught);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS);
+    expect(getIdentityToken).toHaveBeenCalledOnce();
+    // Move the clock without firing the timer racing the identity promise.
+    vi.setSystemTime(Date.now() + HTTP_ATTEMPT_TIMEOUT_MS + 1);
+    token.resolve('late-token');
+
+    expect(await reading).toMatchObject({
+      reason: 'unavailable',
+      code: 'timeout',
+      cause: { name: 'StsTransportError', code: 'timeout', message: 'STS request timed out' },
+    });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it.each(['stalls', 'rejects'])(
+    'reports the redirect promptly when cancelling its body %s',
+    async outcome => {
+      const cleanup = Promise.withResolvers<void>();
+      const cancel = vi.fn(() =>
+        outcome === 'stalls' ? cleanup.promise : Promise.reject(new Error('cancel failed'))
+      );
+      const tokens = http(
+        () => Promise.resolve(new Response(new ReadableStream({ cancel }), { status: 302 })),
+        () => 'identity-token'
+      );
+      const reading = tokens.get(WEB).catch((caught: unknown) => caught);
+
+      try {
+        await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+        // Only report an error that settled without waiting for cancellation or the deadline.
+        expect(await Promise.race([reading, undefined])).toMatchObject({
+          reason: 'unavailable',
+          code: 'malformed_response',
+          cause: { name: 'StsTransportError', status: 302, message: 'STS answered a redirect (302)' },
+        });
+        expect(cancel).toHaveBeenCalledOnce();
+      } finally {
+        cleanup.resolve();
+      }
+    }
+  );
+
   it('classifies an attempt that never answers as a timeout', async () => {
     const tokens = http(
       (() => new Promise<Response>(() => {})) as typeof fetch,

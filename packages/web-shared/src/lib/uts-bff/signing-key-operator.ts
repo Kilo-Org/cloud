@@ -4,7 +4,6 @@ import {
   RevokeKidAnswerSchema,
   RevokeKidRequestSchema,
   UTS_KEYS_REVOKE_KID_PATH,
-  UTS_STAFF_AUTHORIZATION_HEADER,
   type RevokeKidAnswer,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -54,7 +53,6 @@ export function createUtsSigningKeyOperator({
       const posted = await postUtsStaffRequest({
         issuer,
         path: UTS_KEYS_REVOKE_KID_PATH,
-        staffHeader: UTS_STAFF_AUTHORIZATION_HEADER,
         staffAccessToken: input.staffAccessToken,
         body: request.data,
         mintServiceToken,

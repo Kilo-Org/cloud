@@ -6,6 +6,7 @@ import {
   type BundleSecret,
   type WorkloadName,
 } from '@kilocode/sts-contracts';
+import { plainRpcResult } from '@kilocode/uts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { eq, lt, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -35,7 +36,6 @@ import { GithubRunSchema, type GithubRun } from '../identity/verify';
 import { policyIndex } from '../policy';
 import { bundlePolicyHashPrefix, type PolicyIndex } from '../policy/load';
 import type { Policy } from '../policy/schema';
-import { plainCopy } from '../rpc';
 import {
   BundleSecretsSchema,
   BundleTargetSchema,
@@ -434,8 +434,8 @@ export class BundleDO extends DurableObject<Env> {
       const request = { workload, fillId };
       const deadlineAt = now + BUNDLE_OBJECT_DEADLINE_MS;
       const fill = await withCallScope({ deadlineAt }, async () => {
-        const result = plainCopy(
-          await getRefresherStub(this.env, this.#config, {
+        const result = await plainRpcResult(
+          getRefresherStub(this.env, this.#config, {
             retry: stubRetryForDeadline(deadlineAt),
           }).buildBundleV2(request)
         );

@@ -91,7 +91,7 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
       );
     }
     if (response.status >= 300 && response.status < 400) {
-      await response.body?.cancel();
+      void response.body?.cancel().catch(() => undefined);
       throw new StsTransportError(
         'malformed_response',
         `STS answered a redirect (${response.status})`,
@@ -152,7 +152,6 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
           if (!fresh) throw new StsTransportError('configuration', 'STS identity token is empty');
           return fresh;
         },
-        retryDeadlineMessage: 'STS mint retry exceeded request deadline',
       });
       const answer: MintAnswer = { result: raced.result, httpStatus: raced.httpStatus };
       return answer;

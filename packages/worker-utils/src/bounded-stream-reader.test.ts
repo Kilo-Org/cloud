@@ -14,7 +14,10 @@ function fromChunks(chunks: number[][], cancel = vi.fn()) {
   });
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.useRealTimers();
+});
 
 describe('readBoundedStream', () => {
   it.each(['resolve', 'reject'] as const)(
@@ -107,11 +110,12 @@ describe('readBoundedStream', () => {
 });
 
 describe('readBoundedBody', () => {
-  it('returns the bytes of a stream under the cap', async () => {
+  it('returns the exact bytes with empty chunks interleaved', async () => {
     const stream = new ReadableStream<Uint8Array>({
       start(controller) {
-        controller.enqueue(Uint8Array.from([1, 2]));
-        controller.enqueue(Uint8Array.from([3]));
+        for (const chunk of [[], [1, 2], [], [3], []]) {
+          controller.enqueue(Uint8Array.from(chunk));
+        }
         controller.close();
       },
     });
@@ -151,27 +155,50 @@ describe('readBoundedBody', () => {
 
   it('answers timeout when the deadline passes and cancels the stream', async () => {
     vi.useFakeTimers();
+    const cleanup = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cleanup.promise);
+    const stalled = new ReadableStream<Uint8Array>({ start() {}, cancel });
+    let result: BoundedBodyReadResult | undefined;
+    const reading = readBoundedBody(stalled, 5, { deadlineMs: 1_000 }).then(value => {
+      result = value;
+    });
     try {
-      const cleanup = Promise.withResolvers<void>();
-      const cancel = vi.fn(() => cleanup.promise);
-      const stalled = new ReadableStream<Uint8Array>({ start() {}, cancel });
-      let result: BoundedBodyReadResult | undefined;
-      const reading = readBoundedBody(stalled, 5, { deadlineMs: 1_000 }).then(value => {
-        result = value;
-      });
-      try {
-        await vi.advanceTimersByTimeAsync(1_000);
-        expect(result).toEqual({ ok: false, reason: 'timeout' });
-        expect(cancel).toHaveBeenCalledExactlyOnceWith('stream read timed out');
-        expect(stalled.locked).toBe(false);
-      } finally {
-        cleanup.resolve();
-        await reading;
-      }
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(result).toEqual({ ok: false, reason: 'timeout' });
+      expect(cancel).toHaveBeenCalledExactlyOnceWith('stream read timed out');
+      expect(stalled.locked).toBe(false);
     } finally {
-      vi.useRealTimers();
+      cleanup.resolve();
+      await reading;
     }
   });
+
+  it.each(['timeout', 'aborted'])(
+    'preserves %s when cancelling rejects the pending read',
+    async reason => {
+      vi.useFakeTimers();
+      const pending = Promise.withResolvers<ReadableStreamReadResult<Uint8Array>>();
+      const stream = new ReadableStream<Uint8Array>({
+        cancel() {
+          pending.reject(new Error('read cancelled'));
+        },
+      });
+      const reader = stream.getReader();
+      vi.spyOn(stream, 'getReader').mockReturnValue(reader);
+      vi.spyOn(reader, 'read').mockReturnValue(pending.promise);
+      const controller = new AbortController();
+      const reading = readBoundedBody(stream, 5, {
+        deadlineMs: 1_000,
+        signal: controller.signal,
+      });
+
+      if (reason === 'timeout') await vi.advanceTimersByTimeAsync(1_000);
+      else controller.abort();
+
+      await expect(reading).resolves.toEqual({ ok: false, reason });
+      expect(stream.locked).toBe(false);
+    }
+  );
 
   it('answers aborted for a pre-aborted and a mid-read aborting signal', async () => {
     const controller = new AbortController();

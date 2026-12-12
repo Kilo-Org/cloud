@@ -73,6 +73,7 @@ import {
   feedListHash,
   feedReaderSources,
   httpsFeedSources,
+  plainRpcCopy,
   plainRpcResult,
   RevocationListWireSchema,
   UTS_BOOTSTRAP_PATH,
@@ -1514,27 +1515,33 @@ describe('client vs server UTS access-token claim schemas', () => {
       );
     }
 
-    it('copies RPC data before disposing the original result', async () => {
-      const disposeSymbol: unknown = Reflect.get(Symbol, 'dispose');
-      expect(typeof disposeSymbol).toBe('symbol');
-      if (typeof disposeSymbol !== 'symbol') return;
-      let disposed = false;
-      const dispose = vi.fn(() => {
-        disposed = true;
-      });
-      const result = {
-        get value() {
-          if (disposed) throw new Error('RPC result was already disposed');
-          return 'answer';
-        },
-      };
-      Object.defineProperty(result, disposeSymbol, { value: dispose });
+    it.each(['synchronous', 'asynchronous'])(
+      'copies RPC data before disposing the original result (%s)',
+      async mode => {
+        const disposeSymbol: unknown = Reflect.get(Symbol, 'dispose');
+        expect(typeof disposeSymbol).toBe('symbol');
+        if (typeof disposeSymbol !== 'symbol') return;
+        let disposed = false;
+        const dispose = vi.fn(() => {
+          disposed = true;
+        });
+        const result = {
+          get value() {
+            if (disposed) throw new Error('RPC result was already disposed');
+            return 'answer';
+          },
+        };
+        Object.defineProperty(result, disposeSymbol, { value: dispose });
 
-      const copy = await plainRpcResult(Promise.resolve(result));
-      expect(copy).toEqual({ value: 'answer' });
-      expect(Object.getOwnPropertySymbols(copy)).not.toContain(disposeSymbol);
-      expect(dispose).toHaveBeenCalledOnce();
-    });
+        const pending =
+          mode === 'synchronous' ? plainRpcCopy(result) : plainRpcResult(Promise.resolve(result));
+        expect(dispose).toHaveBeenCalledTimes(mode === 'synchronous' ? 1 : 0);
+        const copy = await pending;
+        expect(copy).toEqual({ value: 'answer' });
+        expect(Object.getOwnPropertySymbols(copy)).not.toContain(disposeSymbol);
+        expect(dispose).toHaveBeenCalledOnce();
+      }
+    );
 
     it('never throws from disposeRpcResult when the dispose getter throws', () => {
       expect(() => disposeRpcResult(throwingDisposeResult())).not.toThrow();

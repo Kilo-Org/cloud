@@ -328,13 +328,13 @@ export async function fetchClientMetadata(
   }
   const cacheSeconds = cacheSecondsOf(response.headers.get('Cache-Control'));
   if (response.status === 304) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => undefined);
     return etag !== null
       ? { kind: 'not_modified', cacheSeconds }
       : { kind: 'refused', reason: 'unexpected 304' };
   }
   if (response.status !== 200) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => undefined);
     if (response.status >= 300 && response.status < 400) {
       return { kind: 'refused', reason: 'redirected' };
     }
@@ -343,7 +343,7 @@ export async function fetchClientMetadata(
       : { kind: 'refused', reason: `status ${response.status}` };
   }
   if (!isJsonContentType(response.headers.get('Content-Type'))) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => undefined);
     return { kind: 'refused', reason: 'not JSON' };
   }
   let bytes: Uint8Array | null;

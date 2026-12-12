@@ -333,13 +333,16 @@ export function withRpcResult<T>(result: unknown, use: (raw: unknown) => T): T {
 }
 
 /** Shallow-copies and disposes an RPC object result. No-value methods return `void`. */
-export async function plainRpcResult<P extends PromiseLike<object | null | void>>(
-  pending: P
-): Promise<Awaited<P>> {
-  const result = await pending;
+export function plainRpcCopy<T extends object | null | void>(result: T): T {
   return result === null || result === undefined
     ? result
     : withRpcResult(result, () => ({ ...result }));
+}
+
+export async function plainRpcResult<P extends PromiseLike<object | null | void>>(
+  pending: P
+): Promise<Awaited<P>> {
+  return plainRpcCopy(await pending);
 }
 
 /**

@@ -27,6 +27,7 @@ import {
   type GithubAppTokenResult,
   type MintResult,
 } from '@kilocode/sts-contracts';
+import { plainRpcResult } from '@kilocode/uts-contracts';
 import { readBoundedBody } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { recordDenial } from './audit/denials';
@@ -70,7 +71,7 @@ import {
 } from './identity/verify';
 import { WebhookGate, type WebhookOutcome } from './infisical/webhook';
 import type { PolicyIndex } from './policy/load';
-import { callWithDeadline, deadlineFailureReason, plainCopy } from './rpc';
+import { callWithDeadline, deadlineFailureReason } from './rpc';
 import { defaultMintAuthority, serveMint, type MintAuthority } from './tokens/mint';
 import type { TokenJwk } from './tokens/key-ring';
 import { handleSecretCrudRequest, isSecretCrudPath } from './secret-crud/http';
@@ -224,10 +225,7 @@ async function keySet(env: Env, config: StsConfig): Promise<Response> {
   ) {
     return jsonResponse(cached.jwks, 200, 'public, max-age=300');
   }
-  // Partial: only a workerd RPC result carries a disposer (see serveBundle in broker.ts).
-  const fetched: ManagerJwks & Partial<Disposable> = await getSignerStub(env, config).getJwks();
-  // A plain copy (nested values are plain data after structured clone), then the result's disposer.
-  const jwks: ManagerJwks = plainCopy(fetched);
+  const jwks = await plainRpcResult(getSignerStub(env, config).getJwks());
   jwksCache = { environment: config.environment, jwks, expiresAt: Date.now() + JWKS_CACHE_MS };
   return jsonResponse(jwks, 200, 'public, max-age=300');
 }

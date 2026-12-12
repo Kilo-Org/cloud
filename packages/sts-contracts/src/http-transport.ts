@@ -226,8 +226,7 @@ export type StsAnswerKind =
  * retry delay. A second refusal reaches `invalidate` too: `secondRefusalPendingOnDrop` makes a
  * confirmed drop of the second token pending as well (the bundle client: nothing is left STS
  * would accept); without it only a `timed_out` second invalidation is pending and a confirmed
- * drop answers the second refusal itself (the mint client). `retryDeadlineMessage` names the
- * deadline refusal in the transport error the pending denial replaces.
+ * drop answers the second refusal itself (the mint client).
  */
 export async function postStsWithIdentityRetry<Answer>(options: {
   identity: IdentityTokenSource;
@@ -237,9 +236,9 @@ export async function postStsWithIdentityRetry<Answer>(options: {
   classify: (answer: Answer) => StsAnswerKind;
   freshToken: () => Promise<string>;
   secondRefusalPendingOnDrop?: boolean;
-  retryDeadlineMessage: string;
 }): Promise<Answer> {
   const { identity, deadline, firstToken, attempt, classify, freshToken } = options;
+  if (Date.now() >= deadline) throw new StsTransportError('timeout', 'STS request timed out');
   const first = await attempt(firstToken);
   if (classify(first).kind !== 'identity_rejected') return first;
 
@@ -248,13 +247,9 @@ export async function postStsWithIdentityRetry<Answer>(options: {
   if (invalidation === 'refused') return first;
 
   try {
-    if (Date.now() >= deadline) {
-      throw new StsTransportError('timeout', options.retryDeadlineMessage);
-    }
+    if (Date.now() >= deadline) throw new PendingIdentityDenialError();
     const fresh = await freshToken();
-    if (Date.now() >= deadline) {
-      throw new StsTransportError('timeout', options.retryDeadlineMessage);
-    }
+    if (Date.now() >= deadline) throw new PendingIdentityDenialError();
     const second = await attempt(fresh);
     const secondKind = classify(second);
     if (secondKind.kind === 'unavailable') {

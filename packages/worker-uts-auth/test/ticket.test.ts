@@ -85,9 +85,9 @@ describe('redeemUtsTicket', () => {
 
   it.each([
     ['invalid_ticket', { kind: 'invalid' }],
-    ['failed', { kind: 'invalid' }],
-    ['refused', { kind: 'unavailable', reason: 'refused' }],
-    ['unavailable', { kind: 'unavailable' }],
+    ['failed', { kind: 'unavailable', retryable: false }],
+    ['refused', { kind: 'unavailable', retryable: false }],
+    ['unavailable', { kind: 'unavailable', retryable: true }],
   ])('classifies a %s answer and disposes it', async (status, outcome) => {
     const dispose = vi.fn();
     const redeem = vi.fn(async () => ({ status, [Symbol.dispose]: dispose }));
@@ -101,7 +101,7 @@ describe('redeemUtsTicket', () => {
     ['an unknown status', { status: 'bogus' }],
     ['a redeemed answer without a redemption', { status: 'redeemed' }],
     ['a redemption of the wrong shape', { status: 'redeemed', redemption: { sub: 'user-1' } }],
-  ])('maps %s to unavailable and disposes it', async (_name, answer) => {
+  ])('maps %s to retryable unavailability and disposes it', async (_name, answer) => {
     const dispose = vi.fn();
     const redeem = vi.fn(async () =>
       answer !== null && typeof answer === 'object'
@@ -110,6 +110,7 @@ describe('redeemUtsTicket', () => {
     );
     expect(await redeemUtsTicket(binding(redeem), TICKET, EXPECTED)).toEqual({
       kind: 'unavailable',
+      retryable: true,
     });
     if (answer !== null && typeof answer === 'object') expect(dispose).toHaveBeenCalledTimes(1);
   });
@@ -127,23 +128,24 @@ describe('redeemUtsTicket', () => {
     expect(await redeemUtsTicket(binding(redeem), TICKET, EXPECTED)).toEqual({ kind: 'invalid' });
   });
 
-  it('maps a binding rejection to unavailable', async () => {
+  it('maps a binding rejection to retryable unavailability', async () => {
     const redeem = vi.fn(async () => {
       throw new Error('binding down');
     });
     expect(await redeemUtsTicket(binding(redeem), TICKET, EXPECTED)).toEqual({
       kind: 'unavailable',
+      retryable: true,
     });
   });
 
-  it('answers unavailable on timeout and disposes the late answer', async () => {
+  it('answers retryable unavailability on timeout and disposes the late answer', async () => {
     vi.useFakeTimers();
     const late = Promise.withResolvers<unknown>();
     const redeem = vi.fn(() => late.promise);
     const pending = redeemUtsTicket(binding(redeem), TICKET, EXPECTED);
 
     await vi.advanceTimersByTimeAsync(UTS_TICKET_REDEEM_TIMEOUT_MS);
-    expect(await pending).toEqual({ kind: 'unavailable' });
+    expect(await pending).toEqual({ kind: 'unavailable', retryable: true });
 
     const dispose = vi.fn();
     late.resolve({ status: 'invalid_ticket', [Symbol.dispose]: dispose });

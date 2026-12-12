@@ -62,7 +62,7 @@ async function readBounded(
   const interrupt = (reason: 'timeout' | 'aborted') => {
     if (interruptedReason !== null) return;
     interruptedReason = reason;
-    // Cancelling settles any pending read independently of the stream's cleanup promise.
+    // Cancelling resolves or rejects a pending read independently of the cleanup promise.
     void cancelReader(
       reader,
       reason === 'timeout' ? 'stream read timed out' : 'stream read aborted'
@@ -101,6 +101,7 @@ async function readBounded(
         return { ok: false, reason: 'failed', error: new TypeError('Expected a byte stream') };
       }
 
+      if (value.byteLength === 0) continue;
       totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
         void cancelReader(reader, 'stream exceeded ingest byte limit');
@@ -109,6 +110,7 @@ async function readBounded(
       chunks.push(value);
     }
   } catch (error) {
+    if (interruptedReason !== null) return { ok: false, reason: interruptedReason };
     return { ok: false, reason: 'failed', error };
   } finally {
     clearTimeout(handle);

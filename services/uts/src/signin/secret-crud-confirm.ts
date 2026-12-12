@@ -185,13 +185,10 @@ export async function handleSecretCrudConfirmPage(
   try {
     session = await requestSession(request, deps);
   } catch (error) {
-    if (classifyFailure(error, 'secret_crud_confirm_page') === 'retryable') {
-      const retry = new URLSearchParams({ request_id: ref.requestId, nonce: ref.nonce });
-      return unavailablePage(true, `${UTS_SECRET_CRUD_CONFIRM_PATH}?${retry.toString()}`);
-    }
+    const retry = new URLSearchParams({ request_id: ref.requestId, nonce: ref.nonce });
     return unavailablePage(
-      false,
-      null,
+      classifyFailure(error, 'secret_crud_confirm_page') === 'retryable',
+      `${UTS_SECRET_CRUD_CONFIRM_PATH}?${retry.toString()}`,
       null,
       kiloApiHref(deps, PRODUCTION_SECRETS_PATH),
       'Return to the admin secrets page'

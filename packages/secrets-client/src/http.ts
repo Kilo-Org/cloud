@@ -22,8 +22,6 @@ import type { Secrets } from './types';
  * a newer attempt. Both tries of one attempt share this deadline.
  */
 const REQUEST_TIMEOUT_MS = FIRST_LOAD_DEADLINE_MS;
-/** A retry the source confirmed is not a denial: the attempt ran out of time instead. */
-const RETRY_DEADLINE_MESSAGE = 'STS bundle retry exceeded request deadline';
 const IDENTITY_PURPOSE = 'a bundle read';
 
 export type HttpSecretsOptions = {
@@ -82,7 +80,6 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
         return fresh;
       },
       secondRefusalPendingOnDrop: true,
-      retryDeadlineMessage: RETRY_DEADLINE_MESSAGE,
     });
   });
 }
@@ -144,7 +141,7 @@ async function bundleResultFor(response: Response): Promise<BundleAnswer> {
   }
 
   if (response.status >= 300 && response.status < 400) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => undefined);
     throw new StsTransportError(
       'malformed_response',
       `STS answered a redirect (${response.status})`,

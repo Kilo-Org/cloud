@@ -16,6 +16,7 @@ import type { BrowserSession } from './store';
 /** The admin page an operator returns to when `return_to` is absent or invalid. */
 const DEFAULT_RETURN_PATH = '/admin';
 const MAX_RETURN_LENGTH = 2048;
+const REAUTH_AWARE_ADMIN_PATHS = new Set(['/admin/secrets', '/admin/read-proxy']);
 
 /**
  * The absolute Web admin URL this page returns to. `candidate` may be a relative `/admin`
@@ -55,8 +56,12 @@ export function stepUpReturnUrl(
  * flow, which mints a fresh handle, never a UTS-only sign-in.
  */
 function recoveryHref(webOrigin: string, destination: URL): string {
-  destination.searchParams.set('reauth_required', '1');
-  return `${webOrigin}${destination.pathname}${destination.search}${destination.hash}`;
+  if (REAUTH_AWARE_ADMIN_PATHS.has(destination.pathname)) {
+    const url = new URL(destination);
+    url.searchParams.set('reauth_required', '1');
+    return url.toString();
+  }
+  return `${webOrigin}/admin/secrets?tab=production&reauth_required=1`;
 }
 
 function recoveryPage(webOrigin: string, destination: URL): Response {
@@ -89,6 +94,7 @@ export async function handlePasskeyStepUpPage(
   // The validated return target is also where a failed load retries, so it is read first.
   const url = new URL(request.url);
   const returnTo = stepUpReturnUrl(deps.config.environment, url.searchParams.get('return_to'));
+  const destination = new URL(returnTo, url);
   // The Web session that started this flow must be the issuer session behind the cookie.
   const expectedSessionId = url.searchParams.get('session_id');
   let session: BrowserSession | null;
@@ -102,11 +108,13 @@ export async function handlePasskeyStepUpPage(
     }
     return unavailablePage(
       classifyFailure(error, 'passkey_step_up_page') === 'retryable',
-      `${UTS_PASSKEY_STEP_UP_PATH}?${retryQuery.toString()}`
+      `${UTS_PASSKEY_STEP_UP_PATH}?${retryQuery.toString()}`,
+      null,
+      destination.toString(),
+      'Return to the admin page'
     );
   }
   const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api') ?? '';
-  const destination = new URL(returnTo, url);
   if (session === null || session.hasHandle !== true) return recoveryPage(webOrigin, destination);
   if (
     expectedSessionId !== null &&

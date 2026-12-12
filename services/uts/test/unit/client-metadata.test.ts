@@ -223,21 +223,26 @@ describe('metadata fetch', () => {
     });
   });
 
-  it('refuses an oversized declared body without waiting for cancellation', async () => {
+  it.each<{ reason: string; init: ResponseInit }>([
+    {
+      reason: 'body too large',
+      init: {
+        headers: {
+          'Content-Type': 'application/json',
+          'Content-Length': String(CLIENT_METADATA_MAX_BYTES + 1),
+        },
+      },
+    },
+    { reason: 'status 404', init: { status: 404 } },
+    { reason: 'not JSON', init: { headers: { 'Content-Type': 'text/html' } } },
+  ])('refuses $reason without waiting for cancellation', async ({ reason, init }) => {
     const cleanup = Promise.withResolvers<void>();
     const cancel = vi.fn(() => cleanup.promise);
-    const response = new Response(new ReadableStream({ cancel }), {
-      headers: {
-        'Content-Type': 'application/json',
-        'Content-Length': String(CLIENT_METADATA_MAX_BYTES + 1),
-      },
-    });
+    const response = new Response(new ReadableStream({ cancel }), init);
     const settled = vi.fn();
     const read = fetchClientMetadata(CLIENT_ID, null, answering(response).fetcher).then(settled);
     try {
-      await vi.waitFor(() =>
-        expect(settled).toHaveBeenCalledWith({ kind: 'refused', reason: 'body too large' })
-      );
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith({ kind: 'refused', reason }));
       expect(cancel).toHaveBeenCalledOnce();
     } finally {
       cleanup.resolve();

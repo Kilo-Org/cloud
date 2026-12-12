@@ -1706,6 +1706,7 @@ credential that only STS reads, for the permission set the job's policy names, f
 Cloudflare does not federate GitHub OIDC, so this replaces a stored long-lived deploy token.
 
 **What the token can do.** A tagged grant limits Worker edits to the script tags it selects.
+It does not authenticate the caller props of an STS binding on those Workers.
 An account-wide exception with `Workers Scripts Write` can change any Worker in the account.
 `Workers Routes Write` can change any route in each granted zone; `intendedRoutes` lists the zone
 patterns for review and audit, not for individual route authorization.
@@ -1714,6 +1715,8 @@ Every environment's deploy tokens act in the one Cloudflare account that product
 The loader holds every `cloudflare-deploy` grant to `refs/heads/main`. To keep CI jobs from gaining
 production access under weaker protection, its GitHub deploy environment needs the same
 protection rules as production (setup step 6).
+STS verifies the GitHub environment claim, not its protection settings.
+
 An account-wide deploy right also lets its holder deploy a Worker that binds STS with any
 `props.caller` and so read that workload's bundle (design 6.4, deploy-level trust): for its hour,
 a minted token is as strong as the stored deploy token it replaces (design decision Q65). That
@@ -1739,8 +1742,8 @@ monitor outside STS covers that (setup step 7).
 **Residual risk, accepted.** A create-tokens credential in STS can mint any permission and roll
 all account tokens; accepted by Igor 2026-11-26. Check 6 of the setup showed it: the account-owned
 minting token's own policy is no ceiling, and it reads, rolls and deletes every account token. So
-whoever reads `/ci/minting` or uses a deploy token to replace the STS Worker controls every account
-token, not only one hour of deploy rights. Igor declined the alternatives
+whoever reads `/ci/minting`, or replaces the STS Worker (which an account-wide deploy token can),
+controls every account token, not only one hour of deploy rights. Igor declined the alternatives
 (STS in its own Cloudflare account; a dedicated member with a restricted role) on 2026-11-26
 (design Q65). The detective controls are the window check's `unexpected_script` and
 `unexpected_route` rows and the monitor of the STS Worker outside STS (setup step 7). The minting
@@ -1812,6 +1815,8 @@ confirms the minting token's fixed policy bounds it too.
 
 **Worker scope (`scriptTags`).** Map every `intendedScripts` Worker to its immutable `tag` from
 `GET /accounts/<account>/workers/scripts`. Those tags are resource IDs, not user-defined labels.
+To keep a policy inactive while its Workers are being bootstrapped, omit the `cloudflare-deploy`
+grant entirely; an empty or incomplete `scriptTags` map fails validation.
 By default a mint must name a Worker (`{"script":"<worker>"}`). A grant for two or more Workers
 can set `allowAllScripts: true` to mint for every mapped Worker from an empty request. A named
 request still selects just one. Bouncer opts in because its job deploys both Workers with one token.

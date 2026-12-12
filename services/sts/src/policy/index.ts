@@ -16,6 +16,7 @@ import ciDeployUtsPolicy from '../../policy/ci-deploy-uts.yaml';
 import ciDeployUtsFeedPolicy from '../../policy/ci-deploy-uts-feed.yaml';
 import ciDeployCloudRuntimePolicy from '../../policy/ci-deploy-cloud-runtime.yaml';
 import ciDeployCloudPolicy from '../../policy/ci-deploy-cloud.yaml';
+import ciDeployFactoryPolicy from '../../policy/ci-deploy-factory.yaml';
 import ciDeployKiloBenchPolicy from '../../policy/ci-deploy-kilo-bench.yaml';
 import ciHandbookKiloReviewPolicy from '../../policy/ci-handbook-kilo-review.yaml';
 import ciHandbookSyncWauzersOwnersPolicy from '../../policy/ci-handbook-sync-wauzers-owners.yaml';
@@ -59,6 +60,8 @@ import cloudflareSecuritySyncPolicy from '../../policy/cloudflare-security-sync.
 import cloudflareWebhookAgentIngestPolicy from '../../policy/cloudflare-webhook-agent-ingest.yaml';
 import containerUsageMeterPolicy from '../../policy/container-usage-meter.yaml';
 import eventServicePolicy from '../../policy/event-service.yaml';
+import factoryVaultPolicy from '../../policy/factory-vault.yaml';
+import factoryPolicy from '../../policy/factory.yaml';
 import gitTokenServicePolicy from '../../policy/git-token-service.yaml';
 import internalReadProxyPolicy from '../../policy/internal-read-proxy.yaml';
 import kiloAiAttributionPolicy from '../../policy/kilo-ai-attribution.yaml';
@@ -130,6 +133,7 @@ export const POLICY_SOURCES: Record<string, string> = {
   'ci-deploy-uts-feed.yaml': ciDeployUtsFeedPolicy,
   'ci-deploy-cloud-runtime.yaml': ciDeployCloudRuntimePolicy,
   'ci-deploy-cloud-mcp-catalog.yaml': ciDeployCloudMcpCatalogPolicy,
+  'ci-deploy-factory.yaml': ciDeployFactoryPolicy,
   'ci-deploy-kilo-bench.yaml': ciDeployKiloBenchPolicy,
   'ci-handbook-kilo-review.yaml': ciHandbookKiloReviewPolicy,
   'ci-handbook-sync-wauzers-owners.yaml': ciHandbookSyncWauzersOwnersPolicy,
@@ -159,6 +163,8 @@ export const POLICY_SOURCES: Record<string, string> = {
   'cloudflare-webhook-agent-ingest.yaml': cloudflareWebhookAgentIngestPolicy,
   'container-usage-meter.yaml': containerUsageMeterPolicy,
   'event-service.yaml': eventServicePolicy,
+  'factory.yaml': factoryPolicy,
+  'factory-vault.yaml': factoryVaultPolicy,
   'git-token-service.yaml': gitTokenServicePolicy,
   'kilo-ai-attribution.yaml': kiloAiAttributionPolicy,
   'kilo-chat.yaml': kiloChatPolicy,

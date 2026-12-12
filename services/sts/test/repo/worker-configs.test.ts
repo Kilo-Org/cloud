@@ -1256,6 +1256,8 @@ describe('deployment lists', () => {
       workerBindingPolicy('other'),
       workerBindingPolicy('absent'),
       workerBindingPolicy('bouncer-watch', ['production']),
+      workerBindingPolicy('factory', ['production']),
+      workerBindingPolicy('factory-vault', ['production']),
       fly,
     ];
     const hint = 'list it in EXTERNAL_WORKLOADS if another repository holds its config';
@@ -1265,6 +1267,8 @@ describe('deployment lists', () => {
     ]);
     expect(workerBindingPolicyProblems([bound], [workerBindingPolicy('consumer')])).toEqual([
       'EXTERNAL_WORKLOADS lists bouncer-watch (Kilo-Org/bouncer), which has no worker-binding policy',
+      'EXTERNAL_WORKLOADS lists factory (Kilo-Org/factory), which has no worker-binding policy',
+      'EXTERNAL_WORKLOADS lists factory-vault (Kilo-Org/factory), which has no worker-binding policy',
     ]);
   });
 

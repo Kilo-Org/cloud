@@ -96,6 +96,9 @@ export const FIRST_PARTY_UTS_PROCEDURES: Readonly<
       'agentProfiles.updateSkill',
     ],
     'kilo-api:billing.read': [
+      'autoRoutingAnalytics.getBreakdown',
+      'autoRoutingAnalytics.getTable',
+      'autoRoutingAnalytics.getTimeseries',
       'computeBilling.rates',
       'computeBilling.sessionCharges',
       'credits.getMobileStoreProducts',

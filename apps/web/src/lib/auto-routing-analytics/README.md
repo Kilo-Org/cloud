@@ -1,0 +1,40 @@
+# Auto routing analytics
+
+`autoRoutingAnalytics` is a tRPC router for the usage of Auto routing broken down by task and subtask. It is published to the MCP catalog with the other non-admin procedures, and it is not in OpenAPI. The general `usageAnalytics` API stays task-agnostic.
+
+## Requirements
+
+This API requires AISAGE-1556 (T23c), in which the routing rollup keeps deleted users' `user_numeric_id`. Without it, the routing rows of deleted users have a NULL user, so in labelled hours organization-wide reads and user filters drop that usage and the totals no longer match Usage reads. Routing hours built before T23c keep those NULL users under a matching marker, so they must be rebuilt before this API is used. The statements below about deleted users hold only with T23c and rebuilt hours.
+
+## Procedures
+
+`getTimeseries`, `getBreakdown` and `getTable` take the same filters as `usageAnalytics` (`UsageAnalyticsFiltersSchema`) and return the same shapes. They are authorized by the same rule: organization-wide and multi-organization reads need an owner, admin or billing manager role, a member's organization read covers only their own usage, and personal reads cover only the caller. They use the `kilo-api:billing.read` UTS scope.
+
+Besides the Usage dimensions, `taskType` and `subtaskType` can be used as `getTimeseries.splitBy`, `getBreakdown.dimension` and in `getTable.groupBy`, which takes up to three dimensions. The `organization` dimension is available in breakdowns only. A breakdown returns 100 rows by default, which covers every subtask label and `unknown`. There are no task filters yet.
+
+Labels are the stable taxonomy keys of `@kilocode/usage-contracts`. A missing or unrecognized code reads as `unknown`.
+
+## Behaviour
+
+Task and subtask labels come from the Auto routing rollup. They are read hourly, never from daily rollups, so long ranges are slower than general usage reads. Hours whose routing rollup has not been checked against the current general usage build, and hours read live, report their usage under `unknown`. Labels for a past hour can therefore change from `unknown` to a task label, or back, when the check runs again or goes stale. Totals are unchanged.
+
+The same text is in the schema descriptions of the task dimensions and in the MCP summaries.
+
+With the same source data, scope, filters, window and cost source, the totals of a complete read equal `usageAnalytics.getSummary`. With T23c (see [Requirements](#requirements)), that includes the usage of deleted accounts, which is counted under the account like in Usage reads. Every read uses `usage_hourly` and never `usage_daily`, so a day the Usage API reads from `usage_daily` reconciles only while that day is current, which `loadDailyDays` already requires.
+
+## Row source
+
+[`task-row-source.ts`](task-row-source.ts) plugs into the Usage Analytics read path (`queryUsage` in [`read.ts`](../usage-analytics/read.ts)) as a row source, and adds `taskType` and `subtaskType` to the dimension registry. For each built hour it reads:
+
+- general usage from `usage_hourly`, under `unknown`, leaving out the routing cohort (`isRoutingUsageRollupRow`) of compatible hours;
+- the labelled rows of `auto_routing_usage_hourly` for compatible hours.
+
+A row source must apply the read's conditions to every branch it returns. They carry the scope that `authorizeAndPlan` authorized, and nothing else restricts the rows. `task-row-source.test.ts` asserts that each branch carries them. Plans come only from `authorizeAndPlan`, and the dimension registry is built from literal taxonomy codes, with one `idColumn` per dimension.
+
+An hour is compatible when its `auto_routing_usage_hourly_hours` marker has `general_usage_matches` against the current `usage_hourly_hours.built_at`. Both branches apply the read's scope and dimension conditions and evaluate the same hour check, so each hour's usage is counted from exactly one source. Live hours read the general live rows with NULL labels.
+
+With T23c, the routing rollup keeps a deleted user's `user_numeric_id`, as `usage_hourly` does, so user scopes, filters and groupings behave like Usage reads. Routing hours built before T23c must be rebuilt.
+
+## Tests
+
+`auto-routing-analytics-router.test.ts` covers the parity gate, fallback attribution, anonymous and deleted users, scopes and access, limits and cross-dimension groupings. Its deleted-user tests write T23c's data contract into both rollups directly, so they pass without T23c. `auto-routing-analytics-sources.test.ts` reconciles live, mixed and daily windows with the Usage totals.

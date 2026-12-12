@@ -178,37 +178,38 @@ describe('secret-crud confirmation', () => {
     failure: 'retryable' | 'permanent';
     status: number;
     retryAfter: string | null;
-  }>)('renders the right exit for a $failure session read error', async ({
-    failure,
-    status,
-    retryAfter,
-  }) => {
-    const { deps } = fakeSignIn({
-      readSession: async () => {
-        throw storeFailure(failure);
-      },
-    });
-    const response = await handleSecretCrudConfirmPage(
-      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
-        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
-      }),
-      deps
-    );
+  }>)(
+    'renders the right exit for a $failure session read error',
+    async ({ failure, status, retryAfter }) => {
+      const { deps } = fakeSignIn({
+        readSession: async () => {
+          throw storeFailure(failure);
+        },
+      });
+      const response = await handleSecretCrudConfirmPage(
+        new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+          headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+        }),
+        deps
+      );
 
-    expect(response.status).toBe(status);
-    expect(response.headers.get('Retry-After')).toBe(retryAfter);
-    const html = await response.text();
-    const retry = `href="${UTS_SECRET_CRUD_CONFIRM_PATH}?request_id=${REQUEST_ID}&amp;nonce=${NONCE}"`;
-    const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api') ?? '';
-    const fallback = `href="${webOrigin}/admin/secrets?tab=production"`;
-    if (failure === 'retryable') {
-      expect(html).toContain(`${retry} class="back-link">Back</a>`);
-      expect(html).not.toContain(fallback);
-    } else {
-      expect(html).toContain(`${fallback} class="back-link">Return to the admin secrets page</a>`);
-      expect(html).not.toContain(retry);
+      expect(response.status).toBe(status);
+      expect(response.headers.get('Retry-After')).toBe(retryAfter);
+      const html = await response.text();
+      const retry = `href="${UTS_SECRET_CRUD_CONFIRM_PATH}?request_id=${REQUEST_ID}&amp;nonce=${NONCE}"`;
+      const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api') ?? '';
+      const fallback = `href="${webOrigin}/admin/secrets?tab=production"`;
+      if (failure === 'retryable') {
+        expect(html).toContain(`${retry} class="back-link">Back</a>`);
+        expect(html).not.toContain(fallback);
+      } else {
+        expect(html).toContain(
+          `${fallback} class="back-link">Return to the admin secrets page</a>`
+        );
+        expect(html).not.toContain(retry);
+      }
     }
-  });
+  );
 
   it('refuses when STS has no live challenge for the nonce', async () => {
     const { deps } = fakeSignIn({ readSession: async () => session() });

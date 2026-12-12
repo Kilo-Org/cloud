@@ -48,7 +48,9 @@ describe('passkey step-up page', () => {
     expect(html).toContain(`data-rp-id="${deps.config.relyingParty.rpId}"`);
     expect(html).toContain('id="passkey-unavailable"');
     expect(html).toContain('id="passkey-step-up-failed"');
-    expect(html).toContain(`href="${webOrigin}/admin/secrets?tab=production&amp;reauth_required=1"`);
+    expect(html).toContain(
+      `href="${webOrigin}/admin/secrets?tab=production&amp;reauth_required=1"`
+    );
   });
 
   it('recovers when the Web session id is not the issuer session', async () => {
@@ -63,7 +65,9 @@ describe('passkey step-up page', () => {
       expect(response.status).toBe(200);
       const html = await response.text();
       expect(html).not.toContain('passkey-step-up-button');
-      expect(html).toContain(`href="${webOrigin}/admin/secrets?tab=production&amp;reauth_required=1"`);
+      expect(html).toContain(
+        `href="${webOrigin}/admin/secrets?tab=production&amp;reauth_required=1"`
+      );
     }
   });
 

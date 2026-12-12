@@ -183,11 +183,7 @@ export async function handleSecretCrudRequest(params: {
     deliveryTail: async (workload, key, sinceMs, ownFolderOnly) => {
       try {
         return await plainRpcResult(
-          getBundleStub(env, config, workload).secretCrudDeliveryTail(
-            key,
-            sinceMs,
-            ownFolderOnly
-          )
+          getBundleStub(env, config, workload).secretCrudDeliveryTail(key, sinceMs, ownFolderOnly)
         );
       } catch {
         return null;

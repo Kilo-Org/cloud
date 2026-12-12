@@ -673,7 +673,11 @@ describe('failure codes', () => {
         expect(await failureOf(secrets.get(SECRET))).toMatchObject({
           reason: 'unavailable',
           code: 'malformed_response',
-          cause: { name: 'StsTransportError', status: 302, message: 'STS answered a redirect (302)' },
+          cause: {
+            name: 'StsTransportError',
+            status: 302,
+            message: 'STS answered a redirect (302)',
+          },
         });
         expect(cancel).toHaveBeenCalled();
       } finally {

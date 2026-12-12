@@ -55,7 +55,7 @@ async function issueUtsPersonalResourceToken(request: NextRequest, body: unknown
   if (request.headers.has('authorization')) {
     return NextResponse.json({ error: 'bearer_not_supported' }, { status: 403 });
   }
-  if (!isSameOrigin(request)) {
+  if (!isSameOriginRequest(request)) {
     return NextResponse.json({ error: 'Invalid request origin' }, { status: 403 });
   }
 

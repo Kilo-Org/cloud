@@ -52,8 +52,9 @@ export async function GET(request: NextRequest): Promise<Response> {
     | undefined;
   const reserve = async (state: string, code: string, reauth?: true) => {
     const selected = await readBrowserAuthority(cookieHeader, secure);
-    if (selected.kind === 'unavailable') return { kind: 'retry' as const };
-    if (selected.kind === 'unbound' || selected.kind === 'recoverable' || selected.kind === 'stale')
+    if (selected.kind === 'unavailable' || selected.kind === 'stale')
+      return { kind: 'retry' as const };
+    if (selected.kind === 'unbound' || selected.kind === 'recoverable')
       return { kind: 'stale' as const };
     const { authority } = selected;
     const reauthSubject =

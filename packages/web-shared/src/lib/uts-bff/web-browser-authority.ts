@@ -90,6 +90,7 @@ export type BrowserAuthorityRead =
  * every other reason is a transient failure or a row no writer produces, and stays a retry answer.
  */
 type BrowserAuthorityRejectionReason =
+  | 'cookie_parse'
   | 'absent_row'
   | 'expired_binding'
   | 'unused_candidates'
@@ -514,9 +515,11 @@ function classifySelectedAuthority<T extends { authority: BrowserAuthority }>(
     if (!bindings.delete(authority.binding_hash) || !Number.isFinite(bindingExpiry)) {
       return { kind: 'unavailable', reason: 'row_shape' };
     }
+    // A reservation no writer produces is a row fault: fail closed before any stale recovery.
     const reservation = browserReservation(authority);
-    if (reservation.kind !== 'invalid' && 'expiresAt' in reservation && reservation.expiresAt > now)
-      liveReservation = true;
+    if (reservation.kind === 'invalid')
+      return { kind: 'unavailable', reason: 'invalid_reservation' };
+    if ('expiresAt' in reservation && reservation.expiresAt > now) liveReservation = true;
     // An independently delayed bootstrap has no session authority. Never pick among competing
     // established bindings, even if one credential is absent or one session has since ended.
     if (authority.state === 'initial') {
@@ -552,8 +555,6 @@ function classifySelectedAuthority<T extends { authority: BrowserAuthority }>(
   const { authority } = chosen;
 
   const expiry = Date.parse(authority.expires_at);
-  if (browserReservation(authority).kind === 'invalid')
-    return { kind: 'unavailable', reason: 'invalid_reservation' };
   if (!Number.isFinite(expiry)) return { kind: 'unavailable', reason: 'expiry' };
   if (authority.state === 'initial') {
     if (credentials.size !== 0) {
@@ -603,7 +604,10 @@ export async function readBrowserAuthorityWithUser(
 ): Promise<BrowserAuthorityWithUserRead> {
   if (cookieHeader === null) return { kind: 'unbound' };
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
-  if (parsed === null) return { kind: 'unavailable' };
+  if (parsed === null) {
+    reportAuthorityRejection({ kind: 'unavailable', reason: 'cookie_parse' });
+    return { kind: 'unavailable' };
+  }
   const { bindings, credentials } = parsed;
   if (bindings.size === 0) return { kind: 'unbound' };
 
@@ -663,7 +667,10 @@ async function selectBrowserAuthority(
 ): Promise<BrowserAuthorityRead> {
   if (cookieHeader === null) return { kind: 'unbound' };
   const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
-  if (parsed === null) return { kind: 'unavailable' };
+  if (parsed === null) {
+    reportAuthorityRejection({ kind: 'unavailable', reason: 'cookie_parse' });
+    return { kind: 'unavailable' };
+  }
   const { bindings, credentials } = parsed;
   // An authority cookie whose binding cookie is gone can never be selected again: signed out.
   if (bindings.size === 0) return { kind: 'unbound' };

@@ -361,22 +361,88 @@ describe('UTS browser session routes', () => {
     expect(cookies.some(pair => pair.startsWith('kilo-web-tx-'))).toBe(true);
   });
 
-  test('start replaces competing unused bindings instead of answering a retry', async () => {
+  test('start replaces competing unused bindings and the replacement reaches the approval page', async () => {
+    const user = await insertTestUser();
     const first = firstPair(await createBrowserBinding(false));
     const second = firstPair(await createBrowserBinding(false));
-    const cookie = `${first}; ${second}`;
-    const response = await start(navigation(`${APP}/api/auth/uts/start`, { cookie }));
+    const destination = '/device-auth?code=ABCD-EFGH';
+    const response = await start(
+      navigation(`${APP}/api/auth/uts/start?callbackPath=${encodeURIComponent(destination)}`, {
+        cookie: `${first}; ${second}`,
+      })
+    );
     expect(response.status).toBe(303);
     const setCookies = response.headers.getSetCookie();
     const expire = (pair: string) =>
       `${pair.slice(0, pair.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
     expect(setCookies).toEqual(expect.arrayContaining([expire(first), expire(second)]));
-    const fresh = setCookies
+    const issued = setCookies.map(firstPair).filter(pair => !pair.endsWith('='));
+    const binding = issued.find(pair => pair.startsWith('kilo-web-binding-')) ?? '';
+    const transaction = issued.find(pair => pair.startsWith('kilo-web-tx-')) ?? '';
+    expect(binding).toMatch(/^kilo-web-binding-/);
+    expect(transaction).toMatch(/^kilo-web-tx-/);
+
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const state = new URL(response.headers.get('location') ?? '').searchParams.get('state') ?? '';
+    const code = uts.issueCode(
+      user.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    const completed = await callback(
+      new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
+        headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+      })
+    );
+    expect(completed.status).toBe(303);
+    expect(completed.headers.get('location')).toBe(`${APP}${destination}`);
+    const published = completed.headers.getSetCookie().map(firstPair);
+    const authority = published.find(pair => pair.startsWith('kilo-web-authority-'));
+    const publishedBinding = published.find(pair => pair.startsWith('kilo-web-binding-'));
+    expect(authority).toBeDefined();
+    expect(publishedBinding).toBeDefined();
+    browserSends(`${publishedBinding}; ${authority}`);
+    await expect(getBrowserSessionState()).resolves.toMatchObject({
+      status: 'signed_in',
+      family: 'uts',
+    });
+  });
+
+  test('a callback that meets competing unused bindings keeps the retry answer', async () => {
+    const user = await insertTestUser();
+    const started = await start(navigation(`${APP}/api/auth/uts/start?callbackPath=/profile`));
+    expect(started.status).toBe(303);
+    const issued = started.headers
+      .getSetCookie()
       .map(firstPair)
-      .filter(pair => pair.startsWith('kilo-web-binding-') && !pair.endsWith('='));
-    expect(fresh).toHaveLength(1);
-    expect(fresh[0]).not.toBe(first);
-    expect(fresh[0]).not.toBe(second);
+      .filter(pair => !pair.endsWith('='));
+    const binding = issued.find(pair => pair.startsWith('kilo-web-binding-')) ?? '';
+    const transaction = issued.find(pair => pair.startsWith('kilo-web-tx-')) ?? '';
+    // A duplicate start left a second unused binding in the same browser before the callback.
+    const competing = firstPair(await createBrowserBinding(false));
+    const { verifier } = JSON.parse(
+      Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
+    ) as { verifier: string };
+    const state = new URL(started.headers.get('location') ?? '').searchParams.get('state') ?? '';
+    const code = uts.issueCode(
+      user.id,
+      REDIRECT_URI,
+      createHash('sha256').update(verifier).digest('base64url')
+    );
+    const response = await callback(
+      new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
+        headers: {
+          cookie: `${binding}; ${competing}; ${transaction}`,
+          'sec-fetch-site': 'cross-site',
+        },
+      })
+    );
+    expect(response.status).toBe(503);
+    const html = await response.text();
+    expect(html).toContain('Sign-in could not finish yet');
+    expect(html).not.toContain('This sign-in can no longer finish');
   });
 
   test('start redirects to the UTS authorization endpoint with the fixed callback', async () => {

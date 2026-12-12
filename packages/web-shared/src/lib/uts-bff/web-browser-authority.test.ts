@@ -26,6 +26,7 @@ import {
   hasScopedBrowserAuthority,
   publishBrowserAuthority,
   readBrowserAuthority,
+  readBrowserAuthorityWithUser,
   recoverBrowserAuthority,
   replaceOAuthStartWithVerification,
   resetBrowserAuthorityReportForTest,
@@ -364,6 +365,68 @@ describe('scoped browser binding selection', () => {
       b.row,
     ]);
     expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'unavailable' });
+  });
+
+  test('an invalid reservation keeps competing unused bindings on retry and clears nothing', async () => {
+    const a = await bootstrap();
+    const b = await bootstrap();
+    const header = `${responsePair(a.result)}; ${responsePair(b.result)}`;
+    mockLimit.mockResolvedValueOnce([
+      {
+        ...a.row,
+        reservation_hash: 'synthetic-reservation',
+        reservation_action: 'issue',
+        reservation_expires_at: null,
+      },
+      b.row,
+    ]);
+    const selected = await readBrowserAuthority(header, true);
+    expect(selected).toEqual({ kind: 'unavailable' });
+    expect(staleBrowserAuthorityCookies(selected, header, true)).toEqual([]);
+  });
+
+  test('an unused binding with a credential for another generation is signed out and cleared', async () => {
+    const candidate = await bootstrap();
+    const binding = responsePair(candidate.result);
+    const foreign = `__Host-kilo-web-authority-${OLD_GENERATION}=foreign-credential`;
+    const header = `${binding}; ${foreign}`;
+    mockLimit.mockResolvedValueOnce([candidate.row]);
+    const selected = await readBrowserAuthority(header, true);
+    expect(selected).toEqual({ kind: 'stale' });
+    expect(staleBrowserAuthorityCookies(selected, header, true)).toEqual([
+      `${binding.slice(0, binding.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+      `__Host-kilo-web-authority-${OLD_GENERATION}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax; Secure`,
+    ]);
+  });
+
+  test('a malformed cookie answers unavailable and reports cookie_parse in the plain read', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const value = 'a'.repeat(43);
+    const malformed = `__Host-kilo-web-authority-malformed=${value}`;
+    expect(await readBrowserAuthority(malformed, true)).toEqual({ kind: 'unavailable' });
+    expect(mockLimit).not.toHaveBeenCalled();
+    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toEqual({
+      event: 'browser_authority_unreadable',
+      outcome: 'unavailable',
+      reason: 'cookie_parse',
+      count: 1,
+    });
+    expect(String(warn.mock.calls[0]?.[0])).not.toContain(value);
+  });
+
+  test('a malformed cookie reports cookie_parse in the joined read', async () => {
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const value = 'b'.repeat(43);
+    expect(
+      await readBrowserAuthorityWithUser(`__Host-kilo-web-authority-malformed=${value}`, true)
+    ).toEqual({ kind: 'unavailable' });
+    expect(mockLimit).not.toHaveBeenCalled();
+    expect(JSON.parse(String(warn.mock.calls[0]?.[0]))).toMatchObject({
+      event: 'browser_authority_unreadable',
+      outcome: 'unavailable',
+      reason: 'cookie_parse',
+    });
+    expect(String(warn.mock.calls[0]?.[0])).not.toContain(value);
   });
 
   test('a past binding deadline is signed out, not a retry', async () => {

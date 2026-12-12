@@ -70,7 +70,7 @@ describe('createWorkerSecrets', () => {
     'classifies a %s binding answer as malformed, never a raw TypeError',
     async answer => {
       const getBundle = vi.fn<(request: BundleRequest) => Promise<BundleResult>>(
-        async () => answer as BundleResult
+        async () => answer as unknown as BundleResult
       );
       const secrets = createWorkerSecrets({ getBundle });
 

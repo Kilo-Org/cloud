@@ -137,8 +137,9 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
           .from(user_auth_provider)
           .where(appleKey)
       : [];
+    const held = Boolean(candidate && (await requiresWebAuthorityHold(candidate.id)));
     const unlinkedUserIds =
-      candidate && (await requiresWebAuthorityHold(candidate.id))
+      held && candidate
         ? ((await runHeldWebAuthorityMutation({
             subject: candidate.id,
             async plan(tx) {
@@ -169,16 +170,23 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
               return { value, effects: value.length === 1 ? effects : [] };
             },
           })) ?? [])
-        : await withWebAuthorityWriter(async tx => {
-            const [account] = await tx
-              .select({ id: kilocode_users.id })
-              .from(user_auth_provider)
-              .innerJoin(kilocode_users, eq(kilocode_users.id, user_auth_provider.kilo_user_id))
-              .where(appleKey)
-              .for('update', { of: kilocode_users });
-            return account ? apply(tx, account.id, true) : [];
-          });
-    if (unlinkedUserIds.length > 0) bumpBrowserSessionReadEpoch();
+        : await withWebAuthorityWriter(
+            async tx => {
+              const [account] = await tx
+                .select({ id: kilocode_users.id })
+                .from(user_auth_provider)
+                .innerJoin(kilocode_users, eq(kilocode_users.id, user_auth_provider.kilo_user_id))
+                .where(appleKey)
+                .for('update', { of: kilocode_users });
+              return account ? apply(tx, account.id, true) : [];
+            },
+            {
+              onCommitted: unlinked => {
+                if (unlinked.length > 0) bumpBrowserSessionReadEpoch();
+              },
+            }
+          );
+    if (held && unlinkedUserIds.length > 0) bumpBrowserSessionReadEpoch();
     logExceptInTest(`Removed apple auth provider for sub=${sub} (${type})`);
     for (const kiloUserId of unlinkedUserIds) {
       await scheduleDeviceSessionRealtimeClose({ kiloUserId });

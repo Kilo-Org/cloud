@@ -63,11 +63,24 @@ const committedEffects = new WeakMap<DrizzleTransaction, string[]>();
  */
 export async function withWebAuthorityWriter<T>(
   work: (tx: DrizzleTransaction) => Promise<T>,
-  { signal, database = db }: { signal?: AbortSignal; database?: typeof db } = {}
+  {
+    signal,
+    database = db,
+    onCommitted,
+  }: {
+    signal?: AbortSignal;
+    database?: typeof db;
+    /** Runs synchronously at the DB commit boundary, before foreground authority delivery. */
+    onCommitted?: (value: T) => void;
+  } = {}
 ): Promise<T> {
   const fenced = fencedWebAuthorityWriters();
   const copy = webAccountCopyEnabled();
-  if (!fenced && !copy) return database.transaction(work);
+  if (!fenced && !copy) {
+    const value = await database.transaction(work);
+    onCommitted?.(value);
+    return value;
+  }
   const deadline = signal ?? AbortSignal.timeout(30_000);
   for (;;) {
     deadline.throwIfAborted();
@@ -83,6 +96,7 @@ export async function withWebAuthorityWriter<T>(
       return { kind: 'written' as const, value: await work(tx), operations };
     });
     if (attempt.kind === 'written') {
+      onCommitted?.(attempt.value);
       await pushCommittedWebAuthority(attempt.operations);
       return attempt.value;
     }

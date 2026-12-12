@@ -33,6 +33,7 @@ import {
   assertWorkspaceEntitled,
   loadWorkspaceForOwner,
   sandboxWorkspaceFields,
+  uncachedRead,
   sandboxOwnerScope,
   resolvePlacement as resolveV1Placement,
   sizeOf,
@@ -53,7 +54,7 @@ import {
 import { V1Failure, conflict, forbidden, invalid, notFound, unavailable } from './errors.js';
 import { readCloudAgentNextSecret } from '../secrets.js';
 import { mergeEnvVarsWithSecrets, type EncryptedSecrets } from '../utils/encryption.js';
-import type { SandboxInfo } from './schemas.js';
+import { SANDBOX_ERROR_CODES, type SandboxErrorCode, type SandboxInfo } from './schemas.js';
 import type { V1WorkspaceControl, V1WorkspaceSummary } from './workspace-peer.js';
 
 /** How long one `POST /v1/sandboxes` may take before the client should poll. */
@@ -105,8 +106,13 @@ export function sandboxInfo(row: V1WorkspaceRow, runtime: V1WorkspaceSummary | n
     createdAt: publicTimestamp(row.createdAt),
     updatedAt: publicTimestamp(row.updatedAt),
     deletionState,
-    errorCode: runtime?.workspace?.lastError === 'quota_exceeded' ? 'quota_exceeded' : null,
+    errorCode: publicErrorCode(runtime?.workspace?.lastError ?? null),
   };
+}
+
+function publicErrorCode(lastError: string | null): SandboxErrorCode | null {
+  if (lastError === null) return null;
+  return SANDBOX_ERROR_CODES.find(code => code === lastError) ?? 'prepare_failed';
 }
 
 function statusFromRuntime(runtime: V1WorkspaceSummary | null): SandboxInfo['status'] {
@@ -217,7 +223,7 @@ export function startOutcome(handle: SandboxHandle): SandboxHandle | null {
       retryable: true,
       retryAfterSeconds: 2,
       details: {
-        reason: handle.runtime?.workspace?.lastError ?? null,
+        reason: publicErrorCode(handle.runtime?.workspace?.lastError ?? null),
         sandbox: sandboxInfo(handle.row, handle.runtime),
       },
     });
@@ -815,7 +821,7 @@ export async function listSandboxes(
     throw invalid('invalid_cursor', 'The cursor does not identify a sandbox in this list');
   }
   const rows = await db
-    .select(sandboxWorkspaceFields)
+    .select({ ...sandboxWorkspaceFields, ...uncachedRead })
     .from(cloud_agent_worktrees)
     .where(
       and(
@@ -1113,6 +1119,7 @@ export async function listWorkspaceChats(
     .select({
       sessionId: cli_sessions_v2.session_id,
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      ...uncachedRead,
     })
     .from(cli_sessions_v2)
     .where(
@@ -1150,6 +1157,7 @@ export async function loadChat(
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
       worktreeId: cli_sessions_v2.cloud_agent_worktree_id,
       orgId: cli_sessions_v2.organization_id,
+      ...uncachedRead,
     })
     .from(cli_sessions_v2)
     .innerJoin(

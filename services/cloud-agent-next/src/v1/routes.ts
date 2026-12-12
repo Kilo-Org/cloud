@@ -20,6 +20,7 @@ import {
   entitledProviders,
   PROVIDER_SIZES,
   sandboxV1Enabled,
+  uncachedRead,
 } from './admission.js';
 import { createPreview } from './previews.js';
 import { streamExec } from './exec-stream.js';
@@ -1121,6 +1122,7 @@ async function listChats(
     .select({
       sessionId: cli_sessions_v2.session_id,
       cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
+      ...uncachedRead,
     })
     .from(cli_sessions_v2)
     .innerJoin(

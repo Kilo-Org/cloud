@@ -143,6 +143,17 @@ describe('the one readiness outcome of a start attempt', () => {
     });
   });
 
+  it('publishes a reason outside the known codes as prepare_failed, in the reason and the sandbox', () => {
+    expect(refusal(handle('failed', 'clone refused: see https://example.test/x'))).toMatchObject({
+      options: {
+        details: {
+          reason: 'prepare_failed',
+          sandbox: { status: 'failed', errorCode: 'prepare_failed' },
+        },
+      },
+    });
+  });
+
   it('keeps a stopped or still-preparing workspace pending', () => {
     expect(startOutcome(handle('stopped'))).toBeNull();
     expect(startOutcome(handle('starting'))).toBeNull();

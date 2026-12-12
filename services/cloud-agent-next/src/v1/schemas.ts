@@ -237,6 +237,27 @@ export const rejectInteractionSchema = z.strictObject({}).describe('Reject one p
 
 const nullableTime = z.iso.datetime({ offset: true }).nullable();
 
+/**
+ * Why a sandbox failed or cannot run, from the reason its Sandbox DO stored. The stored value can
+ * come from a customer-hosted wrapper, so only these codes are published; any other reads as
+ * `prepare_failed`.
+ */
+export const SANDBOX_ERROR_CODES = [
+  'quota_exceeded',
+  'prepare_timeout',
+  'prepare_superseded',
+  'sandbox_start_timeout',
+  'sandbox_runtime_outdated',
+  'provider_admission_failed',
+  'credential_expired',
+  'workspace_credential_expired',
+  'workspace_setup_failed',
+  'connection_changed',
+  'invalid_prepare_result',
+  'prepare_failed',
+] as const;
+export type SandboxErrorCode = (typeof SANDBOX_ERROR_CODES)[number];
+
 export const sandboxInfoSchema = z
   .strictObject({
     id: z.string().min(1),
@@ -255,7 +276,7 @@ export const sandboxInfoSchema = z
     createdAt: nullableTime,
     updatedAt: nullableTime,
     deletionState: z.enum(['active', 'deleting', 'deleted']),
-    errorCode: z.literal('quota_exceeded').nullable(),
+    errorCode: z.enum(SANDBOX_ERROR_CODES).nullable(),
   })
   .describe('The public sandbox record');
 

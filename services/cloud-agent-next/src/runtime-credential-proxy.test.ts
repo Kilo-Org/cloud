@@ -5,6 +5,7 @@ import {
   createRuntimeProxyGrant,
   issueRuntimeCredentialProxyHandle,
   matchesRuntimeProxyGrant,
+  sameRuntimeProxyGrantFence,
   runtimeProxyGrantSchema,
   runtimeCredentialProxyBaseUrl,
   runtimeCredentialProxyFacadeBaseUrl,
@@ -47,6 +48,71 @@ describe('backingTokenGrantScope', () => {
 });
 
 describe('runtime credential proxy', () => {
+  it('matches a stored grant to the live fence for both binding planes', () => {
+    const now = Date.now();
+    const base = {
+      authorizationId: '11111111-1111-4111-8111-111111111111',
+      sessionId: 'workspace_1',
+      kiloSessionId: 'kilo_1',
+      userId: 'user_1',
+      mode: 'contained' as const,
+      allocationId: 'allocation_1',
+      leaseExpiresAt: now + 60_000,
+      state: 'active' as const,
+    };
+    const legacy = createRuntimeProxyGrant({
+      ...base,
+      plane: 'legacy',
+      instanceGeneration: 3,
+    });
+    expect(
+      sameRuntimeProxyGrantFence(legacy, {
+        plane: 'legacy',
+        allocationId: 'allocation_1',
+        instanceGeneration: 3,
+      })
+    ).toBe(true);
+    expect(
+      sameRuntimeProxyGrantFence(legacy, {
+        plane: 'legacy',
+        allocationId: 'allocation_1',
+        instanceGeneration: 4,
+      })
+    ).toBe(false);
+    expect(
+      sameRuntimeProxyGrantFence(legacy, {
+        plane: 'control',
+        allocationId: 'allocation_1',
+        connectionId: 'connection_1',
+        providerInstanceId: 'provider_1',
+        wrapperInstanceId: 'wrapper_1',
+      })
+    ).toBe(false);
+
+    const control = createRuntimeProxyGrant({
+      ...base,
+      plane: 'control',
+      providerInstanceId: 'provider_1',
+      connectionId: 'connection_1',
+      wrapperInstanceId: 'wrapper_1',
+    });
+    const fence = {
+      plane: 'control' as const,
+      allocationId: 'allocation_1',
+      connectionId: 'connection_1',
+      providerInstanceId: 'provider_1',
+      wrapperInstanceId: 'wrapper_1',
+    };
+    expect(sameRuntimeProxyGrantFence(control, fence)).toBe(true);
+    // A reconnect keeps the allocation but names a new wrapper instance.
+    expect(
+      sameRuntimeProxyGrantFence(control, {
+        ...fence,
+        wrapperInstanceId: 'wrapper_2',
+      })
+    ).toBe(false);
+  });
+
   it('issues a bounded strict handle for an active runtime proxy grant', async () => {
     const env = { NEXTAUTH_SECRET: 'test-secret' } as never;
     const now = Date.now();

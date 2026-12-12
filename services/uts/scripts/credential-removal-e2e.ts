@@ -388,16 +388,20 @@ try {
   const domain = `company-${randomUUID()}.example.test`;
   assert.equal(
     (
-      await post(`${UTS_AUTHORITY_PATH_PREFIX}sso-organization`, {
-        operation_id: randomUUID(),
-        actor: 'system:e2e',
-        source_version: 1,
-        app_organization_id: randomUUID(),
-        workos_organization_id: `org_${randomUUID()}`,
-        workos_connection_ids: [`conn_${randomUUID()}`],
-        verified_domains: [domain],
-        enforcement: 'required',
-      })
+      await post(
+        '/__dev/authority/organizations',
+        [
+          {
+            id: randomUUID(),
+            enforcement: 'required',
+            workosOrganizationId: `org_${randomUUID()}`,
+            workosConnectionIds: [`conn_${randomUUID()}`],
+            verifiedDomains: [domain],
+            members: [],
+          },
+        ],
+        { url: enabled }
+      )
     ).status,
     200
   );

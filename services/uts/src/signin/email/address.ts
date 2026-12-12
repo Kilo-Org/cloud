@@ -35,6 +35,26 @@ export function mailAddress(value: string | null): string | null {
   return isMailAddress(address) ? address : null;
 }
 
+/** Domains of the one Gmail mailbox space, which ignores dots in a local part. */
+const GMAIL_DOMAINS = new Set(['gmail.com', 'googlemail.com']);
+
+/**
+ * The mailbox one address's send limits count against: the address with any `+tag` dropped from
+ * its local part, so `a+1@x` and `a+2@x` share `a@x`'s caps instead of each getting its own.
+ * A local part that starts with `+` keeps it: no shorter mailbox name is left to share. Gmail
+ * delivers `a.b@gmail.com` and `ab@googlemail.com` to one mailbox, so its dots are dropped and
+ * both domains count as `gmail.com`. Only the limit key changes; the stored address does not.
+ */
+export function sendLimitAddress(email: string): string {
+  const at = email.lastIndexOf('@');
+  const plus = email.indexOf('+');
+  const local = plus > 0 && plus < at ? email.slice(0, plus) : email.slice(0, at);
+  const domain = email.slice(at + 1);
+  if (!GMAIL_DOMAINS.has(domain)) return `${local}@${domain}`;
+  const mailbox = local.replaceAll('.', '');
+  return `${mailbox === '' ? local : mailbox}@gmail.com`;
+}
+
 /** `a…@example.com` tells the mailbox owner which address to use without showing it in full. */
 export function maskedAddress(email: string): string {
   return `${email[0]}…${email.slice(email.lastIndexOf('@'))}`;

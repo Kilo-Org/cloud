@@ -17,15 +17,16 @@
  * mark from a sender whose claim was reclaimed and re-claimed is a no-op.
  *
  * `purgeExpired` enforces DEC-01 retention (delivered rows after 7 days,
- * failed rows after 30 days) and runs the ledger backstop: non-terminal ledger
- * rows past `expires_at` settle as `failed` with `outcome_code:
+ * failed rows after 30 days) and deletes expired `sandbox_v1` receipts without a live claim.
+ * The ledger backstop settles other non-terminal ledger rows past
+ * `expires_at` as `failed` with `outcome_code:
  * 'expired_unsettled'` (operational residue, never a user outcome event).
  *
  * Delivery is at-least-once; duplicates are possible only in the crash window
  * between send and mark, deduplicated by PostHog on the deterministic
  * `event_uuid` where supported.
  */
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, eq, inArray, ne, not, or, sql } from 'drizzle-orm';
 
 import type { LedgerDatabase } from './operation-ledger';
 import { OPERATION_NON_TERMINAL_STATUSES } from './operation-ledger';
@@ -235,6 +236,7 @@ export async function reclaimStaleSendingEvents(
  * Enforces DEC-01 retention and runs the `expired_unsettled` ledger backstop:
  * - deletes `delivered` outbox rows older than `OUTBOX_DELIVERED_RETENTION_DAYS` (7);
  * - deletes `failed` outbox rows older than `OUTBOX_FAILED_RETENTION_DAYS` (30);
+ * - deletes expired `sandbox_v1` receipts without a live claim;
  * - settles expired non-terminal ledger rows without a dedicated reconciler
  *   as `failed` with `outcome_code: 'expired_unsettled'` and no outbox event.
  */
@@ -259,6 +261,18 @@ export async function purgeExpired(database: LedgerDatabase): Promise<PurgeExpir
     )
     .returning({ id: analytics_event_outbox.id });
 
+  await database.delete(operation_ledgers).where(
+    and(
+      // Keep the domain predicate literal so prepared plans can use the partial index.
+      sql`${operation_ledgers.domain} = 'sandbox_v1'`,
+      sql`${operation_ledgers.expires_at} < now()`,
+      or(
+        not(inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES)),
+        sql`${operation_ledgers.lease_expires_at} < now()`
+      )
+    )
+  );
+
   const backstop = await database
     .update(operation_ledgers)
     .set({
@@ -269,6 +283,7 @@ export async function purgeExpired(database: LedgerDatabase): Promise<PurgeExpir
     .where(
       and(
         inArray(operation_ledgers.status, OPERATION_NON_TERMINAL_STATUSES),
+        ne(operation_ledgers.domain, 'sandbox_v1'),
         sql`${operation_ledgers.expires_at} < now()`,
         // Runtime deletion is reconciled by Cloud Agent after it records the fenced identity.
         sql`NOT (${operation_ledgers.domain} = 'session'

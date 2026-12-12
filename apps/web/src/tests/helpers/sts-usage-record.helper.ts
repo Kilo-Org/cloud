@@ -10,7 +10,7 @@ import {
 const KID = 'usage-record-test';
 
 /** The `env` claim of the local deployment the record routes verify outside Vercel. */
-const ENVIRONMENT = 'staging';
+const ENVIRONMENT = 'development';
 
 /** The identity of the queue writer that asks for the token. */
 const WORKLOAD = 'usage-ingest';

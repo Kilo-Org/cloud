@@ -1,4 +1,4 @@
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import {
   baseProcedure,
   createTRPCRouter,
@@ -9,6 +9,8 @@ import { getPaidCreditPolicyPresentation } from '@kilocode/web-shared/lib/paidCr
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import {
   enqueueUserAuthority,
+  revokeInternalReadProxyForSubjects,
+  webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
@@ -18,6 +20,7 @@ import {
   SoftDeletePreconditionError,
   unlinkAuthProviderFromUser,
 } from '@/lib/user';
+import { capitalize } from '@/lib/utils';
 import {
   sendAccountDeletionConfirmationEmail,
   sendAccountDeletionSupportNotification,
@@ -89,7 +92,12 @@ import { captureException } from '@sentry/nextjs';
 import * as z from 'zod';
 import { assertNoTrpcError, successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { isBrowserSessionCredential } from '@kilocode/web-shared/lib/admin/privileged-access';
-import { db, readDb, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import {
+  db,
+  readDb,
+  type DrizzleConnection,
+  type DrizzleTransaction,
+} from '@kilocode/web-shared/lib/drizzle';
 import { timedUsageQuery } from '@/lib/usage-query';
 import {
   listNotificationHistory,
@@ -120,9 +128,17 @@ import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-re
 import { classifyDeviceSessionClient } from '@/lib/auth/device-session-client';
 import { AUTOCOMPLETE_MODEL } from '@kilocode/web-shared/lib/constants';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationScope,
+  assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
+import {
+  endUtsBrowserSessionsOf,
+  requiresUtsSignOutConfirmation,
+} from '@/lib/auth/uts-sign-out-everywhere';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { createAutoTopUpSetupCheckoutSession, getStripeInvoicesPage } from '@/lib/stripe';
 import {
   reportChargeAttempted,
@@ -148,7 +164,11 @@ import { resolveStripeReceiptUrl } from '@kilocode/web-shared/lib/credits';
 import { getBalanceForUser } from '@kilocode/web-shared/lib/user/balance';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { getUserOrganizationsWithSeats } from '@kilocode/web-shared/lib/organizations/organizations';
-import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
+import {
+  hasWebSessionSignOutAttempt,
+  readWebSessionPepper,
+  revokeWebSessions,
+} from '@kilocode/web-shared/lib/web-session-revocation';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { revokeUserSessions } from '@/lib/user/session-revocation';
 import { refreshGlanceableScope } from '@kilocode/web-shared/lib/notifications-worker-client';
@@ -253,10 +273,7 @@ async function revokeOwnedDeviceSession(
 }
 
 /**
- * Revokes a device session as one audited attempt. The caller is answered
- * the same whether or not a session changed, but the audit row records a
- * session that was missing, foreign, or already revoked as a failure. Returns
- * what {@link revokeOwnedDeviceSession} returns.
+ * Audit missing, foreign, and already revoked sessions as the same failure.
  */
 async function auditedRevokeOwnedDeviceSession(
   ctx: TRPCContext & { user: { id: string } },
@@ -277,6 +294,14 @@ async function auditedRevokeOwnedDeviceSession(
 }
 
 const ViewTypeSchema = z.union([z.literal('personal'), z.literal('all'), z.uuid()]);
+
+const ExpectedDeviceSessionAccountSchema = z.string().min(1).max(255).optional();
+
+function assertDeviceSessionAccount(ctx: TRPCContext, expectedUserId?: string) {
+  if (expectedUserId !== undefined && expectedUserId !== ctx.user.id) {
+    throw new TRPCError({ code: 'CONFLICT', message: 'The signed-in account changed' });
+  }
+}
 
 export const PeriodSchema = z.enum(['week', 'month', 'year', 'all']);
 export type Period = z.infer<typeof PeriodSchema>;
@@ -523,13 +548,9 @@ function formatKiloClawDeductionDescription(
     return instanceName ? `${storedDescription} (${instanceName})` : storedDescription;
   }
   const plan = match[1].toLowerCase() === 'commit' ? 'Commit' : 'Standard';
-  const action = capitalizeFirst(match[2]);
+  const action = capitalize(match[2]);
   const suffix = instanceName ? ` (${instanceName})` : '';
   return `KiloClaw Hosting - ${plan}: ${action}${suffix}`;
-}
-
-function capitalizeFirst(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 // Scope key for the per-(user, organization) activity-token registration lock.
@@ -845,6 +866,7 @@ const SIGN_IN_METHOD_CHANGE_REFUSAL_STATUS: Record<SignInMethodChangeRefusal, TR
   codeLocked: 'TOO_MANY_REQUESTS',
   codeCooldown: 'TOO_MANY_REQUESTS',
   codeSendFailed: 'INTERNAL_SERVER_ERROR',
+  copyPending: 'SERVICE_UNAVAILABLE',
 };
 
 // A new provider row is an authority change Web must hold. Refuse it before a
@@ -918,19 +940,24 @@ async function signInMethodChangeBinding(
   };
 }
 
-/** Uses the emailed code for the change, or refuses the change. */
+/**
+ * Uses the emailed code for the change and returns the refusal to raise, or null. A transaction
+ * spends the code inside the caller's work, so a refused operation rolls the consumption back.
+ */
 async function spendSignInMethodChangeCode(
   binding: SignInMethodChangeCodeBinding,
   code: string | undefined,
-  challengeId: string | undefined
-): Promise<void> {
+  challengeId: string | undefined,
+  transaction?: DrizzleTransaction
+): Promise<TRPCError | null> {
   if (!code || !challengeId) {
-    throw signInMethodChangeRefused('codeInvalid');
+    return signInMethodChangeRefused('codeInvalid');
   }
-  const result = await consumeSignInMethodChangeCode(binding, code, challengeId);
-  if (result === 'invalid') throw signInMethodChangeRefused('codeInvalid');
-  if (result === 'locked_now') throw markAuthAuditLockout(signInMethodChangeRefused('codeLocked'));
-  if (result === 'locked') throw signInMethodChangeRefused('codeLocked');
+  const result = await consumeSignInMethodChangeCode(binding, code, challengeId, transaction);
+  if (result === 'invalid') return signInMethodChangeRefused('codeInvalid');
+  if (result === 'locked_now') return markAuthAuditLockout(signInMethodChangeRefused('codeLocked'));
+  if (result === 'locked') return signInMethodChangeRefused('codeLocked');
+  return null;
 }
 
 // Passkey enrollment and management change which authenticators can sign in
@@ -988,6 +1015,23 @@ async function runWithPasskeyManagement(
 // ids.
 const DeviceSessionIdSchema = z.guid();
 
+/**
+ * A delegated MCP caller must never read or replace the account's push
+ * registrations: registering its own token would take over the account's
+ * notifications (and overwrite the row's `uts_sid`), and reading them hands
+ * out live device tokens. First-party delivery grants keep their path.
+ */
+function refuseDelegatedPushAccess(ctx: {
+  utsVerifiedScope?: string;
+  utsPersonalScopeOnly?: true;
+}): void {
+  if (ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE || ctx.utsPersonalScopeOnly === true) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'Push registrations are not available to a delegated caller',
+    });
+  }
+}
 export const userRouter = createTRPCRouter({
   getPaidCreditPolicy: baseProcedure.query(() =>
     getPaidCreditPolicyPresentation(PAID_CREDIT_EXPIRATION_EFFECTIVE_AT)
@@ -1286,7 +1330,9 @@ export const userRouter = createTRPCRouter({
                 message: 'Start from the ChatGPT BYOK settings.',
               });
             }
+            assertSignedOrganizationTarget(ctx, input.organizationId);
             const role = await ensureMemberOrganizationAccess(ctx.user, input.organizationId);
+            await assertOrganizationSso(ctx, input.organizationId);
             // The shared-services connection is an organization setting, so
             // membership alone is not enough to connect it.
             if (input.chatGptScope === 'shared_services' && role !== 'owner' && role !== 'admin') {
@@ -1304,7 +1350,8 @@ export const userRouter = createTRPCRouter({
 
           const binding = await signInMethodChangeBinding(ctx, 'link', input.provider);
           await assertLinkNotBlockedByAuthorityHold(ctx.user.id, input.provider);
-          await spendSignInMethodChangeCode(binding, input.code, input.challengeId);
+          const refusal = await spendSignInMethodChangeCode(binding, input.code, input.challengeId);
+          if (refusal) throw refusal;
 
           try {
             // Create a secure linking session, bound to this browser session
@@ -1349,9 +1396,13 @@ export const userRouter = createTRPCRouter({
           const binding = await signInMethodChangeBinding(ctx, 'unlink', input.provider);
           // A refused unlink must not spend the code.
           assertNoTrpcError(await checkAuthProviderUnlink(ctx.user.id, input.provider));
-          await spendSignInMethodChangeCode(binding, input.code, input.challengeId);
           const unlinked = assertNoTrpcError(
-            await unlinkAuthProviderFromUser(ctx.user.id, input.provider)
+            await unlinkAuthProviderFromUser(ctx.user.id, input.provider, {
+              // The removal uses the code in its own transaction, after the mirror fence, so a
+              // refused copy never spends it and a removal never happens without it.
+              consumeApproval: transaction =>
+                spendSignInMethodChangeCode(binding, input.code, input.challengeId, transaction),
+            })
           );
           await recordSignInMethodChange({
             user: ctx.user,
@@ -1431,6 +1482,7 @@ export const userRouter = createTRPCRouter({
     }),
 
   resetAPIKey: baseProcedure.mutation(async ({ ctx }) => {
+    assertSignedOrganizationScope(ctx, undefined);
     const attempt: AuthAuditAttempt = {
       action: 'auth.api_key.reset',
       userId: ctx.user.id,
@@ -1456,10 +1508,14 @@ export const userRouter = createTRPCRouter({
           stepUp: 'api_key_reset',
           deviceSession: 'api_key_reset',
         });
-        await enqueueUserAuthority(tx, ctx.user.id, {
-          kind: 'revoke',
-          body: { actor: `user:${ctx.user.id}`, reason: 'account_reset' },
-        });
+        if (webAuthorityEnabled()) {
+          await enqueueUserAuthority(tx, ctx.user.id, {
+            kind: 'revoke',
+            body: { actor: `user:${ctx.user.id}`, reason: 'account_reset' },
+          });
+        } else {
+          await revokeInternalReadProxyForSubjects(tx, [ctx.user.id], 'permission_revoked');
+        }
         return revoked;
       });
 
@@ -1483,11 +1539,55 @@ export const userRouter = createTRPCRouter({
 
   signOutBrowserSessions: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .mutation(async ({ ctx }) => {
+    .input(z.object({ attemptId: z.uuid().optional() }).optional())
+    .mutation(async ({ ctx, input }) => {
+      // Signing out every browser is an account-wide action: an organization-scoped credential
+      // must never revoke the user's personal or cross-organization browser sessions.
+      assertSignedOrganizationScope(ctx, undefined);
       const revocation = await auditAuthProcedure(
         ctx,
         { action: 'auth.sessions.revoke_all', userId: ctx.user.id, method: ctx.credential },
-        () => revokeWebSessions(ctx.user.id, undefined, true)
+        async () => {
+          // UTS ends the account's sessions before the pepper rotates: an unconfirmed end leaves
+          // the pepper untouched, so the app's retry repeats the same sign-out. The app sends
+          // one `attemptId` per confirmation, so its retry names the exact batch the first
+          // attempt committed while a second, independent confirmation names a new one and ends
+          // the sessions that appeared in between. That key also makes the local rotation
+          // idempotent: the retry must not rotate the pepper again and end a session created
+          // after the first response was lost. Without it (an older app), the primary pepper keys
+          // the operation, never the request's replica snapshot: after a rotation that replica may
+          // lag, and a later sign-out must end its own batch instead of replaying one an earlier
+          // sign-out already ended. The `mobile:` prefix keeps this batch distinct from a staff or
+          // web sign-out that named the same pepper.
+          const attemptKey =
+            input?.attemptId === undefined ? undefined : `mobile:attempt:${input.attemptId}`;
+          if (
+            attemptKey !== undefined &&
+            (await hasWebSessionSignOutAttempt(ctx.user.id, attemptKey))
+          ) {
+            return null;
+          }
+          if (requiresUtsSignOutConfirmation()) {
+            const endedSession =
+              attemptKey ?? `mobile:pepper:${(await readWebSessionPepper(ctx.user.id)) ?? 'none'}`;
+            const environment = utsBrowserSessionServingEnvironment();
+            if (
+              environment === null ||
+              !(await endUtsBrowserSessionsOf(environment, ctx.user.id, endedSession))
+            ) {
+              throw new TRPCError({
+                code: 'SERVICE_UNAVAILABLE',
+                message:
+                  'Could not confirm browser sign-out with the token service. Please try again.',
+              });
+            }
+          }
+          return revokeWebSessions(
+            ctx.user.id,
+            undefined,
+            attemptKey === undefined ? undefined : { attemptKey }
+          );
+        }
       );
       if (revocation) {
         await scheduleSecurityNotice(
@@ -1503,7 +1603,10 @@ export const userRouter = createTRPCRouter({
 
   listDeviceSessions: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
-    .query(async ({ ctx }) => {
+    .input(z.object({ expectedUserId: ExpectedDeviceSessionAccountSchema }).optional())
+    .query(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, undefined);
+      assertDeviceSessionAccount(ctx, input?.expectedUserId);
       const rows = await db
         .select({
           id: device_sessions.id,
@@ -1556,8 +1659,15 @@ export const userRouter = createTRPCRouter({
 
   revokeDeviceSessionById: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .input(z.object({ sessionId: DeviceSessionIdSchema }))
+    .input(
+      z.object({
+        sessionId: DeviceSessionIdSchema,
+        expectedUserId: ExpectedDeviceSessionAccountSchema,
+      })
+    )
     .mutation(async ({ ctx, input }) => {
+      assertSignedOrganizationScope(ctx, undefined);
+      assertDeviceSessionAccount(ctx, input.expectedUserId);
       const revoked = await auditedRevokeOwnedDeviceSession(ctx, input.sessionId, 'user_revoked');
       // Only the call that revoked a live session reports it.
       if (revoked) {
@@ -1571,7 +1681,7 @@ export const userRouter = createTRPCRouter({
           await currentSecurityNoticeRequest()
         );
       }
-      return successResult();
+      return successResult({ revoked: revoked !== null });
     }),
 
   revokeCurrentDeviceSession: baseProcedure
@@ -1835,21 +1945,26 @@ export const userRouter = createTRPCRouter({
     .input(AutocompleteMetricsInputSchema)
     .output(AutocompleteMetricsOutputSchema)
     .query(async ({ ctx, input }) => {
-      const { viewType, period } = input;
+      const { period } = input;
       const userId = ctx.user.id;
-
-      if (viewType !== 'personal' && viewType !== 'all') {
+      let viewType = input.viewType;
+      if (viewType === 'personal') {
+        assertSignedOrganizationScope(ctx, undefined);
+      } else if (viewType === 'all') {
+        if (ctx.utsPersonalScopeOnly === true) {
+          viewType = 'personal';
+        } else if (ctx.signedOrganizationId !== undefined) {
+          viewType = ctx.signedOrganizationId;
+          await ensureOrganizationAccess(ctx, viewType);
+        }
+      } else {
         await ensureOrganizationAccess(ctx, viewType);
       }
-
       const dateThreshold = getDateThreshold(period);
-
-      // Build where conditions based on view type, filtering for autocomplete model
       const conditions = [
         eq(microdollar_usage.kilo_user_id, userId),
         eq(microdollar_usage.model, AUTOCOMPLETE_MODEL),
       ];
-
       if (viewType === 'personal') {
         conditions.push(isNull(microdollar_usage.organization_id));
       } else if (viewType !== 'all') {
@@ -2322,6 +2437,7 @@ export const userRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ ctx, input }) => {
+      refuseDelegatedPushAccess(ctx);
       // A token belongs to the account that registered it. A device that
       // switches accounts releases the token with unregisterPushToken first. A
       // UTS delivery grant may also take over a token whose other row was
@@ -2411,6 +2527,7 @@ export const userRouter = createTRPCRouter({
       ])
     )
     .mutation(async ({ ctx, input }) => {
+      refuseDelegatedPushAccess(ctx);
       if (!('registration' in input) && ctx.userBearerFamily === 'uts') {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -2484,6 +2601,7 @@ export const userRouter = createTRPCRouter({
         })
     )
     .mutation(async ({ ctx, input }) => {
+      refuseDelegatedPushAccess(ctx);
       const sessionId = isSessionTokenKind(input.kind) ? (input.sessionId ?? null) : null;
       if (sessionId !== null) {
         const platform = input.kind === 'ios_session_activity' ? 'ios' : 'android';
@@ -2682,6 +2800,7 @@ export const userRouter = createTRPCRouter({
       ])
     )
     .mutation(async ({ ctx, input }) => {
+      refuseDelegatedPushAccess(ctx);
       const guarded = 'registrations' in input;
       if (!guarded && ctx.userBearerFamily === 'uts') {
         throw new TRPCError({
@@ -2749,6 +2868,7 @@ export const userRouter = createTRPCRouter({
   getMyPushTokens: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.deliveryManage })
     .query(async ({ ctx }) => {
+      refuseDelegatedPushAccess(ctx);
       return db
         .select({
           token: user_push_tokens.token,

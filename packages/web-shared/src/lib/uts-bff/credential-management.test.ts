@@ -3,12 +3,19 @@ import { SignJWT } from 'jose';
 import { randomUUID } from 'node:crypto';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import { CREDENTIAL_SESSION_HEADER } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
-import type { manageAccountCredential as ManageAccountCredential } from './credential-management';
+import type {
+  manageAccountCredential as ManageAccountCredential,
+  manageDeviceGrants as ManageDeviceGrants,
+  getSandboxCredentialAccess as GetSandboxCredentialAccess,
+} from './credential-management';
 
 const mockAuth = jest.fn();
 const mockMint = jest.fn();
+const mockListDevices = jest.fn();
+const mockRevokeDevice = jest.fn();
 const mockBrowserAuthority = jest.fn();
 const mockOrgMembership = jest.fn();
+const mockUserMemberships = jest.fn();
 const mockMembershipRole = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
@@ -16,25 +23,40 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'http://localhost:3000',
+  get SANDBOX_V1_ENABLED_IDS() {
+    return process.env.SANDBOX_V1_ENABLED_IDS ?? '';
+  },
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/effective-membership', () => ({
   loadEffectiveMembershipRowsWithOrganization: mockOrgMembership,
+  loadEffectiveMembershipRowsForUser: mockUserMemberships,
 }));
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
   effectiveMembershipRole: mockMembershipRole,
 }));
 jest.mock('./web-browser-authority', () => ({
   readBrowserAuthority: mockBrowserAuthority,
-  browserReservationIsLive: () => false,
+  browserReservationIsLive: (authority: { reservation_live?: boolean }) =>
+    authority.reservation_live === true,
 }));
 jest.mock('./browser-session', () => ({
   ...jest.requireActual('./browser-session'),
-  browserSessionSetup: () => ({
+  existingBrowserSessionSetup: () => ({
     environment: 'development',
     appOrigin: WEB,
     issuer: UTS,
     cookies: { session: 'kilo-uts-session' },
-    client: { mintAccountToken: mockMint },
+    client: {
+      mintAccountToken: mockMint,
+      mintAccountTokenWithDeadline: async (handle: string, target: unknown) => {
+        const minted = await mockMint(handle, target);
+        return minted.kind === 'ok'
+          ? { kind: 'ok', value: { token: minted.value, sessionDeadline: null } }
+          : minted;
+      },
+      listDevices: mockListDevices,
+      revokeDevice: mockRevokeDevice,
+    },
   }),
 }));
 
@@ -57,16 +79,25 @@ const list = { action: 'list' } as const;
 const create = { action: 'create' } as const;
 
 let manage: typeof ManageAccountCredential;
+let manageDevices: typeof ManageDeviceGrants;
+let getSandboxAccess: typeof GetSandboxCredentialAccess;
+const fixtureGeneration = {
+  kind: 'current',
+  credential: `${HANDLE}.none`,
+  authority: { user_id: SUBJECT, family: 'uts', generation: randomUUID() },
+};
 const fixtureAuth = {
   user: { id: SUBJECT, is_admin: true },
   browserSessionFamily: 'uts',
   webSessionId: SID,
   webSessionPepper: null,
-};
-const fixtureGeneration = {
-  kind: 'current',
-  credential: `${HANDLE}.none`,
-  authority: { user_id: SUBJECT, family: 'uts', generation: randomUUID() },
+  utsBrowserSession: {
+    handle: HANDLE,
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
+    generation: fixtureGeneration.authority.generation,
+    reservationLive: false,
+    sso: null,
+  },
 };
 const summary = {
   id: KEY,
@@ -112,7 +143,11 @@ function request(method = 'GET', body?: unknown, origin = WEB) {
 
 beforeAll(async () => {
   // This module must load after its eagerly imported BFF and session mocks are installed.
-  ({ manageAccountCredential: manage } = await import('./credential-management'));
+  ({
+    manageAccountCredential: manage,
+    manageDeviceGrants: manageDevices,
+    getSandboxCredentialAccess: getSandboxAccess,
+  } = await import('./credential-management'));
 });
 
 beforeEach(() => {
@@ -120,6 +155,7 @@ beforeEach(() => {
   mockAuth.mockResolvedValue(fixtureAuth);
   mockBrowserAuthority.mockResolvedValue(fixtureGeneration);
   mockOrgMembership.mockResolvedValue([]);
+  mockUserMemberships.mockResolvedValue([]);
   jest.spyOn(globalThis, 'fetch');
 });
 
@@ -151,9 +187,9 @@ it('requires UTS browser authority, without crossing into a legacy session', asy
 });
 
 it('rejects every action from a card rendered before a replacement account signed in', async () => {
-  mockBrowserAuthority.mockResolvedValue({
-    ...fixtureGeneration,
-    authority: { user_id: 'different-account', family: 'uts', generation: randomUUID() },
+  mockAuth.mockResolvedValue({
+    ...fixtureAuth,
+    utsBrowserSession: { ...fixtureAuth.utsBrowserSession, generation: randomUUID() },
   });
   const refusals = await Promise.all([
     manage(request(), pat, list),
@@ -165,7 +201,23 @@ it('rejects every action from a card rendered before a replacement account signe
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: 'uts_session_stale' });
   }
-  expect(mockAuth).not.toHaveBeenCalled();
+  expect(mockMint).not.toHaveBeenCalled();
+  expect(mockBrowserAuthority).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('refuses a credential when a sign-out reservation lands while the issuer authenticates', async () => {
+  mockAuth.mockImplementation(async () => {
+    // A sign-out reserved this generation while the auth read's issuer call was in flight.
+    mockBrowserAuthority.mockResolvedValue({
+      ...fixtureGeneration,
+      authority: { ...fixtureGeneration.authority, reservation_live: true },
+    });
+    return fixtureAuth;
+  });
+  const refused = await manage(request('POST', { name: 'New' }), pat, create);
+  expect(refused.status).toBe(401);
+  expect(await refused.json()).toEqual({ error: 'uts_session_stale' });
   expect(mockMint).not.toHaveBeenCalled();
   expect(fetch).not.toHaveBeenCalled();
 });
@@ -252,9 +304,7 @@ it('does not disclose a login bearer even if a malformed issuer response puts it
 });
 
 it('does not disclose a created credential after the browser generation is retired', async () => {
-  mockBrowserAuthority
-    .mockResolvedValueOnce(fixtureGeneration)
-    .mockResolvedValueOnce({ kind: 'ended' });
+  mockBrowserAuthority.mockResolvedValueOnce({ kind: 'ended' });
   mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE) });
   jest
     .mocked(fetch)
@@ -305,4 +355,482 @@ it('keeps an organization key by id only under its scoped browser session and ho
     `${UTS}/account/orgs/${ORG}/bot-keys/${KEY}/keep`,
     expect.objectContaining({ method: 'POST' })
   );
+});
+
+const SANDBOX_USE = 'cloud-agent-next:sandboxes.v1.use';
+
+it('returns admitted live effective organizations once, including inherited memberships', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = ORG;
+  try {
+    mockUserMemberships.mockResolvedValue([
+      { organizationId: ORG, membershipOrganizationId: ORG, organization: { name: 'First' } },
+      { organizationId: ORG, membershipOrganizationId: OTHER_ORG, organization: { name: 'First' } },
+      {
+        organizationId: OTHER_ORG,
+        membershipOrganizationId: OTHER_ORG,
+        organization: { name: 'Second' },
+      },
+    ]);
+    expect(await getSandboxAccess(SUBJECT)).toEqual({
+      personal: false,
+      organizations: [{ id: ORG, name: 'First' }],
+    });
+    expect(mockUserMemberships).toHaveBeenCalledWith(SUBJECT);
+    process.env.SANDBOX_V1_ENABLED_IDS = SUBJECT;
+    expect(await getSandboxAccess(SUBJECT)).toEqual({
+      personal: true,
+      organizations: [
+        { id: ORG, name: 'First' },
+        { id: OTHER_ORG, name: 'Second' },
+      ],
+    });
+    process.env.SANDBOX_V1_ENABLED_IDS = '*';
+    expect(await getSandboxAccess(SUBJECT)).toEqual({
+      personal: true,
+      organizations: [
+        { id: ORG, name: 'First' },
+        { id: OTHER_ORG, name: 'Second' },
+      ],
+    });
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it('skips membership lookup when the rollout cannot admit an organization', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = 'another-user';
+  try {
+    expect(await getSandboxAccess(SUBJECT)).toEqual({ personal: false, organizations: [] });
+    expect(mockUserMemberships).not.toHaveBeenCalled();
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it.each([
+  { enabled: ORG, personal: false },
+  { enabled: SUBJECT, personal: true },
+])(
+  'keeps personal access $personal when the organization lookup fails',
+  async ({ enabled, personal }) => {
+    process.env.SANDBOX_V1_ENABLED_IDS = enabled;
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      mockUserMemberships.mockRejectedValueOnce(new Error('database unavailable'));
+      expect(await getSandboxAccess(SUBJECT)).toEqual({
+        personal,
+        organizations: [],
+        organizationsUnavailable: true,
+      });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'web.uts_bff.sandbox_memberships_unavailable' })
+      );
+    } finally {
+      delete process.env.SANDBOX_V1_ENABLED_IDS;
+    }
+  }
+);
+
+it('creates an org sandbox PAT for an admitted effective member with an org-bound bearer', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = ORG;
+  try {
+    mockOrgMembership.mockResolvedValue([
+      { organizationId: ORG, membershipOrganizationId: OTHER_ORG },
+    ]);
+    const bearer = await accountBearer(PAT_SCOPE, ORG);
+    mockMint.mockResolvedValue({ kind: 'ok', value: bearer });
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json(
+          { ...summary, audience: 'cloud-agent-next', scope: SANDBOX_USE, org: ORG, token: PAT },
+          { status: 201 }
+        )
+      );
+    const created = await manage(
+      request('POST', { name: 'Sandbox', scope: SANDBOX_USE, org: ORG }),
+      pat,
+      create
+    );
+    expect(created.status).toBe(201);
+    expect(await created.json()).toEqual({ token: PAT });
+    expect(mockOrgMembership).toHaveBeenCalledWith(SUBJECT, ORG);
+    expect(mockMint).toHaveBeenCalledWith(HANDLE, { scope: PAT_SCOPE, org: ORG });
+    expect(fetch).toHaveBeenCalledWith(
+      `${UTS}/account/pats`,
+      expect.objectContaining({
+        headers: expect.objectContaining({ authorization: `Bearer ${bearer}` }),
+        body: JSON.stringify({ name: 'Sandbox', scope: SANDBOX_USE, org: ORG }),
+      })
+    );
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it('rejects nonmembers and unlisted organizations before minting', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = ORG;
+  try {
+    const nonmember = await manage(
+      request('POST', { name: 'Sandbox', scope: SANDBOX_USE, org: ORG }),
+      pat,
+      create
+    );
+    expect(nonmember.status).toBe(403);
+    const unlisted = await manage(
+      request('POST', { name: 'Sandbox', scope: SANDBOX_USE, org: OTHER_ORG }),
+      pat,
+      create
+    );
+    expect(unlisted.status).toBe(403);
+    expect(mockOrgMembership).toHaveBeenCalledTimes(1);
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it('requires live membership even when the user is personally allowlisted', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = SUBJECT;
+  try {
+    const response = await manage(
+      request('POST', { name: 'Sandbox', scope: SANDBOX_USE, org: ORG }),
+      pat,
+      create
+    );
+    expect(response.status).toBe(403);
+    expect(mockOrgMembership).toHaveBeenCalledWith(SUBJECT, ORG);
+    expect(mockMint).not.toHaveBeenCalled();
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it('rejects an account bearer bound to a different organization', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = ORG;
+  try {
+    mockOrgMembership.mockResolvedValue([{ organizationId: ORG }]);
+    mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE, OTHER_ORG) });
+    const response = await manage(
+      request('POST', { name: 'Sandbox', scope: SANDBOX_USE, org: ORG }),
+      pat,
+      create
+    );
+    expect(response.status).toBe(503);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it('does not allow an organization rollout to create a personal sandbox PAT', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = ORG;
+  try {
+    const response = await manage(
+      request('POST', { name: 'Sandbox', scope: SANDBOX_USE }),
+      pat,
+      create
+    );
+    expect(response.status).toBe(403);
+    expect(mockMint).not.toHaveBeenCalled();
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it('rechecks membership after the access list was loaded', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = ORG;
+  try {
+    mockUserMemberships.mockResolvedValue([
+      { organizationId: ORG, organization: { name: 'First' } },
+    ]);
+    expect((await getSandboxAccess(SUBJECT)).organizations).toEqual([{ id: ORG, name: 'First' }]);
+    expect(
+      (
+        await manage(
+          request('POST', { name: 'Sandbox', scope: SANDBOX_USE, org: ORG }),
+          pat,
+          create
+        )
+      ).status
+    ).toBe(403);
+    expect(mockOrgMembership).toHaveBeenCalledWith(SUBJECT, ORG);
+    expect(mockMint).not.toHaveBeenCalled();
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it('does not disclose an org PAT when the issuer returns another organization', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = ORG;
+  try {
+    mockOrgMembership.mockResolvedValue([{ organizationId: ORG }]);
+    mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE, ORG) });
+    jest.mocked(fetch).mockResolvedValueOnce(
+      Response.json(
+        {
+          ...summary,
+          audience: 'cloud-agent-next',
+          scope: SANDBOX_USE,
+          org: OTHER_ORG,
+          token: PAT,
+        },
+        { status: 201 }
+      )
+    );
+    const response = await manage(
+      request('POST', { name: 'Sandbox', scope: SANDBOX_USE, org: ORG }),
+      pat,
+      create
+    );
+    expect(response.status).toBe(503);
+    expect(await response.text()).not.toContain(PAT);
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it('rejects client-selected organizations for inference PATs and bot keys', async () => {
+  mockMembershipRole.mockReturnValue('owner');
+  expect((await manage(request('POST', { name: 'Inference', org: ORG }), pat, create)).status).toBe(
+    403
+  );
+  expect((await manage(request('POST', { name: 'Bot', org: OTHER_ORG }), bot, create)).status).toBe(
+    403
+  );
+  expect(mockMint).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('requires live membership for a wildcard organization sandbox PAT', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = '*';
+  try {
+    const input = { name: 'Sandbox', scope: SANDBOX_USE, org: ORG };
+    const denied = await manage(request('POST', input), pat, create);
+    expect(denied.status).toBe(403);
+    expect(await denied.json()).toEqual({ error: 'credential_access_denied' });
+    expect(mockMint).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+
+    mockOrgMembership.mockResolvedValueOnce([{ organizationId: ORG }]);
+    mockMint.mockResolvedValueOnce({ kind: 'ok', value: await accountBearer(PAT_SCOPE, ORG) });
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json(
+          { ...summary, audience: 'cloud-agent-next', scope: SANDBOX_USE, org: ORG, token: PAT },
+          { status: 201 }
+        )
+      );
+    const created = await manage(request('POST', input), pat, create);
+    expect(created.status).toBe(201);
+    expect(await created.json()).toEqual({ token: PAT });
+    expect(mockOrgMembership).toHaveBeenCalledTimes(2);
+    expect(mockOrgMembership).toHaveBeenLastCalledWith(SUBJECT, ORG);
+    expect(mockMint).toHaveBeenCalledWith(HANDLE, { scope: PAT_SCOPE, org: ORG });
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it('allows a wildcard personal sandbox PAT', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = '*';
+  try {
+    mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE) });
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json(
+          { ...summary, audience: 'cloud-agent-next', scope: SANDBOX_USE, token: PAT },
+          { status: 201 }
+        )
+      );
+    expect(
+      (await manage(request('POST', { name: 'Sandbox', scope: SANDBOX_USE }), pat, create)).status
+    ).toBe(201);
+    expect(mockOrgMembership).not.toHaveBeenCalled();
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it('refuses a sandbox capability PAT before UTS when the rollout names nobody', async () => {
+  const refused = await manage(
+    request('POST', { name: 'Sandbox', scope: SANDBOX_USE }),
+    pat,
+    create
+  );
+  expect(refused.status).toBe(403);
+  expect(await refused.json()).toEqual({ error: 'credential_access_denied' });
+  expect(mockMint).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('mints a sandbox capability PAT only for a named user, and asserts the echoed scope', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = SUBJECT;
+  try {
+    mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE) });
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json(
+          { ...summary, audience: 'cloud-agent-next', scope: SANDBOX_USE, token: PAT },
+          { status: 201 }
+        )
+      );
+    const created = await manage(
+      request('POST', { name: 'Sandbox', scope: SANDBOX_USE }),
+      pat,
+      create
+    );
+    expect(created.status).toBe(201);
+    expect(await created.json()).toEqual({ token: PAT });
+    expect(fetch).toHaveBeenCalledWith(
+      `${UTS}/account/pats`,
+      expect.objectContaining({
+        body: JSON.stringify({ name: 'Sandbox', scope: SANDBOX_USE }),
+      })
+    );
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it('does not forward a sandbox credential whose issuer answer names another scope', async () => {
+  process.env.SANDBOX_V1_ENABLED_IDS = '*';
+  try {
+    mockMint.mockResolvedValue({ kind: 'ok', value: await accountBearer(PAT_SCOPE) });
+    jest
+      .mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json({ ...summary, scope: INFERENCE, token: PAT }, { status: 201 })
+      );
+    const created = await manage(
+      request('POST', { name: 'Sandbox', scope: SANDBOX_USE }),
+      pat,
+      create
+    );
+    expect(created.status).toBe(503);
+    expect(await created.json()).toEqual({ error: 'credentials_unavailable' });
+  } finally {
+    delete process.env.SANDBOX_V1_ENABLED_IDS;
+  }
+});
+
+it('keeps an organization bot key on inference whatever the body names', async () => {
+  mockMembershipRole.mockReturnValue('owner');
+  const refused = await manage(request('POST', { name: 'Bot', scope: SANDBOX_USE }), bot, create);
+  expect(refused.status).toBe(403);
+  expect(await refused.json()).toEqual({ error: 'credential_access_denied' });
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+describe('manageDeviceGrants', () => {
+  const DEVICE = {
+    sid: KEY,
+    client_id: 'kilo-cli',
+    device_label: 'MacBook Pro',
+    platform: 'darwin',
+    org: null,
+    signed_in_at: 1_796_900_000,
+    last_used_at: 1_796_910_000,
+    expires_at: 1_802_000_000,
+  };
+
+  function deviceRequest(method: 'GET' | 'DELETE', origin = WEB, withHeader = true) {
+    const headers: Record<string, string> = { origin };
+    if (withHeader) {
+      headers[CREDENTIAL_SESSION_HEADER] = credentialSessionRef(
+        fixtureGeneration.authority.generation
+      );
+    }
+    return new Request(`${WEB}/api/account/devices`, { method, headers });
+  }
+
+  beforeEach(() => {
+    mockListDevices.mockReset();
+    mockRevokeDevice.mockReset();
+  });
+
+  it('lists validated device grants and re-checks browser authority', async () => {
+    mockListDevices.mockResolvedValue({ kind: 'ok', value: [DEVICE] });
+    const response = await manageDevices(deviceRequest('GET'), { action: 'list' });
+    expect(response.status).toBe(200);
+    expect(response.headers.get('cache-control')).toBe('no-store');
+    expect(await response.json()).toEqual({ devices: [DEVICE] });
+    expect(mockListDevices).toHaveBeenCalledWith(HANDLE);
+  });
+
+  it('answers 401 uts_session_stale when the session header is missing or stale', async () => {
+    const missing = await manageDevices(deviceRequest('GET', WEB, false), { action: 'list' });
+    expect(missing.status).toBe(401);
+    expect(await missing.json()).toEqual({ error: 'uts_session_stale' });
+    expect(mockListDevices).not.toHaveBeenCalled();
+
+    mockListDevices.mockResolvedValue({ kind: 'invalid_session' });
+    const stale = await manageDevices(deviceRequest('GET'), { action: 'list' });
+    expect(stale.status).toBe(401);
+    expect(await stale.json()).toEqual({ error: 'uts_session_stale' });
+  });
+
+  it('refuses a device revoke when a sign-out reservation lands while the issuer authenticates', async () => {
+    mockAuth.mockImplementation(async () => {
+      mockBrowserAuthority.mockResolvedValue({
+        ...fixtureGeneration,
+        authority: { ...fixtureGeneration.authority, reservation_live: true },
+      });
+      return fixtureAuth;
+    });
+    const refused = await manageDevices(deviceRequest('DELETE'), { action: 'revoke', id: KEY });
+    expect(refused.status).toBe(401);
+    expect(await refused.json()).toEqual({ error: 'uts_session_stale' });
+    expect(mockRevokeDevice).not.toHaveBeenCalled();
+  });
+
+  it('answers 403 invalid_origin on cross-origin requests', async () => {
+    const cross = await manageDevices(deviceRequest('DELETE', 'https://evil.example'), {
+      action: 'revoke',
+      id: KEY,
+    });
+    expect(cross.status).toBe(403);
+    expect(await cross.json()).toEqual({ error: 'invalid_origin' });
+    expect(mockRevokeDevice).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 with Retry-After on a retryable failure and 502 on a failed answer', async () => {
+    mockListDevices.mockResolvedValue({
+      kind: 'retryable',
+      reason: 'unavailable',
+      retryAfterSeconds: 15,
+    });
+    const retryable = await manageDevices(deviceRequest('GET'), { action: 'list' });
+    expect(retryable.status).toBe(503);
+    expect(retryable.headers.get('retry-after')).toBe('15');
+    expect(await retryable.json()).toEqual({ error: 'credentials_unavailable' });
+
+    mockListDevices.mockResolvedValue({
+      kind: 'failed',
+      reason: 'malformed_response',
+      error: null,
+      httpStatus: 200,
+    });
+    const terminal = await manageDevices(deviceRequest('GET'), { action: 'list' });
+    expect(terminal.status).toBe(502);
+    expect(await terminal.json()).toEqual({ error: 'credentials_invalid_response' });
+  });
+
+  it('revokes a device grant with 204 and rejects a non-UUID id with 404 before calling UTS', async () => {
+    const bad = await manageDevices(deviceRequest('DELETE'), {
+      action: 'revoke',
+      id: 'not-a-uuid',
+    });
+    expect(bad.status).toBe(404);
+    expect(mockRevokeDevice).not.toHaveBeenCalled();
+
+    mockRevokeDevice.mockResolvedValue({ kind: 'ok', value: null });
+    const ok = await manageDevices(deviceRequest('DELETE'), { action: 'revoke', id: KEY });
+    expect(ok.status).toBe(204);
+    expect(mockRevokeDevice).toHaveBeenCalledWith(HANDLE, KEY);
+  });
 });

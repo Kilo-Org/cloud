@@ -11,7 +11,7 @@ import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import { MAX_PAYLOAD_SIZE } from '../../src/util/constants';
 import { triggerConfig } from '../../src/db/sqlite-schema';
 import webhookWorker from '../../src/index';
-import { serviceClaims, signToken, testSigner } from '../unit/sts-token-fixture';
+import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 
 const STREAM_CHUNK_BYTES = 16 * 1024;
 

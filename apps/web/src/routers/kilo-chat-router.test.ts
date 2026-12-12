@@ -10,6 +10,7 @@ const mockBrowserSessionSetup = jest.fn();
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   browserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
+  existingBrowserSessionSetup: (...args: unknown[]) => mockBrowserSessionSetup(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
@@ -51,21 +52,16 @@ describe('kiloChat router - getToken', () => {
     expect(expiresAtMs).toBeLessThanOrEqual(after + oneHourMs + 5_000);
   });
 
-  it('with the UTS issuer selected keeps minting the legacy token for installed mobile callers', async () => {
-    process.env.KILO_CHAT_TOKEN_ISSUER = 'uts';
-    try {
-      const caller = await createCallerForUser(testUser.id);
-      const result = await caller.kiloChat.getToken();
-      const payload = jwt.verify(result.token, getEnvVariable('NEXTAUTH_SECRET'), {
-        algorithms: ['HS256'],
-      }) as jwt.JwtPayload & { kiloUserId: string; tokenSource: string };
-      expect(result.userId).toBe(testUser.id);
-      expect(Object.keys(result).sort()).toEqual(['expiresAt', 'token', 'userId']);
-      expect(payload.kiloUserId).toBe(testUser.id);
-      expect(payload.tokenSource).toBe('kilo-chat');
-      expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
-    } finally {
-      delete process.env.KILO_CHAT_TOKEN_ISSUER;
-    }
+  it('keeps minting the legacy token for installed mobile callers', async () => {
+    const caller = await createCallerForUser(testUser.id);
+    const result = await caller.kiloChat.getToken();
+    const payload = jwt.verify(result.token, getEnvVariable('NEXTAUTH_SECRET'), {
+      algorithms: ['HS256'],
+    }) as jwt.JwtPayload & { kiloUserId: string; tokenSource: string };
+    expect(result.userId).toBe(testUser.id);
+    expect(Object.keys(result).sort()).toEqual(['expiresAt', 'token', 'userId']);
+    expect(payload.kiloUserId).toBe(testUser.id);
+    expect(payload.tokenSource).toBe('kilo-chat');
+    expect(mockBrowserSessionSetup).not.toHaveBeenCalled();
   });
 });

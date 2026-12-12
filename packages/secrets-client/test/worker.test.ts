@@ -1,7 +1,7 @@
 import type { BundleRequest, BundleResult } from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SecretUnavailableError } from '../src/errors';
-import { createWorkerSecrets, workerSecretsFor } from '../src/worker';
+import { createWorkerSecrets, secretsSource, workerSecretsFor } from '../src/worker';
 
 const ETAG = '"0123456789abcdef"';
 const SECRET = 'O11Y_CF_AE_API_TOKEN';
@@ -66,6 +66,30 @@ describe('createWorkerSecrets', () => {
     expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
   });
 
+  it.each([null, undefined, 'garbage'])(
+    'classifies a %s binding answer as malformed, never a raw TypeError',
+    async answer => {
+      const getBundle = vi.fn<(request: BundleRequest) => Promise<BundleResult>>(
+        async () => answer as unknown as BundleResult
+      );
+      const secrets = createWorkerSecrets({ getBundle });
+
+      const read = secrets.get(SECRET).catch((err: unknown) => err);
+      await vi.advanceTimersByTimeAsync(25_000);
+      const error = await read;
+      expect(error).toBeInstanceOf(SecretUnavailableError);
+      expect(error).toMatchObject({
+        reason: 'unavailable',
+        retryable: true,
+        code: 'malformed_response',
+      });
+      expect((error as SecretUnavailableError).cause).toMatchObject({
+        name: 'StsTransportError',
+        code: 'malformed_response',
+      });
+    }
+  );
+
   it('keeps one client per binding', () => {
     const result: BundleResult = {
       status: 'ok',
@@ -86,5 +110,11 @@ describe('createWorkerSecrets', () => {
 
   it('refuses a missing binding as a deploy error', () => {
     expect(() => workerSecretsFor(undefined)).toThrow(/STS service binding is missing/);
+  });
+});
+
+describe('secretsSource', () => {
+  it('fails closed on a selector its development deployment does not name', () => {
+    expect(secretsSource({ WORKER_ENV: 'development', SECRETS_SOURCE: 'legacy' })).toBeUndefined();
   });
 });

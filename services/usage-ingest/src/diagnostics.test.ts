@@ -30,7 +30,7 @@ function setup() {
   const send = vi.fn().mockResolvedValue(undefined);
   const metrics = vi.fn();
   const env = {
-    STS_ENVIRONMENT: 'staging',
+    STS_ENVIRONMENT: 'development',
     USAGE_INGEST_PUBLISH_SECRET: 'synthetic-publisher',
     USAGE_INGEST_QUEUE: { send, sendBatch: vi.fn(), metrics },
     USAGE_INGEST_DLQ: { send: vi.fn(), sendBatch: vi.fn(), metrics: vi.fn() },

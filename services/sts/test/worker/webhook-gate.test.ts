@@ -14,7 +14,7 @@ function gate(options?: { secret?: () => string; failLoads?: () => boolean }) {
       return options?.secret?.() ?? SECRET;
     },
     projectId: 'test-project-id',
-    environmentSlug: 'staging',
+    environmentSlug: 'development',
   };
   const instance = new WebhookGate({ now: () => clock });
   return {

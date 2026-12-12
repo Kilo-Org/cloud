@@ -306,7 +306,7 @@ describe('historical GDPR user-ID backfill', () => {
         .returning();
       await db.insert(microdollar_usage_metadata).values({
         id: usage.id,
-        message_id: 'backfill-message',
+        session_id: 'backfill-session',
       });
       jest.spyOn(KiloClawInternalClient.prototype, 'destroy').mockResolvedValue({ ok: true });
       const posthogBase = 'https://posthog.test/api/environments/backfill-test';
@@ -466,10 +466,10 @@ describe('historical GDPR user-ID backfill', () => {
       const [metadata] = await db
         .select({
           id: microdollar_usage_metadata.id,
-          message_id: microdollar_usage_metadata.message_id,
+          session_id: microdollar_usage_metadata.session_id,
         })
         .from(microdollar_usage_metadata);
-      expect(metadata).toEqual({ id: usage.id, message_id: 'backfill-message' });
+      expect(metadata).toEqual({ id: usage.id, session_id: 'backfill-session' });
       expect(await db.select().from(microdollar_usage)).toEqual([usage]);
       expect(await findUserById(user.id)).toMatchObject({
         blocked_reason: user.blocked_reason,

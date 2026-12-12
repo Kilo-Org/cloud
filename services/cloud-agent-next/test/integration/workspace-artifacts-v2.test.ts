@@ -788,6 +788,38 @@ describe('workspace artifact index', () => {
     ).toEqual({ status: 'ok', objectKey: expect.any(String) });
   });
 
+  it('does not count spilled exec replay receipts against the artifact file budget', async () => {
+    const sandboxId = `artifacts_${crypto.randomUUID()}`;
+    const stub = newSandbox(sandboxId);
+    const who = identity(sandboxId);
+    await setAllocation(stub, {
+      state: 'connected',
+      allocationId: 'allocation-1',
+      wrapperId: 'wrapper-1',
+    });
+    await runInDurableObject(stub, async (_instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      for (let index = 0; index < WORKSPACE_ARTIFACT_MAX_FILES; index += 1) {
+        db.insert(workspaceArtifactOrphans)
+          .values({
+            object_key: `v1-idempotency/worktree_${crypto.randomUUID()}/${crypto.randomUUID()}/${crypto.randomUUID()}.json`,
+            queued_at: Date.now(),
+          })
+          .run();
+      }
+      expect(db.select({ value: count() }).from(workspaceArtifactOrphans).get()?.value).toBe(
+        WORKSPACE_ARTIFACT_MAX_FILES
+      );
+    });
+
+    expect(
+      await stub.reserveWorkspaceArtifactUpload(who, {
+        relativePath: 'notes/replay-free.txt',
+        sizeBytes: 4,
+      })
+    ).toEqual({ status: 'ok', objectKey: expect.any(String) });
+  });
+
   it('caps concurrent uploads and counts their bytes against the quota', async () => {
     const sandboxId = `artifacts_${crypto.randomUUID()}`;
     const stub = newSandbox(sandboxId);

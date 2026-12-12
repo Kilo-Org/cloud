@@ -189,7 +189,13 @@ function installDom(): { container: HTMLElement; cleanup: () => void } {
   };
 }
 
-function mountCard(props: { showAdminStepUpNote?: boolean } = {}): {
+function mountCard(
+  props: {
+    showAdminStepUpNote?: boolean;
+    sessionRef?: string | null;
+    pathname?: string;
+  } = {}
+): {
   container: HTMLElement;
   root: Root;
   cleanup: () => void;
@@ -683,7 +689,7 @@ describe('PasskeysCard', () => {
     expect(mounted.container.querySelectorAll('[role="listitem"]')).toHaveLength(1);
   });
 
-  it('closes without an error and adds no row when the creation sheet is cancelled', async () => {
+  it('keeps the emailed code and offers Try again when the creation sheet is cancelled', async () => {
     mockQueryResult.data = { passkeys: [ROW] };
     mockFetch.mockResolvedValueOnce(SENT).mockResolvedValueOnce(OPTIONS);
     mockStartRegistration.mockRejectedValue(
@@ -697,8 +703,17 @@ describe('PasskeysCard', () => {
     submitCode();
     await settle();
 
-    expect(dialog()).toBeNull();
-    expect(alerts(mounted.container)).toEqual([]);
+    // The dialog stays open on the code entry with the typed code intact, so
+    // Try again re-runs the ceremony with the same still-live code.
+    expect(dialog()).not.toBeNull();
+    expect(alerts(mounted.container)).toContain(
+      'The passkey prompt was cancelled. Your code is still valid. Try again to create the passkey.'
+    );
+    expect(hasButton(mounted!.container, 'Try again')).toBe(true);
+    const codeInput = mounted!.container.querySelector<HTMLInputElement>(
+      '#passkey-enrollment-code'
+    );
+    expect(codeInput?.value).toBe('123456');
     expect(mounted.container.querySelectorAll('[role="listitem"]')).toHaveLength(1);
     expect(mockRefetch).not.toHaveBeenCalled();
   });
@@ -715,6 +730,25 @@ describe('PasskeysCard', () => {
     expect(hasButton(mounted.container, 'Sign out and sign in again')).toBe(true);
     expect(mockFetch).toHaveBeenCalledTimes(1);
     expect(mockRefetch).not.toHaveBeenCalled();
+  });
+
+  it('links a UTS session to its reauth start instead of signing out every browser', async () => {
+    mockQueryResult.data = { passkeys: [ROW] };
+    mockFetch.mockResolvedValue(refused(401, { error: 'REAUTH_REQUIRED' }));
+    mounted = mountCard({ sessionRef: 'session-ref', pathname: '/connected-accounts' });
+
+    act(() => button(mounted!.container, 'Add a passkey').click());
+    await settle();
+
+    expect(mounted.container.textContent).toContain('Sign in again before adding a passkey');
+    expect(hasButton(mounted.container, 'Sign out and sign in again')).toBe(false);
+    const link = Array.from(mounted.container.querySelectorAll('a')).find(
+      candidate => candidate.textContent?.trim() === 'Sign in again'
+    );
+    expect(link?.getAttribute('href')).toBe(
+      '/api/auth/uts/start?callbackPath=%2Fconnected-accounts&reauth=session-ref'
+    );
+    expect(mockFetch).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the rendered list, its controls and the add control when a background refresh fails', () => {

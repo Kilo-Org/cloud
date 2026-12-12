@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from '@jest/globals';
 import type * as ApiMetricsSender from './api-metrics-sender';
 import { after } from 'next/server';
 import type {
+  GatewayGenerateContentRequest,
   GatewayMessagesRequest,
   GatewayRequest,
   GatewayResponsesRequest,
@@ -18,7 +19,6 @@ jest.mock('next/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   O11Y_SERVICE_URL: 'https://o11y.kiloapps.io',
-  O11Y_API_METRICS_SENDER_AUTH: 'sts',
   STS_URL: '',
 }));
 jest.mock('./api-metrics-sender', () => {
@@ -32,7 +32,8 @@ jest.mock('./api-metrics-sender', () => {
       }),
   };
 });
-jest.mock('@kilocode/web-shared/lib/sts-secret-transport', () => ({
+jest.mock('@kilocode/web-shared/lib/sts-deployment', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/sts-deployment'),
   stsIssuerOfDeployment: () => 'https://sts.kiloapps.io',
 }));
 // The sender reads only a held STS token; these tests exercise the metric body, not the mint.
@@ -138,6 +139,90 @@ describe('getToolsAvailable', () => {
         })
       )
     ).toEqual(['function:read_file']);
+  });
+});
+
+function generateContentRequest(
+  overrides: Partial<GatewayGenerateContentRequest> = {}
+): GatewayRequest {
+  return { kind: 'generate_content', body: { model: 'test-model', contents: [], ...overrides } };
+}
+
+describe('generate_content tools', () => {
+  test('labels function declarations and built-in tools as available', () => {
+    expect(
+      getToolsAvailable(
+        generateContentRequest({
+          tools: [
+            null as never,
+            {
+              functionDeclarations: [{ name: '  search  ' }, { name: 'fetch' }, null as never],
+            },
+            { googleSearch: {} },
+            { codeExecution: {} },
+            {},
+          ],
+        })
+      )
+    ).toEqual([
+      'function:search',
+      'function:fetch',
+      'googleSearch',
+      'codeExecution',
+      'unknown:unknown',
+    ]);
+  });
+
+  test('returns empty when tools are missing', () => {
+    expect(getToolsAvailable(generateContentRequest())).toEqual([]);
+  });
+
+  test('labels built-in tools a Tool object enables next to its function declarations', () => {
+    expect(
+      getToolsAvailable(
+        generateContentRequest({
+          tools: [{ functionDeclarations: [{ name: 'fetch' }], googleSearch: {} }],
+        })
+      )
+    ).toEqual(['function:fetch', 'googleSearch']);
+  });
+
+  test('labels code execution as used', () => {
+    expect(
+      getToolsUsed(
+        generateContentRequest({
+          contents: [{ role: 'model', parts: [{ executableCode: { code: 'print(1)' } }] }],
+        })
+      )
+    ).toEqual(['codeExecution']);
+  });
+
+  test('labels function calls of model turns as used', () => {
+    expect(
+      getToolsUsed(
+        generateContentRequest({
+          contents: [
+            null as never,
+            { role: 'user', parts: [{ functionCall: { name: 'ignored' } }] },
+            {
+              role: 'model',
+              parts: [
+                { text: 'hi' },
+                { functionCall: { name: 'search' } },
+                { functionCall: { name: 'fetch' } },
+                null as never,
+              ],
+            },
+            { role: 'model' },
+          ],
+        })
+      )
+    ).toEqual(['function:search', 'function:fetch']);
+  });
+
+  test('returns empty when contents is not an array', () => {
+    expect(getToolsUsed(generateContentRequest({ contents: 'x' as never }))).toEqual([]);
+    expect(getToolsUsed(generateContentRequest({ contents: undefined }))).toEqual([]);
   });
 });
 
@@ -382,7 +467,6 @@ describe('emitApiMetricsForResponse', () => {
     jest.resetModules();
     jest.doMock('@kilocode/web-shared/lib/config.server', () => ({
       O11Y_SERVICE_URL: 'http://o11y.example.test',
-      O11Y_API_METRICS_SENDER_AUTH: 'sts',
       STS_URL: '',
     }));
     // The endpoint is read when the module loads, so the check needs a second module instance.

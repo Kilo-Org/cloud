@@ -18,7 +18,7 @@ import { config, env } from './test-env';
 const WORKER_VALUE = 'worker-github-secret-fixture';
 const BUNDLE_VALUE = 'bundle-github-secret-fixture';
 const DEVICE_KEY = 'D'.repeat(43);
-const STAGING = { environment: 'staging' } as const;
+const PRODUCTION = { environment: 'production' } as const;
 
 function okBundle(
   secrets: Record<string, string>,
@@ -29,7 +29,7 @@ function okBundle(
   return {
     status: 'ok',
     workload: 'uts',
-    environment: 'staging',
+    environment: 'production',
     // A new version per bundle, so each test sees its own `uts.secrets.read` line.
     etag: `"${crypto.randomUUID().replaceAll('-', '')}"`,
     stale,
@@ -99,7 +99,7 @@ describe('readUtsSecrets', () => {
       )
     );
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    const read = await readUtsSecrets(sourcesEnv(sts.binding), STAGING, lifetime());
+    const read = await readUtsSecrets(sourcesEnv(sts.binding), PRODUCTION, lifetime());
     expect(read).toMatchObject({ status: 'read' });
     if (read.status !== 'read') return;
     expect(read.values.SIGNIN_GITHUB_CLIENT_SECRET).toBe(BUNDLE_VALUE);
@@ -121,7 +121,9 @@ describe('readUtsSecrets', () => {
     vi.useFakeTimers();
     const sts = stsBinding(UNAVAILABLE);
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
-    const read = await pastFirstLoad(readUtsSecrets(sourcesEnv(sts.binding), STAGING, lifetime()));
+    const read = await pastFirstLoad(
+      readUtsSecrets(sourcesEnv(sts.binding), PRODUCTION, lifetime())
+    );
     expect(read).toEqual({ status: 'unavailable' });
   });
 
@@ -131,7 +133,7 @@ describe('readUtsSecrets', () => {
     vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const sts = stsBinding(okBundle({ SIGNIN_GITHUB_CLIENT_SECRET: BUNDLE_VALUE }), UNAVAILABLE);
     const target = sourcesEnv(sts.binding);
-    const read = () => readUtsSecrets(target, STAGING, lifetime());
+    const read = () => readUtsSecrets(target, PRODUCTION, lifetime());
     expect(await read()).toMatchObject({ status: 'read' });
 
     await vi.advanceTimersByTimeAsync(10 * 60 * 1000);
@@ -149,7 +151,7 @@ describe('readUtsSecrets', () => {
     const sts = stsBinding(
       okBundle({ SIGNIN_GITHUB_CLIENT_SECRET: BUNDLE_VALUE }, [], true, new Date().toISOString())
     );
-    const read = await readUtsSecrets(sourcesEnv(sts.binding), STAGING, lifetime());
+    const read = await readUtsSecrets(sourcesEnv(sts.binding), PRODUCTION, lifetime());
     expect(read).toMatchObject({
       status: 'read',
       stale: true,
@@ -157,10 +159,10 @@ describe('readUtsSecrets', () => {
     });
   });
 
-  it('reads no values when STS refuses the workload or staging has no STS binding', async () => {
+  it('reads no values when STS refuses the workload or production has no STS binding', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const denied = stsBinding({ status: 'denied', reason: 'unknown_workload' });
-    expect(await readUtsSecrets(sourcesEnv(denied.binding), STAGING, lifetime())).toEqual({
+    expect(await readUtsSecrets(sourcesEnv(denied.binding), PRODUCTION, lifetime())).toEqual({
       status: 'read',
       values: {},
     });
@@ -169,7 +171,7 @@ describe('readUtsSecrets', () => {
       ...sourcesEnv(denied.binding),
       UTS_LOCAL_SECRETS: JSON.stringify({ SIGNIN_GITHUB_CLIENT_SECRET: 'local-fixture' }),
     };
-    expect(await readUtsSecrets(unbound, STAGING, lifetime())).toEqual({
+    expect(await readUtsSecrets(unbound, PRODUCTION, lifetime())).toEqual({
       status: 'read',
       values: {},
     });

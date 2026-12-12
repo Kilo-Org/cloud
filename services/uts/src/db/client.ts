@@ -249,25 +249,46 @@ export class IdentityStore {
 /** The part of a Worker's `ExecutionContext` this module uses. */
 export type WaitUntil = { waitUntil(promise: Promise<unknown>): void };
 
+/** How long a connect may take: `pg`'s own timeout cannot end a hung Workers socket. */
+const CONNECT_DEADLINE_MS = 5000;
+
 /**
  * Opens one connection for one request, runs `work`, and closes the connection in the
- * background. `connectionString` is a Hyperdrive binding's `connectionString`. A caller that must
- * not wait on a hung connect passes `connectionTimeoutMillis`; a timed-out connect is retryable.
+ * background. `connectionString` is a Hyperdrive binding's `connectionString`. A connect that does
+ * not finish within `connectDeadlineMillis` (5 s) fails as retryable, whatever the socket does;
+ * a caller that must not wait that long also passes `connectionTimeoutMillis`.
  */
 export async function withIdentityStore<Result>(
   connectionString: string,
   context: WaitUntil,
   work: (store: IdentityStore) => Promise<Result>,
-  options: { connectionTimeoutMillis?: number } = {}
+  options: { connectionTimeoutMillis?: number; connectDeadlineMillis?: number } = {}
 ): Promise<Result> {
-  const client = new pg.Client({ connectionString, types: identityStoreTypes, ...options });
+  const { connectDeadlineMillis = CONNECT_DEADLINE_MS, ...clientOptions } = options;
+  const client = new pg.Client({ connectionString, types: identityStoreTypes, ...clientOptions });
   // An idle client can lose its backend between statements (e.g. the transaction timeout).
   // pg rejects the next query; do not emit its unsanitized connection error separately.
   client.on('error', () => undefined);
+  const timedOut = Promise.withResolvers<never>();
+  const deadline = setTimeout(
+    () =>
+      timedOut.reject(
+        new IdentityStoreError('retryable', {
+          sqlState: undefined,
+          constraint: undefined,
+          table: undefined,
+          systemCode: 'ETIMEDOUT',
+        })
+      ),
+    connectDeadlineMillis
+  );
   try {
-    await client.connect();
+    await Promise.race([client.connect(), timedOut.promise]);
   } catch (error) {
-    throw toIdentityStoreError(error);
+    context.waitUntil(client.end().catch(() => undefined));
+    throw error instanceof IdentityStoreError ? error : toIdentityStoreError(error);
+  } finally {
+    clearTimeout(deadline);
   }
   try {
     return await work(new IdentityStore(client));

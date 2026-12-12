@@ -87,7 +87,7 @@ export async function botCloudAgentToken(input: {
     throw unavailable();
   }
   const environment = utsDeploymentEnvironment();
-  if (environment === null || environment === 'staging') throw unavailable();
+  if (environment === null) throw unavailable();
   const resource = resourceOriginOf(environment, audience) ?? '';
   if (!resource) throw unavailable();
   const { issuer } = UTS_ENDPOINTS[environment];

@@ -43,21 +43,29 @@ update-locale LANG=en_US.UTF-8 LC_ALL=en_US.UTF-8
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-wget -nv -O "$work/glab.deb" "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_amd64.deb"
+wget -nv --tries=5 --timeout=30 --waitretry=5 --retry-connrefused \
+	--retry-on-http-error=429,500,502,503,504 \
+	-O "$work/glab.deb" "https://gitlab.com/gitlab-org/cli/-/releases/v${GLAB_VERSION}/downloads/glab_${GLAB_VERSION}_linux_amd64.deb"
 dpkg -i "$work/glab.deb"
 
-wget -nv -O "$work/gh.tar.gz" "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz"
+wget -nv --tries=5 --timeout=30 --waitretry=5 --retry-connrefused \
+	--retry-on-http-error=429,500,502,503,504 \
+	-O "$work/gh.tar.gz" "https://github.com/cli/cli/releases/download/v${GH_VERSION}/gh_${GH_VERSION}_linux_amd64.tar.gz"
 tar -xzf "$work/gh.tar.gz" -C "$work"
 install -m 0755 "$work/gh_${GH_VERSION}_linux_amd64/bin/gh" /usr/local/bin/gh
 
-wget -nv -O "$work/gh-stack" "https://github.com/github/gh-stack/releases/download/v${GH_STACK_VERSION}/linux-amd64"
+wget -nv --tries=5 --timeout=30 --waitretry=5 --retry-connrefused \
+	--retry-on-http-error=429,500,502,503,504 \
+	-O "$work/gh-stack" "https://github.com/github/gh-stack/releases/download/v${GH_STACK_VERSION}/linux-amd64"
 echo "${GH_STACK_SHA256}  $work/gh-stack" | sha256sum -c -
 install -D -m 0755 "$work/gh-stack" /usr/local/lib/gh-extensions/gh-stack/gh-stack
 
-curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" -o "$work/node.tar.xz"
+curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
+	"https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz" -o "$work/node.tar.xz"
 tar -xJf "$work/node.tar.xz" -C /usr/local --strip-components=1
 
-curl -fsSL "https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" -o "$work/bun.zip"
+curl -fsSL --retry 5 --retry-delay 2 --retry-connrefused --retry-max-time 60 --max-time 120 --connect-timeout 30 \
+	"https://github.com/oven-sh/bun/releases/download/bun-v${BUN_VERSION}/bun-linux-x64.zip" -o "$work/bun.zip"
 unzip -o "$work/bun.zip" -d "$work/bun"
 install -m 0755 "$work/bun/bun-linux-x64/bun" /usr/local/bin/bun
 

@@ -81,7 +81,8 @@ export function TRPCContext(props: { children: React.ReactNode; endpoint?: strin
         splitLink({
           condition: op =>
             op.path === 'admin.gatewayConfig.previewOrganizationFeatures' ||
-            op.path === 'organizations.requestLogs.list',
+            op.path === 'organizations.requestLogs.list' ||
+            op.path === 'requestLogs.list',
           true: httpLink({ url: getUrl(endpoint), methodOverride: 'POST' }),
           false: links,
         }),

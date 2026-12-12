@@ -36,6 +36,7 @@ import {
 import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
 import { createCheckRun, updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
 import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
+import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import type { GitLabCredentialActor } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
 import {
   getValidGitLabProjectAccessToken,
@@ -75,6 +76,11 @@ const AUTOMATIC_RETRY_TERMINAL_REASON_LIST = [
   'wrapper_failed',
   'delivery_failed',
   'session_import_failed',
+  // A hard-expired trial is an account state that can be restored without a code
+  // change. The recovery sweep reads the current entitlement before it restarts,
+  // so a review that failed for this cause is retried only once the organization
+  // can run again; a restart while it is still blocked spends no attempt.
+  'organization_unavailable',
   // An upstream refusal is incident-scoped: the same request has a real chance
   // of finishing once the incident clears. The reason covers a managed and an
   // unattributed refusal alike, and the attempt cap bounds how many runs a
@@ -366,13 +372,21 @@ async function finalizeRetryGateCheck(
       ? await getValidGitLabProjectAccessToken(integration, review.platform_project_id, actor)
       : await getValidGitLabToken(integration, actor);
     const instanceUrl = review.gitlab_instance_url;
+    const ref = await resolveGitLabCommitStatusRef({
+      accessToken,
+      projectId: review.platform_project_id ?? review.repo_full_name,
+      mergeRequestIid: review.pr_number,
+      sha: review.head_sha,
+      instanceUrl,
+      fallbackRef: review.head_ref,
+    });
 
     await setCommitStatus(
       accessToken,
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       cancelled ? 'canceled' : 'failed',
-      { targetUrl: detailsUrl, description: summary },
+      { targetUrl: detailsUrl, description: summary, ref },
       instanceUrl
     );
   }
@@ -447,13 +461,21 @@ async function recreatePRGateCheck(review: CloudAgentCodeReview, actor: GitLabCr
       ? await getValidGitLabProjectAccessToken(integration, review.platform_project_id, actor)
       : await getValidGitLabToken(integration, actor);
     const instanceUrl = review.gitlab_instance_url;
+    const ref = await resolveGitLabCommitStatusRef({
+      accessToken,
+      projectId: review.platform_project_id ?? review.repo_full_name,
+      mergeRequestIid: review.pr_number,
+      sha: review.head_sha,
+      instanceUrl,
+      fallbackRef: review.head_ref,
+    });
 
     await setCommitStatus(
       accessToken,
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       'pending',
-      { targetUrl: detailsUrl, description: 'Kilo Code Review queued' },
+      { targetUrl: detailsUrl, description: 'Kilo Code Review queued', ref },
       instanceUrl
     );
     logExceptInTest(

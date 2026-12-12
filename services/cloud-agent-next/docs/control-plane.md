@@ -381,7 +381,9 @@ New allocations download their runtime (Kilo and the supervisor) onto a runtime-
   Retired SDK pins cannot create compute. Vercel executes the trusted installer as root
   against the customer snapshot. Its base digest excludes the downloaded CLI and wrapper release.
   Any invalid pair, a `downloaded` pin without a descriptor, or a missing descriptor or payload object fails
-  `invalid_configuration` before provider work. An R2 read error is a transient create error.
+  `invalid_configuration` before provider work. An R2 internal-error read (`10001`) is a transient
+  create error and retries inside the bounded storage window below; a permission denial or an
+  unclassified storage error keeps the one-retry budget.
 - **State.** The repository-launch record stores the allocation's mode, and both record writers
   keep it. There is no other new
   allocation state. Install time is inside the wrapper first-connect timer. Success is the wrapper
@@ -393,10 +395,12 @@ New allocations download their runtime (Kilo and the supervisor) onto a runtime-
   holds that host, so restricted egress needs no new rule. There is no separate artifact origin.
 
 **Startup failure report.** The bootstrap sends `{ allocationId, code }` with the wrapper launch
-credential. Admission is the same as `hello`: the Worker checks the signed launch binding before DO
-lookup, then the Sandbox DO checks the credential hash and the current allocation. The DO applies
-`startup-failed` only in `creating` or `starting`. The first accepted report leaves those states,
-so a later report changes nothing.
+credential, plus the bounded diagnostic it observed: the setup lock's state (`acquired`, `held`,
+`free` or `probe_failed`), the holder's pid and one known platform process label when the lock was
+held, the failing stage and, for an unclassified crash, the error code. Admission is the same as
+`hello`: the Worker checks the signed launch binding before DO lookup, then the Sandbox DO checks the
+credential hash and the current allocation. The DO applies `startup-failed` only in `creating` or
+`starting`. The first accepted report leaves those states, so a later report changes nothing.
 
 | Code (exit) | Kind |
 |---|---|
@@ -405,6 +409,19 @@ so a later report changes nothing.
 
 - A permanent code fails the preparing routes at once with `runtime_<code>`. A retryable code keeps
   them `preparing` for a new allocation within the route deadline, like a transient create error.
+- A retryable code spends one budget across allocations: three failures inside a ten-minute window
+  fail the routes with `runtime_startup_failed` instead of starting another container. The window is
+  anchored at its first failure and a closed window starts a fresh one, so isolated failures never
+  accumulate. The budget is held in the allocation state and survives a confirmed stop; a wrapper
+  `hello` clears it.
+- `install_interrupted` also covers a bootstrap exit the installer did not classify, so the report's
+  `stage` and `causeCode` name where it stopped. The installer prints them on stdout and the shell
+  captures that line, so the failing filesystem is never asked to store its own error. Stage, error
+  code and holder label are fixed vocabularies; text outside them becomes `unknown`, never raw
+  process text. The setup lock is probed only when `flock` refuses it: the probe names the process
+  that holds an `flock` on it by pid and one of the platform's process labels (`sh`, `bun`, `node`,
+  `sleep`, `flock`, `MainThread`), is bounded by one second and 4096 processes, and runs only on the
+  failure path.
 - After a repository start the wrapper never connected, so the existing first-start rule starts
   the next allocation from the image. `runCreate` never overlaps, so `recordLaunch` writes the
   source before the next start reads it, also for a report in `creating`. `base_incompatible` on a
@@ -428,8 +445,8 @@ so a later report changes nothing.
 |---|---|---|---|
 | `stopped` | `creating` | `prepare` for a session or pending retry work after reconstruction | Existing route retry interval when work remains |
 | `creating` | `starting` | Provider created the sandbox and launched the startup command | Provider call 2 min |
-| `creating` or `starting` | `stopping` | Accepted `startup-failed` report: a permanent code fails preparing routes at once; a retryable code keeps them `preparing` | Existing ladder |
-| `creating` | `creating` or `stopped` | Transient create error: one create retry after a 10 s pause while a route deadline remains, else stop | — |
+| `creating` or `starting` | `stopping` | Accepted `startup-failed` report: a permanent code fails preparing routes at once; a retryable code keeps them `preparing` until its budget is spent, then fails them with `runtime_startup_failed` | Existing ladder |
+| `creating` | `creating` or `stopped` | Transient create error: one create retry after a 10 s pause while a route deadline remains, else stop. A runtime-release storage read failure uses the bounded storage-retry window below | — |
 | `creating` | `stopping` or `stopped` | Classified permanent create/launch error: fail preparing routes immediately; an owned physical ref uses the existing stop ladder | Existing ladder when a ref exists |
 | `starting` | `connected` | Wrapper `hello` accepted | 5 min without `hello` → `stopping` |
 | `connected` | `disconnected` | Socket closed, or no heartbeat for 45 s | — |
@@ -470,6 +487,17 @@ so a later report changes nothing.
   routes at once, the permanent one with its classified reason and the exhausted budget with
   `sandbox_create_failed`; the Sandbox DO creates a new allocation for the remaining cases. At the
   deadline the route fails.
+- A create that fails while reading the runtime release from storage, before any provider call,
+  retries at 10, 30, 90 and 210 s after the first such failure, and only for R2's transient
+  internal-error code (`10001`). The window closes 4 min after that first failure and is persisted
+  with its ladder position, so a restart cannot reset it; a pause is never scheduled past the route
+  attempt deadline. A scheduled retry that runs after the outage ends completes the same queued
+  turn. When all four retries are used, or a failure arrives too late to schedule the next retry
+  inside the window, the routes fail at once with `sandbox_create_failed`, as a spent attempt budget
+  does. Provider, launch, billing and create-timeout failures keep the table's one-retry budget, and
+  a storage retry does not spend it. A permanent configuration failure (a missing or mismatched
+  release object) fails on the first attempt; a storage permission denial or an unclassified read
+  error is not positively transient, so it gets the ordinary single retry.
 - Provider adapters preserve structured admission causes. Only actual `insufficient_credits` fails
   as `billing_blocked`. Native meter outages retry with the ten-second pause for one minute, then
   fail as `billing_unavailable`. The Sandbox DO persists the admission deadline, fenced by route
@@ -494,9 +522,11 @@ so a later report changes nothing.
 
 `preparing` → `ready` → `failed`. Each preparation attempt has a deadline that outlasts its
 own steps in sequence (sandbox create, wrapper first connect and hello, snapshot restore with
-the clone fallback, Kilo runtime start, session import), including one create retry, one
-snapshot launch retry (a stop confirmed within 4 minutes, then its own launch bound) and one retry each of the last
-two steps. Environment snapshot builds run separately. An attempt starts when a route enters
+the clone fallback, Kilo runtime start, session import), including the bounded create-retry
+window (§6: one create attempt, the 4 min storage window, then one more create attempt), one
+snapshot launch retry (a stop confirmed within 4 minutes, then its own launch bound) and one
+retry each of the last two steps. Environment snapshot builds run separately. An attempt starts
+when a route enters
 `preparing`: the first `prepare`, a `prepare` after `failed`, or a
 re-prepare after a wrapper restart. A repeated `prepare`, a reconnect or a new allocation inside the
 attempt keeps its deadline. Setup commands keep their own per-command limits, and how many run is
@@ -538,24 +568,47 @@ preparation that continued while the wrapper was disconnected.
   outbox, receipt, replay reconciliation or second event log. Reconstruction starts with an empty
   dispatcher; notifications remain best effort.
 - The dispatcher retains at most 1,000 entries and 8 MiB of serialized UTF-8 notification envelopes,
-  including routing identity and active entries. At most four session lanes run concurrently, with one active notification
-  per session. Eligible session heads are selected round-robin, not by draining one session first.
+  including routing identity and active entries. At most four session lanes run concurrently, with one
+  active notification per session. Eligible session heads are selected round-robin, not by draining
+  one session first; route and outcome heads are served before regular and retried heads.
+- The dispatcher pins an immutable delivery identity on each transcript batch when it is admitted:
+  one UUID and `expiresAt` that stay with the batch for every attempt, and whose bytes are part of
+  the byte budget. The Session DO receipt deduplicates a replayed identity, so a retry after an
+  ambiguous timeout persists each event delta once.
 - The existing two-second notification deadline starts at enqueue, including queue wait and all
-  retry attempts. A queued entry that expires is removed without a Session RPC; a selected
-  entry uses only the remaining budget. Deadline/retirement cancellation bounds local transport
-  work, not proof that an already-started remote RPC was cancelled.
+  retry attempts. A selected entry uses only the remaining budget. Deadline/retirement
+  cancellation bounds local transport work, not proof that an already-started remote RPC was cancelled.
+- A transcript batch that expires in the queue or on a send is retried while its age is below a fixed
+  10-second grace cap. Each retry gets a fresh two-second attempt deadline, capped by the remaining
+  grace. Grace yields to critical traffic without changing its deadlines: a transcript batch is not
+  retried while a route or outcome notification waits for the same session, a queued retry is dropped
+  and an in-flight retry is aborted when one arrives, a route or outcome head is served before regular
+  and retried heads, and a new route or outcome aborts one retry when retries occupy all four lanes
+  and that session has no send active. Route, outcome and other notifications keep one attempt,
+  because their consumers have a backstop, and they are never yielded. When the grace ends or the
+  batch yields, it is dropped once and recorded.
 - Compatible adjacent pending event batches for the same session coalesce in event order, retaining
-  the oldest enqueue time/deadline. Coalescing never crosses a route transition or outcome. Retained
-  earlier events precede that session's outcome; transitions from different attempts remain distinct.
+  the oldest enqueue time/deadline. Coalescing never crosses a route transition or outcome, and never
+  joins a batch that already started an attempt or entered grace, so fresh events keep their own
+  deadline and delivery identity. Retained earlier events precede that session's outcome; transitions
+  from different attempts remain distinct.
 - At capacity, evict the oldest pending event traffic before critical route/outcome notifications.
   Active work is not evicted. If only critical work remains, drop the newest incoming notification
   rather than overwrite a retained transition. Critical work has the same finite capacity and age
-  budget. Four slow lanes can exhaust a fifth session's budget: fairness is not guaranteed delivery.
-- Loss is an internal bounded aggregate by cause (capacity, expiry, failure, retirement, wrapper),
-  with dropped count/bytes, maximum queue age and at most one safe session-identity sample per cause.
-  Counters saturate and diagnostics flush at most once per two-second window, retaining no payload
-  or per-session loss history. `events_dropped` is internal wrapper-loss evidence only, not a Session
-  notification or a public stream marker; unknown wrapper-loss bytes/age are recorded as zero.
+  budget. A retry that yields to a critical notification releases its byte reservation at once, so
+  the critical notification is admitted against the freed capacity. Four slow lanes can exhaust a
+  fifth session's budget: fairness is not guaranteed delivery.
+- Loss is an internal bounded aggregate by cause (capacity, expiry, failure, retirement, wrapper,
+  yield), with dropped count/bytes, the transcript event count, the largest number of sends one
+  dropped batch reached, maximum queue age and at most one safe session-identity sample per cause. A
+  drop states `remote: ambiguous` when the batch was sent at least once and may have reached the
+  receiver, or `not_attempted` when no send was attempted, so a terminal count is not reported as
+  confirmed remote loss. Counters saturate and diagnostics flush at most once per two-second window,
+  retaining no payload or per-session loss history. A recovered timeout is logged separately as one
+  `Sandbox notification retry` warning with `event: sandbox_notification_retry`, its expiry phase,
+  attempt number and queue-wait/send durations; it is not a loss. `events_dropped` is internal
+  wrapper-loss evidence only, not a Session notification or a public stream marker; unknown
+  wrapper-loss bytes/age are recorded as zero.
 - Notification work stays outside the Sandbox operation queue and never gates heartbeat processing,
   allocation alarms, provider stop or socket reconnect. Completion, dropping and session/worktree
   release retire queued references; retirement aborts any remaining local retry budget for that lane.
@@ -717,8 +770,14 @@ These keep their current owners and evidence; the rewrite ports them, it does no
   stop returns the logical deletion as successful with `cleanup: 'pending'`, retains the deletion
   journal and runtime locations and writes no completion tombstone. A retry of the same worktree
   resumes that journal; only confirmed cleanup of every location writes the tombstone and returns
-  `cleanup: 'complete'`. Pending cleanup is explicit and requires a retry; no background reconciler
-  is implied.
+  `cleanup: 'complete'`. The 5-minute scheduled sweep also resumes a pending deletion from that
+  journal, so a provider that confirms asynchronously finishes without another user request. The
+  sweep takes only a deletion that started at least two minutes ago and whose content removal
+  already committed (no session row remains) and that still has a runtime location, so a rejected
+  request is never deleted later; it retries for at most six hours after the deletion started, and
+  a deletion older than that needs an explicit retry. Every step of a resumed deletion is
+  idempotent, and hard authorization or identity failures stay hard failures instead of becoming
+  cleanup retries.
 
 ### Environment snapshots
 
@@ -1173,6 +1232,60 @@ Delivery is best effort; clients also refetch on view open, focus and reconnect.
   frame only after its write succeeds. It reports itself connected (and starts heartbeats) only after
   the whole flush succeeds; a failed flush is a failed connect attempt and keeps the unsent suffix.
 
+### Workspace-first runtime (`sandbox_v1`)
+
+A workspace can be prepared, inspected and used before any chat exists. Its state lives in the
+Sandbox DO's `workspace_spec` row, not in a route: contract (`sandbox_v1` or
+`legacy_chat_workspace`), pinned harness (`kilo2`), origin, mode, placement, payer, directory,
+idle timeout, and the preparation journal (`spec_revision`, `allocation_generation`,
+`prepare_attempt`, `prepare_deadline_at`, `ready_generation`, `setup_executed_generation`,
+`last_error`). The idle check reads that row first, so a workspace timeout wins over every
+origin-derived default; snapshots use its owner, so capture and restore do not wait for a route.
+
+- Capability: a wrapper that runs the workspace-first runtime advertises `sandboxV1: true` in
+  `hello`; the DO echoes it in `welcome`. A `sandbox_v1` workspace refuses a wrapper without it,
+  answers `shutdown { reason: 'sandbox_runtime_outdated' }`, and closes 1008, so an old wrapper
+  never runs a partially supported workspace. The hello fallback ladder drops `sandboxV1` before
+  the older capability sets, so an old Worker still accepts a new wrapper.
+- Diagnostic capability: a wrapper that can report the bounded native subtype of an unattributed
+  assistant failure advertises `assistantOutcomeSubtype: true` in `hello`. The DO echoes it in
+  `welcome`, and the wrapper adds the field to `session.outcome` only after the echo. The Sandbox
+  DO calls `onOutcome` with the merge-base outcome as the first argument and the subtype as the
+  optional second argument. A Session DO from the merge base reads only the first argument and
+  settles; the current Session DO validates the second argument loosely, ignores invalid or
+  missing data, and records the subtype at settlement. The first argument is byte-for-byte the
+  merge-base schema, so a lost subtype can never block settlement. The fallback ladder carries the
+  capability in the full hello only, and its first retry keeps `sandboxV1` and the process
+  inventory: a rollback to an older Worker accepts the wrapper and settles without the diagnostic.
+  The capability never changes a turn's reason, responsibility or report.
+- `sandbox.prepare` carries the workspace id, the reserved `workspace_<uuid>` first-chat identity,
+  the directory, `/workspace` alias, mode, spec revision, repositories or snapshot, env, and
+  setup/start commands. It carries git credentials only: no Kilo token, because no chat holds
+  inference authority yet. The wrapper restores, clones, or creates the workspace, runs setup and
+  starts, and stamps it. A later `session.prepare` of the first chat sees the same stamp and skips
+  duplicate setup. A blank workspace stamps beside its directory.
+- Processes: `sandbox.process.start|signal|credit|output|exit|output.read` are durable handles. The
+  wrapper appends each process's output to a bounded private ring file (`4 MiB` per process,
+  `16 MiB` aggregate) and streams only under the DO's byte credit, so heavy stdout never grows
+  wrapper memory and never delays control frames. The DO persists the process row in
+  `sandbox_processes` and reconciles it from the inventory in `hello` and every heartbeat, so an
+  eviction cannot invent or forget a live process. The idle and snapshot fences read SQLite.
+  Terminal process records and their idempotency keys expire after 24 hours. A
+  `sandbox.process.output` or `sandbox.file.data` frame bypasses the serial lifecycle queue.
+- Files: `sandbox.file.op|write.begin|write.chunk|write.end` and `sandbox.file.data`. The wrapper
+  resolves every path segment by segment from a pinned workspace `dirfd` with
+  `openat(O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC)`, and runs the leaf read/write/mkdir/rename/unlink
+  relative to the pinned parent with `O_NOFOLLOW|O_NONBLOCK` plus a regular-file `fstat`. Writes
+  publish through a temp file and `renameat` in the same parent. Symlinks, special files and root
+  deletion are refused; listing is paginated and recursive delete is bounded. Decoded content is
+  capped at `10 MiB` per file and `16 MiB` in flight per DO.
+- Workload environment: processes inherit a minimal base plus the caller's non-reserved names.
+  Platform control variables, inherited Git credentials and Git configuration overrides never
+  reach a workload. Processes run as `kilo-workload` (UID/GID 10001 in managed images). The wrapper
+  refuses to start them when a separate workload identity is unavailable.
+- `sandbox.changes` serves `git diff` for a workspace with no chat; a blank workspace answers
+  `sandbox_has_no_repository`.
+
 ### Preparation (`session.prepare`, idempotent per session)
 
 The route `directory` is the working directory (cwd): where Kilo starts and setup runs. The frame's
@@ -1195,8 +1308,8 @@ attempt deadline:
 
 | Step | Bound | Retry |
 |---|---|---|
-| Clone or fetch | 6 min total for all roots | Network errors: 3 attempts with backoff |
-| Use a prepared repository (`restore`) | 2 min total for all roots | Network errors: 3 attempts; failures preserve the workspace and fail preparation |
+| Clone or fetch | 6 min total for all roots | Network errors, rate limits and remote HTTP 5xx: 3 attempts with backoff |
+| Use a prepared repository (`restore`) | 2 min total for all roots | Network errors, rate limits and remote HTTP 5xx: 3 attempts; failures preserve the workspace and fail preparation |
 | Checkout, branch restore | In the clone budget | No |
 | Setup commands | Current per-command limits; once, at the route directory, after every root is in place | No; a failure fails preparation |
 | Kilo runtime start | 2 min | 1 retry |
@@ -1422,8 +1535,31 @@ the legacy profile restrictions.
   never read; a compound shell line, trailing command, read-only call, discussion, redirect or
   another project or merge request keeps no signal. A missing signal buys the same single 15-second recovery prompt as
   GitHub, with GitLab wording and no GitHub tool name. A rejected or timed-out submission and an
-  unverified summary warn with stable, countable text and continue ordinary finalization; the command
-  text is never logged or persisted. GitHub behavior and its MCP-based verification are unchanged.
+  unverified summary warn with stable, countable text and the direct-post provider, so the Sandbox DO
+  logs `code_review_gitlab_publication_recovery_warning` or
+  `code_review_bitbucket_publication_recovery_warning` and continues ordinary finalization; the
+  command text is never logged or persisted. GitHub behavior and its MCP-based verification are
+  unchanged.
+- A Bitbucket code review carries its trusted review target in the released credential repository's
+  environment, the same value the provider CLI enforces on every write. Its summary is posted directly
+  with `bb`, so the wrapper's recovery signal is a completed `bash` (v1) or `shell` (v2) tool whose
+  own command is one canonical `bb comments create <pr> --input - < <file>`, or `bb comments update
+  <pr> <comment-id> --input - < <file>`, for the released pull request and the cue's scratch JSON
+  path, exiting 0. Another pull request, a batch create, a here-doc, a pipe, a second command or a
+  nonzero exit keeps no signal. A create counts only when the provider response stores a top-level
+  comment whose body is a Code Review Summary (the heading or the legacy marker, by the rule the
+  provider CLI and the wrapper share in `src/shared/bitbucket-review-summary.ts`), so the same
+  command carrying an inline finding keeps no signal. The web verifier applies an equivalent rule
+  with its own constants, so keep the two in sync. A missing signal buys the same single recovery
+  prompt as GitLab, with Bitbucket wording; the prompt still defers to the skill's head and
+  completeness rules. Any failure that settles the review after that prompt was sent — an assistant
+  or native error, an execution deadline, or a failed completion drain — keeps the review completed,
+  because its own turn already completed. The wrapper applies that at the one place it settles an
+  outcome and completes the review, which the callback then classifies as missing or published. The
+  wrapper emits the warning event; the Sandbox DO logs it as
+  `code_review_bitbucket_publication_recovery_warning` with reason `recovery_failed`. A newer
+  accepted prompt on the same session ends the recovery prompt's ownership, so a failure after it
+  fails the review normally. Failures of the review's own turn are unchanged.
 - Every GitHub code review reports each publication recovery decision from the wrapper as
   `review_publication_result` inside `session.events`. It carries only the signal (`verified`, an
   `error` with one of the publish tool's terminal codes, or `absent`) and the decision (`prompted`
@@ -1439,7 +1575,10 @@ the legacy profile restrictions.
   path even when no later recovery decision runs, so an attempt never ends with only its `prompted`
   row. A payload outside the schema logs `code_review_github_publication_result_invalid` with the
   session id only. A review without a trusted GitHub target has no publish tool and reports nothing
-  here; the completion callback's publication event already classifies that review.
+  here; the completion callback's publication event already classifies that review. The publisher
+  server is installed with `codemode: false`: the runtime otherwise exposes an MCP server's tools
+  only through Code Mode, where they are absent from the model's tool list, and the review protocol
+  and this check both name the listed tool.
 - Native deadline and quiet-drain failures are reported immediately. The wrapper parks later prompts
   while interruption is pending, even without auto-commit, and suppresses cancellation errors from
   that runtime until a new root turn opens. With auto-commit enabled, the wrapper commits and pushes
@@ -1618,6 +1757,7 @@ them through one development-only override.
 | Sandbox DO | Provider create call | 2 min | Retry after the pause below while a route deadline remains |
 | Sandbox DO | Native billing admission | 1 min across meter retries, durable per route attempt | Route `failed` (`billing_unavailable`) |
 | Sandbox DO | Provider create retry pause | 10 s after a transient failed create | Create again within the unchanged route attempt; classified permanent errors fail promptly |
+| Sandbox DO | Runtime-release storage retry | 10, 30, 90 and 210 s after the first transient (`10001`) preflight read, inside a 4 min window | Create again while the window and a route attempt allow; four spent retries or an earlier window close fail the routes (`sandbox_create_failed`) |
 | Sandbox DO | Wrapper first connect | 5 min from launch; includes the `downloaded` install | Stop the sandbox |
 | Sandbox DO | Unbound wrapper hello | 30 s from socket admission, not scaled | Close candidate only; attachment deadline survives hibernation and participates in the existing alarm even while stopped |
 | Sandbox DO | Heartbeat | 45 s | Treat the socket as lost |
@@ -1657,6 +1797,7 @@ The Kilo v2 wrapper replaces the native timers only for eligible workspace chats
 | Wakeup admission retries exhausted | Session DO | Send a message to continue | Wakeup failed; no message admitted |
 | Wakeup early capture failed or was fenced | Sandbox DO | Keep normal idle policy | Wakeup stays pending |
 | Transient provider create error | Sandbox DO | One retry after a 10 s pause, within the unchanged route deadline | A second create error fails queued promptly (`sandbox_create_failed`) |
+| Transient runtime-release storage read (`10001`) | `runtime-release-loader.ts` through Sandbox DO | Retry at 10, 30, 90 and 210 s inside a 4 min window, never past the route attempt deadline | A scheduled retry that runs after the burst ends completes the same queued turn; a spent ladder or an earlier window close fails it (`sandbox_create_failed`) |
 | Native billing meter or database unavailable | Sandbox DO | Retry within one minute; new message after service recovery | Queued fail (`billing_unavailable`) |
 | Actual compute credit denial | Provider adapter / existing Vercel billing admission | New message after adding credits | Queued fail promptly (`billing_blocked`) |
 | Native compute budget exhausted | Native container through Sandbox DO | Add credits, then send a new message in the same session | Accepted fail promptly (`billing_blocked`) with payer and available balance |
@@ -1826,8 +1967,13 @@ wrapper at reserve and commit; a replaced wrapper gets `409 stale`.
 `deleteWorkspaceArtifact` are `protectedProcedure` queries or mutations. They call
 `requireCurrentSessionAccess`, resolve the session's `sandboxId` and read the Sandbox DO. They
 never prepare, start or wake a sandbox. Access failures are `FORBIDDEN`, or
-`SERVICE_UNAVAILABLE` when the access lookup fails. Missing session metadata or a missing
-artifact is `NOT_FOUND`; a missing download configuration is `PRECONDITION_FAILED`.
+`SERVICE_UNAVAILABLE` when the access lookup fails. A path that fails the shared artifact path
+contract is `BAD_REQUEST` before any session or sandbox read, so a traversal, absolute or
+excluded name never reaches the Sandbox DO. The two artifact reads answer `SERVICE_UNAVAILABLE`
+with the artifacts copy for a session whose Durable Object has not registered it yet.
+`getWorkspaceArtifactDownloadUrl` answers `NOT_FOUND` for a missing artifact, and
+`deleteWorkspaceArtifact` answers `NOT_FOUND` for that not-yet-registered session. A missing
+download configuration is `PRECONDITION_FAILED`.
 
 - `listWorkspaceArtifacts` returns `{ revision, entries }`; entries carry `contentHash` and
   `updatedAt`.
@@ -1911,7 +2057,9 @@ remain decisive. No inspected validator enforces task-branch names or parses rec
 The EC2 host redirects workload HTTP and TLS traffic to its proxy. The proxy requests policy with
 proof tied to the current AWS instance and allocation. The Worker rechecks the owner connection
 and durable allocation before returning policy or allowing managed SCM. The Worker route owns
-credential redemption and request forwarding. See [AWS network access](aws-network-access.md).
+credential redemption and request forwarding. A GitHub GraphQL `POST` sends its JSON body, up to
+6 MiB, with the SCM decision because the `kgh2` policy inspects that body; every other SCM body
+stays on the proxy's upstream path. See [AWS network access](aws-network-access.md).
 
 **Intentionally denied**
 
@@ -2759,6 +2907,45 @@ under the row lock, applies the existing `status_transition_id` ordering, and
 broadcasts `session.status.updated` through the existing UserConnectionDO. A browser
 still uses one user-level WebSocket for the whole sidebar, not one per session.
 
+The same user socket carries the open page's live state, through the sibling
+`SESSION_INGEST.publishCloudAgentSessionLiveState` publication and the same
+UserConnectionDO fan-out. Each frame is `{ type: 'system', event, data }` with a
+versioned payload: `cloud.wakeup.updated` only says the wakeup may have changed
+(it is scheduled, cancelled, fired, fails, or is cancelled by rollout or
+teardown), so the browser reads `getWakeup` and the prompt stays there;
+`cloud.background.activity.changed` only says the wrapper's activity inventory may
+have changed, so the browser reads `session.background` then and not once per
+transcript event; `cloud.sandbox.status` carries the sandbox snapshot for a
+personal session, while an organization session's frame is a routing-only read
+trigger carrying `v`, `cloudAgentSessionId`, `worktreeId` and `organizationId`,
+which the matching page resolves through the authorized organization
+`getSandboxStatus` read. The Session DO coalesces activity changes with a
+one-second leading/trailing window on its alarm, so a burst of shell or subagent
+events becomes one publication. Sandbox status is republished from the sandbox
+status stream the Session DO proxies while a chat stream socket is open, and a
+client bootstrap read reopens that proxy if the object was evicted; a closed
+proxy gets one reopen attempt. The proxy
+exists only while an attended workspace socket exists: a chat stream socket or a
+bridged browser terminal socket. With neither, the toolbar badge reads the status
+once on mount, on user-socket reconnect and on window focus, and no proxy is
+opened for an unattended session. Ingest proves on every publication that the
+owner still reaches the exact session and its organization, so a removed
+organization member's still-open socket receives nothing the reads would refuse,
+and an organization frame skips a subscription-only viewer socket whose
+organization reads are restricted. A sandbox frame names the worktree whose
+sandbox it describes, so every chat of that worktree applies or reads the same
+snapshot.
+Wakeup frames are read triggers and carry only the session and its scope: the
+browser cancels any in-flight read of the exact wakeup key and refetches it, so a
+delayed mount or reconnect response cannot restore a cancelled bar. The personal
+and organization roster's session events are read triggers in the same way,
+coalesced to at most one read per key per short window, and never write the cache;
+the UTS-scoped roster keeps its base 10 s `activeSessions.list` poll because a
+tenant CLI claim or release sends no signal on this socket. Sandbox snapshots are applied in observation order, so a late
+publication or a delayed read cannot replace a newer status. Every frame is a
+replacement snapshot or a read trigger, so a reconnecting browser converges with
+one bootstrap read and never duplicates rows.
+
 Kilo v2 has no session-ingest client, so the same publication also carries what that
 client writes for Kilo v1. `lastActivityAt` is the receipt time of the latest event
 that wrote the transcript (`TRANSCRIPT_EVENT_TYPES` in `list-status.ts`); ingest
@@ -2964,7 +3151,8 @@ counts.
     Native meter/database outages retry for one minute, including a hanging RPC,
     then fail as `billing_unavailable`. Reconstruction keeps the admission deadline. A healthy admission
     before the deadline succeeds. Stopping and later nonbilling startup retries receive a fresh
-    admission budget. Other transient failures keep the ten-second pause, immutable attempt and original deadline. Owned refs
+    admission budget. Other transient failures keep the ten-second pause, immutable attempt and original deadline; a
+    runtime-release storage failure uses its bounded window (§6) and does not spend that budget. Owned refs
     use the existing stop ladder and retain unconfirmed physical evidence. Late results after hello
     cannot fail a healthy sibling or clean up its allocation. After restoration, a new message in
     the same session succeeds without changing the earlier terminal message or duplicating effects.
@@ -3069,6 +3257,9 @@ before merging the enforcement release. A PR merge alone is not the deployment g
 Before the enforcement release, verify that every active Cloud Agent version has
 the compatibility readers and outbound proof injection. Search Worker logs for
 `runtime_proxy_origin_proof_unavailable`: each line is an egress that sent no proof.
+The line carries `secretReason` (`unavailable`, `denied`, `not_granted`, `missing`,
+`not_configured`, `empty`, or `unclassified`) and `retryable`, so a paused bundle
+object (`unavailable`, retryable) reads differently from a denied caller.
 Also run one live Vercel sandbox request that sets its own
 `x-kilo-runtime-proxy-origin`. The facade must receive only the injected proof.
 Readers treat a value that is not exactly one proof, such as a joined duplicate,

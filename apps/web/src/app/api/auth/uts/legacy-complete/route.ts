@@ -15,6 +15,7 @@ import {
   browserSessionResponse,
   browserSessionSetup,
   endBrowserSession,
+  existingBrowserSessionSetup,
   isAppOriginSubmission,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { cookieValues } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -41,6 +42,7 @@ import {
   recordAcceptedUtsAccountImport,
 } from '@/lib/auth/uts-account-import';
 import { authFailureRedirectUrl, ssoSignInRedirectUrl } from '@/lib/auth/redirect-urls';
+import { authAuditCode, authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
 import {
   createPendingLinkForDifferentOAuth,
   pendingLinkPageUrl,
@@ -54,15 +56,14 @@ import {
 } from '@/lib/user/next-auth-options';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
 
+const ROUTE = '/api/auth/uts/legacy-complete';
+
 export async function POST(request: NextRequest): Promise<Response> {
   const cookieHeader = request.headers.get('cookie');
   const issuance = browserSessionSetup();
   const requireReauth = issuance === null;
   const setup =
-    issuance ??
-    (hasBrowserBinding(cookieHeader)
-      ? browserSessionSetup(undefined, undefined, 'existing')
-      : null);
+    issuance ?? (hasBrowserBinding(cookieHeader) ? existingBrowserSessionSetup() : null);
   if (setup === null) return browserSessionResponse({ status: 404 });
   if (!isAppOriginSubmission(setup, request) || request.headers.has('authorization')) {
     return browserSessionResponse({ status: 403 });
@@ -75,8 +76,20 @@ export async function POST(request: NextRequest): Promise<Response> {
     });
   let handoffId: string | undefined;
   let denied = false;
-  const refused = (status: number, error: string, location?: string) => {
+  // Once the proof names its provider, every refusal is a failed sign-in in the audit log,
+  // attributed to the account that provider identity already belongs to, when there is one.
+  let failedSignIn: { method: string; userId: string | null } | undefined;
+  const refused = async (status: number, error: string, location?: string) => {
     if (status === 403) denied = true;
+    if (failedSignIn !== undefined) {
+      await recordAuthEvent(authAuditRequestFromHeaders(request.headers, ROUTE), {
+        action: 'auth.sign_in',
+        outcome: 'failure',
+        method: failedSignIn.method,
+        failureReason: authAuditCode(error) ?? 'refused',
+        ...(failedSignIn.userId === null ? {} : { userId: failedSignIn.userId }),
+      }).catch(() => warnExceptInTest('Could not schedule the legacy sign-in failure audit'));
+    }
     return browserSessionResponse({ status, json: { status: 'refused', error, location } });
   };
   const secure = setup.appOrigin.startsWith('https://');
@@ -126,8 +139,10 @@ export async function POST(request: NextRequest): Promise<Response> {
     const location = legacyBrowserReturnPath(facts.data.returnPath, setup.appOrigin);
     const provider = account.provider;
     handoffId = z.uuid().safeParse(facts.data.utsImportHandoffId).data;
+    failedSignIn = { method: provider, userId: null };
     if (provider === 'openai' && reauth) return refused(409, 'fresh_sign_in_required');
     const existingId = await findUserIdByAuthProvider(provider, account.provider_account_id);
+    failedSignIn = { method: provider, userId: existingId ?? null };
     if (proof.user_id !== null && proof.user_id !== existingId)
       return refused(409, 'fresh_sign_in_required');
     const existing = existingId ? await findUserById(existingId, db) : null;

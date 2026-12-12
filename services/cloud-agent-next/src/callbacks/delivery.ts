@@ -160,10 +160,19 @@ async function deliverSecurityCallback(
       })
     );
     const { status } = response;
+    // 202 accepts the delivery. 409 means the named attempt is no longer live (it completed,
+    // expired, was cancelled or was replaced), so no receiver remains for this terminal status and
+    // a redelivery cannot make one. Count it as delivered, like an idempotent duplicate.
+    const outcome = status === 202 ? 'accepted' : status === 409 ? 'inactive_attempt' : 'refused';
     logger
-      .withFields({ messageId: payload.messageId, status, callbackKind: attempt.data.kind })
+      .withFields({
+        messageId: payload.messageId,
+        status,
+        callbackKind: attempt.data.kind,
+        outcome,
+      })
       .info('Security callback binding response received');
-    return { ok: status === 202, status };
+    return { ok: status === 202 || status === 409, status };
   } catch {
     return { ok: false, error: 'Security callback binding failed' };
   }

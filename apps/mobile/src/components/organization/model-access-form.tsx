@@ -276,7 +276,6 @@ export function ModelAccessForm({
                 enable: [...savePayload.modelChanges.enable],
                 disable: [...savePayload.modelChanges.disable],
               },
-              model_deny_list: [...savePayload.modelDenyList],
             }),
       });
       if (!attempt.owns()) {

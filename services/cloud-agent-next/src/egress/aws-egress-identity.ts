@@ -1,4 +1,7 @@
-import type { AwsEc2ByocConfiguration } from '@kilocode/worker-utils/aws-ec2';
+import {
+  sameAwsEc2StackIdentity,
+  type AwsEc2ByocConfiguration,
+} from '@kilocode/worker-utils/aws-ec2';
 import { awsEc2Ref, type AwsEc2Workspace } from '../sandbox-control/aws-ec2-lifecycle.js';
 import { resolveAwsEc2ByocConfiguration } from '../byoc/aws-credential-resolver.js';
 import type { ByocSource } from '../byoc/owner.js';
@@ -97,7 +100,7 @@ export function createAwsEgressIdentity<
     const configuration = await (
       deps.resolveEc2Configuration ?? resolveAwsEc2ByocConfiguration.bind(null, deps.env)
     )(context.byoc);
-    if (JSON.stringify(configuration) !== JSON.stringify(workspace.config))
+    if (!sameAwsEc2StackIdentity(configuration, workspace.config))
       throw new AdmissionFailure(403, 'connection_changed');
     return { expiresAt: now() + ADMISSION_WINDOW_MS, initialBinding: binding(context) };
   }

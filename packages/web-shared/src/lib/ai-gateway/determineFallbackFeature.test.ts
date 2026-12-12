@@ -27,6 +27,10 @@ describe('determineFallbackFeature', () => {
     ['Kilo', 'You are Kilo, a highly skilled software engineer.'],
     ['Kilo legacy', 'You are Kilo Code, an expert software debugger.'],
     ['OpenClaw', 'You are a personal assistant running inside OpenClaw.\n## Tooling'],
+    [
+      'OpenClaw prompt without its identity line',
+      'You are Molty.\n## OpenClaw Control\n## Workspace Files (injected)',
+    ],
   ])('does not fall back for a %s system prompt', (_name, systemPrompt) => {
     expect(determineFallbackFeature(requestWithSystemPrompt(systemPrompt), 'Other/1.0')).toBe('');
   });

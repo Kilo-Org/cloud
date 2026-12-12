@@ -10,7 +10,11 @@ import {
 import { IdentityStore, IdentityStoreError } from '../../src/db/client';
 import { maintainAttestationRows } from '../../src/attest/statements';
 import { type GrantStore, identityStoreGrants } from '../../src/grants/store';
-import { TestDatabase, insertAccount, sqlStateOf } from './harness';
+import { TestDatabase, insertAccount, proofOf, sqlStateOf } from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /** The SQLSTATE a statement through the Worker's store fails with. */
 async function storeStateOf(work: () => Promise<unknown>): Promise<string | undefined> {
@@ -41,7 +45,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  grants = identityStoreGrants(new IdentityStore(app));
+  grants = identityStoreGrants(new IdentityStore(app), authorityFixture.ports);
   attestations = identityStoreAttestations(new IdentityStore(app));
 });
 afterAll(() => db.drop());
@@ -110,7 +114,7 @@ function exchange(fixture: MobileCode, grantId: string, refreshHash: Buffer) {
     codeChallenge: fixture.challenge,
     binding: {
       kind: 'first_party',
-      proof: { jkt: fixture.jkt, jti: randomUUID() },
+      proof: proofOf(fixture.jkt),
       clientClass: 'mobile',
       device: {
         label: 'Kilo mobile app',
@@ -186,7 +190,11 @@ describe('claim_code_attestation', () => {
   it('lets one request verify a code at a time, and takes over a claim older than 15 seconds', async () => {
     const fixture = await mobileCode();
     const first = await claimAs(fixture, { type: 'play_integrity', keyId: null });
-    expect(first.result).toEqual({ outcome: 'claimed', storedKey: null });
+    expect(first.result).toEqual({
+      outcome: 'claimed',
+      accountId: fixture.accountId,
+      storedKey: null,
+    });
     expect(await claim(fixture, { type: 'play_integrity', keyId: null })).toEqual({
       outcome: 'busy',
     });
@@ -197,7 +205,11 @@ describe('claim_code_attestation', () => {
       [fixture.codeHash]
     );
     const second = await claimAs(fixture, { type: 'play_integrity', keyId: null });
-    expect(second.result).toEqual({ outcome: 'claimed', storedKey: null });
+    expect(second.result).toEqual({
+      outcome: 'claimed',
+      accountId: fixture.accountId,
+      storedKey: null,
+    });
     // The first verification ends late: its result changes nothing.
     expect(
       await attestations.settle({
@@ -322,6 +334,7 @@ describe('settle_code_attestation', () => {
     const retried = await claimAs(again, { type: 'app_attest_assertion', keyId });
     expect(retried.result).toEqual({
       outcome: 'claimed',
+      accountId: again.accountId,
       storedKey: { publicKey: expect.anything(), signCount: 5 },
     });
     expect(
@@ -449,11 +462,6 @@ describe('the exchange backstop', () => {
     const fixture = await mobileCode();
     expect(
       await storeStateOf(() =>
-        attestations.exempt({ environment: 'staging', codeHash: fixture.codeHash })
-      )
-    ).toBe('22004');
-    expect(
-      await storeStateOf(() =>
         attestations.exempt({ environment: 'production', codeHash: fixture.codeHash })
       )
     ).toBe('22004');
@@ -495,6 +503,117 @@ describe('an attested code', () => {
       fixture.codeHash,
     ]);
     expect(rows.rowCount).toBe(0);
+  });
+});
+
+describe('the Play decode budget of the code exchange (B3-29)', () => {
+  type BudgetRow = { scope: string; key: string; decodes: number; today: boolean };
+
+  async function budgetRows(accountId: string): Promise<BudgetRow[]> {
+    const result = await owner.query<BudgetRow>(
+      `SELECT scope, key, decodes,
+         day = (now() AT TIME ZONE 'America/Los_Angeles')::date AS today
+       FROM uts.play_decode_budget
+       WHERE (scope = 'account' AND key = $1) OR scope = 'project'
+       ORDER BY scope`,
+      [accountId]
+    );
+    return result.rows;
+  }
+
+  async function setDecodes(scope: 'account' | 'project', budgetKey: string, decodes: number) {
+    await owner.query(
+      `INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
+       VALUES ($1, $2, (now() AT TIME ZONE 'America/Los_Angeles')::date, $3)
+       ON CONFLICT ON CONSTRAINT play_decode_budget_pkey DO UPDATE SET decodes = excluded.decodes`,
+      [scope, budgetKey, decodes]
+    );
+  }
+
+  it('B3-29: reserves one decode of the account and of the exchange on the Pacific day, up to 50 for the account', async () => {
+    await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+    const accountId = await insertAccount(owner);
+    expect(await attestations.reservePlayDecode(accountId)).toBe(true);
+    expect(await budgetRows(accountId)).toEqual([
+      { scope: 'account', key: accountId, decodes: 1, today: true },
+      { scope: 'project', key: 'exchange', decodes: 1, today: true },
+    ]);
+    expect(await attestations.reservePlayDecode(accountId)).toBe(true);
+    await setDecodes('account', accountId, 50);
+    expect(await attestations.reservePlayDecode(accountId)).toBe(false);
+    expect(await budgetRows(accountId)).toEqual([
+      { scope: 'account', key: accountId, decodes: 50, today: true },
+      { scope: 'project', key: 'exchange', decodes: 2, today: true },
+    ]);
+  });
+
+  it('B3-29: rolls the account decode back when the exchange budget of 5000 is spent', async () => {
+    const accountId = await insertAccount(owner);
+    await setDecodes('project', 'exchange', 5000);
+    try {
+      expect(await attestations.reservePlayDecode(accountId)).toBe(false);
+      expect(await budgetRows(accountId)).toEqual([
+        { scope: 'project', key: 'exchange', decodes: 5000, today: true },
+      ]);
+    } finally {
+      await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+    }
+  });
+
+  it('B3-29: lets the app login start only today at one and raise a day only by one', async () => {
+    const accountId = await insertAccount(owner);
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
+           VALUES ('account', $1, (now() AT TIME ZONE 'America/Los_Angeles')::date + 1, 1)`,
+          [accountId]
+        )
+      )
+    ).toBe('23514');
+    expect(await attestations.reservePlayDecode(accountId)).toBe(true);
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `UPDATE uts.play_decode_budget SET decodes = decodes + 2
+           WHERE scope = 'account' AND key = $1`,
+          [accountId]
+        )
+      )
+    ).toBe('23514');
+    await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+  });
+});
+
+describe('the App Attest key statements of a native email start', () => {
+  it('registers a key, advances its counter under the app login and lets the trigger stamp the use', async () => {
+    const { keyId, point } = appAttestKey();
+    expect(await attestations.registerAppAttestKey({ keyId, publicKey: point })).toBe('registered');
+    const enrolled = await attestations.appAttestKey(keyId);
+    expect(enrolled?.signCount).toBe(0);
+    expect(Buffer.from(enrolled?.publicKey ?? new Uint8Array())).toEqual(point);
+    // The counter advance is the only write the app login makes: migration 0030 revoked
+    // `last_used_at` and stamps it from the counter's own trigger.
+    await owner.query(
+      `UPDATE uts.app_attest_keys SET last_used_at = now() - interval '2 days' WHERE key_id = $1`,
+      [keyId]
+    );
+    expect(await attestations.advanceAppAttestKey({ keyId, signCount: 1 })).toBe(true);
+    expect((await attestations.appAttestKey(keyId))?.signCount).toBe(1);
+    const stamped = await owner.query<{ fresh: boolean }>(
+      `SELECT last_used_at > now() - interval '1 minute' AS fresh
+       FROM uts.app_attest_keys WHERE key_id = $1`,
+      [keyId]
+    );
+    expect(stamped.rows).toEqual([{ fresh: true }]);
+    // A counter that did not increase changes nothing, and the app login cannot write the time.
+    expect(await attestations.advanceAppAttestKey({ keyId, signCount: 1 })).toBe(false);
+    expect(await attestations.advanceAppAttestKey({ keyId, signCount: 0 })).toBe(false);
+    expect(
+      await sqlStateOf(() =>
+        app.query('UPDATE uts.app_attest_keys SET last_used_at = now() WHERE key_id = $1', [keyId])
+      )
+    ).toBe('42501');
   });
 });
 

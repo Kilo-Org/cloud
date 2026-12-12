@@ -10,9 +10,13 @@ import {
   getOpenWorktreeChatSessionIds,
   getWorkspaceControlSession,
   isRestoredDocumentNavigation,
+  legacyWorkspaceTabImport,
+  legacyWorkspaceTabImportBatches,
   parseWorktreeChatTabs,
   reduceWorktreeChatTabs,
   requestChatNavigation,
+  visibleChatTabIds,
+  workspaceChatTabsState,
   type WorktreeChatTabsAction,
   type WorktreeChatTabsState,
 } from './worktree-chat-tabs';
@@ -82,6 +86,81 @@ const replaceAction = {
   newSessionId: 'new-session',
   openSessionIds,
 } satisfies WorktreeChatTabsAction;
+
+describe('workspace summary tab projection', () => {
+  const chat = (sessionId: string, lastActivityAt = '2026-01-01T00:00:00.000Z') => ({
+    sessionId,
+    createdAt: '2026-01-01T00:00:00.000Z',
+    lastActivityAt,
+  });
+  const workspace = {
+    worktreeId,
+    openChats: [chat('a'), chat('b', '2026-01-02T00:00:00.000Z')],
+    closedChats: [chat('newly-closed'), chat('older-closed')],
+    latestOpenSessionId: 'b',
+  };
+
+  it('adapts newest-first server closures to the existing oldest-first boundary', () => {
+    expect(workspaceChatTabsState([workspace])).toEqual({
+      closedSessionIds: ['older-closed', 'newly-closed'],
+      sessionOrderByWorktree: { [worktreeId]: ['a', 'b'] },
+    });
+  });
+});
+
+describe('legacy workspace tab import', () => {
+  const validWorktree = 'worktree_11111111-1111-4111-8111-111111111111';
+
+  it('drops invalid IDs and worktree keys without rejecting valid preferences', () => {
+    expect(
+      legacyWorkspaceTabImport(
+        JSON.stringify({
+          closedSessionIds: ['', 'a', 'x'.repeat(201), 'b'],
+          sessionOrderByWorktree: { invalid: ['a'], [validWorktree]: ['', 'b', 'a'] },
+        })
+      )
+    ).toEqual({
+      closedSessionIds: ['a', 'b'],
+      sessionOrderByWorktree: { [validWorktree]: ['b', 'a'] },
+    });
+  });
+
+  it('keeps the newest closed preferences and bounds each imported order', () => {
+    const ids = Array.from({ length: 10_010 }, (_, index) => `session-${index}`);
+    const tabs = legacyWorkspaceTabImport(
+      JSON.stringify({ closedSessionIds: ids, sessionOrderByWorktree: { [validWorktree]: ids } })
+    );
+    expect(tabs.closedSessionIds).toEqual(ids.slice(-10_000));
+    expect(tabs.sessionOrderByWorktree[validWorktree]).toHaveLength(2_000);
+  });
+
+  it('chunks oversized legacy imports without dropping closed tabs or workspace orders', () => {
+    const closed = Array.from({ length: 10_005 }, (_, index) => `closed-${index}`);
+    const orders = Object.fromEntries(
+      Array.from({ length: 502 }, (_, index) => [
+        `worktree_11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+        [`open-${index}`],
+      ])
+    );
+    const batches = legacyWorkspaceTabImportBatches(
+      JSON.stringify({ closedSessionIds: closed, sessionOrderByWorktree: orders })
+    );
+    expect(batches).toHaveLength(4);
+    expect(batches[0]?.closedSessionIds).toEqual(closed.slice(-10_000));
+    expect(batches[1]?.closedSessionIds).toEqual(closed.slice(0, 5));
+    expect(Object.keys(batches[2]?.sessionOrderByWorktree ?? {})).toHaveLength(500);
+    expect(Object.keys(batches[3]?.sessionOrderByWorktree ?? {})).toHaveLength(2);
+  });
+
+  it('handles compact summaries without openChats or closedChats during rolling deploys', () => {
+    expect(
+      workspaceChatTabsState([{ worktreeId: validWorktree, latestOpenSessionId: 'session-a' }])
+    ).toEqual({
+      closedSessionIds: [],
+      sessionOrderByWorktree: { [validWorktree]: [] },
+    });
+  });
+});
 
 function visibleSessionIds(state: WorktreeChatTabsState, sessionIds: readonly string[]) {
   return getOpenWorktreeChatSessionIds(
@@ -360,6 +439,36 @@ describe('getClosedWorktreeChatSessionIds', () => {
       'session-b',
       'session-c',
     ]);
+  });
+});
+
+describe('visibleChatTabIds', () => {
+  const chatIds = Array.from({ length: 76 }, (_, index) => `chat-${index + 1}`);
+  const firstPage = chatIds.slice(0, 50);
+
+  it.each([
+    { pages: 'the first page and direct lookup', openIds: [...firstPage, 'chat-76'] },
+    { pages: 'all pages', openIds: chatIds },
+  ])('selects the same visible neighbor with $pages', ({ openIds }) => {
+    const visible = visibleChatTabIds(openIds, 'chat-76');
+
+    expect(visible).toEqual([...firstPage.slice(0, 49), 'chat-76']);
+    expect(getNextOpenChatSessionId(visible, 'chat-76')).toBe('chat-49');
+  });
+
+  it('keeps the first page in order when the active chat is already visible', () => {
+    const visible = visibleChatTabIds(chatIds, 'chat-50');
+
+    expect(visible).toEqual(firstPage);
+    expect(getNextOpenChatSessionId(visible, 'chat-50')).toBe('chat-49');
+  });
+
+  it('selects the next visible chat when the first closes', () => {
+    expect(getNextOpenChatSessionId(visibleChatTabIds(chatIds, 'chat-1'), 'chat-1')).toBe('chat-2');
+  });
+
+  it('returns null when the only visible chat closes', () => {
+    expect(getNextOpenChatSessionId(visibleChatTabIds(['chat-1'], 'chat-1'), 'chat-1')).toBeNull();
   });
 });
 

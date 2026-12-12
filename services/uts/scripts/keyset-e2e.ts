@@ -510,8 +510,9 @@ function breakSignerState(base: string): number {
 type ClaimSet = { grantId: string; claims: Record<string, unknown> };
 
 function claims(now: number): ClaimSet {
+  const grantId = '11111111-1111-4111-8111-111111111111';
   return {
-    grantId: 'grant-e2e-1',
+    grantId,
     claims: {
       iss: issuer,
       exp: now + 600,
@@ -519,9 +520,9 @@ function claims(now: number): ClaimSet {
       sub: 'user-e2e',
       client_id: 'kilo-cli',
       iat: now,
-      jti: 'jti-e2e-1',
+      jti: '22222222-2222-4222-8222-222222222222',
       scope: 'gateway:models.read',
-      sid: 'grant-e2e-1',
+      sid: grantId,
       env: 'development',
     },
   };

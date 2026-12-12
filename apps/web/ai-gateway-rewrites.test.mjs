@@ -79,14 +79,10 @@ function resolveAppRoute(appDir, path) {
   return existsSync(routeFile) ? routeFile : undefined;
 }
 
-test('rewrites to the production and staging gateways by Vercel target environment', () => {
+test('rewrites to the production gateway on Vercel production', () => {
   assert.equal(
     resolveAiGatewayOrigin({ VERCEL: '1', VERCEL_TARGET_ENV: 'production' }),
     'https://ai-gateway.kilo.ai'
-  );
-  assert.equal(
-    resolveAiGatewayOrigin({ VERCEL: '1', VERCEL_TARGET_ENV: 'staging', VERCEL_ENV: 'preview' }),
-    'https://staging-ai-gateway.kilo.ai'
   );
 });
 
@@ -94,6 +90,21 @@ test('refuses to build a Vercel deployment without a known gateway', () => {
   assert.throws(
     () => buildAiGatewayRewrites({ VERCEL: '1', VERCEL_TARGET_ENV: 'preview' }),
     /No AI gateway for Vercel target "preview"/
+  );
+  assert.throws(
+    () =>
+      buildAiGatewayRewrites({ VERCEL: '1', VERCEL_TARGET_ENV: 'staging', VERCEL_ENV: 'preview' }),
+    /The staging Vercel target is retired/
+  );
+  assert.throws(
+    () =>
+      buildAiGatewayRewrites({
+        AI_GATEWAY_URL: 'http://localhost:3010',
+        VERCEL: '1',
+        VERCEL_TARGET_ENV: 'staging',
+        VERCEL_ENV: 'preview',
+      }),
+    /The staging Vercel target is retired/
   );
 });
 

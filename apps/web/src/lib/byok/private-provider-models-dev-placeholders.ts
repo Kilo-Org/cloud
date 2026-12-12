@@ -1,17 +1,10 @@
 /**
- * `${NAME}` templates in the base URLs of a private provider proposed from models.dev, for values
- * that only the user knows, such as an AWS region. Free of server-only imports so client code can
- * use it.
+ * `${NAME}` templates in the base URL of a private provider proposed from models.dev, for values
+ * that only the user knows, such as an Azure resource name. Free of server-only imports so client
+ * code can use it.
  */
 
-export type ModelsDevPlaceholder = { name: string; default_value?: string };
-
-export const MODELS_DEV_PLACEHOLDER_DEFAULTS: Readonly<Record<string, string>> = {
-  AWS_REGION: 'us-east-1',
-  GOOGLE_VERTEX_LOCATION: 'global',
-  GOOGLE_VERTEX_ENDPOINT: 'aiplatform.googleapis.com',
-  GOOGLE_VERTEX_MISTRAL_LOCATION: 'us-central1',
-};
+export type ModelsDevPlaceholder = { name: string };
 
 const PLACEHOLDER_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 
@@ -23,9 +16,7 @@ export function listModelsDevPlaceholders(
   for (const baseUrl of baseUrls) {
     if (!baseUrl) continue;
     for (const [, name] of baseUrl.matchAll(PLACEHOLDER_PATTERN)) {
-      if (placeholders.has(name)) continue;
-      const default_value = MODELS_DEV_PLACEHOLDER_DEFAULTS[name];
-      placeholders.set(name, default_value === undefined ? { name } : { name, default_value });
+      if (!placeholders.has(name)) placeholders.set(name, { name });
     }
   }
   return [...placeholders.values()];
@@ -39,22 +30,16 @@ function substitute(baseUrl: string, values: Readonly<Record<string, string>>): 
 }
 
 /**
- * The proposal's definition with `${NAME}` replaced by `values[NAME]` in the provider's and the
- * models' base URLs. A placeholder without a value stays in the URL.
+ * The proposal's definition with `${NAME}` replaced by `values[NAME]` in its base URL, for the
+ * types that have one. A placeholder without a value stays in the URL.
  */
-export function applyModelsDevPlaceholders<
-  Definition extends { base_url: string; models: ReadonlyArray<{ base_url?: string }> },
->(proposal: { definition: Definition }, values: Readonly<Record<string, string>>): Definition {
+export function applyModelsDevPlaceholders<Definition extends object>(
+  proposal: { definition: Definition },
+  values: Readonly<Record<string, string>>
+): Definition {
   const { definition } = proposal;
-  return {
-    ...definition,
-    base_url: substitute(definition.base_url, values),
-    models: definition.models.map(model =>
-      model.base_url === undefined
-        ? model
-        : { ...model, base_url: substitute(model.base_url, values) }
-    ),
-  };
+  if (!('base_url' in definition) || typeof definition.base_url !== 'string') return definition;
+  return { ...definition, base_url: substitute(definition.base_url, values) };
 }
 
 function escapeRegExp(text: string): string {
@@ -92,7 +77,7 @@ function matchTemplate(template: string, url: string): Record<string, string> | 
  * The starting values for a proposal's placeholders. Each base URL template of the proposal is
  * matched against the base URLs the form already has, `${NAME}` standing for one or more characters
  * other than `/`, `?` and `#`. A name takes the value of the first consistent match, in the order
- * of the templates and then of the URLs; otherwise its default, or an empty value.
+ * of the templates and then of the URLs; otherwise an empty value.
  */
 export function prefillModelsDevPlaceholders(
   placeholders: readonly ModelsDevPlaceholder[],
@@ -114,9 +99,7 @@ export function prefillModelsDevPlaceholders(
   return Object.fromEntries(
     placeholders.map(placeholder => [
       placeholder.name,
-      Object.hasOwn(found, placeholder.name)
-        ? found[placeholder.name]
-        : (placeholder.default_value ?? ''),
+      Object.hasOwn(found, placeholder.name) ? found[placeholder.name] : '',
     ])
   );
 }

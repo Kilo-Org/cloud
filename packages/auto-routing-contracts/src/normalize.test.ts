@@ -99,6 +99,52 @@ describe('classifier input normalization', () => {
     expect(performance.now() - started).toBeLessThan(budgetMs);
   });
 
+  it('normalizes a generateContent body', () => {
+    expect(
+      normalizeClassifierInput('generate_content', {
+        model: 'opencode-go/gemini-4-argon',
+        stream: true,
+        systemInstruction: { parts: [{ text: 'You are a coding agent.' }] },
+        contents: [
+          { role: 'user', parts: [{ text: 'Fix the bug.' }] },
+          { role: 'model', parts: [{ functionCall: { name: 'read', args: {} } }] },
+          { role: 'user', parts: [{ text: 'Now add a test.' }] },
+        ],
+        tools: [{ functionDeclarations: [{ name: 'read' }] }],
+      })
+    ).toMatchObject({
+      apiKind: 'generate_content',
+      requestedModel: 'opencode-go/gemini-4-argon',
+      systemPromptPrefix: 'You are a coding agent.',
+      userPromptPrefix: 'Fix the bug.',
+      latestUserPromptPrefix: 'Now add a test.',
+      messageCount: 3,
+      hasTools: true,
+      stream: true,
+    });
+    expect(normalizeClassifierInput('generate_content', { model: 'm' })).toBeNull();
+  });
+
+  it('reads Gemini media parts and text for capability routing', () => {
+    const body = {
+      model: 'm',
+      systemInstruction: { parts: [{ text: 'abcd' }] },
+      contents: [
+        {
+          role: 'user',
+          parts: [
+            { text: 'abcdefgh' },
+            { inlineData: { mimeType: 'image/png', data: 'A'.repeat(4000) } },
+            { fileData: { mimeType: 'application/pdf', fileUri: 'gs://b/f.pdf' } },
+          ],
+        },
+      ],
+      generationConfig: { maxOutputTokens: 100 },
+    };
+    expect(detectRequiredInputModalities(body)).toEqual(['file', 'image']);
+    expect(estimateRoutingTokens(body)).toBe(103);
+  });
+
   it('keeps the user text ahead of a stripped block near the window size', () => {
     // The gathering window has to clear a whole agent block, because the strip
     // passes see a block's closer only when it falls inside the gathered text.

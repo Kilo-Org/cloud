@@ -57,7 +57,7 @@ describe('widgetUtsSupported', () => {
     await widgetUtsSupported('development');
     await widgetUtsSupported('development');
     expect(probe).toHaveBeenCalledTimes(1);
-    await widgetUtsSupported('staging');
+    await widgetUtsSupported('production');
     expect(probe).toHaveBeenCalledTimes(2);
   });
 });

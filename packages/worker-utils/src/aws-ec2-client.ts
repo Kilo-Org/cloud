@@ -7,6 +7,7 @@ import {
   AWS_EC2_ROOT_VOLUME_GIB,
   AWS_EC2_TAGS,
   awsEc2AccountIdSchema,
+  awsEc2EgressAllocationIdSchema,
   awsEc2ImageIdSchema,
   awsEc2InstanceIdSchema,
   awsEc2InstanceProfileArnSchema,
@@ -467,19 +468,47 @@ export function createAwsEc2Client(
           throw error;
       }
     },
-    /** The stack's static egress address, for display. */
-    async describeAddress(allocationId: string): Promise<string | undefined> {
-      const root = await query('DescribeAddresses', {
-        'AllocationId.1': z
-          .string()
-          .regex(/^eipalloc-[a-f0-9]{8,17}$/)
-          .parse(allocationId),
-      });
+    /** Full Elastic IP association details for egress-IP pinning and data-path verification. */
+    async describeAddressDetails(
+      allocationId: string,
+      signal?: AbortSignal
+    ): Promise<AwsEc2Address | undefined> {
+      const parsedId = awsEc2EgressAllocationIdSchema.parse(allocationId);
+      const root = await query('DescribeAddresses', { 'AllocationId.1': parsedId }, signal);
       const [row, extra] = items(root, 'addressesSet', 'item');
       if (extra) invalid();
-      return row && read(z.ipv4(), scalar(row, 'publicIp'));
+      if (!row) return undefined;
+      const returnedId = optionalScalar(row, 'allocationId');
+      if (returnedId !== undefined && returnedId !== parsedId) invalid();
+      const associationId = optionalScalar(row, 'associationId');
+      const instanceId = optionalScalar(row, 'instanceId');
+      const networkInterfaceId = optionalScalar(row, 'networkInterfaceId');
+      const privateIpAddress = optionalScalar(row, 'privateIpAddress');
+      return {
+        allocationId: parsedId,
+        publicIp: read(z.ipv4(), scalar(row, 'publicIp')),
+        ...(associationId ? { associationId } : {}),
+        ...(instanceId ? { instanceId: read(awsEc2InstanceIdSchema, instanceId) } : {}),
+        ...(networkInterfaceId
+          ? { networkInterfaceId: read(awsEc2NetworkInterfaceIdSchema, networkInterfaceId) }
+          : {}),
+        ...(privateIpAddress ? { privateIpAddress: read(z.ipv4(), privateIpAddress) } : {}),
+      };
+    },
+    /** The stack's static egress address, for display. */
+    async describeAddress(allocationId: string, signal?: AbortSignal): Promise<string | undefined> {
+      return (await this.describeAddressDetails(allocationId, signal))?.publicIp;
     },
   };
 }
 
 export type AwsEc2Client = ReturnType<typeof createAwsEc2Client>;
+
+export type AwsEc2Address = {
+  allocationId: string;
+  publicIp: string;
+  associationId?: string;
+  instanceId?: string;
+  networkInterfaceId?: string;
+  privateIpAddress?: string;
+};

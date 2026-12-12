@@ -1,5 +1,12 @@
 import type { WorkerDb } from '@kilocode/db/client';
 import { kilocode_users } from '@kilocode/db/schema';
+
+const mockAdmitsInteractiveOrganizationCredential = jest.fn();
+jest.mock('@kilocode/worker-utils/organization-sso', () => ({
+  admitsInteractiveOrganizationCredential: (...args: unknown[]) =>
+    mockAdmitsInteractiveOrganizationCredential(...args),
+}));
+
 import {
   findAttributionIdentityVerdict,
   type AttributionIdentityClaims,
@@ -50,12 +57,20 @@ const utsClaims: AttributionIdentityClaims = {
   credential: 'uts',
   kiloUserId: USER_ID,
   organizationId: ORGANIZATION_ID,
+  amr: undefined,
+  interactive: true,
+  tokenOrganizationId: undefined,
+  ssoOrganizationId: undefined,
 };
 
 const admitted = (organizationRole: string) => ({ admitted: true, organizationRole });
 const refused = (refusal: string) => ({ admitted: false, refusal });
 
 describe('findAttributionIdentityVerdict', () => {
+  beforeEach(() => {
+    mockAdmitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
+  });
+
   it('admits an active member of the claimed organization with its live role', async () => {
     const db = database({
       account: activeMember('pepper-current'),
@@ -195,5 +210,79 @@ describe('findAttributionIdentityVerdict', () => {
     await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(
       refused('membership_missing')
     );
+  });
+
+  it('refuses an interactive UTS token the live SSO policy does not admit', async () => {
+    mockAdmitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
+
+    await expect(findAttributionIdentityVerdict(db, utsClaims)).resolves.toEqual(
+      refused('sso_required')
+    );
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORGANIZATION_ID,
+      amr: undefined,
+    });
+  });
+
+  it('admits an interactive UTS token that signed in through SSO', async () => {
+    const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
+
+    await expect(
+      findAttributionIdentityVerdict(db, { ...utsClaims, amr: ['sso'] })
+    ).resolves.toEqual(admitted('member'));
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORGANIZATION_ID,
+      amr: ['sso'],
+    });
+  });
+
+  it('does not consult the policy for a workload token', async () => {
+    const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
+
+    await expect(
+      findAttributionIdentityVerdict(db, { ...utsClaims, interactive: false })
+    ).resolves.toEqual(admitted('member'));
+    expect(mockAdmitsInteractiveOrganizationCredential).not.toHaveBeenCalled();
+  });
+
+  it('binds sso_org: mismatched signer is sso_required, matching and legacy admitted', async () => {
+    const db = database({ account: activeMember(null), membership: [{ role: 'member' }] });
+    mockAdmitsInteractiveOrganizationCredential.mockImplementation(
+      async (_db: unknown, params: { ssoOrganizationId?: string }) =>
+        params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+    );
+
+    await expect(
+      findAttributionIdentityVerdict(db, {
+        ...utsClaims,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION_ID,
+        ssoOrganizationId: 'org_other',
+      })
+    ).resolves.toEqual(refused('sso_required'));
+    expect(mockAdmitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORGANIZATION_ID,
+      amr: ['sso'],
+      tokenOrganizationId: ORGANIZATION_ID,
+      ssoOrganizationId: 'org_other',
+    });
+
+    await expect(
+      findAttributionIdentityVerdict(db, {
+        ...utsClaims,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION_ID,
+        ssoOrganizationId: 'org_target',
+      })
+    ).resolves.toEqual(admitted('member'));
+
+    await expect(
+      findAttributionIdentityVerdict(db, {
+        ...utsClaims,
+        amr: ['sso'],
+        tokenOrganizationId: ORGANIZATION_ID,
+      })
+    ).resolves.toEqual(admitted('member'));
   });
 });

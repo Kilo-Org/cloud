@@ -257,6 +257,69 @@ describe('fetchNativeSnapshot', () => {
     ]);
   });
 
+  it('excludes content committed after a frozen publication revision', async () => {
+    const publishedMessage = entity(
+      'message',
+      'msg_published',
+      { seq: 0, message: native('msg_published', 'user', { text: 'published' }) },
+      4
+    );
+    const publishedPart = entity(
+      'message-part',
+      'msg_published/0',
+      {
+        messageID: 'msg_published',
+        ordinal: 0,
+        position: 1,
+        part: { type: 'text', text: 'published' },
+      },
+      4
+    );
+    // Committed after publication but with an earlier producer timestamp: the revision decides.
+    const lateMessage = entity(
+      'message',
+      'msg_late',
+      {
+        seq: 1,
+        message: native('msg_late', 'assistant', { text: 'late', time: { created: 1 } }),
+      },
+      6
+    );
+    const latePart = entity(
+      'message-part',
+      'msg_late/0',
+      { messageID: 'msg_late', ordinal: 0, position: 2, part: { type: 'text', text: 'late' } },
+      6
+    );
+    // A post-publication rename advances the single session entity, so the frozen read drops it.
+    const renamedSession = entity('session', sessionID, { ...nativeSession, title: 'renamed' }, 6);
+    const { request } = fakeFetch([
+      { path: sessionPath, body: state(6, 2) },
+      {
+        path: pagePath(6),
+        body: page(
+          [renamedSession, publishedMessage, publishedPart, lateMessage, latePart],
+          null,
+          6,
+          2
+        ),
+      },
+    ]);
+
+    const snapshot = await fetchNativeSnapshot(
+      request,
+      sessionID,
+      undefined,
+      undefined,
+      undefined,
+      { maxRevision: 4 }
+    );
+
+    expect(snapshot.messages.map(item => item.message.id)).toEqual(['msg_published']);
+    expect(snapshot.session).toBeUndefined();
+    expect(snapshot.entities.every(item => item.revision <= 4)).toBe(true);
+  });
+
   it('retains non-chat native messages and empty user text', async () => {
     const shell = native('msg_shell', 'shell', { command: 'pwd', status: 'completed' });
     const { request } = snapshotFetch([

@@ -8,6 +8,7 @@ import {
 } from '@kilocode/db/schema-types';
 
 export { isByokPrivateProviderId, type ByokPrivateProviderId };
+export { appendByokPrivateProviderApiPath } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/api-path';
 
 const PROVIDER_ID_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
 const PROVIDER_ID_SUFFIX_LENGTH = 10;
@@ -30,18 +31,6 @@ export function getByokPrivateProviderIdOfModel(modelId: string): ByokPrivatePro
 /** Whether a model id names a private provider, such as `private-a1b2c3d4e5/my-model`. */
 export function isByokPrivateModelId(modelId: string): boolean {
   return getByokPrivateProviderIdOfModel(modelId) !== null;
-}
-
-/**
- * `baseUrl` with the API path `path` (such as `/chat/completions` or `/models`) appended to its
- * path, before any query, such as Azure OpenAI's `?api-version=…`. Only the path changes, so the
- * URL keeps the base URL's origin.
- */
-export function appendByokPrivateProviderApiPath(baseUrl: string, path: string): string {
-  const query = baseUrl.indexOf('?');
-  return query === -1
-    ? `${baseUrl}${path}`
-    : `${baseUrl.slice(0, query)}${path}${baseUrl.slice(query)}`;
 }
 
 export function parseByokPrivateProviderCredentials(

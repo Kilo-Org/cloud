@@ -28,3 +28,8 @@ export function normalizeDeviceAuthUserCode(value: string): string {
 
   return `${cleaned.slice(0, 4)}-${cleaned.slice(4)}`;
 }
+
+/** Whether a normalized code has the stored `XXXX-XXXX` shape. */
+export function isSyntacticallyValidDeviceAuthUserCode(value: string): boolean {
+  return /^[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(normalizeDeviceAuthUserCode(value));
+}

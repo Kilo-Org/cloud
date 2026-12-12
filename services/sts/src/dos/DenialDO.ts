@@ -79,25 +79,15 @@ export class DenialDO extends DurableObject<Env> {
     for (const { denial, count, overflow, minute: claimed } of counts) {
       const minute = acceptedMinute(claimed, now);
       const key = denialKey(denial);
-      if (!overflow && this.#has(minute, key)) {
-        this.#increment(minute, key, count);
-      } else if (!overflow && this.#distinctIn(minute) < MAX_DISTINCT_PER_MINUTE) {
+      // One conditional write for a known denial; only a miss counts the minute's rows.
+      if (!overflow && this.#increment(minute, key, count)) continue;
+      if (!overflow && this.#distinctIn(minute) < MAX_DISTINCT_PER_MINUTE) {
         this.#db.insert(schema.denialWindow).values({ minute, key, count, denial }).run();
       } else {
         this.#addOverflow(minute, denial, count);
       }
     }
     await this.#scheduleAlarm(now, false);
-  }
-
-  #has(minute: string, key: string): boolean {
-    return (
-      this.#db
-        .select({ count: schema.denialWindow.count })
-        .from(schema.denialWindow)
-        .where(and(eq(schema.denialWindow.minute, minute), eq(schema.denialWindow.key, key)))
-        .get() !== undefined
-    );
   }
 
   #addOverflow(minute: string, denial: Denial, count: number): void {
@@ -181,12 +171,16 @@ export class DenialDO extends DurableObject<Env> {
     return flushed;
   }
 
-  #increment(minute: string, key: string, count: number): void {
-    this.#db
-      .update(schema.denialWindow)
-      .set({ count: sql`${schema.denialWindow.count} + ${count}` })
-      .where(and(eq(schema.denialWindow.minute, minute), eq(schema.denialWindow.key, key)))
-      .run();
+  /** Adds `count` to the minute's row for `key`; false when the minute holds no such row. */
+  #increment(minute: string, key: string, count: number): boolean {
+    return (
+      this.#db
+        .update(schema.denialWindow)
+        .set({ count: sql`${schema.denialWindow.count} + ${count}` })
+        .where(and(eq(schema.denialWindow.minute, minute), eq(schema.denialWindow.key, key)))
+        .returning({ key: schema.denialWindow.key })
+        .get() !== undefined
+    );
   }
 
   #distinctIn(minute: string): number {

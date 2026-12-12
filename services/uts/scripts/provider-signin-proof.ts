@@ -16,7 +16,7 @@
  * and statuses, never a state, challenge, nonce or cookie value, and exits with status 1 on any
  * failure. A failure the issuer may not repeat (a network error, 429 or 5xx) is marked retryable.
  *
- *   UTS_PROOF_ISSUER     https://uts-staging.kiloapps.io or https://uts.kiloapps.io
+ *   UTS_PROOF_ISSUER     https://uts.kiloapps.io
  *   UTS_PROOF_PROVIDERS  <provider>=<client id>,... : every provider the issuer must offer
  */
 import { UTS_OAUTH_PROVIDERS, utsProviderStartPath } from '@kilocode/uts-contracts';

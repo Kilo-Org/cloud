@@ -160,6 +160,40 @@ describe('sanitizeSentryRequestData', () => {
     expect(result.request?.url).toBe(`${path}#done`);
   });
 
+  test('never leaks a fragment confirm_code from absolute or relative request URLs', () => {
+    const absolute: Event = {
+      request: {
+        url: 'https://app.kilo.ai/admin/secrets#confirm_code=secret123&request_id=req_1',
+        method: 'GET',
+      },
+    };
+    const absoluteResult = sanitizeSentryRequestData(absolute);
+    expect(absoluteResult.request?.url).toBe('https://app.kilo.ai/admin/secrets#request_id=req_1');
+    expect(absoluteResult.request?.url).not.toContain('secret123');
+
+    const relative: Event = {
+      request: {
+        url: '/admin/secrets#confirm_code=secret123&request_id=req_1',
+        method: 'GET',
+        headers: {
+          referer: 'https://app.kilo.ai/admin/secrets#confirm_code=secret123&request_id=req_1',
+        },
+      },
+      contexts: {
+        nextjs: {
+          request_path: '/admin/secrets#confirm_code=secret123&request_id=req_1',
+        },
+      },
+    };
+    const relativeResult = sanitizeSentryRequestData(relative);
+    expect(relativeResult.request?.url).toBe('/admin/secrets#request_id=req_1');
+    expect(relativeResult.request?.headers?.referer).toBe(
+      'https://app.kilo.ai/admin/secrets#request_id=req_1'
+    );
+    expect(relativeResult.contexts?.nextjs?.request_path).toBe('/admin/secrets#request_id=req_1');
+    expect(JSON.stringify(relativeResult)).not.toContain('secret123');
+  });
+
   test('keeps unrelated parameters', () => {
     const event: Event = {
       request: {

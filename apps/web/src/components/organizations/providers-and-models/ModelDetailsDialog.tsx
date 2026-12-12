@@ -19,6 +19,7 @@ import {
   ByokOnlyPriceCell,
   ByokOnlyTag,
   PolicyPill,
+  RETAINS_PROMPTS_DESCRIPTION,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import { GatewayAvailabilityList } from '@/components/organizations/providers-and-models/GatewayAvailabilityList';
 import { InferenceRegionFlags } from '@/components/organizations/providers-and-models/InferenceRegionFlags';
@@ -127,7 +128,7 @@ export function ModelDetailsDialog({
                 <TableHead>In</TableHead>
                 <TableHead>Out</TableHead>
                 <TableHead>Trains</TableHead>
-                <TableHead>Retains</TableHead>
+                <TableHead title={RETAINS_PROMPTS_DESCRIPTION}>Retains</TableHead>
                 {showGatewayAvailability ? <TableHead>Regions</TableHead> : null}
               </TableRow>
             </TableHeader>

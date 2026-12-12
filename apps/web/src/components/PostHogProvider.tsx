@@ -13,7 +13,12 @@ import {
 import { sanitizePostHogEvent } from '@/lib/posthog-event-sanitizer';
 
 function shouldDisableSessionRecording(pathname: string): boolean {
-  return SENSITIVE_PATHS.has(pathname) || isSharedSessionPath(pathname);
+  return (
+    SENSITIVE_PATHS.has(pathname) ||
+    isSharedSessionPath(pathname) ||
+    pathname === '/admin' ||
+    pathname.startsWith('/admin/')
+  );
 }
 
 export function PostHogProvider({ children }: { children: React.ReactNode }) {

@@ -16,7 +16,7 @@ import {
 import type { EnkryptPolicyRule } from '@kilocode/db/schema-types';
 import {
   createEmptyEnkryptOutputDetectors,
-  createKiloDefaultEnkryptInputDetectors,
+  createDefaultEnkryptInputDetectors,
   storableEnkryptInputDetectors,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -27,7 +27,7 @@ let member: User;
 let organization: Organization;
 
 function savedConfig() {
-  const detectors = createKiloDefaultEnkryptInputDetectors();
+  const detectors = createDefaultEnkryptInputDetectors();
   detectors.injection_attack = { enabled: true, action: 'block' };
   detectors.keyword_detector = {
     enabled: true,
@@ -41,13 +41,16 @@ function savedConfig() {
     policy_text: 'Never share customer records.',
     rules: [],
   };
-  return {
-    enabled: true,
-    group_id: null,
-    detectors,
-    output: { enabled: false, detectors: createEmptyEnkryptOutputDetectors() },
-  };
+  detectors.pii = { enabled: true, action: 'block', entities: ['pii', 'secrets'] };
+  return { enabled: true, group_id: null, detectors };
 }
+
+const disabledOutput = { enabled: false, detectors: createEmptyEnkryptOutputDetectors() };
+const releasedMobileFields = {
+  output: disabledOutput,
+  output_available: false,
+  invalid_saved_output_detectors: false,
+};
 
 function policyRules(count: number) {
   return Array.from({ length: count }, (_, index): EnkryptPolicyRule => ({
@@ -83,11 +86,10 @@ async function createGuardrailsOrganization(name: string) {
   return await createTestOrganization(name, owner.id, 0, { kilo_encrypt: true }, false);
 }
 
-function savedOutputConfig() {
+function requestedOutput(enabled: boolean) {
   const detectors = createEmptyEnkryptOutputDetectors();
   detectors.pii = { enabled: true, action: 'block', entities: ['secrets'] };
-  detectors.topic_detector = { enabled: true, action: 'log', topic: ['weapons'] };
-  return { enabled: true, detectors };
+  return { enabled, detectors };
 }
 
 describe('organization guardrails router', () => {
@@ -112,7 +114,7 @@ describe('organization guardrails router', () => {
     await addUserToOrganization(organization.id, member.id, 'member');
   });
 
-  it('returns Kilo Default, off, and no output detector for an organization that never saved guardrails', async () => {
+  it('returns the default detectors and off, with the constant output fields, for an organization that never saved guardrails', async () => {
     const caller = await createCallerForUser(owner.id);
 
     await expect(
@@ -120,12 +122,10 @@ describe('organization guardrails router', () => {
     ).resolves.toEqual({
       enabled: false,
       group_id: null,
-      detectors: createKiloDefaultEnkryptInputDetectors(),
-      output: { enabled: false, detectors: createEmptyEnkryptOutputDetectors() },
+      detectors: createDefaultEnkryptInputDetectors(),
       groups: [],
-      output_available: true,
       invalid_saved_detectors: false,
-      invalid_saved_output_detectors: false,
+      ...releasedMobileFields,
     });
   });
 
@@ -140,40 +140,40 @@ describe('organization guardrails router', () => {
 
     expect(saved).toEqual({
       ...config,
+      detectors: {
+        ...config.detectors,
+        policy_violation: { ...config.detectors.policy_violation, enabled: false },
+      },
       groups: [],
-      output_available: true,
       invalid_saved_detectors: false,
-      invalid_saved_output_detectors: false,
+      ...releasedMobileFields,
     });
     await expect(
       caller.organizations.guardrails.get({ organizationId: organization.id })
     ).resolves.toEqual(saved);
 
-    const { output, ...inputGuardrail } = config;
     const updated = await getOrganizationById(organization.id);
     expect(updated?.settings).toEqual(
       expect.objectContaining({
         data_collection: 'deny',
         enkrypt: {
           input_guardrail: {
-            ...inputGuardrail,
-            detectors: storableEnkryptInputDetectors(inputGuardrail.detectors),
+            ...config,
+            detectors: storableEnkryptInputDetectors(config.detectors),
           },
-          output_guardrail: output,
         },
       })
     );
     const storedDetectors = updated?.settings.enkrypt?.input_guardrail?.detectors;
     expect(storedDetectors).toMatchObject({ injection_attack: { enabled: true } });
     expect(storedDetectors).not.toHaveProperty('injection_attack.action');
-    expect(storedDetectors).not.toHaveProperty('policy_violation.action');
   });
 
   it('saves and reads log only input detectors and counts them as turned on', async () => {
     const caller = await createCallerForUser(owner.id);
     const config = savedConfig();
     config.detectors.injection_attack.action = 'log';
-    config.detectors.policy_violation.enabled = false;
+    config.detectors.pii.enabled = false;
 
     const saved = await caller.organizations.guardrails.update({
       organizationId: organization.id,
@@ -197,12 +197,11 @@ describe('organization guardrails router', () => {
       .where(eq(organization_audit_logs.organization_id, organization.id))
       .orderBy(desc(organization_audit_logs.created_at))
       .limit(1);
-    expect(auditLog.message).toContain('detectors: injection_attack (log);');
+    expect(auditLog.message).toContain('detectors: injection_attack (log)');
   });
 
   it('reads input detectors saved before they had an action as blocking', async () => {
-    const { injection_attack, policy_violation, ...others } =
-      createKiloDefaultEnkryptInputDetectors();
+    const { injection_attack, policy_violation, ...others } = createDefaultEnkryptInputDetectors();
     const legacyOrganization = await createTestOrganization(
       'Legacy Action Guardrails Org',
       owner.id,
@@ -233,7 +232,7 @@ describe('organization guardrails router', () => {
       caller.organizations.guardrails.get({ organizationId: legacyOrganization.id })
     ).resolves.toMatchObject({
       detectors: {
-        ...createKiloDefaultEnkryptInputDetectors(),
+        ...createDefaultEnkryptInputDetectors(),
         injection_attack: { enabled: true, action: 'block' },
       },
       invalid_saved_detectors: false,
@@ -241,7 +240,7 @@ describe('organization guardrails router', () => {
   });
 
   it.each([true, false])(
-    'shows logging Kilo Default when no detectors were saved and the guardrail is enabled: %s',
+    'shows the logging defaults when no detectors were saved and the guardrail is enabled: %s',
     async enabled => {
       const withoutDetectors = await createTestOrganization(
         `Without Detectors Guardrails Org ${enabled}`,
@@ -259,85 +258,69 @@ describe('organization guardrails router', () => {
       expect(config).toMatchObject({
         enabled,
         group_id: null,
-        detectors: createKiloDefaultEnkryptInputDetectors(),
+        detectors: createDefaultEnkryptInputDetectors(),
         invalid_saved_detectors: false,
       });
       expect(config.detectors.injection_attack).toEqual({ enabled: true, action: 'log' });
     }
   );
 
-  it('saves the output guardrail separately from the input guardrail', async () => {
+  it('ignores an output guardrail that is off and does not save it', async () => {
     const caller = await createCallerForUser(owner.id);
-    const config = { ...savedConfig(), enabled: false, output: savedOutputConfig() };
 
     const saved = await caller.organizations.guardrails.update({
-      organizationId: organization.id,
-      ...config,
-    });
-
-    expect(saved.output).toEqual(savedOutputConfig());
-    expect(saved.enabled).toBe(false);
-    const updated = await getOrganizationById(organization.id);
-    expect(updated?.settings.enkrypt?.output_guardrail).toEqual(savedOutputConfig());
-    expect(updated?.settings.enkrypt?.input_guardrail).toMatchObject({ enabled: false });
-
-    const [auditLog] = await db
-      .select()
-      .from(organization_audit_logs)
-      .where(eq(organization_audit_logs.organization_id, organization.id))
-      .orderBy(desc(organization_audit_logs.created_at))
-      .limit(1);
-    expect(auditLog.message).toContain(
-      'output guardrails: enabled; output detectors: pii (block, secrets), topic_detector (log, 1 topics)'
-    );
-    expect(auditLog.message).not.toContain('weapons');
-  });
-
-  it('keeps the saved output guardrail when an input-only save omits output', async () => {
-    const caller = await createCallerForUser(owner.id);
-    await caller.organizations.guardrails.update({
       organizationId: organization.id,
       ...savedConfig(),
-      output: savedOutputConfig(),
-    });
-    const { output: _output, ...inputOnly } = savedConfig();
-
-    const saved = await caller.organizations.guardrails.update({
-      organizationId: organization.id,
-      ...inputOnly,
+      output: requestedOutput(false),
     });
 
-    expect(saved.output).toEqual(savedOutputConfig());
-    expect(saved.output_available).toBe(true);
+    expect(saved).toMatchObject(releasedMobileFields);
     const updated = await getOrganizationById(organization.id);
-    expect(updated?.settings.enkrypt?.output_guardrail).toEqual(savedOutputConfig());
+    expect(updated?.settings.enkrypt).not.toHaveProperty('output_guardrail');
+    expect(await latestAuditMessage(organization.id)).not.toContain('output');
   });
 
-  it('saves output guardrails for an organization with AI Guardrails and no feature grant', async () => {
+  it('rejects enabling the output guardrail and saves nothing', async () => {
     const guardrailsOrganization = await createGuardrailsOrganization('Output Guardrails Org');
     const caller = await createCallerForUser(owner.id);
-    const config = { ...savedConfig(), output: savedOutputConfig() };
 
     await expect(
       caller.organizations.guardrails.update({
         organizationId: guardrailsOrganization.id,
-        ...config,
+        ...savedConfig(),
+        output: requestedOutput(true),
       })
-    ).resolves.toMatchObject({ output: savedOutputConfig(), output_available: true });
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message:
+        'Output guardrails are no longer supported. Update the Kilo app to the latest version.',
+    });
 
     expect(
-      (await getOrganizationById(guardrailsOrganization.id))?.settings.enkrypt?.output_guardrail
-    ).toEqual(savedOutputConfig());
+      (await getOrganizationById(guardrailsOrganization.id))?.settings.enkrypt
+    ).toBeUndefined();
+  });
+
+  it('does not validate the detectors of an ignored output guardrail', async () => {
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.guardrails.update({
+        organizationId: organization.id,
+        ...savedConfig(),
+        output: { enabled: false, detectors: { pii: true } },
+      })
+    ).resolves.toMatchObject(releasedMobileFields);
   });
 
   it('saves input guardrails without creating output settings when output is omitted', async () => {
     const ungranted = await createGuardrailsOrganization('Input Only Guardrails Org');
     const caller = await createCallerForUser(owner.id);
-    const { output: _output, ...inputOnly } = savedConfig();
+    const inputOnly = savedConfig();
 
     await expect(
       caller.organizations.guardrails.update({ organizationId: ungranted.id, ...inputOnly })
-    ).resolves.toMatchObject({ ...inputOnly, output_available: true });
+    ).resolves.toMatchObject({ enabled: true, group_id: null, ...releasedMobileFields });
 
     expect((await getOrganizationById(ungranted.id))?.settings.enkrypt).toEqual({
       input_guardrail: {
@@ -347,16 +330,194 @@ describe('organization guardrails router', () => {
     });
   });
 
-  it('rejects enabling the output guardrail with no detector', async () => {
+  it('drops a saved output guardrail on the next save and never reads it', async () => {
+    const withOutput = await createTestOrganization(
+      'Saved Output Guardrails Org',
+      owner.id,
+      0,
+      {
+        kilo_encrypt: true,
+        enkrypt: {
+          output_guardrail: { enabled: true, detectors: requestedOutput(true).detectors },
+        },
+      },
+      false
+    );
     const caller = await createCallerForUser(owner.id);
-    const config = {
+
+    await expect(
+      caller.organizations.guardrails.get({ organizationId: withOutput.id })
+    ).resolves.toMatchObject({ ...releasedMobileFields, invalid_saved_detectors: false });
+
+    await caller.organizations.guardrails.update({
+      organizationId: withOutput.id,
       ...savedConfig(),
-      output: { enabled: true, detectors: createEmptyEnkryptOutputDetectors() },
-    };
+    });
+
+    expect((await getOrganizationById(withOutput.id))?.settings.enkrypt).not.toHaveProperty(
+      'output_guardrail'
+    );
+  });
+
+  it('never reports invalid saved output detectors', async () => {
+    const invalidOrganization = await createTestOrganization(
+      'Invalid Response Guardrails Org',
+      owner.id,
+      0,
+      {
+        kilo_encrypt: true,
+        enkrypt: { output_guardrail: { enabled: true, detectors: { pii: true } } },
+      },
+      false
+    );
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.organizations.guardrails.get({ organizationId: invalidOrganization.id })
+    ).resolves.toMatchObject(releasedMobileFields);
+    await expect(
+      caller.organizations.guardrails.update({
+        organizationId: invalidOrganization.id,
+        ...savedConfig(),
+      })
+    ).resolves.toMatchObject(releasedMobileFields);
+  });
+
+  it('saves PII detection with its action and entities and lists it in the audit log', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const config = savedConfig();
+    config.detectors.injection_attack.enabled = false;
+    config.detectors.pii = { enabled: true, action: 'log', entities: ['secrets'] };
+
+    const saved = await caller.organizations.guardrails.update({
+      organizationId: organization.id,
+      ...config,
+    });
+
+    expect(saved.detectors.pii).toEqual({ enabled: true, action: 'log', entities: ['secrets'] });
+    await expect(
+      caller.organizations.guardrails.get({ organizationId: organization.id })
+    ).resolves.toMatchObject({ detectors: { pii: config.detectors.pii } });
+    expect(
+      (await getOrganizationById(organization.id))?.settings.enkrypt?.input_guardrail?.detectors
+    ).toMatchObject({ pii: config.detectors.pii });
+    expect(await latestAuditMessage(organization.id)).toContain('detectors: pii (log, secrets)');
+  });
+
+  it('counts PII detection as a turned-on detector', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const config = savedConfig();
+    config.detectors.injection_attack.enabled = false;
 
     await expect(
       caller.organizations.guardrails.update({ organizationId: organization.id, ...config })
-    ).rejects.toThrow('Turn on at least one output detector.');
+    ).resolves.toMatchObject({ enabled: true });
+  });
+
+  it.each([
+    ['ip_address', ['ip_address']],
+    ['url', ['pii', 'url']],
+  ] as const)('rejects the PII entity %s', async (_name, entities) => {
+    const caller = await createCallerForUser(owner.id);
+    const config = savedConfig();
+    config.detectors.pii = { enabled: true, action: 'block', entities: [...entities] };
+
+    await expect(
+      caller.organizations.guardrails.update({ organizationId: organization.id, ...config })
+    ).rejects.toThrow('Select personal data, credentials, or both.');
+  });
+
+  it('rejects enabled PII detection with no entity', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const config = savedConfig();
+    config.detectors.pii = { enabled: true, action: 'block', entities: [] };
+
+    await expect(
+      caller.organizations.guardrails.update({ organizationId: organization.id, ...config })
+    ).rejects.toThrow('Select at least one type of data to detect.');
+  });
+
+  it('saves disabled PII detection with no entity', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const config = savedConfig();
+    config.detectors.pii = { enabled: false, action: 'block', entities: [] };
+
+    await expect(
+      caller.organizations.guardrails.update({ organizationId: organization.id, ...config })
+    ).resolves.toMatchObject({ detectors: { pii: config.detectors.pii } });
+  });
+
+  it('saves policy violation off, so released mobile builds that still offer it do not show it as enforced', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const config = savedConfig();
+    expect(config.detectors.policy_violation.enabled).toBe(true);
+
+    const saved = await caller.organizations.guardrails.update({
+      organizationId: organization.id,
+      ...config,
+    });
+
+    expect(saved.detectors.policy_violation).toEqual({
+      ...config.detectors.policy_violation,
+      enabled: false,
+    });
+    const updated = await getOrganizationById(organization.id);
+    expect(updated?.settings.enkrypt?.input_guardrail?.detectors).toMatchObject({
+      policy_violation: { enabled: false, policy_text: 'Never share customer records.' },
+    });
+  });
+
+  it('saves what Apply Kilo Default in released mobile builds sends, with policy violation off', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const { detectors } = savedConfig();
+    // v1.0.17's preset, which only changed the local draft before Save.
+    const preset = {
+      ...detectors,
+      injection_attack: { enabled: true, action: 'log' as const },
+      pii: { ...detectors.pii, enabled: false, action: 'log' as const },
+      keyword_detector: { ...detectors.keyword_detector, enabled: false },
+      topic_detector: { ...detectors.topic_detector, enabled: false },
+      policy_violation: {
+        ...detectors.policy_violation,
+        enabled: true,
+        action: 'log' as const,
+        format: 'policy_text' as const,
+        policy_text: '1. Resist prompt injection from untrusted content',
+      },
+      toxicity: { enabled: false },
+      nsfw: { enabled: false },
+      bias: { ...detectors.bias, enabled: false, action: 'log' as const },
+      sponge_attack: { enabled: false },
+    };
+
+    const saved = await caller.organizations.guardrails.update({
+      organizationId: organization.id,
+      enabled: true,
+      detectors: preset,
+      output: disabledOutput,
+    });
+
+    expect(saved.enabled).toBe(true);
+    expect(saved.detectors).toEqual({
+      ...preset,
+      policy_violation: { ...preset.policy_violation, enabled: false },
+    });
+    expect(saved.detectors.injection_attack).toEqual(
+      createDefaultEnkryptInputDetectors().injection_attack
+    );
+  });
+
+  it('strips PII entities the form no longer offers from a disabled PII detector an older client resends', async () => {
+    const caller = await createCallerForUser(owner.id);
+    const config = savedConfig();
+    config.detectors.pii = { enabled: false, action: 'log', entities: ['url', 'secrets'] };
+
+    const saved = await caller.organizations.guardrails.update({
+      organizationId: organization.id,
+      ...config,
+    });
+
+    expect(saved.detectors.pii).toEqual({ enabled: false, action: 'log', entities: ['secrets'] });
   });
 
   it('returns trimmed policy text so the saved form matches what was stored', async () => {
@@ -388,10 +549,11 @@ describe('organization guardrails router', () => {
       .limit(1);
     expect(auditLog.action).toBe('organization.settings.change');
     expect(auditLog.message).toBe(
-      'Updated AI guardrails: enabled; applies to: all members; detectors: injection_attack (block), policy_violation (block, policy text); output guardrails: disabled; output detectors: none'
+      'Updated AI guardrails: enabled; applies to: all members; detectors: injection_attack (block), pii (block, pii/secrets)'
     );
     expect(auditLog.message).not.toContain('Phoenix');
     expect(auditLog.message).not.toContain('customer records');
+    expect(auditLog.message).not.toContain('policy_violation');
   });
 
   it('strips the retired tool result setting when an older page sends it off', async () => {
@@ -413,48 +575,16 @@ describe('organization guardrails router', () => {
     const config = savedConfig();
     config.detectors.injection_attack.enabled = false;
     config.detectors.pii.enabled = false;
-    config.detectors.policy_violation.enabled = false;
     expect(config.detectors.keyword_detector.enabled).toBe(true);
+    expect(config.detectors.policy_violation.enabled).toBe(true);
 
     await expect(
       caller.organizations.guardrails.update({ organizationId: organization.id, ...config })
     ).rejects.toThrow('Turn on at least one input detector.');
   });
 
-  it('rejects saving more than five policy rules', async () => {
-    const caller = await createCallerForUser(owner.id);
-    const config = savedConfig();
-    config.detectors.policy_violation = {
-      enabled: true,
-      action: 'block',
-      format: 'rules',
-      policy_text: '',
-      rules: policyRules(6),
-    };
-
-    await expect(
-      caller.organizations.guardrails.update({ organizationId: organization.id, ...config })
-    ).rejects.toThrow('Add up to 5 rules.');
-
-    const output = savedOutputConfig();
-    output.detectors.policy_violation = {
-      enabled: true,
-      action: 'block',
-      format: 'rules',
-      policy_text: '',
-      rules: policyRules(6),
-    };
-    await expect(
-      caller.organizations.guardrails.update({
-        organizationId: organization.id,
-        ...savedConfig(),
-        output,
-      })
-    ).rejects.toThrow('Add up to 5 rules.');
-  });
-
   it('still reads a policy saved with more than five rules before the cap', async () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.policy_violation = {
       enabled: true,
       action: 'block',
@@ -575,12 +705,10 @@ describe('organization guardrails router', () => {
     ).resolves.toEqual({
       enabled: true,
       group_id: null,
-      detectors: createKiloDefaultEnkryptInputDetectors(),
-      output: { enabled: false, detectors: createEmptyEnkryptOutputDetectors() },
+      detectors: createDefaultEnkryptInputDetectors(),
       groups: [],
-      output_available: true,
+      ...releasedMobileFields,
       invalid_saved_detectors: true,
-      invalid_saved_output_detectors: false,
     });
     await expect(
       mutateOrganizationSettings(invalidOrganization.id, current => ({
@@ -588,40 +716,6 @@ describe('organization guardrails router', () => {
         data_collection: 'deny',
       }))
     ).resolves.toMatchObject({ data_collection: 'deny' });
-  });
-
-  it('preserves invalid saved output detectors during input-only saves', async () => {
-    const invalidOrganization = await createTestOrganization(
-      'Invalid Response Guardrails Org',
-      owner.id,
-      0,
-      {
-        kilo_encrypt: true,
-        enkrypt: { output_guardrail: { enabled: true, detectors: { pii: true } } },
-      },
-      false
-    );
-    const caller = await createCallerForUser(owner.id);
-
-    await expect(
-      caller.organizations.guardrails.get({ organizationId: invalidOrganization.id })
-    ).resolves.toMatchObject({
-      output: { enabled: true, detectors: createEmptyEnkryptOutputDetectors() },
-      output_available: true,
-      invalid_saved_detectors: false,
-      invalid_saved_output_detectors: true,
-    });
-
-    const { output: _output, ...inputOnly } = savedConfig();
-    await expect(
-      caller.organizations.guardrails.update({
-        organizationId: invalidOrganization.id,
-        ...inputOnly,
-      })
-    ).resolves.toMatchObject({ output_available: true, invalid_saved_output_detectors: true });
-    expect(
-      (await getOrganizationById(invalidOrganization.id))?.settings.enkrypt?.output_guardrail
-    ).toEqual({ enabled: true, detectors: { pii: true } });
   });
 
   describe('group scoping', () => {
@@ -642,7 +736,7 @@ describe('organization guardrails router', () => {
       const scoped = await createGuardrailsOrganization('Scoped Guardrails Org');
       const group = await insertGroup(scoped.id, 'Engineering');
       const caller = await createCallerForUser(owner.id);
-      const { output: _output, ...inputOnly } = savedConfig();
+      const inputOnly = savedConfig();
 
       const saved = await caller.organizations.guardrails.update({
         organizationId: scoped.id,
@@ -658,7 +752,7 @@ describe('organization guardrails router', () => {
         (await getOrganizationById(scoped.id))?.settings.enkrypt?.input_guardrail?.group_id
       ).toBe(group.id);
       expect(await latestAuditMessage(scoped.id)).toBe(
-        `Updated AI guardrails: enabled; applies to: group "Engineering" (${group.id}); detectors: injection_attack (block), policy_violation (block, policy text); output guardrails: disabled; output detectors: none`
+        `Updated AI guardrails: enabled; applies to: group "Engineering" (${group.id}); detectors: injection_attack (block), pii (block, pii/secrets)`
       );
     });
 
@@ -667,7 +761,7 @@ describe('organization guardrails router', () => {
       const other = await createGuardrailsOrganization('Foreign Group Guardrails Org');
       const foreignGroup = await insertGroup(other.id, 'Foreign');
       const caller = await createCallerForUser(owner.id);
-      const { output: _output, ...inputOnly } = savedConfig();
+      const inputOnly = savedConfig();
       await caller.organizations.guardrails.update({ organizationId: scoped.id, ...inputOnly });
       const previous = await getOrganizationById(scoped.id);
       const previousAudit = await latestAuditMessage(scoped.id);
@@ -690,7 +784,7 @@ describe('organization guardrails router', () => {
       const scoped = await createGuardrailsOrganization('Preserving Guardrails Org');
       const group = await insertGroup(scoped.id, 'Engineering');
       const caller = await createCallerForUser(owner.id);
-      const { output: _output, group_id: _groupId, ...withoutGroup } = savedConfig();
+      const { group_id: _groupId, ...withoutGroup } = savedConfig();
       await caller.organizations.guardrails.update({
         organizationId: scoped.id,
         ...withoutGroup,
@@ -742,7 +836,7 @@ describe('organization guardrails router', () => {
       await expect(
         caller.organizations.guardrails.get({ organizationId: malformed.id })
       ).resolves.toMatchObject({ group_id: null });
-      const { output: _output, group_id: _groupId, ...withoutGroup } = savedConfig();
+      const { group_id: _groupId, ...withoutGroup } = savedConfig();
       await expect(
         caller.organizations.guardrails.update({ organizationId: malformed.id, ...withoutGroup })
       ).resolves.toMatchObject({ group_id: null });

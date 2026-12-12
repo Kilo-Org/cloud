@@ -1,4 +1,4 @@
-import { GIT_CREDENTIAL_HELPER } from './runtime-distribution';
+import { GIT_CREDENTIAL_HELPER, GIT_SIGNING_HELPER } from './runtime-distribution';
 import { BITBUCKET_REVIEW_TARGET_ENV } from './bitbucket-review-target';
 
 export const PNPM_STORE_DIR = '/var/cache/kilo/pnpm-store';
@@ -38,6 +38,52 @@ export const SYSTEM_GIT_CONFIG_ENV = {
   GIT_CONFIG_KEY_1: 'credential.useHttpPath',
   GIT_CONFIG_VALUE_1: 'false',
 } as const;
+
+/**
+ * Personal commit signing as the wrapper receives it: the verified public key of
+ * the signing identity, the noreply committer address GitHub verifies, and the
+ * facade endpoint the shim calls. All three are non-secret.
+ */
+export type GitSigningEnvironment = {
+  publicKey: string;
+  email: string;
+  signUrl: string;
+};
+
+export const GIT_COMMITTER_EMAIL_ENV = 'GIT_COMMITTER_EMAIL';
+export const KILO_GIT_SIGN_URL_ENV = 'KILO_GIT_SIGN_URL';
+
+/**
+ * The pinned Git configuration of one runtime. Without personal signing it is
+ * the platform credential helper alone. With it, Git signs every commit through
+ * `GIT_SIGNING_HELPER`, using the identity the Worker authorized for this
+ * workspace. Spread last so caller-supplied values cannot displace it.
+ */
+export function buildSystemGitConfigEnv(
+  signing: GitSigningEnvironment | undefined
+): Record<string, string> {
+  if (signing === undefined) return { ...SYSTEM_GIT_CONFIG_ENV };
+  return {
+    ...SYSTEM_GIT_CONFIG_ENV,
+    GIT_CONFIG_COUNT: '6',
+    GIT_CONFIG_KEY_2: 'gpg.format',
+    GIT_CONFIG_VALUE_2: 'ssh',
+    GIT_CONFIG_KEY_3: 'user.signingkey',
+    GIT_CONFIG_VALUE_3: `key::${signing.publicKey}`,
+    GIT_CONFIG_KEY_4: 'commit.gpgsign',
+    GIT_CONFIG_VALUE_4: 'true',
+    GIT_CONFIG_KEY_5: 'gpg.ssh.program',
+    GIT_CONFIG_VALUE_5: GIT_SIGNING_HELPER.realPath,
+    [GIT_COMMITTER_EMAIL_ENV]: signing.email,
+    [KILO_GIT_SIGN_URL_ENV]: signing.signUrl,
+  };
+}
+
+/** True when the runtime environment names a personal signing endpoint. */
+export function gitSigningEnvironmentActive(env: Record<string, string | undefined>): boolean {
+  const url = env[KILO_GIT_SIGN_URL_ENV];
+  return typeof url === 'string' && url.length > 0;
+}
 
 /**
  * The override of the pinned Git configuration above for the environment

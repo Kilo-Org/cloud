@@ -1,6 +1,8 @@
 import {
   ClassifierOutputSchema,
   AutoRoutingPreviewRequestSchema,
+  benchmarkPairKey,
+  isVirtualAutoModelId,
   MirrorPayloadSchema,
   DEFAULT_AUTO_ROUTER,
   poolAliasTargets,
@@ -9,6 +11,7 @@ import {
   type AutoRoutingDecisionResponse,
   type AutoRoutingLabelSource,
   type AutoRoutingMode,
+  type AutoRoutingPreviewComparisonContext,
   type AutoRoutingPreviewRequest,
   type BenchmarkPair,
   type CustomRouterDefinition,
@@ -28,7 +31,7 @@ import {
   customRouting,
 } from './custom-router-decision';
 import { findCustomRouter, type CustomRouterOwner } from './custom-router-store';
-import { writeClassifierMetricsDataPoint } from './classifier-analytics';
+import { classifierErrorStatus, writeClassifierMetricsDataPoint } from './classifier-analytics';
 import type { ClassifierAnalyticsStatus } from './classifier-analytics';
 import {
   getClassifierModel,
@@ -48,11 +51,12 @@ import {
   putCachedClassification,
   putStickyDecision,
 } from './decision-cache';
-import type { DecisionScope, StickyDecision } from './decision-cache';
+import type { ConversationState, DecisionScope, StickyDecision } from './decision-cache';
 import {
   computeDecision,
   computeShadowDecision,
   isLowConfidence,
+  pairOf,
   type DecisionIncumbent,
   type DecisionSelection,
   type ShadowDecision,
@@ -147,23 +151,13 @@ function getClassifierFailureReason(error: unknown): string {
   return 'unexpected_error';
 }
 
-function classifierErrorStatus(error: unknown): `classifier_error:${string}` {
-  if (error instanceof ClassifierRunError) {
-    return `classifier_error:${error.failureStage}`;
-  }
-  if (error instanceof Error && error.message.startsWith('Secrets Worker:')) {
-    return 'classifier_error:secret_error';
-  }
-  return 'classifier_error:unexpected_error';
-}
-
 // Per-request fields shared by every metrics write and log line for the
 // decision: the validated payload plus everything derived from it once.
 export type DecisionTimings = {
   capabilitiesMs: number | null;
   tableMs: number | null;
   prepMs: number;
-  cacheReadMs: number;
+  cacheReadMs: number | null;
   classifierMs: number | null;
   totalMs: number;
 };
@@ -273,6 +267,7 @@ function recordDecision(
   summary.details.timings = { ...ctx.timings, totalMs: durationMs };
 
   writeClassifierMetricsDataPoint(env, {
+    source: 'decision',
     status: summary.status,
     classifierModel: summary.classifierModel,
     requestedModel: ctx.payload.input.requestedModel,
@@ -479,7 +474,7 @@ export async function runDecision(
     capabilitiesMs: null,
     tableMs: null,
     prepMs: 0,
-    cacheReadMs: 0,
+    cacheReadMs: null,
     classifierMs: null,
     totalMs: 0,
   };
@@ -508,6 +503,7 @@ export async function runDecision(
     ctx: DecisionContext;
     sticky: StickyDecision | null;
     speculative: ClassificationRun | null;
+    pendingCacheRead: Promise<ConversationState | undefined> | null;
     outcome:
       | DecisionOutcome
       | {
@@ -560,19 +556,62 @@ export async function runDecision(
       c.executionCtx.waitUntil(speculative.promise);
     }
     const cacheReadStartedAt = performance.now();
-    const { classification: cached, sticky } = await readConversationState(
+    const cacheReadPromise = readConversationState(
       c.env,
       ctx.conversationKey,
       hashes.exact,
       classifierModel,
       scope
     );
-    timings.cacheReadMs = performance.now() - cacheReadStartedAt;
+    const cacheReadSettled = cacheReadPromise.then(
+      state => {
+        timings.cacheReadMs = performance.now() - cacheReadStartedAt;
+        return state;
+      },
+      () => undefined
+    );
+    const canRaceColdCacheRead =
+      payload.sessionId == null &&
+      payload.machineId == null &&
+      payload.input.apiKind !== 'responses' &&
+      payload.input.latestUserPromptPrefix === null &&
+      (payload.input.messageCount === 1 ||
+        (payload.input.messageCount === 2 &&
+          payload.input.apiKind === 'chat_completions' &&
+          payload.input.systemPromptPrefix !== null));
+    if (speculative && canRaceColdCacheRead) {
+      // A cold DO read costs more than the classifier on new sessions and
+      // almost always returns nothing. Restricting the shortcut to untracked
+      // content-keyed single-turn requests and racing against both the
+      // classifier and routing prerequisites keeps cache_hit / sticky_immediate
+      // whenever the DO settles before routing is ready. A speculative error
+      // still waits below, so a cached result or sticky incumbent can rescue it.
+      const readyToDecide = Promise.all([speculative.promise, routingPrerequisites]).then(
+        ([outcome]) => ({ kind: 'speculative' as const, outcome })
+      );
+      const first = await Promise.race([
+        cacheReadSettled.then(state => ({ kind: 'cache' as const, state })),
+        readyToDecide,
+      ]);
+      if (first.kind === 'speculative' && first.outcome.kind === 'model') {
+        c.executionCtx.waitUntil(cacheReadSettled);
+        return {
+          ctx,
+          sticky: null,
+          speculative,
+          pendingCacheRead: cacheReadSettled,
+          outcome: first.outcome,
+        };
+      }
+    }
+    const { classification: cached, sticky } = await cacheReadPromise;
+    timings.cacheReadMs ??= performance.now() - cacheReadStartedAt;
     if (cached) {
       return {
         ctx,
         sticky,
         speculative,
+        pendingCacheRead: null,
         outcome: { kind: 'cache_hit', classifierModel, classification: cached },
       };
     }
@@ -606,6 +645,7 @@ export async function runDecision(
             ctx,
             sticky,
             speculative,
+            pendingCacheRead: null,
             outcome: { kind: 'sticky_immediate', classifierModel, decision, selection },
           };
         }
@@ -613,7 +653,7 @@ export async function runDecision(
     }
 
     const outcome = await (speculative?.promise ?? runClassifier('sync'));
-    return { ctx, sticky, speculative, outcome };
+    return { ctx, sticky, speculative, pendingCacheRead: null, outcome };
   })();
   // Keep an in-flight paid call alive if the caller disconnects before its response.
   c.executionCtx.waitUntil(
@@ -632,7 +672,7 @@ export async function runDecision(
     shadowRoutingTable,
     customTable,
   } = routing;
-  const { ctx, sticky, speculative, outcome } = prepared;
+  const { ctx, sticky, speculative, pendingCacheRead, outcome } = prepared;
   const incumbent = stickyToIncumbent(sticky);
   // Only Auto Efficient and Frontier decisions carry the routing record.
   const reported = (
@@ -862,7 +902,7 @@ export async function runDecision(
       }
     );
     if (decision) {
-      c.executionCtx.waitUntil(
+      const writeSticky = () =>
         putStickyDecision(
           c.env,
           ctx.conversationKey,
@@ -871,7 +911,14 @@ export async function runDecision(
           taxonomyRouteKey(classifier.classification),
           generation,
           scope
-        )
+        );
+      c.executionCtx.waitUntil(
+        pendingCacheRead !== null
+          ? pendingCacheRead.then(lateState => {
+              if (lateState?.sticky != null) return;
+              return writeSticky();
+            })
+          : writeSticky()
       );
     }
     recordDecision(
@@ -989,13 +1036,13 @@ export const decideHandler: Handler<HonoEnv> = async c => {
   try {
     rawBody = await c.req.json();
   } catch {
-    writeClassifierMetricsDataPoint(c.env, { status: 'invalid_json' });
+    writeClassifierMetricsDataPoint(c.env, { source: 'decision', status: 'invalid_json' });
     return c.json({ error: 'Invalid JSON body' }, 400);
   }
 
   const parsed = MirrorPayloadSchema.safeParse(rawBody);
   if (!parsed.success) {
-    writeClassifierMetricsDataPoint(c.env, { status: 'invalid_envelope' });
+    writeClassifierMetricsDataPoint(c.env, { source: 'decision', status: 'invalid_envelope' });
     return c.json({ error: 'Invalid classifier payload' }, 400);
   }
   const payload = parsed.data;
@@ -1011,6 +1058,31 @@ function previewEligibleCandidates({ candidates, freshPick }: DecisionSelection)
   }
   // Modes such as best_accuracy can pick outside the engine's bounded reporting prefix.
   return [...pairs.slice(0, -1), freshPick];
+}
+
+type PreviewMeasurement = AutoRoutingPreviewComparisonContext['eligibleCandidates'][number];
+
+/** Look up pairs on the draft route; a pair measured more than once has no single measurement. */
+function previewMeasurements(
+  table: RoutingTable,
+  classification: ClassifierOutput
+): (pair: BenchmarkPair) => PreviewMeasurement {
+  const measured = new Map<string, Pick<PreviewMeasurement, 'accuracy' | 'avgCostUsd'> | null>();
+  for (const candidate of table.routes[taxonomyRouteKey(classification)] ?? []) {
+    const key = benchmarkPairKey(pairOf(candidate));
+    measured.set(
+      key,
+      measured.has(key) ? null : { accuracy: candidate.accuracy, avgCostUsd: candidate.avgCostUsd }
+    );
+  }
+  return ({ model, variant }) => ({
+    model,
+    variant,
+    ...(measured.get(benchmarkPairKey({ model, variant })) ?? {
+      accuracy: null,
+      avgCostUsd: null,
+    }),
+  });
 }
 
 export const draftPreviewHandler: Handler<HonoEnv> = async c => {
@@ -1068,11 +1140,12 @@ export const draftPreviewHandler: Handler<HonoEnv> = async c => {
     const { taskType, subtaskType, confidence, ...classifierAttributes } = classification;
     let eligibleCandidates: BenchmarkPair[] = [];
     let predictedVariant: string | null = null;
+    const deniedModelIds = new Set(payload.routingPolicy?.deniedModelIds);
     const decision = computeDecision(
       classification,
       routing.routingTable,
       null,
-      new Set(payload.routingPolicy?.deniedModelIds),
+      deniedModelIds,
       routing.routingMode,
       {
         confidence,
@@ -1084,13 +1157,26 @@ export const draftPreviewHandler: Handler<HonoEnv> = async c => {
         },
       }
     );
+    const measure = previewMeasurements(routing.routingTable, classification);
+    const current =
+      payload.currentModel &&
+      !deniedModelIds.has(payload.currentModel.model) &&
+      !isVirtualAutoModelId(payload.currentModel.model)
+        ? measure(payload.currentModel)
+        : null;
+    const comparisonContext: AutoRoutingPreviewComparisonContext = {
+      tableVersion: routing.routingTable.version,
+      minAccuracy: routing.routingTable.minAccuracy,
+      eligibleCandidates: eligibleCandidates.map(measure),
+      currentModel: current?.accuracy != null ? current : null,
+    };
     return c.json({
       model: decision?.model ?? null,
       predictedVariant,
       taskType,
       subtaskType,
       classifierAttributes,
-      comparisonContext: { tableVersion: routing.routingTable.version, eligibleCandidates },
+      comparisonContext,
     });
   } catch (error) {
     console.warn('auto_routing_preview_failed', { reason: classifierErrorStatus(error) });

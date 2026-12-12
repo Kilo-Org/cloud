@@ -5,7 +5,9 @@ const mockGetValidGitLabToken = jest.fn();
 const mockIsGitLabCredentialConnected = jest.fn();
 const mockGetBlobContent = jest.fn();
 const mockFetchSessionSnapshot = jest.fn();
+const mockFetchSessionMessagesPage = jest.fn();
 const mockEnsureBitbucketCodeReviewWorkspaceWebhook = jest.fn();
+const mockRepairGitLabForgeGrantEnrollment = jest.fn();
 const mockEnrollBitbucketCodeReviewGrant = jest.fn();
 const mockDeleteBitbucketCodeReviewWorkspaceWebhooksBestEffort = jest.fn();
 const mockEnsureBotUserForOrg = jest.fn();
@@ -21,7 +23,15 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
   const actual = jest.requireActual<typeof browserSessions>(
     '@kilocode/web-shared/lib/uts-bff/browser-session'
   );
-  return { ...actual, browserSessionSetup: jest.fn(actual.browserSessionSetup) };
+  const setup = jest.fn(actual.browserSessionSetup);
+  return {
+    ...actual,
+    browserSessionSetup: setup,
+    existingBrowserSessionSetup: (
+      runtime?: Parameters<typeof actual.browserSessionSetup>[0],
+      fetchImpl?: Parameters<typeof actual.browserSessionSetup>[1]
+    ) => setup(runtime, fetchImpl, 'existing'),
+  };
 });
 
 jest.mock('@/lib/code-reviews/client/code-review-worker-client', () => ({
@@ -90,19 +100,23 @@ jest.mock('@/lib/integrations/gitlab-service', () => ({
   getValidGitLabToken: (...args: unknown[]) => mockGetValidGitLabToken(...args),
   isGitLabCredentialConnected: (...args: unknown[]) => mockIsGitLabCredentialConnected(...args),
   enrollSelectedGitLabProjects: jest.fn(),
+  repairGitLabForgeGrantEnrollment: (...args: unknown[]) =>
+    mockRepairGitLabForgeGrantEnrollment(...args),
 }));
 
 jest.mock('@/lib/r2/cli-sessions', () => ({
   getBlobContent: (...args: unknown[]) => mockGetBlobContent(...args),
 }));
 
-// The router only calls `fetchSessionSnapshot` from the session-ingest client;
-// the rest of the module keeps its real implementation via `requireActual`.
+// The router reads the transcript through the shared display reader: the export
+// snapshot and the paged history stay mocks; the rest of the module keeps its
+// real implementation via `requireActual`.
 jest.mock('@/lib/session-ingest-client', () => {
   const actual: Record<string, unknown> = jest.requireActual('@/lib/session-ingest-client');
   return {
     ...actual,
     fetchSessionSnapshot: (...args: unknown[]) => mockFetchSessionSnapshot(...args),
+    fetchSessionMessagesPage: (...args: unknown[]) => mockFetchSessionMessagesPage(...args),
   };
 });
 
@@ -245,6 +259,7 @@ beforeEach(() => {
   mockEnsureBotUserForOrg.mockResolvedValue({ id: 'code-review-bot' });
   // UTS-only: the Bitbucket enable path always enrols the caller's git-forge grant.
   mockEnrollBitbucketCodeReviewGrant.mockResolvedValue('enrolled');
+  mockFetchSessionMessagesPage.mockResolvedValue({ kiloSessionId: 'unused', history: null });
 });
 
 async function insertGitHubIntegration(userId: string, githubAppType: 'standard' | 'lite') {
@@ -725,7 +740,6 @@ describe('codeReviewRouter.get role-gated ids', () => {
     });
     await db.insert(microdollar_usage_metadata).values({
       id: usageId,
-      message_id: `msg_${usageId}`,
       session_id: sessionId,
       created_at: '2026-06-18T10:00:00.000Z',
     });
@@ -3041,7 +3055,6 @@ describe('codeReviewRouter attempts', () => {
     });
     await db.insert(microdollar_usage_metadata).values({
       id: usageId,
-      message_id: `msg_${usageId}`,
       session_id: sessionId,
       created_at: '2026-06-18T10:00:00.000Z',
     });
@@ -3131,7 +3144,6 @@ describe('codeReviewRouter attempts', () => {
     });
     await db.insert(microdollar_usage_metadata).values({
       id: usageId,
-      message_id: `msg_${usageId}`,
       session_id: sessionId,
       created_at: '2026-06-18T10:00:00.000Z',
     });
@@ -3632,6 +3644,134 @@ describe('codeReviewRouter.getSessionMessages V2 authorization', () => {
     ).resolves.toBeNull();
   });
 
+  it('reads a completed review transcript from the paged history when the ingest export is empty', async () => {
+    const { review, session } = await insertReviewWithSession({ status: 'completed' });
+    mockFetchSessionSnapshot.mockResolvedValue({ info: {}, messages: [] });
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: session.session_id,
+      history: {
+        messages: [
+          {
+            info: { id: 'msg_review_result', role: 'assistant', time: { created: 1 } },
+            parts: [
+              {
+                id: 'part_review_result',
+                type: 'text',
+                text: 'Review result from paged history',
+              },
+            ],
+          },
+        ],
+        nextCursor: null,
+        omittedItemCount: 0,
+      },
+    });
+    const caller = await createCallerForUser(memberUser.id);
+
+    const result = await caller.codeReviews.getSessionMessages({ reviewId: review.id });
+
+    expect(result).toMatchObject({
+      success: true,
+      entries: [{ eventType: 'text', message: 'Review result from paged history' }],
+    });
+    expect(mockFetchSessionMessagesPage).toHaveBeenCalledWith(
+      session.session_id,
+      botUser.id,
+      expect.objectContaining({ limit: 100 })
+    );
+  });
+
+  it('logs the mirrors that failed when a later one answers the transcript read', async () => {
+    const { review, session } = await insertReviewWithSession({ status: 'completed' });
+    mockFetchSessionSnapshot.mockRejectedValue(new Error('Snapshot worker down'));
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: session.session_id,
+      history: {
+        messages: [
+          {
+            info: { id: 'msg_recovered', role: 'assistant', time: { created: 1 } },
+            parts: [{ id: 'part_recovered', type: 'text', text: 'Recovered transcript line' }],
+          },
+        ],
+        nextCursor: null,
+        omittedItemCount: 0,
+      },
+    });
+    mockLogExceptInTest.mockClear();
+    const caller = await createCallerForUser(memberUser.id);
+
+    const result = await caller.codeReviews.getSessionMessages({ reviewId: review.id });
+
+    expect(result).toMatchObject({
+      success: true,
+      entries: [{ eventType: 'text', message: 'Recovered transcript line' }],
+    });
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      [
+        JSON.stringify({
+          event: 'code_review_session_log_read',
+          outcome: 'fallback',
+          source: 'ingest-history',
+          failedSources: ['transcript'],
+        }),
+      ],
+    ]);
+  });
+
+  it('returns a failure instead of an empty transcript when the mirrors cannot be read', async () => {
+    const { review } = await insertReviewWithSession({ status: 'completed' });
+    mockFetchSessionSnapshot.mockRejectedValue(new Error('Snapshot worker down'));
+    mockFetchSessionMessagesPage.mockRejectedValue(new Error('Session Ingest is unavailable'));
+    mockLogExceptInTest.mockClear();
+    const caller = await createCallerForUser(memberUser.id);
+
+    const result = await caller.codeReviews.getSessionMessages({ reviewId: review.id });
+
+    expect(result).toMatchObject({ success: false });
+    expect(result).toHaveProperty(
+      'error',
+      expect.stringContaining('Failed to load the session transcript')
+    );
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      [
+        JSON.stringify({
+          event: 'code_review_session_log_read',
+          outcome: 'failed',
+          sources: ['transcript', 'ingest-history'],
+        }),
+      ],
+    ]);
+  });
+
+  it('shows the incomplete transcript when an earlier mirror failed but later ones report omissions', async () => {
+    const { review } = await insertReviewWithSession({ status: 'completed' });
+    mockFetchSessionSnapshot.mockRejectedValue(new Error('Snapshot worker down'));
+    mockFetchSessionMessagesPage.mockResolvedValue({
+      kiloSessionId: 'ses_omitted_only',
+      history: { messages: [], nextCursor: null, omittedItemCount: 2 },
+    });
+    mockLogExceptInTest.mockClear();
+    const caller = await createCallerForUser(memberUser.id);
+
+    const result = await caller.codeReviews.getSessionMessages({ reviewId: review.id });
+
+    expect(result).toMatchObject({
+      success: true,
+      entries: [
+        { eventType: 'status', message: 'Transcript incomplete: 2 messages have missing content.' },
+      ],
+    });
+    expect(mockLogExceptInTest.mock.calls).toEqual([
+      [
+        JSON.stringify({
+          event: 'code_review_session_log_read',
+          outcome: 'incomplete',
+          failedSources: ['transcript'],
+        }),
+      ],
+    ]);
+  });
+
   it('denies outsiders and rechecks viewer membership on every transcript read', async () => {
     const { review } = await insertReviewWithSession();
     const memberCaller = await createCallerForUser(memberUser.id);
@@ -3857,7 +3997,12 @@ describe('codeReviewRouter.getSessionMessages session-source edge cases', () => 
     const caller = await createCallerForUser(testUser.id);
     const result = await caller.codeReviews.getSessionMessages({ reviewId: review.id });
 
-    expect(result).toEqual({ success: false, error: 'Snapshot worker down' });
+    expect(result).toMatchObject({ success: false });
+    expect(result).toHaveProperty(
+      'error',
+      expect.stringContaining('Failed to load the session transcript')
+    );
+    expect(result).not.toHaveProperty('error', expect.stringContaining('Snapshot worker down'));
   });
 });
 
@@ -4692,6 +4837,40 @@ describe('personalReviewAgent.patchReviewConfig', () => {
     expect(mockSyncWebhooksForRepositories).not.toHaveBeenCalled();
   });
 
+  it('repairs the GitLab forge binding on an enabled non-selection patch', async () => {
+    mockRepairGitLabForgeGrantEnrollment.mockClear();
+    await db.insert(agent_configs).values({
+      owned_by_user_id: testUser.id,
+      agent_type: 'code_review',
+      platform: 'gitlab',
+      config: {
+        review_style: 'balanced',
+        focus_areas: [],
+        model_slug: 'test-model',
+        repository_selection_mode: 'selected',
+        selected_repository_ids: [101],
+      },
+      is_enabled: true,
+      created_by: testUser.id,
+    });
+    const caller = await createCallerForUser(testUser.id);
+
+    const result = await caller.personalReviewAgent.patchReviewConfig({
+      platform: 'gitlab',
+      focusAreas: ['performance'],
+    });
+
+    // The save changed no selection, but its enabled connection may still have
+    // no readable `uts_forge_grant` binding; the repair never fails the save.
+    expect(result.success).toBe(true);
+    expect(mockRepairGitLabForgeGrantEnrollment).toHaveBeenCalledTimes(1);
+    expect(mockRepairGitLabForgeGrantEnrollment).toHaveBeenCalledWith(
+      { type: 'user', id: testUser.id, userId: testUser.id },
+      testUser.id
+    );
+    expect(mockSyncWebhooksForRepositories).not.toHaveBeenCalled();
+  });
+
   it('runs GitLab webhook sync only when selectedRepositoryIds is present in the patch', async () => {
     await db.insert(agent_configs).values({
       owned_by_user_id: testUser.id,
@@ -5115,6 +5294,45 @@ describe('personalReviewAgent.patchReviewConfig', () => {
       {},
       'https://gitlab.example.com'
     );
+  });
+
+  it('refuses a compute allocation instead of storing one', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.patchReviewConfig({
+        platform: 'github',
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Compute selection is available only for organization Code Reviewer settings',
+    });
+    expect(
+      await db.query.agent_configs.findFirst({
+        where: and(
+          eq(agent_configs.agent_type, 'code_review'),
+          eq(agent_configs.owned_by_user_id, testUser.id)
+        ),
+      })
+    ).toBeUndefined();
+  });
+
+  it('refuses a compute allocation on the full personal save', async () => {
+    const caller = await createCallerForUser(testUser.id);
+
+    await expect(
+      caller.personalReviewAgent.saveReviewConfig({
+        platform: 'github',
+        reviewStyle: 'balanced',
+        focusAreas: [],
+        modelSlug: 'anthropic/claude-sonnet-5',
+        sandboxAllocation: 'cloudflare-containers-standard-3',
+      })
+    ).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+      message: 'Compute selection is available only for organization Code Reviewer settings',
+    });
   });
 });
 

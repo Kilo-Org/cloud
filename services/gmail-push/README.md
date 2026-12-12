@@ -99,7 +99,7 @@ If you restart `cloudflared`, rerun the setup container with the new tunnel URL.
 
 ## Deployment
 
-Production only: `deploy-workers.yml` runs `wrangler deploy` and deploys `cloudflare-gmail-push`. `wrangler.jsonc` declares an empty `env`, so there is no dev or staging Worker and any `--env` fails.
+Production only: `deploy-workers.yml` runs `wrangler deploy` and deploys `cloudflare-gmail-push`. `wrangler.jsonc` declares an empty `env`, so there is no other Worker and any `--env` fails.
 
 ## Secrets
 

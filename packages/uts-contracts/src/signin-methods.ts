@@ -41,7 +41,7 @@ export function providerSubjectKeys(
 
 /** Whether Google is authoritative for a normalized address with `email_verified` already checked. */
 export function googleEmailIsAuthoritative(email: string, hasHostedDomain: boolean): boolean {
-  return email.endsWith('@gmail.com') || hasHostedDomain;
+  return email.endsWith('@gmail.com') || email.endsWith('@googlemail.com') || hasHostedDomain;
 }
 
 /** Starts a provider sign-in: a redirect to the provider. */
@@ -101,6 +101,8 @@ export const UtsSignInResolveRequestSchema = z.union([
     appOrganizationId: z.uuid(),
     clientId: ExactSubject,
     clientIp: z.union([z.ipv4(), z.ipv6()]).optional(),
+    name: z.string().trim().min(1).max(256).optional(),
+    imageUrl: z.string().trim().min(1).max(2048).optional(),
   }),
   z.strictObject({
     provider: z.literal('passkey'),
@@ -115,6 +117,12 @@ export const UtsSignInResolveResponseSchema = z.discriminatedUnion('outcome', [
   z.object({ outcome: z.literal('missing') }),
   z.object({ outcome: z.literal('email_in_use') }),
   z.object({ outcome: z.literal('refused') }),
+  /**
+   * The proven method belongs to an account whose primary mailbox that method does not prove (a
+   * private or different provider address). Confirming the address once through the email sign-in
+   * finishes the move, so this is a step and not a refusal.
+   */
+  z.object({ outcome: z.literal('mailbox_unverified') }),
   /** The proven method belongs to an account whose organization requires SSO sign-in. */
   z.object({ outcome: z.literal('sso_required') }),
   z.object({ outcome: z.literal('retry') }),

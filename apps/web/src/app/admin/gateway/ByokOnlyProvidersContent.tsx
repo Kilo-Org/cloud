@@ -12,6 +12,7 @@ import {
   ByokOnlyProvidersConfigSchema,
   type ByokOnlyProvidersConfig,
 } from '@kilocode/db/schema-types';
+import { EMPTY_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
 import { deepStrict } from '@/lib/zod/deep-strict';
 import { formatZodError } from '@/lib/zod/format-zod-error';
 
@@ -48,7 +49,7 @@ function CodeList({ values }: { values: string[] }) {
   );
 }
 
-function RulesCard({ json, source }: { json: string; source: 'stored' | 'default' | 'unsaved' }) {
+function RulesCard({ json, source }: { json: string; source: 'stored' | 'none' | 'unsaved' }) {
   const parsed = useMemo(() => parseConfig(json), [json]);
 
   return (
@@ -58,7 +59,7 @@ function RulesCard({ json, source }: { json: string; source: 'stored' | 'default
           <CardTitle>Current rules</CardTitle>
           <Badge variant={source === 'unsaved' ? 'beta' : 'secondary'}>
             {source === 'stored' && 'Stored configuration'}
-            {source === 'default' && 'Built-in default'}
+            {source === 'none' && 'No configuration'}
             {source === 'unsaved' && 'Unsaved changes'}
           </Badge>
         </div>
@@ -114,7 +115,7 @@ export function ByokOnlyProvidersContent() {
 
   useEffect(() => {
     if (data) {
-      setJson(toJson(data.config ?? data.defaultConfig));
+      setJson(toJson(data.config ?? EMPTY_BYOK_ONLY_PROVIDERS_CONFIG));
       setValidationError(null);
       setHasChanges(false);
     }
@@ -129,7 +130,7 @@ export function ByokOnlyProvidersContent() {
         toast.success(
           result.config
             ? 'BYOK-only providers configuration saved'
-            : 'BYOK-only providers reset to the built-in default'
+            : 'BYOK-only providers configuration cleared'
         );
       },
       onError: error => {
@@ -147,7 +148,7 @@ export function ByokOnlyProvidersContent() {
     mutation.mutate({ config: parsed.config });
   }
 
-  function handleReset() {
+  function handleClear() {
     mutation.mutate({ config: null });
   }
 
@@ -172,11 +173,11 @@ export function ByokOnlyProvidersContent() {
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">
-          <p className="text-muted-foreground text-sm">
-            {hasStoredConfig
-              ? 'Stored: this configuration is in use.'
-              : 'Not stored: showing the built-in default, which is in use. Save to store it.'}
-          </p>
+          {!hasStoredConfig && (
+            <p className="text-muted-foreground text-sm">
+              No configuration stored. Kilo routes every model to every provider.
+            </p>
+          )}
           <div className="border-input overflow-hidden rounded-md border">
             <Editor
               height="560px"
@@ -220,12 +221,12 @@ export function ByokOnlyProvidersContent() {
             </Button>
             {hasStoredConfig && (
               <Button
-                onClick={handleReset}
+                onClick={handleClear}
                 disabled={mutation.isPending}
                 variant="outline"
                 size="sm"
               >
-                Reset to default
+                Clear configuration
               </Button>
             )}
           </div>
@@ -234,7 +235,7 @@ export function ByokOnlyProvidersContent() {
 
       <RulesCard
         json={json}
-        source={hasChanges ? 'unsaved' : hasStoredConfig ? 'stored' : 'default'}
+        source={hasChanges ? 'unsaved' : hasStoredConfig ? 'stored' : 'none'}
       />
     </div>
   );

@@ -12,7 +12,7 @@ function readWorkflow(name) {
 const workflow = readWorkflow('notify-main-failure');
 const job = workflow.jobs.notify;
 const failedRun = {
-  name: 'kilo-app Release',
+  name: 'CI',
   conclusion: 'failure',
   event: 'push',
   head_branch: 'main',
@@ -22,6 +22,8 @@ const failedRun = {
   actor: { login: 'merge-author' },
   run_attempt: 2,
 };
+// The mobile release submits on a twice-daily schedule, never on push.
+const releaseRun = { ...failedRun, name: 'kilo-app Release', event: 'schedule' };
 
 function shouldNotify(run) {
   return (
@@ -46,31 +48,49 @@ test('watches completed main workflows without checking out code or granting per
   assert.ok(job.steps.every(step => step.uses && !step.uses.includes('checkout')));
 });
 
-test('covers every push workflow', () => {
+test('covers every push workflow and the scheduled mobile release', () => {
   const directory = new URL('../.github/workflows/', import.meta.url);
   const pushWorkflows = readdirSync(directory)
     .filter(name => /\.ya?ml$/.test(name))
     .map(name => load(readFileSync(new URL(name, directory), 'utf8')))
     .filter(item => item.on?.push)
-    .map(item => item.name)
-    .sort();
-  assert.deepEqual([...workflow.on.workflow_run.workflows].sort(), pushWorkflows);
+    .map(item => item.name);
+  // The mobile release is scheduled only, and it is watched on purpose: a
+  // failed twice-daily store submission must reach Slack. Exact equality keeps
+  // the list from drifting in either direction.
+  assert.deepEqual(
+    [...workflow.on.workflow_run.workflows].sort(),
+    [...pushWorkflows, 'kilo-app Release'].sort()
+  );
 });
 
 test('notifies for the failed mobile release and CI including initial change-detection failures', () => {
   assert.equal(shouldNotify(failedRun), true);
-  assert.equal(shouldNotify({ ...failedRun, name: 'CI' }), true);
+  assert.equal(shouldNotify(releaseRun), true);
   assert.equal(readWorkflow('ci').jobs['notify-main-failure'], undefined);
+});
+
+test('notifies for the mobile release only on its scheduled run', () => {
+  for (const event of ['workflow_dispatch', 'pull_request', 'workflow_run']) {
+    assert.equal(
+      shouldNotify({ ...releaseRun, event }),
+      false,
+      `a ${event} mobile release run must not notify`
+    );
+  }
+  // A scheduled run of any other watched workflow is not a release run.
+  assert.equal(shouldNotify({ ...failedRun, event: 'schedule' }), false);
 });
 
 for (const conclusion of ['cancelled', 'success', 'skipped', 'neutral', 'timed_out', null]) {
   test(`does not notify for a ${conclusion} run`, () => {
     assert.equal(shouldNotify({ ...failedRun, conclusion }), false);
+    assert.equal(shouldNotify({ ...releaseRun, conclusion }), false);
   });
 }
 
 for (const event of ['pull_request', 'workflow_dispatch', 'schedule', 'workflow_run']) {
-  test(`does not notify for ${event} runs`, () => {
+  test(`does not notify for a CI ${event} run`, () => {
     assert.equal(shouldNotify({ ...failedRun, event }), false);
   });
 }

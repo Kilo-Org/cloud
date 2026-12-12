@@ -2,14 +2,13 @@
 
 import type { ReactNode } from 'react';
 import { Button } from '@/components/ui/button';
-import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
   PRIVATE_PROVIDER_CREDENTIALS_TYPE_LABELS,
   type ByokPrivateProviderCredentialsType,
   type PrivateProviderCredentialsForm,
 } from '@/lib/byok/private-provider-form';
-import { FieldHint, InheritableSelect, SecretInput } from './fields';
+import { FieldHint, OptionSelect, SecretInput } from './fields';
 
 export function CredentialsTypeSelect({
   types,
@@ -23,14 +22,14 @@ export function CredentialsTypeSelect({
   return (
     <div className="space-y-2">
       <Label htmlFor="private-provider-credentials-type">Authentication</Label>
-      <InheritableSelect
+      <OptionSelect
         id="private-provider-credentials-type"
         value={value}
         options={types.map(type => ({
           value: type,
           label: PRIVATE_PROVIDER_CREDENTIALS_TYPE_LABELS[type],
         }))}
-        onChange={type => type && onChange(type)}
+        onChange={onChange}
       />
     </div>
   );
@@ -46,7 +45,7 @@ export function CredentialsFields({
 }: {
   value: PrivateProviderCredentialsForm;
   onChange: (update: Partial<PrivateProviderCredentialsForm>) => void;
-  /** The type select, when it is a basic setting. */
+  /** The type select, when the provider type offers a choice. */
   typeSelect?: ReactNode;
   /** Why the credentials must be entered again, when they must. */
   notice?: ReactNode;
@@ -70,16 +69,7 @@ export function CredentialsFields({
         </div>
       ) : null}
       {value.type === 'aws_bedrock' ? (
-        <div className="grid gap-3 sm:grid-cols-[10rem_minmax(0,1fr)_minmax(0,1fr)]">
-          <div className="space-y-2">
-            <Label htmlFor="private-provider-aws-region">Region</Label>
-            <Input
-              id="private-provider-aws-region"
-              value={value.region}
-              onChange={e => onChange({ region: e.target.value })}
-              placeholder="us-east-1"
-            />
-          </div>
+        <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-2">
             <Label htmlFor="private-provider-aws-access-key-id">Access key ID</Label>
             <SecretInput
@@ -127,12 +117,21 @@ export function CredentialsFields({
   );
 }
 
-export function SavedCredentials({ onReplace }: { onReplace: () => void }) {
+export function SavedCredentials({
+  type,
+  onReplace,
+}: {
+  type: ByokPrivateProviderCredentialsType;
+  onReplace: () => void;
+}) {
   return (
     <fieldset className="space-y-3">
       <legend className="type-label mb-2">Credentials</legend>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-muted-foreground text-sm">Saved credentials are kept.</p>
+        <p className="text-sm">
+          <span className="text-muted-foreground">Saved credentials: </span>
+          {PRIVATE_PROVIDER_CREDENTIALS_TYPE_LABELS[type]}
+        </p>
         <Button type="button" variant="outline" size="sm" onClick={onReplace}>
           Replace credentials
         </Button>

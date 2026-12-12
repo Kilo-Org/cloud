@@ -150,6 +150,12 @@ type Transport = {
   retryRemoteCommands?: () => void;
   retryBackgroundActivity?: () => void;
   /**
+   * The pushed background-activity state changed: read the wrapper inventory
+   * now. The push owner decides when a read happens; the transport only
+   * coalesces it with its own reader.
+   */
+  refreshBackgroundActivity?: () => void;
+  /**
    * Ask the currently connected CLI owner to create a new remote session and
    * return its branded `KiloSessionId`. Session-scoped: the current Kilo
    * sessionId is sent so the CLI can select the workspace, and an expected owner

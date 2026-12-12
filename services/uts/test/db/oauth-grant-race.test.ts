@@ -10,7 +10,11 @@ import type {
   ThirdPartyRefreshInput,
 } from '../../src/grants/store';
 import { identityStoreGrants } from '../../src/grants/store';
-import { insertAccount, insertGatePass, TestDatabase } from './harness';
+import { insertAccount, insertGatePass, proofOf, TestDatabase } from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 const digest = (value: string) => createHash('sha256').update(value).digest();
 const firstGrant = '00000000-0000-4000-8000-000000000001';
@@ -94,8 +98,8 @@ async function capture() {
       [account, client, pass, family, thirdHash]
     );
 
-    const a = identityStoreGrants(new IdentityStore(loginA));
-    const b = identityStoreGrants(new IdentityStore(loginB));
+    const a = identityStoreGrants(new IdentityStore(loginA), authorityFixture.ports);
+    const b = identityStoreGrants(new IdentityStore(loginB), authorityFixture.ports);
 
     async function exchange(label: string) {
       const input: ExchangeCodeInput = {
@@ -110,7 +114,7 @@ async function capture() {
         resources: null,
         binding: {
           kind: 'first_party',
-          proof: { jkt, jti: label },
+          proof: proofOf(jkt, label),
           clientClass: 'desktop',
           device: {
             label: 'Fixture CLI',
@@ -149,7 +153,7 @@ async function capture() {
           resources: null,
           binding: {
             kind: 'first_party',
-            proof: { jkt, jti: 'exchange-proof-0002' },
+            proof: proofOf(jkt, 'exchange-proof-0002'),
             clientClass: 'desktop',
             device: {
               label: 'Fixture CLI',
@@ -174,7 +178,7 @@ async function capture() {
       tokenHash,
       clientId: 'kilo-cli',
       grantId: firstGrant,
-      proof: { jkt, jti: 'first-refresh-proof' },
+      proof: proofOf(jkt, 'first-refresh-proof'),
       scopes: null,
       resources: null,
     };
@@ -199,7 +203,7 @@ async function capture() {
         return {
           outcome: result.outcome,
           token_count: result.outcome === 'issued' ? result.tokenIds.length : 0,
-          feed_count: result.outcome === 'issued' ? 0 : result.feedEntries.length,
+          feed_count: 'feedEntries' in result ? result.feedEntries.length : 0,
         };
       },
       async () => {
@@ -215,7 +219,7 @@ async function capture() {
         return {
           outcome: result.outcome,
           token_count: result.outcome === 'issued' ? result.tokenIds.length : 0,
-          feed_count: result.outcome === 'issued' ? 0 : result.feedEntries.length,
+          feed_count: 'feedEntries' in result ? result.feedEntries.length : 0,
         };
       }
     );

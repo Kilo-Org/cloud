@@ -81,8 +81,7 @@ the Worker checks every request against one origin. The route names its zone:
 without `zone_name` the API can answer "Can't infer zone from route".
 
 There is one Worker, so `pages-dev` is the base configuration and
-`deploy-workers.yml` deploys it as its `production` target. There is no
-`env.staging`, so the staging pipeline skips Pages.
+`deploy-workers.yml` deploys it as its `production` target.
 
 ## Authentication
 
@@ -237,33 +236,22 @@ No secret is in this repository.
 |---|---|---|
 | `CLOUDFLARE_API_TOKEN` | Repository secret, read by `deploy-workers.yml` | Publishes the Worker |
 | `NOTEBOOK_CLOUD_APP_SESSION_KEYS` | Infisical `/workloads/pages-dev`, read over the Worker's `STS` binding | Session keyring |
-| `PAGES_KILO_EXCHANGE_SECRET` | Infisical `/workloads/pages-dev` as the approved alias of `/shared/PAGES_DEV_AUTH_SECRET`, read over the same binding | Sign-in handoff with the web app |
 | `PAGES_SLACK_BOT_TOKEN`, `PAGES_SLACK_SIGNING_SECRET` | Staged STS grant: Infisical `/workloads/pages-dev`, read over the same binding once the pin below reads them | Slack app credentials |
-| `PAGES_DEV_AUTH_SECRET` | Infisical `/shared` with the `web` STS grant ([guide](../../DEVELOPMENT.md#b-add-or-rotate-a-production-secret)) | The canonical row `PAGES_KILO_EXCHANGE_SECRET` references |
 
 The Worker binds `sts` at `SecretsBroker` with `props.caller` `pages-dev`, and
-`services/sts/policy/pages-dev.yaml` grants it the session keyring, the exchange secret and the two
-Slack keys in production, the one environment it deploys. STS reads a name from
-`/workloads/pages-dev` when it is there, else from `/shared`. An approved alias
-resolves only from its own folder and must name its `/shared` target, so
-`PAGES_KILO_EXCHANGE_SECRET` is a reference to `/shared/PAGES_DEV_AUTH_SECRET`
-and a reference to any other row is refused. A new value reaches running isolates
-within about nine minutes: STS refreshes the bundle within four minutes and the Worker caches it
-for five. Rotation needs no deploy.
+`services/sts/policy/pages-dev.yaml` grants it the session keyring and the two Slack keys in
+production, the one environment it deploys. STS reads a name from `/workloads/pages-dev` when it
+is there, else from `/shared`. A new value reaches running isolates within about nine minutes: STS
+refreshes the bundle within four minutes and the Worker caches it for five. Rotation needs no
+deploy.
 
-The Worker's four secrets are read over the `STS` binding; no Worker secret is set.
-Its browser sign-in exchange presents the shared secret unless `PAGES_KILO_SCOPED_EXCHANGE` is
-`"true"`, which mints a `web:pages-auth.exchange` token at STS and sends the browser challenge
-instead. The web app must keep `PAGES_AUTH_ACCEPT=legacy-and-sts` (never `sts-only`) while any
-scoped path still presents the shared secret: `apps/pages/worker/kilo-token.ts`
-(`exchangeKiloToken`) does, and the organization-member search moves to a
-`web:pages-auth.organization-members.read` token only with `PAGES_KILO_SCOPED_DIRECTORY` set to
-`"true"`.
+The Worker's three secrets are read over the `STS` binding; no Worker secret is set. Sign-in
+handoff, the agent-token exchange and organization member search call the web app's pages-auth
+routes with scoped STS tokens (`web:pages-auth.exchange` and
+`web:pages-auth.organization-members.read`), so neither the Worker nor the web app holds a shared
+deployment secret.
 
-To rotate the exchange secret, set a new value in `/shared` as
-`PAGES_DEV_AUTH_SECRET`; the `/workloads/pages-dev` row references that canonical
-row. Until the two agree, sign-in fails and nothing else changes. Rotating the
-session keyring replaces it in `/workloads/pages-dev`. Losing a valid keyring
+Rotating the session keyring replaces it in `/workloads/pages-dev`. Losing a valid keyring
 signs browser sessions out, and `/health` answers `500 server_misconfigured`
 until a valid keyring returns.
 
@@ -276,7 +264,8 @@ Plain variables, set in `vars` in `wrangler.jsonc`.
 | `NOTEBOOK_CLOUD_PUBLIC_ORIGIN` | The Worker's public origin. Links, the MCP metadata and browser origin checks all use it |
 | `PAGES_KILO_APP_URL` | The Kilo web app that signs people in. Setting it turns on Kilo sign-in and turns API keys off |
 | `PAGES_KILO_AUDIENCE` | The name the web app holds this deployment under. Sign-in fails unless it is an audience in the web app's `pages-auth-clients.ts` |
-| `PAGES_KILO_SCOPED_EXCHANGE` | `true` makes the browser sign-in exchange mint a `web:pages-auth.exchange` token at STS and send the browser challenge, instead of presenting the shared deployment secret. The web app must keep `PAGES_AUTH_ACCEPT=legacy-and-sts` until every scoped path migrates |
+| `PAGES_KILO_SCOPED_EXCHANGE` | `true` makes browser sign-in (with browser challenge/verifier) and agent-token exchange (`{ token, audience }`) mint a `web:pages-auth.exchange` token at STS |
+| `PAGES_KILO_SCOPED_DIRECTORY` | `true` makes organization member search and member resolution mint a `web:pages-auth.organization-members.read` token instead of presenting the shared deployment secret |
 | `PAGES_DEFAULT_PAGE_QUOTA` | How many active Pages one account may hold |
 | `PAGES_CATALOG_INDEX` | Epoch label of the D1 catalog index |
 | `PAGES_SOCIAL_CARD` | Key of the link-preview card in the `pages-dev-assets` bucket, `brand/social-card-<12 hex>.png`. Pages serves it at `/social-card.png?v=<12 hex>` in the tags of `/`, `/connect`, every app route and Page links with no published preview. Without it, Pages serves the card in its package |
@@ -284,4 +273,5 @@ Plain variables, set in `vars` in `wrangler.jsonc`.
 | `PAGES_OAUTH_METADATA_EGRESS` | `public-https`. Structural: the package names it, and the build checks it. Tells Pages the Worker fetches client metadata as public Internet traffic, which the `global_fetch_strictly_public` compatibility flag provides. Without it, new metadata authorizations get a 503 |
 | `PAGES_SEARCH_INDEX` | Body-text search epoch label. `false` turns search off. Each account's index lives in its `Catalog` object's SQLite storage. Turning search back on, or deploying again after a rollback, needs a label this deployment has not used, so every index re-checks its Pages |
 | `PAGES_COMMENT_INBOX` | Per-account comment inbox behind `/inbox`. `false` turns it off. Each account's inbox lives in its `Catalog` object's SQLite storage and fills as Page hosts load or their comments change. A Page deleted while it is off still leaves the inboxes it reached |
+| `PAGES_RENDER_LINKS` | `true` enables one-time ten-minute browser render links for agents (`set_view` `preview` URLs and `read_page` `render: "link"`). Each exchange writes a `host/render-link/<jti>` record in the Page host and cleans expired records on write; unsetting it or setting anything else ends active render sessions on their next request |
 | `NOTEBOOK_CLOUD_ANACONDA_API_KEY_*` | Not read while `PAGES_KILO_APP_URL` is set |

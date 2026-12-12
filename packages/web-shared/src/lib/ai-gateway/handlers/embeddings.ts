@@ -3,20 +3,23 @@ import { type NextRequest } from 'next/server';
 import { getEmbeddingProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { debugSaveProxyRequest } from '@kilocode/web-shared/lib/debugUtils';
 import {
-  countAndStoreEmbeddingUsage,
-  extractEmbeddingPromptInfo,
-  inferenceProvidersNotAllowedResponse,
   invalidRequestResponse,
-  makeErrorReadable,
   malformedJsonResponse,
-  modelDoesNotExistResponse,
   providerOptionsNotSupportedResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import {
+  inferenceProvidersNotAllowedResponse,
+  modelDoesNotExistResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
+import { countAndStoreEmbeddingUsage } from '@kilocode/web-shared/lib/ai-gateway/usage-accounting';
+import { extractEmbeddingPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/request-body-signals';
 import {
   getEffectiveProviderPrivacy,
   providerPreferencesSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import { emitApiMetricsForResponse } from '@kilocode/web-shared/lib/ai-gateway/o11y/api-metrics.server';
+import { archivedResponseIds } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import {
   responseUsageContext,
   rewriteBilledResponse_UsageEndpoint,
@@ -85,6 +88,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
     organizationId,
     organizationDecision,
     gatewaySettings,
+    kiloCreditsFallback,
   }) {
     const decision = await organizationDecision();
     return await getEmbeddingProvider(requestedModelLowerCased, user, organizationId, {
@@ -92,6 +96,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       allowedProviders:
         decision && !decision.allowed ? new Set() : decision?.eligibleProviderRoutes,
       openRouterDisabled: gatewaySettings.openRouterDisabled,
+      kiloCreditsFallback,
     });
   },
 
@@ -170,6 +175,11 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       upstream.requestSpan,
       provider
     );
+    const responseIds = archivedResponseIds(
+      upstream.usageId,
+      upstream.vercelRequestId,
+      accounting.statsPromise.then(stats => stats?.messageId)
+    );
     emitApiMetricsForResponse(
       upstream.metricsParams,
       accounting.statsPromise,
@@ -183,6 +193,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
         request: null,
         response: errorResponse,
         userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
+        responseIds,
       });
       if (readableError) return readableError;
     }
@@ -193,6 +204,7 @@ const embeddingsEndpoint: UsageEndpoint<EmbeddingProxyRequest> = {
       body: accounting.bodyPromise,
       billed: accounting.pricedStatsPromise,
       usageContext: responseUsageContext(usageContext),
+      responseIds,
       vercelRequestId: upstream.vercelRequestId,
     });
   },

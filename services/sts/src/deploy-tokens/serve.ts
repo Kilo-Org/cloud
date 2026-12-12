@@ -4,10 +4,14 @@ import {
   type CloudflareDeployTokenResult,
   type CloudflareDeployTokenRevokeResult,
 } from '@kilocode/sts-contracts';
-import type { CiCredentialOperation, DeployTokenDenialReason } from '../audit/denials';
+import {
+  recordDenial,
+  type CiCredentialOperation,
+  type DeployTokenDenialReason,
+} from '../audit/denials';
 import type { WaitUntil } from '../broker';
 import type { CiCaller } from '../ci-serve';
-import { callCiObject, githubAuditCaller, recordCiDenial, revokeThroughObject } from '../ci-serve';
+import { callCiObject, githubAuditCaller, revokeThroughObject } from '../ci-serve';
 import { DEPLOY_TOKEN_OBJECT_DEADLINE_MS, DEPLOY_TOKEN_RETRY_AFTER_SECONDS } from '../constants';
 import type { DeployTokenRevokeOutcome } from '../dos/DeployTokenDO';
 import { getDeployTokenStub } from '../dos/stubs';
@@ -30,7 +34,7 @@ export function recordDeployTokenDenial(
   operation: CiCredentialOperation,
   tokenId?: string
 ): void {
-  recordCiDenial(env, config, waitUntil, {
+  recordDenial(env, config, waitUntil, {
     kind: 'deploy_token',
     channel: 'http',
     reason,
@@ -60,7 +64,8 @@ export async function serveDeployToken(
   }
 ): Promise<CloudflareDeployTokenResult> {
   const { caller, waitUntil } = input;
-  if (!CloudflareDeployTokenRequestSchema.safeParse(input.request).success) {
+  const parsed = CloudflareDeployTokenRequestSchema.safeParse(input.request);
+  if (!parsed.success) {
     return { status: 'invalid_request' };
   }
   const policy = input.policies.get(config.environment, caller.workload);
@@ -76,7 +81,17 @@ export async function serveDeployToken(
     recordDeployTokenDenial(env, config, caller, waitUntil, 'identity_rejected', 'create');
     return { status: 'denied', reason: 'identity_rejected' };
   }
+  if (
+    grant.scriptTags !== undefined &&
+    grant.allowAllScripts !== true &&
+    parsed.data.script === undefined
+  ) {
+    recordDeployTokenDenial(env, config, caller, waitUntil, 'script_not_allowed', 'create');
+    return { status: 'denied', reason: 'script_not_allowed' };
+  }
 
+  // An older deploy-token object must reject the new opt-in field rather than mint from its
+  // stale account-wide Bouncer policy. Grants that do not opt in have no such field.
   const requestedAt = Date.now();
   const result = await callCiObject({
     label: 'deploy-token',
@@ -86,6 +101,7 @@ export async function serveDeployToken(
         environment: config.environment,
         caller: auditCaller,
         grant,
+        ...(parsed.data.script === undefined ? {} : { script: parsed.data.script }),
         requestedAt,
       }),
     deadlineMs: DEPLOY_TOKEN_OBJECT_DEADLINE_MS,

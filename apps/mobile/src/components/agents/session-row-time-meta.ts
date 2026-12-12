@@ -38,7 +38,8 @@ export type SessionRowTimeMeta = {
  * relative label stands. `spoken` is the label the row's accessibility label
  * reads, in the sentence case `formatSpokenTimeAgo` produces. `nowMs` is the
  * caller's sampled clock, as in `formatMeta`, and `timeZone` is the zone the
- * section above the row was grouped in, so the two always name the same day.
+ * section above the row was grouped in, so the calendar label and the clock
+ * both name the same day.
  */
 export function sectionAwareTimeMeta(
   timestamp: string | null | undefined,
@@ -70,6 +71,6 @@ export function sectionAwareTimeMeta(
   ) {
     return stands;
   }
-  const clock = formatClockTime(date, i18n.language);
+  const clock = formatClockTime(date, i18n.language, options.timeZone);
   return { visible: clock, clock, spoken: clock };
 }

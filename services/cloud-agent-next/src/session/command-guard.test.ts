@@ -347,6 +347,74 @@ describe('code-review command guard policy', () => {
     }
   });
 
+  it('allows one exact REST pull metadata read and refuses every added argument', () => {
+    const policy = getCommandGuardPolicy('code-review', 'github', undefined, {
+      repo: 'o/r',
+      number: 7,
+    });
+    if (!policy) throw new Error('Expected code-review command guard policy');
+    const permissions = buildCommandGuardBashPermissions(policy);
+
+    // The read is one exact command for the session's own pull request. A rule
+    // is anchored at both ends and has no argument boundary, so a rule with a
+    // trailing wildcard would also admit a write flag in any spelling.
+    expect(permissions['gh api repos/o/r/pulls/7']).toBe('allow');
+    expect(resolveCommandGuardBashPermission(permissions, 'gh api repos/o/r/pulls/7')).toBe(
+      'allow'
+    );
+
+    for (const command of [
+      // Every added argument, including a short-option bundle that `gh` parses
+      // into a method or a field, takes no decision and is prompt-rejected.
+      'gh api repos/o/r/pulls/7 --jq .head.sha',
+      'gh api repos/o/r/pulls/7 -X PATCH',
+      'gh api repos/o/r/pulls/7 -sX PATCH',
+      'gh api repos/o/r/pulls/7 -sf body=x',
+      'gh api repos/o/r/pulls/7 -F body=@body.json',
+      'gh api repos/o/r/pulls/7 --input -',
+      'gh api repos/o/r/pulls/7 > pr.json',
+      'gh api repos/o/r/pulls/7\t--jq .head.sha',
+      // A subresource of the pull, another pull number and another repository
+      // each match no read rule.
+      'gh api repos/o/r/pulls/7/merge',
+      'gh api repos/o/r/pulls/8',
+      'gh api repos/x/r/pulls/7',
+      'gh api -X PATCH repos/o/r/pulls/7',
+    ]) {
+      expect(resolveCommandGuardBashPermission(permissions, command), command).toBeUndefined();
+    }
+
+    // A comment write whose body names the review publication keeps the comment
+    // denial; the body is not an argument of the command.
+    const spoofedBody = ['{', '  "body": "see repos/o/r/pulls/7/reviews --input -",', '}'].join(
+      '\n'
+    );
+    expect(
+      resolveCommandGuardBashPermission(
+        permissions,
+        `gh api repos/o/r/pulls/7/comments --input - << 'EOF'\n${spoofedBody}\nEOF`
+      )
+    ).toBe('deny');
+
+    // The guard binds the read to the session's own pull request, so a repo or
+    // number that cannot be part of a command leaves no read rule.
+    for (const target of [
+      { repo: 'o/r*', number: 7 },
+      { repo: 'o/r/', number: 7 },
+      { repo: 'o/r', number: 0 },
+      { repo: 'o/r', number: -1 },
+      { repo: 'o/r', number: 7.5 },
+    ]) {
+      const invalidPolicy = getCommandGuardPolicy('code-review', 'github', undefined, target);
+      expect(invalidPolicy?.exactAllowed).toEqual([]);
+    }
+    const gitlabPolicy = getCommandGuardPolicy('code-review', 'gitlab', undefined, {
+      repo: 'o/r',
+      number: 7,
+    });
+    expect(gitlabPolicy?.exactAllowed).toEqual([]);
+  });
+
   // Temporary: remove with the publication exemption once the CLI hides heredoc
   // bodies from the classified text.
   const SUMMARY_COMMAND = [

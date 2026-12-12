@@ -9,6 +9,7 @@ import type { TerminalStatus } from './useCloudAgentTerminal';
 
 export function CloudAgentTerminalPane({
   cloudAgentSessionId,
+  sandboxScopeId,
   organizationId,
   active,
   restoredPtyId,
@@ -16,6 +17,7 @@ export function CloudAgentTerminalPane({
   onPtyIdChange,
 }: {
   cloudAgentSessionId: string;
+  sandboxScopeId?: string | null;
   organizationId?: string;
   active: boolean;
   restoredPtyId?: string;
@@ -24,6 +26,7 @@ export function CloudAgentTerminalPane({
 }) {
   const terminal = useCloudAgentTerminal({
     cloudAgentSessionId,
+    sandboxScopeId,
     organizationId,
     enabled: true,
     active,

@@ -447,7 +447,7 @@ export function buildLocalE2eWorkerConfig(sourceConfig) {
     dev.vars = {
       ...dev.vars,
       SECRETS_SOURCE: 'sts',
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_ISSUER: 'http://localhost:8825',
       INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
       INTERNAL_ROUTES_CREDENTIAL_ACCEPT: 'sts-only',

@@ -24,6 +24,10 @@ import {
 
 const push = vi.hoisted(() => vi.fn());
 const setLanguagePickerBridge = vi.hoisted(() => vi.fn());
+// The browser sign-in start is asserted with the hint each recovery passes.
+const signInWithUts = vi.hoisted(() => vi.fn());
+// The start closes any native sheet first through this module's export.
+const abortPendingNativeSignIn = vi.hoisted(() => vi.fn());
 // The session-ended announcement is asserted through this spy, so it must
 // outlive a single render: the mock factory below runs per import, the spy is
 // cleared per test.
@@ -60,10 +64,14 @@ vi.mock('react-native', () => ({
 vi.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => safeInsets,
 }));
+
 vi.mock('sonner-native', () => ({ toast: vi.fn() }));
 vi.mock('expo-clipboard', () => ({ setStringAsync: vi.fn() }));
 vi.mock('@/../assets/images/logo.png', () => ({ default: 1 }));
 vi.mock('@/components/centered-state', () => ({ CenteredState: 'CenteredState' }));
+vi.mock('@/components/bootstrap-loading-surface', () => ({
+  BootstrapLoadingSurface: 'BootstrapLoadingSurface',
+}));
 vi.mock('@/components/login/idle-auth', () => ({ IdleAuth: 'IdleAuth' }));
 vi.mock('@/components/ui/button', () => ({ Button: 'Button' }));
 vi.mock('@/components/ui/image', () => ({ Image: 'Image' }));
@@ -77,12 +85,13 @@ vi.mock('@/lib/auth/auth-context', () => ({
   useAuth: () => ({
     isLoading: authState.isLoading,
     sessionEnded: authState.sessionEnded,
-    signInWithUts: vi.fn(),
+    signInWithUts,
     // The screen keys the completed sign-in on the account the grant publishes.
     utsUserId: authState.token === undefined ? undefined : 'user-1',
     token: authState.token,
   }),
 }));
+vi.mock('@/lib/auth/use-native-auth', () => ({ abortPendingNativeSignIn }));
 vi.mock('@/lib/hooks/use-theme-colors', () => ({
   useThemeColors: () => ({ foreground: '#111827', mutedForeground: '#6b7280' }),
 }));
@@ -113,6 +122,9 @@ function findByType(
 ): TestRenderer.ReactTestInstance[] {
   return root.findAll(node => typeof node.type === 'string' && (node.type as string) === type);
 }
+
+/** The mocked IdleAuth's start prop the screen threads the sign-in mode and recovery address through. */
+type IdleAuthStart = (mode?: 'signin' | 'sso', email?: string) => Promise<void>;
 
 async function mountLoginScreen(): Promise<TestRenderer.ReactTestRenderer> {
   const ref: { current: TestRenderer.ReactTestRenderer | undefined } = { current: undefined };
@@ -552,5 +564,63 @@ describe('login-screen pending link across a remount', () => {
     const late = await mountLoginScreen();
     expect(announcingWarning).not.toHaveBeenCalled();
     late.unmount();
+  });
+});
+
+describe('login-screen browser sign-in hints', () => {
+  beforeEach(() => {
+    (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+    authState.token = undefined;
+    authState.isLoading = false;
+    authState.sessionEnded = false;
+    signInWithUts.mockReset().mockResolvedValue(undefined);
+    vi.mocked(restoreLoginDrafts).mockResolvedValue({ email: '', ssoRecovery: null });
+  });
+
+  async function startFromForm(
+    renderer: TestRenderer.ReactTestRenderer,
+    mode?: 'signin' | 'sso',
+    email?: string
+  ) {
+    const idle = findByType(renderer.root, 'IdleAuth')[0];
+    if (!idle) {
+      throw new Error('idle form not found');
+    }
+    const start = idle.props.start as unknown as IdleAuthStart;
+    await act(async () => {
+      await start(mode, email);
+    });
+  }
+
+  it('passes the recovery address domain to the SSO sign-in', async () => {
+    const renderer = await mountLoginScreen();
+
+    await startFromForm(renderer, 'sso', 'Person@Example.com');
+
+    expect(signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), {
+      kind: 'sso',
+      domain: 'example.com',
+    });
+    renderer.unmount();
+  });
+
+  it('passes the SSO hint without a domain when the address is empty', async () => {
+    const renderer = await mountLoginScreen();
+
+    await startFromForm(renderer, 'sso', '');
+
+    expect(signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), {
+      kind: 'sso',
+    });
+    renderer.unmount();
+  });
+
+  it('adds no hint for the ordinary browser sign-in', async () => {
+    const renderer = await mountLoginScreen();
+
+    await startFromForm(renderer, 'signin');
+
+    expect(signInWithUts).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), undefined);
+    renderer.unmount();
   });
 });

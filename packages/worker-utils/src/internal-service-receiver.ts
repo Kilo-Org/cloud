@@ -85,7 +85,7 @@ export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
  * - `INTERNAL_CREDENTIAL_ACCEPT` (default `legacy-only`);
  * - `STS_ENVIRONMENT`, the one `env` claim and issuer STS tokens must carry;
  * - `STS_ISSUER`: a loopback issuer origin, used only by the loopback development receiver
- *   (`WORKER_ENV=development`, `STS_ENVIRONMENT=staging`).
+ *   (`WORKER_ENV=development`, `STS_ENVIRONMENT=development`).
  * - `STS_RESOURCE_ORIGIN`, this Worker's canonical origin: with the receiver's `resourcePath`, the
  *   RFC 9728 `resource` and the base of the challenge's metadata URL. Exactly an `https:` origin,
  *   or an `http:` origin on a loopback host, whatever the environment. Never the request's Host.
@@ -113,9 +113,12 @@ export type InternalRouteContract = {
    * `workloads`.
    */
   localWorkloads?: readonly string[];
-  /** The header the legacy check reads, so a request carrying both is refused. */
-  legacyHeader: string;
+  /** The header the legacy check reads, so a request carrying both is refused. Required by `admit()`. */
+  legacyHeader?: string;
 };
+
+/** A route `admit()` may receive: its mixed-credential guard needs the legacy header's name. */
+export type LegacyInternalRouteContract = InternalRouteContract & { legacyHeader: string };
 
 /** Metadata document overrides: advertise exactly `scopes` instead of the receiver's own. */
 export type MetadataOptions = {
@@ -253,7 +256,7 @@ function stsRouteConfig(
   let issuer: string = STS_ISSUERS[resolved];
   if (
     env.WORKER_ENV === 'development' &&
-    resolved === 'staging' &&
+    resolved === 'development' &&
     Object.hasOwn(LOOPBACK_HOSTS, resource.hostname)
   ) {
     const configuredIssuer = env.STS_ISSUER;
@@ -297,7 +300,7 @@ export type InternalServiceReceiver = {
   admit: (
     request: Request,
     env: InternalReceiverEnv,
-    route: InternalRouteContract,
+    route: LegacyInternalRouteContract,
     legacy: LegacyCheck,
     options: AdmitOptions
   ) => Promise<Response | null>;
@@ -403,7 +406,11 @@ export function createInternalServiceReceiver(
     options: AdmitOptions
   ): Promise<Response | null> {
     const metadata = `resource_metadata="${sts.origin}${metadataPath}"`;
-    if (request.headers.has(authorizationHeader) && request.headers.has(route.legacyHeader)) {
+    if (
+      route.legacyHeader !== undefined &&
+      request.headers.has(authorizationHeader) &&
+      request.headers.has(route.legacyHeader)
+    ) {
       // Two credentials: answer neither, so no request is decided by the weaker one.
       return refused(
         route,

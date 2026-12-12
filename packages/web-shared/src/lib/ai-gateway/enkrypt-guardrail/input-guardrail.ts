@@ -14,6 +14,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/report';
 import {
   mostSevereVerdict,
+  refreshRequestVerdicts,
   rememberRequestVerdict,
   scanRequestWithVerdictCache,
   type EnkryptCachedScanResult,
@@ -27,7 +28,11 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/call-counter';
 import { getRuntimeEnkryptLimits } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/limits';
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
-import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
+import {
+  getDeferredRedisClient,
+  getRedisClient,
+  type RedisClient,
+} from '@kilocode/web-shared/lib/redis';
 import { untilAborted } from '@kilocode/web-shared/lib/until-aborted';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { EnkryptRequestLog } from '@kilocode/web-shared/lib/r2/api-request-log';
@@ -124,6 +129,22 @@ export function readEnkryptApiKey(signal: AbortSignal): Promise<EnkryptApiKeyRea
   return acquire(() => readServerSecret('ENKRYPT_API_KEY'), signal);
 }
 
+/**
+ * Renews each key that still holds an allow and has more than `ARGV[2]` milliseconds left to
+ * `ARGV[1]` seconds, in one command instead of one per key. A block, including one written since
+ * the lookup, is never renewed.
+ */
+const REFRESH_VERDICTS_SCRIPT = `
+local refreshed = 0
+for _, key in ipairs(KEYS) do
+  if redis.call('GET', key) == 'allow' and redis.call('PTTL', key) > tonumber(ARGV[2]) then
+    redis.call('EXPIRE', key, ARGV[1])
+    refreshed = refreshed + 1
+  end
+end
+return refreshed
+`;
+
 function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdictCacheStore {
   let acquiredClient: RedisClient | undefined;
   return {
@@ -154,6 +175,11 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
       if (!acquiredClient) throw new Error('timeout');
       return acquiredClient.set(key, value, options);
     },
+    // A write, so on an sfo1 gateway a round trip to the fra1 primary: nothing waits for it.
+    async refresh(keys, { ex, minRemainingMs }) {
+      const client = await getDeferredRedisClient();
+      return client.eval(REFRESH_VERDICTS_SCRIPT, keys, [ex, minRemainingMs]);
+    },
   };
 }
 
@@ -165,8 +191,7 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
  *
  * The input guardrail's Enkrypt calls run strictly one at a time, so its scans never hold more than
  * one call of the shared Enkrypt service: the blocking scan's first, then the log-only scan's, which
- * starts only once the blocking scan finished. This covers the input guardrail only: the output
- * guardrail scans separately, and can overlap with log-only input calls still running. The request waits only for the blocking scan, so
+ * starts only once the blocking scan finished. The request waits only for the blocking scan, so
  * running it first means log-only work never delays the verdict. All calls share one deadline,
  * started once the scan is prepared, so the log-only scan gets what
  * the blocking scan leaves of it; a call with no time left is not made and fails, like any call that
@@ -178,7 +203,10 @@ function verdictCacheStore(signal: AbortSignal, stop: AbortSignal): EnkryptVerdi
  * early still accounts for a scan Enkrypt performed. A request's verdict cache entries, each for
  * one segment or slice of one, are written as soon as the call that scanned it finishes, while the
  * scan goes on, so concurrent requests of the organization and the agent's next step can already
- * use them, and `after()` keeps the function alive until the writes finish.
+ * use them, and `after()` keeps the function alive until the writes finish. The cached verdicts a
+ * scan found have their TTLs renewed as soon as its lookups finish, through the deferred Redis
+ * client, since on an sfo1 gateway that write goes to the fra1 primary; nothing waits for it but
+ * `after()`.
  */
 export function startEnkryptInputGuardrail(
   scan: Promise<EnkryptGuardrailRequest | null>,
@@ -187,6 +215,8 @@ export function startEnkryptInputGuardrail(
   const requestLogs: Promise<EnkryptRequestLog>[] = [];
   const captureResponse = Promise.withResolvers<boolean>();
   const calls = countEnkryptCalls();
+  /** TTL renewals of the cached verdicts the scans found; nothing on the request path awaits them. */
+  const refreshes: Promise<void>[] = [];
   let acquiredApiKey: string | undefined;
   const prepared = scan.then(async resolved => {
     if (!resolved) return null;
@@ -248,6 +278,7 @@ export function startEnkryptInputGuardrail(
       admitCall: () => enkryptCallRateLimiter.tryAcquire(limits.calls_per_minute),
       store,
       onCacheEntry: entry => writes.set(entry, rememberRequestVerdict(entry, store)),
+      onCacheHits: keys => refreshes.push(refreshRequestVerdicts(keys, store)),
       requestLog: {
         guardrail: 'input',
         capture: entry => requestLogs.push(entry),
@@ -310,6 +341,10 @@ export function startEnkryptInputGuardrail(
     resultWrites(logOnlyResults, logOnlyWrites),
   ];
   for (const cacheWrite of cacheWrites) after(cacheWrite);
+  after(async () => {
+    await Promise.all([blockingResults, logOnlyResults]);
+    await Promise.all(refreshes);
+  });
   let waitStartedAt: number | null = null;
   let addedLatencyMs: number | null = null;
   const logOnlyFinishedAt = logOnlyResults.then(() => performance.now());

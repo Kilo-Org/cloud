@@ -1,5 +1,6 @@
 'use client';
 
+import { findModelVariantKeys } from '@kilocode/app-shared/model-variants';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Arrow as PopoverArrow } from '@radix-ui/react-popover';
@@ -224,7 +225,7 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
         isFree: model.isFree,
         mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
         hasUserByokAvailable: model.hasUserByokAvailable,
-        variants: model.opencode?.variants ? Object.keys(model.opencode.variants) : undefined,
+        variants: findModelVariantKeys(model.opencode, model.id),
       })),
     [allModels]
   );
@@ -1414,9 +1415,6 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     setIsGitHubIdentityHintDismissed(true);
   }, []);
 
-  // ---------------------------------------------------------------------------
-  // Integration missing view
-  // ---------------------------------------------------------------------------
   // Dev-only: with the public-repo path enabled, render the composer without an
   // integration so a public repository URL can be used instead.
   if (isIntegrationMissing && !isPublicRepoDevEnabled) {
@@ -1438,9 +1436,6 @@ export function NewSessionPanel({ organizationId }: NewSessionPanelProps) {
     );
   }
 
-  // ---------------------------------------------------------------------------
-  // Render
-  // ---------------------------------------------------------------------------
   return (
     <div className="relative flex h-full flex-col items-center px-4 pt-16">
       <SetPageTitle title="Cloud Agent">

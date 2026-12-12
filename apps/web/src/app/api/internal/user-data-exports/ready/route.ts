@@ -1,4 +1,4 @@
-import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
+import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
 import { sql } from 'drizzle-orm';
 import { NextResponse, type NextRequest } from 'next/server';
 import { z } from 'zod';
@@ -19,7 +19,7 @@ type ClaimedExport = {
 };
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  const auth = await authorizeInternalRouteRequest(
+  const auth = await authorizeInternalStsOnlyRequest(
     request,
     'user_data_exports_ready',
     'user_data_exports_ready'

@@ -2,7 +2,10 @@ import { Validator, type OutputUnit, type SchemaDraft } from '@cfworker/json-sch
 import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-  mcpInvokeProcedureV1,
+  isGuardedMcpTarget,
+  isMcpPostQuery,
+  mcpInvokeRequiredOrganizationMatches,
+  mcpInvokeTenantForTarget,
   mcpInvokeTenantMatches,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -372,6 +375,7 @@ export async function forwardCatalogCall(options: {
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
   maxResultBytes?: number;
+  signal?: AbortSignal;
 }): Promise<{ text: string; truncated: boolean }> {
   return serializeWithCap(await fetchCatalogCall(options), options.maxResultBytes);
 }
@@ -382,6 +386,7 @@ export async function fetchCatalogCall(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
 }): Promise<unknown> {
   const { row, input, auth, webBaseUrl } = options;
   if (auth.credential === 'uts') {
@@ -389,18 +394,20 @@ export async function fetchCatalogCall(options: {
     let allowed: boolean;
     switch (auth.catalogScope) {
       case KILO_MCP_CATALOG_INVOKE_SCOPE: {
-        const procedure = mcpInvokeProcedureV1(row.path);
+        // The catalog serializes the three known inputless model queries as an empty object.
+        const inputlessModel = row.path === 'models.list' || isMcpDelegatedReadPath(row.path);
+        const schemas =
+          inputlessModel && Object.keys(row.inputSchema).length === 0 ? [] : [row.inputSchema];
         allowed =
-          procedure !== undefined &&
-          procedure.kind === row.kind &&
-          mcpInvokeTenantMatches(procedure.tenant, org, input);
+          !isGuardedMcpTarget(row.path) &&
+          mcpInvokeTenantMatches(org, input, mcpInvokeTenantForTarget(row.path, schemas));
         break;
       }
       case KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE:
         allowed =
           row.path === MCP_ORG_PENDING_INTERACTIONS_PATH &&
           row.kind === 'query' &&
-          mcpInvokeTenantMatches('organizationId', org, input);
+          mcpInvokeRequiredOrganizationMatches(org, input);
         break;
       default:
         allowed = row.kind === 'query' && isMcpDelegatedReadPath(row.path) && input === undefined;
@@ -412,7 +419,7 @@ export async function fetchCatalogCall(options: {
   assertScopedCall(auth, row.path, input, row.kind);
   const path = row.path;
   const sendInput = input !== undefined && input !== null;
-  const postInput = row.kind === 'mutation' || path === 'organizations.requestLogs.list';
+  const postInput = row.kind === 'mutation' || isMcpPostQuery(path);
   const url = new URL(`/api/trpc/${row.path}`, webBaseUrl);
   if (!postInput && sendInput) {
     url.searchParams.set('input', JSON.stringify(input));
@@ -437,9 +444,15 @@ export async function fetchCatalogCall(options: {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
         ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
         body: JSON.stringify(sendInput ? input : {}),
       }
-    : { method: 'GET', headers, ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}) };
+    : {
+        method: 'GET',
+        headers,
+        ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      };
 
   let response: Response;
   try {
@@ -547,6 +560,7 @@ export async function callCatalogEndpoint(options: {
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
   maxResultBytes?: number;
+  signal?: AbortSignal;
 }): Promise<{ text: string; truncated: boolean }> {
   const { catalog, path, input, auth } = options;
   const row = catalogRowFor(catalog, path);
@@ -605,6 +619,7 @@ export async function callCatalogEndpoint(options: {
     webBaseUrl: options.webBaseUrl,
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     ...(options.maxResultBytes ? { maxResultBytes: options.maxResultBytes } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
   });
 }
 

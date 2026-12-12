@@ -20,7 +20,8 @@ production releases per day.
 ## 2. Network calls per request
 
 Per verifier, that is per isolate or process. "Merged" means concurrent requests in the isolate
-share one call (owner and pollers).
+share one call (owner and pollers). Verifiers built from the same UTS sources share their key-set,
+feed and bootstrap caches, so a Worker with several of them still makes each call below once.
 
 | Path | Warm cache | Cache miss | Cold instance |
 |---|---|---|---|
@@ -100,10 +101,12 @@ isolates while it recovers.
 **Added latency in an outage.** Each refresh attempt is bounded: a hanging UTS issuer delays
 requests that hold a last good set by at most 1 s per attempt (`JWKS_STALE_WAIT_MS`), once per
 retry wait, then the last good set serves; a hanging feed delays requests (only once the head is
-over 30 s old) by at most 1 s per attempt (`FEED_FETCH_TIMEOUT_MS`), once per retry wait; a PAT
-request reads the feed on each side of its lookup, so it can wait for two such attempts (at most
-2 s). A request with no usable set (cold, or an STS set past 5 minutes) waits up to the 5 s
-key-set or bootstrap timeout, then gets 503.
+over 30 s old) by at most 2.5 s for a head-only refresh or 5 s for a changed-list refresh
+(`FEED_FETCH_TIMEOUT_MS` per stage, wide enough for the feed Worker's fail-over between its two
+objects), once per retry wait; a PAT request reads the feed on each side of its lookup, so it can
+wait for two such attempts (at most 5 s head-only, or 10 s if both fetches observe changed lists).
+A request with no usable set (cold, or an STS set past 5 minutes) waits up to the 5 s key-set or bootstrap timeout,
+then gets 503.
 
 ## 5. Vercel function time
 

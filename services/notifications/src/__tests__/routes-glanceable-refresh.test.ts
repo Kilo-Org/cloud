@@ -3,7 +3,12 @@ import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { NotificationsService } from '../index';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 const TEST_INTERNAL_SECRET = '[REDACTED by s1-secret-redact]';
 
@@ -176,7 +181,6 @@ describe('POST /internal/v1/glanceable-refresh in production', () => {
     );
     const { post, refreshes } = setupRoute({
       INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      LOW_BALANCE_DISPATCH_CREDENTIAL_ACCEPT: 'sts-only',
       STS_ENVIRONMENT: 'production',
       STS_RESOURCE_ORIGIN: ORIGIN,
     });

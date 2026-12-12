@@ -5,7 +5,9 @@ import {
   UTS_FEED_HEAD_PATH,
   UTS_FEED_LIST_PATH_PREFIX,
   UTS_JWKS_MAX_AGE_SECONDS,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UTS_JWKS_OLDEST_AGE_HEADER,
+  UTS_JWKS_OLDEST_READ_AT_HEADER,
   UTS_JWKS_PATH,
   UTS_JWKS_STALE_IF_ERROR_SECONDS,
   UTS_SIGNER_KEYS_HOLD_MS,
@@ -14,6 +16,7 @@ import {
 import { serveBootstrap } from './bootstrap';
 import { readConfig, type Env, type FeedConfig } from './env';
 import { admitFeedRequest } from './https-auth';
+import { jsonError } from './responses';
 import { KEY_SET_READ_GUARD_MS, serveKeySet } from './jwks';
 import {
   FEED_LIST_CACHE_SECONDS,
@@ -22,14 +25,6 @@ import {
   serveList,
   type FeedUnavailable,
 } from './revocation';
-
-function errorResponse(
-  error: string,
-  status: number,
-  headers: Record<string, string> = {}
-): Response {
-  return Response.json({ error }, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
-}
 
 /**
  * Headers for a key set whose newest keys were read from their signer objects `ageMs` ago and
@@ -41,16 +36,33 @@ function errorResponse(
  * to end, from arrival, no later than the oldest keys' hold, counted down to whole seconds; no
  * cache can then keep a key past 24 hours after its last good read.
  */
-function keySetHeaders(ageMs: number, oldestAgeMs: number): Record<string, string> {
+function keySetHeaders(
+  ageMs: number,
+  oldestAgeMs: number,
+  oldestReadAt: number,
+  incompleteSigners: readonly number[]
+): Record<string, string> {
   const age = Math.floor(ageMs / 1000);
   const holdLeft = Math.floor((UTS_SIGNER_KEYS_HOLD_MS - oldestAgeMs) / 1000);
   const maxAge = Math.min(UTS_JWKS_MAX_AGE_SECONDS, age + holdLeft);
   const staleIfError = Math.min(UTS_JWKS_STALE_IF_ERROR_SECONDS, holdLeft - (maxAge - age));
   return {
     'Content-Type': 'application/json',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': `Age, Retry-After, ${UTS_JWKS_OLDEST_AGE_HEADER}, ${UTS_JWKS_OLDEST_READ_AT_HEADER}, ${UTS_JWKS_INCOMPLETE_SIGNERS_HEADER}`,
     'Cache-Control': `max-age=${maxAge}, stale-if-error=${staleIfError}`,
     Age: String(age),
     [UTS_JWKS_OLDEST_AGE_HEADER]: String(Math.floor(oldestAgeMs / 1000)),
+    // Absolute and immutable in a cached response: a proxy's residence time must never make
+    // the oldest keys look younger than their read, past their 24-hour removal tombstone.
+    [UTS_JWKS_OLDEST_READ_AT_HEADER]: String(Math.floor(oldestReadAt / 1000)),
+    ...(incompleteSigners.length === 0
+      ? {}
+      : {
+          [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: [...incompleteSigners]
+            .sort((a, b) => a - b)
+            .join(','),
+        }),
   };
 }
 
@@ -59,22 +71,31 @@ async function keySet(env: Env, ctx: ExecutionContext): Promise<Response> {
   const read = await serveKeySet(env.UTS_MINT, config.environment, ctx);
   switch (read.status) {
     case 'ok':
-      return new Response(read.body, { headers: keySetHeaders(read.ageMs, read.oldestAgeMs) });
+      return new Response(read.body, {
+        headers: keySetHeaders(
+          read.ageMs,
+          read.oldestAgeMs,
+          read.oldestReadAt,
+          read.incompleteSigners
+        ),
+      });
     case 'unavailable':
       // Reached only when the isolate holds no usable set; the next read may start this late.
-      return errorResponse('temporarily_unavailable', 503, {
+      return jsonError('temporarily_unavailable', 503, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': 'Retry-After',
         'Retry-After': String(KEY_SET_READ_GUARD_MS / 1000),
       });
     case 'misconfigured':
-      return errorResponse('server_error', 500);
+      return jsonError('server_error', 500, { 'Access-Control-Allow-Origin': '*' });
   }
 }
 
 /** The answer for a feed read that failed: 503 to retry after a backfill, 500 for a deploy error. */
 function feedFailure(read: FeedUnavailable | { status: 'misconfigured' }): Response {
   return read.status === 'misconfigured'
-    ? errorResponse('server_error', 500)
-    : errorResponse('temporarily_unavailable', 503, {
+    ? jsonError('server_error', 500)
+    : jsonError('temporarily_unavailable', 503, {
         'Retry-After': String(read.retryAfterSeconds ?? FEED_RETRY_AFTER_SECONDS),
       });
 }
@@ -129,9 +150,10 @@ async function revocationFeed(
   request: Request,
   env: Env,
   config: FeedConfig,
-  ctx: ExecutionContext
+  ctx: ExecutionContext,
+  workload: string
 ): Promise<Response> {
-  const https = { limiter: env.HTTPS_FEED_UPSTREAM_LIMITER };
+  const https = { limiter: env.HTTPS_FEED_UPSTREAM_LIMITER, workload, route: route.kind };
   switch (route.kind) {
     case 'head': {
       const read = await serveHead(env.UTS_FEED_READS, config, ctx, https);
@@ -149,7 +171,7 @@ async function revocationFeed(
     }
     case 'list': {
       const read = await serveList(env.UTS_FEED_READS, config, route.hash, ctx, https);
-      if (read.status === 'not_found') return errorResponse('not_found', 404);
+      if (read.status === 'not_found') return jsonError('not_found', 404);
       if (read.status !== 'ok') return feedFailure(read);
       const etag = `"${route.hash}"`;
       // The bytes hash to the requested name, so only an existing list may answer 304.
@@ -169,13 +191,21 @@ async function revocationFeed(
         head: read.head,
         list: encodeBase64Url(read.list),
       };
-      // The same ages as the key-set response's headers, so either reader counts them.
+      // The body keeps exactly the shape every reader release accepts; the incomplete signers
+      // travel only in the header, as on the key-set response.
       return Response.json(body, {
         headers: {
           ...NO_STORE,
           Age: String(read.keyAges.newest),
           [UTS_JWKS_OLDEST_AGE_HEADER]: String(read.keyAges.oldest),
           [UTS_FEED_HEAD_AGE_HEADER]: headAge(read.headIssuedAt),
+          ...(read.incompleteSigners.length === 0
+            ? {}
+            : {
+                [UTS_JWKS_INCOMPLETE_SIGNERS_HEADER]: [...read.incompleteSigners]
+                  .sort((a, b) => a - b)
+                  .join(','),
+              }),
         },
       });
     }
@@ -194,9 +224,29 @@ export async function handleRequest(
 ): Promise<Response> {
   const { pathname } = new URL(request.url);
   const route = feedRoute(pathname);
-  if (pathname !== UTS_JWKS_PATH && route === null) return errorResponse('not_found', 404);
-  if (request.method !== 'GET') return errorResponse('method_not_allowed', 405, { Allow: 'GET' });
-  if (route === null) return await keySet(env, ctx);
+  if (pathname !== UTS_JWKS_PATH && route === null) return jsonError('not_found', 404);
+  if (route === null) {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, OPTIONS',
+          'Access-Control-Allow-Headers': 'Accept',
+          'Access-Control-Max-Age': '86400',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+    if (request.method !== 'GET') {
+      return jsonError('method_not_allowed', 405, {
+        Allow: 'GET, OPTIONS',
+        'Access-Control-Allow-Origin': '*',
+      });
+    }
+    return await keySet(env, ctx);
+  }
+  if (request.method !== 'GET') return jsonError('method_not_allowed', 405, { Allow: 'GET' });
   const config = readConfig(env);
   const admission = await admitFeedRequest(request, config, ctx);
   if (admission.status !== 'admitted') return admission.response;
@@ -205,12 +255,12 @@ export async function handleRequest(
       const limiter = env.HTTPS_FEED_LIMITER;
       if (limiter === undefined) throw new Error('missing HTTPS feed limiter');
       if (!(await limiter.limit({ key: admission.workload })).success) {
-        return errorResponse('rate_limited', 429, HTTPS_FEED_RETRY_HEADERS);
+        return jsonError('rate_limited', 429, HTTPS_FEED_RETRY_HEADERS);
       }
     } catch {
       console.error(JSON.stringify({ event: 'uts_feed.https.limiter_unavailable' }));
-      return errorResponse('temporarily_unavailable', 503, HTTPS_FEED_RETRY_HEADERS);
+      return jsonError('temporarily_unavailable', 503, HTTPS_FEED_RETRY_HEADERS);
     }
   }
-  return await revocationFeed(route, request, env, config, ctx);
+  return await revocationFeed(route, request, env, config, ctx, admission.workload);
 }

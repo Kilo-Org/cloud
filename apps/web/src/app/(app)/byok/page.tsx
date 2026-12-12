@@ -10,6 +10,7 @@ import {
 } from '@/components/organizations/byok/OpenAiChatGptCard';
 import { CHATGPT_ACCESS_FLAG } from '@kilocode/app-shared/feature-flags';
 import { ClaudeBillingCard } from '@/components/organizations/byok/ClaudeBillingCard';
+import { ByokKiloCreditsFallbackCard } from '@/components/organizations/byok/ByokKiloCreditsFallbackCard';
 import { ByokPropagationNote } from '@/components/organizations/byok/ByokPropagationNote';
 import type { SignInMethodChallenge } from '@/components/profile/SignInMethodCodeDialog';
 
@@ -35,6 +36,7 @@ export default function PersonalBYOKPage() {
         ) : null}
         <ClaudeBillingCard />
         <BYOKKeysManager />
+        <ByokKiloCreditsFallbackCard />
       </div>
     </PageLayout>
   );

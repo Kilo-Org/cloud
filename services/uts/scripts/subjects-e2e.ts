@@ -535,39 +535,7 @@ async function main() {
     outcomeOf(recovery.at(-1)) === 'applied' && (await cli.refresh()) !== 200
   );
 
-  // Authority sync: SSO organization (with its verified domain) and membership.
-  const org = randomUUID();
-  const ssoDomain = `e2e-${randomBytes(4).toString('hex')}.example.org`;
-  const sso = await internal(
-    '/internal/authority/sso-organization',
-    {
-      operation_id: randomUUID(),
-      actor: 'system:e2e',
-      source_version: 1,
-      app_organization_id: org,
-      workos_organization_id: 'org_e2e',
-      workos_connection_ids: ['conn_e2e'],
-      verified_domains: [ssoDomain],
-      enforcement: 'optional',
-    },
-    'uts:authority.sync'
-  );
-  const ssoDomains = await admin.query<{ domain: string; status: string }>(
-    'SELECT domain, status::text FROM uts.sso_domains WHERE org_id = $1',
-    [org]
-  );
-  const member = await internal(
-    '/internal/authority/membership',
-    {
-      operation_id: randomUUID(),
-      actor: 'system:e2e',
-      source_version: version + 1,
-      subject: ACCOUNT,
-      app_organization_id: org,
-      role: 'member',
-    },
-    'uts:authority.sync'
-  );
+  // Authority sync: a stale primary email, which the account's import already superseded.
   const email = await internal(
     '/internal/authority/email',
     {
@@ -580,19 +548,9 @@ async function main() {
     'uts:authority.sync'
   );
   log(
-    'authority sync: SSO setup with its domain, membership, a stale email',
-    {
-      sso: sso.body,
-      ssoDomains: ssoDomains.rows,
-      membership: member.body,
-      email: email.body,
-    },
-    outcomeOf(sso) === 'applied' &&
-      ssoDomains.rows.length === 1 &&
-      ssoDomains.rows[0]?.domain === ssoDomain &&
-      ssoDomains.rows[0]?.status === 'verified' &&
-      outcomeOf(member) === 'applied' &&
-      outcomeOf(email) === 'already_applied'
+    'authority sync: a stale email',
+    { email: email.body },
+    outcomeOf(email) === 'already_applied'
   );
 
   // account_deleted: terminal.

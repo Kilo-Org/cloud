@@ -2,6 +2,8 @@
 
 In `cloudflare-logpush`, save the health and timeline queries below. Start with a 15-minute time range after rollout. The queries show observed logs, not an audit record: sampling, dropped frames, or a process exit can leave gaps.
 
+Alarm writes and canceled alarm deliveries are in [`alarm-observability.md`](./alarm-observability.md).
+
 - `session_startup_finished`: time from the triggering message's admission to the Session DO observing a terminal route outcome. This includes queue time and retries within the route attempt. It does not measure model latency, warm turns that use an already-ready route, or messages that expire before a route exists. `startSource` describes how the allocation launched (`image` or `snapshot`), not whether this chat reused it. `preparationMs` starts when the Session DO first records preparation.
 - `snapshot_restore_attempt_finished`: one observation per attempt. `provider_create` measures Vercel create with an environment snapshot; `provider_launch` measures the provider launch call with a workspace or environment snapshot, excluding stop and retry setup. Neither is a provider-internal disk timer. `wrapper_restore` measures Kilo v1 ingest snapshot restoration and includes download/validation, sanitization/import, and diff extraction/application when those phases run. Kilo v2 history replay is not an ingest snapshot restore.
 - `outcome=partial` means some diffs were skipped. `outcome=fallback` means the wrapper tried an empty session because the stored snapshot was missing or empty. `willRetry=true` means the current startup step chose to try again; look for the next attempt to confirm it ran. A failed restore attempt does not mean the startup failed.

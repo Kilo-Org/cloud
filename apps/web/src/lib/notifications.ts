@@ -280,7 +280,7 @@ async function generateAutocompleteRemovedNotification(
 ): Promise<KiloNotification[]> {
   const { expiresAt } = AUTOCOMPLETE_REMOVED_NOTIFICATION;
   if (expiresAt && new Date(expiresAt) <= new Date()) return [];
-  return (await hadAutocompleteUsageInNovember2026(user.id))
+  return (await hadAutocompleteUsageInNovember2026(user.user_numeric_id))
     ? [AUTOCOMPLETE_REMOVED_NOTIFICATION]
     : [];
 }

@@ -309,16 +309,6 @@ async function mintSessionCredentials(
 }
 
 /**
- * Issue an access token + refresh token pair for a device session.
- */
-export async function issueSessionCredentials(
-  user: User,
-  deviceSessionId: string
-): Promise<SessionCredentialPair> {
-  return mintSessionCredentials(db, user, deviceSessionId);
-}
-
-/**
  * Rotate a refresh token. On success, returns a new token pair.
  *
  * Precondition checks (session validity, user blocked_reason, and the domain

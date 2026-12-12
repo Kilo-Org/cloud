@@ -84,13 +84,13 @@ describe('resolveGuardrailsSettings', () => {
       )
     ).toEqual({
       inputScan: { enabled: true, scanToolResults: true },
-      outputScan: { enabled: true, buffersResponses: false },
+      outputScan: { enabled: false, buffersResponses: false },
       mcpEnforcement: 'shadow',
       skill: { enabled: true, scanBeforeUse: false },
     });
   });
 
-  it('reports that a blocking response detector buffers responses', () => {
+  it('reports response scanning off even with a saved blocking output guardrail', () => {
     expect(
       resolveGuardrailsSettings(
         organization({
@@ -106,7 +106,7 @@ describe('resolveGuardrailsSettings', () => {
           },
         })
       ).outputScan
-    ).toEqual({ enabled: true, buffersResponses: true });
+    ).toEqual({ enabled: false, buffersResponses: false });
   });
 });
 
@@ -159,13 +159,13 @@ describe('getOrganizationGuardrailsPolicy', () => {
 
     await expect(getOrganizationGuardrailsPolicy(organization, inGroup.id)).resolves.toMatchObject({
       inputScan: { enabled: true, scanToolResults: true },
-      outputScan: { enabled: true, buffersResponses: true },
+      outputScan: { enabled: false, buffersResponses: false },
     });
     await expect(
       getOrganizationGuardrailsPolicy(organization, outsideGroup.id)
     ).resolves.toMatchObject({
       inputScan: { enabled: false, scanToolResults: false },
-      outputScan: { enabled: true, buffersResponses: true },
+      outputScan: { enabled: false, buffersResponses: false },
     });
   });
 

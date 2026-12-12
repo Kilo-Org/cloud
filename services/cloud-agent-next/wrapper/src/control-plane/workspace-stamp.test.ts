@@ -54,6 +54,32 @@ describe('workspace stamp', () => {
     expect(await fs.readdir(path.join(directory, '.git'))).toEqual(['kilo-workspace.json']);
   });
 
+  it('does not follow a linked stamp or .git directory', async () => {
+    const outside = path.join(root, 'outside');
+    await fs.mkdir(outside);
+    const privateFile = path.join(outside, 'kilo-workspace.json');
+    const original = JSON.stringify({ allocationId: 'outside', commit: '' });
+    await fs.writeFile(privateFile, original);
+
+    const stamp = workspaceStampPath(directory, true);
+    await fs.symlink(privateFile, stamp);
+    expect(await readWorkspaceStamp(directory)).toBeNull();
+    await writeWorkspaceStamp(directory, true, { allocationId: 'local', commit: '' });
+    expect(await readWorkspaceStamp(directory)).toMatchObject({ allocationId: 'local' });
+    expect(await fs.readFile(privateFile, 'utf8')).toBe(original);
+
+    const gitDir = path.join(directory, '.git');
+    await fs.rm(gitDir, { recursive: true });
+    await fs.symlink(outside, gitDir);
+    expect(await readWorkspaceStamp(directory)).toBeNull();
+    const error: unknown = await writeWorkspaceStamp(directory, true, {
+      allocationId: 'local',
+      commit: '',
+    }).catch(error => error);
+    expect(error).toMatchObject({ message: 'The workspace stamp directory could not be opened' });
+    expect(await fs.readFile(privateFile, 'utf8')).toBe(original);
+  });
+
   it('reads a missing, corrupt or foreign-shaped stamp as none', async () => {
     expect(await readWorkspaceStamp(directory)).toBeNull();
     const file = workspaceStampPath(directory, true);

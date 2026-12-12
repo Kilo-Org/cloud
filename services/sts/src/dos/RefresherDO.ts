@@ -1,3 +1,4 @@
+import { plainRpcResult } from '@kilocode/uts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { eq } from 'drizzle-orm';
@@ -16,7 +17,9 @@ import {
   acceptFolderRead,
   resolveWorkloadSecrets,
   sharedReferenceTargets,
+  viewIndexer,
   type FolderCopy,
+  type FolderIndex,
   type RefusedReference,
 } from '../bundle/resolve';
 import {
@@ -35,14 +38,17 @@ import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient, type ManagerEntry, type ManagerFolder } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
-import type { PolicyIndex, PolicySnapshotEntry } from '../policy/load';
 import {
   PolicySnapshotSchema,
   bundleFolder,
   type Policy,
   type SecretAliases,
 } from '../policy/schema';
-import { plainCopy } from '../rpc';
+import {
+  taggedGroupBundlePolicyHash,
+  type PolicyIndex,
+  type PolicySnapshotEntry,
+} from '../policy/load';
 import {
   BuildBundleRequestSchema,
   type BuildBundleRequest,
@@ -59,6 +65,10 @@ type RefresherDatabase = DrizzleSqliteDODatabase<typeof schema>;
 const SEAL_KEY_NAME = 'refresher-seal-key';
 const MANAGER_GENERATION_KEY = 'manager-generation';
 const FILL_ID_PREFIX = 'manager-fill:';
+/** Historical workload index: one key per workload ever built or pushed a bundle for. */
+const KNOWN_WORKLOAD_PREFIX = 'manager-known-workload:';
+/** First moment the historical workload index started being written (its warm-up floor). */
+const KNOWN_WORKLOADS_SINCE_KEY = 'manager-known-workloads-since';
 const POLICY_ALIASES_KEY = 'policy-aliases-v1';
 const PolicyAliasesSchema = z.strictObject({ hash: z.string(), aliases: z.array(z.string()) });
 type RefresherState = typeof schema.refresherState.$inferSelect;
@@ -159,6 +169,10 @@ export class RefresherDO extends DurableObject<Env> {
   #pendingRead: Promise<ReadOutcome> | null = null;
   #sealKey: Promise<string> | null = null;
   #lastInventory: string | null = null;
+  /** The historical index's floor, read or stamped once per object lifetime. */
+  #knownWorkloadsFloor: number | null = null;
+  /** Workloads whose index marker this object lifetime has already seen or written. */
+  readonly #recordedWorkloads = new Set<string>();
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -212,6 +226,49 @@ export class RefresherDO extends DurableObject<Env> {
   }
 
   /**
+   * Every workload this object has ever claimed a bundle fill for, including workloads
+   * whose policies were since removed: the fill-id keys are never deleted, so they double
+   * as the historical workload index the secret-CRUD `/shared` delete gate scans.
+   */
+  async knownWorkloads(): Promise<{ workloads: string[]; indexedSinceMs: number }> {
+    const workloads = new Set<string>();
+    for (const [key] of this.ctx.storage.kv.list({ prefix: FILL_ID_PREFIX })) {
+      workloads.add(key.slice(FILL_ID_PREFIX.length));
+    }
+    for (const [key] of this.ctx.storage.kv.list({ prefix: KNOWN_WORKLOAD_PREFIX })) {
+      workloads.add(key.slice(KNOWN_WORKLOAD_PREFIX.length));
+    }
+    return { workloads: [...workloads], indexedSinceMs: this.#knownWorkloadsSince() };
+  }
+
+  /**
+   * When the historical index started: stamped once, the first time any workload is
+   * noted (or the index is first read on an object that predates it). A `/shared` delete
+   * trusts the index only once this floor is a full local-tail window old.
+   */
+  #knownWorkloadsSince(): number {
+    if (this.#knownWorkloadsFloor === null) {
+      const kv = this.ctx.storage.kv;
+      let floor = kv.get<number>(KNOWN_WORKLOADS_SINCE_KEY);
+      if (floor === undefined) {
+        floor = Date.now();
+        kv.put(KNOWN_WORKLOADS_SINCE_KEY, floor);
+      }
+      this.#knownWorkloadsFloor = floor;
+    }
+    return this.#knownWorkloadsFloor;
+  }
+
+  /** Records `workload` in the historical index; the key is never deleted, so it is written once. */
+  #noteKnownWorkload(workload: string): void {
+    if (this.#recordedWorkloads.has(workload)) return;
+    this.#knownWorkloadsSince();
+    const key = `${KNOWN_WORKLOAD_PREFIX}${workload}`;
+    if (this.ctx.storage.kv.get(key) === undefined) this.ctx.storage.kv.put(key, 1);
+    this.#recordedWorkloads.add(workload);
+  }
+
+  /**
    * Builds one bundle for an empty bundle object. A manager copy from the current cadence is used
    * as is; otherwise this reads the manager, unless a backoff is running or, for a CI bundle, the
    * other folders are current and `/ci` failed within the last refresh interval: a refused `/ci`
@@ -220,6 +277,7 @@ export class RefresherDO extends DurableObject<Env> {
   async #buildBundle(workload: string, fillId: number): Promise<VersionedFillResult> {
     const policy = this.#policies.get(this.#config.environment, workload);
     if (policy === null) return { status: 'no_policy' };
+    this.#noteKnownWorkload(workload);
     const now = Date.now();
     const stored = await this.#storedView();
     const state = this.#state(now);
@@ -576,15 +634,17 @@ export class RefresherDO extends DurableObject<Env> {
 
   async #pushAll(view: ManagerView): Promise<void> {
     const deadlineAt = Date.now() + BUNDLE_OBJECT_DEADLINE_MS;
+    const index = viewIndexer();
     await Promise.all(
       this.#policies.forEnvironment(this.#config.environment).map(async policy => {
-        const bundle = await this.#bundleFor(policy, view, false);
+        this.#noteKnownWorkload(policy.workload);
+        const bundle = await this.#bundleFor(policy, view, false, index);
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
         if (bundle === null) return;
         try {
           const status = await withCallScope({ deadlineAt }, async () => {
-            const { status } = plainCopy(
-              await getBundleStub(this.env, this.#config, policy.workload, {
+            const { status } = await plainRpcResult(
+              getBundleStub(this.env, this.#config, policy.workload, {
                 retry: stubRetryForDeadline(deadlineAt),
               }).putBundleV2(bundle)
             );
@@ -618,7 +678,8 @@ export class RefresherDO extends DurableObject<Env> {
   async #bundleFor(
     policy: Policy,
     view: ManagerView,
-    stale: boolean
+    stale: boolean,
+    index?: (copy: FolderCopy) => FolderIndex
   ): Promise<VersionedWorkloadBundle | null> {
     const own = ownFolder(policy, view);
     if (own === null) return null;
@@ -628,15 +689,22 @@ export class RefresherDO extends DurableObject<Env> {
       own.copy,
       own.shared,
       policy.aliases,
-      policy.localOnlySecrets
+      policy.localOnlySecrets,
+      index,
+      policy.sharedFolder
     );
+    const untaggedHash = await this.#policies.workloadHash(
+      this.#config.environment,
+      policy.workload
+    );
+    const grouped = Object.values(secrets).some(secret => secret.source === 'group');
     return {
       workload: policy.workload,
       secrets,
       missing,
       fetchedAt: new Date(own.fetchedAt).toISOString(),
       generation: view.generation,
-      policyHash: await this.#policies.workloadHash(this.#config.environment, policy.workload),
+      policyHash: grouped ? taggedGroupBundlePolicyHash(policy, untaggedHash) : untaggedHash,
       stale: stale || view.stale || own.stale,
     };
   }

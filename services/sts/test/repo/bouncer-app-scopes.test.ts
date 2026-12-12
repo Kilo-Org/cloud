@@ -2,7 +2,6 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { STS_WEB_WATCH_BOT_TOKEN_MINT } from '@kilocode/sts-contracts';
 import { shippedPolicyDocuments } from './repo';
 
 /**
@@ -68,18 +67,4 @@ describe('BOUNCER_APP_SCOPES', () => {
       }
     }
   );
-});
-
-it('grants the Watch bot token exchange only to Bouncer Watch', () => {
-  const { scope } = STS_WEB_WATCH_BOT_TOKEN_MINT;
-  const includes = (scopes: unknown) => Array.isArray(scopes) && scopes.includes(scope);
-  const callers = shippedPolicyDocuments()
-    .map(({ document }) => document as PolicyDocument)
-    .filter(
-      policy =>
-        includes(policy.scopes) ||
-        Object.values(policy.environmentGrants ?? {}).some(grant => includes(grant?.scopes))
-    )
-    .map(policy => policy.workload);
-  expect(callers).toEqual(['bouncer-watch']);
 });

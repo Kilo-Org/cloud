@@ -257,11 +257,7 @@ describe('Gateway credentials at configuration import', () => {
 
 describe('production-pinned sender switches that bypass resolveServiceSenderAuth', () => {
   // These senders read the switch directly, so the production pin must live in the export itself.
-  const pinned = [
-    'AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH',
-    'O11Y_API_METRICS_SENDER_AUTH',
-    'O11Y_ALERTING_SENDER_AUTH',
-  ] as const;
+  const pinned = ['AUTO_ROUTING_BENCHMARK_CASE_INFERENCE_SENDER_AUTH'] as const;
 
   function withPinnedConfig(
     overrides: Partial<NodeJS.ProcessEnv>,

@@ -2,7 +2,10 @@ import type { MintRequest } from '@kilocode/sts-contracts';
 import * as stsSender from '@kilocode/worker-utils/sts-sender';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Env } from '../types.js';
-import { WEB_BYOC_CREDENTIALS_READ, WEB_BYOC_CREDENTIALS_WRITE } from '../web-internal-auth.js';
+import {
+  STS_WEB_BYOC_CREDENTIALS_READ,
+  STS_WEB_BYOC_CREDENTIALS_WRITE,
+} from '@kilocode/sts-contracts';
 import { fetchAwsByocConnection } from './aws-credential-resolver.js';
 import {
   fetchByocVercelCredential,
@@ -129,10 +132,10 @@ describe('BYOC requests under BYOC_LOOKUP_SENDER_AUTH=sts', () => {
 
     const reads = vi.mocked(stsSender.readStsToken).mock.calls;
     expect(reads.map(([, token]) => token)).toEqual([
-      WEB_BYOC_CREDENTIALS_READ,
-      WEB_BYOC_CREDENTIALS_READ,
-      WEB_BYOC_CREDENTIALS_READ,
-      WEB_BYOC_CREDENTIALS_WRITE,
+      STS_WEB_BYOC_CREDENTIALS_READ,
+      STS_WEB_BYOC_CREDENTIALS_READ,
+      STS_WEB_BYOC_CREDENTIALS_READ,
+      STS_WEB_BYOC_CREDENTIALS_WRITE,
     ]);
     for (const [, , readCtx] of reads) expect(readCtx).toBe(ctx);
   });
@@ -149,7 +152,7 @@ describe('BYOC requests under BYOC_LOOKUP_SENDER_AUTH=sts', () => {
 
     const minted = STS.mintTokens.mock.calls.map(([request]) => request.tokens[0]?.scope);
     expect(minted.sort()).toEqual(
-      [WEB_BYOC_CREDENTIALS_READ.scope, WEB_BYOC_CREDENTIALS_WRITE.scope].sort()
+      [STS_WEB_BYOC_CREDENTIALS_READ.scope, STS_WEB_BYOC_CREDENTIALS_WRITE.scope].sort()
     );
     const firstRequest = fetchMock.mock.invocationCallOrder[0] ?? 0;
     for (const order of STS.mintTokens.mock.invocationCallOrder) {

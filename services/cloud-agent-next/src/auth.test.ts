@@ -245,7 +245,7 @@ describe('validateStreamTicket', () => {
     });
   });
 
-  it.each(['cloud-agent-stream', 'cloud-agent-terminal'])(
+  it.each(['cloud-agent-stream', 'cloud-agent-preview'])(
     'requires an expiry claim on a ticket for the %s audience',
     audience => {
       const ticket = jwt.sign(
@@ -265,7 +265,7 @@ describe('validateStreamTicket', () => {
     }
   );
 
-  it('rejects a stream ticket presented with the terminal audience', () => {
+  it('rejects a stream ticket presented with the preview audience', () => {
     const ticket = jwt.sign(
       {
         type: 'stream_ticket',
@@ -276,25 +276,7 @@ describe('validateStreamTicket', () => {
       { algorithm: 'HS256', expiresIn: '1 minute', audience: 'cloud-agent-stream' }
     );
 
-    expect(validateStreamTicket(ticket, secret, 'cloud-agent-terminal')).toEqual({
-      success: false,
-      error: 'Invalid ticket audience',
-    });
-  });
-
-  it('rejects a terminal ticket presented with the stream audience', () => {
-    const ticket = jwt.sign(
-      {
-        type: 'stream_ticket',
-        purpose: 'terminal',
-        userId: 'user-1',
-        cloudAgentSessionId: 'session-1',
-      },
-      secret,
-      { algorithm: 'HS256', expiresIn: '1 minute', audience: 'cloud-agent-terminal' }
-    );
-
-    expect(validateStreamTicket(ticket, secret, 'cloud-agent-stream')).toEqual({
+    expect(validateStreamTicket(ticket, secret, 'cloud-agent-preview')).toEqual({
       success: false,
       error: 'Invalid ticket audience',
     });

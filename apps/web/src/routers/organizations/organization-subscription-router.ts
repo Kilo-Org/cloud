@@ -526,7 +526,11 @@ export const organizationsSubscriptionRouter = createTRPCRouter({
         return { entries: [], hasMore: false, cursor: null };
       }
 
-      const customerId = await getOrCreateStripeCustomerIdForOrganization(input.organizationId);
+      // A read never creates a Stripe customer: an organization without one has no invoices.
+      const customerId = (await getOrganizationById(input.organizationId))?.stripe_customer_id;
+      if (!customerId) {
+        return { entries: [], hasMore: false, cursor: null };
+      }
 
       const invoices = await (
         await getStripeClient()

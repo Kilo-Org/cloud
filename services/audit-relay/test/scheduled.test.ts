@@ -2,6 +2,7 @@ import { createScheduledController, runInDurableObject, SELF } from 'cloudflare:
 import { afterEach, expect, it, vi } from 'vitest';
 import worker from '../src';
 import { getSignerDOStub } from '../src/dos/SignerDO';
+import { getStreamDOStub } from '../src/dos/StreamDO';
 import { archiveObjectKey, archiveStreamPrefix } from '../src/relay/archive';
 import { directBatchPrefix, writeDirectBatch } from '../src/relay/direct-archive';
 import { scanHoles, type HoleScanState } from '../src/relay/holes';
@@ -234,6 +235,41 @@ it('does not replay a page-capable check on a retryable object error', async () 
   });
   expect(check).toHaveBeenCalledExactlyOnceWith(stream);
   expect(logs.events()).toContain('audit_relay.hole_check_failed');
+});
+
+it('marks a sweep with a failed custody registration dirty without logging a terminal hole check failure', async () => {
+  freezeClock();
+  const stream = uniqueStream('hourly-custody-failure');
+  await writeDirectBatch(env.AUDIT_ARCHIVE, auditBatch(1, 1, stream));
+  const stub = getStreamDOStub(env, stream);
+  await runInDurableObject(stub, async instance => {
+    Object.defineProperty(instance, 'env', {
+      configurable: true,
+      value: {
+        ...env,
+        AUDIT_REGISTRY: {
+          getByName: () => ({
+            noteCustodyStream: async () => {
+              throw new Error('registry unavailable');
+            },
+          }),
+        },
+      },
+    });
+  });
+  const logs = captureLogs();
+  try {
+    await worker.scheduled(createScheduledController({ cron: '0 * * * *' }), env);
+    expect(logs.events()).toContain('audit_relay.custody_register_failed');
+    expect(logs.events()).not.toContain('audit_relay.hole_check_failed');
+    expect(logs.lines.map(line => JSON.parse(line))).toContainEqual(
+      expect.objectContaining({ event: 'audit_relay.hole_sweep', failures: 1 })
+    );
+  } finally {
+    await runInDurableObject(stub, async instance => {
+      Object.defineProperty(instance, 'env', { value: env });
+    });
+  }
 });
 
 it('logs after an hour, retries a failed page next hour, then observes cooldown and late fill', async () => {

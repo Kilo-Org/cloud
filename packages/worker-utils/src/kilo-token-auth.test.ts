@@ -198,7 +198,7 @@ describe('verifyKiloBearerAgainstCurrentPepper', () => {
       verifyKiloBearerAgainstCurrentPepper({
         token,
         nextAuthSecret: { get: async () => TEST_JWT_SECRET },
-        workerEnv: 'staging',
+        workerEnv: 'development',
         connectionString: 'postgres://test',
         getUserPepper,
       })
@@ -426,7 +426,7 @@ describe('verifyKiloBearerAgainstCurrentPepper', () => {
         pepper: 'pepper-current',
         secret: TEST_JWT_SECRET,
         expiresInSeconds: 3600,
-        env: 'staging',
+        env: 'development',
         audience: 'resource-audience',
       }),
     ]);

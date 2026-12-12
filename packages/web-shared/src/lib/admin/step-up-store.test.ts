@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from '@jest/globals';
+import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { eq } from 'drizzle-orm';
 
 import {
@@ -340,5 +340,52 @@ describe('evaluateStepUp', () => {
     expect(evaluation.state.status).toBe('required');
     expect(evaluation.proof).toBeNull();
     expect(evaluation.passkeyCount).toBe(1);
+  });
+
+  it('refuses a proof that expires while the passkey count runs', async () => {
+    const user = await createAdmin();
+    const credential = await insertCredential(user.id);
+    const start = new Date();
+    await insertProof({
+      userId: user.id,
+      credentialId: credential.id,
+      purpose: 'session',
+      verifiedAt: new Date(start.getTime() - 60_000),
+      expiresAt: new Date(start.getTime() + 1_000),
+    });
+    // Only the clock is faked; the database driver keeps its real timers.
+    jest.useFakeTimers({
+      now: start,
+      doNotFake: [
+        'hrtime',
+        'nextTick',
+        'performance',
+        'queueMicrotask',
+        'setImmediate',
+        'clearImmediate',
+        'setInterval',
+        'clearInterval',
+        'setTimeout',
+        'clearTimeout',
+      ],
+    });
+    const realSelect = db.select.bind(db);
+    // The first read is the passkey count; the clock passes the proof's expiry during it.
+    const select = jest.spyOn(db, 'select').mockImplementationOnce(((...args: unknown[]) => {
+      jest.setSystemTime(new Date(start.getTime() + 5_000));
+      return Reflect.apply(realSelect, db, args);
+    }) as typeof db.select);
+    try {
+      const evaluation = await evaluateStepUp({
+        userId: user.id,
+        webSessionId,
+        actionClass: 'platform_read',
+      });
+      expect(evaluation.state.status).not.toBe('fresh');
+      expect(evaluation.proof).toBeNull();
+    } finally {
+      select.mockRestore();
+      jest.useRealTimers();
+    }
   });
 });

@@ -7,6 +7,15 @@ import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { setAuthActionSinkForTest, type AuthActionEvent } from '@/lib/auth/auth-audit';
 
+jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
+  endUtsBrowserSessionsOf: jest.fn(async () => true),
+  requiresUtsSignOutConfirmation: jest.fn(() => true),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session-config'),
+  utsBrowserSessionServingEnvironment: jest.fn(() => 'development'),
+}));
+
 let events: AuthActionEvent[];
 
 beforeEach(() => {
@@ -124,7 +133,7 @@ describe('sign-out', () => {
     ]);
   });
 
-  it('records a revoke that named another account session as a failure, answering as before', async () => {
+  it('records a revoke that named another account session as an inactive session', async () => {
     const owner = await insertUser();
     const other = await insertUser();
     const sessionId = await insertDeviceSession(owner.id);
@@ -132,6 +141,7 @@ describe('sign-out', () => {
 
     await expect(caller.user.revokeDeviceSessionById({ sessionId })).resolves.toEqual({
       success: true,
+      revoked: false,
     });
 
     expect(await authRowsFor(other.id)).toEqual([

@@ -12,6 +12,7 @@ import {
   resourceOriginOf,
   type UtsEnvironment,
   type UtsScopeEntry,
+  utsVerifierScopeRegistry,
 } from '@kilocode/uts-contracts';
 import {
   createVerifier,
@@ -133,13 +134,7 @@ export function createKiloMcpUts<ReaderEnv>(
     const key = `${deployment.environment}:${audience}`;
     const cached = verifiers.get(key);
     if (cached !== undefined) return cached;
-    const registry = deployment.scopeRegistry;
-    const scopeRegistry: UtsScopeRegistry = (audience, scope) => {
-      const entry = registry(scope);
-      return entry !== null && entry.audience === audience
-        ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
-        : null;
-    };
+    const scopeRegistry: UtsScopeRegistry = utsVerifierScopeRegistry(deployment.scopeRegistry);
     // UTS issuer only and no PAT port: an STS token fails its issuer check and a PAT gets 401.
     // `environment` makes the library refuse a token whose `env` claim names another environment
     // (phase 2 head; the issuer differs per environment either way).

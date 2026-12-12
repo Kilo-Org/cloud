@@ -33,9 +33,11 @@ export const BenchmarkModelCatalogSchema = z.object({
       opencode: z
         .object({
           variants: BenchmarkCatalogVariantsSchema.optional(),
+          // The OpenRouter-shaped variants the pinned v1 CLI resolves, as the Gateway serves them.
+          reasoning_options: z.array(z.unknown()).nullable().catch(null).optional(),
           // The CLI's prompt and SDK choices for this model (see probe/family.ts).
           prompt: z.string().nullish(),
-          ai_sdk_provider: z.string().nullish(),
+          ai_sdk_provider: z.string().nullable().catch(null).optional(),
         })
         .optional(),
       pricing: z

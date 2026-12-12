@@ -10,10 +10,10 @@
  * These pairs are tracked instead of resolved at runtime. Each app id is a
  * value configured for `GITHUB_APP_ID` or `GITHUB_LITE_APP_ID`; each bot user
  * id is the same app's public, immutable bot account. Verified against
- * GitHub's public app and user metadata on 2026-12-07:
+ * GitHub's public app and user metadata on 2026-12-11:
  *
  * - app 2193792 `kilo-code-bot` -> user 240665456 `kilo-code-bot[bot]`
- * - app 2245043 `kiloconnect-development` -> user 242397087 `kiloconnect-development[bot]`
+ * - app 6166630 `kilo-code-local-dev` -> user 367816113 `kilo-code-local-dev[bot]`
  * - app 2745442 `kiloconnect-lite` -> user 257753004 `kiloconnect-lite[bot]`
  *
  * The production pairs are also tracked in
@@ -44,7 +44,7 @@ const VERIFIED_GITHUB_APP_BOT_USER_IDS: Readonly<
 > = {
   standard: {
     '2193792': '240665456',
-    '2245043': '242397087',
+    '6166630': '367816113',
   },
   lite: {
     '2745442': '257753004',

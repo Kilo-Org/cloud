@@ -5,13 +5,16 @@ import {
   appsPage,
   confirmAppPage,
   consentPage,
+  continuePage,
   deviceApprovalPage,
   deviceCodeEntryPage,
   emailCheckPage,
   emailLinkLandingPage,
   emailRecoveryPage,
   messagePage,
+  passkeyStepUpPage,
   passkeysPage,
+  secretCrudConfirmPage,
   signInPage,
   signUpCardPage,
   unavailablePage,
@@ -31,7 +34,7 @@ import type { PendingDevice, UserCodeSource } from '../../src/signin/store';
 const RP_ID = 'app.kilo.ai';
 const ISSUER_HOST = 'uts.kiloapps.io';
 
-type Listener = (event?: FakeEvent | { persisted: boolean }) => Promise<void> | void;
+type Listener = (event?: unknown) => Promise<void> | void;
 
 type FakeEvent = {
   submitter: FakeElement | null;
@@ -44,16 +47,23 @@ type FakeElement = {
   id: string | null;
   hidden: boolean;
   disabled: boolean;
+  /** A checkbox's state, as the script reads it when it builds a decision. */
+  checked: boolean;
   textContent: string;
   name: string;
   value: string;
-  passkey: boolean;
   dataset: Record<string, string>;
   attributes: Map<string, string>;
   listeners: Listener[];
   submitListeners: Listener[];
   invalidListeners: Listener[];
   buttons: FakeElement[];
+  /** A select's options, in page order. */
+  options: FakeElement[];
+  /** A select's selected option, as a browser reports it. */
+  selectedOptions: FakeElement[];
+  /** Every element of the page, so a selector can answer one inside a container. */
+  pageElements: FakeElement[];
   /** Listeners of every other event type (`input`, `focus`), by type. */
   otherListeners: Map<string, Listener[]>;
   /** What `getBoundingClientRect()` gives as the width. */
@@ -140,9 +150,11 @@ function parse(
   const forms: FakeElement[] = [];
   let body: FakeElement | null = null;
   let currentForm: FakeElement | null = null;
+  let currentSelect: FakeElement | null = null;
   for (const tag of html.matchAll(/<(\/?)([a-z][a-z0-9]*)\b([^>]*)>/g)) {
     if (tag[1] === '/') {
       if (tag[2] === 'form') currentForm = null;
+      if (tag[2] === 'select') currentSelect = null;
       continue;
     }
     const attributes = new Map<string, string>();
@@ -161,16 +173,19 @@ function parse(
       id: attributes.get('id') ?? null,
       hidden: attributes.has('hidden'),
       disabled: false,
+      checked: false,
       textContent: '',
       name: attributes.get('name') ?? '',
       value: attributes.get('value') ?? '',
-      passkey: attributes.has('data-passkey'),
       dataset,
       attributes,
       listeners: [],
       submitListeners: [],
       invalidListeners: [],
       buttons: [],
+      options: [],
+      selectedOptions: [],
+      pageElements: elements,
       otherListeners: new Map(),
       width: 400,
       getBoundingClientRect: () => ({ width: element.width }),
@@ -180,6 +195,8 @@ function parse(
       requestedSubmits: 0,
       rejectSubmit: false,
       focus: () => {
+        // A disabled control takes no focus, as in a browser.
+        if (element.disabled) return;
         if (body !== null && element.id !== null) body.dataset.focus = element.id;
       },
       addEventListener: (type, listener) => {
@@ -223,7 +240,12 @@ function parse(
       removeAttribute: name => {
         attributes.delete(name);
       },
-      querySelectorAll: selector => (selector === 'button' ? element.buttons : []),
+      querySelectorAll: selector =>
+        selector === 'button'
+          ? element.buttons
+          : selector === 'input[name="consent"]'
+            ? element.pageElements.filter(item => item.name === 'consent')
+            : [],
       // The selectors the script asks a form: its buttons, and Turnstile's widget and token field.
       querySelector: selector => {
         if (selector === 'button') return element.buttons[0] ?? null;
@@ -237,9 +259,26 @@ function parse(
         if (selector === 'input[name="cf-turnstile-response"]') {
           return element.children.find(child => child.name === 'cf-turnstile-response') ?? null;
         }
+        if (selector === 'option[data-step-up]') {
+          return element.options.find(option => option.attributes.has('data-step-up')) ?? null;
+        }
         return null;
       },
     };
+    if (tag[2] === 'option' && currentSelect !== null) currentSelect.options.push(element);
+    if (tag[2] === 'select') {
+      currentSelect = element;
+      // A browser reports the option with the `selected` attribute, or the first one; a test
+      // that picks another sets the select's `value`, which a browser then reports too.
+      Object.defineProperty(element, 'selectedOptions', {
+        get: () => {
+          const byValue = element.options.find(option => option.value === element.value);
+          if (byValue !== undefined) return [byValue];
+          const chosen = element.options.find(option => option.attributes.has('selected'));
+          return chosen === undefined ? element.options.slice(0, 1) : [chosen];
+        },
+      });
+    }
     if (currentForm !== null) {
       currentForm.children.push(element);
       element.parentElement = currentForm;
@@ -268,6 +307,10 @@ type Browser = {
   hash?: string;
   /** The tab's `sessionStorage`: pages loaded with the same map share a tab; `refused` throws. */
   storage?: Map<string, string> | 'refused';
+  /** Values the page holds before the script runs, by element id. */
+  values?: Record<string, string>;
+  /** The element the page has focused before the script runs. */
+  focus?: string;
   capabilities: Capabilities;
   /** What `PublicKeyCredential.isConditionalMediationAvailable()` answers; absent: no method. */
   conditional?: boolean | Promise<boolean>;
@@ -343,7 +386,22 @@ async function load(response: Response, browser: Browser) {
   let visibility = 'visible';
   const byId = new Map<string, FakeElement>();
   for (const element of elements) if (element.id !== null) byId.set(element.id, element);
+  // What the user did while the script was still downloading: a value and the focus in it.
+  let activeElement: FakeElement | null = null;
+  for (const [id, value] of Object.entries(browser.values ?? {})) {
+    const item = byId.get(id);
+    if (item !== undefined) item.value = value;
+  }
+  if (browser.focus !== undefined) activeElement = byId.get(browser.focus) ?? null;
+  for (const item of elements) {
+    const focus = item.focus;
+    item.focus = () => {
+      focus();
+      activeElement = item;
+    };
+  }
   const requests: { path: string; body: unknown }[] = [];
+  const requestHeaders: Record<string, string>[] = [];
   const gets: { mediation?: string; signal?: AbortSignal }[] = [];
   const get: NonNullable<Browser['get']> = browser.get ?? assertionCredential;
   // The script's intervals run only when a test calls `tick`, so no test waits on the clock.
@@ -399,6 +457,9 @@ async function load(response: Response, browser: Browser) {
   const context: Record<string, unknown> = {
     document: {
       body,
+      get activeElement() {
+        return activeElement;
+      },
       get visibilityState() {
         return visibility;
       },
@@ -409,7 +470,8 @@ async function load(response: Response, browser: Browser) {
             (element.attributes.get('class') ?? '').split(' ').includes('cf-turnstile')
           );
         }
-        if (selector === '[data-passkey]') return elements.filter(element => element.passkey);
+        if (selector === '[data-passkey]')
+          return elements.filter(element => element.attributes.has('data-passkey'));
         if (selector === 'form') return pageForms;
         if (selector === 'button') return elements.filter(element => element.tag === 'button');
         if (selector === '[aria-busy]')
@@ -431,8 +493,9 @@ async function load(response: Response, browser: Browser) {
               create: browser.create ?? securityError,
             },
           },
-    fetch: async (path: string, init: { body: string }) => {
+    fetch: async (path: string, init: { body: string; headers?: Record<string, string> }) => {
       requests.push({ path, body: JSON.parse(init.body) });
+      requestHeaders.push(init.headers ?? {});
       const reply = await (queues.get(path)?.shift() ?? { status: 200, data: {} });
       return { ok: reply.status < 400, json: async () => reply.data };
     },
@@ -512,9 +575,9 @@ async function load(response: Response, browser: Browser) {
     for (const callback of [...intervals.values()]) callback();
     await settle();
   };
-  /** An `input`, `focus` or other event at `id`. */
-  const fire = async (id: string, type: string) => {
-    for (const listener of element(id).otherListeners.get(type) ?? []) await listener();
+  /** An `input`, `keydown`, `paste`, `focus` or other event at `id`. */
+  const fire = async (id: string, type: string, event?: unknown) => {
+    for (const listener of element(id).otherListeners.get(type) ?? []) await listener(event);
     await settle();
   };
   /** Moves the script's clock on by `ms`. */
@@ -532,6 +595,8 @@ async function load(response: Response, browser: Browser) {
     }));
   return {
     element,
+    /** Every element of the page with `name`, in page order. */
+    byName: (name: string) => elements.filter(item => item.name === name),
     click,
     changeHash,
     submitForm,
@@ -540,6 +605,7 @@ async function load(response: Response, browser: Browser) {
     focused: () => body.dataset.focus ?? null,
     forms,
     requests,
+    requestHeaders,
     gets,
     passTurnstile,
     tick,
@@ -560,7 +626,7 @@ async function load(response: Response, browser: Browser) {
       visibility = hidden ? 'hidden' : 'visible';
     },
     intervals: () => intervals.size,
-    passkeyElements: elements.filter(item => item.passkey),
+    passkeyElements: elements.filter(item => item.attributes.has('data-passkey')),
     reloads: () => reloads,
     replacements,
     assigned,
@@ -584,7 +650,11 @@ const signIn = () =>
     lastUsed: null,
   });
 
+const DEVICE_CODE_ID = '7c1e7f1e-6a4e-4d4e-9c1e-000000000001';
+const DEVICE_SESSION_ID = '9f0a1f5e-6f5e-4f5e-8f5e-000000000001';
 const device: PendingDevice = {
+  deviceCodeId: DEVICE_CODE_ID,
+  accountId: 'oauth/script-user',
   accountEmail: 'user@example.test',
   clientId: 'kilo-cli',
   scopes: ['gateway:models.read'],
@@ -593,10 +663,53 @@ const device: PendingDevice = {
   userAgent: null,
   country: null,
   city: null,
+  recent: true,
+  sso: false,
+  hasPasskey: true,
+  hasFreshStepUp: false,
+  sessionId: DEVICE_SESSION_ID,
 };
 const APPROVAL_SESSION = 'a'.repeat(43);
-const approval = (source: UserCodeSource) =>
-  deviceApprovalPage('ABCD-EFGH', source, 'Kilo', device, RP_ID, APPROVAL_SESSION);
+const APPROVAL_BINDING = 'b'.repeat(43);
+const approval = (
+  source: UserCodeSource,
+  overrides: Partial<PendingDevice> = {},
+  ssoAvailable = false
+) =>
+  deviceApprovalPage(
+    'ABCD-EFGH',
+    source,
+    'Kilo',
+    { ...device, ...overrides },
+    RP_ID,
+    APPROVAL_SESSION,
+    ssoAvailable,
+    undefined,
+    APPROVAL_BINDING
+  );
+
+/** A third-party request that allows a personal account, so it can be approved for one. */
+const THIRD_PARTY = {
+  deviceCodeId: DEVICE_CODE_ID,
+  page: 'p'.repeat(43),
+  deny: 'd'.repeat(43),
+  personal: 'e'.repeat(43),
+  organizations: new Map<string, string>(),
+  lines: [{ scope: 'kilo-mcp:catalog.read', text: 'Read the catalog' }],
+  picker: { organizations: [], selected: null, allowPersonal: true },
+};
+const thirdPartyApproval = (overrides: Partial<PendingDevice> = {}) =>
+  deviceApprovalPage(
+    'ABCD-EFGH',
+    'typed',
+    'Example',
+    { ...device, ...overrides },
+    RP_ID,
+    APPROVAL_SESSION,
+    false,
+    THIRD_PARTY,
+    APPROVAL_BINDING
+  );
 
 describe('passkey sign-in on the issuer host', () => {
   it('hides the passkey and shows the notice when the browser reports no related origins', async () => {
@@ -709,20 +822,34 @@ describe('passkey sign-in on the issuer host', () => {
     expect(page.element('passkey-unavailable').hidden).toBe(false);
   });
 
-  it('lets the user retry after NotAllowedError, which also means a cancelled ceremony', async () => {
+  it('stays quiet after NotAllowedError, which also means a cancelled ceremony', async () => {
     const page = await load(signIn(), {
-      capabilities: 'no method',
+      capabilities: {},
       get: async () => {
-        throw new DOMException(
-          'The operation either timed out or was not allowed',
-          'NotAllowedError'
-        );
+        throw new DOMException('The user cancelled the ceremony.', 'NotAllowedError');
       },
       replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
     });
     await page.click('passkey-sign-in');
+    // A cancellation changed nothing: no error line, no unavailable notice, tile reusable.
     expect(page.element('passkey-unavailable').hidden).toBe(true);
-    expect(page.element('status').textContent).toMatch(/^That did not work: /);
+    expect(page.element('status').textContent).toBe('');
+    expect(page.element('passkey-sign-in').disabled).toBe(false);
+  });
+
+  it('shows friendly copy for a refused passkey instead of the raw reason', async () => {
+    const page = await load(signIn(), {
+      capabilities: {},
+      replies: {
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [{ status: 400, data: { error: 'unknown_passkey' } }],
+      },
+    });
+    await page.click('passkey-sign-in');
+    expect(page.element('status').textContent).toContain(
+      'That did not work: That passkey is not recognized for this account.'
+    );
+    expect(page.element('status').textContent).not.toContain('unknown_passkey');
     expect(page.element('passkey-sign-in').disabled).toBe(false);
   });
 
@@ -754,17 +881,29 @@ describe('passkey registration on the issuer host', () => {
     expect(page.element('passkey-register').hidden).toBe(false);
     expect(page.passkeyElements.every(item => item.hidden)).toBe(true);
     expect(page.element('passkey-unavailable').hidden).toBe(false);
-    await page.click('passkey-register');
+    await page.submitForm('passkey-register-form', 'passkey-register');
     expect(page.requests).toEqual([]);
+  });
+
+  it('asks for a name before any challenge when the name is empty', async () => {
+    const page = await load(passkeysPage(RP_ID), {
+      capabilities: {},
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    await page.submitForm('passkey-register-form', 'passkey-register');
+    expect(page.element('status').textContent).toBe('Enter a name for this passkey.');
+    expect(page.requests).toEqual([]);
+    expect(page.focused()).toBe('passkey-name');
   });
 
   it('refuses with the notice when create() throws SecurityError, and verifies nothing', async () => {
     const page = await load(passkeysPage(RP_ID), {
       capabilities: 'no method',
       create: securityError,
+      values: { 'passkey-name': 'Laptop' },
       replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
     });
-    await page.click('passkey-register');
+    await page.submitForm('passkey-register-form', 'passkey-register');
     expect(page.element('passkey-unavailable').hidden).toBe(false);
     expect(page.element('status').textContent).toBe('');
     expect(page.requests.map(request => request.path)).toEqual(['/signin/passkey/options']);
@@ -788,6 +927,8 @@ describe('device approval on the issuer host', () => {
           user_code: 'ABCD-EFGH',
           source: 'link',
           approval_session: APPROVAL_SESSION,
+          approval_binding: APPROVAL_BINDING,
+          device_code_id: DEVICE_CODE_ID,
           approve: false,
         },
       },
@@ -899,10 +1040,10 @@ describe('device approval on the issuer host', () => {
     box.page = page;
     await page.click('device-approve');
     expect(seen.deny).toBe(true);
-    // The passkey step-up failed, so both buttons offer another attempt.
+    // The passkey step-up was cancelled, so both buttons offer another attempt, quietly.
     expect(page.element('device-approve').disabled).toBe(false);
     expect(page.element('device-deny').disabled).toBe(false);
-    expect(page.focused()).toBe('device-approve');
+    expect(page.element('status').textContent).toBe('');
   });
 
   it('keeps a decided approval disabled when the page comes back from history', async () => {
@@ -930,6 +1071,278 @@ describe('device approval on the issuer host', () => {
     expect(page.element('device-approve').disabled).toBe(false);
     expect(page.element('device-deny').disabled).toBe(false);
   });
+
+  it('locks the organization SSO button while signing out, then releases it on restoration', async () => {
+    const page = await load(
+      deviceApprovalPage(
+        'ABCD-EFGH',
+        'typed',
+        'Kilo',
+        device,
+        RP_ID,
+        APPROVAL_SESSION,
+        false,
+        undefined,
+        APPROVAL_BINDING,
+        {
+          id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          name: 'Acme',
+          member: true,
+          roleDenied: false,
+          ssoRequired: true,
+          eligible: false,
+          ssoAvailable: true,
+        }
+      ),
+      { capabilities: { relatedOrigins: true } }
+    );
+    const sso = page.element('device-organization-sso');
+    expect(
+      (await page.submitForm('device-sign-out-form', 'device-sign-out')).defaultPrevented
+    ).toBe(false);
+    expect(sso.disabled).toBe(true);
+    expect(
+      (await page.submitForm('device-organization-sso-form', 'device-organization-sso'))
+        .defaultPrevented
+    ).toBe(true);
+    expect(page.element('device-organization-sso-form').getAttribute('aria-busy')).toBeNull();
+    await page.pageShow();
+    expect(sso.disabled).toBe(false);
+    expect(
+      (await page.submitForm('device-organization-sso-form', 'device-organization-sso'))
+        .defaultPrevented
+    ).toBe(false);
+    expect(sso.disabled).toBe(true);
+    expect(page.element('device-sign-out').disabled).toBe(true);
+  });
+
+  it('explains a passkey the step-up could not find, and offers typing the code instead', async () => {
+    const page = await load(approval('link'), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [
+          { status: 409, data: { error: 'no_passkey', recent: true, sso: false } },
+        ],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toBe('');
+    expect(page.element('device-no-passkey-notice').hidden).toBe(false);
+    expect(page.element('device-no-passkey-body').textContent).toBe(
+      'Approving a link for user@example.test requires a passkey. Type the code from your device instead.'
+    );
+    expect(page.element('device-no-passkey-type-code').hidden).toBe(false);
+    expect(page.element('device-no-passkey-sign-in-form').hidden).toBe(true);
+    expect(page.element('device-link-notice').hidden).toBe(true);
+    expect(page.focused()).toBe('device-no-passkey-type-code');
+    // Approve cannot succeed and stays out; Deny and sign-out still work.
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(false);
+    expect(page.element('device-sign-out').disabled).toBe(false);
+  });
+
+  it('offers SSO to an SSO session the step-up found without a passkey', async () => {
+    const page = await load(approval('typed', { sso: true }, true), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [
+          { status: 409, data: { error: 'no_passkey', recent: false, sso: true } },
+        ],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('device-no-passkey-body').textContent).toBe(
+      'Approving requires a passkey or a recent sign-in. Continue with SSO for user@example.test, then type the code from your device.'
+    );
+    expect(page.element('device-no-passkey-sso-form').hidden).toBe(false);
+    expect(page.element('device-no-passkey-sign-in-form').hidden).toBe(true);
+    expect(page.element('device-no-passkey-type-code').hidden).toBe(true);
+    expect(page.focused()).toBe('device-no-passkey-sso');
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(false);
+  });
+
+  it('offers a new sign-in when SSO cannot start on this page', async () => {
+    // The refusal names SSO, but the page was rendered without it, so only a new sign-in helps.
+    const page = await load(approval('typed', { sso: true }), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [
+          { status: 409, data: { error: 'no_passkey', recent: false, sso: true } },
+        ],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('device-no-passkey-body').textContent).toBe(
+      'Approving requires a passkey or a recent sign-in. Sign in again as user@example.test, then type the code from your device.'
+    );
+    expect(page.element('device-no-passkey-sign-in-form').hidden).toBe(false);
+    expect(page.focused()).toBe('device-no-passkey-sign-in');
+  });
+
+  it('assumes a link page is fresh when the refusal names no state, and says why in the status when the page is older', async () => {
+    const html = await approval('link').text();
+    // A page of an older deployment has no notice: the script says the same in plain words.
+    const older = new Response(
+      html.replace(/<div[^>]*id="device-no-passkey-notice"[\s\S]*?<\/div>\n/, '')
+    );
+    const page = await load(older, {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [{ status: 409, data: { error: 'no_passkey' } }],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toBe(
+      'Approving a link requires a passkey. Type the code from your device instead.'
+    );
+    // Without the notice the page keeps the recovery link it rendered, usable.
+    expect(page.element('device-link-notice').hidden).toBe(false);
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(false);
+  });
+
+  it('keeps Approve out and the recovery usable across a restored page', async () => {
+    const page = await load(approval('typed', { recent: false }), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [
+          { status: 409, data: { error: 'no_passkey', recent: false, sso: false } },
+        ],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('device-approve').disabled).toBe(true);
+    await page.pageShow();
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(false);
+    expect(page.element('device-no-passkey-sign-in').disabled).toBe(false);
+    // The recovery form leaves the page under the same guard as a decision: its post disables
+    // every control once, and a second submit starts nothing.
+    expect(
+      (await page.submitForm('device-no-passkey-sign-in-form', 'device-no-passkey-sign-in'))
+        .defaultPrevented
+    ).toBe(false);
+    for (const id of ['device-approve', 'device-deny', 'device-sign-out']) {
+      expect(page.element(id).disabled).toBe(true);
+    }
+    expect(page.element('device-no-passkey-sign-in').disabled).toBe(true);
+    expect(page.requests).toEqual([
+      { path: '/device/decision', body: expect.anything() },
+      {
+        path: '/signin/passkey/options',
+        body: { ceremony: 'step_up', expectedSessionId: DEVICE_SESSION_ID },
+      },
+    ]);
+    // The device marker rides a header, so the body stays the previous Worker's strict shape.
+    expect(page.requestHeaders).toEqual([
+      { 'Content-Type': 'application/json' },
+      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': 'device' },
+    ]);
+  });
+
+  it('binds the step-up to the session the page showed', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [
+          { status: 403, data: { error: 'gate_required' } },
+          { status: 200, data: { outcome: 'approved' } },
+        ],
+        '/signin/passkey/options': [OPTIONS_REPLY],
+        '/signin/passkey/verify': [{ status: 200, data: { outcome: 'step_up_completed' } }],
+      },
+    });
+    await page.click('device-approve');
+    const [decision, options, verify, again] = page.requests;
+    expect(decision).toEqual({
+      path: '/device/decision',
+      body: expect.objectContaining({ approve: true }),
+    });
+    expect(options).toEqual({
+      path: '/signin/passkey/options',
+      body: { ceremony: 'step_up', expectedSessionId: DEVICE_SESSION_ID },
+    });
+    expect(verify).toEqual({
+      path: '/signin/passkey/verify',
+      body: expect.objectContaining({ ceremony: 'step_up', expectedSessionId: DEVICE_SESSION_ID }),
+    });
+    // Only the options call is marked, and only by its header; the verify body stays strict too.
+    expect(page.requestHeaders[1]).toEqual({
+      'Content-Type': 'application/json',
+      'X-UTS-Step-Up-Context': 'device',
+    });
+    expect(page.requestHeaders[2]).toEqual({ 'Content-Type': 'application/json' });
+    expect(again).toEqual({
+      path: '/device/decision',
+      body: expect.objectContaining({ approve: true }),
+    });
+    expect(page.element('status').textContent).toBe(
+      'Device approved. You can return to your device.'
+    );
+  });
+
+  it('settles the decision when the step-up finds another session', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [{ status: 403, data: { error: 'session_mismatch' } }],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toBe(
+      'Your sign-in changed. Go back and enter the code again.'
+    );
+    for (const id of ['device-approve', 'device-deny', 'device-sign-out']) {
+      expect(page.element(id).disabled).toBe(true);
+    }
+    // Another session's account gets no no-passkey recovery.
+    expect(page.element('device-no-passkey-notice').hidden).toBe(true);
+  });
+
+  it('settles the decision when the step-up session is gone', async () => {
+    const page = await load(approval('typed'), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [{ status: 401, data: { error: 'no_session' } }],
+      },
+    });
+    await page.click('device-approve');
+    expect(page.element('status').textContent).toBe('Your sign-in ended. Enter the code again.');
+    expect(page.element('device-approve').disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(true);
+  });
+
+  it('stops a third-party approval it can no longer make', async () => {
+    const page = await load(thirdPartyApproval({ recent: false }), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/device/decision': [{ status: 403, data: { error: 'gate_required' } }],
+        '/signin/passkey/options': [
+          { status: 409, data: { error: 'no_passkey', recent: false, sso: false } },
+        ],
+      },
+    });
+    // An approval sends the ticked consent lines, so the boxes start ticked.
+    const boxes = page.byName('consent');
+    expect(boxes).toHaveLength(1);
+    for (const box of boxes) box.checked = true;
+    await page.click('device-approve');
+    expect(page.element('device-no-passkey-notice').hidden).toBe(false);
+    for (const box of page.byName('consent')) expect(box.disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(false);
+    // A restored page keeps them uneditable while Deny stays usable.
+    await page.pageShow();
+    for (const box of page.byName('consent')) expect(box.disabled).toBe(true);
+    expect(page.element('device-deny').disabled).toBe(false);
+  });
 });
 
 describe('passkey restoration', () => {
@@ -937,13 +1350,124 @@ describe('passkey restoration', () => {
     const page = await load(passkeysPage(RP_ID), {
       capabilities: { relatedOrigins: true },
       create: attestationCredential,
+      values: { 'passkey-name': 'Laptop' },
       replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
     });
-    await page.click('passkey-register');
+    await page.submitForm('passkey-register-form', 'passkey-register');
     expect(page.element('status').textContent).toBe('Passkey added.');
     expect(page.element('passkey-register').disabled).toBe(true);
     await page.pageShow();
     expect(page.element('passkey-register').disabled).toBe(true);
+  });
+});
+
+describe('secret change confirmation recovery', () => {
+  const confirm = () =>
+    secretCrudConfirmPage(
+      `<div id="secret-crud-confirm" data-request-id="sample" data-nonce="sample" hidden></div>
+<button id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>
+<a id="secret-crud-account-settings" href="/profile" hidden>Open account settings</a>
+<a id="secret-crud-sign-in" href="/users/sign_in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction" hidden>Sign in to Kilo</a>
+<a id="secret-crud-admin-recovery" href="/admin/secrets?tab=production&amp;reauth_required=1" hidden>Return to the admin secrets page and sign in again</a>
+<a id="secret-crud-admin-secrets" href="/admin/secrets?tab=production" hidden>Return to the admin secrets page</a>`,
+      RP_ID
+    );
+  const start = '/confirm/secret-crud/start';
+  const finish = '/confirm/secret-crud/finish';
+  const button = 'secret-crud-confirm-button';
+  const recoveryLinks = [
+    'secret-crud-account-settings',
+    'secret-crud-sign-in',
+    'secret-crud-admin-recovery',
+    'secret-crud-admin-secrets',
+  ];
+
+  it.each([
+    ['no_passkey', 'secret-crud-account-settings', 'start'],
+    ['no_passkey', 'secret-crud-account-settings', 'finish'],
+    ['no_session', 'secret-crud-admin-recovery', 'start'],
+    ['no_session', 'secret-crud-admin-recovery', 'finish'],
+    ['wrong_account', 'secret-crud-admin-recovery', 'start'],
+    ['wrong_account', 'secret-crud-admin-recovery', 'finish'],
+    ['unknown_challenge', 'secret-crud-admin-secrets', 'start'],
+    ['unknown_challenge', 'secret-crud-admin-secrets', 'finish'],
+    ['challenge_used', 'secret-crud-admin-secrets', 'start'],
+    ['challenge_used', 'secret-crud-admin-secrets', 'finish'],
+  ])('shows recovery for %s with %s on %s', async (error, link, stage) => {
+    const reply = { status: error === 'no_session' ? 401 : 400, data: { error } };
+    const page = await load(confirm(), {
+      capabilities: { relatedOrigins: true },
+      get: assertionCredential,
+      replies:
+        stage === 'finish' ? { [start]: [OPTIONS_REPLY], [finish]: [reply] } : { [start]: [reply] },
+    });
+    await page.click(button);
+    expect(page.element(button).hidden).toBe(true);
+    for (const id of recoveryLinks) {
+      const visible = id === link || (error === 'no_session' && id === 'secret-crud-sign-in');
+      expect(page.element(id).hidden).toBe(!visible);
+    }
+    expect(page.focused()).toBe(link);
+    expect(page.element('status').textContent).not.toBe('');
+  });
+
+  it.each(['start', 'finish'])(
+    'offers a restart, not a retry, for a server error on %s',
+    async stage => {
+      const reply = { status: 500, data: { error: 'server_error' } };
+      const page = await load(confirm(), {
+        capabilities: { relatedOrigins: true },
+        get: assertionCredential,
+        replies:
+          stage === 'finish'
+            ? { [start]: [OPTIONS_REPLY], [finish]: [reply] }
+            : { [start]: [reply] },
+      });
+
+      await page.click(button);
+
+      expect(page.element('status').textContent).toBe(
+        'Something went wrong while confirming this change. Return to the admin secrets page and start the approval again.'
+      );
+      expect(page.element(button).hidden).toBe(true);
+      for (const id of recoveryLinks) {
+        expect(page.element(id).hidden).toBe(id !== 'secret-crud-admin-secrets');
+      }
+      expect(page.focused()).toBe('secret-crud-admin-secrets');
+    }
+  );
+
+  it('explains the rate limit without blocking a retry', async () => {
+    const page = await load(confirm(), {
+      capabilities: { relatedOrigins: true },
+      replies: { [start]: [{ status: 429, data: { error: 'rate_limited' } }] },
+    });
+    await page.click(button);
+    expect(page.element('status').textContent).toBe(
+      'That did not work: Too many attempts. Wait a moment and try again.'
+    );
+    expect(page.element(button).hidden).toBe(false);
+    expect(page.element(button).disabled).toBe(false);
+    for (const id of recoveryLinks) expect(page.element(id).hidden).toBe(true);
+  });
+
+  it('lets the operator retry after cancelling or after a temporary failure', async () => {
+    const page = await load(confirm(), {
+      capabilities: { relatedOrigins: true },
+      get: async () => {
+        throw new DOMException('Cancelled', 'NotAllowedError');
+      },
+      replies: {
+        [start]: [OPTIONS_REPLY, { status: 503, data: { error: 'temporarily_unavailable' } }],
+      },
+    });
+    await page.click(button);
+    expect(page.element('status').textContent).toBe('');
+    expect(page.element(button).disabled).toBe(false);
+    await page.click(button);
+    expect(page.element('status').textContent).toContain('Try again');
+    expect(page.element(button).disabled).toBe(false);
+    expect(page.element('secret-crud-admin-recovery').hidden).toBe(true);
   });
 });
 
@@ -956,7 +1480,7 @@ const app = {
   grantedAt: new Date('2026-11-26T10:00:00Z'),
 };
 
-const consent = (state: 'ask' | 'gate'): Response =>
+const consent = (state: 'ask' | 'gate', stepUp = false): Response =>
   consentPage({
     clientName: 'Example App',
     clientId: 'https://app.example/client',
@@ -964,7 +1488,9 @@ const consent = (state: 'ask' | 'gate'): Response =>
     orgId: null,
     redirectUri: 'https://app.example/callback',
     rpId: RP_ID,
+    sessionId: '11111111-1111-4111-8111-111111111111',
     state,
+    stepUp,
   });
 
 describe('one decision per form', () => {
@@ -986,10 +1512,12 @@ describe('one decision per form', () => {
     const pages: [string, Response][] = [
       ['email-form', bothMethods()],
       ['sso-form', addressPage(null)],
-      ['device-code-form', deviceCodeEntryPage(null, null)],
-      ['confirm-app-form', confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback')],
+      [
+        'confirm-app-form',
+        confirmAppPage({ appName: 'Kilo', redirectUri: 'com.kilocode.kiloapp:/oauth/callback' }),
+      ],
       ['email-code-form', codeEntryPage('user@example.test', true, null, null)],
-      ['email-link-form', linkConfirmPage('a'.repeat(43), 'user@example.test', true, null)],
+      ['email-link-form', linkConfirmPage('a'.repeat(43), 'user@example.test', null)],
       ['withdraw-0', appsPage([app], null)],
     ];
     for (const [id, response] of pages) {
@@ -1056,12 +1584,37 @@ describe('one decision per form', () => {
       '/signin/passkey/options',
       '/signin/passkey/verify',
     ]);
+    // The consent page ignores `sso`: its step-up asks for no live SSO answer, and its request
+    // carries no device marker in either the header or the body. It does name the session the
+    // page rendered for, so another tab's cookie cannot complete the ceremony.
+    expect(page.requests[0]).toEqual({
+      path: '/signin/passkey/options',
+      body: { ceremony: 'step_up', expectedSessionId: '11111111-1111-4111-8111-111111111111' },
+    });
+    expect(page.requestHeaders[0]).toEqual({ 'Content-Type': 'application/json' });
     expect(page.element('consent-form').submits).toBe(1);
     expect(page.element('consent-allow').disabled).toBe(true);
     expect(page.element('consent-deny').disabled).toBe(true);
     // One decision only: the hidden choice is added at the final submission, not before the
     // passkey prompt.
     expect(page.hiddenInputs().filter(input => input.name === 'decision')).toHaveLength(1);
+  });
+
+  it('runs the step-up on the first click of a stale sign-in, then posts once', async () => {
+    const page = await load(consent('ask', true), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(true);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.requests.map(request => request.path)).toEqual([
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+    ]);
+    // The first click prompts and submits; the page never asks for a second Allow.
+    expect(page.element('consent-form').submits).toBe(1);
+    expect(page.element('consent-allow').disabled).toBe(true);
+    expect(page.element('consent-deny').disabled).toBe(true);
   });
 
   it('posts one decision when the step-up is cancelled and Deny follows', async () => {
@@ -1076,7 +1629,7 @@ describe('one decision per form', () => {
       replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
     });
     await page.submitForm('consent-form', 'consent-allow');
-    expect(page.focused()).toBe('consent-allow');
+    // A cancelled step-up is quiet: no error line, and Allow stays usable for Deny to follow.
     await page.submitForm('consent-form', 'consent-deny');
     const choices = page.hiddenInputs().filter(input => input.name === 'decision');
     expect(choices).toHaveLength(1);
@@ -1098,7 +1651,7 @@ describe('one decision per form', () => {
     expect(page.hiddenInputs().filter(input => input.name === 'decision')).toHaveLength(0);
   });
 
-  it('re-enables both buttons when the step-up fails', async () => {
+  it('re-enables both buttons quietly when the step-up is cancelled', async () => {
     const page = await load(consent('gate'), {
       capabilities: { relatedOrigins: true },
       get: async () => {
@@ -1112,7 +1665,343 @@ describe('one decision per form', () => {
     await page.submitForm('consent-form', 'consent-allow');
     expect(page.element('consent-allow').disabled).toBe(false);
     expect(page.element('consent-deny').disabled).toBe(false);
-    expect(page.element('status').textContent).toMatch(/^That did not work: /);
+    expect(page.element('status').textContent).toBe('');
+  });
+
+  it('keeps Allow out and Deny usable when allowing finds no passkey', async () => {
+    const page = await load(consent('gate'), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [
+          { status: 409, data: { error: 'no_passkey', recent: false, sso: false } },
+        ],
+      },
+    });
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.element('status').textContent).toBe(
+      'This account has no passkey. Sign in again to allow this app.'
+    );
+    expect(page.element('consent-allow').disabled).toBe(true);
+    expect(page.element('consent-deny').disabled).toBe(false);
+    expect(page.focused()).toBe('consent-deny');
+    // A restored page releases Deny but never Allow.
+    await page.pageShow();
+    expect(page.element('consent-allow').disabled).toBe(true);
+    expect(page.element('consent-deny').disabled).toBe(false);
+  });
+});
+
+describe('consent step-up per organization', () => {
+  const ORG_A = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+  const ORG_B = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+  const picked = (selected: string | null) =>
+    consentPage({
+      clientName: 'Example App',
+      clientId: 'https://app.example/client',
+      lines: [{ scope: 'profile', text: 'Read your profile' }],
+      orgId: null,
+      picker: {
+        organizations: [
+          { id: ORG_A, name: 'Org A' },
+          { id: ORG_B, name: 'Org B' },
+        ],
+        selected,
+        allowPersonal: true,
+      },
+      redirectUri: 'https://app.example/callback',
+      rpId: RP_ID,
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      state: 'ask',
+      stepUp: true,
+      consentedOrgs: new Set([ORG_A]),
+      signInAgainHref: '/authorize?client_id=example&choose_method=1',
+    });
+
+  const blocked = (selected: string) =>
+    consentPage({
+      clientName: 'Example App',
+      clientId: 'https://app.example/client',
+      lines: [{ scope: 'profile', text: 'Read your profile' }],
+      orgId: null,
+      picker: {
+        organizations: [
+          { id: ORG_A, name: 'Org A' },
+          { id: ORG_B, name: 'Org B' },
+        ],
+        selected,
+        allowPersonal: true,
+      },
+      redirectUri: 'https://app.example/callback',
+      rpId: RP_ID,
+      sessionId: '11111111-1111-4111-8111-111111111111',
+      state: 'ask',
+      stepUp: true,
+      stepUpBlocked: true,
+      signInAgainHref: '/authorize?client_id=example&choose_method=1',
+      consentedOrgs: new Set([ORG_A]),
+    });
+
+  it('reveals Allow when switching from a blocked organization to a consented one', async () => {
+    const page = await load(blocked(ORG_B), { capabilities: { relatedOrigins: true } });
+    expect(page.element('consent-allow').hidden).toBe(true);
+    expect(page.element('consent-sign-in-again').hidden).toBe(false);
+    page.element('consent-organization').value = ORG_A;
+    await page.fire('consent-organization', 'change');
+    expect(page.element('consent-allow').hidden).toBe(false);
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(false);
+    expect(page.element('consent-allow').textContent).toBe('Allow');
+    expect(page.element('consent-sign-in-again').hidden).toBe(true);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.requests).toEqual([]);
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('reveals Sign in again when switching from a consented organization to a blocked one', async () => {
+    const page = await load(blocked(ORG_A), { capabilities: { relatedOrigins: true } });
+    expect(page.element('consent-allow').hidden).toBe(false);
+    expect(page.element('consent-sign-in-again').hidden).toBe(true);
+    page.element('consent-organization').value = ORG_B;
+    await page.fire('consent-organization', 'change');
+    expect(page.element('consent-allow').hidden).toBe(true);
+    expect(page.element('consent-sign-in-again').hidden).toBe(false);
+  });
+
+  it('moves the step-up with the selection, and runs it only for the organization it gates', async () => {
+    const page = await load(picked(ORG_A), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    // The preselected organization's consent is reused: the first view needs no passkey.
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(false);
+    expect(page.element('consent-step-up-notice').hidden).toBe(true);
+    page.element('consent-organization').value = ORG_B;
+    await page.fire('consent-organization', 'change');
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(true);
+    expect(page.element('consent-allow').textContent).toBe('Allow with passkey');
+    expect(page.element('consent-step-up-notice').hidden).toBe(false);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.requests.map(request => request.path)).toEqual([
+      '/signin/passkey/options',
+      '/signin/passkey/verify',
+    ]);
+    // The ceremony names the session this page rendered for, on both of its calls.
+    expect(page.requests[0].body).toMatchObject({
+      expectedSessionId: '11111111-1111-4111-8111-111111111111',
+    });
+    expect(page.requests[1].body).toMatchObject({
+      expectedSessionId: '11111111-1111-4111-8111-111111111111',
+    });
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('drops the step-up again for an organization whose consent the store reuses', async () => {
+    const page = await load(picked(ORG_B), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+    });
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(true);
+    page.element('consent-organization').value = ORG_A;
+    await page.fire('consent-organization', 'change');
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(false);
+    expect(page.element('consent-allow').textContent).toBe('Allow');
+    expect(page.element('consent-step-up-notice').hidden).toBe(true);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.requests).toEqual([]);
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('keeps Allow working for a consented organization in a browser without passkeys', async () => {
+    const page = await load(picked(null), { capabilities: { relatedOrigins: false } });
+    // The personal account has no reusable consent; the browser cannot run its ceremony.
+    expect(page.element('consent-allow').hidden).toBe(true);
+    expect(page.element('passkey-unavailable').hidden).toBe(false);
+    expect(page.element('consent-sign-in-again').hidden).toBe(false);
+    page.element('consent-organization').value = ORG_A;
+    await page.fire('consent-organization', 'change');
+    expect(page.element('consent-allow').hidden).toBe(false);
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(false);
+    expect(page.element('passkey-unavailable').hidden).toBe(true);
+    expect(page.element('consent-sign-in-again').hidden).toBe(true);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.requests).toEqual([]);
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('leaves the unavailable notice hidden when the preselected organization needs no passkey', async () => {
+    const page = await load(picked(ORG_A), { capabilities: { relatedOrigins: false } });
+    expect(page.passkeyElements).toEqual([]);
+    expect(page.element('consent-allow').hidden).toBe(false);
+    expect(page.element('passkey-unavailable').hidden).toBe(true);
+    expect(page.element('consent-sign-in-again').hidden).toBe(true);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.requests).toEqual([]);
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('lets an account without a passkey allow through a consented organization after a refusal', async () => {
+    const page = await load(picked(ORG_B), {
+      capabilities: { relatedOrigins: true },
+      replies: {
+        '/signin/passkey/options': [
+          { status: 409, data: { error: 'no_passkey', recent: false, sso: false } },
+        ],
+      },
+    });
+    expect(page.element('consent-sign-in-again').hidden).toBe(true);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.element('consent-allow').hidden).toBe(true);
+    expect(page.element('consent-sign-in-again').hidden).toBe(false);
+    expect(page.element('consent-deny').disabled).toBe(false);
+    expect(page.focused()).toBe('consent-sign-in-again');
+    page.element('consent-organization').value = ORG_A;
+    await page.fire('consent-organization', 'change');
+    expect(page.element('consent-sign-in-again').hidden).toBe(true);
+    expect(page.element('consent-allow').disabled).toBe(false);
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(false);
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('keeps the stale-sign-in notice hidden with Allow in a browser without passkeys', async () => {
+    const page = await load(picked(null), { capabilities: { relatedOrigins: false } });
+    // The armed Allow and its notice are both passkey controls of this page.
+    expect(page.element('consent-allow').hidden).toBe(true);
+    expect(page.element('consent-step-up-notice').hidden).toBe(true);
+    expect(page.element('passkey-unavailable').hidden).toBe(false);
+    page.element('consent-organization').value = ORG_B;
+    await page.fire('consent-organization', 'change');
+    // Another organization that needs the ceremony keeps both out.
+    expect(page.element('consent-allow').hidden).toBe(true);
+    expect(page.element('consent-step-up-notice').hidden).toBe(true);
+    page.element('consent-organization').value = ORG_A;
+    await page.fire('consent-organization', 'change');
+    // The consent the store reuses brings Allow back without re-showing the stale-sign-in notice.
+    expect(page.element('consent-allow').hidden).toBe(false);
+    expect(page.element('consent-step-up-notice').hidden).toBe(true);
+    expect(page.element('passkey-unavailable').hidden).toBe(true);
+  });
+
+  it('freezes the organization picker during the passkey check and re-enables it before submitting', async () => {
+    let disabledDuringCeremony: boolean | null = null;
+    const page = await load(picked(ORG_B), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+      get: async () => {
+        disabledDuringCeremony = page.element('consent-organization').disabled;
+        return await assertionCredential();
+      },
+    });
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(disabledDuringCeremony).toBe(true);
+    expect(page.element('consent-organization').disabled).toBe(false);
+    expect(page.element('consent-form').submits).toBe(1);
+  });
+
+  it('cancels auto-submit and re-enables the picker if the organization changes mid-ceremony', async () => {
+    const page = await load(picked(ORG_B), {
+      capabilities: { relatedOrigins: true },
+      replies: { '/signin/passkey/options': [OPTIONS_REPLY] },
+      get: async () => {
+        page.element('consent-organization').value = 'personal';
+        return await assertionCredential();
+      },
+    });
+    await page.submitForm('consent-form', 'consent-allow');
+    expect(page.element('consent-organization').disabled).toBe(false);
+    expect(page.element('consent-form').submits).toBe(0);
+  });
+
+  it('reconciles the step-up state on load when the browser restores a different organization', async () => {
+    // Server rendered ORG_B as selected (armed), then the browser restored ORG_A (consented)
+    // before the deferred script ran.
+    const html = (await picked(ORG_B).text())
+      .replace(`value="${ORG_B}" selected`, `value="${ORG_B}"`)
+      .replace(`value="${ORG_A}"`, `value="${ORG_A}" selected`);
+    const page = await load(
+      new Response(html, { headers: { 'Content-Type': 'text/html; charset=utf-8' } }),
+      { capabilities: { relatedOrigins: true } }
+    );
+    expect(page.element('consent-allow').hasAttribute('data-step-up')).toBe(false);
+    expect(page.element('consent-allow').hasAttribute('data-passkey')).toBe(false);
+    expect(page.element('consent-step-up-notice').hidden).toBe(true);
+  });
+});
+
+describe('passkey step-up page', () => {
+  it('says an account without a passkey cannot verify, and keeps the button disabled', async () => {
+    const page = await load(
+      passkeyStepUpPage(
+        'https://app.kilo.ai/admin/staff',
+        RP_ID,
+        'https://app.kilo.ai/signin',
+        '5f0a1f5e-6f5e-4f5e-8f5e-000000000001'
+      ),
+      {
+        capabilities: { relatedOrigins: true },
+        replies: {
+          '/signin/passkey/options': [
+            { status: 409, data: { error: 'no_passkey', recent: false, sso: false } },
+          ],
+        },
+      }
+    );
+    await page.click('passkey-step-up-button');
+    // The step-up page ignores `sso` too: it binds the session and names itself the staff
+    // ceremony in a header, never in the body.
+    expect(page.requests[0]).toEqual({
+      path: '/signin/passkey/options',
+      body: {
+        ceremony: 'step_up',
+        expectedSessionId: '5f0a1f5e-6f5e-4f5e-8f5e-000000000001',
+      },
+    });
+    expect(page.requestHeaders[0]).toEqual({
+      'Content-Type': 'application/json',
+      'X-UTS-Step-Up-Context': 'staff',
+    });
+    expect(page.element('status').textContent).toBe(
+      'This account has no passkey. Add a passkey in your Kilo account settings, then try again.'
+    );
+    expect(page.element('passkey-step-up-button').disabled).toBe(true);
+    expect(page.element('passkey-step-up-failed').hidden).toBe(true);
+  });
+
+  it('B3-33: names the staff purpose on both ceremony calls and returns to the admin page', async () => {
+    const sessionId = '5f0a1f5e-6f5e-4f5e-8f5e-000000000001';
+    const page = await load(
+      passkeyStepUpPage(
+        'https://app.kilo.ai/admin/staff',
+        RP_ID,
+        'https://app.kilo.ai/signin',
+        sessionId
+      ),
+      {
+        capabilities: { relatedOrigins: true },
+        replies: {
+          '/signin/passkey/options': [OPTIONS_REPLY],
+          '/signin/passkey/verify': [
+            { status: 200, data: { outcome: 'step_up_completed', handle_updated: true } },
+          ],
+        },
+      }
+    );
+    await page.click('passkey-step-up-button');
+    expect(page.requests).toEqual([
+      {
+        path: '/signin/passkey/options',
+        body: { ceremony: 'step_up', expectedSessionId: sessionId },
+      },
+      {
+        path: '/signin/passkey/verify',
+        body: expect.objectContaining({ ceremony: 'step_up', expectedSessionId: sessionId }),
+      },
+    ]);
+    // The purpose rides a header on both calls, so the bodies keep the strict shape.
+    expect(page.requestHeaders).toEqual([
+      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': 'staff' },
+      { 'Content-Type': 'application/json', 'X-UTS-Step-Up-Context': 'staff' },
+    ]);
+    expect(page.assigned).toEqual(['https://app.kilo.ai/admin/staff']);
   });
 });
 
@@ -1122,7 +2011,8 @@ describe('pages without a passkey ceremony', () => {
       capabilities: { relatedOrigins: false },
     });
     expect(page.passkeyElements).toEqual([]);
-    expect(page.element('user-code').hidden).toBe(false);
+    expect(page.element('user-code').hidden).toBe(true);
+    expect(page.element('user-code-slots').hidden).toBe(false);
   });
 });
 
@@ -1241,6 +2131,26 @@ describe('device code kept per tab', () => {
     expect(page.requests).toEqual([]);
   });
 
+  it('discards the fragment and the tab-kept code on a drop page, with no code filled', async () => {
+    const tab = new Map<string, string>();
+    await inTab(deviceCodeEntryPage(null, null), tab, { hash: '#user_code=BCDF-GHJK' });
+    expect(keptCode(tab)).toBe('BCDF-GHJK');
+    const page = await inTab(
+      deviceCodeEntryPage(
+        'Approving a code from a link needs a passkey this account does not have. Type the code shown on your device instead.',
+        null,
+        true
+      ),
+      tab,
+      { hash: '#user_code=ZXWV-TSRQ' }
+    );
+    expect(keptCode(tab)).toBe(null);
+    expect(page.element('user-code').value).toBe('');
+    expect(page.element('linked-code').value).toBe('');
+    expect(page.element('device-code-form').dataset.dropLinkCode).toBe('1');
+    expect(page.replacements).toEqual([DEVICE]);
+  });
+
   it('keeps the code across a sign-in in the same tab and gives it to the email form', async () => {
     const tab = new Map<string, string>();
     const signIn = await inTab(deviceSignIn(), tab, { hash: '#user_code=BCDF-GHJK' });
@@ -1310,6 +2220,31 @@ describe('device code kept per tab', () => {
     }
   });
 
+  it('ends the tab code on the page that leaves for the automatic device SSO', async () => {
+    const tab = new Map<string, string>();
+    await inTab(deviceCodeEntryPage(null, null), tab, { hash: '#user_code=BCDF-GHJK' });
+    expect(keptCode(tab)).toBe('BCDF-GHJK');
+    await inTab(
+      continuePage(
+        "Continuing to your organization's sign-in.",
+        'https://api.workos.com/sso/authorize',
+        true
+      ),
+      tab
+    );
+    expect(tab.has(KEY)).toBe(false);
+    // A provider's own continuation page keeps it: only the device flow ends the code.
+    await inTab(deviceCodeEntryPage(null, null), tab, { hash: '#user_code=ZXWV-TSRQ' });
+    await inTab(
+      continuePage(
+        "Continuing to your organization's sign-in.",
+        'https://api.workos.com/sso/authorize'
+      ),
+      tab
+    );
+    expect(keptCode(tab)).toBe('ZXWV-TSRQ');
+  });
+
   it('keeps two tabs apart: a lookup in one ends only its own code', async () => {
     const first = new Map<string, string>();
     const second = new Map<string, string>();
@@ -1319,7 +2254,7 @@ describe('device code kept per tab', () => {
     expect(keptCode(second)).toBe('ZXWV-TSRQ');
     // The first tab's lookup answers the approval page there.
     await inTab(
-      deviceApprovalPage('BCDF-GHJK', 'link', 'Kilo', device, RP_ID, APPROVAL_SESSION),
+      deviceApprovalPage('BCDF-GHJK', 'link', 'Kilo', device, RP_ID, APPROVAL_SESSION, false),
       first
     );
     expect(first.has(KEY)).toBe(false);
@@ -1374,6 +2309,400 @@ describe('device code kept per tab', () => {
     });
     expect(page.element('user-code').value).toBe('');
     expect(page.replacements).toEqual([DEVICE, DEVICE]);
+  });
+});
+
+describe('device code boxes', () => {
+  /** What the harness hands back for the device page, as these helpers use it. */
+  type DevicePage = {
+    element: (id: string) => FakeElement;
+    focused: () => string | null;
+    click: (id: string) => Promise<void>;
+    fire: (id: string, type: string, event?: unknown) => Promise<void>;
+    submitForm: (id: string, submitterId?: string) => Promise<FakeEvent>;
+    pageShow: (persisted?: boolean) => Promise<void>;
+  };
+  const atDevice = (message: string | null = null, browser: Partial<Browser> = {}) =>
+    load(deviceCodeEntryPage(message, null), {
+      capabilities: { relatedOrigins: true },
+      pathname: '/device',
+      ...browser,
+    });
+  const boxes = (page: DevicePage) =>
+    Array.from({ length: 8 }, (_, index) => page.element(`user-code-${index + 1}`).value);
+  const type = async (page: DevicePage, box: number, text: string) => {
+    const slot = page.element(`user-code-${box}`);
+    slot.value += text;
+    await page.fire(`user-code-${box}`, 'input', { data: text });
+  };
+  const key = async (
+    page: DevicePage,
+    box: number,
+    value: string,
+    modifiers: Record<string, boolean> = {}
+  ) => {
+    await page.fire(`user-code-${box}`, 'keydown', {
+      key: value,
+      preventDefault: () => undefined,
+      ...modifiers,
+    });
+  };
+  const paste = async (page: DevicePage, box: number, text: string) => {
+    await page.fire(`user-code-${box}`, 'paste', {
+      clipboardData: { getData: () => text },
+      preventDefault: () => undefined,
+    });
+  };
+  const complete = async (page: DevicePage, code = 'BCDFGHJK') => {
+    for (let index = 0; index < code.length; index += 1) {
+      await type(page, index + 1, code[index]);
+    }
+  };
+
+  it('hides the plain field and enables Continue only on a complete code', async () => {
+    const page = await atDevice();
+    const field = page.element('user-code');
+    expect(field.hidden).toBe(true);
+    expect(field.hasAttribute('required')).toBe(false);
+    expect(field.getAttribute('aria-hidden')).toBe('true');
+    expect(page.element('user-code-slots').hidden).toBe(false);
+    expect(page.element('device-code-form').buttons[0].disabled).toBe(true);
+    await complete(page, 'BCDFGHJ');
+    expect(field.value).toBe('BCDFGHJ');
+    expect(page.element('device-code-form').buttons[0].disabled).toBe(true);
+    await type(page, 8, 'K');
+    expect(field.value).toBe('BCDF-GHJK');
+    expect(page.element('device-code-form').buttons[0].disabled).toBe(false);
+  });
+
+  it('uppercases a typed character, advances, and rejects anything outside the alphabet', async () => {
+    const page = await atDevice();
+    await type(page, 1, 'b');
+    expect(boxes(page)[0]).toBe('B');
+    expect(page.focused()).toBe('user-code-2');
+    // A rejected entry leaves a filled box as it was and an empty box empty.
+    for (const invalid of ['a', 'E', 'i', 'o', 'u', 'y', '1', '-', ' ', '@']) {
+      await type(page, 1, invalid);
+      expect(boxes(page)[0]).toBe('B');
+      await type(page, 2, invalid);
+      expect(boxes(page)[1]).toBe('');
+    }
+  });
+
+  it('replaces a box that already holds a character', async () => {
+    const page = await atDevice();
+    await complete(page);
+    await type(page, 3, 'z');
+    expect(boxes(page).join('')).toBe('BCZFGHJK');
+    expect(page.element('user-code').value).toBe('BCZF-GHJK');
+  });
+
+  it('spreads a whole pasted code over the boxes from the first one', async () => {
+    for (const text of ['BCDF-GHJK', 'bcdf-ghjk', '  bcdf ghjk ', 'BCDFGHJK']) {
+      const page = await atDevice();
+      await paste(page, 5, text);
+      expect(boxes(page).join('')).toBe('BCDFGHJK');
+      expect(page.element('user-code').value).toBe('BCDF-GHJK');
+      expect(page.element('device-code-form').buttons[0].disabled).toBe(false);
+      expect(page.focused()).toBe('user-code-8');
+    }
+  });
+
+  it('fills a partial paste from the box it was pasted into', async () => {
+    const page = await atDevice();
+    await paste(page, 5, 'gh');
+    expect(boxes(page).join('')).toBe('GH');
+    expect(boxes(page).slice(4)).toEqual(['G', 'H', '', '']);
+    expect(page.element('user-code').value).toBe('GH');
+  });
+
+  it('spreads a multi-character input event, as autofill and a programmatic fill send', async () => {
+    const page = await atDevice();
+    page.element('user-code-1').value = 'bcdf-ghjk';
+    await page.fire('user-code-1', 'input', { data: 'bcdf-ghjk' });
+    expect(boxes(page).join('')).toBe('BCDFGHJK');
+    expect(page.element('user-code').value).toBe('BCDF-GHJK');
+  });
+
+  it('clears with Backspace and Delete and steps back only from an empty box', async () => {
+    const page = await atDevice();
+    await complete(page);
+    page.element('user-code-4').focus();
+    await key(page, 4, 'Backspace');
+    expect(boxes(page).join('')).toBe('BCDGHJK');
+    expect(page.focused()).toBe('user-code-4');
+    await key(page, 4, 'Backspace');
+    expect(boxes(page)[2]).toBe('');
+    expect(page.focused()).toBe('user-code-3');
+    await key(page, 2, 'Delete');
+    expect(boxes(page)[1]).toBe('');
+    expect(page.element('device-code-form').buttons[0].disabled).toBe(true);
+  });
+
+  it('moves focus with the arrows, Home and End', async () => {
+    const page = await atDevice();
+    await key(page, 3, 'ArrowRight');
+    expect(page.focused()).toBe('user-code-4');
+    await key(page, 1, 'ArrowLeft');
+    expect(page.focused()).toBe('user-code-1');
+    page.element('user-code-6').focus();
+    await key(page, 6, 'Home');
+    expect(page.focused()).toBe('user-code-1');
+    await key(page, 2, 'End');
+    expect(page.focused()).toBe('user-code-8');
+  });
+
+  it('submits on Enter only when complete, and otherwise focuses the first empty box', async () => {
+    const page = await atDevice();
+    await complete(page, 'BCDF');
+    page.element('user-code-8').focus();
+    await key(page, 8, 'Enter');
+    expect(page.focused()).toBe('user-code-5');
+    expect(page.element('device-code-form').requestedSubmits).toBe(0);
+    await complete(page);
+    await key(page, 8, 'Enter');
+    expect(page.element('device-code-form').requestedSubmits).toBe(1);
+  });
+
+  it('ignores the Enter a WebKit IME sends to confirm a composition', async () => {
+    const page = await atDevice();
+    await complete(page);
+    await page.fire('user-code-8', 'compositionstart', {});
+    await page.fire('user-code-8', 'compositionend', { data: '' });
+    await page.fire('user-code-8', 'keydown', {
+      key: 'Enter',
+      keyCode: 229,
+      isComposing: false,
+      preventDefault: () => undefined,
+    });
+    expect(page.element('device-code-form').requestedSubmits).toBe(0);
+    expect(page.element('device-code-form').submits).toBe(0);
+  });
+
+  it('steps over the dash rather than storing it', async () => {
+    const page = await atDevice();
+    await complete(page, 'BCDF');
+    page.element('user-code-4').focus();
+    let prevented = false;
+    await page.fire('user-code-4', 'keydown', {
+      key: '-',
+      preventDefault: () => {
+        prevented = true;
+      },
+    });
+    expect(prevented).toBe(true);
+    expect(page.focused()).toBe('user-code-5');
+    expect(boxes(page).join('')).toBe('BCDF');
+  });
+
+  it("keeps a box's character when the entry carries none of the alphabet", async () => {
+    const page = await atDevice();
+    await type(page, 1, 'b');
+    expect(boxes(page)[0]).toBe('B');
+    for (const invalid of ['a', '1', '@']) {
+      await type(page, 1, invalid);
+      expect(boxes(page)[0]).toBe('B');
+    }
+    for (const text of ['1234', 'AEIOU', 'aeiou-1234']) {
+      await paste(page, 1, text);
+      expect(boxes(page)[0]).toBe('B');
+    }
+  });
+
+  it('focuses the box after a partial paste and the last box after a whole one', async () => {
+    const page = await atDevice();
+    await complete(page);
+    await paste(page, 3, 'ZX');
+    expect(boxes(page).join('')).toBe('BCZXGHJK');
+    expect(page.focused()).toBe('user-code-5');
+    await paste(page, 1, 'WXV');
+    expect(page.focused()).toBe('user-code-4');
+    await paste(page, 6, 'BCDF-GHJK');
+    expect(page.focused()).toBe('user-code-8');
+  });
+
+  it('leaves modifier shortcuts to the browser', async () => {
+    const page = await atDevice();
+    await complete(page);
+    page.element('user-code-4').focus();
+    await key(page, 4, 'ArrowLeft', { metaKey: true });
+    expect(page.focused()).toBe('user-code-4');
+    await key(page, 4, 'Backspace', { ctrlKey: true });
+    expect(boxes(page)[3]).toBe('F');
+    await key(page, 4, 'Delete', { altKey: true });
+    expect(boxes(page)[3]).toBe('F');
+    await key(page, 4, 'ArrowRight', { altKey: true });
+    expect(page.focused()).toBe('user-code-4');
+  });
+
+  it('points the label at the first box once the plain field is hidden', async () => {
+    const page = await atDevice();
+    expect(page.element('user-code-label').getAttribute('for')).toBe('user-code-1');
+    expect(page.element('user-code').hidden).toBe(true);
+    await page.click('user-code-label');
+    expect(page.focused()).toBe('user-code-1');
+  });
+
+  it('waits for an IME commit and restores a cancelled composition', async () => {
+    const page = await atDevice();
+    await type(page, 1, 'b');
+    page.element('user-code-1').focus();
+    await page.fire('user-code-1', 'compositionstart', {});
+    page.element('user-code-1').value = 'A';
+    await page.fire('user-code-1', 'input', { data: 'A', isComposing: true });
+    // The provisional text is the IME's: nothing accepted, nothing moved.
+    expect(page.element('user-code').value).toBe('B');
+    expect(page.focused()).toBe('user-code-1');
+    // The keys of the session belong to the IME, not the boxes.
+    await key(page, 1, 'Backspace', { isComposing: true });
+    expect(page.focused()).toBe('user-code-1');
+    await page.fire('user-code-1', 'compositionend', { data: '' });
+    expect(boxes(page)[0]).toBe('B');
+    expect(page.focused()).toBe('user-code-1');
+    expect(page.element('user-code').value).toBe('B');
+  });
+
+  it('accepts a committed composition once and advances', async () => {
+    const page = await atDevice();
+    await type(page, 1, 'b');
+    page.element('user-code-1').focus();
+    await page.fire('user-code-1', 'compositionstart', {});
+    page.element('user-code-1').value = 'k';
+    await page.fire('user-code-1', 'input', { data: 'k', isComposing: true });
+    expect(page.element('user-code').value).toBe('B');
+    expect(page.focused()).toBe('user-code-1');
+    await page.fire('user-code-1', 'compositionend', { data: 'k' });
+    expect(boxes(page)[0]).toBe('K');
+    expect(page.focused()).toBe('user-code-2');
+    // The input event a browser repeats for the committed text changes nothing more.
+    await page.fire('user-code-1', 'input', { data: 'k', inputType: 'insertFromComposition' });
+    expect(boxes(page).join('')).toBe('K');
+    expect(page.focused()).toBe('user-code-2');
+  });
+
+  it('refuses a paste with more characters than boxes', async () => {
+    const empty = await atDevice();
+    await paste(empty, 1, 'BCDFGHJKM');
+    expect(boxes(empty).join('')).toBe('');
+    expect(empty.element('user-code').value).toBe('');
+    expect(empty.element('device-code-form').buttons[0].disabled).toBe(true);
+    const filled = await atDevice();
+    await complete(filled);
+    await paste(filled, 1, 'BCDF-GHJK-M');
+    expect(boxes(filled).join('')).toBe('BCDFGHJK');
+    expect(filled.element('user-code').value).toBe('BCDF-GHJK');
+  });
+
+  it('refuses a partial paste that would run past the last box', async () => {
+    const page = await atDevice();
+    await complete(page, 'BCDFGH');
+    await paste(page, 7, 'JKM');
+    expect(boxes(page).join('')).toBe('BCDFGH');
+    expect(page.element('user-code').value).toBe('BCDFGH');
+    expect(page.element('device-code-form').buttons[0].disabled).toBe(true);
+  });
+
+  it('submits on Enter when the form has no requestSubmit', async () => {
+    const page = await atDevice();
+    await complete(page);
+    const form = page.element('device-code-form');
+    Reflect.deleteProperty(form, 'requestSubmit');
+    await key(page, 8, 'Enter');
+    // A second Enter while the post is in flight starts nothing.
+    await key(page, 8, 'Enter');
+    expect(form.submits).toBe(1);
+    expect(form.buttons[0].disabled).toBe(true);
+    expect(form.getAttribute('aria-busy')).toBe('true');
+    // Editing a box while busy must not re-enable Continue.
+    await type(page, 1, 'z');
+    expect(form.buttons[0].disabled).toBe(true);
+    await page.pageShow();
+    expect(form.getAttribute('aria-busy')).toBeNull();
+    expect(form.buttons[0].disabled).toBe(false);
+  });
+
+  it('imports a code typed into the plain field before the script ran', async () => {
+    const page = await atDevice(null, { values: { 'user-code': 'bcdf' }, focus: 'user-code' });
+    expect(page.element('user-code').hidden).toBe(true);
+    expect(page.element('user-code-slots').hidden).toBe(false);
+    expect(boxes(page).join('')).toBe('BCDF');
+    expect(page.element('user-code').value).toBe('BCDF');
+    expect(page.focused()).toBe('user-code-5');
+    const completePage = await atDevice(null, {
+      values: { 'user-code': 'BCDF-GHJK' },
+      focus: 'user-code',
+    });
+    expect(completePage.element('user-code').value).toBe('BCDF-GHJK');
+    expect(completePage.element('device-code-form').buttons[0].disabled).toBe(false);
+    expect(completePage.focused()).toBe('user-code-8');
+  });
+
+  it('keeps the plain field when a pre-script entry is not a code', async () => {
+    for (const value of ['A1', 'BCDFGHJKM', 'bcdf ghjk x']) {
+      const page = await atDevice(null, { values: { 'user-code': value }, focus: 'user-code' });
+      expect(page.element('user-code').hidden).toBe(false);
+      expect(page.element('user-code-slots').hidden).toBe(true);
+      expect(page.element('user-code').value).toBe(value);
+      expect(page.element('user-code').hasAttribute('required')).toBe(true);
+      expect(page.focused()).toBeNull();
+    }
+  });
+
+  it('focuses the first box when the empty plain field had the focus', async () => {
+    const page = await atDevice(null, { focus: 'user-code' });
+    expect(page.focused()).toBe('user-code-1');
+  });
+
+  it('focuses the first empty box when the label is clicked', async () => {
+    const page = await atDevice();
+    await page.click('user-code-label');
+    expect(page.focused()).toBe('user-code-1');
+    await complete(page);
+    await page.click('user-code-label');
+    expect(page.focused()).toBe('user-code-8');
+  });
+
+  it('shows the retry error on every box and clears it on the next entry', async () => {
+    const page = await atDevice('That code is unknown or has expired.');
+    for (let box = 1; box <= 8; box += 1) {
+      const slot = page.element(`user-code-${box}`);
+      expect(slot.getAttribute('aria-invalid')).toBe('true');
+      expect(slot.getAttribute('aria-describedby')).toBe('device-code-error');
+    }
+    await type(page, 1, 'b');
+    for (let box = 1; box <= 8; box += 1) {
+      expect(page.element(`user-code-${box}`).getAttribute('aria-invalid')).toBeNull();
+      expect(page.element(`user-code-${box}`).getAttribute('aria-describedby')).toBeNull();
+    }
+  });
+
+  it('fills the boxes from the tab code and keeps the linked code', async () => {
+    const page = await atDevice(null, {
+      storage: new Map<string, string>(),
+      hash: '#user_code=BCDF-GHJK',
+    });
+    expect(boxes(page).join('')).toBe('BCDFGHJK');
+    expect(page.element('user-code').value).toBe('BCDF-GHJK');
+    expect(page.element('linked-code').value).toBe('BCDF-GHJK');
+    expect(page.element('device-code-form').buttons[0].disabled).toBe(false);
+  });
+
+  it('locks the form while it posts and keeps Continue by completeness after a restore', async () => {
+    const page = await atDevice();
+    const form = page.element('device-code-form');
+    await complete(page);
+    expect((await page.submitForm('device-code-form')).defaultPrevented).toBe(false);
+    expect(form.buttons.every(button => button.disabled)).toBe(true);
+    expect(form.getAttribute('aria-busy')).toBe('true');
+    expect((await page.submitForm('device-code-form')).defaultPrevented).toBe(true);
+    await page.pageShow();
+    // The restored page releases the form, and an incomplete code disables Continue again.
+    expect(form.getAttribute('aria-busy')).toBeNull();
+    expect(form.buttons[0].disabled).toBe(false);
+    await key(page, 8, 'Backspace');
+    expect(form.buttons[0].disabled).toBe(true);
+    await page.pageShow();
+    expect(form.buttons[0].disabled).toBe(true);
   });
 });
 
@@ -1657,7 +2986,9 @@ describe('passkey autofill', () => {
         '/signin/passkey/verify': [{ status: 400, data: { error: 'unknown_passkey' } }],
       },
     });
-    expect(page.element('status').textContent).toBe('That did not work: unknown_passkey');
+    expect(page.element('status').textContent).toBe(
+      'That did not work: That passkey is not recognized for this account. Use another sign-in method.'
+    );
     expect(page.reloads()).toBe(0);
   });
 
@@ -1727,7 +3058,9 @@ describe('passkey autofill', () => {
     verifying.resolve({ status: 400, data: { error: 'passkey_refused' } });
     await page.tick();
     expect(page.element('passkey-sign-in').disabled).toBe(false);
-    expect(page.element('status').textContent).toBe('That did not work: passkey_refused');
+    expect(page.element('status').textContent).toBe(
+      'That did not work: That passkey was refused. Try again, or use another sign-in method.'
+    );
     await page.click('passkey-sign-in');
     expect(page.gets.map(get => get.mediation)).toEqual(['conditional', undefined]);
     expect(page.assigned).toEqual(['/signin/done']);

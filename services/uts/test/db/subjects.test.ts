@@ -2,28 +2,44 @@ import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import type {
   AccountImportRequest,
   CredentialRemovalRequest,
+  MembershipRemovedRequest,
   SubjectOperation,
+  UtsSsoResolveRequest,
+  UtsSsoResolveResponse,
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { liveWebSession } from '../../src/bff/session-queries';
+import { readWebSession } from '../../src/bff/session-queries';
+import { liveBrowserSessionFeedEntriesQuery } from '../../src/bff/session-end';
 import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
 import { signInWithMethod } from '../../src/signin/identity-settlement';
 import { importAccountRows } from '../../src/subjects/account-import';
+import { requiredSsoOrganization } from '../../src/subjects/credential-authority';
 import { maintainSubjectOperationRows } from '../../src/subjects/maintenance-store';
+import {
+  RETRY_AFTER_SECONDS,
+  type SubjectDeps,
+  runSubjectOperation,
+} from '../../src/subjects/operations';
 import type { FeedEntry } from '../../src/revocation/entries';
-import { identityStoreProviderSignIn } from '../../src/signin/providers/store';
 import { type SignInStore, identityStoreSignIn } from '../../src/signin/store';
 import { type SubjectStore, identityStoreSubjects } from '../../src/subjects/store';
 import { identityStoreThirdParty } from '../../src/third-party/store';
 import {
   TestDatabase,
   insertAccount,
+  insertBotKey,
   insertBrowserSession,
   insertGatePass,
+  proofOf,
   sqlStateOf,
+  waitForLockWaiters,
 } from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * Identity import, authority sync and subject operations (migration 0014) through the Worker's own
@@ -43,11 +59,21 @@ beforeAll(async () => {
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
   const store = new IdentityStore(app);
-  subjects = identityStoreSubjects(store);
-  const importer = identityStoreSubjects(new IdentityStore(await db.connect('uts_import')));
+  subjects = identityStoreSubjects(store, undefined, undefined, false, {
+    sso: authorityFixture.sso,
+  });
+  const importer = identityStoreSubjects(
+    new IdentityStore(await db.connect('uts_import')),
+    undefined,
+    undefined,
+    false,
+    {
+      sso: authorityFixture.sso,
+    }
+  );
   subjects.importAccount = importer.importAccount;
-  signIn = identityStoreSignIn(store);
-  grants = identityStoreGrants(store);
+  signIn = identityStoreSignIn(store, authorityFixture.sso);
+  grants = identityStoreGrants(store, authorityFixture.ports);
 });
 afterAll(() => db.drop());
 
@@ -198,26 +224,27 @@ function importRequest(overrides: Partial<AccountImportRequest> = {}): AccountIm
 const importAccount = (request: AccountImportRequest, enforceSsoPolicy = false) =>
   subjects.importAccount({ environment, workload, request, rpId: 'localhost', enforceSsoPolicy });
 
+/**
+ * Seeds the organization mirror the test's Web stand-in reads: a required policy for `orgId`, its
+ * active connections and its verified domains. `version` is the policy's own event version.
+ */
 async function syncSso(
   orgId: string,
   workosOrg: string,
   connections: string[],
   version: number,
-  domains: string[] = [],
-  operationId: string = randomUUID()
+  domains: string[] = []
 ) {
-  return await subjects.syncSsoOrganization({
-    environment,
-    workload,
-    operationId,
-    actor: 'system:scim',
-    sourceVersion: version,
-    orgId,
-    workosOrganizationId: workosOrg,
-    workosConnectionIds: connections,
-    verifiedDomains: domains,
-    enforcement: 'required',
-  });
+  authorityFixture.policy(orgId, 'required');
+  authorityFixture.disconnect(orgId);
+  for (const connection of connections)
+    authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+  authorityFixture.unverifyDomains(orgId);
+  for (const domain of domains) authorityFixture.domain(orgId, domain);
+  return { outcome: 'applied' as const };
 }
 
 describe('credential removal authority', () => {
@@ -296,8 +323,19 @@ describe('credential removal authority', () => {
         subject: credential.provider_subject,
         email: request.primary_email,
         connectionId: null,
+        workosOrganizationId: null,
       },
-      'oauth'
+      'oauth',
+      undefined,
+      {
+        checkedAccountId: request.app_user_id,
+        checkedDomain: request.primary_email
+          .slice(request.primary_email.lastIndexOf('@') + 1)
+          .toLowerCase(),
+        required: false,
+      },
+      null,
+      null
     );
     return result.outcome;
   }
@@ -658,6 +696,336 @@ describe('credential removal authority', () => {
     }
   });
 
+  it('counts a mirrored WorkOS method that stores only its WorkOS connection id', async () => {
+    const org = randomUUID();
+    const workosOrg = `org_${randomUUID()}`;
+    const connection = `conn_${randomUUID()}`;
+    const domain = `textonly-${randomUUID()}.example.com`;
+    await syncSso(org, workosOrg, [connection], 1, [domain]);
+    const google = identity('google');
+    const email = `person-${randomUUID()}@${domain}`;
+    const request = importRequest({
+      primary_email: email,
+      source_version: 9,
+      verified_identities: [
+        imported(google),
+        {
+          ...imported(identity('workos')),
+          workos_connection_id: connection,
+          verified_email: email,
+        },
+      ],
+      sso_authority: {
+        app_organization_id: org,
+        workos_organization_id: workosOrg,
+        workos_connection_id: connection,
+        role: 'member',
+      },
+    });
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    expect(await removal(request.app_user_id, google, 10)).toMatchObject({ outcome: 'applied' });
+    expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'active' });
+  });
+
+  it('does not count an inactive mirrored WorkOS connection as live SSO', async () => {
+    const org = randomUUID();
+    const workosOrg = `org_${randomUUID()}`;
+    const connection = `conn_${randomUUID()}`;
+    authorityFixture.connection(org, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+    const google = identity('google');
+    const email = `${randomBytes(5).toString('hex')}@example.com`;
+    const request = importRequest({
+      primary_email: email,
+      source_version: 9,
+      verified_identities: [
+        imported(google),
+        {
+          ...imported(identity('workos')),
+          workos_connection_id: connection,
+          verified_email: email,
+        },
+      ],
+      sso_authority: {
+        app_organization_id: org,
+        workos_organization_id: workosOrg,
+        workos_connection_id: connection,
+        role: 'member',
+      },
+    });
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    authorityFixture.connectionStatus(connection, 'inactive');
+    // The live authority serves no active connection for the organization, so the method proves
+    // nothing and the removal leaves the account without a usable way back in.
+    expect(
+      await subjects.syncCredentialRemoval({
+        environment,
+        workload,
+        request: {
+          operation_id: randomUUID(),
+          subject: request.app_user_id,
+          credential: google,
+          source_version: 10,
+          actor,
+          assurance: { kind: 'not_attested' },
+        },
+      })
+    ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+    expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'blocked' });
+  });
+
+  it('counts an unmirrored WorkOS method only when the live authority serves its mailbox domain', async () => {
+    const authorityStore = (
+      answer: (
+        input: UtsSsoResolveRequest
+      ) => UtsSsoResolveResponse | Promise<UtsSsoResolveResponse>
+    ) => {
+      const asked: UtsSsoResolveRequest[] = [];
+      return {
+        asked,
+        store: identityStoreSubjects(new IdentityStore(app), undefined, undefined, false, {
+          sso: async input => {
+            asked.push(input);
+            return await answer(input);
+          },
+        }),
+      };
+    };
+    const serving = (connection: string, domains: string[]): UtsSsoResolveResponse => ({
+      outcome: 'ok',
+      appOrganizationId: randomUUID(),
+      orgName: 'Organization fixture',
+      workosOrganizationId: `org_${randomUUID()}`,
+      workosConnectionIds: [connection],
+      workosConnectionId: connection,
+      verifiedDomains: domains,
+      enforcement: 'off',
+    });
+    const removeWith = (
+      store: SubjectStore,
+      subject: string,
+      credential: CredentialRemovalRequest['credential'],
+      source_version: number
+    ) =>
+      store.syncCredentialRemoval({
+        environment,
+        workload,
+        request: {
+          operation_id: randomUUID(),
+          subject,
+          credential,
+          source_version,
+          actor,
+          assurance: { kind: 'not_attested' },
+        },
+      });
+    const unmirroredAccount = async (connection: string, withPasskey = false) => {
+      const google = identity('google');
+      const key = passkey();
+      const request = importRequest({
+        primary_email: `${randomBytes(5).toString('hex')}@example.com`,
+        source_version: 9,
+        verified_identities: [imported(google)],
+        ...(withPasskey ? { passkeys: [key] } : {}),
+      });
+      expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+      await owner.query(
+        `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+         VALUES ($1, 'workos', $2, $3)`,
+        [request.app_user_id, randomUUID(), connection]
+      );
+      return { subject: request.app_user_id, google, key };
+    };
+
+    // An organization that does not require SSO still serves its active connection by its own id.
+    const served = `conn_${randomUUID()}`;
+    const kept = await unmirroredAccount(served);
+    const off = authorityStore(() => serving(served, ['example.com']));
+    expect(await removeWith(off.store, kept.subject, kept.google, 10)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(off.asked).toEqual([
+      { kind: 'connection', workosConnectionId: served },
+      { kind: 'domain', domain: 'example.com' },
+    ]);
+    expect(await accountRow(kept.subject)).toMatchObject({ status: 'active' });
+
+    // A connection whose verified set does not name the mailbox's domain proves nothing about it.
+    const other = await unmirroredAccount(served);
+    const mismatch = authorityStore(() => serving(served, ['other.example']));
+    expect(await removeWith(mismatch.store, other.subject, other.google, 10)).toMatchObject({
+      outcome: 'refused',
+      error: 'credential_recovery_required',
+    });
+    expect(await accountRow(other.subject)).toMatchObject({ status: 'blocked' });
+
+    // A failed read never decides when a local method already keeps the account usable.
+    const local = await unmirroredAccount(served, true);
+    const retried = authorityStore(input =>
+      input.kind === 'domain' ? { outcome: 'not_found' } : { outcome: 'retry' }
+    );
+    expect(await removeWith(retried.store, local.subject, local.google, 10)).toMatchObject({
+      outcome: 'applied',
+    });
+    expect(await accountRow(local.subject)).toMatchObject({ status: 'active' });
+
+    // Without a local method the same failed read is a retry, never a guess in either direction.
+    const alone = await unmirroredAccount(served);
+    const unavailable = authorityStore(input =>
+      input.kind === 'domain' ? { outcome: 'not_found' } : { outcome: 'retry' }
+    );
+    await expect(
+      removeWith(unavailable.store, alone.subject, alone.google, 10)
+    ).rejects.toMatchObject({ sqlState: '40001' });
+
+    // Removing one WorkOS method while the other's live read fails: the remaining SSO strength
+    // is unknown, not lost. A local method keeps the account usable, so the removal must retry
+    // (40001) and leave the account active, never quarantine it into credential recovery.
+    const twin = await unmirroredAccount(served);
+    const otherConnection = `conn_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3)`,
+      [twin.subject, randomUUID(), otherConnection]
+    );
+    const removed = await owner.query<{ provider_subject: string }>(
+      `SELECT provider_subject FROM uts.sign_in_methods
+        WHERE account_id = $1 AND provider = 'workos' AND workos_connection_id = $2`,
+      [twin.subject, served]
+    );
+    const flaky = authorityStore(input =>
+      input.kind === 'domain'
+        ? { outcome: 'not_found' }
+        : input.kind === 'connection' && input.workosConnectionId === otherConnection
+          ? { outcome: 'retry' }
+          : serving(served, ['example.com'])
+    );
+    await expect(
+      removeWith(
+        flaky.store,
+        twin.subject,
+        identity('workos', removed.rows[0]?.provider_subject),
+        10
+      )
+    ).rejects.toMatchObject({ sqlState: '40001' });
+    expect(await accountRow(twin.subject)).toMatchObject({ status: 'active', blocked_at: null });
+
+    const active = await unmirroredAccount(served, true);
+    const policyUnavailable = authorityStore(input =>
+      input.kind === 'domain' ? { outcome: 'retry' } : serving(served, ['example.com'])
+    );
+    await expect(
+      removeWith(policyUnavailable.store, active.subject, active.google, 10)
+    ).rejects.toMatchObject({ sqlState: '40001' });
+    expect(await accountRow(active.subject)).toMatchObject({ status: 'active', blocked_at: null });
+    const keptCredential = await owner.query(
+      `SELECT 1 FROM uts.sign_in_methods
+       WHERE account_id = $1 AND provider = 'google' AND provider_subject = $2`,
+      [active.subject, active.google.provider_subject]
+    );
+    expect(keptCredential.rowCount).toBe(1);
+
+    // The same outage on an account already in credential recovery decides nothing: the
+    // terminal refused outcome stands without a useless retry.
+    const recovering = await unmirroredAccount(served);
+    const recoveringOther = `conn_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods (account_id, provider, provider_subject, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3)`,
+      [recovering.subject, randomUUID(), recoveringOther]
+    );
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now(),
+         credential_recovery_required = true WHERE id = $1`,
+      [recovering.subject]
+    );
+    const removedRecovering = await owner.query<{ provider_subject: string }>(
+      `SELECT provider_subject FROM uts.sign_in_methods
+        WHERE account_id = $1 AND provider = 'workos' AND workos_connection_id = $2`,
+      [recovering.subject, served]
+    );
+    const flakyRecovering = authorityStore(input =>
+      input.kind === 'domain'
+        ? { outcome: 'retry' }
+        : input.kind === 'connection' && input.workosConnectionId === recoveringOther
+          ? { outcome: 'retry' }
+          : serving(served, ['example.com'])
+    );
+    expect(
+      await removeWith(
+        flakyRecovering.store,
+        recovering.subject,
+        identity('workos', removedRecovering.rows[0]?.provider_subject),
+        10
+      )
+    ).toMatchObject({ outcome: 'refused', error: 'credential_recovery_required' });
+    expect(
+      (
+        await owner.query(
+          `SELECT 1 FROM uts.sign_in_methods
+         WHERE account_id = $1 AND provider = 'workos' AND workos_connection_id = $2`,
+          [recovering.subject, served]
+        )
+      ).rowCount
+    ).toBe(0);
+  });
+
+  it('keeps an unmirrored WorkOS method for the domain it was linked for', async () => {
+    const google = identity('google');
+    const request = importRequest({
+      primary_email: `${randomBytes(5).toString('hex')}@personal.example`,
+      source_version: 9,
+      verified_identities: [imported(google)],
+    });
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    const connection = `conn_${randomUUID()}`;
+    await owner.query(
+      `INSERT INTO uts.sign_in_methods
+         (account_id, provider, provider_subject, verified_email, workos_connection_id)
+       VALUES ($1, 'workos', $2, $3, $4)`,
+      [request.app_user_id, randomUUID(), 'member@corp.example', connection]
+    );
+    const asked: UtsSsoResolveRequest[] = [];
+    const store = identityStoreSubjects(new IdentityStore(app), undefined, undefined, false, {
+      sso: async input => {
+        asked.push(input);
+        return {
+          outcome: 'ok',
+          appOrganizationId: randomUUID(),
+          orgName: 'Organization fixture',
+          workosOrganizationId: `org_${randomUUID()}`,
+          workosConnectionIds: [connection],
+          workosConnectionId: connection,
+          verifiedDomains: ['corp.example'],
+          enforcement: 'off',
+        };
+      },
+    });
+    // The mailbox moved to personal.example, but the method's own address still names the
+    // organization's verified domain, so the connection keeps its authority.
+    expect(
+      await store.syncCredentialRemoval({
+        environment,
+        workload,
+        request: {
+          operation_id: randomUUID(),
+          subject: request.app_user_id,
+          credential: google,
+          source_version: 10,
+          actor,
+          assurance: { kind: 'not_attested' },
+        },
+      })
+    ).toMatchObject({ outcome: 'applied' });
+    expect(asked).toEqual([
+      { kind: 'connection', workosConnectionId: connection },
+      { kind: 'domain', domain: 'personal.example' },
+    ]);
+    expect(await accountRow(request.app_user_id)).toMatchObject({ status: 'active' });
+  });
+
   it.each([false, true])(
     'uses the current required-domain policy for a late passkey removal (qualified WorkOS: %s)',
     async qualifies => {
@@ -878,7 +1246,7 @@ describe('credential removal authority', () => {
           grantId,
           clientId: 'kilo-cli',
           tokenHash,
-          proof: { jkt, jti: randomUUID() },
+          proof: proofOf(jkt),
           scopes: null,
           resources: null,
         });
@@ -992,7 +1360,11 @@ describe('credential removal authority', () => {
         },
         rpId: 'localhost',
       },
-      false
+      false,
+      {
+        required: await requiredSsoOrganization(authorityFixture.sso, request.primary_email),
+        authority: null,
+      }
     );
     expect(await removal(id, method, 1)).toMatchObject({
       outcome: 'refused',
@@ -1008,6 +1380,41 @@ describe('credential removal authority', () => {
       ).rows
     ).toEqual([]);
   });
+
+  it.each([true, false])(
+    'flags bot keys when credential removal retains another OAuth method: %s',
+    async keepMethod => {
+      const method = identity('google');
+      const request = importRequest({
+        verified_identities: [
+          imported(method),
+          ...(keepMethod ? [imported(identity('github'))] : []),
+        ],
+      });
+      const subject = request.app_user_id;
+      expect(await importAccount(request)).toMatchObject({ outcome: 'imported' });
+      const key = await insertBotKey(owner, subject);
+
+      expect(await removal(subject, method, 1)).toMatchObject(
+        keepMethod
+          ? { outcome: 'applied' }
+          : { outcome: 'refused', error: 'credential_recovery_required' }
+      );
+      expect(
+        (await owner.query('SELECT status FROM uts.org_bot_keys WHERE id = $1', [key])).rows
+      ).toEqual([{ status: 'flagged' }]);
+      expect(
+        (
+          await owner.query(
+            `SELECT event #>> '{data,attributes,reason}' AS reason FROM uts.audit_events
+             WHERE account_id = $1 AND event_type = 'ai.kilo.uts.bot_key.flagged'
+               AND event #>> '{data,attributes,botKeyId}' = $2`,
+            [subject, key]
+          )
+        ).rows
+      ).toEqual([{ reason: 'credential_change' }]);
+    }
+  );
 });
 
 describe('uts.import_account', () => {
@@ -1067,7 +1474,7 @@ describe('uts.import_account', () => {
       revoked_before: null,
     });
     const methods = await owner.query<{ provider: string; added_at: Date; sso: boolean }>(
-      `SELECT provider::text, added_at, sso_connection_id IS NOT NULL AS sso FROM uts.sign_in_methods
+      `SELECT provider::text, added_at, workos_connection_id IS NOT NULL AS sso FROM uts.sign_in_methods
        WHERE account_id = $1 ORDER BY provider`,
       [request.app_user_id]
     );
@@ -1373,14 +1780,32 @@ describe('uts.apply_subject_operation', () => {
     expect(kindsOf(pats.feedEntries)).toEqual(['pat']);
     expect(await statuses(accountId)).toMatchObject({ pat: 'revoked', family: 'active' });
     expect((await accountRow(accountId))?.revoked_before).toBeNull();
-    // Nothing left to end: the effect already holds.
-    expect(await operation('end-browser-sessions', accountId, 'staff_signout', 4)).toEqual({
+    // Nothing active left to end, while the still-live browser session revocation stays in the
+    // publish batch (and never includes device grants or PATs).
+    const again = await operation('end-browser-sessions', accountId, 'staff_signout', 4);
+    expect(again).toEqual({
       outcome: 'already_applied',
-      feedEntries: [],
+      feedEntries: browser.feedEntries,
     });
     await expect(
       operation('end-device-sessions', accountId, 'staff_signout', 5)
     ).rejects.toMatchObject({ sqlState: '22023' });
+  });
+
+  it('ends an approved first-party device code even when there are no grants to end', async () => {
+    const subject = await insertAccount(owner);
+    const approved = await approvedDeviceCode(subject);
+    const bystander = await approvedDeviceCode(await insertAccount(owner));
+
+    expect(await operation('end-device-sessions', subject, 'apple_consent_revoked', 1)).toEqual({
+      outcome: 'applied',
+      feedEntries: [],
+    });
+    expect((await deviceExchange(approved)).outcome).toBe('access_denied');
+    expect((await deviceExchange(bystander)).outcome).toBe('issued');
+    expect(
+      (await operation('end-device-sessions', subject, 'apple_consent_revoked', 2)).outcome
+    ).toBe('already_applied');
   });
 
   it("ends a user's browser sessions for their own sign out everywhere, and no other reason", async () => {
@@ -1425,15 +1850,57 @@ describe('uts.apply_subject_operation', () => {
     expect(await accountRow(accountId)).toBeNull();
   });
 
+  it('only publishes live third-party credentials on account deletion', async () => {
+    const accountId = await insertAccount(owner);
+    const { browser, family: live } = await credentials(accountId);
+    const expired = randomUUID();
+    const unredeemed = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.third_party_grant_families (
+         id, account_id, client_id, consent_id, scopes, auth_time, amr, created_at, expires_at
+       )
+       SELECT seed.id, family.account_id, family.client_id, family.consent_id, family.scopes,
+         now() - interval '1 hour', seed.amr, now() - interval '1 hour', now() + interval '89 days'
+       FROM uts.third_party_grant_families AS family
+       CROSS JOIN (VALUES ($2::uuid, '{oauth}'::uts.auth_method[]),
+                          ($3::uuid, '{oauth,device_grant}'::uts.auth_method[])) AS seed(id, amr)
+       WHERE family.id = $1`,
+      [live, expired, unredeemed]
+    );
+    await owner.query(
+      `INSERT INTO uts.device_codes (
+         id, device_code_hash, user_code_hash, client_id, scopes, created_at, expires_at,
+         status, account_id, gate_pass_id, approved_at, auth_time, amr, approval_source
+       )
+       SELECT id, $2, $3, client_id, scopes, now() - interval '11 minutes',
+         now() - interval '1 minute', 'approved', account_id, $4, now() - interval '9 minutes',
+         auth_time, amr, 'typed'
+       FROM uts.third_party_grant_families WHERE id = $1`,
+      [
+        unredeemed,
+        randomBytes(32),
+        randomBytes(32),
+        await insertGatePass(owner, accountId, 'device_approve', browser),
+      ]
+    );
+
+    const deleted = await operation('revoke', accountId, 'account_deleted', 4);
+    if (deleted.outcome !== 'applied') throw new Error(`deletion answered ${deleted.outcome}`);
+    expect(deleted.feedEntries.filter(entry => entry.kind === 'third_party_family')).toEqual([
+      expect.objectContaining({ id: live }),
+    ]);
+    expect(deleted.feedEntries).toContainEqual(
+      expect.objectContaining({ kind: 'subject', id: accountId })
+    );
+    expect(await accountRow(accountId)).toBeNull();
+  });
+
   it('deletes: revokes, lists the subject for 24 hours, flags bot keys, removes the row for good', async () => {
     const accountId = await insertAccount(owner);
     const adminId = await insertAccount(owner);
     const orgId = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
-       VALUES ($1, $2, 'member', 1), ($1, $3, 'admin', 1)`,
-      [orgId, accountId, adminId]
-    );
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.member(adminId, orgId, 'admin');
     await owner.query(
       `INSERT INTO uts.org_bot_keys (org_id, created_by, name, token_hash, last_four, audience,
          scope, gate_pass_id, expires_at)
@@ -1453,11 +1920,13 @@ describe('uts.apply_subject_operation', () => {
       [accountId]
     );
     expect(flagged.rows).toEqual([{ status: 'flagged' }]);
+    // UTS reads no membership mirror, so it no longer addresses a bot_key_flagged notice to the
+    // organization's admins; the flag and its audit event are the effect PR 2 keeps.
     const notices = await owner.query(
       "SELECT 1 FROM uts.notices WHERE account_id = $1 AND kind = 'bot_key_flagged'",
       [adminId]
     );
-    expect(notices.rowCount).toBe(1);
+    expect(notices.rowCount).toBe(0);
     expect((await auditTypes(accountId)).map(row => row.event_type).slice(-2)).toEqual([
       'ai.kilo.uts.bot_key.flagged',
       'ai.kilo.uts.subject.revoked',
@@ -1538,61 +2007,251 @@ describe('authority sync', () => {
     );
     expect(audit.rows.some(item => item.text.includes('moved@example.com'))).toBe(false);
   });
+});
 
-  it('adds, changes and removes a membership by version; a removal revokes org-bound PATs', async () => {
-    const accountId = await insertAccount(owner);
-    const orgId = randomUUID();
-    const sync = (role: 'member' | 'admin' | null, version: number) =>
-      subjects.syncMembership({
-        environment,
-        workload,
-        operationId: randomUUID(),
-        actor: 'admin:owner-1',
-        sourceVersion: version,
-        subject: accountId,
-        orgId,
-        role,
-      });
-    expect((await sync('member', 1)).outcome).toBe('applied');
-    expect((await sync('admin', 1)).outcome).toBe('already_applied');
-    expect((await sync('admin', 2)).outcome).toBe('applied');
-    await expect(
-      app.query(
-        "UPDATE uts.org_memberships SET role = 'owner' WHERE account_id = $1 AND org_id = $2",
-        [accountId, orgId]
-      )
-    ).rejects.toMatchObject({ code: '23514' });
-    await expect(
-      app.query(
-        "UPDATE uts.org_memberships SET role = 'owner', event_version = 3 WHERE account_id = $1 AND org_id = $2",
-        [accountId, orgId]
-      )
-    ).rejects.toThrow('membership change requires its authority operation receipt and audit');
-    await owner.query(
+describe('membership removal authority', () => {
+  function membership(
+    subject: string,
+    orgId: string,
+    change: MembershipRemovedRequest['change'],
+    notify: string[] = [],
+    operation_id: string = randomUUID()
+  ) {
+    return subjects.syncMembershipRemoval({
+      environment,
+      workload,
+      request: {
+        operation_id,
+        subject,
+        actor: 'user:owner-1',
+        source_version: 7,
+        org_id: orgId,
+        change,
+        notify,
+      },
+    });
+  }
+
+  async function personalPat(accountId: string) {
+    const pat = await owner.query<{ id: string }>(
       `INSERT INTO uts.personal_access_tokens (account_id, name, token_hash, last_four, audience,
-         scope, org_id, gate_pass_id, expires_at)
-       VALUES ($1, 'org', $2, 'efgh', 'uts', 'uts:probe.read', $3, $4, now() + interval '30 days')`,
-      [accountId, randomBytes(32), orgId, await insertGatePass(owner, accountId, 'pat_create')]
+         scope, gate_pass_id, expires_at, org_id)
+       VALUES ($1, 'test', $2, 'abcd', 'uts', 'uts:probe.read', $3, now() + interval '30 days', NULL)
+       RETURNING id`,
+      [accountId, randomBytes(32), await insertGatePass(owner, accountId, 'pat_create')]
     );
-    await app.query('BEGIN');
-    try {
-      await app.query(
-        `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 3
-         WHERE account_id = $1 AND org_id = $2`,
-        [accountId, orgId]
-      );
-    } finally {
-      await app.query('ROLLBACK');
-    }
-    const removed = await sync(null, 3);
+    return { pat: pat.rows[0].id };
+  }
+
+  /** One credential of each org-bound kind for `accountId`, bound to `orgId`. */
+  async function orgCredentials(accountId: string, orgId: string) {
+    const pat = await owner.query<{ id: string }>(
+      `INSERT INTO uts.personal_access_tokens (account_id, name, token_hash, last_four, audience,
+         scope, gate_pass_id, expires_at, org_id)
+       VALUES ($1, 'test', $2, 'abcd', 'uts', 'uts:probe.read', $3, now() + interval '30 days', $4)
+       RETURNING id`,
+      [accountId, randomBytes(32), await insertGatePass(owner, accountId, 'pat_create'), orgId]
+    );
+    const botKey = await owner.query<{ id: string }>(
+      `INSERT INTO uts.org_bot_keys (org_id, created_by, name, token_hash, last_four, audience,
+         scope, gate_pass_id, expires_at)
+       VALUES ($1, $2, 'bot', $3, 'wxyz', 'uts', 'uts:probe.read', $4, now() + interval '30 days')
+       RETURNING id`,
+      [orgId, accountId, randomBytes(32), await insertGatePass(owner, accountId, 'bot_key_create')]
+    );
+    const device = await owner.query<{ id: string }>(
+      `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
+       VALUES ($1, 'desktop', 'test device', 'linux', now(), '{passkey}') RETURNING id`,
+      [accountId]
+    );
+    const grant = await owner.query<{ id: string }>(
+      `INSERT INTO uts.refresh_grants (account_id, device_session_id, client_id, client_class,
+         token_hash, dpop_jkt, allowed_scopes, org_id, idle_expires_at, expires_at)
+       VALUES ($1, $2, 'kilo-cli', 'desktop', $3, $4, '{uts:pats.manage}', $5,
+         now() + interval '30 days', now() + interval '180 days')
+       RETURNING id`,
+      [accountId, device.rows[0].id, randomBytes(32), randomBytes(32), orgId]
+    );
+    const workflow = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.workflow_grants
+         (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id)
+       VALUES ($1, $2, 'git-forge', 'web', 'kilo-web', '{uts:probe.read}', $3)`,
+      [workflow, accountId, orgId]
+    );
+    const sandbox = await owner.query<{ id: string }>(
+      `INSERT INTO uts.sandbox_grants (account_id, sandbox_session_id, authorization_id,
+         allocation_id, allowed_scopes, expires_at, org_id)
+       VALUES ($1, $2, 'auth', 'alloc', '{kilo-api:profile.read}', now() + interval '1 hour', $3)
+       RETURNING id`,
+      [accountId, `session-${randomUUID()}:0`, orgId]
+    );
+    const lease = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.runtime_delegations (id, actor, environment, account_id, grant_id,
+         client_id, org_id, subject_scope, subject_issued_at, subject_token_id, subject_kid, scope,
+         deadline, pepper_generation, pepper_tag)
+       VALUES ($1, 'cloud-agent-next', $2, $3, $4, 'kilo-extension', $5,
+         'kilo-api:cloud-agent.sessions.write', now(), $6, 'uts-token-05-fixture',
+         'kilo-gateway:inference', now() + interval '1 hour', 1, $7)`,
+      [lease, environment, accountId, grant.rows[0].id, orgId, randomUUID(), randomBytes(32)]
+    );
+    return {
+      pat: String(pat.rows[0].id),
+      botKey: String(botKey.rows[0].id),
+      grant: String(grant.rows[0].id),
+      workflow,
+      sandbox: String(sandbox.rows[0].id),
+      lease,
+    };
+  }
+
+  async function orgStatuses(accountId: string) {
+    const { rows } = await owner.query<{ id: string; status: string }>(
+      `SELECT id::text, status::text || coalesce(':' || revoke_reason::text, '') AS status
+         FROM uts.personal_access_tokens WHERE account_id = $1
+       UNION ALL SELECT id::text, status::text FROM uts.org_bot_keys WHERE created_by = $1
+       UNION ALL SELECT id::text, status::text || coalesce(':' || revoke_reason::text, '')
+         FROM uts.refresh_grants WHERE account_id = $1
+       UNION ALL SELECT id::text, status::text FROM uts.workflow_grants WHERE account_id = $1
+       UNION ALL SELECT id::text, status::text FROM uts.sandbox_grants WHERE account_id = $1
+       UNION ALL SELECT id::text, 'live' FROM uts.runtime_delegations WHERE account_id = $1`,
+      [accountId]
+    );
+    return Object.fromEntries(rows.map(row => [row.id, row.status]));
+  }
+
+  async function flagNotices(accountId: string) {
+    const { rows } = await owner.query<{ details: Record<string, unknown> }>(
+      `SELECT details FROM uts.notices WHERE account_id = $1 AND kind = 'bot_key_flagged'`,
+      [accountId]
+    );
+    return rows.map(row => row.details);
+  }
+
+  it("ends only the removed organization's credentials and notifies the named admins", async () => {
+    const member = await insertAccount(owner);
+    const admin = await insertAccount(owner);
+    const orgX = randomUUID();
+    const orgY = randomUUID();
+    const x = await orgCredentials(member, orgX);
+    const y = await orgCredentials(member, orgY);
+    const personal = await personalPat(member);
+    const operationId = randomUUID();
+    const notify = [admin, member, `oauth/absent-${randomUUID()}`];
+
+    const removed = await membership(member, orgX, 'removed', notify, operationId);
     if (removed.outcome !== 'applied') throw new Error(`removal answered ${removed.outcome}`);
-    expect(kindsOf(removed.feedEntries)).toEqual(['pat']);
-    expect((await sync('member', 2)).outcome).toBe('already_applied');
-    const membership = await owner.query(
-      'SELECT status::text, role::text FROM uts.org_memberships WHERE org_id = $1 AND account_id = $2',
-      [orgId, accountId]
+    expect(removed.feedEntries.map(entry => `${entry.kind}:${entry.id}`).sort()).toEqual(
+      [
+        `grant:${x.grant}`,
+        `pat:${x.pat}`,
+        `runtime_lease:${x.lease}`,
+        `sandbox_grant:${x.sandbox}`,
+        `workflow_grant:${x.workflow}`,
+      ].sort()
     );
-    expect(membership.rows).toEqual([{ status: 'removed', role: 'admin' }]);
+    const after = await orgStatuses(member);
+    expect(after).toEqual({
+      [x.pat]: 'revoked:member_removed',
+      [x.botKey]: 'flagged',
+      [x.grant]: 'revoked:member_removed',
+      [x.workflow]: 'revoked',
+      [x.sandbox]: 'ended',
+      [y.pat]: 'active',
+      [y.botKey]: 'active',
+      [y.grant]: 'active',
+      [y.workflow]: 'active',
+      [y.sandbox]: 'active',
+      [y.lease]: 'live',
+      [personal.pat]: 'active',
+    });
+    expect(await flagNotices(admin)).toEqual([
+      { org: orgX, flaggedKeys: 1, stopsAt: expect.stringMatching(/^\d{4}-\d\d-\d\dT/) },
+    ]);
+    expect(await flagNotices(member)).toEqual([]);
+    expect((await auditTypes(member)).map(row => row.event_type)).toContain(
+      'ai.kilo.uts.org_member.removed'
+    );
+
+    // A redelivery answers the first run and republishes its live entries; nothing changes.
+    expect(await membership(member, orgX, 'removed', notify, operationId)).toEqual({
+      outcome: 'already_applied',
+      feedEntries: removed.feedEntries,
+    });
+    expect(await orgStatuses(member)).toEqual(after);
+    expect(await flagNotices(admin)).toHaveLength(1);
+    // The same operation id cannot name another organization.
+    await expect(membership(member, orgY, 'removed', notify, operationId)).rejects.toMatchObject({
+      sqlState: '22023',
+    });
+    expect(await orgStatuses(member)).toEqual(after);
+    // A new removal of the same organization finds nothing left to end.
+    expect(await membership(member, orgX, 'removed', notify)).toEqual({
+      outcome: 'already_applied',
+      feedEntries: [],
+    });
+  });
+
+  it('flags only the bot keys of a demoted member', async () => {
+    const member = await insertAccount(owner);
+    const admin = await insertAccount(owner);
+    const orgX = randomUUID();
+    const x = await orgCredentials(member, orgX);
+    const demoted = await membership(member, orgX, 'demoted', [admin]);
+    expect(demoted).toEqual({ outcome: 'applied', feedEntries: [] });
+    expect(await orgStatuses(member)).toEqual({
+      [x.pat]: 'active',
+      [x.botKey]: 'flagged',
+      [x.grant]: 'active',
+      [x.workflow]: 'active',
+      [x.sandbox]: 'active',
+      [x.lease]: 'live',
+    });
+    expect(await flagNotices(admin)).toEqual([
+      { org: orgX, flaggedKeys: 1, stopsAt: expect.any(String) },
+    ]);
+    expect((await auditTypes(member)).map(row => row.event_type)).toContain(
+      'ai.kilo.uts.org_member.demoted'
+    );
+  });
+
+  it('records an account UTS does not hold as no_subject, without a tombstone', async () => {
+    const subject = `oauth/absent-${randomUUID()}`;
+    const operationId = randomUUID();
+    const orgId = randomUUID();
+    expect(await membership(subject, orgId, 'removed', [], operationId)).toEqual({
+      outcome: 'no_subject',
+      feedEntries: [],
+    });
+    expect(await membership(subject, orgId, 'removed', [], operationId)).toEqual({
+      outcome: 'already_applied',
+      feedEntries: [],
+    });
+    const tombstones = await owner.query(
+      'SELECT 1 FROM uts.subject_tombstones WHERE subject = $1',
+      [subject]
+    );
+    expect(tombstones.rowCount).toBe(0);
+  });
+
+  it('refuses a workload other than Web', async () => {
+    const member = await insertAccount(owner);
+    await expect(
+      subjects.syncMembershipRemoval({
+        environment,
+        workload: 'o11y',
+        request: {
+          operation_id: randomUUID(),
+          subject: member,
+          actor: 'system:proof',
+          source_version: 1,
+          org_id: randomUUID(),
+          change: 'removed',
+          notify: [],
+        },
+      })
+    ).rejects.toMatchObject({ sqlState: '22023' });
   });
 });
 
@@ -1637,7 +2296,7 @@ describe('round-1 review fixes', () => {
   it("refuses a session issued before the account's revoked_before after the feed row expired", async () => {
     const accountId = await insertAccount(owner);
     const reader = new IdentityStore(await db.connect('uts_app_a'));
-    const live = (handle: Buffer) => reader.drizzle(tx => liveWebSession(tx, handle));
+    const live = (handle: Buffer) => reader.drizzle(tx => readWebSession(tx, handle));
     await owner.query(
       "UPDATE uts.accounts SET revoked_before = now() - interval '1 minute' WHERE id = $1",
       [accountId]
@@ -1659,14 +2318,14 @@ describe('round-1 review fixes', () => {
         )
       ).rowCount
     ).toBe(0);
-    expect(await live(oldHandle)).toBeNull();
+    expect(await live(oldHandle)).toEqual({ outcome: 'invalid_session' });
     const newHandle = randomBytes(32);
     const newSession = await insertBrowserSession(owner, accountId);
     await owner.query(
       "UPDATE uts.browser_sessions SET handle_hash = $2, handle_issued_at = now() + interval '1 second', handle_auth_time = now(), handle_amr = '{passkey}' WHERE id = $1",
       [newSession, newHandle]
     );
-    expect(await live(newHandle)).not.toBeNull();
+    expect(await live(newHandle)).toMatchObject({ outcome: 'active' });
   });
 
   it('refuses a WorkOS identity outside the SSO tie, without one, or on an inactive connection', async () => {
@@ -1714,59 +2373,6 @@ describe('round-1 review fixes', () => {
     ).toEqual({ outcome: 'imported' });
   });
 
-  it('never moves a connection that is active in another organization', async () => {
-    const connection = `conn_${randomUUID()}`;
-    const [first, second] = [randomUUID(), randomUUID()];
-    expect((await syncSso(first, 'org_x', [connection], 1)).outcome).toBe('applied');
-    expect(await syncSso(second, 'org_y', [connection], 1)).toEqual({
-      outcome: 'retry_later',
-      error: 'connection_conflict',
-    });
-    expect((await syncSso(first, 'org_x', [], 2)).outcome).toBe('applied');
-    expect((await syncSso(second, 'org_y', [connection], 2)).outcome).toBe('applied');
-    const row = await owner.query(
-      'SELECT org_id FROM uts.sso_connections WHERE workos_connection_id = $1',
-      [connection]
-    );
-    expect(row.rows).toEqual([{ org_id: second }]);
-  });
-
-  it('answers retry_later and writes nothing when another organization takes a connection during the sync', async () => {
-    const connection = `conn_${randomUUID()}`;
-    const [taker, syncing] = [randomUUID(), randomUUID()];
-    const appPid = (await app.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
-    // The other organization's write is not committed yet, so the sync's first check misses it
-    // and its upsert waits on the connection's unique key.
-    await owner.query('BEGIN');
-    await owner.query(
-      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id)
-       VALUES ($1, $2, 'org_taker')`,
-      [taker, connection]
-    );
-    const pending = syncSso(syncing, 'org_syncing', [connection], 1);
-    const deadline = Date.now() + 5_000;
-    for (;;) {
-      const waiting = await db.connect().then(async probe => {
-        const result = await probe.query<{ waiting: boolean }>(
-          'SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted) AS waiting',
-          [appPid]
-        );
-        await probe.end();
-        return result.rows[0].waiting;
-      });
-      if (waiting) break;
-      if (Date.now() > deadline) throw new Error('the sync never waited on the connection');
-    }
-    await owner.query('COMMIT');
-    expect(await pending).toEqual({ outcome: 'retry_later', error: 'connection_conflict' });
-    const left = await owner.query<{ policies: number; org_id: string }>(
-      `SELECT (SELECT count(*)::int FROM uts.org_sso_policies WHERE org_id = $1) AS policies,
-              (SELECT org_id FROM uts.sso_connections WHERE workos_connection_id = $2) AS org_id`,
-      [syncing, connection]
-    );
-    expect(left.rows).toEqual([{ policies: 0, org_id: taker }]);
-  });
-
   it('keeps a revoked CI trust policy and an ended sandbox grant final', async () => {
     const accountId = await insertAccount(owner);
     await owner.query(
@@ -1789,268 +2395,6 @@ describe('round-1 review fixes', () => {
         )
       ).toBe('23514');
     }
-  });
-});
-
-describe('SSO domain sync (migration 0015)', () => {
-  it('refuses a stale non-SSO snapshot after a domain requires company sign-in', async () => {
-    const domain = `required-${randomUUID()}.example.com`;
-    const snapshot = importRequest({ primary_email: `user@${domain}` });
-    const org = randomUUID();
-    const workosOrg = `org_${randomUUID()}`;
-    const conn = `conn_${randomUUID()}`;
-    expect(await syncSso(org, workosOrg, [conn], 2, [domain])).toMatchObject({
-      outcome: 'applied',
-    });
-    expect(await importAccount(importRequest({ primary_email: `canary@${domain}` }))).toEqual({
-      outcome: 'imported',
-    });
-    expect(await importAccount(snapshot, true)).toEqual({
-      outcome: 'refused',
-      error: 'sso_authority_mismatch',
-    });
-    expect(await accountRow(snapshot.app_user_id)).toBeNull();
-    expect(
-      await importAccount(
-        {
-          ...snapshot,
-          verified_identities: [
-            {
-              provider: 'workos',
-              provider_subject: randomUUID(),
-              verified_email: snapshot.primary_email,
-              workos_connection_id: conn,
-              linked_at: '2025-01-02T03:04:05Z',
-            },
-          ],
-          sso_authority: {
-            app_organization_id: org,
-            workos_organization_id: workosOrg,
-            workos_connection_id: conn,
-            role: 'member',
-          },
-        },
-        true
-      )
-    ).toEqual({ outcome: 'imported' });
-  });
-
-  const newDomain = () => `${randomBytes(4).toString('hex')}.example.org`;
-
-  /** `POST /signin/sso/start` through the Worker's own start statement, as the app login. */
-  async function ssoStart(domain: string) {
-    const provider = identityStoreProviderSignIn(new IdentityStore(app));
-    return await provider.startFlow({
-      environment,
-      stateHash: createHash('sha256').update(randomUUID()).digest(),
-      binderHash: createHash('sha256').update(randomUUID()).digest(),
-      provider: 'workos',
-      intent: { kind: 'sign_in' },
-      ssoDomain: domain,
-      ssoConnectionId: null,
-      ssoConfirmed: null,
-      returnTo: '/authorize?client_id=kilo-cli',
-    });
-  }
-
-  async function domainsOf(orgId: string) {
-    const result = await owner.query<{ domain: string; status: string }>(
-      'SELECT domain, status::text FROM uts.sso_domains WHERE org_id = $1 ORDER BY domain',
-      [orgId]
-    );
-    return result.rows;
-  }
-
-  async function syncAudits(orgId: string) {
-    const result = await owner.query<{ event: unknown; text: string }>(
-      `SELECT event, event::text AS text FROM uts.audit_events
-       WHERE event_type = 'ai.kilo.uts.sso_organization.synced'
-         AND event #>> '{data,attributes,org}' = $1
-       ORDER BY id`,
-      [orgId]
-    );
-    return result.rows;
-  }
-
-  it('lets SSO start find a synced domain and refuses an unsynced one', async () => {
-    const orgId = randomUUID();
-    const connection = `conn_${randomUUID()}`;
-    const [kept, dropped, unsynced] = [newDomain(), newDomain(), newDomain()];
-    const started = { outcome: 'started', workosConnectionId: connection };
-    const refused = { outcome: 'no_sso_connection' };
-    expect(await ssoStart(kept)).toEqual(refused);
-
-    const operationId = randomUUID();
-    expect(
-      (await syncSso(orgId, 'org_d', [connection], 1, [kept, dropped], operationId)).outcome
-    ).toBe('applied');
-    expect(await ssoStart(kept)).toEqual(started);
-    expect(await ssoStart(dropped)).toEqual(started);
-    expect(await ssoStart(unsynced)).toEqual(refused);
-    expect(await domainsOf(orgId)).toEqual(
-      [kept, dropped].sort().map(domain => ({ domain, status: 'verified' }))
-    );
-
-    // The same operation id, and the same set under a new one, change nothing.
-    expect(
-      (await syncSso(orgId, 'org_d', [connection], 1, [kept, dropped], operationId)).outcome
-    ).toBe('already_applied');
-    expect((await syncSso(orgId, 'org_d', [connection], 1, [dropped, kept])).outcome).toBe(
-      'already_applied'
-    );
-
-    // A newer version replaces the set; an older one arriving late changes nothing.
-    expect((await syncSso(orgId, 'org_d', [connection], 3, [kept])).outcome).toBe('applied');
-    expect((await syncSso(orgId, 'org_d', [connection], 2, [kept, dropped])).outcome).toBe(
-      'already_applied'
-    );
-    expect(await ssoStart(kept)).toEqual(started);
-    expect(await ssoStart(dropped)).toEqual(refused);
-    expect(await domainsOf(orgId)).toEqual([{ domain: kept, status: 'verified' }]);
-
-    // An empty set leaves the organization no domain to start from.
-    expect((await syncSso(orgId, 'org_d', [connection], 4, [])).outcome).toBe('applied');
-    expect(await ssoStart(kept)).toEqual(refused);
-    expect(await domainsOf(orgId)).toEqual([]);
-  });
-
-  it('writes one audit row per applied sync that counts the domains and names none', async () => {
-    const orgId = randomUUID();
-    const domains = [newDomain(), newDomain()];
-    await syncSso(orgId, 'org_a', [`conn_${randomUUID()}`], 1, domains);
-    await syncSso(orgId, 'org_a', [], 2, domains);
-    await syncSso(orgId, 'org_a', [], 2, domains);
-    const rows = await syncAudits(orgId);
-    expect(rows).toHaveLength(2);
-    expect(rows[0].event).toMatchObject({
-      data: { attributes: { org: orgId, connections: 1, domains: 2, sourceVersion: 1 } },
-    });
-    for (const row of rows) {
-      for (const domain of domains) expect(row.text).not.toContain(domain);
-    }
-  });
-
-  it('never moves a domain verified by another organization, and writes nothing then', async () => {
-    const domain = newDomain();
-    const [first, second] = [randomUUID(), randomUUID()];
-    expect((await syncSso(first, 'org_x', [], 1, [domain])).outcome).toBe('applied');
-    const conflict = { outcome: 'retry_later', error: 'domain_conflict' };
-    expect(await syncSso(second, 'org_y', [`conn_${randomUUID()}`], 1, [domain])).toEqual(conflict);
-    const left = await owner.query<{ policies: number; connections: number }>(
-      `SELECT (SELECT count(*)::int FROM uts.org_sso_policies WHERE org_id = $1) AS policies,
-              (SELECT count(*)::int FROM uts.sso_connections WHERE org_id = $1) AS connections`,
-      [second]
-    );
-    expect(left.rows).toEqual([{ policies: 0, connections: 0 }]);
-    expect(await syncAudits(second)).toEqual([]);
-
-    expect((await syncSso(first, 'org_x', [], 2, [])).outcome).toBe('applied');
-    expect((await syncSso(second, 'org_y', [], 1, [domain])).outcome).toBe('applied');
-    expect(await domainsOf(second)).toEqual([{ domain, status: 'verified' }]);
-    expect(await domainsOf(first)).toEqual([]);
-  });
-
-  it('answers a late older sync already_applied, even when it names a domain or connection held elsewhere', async () => {
-    const domain = newDomain();
-    const connection = `conn_${randomUUID()}`;
-    const [first, second] = [randomUUID(), randomUUID()];
-    expect((await syncSso(first, 'org_x', [connection], 1, [domain])).outcome).toBe('applied');
-    expect((await syncSso(first, 'org_x', [], 3, [])).outcome).toBe('applied');
-    expect((await syncSso(second, 'org_y', [connection], 1, [domain])).outcome).toBe('applied');
-    // Version 2 of the first organization arrives after version 3; the second holds both now.
-    expect(await syncSso(first, 'org_x', [connection], 2, [domain])).toEqual({
-      outcome: 'already_applied',
-      feedEntries: [],
-    });
-    expect(await domainsOf(second)).toEqual([{ domain, status: 'verified' }]);
-  });
-
-  it('replaces a pending row of a domain sent, keeps another organization pending, and needs a challenge only while pending', async () => {
-    const [own, other] = [randomUUID(), randomUUID()];
-    const [pendingOwn, pendingOther] = [newDomain(), newDomain()];
-    for (const [org, domain] of [
-      [own, pendingOwn],
-      [other, pendingOther],
-    ]) {
-      await owner.query(
-        `INSERT INTO uts.sso_domains (org_id, domain, dns_challenge_hash) VALUES ($1, $2, $3)`,
-        [org, domain, randomBytes(32)]
-      );
-    }
-    expect((await syncSso(own, 'org_p', [], 1, [pendingOwn, pendingOther])).outcome).toBe(
-      'applied'
-    );
-    expect(await domainsOf(own)).toEqual(
-      [pendingOwn, pendingOther].sort().map(domain => ({ domain, status: 'verified' }))
-    );
-    expect(await domainsOf(other)).toEqual([{ domain: pendingOther, status: 'pending' }]);
-    expect(
-      await sqlStateOf(() =>
-        owner.query('INSERT INTO uts.sso_domains (org_id, domain) VALUES ($1, $2)', [
-          other,
-          newDomain(),
-        ])
-      )
-    ).toBe('23514');
-  });
-
-  it('stores a punycode domain and refuses a label that starts or ends with a hyphen (migration 0016)', async () => {
-    const orgId = randomUUID();
-    const connection = `conn_${randomUUID()}`;
-    const punycode = `${randomBytes(4).toString('hex')}.xn--p1ai`;
-    expect((await syncSso(orgId, 'org_i', [connection], 1, [punycode])).outcome).toBe('applied');
-    expect(await ssoStart(punycode)).toEqual({
-      outcome: 'started',
-      workosConnectionId: connection,
-    });
-    for (const domain of [`-${newDomain()}`, `${randomBytes(4).toString('hex')}-.example.org`]) {
-      expect(
-        await sqlStateOf(() =>
-          owner.query(
-            `INSERT INTO uts.sso_domains (org_id, domain, status, verified_at)
-             VALUES ($1, $2, 'verified', now())`,
-            [randomUUID(), domain]
-          )
-        )
-      ).toBe('23514');
-    }
-  });
-
-  it('answers retry_later and writes nothing when another organization takes a domain during the sync', async () => {
-    const domain = newDomain();
-    const [taker, syncing] = [randomUUID(), randomUUID()];
-    const appPid = (await app.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0].pid;
-    // The other organization's write is not committed yet, so the sync's first check misses it
-    // and its insert waits on the verified domain's unique key.
-    await owner.query('BEGIN');
-    await owner.query(
-      `INSERT INTO uts.sso_domains (org_id, domain, status, verified_at)
-       VALUES ($1, $2, 'verified', now())`,
-      [taker, domain]
-    );
-    const pending = syncSso(syncing, 'org_syncing', [`conn_${randomUUID()}`], 1, [domain]);
-    const deadline = Date.now() + 5_000;
-    for (;;) {
-      const waiting = await db.connect().then(async probe => {
-        const result = await probe.query<{ waiting: boolean }>(
-          'SELECT EXISTS (SELECT 1 FROM pg_locks WHERE pid = $1 AND NOT granted) AS waiting',
-          [appPid]
-        );
-        await probe.end();
-        return result.rows[0].waiting;
-      });
-      if (waiting) break;
-      if (Date.now() > deadline) throw new Error('the sync never waited on the domain');
-    }
-    await owner.query('COMMIT');
-    expect(await pending).toEqual({ outcome: 'retry_later', error: 'domain_conflict' });
-    const left = await owner.query<{ policies: number; connections: number; org_id: string }>(
-      `SELECT (SELECT count(*)::int FROM uts.org_sso_policies WHERE org_id = $1) AS policies,
-              (SELECT count(*)::int FROM uts.sso_connections WHERE org_id = $1) AS connections,
-              (SELECT org_id FROM uts.sso_domains WHERE domain = $2) AS org_id`,
-      [syncing, domain]
-    );
-    expect(left.rows).toEqual([{ policies: 0, connections: 0, org_id: taker }]);
   });
 });
 
@@ -2078,6 +2422,7 @@ async function approvedDeviceCode(
       userCodeHash,
       clientId: 'kilo-cli',
       scopes: ['gateway:models.read'],
+      orgId: null,
       network: {
         userAgent: 'test browser',
         clientIp: `10.${randomBytes(3).join('.')}`,
@@ -2087,6 +2432,12 @@ async function approvedDeviceCode(
       },
     })
   ).toMatchObject({ outcome: 'created' });
+  const {
+    rows: [{ id: deviceCodeId }],
+  } = await owner.query<{ id: string }>(
+    'SELECT id FROM uts.device_codes WHERE device_code_hash = $1',
+    [sha256(code)]
+  );
   const cookie = token();
   await owner.query(
     `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
@@ -2097,6 +2448,7 @@ async function approvedDeviceCode(
     await signIn.decideDeviceCode({
       environment,
       userCodeHash,
+      deviceCodeId,
       sessionTokenHash: sha256(cookie),
       clientIp: '192.0.2.10',
       source: 'typed',
@@ -2113,7 +2465,7 @@ function deviceExchange(code: string) {
     clientId: 'kilo-cli',
     firstParty: {
       clientClass: 'desktop',
-      proof: { jkt: randomBytes(32), jti: randomUUID() },
+      proof: proofOf(randomBytes(32)),
       grantId: randomUUID(),
       device,
     },
@@ -2153,7 +2505,7 @@ async function freshCode(accountId: string) {
       codeChallenge: challenge,
       binding: {
         kind: 'first_party',
-        proof: { jkt, jti: randomUUID() },
+        proof: proofOf(jkt),
         clientClass: 'desktop',
         device,
       },
@@ -2188,11 +2540,8 @@ describe('round-2 review fixes', () => {
       const accountId = await insertAccount(owner);
       const adminId = await insertAccount(owner);
       const orgId = randomUUID();
-      await owner.query(
-        `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
-         VALUES ($1, $2, 'member', 1), ($1, $3, 'admin', 1)`,
-        [orgId, accountId, adminId]
-      );
+      authorityFixture.member(accountId, orgId, 'member');
+      authorityFixture.member(adminId, orgId, 'admin');
       await owner.query(
         `INSERT INTO uts.org_bot_keys (org_id, created_by, name, token_hash, last_four, audience,
            scope, gate_pass_id, expires_at)
@@ -2216,14 +2565,19 @@ describe('round-2 review fixes', () => {
       expect((await exchangeCode()).outcome).toBe('invalid_grant');
       // GET /authorize finds no consent to approve with, so the user consents again.
       expect(
-        await identityStoreThirdParty(new IdentityStore(app)).findConsent({
+        await identityStoreThirdParty(
+          new IdentityStore(app),
+          authorityFixture.orgs,
+          authorityFixture.sso
+        ).findConsent({
           accountId,
           clientId,
           orgId: null,
           scopes: ['uts:probe.read'],
         })
       ).toBeNull();
-      // The organization's key stays the organization's: flagged, with a notice to its admins.
+      // The organization's key stays the organization's: flagged, with no notice, because UTS
+      // no longer reads which accounts administer the organization.
       const keys = await owner.query<{ status: string }>(
         'SELECT status::text FROM uts.org_bot_keys WHERE created_by = $1',
         [accountId]
@@ -2233,7 +2587,7 @@ describe('round-2 review fixes', () => {
         "SELECT 1 FROM uts.notices WHERE account_id = $1 AND kind = 'bot_key_flagged'",
         [adminId]
       );
-      expect(notices.rowCount).toBe(1);
+      expect(notices.rowCount).toBe(0);
       const audit = await owner.query<{ event_type: string; data: Record<string, unknown> }>(
         `SELECT event_type, event #> '{data,attributes}' AS data FROM uts.audit_events
          WHERE account_id = $1 ORDER BY id`,
@@ -2251,6 +2605,148 @@ describe('round-2 review fixes', () => {
       });
     }
   );
+
+  it('revokes an account holding an approved SSO-organization device code', async () => {
+    const accountId = await insertAccount(owner);
+    const deviceCodeHash = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.device_codes
+         (device_code_hash, user_code_hash, client_id, scopes, expires_at, status, account_id,
+          gate_pass_id, approved_at, auth_time, amr, org_id, selected_sso_connection,
+          selected_sso_organization, selected_sso_activation)
+       VALUES ($1, $2, 'kilo-cli', '{kilo-api:permission-policy.read}',
+               now() + interval '10 minutes', 'approved', $3, $4, now(), now(),
+               '{sso,device_grant}', $5, 'conn_1', 'org_1', $6)`,
+      [
+        deviceCodeHash,
+        randomBytes(32),
+        accountId,
+        await insertGatePass(owner, accountId, 'device_approve'),
+        randomUUID(),
+        randomUUID(),
+      ]
+    );
+    expect(await operation('revoke', accountId, 'access_block', 1)).toMatchObject({
+      outcome: 'applied',
+    });
+    const stored = await owner.query<{
+      status: string;
+      selected_sso_connection: string | null;
+      selected_sso_organization: string | null;
+      selected_sso_activation: string | null;
+    }>(
+      `SELECT status, selected_sso_connection, selected_sso_organization, selected_sso_activation
+       FROM uts.device_codes WHERE device_code_hash = $1`,
+      [deviceCodeHash]
+    );
+    expect(stored.rows).toEqual([
+      {
+        status: 'denied',
+        selected_sso_connection: null,
+        selected_sso_organization: null,
+        selected_sso_activation: null,
+      },
+    ]);
+  });
+
+  it('refuses a code approved before a subject reset and lets a fresh sign-in through', async () => {
+    const accountId = await insertAccount(owner);
+    const redirectUri = 'http://127.0.0.1:4100/callback';
+    const issue = (authTime: Date, browserSessionId: string | null = null) => {
+      const code = token();
+      const challenge = sha256(token()).toString('base64url');
+      const jkt = randomBytes(32);
+      const codeHash = sha256(code);
+      return {
+        issue: grants.issueCode({
+          environment,
+          codeHash,
+          client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: jkt },
+          accountId,
+          browserSessionId,
+          redirectUri,
+          audiences: ['gateway'],
+          scopes: ['gateway:models.read'],
+          orgId: null,
+          codeChallenge: challenge,
+          authTime,
+          amr: ['passkey'],
+        }),
+        redeem: () =>
+          grants.exchangeCode({
+            environment,
+            codeHash,
+            clientId: 'kilo-cli',
+            redirectUri,
+            codeChallenge: challenge,
+            binding: {
+              kind: 'first_party',
+              proof: proofOf(jkt),
+              clientClass: 'desktop',
+              device,
+            },
+            grantId: randomUUID(),
+            refreshTokenHash: sha256(token()),
+            scopes: null,
+            resources: null,
+          }),
+      };
+    };
+    const beforeReset = new Date(Date.now() - 3_600_000);
+    expect((await operation('revoke', accountId, 'account_reset', 1)).outcome).toBe('applied');
+
+    // A browser approval taken before the reset: the code statement refuses it.
+    const stale = issue(beforeReset);
+    await expect(stale.issue).resolves.toEqual({ outcome: 'access_denied' });
+
+    // The same code inserted after the reset's sweep, as a racing approval that lands late does:
+    // redeeming it must not mint a grant dated before the reset.
+    const racedCode = token();
+    const racedChallenge = sha256(token()).toString('base64url');
+    const racedJkt = randomBytes(32);
+    const racedHash = sha256(racedCode);
+    await owner.query(
+      `INSERT INTO uts.authorization_codes
+       (code_hash, client_id, client_kind, account_id, redirect_uri, scopes, code_challenge,
+         dpop_jkt, auth_time, amr, expires_at)
+       VALUES ($1, 'kilo-cli', 'first_party', $2, $3, ARRAY['gateway:models.read'], $4, $5, $6,
+         '{passkey}', now() + interval '60 seconds')`,
+      [racedHash, accountId, redirectUri, racedChallenge, racedJkt, beforeReset]
+    );
+    await expect(
+      grants.exchangeCode({
+        environment,
+        codeHash: racedHash,
+        clientId: 'kilo-cli',
+        redirectUri,
+        codeChallenge: racedChallenge,
+        binding: {
+          kind: 'first_party',
+          proof: proofOf(racedJkt),
+          clientClass: 'desktop',
+          device,
+        },
+        grantId: randomUUID(),
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+
+    // A sign-in after the reset issues and redeems normally.
+    const fresh = issue(new Date(Date.now() + 1_000));
+    await expect(fresh.issue).resolves.toMatchObject({ outcome: 'issued' });
+    await expect(fresh.redeem()).resolves.toMatchObject({ outcome: 'issued' });
+
+    // A browser session that has expired cannot mint a code, whatever the request asks for.
+    const expiredSessionId = await insertBrowserSession(owner, accountId);
+    await owner.query(
+      "UPDATE uts.browser_sessions SET idle_expires_at = now() - interval '1 second' WHERE id = $1",
+      [expiredSessionId]
+    );
+    const expired = issue(new Date(Date.now() + 2_000), expiredSessionId);
+    await expect(expired.issue).resolves.toEqual({ outcome: 'access_denied' });
+  });
 
   it('drops the old address as an email sign-in method, and waits for an address another subject still holds', async () => {
     const first = await insertAccount(owner);
@@ -2316,30 +2812,483 @@ describe('round-2 review fixes', () => {
       })
     ).toEqual({ outcome: 'retry_later', error: 'email_taken' });
   });
+});
 
-  it('raises the membership version on a sync that changes nothing, so an older event cannot win', async () => {
+describe('round-3 review fixes', () => {
+  const deps = (): SubjectDeps => ({
+    environment,
+    rpId: 'localhost',
+    subjects: work => work(subjects),
+    publish: async () => 'published',
+  });
+
+  const sessionStatuses = async (ids: readonly string[]) => {
+    const { rows } = await owner.query<{ id: string; status: string }>(
+      'SELECT id, status::text FROM uts.browser_sessions WHERE id = ANY ($1) ORDER BY id',
+      [ids]
+    );
+    return Object.fromEntries(rows.map(row => [row.id, row.status]));
+  };
+
+  it('ends the browser sessions of the directory mailbox move Web delivers', async () => {
     const accountId = await insertAccount(owner);
-    const orgId = randomUUID();
-    const sync = (role: 'member' | 'admin', version: number) =>
-      subjects.syncMembership({
+    const sessions = [
+      await insertBrowserSession(owner, accountId),
+      await insertBrowserSession(owner, accountId),
+    ];
+    const operationId = randomUUID();
+    expect(
+      await runSubjectOperation(
+        deps(),
+        'end-browser-sessions',
+        {
+          operation_id: operationId,
+          subject: accountId,
+          reason: 'scim_mailbox_move',
+          actor: 'system:scim-mailbox-move',
+          source_version: 1,
+        },
+        'web'
+      )
+    ).toEqual({ outcome: 'applied', operationId });
+    expect(await sessionStatuses(sessions)).toEqual({
+      [sessions[0]]: 'revoked',
+      [sessions[1]]: 'revoked',
+    });
+    // The reason belongs to the directory sync's system actor alone.
+    expect(
+      await runSubjectOperation(
+        deps(),
+        'end-browser-sessions',
+        {
+          operation_id: randomUUID(),
+          subject: accountId,
+          reason: 'scim_mailbox_move',
+          actor: `user:${accountId}`,
+          source_version: 2,
+        },
+        'web'
+      )
+    ).toEqual({ outcome: 'refused', error: 'reason_not_allowed' });
+  });
+
+  it('ends sessions for a user and a staff sign out after an authority hold committed', async () => {
+    const accountId = await insertAccount(owner);
+    await insertBrowserSession(owner, accountId);
+    const effectId = randomUUID();
+    const prepared = await subjects.authorityHold({
+      environment,
+      workload,
+      action: 'prepare',
+      request: {
+        subject: accountId,
+        intent_id: randomUUID(),
+        predecessor_version: 0,
+        mutation_digest: 'a'.repeat(64),
+        effects: [
+          {
+            kind: 'end-browser-sessions',
+            body: {
+              operation_id: effectId,
+              subject: accountId,
+              reason: 'staff_signout',
+              actor,
+              source_version: 1,
+            },
+          },
+        ],
+      },
+    });
+    if (prepared.outcome !== 'prepared') throw new Error(`hold answered ${prepared.outcome}`);
+    // A hold that is still prepared keeps fencing the sign out, as before.
+    expect(
+      await runSubjectOperation(
+        deps(),
+        'end-browser-sessions',
+        {
+          operation_id: randomUUID(),
+          subject: accountId,
+          reason: 'sign_out',
+          actor: `user:${accountId}`,
+          source_version: 0,
+        },
+        'web'
+      )
+    ).toEqual({ outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS });
+    expect(
+      (await operation('end-browser-sessions', accountId, 'staff_signout', 1, effectId)).outcome
+    ).toBe('applied');
+    expect(
+      await subjects.authorityHold({
         environment,
         workload,
-        operationId: randomUUID(),
-        actor: 'admin:owner-1',
-        sourceVersion: version,
-        subject: accountId,
-        orgId,
-        role,
+        action: 'commit',
+        request: {
+          subject: accountId,
+          intent_id: prepared.intent_id,
+          batch_digest: prepared.batch_digest,
+        },
+      })
+    ).toMatchObject({ outcome: 'committed' });
+
+    const own = [
+      await insertBrowserSession(owner, accountId),
+      await insertBrowserSession(owner, accountId),
+    ];
+    const signOutId = randomUUID();
+    expect(
+      await runSubjectOperation(
+        deps(),
+        'end-browser-sessions',
+        {
+          operation_id: signOutId,
+          subject: accountId,
+          reason: 'sign_out',
+          actor: `user:${accountId}`,
+          source_version: 0,
+        },
+        'web'
+      )
+    ).toEqual({ outcome: 'applied', operationId: signOutId });
+    expect(await sessionStatuses(own)).toEqual({
+      [own[0]]: 'revoked',
+      [own[1]]: 'revoked',
+    });
+
+    const staff = [
+      await insertBrowserSession(owner, accountId),
+      await insertBrowserSession(owner, accountId),
+    ];
+    const staffId = randomUUID();
+    expect(
+      await runSubjectOperation(
+        deps(),
+        'end-browser-sessions',
+        {
+          operation_id: staffId,
+          subject: accountId,
+          reason: 'staff_signout',
+          actor: 'admin:staff-1',
+          source_version: 0,
+        },
+        'web'
+      )
+    ).toEqual({ outcome: 'applied', operationId: staffId });
+    expect(await sessionStatuses(staff)).toEqual({
+      [staff[0]]: 'revoked',
+      [staff[1]]: 'revoked',
+    });
+    // A versioned, unplanned staff sign out stays on the planned-effect path and remains fenced.
+    expect(
+      await runSubjectOperation(
+        deps(),
+        'end-browser-sessions',
+        {
+          operation_id: randomUUID(),
+          subject: accountId,
+          reason: 'staff_signout',
+          actor: 'admin:staff-1',
+          source_version: 2,
+        },
+        'web'
+      )
+    ).toEqual({ outcome: 'unavailable', retryAfterSeconds: RETRY_AFTER_SECONDS });
+  });
+
+  it('reads the credential-recovery flag from the locked account row', async () => {
+    const google = {
+      provider: 'google' as const,
+      provider_subject: randomUUID(),
+      verified_email: null,
+      workos_connection_id: null,
+      linked_at: '2025-01-02T03:04:05Z',
+    };
+    const request = importRequest({
+      verified_identities: [google],
+      passkeys: [
+        {
+          credential_id: randomBytes(32).toString('base64url'),
+          public_key: randomBytes(77).toString('base64url'),
+          sign_count: 0,
+          transports: ['internal'],
+          backup_eligible: false,
+          backed_up: false,
+          aaguid: null,
+          name: 'Synthetic passkey',
+          user_handle: randomBytes(32).toString('base64url'),
+          created_at: '2025-01-02T03:04:05Z',
+        },
+      ],
+      source_version: 2,
+    });
+    const subject = request.app_user_id;
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+
+    const blocker = await db.connectAsOwner();
+    try {
+      await blocker.query('BEGIN');
+      const { rows } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      await blocker.query('SELECT 1 FROM uts.accounts WHERE id = $1 FOR UPDATE', [subject]);
+      await blocker.query(
+        `UPDATE uts.accounts
+         SET status = 'blocked', blocked_at = now(), credential_recovery_required = true
+         WHERE id = $1`,
+        [subject]
+      );
+      const removal = subjects.syncCredentialRemoval({
+        environment,
+        workload,
+        request: {
+          operation_id: randomUUID(),
+          subject,
+          actor,
+          source_version: 3,
+          credential: {
+            kind: 'identity',
+            provider: 'google',
+            provider_subject: google.provider_subject,
+          },
+          assurance: { kind: 'not_attested' },
+        },
       });
-    expect((await sync('member', 5)).outcome).toBe('applied');
-    // The demotion of version 11 arrives before the promotion of version 9.
-    expect((await sync('member', 11)).outcome).toBe('already_applied');
-    expect((await sync('admin', 9)).outcome).toBe('already_applied');
-    const membership = await owner.query(
-      `SELECT role::text, event_version FROM uts.org_memberships
-       WHERE org_id = $1 AND account_id = $2`,
-      [orgId, accountId]
+      await waitForLockWaiters(owner, rows[0].pid, 1);
+      await blocker.query('COMMIT');
+      // The remaining passkey keeps the account usable, so only the quarantine the blocker wrote
+      // can refuse this removal: the decision must read the flag under the row lock.
+      await expect(removal).resolves.toMatchObject({
+        outcome: 'refused',
+        error: 'credential_recovery_required',
+      });
+    } finally {
+      await blocker.end();
+    }
+  });
+
+  it('preserves blocked_account when replaying an account_deleted revocation', async () => {
+    const accountId = await insertAccount(owner);
+    const opId = randomUUID();
+    const first = await operation('revoke', accountId, 'account_deleted', 1, opId);
+    if (first.outcome !== 'applied') throw new Error(`expected applied, got ${first.outcome}`);
+    expect(first.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(true);
+    const replay = await operation('revoke', accountId, 'account_deleted', 1, opId);
+    if (replay.outcome !== 'already_applied') {
+      throw new Error(`expected already_applied, got ${replay.outcome}`);
+    }
+    expect(replay.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(true);
+  });
+
+  it('strips stale blocked_account when replaying a credential removal after staff clear', async () => {
+    const googleSubject = randomUUID();
+    const request = importRequest({
+      verified_identities: [
+        {
+          provider: 'google',
+          provider_subject: googleSubject,
+          verified_email: null,
+          workos_connection_id: null,
+          linked_at: '2025-01-02T03:04:05Z',
+        },
+      ],
+      passkeys: [],
+      source_version: 1,
+    });
+    const subject = request.app_user_id;
+    expect(await importAccount(request)).toEqual({ outcome: 'imported' });
+    const opId = randomUUID();
+    const removalRequest = {
+      operation_id: opId,
+      subject,
+      actor,
+      source_version: 2,
+      credential: {
+        kind: 'identity' as const,
+        provider: 'google' as const,
+        provider_subject: googleSubject,
+      },
+      assurance: { kind: 'not_attested' as const },
+    };
+    const first = await subjects.syncCredentialRemoval({
+      environment,
+      workload,
+      request: removalRequest,
+    });
+    if (first.outcome !== 'refused') throw new Error(`expected refused, got ${first.outcome}`);
+    expect(first.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(true);
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'active', blocked_at = NULL, credential_recovery_required = false WHERE id = $1`,
+      [subject]
     );
-    expect(membership.rows).toEqual([{ role: 'member', event_version: 11n }]);
+    const replay = await subjects.syncCredentialRemoval({
+      environment,
+      workload,
+      request: removalRequest,
+    });
+    if (replay.outcome !== 'refused') throw new Error(`expected refused, got ${replay.outcome}`);
+    expect(replay.feedEntries.some(entry => entry.kind === 'blocked_account')).toBe(false);
+  });
+
+  it('includes still-live browser revocations when a fresh end-browser-sessions follows an unpublished one', async () => {
+    const accountId = await insertAccount(owner);
+    const addBrowserSession = async () => {
+      const { rows } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.browser_sessions (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+         VALUES ($1, $2, now(), '{oauth}', now() + interval '14 days', now() + interval '30 days')
+         RETURNING id`,
+        [accountId, randomBytes(32)]
+      );
+      return rows[0]!.id;
+    };
+    const firstSession = await addBrowserSession();
+    const first = await operation('end-browser-sessions', accountId, 'sign_out', 0, randomUUID());
+    if (first.outcome !== 'applied') throw new Error(`expected applied, got ${first.outcome}`);
+    expect(
+      first.feedEntries.some(entry => entry.kind === 'session' && entry.id === firstSession)
+    ).toBe(true);
+    // A fresh confirmation with a new operation id and no intervening sign-in still carries the
+    // live revocation entry so publication must succeed before UTS reports completion.
+    const fresh = await operation('end-browser-sessions', accountId, 'sign_out', 0, randomUUID());
+    if (fresh.outcome !== 'already_applied') {
+      throw new Error(`expected already_applied, got ${fresh.outcome}`);
+    }
+    expect(
+      fresh.feedEntries.some(entry => entry.kind === 'session' && entry.id === firstSession)
+    ).toBe(true);
+    // With an intervening browser sign-in, a fresh confirmation ends the new session AND still
+    // republishes the earlier live browser revocation.
+    const secondSession = await addBrowserSession();
+    const afterSignIn = await operation(
+      'end-browser-sessions',
+      accountId,
+      'sign_out',
+      0,
+      randomUUID()
+    );
+    if (afterSignIn.outcome !== 'applied') {
+      throw new Error(`expected applied, got ${afterSignIn.outcome}`);
+    }
+    expect(
+      afterSignIn.feedEntries.some(entry => entry.kind === 'session' && entry.id === firstSession)
+    ).toBe(true);
+    expect(
+      afterSignIn.feedEntries.some(entry => entry.kind === 'session' && entry.id === secondSession)
+    ).toBe(true);
+    // Expired revocation entries are excluded from the publish batch.
+    await owner.query('ALTER TABLE uts.revocations DISABLE TRIGGER revocations_stamp');
+    try {
+      await owner.query(`DELETE FROM uts.revocations WHERE kind = 'session' AND subject_id = $1`, [
+        firstSession,
+      ]);
+      await owner.query(
+        `INSERT INTO uts.revocations (kind, subject_id, revoked_at, feed_expires_at)
+         VALUES ('session', $1, now() - interval '2 hours', now() - interval '1 minute')`,
+        [firstSession]
+      );
+    } finally {
+      await owner.query('ALTER TABLE uts.revocations ENABLE TRIGGER revocations_stamp');
+    }
+    const afterExpiry = await operation(
+      'end-browser-sessions',
+      accountId,
+      'sign_out',
+      0,
+      randomUUID()
+    );
+    if (afterExpiry.outcome !== 'already_applied') {
+      throw new Error(`expected already_applied, got ${afterExpiry.outcome}`);
+    }
+    expect(
+      afterExpiry.feedEntries.some(entry => entry.kind === 'session' && entry.id === firstSession)
+    ).toBe(false);
+    expect(
+      afterExpiry.feedEntries.some(entry => entry.kind === 'session' && entry.id === secondSession)
+    ).toBe(true);
+  });
+});
+
+type PlanNode = {
+  'Node Type': string;
+  'Relation Name'?: string;
+  'Index Name'?: string;
+  Plans?: PlanNode[];
+};
+
+function planNodes(node: PlanNode): PlanNode[] {
+  return [node, ...(node.Plans ?? []).flatMap(planNodes)];
+}
+
+describe('browser-session feed entry plan', () => {
+  it('probes browser_sessions_pkey and refresh_grants_pkey through the guarded UUID cast', async () => {
+    const { sql: text, params } = liveBrowserSessionFeedEntriesQuery(
+      createUtsDb(app),
+      randomUUID()
+    ).toSQL();
+    await app.query('BEGIN');
+    try {
+      // With sequential scans off the planner must reach both rows through their primary keys;
+      // the earlier `id::text = subject_id` predicate had no index to use and still planned a
+      // sequential scan.
+      await app.query('SET LOCAL enable_seqscan = off');
+      const plan = await app.query<{ 'QUERY PLAN': [{ Plan: PlanNode }] }>(
+        `EXPLAIN (FORMAT JSON) ${text}`,
+        params
+      );
+      const nodes = planNodes(plan.rows[0]['QUERY PLAN'][0].Plan);
+      const browser = nodes.filter(node => node['Relation Name'] === 'browser_sessions');
+      const grants = nodes.filter(node => node['Relation Name'] === 'refresh_grants');
+      expect(browser.map(node => [node['Node Type'], node['Index Name']])).toEqual([
+        ['Index Scan', 'browser_sessions_pkey'],
+      ]);
+      expect(grants.map(node => [node['Node Type'], node['Index Name']])).toEqual([
+        ['Index Scan', 'refresh_grants_pkey'],
+      ]);
+    } finally {
+      await app.query('ROLLBACK');
+    }
+  });
+});
+
+describe('pending credentials a revocation must also end', () => {
+  it('consumes the open sign-in codes and links for the account’s address on a reset', async () => {
+    const accountId = await insertAccount(owner);
+    const {
+      rows: [{ primary_email: email }],
+    } = await owner.query<{ primary_email: string }>(
+      'SELECT primary_email FROM uts.accounts WHERE id = $1',
+      [accountId]
+    );
+    const code = async (address: string, status: 'pending' | 'exhausted') => {
+      const { rows } = await owner.query<{ id: string }>(
+        `INSERT INTO uts.email_codes (purpose, email_hash, email, link_hash, code_hash, binder_hash,
+           return_to, expires_at, attempts, status)
+         VALUES ('sign_in', $1, $2, $3, $4, $5, '/', now() + interval '10 minutes', $6, $7)
+         RETURNING id`,
+        [
+          randomBytes(32),
+          address,
+          randomBytes(32),
+          randomBytes(32),
+          randomBytes(32),
+          status === 'exhausted' ? 5 : 0,
+          status,
+        ]
+      );
+      return rows[0].id;
+    };
+    const pending = await code(email, 'pending');
+    const exhausted = await code(email, 'exhausted');
+    const bystander = await code(`other-${email}`, 'pending');
+
+    expect((await operation('revoke', accountId, 'account_reset', 1)).outcome).toBe('applied');
+    const { rows } = await owner.query<{ id: string; status: string }>(
+      'SELECT id, status::text FROM uts.email_codes WHERE id = ANY ($1::uuid[])',
+      [[pending, exhausted, bystander]]
+    );
+    expect(rows).toEqual(
+      expect.arrayContaining([
+        { id: pending, status: 'consumed' },
+        { id: exhausted, status: 'consumed' },
+        { id: bystander, status: 'pending' },
+      ])
+    );
   });
 });

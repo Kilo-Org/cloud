@@ -13,6 +13,7 @@ import {
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
 import { IncomingMessage, ServerResponse } from 'node:http';
+import { createHash } from 'node:crypto';
 import { Socket } from 'node:net';
 import { NextRequest, NextResponse } from 'next/server';
 import { headers } from 'next/headers';
@@ -34,6 +35,7 @@ import { liveDeviceSessionCondition } from '@kilocode/db/device-session-conditio
 import { requestOrganizationId } from '@kilocode/worker-utils/account-access';
 import { isKiloUserCredentialPepperCurrent } from '@kilocode/worker-utils/kilo-token-pepper';
 import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import type { FailureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { failureResult } from '@kilocode/web-shared/lib/maybe-result';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
@@ -63,9 +65,11 @@ import {
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { actionClassForRoute } from '@kilocode/web-shared/lib/admin/privileged-inventory';
 import {
+  freshUtsSessionStepUpState,
   stepUpRefusalPayload,
   stepUpRequirement,
 } from '@kilocode/web-shared/lib/admin/step-up-guard';
+import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import {
   admitStaff,
@@ -93,11 +97,13 @@ import {
   throwIfSessionCheckUnavailable,
   utsBrowserSessionEnvironment,
   utsBrowserSessionServingEnvironment,
+  type RequestSessionMintSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { createBrowserSessionSigner } from '@kilocode/web-shared/lib/uts-bff/browser-session-signer';
 import type { BrowserSessionSsoDecision } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import {
+  browserReservationIsLive,
   hasBrowserBinding,
   hasScopedBrowserAuthority,
   readBrowserAuthority,
@@ -108,9 +114,15 @@ import {
   KILO_API_MCP_CALL_SCOPE,
   KILO_API_MCP_READ_SCOPE,
   UTS_TOKEN_EXCHANGE_ACTOR,
+  isInteractiveUserUtsGrant,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '@kilocode/web-shared/lib/user/benchmark-bot-grant';
+import {
+  isKiloApiInternalBotScope,
+  kiloApiInternalBotGrant,
+} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { reportRetiredNextAuthCookieIgnored } from '@kilocode/web-shared/lib/user/retired-nextauth-cookie';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
   isCloudAgentAuthorityHttpPathAllowed,
@@ -137,6 +149,7 @@ import {
 import type { KiloApiUtsRefusalCode } from '@kilocode/web-shared/lib/trpc/transport';
 import {
   orgPendingInteractionsGrant,
+  matchesInternalBotGrant,
   utsScopeEntry,
   type OrgPendingInteractionsGrant,
 } from '@kilocode/uts-contracts';
@@ -227,11 +240,15 @@ async function readSession(
   requestHeaders?: Headers
 ): Promise<Session | null> {
   // A request without a NextAuth cookie is never decoded; where UTS serves browser sessions, the
-  // NextAuth cookie is the retired credential and is never decoded either.
-  if (!acceptsBrowserSessions() || !hasNextAuthSessionCredential(cookieHeader)) {
+  // NextAuth cookie is the retired credential and is never decoded either. The second case is
+  // reported once for the request, so a ramp step that retires browsers is visible at the gate.
+  if (!acceptsBrowserSessions() || !hasNextAuthSessionCookie(cookieHeader)) {
     return null;
   }
-  if (servesUtsBrowserSignIn()) return null;
+  if (servesUtsBrowserSignIn()) {
+    reportRetiredNextAuthCookieIgnored(requestHeaders ?? (await headers()));
+    return null;
+  }
   const options = await readSessionAuthOptions();
   const selectedOptions = onVerifiedToken
     ? {
@@ -329,6 +346,12 @@ type UtsBrowserSessionResolution = {
    * account; an ambiguous cookie). Null when the cookie still names a session.
    */
   ended: 'none' | 'pending' | null;
+  /**
+   * The WorkOS identity the live session signed through, when its `amr` records SSO. Read with
+   * the session, so a caller that mints from this same session never re-reads the issuer to
+   * learn its connection or organization.
+   */
+  sso: { connection: string; organization: string | null } | null;
 };
 
 /**
@@ -346,7 +369,8 @@ async function resolveUtsBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
   requestCookieHeader: string | null,
-  scopedCredential?: string
+  scopedCredential?: string,
+  freshIssuerRead = false
 ): Promise<UtsBrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
   const environment =
@@ -366,7 +390,13 @@ async function resolveUtsBrowserSession(
     ended: UtsBrowserSessionResolution['ended'] = null
   ): UtsBrowserSessionResolution => {
     auth.authFailedResponse.headers.set('cache-control', 'no-store');
-    return { auth: { ...auth, utsBrowserRefusal: true }, expires: null, handle: null, ended };
+    return {
+      auth: { ...auth, utsBrowserRefusal: true },
+      expires: null,
+      handle: null,
+      ended,
+      sso: null,
+    };
   };
   const ended = (retirement: 'none' | 'pending') =>
     refused(
@@ -380,9 +410,15 @@ async function resolveUtsBrowserSession(
   );
   if (loaded === null) return unavailable(UTS_RETRY_AFTER_SECONDS);
   const { bff, setup } = loaded;
-  const read = await bff.readBrowserSession(setup, cookieHeader);
+  const read = freshIssuerRead
+    ? await bff.readBrowserSession(setup, cookieHeader)
+    : await bff.readBrowserSessionForRequest(setup, cookieHeader);
   if (read.status === 'unavailable') {
-    warnExceptInTest(`UTS browser session read unavailable: ${read.reason}`);
+    // The shared read counts a rate-limited refusal once per issuer call; a fresh read answers
+    // this one request, so it counts it here.
+    if (read.counted !== true) {
+      warnExceptInTest(`UTS browser session read unavailable: ${read.reason}`);
+    }
     return unavailable(read.retryAfterSeconds);
   }
   if (read.status !== 'active') {
@@ -417,6 +453,9 @@ async function resolveUtsBrowserSession(
           : auth
       );
     }
+    const authTimeFromStepUp =
+      session.auth_time > session.issued_at ||
+      (session.amr.includes('passkey') && session.amr.length > 1);
     const auth = await validateUserAuthorization({
       kiloUserId: user.id,
       user,
@@ -428,6 +467,7 @@ async function resolveUtsBrowserSession(
         id: session.session_id,
         pepper,
         authenticatedAt: session.auth_time,
+        authTimeFromStepUp,
         ssoSourceOrganizationId: sso.ssoSourceOrganizationId,
       },
     });
@@ -450,15 +490,26 @@ async function resolveUtsBrowserSession(
     if (
       !isBlockedAccount(auth.user) &&
       !opts.allowRefusedAccountSelfCleanup &&
-      bff.isBrowserSessionTouchDue(session) &&
-      (await bff.touchBrowserSession(setup, handle)) === 'ended'
+      bff.isBrowserSessionTouchDue(session)
     ) {
-      return ended('pending');
+      const touched = await bff.touchBrowserSession(setup, handle);
+      // A prepared hold masks the account even though this isolate still has the session read
+      // cached. Deny this request retryably and keep the cookie: the same cookie works once the
+      // hold aborts and UTS confirms the session again.
+      if (touched.kind === 'account_held') {
+        warnExceptInTest('UTS browser session touch held; served no session for this request');
+        return unavailable(touched.retryAfterSeconds);
+      }
+      if (touched.kind === 'ended') return ended('pending');
     }
+    const utsPasskeyVerifiedAt = session.amr.includes('passkey')
+      ? new Date(session.auth_time * 1000)
+      : undefined;
     return {
       auth: {
         ...auth,
         browserSessionFamily: 'uts',
+        ...(utsPasskeyVerifiedAt === undefined ? {} : { utsPasskeyVerifiedAt }),
         ...(session.sso_organization === undefined
           ? {}
           : { browserSessionSsoOrganization: session.sso_organization }),
@@ -466,6 +517,13 @@ async function resolveUtsBrowserSession(
       expires: new Date(session.expires_at * 1000).toISOString(),
       handle,
       ended: null,
+      sso:
+        session.amr.includes('sso') && session.sso_connection !== undefined
+          ? {
+              connection: session.sso_connection,
+              organization: session.sso_organization ?? null,
+            }
+          : null,
     };
   };
 
@@ -547,6 +605,12 @@ type ScopedBrowserSession = {
   handle: string | null;
   ended?: 'none' | 'pending' | null;
   authProvider?: string;
+  /** The scoped authority row's generation, for a caller that binds to it. */
+  generation: string | null;
+  /** Whether the authority row still holds a live reservation (a mutation in flight). */
+  reservationLive: boolean;
+  /** The live UTS session's WorkOS identity, when its `amr` records SSO. */
+  sso: { connection: string; organization: string | null } | null;
 };
 
 const ScopedLegacyClaims = z.strictObject({
@@ -577,7 +641,8 @@ async function resolveScopedBrowserSession(
   opts: RequiredPermissions,
   fromDb: typeof db,
   cookieHeader: string | null,
-  utsOnly = false
+  utsOnly = false,
+  freshIssuerRead = false
 ): Promise<ScopedBrowserSession | null> {
   if (!acceptsBrowserSessions()) return null;
   const secure = NEXTAUTH_URL.startsWith('https://');
@@ -593,6 +658,9 @@ async function resolveScopedBrowserSession(
           family: null,
           expires: null,
           handle: null,
+          generation: null,
+          reservationLive: false,
+          sso: null,
         }
       : null;
   }
@@ -601,6 +669,9 @@ async function resolveScopedBrowserSession(
     family: null,
     expires: null,
     handle: null,
+    generation: null,
+    reservationLive: false,
+    sso: null,
   });
   if (authority.kind === 'unavailable') {
     return refuse(browserSessionCheckUnavailable(null));
@@ -610,7 +681,7 @@ async function resolveScopedBrowserSession(
   if (authority.kind !== 'current') return ended();
   const { credential, authority: current } = authority;
   if (current.family === 'uts') {
-    const result = await resolveUtsBrowserSession(opts, fromDb, null, credential);
+    const result = await resolveUtsBrowserSession(opts, fromDb, null, credential, freshIssuerRead);
     const userId = result?.auth.user?.id ?? result?.restrictedSession?.userId;
     if (result === null || (userId !== undefined && userId !== current.user_id)) return ended();
     return {
@@ -621,6 +692,9 @@ async function resolveScopedBrowserSession(
       handle: result.handle,
       ended: result.ended,
       authProvider: result.auth.ssoSourceOrganizationId === undefined ? undefined : 'workos',
+      generation: current.generation,
+      reservationLive: browserReservationIsLive(current),
+      sso: result.sso,
     };
   }
   if (utsOnly) return null;
@@ -659,6 +733,9 @@ async function resolveScopedBrowserSession(
     expires: new Date(current.expires_at).toISOString(),
     handle: null,
     authProvider: token.data.authProvider,
+    generation: current.generation,
+    reservationLive: browserReservationIsLive(current),
+    sso: null,
   };
 }
 
@@ -819,7 +896,7 @@ export type RequiredPermissions = {
   uts?: KiloApiUtsPolicy;
 };
 
-type GetAuthResponse =
+export type GetAuthResponse =
   | {
       user: null;
       authFailedResponse: NextResponse<FailureResult<string>>;
@@ -862,6 +939,8 @@ type GetAuthResponse =
        * verification interstitial from it.
        */
       stepUp?: StepUpRequirementPayload;
+      /** Account whose refused proof the server-rendered recovery control belongs to. */
+      stepUpUserId?: string;
       isNewUser?: undefined;
       organizationId?: Organization['id'];
       internalApiUse?: boolean;
@@ -874,6 +953,7 @@ type GetAuthResponse =
       webSessionId?: undefined;
       webSessionPepper?: undefined;
       authenticatedAt?: undefined;
+      authTimeFromStepUp?: undefined;
       ssoSourceOrganizationId?: undefined;
       /**
        * Set when the request's browser session could not be checked: the request is neither
@@ -881,6 +961,7 @@ type GetAuthResponse =
        */
       sessionCheckUnavailable?: { retryAfterSeconds: number | null };
       browserSessionFamily?: undefined;
+      utsPasskeyVerifiedAt?: undefined;
       browserSessionSsoOrganization?: undefined;
       browserSessionSsoRequired?: true;
       scopedUtsBrowserSession?: undefined;
@@ -903,6 +984,10 @@ type GetAuthResponse =
        */
       utsBrowserRefusal?: true;
       userBearerFamily?: undefined;
+      /** Never set on a refusal: both are facts of a verified credential. */
+      utsInteractiveSso?: undefined;
+      signedOrganizationId?: undefined;
+      utsPersonalScopeOnly?: undefined;
       orgPendingInteractionsGrant?: undefined;
       userBearerSid?: undefined;
       userBearerClientId?: undefined;
@@ -933,6 +1018,8 @@ type GetAuthResponse =
       webSessionPepper?: string | null;
       /** Unix seconds when the browser session signed in. */
       authenticatedAt?: number;
+      /** True when `authenticatedAt` reflects a UTS passkey step-up rather than sign-in. */
+      authTimeFromStepUp?: boolean;
       /**
        * The WorkOS organization this browser session authenticated through,
        * recorded only when the session signed in through SSO. Server-only: it
@@ -943,28 +1030,54 @@ type GetAuthResponse =
       sessionCheckUnavailable?: undefined;
       /** `uts` when a UTS browser session (`kilo-web`) authenticated the request. */
       browserSessionFamily?: 'uts';
+      /** UTS-verified passkey `auth_time` when the live UTS browser session `amr` includes `'passkey'`. */
+      utsPasskeyVerifiedAt?: Date;
       /** The WorkOS organization attested by the live UTS session, independent of email domain. */
       browserSessionSsoOrganization?: string;
-      browserSessionSsoRequired?: undefined;
       /** Set only when the current scoped authority supplied the authenticated UTS credential. */
       scopedUtsBrowserSession?: true;
       /**
        * The session this scoped authority read, so a caller can mint from it and compare the
        * minted lifetime against its hard expiry without a second read of the primary.
+       * `expiresAt` is Unix seconds. `generation` and `reservationLive` come from the same
+       * authority row, so a caller binds to the exact generation without another read.
        */
-      utsBrowserSession?: { handle: string; expiresAt: string };
+      utsBrowserSession?: RequestSessionMintSession;
       utsRefusal?: undefined;
       utsDiscoveryChallenge?: undefined;
       utsBrowserRefusal?: undefined;
       /** `uts` only when a verified UTS user bearer authenticated the request. */
       userBearerFamily?: 'uts';
+      /**
+       * A verified interactive UTS user bearer's `amr`, for a receiver that resolves the target
+       * organization after the gate: a personal token carries no organization, so the procedure
+       * that names one applies that organization's live SSO policy. `ssoOrganizationId` is the
+       * WorkOS organization the token signed through (`sso_org`), absent on a token minted
+       * before that provenance was recorded.
+       */
+      utsInteractiveSso?: { amr: readonly string[] | undefined; ssoOrganizationId?: string };
+      /** The organization the credential itself signs, in canonical spelling. */
+      signedOrganizationId?: string;
+      /**
+       * Set only for a delegated MCP call token (`kilo-api:mcp.call`) whose signed tenant is
+       * personal (`org: null`): the grant consented to the caller's personal namespace only, so
+       * every organization target must fail closed even where a procedure derives its tenant
+       * from a stored row instead of its input.
+       */
+      utsPersonalScopeOnly?: true;
       orgPendingInteractionsGrant?: OrgPendingInteractionsGrant & { environment: UtsEnvironment };
       /** That bearer's signed `sid` (its UTS grant), when it carries one. */
       userBearerSid?: string;
       /** That bearer's verified OAuth `client_id`, when it carries one. */
       userBearerClientId?: string;
-      /** The verified grant behind that UTS user bearer (`sid`, and its token's UTC seconds). */
-      utsGrant?: { sid: string; issuedAt: number; expiresAt: number; authenticatedAt?: number };
+      /** The verified UTS grant and the token metadata needed to recheck it. */
+      utsGrant?: {
+        sid: string;
+        issuedAt: number;
+        expiresAt: number;
+        authenticatedAt?: number;
+        kid?: string;
+      };
     };
 
 export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAuthResponse> {
@@ -1045,12 +1158,12 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
     try {
       admitted = await admitStaff({
         user: admin,
-        // An admin browser session read its row from the primary (see
-        // `resolveUserFromAuth`), so the admission reuses it.
+        // The admin browser auth read already asked primary and UTS without the shared cache.
         primaryUser: isBearer ? undefined : admin,
         credential,
         webSessionId: result.webSessionId,
         webSessionPepper: result.webSessionPepper,
+        utsPasskeyVerifiedAt: result.utsPasskeyVerifiedAt,
         headers: headersList,
         surface,
         route,
@@ -1094,7 +1207,16 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
   return result;
 }
 
-type SessionReadOptions = { includeVerifiedExpiry?: true; requestHeaders?: Headers };
+type SessionReadOptions = {
+  includeVerifiedExpiry?: true;
+  requestHeaders?: Headers;
+  /**
+   * Ask UTS for the session instead of reusing this instance's read. Credential issuance and staff
+   * step-up need the issuer's current answer, or a session the issuer ended elsewhere could act for
+   * its account.
+   */
+  freshIssuerRead?: true;
+};
 
 /**
  * Reads the browser session only. A request that presents a credential is
@@ -1115,7 +1237,10 @@ async function resolveSessionOnly(
     return authError(401, 'Unauthorized', '?');
   }
 
-  return resolveUserFromSession(opts, db, headersList.get('cookie'), options);
+  return resolveUserFromSession(opts, db, headersList.get('cookie'), {
+    ...options,
+    freshIssuerRead: true,
+  });
 }
 
 /**
@@ -1146,10 +1271,104 @@ function requestProof(
   };
 }
 
+/**
+ * The browser session for a credential issuance, from a fresh issuer read. A page that renders
+ * for a blocked account too (and sends it on with `userOrRedirect`) passes
+ * `DANGEROUS_allowBlockedUsers`, so one read answers both the account and its redirect.
+ */
 export async function getUserFromSessionForCredentialIssuance(
-  options?: SessionReadOptions
+  options?: SessionReadOptions & { DANGEROUS_allowBlockedUsers?: true }
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
-  return resolveSessionOnly({ adminOnly: false }, options);
+  const { DANGEROUS_allowBlockedUsers, ...readOptions } = options ?? {};
+  return resolveSessionOnly(
+    { adminOnly: false, DANGEROUS_allowBlockedUsers: DANGEROUS_allowBlockedUsers === true },
+    readOptions
+  );
+}
+
+/** One fresh issuer read per HTTP request, keyed on its headers: a tRPC batch shares it. */
+const freshStaffSessionReads = new WeakMap<Headers, Promise<GetAuthResponse>>();
+
+function freshStaffSessionAuth(headers: Headers): Promise<GetAuthResponse> {
+  const prior = freshStaffSessionReads.get(headers);
+  if (prior !== undefined) return prior;
+
+  const started = getUserFromSessionForCredentialIssuance({ requestHeaders: headers });
+  freshStaffSessionReads.set(headers, started);
+  const evict = () => {
+    if (freshStaffSessionReads.get(headers) === started) freshStaffSessionReads.delete(headers);
+  };
+  void started.then(result => {
+    if (result.sessionCheckUnavailable) evict();
+  }, evict);
+  return started;
+}
+
+/**
+ * How long a confirmed staff session answers a read-only staff request without asking the issuer
+ * again. A polling admin page then spends at most twelve of the handle's sixty reads a minute; a
+ * write and every operation proof always ask.
+ */
+const FRESH_STAFF_READ_REUSE_MS = 5_000;
+const FRESH_STAFF_READ_REUSE_LIMIT = 10_000;
+/** Each confirmed session (by its user and the hashed cookie that carried it) until it expires. */
+const confirmedStaffSessions = new Map<string, number>();
+
+/**
+ * Whether the issuer still holds the UTS browser session a staff request authenticated with, as
+ * `admitStaff`'s `freshSession`. The request's own session read can trail the issuer by its cache
+ * window, so every staff admission asks the issuer, and every admission of one HTTP request shares
+ * that one read instead of spending the issuer's per-handle allowance once per procedure. A failed
+ * read is not shared, so another procedure of the request asks again. Only a UTS session has an
+ * issuer to ask, and a request without a cookie has no browser session behind it.
+ */
+export async function freshStaffSessionRefusal(params: {
+  userId: string;
+  webSessionId: string | undefined;
+  credential: PrivilegedCredentialKind | undefined;
+  headers: Headers;
+  readOnly?: boolean;
+}): Promise<StaffRefusal | null> {
+  const { headers } = params;
+  const cookie = headers.get('cookie');
+  if (params.credential !== 'uts_session' || cookie === null) return null;
+  const confirmation = createHash('sha256')
+    .update(`${params.userId}\0${params.webSessionId}\0${cookie}`)
+    .digest('base64');
+  const confirmedUntil = confirmedStaffSessions.get(confirmation);
+  if (confirmedUntil !== undefined) {
+    if (confirmedUntil > Date.now()) {
+      if (params.readOnly) return null;
+    } else {
+      confirmedStaffSessions.delete(confirmation);
+    }
+  }
+  const fresh = await freshStaffSessionAuth(headers);
+  if (fresh.sessionCheckUnavailable) {
+    return {
+      kind: 'session_unavailable',
+      retryAfterSeconds: fresh.sessionCheckUnavailable.retryAfterSeconds,
+    };
+  }
+  if (!fresh.user) {
+    confirmedStaffSessions.delete(confirmation);
+    return { kind: 'session_ended' };
+  }
+  if (
+    fresh.browserSessionFamily !== 'uts' ||
+    fresh.user.id !== params.userId ||
+    fresh.webSessionId !== params.webSessionId
+  ) {
+    confirmedStaffSessions.delete(confirmation);
+    return { kind: 'reauth' };
+  }
+  if (confirmedStaffSessions.size >= FRESH_STAFF_READ_REUSE_LIMIT) confirmedStaffSessions.clear();
+  confirmedStaffSessions.set(confirmation, Date.now() + FRESH_STAFF_READ_REUSE_MS);
+  return null;
+}
+
+export function resetFreshStaffSessionReadsForTest(): void {
+  confirmedStaffSessions.clear();
 }
 
 /**
@@ -1214,20 +1433,55 @@ export async function requireStaffAuthorityForRequest(
   }
 ): Promise<GetAuthResponse> {
   const headersList = params.requestHeaders ?? (await headers());
-  const admitted = await admitStaff({
-    user: auth.user,
-    credential: auth.credential,
-    webSessionId: auth.webSessionId,
-    webSessionPepper: auth.webSessionPepper,
-    headers: headersList,
-    surface: params.surface ?? 'rest',
-    route: routeFromHeaders(headersList),
-    method: methodFromHeaders(headersList, params.requestMethod),
-    actionClass: params.actionClass,
-    proof: { kind: 'request', target: params.target, authorize: params.authorize },
-  });
+  const run = (passkeyAt: Date | undefined) =>
+    admitStaff({
+      user: auth.user,
+      credential: auth.credential,
+      webSessionId: auth.webSessionId,
+      webSessionPepper: auth.webSessionPepper,
+      utsPasskeyVerifiedAt: passkeyAt,
+      headers: headersList,
+      surface: params.surface ?? 'rest',
+      route: routeFromHeaders(headersList),
+      method: methodFromHeaders(headersList, params.requestMethod),
+      actionClass: params.actionClass,
+      proof: { kind: 'request', target: params.target, authorize: params.authorize },
+      // `auth` came from the request's shared session read; staff authority asks the issuer.
+      freshSession: readOnly =>
+        freshStaffSessionRefusal({
+          userId: auth.user.id,
+          webSessionId: auth.webSessionId,
+          credential: auth.credential,
+          headers: headersList,
+          readOnly,
+        }),
+    });
+  let activePasskeyAt = auth.utsPasskeyVerifiedAt;
+  let admitted = await run(activePasskeyAt);
+  if (
+    !admitted.ok &&
+    admitted.refusal.kind === 'step_up' &&
+    auth.browserSessionFamily === 'uts' &&
+    auth.webSessionId &&
+    !isOperationStepUpClass(params.actionClass) &&
+    freshUtsSessionStepUpState(activePasskeyAt, params.actionClass) === null
+  ) {
+    const refreshed = await refreshUtsPasskeyVerifiedAt(
+      headersList,
+      auth.user.id,
+      auth.webSessionId
+    );
+    if (freshUtsSessionStepUpState(refreshed, params.actionClass) !== null) {
+      activePasskeyAt = refreshed ?? undefined;
+      admitted = await run(activePasskeyAt);
+    }
+  }
   if (!admitted.ok) return staffRefusalAuthFailure(admitted.refusal, auth);
-  return { ...auth, user: admitted.admission.user };
+  return {
+    ...auth,
+    user: admitted.admission.user,
+    ...(activePasskeyAt === undefined ? {} : { utsPasskeyVerifiedAt: activePasskeyAt }),
+  };
 }
 
 /** The REST answer for a refused staff admission. */
@@ -1248,7 +1502,12 @@ function staffRefusalAuthFailure(
     case 'network':
       return adminNetworkAuthFailure(admin, refusal.denial);
     case 'reauth':
+    case 'session_ended':
       return authError(401, 'Reauthentication required', admin.user.id);
+    case 'session_unavailable':
+      return browserSessionCheckUnavailable(refusal.retryAfterSeconds);
+    case 'cross_origin':
+      return authError(403, 'Cross-origin request refused', admin.user.id);
     case 'step_up':
       return authError(403, refusal.cause.code, admin.user.id, {
         stepUp: stepUpRefusalPayload(refusal.cause),
@@ -1284,7 +1543,8 @@ export async function getUserFromSessionForCredentialIssuanceOrRedirect(
     await resolveUserFromSession(
       { adminOnly: false, DANGEROUS_allowBlockedUsers: true },
       db,
-      headersList.get('cookie')
+      headersList.get('cookie'),
+      { freshIssuerRead: true }
     ),
     loggedOutRedirectUrl
   );
@@ -1458,7 +1718,13 @@ export async function getUserFromAccountBearer(
   }
 
   // Without a profile scope the caller authorizes the route against the signed binding.
-  return { ...result, organizationId };
+  return {
+    ...result,
+    organizationId,
+    ...(claims.organizationId !== undefined && {
+      signedOrganizationId: claims.organizationId.toLowerCase(),
+    }),
+  };
 }
 
 export async function getUserFromAccountBearerOrUts(
@@ -1639,6 +1905,34 @@ async function resolveKiloApiBearer(
   }
   const { subject, org, sessionId, clientId, actor } = verified.caller;
   const { claims } = verified;
+  const { scope } = uts;
+  const internalBot = isKiloApiInternalBotScope(scope);
+  if (internalBot) {
+    const grant = kiloApiInternalBotGrant(scope);
+    if (
+      uts.internalBotGrant !== true ||
+      routeOrganizationId !== grant.organizationId ||
+      !matchesInternalBotGrant(claims, grant)
+    ) {
+      return utsInsufficientScope(
+        'internal_bot_grant_not_allowed',
+        verifierState.resource,
+        uts.scope
+      );
+    }
+  }
+  // Neither a runtime lease nor an internal bot grant outlives its expiry within verifier skew.
+  if (
+    (internalBot || uts.runtimeActor !== undefined) &&
+    claims.exp <= Math.floor(Date.now() / 1000)
+  ) {
+    return bearerGateRefusal(
+      401,
+      'expired',
+      { error: 'invalid_token' },
+      { 'www-authenticate': bearerChallenge('error="invalid_token"', verifierState.resource) }
+    );
+  }
   const mcpCall = uts.scope === KILO_API_MCP_CALL_SCOPE;
   const mcpRead = uts.scope === KILO_API_MCP_READ_SCOPE;
   const mcpDelegation = mcpCall || mcpRead;
@@ -1724,10 +2018,14 @@ async function resolveKiloApiBearer(
   // global MCP resolvers do not recheck organization access, so their membership is read from
   // the primary and a committed removal takes effect on the next request.
   let result: GetAuthResponse;
+  const accountDb = mcpDelegation && organizationId !== null ? db : readDb;
   try {
     const user = await findUserById(subject, readDb);
     if ((uts.benchmarkBotOnly || benchmarkGrant) && user && !user.is_bot) {
       return bearerGateRefusal(403, 'benchmark_account', { error: 'access_denied' }, {});
+    }
+    if (internalBot && user && (!user.is_bot || user.is_admin || user.is_super_admin)) {
+      return bearerGateRefusal(403, 'internal_bot_account', { error: 'access_denied' }, {});
     }
     result = await validateUserAuthorization({
       kiloUserId: subject,
@@ -1738,9 +2036,26 @@ async function resolveKiloApiBearer(
         mcpDelegation || organizationMembership === 'replica'
           ? (organizationId ?? undefined)
           : undefined,
-      fromDb: mcpDelegation && organizationId !== null ? db : readDb,
+      fromDb: accountDb,
       anonymousTelemetry: true,
     });
+    // An interactive user token acting for an organization answers to that organization's live
+    // SSO policy. A workload, bot or delegated token keeps its grant-based admission. The read
+    // shares the membership check's connection, so its failure reaches the retryable 503 below.
+    if (
+      result.user &&
+      organizationId !== null &&
+      actor === null &&
+      isInteractiveUserUtsGrant(claims) &&
+      !(await admitsInteractiveOrganizationCredential(accountDb, {
+        organizationId,
+        amr: claims.amr,
+        tokenOrganizationId: organizationId,
+        ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+      }))
+    ) {
+      return bearerGateRefusal(403, 'sso_required', { error: 'access_denied' }, {});
+    }
   } catch (error) {
     const failure = findDatabaseQueryError(error);
     if (failure === null) throw error;
@@ -1779,8 +2094,18 @@ async function resolveKiloApiBearer(
       can_view_sessions: false,
       can_manage_credits: false,
       can_export_api_request_logs: false,
+      can_use_internal_read_proxy: false,
     },
     userBearerFamily: 'uts',
+    ...(actor === null &&
+      isInteractiveUserUtsGrant(claims) && {
+        utsInteractiveSso: {
+          amr: claims.amr,
+          ...(claims.sso_org !== undefined && { ssoOrganizationId: claims.sso_org }),
+        },
+      }),
+    ...(organizationId !== null && { signedOrganizationId: organizationId }),
+    ...(mcpCall && organizationId === null && { utsPersonalScopeOnly: true as const }),
     ...(pendingGrant !== undefined && { orgPendingInteractionsGrant: pendingGrant }),
     ...(sessionId !== null && { userBearerSid: sessionId }),
     ...(typeof claims.client_id === 'string' && { userBearerClientId: claims.client_id }),
@@ -1790,6 +2115,7 @@ async function resolveKiloApiBearer(
         issuedAt: claims.iat,
         expiresAt: claims.exp,
         ...(claims.auth_time !== undefined && { authenticatedAt: claims.auth_time }),
+        ...(verified.kid !== undefined && { kid: verified.kid }),
       },
     }),
   };
@@ -1822,57 +2148,58 @@ async function withUtsDiscoveryChallenge(
   return { ...unauthorized, utsDiscoveryChallenge: true };
 }
 
-/**
- * NextAuth's session cookie name, `__Secure-`-prefixed where the app runs over HTTPS. NextAuth's
- * reader takes every cookie whose name starts with it as a chunk of the session.
- */
-const NEXTAUTH_SESSION_COOKIE_NAMES = [
-  'next-auth.session-token',
-  '__Secure-next-auth.session-token',
-];
-
-function isNextAuthSessionCookie(name: string): boolean {
-  return NEXTAUTH_SESSION_COOKIE_NAMES.some(sessionName => name.startsWith(sessionName));
-}
-
-function hasNextAuthSessionCredential(cookieHeader: string | null): boolean {
-  if (cookieHeader === null) return false;
-  return cookieHeader.split(';').some(pair => {
-    const separator = pair.indexOf('=');
-    return (
-      separator !== -1 &&
-      pair.slice(separator + 1).trim() !== '' &&
-      isNextAuthSessionCookie(pair.slice(0, separator).trim())
-    );
-  });
-}
-
 /** The UTS browser session cookie under each environment's name, read here or not. */
 const UTS_SESSION_COOKIE_NAMES: ReadonlySet<string> = new Set(
-  (['production', 'staging', 'development'] satisfies UtsEnvironment[]).map(
+  (['production', 'development'] satisfies UtsEnvironment[]).map(
     environment => browserSessionCookieNames(environment).session
   )
 );
 
 /**
  * Whether a `Cookie` header holds a browser session cookie: one NextAuth's reader would take as its
- * session, under either prefix, or a UTS session cookie under any environment's name. A presented
- * session that was rejected or not read is never mistaken for none.
+ * session, under either prefix (by name, even if malformed or empty), or a UTS session cookie under
+ * any environment's name. A presented session that was rejected or not read is never mistaken for
+ * none.
  */
 function mayCarryBrowserSessionCookie(cookieHeader: string | null): boolean {
   if (cookieHeader === null) return false;
-  return cookieHeader.split(';').some(pair => {
+  const hasNextAuthName = cookieHeader.split(';').some(pair => {
     const separator = pair.indexOf('=');
     const name = (separator === -1 ? pair : pair.slice(0, separator)).trim();
-    return UTS_SESSION_COOKIE_NAMES.has(name) || isNextAuthSessionCookie(name);
+    return (
+      name === 'next-auth.session-token' ||
+      name === '__Secure-next-auth.session-token' ||
+      name.startsWith('next-auth.session-token.') ||
+      name.startsWith('__Secure-next-auth.session-token.')
+    );
   });
+  if (hasNextAuthName) return true;
+  return [...UTS_SESSION_COOKIE_NAMES].some(name => cookieValues(cookieHeader, name).length > 0);
+}
+
+/**
+ * Authoritatively re-reads the current UTS browser session to pick up a fresh passkey step-up
+ * completed on UTS when a warm isolate still holds a pre-step-up cached read.
+ */
+export async function refreshUtsPasskeyVerifiedAt(
+  headersList: Headers,
+  expectedUserId: string,
+  expectedSessionId: string
+): Promise<Date | null> {
+  if (!headersList.get('cookie')) return null;
+  // A read-only confirmation can admit a read, but cannot supply a passkey timestamp.
+  const auth = await freshStaffSessionAuth(headersList);
+  return auth.browserSessionFamily === 'uts' &&
+    auth.user?.id === expectedUserId &&
+    auth.webSessionId === expectedSessionId
+    ? (auth.utsPasskeyVerifiedAt ?? null)
+    : null;
 }
 
 async function resolveUserFromAuth(
   opts: RequiredPermissions,
-  headersList: Awaited<ReturnType<typeof headers>>
+  headersList: Headers
 ): Promise<GetAuthResponse> {
-  // This path is executed for non-next-auth requests
   // all calls from the extension including the openrouter proxy call use this auth method
   // also val.town and other blessed API users who are given their own custom JWTs use this path
   if (authViaTokenFromHeaders(headersList)) {
@@ -1973,6 +2300,11 @@ async function resolveUserFromAuth(
     const organizationId = scope
       ? (scope.organizationId ?? undefined)
       : requestOrganizationId(authorizationValidationResult.organizationId, headerOrganizationId);
+    // The token's own organization is signed, unlike the request header: it is what a procedure
+    // naming another organization must be refused against.
+    const signedOrganizationId = (
+      scope ? scope.organizationId : authorizationValidationResult.organizationId
+    )?.toLowerCase();
     const botId = authorizationValidationResult.botId;
     const deviceSessionId = authorizationValidationResult.deviceSessionId;
 
@@ -1998,14 +2330,18 @@ async function resolveUserFromAuth(
         cloudAgentAuthority: scope,
       });
     }
-    return result;
+    if (signedOrganizationId === undefined || !result.user) return result;
+    return { ...result, signedOrganizationId };
   }
 
   // Administrative requests start on primary; verified sessions may retry only their account read.
+  // They also ask the issuer for the session instead of reusing a cached read, so a session UTS
+  // ended a moment ago never acts with staff authority.
   const cookieHeader = headersList.get('cookie');
   return resolveUserFromSession(opts, opts.adminOnly ? db : readDb, cookieHeader, {
     discoveryCookieHeader:
       opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined,
+    freshIssuerRead: opts.adminOnly === true ? true : undefined,
   });
 }
 
@@ -2022,10 +2358,17 @@ async function resolveUserFromSession(
     includeVerifiedExpiry,
     discoveryCookieHeader,
     requestHeaders,
+    freshIssuerRead,
   }: SessionReadOptions & { discoveryCookieHeader?: string | null } = {}
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
   try {
-    const scoped = await resolveScopedBrowserSession(opts, fromDb, cookieHeader);
+    const scoped = await resolveScopedBrowserSession(
+      opts,
+      fromDb,
+      cookieHeader,
+      false,
+      freshIssuerRead === true
+    );
     if (scoped !== null) {
       const projection =
         scoped.family === 'uts' &&
@@ -2034,7 +2377,14 @@ async function resolveUserFromSession(
         scoped.expires !== null
           ? {
               ...scoped.auth,
-              utsBrowserSession: { handle: scoped.handle, expiresAt: scoped.expires },
+              utsBrowserSession: {
+                handle: scoped.handle,
+                // Unix seconds, the same unit the issuer reports and every mint deadline uses.
+                expiresAt: Math.floor(Date.parse(scoped.expires) / 1000),
+                generation: scoped.generation,
+                reservationLive: scoped.reservationLive,
+                sso: scoped.sso,
+              },
             }
           : scoped.auth;
       return includeVerifiedExpiry && projection.user && scoped.expires !== null
@@ -2042,7 +2392,13 @@ async function resolveUserFromSession(
         : projection;
     }
     // A request with a UTS session cookie belongs to the UTS family; no NextAuth session answers it.
-    const utsBrowserSession = await resolveUtsBrowserSession(opts, fromDb, cookieHeader);
+    const utsBrowserSession = await resolveUtsBrowserSession(
+      opts,
+      fromDb,
+      cookieHeader,
+      undefined,
+      freshIssuerRead === true
+    );
     if (utsBrowserSession !== null) {
       const { auth, expires } = utsBrowserSession;
       return includeVerifiedExpiry && auth.user && expires !== null
@@ -2127,7 +2483,10 @@ async function resolveNextAuthSession(
  * callback-aware sign-in URL, or a blocked account to the blocked-account
  * page. This is the one place that answers both redirect cases.
  */
-async function userOrRedirect(auth: GetAuthResponse, loggedOutRedirectUrl: string): Promise<User> {
+export async function userOrRedirect(
+  auth: GetAuthResponse,
+  loggedOutRedirectUrl: string
+): Promise<User> {
   // An unchecked browser session is not a signed-out request: no sign-in redirect.
   throwIfSessionCheckUnavailable(auth);
   if (!auth.user) {
@@ -2222,7 +2581,7 @@ function authError(
     cloudAgentAuthority: options?.cloudAgentAuthority,
     ...(options?.rejectionReason && { rejectionReason: options.rejectionReason }),
     ...(options?.adminNetworkDenial && { adminNetworkDenial: options.adminNetworkDenial }),
-    ...(options?.stepUp && { stepUp: options.stepUp }),
+    ...(options?.stepUp && { stepUp: options.stepUp, stepUpUserId: kiloUserId }),
     ...(options?.sessionCheckUnavailable && {
       sessionCheckUnavailable: options.sessionCheckUnavailable,
     }),
@@ -2249,6 +2608,7 @@ type UserAuthorizationRequest = {
     id?: string;
     pepper?: string | null;
     authenticatedAt?: number;
+    authTimeFromStepUp?: boolean;
     ssoSourceOrganizationId?: string;
   };
 };
@@ -2377,6 +2737,7 @@ async function validateUserAuthorization({
     webSessionId: webSession?.id,
     webSessionPepper: webSession?.pepper,
     authenticatedAt: webSession?.authenticatedAt,
+    authTimeFromStepUp: webSession?.authTimeFromStepUp,
     ssoSourceOrganizationId: webSession?.ssoSourceOrganizationId,
   };
 }

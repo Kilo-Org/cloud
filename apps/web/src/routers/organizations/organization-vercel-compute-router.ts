@@ -33,6 +33,8 @@ import {
 } from '@/lib/byoc/vercel-connection';
 import type { Owner } from '@/lib/integrations/core/types';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationTarget,
   ensureMemberOrganizationAccess,
   organizationAdminProcedure,
   OrganizationIdInputSchema,
@@ -590,10 +592,23 @@ export const organizationVercelComputeRouter = createTRPCRouter({
 
   // Storing the organization's Vercel token needs a real owner or admin
   // membership: no staff admission or support grant stands in.
-  add: baseProcedure.input(OrganizationVercelComputeSetupInput).mutation(async ({ ctx, input }) => {
-    await ensureMemberOrganizationAccess(ctx.user, input.organizationId, ORGANIZATION_MANAGE_ROLES);
-    return await addForOwner(organizationOwner(input.organizationId), input);
-  }),
+  add: baseProcedure
+    .input(OrganizationVercelComputeSetupInput)
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization and its live SSO policy decide
+      // before the resolver stores the token.
+      assertSignedOrganizationTarget(ctx, input.organizationId);
+      await assertOrganizationSso(ctx, input.organizationId);
+      return next();
+    })
+    .mutation(async ({ ctx, input }) => {
+      await ensureMemberOrganizationAccess(
+        ctx.user,
+        input.organizationId,
+        ORGANIZATION_MANAGE_ROLES
+      );
+      return await addForOwner(organizationOwner(input.organizationId), input);
+    }),
 
   retrySetup: organizationAdminProcedure.mutation(async ({ input }) => {
     return await retrySetupForOwner(organizationOwner(input.organizationId));
@@ -607,6 +622,13 @@ export const organizationVercelComputeRouter = createTRPCRouter({
   // membership: no staff admission or support grant stands in.
   remove: baseProcedure
     .input(OrganizationIdInputSchema.extend(VercelComputeRemoveInput.shape))
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization and its live SSO policy decide
+      // before the resolver removes the token.
+      assertSignedOrganizationTarget(ctx, input.organizationId);
+      await assertOrganizationSso(ctx, input.organizationId);
+      return next();
+    })
     .mutation(async ({ ctx, input }) => {
       await ensureMemberOrganizationAccess(
         ctx.user,

@@ -15,13 +15,7 @@ const REPOSITORY = 'Kilo-Org/kilo-desktop';
 const MAIN = 'refs/heads/main';
 const SUBJECT = 'repo:Kilo-Org@201822503/kilo-desktop@1428884203';
 const workflow = (file: string, ref = MAIN) => `${REPOSITORY}/.github/workflows/${file}@${ref}`;
-const SIGNING_NAMES = [
-  'OSX_BUILD_CERTIFICATE_BASE64',
-  'OSX_P12_PASSWORD',
-  'OSX_NOTARIZATION_KEY',
-  'OSX_NOTARIZATION_KEY_ID',
-  'OSX_NOTARIZATION_KEY_ISSUER',
-];
+const SIGNING_NAMES = ['OSX_BUILD_CERTIFICATE_BASE64', 'OSX_P12_PASSWORD', 'OSX_NOTARIZATION_KEY'];
 const SENTRY_NAMES = ['DESKTOP_SENTRY_AUTH_TOKEN'];
 const RELEASE_NAMES = [...SIGNING_NAMES, ...SENTRY_NAMES];
 const CASES = [
@@ -69,7 +63,7 @@ const CASES = [
 
 let github: TestProvider;
 let production: IdentityVerifier;
-let staging: IdentityVerifier;
+let development: IdentityVerifier;
 
 beforeAll(async () => {
   github = await createProvider(ISSUER, AUDIENCE);
@@ -79,7 +73,7 @@ beforeAll(async () => {
     fetch: providerFetch([github]).fetch,
   };
   production = new IdentityVerifier({ ...options, environment: 'production' });
-  staging = new IdentityVerifier({ ...options, environment: 'staging' });
+  development = new IdentityVerifier({ ...options, environment: 'development' });
 });
 
 function claims(entry: (typeof CASES)[number], event = 'workflow_dispatch') {
@@ -111,7 +105,7 @@ describe.each(CASES)('$workload', entry => {
       const token = await signToken(github, claims(entry, event));
       const result = await production.verify(token);
       expect(result).toMatchObject({ status: 'verified', workload: entry.workload });
-      expect(await staging.verify(token)).toMatchObject({
+      expect(await development.verify(token)).toMatchObject({
         status: 'denied',
         reason: 'environment_mismatch',
       });

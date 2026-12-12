@@ -39,7 +39,6 @@ import { fetchGeneration } from './providers/upstream-request';
 import { OPENROUTER } from './providers/definitions/openrouter';
 import { VERCEL_AI_GATEWAY } from './providers/definitions/vercel';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
-import { isStagingDeployment } from '@kilocode/web-shared/lib/constants';
 import { captureException, captureMessage, startSpan, startInactiveSpan } from '@sentry/nextjs';
 import type { Span } from '@sentry/nextjs';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
@@ -91,6 +90,10 @@ import {
   parseMessagesMicrodollarUsageFromStream,
   parseMessagesMicrodollarUsageFromString,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.messages';
+import {
+  parseGenerateContentMicrodollarUsageFromStream,
+  parseGenerateContentMicrodollarUsageFromString,
+} from '@kilocode/web-shared/lib/ai-gateway/processUsage.generateContent';
 import { OPENROUTER_BYOK_COST_MULTIPLIER } from '@kilocode/web-shared/lib/ai-gateway/processUsage.constants';
 import {
   boundedMetadataValue,
@@ -118,7 +121,6 @@ import {
   vercelProviderMetadataSchema,
 } from '@kilocode/web-shared/lib/ai-gateway/processUsage.shared';
 import { applyUsagePricing } from '@kilocode/web-shared/lib/ai-gateway/usage-cost';
-import { enqueueDailyUsageRollupRepair } from './usage-daily-rollup-repairs';
 import { recordOrganizationConsumption } from '@kilocode/web-shared/lib/kilo-pass-org/consumption';
 import { maybePerformAutoTopUp } from '@kilocode/web-shared/lib/autoTopUp';
 import type { UserForBalance } from '@kilocode/web-shared/lib/user/balance-types';
@@ -210,6 +212,7 @@ export function extractUsageContextInfo(usageContext: MicrodollarUsageContext) {
     has_tools: usageContext.has_tools,
     feature: usageContext.feature,
     session_id: anonymous ? null : usageContext.session_id,
+    client_request_id: usageContext.clientRequestId ?? null,
     mode: usageContext.mode,
     auto_model: usageContext.auto_model,
     reasoning_setting: usageContext.reasoning_setting,
@@ -405,7 +408,6 @@ export async function toInsertableDbUsageRecord(
     ...metadataFromContext,
     id,
     created_at,
-    message_id: usageStats.messageId ?? '<missing>',
     max_tokens: recordableMaxTokens(metadataFromContext.max_tokens, unrecordable),
     finish_reason: recordableFinishReason(usageStats.finish_reason, unrecordable),
     latency: usageStats.latency ?? ttfb_ms,
@@ -510,7 +512,7 @@ type UsageAccountingTransport = 'queue' | 'direct';
 function usageAccountingTransport(): UsageAccountingTransport {
   const production =
     process.env.VERCEL_ENV === 'production' && process.env.VERCEL_TARGET_ENV === 'production';
-  return isStagingDeployment() || production ? 'queue' : 'direct';
+  return production ? 'queue' : 'direct';
 }
 
 export async function logMicrodollarUsage(
@@ -693,42 +695,32 @@ export async function saveUsageRelatedDataLocally(
   return observeUsageRecordCompletion(
     coreUsageFields,
     async () => {
-      // `isFirst` must be evaluated before the insert — afterwards this record is
-      // itself prior usage — but the event it drives is only emitted once the insert
-      // has committed. A redelivery that arrives while the first delivery's
-      // transaction is still open cannot see the uncommitted row either, so it also
-      // computes `isFirst`; emitting here would double-count `first_usage`.
-      const isFirst = await isFirstUsage(coreUsageFields, prior_microdollar_usage);
+      // The insert statement itself decides `isFirstUsage`, so the events below are
+      // only emitted once the insert has committed, and only by the delivery that
+      // inserted the row: a redelivery fails on the primary key and reports false.
       const inserted = await insertUsageRecord(
         coreUsageFields,
         metadataFields,
-        bouncer_usage_event
+        bouncer_usage_event,
+        prior_microdollar_usage
       );
       if (!inserted) return null;
       if (posthog_distinct_id && !inserted.wasRedelivery) {
-        if (isFirst) await sendFirstUsageEvent(coreUsageFields, posthog_distinct_id);
+        if (inserted.isFirstUsage) await sendFirstUsageEvent(coreUsageFields, posthog_distinct_id);
         await sendFirstMicrodollarUsageEventIfNeeded(
           inserted.newMicrodollarsUsed === null
             ? null
             : { newMicrodollarsUsed: inserted.newMicrodollarsUsed },
           coreUsageFields,
           posthog_distinct_id,
-          isFirst
+          inserted.isFirstUsage
         );
       }
       return inserted;
     },
-    observationContext
+    observationContext,
+    metadataFields
   );
-}
-
-async function isFirstUsage(usage: CoreUsage, prior_microdollar_usage: number): Promise<boolean> {
-  if (prior_microdollar_usage || usage.organization_id) return false;
-  //perf: we only pay the costs for querying prior microdollar usage for non-org users that have incurred zero cost so far.
-  return !(await db.query.microdollar_usage.findFirst({
-    where: eq(microdollar_usage.kilo_user_id, usage.kilo_user_id),
-    columns: { created_at: true },
-  }));
 }
 
 async function sendFirstUsageEvent(usage: CoreUsage, posthog_distinct_id: string) {
@@ -823,6 +815,7 @@ ${metaDataKindName}_cte AS (
 type UsageStatementExecutor = Pick<DrizzleTransaction, 'execute'>;
 
 type UsageStatementResult = UsageRecordInsertResult & {
+  isFirstUsage: boolean;
   kiloPassThreshold: number | null;
   organizationUsage?: OrganizationUsageMutationResult;
   autoTopUpUser?: UserForBalance | null;
@@ -852,23 +845,17 @@ export async function setUsageTransactionIdleTimeout(tx: UsageStatementExecutor)
 async function insertUsageTransaction(
   coreUsageFields: CoreUsage,
   metadataFields: UsageMetaData,
-  bouncerUsageEvent: BouncerUsageEventEnqueue | null
+  bouncerUsageEvent: BouncerUsageEventEnqueue | null,
+  priorMicrodollarUsage: number | null
 ): Promise<UsageTransactionResult> {
   return db.transaction(async tx => {
     await setUsageTransactionIdleTimeout(tx);
     const inserted = await insertUsageAndMetadataWithBalanceUpdate(
       tx,
       coreUsageFields,
-      metadataFields
+      metadataFields,
+      priorMicrodollarUsage
     );
-    if (coreUsageFields.cost !== 0) {
-      await enqueueDailyUsageRollupRepair(tx, {
-        usageId: coreUsageFields.id,
-        kiloUserId: coreUsageFields.kilo_user_id,
-        organizationId: coreUsageFields.organization_id,
-        createdAt: coreUsageFields.created_at,
-      });
-    }
     // A spend-watched request's usage event commits with its billing row, so a Bouncer outage
     // cannot lose the spend it reports. A PK collision rolls this back together with the usage.
     if (bouncerUsageEvent) {
@@ -1059,13 +1046,19 @@ async function findAlreadyRecordedUsage(
     createdAt: coreUsageFields.created_at,
     newMicrodollarsUsed: null,
     wasRedelivery: true,
+    isFirstUsage: false,
   };
 }
 
+/**
+ * `priorMicrodollarUsage` is the user's `microdollars_used` when the request started. Only when it
+ * is 0 does the write check whether this is the user's first usage; null skips the check.
+ */
 export async function insertUsageRecord(
   coreUsageFields: CoreUsage,
   metadataFields: UsageMetaData,
-  bouncerUsageEvent: BouncerUsageEventEnqueue | null = null
+  bouncerUsageEvent: BouncerUsageEventEnqueue | null = null,
+  priorMicrodollarUsage: number | null = null
 ): Promise<UsageRecordWriteOutcome | null> {
   try {
     const result = await startSpan(
@@ -1079,7 +1072,12 @@ export async function insertUsageRecord(
           try {
             // This can fail if new deduplicated values are inserted simultaneously.
             // Every retry opens a fresh transaction for the usage and balance write.
-            return await insertUsageTransaction(coreUsageFields, metadataFields, bouncerUsageEvent);
+            return await insertUsageTransaction(
+              coreUsageFields,
+              metadataFields,
+              bouncerUsageEvent,
+              priorMicrodollarUsage
+            );
           } catch (error) {
             // A collision on this record's own id can never be resolved by
             // retrying — `id` is fixed for the delivery — so stop immediately and
@@ -1107,6 +1105,7 @@ export async function insertUsageRecord(
       createdAt: result.inserted.createdAt,
       newMicrodollarsUsed: result.inserted.newMicrodollarsUsed,
       wasRedelivery: false,
+      isFirstUsage: result.inserted.isFirstUsage,
     };
   } catch (error) {
     // The lookup itself is best-effort: it must never mask the original failure,
@@ -1146,14 +1145,14 @@ export async function insertUsageRecord(
 async function insertUsageAndMetadataWithBalanceUpdate(
   executor: UsageStatementExecutor,
   coreUsageFields: CoreUsage,
-  metadataFields: UsageMetaData
+  metadataFields: UsageMetaData,
+  priorMicrodollarUsage: number | null
 ): Promise<UsageStatementResult> {
   const routingKeys = routingLookupFields(metadataFields);
   const routingCandidates = RoutingUsageMetadataSchema.shape.routing_candidates.parse(
     metadataFields.routing_candidates
   );
   // Use a single SQL statement with CTEs to insert usage, upsert all lookup values, metadata, and update user balance in one roundtrip.
-  // The contended daily rollup is deliberately maintained after this transaction commits.
   // This ensures atomicity: microdollar_usage insert and kilocode_users.microdollars_used update happen together
   const result = await executor.execute<{
     usage_id: string;
@@ -1161,6 +1160,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
     new_microdollars_used: string | null;
     kilo_pass_threshold: string | null;
     auto_top_up_user: UserForBalance | null;
+    is_first_usage: boolean;
   }>(sql`
           WITH microdollar_usage_ins AS (
             INSERT INTO microdollar_usage (
@@ -1206,7 +1206,6 @@ async function insertUsageAndMetadataWithBalanceUpdate(
           , metadata_ins AS (
             INSERT INTO microdollar_usage_metadata (
               id,
-              message_id,
               created_at,
               system_prompt_length,
               max_tokens,
@@ -1220,6 +1219,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               has_tools,
               machine_id,
               session_id,
+              client_request_id,
               market_cost,
               non_inference_cost,
               is_free,
@@ -1264,7 +1264,6 @@ async function insertUsageAndMetadataWithBalanceUpdate(
             )
             SELECT
               ${metadataFields.id},
-              ${metadataFields.message_id ?? '<missing>'},
               ${metadataFields.created_at},
               ${metadataFields.system_prompt_length},
               ${metadataFields.max_tokens},
@@ -1278,6 +1277,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${metadataFields.has_tools},
               ${metadataFields.machine_id},
               ${metadataFields.session_id},
+              ${metadataFields.client_request_id},
               ${metadataFields.market_cost},
               ${metadataFields.non_inference_cost},
               ${metadataFields.is_free},
@@ -1320,14 +1320,39 @@ async function insertUsageAndMetadataWithBalanceUpdate(
               ${routingLookupId(sql`routing_table_version`, routingKeys.routing_table_version)},
               ${metadataFields.parent_session_id ?? null}
           )
-          , balance_update AS (
-            UPDATE kilocode_users
-            SET microdollars_used = microdollars_used + ${coreUsageFields.cost}
+          -- Probes for earlier usage only until the user's flag is set. Every CTE reads the
+          -- statement's snapshot, so this sees neither this insert nor the flag that balance_update
+          -- sets below. Concurrent first writes with different usage ids can both report a first
+          -- usage, as the separate pre-insert query could.
+          , first_usage AS (
+            SELECT NOT EXISTS (
+              SELECT 1 FROM microdollar_usage WHERE kilo_user_id = ${coreUsageFields.kilo_user_id}
+            ) AS is_first_usage
+            FROM kilocode_users
             WHERE id = ${coreUsageFields.kilo_user_id}
               AND ${coreUsageFields.organization_id}::uuid IS NULL
-              AND ${coreUsageFields.cost} > 0
-            RETURNING microdollars_used AS new_microdollars_used, kilo_pass_threshold,
-              CASE WHEN auto_top_up_enabled THEN jsonb_build_object(
+              AND ${priorMicrodollarUsage}::bigint = 0
+              AND NOT has_usage
+          )
+          -- Also sets the first-usage flag: a row can only be updated once per statement, so the
+          -- balance and the flag share one UPDATE. Its results stay null for zero-cost usage.
+          , balance_update AS (
+            UPDATE kilocode_users
+            SET microdollars_used = microdollars_used
+                  + CASE WHEN ${coreUsageFields.cost}::bigint > 0 THEN ${coreUsageFields.cost}::bigint ELSE 0 END,
+                has_usage = true
+            WHERE id = ${coreUsageFields.kilo_user_id}
+              AND ${coreUsageFields.organization_id}::uuid IS NULL
+              AND (
+                ${coreUsageFields.cost}::bigint > 0
+                OR (${priorMicrodollarUsage}::bigint = 0 AND NOT has_usage)
+              )
+            RETURNING
+              CASE WHEN ${coreUsageFields.cost}::bigint > 0 THEN microdollars_used END
+                AS new_microdollars_used,
+              CASE WHEN ${coreUsageFields.cost}::bigint > 0 THEN kilo_pass_threshold END
+                AS kilo_pass_threshold,
+              CASE WHEN ${coreUsageFields.cost}::bigint > 0 AND auto_top_up_enabled THEN jsonb_build_object(
                 'id', id,
                 'total_microdollars_acquired', total_microdollars_acquired,
                 'microdollars_used', microdollars_used,
@@ -1341,9 +1366,11 @@ async function insertUsageAndMetadataWithBalanceUpdate(
             microdollar_usage_ins.created_at AS usage_created_at,
             balance_update.new_microdollars_used,
             balance_update.kilo_pass_threshold,
-            balance_update.auto_top_up_user
+            balance_update.auto_top_up_user,
+            COALESCE(first_usage.is_first_usage, false) AS is_first_usage
           FROM microdollar_usage_ins
           LEFT JOIN balance_update ON true
+          LEFT JOIN first_usage ON true
         `);
 
   const inserted = result.rows[0];
@@ -1375,6 +1402,7 @@ async function insertUsageAndMetadataWithBalanceUpdate(
     usageId: inserted.usage_id,
     createdAt: inserted.usage_created_at,
     newMicrodollarsUsed,
+    isFirstUsage: inserted.is_first_usage,
     kiloPassThreshold,
     autoTopUpUser: inserted.auto_top_up_user,
   };
@@ -1444,6 +1472,27 @@ export function countAndStoreUsage(
             parseMicrodollarUsageFromString(
               content,
               usageContext.kiloUserId,
+              clonedReponse.status,
+              usageContext.provider,
+              metadataCapture
+            )
+          );
+    }
+    if (usageContext.api_kind === 'generate_content') {
+      usageStatsPromise = isStreaming
+        ? parseGenerateContentMicrodollarUsageFromStream(
+            clonedReponse.body,
+            usageContext.kiloUserId,
+            openrouterRequestSpan,
+            usageContext.provider,
+            clonedReponse.status,
+            usesUserCredentials,
+            requestStartedAt,
+            metadataCapture
+          )
+        : parseResponseText(clonedReponse.body, content =>
+            parseGenerateContentMicrodollarUsageFromString(
+              content,
               clonedReponse.status,
               usageContext.provider,
               metadataCapture

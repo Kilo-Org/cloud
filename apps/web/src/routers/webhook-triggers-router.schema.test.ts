@@ -84,15 +84,18 @@ const mockSelectV2Sessions = jest.fn<() => Promise<Array<Record<string, unknown>
   Promise.resolve([])
 );
 const mockSelectChat = jest.fn<() => Promise<Array<Record<string, unknown>>>>();
+const mockSelectManifest = jest.fn<() => Promise<Array<Record<string, unknown>>>>(() =>
+  Promise.resolve([])
+);
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => {
-  const { cliSessions, cli_sessions_v2, cloud_agent_environment_vars } = jest.requireActual(
-    '@kilocode/db/schema'
-  ) as {
-    cliSessions: unknown;
-    cli_sessions_v2: unknown;
-    cloud_agent_environment_vars: unknown;
-  };
+  const { cliSessions, cli_sessions_v2, cloud_agent_environment_vars, cloud_agent_worktrees } =
+    jest.requireActual('@kilocode/db/schema') as {
+      cliSessions: unknown;
+      cli_sessions_v2: unknown;
+      cloud_agent_environment_vars: unknown;
+      cloud_agent_worktrees: unknown;
+    };
   return {
     db: {
       query: { kilocode_users: { findFirst: mockFindAdmin } },
@@ -103,13 +106,17 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => {
             let result: Promise<Array<Record<string, unknown>>>;
             if (table === cliSessions) result = mockSelectV1Sessions();
             else if (table === cli_sessions_v2) result = mockSelectV2Sessions();
+            else if (table === cloud_agent_worktrees) result = mockSelectManifest();
             else if (table === cloud_agent_environment_vars) result = Promise.resolve([]);
             else result = mockSelectWhere(condition);
-            return {
+            const builder = {
               limit: () => result,
-              orderBy: () => result,
+              // `orderBy` keeps the chain: the owner/tenant-scoped manifest lookup orders before
+              // it limits, and the suite must model that builder shape.
+              orderBy: () => builder,
               then: result.then.bind(result),
             };
+            return builder;
           },
         }),
       }),
@@ -1046,7 +1053,6 @@ describe('webhook trigger variant inputs', () => {
     beforeEach(() => {
       restoreEnv = jest.replaceProperty(process, 'env', {
         ...process.env,
-        WEBHOOK_SANDBOX_SELECTION_ISSUER: 'uts',
       }).restore;
       mockSelectWhere.mockResolvedValue([{ id: organizationId }]);
     });
@@ -1153,7 +1159,6 @@ describe('webhook trigger variant inputs', () => {
   it('keeps personal capabilities disabled when the organization issuer is selected', async () => {
     const env = jest.replaceProperty(process, 'env', {
       ...process.env,
-      WEBHOOK_SANDBOX_SELECTION_ISSUER: 'uts',
     });
     try {
       await expect(createCaller({ user }).capabilities({})).resolves.toEqual({

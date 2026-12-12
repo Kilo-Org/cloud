@@ -387,7 +387,7 @@ export async function getWebhookRequestLogs(
 
   if (!v2 || duplicateV2) return empty;
   const snapshot = await fetchSessionTranscript(v2);
-  if (!snapshot) return empty;
+  if (!snapshot || snapshot.source === 'missing') return empty;
   const transcriptMessages =
     snapshot.source === 'sync' ? snapshot.messages : toSharedTranscriptMessages(snapshot.messages);
   return {

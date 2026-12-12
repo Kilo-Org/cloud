@@ -3,6 +3,31 @@ import { z } from 'zod';
 import { previewTargetSchema } from './shared/preview-target.js';
 import { AGENT_SANDBOX_PROVIDERS } from './shared/sandbox-provider.js';
 
+const previewCredentialSchema = z.discriminatedUnion('kind', [
+  z
+    .object({
+      kind: z.literal('access_token'),
+      sid: z.string().min(1),
+      issuedAt: z.number().int().positive(),
+      kid: z.string().min(1),
+      exp: z.number().int().positive(),
+      amr: z.array(z.string()).optional(),
+      /** The Kilo organization the credential binds, when it binds one. */
+      org: z.string().min(1).max(128).optional(),
+      /** The WorkOS organization the credential signed through (`sso_org`). */
+      sso_org: z.string().min(1).max(255).optional(),
+    })
+    .strict(),
+  z
+    .object({
+      kind: z.literal('pat'),
+      patId: z.string().min(1),
+      exp: z.number().int().positive(),
+    })
+    .strict(),
+]);
+export type PreviewCredential = z.infer<typeof previewCredentialSchema>;
+
 /**
  * The claims an entry ticket carries. The parse keeps only the declared
  * fields, so declare a claim here before reading it.
@@ -10,23 +35,28 @@ import { AGENT_SANDBOX_PROVIDERS } from './shared/sandbox-provider.js';
 const streamTicketPayloadSchema = z.object({
   type: z.literal('stream_ticket'),
   exp: z.number(),
+  iat: z.number().int().positive().optional(),
   aud: z.string().optional(),
-  purpose: z.enum(['stream', 'terminal', 'preview']).optional(),
+  purpose: z.enum(['stream', 'preview']).optional(),
   userId: z.string().optional(),
   kiloSessionId: z.string().optional(),
   cloudAgentSessionId: z.string().optional(),
   sessionId: z.string().optional(),
   worktreeId: z.string().optional(),
   organizationId: z.string().optional(),
-  ptyId: z.string().optional(),
   port: z.number().optional(),
   nonce: z.string().optional(),
+  utsGrantId: z.uuid().optional(),
+  utsGrantIssuedAt: z.number().int().positive().optional(),
+  utsGrantExpiresAt: z.number().int().positive().optional(),
+  utsGrantKid: z.string().min(1).optional(),
+  allocationGeneration: z.string().optional(),
+  credential: previewCredentialSchema.optional(),
 });
 
 type StreamTicketPayload = z.infer<typeof streamTicketPayloadSchema>;
 
 export const STREAM_TICKET_AUDIENCE = 'cloud-agent-stream';
-export const TERMINAL_TICKET_AUDIENCE = 'cloud-agent-terminal';
 export const PREVIEW_TICKET_AUDIENCE = 'cloud-agent-preview';
 export const PREVIEW_SESSION_AUDIENCE = 'cloud-agent-preview-session';
 
@@ -36,6 +66,8 @@ const previewEntryClaimsSchema = z.intersection(
     userId: z.string().min(1),
     port: z.number().int(),
     organizationId: z.string().optional(),
+    allocationGeneration: z.string().min(1).optional(),
+    credential: previewCredentialSchema.optional(),
   }),
   previewTargetSchema
 );

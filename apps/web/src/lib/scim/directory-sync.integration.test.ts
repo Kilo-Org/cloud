@@ -10,16 +10,19 @@ import {
   organizations,
   transactional_email_log,
   user_auth_provider,
+  uts_web_authority_intents,
+  uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import type { DirectorySyncDeleteResult } from '@kilocode/scim-contracts';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { randomUUID } from 'node:crypto';
+import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { createHash, randomUUID } from 'node:crypto';
 import { NextRequest } from 'next/server';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
 import { createAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
 import { ensureAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/ensure';
+import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 
 import {
   addUserToOrganization,
@@ -51,12 +54,38 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/operator', () => (
 // mirrors `src/routers/organizations/organization-creation.test.ts:19`.
 jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrCreateStripeCustomerIdForOrganization: jest.fn().mockResolvedValue('cus_test_scim_org'),
+  syncOrganizationStripeRootMetadata: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({
   createStripeCustomer: jest.fn().mockResolvedValue({ id: 'cus_test_scim_user' }),
   deleteStripeCustomer: jest.fn().mockResolvedValue(undefined),
 }));
+
+// The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
+// stand-in that prepares every request.
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
+  const actual = jest.requireActual<typeof WebAuthorityHoldModule>(
+    '@kilocode/web-shared/lib/uts-bff/web-authority-hold'
+  );
+  return {
+    ...actual,
+    runHeldWebAuthorityMutation: jest.fn(
+      (mutation: Parameters<typeof actual.runHeldWebAuthorityMutation>[0]) =>
+        actual.runHeldWebAuthorityMutation(mutation, {
+          ready: async () => true,
+          command: async (action, request) => ({
+            outcome: action === 'prepare' ? 'prepared' : 'committed',
+            intent_id: request.intent_id,
+            batch_digest: 'b'.repeat(64),
+            applied_count: 0,
+          }),
+          cancel: async () => null,
+          effect: async () => true,
+        })
+    ),
+  };
+});
 
 // WorkOS is not reachable in tests either (`.env.test` carries an invalid key),
 // and the domain gate now asks it which domains the organization verified.
@@ -82,6 +111,7 @@ const verifiedDomains = jest.requireMock<{
 
 const organizationBilling = jest.requireMock<{
   getOrCreateStripeCustomerIdForOrganization: jest.Mock;
+  syncOrganizationStripeRootMetadata: jest.Mock;
 }>('@/lib/organizations/organization-billing');
 
 jest.mock('@/lib/workos', () => ({
@@ -139,6 +169,7 @@ beforeEach(() => {
   verifiedDomains.listVerifiedDomains.mockReset();
   verifiedDomains.listVerifiedDomains.mockResolvedValue([]);
   organizationBilling.getOrCreateStripeCustomerIdForOrganization.mockClear();
+  organizationBilling.syncOrganizationStripeRootMetadata.mockClear();
   jest.mocked(createAnthropicUserProfile).mockReset();
   getWorkOsOrganization = jest
     .fn()
@@ -614,6 +645,63 @@ describe('upsertDirectoryOrganization', () => {
     }
   );
 
+  test('does not adopt an organization whose binding WorkOS maps to another one', async () => {
+    const stale = await createOrganization(`Stale binding ${suffix}`, null);
+    trackOrganization(stale.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workOSOrganizationId })
+      .where(eq(organizations.id, stale.id));
+    const named = await createOrganization(`WorkOS named ${suffix}`, null);
+    trackOrganization(named.id);
+    getWorkOsOrganization.mockResolvedValue({ id: workOSOrganizationId, externalId: named.id });
+
+    const failure = await upsertDirectoryOrganization(directoryId, {
+      workOSOrganizationId,
+      name: `Directory ${suffix}`,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(DirectorySyncConflictError);
+    expect((failure as DirectorySyncConflictError).code).toBe(
+      'directory_organization_binding_conflict'
+    );
+    const [row] = await db
+      .select({ directory_id: organizations.directory_id })
+      .from(organizations)
+      .where(eq(organizations.id, stale.id));
+    expect(row.directory_id).toBeNull();
+    await expect(
+      db
+        .select({ id: organizations.id })
+        .from(organizations)
+        .where(eq(organizations.directory_id, directoryId))
+    ).resolves.toEqual([]);
+  });
+
+  test('does not adopt an organization whose binding WorkOS does not have', async () => {
+    const stale = await createOrganization(`Missing binding ${suffix}`, null);
+    trackOrganization(stale.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: workOSOrganizationId })
+      .where(eq(organizations.id, stale.id));
+
+    const failure = await upsertDirectoryOrganization(directoryId, {
+      workOSOrganizationId,
+      name: `Directory ${suffix}`,
+    }).catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(DirectorySyncConflictError);
+    expect((failure as DirectorySyncConflictError).code).toBe(
+      'directory_organization_binding_conflict'
+    );
+    const [row] = await db
+      .select({ directory_id: organizations.directory_id })
+      .from(organizations)
+      .where(eq(organizations.id, stale.id));
+    expect(row.directory_id).toBeNull();
+  });
+
   test('captures the event domain as the SSO domain, and re-audits nothing on replay', async () => {
     const domain = `integrator-${suffix}.okta.com`;
     const upsert = async () =>
@@ -789,17 +877,176 @@ describe('upsertDirectorySubOrganization', () => {
 
     expect(renamed.id).toBe(first);
     expect(renamed.created).toBe(false);
+    expect(organizationBilling.syncOrganizationStripeRootMetadata).toHaveBeenCalledWith(first);
 
     const [child] = await db.select().from(organizations).where(eq(organizations.id, first));
     expect(child.name).toBe(`kilo-admins-${suffix}`);
   });
 
-  test('refuses to rebind a group under an enrolled directory root', async () => {
-    const rootId = await seedOrganizationWithDomain(`held-${suffix}.test`);
+  test('binds an unbound same-named child instead of creating a duplicate', async () => {
+    const parentId = await seedOrganization();
+    const name = `kilo-users-${suffix}`;
+    const child = await createChildOrganization(name, parentId);
+    trackOrganization(child.id);
+    organizationBilling.getOrCreateStripeCustomerIdForOrganization.mockClear();
+
+    const bound = await upsertDirectorySubOrganization(directoryGroupId, {
+      directoryId,
+      directoryIdpId,
+      name,
+    });
+
+    expect(bound).toEqual({ id: child.id, created: false });
+    expect(organizationBilling.getOrCreateStripeCustomerIdForOrganization).not.toHaveBeenCalled();
+
+    const children = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.parent_organization_id, parentId));
+    expect(children).toHaveLength(1);
+    expect(children[0]).toMatchObject({
+      id: child.id,
+      name,
+      parent_organization_id: parentId,
+      directory_id: directoryId,
+      directory_group_id: directoryGroupId,
+      directory_idp_id: directoryIdpId,
+    });
+    expect(children[0]?.directory_adopted_at).not.toBeNull();
+  });
+
+  test('matches a name regardless of case and surrounding whitespace', async () => {
+    const parentId = await seedOrganization();
+    const child = await createChildOrganization(`  KILO-Users-${suffix}  `, parentId);
+    trackOrganization(child.id);
+
+    const bound = await upsertDirectorySubOrganization(directoryGroupId, {
+      directoryId,
+      directoryIdpId,
+      name: `kilo-users-${suffix}`,
+    });
+
+    expect(bound).toEqual({ id: child.id, created: false });
+  });
+
+  test('refuses two unbound children sharing the group name', async () => {
+    const parentId = await seedOrganization();
+    const name = `kilo-users-${suffix}`;
+    const first = await createChildOrganization(name, parentId);
+    const second = await createChildOrganization(` ${name.toUpperCase()} `, parentId);
+    trackOrganization(first.id);
+    trackOrganization(second.id);
+
+    await expect(
+      upsertDirectorySubOrganization(directoryGroupId, {
+        directoryId,
+        directoryIdpId,
+        name,
+      })
+    ).rejects.toMatchObject({ code: 'sub_organization_name_ambiguous' });
+
+    const children = await db
+      .select({
+        id: organizations.id,
+        groupId: organizations.directory_group_id,
+        directoryId: organizations.directory_id,
+      })
+      .from(organizations)
+      .where(eq(organizations.parent_organization_id, parentId));
+    expect(children).toHaveLength(2);
+    expect(children.every(childRow => childRow.groupId === null)).toBe(true);
+    expect(children.every(childRow => childRow.directoryId === null)).toBe(true);
+  });
+
+  test('does not adopt a same-named child another group already bound', async () => {
+    const parentId = await seedOrganization();
+    const name = `kilo-users-${suffix}`;
+    const boundChild = await createChildOrganization(name, parentId);
+    trackOrganization(boundChild.id);
+    await bindDirectorySubOrganization({
+      organizationId: boundChild.id,
+      directoryId,
+      directoryGroupId: `directory_group_other_${suffix}`,
+      directoryIdpId: `idp_group_other_${suffix}`,
+      expectedParentOrganizationId: parentId,
+    });
+
+    const created = await upsertDirectorySubOrganization(directoryGroupId, {
+      directoryId,
+      directoryIdpId,
+      name,
+    });
+    trackOrganization(created.id);
+
+    expect(created.created).toBe(true);
+    expect(created.id).not.toBe(boundChild.id);
+
+    const children = await db
+      .select({ id: organizations.id, groupId: organizations.directory_group_id })
+      .from(organizations)
+      .where(eq(organizations.parent_organization_id, parentId));
+    expect(children).toHaveLength(2);
+    expect(children.find(child => child.id === boundChild.id)?.groupId).toBe(
+      `directory_group_other_${suffix}`
+    );
+    expect(children.find(child => child.id === created.id)?.groupId).toBe(directoryGroupId);
+  });
+
+  test('a group-id match wins over a same-named unbound sibling', async () => {
+    const parentId = await seedOrganization();
+    const name = `kilo-users-${suffix}`;
+    const bound = await seedSubOrganization();
+    const sibling = await createChildOrganization(name, parentId);
+    trackOrganization(sibling.id);
+
+    const result = await upsertDirectorySubOrganization(directoryGroupId, {
+      directoryId,
+      directoryIdpId,
+      name,
+    });
+
+    expect(result).toEqual({ id: bound, created: false });
+    const [siblingRow] = await db
+      .select()
+      .from(organizations)
+      .where(eq(organizations.id, sibling.id));
+    expect(siblingRow?.directory_group_id).toBeNull();
+    expect(siblingRow?.directory_adopted_at).toBeNull();
+  });
+
+  test('a group deletion after a name adoption releases the binding and keeps the child', async () => {
+    const parentId = await seedOrganization();
+    const name = `kilo-users-${suffix}`;
+    const child = await createChildOrganization(name, parentId);
+    trackOrganization(child.id);
+    await upsertDirectorySubOrganization(directoryGroupId, {
+      directoryId,
+      directoryIdpId,
+      name,
+    });
+
+    await expect(deleteDirectorySubOrganization(directoryGroupId)).resolves.toEqual({
+      id: child.id,
+      deleted: true,
+    });
+
+    const [row] = await db.select().from(organizations).where(eq(organizations.id, child.id));
+    expect(row?.deleted_at).toBeNull();
+    expect(row?.directory_id).toBeNull();
+    expect(row?.directory_group_id).toBeNull();
+    expect(row?.directory_idp_id).toBeNull();
+    expect(row?.directory_adopted_at).toBeNull();
+    expect(row?.parent_organization_id).toBe(parentId);
+  });
+
+  test('rebinds a group under an enrolled directory root', async () => {
+    const rootId = await seedOrganizationWithDomain(`enrolled-${suffix}.test`);
     const childId = await seedSubOrganization();
     const previous = process.env;
     process.env = { ...previous, UTS_WEB_AUTHORITY_SCRUB: 'on', UTS_WEB_AUTHORITY_OUTBOX: 'on' };
     try {
+      // A version row a previous release wrote for the retired organization stream. Nothing
+      // reads it now, so it must not refuse the rebind.
       await db.insert(uts_web_authority_versions).values({
         stream: 'organization',
         subject: rootId,
@@ -814,13 +1061,10 @@ describe('upsertDirectorySubOrganization', () => {
         }),
         { params: Promise.resolve({ directoryGroupId }) }
       );
-      expect(response.status).toBe(409);
-      await expect(response.json()).resolves.toMatchObject({
-        code: 'held_organization_rebind_unsupported',
-      });
+      expect(response.status).toBe(200);
       const [child] = await db.select().from(organizations).where(eq(organizations.id, childId));
       expect(child.parent_organization_id).toBe(rootId);
-      expect(child.directory_idp_id).toBe(directoryIdpId);
+      expect(child.directory_idp_id).toBe(`idp_rebind_${suffix}`);
     } finally {
       process.env = previous;
       await db
@@ -2032,6 +2276,142 @@ describe('revokeAllDirectoryMemberships', () => {
     expect(user.google_user_email).toBe(email);
   });
 
+  describe('membership-removed authority events', () => {
+    const authorityEnv = {
+      UTS_WEB_AUTHORITY_SCRUB: 'on',
+      UTS_WEB_AUTHORITY_OUTBOX: 'on',
+      UTS_WEB_ACCOUNT_COPY: 'off',
+    };
+
+    async function offboardTwoSiblings() {
+      const parentId = await seedOrganization();
+      const childId = await seedSubOrganization();
+      const userId = await seedUser();
+      const siblingGroupId = `directory_group_sibling_${suffix}`;
+      const sibling = await upsertDirectorySubOrganization(siblingGroupId, {
+        directoryId,
+        directoryIdpId: `idp_group_sibling_${suffix}`,
+        name: `on-call-${suffix}`,
+      });
+      trackOrganization(sibling.id);
+      await addDirectoryMembership({ directoryGroupId, externalId });
+      await addDirectoryMembership({ directoryGroupId: siblingGroupId, externalId });
+      return { userId, organizationIds: [parentId, childId, sibling.id].toSorted() };
+    }
+
+    async function clearAuthority(subject: string) {
+      await db
+        .delete(uts_web_authority_outbox)
+        .where(eq(uts_web_authority_outbox.subject, subject));
+      await db
+        .delete(uts_web_authority_intents)
+        .where(eq(uts_web_authority_intents.subject, subject));
+      await db
+        .delete(uts_web_authority_versions)
+        .where(eq(uts_web_authority_versions.subject, subject));
+    }
+
+    test('membership-removed: two sibling groups and the parent each record one removed event', async () => {
+      const { userId, organizationIds } = await offboardTwoSiblings();
+      const previous = process.env;
+      process.env = { ...previous, ...authorityEnv };
+      try {
+        const first = await revokeAllDirectoryMemberships(externalId, { directoryId });
+        const replay = await revokeAllDirectoryMemberships(externalId, { directoryId });
+
+        expect(first.revokedOrganizationIds.toSorted()).toEqual(organizationIds);
+        expect(replay.revokedOrganizationIds).toEqual([]);
+        const rows = await db
+          .select({
+            kind: uts_web_authority_outbox.kind,
+            body: uts_web_authority_outbox.body,
+            version: uts_web_authority_outbox.source_version,
+          })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, userId))
+          .orderBy(asc(uts_web_authority_outbox.source_version));
+        // One event per deleted membership, in deletion order, from the identity provider.
+        expect(rows.map(({ kind, body }) => ({ kind, body }))).toEqual(
+          first.revokedOrganizationIds.map(organizationId => ({
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: organizationId,
+              change: 'removed',
+              notify: [],
+            },
+          }))
+        );
+        const versions = rows.map(row => row.version);
+        expect(new Set(versions).size).toBe(3);
+        expect(versions).toEqual(versions.toSorted((a, b) => a - b));
+      } finally {
+        process.env = previous;
+        await clearAuthority(userId);
+      }
+    });
+
+    test('membership-removed: an enrolled user loses every membership under one prepared hold', async () => {
+      const { userId, organizationIds } = await offboardTwoSiblings();
+      await db
+        .insert(uts_web_authority_versions)
+        .values({ stream: 'user', subject: userId, source_version: 40, hold_required: true });
+      const previous = process.env;
+      process.env = { ...previous, ...authorityEnv, UTS_WEB_AUTHORITY_HOLD: 'on' };
+      try {
+        const first = await revokeAllDirectoryMemberships(externalId, { directoryId });
+        const replay = await revokeAllDirectoryMemberships(externalId, { directoryId });
+
+        expect(first.revokedOrganizationIds.toSorted()).toEqual(organizationIds);
+        expect(replay.revokedOrganizationIds).toEqual([]);
+        await expect(
+          db
+            .select({ id: organization_memberships.organization_id })
+            .from(organization_memberships)
+            .where(eq(organization_memberships.kilo_user_id, userId))
+        ).resolves.toEqual([]);
+        // The hold, not the outbox, carries an enrolled subject's effects.
+        await expect(
+          db
+            .select({ id: uts_web_authority_outbox.operation_id })
+            .from(uts_web_authority_outbox)
+            .where(eq(uts_web_authority_outbox.subject, userId))
+        ).resolves.toEqual([]);
+        const [version] = await db
+          .select({ source_version: uts_web_authority_versions.source_version })
+          .from(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, userId));
+        expect(version?.source_version).toBe(43);
+        const [intent] = await db
+          .select({
+            phase: uts_web_authority_intents.phase,
+            request: uts_web_authority_intents.request,
+          })
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, userId));
+        expect(intent?.phase).toBe('committed');
+        expect(intent?.request).toMatchObject({
+          subject: userId,
+          predecessor_version: 40,
+          effects: first.revokedOrganizationIds.map((organizationId, index) => ({
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: organizationId,
+              change: 'removed',
+              notify: [],
+              subject: userId,
+              source_version: 41 + index,
+            },
+          })),
+        });
+      } finally {
+        process.env = previous;
+        await clearAuthority(userId);
+      }
+    });
+  });
+
   test.each([true, false])(
     'revokes a group whose parent directory is unbound (parent member: %s)',
     async parentMember => {
@@ -2703,5 +3083,44 @@ describe('SCIM mailbox authority proof', () => {
         assertDirectoryMailboxProof(tx, proof, lockedOwner, subject.id, destination)
       )
     ).rejects.toMatchObject({ code: 'address_held_by_another_account' });
+  });
+
+  test('rejects a proof whose SSO domain facts changed under the lock', async () => {
+    const domain = `digest-${suffix}.test`;
+    const ownerId = await seedOrganizationWithDomain(domain);
+    const [owner] = await db
+      .select({ externalOrgId: organizations.external_org_id })
+      .from(organizations)
+      .where(eq(organizations.id, ownerId));
+    if (!owner?.externalOrgId) throw new Error('missing directory provider mapping');
+    const subject = await insertTestUser();
+    createdUserIds.push(subject.id);
+    const destination = `digest-${suffix}@${domain}`;
+    const digestOf = (domains: string[], externalOrgId: string) =>
+      createHash('sha256')
+        .update(`${[...domains].sort().join(',')}|${externalOrgId}`)
+        .digest('hex');
+    const proof = {
+      ownerId,
+      ownerDomain: domain,
+      externalOrgId: owner.externalOrgId,
+      verifiedDomains: [],
+      emailDomain: domain,
+      authorityDigest: digestOf([domain], owner.externalOrgId),
+    };
+    const lockedOwner = { id: ownerId, domain, externalOrgId: owner.externalOrgId };
+    const assert = () =>
+      db.transaction(tx =>
+        assertDirectoryMailboxProof(tx, proof, lockedOwner, subject.id, destination)
+      );
+
+    await expect(assert()).resolves.toBeUndefined();
+
+    // A domain captured between the proof and the apply changes the authority the held
+    // authorization was bound to, even though the owner row itself did not move.
+    await db
+      .insert(organization_sso_domains)
+      .values({ organization_id: ownerId, domain: `late-${suffix}.test` });
+    await expect(assert()).rejects.toThrow();
   });
 });

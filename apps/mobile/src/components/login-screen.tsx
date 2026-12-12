@@ -12,6 +12,7 @@ import { IdleAuth } from '@/components/login/idle-auth';
 import {
   resolveBottomChromePadding,
   resolveFieldActionReserve,
+  ssoSignInHint,
 } from '@/components/login-screen-state';
 import { Button } from '@/components/ui/button';
 import { Image } from '@/components/ui/image';
@@ -87,30 +88,34 @@ export function LoginScreen() {
 
   // One browser sign-in serves the SSO handoff and every provider the native
   // endpoints do not own.
-  const start = useCallback(async () => {
-    if (signingIn.current) {
-      return;
-    }
-    signingIn.current = true;
-    setPhase('starting');
-    // The browser handoff supersedes any native sheet still open.
-    const { abortPendingNativeSignIn } = await import('@/lib/auth/use-native-auth');
-    abortPendingNativeSignIn();
-    const controller = new AbortController();
-    try {
-      await signInWithUts(controller.signal);
-      if (!controller.signal.aborted) {
-        signedInRef.current = true;
-        setPhase('idle');
+  const start = useCallback(
+    async (mode?: 'signin' | 'sso', ssoEmail?: string) => {
+      if (signingIn.current) {
+        return;
       }
-    } catch {
-      if (!controller.signal.aborted) {
-        setPhase('failed');
+      signingIn.current = true;
+      setPhase('starting');
+      // The browser handoff supersedes any native sheet still open.
+      const { abortPendingNativeSignIn } = await import('@/lib/auth/use-native-auth');
+      abortPendingNativeSignIn();
+      const controller = new AbortController();
+      const hint = mode === 'sso' ? ssoSignInHint(ssoEmail) : undefined;
+      try {
+        await signInWithUts(controller.signal, hint);
+        if (!controller.signal.aborted) {
+          signedInRef.current = true;
+          setPhase('idle');
+        }
+      } catch {
+        if (!controller.signal.aborted) {
+          setPhase('failed');
+        }
+      } finally {
+        signingIn.current = false;
       }
-    } finally {
-      signingIn.current = false;
-    }
-  }, [signInWithUts]);
+    },
+    [signInWithUts]
+  );
 
   useEffect(() => {
     const offer = readPendingLinkOffer();

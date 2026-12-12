@@ -16,8 +16,12 @@ import {
   UNSCOPED_TARGET,
   type AdminAccessEvent,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
-import { staffRefusalKind } from '@kilocode/web-shared/lib/admin/admin-guard';
+import {
+  staffRefusalKind,
+  staffRefusalTrpcError,
+} from '@kilocode/web-shared/lib/admin/admin-guard';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { defineTestUser, insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 const testRouter = createTRPCRouter({
@@ -40,7 +44,15 @@ const testRouter = createTRPCRouter({
 const createCaller = createCallerFactory(testRouter);
 
 function ctxFor(overrides: Partial<TRPCContext> & Pick<TRPCContext, 'user'>): TRPCContext {
-  return { authViaToken: false, tokenSource: null, ip: null, ...overrides };
+  // A browser session with a bound web session id, as every staff request has; a test that wants
+  // a legacy unbound session overrides `webSessionId`.
+  return {
+    authViaToken: false,
+    tokenSource: null,
+    ip: null,
+    webSessionId: 'test-web-session',
+    ...overrides,
+  };
 }
 
 let events: AdminAccessEvent[];
@@ -317,6 +329,85 @@ describe('adminProcedure admin network allowlist', () => {
   });
 });
 
+describe('adminProcedure origin check', () => {
+  const originRouter = createTRPCRouter({
+    write: adminProcedure
+      .meta({ adminAudit: { kind: 'exempt', reason: 'origin check fixture' } })
+      .mutation(() => 'ok'),
+  });
+  const createOriginCaller = createCallerFactory(originRouter);
+
+  /** A staff browser session whose mutation arrived over HTTP POST, as `proxy.ts` stamps it. */
+  async function postCallerWith(headers: Record<string, string>) {
+    return createOriginCaller(
+      ctxFor({
+        user: await insertTestUser({ is_admin: true }),
+        credential: 'session',
+        headersList: new Headers({ 'x-http-method': 'POST', ...headers }),
+      })
+    );
+  }
+
+  test.each([
+    ['a sibling origin', { origin: 'https://evil.kilo.test' }],
+    ['a same-site page without Origin', { 'sec-fetch-site': 'same-site' }],
+    ['neither Origin nor Fetch Metadata', {}],
+  ])('refuses a POST mutation from %s', async (_label, headers) => {
+    const caller = await postCallerWith(headers);
+
+    const error = await caller.write().catch((caught: unknown) => caught);
+
+    expect(staffRefusalKind(error)).toBe('cross_origin');
+  });
+
+  test.each([
+    ['the app Origin', { origin: APP_URL }],
+    ['Sec-Fetch-Site same-origin', { 'sec-fetch-site': 'same-origin' }],
+  ])('admits a POST mutation carrying %s', async (_label, headers) => {
+    const caller = await postCallerWith(headers);
+
+    await expect(caller.write()).resolves.toBe('ok');
+  });
+
+  test.each([
+    ['no method stamp', { cookie: 'session=fixture' }],
+    ['a safe method stamp', { 'x-http-method': 'GET', cookie: 'session=fixture' }],
+  ])('refuses a cross-site mutation whose request carries %s', async (_label, headers) => {
+    const caller = createOriginCaller(
+      ctxFor({
+        user: await insertTestUser({ is_admin: true }),
+        credential: 'session',
+        headersList: new Headers({ ...headers, 'sec-fetch-site': 'cross-site' }),
+      })
+    );
+
+    const error = await caller.write().catch((caught: unknown) => caught);
+
+    expect(staffRefusalKind(error)).toBe('cross_origin');
+  });
+});
+
+describe('staffRefusalKind for issuer session refusals', () => {
+  test.each([
+    [{ kind: 'session_ended' } as const, 'UNAUTHORIZED', 'session_ended'],
+    [
+      { kind: 'session_unavailable', retryAfterSeconds: 7 } as const,
+      'SERVICE_UNAVAILABLE',
+      'session_unavailable',
+    ],
+  ])('names %j and keeps its %s status', (refusal, code, kind) => {
+    const error = staffRefusalTrpcError(refusal);
+
+    expect(error.code).toBe(code);
+    expect(staffRefusalKind(error)).toBe(kind);
+  });
+
+  test('does not claim an ordinary sign-out or outage of the request context', () => {
+    expect(staffRefusalKind(new TRPCError({ code: 'UNAUTHORIZED' }))).toBeNull();
+    expect(staffRefusalKind(new TRPCError({ code: 'SERVICE_UNAVAILABLE' }))).toBeNull();
+  });
+});
+
 describe('baseProcedure audit context', () => {
   test('publishes the procedure path and type so elevations inside a resolver are attributable', async () => {
     const caller = createCaller(
@@ -443,20 +534,32 @@ describe('requireStaffAuthority', () => {
     });
   });
 
+  test('refuses a legacy session with no web session id before the caller check', async () => {
+    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    const admin = await insertTestUser({ is_admin: true });
+    // No web session id: no step-up proof could ever bind this session, so it never holds staff
+    // authority, and the caller's own check is not reached.
+    const caller = createStaffCaller(
+      ctxFor({ user: admin, credential: 'session', webSessionId: undefined })
+    );
+
+    await expect(caller.checked({ allow: false })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      cause: expect.objectContaining({ code: 'SESSION_UNBOUND' }),
+    });
+  });
+
   test('runs the caller check before the proof, so a refused check never reaches it', async () => {
     process.env.ADMIN_STEP_UP_ENABLED = 'true';
     const admin = await insertTestUser({ is_admin: true });
-    // No web session id: a proof check would refuse with SESSION_UNBOUND.
     const caller = createStaffCaller(ctxFor({ user: admin, credential: 'session' }));
 
     await expect(caller.checked({ allow: false })).rejects.toMatchObject({
       code: 'NOT_FOUND',
       message: 'No support grant',
     });
-    await expect(caller.checked({ allow: true })).rejects.toMatchObject({
-      code: 'FORBIDDEN',
-      cause: expect.objectContaining({ code: 'SESSION_UNBOUND' }),
-    });
+    const refusal = await caller.checked({ allow: true }).catch((error: unknown) => error);
+    expect(staffRefusalKind(refusal)).toBe('step_up');
   });
 
   test('refuses, instead of asking for a second proof, an operation a measured decision does not cover', async () => {

@@ -3,7 +3,12 @@ import {
   STS_SESSION_INGEST_SECURITY_ANALYSIS_RESULT_READ,
 } from '@kilocode/sts-contracts';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { serviceClaims, signToken, testSigner, type TestSigner } from '../sts-token.test-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 import { securityAnalysisResultApi } from './security-analysis-result';
 
 const { lookup, readText } = vi.hoisted(() => ({

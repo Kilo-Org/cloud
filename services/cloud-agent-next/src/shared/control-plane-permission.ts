@@ -31,6 +31,9 @@ export const NATIVE_WAKEUP_DENIALS = { schedule_wakeup: 'deny', cancel_wakeup: '
  * supervises a local user session and can answer questions.
  */
 export function isInteractiveSessionOrigin(createdOnPlatform: string | undefined): boolean {
+  // A sandbox-v1 workspace has no interactive session behind it. Its lifetime is
+  // governed by the workspace idle timeout, and cloud wakeups do not apply.
+  if (createdOnPlatform === 'sandbox-v1') return false;
   return (
     createdOnPlatform === 'cloud-agent-web' ||
     createdOnPlatform === 'desktop' ||

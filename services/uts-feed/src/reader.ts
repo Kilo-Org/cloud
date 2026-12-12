@@ -5,32 +5,53 @@ import type {
   FeedReaderJwks,
   FeedReaderList,
 } from '@kilocode/uts-contracts';
-import { WidgetGrantRevocationsSchema } from '@kilocode/uts-contracts';
+import {
+  WidgetGrantRevocationsSchema,
+  WidgetGrantStatusOptionsSchema,
+  WidgetGrantStatusSidsSchema,
+} from '@kilocode/uts-contracts';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { serveBootstrap } from './bootstrap';
 import { readConfig, type Env } from './env';
 import { KEY_SET_READ_GUARD_MS, serveKeySet } from './jwks';
 import { FEED_RETRY_AFTER_SECONDS, serveHead, serveList } from './revocation';
+import { timedRpcCall } from './rpc';
+
+/**
+ * A widget-grant status read gives up after this long: twice a feed object's answer window
+ * (`FEED_OBJECT_TIMEOUT_MS` in `./revocation`), since the read runs one primary-store lookup,
+ * never a second object. A result that lands later is only disposed.
+ */
+export const WIDGET_READ_GUARD_MS = 2_000;
 
 /**
  * The key set this isolate holds (reading the mint Worker's `SignerKeys` as the key-set route
  * does) with its two ages, for `FeedReader.jwks()`. No feed object or list is read. With no
  * signer key held the answer is `unavailable`, never a set that verifies no token. A deploy error
- * also answers `unavailable` here; the HTTPS key-set route reports it as 500.
+ * also answers `unavailable` here; the HTTPS key-set route reports it as 500. The incomplete
+ * signers are named only when the caller asks for them, so a verifier of an earlier release that
+ * parses the answer strictly keeps accepting it.
  */
-export async function readerJwks(env: Env, ctx: ExecutionContext): Promise<FeedReaderJwks> {
+export async function readerJwks(
+  env: Env,
+  ctx: ExecutionContext,
+  withIncompleteSigners = false
+): Promise<FeedReaderJwks> {
   const read = await serveKeySet(env.UTS_MINT, readConfig(env).environment, ctx);
   if (read.status !== 'ok') {
     return { status: 'unavailable', retryAfterSeconds: KEY_SET_READ_GUARD_MS / 1000 };
   }
   return {
     status: 'ok',
-    jwks: z.record(z.string(), z.unknown()).parse(JSON.parse(read.body)),
+    jwks: read.jwks,
     keyAges: {
       newest: Math.floor(read.ageMs / 1000),
       oldest: Math.floor(read.oldestAgeMs / 1000),
     },
+    ...(withIncompleteSigners && read.incompleteSigners.length > 0
+      ? { incompleteSigners: read.incompleteSigners }
+      : {}),
   };
 }
 
@@ -50,17 +71,54 @@ const PRODUCTION_READERS: Record<string, true> = {
   'user-data-export': true,
 };
 
-// The attribution Worker verifies user tokens: its verifier reads the key set, the feed head and
-// list, and the bootstrap, and nothing else. Widget-grant revocation status is not part of that
-// contract, so its name reads only these methods in production.
-const ATTRIBUTION_READER_METHODS: Record<string, true> = {
+// Verifier-only callers (`kilo-ai-attribution` and `sts` across every environment) read the key
+// set, the feed head and list, and the bootstrap, and nothing else. Widget-grant revocation status
+// is never part of their contract, so they are restricted before non-production fallback admission.
+const VERIFIER_ONLY_METHODS: Record<string, true> = {
   jwks: true,
   head: true,
   list: true,
   bootstrap: true,
 };
+const VERIFIER_ONLY_CALLERS: Record<string, true> = {
+  'kilo-ai-attribution': true,
+  sts: true,
+  'sts-local': true,
+  'internal-read-proxy': true,
+  'internal-read-proxy-local': true,
+};
+const PRODUCTION_VERIFIER_ONLY_CALLERS: Record<string, true> = {
+  'kilo-ai-attribution': true,
+  sts: true,
+};
+
+// Only the notifications Worker asks for widget-grant revocation status, and every batch reads the
+// primary identity store, so no other production reader may ask.
+const WIDGET_REVOCATION_CALLERS: Record<string, true> = { notifications: true };
 
 const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: FEED_RETRY_AFTER_SECONDS } as const;
+
+/**
+ * The mint Worker's `WidgetGrantReads.status` answer during an ordinary outage: a plain
+ * `unavailable` with no `retryAfterSeconds`, which `WidgetGrantRevocationsSchema` refuses. The
+ * feed Worker normalizes it to `UNAVAILABLE` below instead of logging it as an invalid answer.
+ */
+const MintWidgetGrantRevocationsSchema = z.union([
+  WidgetGrantRevocationsSchema,
+  z.strictObject({ status: z.literal('unavailable') }),
+]);
+
+/**
+ * Whether a `jwks()` or `bootstrap()` call asked for the incomplete signers. The request crosses
+ * a deploy boundary, so a missing, malformed or other value keeps them out: an answer without
+ * them is what every earlier reader release parses.
+ */
+function askedForIncompleteSigners(options: unknown): boolean {
+  return (
+    z.object({ incompleteSigners: z.boolean().optional() }).safeParse(options).data
+      ?.incompleteSigners === true
+  );
+}
 
 /**
  * The named entrypoint Worker verifiers bind for the revocation feed and the bootstrap
@@ -77,10 +135,23 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
       return false;
     }
     const { caller } = props.data;
+    if (Object.hasOwn(VERIFIER_ONLY_CALLERS, caller)) {
+      const envMatch =
+        caller === 'internal-read-proxy'
+          ? this.env.UTS_ENVIRONMENT === 'production'
+          : caller === 'internal-read-proxy-local'
+            ? this.env.UTS_ENVIRONMENT === 'development'
+            : this.env.UTS_ENVIRONMENT !== 'production' ||
+              Object.hasOwn(PRODUCTION_VERIFIER_ONLY_CALLERS, caller);
+      const allowed = envMatch && Object.hasOwn(VERIFIER_ONLY_METHODS, method);
+      if (allowed) return true;
+      console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method, caller }));
+      return false;
+    }
     if (
       this.env.UTS_ENVIRONMENT !== 'production' ||
-      Object.hasOwn(PRODUCTION_READERS, caller) ||
-      (caller === 'kilo-ai-attribution' && Object.hasOwn(ATTRIBUTION_READER_METHODS, method))
+      (Object.hasOwn(PRODUCTION_READERS, caller) &&
+        (method !== 'widgetRevocations' || Object.hasOwn(WIDGET_REVOCATION_CALLERS, caller)))
     ) {
       return true;
     }
@@ -88,9 +159,9 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     return false;
   }
 
-  async jwks(): Promise<FeedReaderJwks> {
+  async jwks(options?: unknown): Promise<FeedReaderJwks> {
     if (!this.#admitted('jwks')) return { status: 'refused' };
-    return await readerJwks(this.env, this.ctx);
+    return await readerJwks(this.env, this.ctx, askedForIncompleteSigners(options));
   }
 
   async head(): Promise<FeedReaderHead> {
@@ -106,24 +177,42 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     return read.status === 'not_found' ? { status: 'not_found' } : UNAVAILABLE;
   }
 
-  async widgetRevocations(sids: unknown): Promise<unknown> {
+  async widgetRevocations(sids: unknown, options?: unknown): Promise<unknown> {
     if (!this.#admitted('widgetRevocations')) return { status: 'refused' };
-    const parsed = z.array(z.uuid()).min(1).max(200).safeParse(sids);
+    const parsed = WidgetGrantStatusSidsSchema.safeParse(sids);
     if (!parsed.success) return { status: 'refused' };
     const binding = this.env.UTS_WIDGET_GRANTS;
     if (binding === undefined) return UNAVAILABLE;
-    try {
-      return WidgetGrantRevocationsSchema.parse(await binding.status(parsed.data));
-    } catch {
-      return UNAVAILABLE;
-    }
+    const withHeld = WidgetGrantStatusOptionsSchema.safeParse(options).data?.held === true;
+    const timed = await timedRpcCall(
+      () => binding.status(parsed.data, withHeld ? { held: true } : undefined),
+      MintWidgetGrantRevocationsSchema,
+      WIDGET_READ_GUARD_MS,
+      'uts_feed.widget_revocations'
+    );
+    if (timed.status !== 'ok') return UNAVAILABLE;
+    // The mint's plain `unavailable` (no `retryAfterSeconds`) normalizes to `UNAVAILABLE`; an
+    // `unavailable` carrying `retryAfterSeconds`, like every other validated answer, passes through.
+    return timed.data.status === 'unavailable' && !('retryAfterSeconds' in timed.data)
+      ? UNAVAILABLE
+      : timed.data;
   }
 
-  async bootstrap(): Promise<FeedReaderBootstrap> {
+  async bootstrap(options?: unknown): Promise<FeedReaderBootstrap> {
     if (!this.#admitted('bootstrap')) return { status: 'refused' };
+    const withIncompleteSigners = askedForIncompleteSigners(options);
     const read = await serveBootstrap(this.env, readConfig(this.env), this.ctx);
     return read.status === 'ok'
-      ? { status: 'ok', jwks: read.jwks, keyAges: read.keyAges, head: read.head, list: read.list }
+      ? {
+          status: 'ok',
+          jwks: read.jwks,
+          keyAges: read.keyAges,
+          head: read.head,
+          list: read.list,
+          ...(withIncompleteSigners && read.incompleteSigners.length > 0
+            ? { incompleteSigners: read.incompleteSigners }
+            : {}),
+        }
       : UNAVAILABLE;
   }
 }

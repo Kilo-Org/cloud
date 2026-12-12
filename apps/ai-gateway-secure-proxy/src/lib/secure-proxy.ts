@@ -9,7 +9,7 @@ import { createServiceTokenAdmission } from './credential-admission';
 function getOutputHeaders(response: Response) {
   const outputHeaders = new Headers();
 
-  for (const headerKey of ['date', 'content-type', 'request-id']) {
+  for (const headerKey of ['date', 'content-type', 'request-id', 'retry-after', 'retry-after-ms']) {
     const value = response.headers.get(headerKey);
     if (value) outputHeaders.set(headerKey, value);
   }

@@ -16,6 +16,14 @@ import type { SandboxControlV2 } from '../../../src/control-plane/sandbox/sandbo
  * deliberately does not boot the container-backed Sandbox DO, so a
  * namespace-shaped stand-in that only implements `idFromName` is used.
  */
+export type FakeGitSigning = {
+  authorizationId: string;
+  connectionGeneration: string;
+  signingKeyVersion: number;
+  publicKey: string;
+  email: string;
+};
+
 export type FakeCredentialBroker = {
   githubIssued: () => number;
   /** The repository each GitHub capability was issued for, by capability. */
@@ -26,12 +34,21 @@ export type FakeCredentialBroker = {
     installationId: number;
     accountLogin: string;
     appType: 'standard' | 'lite';
-    source: 'managed';
+    source: 'user' | 'installation';
+    gitAuthor: { name: string; email: string };
+    gitSigning?: FakeGitSigning;
   }>;
 };
 
+export type FakeCredentialBrokerOptions = {
+  /** A personal authorization is what carries a personal signing identity. */
+  source?: 'user' | 'installation';
+  gitSigning?: FakeGitSigning;
+};
+
 export function createFakeCredentialBroker(
-  appType: 'standard' | 'lite' = 'standard'
+  appType: 'standard' | 'lite' = 'standard',
+  options: FakeCredentialBrokerOptions = {}
 ): FakeCredentialBroker {
   let githubIssued = 0;
   const repositories = new Map<string, string>();
@@ -48,7 +65,9 @@ export function createFakeCredentialBroker(
         installationId: 1,
         accountLogin: 'acme',
         appType,
-        source: 'managed' as const,
+        source: options.source ?? 'installation',
+        gitAuthor: { name: 'user-1', email: 'user-1@users.noreply.github.com' },
+        ...(options.gitSigning === undefined ? {} : { gitSigning: options.gitSigning }),
       };
     },
   };

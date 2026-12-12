@@ -4,9 +4,10 @@ import { getWorkerDb } from '@kilocode/db/client';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import { AI_ATTRIBUTION_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
 import { verifyKiloTokenForResource } from '@kilocode/worker-utils/kilo-token-policy';
-import { ProtectedResourceMetadataSchema } from '@kilocode/uts-contracts';
+import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import {
   createUtsUserGate,
+  mergeProtectedResourceMetadata,
   type UtsFeedBinding,
   type UserBearerEnv,
   type UtsUserGate,
@@ -74,8 +75,6 @@ function userBearerEnv(env: AttributionUserBearerEnv): UserBearerEnv {
   return { environment: env.ENVIRONMENT, feed: env.UTS_FEED };
 }
 
-const ProtectedResourceMetadata = ProtectedResourceMetadataSchema.omit({ resource_name: true });
-
 /**
  * `GET /.well-known/oauth-protected-resource` for both credential families. The admin STS receiver
  * serves its own document at this one path and every UTS challenge names it too, so a deployment
@@ -86,28 +85,9 @@ export async function attributionProtectedResourceMetadata(
   env: AttributionUserBearerEnv,
   sts: Response | null
 ): Promise<Response | null> {
-  const uts = attributionUserGate.metadata(userBearerEnv(env));
-  if (!uts.ok) return sts;
-  if (sts === null) return uts;
-
-  const internal = ProtectedResourceMetadata.safeParse(await sts.clone().json());
-  const user = ProtectedResourceMetadata.safeParse(await uts.json());
-  // One resource cannot carry two documents. Both derive `resource` from this Worker's origin, so
-  // a difference is a configuration error: keep the STS answer.
-  if (!internal.success || !user.success || internal.data.resource !== user.data.resource) {
-    return sts;
-  }
-  return Response.json(
-    {
-      ...internal.data,
-      authorization_servers: [
-        ...new Set([...internal.data.authorization_servers, ...user.data.authorization_servers]),
-      ],
-      scopes_supported: [
-        ...new Set([...internal.data.scopes_supported, ...user.data.scopes_supported]),
-      ],
-    },
-    { headers: { 'cache-control': 'public, max-age=300' } }
+  return await mergeProtectedResourceMetadata(
+    sts,
+    attributionUserGate.metadata(userBearerEnv(env))
   );
 }
 
@@ -202,6 +182,10 @@ export function createAuthMiddleware(
         c.set('user_id', decision.caller.userId);
         c.set('organization_id', organizationId);
         c.set('token_pepper', undefined);
+        c.set('uts_amr', decision.claims.amr);
+        c.set('uts_interactive', isInteractiveUserUtsGrant(decision.claims));
+        c.set('uts_token_org', decision.claims.org);
+        c.set('uts_sso_org', decision.claims.sso_org);
         if (presented !== null) c.set('token', presented);
 
         logger.info('Request authenticated', {
@@ -257,7 +241,15 @@ export function createIdentityMiddleware(
     const organizationId = c.get('organization_id');
     const claims: AttributionIdentityClaims =
       credential === 'uts'
-        ? { credential, kiloUserId, organizationId }
+        ? {
+            credential,
+            kiloUserId,
+            organizationId,
+            amr: c.get('uts_amr'),
+            interactive: c.get('uts_interactive') === true,
+            tokenOrganizationId: c.get('uts_token_org'),
+            ssoOrganizationId: c.get('uts_sso_org'),
+          }
         : {
             credential,
             kiloUserId,
@@ -277,6 +269,7 @@ export function createIdentityMiddleware(
       });
       return c.json({ success: false, error: 'Account checks are temporarily unavailable' }, 503, {
         'retry-after': String(ACCOUNT_CHECK_RETRY_AFTER_SECONDS),
+        'cache-control': 'no-store',
       });
     }
 
@@ -284,6 +277,11 @@ export function createIdentityMiddleware(
       logger.warn('Attribution identity refused', { ...loggedClaims, reason: verdict.refusal });
       if (verdict.refusal === 'credential_stale') {
         return c.json({ success: false, error: 'Invalid or expired token' }, 401);
+      }
+      if (verdict.refusal === 'sso_required') {
+        return c.json({ success: false, error: 'sso_required' }, 403, {
+          'cache-control': 'no-store',
+        });
       }
       return c.json({ success: false, error: 'Access denied' }, 403);
     }

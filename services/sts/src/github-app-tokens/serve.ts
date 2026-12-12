@@ -3,10 +3,10 @@ import {
   type GithubAppTokenResult,
   type GithubAppPermissionLevel,
 } from '@kilocode/sts-contracts';
-import type { GithubAppTokenDenialReason } from '../audit/denials';
+import { recordDenial, type GithubAppTokenDenialReason } from '../audit/denials';
 import type { WaitUntil } from '../broker';
 import type { CiCaller } from '../ci-serve';
-import { callCiObject, appTokenAuditCaller, recordCiDenial } from '../ci-serve';
+import { callCiObject, appTokenAuditCaller } from '../ci-serve';
 import {
   GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
@@ -29,7 +29,7 @@ export function recordGithubAppTokenDenial(
   waitUntil: WaitUntil,
   reason: GithubAppTokenDenialReason
 ): void {
-  recordCiDenial(env, config, waitUntil, {
+  recordDenial(env, config, waitUntil, {
     kind: 'github_app_token',
     channel: 'http',
     reason,
@@ -160,17 +160,8 @@ export async function serveGithubAppToken(
       expiresAt: new Date(result.expiresAt).toISOString(),
     };
   }
-  if (result.status === 'limited') {
-    recordGithubAppTokenDenial(env, config, caller, waitUntil, result.reason);
-    return result;
-  }
-  if (result.status === 'refused') {
-    recordGithubAppTokenDenial(env, config, caller, waitUntil, result.reason);
-    return { status: 'denied', reason: result.reason };
-  }
-  if (result.status === 'denied') {
-    recordGithubAppTokenDenial(env, config, caller, waitUntil, result.reason);
-    return result;
-  }
-  return result;
+  if (result.status === 'unavailable') return result;
+  // Every other answer is a refusal (limited, denied, or STS's own App setup), audited alike.
+  recordGithubAppTokenDenial(env, config, caller, waitUntil, result.reason);
+  return result.status === 'refused' ? { status: 'denied', reason: result.reason } : result;
 }

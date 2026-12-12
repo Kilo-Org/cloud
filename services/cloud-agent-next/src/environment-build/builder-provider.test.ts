@@ -49,7 +49,7 @@ function harness(env: Partial<Env> = {}) {
     containers,
     env: { WORKER_URL: 'https://worker.test', ...runtimeEnv, ...env } as Env,
   });
-  return { provider, launchBuilder, currentImage };
+  return { provider, launchBuilder, ensureLeaseAtLeast, currentImage };
 }
 
 beforeEach(() => vi.mocked(downloadedStartup).mockReset().mockResolvedValue(command));
@@ -99,6 +99,15 @@ describe('environment builder startup selection', () => {
       })
     );
     expect(launchBuilder.mock.calls[0]?.[0]).toMatchObject({ command, runner, deadlineAt: 100 });
+  });
+
+  it('fails the builder launch when the container cannot take the initial lease', async () => {
+    const { provider, ensureLeaseAtLeast } = harness();
+    ensureLeaseAtLeast.mockRejectedValue(new Error('The container has not been started'));
+
+    await expect(
+      provider.bind(allocation).launch({ runner, deadlineAt: 100 }, lifecycle)
+    ).rejects.toThrow('The container has not been started');
   });
 
   it('reads snapshot compatibility from the runtime-free image', async () => {

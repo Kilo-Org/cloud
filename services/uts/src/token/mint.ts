@@ -53,6 +53,11 @@ export function accessTokenClaims(
       jti: minted.tokenIds[index],
       scope,
       ...(minted.orgId === null ? {} : { org: minted.orgId }),
+      // Only an interactive sign-in carries the proven organization, and only while the switch is
+      // on: an older verifier refuses a claim it does not know.
+      ...(config.emitSsoOrgClaim === true && minted.ssoOrganizationId != null
+        ? { sso_org: minted.ssoOrganizationId }
+        : {}),
       sid: grantId,
       ...(scope === KILO_API_HOME_WIDGET_SCOPE &&
       minted.grantRevision !== undefined &&
@@ -62,6 +67,7 @@ export function accessTokenClaims(
             grant_rev: minted.grantRevision,
           }
         : {}),
+      ...(minted.decisionBinding === undefined ? {} : { decision_binding: minted.decisionBinding }),
       auth_time: Math.floor(minted.authTime.getTime() / 1000),
       amr: minted.amr,
       env: config.environment,

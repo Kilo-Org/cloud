@@ -7,6 +7,11 @@ export const CLOUD_AGENT_SESSION_SYNC_ORIGIN = 'https://session-sync.kiloapps.io
 export const SESSION_TRANSCRIPT_TOKEN_SCHEME = 'SessionTranscript';
 export const SESSION_TRANSCRIPT_TOKEN_AUDIENCE = 'session-sync:transcript';
 export const SESSION_TRANSCRIPT_TOKEN_ISSUER = 'kilo-web';
+/**
+ * Lifetime of a session transcript credential. The verifier accepts a token no older and no
+ * longer-lived than this, so a reader must finish inside it: the hosted share read caps its
+ * snapshot at 45 s to leave room for clock skew and transit.
+ */
 export const SESSION_TRANSCRIPT_TOKEN_TTL_SECONDS = 60;
 export const RUNTIME_PROXY_ORIGIN_HEADER = 'x-kilo-runtime-proxy-origin';
 
@@ -34,10 +39,22 @@ export const sessionSyncLiveResourceSchema = z.union([
   z.templateLiteral(['relay:', sessionSyncLiveRoleSchema, ':', z.string().regex(/^[a-f0-9]{64}$/)]),
 ]);
 
+/**
+ * The authenticated hosted producer identity a Cloud Agent runtime upload carries. Both fields are
+ * optional so a binding deployed before hosted adoption keeps working on local idle sessions: a
+ * hosted write requires both, and a credential that omits either can never write a hosted session.
+ */
+export const hostedProducerSchema = z.strictObject({
+  allocationID: z.string().min(1).max(256).optional(),
+  producerEpoch: z.number().int().nonnegative().optional(),
+});
+export type HostedProducer = z.infer<typeof hostedProducerSchema>;
+
 export const cloudAgentSyncAuthorizationSchema = z.strictObject({
   userID: z.string().min(1).max(256),
   organizationID: z.uuid().optional(),
   expiresAt: z.number().int().positive(),
+  ...hostedProducerSchema.shape,
 });
 
 export type CloudAgentSyncAuthorization = z.infer<typeof cloudAgentSyncAuthorizationSchema>;

@@ -39,6 +39,7 @@ vi.mock('../services/session-creation-fence', () => ({
 }));
 
 import { SessionIngestDO, ingestOrderCursor } from './SessionIngestDO';
+import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
 import { ingestItems, ingestMeta } from '../db/sqlite-schema';
 import { BRIEFING_MAX_EXCERPT_SOURCE_ROWS } from '../ingest/briefing-excerpt';
 import { INACTIVITY_TIMEOUT_MS, POST_CLOSE_DRAIN_MS } from './session-metrics';
@@ -851,6 +852,11 @@ describe('SessionIngestDO live activity + cost persist', () => {
     /** If set, Postgres update rejects with this error. */
     persistError?: Error;
     r2Objects?: Record<string, string>;
+    sessionRow?: {
+      worktreeId: string | null;
+      organizationId: string | null;
+      parentSessionId: string | null;
+    };
   };
 
   function makeLiveHarness(options: LiveHarnessOptions = {}) {
@@ -1204,17 +1210,26 @@ describe('SessionIngestDO live activity + cost persist', () => {
 
     let lastPgSet: Record<string, unknown> | undefined;
     let pgCallCount = 0;
+    const returnedSessionRow = options.sessionRow ?? {
+      worktreeId: 'worktree_live',
+      organizationId: null,
+      parentSessionId: null,
+    };
     const pgWhere = vi.fn((_condition: unknown) => {
+      const resolveUpdate = () => {
+        pgCallCount += 1;
+        if (options.persistError) {
+          return Promise.reject(options.persistError);
+        }
+        return Promise.resolve([returnedSessionRow]);
+      };
       return {
+        returning: vi.fn(() => resolveUpdate()),
         then(
           onFulfilled?: ((value: unknown) => unknown) | null,
           onRejected?: ((reason: unknown) => unknown) | null
         ) {
-          pgCallCount += 1;
-          if (options.persistError) {
-            return Promise.reject(options.persistError).then(onFulfilled, onRejected);
-          }
-          return Promise.resolve(undefined).then(onFulfilled, onRejected);
+          return resolveUpdate().then(onFulfilled, onRejected);
         },
       };
     });
@@ -1222,7 +1237,13 @@ describe('SessionIngestDO live activity + cost persist', () => {
       lastPgSet = set;
       return { where: pgWhere };
     });
-    const pgUpdate = vi.fn(() => ({ set: pgSet }));
+    const workspacePgWhere = vi.fn(async (_condition: unknown) => undefined);
+    const workspacePgSet = vi.fn((_set: Record<string, unknown>) => ({ where: workspacePgWhere }));
+    const pgUpdate = vi.fn((table: unknown) => {
+      if (table === cli_sessions_v2) return { set: pgSet };
+      if (table === cloud_agent_worktrees) return { set: workspacePgSet };
+      throw new Error('Unexpected PostgreSQL update target');
+    });
     dbClientMocks.getWorkerDb.mockReset();
     const authority = {
       from: () => authority,
@@ -1296,6 +1317,8 @@ describe('SessionIngestDO live activity + cost persist', () => {
       metaWritesInTransaction,
       pgSet,
       pgWhere,
+      workspacePgSet,
+      workspacePgWhere,
       getWorkerDb: dbClientMocks.getWorkerDb,
     };
   }
@@ -2556,9 +2579,33 @@ describe('SessionIngestDO live activity + cost persist', () => {
     expect(sqlFragmentText(set.total_cost_microdollars)).toContain('150000');
     const activityIso = new Date(ingestedAt).toISOString();
     expect(sqlFragmentText(set.last_activity_at)).toContain(activityIso);
+    expect(harness.workspacePgSet).toHaveBeenCalledExactlyOnceWith({
+      last_activity_at: activityIso,
+    });
+    expect(harness.workspacePgWhere).toHaveBeenCalledOnce();
     // Meta advanced only after successful write
     expect(harness.meta.get('lastActivityPersistedValueMs')).toBe(String(ingestedAt));
     expect(harness.meta.get('lastCostPersistedMicrodollars')).toBe('150000');
+  });
+
+  it.each([
+    ['standalone session', { worktreeId: null, organizationId: null, parentSessionId: null }],
+    [
+      'child session',
+      { worktreeId: 'worktree_live', organizationId: null, parentSessionId: 'ses_parent' },
+    ],
+  ] as const)('skips workspace activity write for a %s', async (_label, sessionRow) => {
+    const harness = makeLiveHarness({ sessionRow });
+    await harness.durableObject.ingest(
+      [assistantItem('m1', 0.05)],
+      'usr_live',
+      'ses_live',
+      1,
+      1_700_000_000_000
+    );
+    await harness.settle();
+    expect(harness.pgCallCount).toBe(1);
+    expect(harness.workspacePgSet).not.toHaveBeenCalled();
   });
 
   it('does not persist activity for session_open / session_close / metadata-only batches', async () => {
@@ -2577,6 +2624,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
     );
     await harness.settle();
     expect(harness.pgCallCount).toBe(0);
+    expect(harness.workspacePgSet).not.toHaveBeenCalled();
   });
 
   it('does not persist when message is stale-skipped by ingested_at guard', async () => {
@@ -3335,6 +3383,7 @@ describe('SessionIngestDO live activity + cost persist', () => {
       pgInvoke += 1;
       const gate = pgInvoke === 1 ? gateA : gateB;
       return {
+        returning: vi.fn(() => gate.promise.then(() => [])),
         then(
           onFulfilled?: ((value: unknown) => unknown) | null,
           onRejected?: ((reason: unknown) => unknown) | null

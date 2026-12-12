@@ -1,7 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from '@jest/globals';
-import { verifyTurnstileJWT } from './verify-turnstile-jwt';
+import { verifyTurnstileJWT, type TurnstileJwtPayload } from './verify-turnstile-jwt';
 import jwt from 'jsonwebtoken';
-import type { TurnstileJwtPayload } from '@/lib/user/next-auth-options';
 
 // Mock Next.js server functions - must be before imports that use them
 // Note: Next.js may show runtime warnings about calling cookies/headers outside request scope,

@@ -1,5 +1,12 @@
-import { type SandboxGrantDenial, type SandboxTokenDenial } from '@kilocode/uts-contracts';
+import {
+  audienceOfScope,
+  type SandboxGrantDenial,
+  type SandboxTokenDenial,
+  type UtsEnvironment,
+  UTS_SANDBOX_WORKLOAD,
+} from '@kilocode/uts-contracts';
 import { and, eq, sql } from 'drizzle-orm';
+import { createHash } from 'node:crypto';
 import { writeAuditEvent } from '../audit/write';
 import {
   IdentityStoreError,
@@ -7,10 +14,18 @@ import {
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
-import { accounts, orgMemberships, retiredSandboxSessions, sandboxGrants } from '../db/schema';
+import { accounts, retiredSandboxSessions, sandboxGrants } from '../db/schema';
 import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
-import { lockMembership, lockSubject } from '../subjects/authority-locks';
+import { sandboxGrantBinding } from '../sso-authority/prefetch';
+import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
+import { lockSubject } from '../subjects/authority-locks';
+import {
+  authorityForBoundRow,
+  orgAuthorityIsMember,
+  orgAuthorityRole,
+  selectedOrgSsoRequirement,
+} from '../subjects/selected-sso';
 
 export type SandboxGrantInput = {
   accountId: string;
@@ -25,9 +40,13 @@ export type SandboxGrantInput = {
   requestedAt: Date;
 };
 
+/**
+ * `sso_required`: the organization requires SSO, and a sandbox grant carries no WorkOS proof, so
+ * no launch under it may act for the organization.
+ */
 export type SandboxGrantResult =
   | { outcome: 'issued' | 'existing'; grantId: string; expiresAt: number }
-  | { outcome: SandboxGrantDenial | 'scope_denied' };
+  | { outcome: SandboxGrantDenial | 'scope_denied' | 'sso_required' };
 
 export type SandboxTokenInput = { grantId: string; scope: string };
 
@@ -41,7 +60,7 @@ export type SandboxTokenResult =
       issuedAt: number;
       expiresAt: number;
     }
-  | { outcome: SandboxTokenDenial | 'reset_pending' };
+  | { outcome: SandboxTokenDenial | 'reset_pending' | 'sso_required' };
 
 type SandboxEndInput = Pick<SandboxGrantInput, 'sessionId' | 'authorizationId' | 'allocationId'> & {
   environment: string;
@@ -68,6 +87,11 @@ function scopeAllowed(scope: string, role: string | null): boolean {
   );
 }
 
+// These opaque inputs can contain arbitrary strings. Correlate them without logging their values.
+function auditRef(id: string): string {
+  return `sha256:${createHash('sha256').update(id).digest('hex')}`;
+}
+
 function invalidInput(): never {
   throw new IdentityStoreError('permanent', {
     sqlState: '22023',
@@ -77,9 +101,14 @@ function invalidInput(): never {
   });
 }
 
-export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantStore {
+export function identityStoreSandboxGrants(
+  store: IdentityStore,
+  ports: AuthorityPorts,
+  environment: UtsEnvironment
+): SandboxGrantStore {
   return {
-    issue(input) {
+    async issue(input) {
+      const authority = await resolveOrgAuthorityOrNull(ports, input.accountId, input.orgId);
       return store.transaction<SandboxGrantResult>(async tx => {
         if (
           !Number.isInteger(input.ttlSeconds) ||
@@ -118,17 +147,14 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
           })
           .from(accounts)
           .where(eq(accounts.id, input.accountId));
-        const membership =
-          input.orgId === null
-            ? undefined
-            : (await lockMembership(tx, input.orgId, input.accountId, 'share'))[0];
         if (account?.status !== 'active') return { outcome: 'account_inactive' };
         if (account.reset) return { outcome: 'subject_reset' };
-        if (input.orgId !== null && membership?.status !== 'active')
-          return { outcome: 'membership_denied' };
-        if (input.scopes.some(scope => !scopeAllowed(scope, membership?.role ?? null)))
+        if (!orgAuthorityIsMember(authority)) return { outcome: 'membership_denied' };
+        if (selectedOrgSsoRequirement(authority) === 'required') return { outcome: 'sso_required' };
+        if (input.scopes.some(scope => !scopeAllowed(scope, orgAuthorityRole(authority))))
           return { outcome: 'scope_denied' };
 
+        const scopes = [...input.scopes];
         const expiresAt = sql<number>`floor(extract(epoch from ${sandboxGrants.expiresAt}))::integer`;
         const [created] = await tx
           .insert(sandboxGrants)
@@ -137,13 +163,33 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
             sandboxSessionId: input.sessionId,
             authorizationId: input.authorizationId,
             allocationId: input.allocationId,
-            allowedScopes: [...input.scopes],
+            allowedScopes: scopes,
             orgId: input.orgId,
             expiresAt: sql`date_trunc('second', ${clock.started}::timestamptz) + make_interval(secs => ${input.ttlSeconds}::integer)`,
           })
           .onConflictDoNothing({ target: sandboxGrants.sandboxSessionId })
           .returning({ grantId: sandboxGrants.id, expiresAt });
-        if (created !== undefined) return { outcome: 'issued', ...created };
+        if (created !== undefined) {
+          await writeAuditEvent(tx, {
+            environment,
+            type: 'ai.kilo.uts.sandbox_grant.created',
+            classUid: 3002,
+            activityId: 1,
+            outcome: 'success',
+            accountId: input.accountId,
+            actor: { kind: 'workload', id: UTS_SANDBOX_WORKLOAD },
+            attributes: {
+              grantId: created.grantId,
+              org: input.orgId,
+              scopes,
+              sessionRef: auditRef(input.sessionId),
+              authorizationRef: auditRef(input.authorizationId),
+              allocationRef: auditRef(input.allocationId),
+              expiresAt: created.expiresAt,
+            },
+          });
+          return { outcome: 'issued', ...created };
+        }
 
         const [existing] = await tx
           .select({ grantId: sandboxGrants.id, expiresAt })
@@ -157,7 +203,7 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
               eq(sandboxGrants.authorizationId, input.authorizationId),
               eq(sandboxGrants.allocationId, input.allocationId),
               sql`${sandboxGrants.orgId} is not distinct from ${input.orgId}::uuid`,
-              eq(sandboxGrants.allowedScopes, [...input.scopes])
+              eq(sandboxGrants.allowedScopes, scopes)
             )
           );
         return existing === undefined
@@ -165,7 +211,12 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
           : { outcome: 'existing', ...existing };
       });
     },
-    mint(input) {
+    async mint(input) {
+      const binding = await store.drizzle(db => sandboxGrantBinding(db, input.grantId));
+      const authority =
+        binding === null
+          ? null
+          : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
       return store.transaction<SandboxTokenResult>(async tx => {
         if (!Scope.test(input.scope)) invalidInput();
         const key = eq(sandboxGrants.id, input.grantId);
@@ -202,22 +253,11 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
           .from(accounts)
           .where(eq(accounts.id, grant.accountId));
         if (account?.status !== 'active') return { outcome: 'account_inactive' };
-        let role: string | null = null;
-        if (grant.orgId !== null) {
-          const [membership] = await tx
-            .select({ role: orgMemberships.role })
-            .from(orgMemberships)
-            .where(
-              and(
-                eq(orgMemberships.orgId, grant.orgId),
-                eq(orgMemberships.accountId, grant.accountId),
-                eq(orgMemberships.status, 'active')
-              )
-            );
-          if (membership === undefined) return { outcome: 'membership_denied' };
-          role = membership.role;
-        }
-        if (!scopeAllowed(input.scope, role)) return { outcome: 'scope_not_granted' };
+        authorityForBoundRow(grant.orgId, authority);
+        if (!orgAuthorityIsMember(authority)) return { outcome: 'membership_denied' };
+        if (selectedOrgSsoRequirement(authority) === 'required') return { outcome: 'sso_required' };
+        if (!scopeAllowed(input.scope, orgAuthorityRole(authority)))
+          return { outcome: 'scope_not_granted' };
 
         const timing = tx
           .select({
@@ -242,9 +282,28 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
         if (times === undefined) throw new Error('Locked sandbox grant disappeared');
         if (times.resetPending) return { outcome: 'reset_pending' };
         if (times.expiresAt <= times.issuedAt) return { outcome: 'grant_ended' };
+        const tokenId = crypto.randomUUID();
+        await writeAuditEvent(tx, {
+          environment,
+          type: 'ai.kilo.uts.sandbox_token.issued',
+          classUid: 6003,
+          activityId: 1,
+          outcome: 'success',
+          accountId: grant.accountId,
+          actor: { kind: 'workload', id: UTS_SANDBOX_WORKLOAD },
+          attributes: {
+            grantType: 'sandbox_grant',
+            grantId: grant.id,
+            org: grant.orgId,
+            tokenRefs: [tokenId],
+            scopes: [input.scope],
+            audiences: [audienceOfScope(input.scope)],
+            expiresAt: times.expiresAt,
+          },
+        });
         return {
           outcome: 'issued',
-          tokenId: crypto.randomUUID(),
+          tokenId,
           grantId: grant.id,
           accountId: grant.accountId,
           orgId: grant.orgId,
@@ -327,8 +386,12 @@ export function identityStoreSandboxGrants(store: IdentityStore): SandboxGrantSt
 /** Each call opens one identity-store connection for its work and closes it in the background. */
 export function sandboxGrantAccess(
   connectionString: string,
-  context: WaitUntil
+  context: WaitUntil,
+  ports: AuthorityPorts,
+  environment: UtsEnvironment
 ): SandboxGrantAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreSandboxGrants(store)));
+    withIdentityStore(connectionString, context, store =>
+      work(identityStoreSandboxGrants(store, ports, environment))
+    );
 }

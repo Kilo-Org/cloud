@@ -1,3 +1,4 @@
+import { INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS } from '@kilocode/sts-contracts';
 import type { AdminActionAuditAction } from '@kilocode/db/schema-types';
 import type {
   PrivilegedActionClass,
@@ -13,7 +14,8 @@ export type PrivilegedGuardTier =
   | 'superadmin'
   | 'credit_manager'
   | 'session_viewer'
-  | 'api_request_log_exporter';
+  | 'api_request_log_exporter'
+  | 'internal_read_proxy_user';
 
 type GuardTagged = { [PRIVILEGED_GUARD_TIER]?: PrivilegedGuardTier };
 
@@ -121,6 +123,8 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   requestLoggingOptIns: platform,
   salesDemo: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   serviceFeeRollback: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
+  secrets: { read: 'platform_read', write: 'worker_admin', target: 'service' },
+  readProxy: { read: 'platform_read', write: 'worker_admin', target: 'service' },
   securityAdvisorContent: support,
   sessionTraces: { read: 'support_read', write: 'support_write', target: 'user' },
   supportAccess: support,
@@ -129,6 +133,8 @@ const adminAreaPolicies: Record<string, AdminAreaPolicy> = {
   userDeletionQueue: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
   users: sensitiveWrite,
   utsAccount: sensitiveWrite,
+  utsRecovery: { read: 'platform_read', write: 'sensitive_write', target: 'user' },
+  signingKeys: { read: 'platform_read', write: 'sensitive_write', target: 'none' },
   vercelModelIdOverrides: platform,
   webhookTriggers: platform,
 };
@@ -182,6 +188,41 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     target: 'user',
   },
   {
+    id: 'trpc.admin.secrets.approvalChallenge',
+    surface: 'trpc',
+    route: 'admin.secrets.approvalChallenge',
+    write: 'platform_read',
+    target: 'service',
+  },
+  {
+    id: 'trpc.admin.secrets.approve',
+    surface: 'trpc',
+    route: 'admin.secrets.approve',
+    write: 'platform_write',
+    target: 'service',
+  },
+  {
+    id: 'trpc.admin.secrets.reject',
+    surface: 'trpc',
+    route: 'admin.secrets.reject',
+    write: 'platform_write',
+    target: 'service',
+  },
+  {
+    id: 'trpc.admin.secrets.devRead',
+    surface: 'trpc',
+    route: 'admin.secrets.devRead',
+    write: 'platform_write',
+    target: 'service',
+  },
+  {
+    id: 'trpc.admin.secrets.devExport',
+    surface: 'trpc',
+    route: 'admin.secrets.devExport',
+    write: 'platform_write',
+    target: 'service',
+  },
+  {
     id: 'trpc.stepUp.getStatus',
     surface: 'trpc',
     route: 'stepUp.getStatus',
@@ -189,6 +230,13 @@ const trpcEntries: PrivilegedInventoryEntry[] = [
     target: 'none',
   },
   adminEntry('trpc.organizations', 'organizations.*', support),
+  {
+    id: 'trpc.usageAnalytics',
+    surface: 'trpc',
+    route: 'usageAnalytics.*',
+    read: 'support_read',
+    target: 'organization',
+  },
   adminEntry('trpc.organizations.admin', 'organizations.admin.*', support),
   adminEntry('trpc.organizations.sso', 'organizations.sso.*', support),
   {
@@ -825,6 +873,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'return user.is_admin&&user.is_super_admin;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_view_sessions;', use: 'guard' },
       { snippet: 'return user.is_admin&&user.can_export_api_request_logs;', use: 'guard' },
+      { snippet: 'return user.is_admin&&user.can_use_internal_read_proxy;', use: 'guard' },
     ],
   },
   {
@@ -1000,10 +1049,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       },
       { snippet: 'eq(kilocode_users.is_admin,true)', use: 'target_metadata' },
       { snippet: 'isAdmin:user.is_admin', use: 'target_metadata' },
-      {
-        snippet: 'if(!currentUser||isBlockedAccount(currentUser)||!currentUser.is_admin)',
-        use: 'prefilter',
-      },
       { snippet: 'eq(kilocode_users.is_admin,true)', use: 'target_metadata' },
       { snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' },
       { snippet: 'if(!input.isAdmin&&actorId===targetId)', use: 'target_metadata' },
@@ -1016,7 +1061,7 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'if(input.isAdmin)', use: 'target_metadata' },
       {
         snippet:
-          'input.isAdmin?{is_admin:true,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}:{is_admin:false,is_super_admin:false,can_view_sessions:false,can_manage_credits:false,can_export_api_request_logs:false,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}',
+          'input.isAdmin?{is_admin:true,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}:{is_admin:false,is_super_admin:false,can_view_sessions:false,can_manage_credits:false,can_export_api_request_logs:false,can_use_internal_read_proxy:false,web_session_pepper:crypto.randomUUID(),api_token_pepper:crypto.randomUUID()}',
         use: 'target_metadata',
       },
       { snippet: 'if(!input.isAdmin)', use: 'target_metadata' },
@@ -1164,6 +1209,10 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' },
+      {
+        snippet: 'if(internalBot&&user&&(!user.is_bot||user.is_admin||user.is_super_admin))',
+        use: 'guard',
+      },
     ],
   },
   {
@@ -1486,13 +1535,21 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.users.deleteNote': 'note_id',
   'admin.utsAccount.importAccount': 'userId',
   'admin.utsAccount.retireUtsOnlyAccount': 'userId',
+  'admin.utsRecovery.clear': 'userId',
+  'admin.signingKeys.revoke': 'kid',
   'admin.internalBotUsers.create': 'organizationId',
   'admin.internalBotUsers.provisionCiBots': null,
   'admin.internalBotUsers.ensureInternalBot': 'bot',
   'admin.salesDemo.reset': 'organizationId',
+  'admin.readProxy.revokeToken': 'tokenId',
+  'admin.readProxy.revokeAllForUser': 'targetUserId',
+  'admin.secrets.executeWrite': 'requestId',
+  'admin.secrets.executeDelete': 'requestId',
   'admin.ossSponsorship.addExistingOrgToOss': 'organizationId',
   'admin.supportAccess.request': 'organizationId',
   'admin.supportAccess.emergencyIssue': 'organizationId',
+  'codingPlans.adminReplaceInventoryCredential': 'inventoryKeyId',
+  'codingPlans.adminReplaceRevocationCredential': 'inventoryKeyId',
   'organizations.reviewAgent.triggerBitbucketCodeReview': 'organizationId',
   'organizations.sso.addSsoDomain': 'organizationId',
   'organizations.sso.createConfig': 'organizationId',
@@ -1512,6 +1569,54 @@ export function targetIdFieldForAdminProcedure(path: string): string | null {
 }
 
 /**
+ * Admin procedures whose operation is named by the scope the input grants, not by one record
+ * id. The binding id renders that scope canonically, so a proof confirmed for one scope never
+ * covers a request for another. A minted read-proxy token is named by its service (`db` when the
+ * input omits it, as the resolver's schema defaults), for R2 by the buckets it may read, and by
+ * its lifetime (7 days when omitted), so a proof for a 1-day token never mints a 30-day one.
+ */
+type DerivedTarget = { kind: PrivilegedTargetKind; id: (input: unknown) => string | null };
+
+const DERIVED_TARGET_BY_ADMIN_PROCEDURE: Record<string, DerivedTarget> = {
+  'admin.readProxy.mintToken': { kind: 'service', id: readProxyMintScope },
+};
+
+/**
+ * `db;ttl=<days>d`, or `r2:<sorted distinct buckets>;ttl=<days>d`; null when the input names no
+ * valid scope.
+ */
+function readProxyMintScope(input: unknown): string | null {
+  if (typeof input !== 'object' || input === null || Array.isArray(input)) return null;
+  const service = 'service' in input && input.service !== undefined ? input.service : 'db';
+  const buckets = 'allowedBuckets' in input ? input.allowedBuckets : undefined;
+  const ttlDays =
+    'ttlDays' in input && input.ttlDays !== undefined
+      ? input.ttlDays
+      : INTERNAL_READ_PROXY_DEFAULT_TTL_DAYS;
+  if (typeof service !== 'string' || service.length === 0) return null;
+  if (typeof ttlDays !== 'number' || !Number.isInteger(ttlDays) || ttlDays <= 0) return null;
+  const lifetime = `;ttl=${ttlDays}d`;
+  if (buckets === undefined) return `${service}${lifetime}`;
+  if (!Array.isArray(buckets) || buckets.length === 0) return null;
+  const names: string[] = [];
+  for (const bucket of buckets) {
+    if (typeof bucket !== 'string' || bucket.length === 0) return null;
+    if (!names.includes(bucket)) names.push(bucket);
+  }
+  return `${service}:${names.sort().join(',')}${lifetime}`;
+}
+
+/**
+ * The scope binding of a derived-scope procedure, or null when the procedure binds one input
+ * field instead ({@link targetIdFieldForAdminProcedure}).
+ */
+export function derivedTargetForAdminProcedure(path: string): DerivedTarget | null {
+  return Object.hasOwn(DERIVED_TARGET_BY_ADMIN_PROCEDURE, path)
+    ? (DERIVED_TARGET_BY_ADMIN_PROCEDURE[path] ?? null)
+    : null;
+}
+
+/**
  * The target kind each declared input field names. The binding records the
  * kind of the value it holds, so a field that names an organization is not
  * reported as an account. A note id names a record inside an account, not an
@@ -1519,10 +1624,15 @@ export function targetIdFieldForAdminProcedure(path: string): string | null {
  */
 const TARGET_KIND_BY_INPUT_FIELD: Record<string, PrivilegedTargetKind> = {
   userId: 'user',
+  targetUserId: 'user',
   kilo_user_id: 'user',
   organizationId: 'organization',
   note_id: 'none',
+  inventoryKeyId: 'none',
+  requestId: 'none',
+  tokenId: 'none',
   bot: 'none',
+  kid: 'none',
 };
 
 /**

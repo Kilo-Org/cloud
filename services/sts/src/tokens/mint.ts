@@ -13,6 +13,7 @@ import {
   MIN_TOKEN_LIFETIME_SECONDS,
   TOKEN_SIGNER_DEADLINE_MS,
   TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+  TOKEN_SIGNER_SLOW_MS,
 } from '../constants';
 import { getTokenSignerStub, pickTokenSignerShard } from '../dos/stubs';
 import type { Env, StsConfig } from '../env';
@@ -21,13 +22,48 @@ import type { PolicyIndex } from '../policy/load';
 import type { Policy } from '../policy/schema';
 import { callWithDeadline } from '../rpc';
 
-/** What a mint is checked against: the policy files and the scope registry. */
-export type MintAuthority = { policies: PolicyIndex; scopes: StsScopeRegistry };
+/** What a mint is checked against: the policy files, scope registry, and optional rate limit. */
+export type MintAuthority = {
+  policies: PolicyIndex;
+  scopes: StsScopeRegistry;
+  mintRateLimit?: { limit: number; windowMs?: number };
+};
 
 export const defaultMintAuthority: MintAuthority = {
   policies: policyIndex,
   scopes: STS_SCOPE_REGISTRY,
 };
+
+/**
+ * A best-effort, per-isolate circuit breaker on one workload's mints, not a fleet-wide limit:
+ * each isolate counts only the calls it serves. 30,000 a minute (500/s) sits above the documented
+ * bursts of the largest single workload (about 211 calls/s per signer shard), so it trips only on
+ * a runaway caller.
+ */
+const DEFAULT_MINT_RATE_LIMIT = 30_000;
+const DEFAULT_MINT_RATE_WINDOW_MS = 60_000;
+const workloadMintBuckets = new Map<string, { windowStart: number; count: number }>();
+
+export function resetMintRateBuckets(): void {
+  workloadMintBuckets.clear();
+}
+
+function consumeWorkloadMintBudget(
+  key: string,
+  limit: number,
+  windowMs: number,
+  nowMs = Date.now()
+): boolean {
+  const entry = workloadMintBuckets.get(key);
+  if (entry === undefined || nowMs - entry.windowStart >= windowMs) {
+    if (workloadMintBuckets.size >= 512) workloadMintBuckets.clear();
+    workloadMintBuckets.set(key, { windowStart: nowMs, count: 1 });
+    return true;
+  }
+  if (entry.count >= limit) return false;
+  entry.count += 1;
+  return true;
+}
 
 /** An identified caller: a Worker binding's props, or a provider token that verified. */
 export type MintCaller = {
@@ -36,7 +72,6 @@ export type MintCaller = {
   workload: string;
   /** `worker-binding`, or the provider the token came from. */
   identity: string;
-  vercelTarget?: string;
   /** The attestation's `exp` in seconds; null for a worker binding, which has none. */
   attestationExp: number | null;
   /** Stable claims for a denial row (the provider, never the token). */
@@ -91,7 +126,7 @@ export async function serveMint(
   );
   if (oversized) return { status: 'invalid_request' };
 
-  const policy = authority.policies.get(config.environment, caller.workload, caller.vercelTarget);
+  const policy = authority.policies.get(config.environment, caller.workload);
   const expiring =
     caller.attestationExp !== null &&
     caller.attestationExp - Math.floor(Date.now() / 1000) < MIN_TOKEN_LIFETIME_SECONDS;
@@ -104,10 +139,24 @@ export async function serveMint(
   let signed = new Map<string, IssuedToken>();
   let signerElapsedMs = 0;
   if (allowed.length > 0) {
+    const rateLimit = authority.mintRateLimit?.limit ?? DEFAULT_MINT_RATE_LIMIT;
+    const rateWindowMs = authority.mintRateLimit?.windowMs ?? DEFAULT_MINT_RATE_WINDOW_MS;
+    if (
+      !consumeWorkloadMintBudget(
+        `${config.environment}:${caller.workload}`,
+        rateLimit,
+        rateWindowMs
+      )
+    ) {
+      // The policy refusals of this call are still audited, as on a failed signer hop.
+      recordRefusals(env, config, caller, decisions, waitUntil);
+      return { status: 'unavailable', retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS };
+    }
+    const shard = pickTokenSignerShard();
     const started = performance.now();
     const outcome = await callWithDeadline(
       async () =>
-        await getTokenSignerStub(env, config, pickTokenSignerShard()).mint({
+        await getTokenSignerStub(env, config, shard).mint({
           environment: config.environment,
           workload: caller.workload,
           identity: caller.identity,
@@ -117,11 +166,24 @@ export async function serveMint(
       TOKEN_SIGNER_DEADLINE_MS
     );
     signerElapsedMs = Math.round(performance.now() - started);
-    if (outcome.status !== 'answered' || outcome.value.status === 'unavailable') {
-      console.error('sts: token signer call failed; no token is returned', {
+    const signerOutcome = outcome.status === 'answered' ? outcome.value.status : outcome.status;
+    if (signerElapsedMs >= TOKEN_SIGNER_SLOW_MS) {
+      console.warn('sts: token signer call was slow', {
+        event: 'sts.token_signer.call_slow',
         stage: 'signer',
         workload: caller.workload,
-        outcome: outcome.status === 'answered' ? 'unavailable' : outcome.status,
+        shard,
+        elapsedMs: signerElapsedMs,
+        outcome: signerOutcome,
+      });
+    }
+    if (outcome.status !== 'answered' || outcome.value.status === 'unavailable') {
+      console.error('sts: token signer call failed; no token is returned', {
+        event: 'sts.token_signer.call_failed',
+        stage: 'signer',
+        workload: caller.workload,
+        shard,
+        outcome: signerOutcome,
         elapsedMs: signerElapsedMs,
         retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
       });
@@ -182,7 +244,5 @@ function recordRefusals(
           },
         ]
   );
-  if (denials.length === 0) return;
-  const hop = recordDenial(env, config, ...denials);
-  if (hop !== null) waitUntil(hop);
+  recordDenial(env, config, waitUntil, ...denials);
 }

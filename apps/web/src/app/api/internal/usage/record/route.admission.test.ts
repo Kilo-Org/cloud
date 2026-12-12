@@ -39,7 +39,6 @@ const payload = UsageRecordRequestSchema.parse({
       Object.keys(UsageRecordRequestSchema.shape.metadata.shape).map(key => [key, null])
     ),
     id,
-    message_id: 'synthetic-message',
     created_at: createdAt,
     is_user_byok: false,
     http_x_forwarded_for: 'sensitive-address',
@@ -56,6 +55,7 @@ const recorded = {
   createdAt: '2026-08-05 10:11:12.945+00',
   newMicrodollarsUsed: 1334,
   wasRedelivery: false,
+  isFirstUsage: false,
 };
 const persist = jest.mocked(saveUsageRelatedDataLocally);
 

@@ -45,6 +45,10 @@ export const partnerUpstreamErrorRedisKey = (digest: string) =>
 export const enkryptCallsMinuteRedisKey = (minute: number) =>
   redisKey(`enkrypt:calls:v1:${minute}`);
 
+/** `digest` is a hex SHA-256 over the caller and session; see `auto-free-stickiness.ts`. */
+export const autoFreeStickyModelRedisKey = (digest: string) =>
+  redisKey(`auto-free:sticky-model:v1:${digest}`);
+
 export const autoRoutingPreviewRedisKey = (userId: string, minute: number) =>
   redisKey(`auto-routing:preview:v1:${userId}:${minute}`);
 
@@ -60,10 +64,6 @@ export const organizationAIAdoptionRedisKey = (input: {
   redisKey(
     `organization:ai-adoption:v2:${input.organizationId}:${input.startDate}:${input.endDate}`
   );
-
-/** Whether a user made a successful autocomplete request in November 2026; see `notifications.ts`. */
-export const autocompleteUsedNovember2026RedisKey = (userId: string) =>
-  redisKey(`notification:autocomplete-used-nov-2026:v1:${userId}`);
 
 export const botIdentityRedisKey = (platform: string, teamId: string, userId: string) =>
   redisKey(`identity:${platform}:${teamId}:${userId}`);

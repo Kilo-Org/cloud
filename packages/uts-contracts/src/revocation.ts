@@ -1,5 +1,7 @@
 import { z } from 'zod';
-import type { UtsEnvironment } from './environment';
+import { UTS_JWKS_INCOMPLETE_SIGNERS_HEADER, type UtsEnvironment } from './environment';
+import { UtsSignerIndexSchema } from './jwks';
+import { readCapped } from './read-capped';
 
 /**
  * The UTS revocation feed (design 5.6, 7): a signed head and the list it covers, served by the
@@ -66,7 +68,6 @@ export const UTS_FEED_READ_SCOPE = 'uts-feed:revocation.read';
  */
 export const UTS_FEED_HTTPS_WORKLOADS: Readonly<Record<UtsEnvironment, readonly string[]>> = {
   production: ['web', 'ai-gateway'],
-  staging: ['web', 'ai-gateway'],
   development: ['web', 'ai-gateway'],
 };
 
@@ -92,7 +93,8 @@ export type KeySetAges = z.infer<typeof KeySetAgesSchema>;
  * The HTTPS bootstrap body: the UTS key set as served at `jwks_uri`, its ages, the current head,
  * and the list bytes that head covers as base64url (JSON cannot carry raw bytes, and the hash
  * covers the exact bytes). The response carries the same ages as `Age` and
- * `Kilo-Key-Set-Oldest-Age`.
+ * `Kilo-Key-Set-Oldest-Age`, and the incomplete signers as the `Kilo-Key-Set-Incomplete-Signers`
+ * header alone: the body keeps exactly the shape every reader release accepts.
  */
 export const UtsBootstrapWireSchema = z.strictObject({
   jwks: z.record(z.string(), z.unknown()),
@@ -180,6 +182,8 @@ export const FeedReaderBootstrapSchema = z.discriminatedUnion('status', [
     keyAges: KeySetAgesSchema,
     head: z.string().min(1),
     list: Bytes,
+    /** The signers this set carries no fresh answer for; see `SignerKeysAnswerSchema`. */
+    incompleteSigners: z.array(UtsSignerIndexSchema).optional(),
   }),
   Unavailable,
   Refused,
@@ -190,6 +194,7 @@ export const FeedReaderJwksSchema = z.discriminatedUnion('status', [
     status: z.literal('ok'),
     jwks: z.record(z.string(), z.unknown()),
     keyAges: KeySetAgesSchema,
+    incompleteSigners: z.array(UtsSignerIndexSchema).optional(),
   }),
   Unavailable,
   Refused,
@@ -199,30 +204,54 @@ export type FeedReaderList = z.infer<typeof FeedReaderListSchema>;
 export type FeedReaderBootstrap = z.infer<typeof FeedReaderBootstrapSchema>;
 export type FeedReaderJwks = z.infer<typeof FeedReaderJwksSchema>;
 
-/** The widget-grant revocation answer from the UTS identity store, never the shared feed. */
+/**
+ * The widget-grant revocation answer from the UTS identity store, never the shared feed.
+ * `held` names the grants that are otherwise live but whose account a prepared authority hold
+ * masks: a caller suppresses their delivery without retiring the row, so delivery resumes when
+ * the hold clears. A caller asks for it (`options.held`) so a feed Worker of an earlier release,
+ * which parses the answer strictly, keeps accepting one that omits it.
+ */
 export const WidgetGrantRevocationsSchema = z.discriminatedUnion('status', [
-  z.strictObject({ status: z.literal('ok'), revoked: z.array(z.uuid()).max(200) }),
+  z.strictObject({
+    status: z.literal('ok'),
+    revoked: z.array(z.uuid()).max(200),
+    held: z.array(z.uuid()).max(200).optional(),
+  }),
   Unavailable,
   Refused,
 ]);
 export type WidgetGrantRevocations = z.infer<typeof WidgetGrantRevocationsSchema>;
 
+/** The sids one widget-grant status read accepts: 1 to 200 grant ids. */
+export const WidgetGrantStatusSidsSchema = z.array(z.uuid()).min(1).max(200);
+
+/** The options of one widget-grant status read: `held` only when the caller asks for held grants. */
+export const WidgetGrantStatusOptionsSchema = z.object({ held: z.boolean().optional() });
+
 /** The `WidgetGrantReads` entrypoint as the feed Worker's binding exposes it. */
 export type WidgetGrantReadsBinding = {
-  status(sids: readonly string[]): Promise<unknown>;
+  status(sids: readonly string[], options?: { held?: boolean }): Promise<unknown>;
 };
 
 /** The `FeedReader` entrypoint as a verifier's binding exposes it; results are validated. */
 export type FeedReaderBinding = {
   head(): Promise<unknown>;
   list(listHash: string): Promise<unknown>;
-  bootstrap(): Promise<unknown>;
-  jwks(): Promise<unknown>;
+  /**
+   * `options.incompleteSigners` also names the signers whose keys the set carries no fresh
+   * answer for. A reader asks for it only when it treats such a key as unavailable (503): a feed
+   * Worker of an earlier release parses the answer strictly and would refuse a field it does not
+   * know, so the default answer never carries it.
+   */
+  bootstrap(options?: { incompleteSigners?: boolean }): Promise<unknown>;
+  /** `options.incompleteSigners` as for `bootstrap`. */
+  jwks(options?: { incompleteSigners?: boolean }): Promise<unknown>;
   /**
    * Which of these widget grants the identity store no longer holds as active. It reads the
    * grant rows, not the shared revocation feed, so a long-lived widget needs no feed entry.
+   * `options.held` also names the live grants a prepared authority hold masks.
    */
-  widgetRevocations?(sids: readonly string[]): Promise<unknown>;
+  widgetRevocations?(sids: readonly string[], options?: { held?: boolean }): Promise<unknown>;
 };
 
 /**
@@ -231,9 +260,13 @@ export type FeedReaderBinding = {
  * `keyAges.oldest`), whole seconds. The library allows null ages only for an STS set; this source
  * never answers them. Any rejection is a failed fetch.
  */
-export type JwksSourcePort = (
-  signal: AbortSignal
-) => Promise<{ body: unknown; age: number; oldestAge: number }>;
+export type JwksSourcePort = (signal: AbortSignal) => Promise<{
+  body: unknown;
+  age: number;
+  oldestAge: number;
+  /** The signers this set carries no fresh answer for, per the response header. */
+  incompleteSigners?: readonly number[] | null;
+}>;
 
 /**
  * `@kilocode/verify`'s `RevocationFeedSource`, declared here with the same shape so UTS can
@@ -253,6 +286,8 @@ export type UtsBootstrapAnswerPort = {
   keyAges: KeySetAges;
   head: string;
   list: Uint8Array<ArrayBuffer>;
+  /** The signers this set carries no fresh answer for; absent when every signer answered. */
+  incompleteSigners?: readonly number[] | null;
 };
 export type UtsBootstrapSourcePort = (signal: AbortSignal) => Promise<UtsBootstrapAnswerPort>;
 
@@ -273,39 +308,139 @@ const DISPOSE = typeof runtimeDispose === 'symbol' ? runtimeDispose : undefined;
  * result that is not an object carries none, nor does any result where the runtime has no
  * `Symbol.dispose`.
  */
-function disposeResult(result: unknown): void {
+export function disposeRpcResult(result: unknown): void {
   if (DISPOSE === undefined || typeof result !== 'object' || result === null) return;
-  const dispose: unknown = Reflect.get(result, DISPOSE);
-  if (typeof dispose === 'function') dispose.call(result);
+  try {
+    const dispose: unknown = Reflect.get(result, DISPOSE);
+    if (typeof dispose !== 'function') return;
+    dispose.call(result);
+  } catch {
+    // Never mask a callback outcome or turn a late-result disposal into an unhandled rejection.
+  }
 }
 
 /**
- * The validated result of one RPC call, or a rejection when `signal` aborts first. The result is
- * copied by the parse and then disposed; one that lands after the abort is only disposed.
+ * Runs a synchronous `use(result)` and disposes `result` in a `finally` block, whether `use`
+ * returns or throws. `use` must copy or parse plain data synchronously; disposal runs as soon as
+ * `use` returns, so never pass an async callback.
  */
-async function rpcCall<Schema extends z.ZodType>(
+export function withRpcResult<T>(result: unknown, use: (raw: unknown) => T): T {
+  try {
+    return use(result);
+  } finally {
+    disposeRpcResult(result);
+  }
+}
+
+/** Shallow-copies and disposes an RPC object result. No-value methods return `void`. */
+export function plainRpcCopy<T extends object | null | void>(result: T): T {
+  return result === null || result === undefined
+    ? result
+    : withRpcResult(result, () => ({ ...result }));
+}
+
+export async function plainRpcResult<P extends PromiseLike<object | null | void>>(
+  pending: P
+): Promise<Awaited<P>> {
+  return plainRpcCopy(await pending);
+}
+
+/**
+ * The structural shape of a schema `rpcCall` can validate an RPC answer with: a Zod schema
+ * satisfies it, and so does any hand-written `safeParse`, which lets a consumer with no `zod`
+ * dependency of its own still race and validate its binding calls through this module.
+ */
+export type SafeParseSchema<T> = {
+  safeParse(input: unknown): { success: true; data: T } | { success: false; error?: unknown };
+};
+
+/**
+ * An RPC answer did not match the schema it was validated against. `cause` is the schema's own
+ * failure (a ZodError for a Zod schema); the answer was still disposed exactly once.
+ */
+export class RpcInvalidAnswerError extends Error {
+  constructor(cause?: unknown) {
+    super(
+      'the RPC answer did not match the expected schema',
+      cause === undefined ? undefined : { cause }
+    );
+    this.name = 'RpcInvalidAnswerError';
+  }
+}
+
+/**
+ * The validated result of one RPC call, or a rejection when `signal` aborts first. The parse
+ * copies the result, which is then disposed exactly once: an arrived result in the `finally`
+ * below, a result the abort left behind when it lands. Only the abort outcome attaches that late
+ * disposer, so a result the schema refuses is never disposed twice. An answer the schema refuses
+ * rejects with `RpcInvalidAnswerError` (its `cause` is the schema's failure), never a raw parse
+ * error, so a caller can tell a contract breach from a failed call by class alone.
+ */
+async function rpcCallWithSchema<T>(
   call: () => Promise<unknown>,
-  schema: Schema,
+  schema: SafeParseSchema<T>,
   signal: AbortSignal
-): Promise<z.output<Schema>> {
+): Promise<T> {
   signal.throwIfAborted();
   // A call that throws synchronously rejects like one whose promise rejects.
   const pending = new Promise<unknown>(resolve => resolve(call()));
   const aborted = Promise.withResolvers<never>();
   const onAbort = () => aborted.reject(signal.reason);
   signal.addEventListener('abort', onAbort, { once: true });
+  let held = false;
   try {
     const result = await Promise.race([pending, aborted.promise]);
-    try {
-      return schema.parse(result);
-    } finally {
-      disposeResult(result);
-    }
+    held = true;
+    return withRpcResult(result, raw => {
+      const parsed = schema.safeParse(raw);
+      if (!parsed.success) throw new RpcInvalidAnswerError(parsed.error);
+      return parsed.data;
+    });
   } catch (error) {
-    void pending.then(disposeResult, () => undefined);
+    if (!held) void pending.then(disposeRpcResult, () => undefined);
     throw error;
   } finally {
     signal.removeEventListener('abort', onAbort);
+  }
+}
+
+export async function rpcCall<Schema extends z.ZodType>(
+  call: () => Promise<unknown>,
+  schema: Schema,
+  signal: AbortSignal
+): Promise<z.output<Schema>> {
+  return rpcCallWithSchema<z.output<Schema>>(call, schema, signal);
+}
+
+/** The outcome of `raceRpcCall`: the validated answer, or why none arrived in time. */
+export type RaceRpcResult<T> =
+  | { status: 'ok'; data: T }
+  | { status: 'failed'; error: unknown }
+  | { status: 'timed_out' }
+  | { status: 'invalid'; error: unknown };
+
+/**
+ * One RPC call raced against `timeoutMs` on an `AbortController` the caller cannot touch, so a
+ * fake-timer test drives it with `setTimeout` alone. The answer is validated and disposed exactly
+ * once on every outcome; a result that lands after the timeout is only disposed. A schema refusal
+ * answers `invalid` (with the schema's failure beside it), a rejection answers `failed`, and the
+ * timer answering first answers `timed_out`.
+ */
+export async function raceRpcCall<T>(
+  call: () => Promise<unknown>,
+  schema: SafeParseSchema<T>,
+  timeoutMs: number
+): Promise<RaceRpcResult<T>> {
+  const controller = new AbortController();
+  const handle = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return { status: 'ok', data: await rpcCallWithSchema(call, schema, controller.signal) };
+  } catch (error) {
+    if (controller.signal.aborted) return { status: 'timed_out' };
+    if (error instanceof RpcInvalidAnswerError) return { status: 'invalid', error: error.cause };
+    return { status: 'failed', error };
+  } finally {
+    clearTimeout(handle);
   }
 }
 
@@ -314,13 +449,23 @@ function copyBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
 }
 
 /**
+ * One port set per binding object in this isolate. Every verifier and gate a Worker builds from
+ * the same `env.UTS_FEED` then receives the same `{ jwks, feed, bootstrap }` objects, so
+ * `createVerifier` shares one UTS trust cache instead of one per call site. A binding is a
+ * Worker's own service binding, stable for the isolate's lifetime.
+ */
+const readerSources = new WeakMap<FeedReaderBinding, UtsFeedSources & { jwks: JwksSourcePort }>();
+
+/**
  * The feed, bootstrap and key-set ports over a `FeedReader` service binding, for Worker
  * verifiers.
  */
 export function feedReaderSources(
   binding: FeedReaderBinding
 ): UtsFeedSources & { jwks: JwksSourcePort } {
-  return {
+  const cached = readerSources.get(binding);
+  if (cached !== undefined) return cached;
+  const sources: UtsFeedSources & { jwks: JwksSourcePort } = {
     feed: {
       async head(signal) {
         const read = await rpcCall(() => binding.head(), FeedReaderHeadSchema, signal);
@@ -334,21 +479,41 @@ export function feedReaderSources(
       },
     },
     async bootstrap(signal) {
-      const read = await rpcCall(() => binding.bootstrap(), FeedReaderBootstrapSchema, signal);
+      const read = await rpcCall(
+        () => binding.bootstrap({ incompleteSigners: true }),
+        FeedReaderBootstrapSchema,
+        signal
+      );
       if (read.status !== 'ok') throw new Error(`bootstrap ${read.status}`);
       return {
         jwks: read.jwks,
         keyAges: read.keyAges,
         head: read.head,
         list: copyBytes(read.list),
+        ...(read.incompleteSigners === undefined
+          ? {}
+          : { incompleteSigners: read.incompleteSigners }),
       };
     },
     async jwks(signal) {
-      const read = await rpcCall(() => binding.jwks(), FeedReaderJwksSchema, signal);
+      const read = await rpcCall(
+        () => binding.jwks({ incompleteSigners: true }),
+        FeedReaderJwksSchema,
+        signal
+      );
       if (read.status !== 'ok') throw new Error(`key set ${read.status}`);
-      return { body: read.jwks, age: read.keyAges.newest, oldestAge: read.keyAges.oldest };
+      return {
+        body: read.jwks,
+        age: read.keyAges.newest,
+        oldestAge: read.keyAges.oldest,
+        ...(read.incompleteSigners === undefined
+          ? {}
+          : { incompleteSigners: read.incompleteSigners }),
+      };
     },
   };
+  readerSources.set(binding, sources);
+  return sources;
 }
 
 /**
@@ -372,6 +537,22 @@ async function rejectNonOk(response: Response): Promise<never> {
   throw error;
 }
 
+/**
+ * The signer indices a `Kilo-Key-Set-Incomplete-Signers` header names: sorted and unique, `null`
+ * when the header is absent. A value that is not comma-separated signer indices fails the fetch,
+ * as a malformed `Age` does, so a bad answer never replaces a good held set.
+ */
+export function incompleteSignersHeader(headers: Headers): number[] | null {
+  const value = headers.get(UTS_JWKS_INCOMPLETE_SIGNERS_HEADER);
+  if (value === null) return null;
+  const parts = value.split(',').map(part => part.trim());
+  const parsed = UtsSignerIndexSchema.array().min(1).safeParse(parts.map(Number));
+  if (!parsed.success || parts.some(part => !/^[0-9]{1,2}$/.test(part))) {
+    throw new Error('key set answered a malformed incomplete-signers header');
+  }
+  return [...new Set(parsed.data)].sort((a, b) => a - b);
+}
+
 async function okResponse(
   fetcher: FeedFetch,
   url: string,
@@ -382,6 +563,14 @@ async function okResponse(
   if (response.status !== 200) return await rejectNonOk(response);
   return response;
 }
+
+/**
+ * Byte bounds of the HTTPS feed bodies, checked while they stream in: a signed head is a short
+ * JWS, and a list at the 50,000-entry feed cap is a few megabytes (a bootstrap carries it as
+ * base64url beside the key set), so these leave headroom and still bound an isolate's memory.
+ */
+const HEAD_BODY_LIMIT = 16 * 1024;
+const LIST_BODY_LIMIT = 16 * 1024 * 1024;
 
 /**
  * The feed and bootstrap ports over HTTPS on the feed Worker's origin, for Vercel and Fly
@@ -415,7 +604,7 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
         const head = z
           .string()
           .min(1)
-          .parse(await response.text());
+          .parse(new TextDecoder().decode(await readCapped(response, HEAD_BODY_LIMIT)));
         const etag = response.headers.get('etag');
         if (etag !== null && (held === null || held.request < request)) {
           held = { etag, head, request };
@@ -430,7 +619,7 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
           'application/json',
           signal
         );
-        return new Uint8Array(await response.arrayBuffer());
+        return await readCapped(response, LIST_BODY_LIMIT);
       },
     },
     async bootstrap(signal) {
@@ -440,12 +629,18 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
         'application/json',
         signal
       );
-      const body = UtsBootstrapWireSchema.parse(await response.json());
+      const body = UtsBootstrapWireSchema.parse(
+        JSON.parse(new TextDecoder().decode(await readCapped(response, LIST_BODY_LIMIT)))
+      );
+      // The body keeps the shape every reader release accepts; only the header names the
+      // signers this set carries no fresh answer for.
+      const incompleteSigners = incompleteSignersHeader(response.headers);
       return {
         jwks: body.jwks,
         keyAges: body.key_ages,
         head: body.head,
         list: decodeBase64Url(body.list),
+        ...(incompleteSigners === null ? {} : { incompleteSigners }),
       };
     },
   };

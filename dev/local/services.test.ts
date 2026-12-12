@@ -214,7 +214,6 @@ test('runs the AI gateway app with the core services', () => {
     `STS_URL=${stsOrigin}`,
     `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'ai-gateway.identity')}`,
     `O11Y_SERVICE_URL=http://localhost:${getService('cloudflare-o11y').port}`,
-    'O11Y_API_METRICS_SENDER_AUTH=sts',
     'STS_LOCAL_WORKLOAD=ai-gateway',
     'BENCHMARK_CATALOG_BEARER_ACCEPT=legacy-and-uts',
     'pnpm',
@@ -300,8 +299,8 @@ test('starts the BYOK KMS service on its own port before the web app', () => {
     'env',
     `BYOK_KMS_SERVICE_PORT=${8901 + portOffset}`,
     `BYOK_KMS_ENDPOINT=http://127.0.0.1:${8900 + portOffset}`,
-    'pnpm',
-    'exec',
+    'node',
+    '--import',
     'tsx',
     'dev/byok-kms/server.ts',
   ]);
@@ -319,18 +318,10 @@ test('starts the AI gateway app before the web app that rewrites to it', () => {
     `STS_URL=${stsOrigin}`,
     `STS_LOCAL_IDENTITY_FILE=${path.join(authDir, 'web.identity')}`,
     `O11Y_SERVICE_URL=http://localhost:${getService('cloudflare-o11y').port}`,
-    'O11Y_ALERTING_SENDER_AUTH=sts',
-    'O11Y_API_METRICS_SENDER_AUTH=sts',
     'GIT_TOKEN_SERVICE_SENDER_AUTH=sts',
-    'USER_DATA_EXPORT_SENDER_AUTH=sts',
-    'USER_DATA_EXPORT_READY_RECEIVER_AUTH=sts',
     'SECURITY_NOTIFICATIONS_RECEIVER_AUTH=sts',
-    'AUTO_ROUTING_POOL_PINS_RECEIVER_AUTH=sts',
-    'AUTO_ROUTING_PRODUCTION_PROFILE_RECEIVER_AUTH=sts',
-    'USAGE_RECEIPTS_RECEIVER_AUTH=sts',
     'NOTIFICATIONS_SENDER_AUTH=sts',
     'GLANCEABLE_SNAPSHOT_RECEIVER_AUTH=sts',
-    'COMPUTE_BALANCE_ALERT_RECEIVER_AUTH=sts',
     'STS_LOCAL_WORKLOAD=web',
     'pnpm',
     'run',
@@ -375,10 +366,8 @@ test('registers user data export with worktree-aware ports and dependencies', ()
   assert.equal(service.dir, 'services/user-data-export');
   assert.equal(service.port, 8818 + portOffset);
   assert.deepEqual(service.dependsOn, ['postgres', 'nextjs']);
-  // `cloudflare-scim-sync` now resolves after `nextjs` rather than before the
-  // core workers: it applies directory events by calling the app's internal
-  // SCIM endpoints, so it declares `postgres` and `nextjs` and the topological
-  // order places it accordingly.
+  // `cloudflare-scim-sync` is opt-in (`cloud-agent-extras`), so a data-export
+  // start resolves the core graph only.
   assert.deepEqual(resolveTargets(['data-export']), [
     'local-secret-manager',
     'local-kms',
@@ -395,7 +384,6 @@ test('registers user data export with worktree-aware ports and dependencies', ()
     'cloudflare-session-ingest',
     'nextjs',
     'user-data-export',
-    'cloudflare-scim-sync',
   ]);
 });
 
@@ -472,14 +460,15 @@ test('starts the git-token worker whenever the web app starts', () => {
   assert.equal(worker.port, 8802 + portOffset);
 });
 
-test('runs kilo-mcp with the cloud-agent group on its wrangler port', () => {
-  const targets = resolveTargets(['cloud-agent']);
-  assert.ok(
-    targets.includes('kilo-mcp'),
-    `expected kilo-mcp in cloud-agent start targets, got: ${targets.join(', ')}`
-  );
+test('starts kilo-mcp with the default cloud-agent start', () => {
+  // A subagent-enabled session calls the MCP server through
+  // CLOUD_AGENT_MCP_URL_OVERRIDE, which the dev-vars example and the
+  // public-tunnels profile point at the local kilo-mcp.
+  assert.ok(resolveTargets(['cloud-agent']).includes('kilo-mcp'));
+  assert.ok(resolveTargets(['kilo-mcp']).includes('kilo-mcp'));
 
   const worker = getService('kilo-mcp');
+  assert.equal(worker.group, 'cloud-agent');
   assert.equal(worker.type, 'worker');
   assert.equal(worker.dir, 'services/kilo-mcp');
   assert.equal(worker.port, 8815 + portOffset);
@@ -515,6 +504,49 @@ test('keeps auto routing package dev script compatible with local launcher flags
   assert.equal(scriptFlags.filter(part => part === '--env').length, 0);
   assert.equal(scriptFlags.filter(part => part === '-e').length, 0);
   assert.equal(launcherFlags.filter(part => part === '--ip').length, 1);
+});
+
+test('starts event-service with the default cloud-agent start', () => {
+  // The app layout opens its Event Service connection on mount for presence
+  // subscriptions, and notifications binds the Worker to suppress pushes while
+  // the user views a session.
+  assert.ok(resolveTargets(['cloud-agent']).includes('event-service'));
+  assert.ok(resolveTargets(['event-service']).includes('event-service'));
+
+  const worker = getService('event-service');
+  assert.equal(worker.group, 'cloud-agent');
+  assert.equal(worker.type, 'worker');
+  assert.equal(worker.dir, 'services/event-service');
+});
+
+test('keeps optional cloud-agent companions out of the default start', () => {
+  // A Cloud Agent turn reads none of these. They used to start with the
+  // cloud-agent group (or, for SCIM sync, with every core start), which made
+  // a local QA session pay for two Workers it never called.
+  const targets = resolveTargets(['cloud-agent']);
+  const optional = ['cloudflare-scim-sync', 'cloudflare-webhook-agent-ingest'];
+  for (const name of optional) {
+    assert.ok(
+      !targets.includes(name),
+      `expected ${name} to stay opt-in, got: ${targets.join(', ')}`
+    );
+  }
+  assert.ok(!resolveGroups(getAlwaysOnGroupIds()).includes('cloudflare-scim-sync'));
+
+  // Each one stays reachable by name, and the extras group starts them together.
+  const extras = resolveTargets(['cloud-agent-extras']);
+  for (const name of ['cloudflare-scim-sync', 'cloudflare-webhook-agent-ingest']) {
+    assert.equal(getService(name).group, 'cloud-agent-extras');
+    assert.ok(resolveTargets([name]).includes(name));
+    assert.ok(extras.includes(name));
+  }
+  assert.ok(
+    resolveTargets(['cloud-agent', 'cloudflare-webhook-agent-ingest']).includes(
+      'cloudflare-webhook-agent-ingest'
+    )
+  );
+  // notifications stays: session-ingest and cloud-agent-next bind it.
+  assert.ok(targets.includes('notifications'));
 });
 
 test('starts the container usage meter whenever the cloud-agent group starts', () => {
@@ -583,8 +615,8 @@ test('registers deletion-mock as an opt-in loopback process', () => {
   assert.deepEqual(service.command, [
     'env',
     `PORT=${service.port}`,
-    'pnpm',
-    'exec',
+    'node',
+    '--import',
     'tsx',
     'deletion-provider-mock.ts',
   ]);
@@ -663,8 +695,8 @@ test('starts the fake LLM Worker from its strict local profile', () => {
   const service = getService('fake-llm-worker');
   const workerPort = resolveFakeLlmWorkerPort();
   assert.deepEqual(service.command, [
-    'pnpm',
-    'exec',
+    'node',
+    '--import',
     'tsx',
     '../../dev/local/auth/worker.ts',
     '--fake-llm',
@@ -735,14 +767,14 @@ test('a tunnels restart keeps the live selection and reloads the HTTP worker', (
 });
 
 test('excludes unwanted services and reports dependents that lose them', () => {
-  const selection = resolveTargets(['agents', 'fake-llm']);
-  const exclusion = excludeServices(selection, ['notifications', 'event-service']);
+  const selection = resolveTargets(['agents', 'fake-llm', 'cloud-agent-extras']);
+  const exclusion = excludeServices(selection, ['cloudflare-session-sync', 'event-service']);
 
-  assert.ok(!exclusion.serviceNames.includes('notifications'));
+  assert.ok(!exclusion.serviceNames.includes('cloudflare-session-sync'));
   assert.ok(!exclusion.serviceNames.includes('event-service'));
   assert.ok(exclusion.serviceNames.includes('cloud-agent-next'));
-  assert.deepEqual(exclusion.skipped.toSorted(), ['event-service', 'notifications']);
-  assert.deepEqual(exclusion.dependents.get('cloud-agent-next'), ['notifications']);
+  assert.deepEqual(exclusion.skipped.toSorted(), ['cloudflare-session-sync', 'event-service']);
+  assert.deepEqual(exclusion.dependents.get('cloud-agent-next'), ['cloudflare-session-sync']);
 });
 
 test('ignores excluded services that are not selected', () => {

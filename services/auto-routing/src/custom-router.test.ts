@@ -23,6 +23,7 @@ import type * as WorkerUtilsModule from '@kilocode/worker-utils';
 import type * as AccountAccessModule from '@kilocode/worker-utils/account-access';
 import type { OrganizationMemberBalanceRow } from '@kilocode/worker-utils/account-access';
 import type * as OrganizationMembershipModule from '@kilocode/worker-utils/organization-membership';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type { UsageRecordRequest } from '@kilocode/usage-contracts';
 import {
   BUNDLE_REVALIDATE_AFTER_SECONDS,
@@ -57,8 +58,10 @@ import { STS_ENV, stsBearer, stsJwks } from './test-support/sts-request-auth';
 const findCustomRouter = vi.hoisted(() => vi.fn());
 const findServingCustomRouter = vi.hoisted(() => vi.fn());
 const findCustomRouterById = vi.hoisted(() => vi.fn());
+const findConfiguredUnavailableModelIds = vi.hoisted(() => vi.fn());
 const classifyNormalizedInput = vi.hoisted(() => vi.fn());
 const findEffectiveOrganizationMemberRole = vi.hoisted(() => vi.fn());
+const admitsInteractiveOrganizationCredential = vi.hoisted(() => vi.fn());
 const findOrganizationMemberBalanceRow = vi.hoisted(() => vi.fn());
 const capabilityRows = vi.hoisted(
   () =>
@@ -83,6 +86,7 @@ vi.mock('./custom-router-store', async importOriginal => ({
   findCustomRouter,
   findServingCustomRouter,
   findCustomRouterById,
+  findConfiguredUnavailableModelIds,
 }));
 
 vi.mock('./model-classifier', async importOriginal => ({
@@ -110,6 +114,11 @@ vi.mock('@kilocode/worker-utils/account-access', async importOriginal => ({
 vi.mock('@kilocode/worker-utils/organization-membership', async importOriginal => ({
   ...(await importOriginal<typeof OrganizationMembershipModule>()),
   findEffectiveOrganizationMemberRole,
+}));
+
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential,
 }));
 
 vi.mock('@kilocode/worker-utils', async importOriginal => {
@@ -403,8 +412,11 @@ function memberBalanceRow(overrides: Partial<OrganizationMemberBalanceRow> = {})
     created_at: '2026-01-01T00:00:00.000Z',
     payerRootOrganizationId: 'org-1',
     payerRootCreatedAt: '2026-01-01T00:00:00.000Z',
+    payerRootFreeTrialEndAt: null,
+    payerRootSsoDomain: null,
     payerMicrodollarsUsed: 0,
     payerTotalMicrodollarsAcquired: 10_000_000,
+    payerTrustedOrganization: false,
     ...overrides,
   } satisfies OrganizationMemberBalanceRow;
 }
@@ -522,7 +534,9 @@ beforeEach(() => {
     return router ? { router, aliasTargets: new Map([[ALIAS, NEW_TARGET]]) } : null;
   });
   findCustomRouterById.mockReset().mockResolvedValue(customRouter());
+  findConfiguredUnavailableModelIds.mockReset().mockResolvedValue([]);
   findEffectiveOrganizationMemberRole.mockReset().mockResolvedValue('member');
+  admitsInteractiveOrganizationCredential.mockReset().mockResolvedValue(true);
   findOrganizationMemberBalanceRow.mockReset().mockResolvedValue(memberBalanceRow());
   classifyNormalizedInput.mockReset().mockResolvedValue({
     cost: 0.000002,
@@ -757,6 +771,32 @@ describe('public custom router decide', () => {
       subtaskType: null,
       tableVersion: 'custom-table-1',
     });
+  });
+
+  it('filters configured unavailable models from personal CLI custom router decisions', async () => {
+    const altModel = 'openai/gpt-5-mini';
+    capabilityRows.set(altModel, {
+      inputModalities: new Set(['text']),
+      contextLength: 128_000,
+      isActive: true,
+    });
+    findCustomRouter.mockResolvedValue(
+      customRouter({
+        entries: [sonnet, { kind: 'gateway', model: altModel }],
+      })
+    );
+    customTable = table({
+      [ROUTE]: [
+        { model: SONNET, accuracy: 0.95, avgCostUsd: 0.01, meetsThreshold: true, variant: null },
+        { model: altModel, accuracy: 0.9, avgCostUsd: 0.01, meetsThreshold: true, variant: null },
+      ],
+    });
+    findConfiguredUnavailableModelIds.mockResolvedValue([SONNET]);
+    const { decision } = await decisionOf(
+      await post(CUSTOM_ROUTER_DECIDE_PATH, decideBody({ clientEntries: [] }))
+    );
+    expect(decision.model).toBe(altModel);
+    expect(decision.entry).toEqual({ kind: 'gateway', model: altModel });
   });
 
   it('serves the live alias with the fallback marker when the pinned target retired', async () => {
@@ -2424,6 +2464,109 @@ describe('custom router user bearer acceptance', () => {
     });
     const verified = await verifyAutoDecision(decisionId, DECISION_SECRET, Date.now());
     expect(verified.ok && verified.payload.organizationId).toBe(ORG_ID);
+  });
+
+  it('refuses an interactive organization token the live SSO policy does not admit', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(false);
+    const res = await post(
+      CUSTOM_ROUTER_DECIDE_PATH,
+      decideBody({ model: 'kilo-auto/custom/org/team' }),
+      {
+        authorization: `Bearer ${await utsToken({ org: ORG_ID })}`,
+        'X-KiloCode-OrganizationId': ORG_ID,
+      },
+      utsEnv()
+    );
+    expect(res.status).toBe(403);
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await errorResponse(res)).toEqual({
+      error: { code: 'forbidden', message: 'Access denied' },
+    });
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORG_ID,
+      amr: undefined,
+      tokenOrganizationId: ORG_ID,
+    });
+    expect(findServingCustomRouter).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable 503 when the organization SSO read fails', async () => {
+    admitsInteractiveOrganizationCredential.mockRejectedValue(new Error('policy read failed'));
+    const res = await post(
+      CUSTOM_ROUTER_DECIDE_PATH,
+      decideBody({ model: 'kilo-auto/custom/org/team' }),
+      {
+        authorization: `Bearer ${await utsToken({ org: ORG_ID })}`,
+        'X-KiloCode-OrganizationId': ORG_ID,
+      },
+      utsEnv()
+    );
+    expect(res.status).toBe(503);
+    expect(res.headers.get('retry-after')).toBe('5');
+    expect(res.headers.get('cache-control')).toBe('no-store');
+    expect(await errorResponse(res)).toEqual({
+      error: { code: 'internal_error', message: 'Account checks are temporarily unavailable' },
+    });
+    expect(findServingCustomRouter).not.toHaveBeenCalled();
+  });
+
+  it('admits an interactive organization token that signed in through SSO', async () => {
+    admitsInteractiveOrganizationCredential.mockResolvedValue(true);
+    await decisionOf(
+      await post(
+        CUSTOM_ROUTER_DECIDE_PATH,
+        decideBody({ model: 'kilo-auto/custom/org/team' }),
+        {
+          authorization: `Bearer ${await utsToken({ org: ORG_ID, amr: ['sso'] })}`,
+          'X-KiloCode-OrganizationId': ORG_ID,
+        },
+        utsEnv()
+      )
+    );
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORG_ID,
+      amr: ['sso'],
+      tokenOrganizationId: ORG_ID,
+    });
+    expect(findServingCustomRouter).toHaveBeenLastCalledWith(
+      expect.anything(),
+      { type: 'org', id: ORG_ID },
+      'team'
+    );
+  });
+
+  it('binds sso_org: a mismatched signer is refused 403, matching and legacy admitted', async () => {
+    admitsInteractiveOrganizationCredential.mockImplementation(
+      async (_db: unknown, params: { ssoOrganizationId?: string }) =>
+        params.ssoOrganizationId === undefined || params.ssoOrganizationId === 'org_target'
+    );
+    const decide = async (tokenClaims: Record<string, unknown>) =>
+      post(
+        CUSTOM_ROUTER_DECIDE_PATH,
+        decideBody({ model: 'kilo-auto/custom/org/team' }),
+        {
+          authorization: `Bearer ${await utsToken(tokenClaims)}`,
+          'X-KiloCode-OrganizationId': ORG_ID,
+        },
+        utsEnv()
+      );
+
+    const mismatched = await decide({ org: ORG_ID, amr: ['sso'], sso_org: 'org_other' });
+    expect(mismatched.status).toBe(403);
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenCalledWith(expect.anything(), {
+      organizationId: ORG_ID,
+      amr: ['sso'],
+      tokenOrganizationId: ORG_ID,
+      ssoOrganizationId: 'org_other',
+    });
+
+    await decisionOf(await decide({ org: ORG_ID, amr: ['sso'], sso_org: 'org_target' }));
+    await decisionOf(await decide({ org: ORG_ID, amr: ['sso'] }));
+    expect(admitsInteractiveOrganizationCredential).toHaveBeenLastCalledWith(expect.anything(), {
+      organizationId: ORG_ID,
+      amr: ['sso'],
+      tokenOrganizationId: ORG_ID,
+    });
   });
 
   it('bills an organization eval upload to the organization on a UTS token', async () => {

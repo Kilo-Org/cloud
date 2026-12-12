@@ -153,6 +153,7 @@ export type ProviderLaunchOptions = {
   snapshot?: SnapshotRestoreRequest;
   deadlineAt?: number;
   nativeImage?: NativeRuntimeImage;
+  leaseAtLeastMs?: number;
   snapshotDiagnostic?: SnapshotLaunchDiagnosticContext;
 };
 
@@ -210,6 +211,7 @@ export type ProviderAdapter = {
   /** Validate launch-owned runtime configuration before welcoming the authenticated wrapper. */
   validateWrapperAdmission?(ref: string): Promise<void>;
   describeRuntime?(ref: string): CloudAgentRunContainer | undefined;
+  admitStart?(billing?: SandboxBillingInput): Promise<void>;
   ensureBillingAdmission(ref: string, billing?: SandboxBillingInput): Promise<void>;
   /**
    * Read the stored compute-billing block without admitting or waking anything.
@@ -235,11 +237,23 @@ export type ProviderAdapter = {
   ): Promise<ProviderObservation>;
   stop(ref: string | null, intent?: ProviderAllocationIntent | null): Promise<StopResult>;
   ensureLeaseAtLeast(ref: string, ms: number): Promise<void>;
+  /**
+   * Renew the lease of a connected sandbox on every wrapper heartbeat. A
+   * provider whose lease cannot be applied on this instance (a restarted object
+   * without its container) reports and continues; the wrapper heartbeat owns
+   * liveness. Providers whose renewal is the strict `ensureLeaseAtLeast` omit
+   * this, and the caller falls back to it.
+   */
+  renewConnectedLease?(ref: string, ms: number): Promise<void>;
   logs(ref: string): Promise<string>;
   /** A retained workspace supplies its own disk, so snapshot selection is skipped on a wake. */
   readonly retainedWorkspace?: {
-    available(): Promise<boolean>;
+    available(verifiedRef?: string): Promise<boolean>;
     generation(): Promise<string | undefined>;
+    /** Verify the current allocation has a recoverable retained disk. */
+    verifyCurrentDisk?(ref: string): Promise<boolean>;
+    /** Stop only the admitted instance with the verified retained root. */
+    stopVerified?(ref: string): Promise<StopResult>;
     destroy(generation: string): Promise<StopResult>;
   };
   /**

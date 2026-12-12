@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useCallback, useContext, useMemo, useEffect, useRef } from 'react';
+import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { signIn } from 'next-auth/react';
 import getSignInCallbackUrl from '@/lib/getSignInCallbackUrl';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
@@ -10,8 +10,6 @@ import { sendMagicLink } from '@/lib/auth/send-magic-link';
 import { shouldDiscardSsoHintOnError } from '@/lib/auth/sign-in-hint-recovery';
 import { SignInDiscoveryResponseSchema } from '@/lib/schemas/sso-organizations';
 import { orderNewAccountProviders, resolveSignInMethods } from '@/lib/auth/sign-in-methods';
-import { UtsSignInContext } from '@/lib/auth/browser-sign-out';
-import { startUtsBrowserSignIn } from '@/lib/auth/uts-browser-start';
 
 export type FlowState = 'landing' | 'provider-select' | 'magic-link-sent' | 'redirecting';
 export type Tier = 'returning' | 'new' | 'invite';
@@ -110,18 +108,15 @@ export function useSignInFlow({
 }: SignInFlowProps): SignInFlowReturn {
   const params = searchParams;
   const callbackUrl = getSignInCallbackUrl(params);
-  const utsSignIn = useContext(UtsSignInContext);
+  // Only the NextAuth fallback surface renders this form: a UTS deployment starts its sign-in at
+  // `/api/auth/uts/start` before any form is shown.
   const startProvider = useCallback(
     async (provider: AuthProviderId, organization?: string) => {
-      if (utsSignIn && (!isSignUp || provider === 'workos')) {
-        startUtsBrowserSignIn(callbackUrl);
-        return;
-      }
       const options = { callbackUrl };
       if (organization) await signIn(provider, options, { organization });
       else await signIn(provider, options);
     },
-    [utsSignIn, isSignUp, callbackUrl]
+    [callbackUrl]
   );
   const realHint = useSignInHint();
   // Use storybook hint if provided, otherwise use real hint from localStorage
@@ -728,10 +723,6 @@ export function useSignInFlow({
         }
 
         // Handle email lookup - only when no explicit provider was selected
-        if (utsSignIn && isSignUp) {
-          await deliverMagicLink(discoveryGeneration);
-          return;
-        }
         if (email.trim()) {
           await lookupEmailProviderAndContinue(discoveryGeneration);
           return;
@@ -761,8 +752,6 @@ export function useSignInFlow({
       turnstileAttemptId,
       activeTurnstileAttemptRef,
       email,
-      utsSignIn,
-      isSignUp,
       startProvider,
       pendingSignIn,
       lookupEmailProviderAndContinue,

@@ -1,8 +1,16 @@
 import type { UtsAttestationType, UtsEnvironment } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
+import { countEmailStartPlayDecode } from '../signin/rate-store';
 
-import { claimCodeAttestation, settleCodeAttestation } from './statements';
+import {
+  advanceAppAttestKey,
+  claimCodeAttestation,
+  readAppAttestKey,
+  registerAppAttestKey,
+  reservePlayDecode,
+  settleCodeAttestation,
+} from './statements';
 
 export type ClaimInput = {
   codeHash: Uint8Array;
@@ -16,7 +24,12 @@ export type ClaimInput = {
 };
 
 export type ClaimResult =
-  | { outcome: 'claimed'; storedKey: { publicKey: Uint8Array; signCount: number } | null }
+  | {
+      outcome: 'claimed';
+      /** The account of the claimed code's own row; it keys the account's Play decode budget. */
+      accountId: string;
+      storedKey: { publicKey: Uint8Array; signCount: number } | null;
+    }
   | {
       outcome:
         | 'attested'
@@ -40,14 +53,38 @@ export type SettleInput = {
 
 export type SettleOutcome = 'attested' | 'refused' | 'key_known' | 'released' | 'stale';
 
+/** An App Attest key UTS holds: its uncompressed public key and the highest sign counter seen. */
+export type AppAttestKey = { publicKey: Uint8Array; signCount: number };
+
 export type AttestationStore = {
   claim(input: ClaimInput): Promise<ClaimResult>;
   settle(input: SettleInput): Promise<SettleOutcome>;
+  /**
+   * Reserves one Play Integrity decode of a claimed code exchange against its account's and the
+   * exchange's daily budgets (migration `wave2_audit_schema`), both or neither; false once either
+   * is spent. Its transaction commits before Google is asked.
+   */
+  reservePlayDecode(accountId: string): Promise<boolean>;
   /**
    * Development without attestation config only: marks the code exempt, so the exchange
    * statement's backstop lets it through. The statement refuses every other environment.
    */
   exempt(input: { environment: UtsEnvironment; codeHash: Uint8Array }): Promise<void>;
+  /** The App Attest key an assertion names, or null when UTS holds none. */
+  appAttestKey(keyId: Uint8Array): Promise<AppAttestKey | null>;
+  /** Stores a verified App Attest key; `key_known` when UTS holds that key id already. */
+  registerAppAttestKey(input: {
+    keyId: Uint8Array;
+    publicKey: Uint8Array;
+  }): Promise<'registered' | 'key_known'>;
+  /** Advances a registered key's sign counter; false when it did not increase. */
+  advanceAppAttestKey(input: { keyId: Uint8Array; signCount: number }): Promise<boolean>;
+  /**
+   * Counts one Play Integrity decode of the unauthenticated email start against the project-wide
+   * daily budget; false once the day's decodes are spent (migration
+   * `email_start_play_decode_budget`).
+   */
+  countEmailStartPlayDecode(): Promise<boolean>;
 };
 
 /** Runs `work` with the attestation store of one identity-store connection. */
@@ -61,6 +98,11 @@ export function identityStoreAttestations(store: IdentityStore): AttestationStor
   return {
     claim: input => store.transaction(tx => claimCodeAttestation(tx, input)),
     settle: input => store.transaction(tx => settleCodeAttestation(tx, input)),
+    reservePlayDecode: accountId => store.transaction(tx => reservePlayDecode(tx, accountId)),
+    appAttestKey: keyId => store.drizzle(db => readAppAttestKey(db, keyId)),
+    registerAppAttestKey: input => store.transaction(tx => registerAppAttestKey(tx, input)),
+    advanceAppAttestKey: input => store.transaction(tx => advanceAppAttestKey(tx, input)),
+    countEmailStartPlayDecode: () => store.drizzle(db => countEmailStartPlayDecode(db)),
 
     async exempt(input) {
       const row = await store.maybeOne(

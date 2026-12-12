@@ -306,7 +306,6 @@ function generateOneRecord(
 
   const metadata: typeof microdollar_usage_metadata.$inferInsert = {
     id,
-    message_id: `mock-msg-${id}`,
     created_at: createdAtIso,
     system_prompt_length: randomInt(100, 5_000),
     max_tokens: randomInt(1_000, 8_000),

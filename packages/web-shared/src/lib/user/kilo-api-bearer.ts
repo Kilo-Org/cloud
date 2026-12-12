@@ -1,10 +1,31 @@
 import 'server-only';
-import { KILO_API_UTS_SCOPES, type KiloApiUtsScope } from '@kilocode/uts-contracts';
+import {
+  KILO_API_UTS_SCOPES,
+  KWF_DISPATCH_GRANT,
+  KWF_USAGE_GRANT,
+  type InternalBotGrant,
+  type KiloApiUtsScope,
+} from '@kilocode/uts-contracts';
 import type { UtsEnvironmentTransport } from '@kilocode/web-shared/lib/user/uts-environment-transport';
 
 /** The scope table is shared with the mobile client (`packages/uts-contracts/src/scopes.ts`). */
 export { KILO_API_UTS_SCOPES };
 export type { KiloApiUtsScope };
+
+const KILO_API_INTERNAL_BOT_GRANTS = {
+  [KILO_API_UTS_SCOPES.usageAnalyticsSelfRead]: KWF_USAGE_GRANT,
+  [KILO_API_UTS_SCOPES.codeReviewsDispatch]: KWF_DISPATCH_GRANT,
+} satisfies Record<string, InternalBotGrant>;
+
+type KiloApiInternalBotScope = keyof typeof KILO_API_INTERNAL_BOT_GRANTS;
+
+export function isKiloApiInternalBotScope(scope: string | null): scope is KiloApiInternalBotScope {
+  return scope !== null && Object.hasOwn(KILO_API_INTERNAL_BOT_GRANTS, scope);
+}
+
+export function kiloApiInternalBotGrant(scope: KiloApiInternalBotScope): InternalBotGrant {
+  return KILO_API_INTERNAL_BOT_GRANTS[scope];
+}
 
 /**
  * The bearer policy of the `kilo-api` routes (design 9.1, 9.5). Every route accepts both bearer
@@ -37,6 +58,8 @@ export type KiloApiUtsRoute = {
   benchmarkBotOnly?: true;
   /** Admit a signed benchmark grant beside a human token on this route. */
   allowBenchmarkGrant?: true;
+  /** The exact tRPC path and wire method admit a dedicated internal bot grant. */
+  internalBotGrant?: true;
   /**
    * The one procedure path a target-bound MCP call token must name. Present only for the
    * exchange-only call scope; the resolver refuses a token whose signed `target` differs.

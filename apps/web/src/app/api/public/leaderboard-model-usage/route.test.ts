@@ -158,6 +158,26 @@ describe('GET /api/public/leaderboard-model-usage', () => {
     ]);
   });
 
+  test('merges legacy mode aliases with their canonical modes without matching custom names', async () => {
+    await insertLeaderboardUsage([
+      { mode: 'code', input_tokens: 70, output_tokens: 0 },
+      { mode: 'Build', input_tokens: 30, output_tokens: 0 },
+      { mode: 'plan', input_tokens: 50, output_tokens: 0 },
+      { mode: 'Architect', input_tokens: 20, output_tokens: 0 },
+      { mode: 'custom-build', input_tokens: 10, output_tokens: 0 },
+      { mode: 'custom-architect', input_tokens: 5, output_tokens: 0 },
+      { mode: 'orchestrator', input_tokens: 1, output_tokens: 0 },
+    ]);
+
+    const response = await GET();
+
+    expect(await response.json()).toEqual([
+      { usageDate: yesterday, model: 'model', mode: 'code', tokens: 100 },
+      { usageDate: yesterday, model: 'model', mode: 'plan', tokens: 70 },
+      { usageDate: yesterday, model: 'model', mode: null, tokens: 16 },
+    ]);
+  });
+
   test('merges rows whose models normalize to the same leaderboard name', async () => {
     await insertLeaderboardUsage([
       { requested_model: 'acme/model', input_tokens: 1_000_000, output_tokens: 0 },

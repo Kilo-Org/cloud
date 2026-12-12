@@ -455,6 +455,73 @@ same permanent tombstone and quota-release path as explicit deletion. The servic
 had no stored sessions before this retention-enabled cutover, so every session is
 created with its own retention alarm.
 
+### Hosted session lifecycle
+
+A hosted Cloud Agent session is created before its sandbox exists. The Cloud Agent
+control plane call to `POST /internal/sessions/:id/precreate` reserves the tenant
+quota and the creator's summary index entry first, then writes the session with
+`source_id = null`, `producer_epoch` 0 or 1, `retention_policy = 'hosted_explicit'`,
+and its Cloud Agent binding. An identical replay is a no-op; a different creator,
+tenant, allocation, or Cloud Agent session ID fails with `source_conflict`, and a
+tombstone returns `session_deleted`.
+
+Hosted write authority is the authenticated runtime allocation, never a null
+`source_id`. The Cloud Agent upload credential carries an optional `allocationID`
+and `producerEpoch`; the Worker keeps them beside the principal. Every hosted
+mutation (`PUT /v1/sessions/:id`, batches, status, blob begin/abort/commit) requires
+`hosted_allocation_id` to equal that allocation and, when supplied, `producer_epoch`
+to equal the committed epoch. A human or local CLI credential never authors one, and
+a hosted allocation never creates its own session. The first runner registration
+binds `source_id` only after that check; an identical retry is a no-op.
+
+A sandbox replacement is a compare-and-set transition:
+`POST /internal/sessions/:id/advance-lease` with `{expectedEpoch, transitionId,
+nextAllocationID}` advances the epoch by one, installs the next allocation, clears
+`source_id`, clears the receipt tail, and restarts the capture position at zero. The
+monotonic revision, the entities, and the lifetime batch count survive. The
+persisted `transitionId` replays the committed epoch after a lost reply; a
+mismatched expected epoch fails with `epoch_conflict`. A stale allocation is
+rejected on its next write, before any token expiry. A blob attempt records its
+producer epoch, and `commitBlob` revalidates the lease and epoch inside SQLite after
+the R2 `HEAD`; a fenced attempt is refused with `producer_fenced` and only that
+attempt's object is deleted.
+
+Hosted retention never auto-expires: `retention_policy = 'hosted_explicit'`
+schedules no idle deadline and the alarm never tombstones it. Explicit hosted
+deletion (`DELETE /internal/sessions/:id`) and account erasure still tombstone it,
+fence the epoch, purge the relay, release tenant admission, and clean up R2.
+
+Hosted metadata (`PATCH /internal/sessions/:id/metadata`) owns a user rename, a
+hosted status, and an activity mark. `title_override` wins over the CLI's
+auto-generated `session` entity title, and `null` or an empty title clears it. The
+session object writes the tenant summary index only on create, rename, status
+transition, a coalesced activity mark (at most once per 30 seconds), or delete; it
+never writes one per streamed part.
+
+The internal hosted routes admit only STS service tokens, on their own contracts:
+`session-sync:hosted-lifecycle.write` for the `cloud-agent-next` workload, and
+`session-sync:summaries.read` for `web` and `cloud-agent-next`. A mixed credential
+is refused, and there is no legacy arm.
+
+### Per-user summary index
+
+The personal `SessionSyncTenantDO` of each creator stores one compact summary row
+per created session in any tenant: title, status and status time, updated and last
+activity times, Cloud Agent session ID, creating platform, and deletion time. Three
+reads are internal STS routes, all tenant-checked where they return a tenant-scoped
+result:
+
+| Method | Path | Result |
+|---|---|---|
+| POST | `/internal/users/:userID/sessions/summaries` | Up to 200 named sessions, in input order, scoped to `tenant`. |
+| POST | `/internal/users/:userID/sessions/list` | Activity-ordered page filtered by `activeOrRecentSince`, case-insensitive title `search`, `createdOnPlatform`, and `cloudAgentOnly`; `limit` 50 by default, 200 maximum; opaque `nextCursor`. |
+| POST | `/internal/users/:userID/sessions/lookup` | The summary for a `sessionID` or `cloudAgentSessionId`, or JSON `null`. |
+
+A summary update applies only when its `updated_at` is at least the stored value, so
+an out-of-order delivery cannot regress a newer summary. An erased account reads
+empty summaries, and the saved responses never include transcript or credential
+data.
+
 
 ### Request admission
 
@@ -468,7 +535,7 @@ Wrangler rate-limit bindings are tunable per deployment and apply per Cloudflare
 | `USER_BLOB_LIMITER` | Authenticated user, blob PUT | 300 |
 | `USER_DATA_BLOCK_LIMITER` | Authenticated user, prepaid read/batch blocks | 120 blocks |
 
-Each binding uses a distinct namespace, including staging and tests.
+Each binding uses a distinct namespace, including tests.
 Denial returns retryable `rate_limited` (429), `Retry-After: 60`, and an epoch-ms
 `error.retryAt`. Clients honor both header and JSON deadlines before adding jitter.
 
@@ -498,7 +565,7 @@ backup retention. Restoring SQLite requires reapplying deletion fences before ac
 ### Request metrics
 
 `SESSION_SYNC_METRICS` writes one Analytics Engine datapoint per response to
-`session_sync_metrics` (`session_sync_staging_metrics` in staging).
+`session_sync_metrics`.
 The index is the normalized method/route; blobs are route, HTTP status, error code,
 and tenant type. Doubles are total ms, DO RPC ms, R2 ms, exchange SQL ms, request
 bytes, and response bytes, in that order. Valid Content-Length values supply byte
@@ -666,11 +733,11 @@ in Logpush-visible URLs. Never log authorization or subprotocol headers.
 
 | Method | Path | Input / result |
 |---|---|---|
-| POST | `/v1/sessions/:id/live-ticket` | `{role:"runner"|"viewer"|"controller"}` → `{ticket,expiresAt}` |
+| POST | `/v1/sessions/:id/live-ticket` | `{role:"runner" | "viewer" | "controller"}` → `{ticket,expiresAt}` |
 | GET | `/v1/sessions/:id/live` | WebSocket upgrade, session-relay ticket |
 | POST | `/v1/sessions/:id/commands` | Same command frame as the controller socket |
 | GET | `/v1/sessions/:id/commands/:commandID` | Command delivery status, never payload |
-| POST | `/v1/presence/ticket` | `{role:"runner"|"viewer"|"controller"}` → `{ticket,expiresAt}` |
+| POST | `/v1/presence/ticket` | `{role:"runner" | "viewer" | "controller"}` → `{ticket,expiresAt}` |
 | GET | `/v1/presence` | WebSocket upgrade, session-presence ticket |
 | POST | `/v1/presence/instances/:instanceID/commands` | Opaque live-only instance command, awaiting reply up to ten seconds |
 | GET | `/v1/sessions?limit=50&cursor=…` | Creator-index page `{version:1,items,cursor}` |
@@ -931,137 +998,6 @@ reconnect bursts, large output, imports, catch-up, and archive failure.
 Measure source-commit-to-client-apply and emission-to-client-apply separately.
 Report tail latency, failures, and missed deadlines alongside the main percentile.
 Accept the measured cost envelope before production-scale load.
-
-## Isolated staging configuration
-
-The top level of `wrangler.jsonc` is production and `env.local` is local development.
-Staging uses a separately rendered `.wrangler/wrangler.staging.json`, following the
-config-rendering pattern in `cloud-agent-next/test/e2e/deploy/render-e2e-worker-config.mjs`.
-The renderer copies only service code and runtime settings, never the production bindings.
-Neither rendering nor the dry-run command creates resources or deploys.
-
-### Missing live prerequisites
-
-The 2026-10-28 read-only account inventory authenticated to the Kilo Code Cloudflare
-account, but found **no dedicated session-sync staging Hyperdrive/auth database**
-and **no session-sync staging R2 bucket**. Existing Hyperdrives serve customer
-support, production, its replica, and Snowflake export; none is a substitute.
-In particular, `session-ingest`'s bucket containing `staging` in its name is not an
-isolated test stack: that service binds production authentication data and secrets.
-No production database query is needed or permitted to prepare this configuration.
-
-Before rendering, an operator must obtain and review all of the following:
-
-1. A dedicated nonproduction PostgreSQL database with the repository auth schema,
-   **synthetic accounts only**, and a dedicated least-privilege read-only database
-   user. Confirm the actual origin host, database, user, and data provenance, not
-   just the resource's name. Exchange reads account pepper/block status, active
-   device sessions, and organization membership; seed synthetic rows for the
-   positive and denial cases. Do not clone production data.
-2. A dedicated Hyperdrive in the verified account pointing to that database.
-   Record its real ID and reviewed origin metadata; do not reuse an existing
-   production/replica Hyperdrive or local connection string.
-   Its query cache must be disabled (`wrangler hyperdrive update <id> --caching-disabled`).
-   Review `caching.disabled: true` in the actual Hyperdrive configuration metadata.
-   Set `verification.hyperdriveCachingDisabled` only after recording this evidence.
-3. A dedicated bucket named `session-sync-staging`, in the same verified account.
-   Verify that its public development URL is disabled, it has no public custom
-   domains, and it is not exposed by another Worker or public gateway. Only this
-   service may access its synthetic session blobs.
-4. Independently generated signing secrets, each at least 32 random bytes,
-   recorded in the shared engineering vault and installed as Workers-scoped Secrets
-   Store entries `session-sync-staging-nextauth` and `session-sync-staging-grants`,
-   plus a separate `session-sync-staging-internal` secret shared only with the isolated
-   web account-deletion caller.
-   Record only the store ID and entry names in configuration. Never copy a
-   production auth secret, share the two values, print values, or put them in the
-   resource manifest. The first signs synthetic Kilo credentials; the second
-   signs only this staging deployment's five-minute sync grants.
-5. Confirm that `session-sync-staging` is a dedicated Worker identity, with no
-   existing production deployment or production routes. Its SQLite namespace is
-   created by the eventual separately authorized deployment's `v1` and `v2` migrations;
-   the renderer does not bind another Worker's Durable Objects.
-6. To include the optional UTS feed binding, verify that `uts-feed-staging` in the same
-   Cloudflare account exposes `FeedReader` and reads only the staging issuer and feed data.
-   Record that evidence and set `verification.utsFeedIsolated` to `true`. Omit it or set it to
-   `false` to render staging without the binding. Activation also needs a registered, verified
-   staging resource origin.
-
-Store a nonsecret resource manifest outside tracked source, for example
-`.wrangler/staging-resources.json`. The null IDs and false required assertions below are
-intentionally **rejected**, not deployable placeholders. `utsFeedIsolated` is optional:
-
-```json
-{
-  "accountID": null,
-  "hyperdriveID": null,
-  "bucketName": "session-sync-staging",
-  "secretsStoreID": null,
-  "verification": {
-    "hyperdriveDedicatedNonproduction": false,
-    "databaseSyntheticOnly": false,
-    "hyperdriveCachingDisabled": false,
-    "r2DedicatedAndPrivate": false,
-    "independentSigningSecrets": false,
-    "utsFeedIsolated": false,
-    "evidence": ""
-  }
-}
-```
-
-Replace IDs with real metadata and set assertions to true **only after** reviewing
-the prerequisites above. `evidence` must reference a nonsecret verification record
-containing the reviewed account/resource IDs, Hyperdrive origin host/database/user,
-synthetic-data provenance, bucket access settings, secret entry names and independent
-generation provenance. Do not include connection passwords, token values, peppers,
-secret values, or personal data. Assertions are operator attestations, not automatic
-proof: this offline renderer validates their presence and configuration shape, but
-does not contact Cloudflare, inspect a database, or verify secret contents.
-
-### Commands for the work VM
-
-From `services/session-sync`, use read-only inventory commands when prerequisites
-are available; review only nonsecret metadata:
-
-```sh
-pnpm exec wrangler whoami
-pnpm exec wrangler hyperdrive list
-pnpm exec wrangler r2 bucket list
-```
-
-After installing the package's declared dependencies and completing the manifest:
-
-```sh
-export SESSION_SYNC_STAGING_RESOURCES="$PWD/.wrangler/staging-resources.json"
-pnpm run staging:config
-pnpm run staging:dry-run
-```
-
-`staging:dry-run` renders again and invokes
-`wrangler deploy --config .wrangler/wrangler.staging.json --dry-run --outdir .wrangler/staging-dry-run`
-only if validation succeeds. Missing/invalid IDs or unverified assertions stop the
-command; there is no fallback to local IDs or production configuration. Do not use
-an older rendered file after changing resource verification.
-
-The rendered Worker is `session-sync-staging`, has no custom-domain routes, disables
-version preview URLs, and uses its own workers.dev endpoint. It sets
-`ENVIRONMENT=staging`: synthetic Kilo credentials must carry `env: "staging"`,
-match the isolated database's user pepper, and use an eligible human/device
-credential policy. Production/development credentials must not exchange successfully.
-All secrets use the service's existing Secrets Store `get()` support; absent
-bindings fail auth closed. No auth bypass or production secret binding is added.
-
-The dry run only bundles and validates configuration; it does **not** establish
-live isolation, resolve remote secrets, or exercise authentication/storage.
-After a separately authorized staging deployment, the required live acceptance
-proof must cover synthetic personal and organization exchange, wrong signing
-secret/environment, blocked/revoked accounts and devices, cross-tenant denial,
-private blob upload/read, durable replay and restart recovery, and deletion.
-Neither a live deployment nor provisioning is part of these commands.
-
-References:
-[Secrets Store bindings](https://developers.cloudflare.com/secrets-store/integrations/workers/),
-[Wrangler deploy](https://developers.cloudflare.com/workers/wrangler/commands/deploy/).
 
 ## Performance qualification
 
@@ -1459,11 +1395,10 @@ Set `ENVIRONMENT=production` explicitly; exchange fails closed if it is absent o
 empty and never accepts a credential from a different environment.
 Do not copy production credentials into local examples or test fixtures.
 Configure a deployment-specific secret for sync grants.
-The `HYPERDRIVE` binding must point to a configuration with `caching.disabled: true`,
-in production as well as staging. Account, device-session, and membership reads all
+The `HYPERDRIVE` binding must point to a configuration with `caching.disabled: true`.
+Account, device-session, and membership reads all
 use `getWorkerDb(env.HYPERDRIVE.connectionString)`; the database client does not
-disable Hyperdrive caching itself. The staging renderer requires an explicit
-cache-disabled attestation, not just a resource name. Local PostgreSQL tests cannot
+disable Hyperdrive caching itself. Local PostgreSQL tests cannot
 prove remote cache settings. Cloudflare documents that writes do not invalidate
 cached reads and recommends a cache-disabled binding for authentication and permissions:
 [Hyperdrive query caching](https://developers.cloudflare.com/hyperdrive/concepts/query-caching/).

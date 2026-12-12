@@ -51,7 +51,7 @@ export type PreviewTargetResult =
   | { status: 'not_ready' }
   | { status: 'not_running' }
   | { status: 'unsupported_provider' }
-  | { status: 'ok'; coordinates: PreviewProviderCoordinates };
+  | { status: 'ok'; coordinates: PreviewProviderCoordinates; allocationGeneration?: string };
 
 export type ResolvedPreviewTarget = { status: 'ineligible' } | PreviewTargetResult;
 
@@ -69,7 +69,7 @@ export function withPreviewTransport(target: ResolvedPreviewTarget): ResolvedPre
     return target;
   }
   return {
-    status: 'ok',
+    ...target,
     coordinates: { ...coordinates, transport: 'durable-object', provider: 'cloudflare-containers' },
   };
 }

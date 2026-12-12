@@ -311,8 +311,6 @@ export type ModelAccessSave =
   | {
       kind: 'ready';
       providerAllowList: readonly string[] | undefined;
-      /** The full draft deny list, sent beside `modelChanges` for servers that predate it. */
-      modelDenyList: readonly string[];
       /**
        * The models the draft turned on or off against the baseline, by bare id,
        * sorted. The save sends exactly these, so a form that went stale cannot
@@ -399,7 +397,6 @@ export function modelAccessSave(params: {
   return {
     kind: 'ready',
     providerAllowList,
-    modelDenyList: [...params.draft.modelDenyList],
     modelChanges: modelChanges(params.baseline, params.draft),
   };
 }

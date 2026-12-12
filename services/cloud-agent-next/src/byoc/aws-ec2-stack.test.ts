@@ -7,8 +7,9 @@ import {
   awsEc2StackSupportsTiers,
   awsEc2TierSupport,
   readAwsEc2StackForTiers,
+  resolveAwsEc2Stack,
+  validateAwsEc2Stack,
 } from './aws-ec2-stack.js';
-
 const config = {
   region: 'us-east-1' as const,
   roleArn: 'arn:aws:iam::123456789012:role/customer',
@@ -74,10 +75,69 @@ describe('AWS EC2 sandbox stack contract', () => {
     expect(awsEc2TierSupport(stack({ [AWS_EC2_TIER_SUPPORT_OUTPUT]: '1' }))).toBe('supported');
   });
 
-  it('rejects a stack whose launch template differs from the stored configuration', () => {
-    expect(() => assertAwsEc2Stack(stack({ LaunchTemplateVersion: '5' }), config)).toThrow(
+  it('resolves live mutable TemplateVersion, HostAmiId, and numbered LaunchTemplateVersion across in-place stack updates', () => {
+    const updated = assertAwsEc2Stack(
+      stack({
+        TemplateVersion: '2',
+        HostAmiId: 'ami-fedcba98765432100',
+        LaunchTemplateVersion: '5',
+        EgressAllocationId: 'eipalloc-0123456789abcdef0',
+        KmsKeyArn: 'arn:aws:kms:us-east-1:123456789012:key/11111111-2222-4333-8444-555555555555',
+      }),
+      config
+    );
+    expect(updated.templateVersion).toBe(2);
+    expect(updated.imageId).toBe('ami-fedcba98765432100');
+    expect(updated.launchTemplateVersion).toBe(5);
+    expect(updated.egressAllocationId).toBe('eipalloc-0123456789abcdef0');
+  });
+
+  it('rejects non-numeric launch template version, LaunchTemplateId drift, pinned EIP/KMS drift, and unsupported template versions', () => {
+    expect(() => assertAwsEc2Stack(stack({ LaunchTemplateVersion: '$Latest' }), config)).toThrow(
       'byoc_aws_connection_changed'
     );
+    expect(() =>
+      assertAwsEc2Stack(stack({ LaunchTemplateId: 'lt-fedcba98765432100' }), config)
+    ).toThrow('byoc_aws_connection_changed');
+    expect(() => assertAwsEc2Stack(stack({ TemplateVersion: '3' }), config)).toThrow(
+      'byoc_aws_stack_outdated'
+    );
+    const pinned = {
+      ...config,
+      egressAllocationId: 'eipalloc-0123456789abcdef0',
+      kmsKeyArn: 'arn:aws:kms:us-east-1:123456789012:key/11111111-2222-4333-8444-555555555555',
+    };
+    expect(() =>
+      assertAwsEc2Stack(stack({ EgressAllocationId: 'eipalloc-fedcba98765432100' }), pinned)
+    ).toThrow('byoc_aws_connection_changed');
+    expect(() =>
+      assertAwsEc2Stack(
+        stack({
+          EgressAllocationId: pinned.egressAllocationId,
+          KmsKeyArn: 'arn:aws:kms:us-east-1:123456789012:key/99999999-2222-4333-8444-555555555555',
+        }),
+        pinned
+      )
+    ).toThrow('byoc_aws_connection_changed');
+  });
+
+  it('validates approvedImages against the live HostAmiId so stacks can upgrade off a retired stored AMI', async () => {
+    const newAmi = 'ami-fedcba98765432100';
+    let validatedVersion: number | undefined;
+    const { config: resolved } = await validateAwsEc2Stack({
+      config, // stored imageId is ami-0123456789abcdef0 (retired)
+      approvedImages: newAmi,
+      read: async () => stack({ HostAmiId: newAmi, LaunchTemplateVersion: '6' }),
+      validateTemplate: async live => {
+        validatedVersion = live.launchTemplateVersion;
+      },
+    });
+    expect(resolved.imageId).toBe(newAmi);
+    expect(resolved.launchTemplateVersion).toBe(6);
+    expect(validatedVersion).toBe(6);
+    expect(() =>
+      resolveAwsEc2Stack(stack({ HostAmiId: 'ami-00000000000000000' }), config, newAmi)
+    ).toThrow('byoc_aws_not_ready');
   });
 });
 

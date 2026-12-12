@@ -35,6 +35,67 @@ export function networkSecretSnapshot(
   return secrets;
 }
 
+// Workspace and route scopes have independent expiry and revocation.
+function workspaceSecretScope(workspaceId: string): string {
+  return `sandbox-v1/${workspaceId}`;
+}
+
+export function replaceWorkspaceNetworkSecretGrants(
+  db: ReturnType<typeof drizzle>,
+  input: {
+    workspaceId: string;
+    sandboxId: string;
+    secrets: unknown;
+    excludedUrls: readonly string[];
+  }
+): NetworkSecretGrant[] {
+  const grants = networkSecretGrantsSchema.parse(
+    mintNetworkSecretGrants(input.sandboxId, input.secrets, input.excludedUrls)
+  );
+  const previous = readWorkspaceNetworkSecretGrants(db, input.workspaceId);
+  // Renewal of the same envelope keeps the aliases in the running environment.
+  const renewed = grants.map(
+    grant =>
+      previous.find(
+        existing =>
+          JSON.stringify({ ...existing, alias: '' }) === JSON.stringify({ ...grant, alias: '' })
+      ) ?? grant
+  );
+  db.insert(networkSecretSnapshots)
+    .values({ scope_id: workspaceSecretScope(input.workspaceId), secrets: JSON.stringify(renewed) })
+    .onConflictDoUpdate({
+      target: networkSecretSnapshots.scope_id,
+      set: { secrets: JSON.stringify(renewed) },
+    })
+    .run();
+  return renewed;
+}
+
+export function deleteWorkspaceNetworkSecretGrants(
+  db: ReturnType<typeof drizzle>,
+  workspaceId: string
+): void {
+  deleteNetworkSecretSnapshot(db, workspaceSecretScope(workspaceId));
+}
+
+/** The grants minted for a workspace that has no chat route yet. */
+export function readWorkspaceNetworkSecretGrants(
+  db: Pick<ReturnType<typeof drizzle>, 'select'>,
+  workspaceId: string
+): NetworkSecretGrant[] {
+  const saved = db
+    .select()
+    .from(networkSecretSnapshots)
+    .where(eq(networkSecretSnapshots.scope_id, workspaceSecretScope(workspaceId)))
+    .get();
+  if (saved === undefined) return [];
+  try {
+    return networkSecretGrantsSchema.parse(JSON.parse(saved.secrets));
+  } catch {
+    return [];
+  }
+}
+
 export function deleteNetworkSecretSnapshot(
   db: Pick<ReturnType<typeof drizzle>, 'delete'>,
   scopeId: string

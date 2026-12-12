@@ -35,6 +35,7 @@ import {
   advanceUserAuthorityVersion,
   credentialRemovalAuthorityEvent,
   enqueueUserAuthority,
+  revokeInternalReadProxyForSubjects,
   webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
@@ -821,23 +822,36 @@ export async function deletePasskey(
   credentialId: string,
   fromDb: DrizzleConnection = db
 ): Promise<{ id: string; name: string | null } | null> {
-  async function remove(executor: DrizzleConnection) {
+  async function remove(executor: DrizzleTransaction) {
+    // Lock the account row BEFORE deleting passkeys to match account-recovery.ts lock order.
+    await executor
+      .select({ id: kilocode_users.id })
+      .from(kilocode_users)
+      .where(eq(kilocode_users.id, kiloUserId))
+      .for('update');
     const deleted = await deletePasskeyRow(executor, kiloUserId, credentialId);
-    if (deleted && 'rollback' in executor) {
-      await enqueueUserAuthority(
-        executor,
-        kiloUserId,
-        credentialRemovalAuthorityEvent(
-          { kind: 'passkey', credential_id: credentialId },
-          `user:${kiloUserId}`
-        )
-      );
+    if (deleted) {
+      if (webAuthorityEnabled()) {
+        await enqueueUserAuthority(
+          executor,
+          kiloUserId,
+          credentialRemovalAuthorityEvent(
+            { kind: 'passkey', credential_id: credentialId },
+            `user:${kiloUserId}`
+          )
+        );
+      } else {
+        await revokeInternalReadProxyForSubjects(executor, [kiloUserId], 'permission_revoked');
+      }
     }
     return deleted ?? null;
   }
-  return webAuthorityEnabled() && !('rollback' in fromDb)
+  if ('rollback' in fromDb) {
+    return remove(fromDb);
+  }
+  return webAuthorityEnabled()
     ? withWebAuthorityWriter(remove, { database: fromDb })
-    : remove(fromDb);
+    : fromDb.transaction(remove);
 }
 
 async function deletePasskeyRow(tx: DrizzleConnection, userId: string, credentialId: string) {

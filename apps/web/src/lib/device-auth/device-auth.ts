@@ -6,9 +6,9 @@ import {
   kilocode_users,
   legacy_device_auth_issuance,
 } from '@kilocode/db/schema';
-import { eq, and, gt, isNull, isNotNull, not, sql, type SQL } from 'drizzle-orm';
+import { eq, and, gt, inArray, isNull, isNotNull, not, sql, type SQL } from 'drizzle-orm';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
-import { randomInt, randomBytes } from 'node:crypto';
+import { createHash, randomInt, randomBytes } from 'node:crypto';
 import { createDeviceSessionWithCredentials } from '@/lib/auth/device-sessions';
 import { hashOpaqueSecret } from '@/lib/auth/secret-hash';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -56,11 +56,13 @@ export type DeviceAuthPendingLink = {
   needsEmailedCode: boolean;
 };
 
-/** The live pending link a device request carries, for the approval page. */
-export async function getDeviceAuthPendingLink(
-  userCode: string
+/** The live pending link an already-loaded request row carries, without a second request read. */
+export async function getDeviceAuthPendingLinkForRequest(
+  request:
+    | Pick<DeviceAuthRequestRow, 'status' | 'expires_at' | 'pending_link_secret_hash'>
+    | null
+    | undefined
 ): Promise<DeviceAuthPendingLink | null> {
-  const request = await getDeviceAuthRequest(userCode);
   if (
     !request ||
     request.status !== 'pending' ||
@@ -191,9 +193,6 @@ export function generateUserCode(): string {
   return `${code.slice(0, 4)}-${code.slice(4)}`;
 }
 
-/** @deprecated — ponytail: remove after all shipped clients migrate to userCode/deviceCode split */
-export const generateDeviceCode = generateUserCode;
-
 /**
  * Generate a high-entropy device secret for polling.
  * 256-bit random value encoded as base64url.
@@ -210,13 +209,28 @@ export function hashDeviceSecret(secret: string): string {
   return hashOpaqueSecret(secret);
 }
 
+function derivePollSecret(deviceSecret: string): string {
+  return createHash('sha256')
+    .update('kilo:device-auth:poll-secret:v2:')
+    .update(deviceSecret)
+    .digest('base64url');
+}
+
+// A poll secret's digest must never match the unprefixed POST lookup for older rows.
+function hashPollSecret(pollSecret: string): string {
+  return `v2:${hashDeviceSecret(pollSecret)}`;
+}
+
+function legacyPollIdentity(pollSecret: string): SQL {
+  return sql`(${eq(device_auth_requests.device_code_hash, hashPollSecret(pollSecret))} OR ${eq(device_auth_requests.code, pollSecret)})`;
+}
+
 /**
  * Create a new device authorization request.
  *
- * `code` is a high-entropy poll secret kept by the requesting client, while
- * `user_code` is the short code shown to the user and typed into the approval
- * page. `device_code_hash` covers the device secret used by the newer
- * device-code flow.
+ * The client keeps two secrets: `code` for legacy GET polling/cancel and `deviceCode`
+ * for POST redemption (which can mint a refresh session). The short `user_code` is
+ * only for the approval page. A GET secret cannot be used to recover the POST secret.
  *
  * A request that already has `MAX_PENDING_REQUESTS_PER_IP` live pending rows from
  * the same address is refused before any row is written, with a
@@ -250,9 +264,10 @@ export async function createDeviceAuthRequest(params: {
     throw new Error('IP address is required in production');
   }
 
-  const pollSecret = generateDeviceSecret();
+  const hashOnly = process.env.DEVICE_AUTH_POLL_SECRET_STORAGE === 'hash_only';
   const deviceSecret = generateDeviceSecret();
-  const deviceCodeHash = hashDeviceSecret(deviceSecret);
+  const pollSecret = hashOnly ? derivePollSecret(deviceSecret) : generateDeviceSecret();
+  const deviceCodeHash = hashOnly ? hashPollSecret(pollSecret) : hashDeviceSecret(deviceSecret);
   const expiresAt = new Date(Date.now() + CODE_EXPIRATION_MINUTES * 60 * 1000);
 
   try {
@@ -302,7 +317,7 @@ export async function createDeviceAuthRequest(params: {
         const [inserted] = await tx
           .insert(device_auth_requests)
           .values({
-            code: pollSecret,
+            code: hashOnly ? null : pollSecret,
             user_code: userCode,
             device_code_hash: deviceCodeHash,
             status: 'pending',
@@ -594,10 +609,11 @@ export async function denyDeviceAuthRequest(userCode: string): Promise<{ request
 export async function cancelDeviceAuthRequest(
   code: string
 ): Promise<{ requestId: string; changed: boolean }> {
+  const identity = legacyPollIdentity(code);
   const [cancelled] = await db
     .update(device_auth_requests)
     .set({ status: 'denied' })
-    .where(and(eq(device_auth_requests.code, code), eq(device_auth_requests.status, 'pending')))
+    .where(and(identity, eq(device_auth_requests.status, 'pending')))
     .returning({ id: device_auth_requests.id });
 
   if (cancelled) {
@@ -607,7 +623,7 @@ export async function cancelDeviceAuthRequest(
   const [request] = await db
     .select({ id: device_auth_requests.id, status: device_auth_requests.status })
     .from(device_auth_requests)
-    .where(eq(device_auth_requests.code, code))
+    .where(identity)
     .limit(1);
 
   if (!request) {
@@ -773,6 +789,7 @@ export async function consumeDeviceAuthByDeviceCode(
   pendingLink?: PendingLinkResult;
 }> {
   let sessionId: string | undefined;
+  const pollSecret = derivePollSecret(deviceCode);
 
   const outcome = await redeemApprovedRequest<{
     token: string;
@@ -781,13 +798,16 @@ export async function consumeDeviceAuthByDeviceCode(
     userId: string;
     userEmail: string;
   }>({
-    identity: eq(device_auth_requests.device_code_hash, hashDeviceSecret(deviceCode)),
+    identity: inArray(device_auth_requests.device_code_hash, [
+      hashDeviceSecret(deviceCode),
+      hashPollSecret(pollSecret),
+    ]),
     mint: async ({ user, request }) => {
       if (!options?.supportsRefresh) {
         return {
           token: await generateApiToken(
             user,
-            { deviceAuthRequestCode: request.code },
+            { deviceAuthRequestCode: request.code ?? pollSecret },
             { expiresIn: TOKEN_EXPIRY.thirtyDays }
           ),
           userId: user.id,
@@ -833,7 +853,7 @@ export async function consumeDeviceAuthByDeviceCode(
 
 /**
  * Poll for device authorization status and return token if approved.
- * Legacy path — keyed on the high-entropy poll secret stored in `code`.
+ * Legacy path — matches the poll secret's digest or the raw `code` of an older row.
  * Redeems through the shared pipeline, which consumes atomically to prevent
  * double-spend and restores the row to `approved` when minting fails.
  */
@@ -856,12 +876,12 @@ export async function pollDeviceAuthRequest(code: string): Promise<{
     userId: string;
     userEmail: string;
   }>({
-    identity: eq(device_auth_requests.code, code),
+    identity: legacyPollIdentity(code),
     consumeGuard: isNotNull(device_auth_requests.kilo_user_id),
-    mint: async ({ user, request }) => {
+    mint: async ({ user }) => {
       const token = await generateApiToken(
         user,
-        { deviceAuthRequestCode: request.code },
+        { deviceAuthRequestCode: code },
         { expiresIn: TOKEN_EXPIRY.thirtyDays }
       );
       recordProvenance =

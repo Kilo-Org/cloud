@@ -25,6 +25,8 @@ import {
   type ControlDiagnosticFields,
 } from '../sandbox-control/diagnostics.js';
 import { fetchPreviewPort, previewNotRunningResponse } from '../preview/container-port-fetch.js';
+import { readPreviewParentMarkers } from '../preview/socket-auth.js';
+import { checkUtsSocketRevocation } from '../uts-socket-revocation.js';
 import { isReservedPreviewPort } from '../shared/reserved-ports.js';
 import {
   ENVIRONMENT_BUILD_RUNNER_DELIVERY_SCRIPT,
@@ -33,6 +35,7 @@ import {
 } from '../shared/environment-build-protocol.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
+  PREVIEW_MARKER_EXPIRES_HEADER,
   PREVIEW_MARKER_PORT_HEADER,
 } from '../shared/preview-headers.js';
 import {
@@ -127,6 +130,14 @@ export type ContainersObservation = {
   state: ContainersState;
   currentAllocationRef: string | null;
 };
+
+/**
+ * What one connected-sandbox lease renewal could do. `not_running` is a
+ * Durable Object instance that restarted without a container of its own while
+ * the container kept running: the lease cannot be applied, and the wrapper
+ * heartbeat is the liveness signal, so the outcome is reported, not raised.
+ */
+export type ContainersLeaseResult = 'renewed' | 'not_owner' | 'not_running';
 
 export class ContainersAllocationConflictError extends Error {
   readonly code = 'allocation_conflict';
@@ -870,8 +881,26 @@ export class SandboxContainers extends DurableObject<Env> {
     const container = this.ctx.container;
     if (!container) return previewNotRunningResponse();
     if (!(await this.isRunningAllocation(allocationRef))) return previewNotRunningResponse();
-    return fetchPreviewPort(container, Number.parseInt(marker, 10), request, port =>
-      isReservedPreviewPort('cloudflare-containers', port)
+    const expiresHeader = request.headers.get(PREVIEW_MARKER_EXPIRES_HEADER);
+    const expiry = expiresHeader === null ? undefined : Number(expiresHeader);
+    const expiresAtMs = expiry !== undefined && Number.isSafeInteger(expiry) ? expiry : undefined;
+    const parent = readPreviewParentMarkers(request.headers);
+    return fetchPreviewPort(
+      container,
+      Number.parseInt(marker, 10),
+      request,
+      port => isReservedPreviewPort('cloudflare-containers', port),
+      expiresAtMs,
+      parent === null
+        ? undefined
+        : {
+            record: {
+              ...parent,
+              expiresAt: expiresAtMs === undefined ? undefined : expiresAtMs / 1000,
+            },
+            check: record =>
+              checkUtsSocketRevocation(this.env, promise => this.ctx.waitUntil(promise), record),
+          }
     );
   }
 
@@ -937,6 +966,25 @@ export class SandboxContainers extends DurableObject<Env> {
     if (record.allocationRef !== allocationRef) return;
     const container = this.ctx.container;
     if (!container) return;
+    await this.applyContainerLease(container, ms);
+  }
+
+  /**
+   * Renew the lease of a connected sandbox. Launch and builder callers keep
+   * `ensureLeaseAtLeast`, whose failure is theirs to handle; this path reports a
+   * container this instance cannot lease, so the heartbeat loop continues and
+   * nothing is raised for an expected state.
+   */
+  async renewConnectedLease(allocationRef: string, ms: number): Promise<ContainersLeaseResult> {
+    const record = await this.readRecord();
+    if (record.allocationRef !== allocationRef) return 'not_owner';
+    const container = this.ctx.container;
+    if (!container || container.running !== true) return 'not_running';
+    await this.applyContainerLease(container, ms);
+    return 'renewed';
+  }
+
+  private async applyContainerLease(container: Container, ms: number): Promise<void> {
     await withTimeout(
       container.setInactivityTimeout(ms),
       CONTAINER_CALL_TIMEOUT_MS,

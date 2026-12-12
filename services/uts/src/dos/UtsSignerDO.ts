@@ -14,10 +14,13 @@ import { generateSigningKey, importSigningKey } from '../keys/ed25519';
 import {
   advance,
   bootstrapState,
+  FORGOTTEN_KIDS_KEY,
+  ForgottenKidsSchema,
   nextChangeAt,
   publishedKeys,
   removeKey,
   SignerStateSchema,
+  storedSignerState,
   type KidRemoval,
   type SignerKeyEvent,
   type SignerState,
@@ -300,10 +303,11 @@ export class UtsSignerDO extends DurableObject<Env> {
 
   /**
    * Emergency removal of one `kid` from this signer's published keys. An internal operation: only
-   * the mint Worker binds this namespace, and no route calls it until the operator route that
-   * audits and alerts on it exists. The result is the entry the revocation feed carries. The
-   * entry is stored with the key change, so a caller whose answer was lost gets the same entry
-   * when it calls again, until the entry's `revokeUntil`.
+   * the mint Worker binds this namespace, and the mint Worker's stepped-up staff route
+   * `POST /internal/keys/revoke-kid` is its one caller (src/keys/revoke-kid.ts). The result is the
+   * entry the revocation feed carries. The entry is stored with the key change, so a caller whose
+   * answer was lost gets the same entry when it calls again, for 24 hours and 5 seconds: long
+   * after the feed entry's own `revokeUntil`, so a late retry still records and publishes it.
    */
   async removeKid(kid: string): Promise<RemoveKidResult> {
     const target = KidSchema.parse(kid);
@@ -408,7 +412,11 @@ export class UtsSignerDO extends DurableObject<Env> {
     const now = Date.now();
     const stored: unknown = await this.ctx.storage.get(STATE_KEY);
     if (stored !== undefined) {
-      const state = SignerStateSchema.parse(stored);
+      const persisted = SignerStateSchema.parse(stored);
+      const forgotten = ForgottenKidsSchema.parse(
+        (await this.ctx.storage.get(FORGOTTEN_KIDS_KEY)) ?? []
+      );
+      const state: SignerState = { ...persisted, forgotten };
       const owner = storedSignerCheck(this.env, this.#config, this.ctx.id, state.signer);
       if (owner.status === 'refused') {
         this.#refuse(owner.reason);
@@ -476,7 +484,9 @@ export class UtsSignerDO extends DurableObject<Env> {
         : await importSigningKey(state.current.privateJwk);
     const at = nextChangeAt(state);
     await this.ctx.storage.transaction(async txn => {
-      await txn.put(STATE_KEY, state);
+      await txn.put(STATE_KEY, storedSignerState(state));
+      if (state.forgotten.length > 0) await txn.put(FORGOTTEN_KIDS_KEY, state.forgotten);
+      else await txn.delete(FORGOTTEN_KIDS_KEY);
       if ((await txn.getAlarm()) !== at) await txn.setAlarm(at);
     });
     this.#alarmAt = at;

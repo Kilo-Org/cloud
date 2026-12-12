@@ -136,11 +136,9 @@ describe('Bitbucket repository cache UTS prime through the real client', () => {
     await db.delete(platform_oauth_credentials);
     await db.delete(platform_integrations);
     jest.restoreAllMocks();
-    delete process.env.GIT_FORGE_TOKEN_ISSUER;
   });
 
   it('mints the organization scope and writes the prime through the real client', async () => {
-    process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
     const { primeBitbucketRepositoryCache } = await import('./repository-cache');
     const integration = await insertOrganizationIntegration(user.id, organization.id);
     mockMint.mockResolvedValue({ kind: 'issued', token: 'uts-token' });
@@ -181,7 +179,6 @@ describe('Bitbucket repository cache UTS prime through the real client', () => {
   });
 
   it('skips a revoked session without a receiver call or legacy signing', async () => {
-    process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
     const { primeBitbucketRepositoryCache } = await import('./repository-cache');
     const integration = await insertOrganizationIntegration(user.id, organization.id);
     mockMint.mockResolvedValue({ kind: 'refused' });

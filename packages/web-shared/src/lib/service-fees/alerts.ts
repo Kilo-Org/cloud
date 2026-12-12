@@ -8,7 +8,6 @@ import {
 } from '@kilocode/web-shared/lib/slack/admin-notifications';
 import type { ServiceFeeFlow } from '@kilocode/web-shared/lib/service-fees/types';
 import { trimToNull } from '@kilocode/web-shared/lib/service-fees/values';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 
 export const SERVICE_FEE_MISSED_SENTRY_TAG = 'service_fee_missed';
 
@@ -46,21 +45,11 @@ function attemptedAtIso(value: Date | string): string {
   return date.toISOString();
 }
 
-/**
- * Read only for a staging event without `livemode`. A key that is unset or cannot be read is not
- * known to be a test key, so the alert is sent, as for an unset key before.
- */
-async function isStripeTestModeKey(): Promise<boolean> {
-  const key = (await readServerSecret('STRIPE_SECRET_KEY').catch(() => '')).trim();
-  return key.startsWith('sk_test_') || key.startsWith('rk_test_');
-}
-
 export async function shouldSendMissedServiceFeeAlert(
   input: Pick<MissedServiceFeeAlertInput, 'livemode'>
 ): Promise<boolean> {
-  if (process.env.VERCEL_TARGET_ENV !== 'staging') return true;
-  if (input.livemode !== undefined) return input.livemode;
-  return !(await isStripeTestModeKey());
+  void input;
+  return true;
 }
 
 export function buildMissedServiceFeeAlertText(input: MissedServiceFeeAlertInput): string {

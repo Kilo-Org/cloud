@@ -31,6 +31,10 @@ import type {
   ReviewAgentsConfig,
 } from '@kilocode/worker-utils/review-agents';
 import type { RuntimeAgentInput } from '@kilocode/worker-utils/cloud-agent-next-client';
+import {
+  sandboxAllocationSchema,
+  type SandboxAllocation,
+} from '@kilocode/worker-utils/sandbox-allocation';
 import type { GateThreshold } from '@kilocode/app-shared/code-review';
 import { enabledSpecialists, isCouncilActive } from '@kilocode/worker-utils/code-review-council';
 import { DEFAULT_COUNCIL_AGGREGATION_STRATEGY } from '@kilocode/db/schema-types';
@@ -92,6 +96,7 @@ import {
   BITBUCKET_WORKSPACE_ACCESS_TOKEN_PLATFORM,
 } from '@kilocode/worker-utils/bitbucket-workspace-access-token';
 import { getGitHubPullRequestCheckoutRef } from '@/lib/integrations/platforms/github/webhook-handlers/pull-request-checkout-ref';
+import { getGitLabMergeRequestCheckoutRef } from '@/lib/integrations/platforms/gitlab/webhook-handlers/merge-request-checkout-ref';
 import { getManualCodeReviewConfig } from '../manual-config';
 import { prepareCloudAgentWorkflowUser } from '@/lib/auth/cloud-agent-workflow-user';
 import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
@@ -160,7 +165,27 @@ export type SessionInput = {
   runtimeAgents?: RuntimeAgentInput[];
   /** Session environment variables, e.g. the publication self-check opt-in. */
   envVars?: Record<string, string>;
+  /**
+   * Organization only: the compute allocation this review runs on. Absent means
+   * the dedicated Kilo review container.
+   */
+  sandboxAllocation?: SandboxAllocation;
 };
+
+/**
+ * The organization setting this review dispatches with. Personal owners never
+ * carry one, even if a stored row somehow names a value.
+ */
+function savedReviewSandboxAllocation(
+  owner: Owner,
+  config: Record<string, unknown> | CodeReviewAgentConfig
+): SandboxAllocation | undefined {
+  if (owner.type !== 'org') return undefined;
+  const parsed = sandboxAllocationSchema.safeParse(
+    (config as { sandbox_allocation?: unknown }).sandbox_allocation
+  );
+  return parsed.success ? parsed.data : undefined;
+}
 
 /**
  * Review agent selection wire contract shared with the code-review Worker. Defined once
@@ -214,7 +239,6 @@ export async function prepareReviewPayload(
   });
 
   try {
-    // 1. Get the review from DB
     const review = await getCodeReviewById(reviewId);
     if (!review) {
       throw new Error(`Review ${reviewId} not found`);
@@ -223,6 +247,9 @@ export async function prepareReviewPayload(
     const manualConfig = getManualCodeReviewConfig(review);
     const outputMode = manualConfig?.outputMode ?? 'provider';
     const config = manualConfig?.agentConfig ?? (agentConfig.config as CodeReviewAgentConfig);
+    // Compute comes from the persisted owner setting, never from a per-run
+    // manual override, and never for a personal owner.
+    const sandboxAllocation = savedReviewSandboxAllocation(owner, agentConfig.config);
     const shouldUseReviewMd = outputMode === 'provider' && config.disable_review_md === false;
     const guidelineConfig =
       manualConfig && shouldUseReviewMd && platform === 'github'
@@ -253,7 +280,6 @@ export async function prepareReviewPayload(
       headRef: review.head_ref,
     });
 
-    // 2. Get the user by userId
     const [user] = await db
       .select()
       .from(kilocode_users)
@@ -377,6 +403,7 @@ export async function prepareReviewPayload(
           bitbucketIntegrationId: integration.id,
           bitbucketPullRequestId: review.pr_number,
           bitbucketExpectedHeadSha: expectedHeadSha.data,
+          ...(sandboxAllocation ? { sandboxAllocation } : {}),
         };
 
         // Forward-shaped agent selections, built for every review (see GitHub/GitLab
@@ -421,7 +448,6 @@ export async function prepareReviewPayload(
       }
     }
 
-    // 3. Get platform token and build review state based on platform
     let githubToken: string | undefined;
     let gitlabToken: string | undefined;
     let gitlabInstanceUrl: string | undefined;
@@ -444,7 +470,6 @@ export async function prepareReviewPayload(
 
       if (platform === 'github' && integration?.platform_installation_id) {
         const installationId = integration.platform_installation_id;
-        // Use the stored app type (defaults to 'standard' for existing integrations)
         const appType: GitHubAppType = integration.github_app_type || 'standard';
         // GitHub: Use installation token. Auth failures here (e.g. IP allow list
         // blocking, suspended/uninstalled app) are hard failures: without a token
@@ -520,7 +545,6 @@ export async function prepareReviewPayload(
           );
         }
 
-        // Build complete review state for intelligent update/create decisions
         const summaryLookup = findKiloReviewComment(
           installationId,
           repoOwner,
@@ -529,7 +553,6 @@ export async function prepareReviewPayload(
           appType
         );
         try {
-          // Fetch all state in parallel for efficiency
           const [summaryComment, inlineComments, headCommitSha, reviewInstructions] =
             await Promise.all([
               summaryLookup,
@@ -582,7 +605,6 @@ export async function prepareReviewPayload(
           instanceUrl,
         });
 
-        // Get or create Project Access Token (PrAT) for all GitLab operations
         const projectId = review.platform_project_id;
 
         if (!projectId) {
@@ -663,13 +685,10 @@ export async function prepareReviewPayload(
             })
           : undefined;
 
-        // Build complete review state for GitLab (using PrAT for reading)
         const mrIid = review.pr_number;
-        // Use repo_full_name as the project path for GitLab API calls
         const repoPath = review.repo_full_name;
         const summaryLookup = findKiloReviewNote(gitlabToken, repoPath, mrIid, instanceUrl);
         try {
-          // Fetch all state in parallel for efficiency (using PrAT)
           const [summaryNote, inlineComments, headCommitSha, diffRefs, reviewInstructions] =
             await Promise.all([
               summaryLookup,
@@ -681,12 +700,10 @@ export async function prepareReviewPayload(
             ]);
           repositoryReviewInstructionsLookup = reviewInstructions;
 
-          // Convert GitLab note format to common format
           const summaryComment = summaryNote
             ? { commentId: summaryNote.noteId, body: summaryNote.body }
             : null;
 
-          // Convert GitLab inline comments to common format
           const convertedInlineComments = inlineComments.map(c => ({
             id: c.id,
             path: c.path,
@@ -703,7 +720,6 @@ export async function prepareReviewPayload(
           );
           summaryObservation = { observed: true, body: summaryNote?.body ?? null };
 
-          // Store GitLab diff context for prompt generation
           gitlabContext = {
             baseSha: diffRefs.baseSha,
             startSha: diffRefs.startSha,
@@ -742,8 +758,9 @@ export async function prepareReviewPayload(
     }
 
     // 4. Check for previous completed review (incremental review optimization).
-    // Keep previousHeadSha for prompt diff context, but disable GitHub session
-    // continuation because sendMessageV2 does not refetch refs/pull/<n>/head.
+    // Keep previousHeadSha for prompt diff context, but disable session continuation
+    // for synthetic review refs: sendMessageV2 does not refetch refs/pull/<n>/head
+    // or refs/merge-requests/<iid>/head.
     let previousHeadSha: string | null = null;
     let previousCloudAgentSessionId: string | undefined;
     try {
@@ -785,7 +802,17 @@ export async function prepareReviewPayload(
             );
             break;
           case PLATFORM.GITLAB:
-            previousCloudAgentSessionId = previousReview.session_id;
+            // A merge-request ref is a synthetic ref with no tracking branch, so a
+            // reused session cannot refresh it. The prompt diffs the previous head
+            // against a fresh checkout instead.
+            logExceptInTest(
+              '[prepareReviewPayload] Disabling GitLab session continuation for merge-request-ref checkout safety',
+              {
+                reviewId,
+                previousCloudAgentSessionId: previousReview.session_id,
+                upstreamBranch: getGitLabMergeRequestCheckoutRef(review.pr_number),
+              }
+            );
             break;
         }
       }
@@ -852,7 +879,6 @@ export async function prepareReviewPayload(
       }),
     ]);
 
-    // 5. Generate auth token for cloud agent with bot identifier
     const authToken = await generateCloudAgentWorkflowToken(
       await prepareCloudAgentWorkflowUser(user),
       {
@@ -871,7 +897,6 @@ export async function prepareReviewPayload(
     const councilConfig = config.council;
     const councilActive = review.review_type === 'council' && isCouncilActive(councilConfig);
 
-    // 6. Generate dynamic review prompt
     const { prompt, version } = await generateReviewPrompt(
       config,
       review.repo_full_name,
@@ -899,17 +924,16 @@ export async function prepareReviewPayload(
       hasRepositoryReviewInstructions: repositoryReviewInstructionsLookup.used,
     });
 
-    // 7. Prepare session input
     // Note: cloud-agent automatically sets GH_TOKEN/GITLAB_TOKEN from token parameters
-    // Build platform-specific session input
-    // GitHub: uses githubRepo (owner/repo format) + githubToken
-    // GitLab: uses gitUrl (full HTTPS URL) + gitToken
     const variant = config.thinking_effort ?? undefined;
     // Single source for the standard reviewer's model so the session input and the
     // forward-shaped `reviewAgents[0]` can never drift apart.
     const standardModel = config.model_slug || DEFAULT_CODE_REVIEW_MODEL;
     const gateThreshold = config.gate_threshold ?? 'off';
     const githubCheckoutRef = getGitHubPullRequestCheckoutRef(review.pr_number);
+    // GitLab keeps the merge-request ref after the source branch is deleted, so a
+    // review still checks out when the branch disappeared before dispatch.
+    const gitlabCheckoutRef = getGitLabMergeRequestCheckoutRef(review.pr_number);
     const sessionInput: SessionInput =
       outputMode === 'kilo'
         ? {
@@ -923,10 +947,10 @@ export async function prepareReviewPayload(
             model: standardModel,
             variant,
             upstreamBranch: review.head_ref,
+            ...(sandboxAllocation ? { sandboxAllocation } : {}),
           }
         : platform === 'gitlab'
           ? {
-              // GitLab: use full git URL for cloning
               gitUrl: `${gitlabInstanceUrl || 'https://gitlab.com'}/${review.repo_full_name}.git`,
               gitToken: gitlabToken,
               platform: 'gitlab',
@@ -938,11 +962,11 @@ export async function prepareReviewPayload(
               mode: DEFAULT_CODE_REVIEW_MODE as 'code',
               model: standardModel,
               variant,
-              upstreamBranch: review.head_ref,
+              upstreamBranch: gitlabCheckoutRef,
               ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
+              ...(sandboxAllocation ? { sandboxAllocation } : {}),
             }
           : {
-              // GitHub: use owner/repo format
               githubRepo: review.repo_full_name,
               githubToken,
               githubPullRequestNumber: review.pr_number,
@@ -954,6 +978,7 @@ export async function prepareReviewPayload(
               variant,
               upstreamBranch: githubCheckoutRef,
               ...(gateThreshold !== 'off' ? { gateThreshold } : {}),
+              ...(sandboxAllocation ? { sandboxAllocation } : {}),
             };
 
     // Council fork: a council run delegates to one sub-agent per specialist (each on its
@@ -1004,7 +1029,6 @@ export async function prepareReviewPayload(
       });
     }
 
-    // Log the session input for GitLab
     if (platform === 'gitlab') {
       logExceptInTest('[prepareReviewPayload] GitLab session input prepared', {
         gitUrl: sessionInput.gitUrl,
@@ -1024,7 +1048,6 @@ export async function prepareReviewPayload(
       });
     }
 
-    // 8. Build complete payload
     const payload: CodeReviewPayload = {
       reviewId,
       authToken,
@@ -1192,7 +1215,6 @@ function buildReviewState(
   inlineComments: InlineComment[],
   headCommitSha: string
 ): ExistingReviewState {
-  // Determine previous status from summary body
   let previousStatus: PreviousReviewStatus = 'no-review';
   if (summaryComment) {
     const currentSummary = getCurrentReviewSummaryForContext(summaryComment.body);

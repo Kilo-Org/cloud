@@ -1,3 +1,4 @@
+import type { TRPCContext } from './types.js';
 import { TRPCError } from '@trpc/server';
 
 /**
@@ -20,4 +21,26 @@ export function assertHostedTenant(
     code: 'FORBIDDEN',
     message: 'Credential is bound to another organization',
   });
+}
+
+/**
+ * The tenant a request is bound to, from whichever credential bound it: a
+ * hosted CLI token's tenant, or a legacy control token's signed organization.
+ * A genuinely unbound legacy credential stays unbound (undefined).
+ */
+export function effectiveHostedTenant(ctx: {
+  hostedTenant?: HostedTenant;
+  legacyTokenOrganizationId?: string;
+}): HostedTenant | undefined {
+  if (ctx.hostedTenant !== undefined) return ctx.hostedTenant;
+  return ctx.legacyTokenOrganizationId === undefined
+    ? undefined
+    : { organizationId: ctx.legacyTokenOrganizationId };
+}
+
+export function expectedSessionOrganizationId(ctx: TRPCContext): string | null | undefined {
+  if (ctx.personalRuntimeControl || ctx.utsPersonalSessionReader === true) return null;
+  if (ctx.cloudAgentAuthority) return ctx.cloudAgentAuthority.organizationId;
+  if (ctx.utsSessionReaderOrganizationId !== undefined) return ctx.utsSessionReaderOrganizationId;
+  return effectiveHostedTenant(ctx)?.organizationId;
 }

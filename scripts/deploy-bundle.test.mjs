@@ -573,6 +573,45 @@ test('a bundled Worker hashes the dry-run output identically across runs', () =>
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('decide fingerprints the verified modules without invoking a Wrangler build', () => {
+  const bundle = { 'index.js': 'export default {};', 'policy.yaml': 'fixture: true\n' };
+  const dir = stubWorker({ config: { name: 'stub', main: 'src/index.ts' }, bundle });
+  try {
+    const expected = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }).hash;
+    const bundleDir = join(dir, 'verified');
+    for (const [name, bytes] of Object.entries(bundle)) write(join(bundleDir, name), bytes);
+    const output = join(dir, 'outputs');
+    const result = spawnSync(
+      process.execPath,
+      [
+        fileURLToPath(new URL('./deploy-bundle.mjs', import.meta.url)),
+        'decide',
+        '--worker',
+        '.',
+        '--bundle-dir',
+        bundleDir,
+      ],
+      {
+        cwd: dir,
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GITHUB_WORKSPACE: dir,
+          GITHUB_OUTPUT: output,
+          GITHUB_STEP_SUMMARY: '',
+          CLOUDFLARE_API_TOKEN: '',
+          STUB_EXIT: '1',
+        },
+      }
+    );
+    assert.equal(result.status, 0, result.stderr);
+    assert.ok(readFileSync(output, 'utf8').split('\n').includes(`hash=${expected}`), result.stdout);
+    assert.equal(readFileSync(join(bundleDir, 'policy.yaml'), 'utf8'), bundle['policy.yaml']);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a changed bundle or a changed config changes the bundled hash', () => {
   const dir = stubWorker({ config: { name: 'stub', main: 'src/index.ts' } });
   const base = computeBundleHash({ workerDir: dir, args: 'deploy', root: dir }).hash;

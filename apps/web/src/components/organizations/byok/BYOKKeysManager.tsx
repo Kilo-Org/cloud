@@ -62,12 +62,8 @@ import {
 import {
   getCatalogModeModelIds,
   isPrivateModelInCatalogMode,
-  toPrivateProviderForm,
 } from '@/lib/byok/private-provider-form';
-import {
-  PRIVATE_PROVIDER_KIND_SPECS,
-  inferPrivateProviderKind,
-} from '@/lib/byok/private-provider-kind';
+import { PRIVATE_PROVIDER_TYPE_SPECS } from '@/lib/byok/private-provider-kind';
 import type { BYOKApiKeyResponse } from '@/lib/byok/types';
 import { isByokPrivateProviderId } from '@kilocode/db/schema-types';
 import { cn } from '@/lib/utils';
@@ -123,11 +119,10 @@ function privateModelLabels(key: BYOKApiKeyResponse): string[] {
 function privateProviderSummary(key: BYOKApiKeyResponse): string {
   const definition = key.private_provider;
   if (!definition) return 'Private provider';
-  const kind = inferPrivateProviderKind(toPrivateProviderForm(definition));
   const count = definition.models.length;
   return [
     'Private provider',
-    ...(kind === 'custom' ? [] : [PRIVATE_PROVIDER_KIND_SPECS[kind].label]),
+    PRIVATE_PROVIDER_TYPE_SPECS[definition.type].label,
     `${count} model${count === 1 ? '' : 's'}`,
   ].join(' · ');
 }

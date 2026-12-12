@@ -3,7 +3,7 @@ import * as stsSender from '@kilocode/worker-utils/sts-sender';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Env, TRPCContext } from '../../types.js';
 import type * as workspacePullRequestModule from '../../session/workspace-pull-request.js';
-import { WEB_HOSTED_WORKSPACE_PR_REFRESH } from '../../web-internal-auth.js';
+import { STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH } from '@kilocode/sts-contracts';
 import { router } from '../auth.js';
 import { refreshHostedWorkspacePullRequest } from './hosted-workspace-pull-request-refresh.js';
 import {
@@ -315,11 +315,11 @@ describe('refreshHostedWorkspacePullRequest', () => {
 
       expect(result.refresh).toEqual({ status: 'refreshed', retryAt: null });
       expect(STS.mintTokens).toHaveBeenCalledWith({
-        tokens: [WEB_HOSTED_WORKSPACE_PR_REFRESH],
+        tokens: [STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH],
       });
       expect(vi.mocked(stsSender.readStsToken)).toHaveBeenLastCalledWith(
         STS,
-        WEB_HOSTED_WORKSPACE_PR_REFRESH,
+        STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
         executionCtx,
         { signal: undefined }
       );
@@ -364,7 +364,9 @@ describe('refreshHostedWorkspacePullRequest', () => {
 
       await test.caller.refreshHostedWorkspacePullRequest({ workspaceId });
 
-      expect(STS.mintTokens).toHaveBeenCalledWith({ tokens: [WEB_HOSTED_WORKSPACE_PR_REFRESH] });
+      expect(STS.mintTokens).toHaveBeenCalledWith({
+        tokens: [STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH],
+      });
       expect(fetchMock.mock.calls[0]?.[1]?.headers).toEqual({
         'content-type': 'application/json',
         authorization: `Bearer ${MINTED}`,

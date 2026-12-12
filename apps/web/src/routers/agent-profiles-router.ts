@@ -361,9 +361,15 @@ export const agentProfilesRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       await ensureOrganizationAccess(ctx, input.organizationId);
 
+      // An organization-delegated credential reads only its organization's
+      // collection: the personal collection is another tenant's data.
+      const organizationDelegated =
+        ctx.signedOrganizationId !== undefined || ctx.utsSignedOrganizationId !== undefined;
       const [orgProfiles, personalProfiles] = await Promise.all([
         profileService.listProfiles(db, { type: 'organization', id: input.organizationId }),
-        profileService.listProfiles(db, { type: 'user', id: ctx.user.id }),
+        organizationDelegated
+          ? []
+          : profileService.listProfiles(db, { type: 'user', id: ctx.user.id }),
       ]);
 
       const effectiveDefault =

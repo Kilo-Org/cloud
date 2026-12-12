@@ -1,7 +1,5 @@
-import {
-  captureProxyError,
-  temporarilyUnavailableResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { captureProxyError } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-capture';
 import { CLAUDE_BILLING_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/provider-id';
 
 type UpstreamErrorPolicyParams = {

@@ -5,6 +5,7 @@ import { operation_ledgers } from '@kilocode/db/schema';
 import {
   cloudAgentWorktreeLocationSchema,
   sessionIdSchema,
+  workspaceAnchorSessionId,
   WORKTREE_RUNTIME_HISTORY_UNAVAILABLE,
   type CloudAgentWorktreeId,
   type CloudAgentWorktreeLocation,
@@ -20,7 +21,9 @@ const allocationSchema = z.object({
 type SessionAllocation = z.infer<typeof allocationSchema> & { organizationId: string | null };
 
 export function firstWorktreeSessionId(worktreeId: CloudAgentWorktreeId): `workspace_${string}` {
-  return `workspace_${worktreeId.slice('worktree_'.length)}`;
+  const anchor = workspaceAnchorSessionId(worktreeId);
+  if (anchor === undefined) throw new Error('invalid_cloud_agent_worktree_id');
+  return anchor as `workspace_${string}`;
 }
 
 export async function readSessionAllocations(

@@ -33,7 +33,7 @@ function claims(overrides: { environment?: string; event?: string; ref?: string 
   };
 }
 
-async function fixture(environment: 'production' | 'staging'): Promise<{
+async function fixture(environment: 'production' | 'development'): Promise<{
   verify: (claims: Record<string, string>) => Promise<VerifyOutcome>;
 }> {
   const github: TestProvider = await createProvider(GITHUB_ISSUER, STS_ISSUER);
@@ -96,7 +96,23 @@ describe('shipped ci-deploy-kilo-bench policy', () => {
     if (policy === null) throw new Error(`${WORKLOAD} is not served in production`);
     expect(policyFileProblems(policy)).toEqual([]);
     expect(bundleFolder(policy)).toEqual({ root: '/ci', path: `/ci/${WORKLOAD}` });
-    expect(policyIndex.get('staging', WORKLOAD)).toBeNull();
+    expect(policyIndex.get('development', WORKLOAD)).toBeNull();
+  });
+
+  it('refuses the bootstrap permission for a changed repository ID or workflow', () => {
+    const policy = policyIndex.get('production', WORKLOAD);
+    if (policy?.identity.kind !== 'github-oidc') throw new Error('missing bench deploy policy');
+    for (const identity of [
+      { ...policy.identity, repositoryId: '1160413908' },
+      {
+        ...policy.identity,
+        jobWorkflowRefs: ['Kilo-Org/kilo-bench/.github/workflows/other.yml@refs/heads/main'],
+      },
+    ]) {
+      expect(policyFileProblems({ ...policy, identity }).join('\n')).toContain(
+        'Workers Scripts Write requires scriptTags'
+      );
+    }
   });
 
   it.each(['push', 'workflow_dispatch'])('issues it to the deploy job on %s', async event => {
@@ -123,8 +139,8 @@ describe('shipped ci-deploy-kilo-bench policy', () => {
     });
   });
 
-  it('is not served from staging STS', async () => {
-    const { verify } = await fixture('staging');
+  it('is not served from development STS', async () => {
+    const { verify } = await fixture('development');
     expect(await verify(claims())).toMatchObject({
       status: 'denied',
       reason: 'environment_mismatch',

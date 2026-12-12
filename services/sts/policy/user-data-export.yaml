@@ -16,7 +16,5 @@ secrets:
   - CLIENT_GEO_HASH_KEY
   - R2_ACCESS_KEY_ID
   - R2_SECRET_ACCESS_KEY
-audiences:
-  - web
 scopes:
   - web:user-data-exports.ready

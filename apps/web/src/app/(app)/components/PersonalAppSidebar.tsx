@@ -23,6 +23,7 @@ import {
   Sparkles,
   ChevronLeft,
   ChevronRight,
+  ScrollText,
 } from 'lucide-react';
 import HeaderLogo from '@/components/HeaderLogo';
 import OrganizationSwitcher from './OrganizationSwitcher';
@@ -67,6 +68,11 @@ export default function PersonalAppSidebar(props: React.ComponentProps<typeof Si
       title: 'Usage',
       icon: ChartColumnIncreasing,
       url: '/usage',
+    },
+    {
+      title: 'Request Logs',
+      icon: ScrollText,
+      url: '/request-logs',
     },
   ];
 

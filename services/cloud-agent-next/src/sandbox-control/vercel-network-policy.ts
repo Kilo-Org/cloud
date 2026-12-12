@@ -13,6 +13,11 @@ export type VercelCredentialPolicyInput = {
   organizationId?: string;
   /** This sandbox's egress proof, injected beside every runtime proxy credential. */
   originProof?: string;
+  /**
+   * The workspace's managed roots agree on a personal signing identity, so the
+   * shim may reach the facade's signing route.
+   */
+  gitSigning?: boolean;
   runtimeProxy: {
     members?: Array<{ sessionId: string; kiloSessionId: string; handle: string }>;
     /**
@@ -223,6 +228,11 @@ function runtimeProxyInjectionRules(
     }
     for (const path of EXA_PROXY_PATHS) {
       add(backend, `${basePath(backend)}${path}`, ['POST'], authorization);
+    }
+    // One exact rule for personal commit signing. It is present only while the
+    // workspace holds a unanimous signing grant; the route re-authorizes anyway.
+    if (policy.gitSigning === true) {
+      add(backend, `${basePath(backend)}/api/git-sign`, ['POST'], authorization);
     }
   }
   return rules;

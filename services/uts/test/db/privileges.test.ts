@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -5,8 +6,10 @@ import { LOGIN_ROLES } from './connection';
 import {
   RELAY_READ,
   TestDatabase,
+  auditEvent,
   insertAccount,
   insertAudit,
+  insertBrowserSession,
   insertGatePass,
   loginPassword,
   randomHash,
@@ -21,13 +24,19 @@ const SIGN_IN_RETENTION_TABLES = [
   'account_user_code_failures',
   'network_user_code_failures',
   'network_email_code_failures',
+  'network_email_sign_in_starts',
+  'network_email_start_attestations',
+  'email_start_play_decode_budget',
+  'play_decode_budget',
   'webauthn_challenges',
   'step_ups',
+  'secret_crud_confirmations',
   'device_codes',
   'sign_in_pending_signups',
+  'sign_in_signup_ja4',
 ];
 
-/** Tables with baseline app SELECT; narrower writes are listed separately. */
+/** Tables with baseline app SELECT (JA4 has column grants); narrower writes are listed separately. */
 const APP_SELECT_TABLES = [
   'authorization_codes',
   'refresh_grants',
@@ -47,15 +56,21 @@ const APP_SELECT_TABLES = [
   'tickets',
   'webauthn_challenges',
   'workflow_grants',
+  'retired_workflow_migrations',
   'session_ingest_runtime_parents',
   'work_sources',
   'sign_in_methods',
   'sign_in_pending_signups',
+  'sign_in_signup_ja4',
   'email_codes',
   'email_code_limits',
   'account_user_code_failures',
   'network_user_code_failures',
   'network_email_code_failures',
+  'network_email_sign_in_starts',
+  'network_email_start_attestations',
+  'email_start_play_decode_budget',
+  'play_decode_budget',
   'notice_attempts',
   'known_devices',
   'known_networks',
@@ -64,10 +79,7 @@ const APP_SELECT_TABLES = [
   'third_party_consents',
   'notices',
   'accounts',
-  'sso_connections',
-  'sso_domains',
-  'org_sso_policies',
-  'org_memberships',
+  'secret_crud_confirmations',
 ];
 
 const CLIENT_METADATA_COLUMNS = [
@@ -115,6 +127,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'asn',
       'country',
       'city',
+      'sso_organization_id',
     ],
     UPDATE: ['last_seen_at'],
   },
@@ -177,6 +190,7 @@ const OAUTH_COLUMN_GRANTS: Record<string, { INSERT?: string[]; UPDATE?: string[]
       'selected_sso_browser_session_id',
       'selected_sso_connection',
       'selected_sso_organization',
+      'sso_organization_id',
     ],
     UPDATE: ['status', 'revoked_at', 'revoke_reason', 'denied_audited_at'],
   },
@@ -228,22 +242,28 @@ const UPDATE_COLUMN: Partial<Record<string, string>> = {
   webauthn_challenges: 'challenge_hash',
   passkey_credentials: 'name',
   step_ups: 'purpose',
+  secret_crud_confirmations: 'nonce',
   sign_in_methods: 'provider',
   sign_in_pending_signups: 'email',
+  sign_in_signup_ja4: 'ja4',
   email_codes: 'email_hash',
   email_code_limits: 'email_hash',
   account_user_code_failures: 'account_id',
   network_user_code_failures: 'client_network',
   network_email_code_failures: 'client_network',
+  network_email_sign_in_starts: 'client_network',
+  network_email_start_attestations: 'client_network',
+  email_start_play_decode_budget: 'budget_day',
+  play_decode_budget: 'day',
   notice_attempts: 'outcome',
   known_devices: 'device_key',
   known_networks: 'network_key',
   sign_ins: 'new_device',
   notices: 'created_at',
-  org_sso_policies: 'enforcement',
   web_authority_readiness: 'fresh_until',
   session_ingest_runtime_parents: 'expires_at',
   retired_sandbox_sessions: 'retired_at',
+  retired_workflow_migrations: 'retired_at',
   work_sources: 'target',
   workflow_grants: 'purpose',
 };
@@ -277,27 +297,10 @@ const AUTHORITY_COLUMN_GRANTS = {
       'credential_recovery_required',
     ],
   },
-  sso_connections: {
-    INSERT: ['org_id', 'workos_connection_id', 'workos_organization_id'],
-    UPDATE: ['org_id', 'workos_organization_id', 'status', 'updated_at'],
-  },
-  sso_domains: { INSERT: ['org_id', 'domain', 'status', 'verified_at'] },
-  org_sso_policies: {
-    INSERT: ['org_id', 'enforcement', 'event_version', 'updated_at'],
-    UPDATE: ['enforcement', 'event_version', 'updated_at'],
-  },
-  org_memberships: {
-    INSERT: ['org_id', 'account_id', 'role', 'status', 'removed_at', 'event_version'],
-    UPDATE: ['account_id', 'role', 'status', 'removed_at', 'event_version', 'updated_at'],
-  },
   org_bot_keys: { UPDATE: ['flagged_at'] },
   subject_tombstones: {
     SELECT: ['id', 'subject', 'operation', 'reason', 'source_version', 'created_at'],
     INSERT: ['subject', 'operation', 'reason', 'source_version', 'operation_id'],
-  },
-  absent_membership_receipts: {
-    SELECT: ['operation_id', 'subject', 'effect_digest'],
-    INSERT: ['operation_id', 'subject', 'effect_digest'],
   },
   authority_holds: {
     SELECT: ['predecessor_version', 'last_version', 'saved_status', 'saved_blocked_at'],
@@ -337,7 +340,6 @@ const AUTHORITY_COLUMN_GRANTS = {
     SELECT: ['operation_id', 'subject', 'effect_digest', 'outcome', 'mailbox_action', 'expires_at'],
     INSERT: ['operation_id', 'subject', 'effect_digest', 'outcome', 'mailbox_action', 'expires_at'],
   },
-  web_organization_authority_holds: { UPDATE: ['state', 'effect'] },
 };
 
 let db: TestDatabase;
@@ -361,7 +363,7 @@ describe('role attributes', () => {
     );
     expect(roles.rows).toEqual(
       [
-        ...['uts_app', 'uts_owner', 'uts_pat', 'uts_reader'].map(rolname => ({
+        ...['uts_app', 'uts_kid_revoker', 'uts_owner', 'uts_pat', 'uts_reader'].map(rolname => ({
           rolname,
           rolcanlogin: false,
           elevated: false,
@@ -486,6 +488,36 @@ describe('role attributes', () => {
     const read = await relay.query<{ id: bigint }>(RELAY_READ, [row.shard, 500]);
     expect(read.rows.map(item => item.id)).not.toContain(row.id);
   }, 25_000);
+
+  it.each(['uts_import', 'uts_kid_revoker_a'] as const)(
+    'end a long %s transaction',
+    async login => {
+      // These logins joined after 0000: the import login in 0032 and the operator pair in 0048.
+      // Each is granted to `uts_owner` like the original six, so the bound must cover them too;
+      // before 0059 a stuck transaction of theirs held the relay's horizon until it timed out.
+      const stuck = await db.connect(login);
+      const { promise: terminated, resolve } = Promise.withResolvers<unknown>();
+      stuck.on('error', resolve);
+      await stuck.query(
+        `SET statement_timeout = 0; SET idle_in_transaction_session_timeout = 0;
+         SET transaction_timeout = 0`
+      );
+      await stuck.query('BEGIN');
+      await stuck.query('SELECT 1');
+      const { rows } = await stuck.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      const pid = rows[0]?.pid;
+      // The limit is measured on the server's clock, so the wait is real time.
+      await sleep(11_500);
+      const owner = await db.connectAsOwner();
+      const ended = await owner.query<{ pid: number; login: string }>(
+        `SELECT pid, login FROM uts.end_long_transactions_after(interval '11 seconds')`
+      );
+      expect(ended.rows).toContainEqual({ pid, login });
+      const error = await terminated;
+      expect(error instanceof pg.DatabaseError ? error.code : undefined).toBe('57P01');
+    },
+    25_000
+  );
 
   it.each(['uts_reader_a', 'uts_reader_b'] as const)(
     'start %s in read-only transactions',
@@ -860,6 +892,7 @@ describe('schemas', () => {
     expect(result.rows).toEqual([
       { schema: 'uts', grantee: 'uts_app', privilege: 'USAGE' },
       { schema: 'uts', grantee: 'uts_import', privilege: 'USAGE' },
+      { schema: 'uts', grantee: 'uts_kid_revoker', privilege: 'USAGE' },
       { schema: 'uts', grantee: 'uts_pat', privilege: 'USAGE' },
       { schema: 'uts_read', grantee: 'uts_reader', privilege: 'USAGE' },
     ]);
@@ -908,7 +941,12 @@ describe('relation privileges', () => {
       privilege,
     });
     const expected = [
-      ...APP_SELECT_TABLES.map(table => app(`uts.${table}`, 'SELECT')),
+      ...APP_SELECT_TABLES.filter(table => table !== 'sign_in_signup_ja4').map(table =>
+        app(`uts.${table}`, 'SELECT')
+      ),
+      ...['tx_hash', 'ja4', 'binder_hash', 'created_at', 'expires_at', 'consumed_at'].map(column =>
+        app(`uts.sign_in_signup_ja4(${column})`, 'SELECT')
+      ),
       app('uts.refresh_grants_widget_revision_seq', 'USAGE'),
       app('uts.ci_trust_policies', 'DELETE'),
       app('uts.ci_trust_policies', 'SELECT'),
@@ -944,6 +982,15 @@ describe('relation privileges', () => {
         account_user_code_failures: ['failures', 'window_started_at'],
         network_user_code_failures: ['failures', 'window_started_at'],
         network_email_code_failures: ['failures', 'window_started_at'],
+        network_email_sign_in_starts: ['starts', 'window_started_at'],
+        network_email_start_attestations: [
+          'attempts',
+          'window_started_at',
+          'day_started_at',
+          'day_attempts',
+        ],
+        email_start_play_decode_budget: ['decodes'],
+        play_decode_budget: ['decodes'],
         email_code_limits: [
           'hour_started_at',
           'sent_in_hour',
@@ -954,8 +1001,9 @@ describe('relation privileges', () => {
           'stopped_until',
         ],
         email_codes: ['status', 'attempts', 'consumed_at'],
-        sign_in_methods: ['last_used_at'],
+        sign_in_methods: ['last_used_at', 'workos_connection_id'],
         webauthn_challenges: ['status', 'consumed_at'],
+        secret_crud_confirmations: ['status', 'confirmation_code_hash', 'consumed_at'],
         gate_passes: ['status', 'consumed_at'],
         passkey_credentials: [
           'sign_count',
@@ -972,8 +1020,9 @@ describe('relation privileges', () => {
           'state',
           'settled_at',
         ],
-        sign_in_flows: ['status', 'consumed_at', 'method_proof_hash'],
+        sign_in_flows: ['status', 'consumed_at', 'method_proof_hash', 'exchange_attempts'],
         sign_in_pending_signups: ['consumed_at'],
+        sign_in_signup_ja4: ['binder_hash', 'bound_at', 'consumed_at'],
         device_codes: [
           'status',
           'account_id',
@@ -988,6 +1037,9 @@ describe('relation privileges', () => {
           'dpop_jkt',
           'last_polled_at',
           'poll_interval_seconds',
+          'selected_sso_connection',
+          'selected_sso_organization',
+          'selected_sso_activation',
         ],
       }).flatMap(([table, columns]) =>
         columns.map(column => app(`uts.${table}(${column})`, 'UPDATE'))
@@ -996,6 +1048,16 @@ describe('relation privileges', () => {
         account_user_code_failures: ['account_id', 'failures', 'window_started_at'],
         network_user_code_failures: ['client_network', 'failures', 'window_started_at'],
         network_email_code_failures: ['client_network', 'failures', 'window_started_at'],
+        network_email_sign_in_starts: ['client_network', 'starts', 'window_started_at'],
+        network_email_start_attestations: [
+          'client_network',
+          'attempts',
+          'window_started_at',
+          'day_started_at',
+          'day_attempts',
+        ],
+        email_start_play_decode_budget: ['budget_day', 'decodes'],
+        play_decode_budget: ['scope', 'key', 'day', 'decodes'],
         email_code_limits: ['purpose', 'email_hash', 'hour_started_at', 'day_started_at'],
         email_codes: [
           'purpose',
@@ -1006,18 +1068,19 @@ describe('relation privileges', () => {
           'binder_hash',
           'return_to',
           'expires_at',
+          'turnstile_passed',
         ],
         sign_in_methods: [
           'account_id',
           'provider',
           'provider_subject',
           'verified_email',
-          'sso_connection_id',
           'gate_pass_id',
           'last_used_at',
           'added_at',
           'provider_flow_hash',
           'email_code_id',
+          'workos_connection_id',
         ],
         webauthn_challenges: [
           'challenge_hash',
@@ -1048,6 +1111,16 @@ describe('relation privileges', () => {
           'challenge_hash',
           'expires_at',
         ],
+        secret_crud_confirmations: [
+          'account_id',
+          'browser_session_id',
+          'action',
+          'request_id',
+          'nonce',
+          'target',
+          'challenge_hash',
+          'expires_at',
+        ],
         passkey_credentials: [
           'account_id',
           'credential_id',
@@ -1073,9 +1146,12 @@ describe('relation privileges', () => {
           'intent',
           'link_session_id',
           'gate_pass_id',
-          'sso_connection_id',
           'return_to',
           'expires_at',
+          'workos_connection_id',
+          'workos_organization_id',
+          'app_organization_id',
+          'selected_sso_activation',
         ],
         sign_in_pending_signups: [
           'id',
@@ -1093,12 +1169,15 @@ describe('relation privileges', () => {
           'return_to',
           'cookie_hash',
           'expires_at',
+          'vercel_ja4',
         ],
+        sign_in_signup_ja4: ['tx_hash', 'ja4', 'expires_at'],
         device_codes: [
           'device_code_hash',
           'user_code_hash',
           'client_id',
           'scopes',
+          'org_id',
           'expires_at',
           'user_agent',
           'client_ip',
@@ -1161,6 +1240,7 @@ describe('relation privileges', () => {
         'sso_organization_id',
         'selected_sso_activation',
         'cleanup_kept_at',
+        'handle_step_up_purpose',
       ].map(column => app(`uts.browser_sessions(${column})`, 'UPDATE')),
       ...[
         'account_id',
@@ -1267,7 +1347,12 @@ describe('relation privileges', () => {
         'allowed_scopes',
         'org_id',
         'source_bound',
+        'server_migration',
+        'sso_connection_id',
+        'sso_organization_id',
       ].map(column => app(`uts.workflow_grants(${column})`, 'INSERT')),
+      app('uts.retired_workflow_migrations(grant_id)', 'INSERT'),
+      app('uts.retired_workflow_migrations(account_id)', 'INSERT'),
       ...[
         'grant_id',
         'environment',
@@ -1284,13 +1369,6 @@ describe('relation privileges', () => {
         Object.entries(grants).flatMap(([privilege, columns]) =>
           columns.map(column => app(`uts.${table}(${column})`, privilege))
         )
-      ),
-      app('uts.sso_domains', 'DELETE'),
-      ...['SELECT', 'INSERT'].map(privilege =>
-        app('uts.web_organization_authority_holds', privilege)
-      ),
-      ...['SELECT', 'INSERT', 'DELETE'].map(privilege =>
-        app('uts.web_organization_authority_domains', privilege)
       ),
       app('uts.subject_operations', 'DELETE'),
       app('uts.web_invalidation_floors', 'SELECT'),
@@ -1381,12 +1459,16 @@ describe('relation privileges', () => {
       ...['environment', 'generation'].map(col =>
         app(`uts.runtime_delegation_pepper_generations(${col})`, 'SELECT')
       ),
+      app('uts.runtime_delegation_revoked_keys', 'SELECT'),
       app('uts.runtime_delegation_revoked_keys(kid)', 'SELECT'),
       app('uts.worktree_runtime_grants', 'SELECT'),
       app('uts.worktree_runtime_grants', 'INSERT'),
       app('uts.worktree_runtime_grants(id)', 'UPDATE'),
       app('uts.worktree_runtime_grant_revocations(id)', 'SELECT'),
       app('uts.worktree_runtime_grant_revocations', 'INSERT'),
+      app('uts.workspace_sidebar_grant_revocations(id)', 'SELECT'),
+      app('uts.workspace_sidebar_grant_revocations(id)', 'INSERT'),
+      app('uts.workspace_sidebar_grant_revocations(parent_binding)', 'INSERT'),
       app('uts.workspace_sidebar_grants', 'SELECT'),
       app('uts.workspace_sidebar_grants', 'INSERT'),
       ...['browser_session_id', 'subject_issued_at', 'subject_kid', 'expires_at', 'ended_at'].map(
@@ -1412,6 +1494,36 @@ describe('relation privileges', () => {
         .sort()
     ).toEqual(expected.map(key).sort());
   });
+
+  it('lets the import role clear a device organization proof', async () => {
+    const admin = await db.connect();
+    const result = await admin.query<{ grantee: string; column_name: string }>(
+      `SELECT grantee.rolname::text AS grantee, attribute.attname::text AS column_name
+       FROM pg_attribute AS attribute
+       JOIN pg_class AS class ON class.oid = attribute.attrelid
+       JOIN pg_namespace AS namespace ON namespace.oid = class.relnamespace
+       CROSS JOIN LATERAL aclexplode(attribute.attacl) AS acl
+       JOIN pg_roles AS grantee ON grantee.oid = acl.grantee
+       WHERE namespace.nspname = 'uts'
+         AND class.relname = 'device_codes'
+         AND attribute.attname IN (
+           'selected_sso_connection',
+           'selected_sso_organization',
+           'selected_sso_activation'
+         )
+         AND acl.privilege_type = 'UPDATE'
+         AND grantee.rolname IN ('uts_import', 'uts_app')
+       ORDER BY grantee, column_name`
+    );
+    expect(result.rows).toEqual([
+      { grantee: 'uts_app', column_name: 'selected_sso_activation' },
+      { grantee: 'uts_app', column_name: 'selected_sso_connection' },
+      { grantee: 'uts_app', column_name: 'selected_sso_organization' },
+      { grantee: 'uts_import', column_name: 'selected_sso_activation' },
+      { grantee: 'uts_import', column_name: 'selected_sso_connection' },
+      { grantee: 'uts_import', column_name: 'selected_sso_organization' },
+    ]);
+  });
 });
 
 describe('functions', () => {
@@ -1434,6 +1546,8 @@ describe('functions', () => {
     );
     expect(result.rows).toEqual([
       { routine: 'anonymous_writer', grantee: 'uts_app' },
+      { routine: 'clear_credential_recovery', grantee: 'uts_kid_revoker' },
+      { routine: 'email_start_play_budget_day_valid', grantee: 'uts_app' },
       { routine: 'end_long_transactions', grantee: 'uts_app' },
       { routine: 'exempt_code_attestation', grantee: 'uts_app' },
       { routine: 'feed_entries_of_statement', grantee: 'uts_app' },
@@ -1445,6 +1559,7 @@ describe('functions', () => {
       { routine: 'lookup_bot_key', grantee: 'uts_pat' },
       { routine: 'lookup_pat', grantee: 'uts_pat' },
       { routine: 'maintain_audit_partitions', grantee: 'uts_app' },
+      { routine: 'revoke_signing_key', grantee: 'uts_kid_revoker' },
     ]);
   });
 
@@ -1469,6 +1584,8 @@ describe('functions', () => {
       'uts.check_sandbox_issue_not_retired()',
       'uts.check_sandbox_retirement_binding()',
       'uts.check_sandbox_retirement_ended()',
+      'uts.check_sidebar_issue_not_retired()',
+      'uts.check_sidebar_retirement_binding()',
       'uts.check_sign_in_method_proof()',
       'uts.check_workflow_creation_audited()',
       'uts.check_workflow_grant_revocation_audited()',
@@ -1476,15 +1593,14 @@ describe('functions', () => {
       'uts.check_workflow_source_binding()',
       'uts.check_worktree_issue_not_retired()',
       'uts.check_worktree_retirement_binding()',
-      'uts.clear_deleted_absent_membership_receipts()',
+      'uts.clear_credential_recovery(text,text,uuid,bigint,text,text)',
       'uts.clear_deleted_pending_mailbox_move()',
       'uts.deny_bot_runtime_reopening()',
       'uts.deny_live_bot_runtime_delete()',
       'uts.deny_runtime_lock_column_update()',
+      'uts.email_start_play_budget_day_valid(date,timestamp with time zone)',
       'uts.end_long_transactions()',
       'uts.end_long_transactions_after(interval)',
-      'uts.end_removed_member_sandbox_grants()',
-      'uts.end_removed_member_workflow_grants()',
       'uts.end_subject_workflow_grants()',
       'uts.end_workflow_grants_of(text,uuid)',
       'uts.exempt_code_attestation(text,bytea)',
@@ -1492,7 +1608,6 @@ describe('functions', () => {
       'uts.feed_ended_sandbox_grant()',
       'uts.feed_entries_of_statement()',
       'uts.feed_retired_bot_runtime_lease()',
-      'uts.fence_workos_callback_during_organization_hold()',
       'uts.fill_notice_recipient()',
       'uts.flag_bot_keys_of_deleted_account()',
       'uts.guard_account_erasure()',
@@ -1500,7 +1615,6 @@ describe('functions', () => {
       'uts.guard_account_recovery_stop()',
       'uts.guard_account_revocation_progress()',
       'uts.guard_account_status_operation()',
-      'uts.guard_active_sso_connection_owner()',
       'uts.guard_attestation_claim()',
       'uts.guard_audit_watermark()',
       'uts.guard_authority_credential_delete()',
@@ -1517,23 +1631,24 @@ describe('functions', () => {
       'uts.guard_deleted_account_insert()',
       'uts.guard_device_approval_source()',
       'uts.guard_device_code_progress()',
+      'uts.guard_device_selected_sso()',
       'uts.guard_discord_stream_ticket_delete()',
       'uts.guard_discord_stream_ticket_transition()',
       'uts.guard_email_code_progress()',
+      'uts.guard_email_start_attestation_window()',
+      'uts.guard_email_start_play_budget()',
       'uts.guard_expiring_sign_in_row()',
       'uts.guard_hold_progress()',
       'uts.guard_known_sign_in_clock()',
       'uts.guard_mailbox_code_stop()',
       'uts.guard_mailbox_code_windows()',
       'uts.guard_mailbox_reservation_result()',
-      'uts.guard_membership_evidence()',
-      'uts.guard_membership_version()',
       'uts.guard_notice_transition()',
+      'uts.guard_operator_audit_event()',
       'uts.guard_operator_key_revocation()',
-      'uts.guard_organization_domain_release()',
-      'uts.guard_organization_hold_lifecycle()',
       'uts.guard_passkey_counter_use()',
       'uts.guard_pending_mailbox_version()',
+      'uts.guard_play_decode_budget()',
       'uts.guard_preview_ticket_redemption()',
       'uts.guard_provider_sign_in_retention()',
       'uts.guard_revocation_progress()',
@@ -1541,13 +1656,15 @@ describe('functions', () => {
       'uts.guard_runtime_attestation()',
       'uts.guard_runtime_handle_expiry()',
       'uts.guard_runtime_handle_rebinding()',
+      'uts.guard_secret_crud_confirmation()',
       'uts.guard_sidebar_end()',
       'uts.guard_sign_in_failure_window()',
+      'uts.guard_sign_in_flow_exchange_attempts()',
       'uts.guard_sign_in_flow_method_proof()',
       'uts.guard_sign_in_pending_signups_consume()',
       'uts.guard_sign_in_retention()',
-      'uts.guard_sso_domain_withdrawal()',
-      'uts.guard_sso_policy_version()',
+      'uts.guard_sign_in_signup_ja4_bind()',
+      'uts.guard_sign_in_start_window()',
       'uts.guard_third_party_consent_withdrawal()',
       'uts.guard_ticket_retention()',
       'uts.guard_user_code_failure_retention()',
@@ -1565,8 +1682,6 @@ describe('functions', () => {
       'uts.lookup_bot_key(bytea)',
       'uts.lookup_pat(bytea)',
       'uts.maintain_audit_partitions()',
-      'uts.organization_authority_unheld(uuid)',
-      'uts.pin_selected_sso_activation()',
       'uts.protect_blocked_client_metadata()',
       'uts.protect_consumed_authorization_code()',
       'uts.protect_live_oauth_row()',
@@ -1582,10 +1697,710 @@ describe('functions', () => {
       'uts.require_inputs(text,boolean)',
       'uts.require_live_device_code_for_token_rotation()',
       'uts.require_refresh_rotation_tombstone()',
-      'uts.rotate_selected_sso_activation()',
+      'uts.revoke_signing_key(text,text,timestamp with time zone,text,integer,double precision,text)',
       'uts.stamp_attestation_counter()',
       'uts.stamp_revocation()',
       'uts.tier_b_checks(text,uuid,uuid)',
     ]);
   });
+});
+
+const PACIFIC_DAY = `(now() AT TIME ZONE 'America/Los_Angeles')::date`;
+const UTC_DAY = `(now() AT TIME ZONE 'UTC')::date`;
+
+describe('Wave 2 schema', () => {
+  it('adds only nullable or zero-default columns, which legacy writes leave empty', async () => {
+    const owner = await db.connectAsOwner();
+    const { rows } = await owner.query<{
+      column: string;
+      type: string;
+      nullable: boolean;
+      default: string | null;
+    }>(
+      `SELECT c.relname || '.' || a.attname AS column, format_type(a.atttypid, a.atttypmod) AS type,
+              NOT a.attnotnull AS nullable, pg_get_expr(d.adbin, d.adrelid) AS default
+       FROM pg_attribute AS a
+       JOIN pg_class AS c ON c.oid = a.attrelid
+       LEFT JOIN pg_attrdef AS d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+       WHERE c.relnamespace = 'uts'::regnamespace AND (c.relname::text, a.attname::text) IN (
+         ('browser_sessions', 'handle_step_up_purpose'),
+         ('network_email_start_attestations', 'day_started_at'),
+         ('network_email_start_attestations', 'day_attempts'),
+         ('sign_in_flows', 'exchange_attempts'),
+         ('sign_in_signup_ja4', 'consumed_at'),
+         ('third_party_grant_families', 'sso_organization_id'),
+         ('workflow_grants', 'sso_connection_id'),
+        ('workflow_grants', 'sso_organization_id'))
+      ORDER BY (c.relname || '.' || a.attname) COLLATE "C"`
+    );
+    const text = { type: 'text', nullable: true, default: null };
+    const instant = { type: 'timestamp with time zone', nullable: true, default: null };
+    const counter = { type: 'smallint', nullable: false, default: '0' };
+    expect(rows).toEqual([
+      { column: 'browser_sessions.handle_step_up_purpose', ...text },
+      { column: 'network_email_start_attestations.day_attempts', ...counter },
+      { column: 'network_email_start_attestations.day_started_at', ...instant },
+      { column: 'sign_in_flows.exchange_attempts', ...counter },
+      { column: 'sign_in_signup_ja4.consumed_at', ...instant },
+      { column: 'third_party_grant_families.sso_organization_id', ...text },
+      { column: 'workflow_grants.sso_connection_id', ...text },
+      { column: 'workflow_grants.sso_organization_id', ...text },
+    ]);
+  });
+
+  it('starts a Play decode budget at one on the Pacific day, raises it by one, and keeps it a week', async () => {
+    const owner = await db.connectAsOwner();
+    const app = await db.connect('uts_app_a');
+    await owner.query(`DELETE FROM uts.play_decode_budget WHERE scope = 'project'`);
+    const account = `oauth/test-${randomUUID()}`;
+    const insert = (scope: string, key: string, day: string, decodes: number) =>
+      app.query(
+        `INSERT INTO uts.play_decode_budget (scope, key, day, decodes) VALUES ($1, $2, ${day}, $3)`,
+        [scope, key, decodes]
+      );
+    await insert('account', account, PACIFIC_DAY, 1);
+    await insert('project', 'exchange', PACIFIC_DAY, 1);
+    for (const [scope, key, day, decodes] of [
+      ['project', 'other', PACIFIC_DAY, 1],
+      ['account', '', PACIFIC_DAY, 1],
+      ['account', 'x'.repeat(256), PACIFIC_DAY, 1],
+      ['device', randomUUID(), PACIFIC_DAY, 1],
+      ['account', randomUUID(), PACIFIC_DAY, 2],
+      ['account', randomUUID(), `${PACIFIC_DAY} - 1`, 1],
+      ['account', randomUUID(), `${PACIFIC_DAY} + 1`, 1],
+    ] as const) {
+      expect(await sqlStateOf(() => insert(scope, key, day, decodes))).toBe('23514');
+    }
+
+    const raise = (by: number) =>
+      app.query(
+        `UPDATE uts.play_decode_budget SET decodes = decodes + $2
+         WHERE scope = 'account' AND key = $1`,
+        [account, by]
+      );
+    expect((await raise(1)).rowCount).toBe(1);
+    for (const by of [0, 2, -1]) expect(await sqlStateOf(() => raise(by))).toBe('23514');
+    expect(
+      await sqlStateOf(() =>
+        app.query('UPDATE uts.play_decode_budget SET key = key WHERE key = $1', [account])
+      )
+    ).toBe(INSUFFICIENT_PRIVILEGE);
+
+    await owner.query(
+      `INSERT INTO uts.play_decode_budget (scope, key, day, decodes)
+       VALUES ('account', $1, ${PACIFIC_DAY} - 7, 5), ('account', $1, ${PACIFIC_DAY} - 8, 5)`,
+      [account]
+    );
+    const remove = (day: string) =>
+      app.query(`DELETE FROM uts.play_decode_budget WHERE key = $1 AND day = ${day}`, [account]);
+    for (const day of [PACIFIC_DAY, `${PACIFIC_DAY} - 7`]) {
+      expect(await sqlStateOf(() => remove(day))).toBe('23514');
+    }
+    expect((await remove(`${PACIFIC_DAY} - 8`)).rowCount).toBe(1);
+    const left = await owner.query<{ age: number; decodes: number }>(
+      `SELECT ${PACIFIC_DAY} - day AS age, decodes FROM uts.play_decode_budget
+       WHERE key = $1 ORDER BY day DESC`,
+      [account]
+    );
+    expect(left.rows).toEqual([
+      { age: 0, decodes: 2 },
+      { age: 7, decodes: 5 },
+    ]);
+  });
+
+  it('keeps a sidebar grant tombstone insert-only, with its binding unreadable to the app', async () => {
+    const owner = await db.connectAsOwner();
+    const app = await db.connect('uts_app_b');
+    const id = randomUUID();
+    const binding = { grantId: id, authorizationId: randomUUID(), ownerId: 'oauth/test-first' };
+    const insert = (grantId: string, value: unknown) =>
+      app.query(
+        `INSERT INTO uts.workspace_sidebar_grant_revocations (id, parent_binding) VALUES ($1, $2)
+         ON CONFLICT (id) DO NOTHING`,
+        [grantId, JSON.stringify(value)]
+      );
+    expect((await insert(id, binding)).rowCount).toBe(1);
+    expect((await insert(id, { ...binding, ownerId: 'oauth/test-second' })).rowCount).toBe(0);
+    expect(
+      (
+        await owner.query(
+          `SELECT parent_binding ->> 'ownerId' AS owner
+           FROM uts.workspace_sidebar_grant_revocations WHERE id = $1`,
+          [id]
+        )
+      ).rows
+    ).toEqual([{ owner: 'oauth/test-first' }]);
+    expect(
+      (
+        await app.query('SELECT id FROM uts.workspace_sidebar_grant_revocations WHERE id = $1', [
+          id,
+        ])
+      ).rowCount
+    ).toBe(1);
+    expect(await sqlStateOf(() => insert(randomUUID(), [binding]))).toBe('23514');
+    expect(await sqlStateOf(() => insert(randomUUID(), {}))).toBe('23514');
+    expect(await sqlStateOf(() => insert(randomUUID(), binding))).toBe('23514');
+    const liveAccount = await insertAccount(owner);
+    const liveSession = await insertBrowserSession(owner, liveAccount);
+    const liveGrantId = randomUUID();
+    const liveAuthId = randomUUID();
+    const liveBinding = {
+      grantId: liveGrantId,
+      authorizationId: liveAuthId,
+      ownerId: liveAccount,
+      organizationId: null,
+    };
+    await owner.query(
+      `INSERT INTO uts.workspace_sidebar_grants
+         (id, authorization_id, account_id, browser_session_id, subject_issued_at, subject_kid, parent_binding, expires_at)
+       VALUES ($1, $2, $3, $4, now(), 'kid-1', $5::jsonb, now() + interval '1 hour')`,
+      [liveGrantId, liveAuthId, liveAccount, liveSession, JSON.stringify(liveBinding)]
+    );
+    // A tombstone whose binding disagrees with the live sidebar grant is silently skipped.
+    expect(
+      (await insert(liveGrantId, { ...liveBinding, ownerId: 'oauth/wrong-owner' })).rowCount
+    ).toBe(0);
+    // A tombstone matching the live sidebar grant binding succeeds.
+    expect((await insert(liveGrantId, liveBinding)).rowCount).toBe(1);
+    // A pre-retired sidebar grant id can never be registered as a live grant.
+    const retiredAuthId = randomUUID();
+    const retiredBinding = {
+      grantId: id,
+      authorizationId: retiredAuthId,
+      ownerId: liveAccount,
+      organizationId: null,
+    };
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `INSERT INTO uts.workspace_sidebar_grants
+             (id, authorization_id, account_id, browser_session_id, subject_issued_at, subject_kid, parent_binding, expires_at)
+           VALUES ($1, $2, $3, $4, now(), 'kid-1', $5::jsonb, now() + interval '1 hour')`,
+          [id, retiredAuthId, liveAccount, liveSession, JSON.stringify(retiredBinding)]
+        )
+      )
+    ).toBe('23514');
+    // Both sidebar grant and tombstone inserts fail closed under REPEATABLE READ so an older
+    // transaction snapshot can never bypass the paired advisory-locked visibility checks.
+    const rrApp = await db.connect('uts_app_a');
+    await rrApp.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    try {
+      const rrId = randomUUID();
+      const rrAuth = randomUUID();
+      const rrBinding = {
+        grantId: rrId,
+        authorizationId: rrAuth,
+        ownerId: liveAccount,
+        organizationId: null,
+      };
+      expect(
+        await sqlStateOf(() =>
+          rrApp.query(
+            `INSERT INTO uts.workspace_sidebar_grants
+               (id, authorization_id, account_id, browser_session_id, subject_issued_at, subject_kid, parent_binding, expires_at)
+             VALUES ($1, $2, $3, $4, now(), 'kid-1', $5::jsonb, now() + interval '1 hour')`,
+            [rrId, rrAuth, liveAccount, liveSession, JSON.stringify(rrBinding)]
+          )
+        )
+      ).toBe('23514');
+    } finally {
+      await rrApp.query('ROLLBACK');
+    }
+    await rrApp.query('BEGIN ISOLATION LEVEL REPEATABLE READ');
+    try {
+      const rrId = randomUUID();
+      expect(
+        await sqlStateOf(() =>
+          rrApp.query(
+            `INSERT INTO uts.workspace_sidebar_grant_revocations (id, parent_binding) VALUES ($1, $2)`,
+            [
+              rrId,
+              JSON.stringify({
+                grantId: rrId,
+                authorizationId: randomUUID(),
+                ownerId: liveAccount,
+              }),
+            ]
+          )
+        )
+      ).toBe('23514');
+    } finally {
+      await rrApp.query('ROLLBACK');
+    }
+    for (const statement of [
+      'SELECT parent_binding FROM uts.workspace_sidebar_grant_revocations WHERE id = $1',
+      `UPDATE uts.workspace_sidebar_grant_revocations SET parent_binding = '{}' WHERE id = $1`,
+      'DELETE FROM uts.workspace_sidebar_grant_revocations WHERE id = $1',
+    ]) {
+      expect(await sqlStateOf(() => app.query(statement, [id]))).toBe(INSUFFICIENT_PRIVILEGE);
+    }
+  });
+
+  it('validates the daily device-proof window beside the hourly one', async () => {
+    const owner = await db.connectAsOwner();
+    const app = await db.connect('uts_app_a');
+    const network = '192.0.2.0/24';
+    await owner.query(
+      'DELETE FROM uts.network_email_start_attestations WHERE client_network = $1::inet',
+      [network]
+    );
+    // A Worker that predates the daily window inserts and raises the hour alone.
+    await app.query(
+      `INSERT INTO uts.network_email_start_attestations (client_network, attempts, window_started_at)
+       VALUES ($1, 1, now())`,
+      [network]
+    );
+    const read = async () =>
+      (
+        await owner.query<{ started: boolean; day_attempts: number }>(
+          `SELECT day_started_at IS NOT NULL AS started, day_attempts::int AS day_attempts
+           FROM uts.network_email_start_attestations WHERE client_network = $1::inet`,
+          [network]
+        )
+      ).rows;
+    const update = (set: string) =>
+      app.query(
+        `UPDATE uts.network_email_start_attestations SET ${set} WHERE client_network = $1::inet`,
+        [network]
+      );
+    expect(await read()).toEqual([{ started: false, day_attempts: 0 }]);
+    await update('attempts = attempts + 1');
+    await update('day_started_at = now(), day_attempts = 1');
+    await update('attempts = attempts + 1, day_attempts = day_attempts + 1');
+    expect(await read()).toEqual([{ started: true, day_attempts: 2 }]);
+    for (const set of [
+      'day_attempts = day_attempts + 2',
+      'day_attempts = day_attempts - 1',
+      'day_started_at = now(), day_attempts = 1',
+      'day_started_at = NULL, day_attempts = 0',
+      `day_started_at = day_started_at - interval '1 hour', day_attempts = day_attempts + 1`,
+    ]) {
+      expect(await sqlStateOf(() => update(set))).toBe('23514');
+    }
+
+    await owner.query(
+      `UPDATE uts.network_email_start_attestations SET day_started_at = now() - interval '25 hours'
+       WHERE client_network = $1::inet`,
+      [network]
+    );
+    expect(await sqlStateOf(() => update('day_attempts = day_attempts + 1'))).toBe('23514');
+    await update('day_started_at = now(), day_attempts = 1');
+    expect(await read()).toEqual([{ started: true, day_attempts: 1 }]);
+
+    for (const [day, attempts] of [
+      [`now() - interval '1 hour'`, 1],
+      ['now()', 2],
+      ['NULL', 1],
+    ] as const) {
+      expect(
+        await sqlStateOf(() =>
+          app.query(
+            `INSERT INTO uts.network_email_start_attestations
+               (client_network, attempts, window_started_at, day_started_at, day_attempts)
+             VALUES ('198.18.0.0/24', 1, now(), ${day}, $1)`,
+            [attempts]
+          )
+        )
+      ).toBe('23514');
+    }
+  });
+
+  it('skips a device-proof row whose hour ended while its day is live, and deletes the rest', async () => {
+    const owner = await db.connectAsOwner();
+    const app = await db.connect('uts_app_b');
+    const [live, expired, legacy, young] = [
+      '198.18.1.0/24',
+      '198.18.2.0/24',
+      '198.18.3.0/24',
+      '198.18.4.0/24',
+    ];
+    await owner.query(
+      `INSERT INTO uts.network_email_start_attestations
+         (client_network, attempts, window_started_at, day_started_at, day_attempts)
+       VALUES ($1, 3, now() - interval '2 hours', now() - interval '2 hours', 3),
+              ($2, 3, now() - interval '2 hours', now() - interval '25 hours', 9),
+              ($3, 3, now() - interval '2 hours', NULL, 0),
+              ($4, 3, now() - interval '10 minutes', NULL, 0)`,
+      [live, expired, legacy, young]
+    );
+    // The batch a maintenance Worker built before the daily window sends: hourly age alone.
+    const deleted = await app.query(
+      `DELETE FROM uts.network_email_start_attestations
+       WHERE window_started_at <= now() - interval '1 hour' AND client_network = ANY($1::inet[])`,
+      [[live, expired, legacy]]
+    );
+    expect(deleted.rowCount).toBe(2);
+    const left = await owner.query<{ network: string }>(
+      `SELECT client_network::text AS network FROM uts.network_email_start_attestations
+       WHERE client_network = ANY($1::inet[]) ORDER BY client_network::text COLLATE "C"`,
+      [[live, expired, legacy, young]]
+    );
+    expect(left.rows).toEqual([{ network: live }, { network: young }]);
+    expect(
+      await sqlStateOf(() =>
+        app.query('DELETE FROM uts.network_email_start_attestations WHERE client_network = $1', [
+          young,
+        ])
+      )
+    ).toBe('23514');
+  });
+
+  it('counts at most two exchange attempts on a live issued sign-in flow', async () => {
+    const owner = await db.connectAsOwner();
+    const app = await db.connect('uts_app_b');
+    const insertFlow = async (expired = false) => {
+      const state = randomHash();
+      await owner.query(
+        `INSERT INTO uts.sign_in_flows
+           (state_hash, provider, binder_hash, intent, return_to, created_at, expires_at)
+         VALUES ($1, 'google', $2, 'sign_in', '/', now() - $3::interval,
+                 now() - $3::interval + interval '9 minutes')`,
+        [state, randomHash(), expired ? '20 minutes' : '0 seconds']
+      );
+      return state;
+    };
+    const set = (state: Buffer, assignments: string) =>
+      app.query(`UPDATE uts.sign_in_flows SET ${assignments} WHERE state_hash = $1`, [state]);
+
+    const live = await insertFlow();
+    expect(await sqlStateOf(() => set(live, 'exchange_attempts = exchange_attempts + 2'))).toBe(
+      '23514'
+    );
+    await set(live, 'exchange_attempts = exchange_attempts + 1');
+    await set(live, 'exchange_attempts = exchange_attempts + 1');
+    await set(live, 'exchange_attempts = exchange_attempts');
+    for (const assignment of [
+      'exchange_attempts = exchange_attempts + 1',
+      'exchange_attempts = 0',
+    ]) {
+      expect(await sqlStateOf(() => set(live, assignment))).toBe('23514');
+    }
+    expect(
+      (
+        await owner.query(
+          'SELECT exchange_attempts::int AS attempts FROM uts.sign_in_flows WHERE state_hash = $1',
+          [live]
+        )
+      ).rows
+    ).toEqual([{ attempts: 2 }]);
+
+    // A count cannot ride along with consumption; a status-only consumption still commits.
+    const consumed = await insertFlow();
+    expect(
+      await sqlStateOf(() =>
+        set(consumed, `status = 'consumed', consumed_at = now(), exchange_attempts = 1`)
+      )
+    ).toBe('23514');
+    await set(consumed, `status = 'consumed', consumed_at = now()`);
+    expect(await sqlStateOf(() => set(consumed, 'exchange_attempts = 1'))).toBe('23514');
+
+    const expired = await insertFlow(true);
+    expect(await sqlStateOf(() => set(expired, 'exchange_attempts = 1'))).toBe('23514');
+  });
+
+  it('binds a sign-up JA4 row once and consumes it once after binding', async () => {
+    const owner = await db.connectAsOwner();
+    const app = await db.connect('uts_app_a');
+    const register = async () => {
+      const tx = randomHash();
+      await app.query(
+        `INSERT INTO uts.sign_in_signup_ja4 (tx_hash, ja4, expires_at)
+         VALUES ($1, 't13d1516h2_8daaf6152771_02713d6af862', now() + interval '10 minutes')`,
+        [tx]
+      );
+      return tx;
+    };
+    const bind = (tx: Buffer, extra = '') =>
+      app.query(
+        `UPDATE uts.sign_in_signup_ja4 SET binder_hash = $2, bound_at = now()${extra}
+         WHERE tx_hash = $1`,
+        [tx, randomHash()]
+      );
+    const consume = (tx: Buffer, at = 'now()') =>
+      app.query(`UPDATE uts.sign_in_signup_ja4 SET consumed_at = ${at} WHERE tx_hash = $1`, [tx]);
+    const read = async (tx: Buffer) =>
+      (
+        await app.query<{ bound: boolean; consumed: boolean }>(
+          `SELECT binder_hash IS NOT NULL AS bound, consumed_at IS NOT NULL AS consumed
+           FROM uts.sign_in_signup_ja4 WHERE tx_hash = $1`,
+          [tx]
+        )
+      ).rows;
+
+    const row = await register();
+    expect(await read(row)).toEqual([{ bound: false, consumed: false }]);
+    expect(await sqlStateOf(() => consume(row))).toBe('23514');
+    await bind(row);
+    expect(await sqlStateOf(() => bind(row))).toBe('23514');
+    expect(await sqlStateOf(() => consume(row, `now() - interval '1 second'`))).toBe('23514');
+    expect(await sqlStateOf(() => consume(row, 'clock_timestamp()'))).toBe('23514');
+    await consume(row);
+    expect(await read(row)).toEqual([{ bound: true, consumed: true }]);
+    for (const at of ['now()', 'NULL']) {
+      expect(await sqlStateOf(() => consume(row, at))).toBe('23514');
+    }
+
+    const combined = await register();
+    expect(await sqlStateOf(() => bind(combined, ', consumed_at = now()'))).toBe('23514');
+    expect(await read(combined)).toEqual([{ bound: false, consumed: false }]);
+
+    const expired = randomHash();
+    await owner.query(
+      `INSERT INTO uts.sign_in_signup_ja4 (tx_hash, ja4, binder_hash, created_at, expires_at, bound_at)
+       VALUES ($1, 'expired', $2, now() - interval '11 minutes', now() - interval '1 minute',
+               now() - interval '10 minutes')`,
+      [expired, randomHash()]
+    );
+    expect(await sqlStateOf(() => consume(expired))).toBe('23514');
+  });
+
+  it('records a step-up purpose on a browser handle', async () => {
+    const owner = await db.connectAsOwner();
+    const app = await db.connect('uts_app_b');
+    const session = await insertBrowserSession(owner, await insertAccount(owner));
+    await app.query(
+      `UPDATE uts.browser_sessions SET handle_step_up_purpose = 'staff' WHERE id = $1`,
+      [session]
+    );
+    expect(
+      (
+        await owner.query(
+          'SELECT handle_step_up_purpose AS purpose FROM uts.browser_sessions WHERE id = $1',
+          [session]
+        )
+      ).rows
+    ).toEqual([{ purpose: 'staff' }]);
+  });
+});
+
+describe('Wave 2 dual calendar', () => {
+  it.each([
+    [
+      'a winter UTC morning, still the Pacific evening before',
+      '2026-01-15T00:30:00Z',
+      '2026-01-14',
+    ],
+    ['the last winter second of a Pacific day', '2026-01-15T07:59:59Z', '2026-01-14'],
+    ['the first winter second of a Pacific day', '2026-01-15T08:00:01Z', '2026-01-15'],
+    [
+      'a summer UTC morning, still the Pacific evening before',
+      '2026-07-15T00:30:00Z',
+      '2026-07-14',
+    ],
+    ['the last summer second of a Pacific day', '2026-07-15T06:59:59Z', '2026-07-14'],
+    ['the first summer second of a Pacific day', '2026-07-15T07:00:01Z', '2026-07-15'],
+  ])('accepts the UTC or the Pacific day and no other at %s', async (_name, instant, pacific) => {
+    const app = await db.connect('uts_app_a');
+    const utc = instant.slice(0, 10);
+    const { rows } = await app.query<{ day: string; valid: boolean }>(
+      `SELECT day::text AS day, uts.email_start_play_budget_day_valid(day, $1::timestamptz) AS valid
+       FROM unnest(ARRAY[$2::date - 2, $2::date - 1, $2::date, $2::date + 1]) AS day
+       ORDER BY day`,
+      [instant, utc]
+    );
+    expect(rows).toHaveLength(4);
+    expect(rows.filter(row => row.valid).map(row => row.day)).toEqual(
+      [...new Set([pacific, utc])].sort()
+    );
+  });
+
+  it('starts a decode day on either calendar at one and keeps the increment rule', async () => {
+    const owner = await db.connectAsOwner();
+    const app = await db.connect('uts_app_b');
+    await owner.query('DELETE FROM uts.email_start_play_decode_budget');
+    await app.query(
+      `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
+       SELECT DISTINCT day, 1 FROM unnest(ARRAY[${UTC_DAY}, ${PACIFIC_DAY}]) AS day`
+    );
+    const { rows } = await owner.query<{ missing: number }>(
+      `SELECT count(*)::int AS missing FROM unnest(ARRAY[${UTC_DAY}, ${PACIFIC_DAY}]) AS day
+       WHERE NOT EXISTS (SELECT 1 FROM uts.email_start_play_decode_budget WHERE budget_day = day)`
+    );
+    expect(rows).toEqual([{ missing: 0 }]);
+    for (const statement of [
+      `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
+       VALUES (${PACIFIC_DAY} - 1, 1)`,
+      `INSERT INTO uts.email_start_play_decode_budget (budget_day, decodes)
+       VALUES (${UTC_DAY} + 1, 1)`,
+      `UPDATE uts.email_start_play_decode_budget SET decodes = decodes + 2
+       WHERE budget_day = ${PACIFIC_DAY}`,
+      `UPDATE uts.email_start_play_decode_budget SET decodes = 1 WHERE budget_day = ${UTC_DAY}`,
+    ]) {
+      expect(await sqlStateOf(() => app.query(statement))).toBe('23514');
+    }
+    expect(
+      (
+        await app.query(
+          `UPDATE uts.email_start_play_decode_budget SET decodes = decodes + 1
+           WHERE budget_day = ${PACIFIC_DAY}`
+        )
+      ).rowCount
+    ).toBe(1);
+  });
+});
+
+describe('Wave 2 Apple code revocation', () => {
+  const CODE_CHALLENGE = 'E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM';
+  type Evidence = {
+    subject: string;
+    operation?: string;
+    type?: string;
+    reason?: string;
+    mismatchedOperation?: boolean;
+  };
+
+  async function insertCode(
+    owner: pg.Client,
+    accountId: string,
+    kind: 'native' | 'consumed' | 'expired' | 'web' | 'third_party'
+  ): Promise<Buffer> {
+    const code = randomHash();
+    if (kind === 'web') {
+      await owner.query(
+        `INSERT INTO uts.authorization_codes (code_hash, client_id, client_kind, account_id,
+           browser_session_id, redirect_uri, scopes, code_challenge, auth_time, amr, expires_at)
+         VALUES ($1, 'kilo-web', 'first_party', $2, $3, 'https://app.kilo.ai/callback',
+           '{gateway:models.read}', $4, now(), '{passkey}', now() + interval '1 minute')`,
+        [code, accountId, await insertBrowserSession(owner, accountId), CODE_CHALLENGE]
+      );
+    } else if (kind === 'third_party') {
+      const clientId = `https://client.example.com/${randomUUID()}`;
+      await owner.query(
+        `INSERT INTO uts.third_party_clients
+           (client_id, client_name, redirect_uris, document, fetched_at, cache_expires_at)
+         VALUES ($1, 'Example', '{https://client.example.com/callback}', '{}', now(),
+           now() + interval '1 hour')`,
+        [clientId]
+      );
+      const consent = await owner.query<{ id: string }>(
+        `INSERT INTO uts.third_party_consents (account_id, client_id, scopes, gate_pass_id)
+         VALUES ($1, $2, '{gateway:models.read}', $3) RETURNING id`,
+        [accountId, clientId, await insertGatePass(owner, accountId, 'third_party_approve')]
+      );
+      await owner.query(
+        `INSERT INTO uts.authorization_codes (code_hash, client_id, client_kind, account_id,
+           redirect_uri, scopes, code_challenge, auth_time, amr, expires_at, consent_id)
+         VALUES ($1, $2, 'third_party', $3, 'https://client.example.com/callback',
+           '{gateway:models.read}', $4, now(), '{oauth}', now() + interval '1 minute', $5)`,
+        [code, clientId, accountId, CODE_CHALLENGE, consent.rows[0].id]
+      );
+    } else {
+      await owner.query(
+        `INSERT INTO uts.authorization_codes (code_hash, client_id, client_kind, account_id,
+           redirect_uri, scopes, code_challenge, dpop_jkt, auth_time, amr, created_at, expires_at,
+           status, consumed_at, grant_id)
+         VALUES ($1, 'kilo-cli', 'first_party', $2, 'http://127.0.0.1:4100/callback',
+           '{gateway:models.read}', $3, $4, now(), '{passkey}', now() - $5::interval,
+           now() - $5::interval + interval '1 minute', $6::uts.code_status,
+           CASE WHEN $6 = 'consumed' THEN now() END, CASE WHEN $6 = 'consumed' THEN $7::uuid END)`,
+        [
+          code,
+          accountId,
+          CODE_CHALLENGE,
+          randomHash(),
+          kind === 'expired' ? '2 hours' : '0 seconds',
+          kind === 'consumed' ? 'consumed' : 'issued',
+          randomUUID(),
+        ]
+      );
+    }
+    return code;
+  }
+
+  /** The receipt and audit `end-device-sessions` writes, in `app`'s current transaction. */
+  async function writeEvidence(app: pg.Client, evidence: Evidence) {
+    const operationId = randomUUID();
+    await app.query(
+      `INSERT INTO uts.subject_operations (operation_id, operation, target, source_version, expires_at)
+       VALUES ($1, $2, $3, 1, now() + interval '7 days')`,
+      [operationId, evidence.operation ?? 'end_device_sessions', evidence.subject]
+    );
+    const base = auditEvent();
+    const event = {
+      ...base,
+      type: evidence.type ?? 'ai.kilo.uts.device_sessions.ended',
+      data: {
+        ...base.data,
+        attributes: {
+          operationId: evidence.mismatchedOperation ? randomUUID() : operationId,
+          reason: evidence.reason ?? 'apple_consent_revoked',
+        },
+      },
+    };
+    await app.query(
+      `INSERT INTO uts.audit_events (event_id, event_type, account_id, event)
+       VALUES ($1, $2, $3, $4)`,
+      [event.id, event.type, evidence.subject, event]
+    );
+  }
+
+  /** Deletes `code` as the app, with `evidence` in the same transaction, and commits. */
+  async function deleteCode(code: Buffer, evidence?: Evidence) {
+    const app = await db.connect('uts_app_a');
+    await app.query('BEGIN');
+    if (evidence) await writeEvidence(app, evidence);
+    expect(
+      (await app.query('DELETE FROM uts.authorization_codes WHERE code_hash = $1', [code])).rowCount
+    ).toBe(1);
+    await app.query('COMMIT');
+  }
+
+  async function codeExists(owner: pg.Client, code: Buffer) {
+    return (
+      (await owner.query('SELECT 1 FROM uts.authorization_codes WHERE code_hash = $1', [code]))
+        .rowCount === 1
+    );
+  }
+
+  it('commits an issued native code deletion with its Apple device-session evidence', async () => {
+    const owner = await db.connectAsOwner();
+    const subject = await insertAccount(owner);
+    const code = await insertCode(owner, subject, 'native');
+    await deleteCode(code, { subject });
+    expect(await codeExists(owner, code)).toBe(false);
+  });
+
+  it('still lets a code an hour past expiry go without evidence', async () => {
+    const owner = await db.connectAsOwner();
+    const subject = await insertAccount(owner);
+    const code = await insertCode(owner, subject, 'expired');
+    await deleteCode(code);
+    expect(await codeExists(owner, code)).toBe(false);
+  });
+
+  it.each<[string, (subject: string, other: string) => Evidence | undefined]>([
+    ['no evidence', () => undefined],
+    ['evidence of another subject', (_subject, other) => ({ subject: other })],
+    ['another reason', subject => ({ subject, reason: 'staff_signout' })],
+    ['another audit event', subject => ({ subject, type: 'ai.kilo.uts.browser_sessions.ended' })],
+    ['another operation receipt', subject => ({ subject, operation: 'end_browser_sessions' })],
+    ['an audit of another operation', subject => ({ subject, mismatchedOperation: true })],
+  ])('refuses at commit an issued native code deletion with %s', async (_name, evidenceOf) => {
+    const owner = await db.connectAsOwner();
+    const subject = await insertAccount(owner);
+    const other = await insertAccount(owner);
+    const code = await insertCode(owner, subject, 'native');
+    expect(await sqlStateOf(() => deleteCode(code, evidenceOf(subject, other)))).toBe('23514');
+    expect(await codeExists(owner, code)).toBe(true);
+  });
+
+  it('refuses at commit evidence written by an earlier transaction', async () => {
+    const owner = await db.connectAsOwner();
+    const subject = await insertAccount(owner);
+    const code = await insertCode(owner, subject, 'native');
+    await writeEvidence(await db.connect('uts_app_b'), { subject });
+    expect(await sqlStateOf(() => deleteCode(code))).toBe('23514');
+    expect(await codeExists(owner, code)).toBe(true);
+  });
+
+  it.each(['consumed', 'web', 'third_party'] as const)(
+    'keeps a %s code despite Apple device-session evidence',
+    async kind => {
+      const owner = await db.connectAsOwner();
+      const subject = await insertAccount(owner);
+      const code = await insertCode(owner, subject, kind);
+      expect(await sqlStateOf(() => deleteCode(code, { subject }))).toBe('23514');
+      expect(await codeExists(owner, code)).toBe(true);
+    }
+  );
 });

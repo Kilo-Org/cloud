@@ -4,7 +4,9 @@ import {
   type BundleRequest,
   type BundleResult,
   type BundleSecret,
+  type WorkloadName,
 } from '@kilocode/sts-contracts';
+import { plainRpcResult } from '@kilocode/uts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { eq, lt, sql } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
@@ -13,7 +15,7 @@ import { z } from 'zod';
 import migrations from '../../drizzle.bundle/migrations';
 import { utcMinute } from '../audit/denials';
 import { bundleDeliveredEvent } from '../audit/events';
-import { AuditLog, scheduleAlarmAt } from '../audit/log';
+import { AuditLog, scheduleAlarmAt, type DeliveryTail } from '../audit/log';
 import { computeBundleEtag } from '../bundle/etag';
 import {
   AUDIT_RETRY_AFTER_SECONDS,
@@ -24,6 +26,7 @@ import {
   STALE_AFTER_MS,
   REFRESHER_CHECK_INTERVAL_MS,
   RELAY_DELAY_MS,
+  RELAY_RETRY_MS,
 } from '../constants';
 import { createEncryptionKey, openJson, sealJson } from '../crypto/aes';
 import { loadOrCreateKey } from '../crypto/key-store';
@@ -31,9 +34,13 @@ import * as schema from '../db/bundle-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { GithubRunSchema, type GithubRun } from '../identity/verify';
 import { policyIndex } from '../policy';
-import type { PolicyIndex } from '../policy/load';
+import {
+  groupedBundlePolicyHashPrefix,
+  hasBundlePolicyPrefix,
+  taggedGroupBundlePolicyHash,
+  type PolicyIndex,
+} from '../policy/load';
 import type { Policy } from '../policy/schema';
-import { plainCopy } from '../rpc';
 import {
   BundleSecretsSchema,
   BundleTargetSchema,
@@ -54,21 +61,38 @@ type BundleKeys = { sealKey: string; etagKey: string };
 const BUNDLE_KEYS_NAME = 'bundle-keys';
 const FILL_ID_KEY = 'bundle-fill-id';
 const BUNDLE_GENERATION_KEY = 'bundle-generation';
+/**
+ * Most often a conditional (304) revalidation may add a `bundle.delivered` audit row per
+ * ETag: a long-lived client that only ever revalidates stays visible to the secret-CRUD
+ * delete gate's 720 h zero-read proof (which reads those rows) at near-zero audit volume,
+ * instead of leaving only a per-minute counter no gate can see.
+ */
+export const REVALIDATION_AUDIT_INTERVAL_MS = 24 * 60 * 60 * 1000;
+const REVALIDATION_AUDIT_KEY_PREFIX = 'revalidation-audit:';
+/**
+ * Bounded delivered-key backfill: one small slice on startup, one bounded slice per alarm.
+ * Bounding each alarm by both row count and projected index keys keeps SQLite work well below
+ * Cloudflare's 30s Durable Object CPU limit without relying on `Date.now()` advancing during
+ * synchronous `workerd` execution, and yields between 1s alarm ticks so live `/v1/bundle` RPCs
+ * are not starved.
+ */
+const DELIVERED_KEY_BACKFILL_ROWS = 500;
+const DELIVERED_KEY_BACKFILL_KEYS_PER_STARTUP = 1_000;
+const DELIVERED_KEY_BACKFILL_KEYS_PER_ALARM = 5_000;
+const DELIVERED_KEY_BACKFILL_RETRY_MS = 1_000;
+const DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS = RELAY_RETRY_MS;
+const RELAY_NEXT_AT_KEY = 'audit-relay-next-at';
+const BACKFILL_PENDING_KEY = 'delivered-key-backfill-pending';
 
 const BundleKeysSchema = z.strictObject({
   sealKey: z.string().min(1),
   etagKey: z.string().min(1),
 });
 
-type TargetValidator = { kind: 'not_modified'; sourceEtag: string; etag: string };
-
-/**
- * A stored bundle, the copy projected to a different policy, or a cached conditional match.
- */
+/** A stored bundle, or the copy projected to a different policy. */
 type ServedBundle =
   | { kind: 'stored'; etag: string }
-  | { kind: 'narrowed'; etag: string; secrets: BundleSecrets; missing: string[] }
-  | TargetValidator;
+  | { kind: 'narrowed'; etag: string; secrets: BundleSecrets; missing: string[] };
 
 type BundleWrite =
   | { status: 'stored'; row: BundleRow; changed: boolean }
@@ -92,8 +116,6 @@ export class BundleDO extends DurableObject<Env> {
   #keys: Promise<BundleKeys> | null = null;
   #pendingFill: Promise<BundleFill> | null = null;
   #refresherCheckedAt = 0;
-  // One validation record per target's secret-policy hash; no plaintext is cached.
-  #targetValidators?: Map<string, TargetValidator>;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -103,15 +125,71 @@ export class BundleDO extends DurableObject<Env> {
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
+      try {
+        const { done } = this.#audit.backfillDeliveredKeys(
+          this.ctx.storage.kv,
+          DELIVERED_KEY_BACKFILL_ROWS,
+          DELIVERED_KEY_BACKFILL_KEYS_PER_STARTUP
+        );
+        if (!done) {
+          this.ctx.storage.kv.put(BACKFILL_PENDING_KEY, true);
+          const now = Date.now();
+          if (
+            this.#audit.unrelayedCount() > 0 &&
+            this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY) === undefined
+          ) {
+            this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, now + RELAY_DELAY_MS);
+          }
+          await scheduleAlarmAt(this.ctx.storage, now + DELIVERED_KEY_BACKFILL_RETRY_MS);
+        } else {
+          this.ctx.storage.kv.delete(BACKFILL_PENDING_KEY);
+        }
+      } catch (error) {
+        console.warn('sts: delivered-key backfill failed; the alarm retries it', {
+          reason: errorName(error),
+        });
+        try {
+          await scheduleAlarmAt(
+            this.ctx.storage,
+            Date.now() + DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS
+          );
+        } catch {
+          // The next delivery or alarm still runs the backfill again.
+        }
+      }
     });
+  }
+
+  /** The secret-CRUD delete gate's local tail for this workload's delivery stream. */
+  secretCrudDeliveryTail(
+    key: string,
+    sinceMs: number,
+    ownFolderOnly = false
+  ): DeliveryTail & { producerLastEventAt: number | null } {
+    const kv = this.ctx.storage.kv;
+    const tail = this.#audit.deliveryTailIndexed(kv, key, sinceMs, ownFolderOnly);
+    // Stamped on every delivery append and never pruned with the audit rows, so an
+    // idle workload can prove its own silence across the whole 720 h proof window.
+    let producerLastEventAt = kv.get<number>('producer_last_event_at') ?? null;
+    if (tail.producerHighSeq > 0 && producerLastEventAt === null) {
+      // Pre-rollout producer with no stamp yet: a retained audit row still carries the
+      // authoritative last-delivery time, so backfill the stamp from it. With no row
+      // left the stamp stays null and the gate falls back to the one shared
+      // deploy-time silence clock (the refresher's workload-index floor).
+      const lastEventAt = this.#audit.lastEventAt();
+      if (lastEventAt !== null) {
+        kv.put('producer_last_event_at', lastEventAt);
+        producerLastEventAt = lastEventAt;
+      }
+    }
+    return { ...tail, producerLastEventAt };
   }
 
   async getBundle(
     workload: string,
     environment: string,
     request: BundleRequest,
-    run: GithubRun | null = null,
-    vercelTarget?: string
+    run: GithubRun | null = null
   ): Promise<BundleResult> {
     const target = BundleTargetSchema.parse({ workload, environment });
     const ifNoneMatch = BundleRequestSchema.parse(request).ifNoneMatch;
@@ -140,28 +218,22 @@ export class BundleDO extends DurableObject<Env> {
         retryAfterSeconds: AUDIT_RETRY_AFTER_SECONDS,
       };
     }
-    const policy = this.#policies.get(this.#config.environment, target.workload, vercelTarget);
+    const policy = this.#policies.get(this.#config.environment, target.workload);
     if (policy === null) {
       return {
         status: 'denied',
         reason: this.#policies.has(target.workload) ? 'environment_mismatch' : 'unknown_workload',
       };
     }
-    if (
-      policy.identity.kind === 'vercel-oidc' &&
-      target.environment === 'staging' &&
-      vercelTarget === undefined
-    ) {
-      return { status: 'denied', reason: 'identity_rejected' };
-    }
     this.#checkRefresher();
 
-    // Capture the row before the first await: a concurrent push may rewrite it while this
-    // request is serving the old one.
+    // Capture the row before yielding. A copy with no source folder or a different folder
+    // cannot be projected onto this policy, even when its secret names are unchanged.
     let row = this.#readBundle();
-    if (row === null) {
-      const filled = await this.#fill(target.workload);
-      if (filled === null || filled === 'retry_soon') {
+    if (row === null || !hasBundlePolicyPrefix(policy, row.policyHash)) {
+      const filled = await this.#fill(target.workload, policy);
+      row = this.#readBundle() ?? (filled === 'retry_soon' ? null : filled);
+      if (row === null || !hasBundlePolicyPrefix(policy, row.policyHash)) {
         return {
           status: 'unavailable',
           reason: 'manager_unreachable_no_copy',
@@ -169,10 +241,9 @@ export class BundleDO extends DurableObject<Env> {
             filled === 'retry_soon' ? COLD_FILL_RETRY_AFTER_SECONDS : MANAGER_RETRY_AFTER_SECONDS,
         };
       }
-      row = this.#readBundle() ?? filled;
     }
 
-    const served = await this.#serve(row, policy, ifNoneMatch, vercelTarget);
+    const served = await this.#serve(row, policy);
     if (served === null) {
       return {
         status: 'unavailable',
@@ -183,8 +254,26 @@ export class BundleDO extends DurableObject<Env> {
     const { etag } = served;
     // A copy whose pushes keep failing is stale even though no failed read marked it.
     const stale = row.stale || Date.now() - Date.parse(row.fetchedAt) > STALE_AFTER_MS;
-    if (served.kind === 'not_modified' || ifNoneMatch === etag) {
+    if (ifNoneMatch === etag) {
       await this.#recordNotModified();
+      const revalidation = await this.#auditRevalidation(
+        row,
+        served,
+        etag,
+        stale,
+        target.workload,
+        parsedRun.data
+      );
+      if (revalidation === 'failed') {
+        // A due revalidation sample that could not be written must not answer a quiet 304:
+        // the delete gate would lose this reader. Refuse retryably, like a full delivery
+        // whose audit append failed; the client keeps its held bundle and retries.
+        return {
+          status: 'unavailable',
+          reason: 'audit_write_failed',
+          retryAfterSeconds: AUDIT_RETRY_AFTER_SECONDS,
+        };
+      }
       return { status: 'not_modified', etag, stale, fetchedAt: row.fetchedAt };
     }
 
@@ -198,7 +287,7 @@ export class BundleDO extends DurableObject<Env> {
     }
     const { secrets, missing } = contents;
     try {
-      await this.#audit.append(
+      await this.#audit.appendBundleDelivery(
         this.#stream(target.workload),
         bundleDeliveredEvent({
           environment: this.#config.environment,
@@ -213,8 +302,11 @@ export class BundleDO extends DurableObject<Env> {
           })),
           missing,
           run: parsedRun.data,
-        })
+        }),
+        this.ctx.storage.kv
       );
+      this.ctx.storage.kv.put('producer_last_event_at', Date.now());
+      this.ctx.storage.kv.put(`${REVALIDATION_AUDIT_KEY_PREFIX}${etag}`, Date.now());
     } catch (error) {
       console.error('sts: delivery audit append failed; the read is refused', {
         workload: target.workload,
@@ -255,6 +347,12 @@ export class BundleDO extends DurableObject<Env> {
       // Addressed by a name that is not this workload's: refuse rather than store another bundle.
       return { status: 'mismatch' };
     }
+    const policy = this.#policies.get(this.#config.environment, bundle.workload);
+    if (policy !== null && this.#groupPayloadInvalid(policy, bundle)) {
+      // A group-derived value must carry the group marker and no alias metadata: refuse it
+      // rather than store a row an older reader could mistake for its own folder's copy.
+      return { status: 'mismatch' };
+    }
     const result = await this.#writeBundle(bundle);
     if (result.status === 'superseded') return { status: 'superseded' };
     return { status: 'stored', changed: result.changed, etag: result.row.etag };
@@ -262,16 +360,25 @@ export class BundleDO extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     const row = this.#readBundle();
+    const startNow = Date.now();
+    const nextRelayAt = this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY);
     let relayFailed = false;
+    let relaySkippedUntil: number | null = null;
     if (row !== null) {
-      try {
-        await this.#audit.relay(this.#stream(row.workload));
-      } catch (error) {
-        relayFailed = true;
-        console.warn('sts: bundle audit relay failed; rows stay for the next alarm', {
-          workload: row.workload,
-          reason: errorName(error),
-        });
+      if (nextRelayAt !== undefined && startNow < nextRelayAt) {
+        relaySkippedUntil = nextRelayAt;
+      } else {
+        try {
+          await this.#audit.relay(this.#stream(row.workload));
+          if (nextRelayAt !== undefined) this.ctx.storage.kv.delete(RELAY_NEXT_AT_KEY);
+        } catch (error) {
+          relayFailed = true;
+          this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, Date.now() + RELAY_RETRY_MS);
+          console.warn('sts: bundle audit relay failed; rows stay for the next alarm', {
+            workload: row.workload,
+            reason: errorName(error),
+          });
+        }
       }
     }
     const now = Date.now();
@@ -282,7 +389,23 @@ export class BundleDO extends DurableObject<Env> {
         .run();
     }
     this.#audit.pruneIfDue(now);
-    await this.#scheduleNextAlarm(Date.now(), relayFailed);
+    let backfillState: 'done' | 'more' | 'failed' = 'done';
+    try {
+      const result = this.#audit.backfillDeliveredKeys(
+        this.ctx.storage.kv,
+        DELIVERED_KEY_BACKFILL_ROWS,
+        DELIVERED_KEY_BACKFILL_KEYS_PER_ALARM
+      );
+      backfillState = result.done ? 'done' : 'more';
+      if (backfillState === 'done') this.ctx.storage.kv.delete(BACKFILL_PENDING_KEY);
+      else this.ctx.storage.kv.put(BACKFILL_PENDING_KEY, true);
+    } catch (error) {
+      backfillState = 'failed';
+      console.warn('sts: delivered-key backfill failed; the alarm retries it', {
+        reason: errorName(error),
+      });
+    }
+    await this.#scheduleNextAlarm(Date.now(), relayFailed, backfillState, relaySkippedUntil);
   }
 
   /**
@@ -302,17 +425,17 @@ export class BundleDO extends DurableObject<Env> {
     );
   }
 
-  /** Concurrent reads of an empty object share one fill. */
-  #fill(workload: string): Promise<BundleFill> {
+  /** Concurrent reads without a usable copy share one fill. */
+  #fill(workload: string, policy: Policy): Promise<BundleFill> {
     if (this.#pendingFill !== null) return this.#pendingFill;
-    const pending = this.#performFill(workload).finally(() => {
+    const pending = this.#performFill(workload, policy).finally(() => {
       this.#pendingFill = null;
     });
     this.#pendingFill = pending;
     return pending;
   }
 
-  async #performFill(workload: string): Promise<BundleFill> {
+  async #performFill(workload: string, policy: Policy): Promise<BundleFill> {
     try {
       const now = Date.now();
       const kv = this.ctx.storage.kv;
@@ -321,8 +444,8 @@ export class BundleDO extends DurableObject<Env> {
       const request = { workload, fillId };
       const deadlineAt = now + BUNDLE_OBJECT_DEADLINE_MS;
       const fill = await withCallScope({ deadlineAt }, async () => {
-        const result = plainCopy(
-          await getRefresherStub(this.env, this.#config, {
+        const result = await plainRpcResult(
+          getRefresherStub(this.env, this.#config, {
             retry: stubRetryForDeadline(deadlineAt),
           }).buildBundleV2(request)
         );
@@ -330,36 +453,49 @@ export class BundleDO extends DurableObject<Env> {
       });
       if (fill === null) return this.#readBundle();
       const bundle = VersionedWorkloadBundleSchema.parse(fill);
+      if (this.#groupPayloadInvalid(policy, bundle)) {
+        throw new Error('group bundle without its marker');
+      }
       return (await this.#writeBundle(bundle)).row;
     } catch (error) {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
       // An interrupted fill is not a manager outage: tell the client to retry the cold fill soon.
-      return this.#readBundle() ?? 'retry_soon';
+      const row = this.#readBundle();
+      return row !== null && hasBundlePolicyPrefix(policy, row.policyHash) ? row : 'retry_soon';
     }
+  }
+
+  /**
+   * Whether a payload carrying a group-derived value lacks the group marker for this policy's
+   * current group, or carries alias metadata on a group entry. Payloads without any group
+   * value are always valid here.
+   */
+  #groupPayloadInvalid(policy: Policy, bundle: VersionedWorkloadBundle): boolean {
+    const grouped = Object.values(bundle.secrets).filter(secret => secret.source === 'group');
+    if (grouped.length === 0) return false;
+    const prefix = groupedBundlePolicyHashPrefix(policy);
+    if (prefix === null || !bundle.policyHash.startsWith(prefix)) return true;
+    return grouped.some(
+      secret => secret.sharedTarget !== undefined || secret.aliasTarget !== undefined
+    );
   }
 
   /**
    * The current policy and resolver version serve as is. Older copies are projected onto current
    * grants and cannot deliver literal interpolation syntax accepted by an earlier resolver.
    */
-  async #serve(
-    row: BundleRow,
-    policy: Policy,
-    ifNoneMatch: string | undefined,
-    vercelTarget?: string
-  ): Promise<ServedBundle | null> {
-    const policyHash = await this.#policies.workloadHash(
-      this.#config.environment,
-      policy.workload,
-      vercelTarget
-    );
-    if (row.policyHash === policyHash) return { kind: 'stored', etag: row.etag };
-    const cached = vercelTarget === undefined ? undefined : this.#targetValidators?.get(policyHash);
-    const validator = cached?.sourceEtag === row.etag ? cached : undefined;
-    if (validator !== undefined && ifNoneMatch === validator.etag) return validator;
+  async #serve(row: BundleRow, policy: Policy): Promise<ServedBundle | null> {
+    const policyHash = await this.#policies.workloadHash(this.#config.environment, policy.workload);
+    if (
+      row.policyHash === policyHash ||
+      row.policyHash === taggedGroupBundlePolicyHash(policy, policyHash)
+    ) {
+      return { kind: 'stored', etag: row.etag };
+    }
     const stored = await this.#open(row);
     if (stored === null) return null;
     const secrets: BundleSecrets = {};
+    const groupedPrefix = groupedBundlePolicyHashPrefix(policy);
     const missing: string[] = [];
     for (const name of policy.secrets) {
       const secret = stored.secrets[name];
@@ -371,6 +507,11 @@ export class BundleDO extends DurableObject<Env> {
         (policy.localOnlySecrets?.includes(name) &&
           (secret.source !== 'own' || secret.sharedTarget !== approved)) ||
         (approved !== undefined && secret.source !== 'own') ||
+        (secret.source === 'group' &&
+          (groupedPrefix === null ||
+            !row.policyHash.startsWith(groupedPrefix) ||
+            secret.sharedTarget !== undefined ||
+            secret.aliasTarget !== undefined)) ||
         (required !== undefined && approved !== required)
       ) {
         missing.push(name);
@@ -378,18 +519,32 @@ export class BundleDO extends DurableObject<Env> {
         secrets[name] = secret;
       }
     }
-    const etag =
-      validator?.etag ??
-      (await computeBundleEtag((await this.#bundleKeys()).etagKey, policyHash, secrets, missing));
-    if (vercelTarget !== undefined && validator === undefined) {
-      this.#targetValidators ??= new Map();
-      this.#targetValidators.set(policyHash, { kind: 'not_modified', sourceEtag: row.etag, etag });
-    }
+    const etag = await computeBundleEtag(
+      (await this.#bundleKeys()).etagKey,
+      policyHash,
+      secrets,
+      missing
+    );
     return { kind: 'narrowed', etag, secrets, missing };
   }
 
   #readBundle(): BundleRow | null {
     return this.#db.select().from(schema.bundle).where(eq(schema.bundle.id, 1)).get() ?? null;
+  }
+
+  #isSuperseded(
+    row: BundleRow,
+    fence: number | undefined,
+    bundle: VersionedWorkloadBundle,
+    currentHashes: readonly string[]
+  ) {
+    if (fence === undefined || bundle.generation > fence) return false;
+    if (bundle.generation < fence) return true;
+
+    // Same generation: a rebuild under the current policy replaces a legacy or
+    // superseded-policy row, but nothing replaces a row already at the current hash
+    // (untagged, or tagged for the current group), and a non-current rebuild never lands.
+    return currentHashes.includes(row.policyHash) || !currentHashes.includes(bundle.policyHash);
   }
 
   async #writeBundle(bundle: VersionedWorkloadBundle): Promise<BundleWrite> {
@@ -400,9 +555,18 @@ export class BundleDO extends DurableObject<Env> {
       bundle.secrets,
       bundle.missing
     );
+    const currentPolicy = this.#policies.get(this.#config.environment, bundle.workload);
+    const untaggedHash =
+      currentPolicy === null
+        ? null
+        : await this.#policies.workloadHash(this.#config.environment, bundle.workload);
+    const currentHashes =
+      untaggedHash === null || currentPolicy === null
+        ? []
+        : [untaggedHash, taggedGroupBundlePolicyHash(currentPolicy, untaggedHash)];
     const beforeSeal = this.#readBundle();
     const fence = this.ctx.storage.kv.get<number>(BUNDLE_GENERATION_KEY);
-    if (beforeSeal !== null && fence !== undefined && bundle.generation <= fence) {
+    if (beforeSeal !== null && this.#isSuperseded(beforeSeal, fence, bundle, currentHashes)) {
       return { status: 'superseded', row: beforeSeal };
     }
     // Sealing yields, so fence the generation again once the row is ready to commit. A row whose
@@ -420,7 +584,7 @@ export class BundleDO extends DurableObject<Env> {
     return this.ctx.storage.transactionSync(() => {
       const existing = sealed === null ? beforeSeal : this.#readBundle();
       const currentFence = this.ctx.storage.kv.get<number>(BUNDLE_GENERATION_KEY);
-      if (existing !== null && currentFence !== undefined && bundle.generation <= currentFence) {
+      if (existing !== null && this.#isSuperseded(existing, currentFence, bundle, currentHashes)) {
         return { status: 'superseded', row: existing };
       }
       this.ctx.storage.kv.put(BUNDLE_GENERATION_KEY, bundle.generation);
@@ -460,6 +624,15 @@ export class BundleDO extends DurableObject<Env> {
         .values(row)
         .onConflictDoUpdate({ target: schema.bundle.id, set: row })
         .run();
+      // One throttle marker per ETag ever served would accumulate without bound: a new
+      // bundle version retires every earlier version's marker in the same commit.
+      for (const [oldKey] of this.ctx.storage.kv.list({
+        prefix: REVALIDATION_AUDIT_KEY_PREFIX,
+      })) {
+        if (oldKey !== `${REVALIDATION_AUDIT_KEY_PREFIX}${etag}`) {
+          this.ctx.storage.kv.delete(oldKey);
+        }
+      }
       return { status: 'stored', row, changed: existing?.etag !== etag };
     });
   }
@@ -521,26 +694,108 @@ export class BundleDO extends DurableObject<Env> {
     }
   }
 
+  /**
+   * The delete gate's visibility into a client that only revalidates: at most once per
+   * `REVALIDATION_AUDIT_INTERVAL_MS` per ETag, a 304 appends the same `bundle.delivered`
+   * row a full delivery writes (secret names and versions, never values). When a sample is
+   * due but cannot be written, the caller refuses the 304 retryably instead of answering
+   * quietly — an unrecorded reader is exactly what the gate must never see. The throttle
+   * marker advances only on a confirmed append, so the next revalidation retries the row.
+   */
+  async #auditRevalidation(
+    row: BundleRow,
+    served: ServedBundle,
+    etag: string,
+    stale: boolean,
+    workload: WorkloadName,
+    run: GithubRun | null
+  ): Promise<'recorded' | 'throttled' | 'failed'> {
+    const kv = this.ctx.storage.kv;
+    const key = `${REVALIDATION_AUDIT_KEY_PREFIX}${etag}`;
+    const now = Date.now();
+    if (now - (kv.get<number>(key) ?? 0) < REVALIDATION_AUDIT_INTERVAL_MS) return 'throttled';
+    const contents = served.kind === 'narrowed' ? served : await this.#open(row);
+    if (contents === null) return 'failed';
+    try {
+      await this.#audit.appendBundleDelivery(
+        this.#stream(workload),
+        bundleDeliveredEvent({
+          environment: this.#config.environment,
+          workload,
+          etag,
+          stale,
+          secrets: Object.entries(contents.secrets).map(([name, secret]) => ({
+            name,
+            version: secret.version,
+            sharedTarget: secret.sharedTarget,
+            source: secret.source,
+          })),
+          missing: contents.missing,
+          run,
+        }),
+        kv
+      );
+    } catch (error) {
+      console.warn('sts: revalidation audit append failed; the 304 is refused', {
+        workload,
+        reason: errorName(error),
+      });
+      return 'failed';
+    }
+    kv.put(key, now);
+    kv.put('producer_last_event_at', now);
+    await this.#scheduleRelay();
+    return 'recorded';
+  }
+
   async #scheduleRelay(): Promise<void> {
     try {
-      await scheduleAlarmAt(this.ctx.storage, Date.now() + RELAY_DELAY_MS);
+      const now = Date.now();
+      if (
+        this.ctx.storage.kv.get<boolean>(BACKFILL_PENDING_KEY) === true &&
+        this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY) === undefined
+      ) {
+        this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, now + RELAY_DELAY_MS);
+      }
+      await scheduleAlarmAt(this.ctx.storage, now + RELAY_DELAY_MS);
     } catch (error) {
       // The row is committed; the next delivery or alarm relays it.
       console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
     }
   }
 
-  async #scheduleNextAlarm(now: number, relayFailed: boolean): Promise<void> {
+  async #scheduleNextAlarm(
+    now: number,
+    relayFailed: boolean,
+    backfillState: 'done' | 'more' | 'failed' = 'done',
+    relaySkippedUntil: number | null = null
+  ): Promise<void> {
     const counters =
       this.#db
         .select({ minute: schema.deliveryCounter.minute })
         .from(schema.deliveryCounter)
         .limit(1)
         .get() !== undefined;
-    await scheduleAlarmAt(
-      this.ctx.storage,
-      this.#audit.nextAlarmAt(now, relayFailed) ??
-        (counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null)
+    const backfillAt =
+      backfillState === 'more'
+        ? now + DELIVERED_KEY_BACKFILL_RETRY_MS
+        : backfillState === 'failed'
+          ? now + DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS
+          : null;
+    const hasUnrelayed = this.#audit.unrelayedCount() > 0;
+    // Never store the 6-hour audit prune deadline in RELAY_NEXT_AT_KEY: only an active relay
+    // delay/backoff fence should defer future relay attempts.
+    const relayAt =
+      relaySkippedUntil ??
+      (hasUnrelayed ? now + (relayFailed ? RELAY_RETRY_MS : RELAY_DELAY_MS) : null);
+    const auditPruneAt = !hasUnrelayed ? this.#audit.nextAlarmAt(now, relayFailed) : null;
+    const counterPruneAt = counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null;
+    if (backfillAt !== null && relayAt !== null && backfillAt < relayAt) {
+      this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, relayAt);
+    }
+    const candidates = [backfillAt, relayAt, auditPruneAt, counterPruneAt].filter(
+      (at): at is number => at !== null
     );
+    await scheduleAlarmAt(this.ctx.storage, candidates.length > 0 ? Math.min(...candidates) : null);
   }
 }

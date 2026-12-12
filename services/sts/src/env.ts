@@ -1,5 +1,6 @@
 import { StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
 import type { DbMigrationLeaseTarget } from '@kilocode/sts-contracts';
+import type { FeedReaderBinding } from '@kilocode/uts-contracts';
 import {
   DB_MIGRATION_ISSUER_APP_PASSWORD_SECRET,
   DB_MIGRATION_ISSUER_UTS_PASSWORD_SECRET,
@@ -15,6 +16,7 @@ import type { RefresherDO } from './dos/RefresherDO';
 import type { SignerDO } from './dos/SignerDO';
 import type { TokenKeySetDO } from './dos/TokenKeySetDO';
 import type { TokenSignerDO } from './dos/TokenSignerDO';
+import type { SecretCrudDO } from './dos/SecretCrudDO';
 
 function withoutTrailingSlash(value: string): string {
   return value.endsWith('/') ? value.slice(0, -1) : value;
@@ -160,11 +162,72 @@ export const EnvVarsSchema = z.object({
   MANAGER_ENVIRONMENT_SLUG: z.string().min(1),
   MANAGER_IDENTITY_ID: z.string().min(1),
   /**
-   * The identity the mint objects read `/ci/minting` as, one per environment
-   * (`sts-minting-production`, `sts-minting-staging`); every mint read uses it (README
+   * The identity the mint objects read `/ci/minting` as (`sts-minting-production`); every mint
+   * read uses it (README
    * "Cloudflare deploy tokens").
    */
   MINTING_MANAGER_IDENTITY_ID: z.string().min(1),
+  /**
+   * The dedicated Infisical CRUD machine identity for self-serve secret CRUD (Step 14). Empty
+   * or absent: every secret-crud route answers `503 not_configured`, so deploys stay safe
+   * before the identity is provisioned. Its Infisical role must deny `/ci/minting`.
+   */
+  CRUD_MANAGER_IDENTITY_ID: z
+    .union([z.literal(''), z.string().min(1)])
+    .optional()
+    .default(''),
+  /**
+   * Dedicated `dev`-only Infisical machine identity for `/admin/secrets` DEV routes. Empty or
+   * absent: every dev secret-crud route answers `503 not_configured` while production routes keep
+   * working. Its Infisical role grants `environment == "dev"` only and denies `/ci/minting`.
+   */
+  DEV_CRUD_MANAGER_IDENTITY_ID: z
+    .union([z.literal(''), z.string().min(1)])
+    .optional()
+    .default(''),
+  /**
+   * UTS subjects allowed to approve production secret changes (comma list). Empty: nobody can
+   * approve (fail closed) until the allowlist is provisioned.
+   */
+  SECRET_CRUD_SUPER_ADMINS: z
+    .string()
+    .optional()
+    .default('')
+    .transform(value =>
+      value
+        .split(',')
+        .map(sub => sub.trim())
+        .filter(sub => sub.length > 0)
+    ),
+  /**
+   * UTS subjects allowed to use secret CRUD at all (comma list), in addition to the
+   * super-admin approvers. STS checks this itself on every CRUD route, so entitlement never
+   * rests on the web app's staff admission. Empty (with empty super-admins): nobody (fail closed).
+   */
+  SECRET_CRUD_STAFF: z
+    .string()
+    .optional()
+    .default('')
+    .transform(value =>
+      value
+        .split(',')
+        .map(sub => sub.trim())
+        .filter(sub => sub.length > 0)
+    ),
+  /** Axiom query token for the delete gate's 30-day zero-read proof; empty fails deletes closed. */
+  AXIOM_QUERY_TOKEN: z.string().optional().default(''),
+  /**
+   * Supported Axiom regional edge query endpoint (the legacy `/v1/datasets/_apl` path retires 2026-12-31).
+   * US: `kilo-audit` and `cloudflare-logpush` live in Axiom US (`us-east-1.aws.edge.axiom.co`).
+   */
+  AXIOM_EDGE_URL: z.url().optional().default('https://us-east-1.aws.edge.axiom.co/v1/query/_apl'),
+  /**
+   * Explicit delete-gate Axiom dataset / relay script overrides. Empty: derived from
+   * the deployment (`kilo-audit`/`audit-relay`, suffixed per environment). Local and
+   * test configs set them so a local run never queries the hosted dataset.
+   */
+  AXIOM_AUDIT_DATASET: z.string().optional().default(''),
+  AXIOM_RELAY_SCRIPT: z.string().optional().default(''),
   DO_JURISDICTION: z.enum(['eu', 'none']),
   TOKEN_SIGNING_KIDS_REVOKED: RevokedKidsSchema,
   /**
@@ -187,7 +250,7 @@ export const EnvVarsSchema = z.object({
  * `minting` for the deploy-token object's `/ci/minting` read alone (README "Cloudflare deploy
  * tokens").
  */
-export type ManagerPrincipal = 'refresher' | 'minting';
+export type ManagerPrincipal = 'refresher' | 'minting' | 'crud' | 'dev-crud';
 
 /** The claims Infisical JWT Auth checks on the login JWT; every value is exact (design 4.2). */
 export type ManagerLoginClaims = {
@@ -212,6 +275,22 @@ export type StsConfig = {
   manager: ManagerConfig;
   /** The mint objects' own login, the `/ci/minting` read alone. */
   minting: ManagerConfig;
+  /** The secret-CRUD identity's login (production slug), or null when not provisioned. */
+  crud: ManagerConfig | null;
+  /** The `dev`-only secret-CRUD identity's login, or null when not provisioned. */
+  devCrud: ManagerConfig | null;
+  /** UTS subjects on the secret-CRUD super-admin approver allowlist. */
+  secretCrudSuperAdmins: readonly string[];
+  /** UTS subjects on the secret-CRUD staff allowlist (approvers are staff too). */
+  secretCrudStaff: readonly string[];
+  /** Axiom query token for the delete gate, or null when deletes must fail closed. */
+  axiomQueryToken: string | null;
+  /** The Axiom edge query endpoint the delete gate queries. */
+  axiomEdgeUrl: string;
+  /** Explicit Axiom dataset override for the delete gate, or null to derive it. */
+  axiomAuditDataset: string | null;
+  /** Explicit audit-relay script override for the delete gate, or null to derive it. */
+  axiomRelayScript: string | null;
   /** Token-signing key ids never used again and dropped from the key set (emergency removal). */
   revokedTokenKids: readonly string[];
   /** Relay base URL for GitHub App calls, or null for direct `https://api.github.com` (local/test). */
@@ -236,21 +315,8 @@ export type StsConfig = {
   buildAttribution: BuildAttribution;
 };
 
-export type Env = {
-  STS_ENVIRONMENT: string;
-  STS_ISSUER: string;
-  MANAGER_BASE_URL: string;
-  MANAGER_PROJECT_ID: string;
-  MANAGER_ENVIRONMENT_SLUG: string;
-  MANAGER_IDENTITY_ID: string;
-  MINTING_MANAGER_IDENTITY_ID: string;
-  DO_JURISDICTION: string;
-  TOKEN_SIGNING_KIDS_REVOKED: string;
-  GITHUB_APP_RELAY_URL: string;
-  CF_DEPLOY_ACCOUNT_ID: string;
-  DB_MIGRATION_LEASE_TARGETS?: string;
-  JWKS_SNAPSHOT_KEY_VERSION?: string;
-  JWKS_SNAPSHOT_PUBLIC_KEY?: string;
+/** The plain vars as the runtime hands them in, before `readConfig` checks them. */
+export type Env = z.input<typeof EnvVarsSchema> & {
   /** Filled by the `version_metadata` binding when the platform provides it. */
   CF_VERSION_METADATA?: unknown;
   /** The deployed commit, set explicitly by the deploy workflow; `--tag` is a bundle fingerprint. */
@@ -266,6 +332,12 @@ export type Env = {
   STS_DEPLOY_TOKEN_DO: DurableObjectNamespace<DeployTokenDO>;
   STS_GITHUB_APP_TOKEN_DO: DurableObjectNamespace<GithubAppTokenDO>;
   STS_DB_MIGRATION_LEASE_DO: DurableObjectNamespace<DbMigrationLeaseDO>;
+  STS_SECRET_CRUD_DO: DurableObjectNamespace<SecretCrudDO>;
+  /**
+   * The `uts-feed` Worker's `FeedReader` entrypoint: the key set and signed revocation feed the
+   * staff-token verifier reads. Absent: every staff-token check answers unavailable.
+   */
+  UTS_FEED?: FeedReaderBinding;
   DB_MIGRATION_LEASE_APP?: Hyperdrive;
   DB_MIGRATION_LEASE_UTS?: Hyperdrive;
   AUDIT_QUEUE: Queue;
@@ -303,6 +375,20 @@ export function readConfig(env: Env): StsConfig {
     jurisdiction: vars.DO_JURISDICTION,
     manager: managerConfig(vars, vars.MANAGER_IDENTITY_ID, 'refresher'),
     minting: managerConfig(vars, vars.MINTING_MANAGER_IDENTITY_ID, 'minting'),
+    crud:
+      vars.CRUD_MANAGER_IDENTITY_ID === ''
+        ? null
+        : managerConfig(vars, vars.CRUD_MANAGER_IDENTITY_ID, 'crud'),
+    devCrud:
+      vars.DEV_CRUD_MANAGER_IDENTITY_ID === ''
+        ? null
+        : managerConfig(vars, vars.DEV_CRUD_MANAGER_IDENTITY_ID, 'dev-crud'),
+    secretCrudSuperAdmins: vars.SECRET_CRUD_SUPER_ADMINS,
+    secretCrudStaff: vars.SECRET_CRUD_STAFF,
+    axiomQueryToken: vars.AXIOM_QUERY_TOKEN === '' ? null : vars.AXIOM_QUERY_TOKEN,
+    axiomEdgeUrl: vars.AXIOM_EDGE_URL,
+    axiomAuditDataset: vars.AXIOM_AUDIT_DATASET === '' ? null : vars.AXIOM_AUDIT_DATASET,
+    axiomRelayScript: vars.AXIOM_RELAY_SCRIPT === '' ? null : vars.AXIOM_RELAY_SCRIPT,
     revokedTokenKids: vars.TOKEN_SIGNING_KIDS_REVOKED,
     githubAppRelayUrl: vars.GITHUB_APP_RELAY_URL === '' ? null : vars.GITHUB_APP_RELAY_URL,
     cloudflareDeployAccountId: vars.CF_DEPLOY_ACCOUNT_ID === '' ? null : vars.CF_DEPLOY_ACCOUNT_ID,

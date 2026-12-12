@@ -53,6 +53,7 @@ export const WORKSPACE_FAILURE_SUBTYPES = [
   'git_ip_allow_list_blocked',
   'git_rate_limited',
   'git_network_failed',
+  'git_remote_server_error',
   'git_pack_corrupt',
   'git_checkout_conflict',
   'git_branch_missing',
@@ -109,6 +110,7 @@ const WORKSPACE_FAILURE_MESSAGES = {
     "GitHub refused the repository operation because the organization has an IP allow list and this container's address is not on it. Start the session on AWS compute, whose fixed egress address can be added to the allow list.",
   git_rate_limited: 'Repository request was rate limited',
   git_network_failed: 'Repository network request failed',
+  git_remote_server_error: 'Repository server error',
   git_pack_corrupt: 'Repository data is corrupt',
   git_checkout_conflict: 'Repository checkout conflict',
   git_branch_missing: 'Requested repository branch was not found',
@@ -259,6 +261,7 @@ export const CLOUD_AGENT_FAILURE_REASONS = [
   'assistant_structured_output',
   'provider_ownership_unknown',
   'source_control_network',
+  'source_control_server_error',
   'assistant_unknown',
   'wrapper_disconnected',
   'wrapper_startup',
@@ -315,6 +318,7 @@ export const CLOUD_AGENT_ASSISTANT_FAILURE_REASONS = [
   'structured_output',
   'model_catalog_unavailable',
   'chatgpt_usage_limit',
+  'account_quota_exceeded',
   'organization_unavailable',
   'variant_unsupported',
   'unknown',
@@ -388,6 +392,8 @@ function classifyWorkspaceFailure(
       return classified('platform', 'workspace_unknown');
     case 'git_network_failed':
       return classified('platform', 'source_control_network');
+    case 'git_remote_server_error':
+      return classified('platform', 'source_control_server_error');
     case 'git_pack_corrupt':
       return classified('platform', 'source_control_repository_corrupt');
     case 'kilo_import_timeout':
@@ -456,6 +462,12 @@ function classifyAssistantFailure(input: RunFailureFacts): CloudAgentFailureClas
     return classified('platform', 'model_catalog_unavailable');
   }
   if (input.assistantReason === 'rate_limited') return classified('provider', 'rate_limited');
+  // A confirmed account quota is a limit on the model-serving path, so it keeps
+  // the same responsibility and reporting reason as a rate limit. Only the
+  // Code Review outcome reads the finer assistant reason.
+  if (input.assistantReason === 'account_quota_exceeded') {
+    return classified('provider', 'rate_limited');
+  }
   if (input.assistantReason === 'chatgpt_usage_limit') {
     return classified('user', 'chatgpt_usage_limit');
   }

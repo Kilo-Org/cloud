@@ -1,4 +1,6 @@
 import type { WorkerDb } from '@kilocode/db/client';
+import { SQL } from 'drizzle-orm';
+import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   readWorkspacePullRequestSummaries,
@@ -282,19 +284,45 @@ describe('readWorkspacePullRequestSummaries', () => {
     expect(mocks.getPgDb).toHaveBeenCalledWith(env);
     expect(selectDistinctOn).toHaveBeenCalled();
   });
+
+  it('keeps a pre-manifest workspace while a live legacy root row still exists', async () => {
+    const { db, whereCondition } = fakeDb([]);
+    mocks.getPgDb.mockReturnValue(db);
+
+    await readWorkspacePullRequestSummaries(env, {
+      userId: 'user-1',
+      workspaces: [{ workspaceId: 'worktree_a', organizationId: null }],
+    });
+
+    const condition = whereCondition();
+    if (!(condition instanceof SQL)) throw new Error('Expected a workspace predicate');
+    const rendered = new PgDialect().sqlToQuery(condition).sql;
+    // An empty manifest is allowed only when the retired row names a live chat of that workspace.
+    expect(rendered).toContain('jsonb_array_length');
+    expect(rendered).toContain('"cli_sessions_v2"."session_id" is not null');
+    expect(rendered).toContain('"cli_sessions_v2"."cloud_agent_session_id" is not null');
+    expect(rendered).toContain(' or ');
+  });
 });
 
 function fakeDb(rows: unknown[]) {
-  const selectDistinctOn = vi.fn(() => ({
-    from: () => ({
-      innerJoin: () => ({
-        innerJoin: () => ({
-          where: () => ({
-            orderBy: async () => rows,
-          }),
-        }),
-      }),
-    }),
-  }));
-  return { db: { selectDistinctOn } as unknown as WorkerDb, selectDistinctOn };
+  let whereCondition: unknown;
+  const selectDistinctOn = vi.fn(() => {
+    const chain: Record<string, unknown> = {
+      from: () => chain,
+      leftJoin: () => chain,
+      innerJoin: () => chain,
+      where: (condition: unknown) => {
+        whereCondition = condition;
+        return chain;
+      },
+      orderBy: async () => rows,
+    };
+    return chain;
+  });
+  return {
+    db: { selectDistinctOn } as unknown as WorkerDb,
+    selectDistinctOn,
+    whereCondition: () => whereCondition,
+  };
 }

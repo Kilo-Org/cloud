@@ -7,7 +7,12 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type { CreateOrUpdateUserArgs, CreateOrUpdateUserTrackingContext } from '@/lib/user';
 import { createOrUpdateUser, findExistingUserByAuthProvider } from '@/lib/user';
-import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
+import { preferredProfileDisplayName } from '@/lib/user/profile-image-url';
+import {
+  verifyTurnstileJwtValue,
+  type TurnstileJwtPayload,
+  type TurnstileJwtVerification,
+} from '@/lib/auth/verify-turnstile-jwt';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import {
   discardUtsAuthHandoff,
@@ -77,6 +82,7 @@ import {
   setPendingLinkCookie,
 } from '@/lib/auth/pending-link';
 import { isSignInMethodLinkAllowed } from '@/lib/auth/sign-in-method-change';
+import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
 import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
 import {
   claimOpenAiLink,
@@ -138,7 +144,6 @@ import {
 import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import jwt from 'jsonwebtoken';
-import type { UUID } from 'node:crypto';
 import { logExceptInTest, sentryLogger } from '@kilocode/web-shared/lib/utils.server';
 import { processSSOUserLogin } from '@/lib/user/sso';
 import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
@@ -152,16 +157,11 @@ import { isEmailBlacklisted } from '@kilocode/web-shared/lib/blacklist-domains-c
 import { ensureMemberOrganizationAccess } from '@kilocode/web-shared/routers/organizations/utils';
 import { logScopedOpenAiNextAuth } from '@kilocode/web-shared/lib/auth/next-auth-logger';
 
-export type TurnstileJwtPayload = {
-  /**
-   * SECURITY: this guid MUST be generated server side!
-   * It's used to ensure idempotency, but also to determine the user id.
-   */
-  guid: UUID;
-  ip: string;
-  iat: number;
-  exp: number;
-};
+const turnstileFailureCode = {
+  missing: 'TURNSTILE_REQUIRED',
+  invalid: 'INVALID_VERIFICATION',
+  ip_mismatch: 'IP_MISMATCH',
+} as const satisfies Record<Exclude<TurnstileJwtVerification, { ok: true }>['reason'], string>;
 
 const warnInSentry = sentryLogger('user.server', 'warning');
 
@@ -220,8 +220,40 @@ export function parseAnacondaProfile(profile: unknown) {
   return {
     id: parsedProfile.sub,
     email: parsedProfile.email,
-    name: parsedProfile.name?.trim() || fullName || parsedProfile.email.split('@')[0],
+    name:
+      preferredProfileDisplayName(parsedProfile.name, fullName, parsedProfile.email) ||
+      parsedProfile.email.split('@')[0],
     image: parsedProfile.picture ?? null,
+  };
+}
+
+export function parseWorkOsProfile(profile: {
+  id: string;
+  email: string;
+  first_name?: string | null;
+  last_name?: string | null;
+  raw_attributes?: Record<string, unknown> | null;
+}) {
+  const fullName = [
+    typeof profile.first_name === 'string' ? profile.first_name.trim() : '',
+    typeof profile.last_name === 'string' ? profile.last_name.trim() : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const rawAttributes = profile.raw_attributes ?? {};
+  const rawName =
+    typeof rawAttributes.name === 'string'
+      ? rawAttributes.name
+      : typeof rawAttributes.displayName === 'string'
+        ? rawAttributes.displayName
+        : '';
+  const picture = typeof rawAttributes.picture === 'string' ? rawAttributes.picture : null;
+
+  return {
+    id: profile.id,
+    name: preferredProfileDisplayName(rawName, fullName, profile.email),
+    email: profile.email,
+    image: picture,
   };
 }
 
@@ -656,7 +688,6 @@ function createSSOAccountInfo(
 ): CreateOrUpdateUserArgs | null {
   if (account.provider !== 'workos') return null;
   assert(user.email, 'User email is required for SSO auth');
-  assert(user.name, 'User name is required for SSO auth');
 
   return {
     google_user_email: user.email,
@@ -692,6 +723,11 @@ export function parseLinkedInProfileName(profile: {
 
 const emailVerifiedClaimSchema = z.object({
   email_verified: z.union([z.boolean(), z.string()]).optional(),
+});
+
+const googleOwnershipClaimSchema = z.object({
+  email: z.string().optional(),
+  hd: z.string().optional(),
 });
 
 const discordVerifiedSchema: z.ZodType<Partial<Pick<DiscordProfile, 'verified'>>> = z.object({
@@ -773,7 +809,8 @@ function readImportObservation(
  * field. GitHub has no such claim in its profile; its proof comes from
  * `/user/emails` via `githubCallbackProvesEmail`. GitLab emits the standard
  * `email_verified` claim from its OIDC provider, so the generic rule already
- * covers it.
+ * covers it. Google is authoritative only for a Gmail address or a Workspace
+ * account (`hd`): another address it verified once may have changed hands.
  */
 export function profileProvesEmailOwnership(profile: unknown, provider?: string): boolean {
   if (provider === 'discord') {
@@ -782,7 +819,14 @@ export function profileProvesEmailOwnership(profile: unknown, provider?: string)
   }
   const parsed = emailVerifiedClaimSchema.safeParse(profile);
   if (!parsed.success) return false;
-  return parsed.data.email_verified === true || parsed.data.email_verified === 'true';
+  if (parsed.data.email_verified !== true && parsed.data.email_verified !== 'true') return false;
+  if (provider !== 'google') return true;
+  const google = googleOwnershipClaimSchema.safeParse(profile);
+  return (
+    google.success &&
+    google.data.email !== undefined &&
+    googleEmailIsAuthoritative(google.data.email.toLowerCase(), !!google.data.hd)
+  );
 }
 
 function createEmailAccountInfo(
@@ -1240,6 +1284,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
           client: {
             token_endpoint_auth_method: 'client_secret_post',
           },
+          profile: parseWorkOsProfile,
         }),
       readClientSecret: () => readServerSecret('WORKOS_API_KEY'),
     },
@@ -1661,22 +1706,12 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           }
           let captchaGuid: string | null = null;
           if (!isFakeLogin && !isEmailAuth && account.provider !== 'workos') {
-            const captcha = (await cookies()).get('turnstile_jwt')?.value;
-            if (!captcha) return redirectUrlForCode('TURNSTILE_REQUIRED');
-            let claim: unknown;
-            try {
-              claim = jwt.verify(captcha, await readNextAuthSecret(), {
-                algorithms: ['HS256'],
-              });
-            } catch {
-              return redirectUrlForCode('INVALID_VERIFICATION');
-            }
-            const verifiedCaptcha = z.object({ guid: z.uuid(), ip: z.string() }).safeParse(claim);
-            const originalIp = getTrustedSignupClientIp(attempt.request.headers);
-            if (!verifiedCaptcha.success || !originalIp || originalIp !== verifiedCaptcha.data.ip) {
-              return redirectUrlForCode('IP_MISMATCH');
-            }
-            captchaGuid = verifiedCaptcha.data.guid;
+            const captcha = await verifyTurnstileJwtValue(
+              (await cookies()).get('turnstile_jwt')?.value,
+              attempt.request.headers
+            );
+            if (!captcha.ok) return redirectUrlForCode(turnstileFailureCode[captcha.reason]);
+            captchaGuid = captcha.payload.guid;
           }
           const existingId = await findUserIdByAuthProvider(
             accountInfo.provider,
@@ -1918,31 +1953,27 @@ const baseAuthOptions: Omit<NextAuthOptions, 'providers' | 'secret'> = {
           const turnstileJwtCookie = userCookies.get('turnstile_jwt');
           userCookies.delete('turnstile_jwt');
 
-          if (!turnstileJwtCookie?.value) {
-            warnInSentry('SECURITY: Missing Turnstile verification token');
-            return redirectUrlForCode('TURNSTILE_REQUIRED');
+          const verification = await verifyTurnstileJwtValue(
+            turnstileJwtCookie?.value,
+            requestHeaders
+          );
+          if (!verification.ok) {
+            if (verification.reason === 'missing') {
+              warnInSentry('SECURITY: Missing Turnstile verification token');
+            } else if (verification.reason === 'invalid') {
+              sentryLogger('turnstile-auth')('SECURITY: Invalid Turnstile JWT', {
+                provider: accountInfo.provider,
+                outcome: 'invalid_token',
+              });
+            } else {
+              sentryLogger('turnstile-auth')('SECURITY: IP mismatch', {
+                provider: accountInfo.provider,
+                outcome: verification.clientIp ? 'address_mismatch' : 'address_unresolved',
+              });
+            }
+            return redirectUrlForCode(turnstileFailureCode[verification.reason]);
           }
-
-          try {
-            verifiedToken = jwt.verify(turnstileJwtCookie.value, await readNextAuthSecret(), {
-              algorithms: ['HS256'],
-            }) as unknown as TurnstileJwtPayload;
-          } catch {
-            sentryLogger('turnstile-auth')('SECURITY: Invalid Turnstile JWT', {
-              provider: accountInfo.provider,
-              outcome: 'invalid_token',
-            });
-            return redirectUrlForCode('INVALID_VERIFICATION');
-          }
-
-          const currentIP = getTrustedSignupClientIp(requestHeaders);
-          if (!currentIP || verifiedToken.ip !== currentIP) {
-            sentryLogger('turnstile-auth')('SECURITY: IP mismatch', {
-              provider: accountInfo.provider,
-              outcome: currentIP ? 'address_mismatch' : 'address_unresolved',
-            });
-            return redirectUrlForCode('IP_MISMATCH');
-          }
+          verifiedToken = verification.payload;
 
           console.log('Turnstile verification validated', {
             provider: accountInfo.provider,

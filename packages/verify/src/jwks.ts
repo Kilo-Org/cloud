@@ -46,6 +46,17 @@ export const JWKS_MAX_RETRY_MS = 60_000;
 export const JWKS_JITTER = 0.2;
 /** The UTS response header with the age of the set's oldest keys; `Age` carries the newest. */
 export const KEY_SET_OLDEST_AGE_HEADER = 'kilo-key-set-oldest-age';
+/**
+ * The UTS response header with when the set's oldest keys were read, in epoch seconds. Absolute,
+ * so HTTP cache residence cannot make the oldest keys younger; optional while older feed
+ * responses without it are still in flight.
+ */
+export const KEY_SET_OLDEST_READ_AT_HEADER = 'kilo-key-set-oldest-read-at';
+/**
+ * The UTS response header naming the signers whose keys the set does not carry from its read,
+ * comma separated. A `kid` of one is unavailable (503), never unknown (401).
+ */
+export const KEY_SET_INCOMPLETE_SIGNERS_HEADER = 'kilo-key-set-incomplete-signers';
 
 /**
  * The `kid` prefix of every UTS token-signing key. UTS must publish its token keys under it; a
@@ -58,6 +69,21 @@ export const UTS_TOKEN_KID_PREFIX = 'uts-token-';
  * a head signed only under it.
  */
 export const UTS_FEED_KID_PREFIX = 'uts-feed-';
+
+/** Design 5.7: UTS signs tokens in 16 signer objects, each with its own keys. */
+const UTS_SIGNER_COUNT = 16;
+
+/**
+ * The signer a token `kid` names (`uts-token-<signer, two digits>-<thumbprint>`), or null when the
+ * value is not a UTS token `kid`. Only the index is read, so a verifier names an incomplete
+ * signer without importing the contract package.
+ */
+function signerOfTokenKid(kid: string): number | null {
+  const match = /^uts-token-(\d{2})-[A-Za-z0-9_-]{43}$/.exec(kid);
+  if (match === null) return null;
+  const signer = Number(match[1]);
+  return signer < UTS_SIGNER_COUNT ? signer : null;
+}
 
 /**
  * The ages of a UTS key set when the feed Worker answered, in whole seconds (design 5.7, Q55):
@@ -83,9 +109,23 @@ export function parseKeySetAges(value: unknown): KeySetAges | null {
  * set needs both ages, `age <= oldestAge`; an STS set counts a missing `age` as 0 (STS sends
  * none, but a proxy may add one) and ignores `oldestAge`. Invalid ages are a failed refresh.
  */
-export type JwksSource = (
-  signal: AbortSignal
-) => Promise<{ body: unknown; age: number | null; oldestAge: number | null }>;
+export type JwksSource = (signal: AbortSignal) => Promise<{
+  body: unknown;
+  age: number | null;
+  oldestAge: number | null;
+  /**
+   * When the set's oldest keys were read, in epoch seconds (`Kilo-Key-Set-Oldest-Read-At`).
+   * Absent or null from a source that cannot name it; the 24-hour limit then counts from
+   * `oldestAge` alone.
+   */
+  oldestReadAtSeconds?: number | null;
+  /**
+   * The signers whose keys this set carries no fresh answer for, from the UTS response header.
+   * Absent or null from a source that cannot name them. A `kid` of one is unavailable, not
+   * unknown.
+   */
+  incompleteSigners?: readonly number[] | null;
+}>;
 
 /**
  * The subset of `fetch` a key-set source uses; a Worker service binding's `fetch` fits it. It must
@@ -122,10 +162,24 @@ export function httpJwksSource(
       throw new Error(`key set answered HTTP ${response.status}`);
     }
     const body: unknown = await response.json();
+    const age = headerSeconds(response.headers, 'age');
+    const oldestReadAtSeconds = headerSeconds(response.headers, KEY_SET_OLDEST_READ_AT_HEADER);
+    let oldestAge = headerSeconds(response.headers, KEY_SET_OLDEST_AGE_HEADER);
+    // A response served by an HTTP cache keeps its origin-time oldest age while `Age` grows
+    // with residence, which would extend a removed key past its 24-hour tombstone. With no
+    // absolute read time, bound it conservatively: residence is at most the whole `Age`,
+    // however the two ages compare. With one, a cached response can still arrive with an
+    // oldest age below its (residence-grown) `Age`; raise it to `Age` so the ages stay
+    // ordered and the absolute bound in the cache does the real work.
+    if (age !== null && age > 0 && oldestAge !== null) {
+      oldestAge = oldestReadAtSeconds === null ? oldestAge + age : Math.max(oldestAge, age);
+    }
     return {
       body,
-      age: headerSeconds(response.headers, 'age'),
-      oldestAge: headerSeconds(response.headers, KEY_SET_OLDEST_AGE_HEADER),
+      age,
+      oldestAge,
+      oldestReadAtSeconds,
+      incompleteSigners: headerSigners(response.headers),
     };
   };
 }
@@ -136,6 +190,17 @@ function headerSeconds(headers: Headers, name: string): number | null {
   if (value === null) return null;
   if (!/^[0-9]+$/.test(value)) throw new Error(`key set answered a malformed ${name} header`);
   return Number(value);
+}
+
+/** The signer indices a UTS response header names: sorted, unique, null when absent. */
+function headerSigners(headers: Headers): number[] | null {
+  const value = headers.get(KEY_SET_INCOMPLETE_SIGNERS_HEADER);
+  if (value === null) return null;
+  const parts = value.split(',').map(part => part.trim());
+  if (parts.some(part => !/^[0-9]{1,2}$/.test(part) || Number(part) >= UTS_SIGNER_COUNT)) {
+    throw new Error(`key set answered a malformed ${KEY_SET_INCOMPLETE_SIGNERS_HEADER} header`);
+  }
+  return [...new Set(parts.map(Number))].sort((a, b) => a - b);
 }
 
 const JwksDocumentSchema = z.object({ keys: z.array(z.unknown()) });
@@ -185,6 +250,12 @@ export async function importKeySet(body: unknown, kind: KeySetKind): Promise<Imp
     );
     target.set(kid, key);
   }
+  // A UTS set with no token key or no feed key is a degraded answer: taking it would overwrite a
+  // working cached set with one that verifies no token or no feed head, so the fetch fails and the
+  // last good set keeps serving.
+  if (kind === 'uts' && (tokenKeys.size === 0 || feedKeys.size === 0)) {
+    throw new Error('UTS key set is incomplete');
+  }
   return { tokenKeys, feedKeys };
 }
 
@@ -209,8 +280,15 @@ export type KeySetCache = {
   /**
    * Takes a UTS set loaded elsewhere (the bootstrap), with the ages it was answered with and when
    * its call started, unless the held set has newer keys or this one no longer serves at `now`.
+   * `incompleteSigners` names the signers that answer carried no fresh keys for.
    */
-  install(keys: ImportedKeys, keyAges: KeySetAges, fetchedAt: number, now: number): void;
+  install(
+    keys: ImportedKeys,
+    keyAges: KeySetAges,
+    fetchedAt: number,
+    now: number,
+    incompleteSigners?: readonly number[] | null
+  ): void;
   /** Starts a fetch when cold, idle and outside the retry wait, without waiting for it. */
   prefetch(scope: CallScope): void;
 };
@@ -225,6 +303,8 @@ type KeySet = ImportedKeys & {
   servesUntil: number;
   /** Between two sets with the same `newestReadAt`, the later load wins. */
   loadId: number;
+  /** The signers whose keys this set carries no fresh answer for; empty when complete. */
+  incompleteSigners: ReadonlySet<number>;
 };
 type Attempt = Liveness & { id: number };
 /** The refresh state: one fetch at a time, then the retry wait after a failed one. */
@@ -263,17 +343,32 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
    * A set as of `fetchedAt`, the start of its call, so the time a call takes never makes keys
    * look younger. An STS set ignores `ages.oldest`.
    */
-  function load(keys: ImportedKeys, ages: KeySetAges, fetchedAt: number, loadId: number): KeySet {
+  function load(
+    keys: ImportedKeys,
+    ages: KeySetAges,
+    fetchedAt: number,
+    loadId: number,
+    incompleteSigners: readonly number[] | null | undefined,
+    oldestReadAtMs?: number | null
+  ): KeySet {
     const newestReadAt = fetchedAt - ages.newest * 1000;
+    const fromAge = fetchedAt - ages.oldest * 1000;
+    // An absolute oldest read time cannot be made younger by cache residence or a slow call;
+    // a value ahead of this clock (feed clock skew) is bounded by the age-derived read time.
+    const oldestReadAt =
+      oldestReadAtMs !== undefined &&
+      oldestReadAtMs !== null &&
+      Number.isFinite(oldestReadAtMs) &&
+      oldestReadAtMs > 0
+        ? Math.min(oldestReadAtMs, fromAge)
+        : fromAge;
     return {
       ...keys,
       newestReadAt,
       refreshAt: newestReadAt + jittered(JWKS_REFRESH_AFTER_MS),
-      servesUntil:
-        kind === 'uts'
-          ? fetchedAt - ages.oldest * 1000 + JWKS_MAX_STALE_MS
-          : newestReadAt + JWKS_TTL_MS,
+      servesUntil: kind === 'uts' ? oldestReadAt + JWKS_MAX_STALE_MS : newestReadAt + JWKS_TTL_MS,
       loadId,
+      incompleteSigners: new Set(incompleteSigners ?? []),
     };
   }
 
@@ -346,16 +441,40 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
     };
     startOwned(scope, started, JWKS_FETCH_TIMEOUT_MS, async answer => {
       try {
-        const { body, age, oldestAge } = await source(AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS));
+        const { body, age, oldestAge, oldestReadAtSeconds, incompleteSigners } = await source(
+          AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS)
+        );
         const keys = await importKeySet(body, kind);
         // STS sends no `Age`, but a proxy in between may add one; it never sends the oldest age.
+        // A source that names the absolute oldest read may still carry a cache-grown `Age`
+        // above its oldest age: order the ages first, then let the absolute bound apply.
+        const orderedOldest =
+          oldestReadAtSeconds !== undefined &&
+          oldestReadAtSeconds !== null &&
+          age !== null &&
+          oldestAge !== null
+            ? Math.max(oldestAge, age)
+            : oldestAge;
         const ages = parseKeySetAges(
           kind === 'uts'
-            ? { newest: age, oldest: oldestAge }
+            ? { newest: age, oldest: orderedOldest }
             : { newest: age ?? 0, oldest: age ?? 0 }
         );
         if (ages === null) throw new Error('key set without valid ages');
-        answered(started, load(keys, ages, started.startedAt, started.id), Date.now());
+        answered(
+          started,
+          load(
+            keys,
+            ages,
+            started.startedAt,
+            started.id,
+            incompleteSigners,
+            oldestReadAtSeconds === undefined || oldestReadAtSeconds === null
+              ? null
+              : oldestReadAtSeconds * 1000
+          ),
+          Date.now()
+        );
       } catch {
         fail(started, Date.now());
       }
@@ -390,6 +509,15 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
       status: 'unavailable',
       retryAfterSeconds: retryAfterSeconds(retryAt, now),
     };
+  }
+
+  /**
+   * Whether `kid` names a signer this set carries no fresh keys for: its key is missing because
+   * its signer object failed, so the answer is retryable (503), never an absent key (401).
+   */
+  function incompleteKid(kid: string): boolean {
+    const signer = signerOfTokenKid(kid);
+    return set !== null && signer !== null && set.incompleteSigners.has(signer);
   }
 
   /** `kid` null: the caller needs a usable set, not a token key (the feed path). */
@@ -456,11 +584,17 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
       if (refreshFor !== null) {
         return refresh.state === 'failed' && refresh.attempt.id === refreshFor
           ? unavailable(now, unknownKidNextRefreshAt)
-          : { status: 'unknown_kid' };
+          : kid !== null && incompleteKid(kid)
+            ? unavailable(now, unknownKidNextRefreshAt)
+            : { status: 'unknown_kid' };
       }
       if (unknownKid !== null && now - unknownKid.attemptedAt < UNKNOWN_KID_REFRESH_INTERVAL_MS) {
         if (unknownKid.confirmed) {
-          return waiting && now >= set.refreshAt ? unavailable(now) : { status: 'unknown_kid' };
+          return waiting && now >= set.refreshAt
+            ? unavailable(now)
+            : kid !== null && incompleteKid(kid)
+              ? unavailable(now)
+              : { status: 'unknown_kid' };
         }
         // Keep the unknown-kid anti-DoS interval intact; advertise the earliest time a scheduled
         // or cooldown-cleared refresh can run rather than clamping Retry-After to 1 s.
@@ -488,8 +622,8 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
       return set.feedKeys.get(kid) ?? null;
     },
     cold: () => set === null,
-    install(keys, keyAges, fetchedAt, now) {
-      const loaded = load(keys, keyAges, fetchedAt, nextLoadId++);
+    install(keys, keyAges, fetchedAt, now, incompleteSigners) {
+      const loaded = load(keys, keyAges, fetchedAt, nextLoadId++, incompleteSigners);
       if (hold(loaded, now) && fresh(loaded, now)) {
         if (unknownKid !== null) unknownKid = { ...unknownKid, confirmed: true };
         if (refresh.state === 'failed') refresh = { state: 'idle' };

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { boundSlashCommandCatalog } from '../../../src/shared/slash-commands.js';
 import { createMessageId } from '../../../src/shared/message-id.js';
+import { needsRegisteredAgents, resolveRuntimeAgent } from '../../../src/shared/agent-modes.js';
 import { fetchKiloServer, type KiloServer } from '../kilo-server-auth.js';
 import { DrainSessionError, isKiloServerUnreachableError } from '../kilo-api.js';
 import { logToFile } from '../utils.js';
@@ -20,7 +21,33 @@ const MCP_SERVER_NAME = 'kilo-cloud-agent';
 const MODEL_NOT_FOUND_RETRY_DELAYS_MS = [
   1_000, 2_000, 2_000, 2_000, 2_000, 3_000, 3_000, 3_000, 3_000, 3_000, 3_000, 3_000,
 ];
-const modelCatalogSchema = z.array(z.object({ id: z.string(), providerID: z.string() }));
+/**
+ * The agent catalog fills in after a location's plugins start; `code` is the
+ * readiness signal. Four bounded reads cover the observed startup window
+ * without delaying a turn that does not depend on the catalog.
+ */
+const AGENT_CATALOG_READY_ATTEMPTS = 4;
+const AGENT_CATALOG_READY_DELAY_MS = 250;
+/**
+ * Each catalog read gets its own bound. The turn signal has no deadline, so a
+ * hung `/api/agent` read could otherwise consume the turn delivery deadline
+ * before the prompt is sent.
+ */
+const AGENT_CATALOG_READ_TIMEOUT_MS = 3_000;
+const agentCatalogSchema = z.array(z.object({ id: z.string() }));
+const modelCatalogSchema = z.array(
+  z.object({
+    id: z.string(),
+    providerID: z.string(),
+    // Kilo v2's Model.Info lists the variants the model resolves. A malformed list is
+    // unknown, not empty, so it keeps the requested variant instead of breaking the turn.
+    variants: z
+      .array(z.object({ id: z.string() }))
+      .nullish()
+      .catch(null),
+  })
+);
+type ModelCatalogEntry = z.infer<typeof modelCatalogSchema>[number];
 const mcpServerSchema = z.object({
   name: z.string(),
   status: z.object({ status: z.string() }),
@@ -48,24 +75,64 @@ export function createKilo2Harness(options: {
   const wakeupEntry = (sessionId: string) =>
     `/api/experimental/session/${encodeURIComponent(sessionId)}/instructions/entries/cloud-wakeup`;
   // A harness lives for one runtime. After a location's catalog matched or its
-  // retries ran out, its plugins have started; later turns skip the lookup.
-  const startedModelLocations = new Set<string>();
+  // retries ran out, its plugins have started; later turns reuse the parsed list
+  // to reconcile a stored variant without another read.
+  const modelCatalogs = new Map<string, ModelCatalogEntry[]>();
+  function findCatalogModel(catalog: readonly ModelCatalogEntry[] | undefined, model: string) {
+    return catalog?.find(entry => entry.providerID === 'kilo' && entry.id === model);
+  }
+  // The registered agents of a location, read fresh for every selection that
+  // depends on them. `architect` is the only accepted mode whose dispatch does.
+  async function readRegisteredAgents(
+    directory: string,
+    signal?: AbortSignal
+  ): Promise<ReadonlySet<string> | undefined> {
+    try {
+      for (let attempt = 0; ; attempt++) {
+        signal?.throwIfAborted();
+        // A hung read ends at its own deadline as unconfirmed; only a turn
+        // abort is re-thrown below.
+        const deadline = AbortSignal.timeout(AGENT_CATALOG_READ_TIMEOUT_MS);
+        const readSignal = signal ? AbortSignal.any([signal, deadline]) : deadline;
+        const agents = agentCatalogSchema.parse(
+          await api.data(`/api/agent?${locationQuery(directory)}`, { signal: readSignal })
+        );
+        const ids = new Set(agents.map(agent => agent.id));
+        // The catalog fills in after a location's plugins start; `code` is the
+        // readiness signal. Without it the read proves nothing about absence.
+        if (ids.has('code')) return ids;
+        if (attempt >= AGENT_CATALOG_READY_ATTEMPTS - 1) return undefined;
+        await wait(AGENT_CATALOG_READY_DELAY_MS, readSignal);
+      }
+    } catch (error) {
+      // An aborted turn is a cancellation, not a catalog failure.
+      signal?.throwIfAborted();
+      options.log?.(
+        `kilo2 agent_catalog_unavailable directory_read_failed error=${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+      return undefined;
+    }
+  }
   // The catalog can be incomplete while location plugins start. Retry the
   // lookup, not the native call, which Kilo accepts before reporting a missing model.
-  async function waitForModel(input: HarnessSession, model: string): Promise<void> {
-    if (startedModelLocations.has(input.directory)) return;
+  async function waitForModel(
+    input: HarnessSession,
+    model: string
+  ): Promise<ModelCatalogEntry | undefined> {
+    const cached = modelCatalogs.get(input.directory);
+    if (cached) return findCatalogModel(cached, model);
     const path = `/api/model?${locationQuery(input.directory)}`;
     for (let attempt = 0; ; attempt++) {
       input.signal?.throwIfAborted();
       const catalog = modelCatalogSchema.parse(await api.data(path, { signal: input.signal }));
+      const entry = findCatalogModel(catalog, model);
       const delay = MODEL_NOT_FOUND_RETRY_DELAYS_MS[attempt];
       // The native call owns the eventual model error and its transcript entry.
-      if (
-        delay === undefined ||
-        catalog.some(entry => entry.providerID === 'kilo' && entry.id === model)
-      ) {
-        startedModelLocations.add(input.directory);
-        return;
+      if (delay === undefined || entry) {
+        modelCatalogs.set(input.directory, catalog);
+        return entry;
       }
       options.log?.(
         `kilo2 model_not_found sessionId=${input.sessionId} attempt=${attempt + 1} retryInMs=${delay}`
@@ -73,29 +140,80 @@ export function createKilo2Harness(options: {
       await wait(delay, input.signal);
     }
   }
+  /**
+   * A stored selection can carry a v1 variant id. Keep a listed variant, map the legacy
+   * `instant` to `none` when the model offers it, and drop `thinking` when the model has no
+   * variant at all. Every other selection stays as it is; the native call owns its own error.
+   */
+  function reconcileVariant(
+    variant: string | undefined,
+    model: ModelCatalogEntry | undefined
+  ): string | undefined {
+    if (!variant || !model) return variant;
+    // Absent variants mean the model lists none; a malformed list leaves the selection alone.
+    if (model.variants === null) return variant;
+    if (model.variants?.some(item => item.id === variant)) return variant;
+    if (variant === 'instant' && model.variants?.some(item => item.id === 'none')) return 'none';
+    if (variant === 'thinking' && (model.variants?.length ?? 0) === 0) return undefined;
+    return variant;
+  }
   async function select(
     input: HarnessSession & { agent?: string; model?: string; variant?: string }
   ) {
     await options.lifecycle.waitForInterrupt(input.sessionId, input.signal);
-    if (input.agent)
+    const resolveAgent = async () => {
+      if (!input.agent) return undefined;
+      // A repository or profile agent keeps its own id; only a catalog that is
+      // ready and confirms the runtime registers no such agent permits the
+      // alias fallback. An unreadable or incomplete catalog preserves the mode.
+      const registered = needsRegisteredAgents(input.agent)
+        ? await readRegisteredAgents(input.directory, input.signal)
+        : undefined;
+      return {
+        agent: resolveRuntimeAgent(input.agent, registered),
+        unconfirmed: needsRegisteredAgents(input.agent) && registered === undefined,
+      };
+    };
+    const selectAgent = async (resolved: { agent: string; unconfirmed: boolean }) => {
+      if (resolved.agent !== input.agent)
+        options.log?.(
+          `kilo2 agent_alias sessionId=${input.sessionId} mode=${input.agent} runtimeAgent=${resolved.agent}`
+        );
+      else if (resolved.unconfirmed)
+        options.log?.(
+          `kilo2 agent_catalog_unconfirmed sessionId=${input.sessionId} mode=${input.agent}`
+        );
       await post(
         `${kilo2SessionPath(input.sessionId)}/agent`,
-        { agent: input.agent },
+        { agent: resolved.agent },
         input.signal
       );
+    };
+    let resolved = await resolveAgent();
+    if (resolved) await selectAgent(resolved);
     if (input.model) {
+      const catalogModel = await waitForModel(input, input.model);
+      const variant = reconcileVariant(input.variant, catalogModel);
       await post(
         `${kilo2SessionPath(input.sessionId)}/model`,
         {
           model: {
             providerID: 'kilo',
             id: input.model,
-            ...(input.variant ? { variant: input.variant } : {}),
+            ...(variant ? { variant } : {}),
           },
         },
         input.signal
       );
-      await waitForModel(input, input.model);
+      // The model wait proves the location's plugins have started. A catalog
+      // read that ran before it could not see an agent registered late.
+      if (resolved?.unconfirmed) {
+        const confirmed = await resolveAgent();
+        if (confirmed && confirmed.agent !== resolved.agent) {
+          resolved = confirmed;
+          await selectAgent(confirmed);
+        }
+      }
     }
   }
   async function interrupt(input: HarnessSession) {

@@ -121,7 +121,7 @@ describe('secretsFor', () => {
 describe('local secrets', () => {
   it('reads the local values in a local environment', async () => {
     const env = envWith(binding(okBundle({})), {
-      AUDIT_ENVIRONMENT: 'local',
+      AUDIT_ENVIRONMENT: 'development',
       AUDIT_RELAY_LOCAL_SECRETS: '{"AUDIT_RELAY_AXIOM_TOKEN":"local-token"}',
     });
 
@@ -130,7 +130,7 @@ describe('local secrets', () => {
 
   it('reports a local name it does not hold as non-retryable', async () => {
     const env = envWith(binding(okBundle({})), {
-      AUDIT_ENVIRONMENT: 'local',
+      AUDIT_ENVIRONMENT: 'development',
       AUDIT_RELAY_LOCAL_SECRETS: '{"AUDIT_RELAY_AXIOM_TOKEN":"local-token"}',
     });
 

@@ -14,9 +14,14 @@ import {
 } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
-import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
+import {
+  NO_VERIFIER_RETRY_SECONDS,
+  admitServiceCaller,
+  type ServiceTokenVerifier,
+} from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import type { SandboxGrantAccess } from './store';
 
@@ -45,49 +50,26 @@ export type SandboxRouteDeps = {
  */
 const ISSUE_CLOCK_SKEW_MS = 10_000;
 
+/**
+ * The largest sandbox body: an issue names at most 64 scopes and three ids of at most 256
+ * characters each, well under this; nothing larger is read into the isolate.
+ */
+const MAX_BODY_BYTES = 16 * 1024;
+
 function refused(event: string, reason: string, workload: string | null) {
   console.warn(JSON.stringify({ event, reason, workload }));
-}
-
-/** The caller checks both routes share. */
-async function callerOf(
-  request: Request,
-  deps: SandboxRouteDeps,
-  scope: string
-): Promise<{ workload: string } | Response> {
-  const check = await deps.callers(request.headers.get('Authorization'), scope);
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${scope}"`,
-      });
-    case 'unavailable':
-      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-        'Retry-After': String(check.retryAfterSeconds),
-      });
-    case 'workload_refused':
-      refused('uts.internal.workload_refused', scope, check.workload);
-      return jsonResponse({ error: 'insufficient_scope' }, 403);
-    case 'verified':
-      break;
-  }
-  if (check.workload !== UTS_SANDBOX_WORKLOAD) {
-    refused('uts.internal.workload_refused', scope, check.workload);
-    return jsonResponse({ error: 'insufficient_scope' }, 403);
-  }
-  return { workload: check.workload };
 }
 
 async function answerIssue(request: Request, deps: SandboxRouteDeps): Promise<Response> {
   // A subject reset at or after this instant refuses the launch, including one that lands while
   // the caller's STS token or the body is still being read.
   const requestedAt = new Date(deps.now() - ISSUE_CLOCK_SKEW_MS);
-  const caller = await callerOf(request, deps, UTS_SANDBOX_GRANT_ISSUE_SCOPE);
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+    workload => workload === UTS_SANDBOX_WORKLOAD
+  );
   if (caller instanceof Response) return caller;
   if (deps.grants === null) {
     return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
@@ -95,7 +77,7 @@ async function answerIssue(request: Request, deps: SandboxRouteDeps): Promise<Re
     });
   }
 
-  const body = SandboxGrantRequestSchema.safeParse(await request.json().catch(() => undefined));
+  const body = SandboxGrantRequestSchema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!body.success) {
     return oauthError(
       'invalid_request',
@@ -136,7 +118,12 @@ async function answerIssue(request: Request, deps: SandboxRouteDeps): Promise<Re
 }
 
 async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Response> {
-  const caller = await callerOf(request, deps, UTS_SANDBOX_TOKEN_MINT_SCOPE);
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_SANDBOX_TOKEN_MINT_SCOPE,
+    workload => workload === UTS_SANDBOX_WORKLOAD
+  );
   if (caller instanceof Response) return caller;
   if (deps.grants === null) {
     return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
@@ -144,7 +131,7 @@ async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Res
     });
   }
 
-  const body = SandboxTokenRequestSchema.safeParse(await request.json().catch(() => undefined));
+  const body = SandboxTokenRequestSchema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!body.success) {
     return oauthError('invalid_request', 400, 'the body names grant_id and scope');
   }
@@ -203,10 +190,17 @@ async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Res
 }
 
 async function answerEnd(request: Request, deps: SandboxRouteDeps): Promise<Response> {
-  const caller = await callerOf(request, deps, UTS_SANDBOX_GRANT_ISSUE_SCOPE);
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+    workload => workload === UTS_SANDBOX_WORKLOAD
+  );
   if (caller instanceof Response) return caller;
   if (deps.grants === null) return temporarilyUnavailable();
-  const body = SandboxGrantEndRequestSchema.safeParse(await request.json().catch(() => undefined));
+  const body = SandboxGrantEndRequestSchema.safeParse(
+    await readBoundedJson(request, MAX_BODY_BYTES)
+  );
   if (!body.success) return oauthError('invalid_request', 400);
   const { session_id, authorization_id, allocation_id } = body.data;
   let entries;

@@ -3,11 +3,9 @@ import {
   type GuardrailsDraft,
   type OrgGuardrailsConfig,
   type OrgGuardrailsInputDetectors,
-  type OrgGuardrailsOutputDetectors,
-  type OrgPolicyRule,
 } from '@/lib/organization/guardrails-draft';
 
-function ruleKey(rule: OrgPolicyRule) {
+function ruleKey(rule: OrgGuardrailsInputDetectors['policy_violation']['rules'][number]) {
   return [
     rule.id,
     rule.display_text,
@@ -43,32 +41,6 @@ function inputDetectorsKey(detectors: OrgGuardrailsInputDetectors) {
   };
 }
 
-function outputDetectorsKey(detectors: OrgGuardrailsOutputDetectors) {
-  return {
-    pii: [detectors.pii.enabled, detectors.pii.action, detectors.pii.entities],
-    keyword_detector: [
-      detectors.keyword_detector.enabled,
-      detectors.keyword_detector.action,
-      detectors.keyword_detector.banned_keywords,
-    ],
-    topic_detector: [
-      detectors.topic_detector.enabled,
-      detectors.topic_detector.action,
-      detectors.topic_detector.topic,
-    ],
-    policy_violation: [
-      detectors.policy_violation.enabled,
-      detectors.policy_violation.action,
-      detectors.policy_violation.format,
-      detectors.policy_violation.policy_text,
-      detectors.policy_violation.rules.map(rule => ruleKey(rule)),
-    ],
-    toxicity: [detectors.toxicity.enabled, detectors.toxicity.action],
-    nsfw: [detectors.nsfw.enabled, detectors.nsfw.action],
-    bias: [detectors.bias.enabled, detectors.bias.action],
-  };
-}
-
 /**
  * A configuration's identity by content, for the dirty check and for noticing a
  * refetch that moved the baseline. Every field is serialized in its schema
@@ -77,8 +49,9 @@ function outputDetectorsKey(detectors: OrgGuardrailsOutputDetectors) {
  */
 export function configKey(config: OrgGuardrailsConfig): string {
   return JSON.stringify([
-    [config.enabled, config.group_id ?? '', inputDetectorsKey(config.detectors)],
-    [config.output.enabled, outputDetectorsKey(config.output.detectors)],
+    config.enabled,
+    config.group_id ?? '',
+    inputDetectorsKey(config.detectors),
   ]);
 }
 

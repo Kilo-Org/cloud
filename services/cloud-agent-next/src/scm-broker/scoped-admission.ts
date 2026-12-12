@@ -10,7 +10,11 @@ import type {
 } from '../shared/control-plane-protocol.js';
 import type { AgentSandboxProvider } from '../types.js';
 import { grantScmEntries, selectScmEntry } from '../sandbox-control/session-credential-members.js';
-import { classifyScmAuthorization, type ResolvedScmCapability } from './authorization.js';
+import {
+  classifyScmAuthorization,
+  type AuthorizationClass,
+  type ResolvedScmCapability,
+} from './authorization.js';
 import {
   hasManagedScmCapability,
   managedScmHosts,
@@ -55,6 +59,17 @@ export type ScopedScmAdmissionDependencies<
   }) => Promise<{ grant: G; credential: string } | null>;
   persist: (grant: G) => void;
   memberIds: (grant: G) => readonly string[];
+  /**
+   * Admits an unmanaged request whose target no grant covers. The AWS stack proxy uses this
+   * for public release downloads from standard SCM hosts. The request authority lets the
+   * caller restrict the exception to reads without Authorization or Private-Token headers;
+   * a managed credential still needs a grant for the host.
+   */
+  allowUnmanagedTarget?: (request: {
+    url: URL;
+    method: string;
+    authorizationClass: AuthorizationClass;
+  }) => boolean;
   now?: () => number;
 };
 
@@ -163,15 +178,32 @@ export async function admitScopedScmRequest<
   if (!identity.ok) return identity;
   const isIdentityCurrent = identity.isCurrent;
   return deps.serial(async () => {
-    async function currentGrants() {
+    async function currentGrants(): Promise<{
+      grants: readonly G[];
+      exception: boolean;
+    } | null> {
       const current = await deps.readContext();
       if (!sameAllocation(current, context) || !isIdentityCurrent()) return null;
       const grants = activeScopedScmGrants(current, now(), deps.memberIds);
-      return admittedTarget(url, grants) ? grants : null;
+      if (admittedTarget(url, grants)) return { grants, exception: false };
+      const exception =
+        deps.allowUnmanagedTarget?.({
+          url,
+          method: input.target.method,
+          authorizationClass: authorization.authorizationClass,
+        }) === true;
+      return exception ? { grants, exception: true } : null;
     }
-    const grants = await currentGrants();
-    if (!grants) return deny('target_denied');
-    if (authorization.type === 'unmanaged') return { ok: true, authority: { type: 'unmanaged' } };
+    const admission = await currentGrants();
+    if (!admission) return deny('target_denied');
+    if (authorization.type === 'unmanaged')
+      return {
+        ok: true,
+        authority: admission.exception
+          ? { type: 'unmanaged', exception: 'public-scm-download' }
+          : { type: 'unmanaged' },
+      };
+    const grants = admission.grants;
     const alias = authorization.value.capability;
     const parsedAlias = parseControlPlaneCredential(alias);
     if (parsedAlias?.sandboxId !== context.sandboxId) return deny('credential_denied');
@@ -199,7 +231,7 @@ export async function admitScopedScmRequest<
     )
       return deny('credential_denied');
     const latest = await currentGrants();
-    if (!latest?.some(candidate => JSON.stringify(candidate) === original))
+    if (!latest?.grants.some(candidate => JSON.stringify(candidate) === original))
       return deny('credential_denied');
     deps.persist(resolved.grant);
     return {

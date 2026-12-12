@@ -50,6 +50,7 @@ export type DpopProof = {
   /** RFC 7638 SHA-256 thumbprint of the proof key, as the raw 32 bytes the grant stores. */
   jkt: Uint8Array;
   jti: string;
+  iat: number;
 };
 
 export type DpopCheck =
@@ -115,7 +116,10 @@ export async function verifyDpopProof(
       : { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y },
     'sha256'
   );
-  return { status: 'valid', proof: { jkt: Buffer.from(thumbprint, 'base64url'), jti: claims.jti } };
+  return {
+    status: 'valid',
+    proof: { jkt: Buffer.from(thumbprint, 'base64url'), jti: claims.jti, iat: claims.iat },
+  };
 }
 
 /** The raw thumbprint a `dpop_jkt` authorization parameter names (RFC 9449, section 10). */

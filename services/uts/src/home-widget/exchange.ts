@@ -6,7 +6,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { requestClient } from '../oauth/clients';
-import { failureResponse, oauthError } from '../oauth/errors';
+import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import type { Params } from '../oauth/params';
 import { firstPartyProof, replayedDpopProof } from '../oauth/proof';
 import {
@@ -151,6 +151,8 @@ export async function handleHomeWidgetExchange(
     case 'invalid_grant':
     case 'dpop_mismatch':
       return grantError(result.outcome);
+    case 'temporarily_unavailable':
+      return temporarilyUnavailable();
   }
 
   // 5. The replaced widget grant's feed entry, then the signer call.

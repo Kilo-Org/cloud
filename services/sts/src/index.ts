@@ -8,6 +8,7 @@ export { RefresherDO } from './dos/RefresherDO';
 export { SignerDO } from './dos/SignerDO';
 export { TokenKeySetDO } from './dos/TokenKeySetDO';
 export { TokenSignerDO } from './dos/TokenSignerDO';
+export { SecretCrudDO } from './dos/SecretCrudDO';
 
 import { getRefresherStub } from './dos/stubs';
 import { readConfig, type Env } from './env';

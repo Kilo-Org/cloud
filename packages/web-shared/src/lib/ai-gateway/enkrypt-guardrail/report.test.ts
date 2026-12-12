@@ -4,6 +4,7 @@ import {
   ENKRYPT_RULE_RISK_CATEGORIES,
   ENKRYPT_RULE_SEVERITIES,
 } from '@kilocode/db/schema-types';
+import { ENKRYPT_CREDENTIAL_ENTITIES, ENKRYPT_PERSONAL_DATA_ENTITIES } from './detectors';
 import { EnkryptGuardrailReportSchema, guardrailSettings } from './report';
 
 describe('guardrailSettings', () => {
@@ -12,7 +13,10 @@ describe('guardrailSettings', () => {
       status: 'ready',
       detectors: {
         injection_attack: { enabled: true, need_explanation: false },
-        pii: { enabled: true, entities: ['pii', 'secrets'] },
+        pii: {
+          enabled: true,
+          entities: [...ENKRYPT_PERSONAL_DATA_ENTITIES, ...ENKRYPT_CREDENTIAL_ENTITIES],
+        },
         keyword_detector: { enabled: true, banned_keywords: ['Project Phoenix', 'Hydra'] },
         topic_detector: { enabled: true, topic: ['mergers'] },
         policy_violation: {

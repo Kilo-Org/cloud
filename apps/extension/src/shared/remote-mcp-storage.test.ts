@@ -9,6 +9,7 @@ import {
   upsertRemoteMcpServer,
 } from './remote-mcp-storage';
 import { normalizeRemoteMcpUrl } from './remote-mcp-url';
+import { setAccountScope } from './account-scope';
 import type { RemoteMcpStore } from './remote-mcp';
 import type { RemoteMcpStorageArea } from './remote-mcp-storage';
 
@@ -411,11 +412,36 @@ describe('serialized store updates', () => {
     ]);
 
     saves[1]?.resolve();
-    await Promise.all([first, second]);
+    const outcomes = await Promise.all([first, second]);
+    expect(outcomes.map(outcome => outcome.status)).toStrictEqual(['applied', 'applied']);
 
     expect(normalizeRemoteMcpStore(storedValue).servers.map(server => server.id)).toStrictEqual([
       'server-a',
       'server-b',
     ]);
+  });
+
+  it('drops a pending update instead of persisting it under the next account', async () => {
+    const writes = new Map<string, unknown>();
+    const load = Promise.withResolvers<unknown>();
+    const storage: RemoteMcpStorageArea = {
+      getItem: () => load.promise,
+      setItem: (key, value) => {
+        writes.set(key, value);
+      },
+    };
+    setAccountScope('account-a');
+    try {
+      const pending = updateRemoteMcpStore(storage, store => {
+        const next: RemoteMcpStore = { servers: [...store.servers, savedServer] };
+        return { result: next, store: next };
+      });
+      setAccountScope('account-b');
+      load.resolve({ servers: [] });
+      await expect(pending).resolves.toStrictEqual({ status: 'superseded' });
+      expect([...writes.keys()]).toStrictEqual([]);
+    } finally {
+      setAccountScope(null);
+    }
   });
 });

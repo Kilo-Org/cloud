@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
+import { localWorkloads } from './local-workloads.js';
 import { localWorkers, renderLocalWorker } from './worker.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../..');
@@ -23,10 +24,7 @@ void test('local Code Review keeps the legacy Cloud Agent Next sender', () => {
 });
 
 void test('local Code Review receives the shared secrets its verifiers read', () => {
-  const workloads = JSON.parse(
-    readFileSync(path.join(repoRoot, 'dev/local/auth/workloads.json'), 'utf8')
-  ) as Record<string, { secrets: string[] }>;
-  const granted = workloads['kilo-code-review-worker']?.secrets ?? [];
+  const granted = localWorkloads['kilo-code-review-worker']?.secrets ?? [];
   assert.ok(granted.includes('INTERNAL_API_SECRET'));
   assert.ok(granted.includes('CODE_REVIEW_CALLBACK_TOKEN_SECRET'));
 });
@@ -53,11 +51,8 @@ void test('local Benchmark mints its bot tokens at UTS', () => {
     undefined,
     'the unsplit debug key is retired'
   );
-  const workloads = JSON.parse(
-    readFileSync(path.join(repoRoot, 'dev/local/auth/workloads.json'), 'utf8')
-  ) as Record<string, { scopes: string[] }>;
   assert.ok(
-    workloads['auto-routing-benchmark']?.scopes.includes('uts:bot-token.mint'),
+    localWorkloads['auto-routing-benchmark']?.scopes.includes('uts:bot-token.mint'),
     'the local grant must let every environment mint at UTS'
   );
   const offset = renderLocalWorker(path.join(repoRoot, 'services/auto-routing-benchmark'), 7);
@@ -96,10 +91,7 @@ void test('local Cloud Agent Next runs the UTS handle and sandbox-grant path', (
 });
 
 void test('local Session Ingest receives the shared NextAuth secret its verifiers read', () => {
-  const workloads = JSON.parse(
-    readFileSync(path.join(repoRoot, 'dev/local/auth/workloads.json'), 'utf8')
-  ) as Record<string, { secrets: string[] }>;
-  const granted = workloads['session-ingest']?.secrets ?? [];
+  const granted = localWorkloads['session-ingest']?.secrets ?? [];
   assert.ok(granted.includes('NEXTAUTH_SECRET'));
   assert.ok(granted.includes('INTERNAL_API_SECRET'));
 });

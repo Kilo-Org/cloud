@@ -8,7 +8,7 @@ import {
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { accountBalanceMicrodollars } from '@kilocode/worker-utils/account-access';
 import { isAutoTopUpInFlight } from '@kilocode/web-shared/lib/autoTopUpInFlight';
-import { topUpInProgressResponse } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { topUpInProgressResponse } from '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses';
 import type { GatewayCaller } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import type {
   BalanceAndOrgSettings,
@@ -19,7 +19,6 @@ import {
   enkryptInputGuardrailAppliesTo,
   enkryptInputGuardrailGroupId,
   resolveEnkryptInputGuardrail,
-  resolveEnkryptOutputGuardrail,
 } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
 import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { EnkryptGuardrailRequest } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/verdict-cache';
@@ -63,7 +62,7 @@ async function isInEnkryptInputGuardrailGroup(
 }
 
 /**
- * An organization with an input or output guardrail must have a positive balance before Enkrypt is
+ * An organization with an input guardrail must have a positive balance before Enkrypt is
  * called, even when the request itself is free, BYOK, or exempt from paid-usage checks. The check
  * uses the organization balance, not the member's allowance. An input guardrail limited to a group
  * that the member is not in does not apply to them.
@@ -87,11 +86,8 @@ export async function admitEnkryptGuardrail(
     (await isInEnkryptInputGuardrailGroup(organizationId, account.settings, memberGroupIds))
       ? resolvedInputConfig
       : null;
-  const isGuarded =
-    inputConfig !== null ||
-    resolveEnkryptOutputGuardrail(organizationId, account.settings) !== null;
   const balanceMicrodollars = organizationBalanceMicrodollars(account.payer);
-  if (isGuarded && balanceMicrodollars <= 0) {
+  if (inputConfig !== null && balanceMicrodollars <= 0) {
     const response = (await isAutoTopUpInFlight({
       userId: principalKiloUserId,
       organizationId,

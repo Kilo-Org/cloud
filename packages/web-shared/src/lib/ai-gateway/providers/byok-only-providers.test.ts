@@ -3,14 +3,15 @@ import { ByokOnlyProvidersConfigSchema } from '@kilocode/db/schema-types';
 import {
   byokOnlyProviderRulesFor,
   byokOnlyProvidersForModel,
-  DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG,
+  EMPTY_BYOK_ONLY_PROVIDERS_CONFIG,
   resolveByokOnlyProviders,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/byok-only-providers';
+import { TEST_BYOK_ONLY_PROVIDERS_CONFIG } from '@kilocode/web-shared/tests/helpers/byok-only-providers.helper';
 
-describe('DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG', () => {
+describe('TEST_BYOK_ONLY_PROVIDERS_CONFIG', () => {
   it('is a valid config', () => {
-    expect(ByokOnlyProvidersConfigSchema.parse(DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG)).toEqual(
-      DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG
+    expect(ByokOnlyProvidersConfigSchema.parse(TEST_BYOK_ONLY_PROVIDERS_CONFIG)).toEqual(
+      TEST_BYOK_ONLY_PROVIDERS_CONFIG
     );
   });
 
@@ -27,7 +28,7 @@ describe('DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG', () => {
     'for %s with non-trial enterprise=%s ignores %j',
     (model, isNonTrialEnterprise, expected) => {
       expect(
-        resolveByokOnlyProviders(DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG, model, isNonTrialEnterprise)
+        resolveByokOnlyProviders(TEST_BYOK_ONLY_PROVIDERS_CONFIG, model, isNonTrialEnterprise)
       ).toEqual(expected);
     }
   );
@@ -68,11 +69,18 @@ describe('resolveByokOnlyProviders', () => {
   it('ignores nothing without rules', () => {
     expect(resolveByokOnlyProviders({ rules: [] }, 'anthropic/claude-opus-5', false)).toEqual([]);
   });
+
+  it('ignores nothing for the config used when none is stored', () => {
+    expect(EMPTY_BYOK_ONLY_PROVIDERS_CONFIG).toEqual({ rules: [] });
+    expect(
+      resolveByokOnlyProviders(EMPTY_BYOK_ONLY_PROVIDERS_CONFIG, 'openai/gpt-5.5', false)
+    ).toEqual([]);
+  });
 });
 
 describe('byokOnlyProviderRulesFor', () => {
   it('drops includePaidEnterprise from the rules it keeps', () => {
-    const rules = byokOnlyProviderRulesFor(DEFAULT_BYOK_ONLY_PROVIDERS_CONFIG, true);
+    const rules = byokOnlyProviderRulesFor(TEST_BYOK_ONLY_PROVIDERS_CONFIG, true);
     expect(rules).toEqual([
       { includes: ['openai', 'gpt'], excludes: ['gpt-oss'], providers: ['amazon-bedrock'] },
     ]);

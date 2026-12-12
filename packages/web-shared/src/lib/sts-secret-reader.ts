@@ -47,16 +47,9 @@ export function lazyStsSecretReader(
     });
     return await loading;
   };
-  const read: StsSecretReader = async name => (await reader())(name);
-  read.readMany = async names => {
-    const loaded = await reader();
-    const readMany = loaded.readMany;
-    if (readMany !== undefined) return await readMany(names);
-    // A transport without a snapshot read (a test stub) keeps serving single reads; a name the
-    // reader reports missing stays marked, so an optional caller can still fall back.
-    return await readSelected(loaded, names);
-  };
-  return read;
+  return Object.assign(async (name: string) => await (await reader())(name), {
+    readMany: async (names: readonly string[]) => await (await reader()).readMany(names),
+  });
 }
 
 async function withinTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
@@ -107,7 +100,7 @@ export function createStsSecretRead(options: {
     if (selected.length === 0) return [...envValues];
     let snapshot: StsSecretSnapshot;
     try {
-      snapshot = await readSelected(options.readSts, selected);
+      snapshot = await options.readSts.readMany(selected);
     } catch (error) {
       reportStsSecretReadFailure(stsSecretReadFailureReason(error));
       throw error;
@@ -141,37 +134,12 @@ export function createStsSecretRead(options: {
   return read;
 }
 
-/** One bundle snapshot for `names`; a name the reader reports missing stays marked, not dropped. */
-async function readSelected(
-  readSts: StsSecretReader,
-  names: readonly string[]
-): Promise<StsSecretSnapshot> {
-  const readMany = readSts.readMany;
-  if (readMany !== undefined) return await readMany(names);
-  // A reader without a snapshot read (a test stub) keeps the single reads and their reasons.
-  const values: Record<string, string> = {};
-  const missing = new Set<string>();
-  await Promise.all(
-    names.map(async name => {
-      try {
-        values[name] = await readSts(name);
-      } catch (error) {
-        const reason = stsSecretReadFailureReason(error);
-        if (reason === 'missing') missing.add(name);
-        else if (reason !== 'not_granted') throw error;
-      }
-    })
-  );
-  return { values, missing };
-}
-
 /**
  * Installs the read for the app's runtime names; called once from the Node instrumentation,
  * which Next.js awaits before route handlers. Installing loads nothing. Only the exact production
  * target enrolls names, and only the names the app passes: each app lists every secret it reads
  * from its bundle, so an app that does not list `INTERNAL_API_SECRET` keeps its environment
- * value. The custom staging environment and every other preview or development target keep their
- * environment values; no staging STS reader has been proven.
+ * value. All other targets keep their environment values.
  *
  * `optionalNames` are enrolled too, but never required for the complete-bundle check: the manager
  * publishes them after their policy grant, and until then each read answers the environment value.

@@ -25,7 +25,7 @@ it('states the exact range, first observation, read-only next step, and existing
 
 it.each([
   ['production', 'O11Y_SLACK_WEBHOOK_PAGE'],
-  ['staging', 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
+  ['development', 'AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
 ] as const)('uses the paging key in %s', async (environment, name) => {
   const STS: BundleBinding = {
     async getBundle() {

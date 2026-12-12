@@ -1,17 +1,23 @@
 import {
   BundleRequestSchema,
+  SecretCrudChallengeLookupRequestSchema,
   WorkloadNameSchema,
   type BundleRequest,
   type BundleResult,
   type MintRequest,
   type MintResult,
+  type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { recordDenial, type BundleDenial } from './audit/denials';
-import { BUNDLE_OBJECT_DEADLINE_MS, BUNDLE_OBJECT_RETRY_AFTER_SECONDS } from './constants';
+import {
+  BUNDLE_OBJECT_DEADLINE_MS,
+  BUNDLE_OBJECT_RETRY_AFTER_SECONDS,
+  SECRET_CRUD_CHALLENGE_DEADLINE_MS,
+} from './constants';
 import { errorName } from './dos/common';
-import { getBundleStub } from './dos/stubs';
+import { getBundleStub, getSecretCrudStub } from './dos/stubs';
 import { readConfig, type Env, type StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
 import { policyIndex } from './policy';
@@ -96,6 +102,31 @@ export class SecretsBroker extends WorkerEntrypoint<Env, SecretsBrokerProps> {
       this.#authority
     );
   }
+
+  /**
+   * The canonical change behind one secret-CRUD approval challenge, for the UTS-origin
+   * confirmation page. Only the `uts` caller may ask; the answer comes straight from the
+   * approval ledger, so the page renders exactly what STS recorded — never BFF-supplied
+   * fields. Any mismatch (unknown, consumed or expired challenge) answers null, and so does a
+   * failed or late ledger call: the answer is a plain copy, so the caller holds no disposer.
+   */
+  async secretCrudChallenge(request: unknown): Promise<SecretCrudChallengeLookupResult> {
+    const config = readConfig(this.env);
+    const props = CallerPropsSchema.safeParse(this.ctx.props);
+    if (!props.success || props.data.caller !== 'uts') return null;
+    const parsed = SecretCrudChallengeLookupRequestSchema.safeParse(request);
+    if (!parsed.success) return null;
+    const outcome = await callWithDeadline(
+      () =>
+        getSecretCrudStub(this.env, config).challengeView({
+          requestId: parsed.data.requestId,
+          nonceHash: parsed.data.nonceHash,
+          now: Date.now(),
+        }),
+      SECRET_CRUD_CHALLENGE_DEADLINE_MS
+    );
+    return outcome.status === 'answered' ? outcome.value : null;
+  }
 }
 
 /**
@@ -112,14 +143,13 @@ export async function serveWorkerMint(
 ): Promise<MintResult> {
   const policy = authority.policies.get(config.environment, caller);
   if (policy !== null && policy.identity.kind !== 'worker-binding') {
-    const hop = recordDenial(env, config, {
+    recordDenial(env, config, waitUntil, {
       kind: 'token',
       channel: 'worker-binding',
       reason: 'identity_rejected',
       actor: caller,
       claims: {},
     });
-    if (hop !== null) waitUntil(hop);
     return { status: 'identity_rejected' };
   }
   return await serveMint(env, config, {
@@ -166,14 +196,13 @@ export async function serveWorkerCall(
 ): Promise<BundleResult> {
   const reason = workerRefusal(policies, config, caller);
   if (reason !== null) {
-    const hop = recordDenial(env, config, {
+    recordDenial(env, config, waitUntil, {
       kind: 'bundle',
       channel: 'worker-binding',
       reason,
       actor: caller,
       claims: {},
     });
-    if (hop !== null) waitUntil(hop);
     return { status: 'denied', reason };
   }
   // A Worker binding's request crosses RPC unchecked: after the policy, so a refusal is a denial,
@@ -210,7 +239,6 @@ export async function serveBundle(
     channel: BundleChannel;
     deadlineMs?: number;
     run?: GithubRun | null;
-    vercelTarget?: string;
   }
 ): Promise<BundleResult> {
   const started = performance.now();
@@ -220,8 +248,7 @@ export async function serveBundle(
         workload,
         config.environment,
         request,
-        options.run ?? null,
-        options.vercelTarget
+        options.run ?? null
       ),
     options.deadlineMs ?? BUNDLE_OBJECT_DEADLINE_MS
   );

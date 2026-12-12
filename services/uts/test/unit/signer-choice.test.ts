@@ -35,8 +35,8 @@ describe('signerForGrant', () => {
 describe('signer object names', () => {
   it('round-trips every signer index in its own environment only', () => {
     for (let signer = 0; signer < UTS_SIGNER_COUNT; signer += 1) {
-      const name = signerObjectName('staging', signer);
-      expect(signerOfObjectName('staging', name)).toBe(signer);
+      const name = signerObjectName('development', signer);
+      expect(signerOfObjectName('development', name)).toBe(signer);
       expect(signerOfObjectName('production', name)).toBeNull();
     }
     expect(signerObjectName('production', 7)).toBe('production:signer:07');
@@ -106,13 +106,13 @@ describe('signerOfObjectId', () => {
     for (let shard = 0; shard < KEY_SET_SHARD_COUNT; shard += 1) {
       const name = keySetShardObjectName('production', shard);
       expect(keySetShardOfObjectName('production', name)).toBe(shard);
-      expect(keySetShardOfObjectName('staging', name)).toBeNull();
+      expect(keySetShardOfObjectName('development', name)).toBeNull();
       expect(keySetShardOfObjectId(production, { name, jurisdiction: 'eu' })).toEqual({
         status: 'accepted',
         index: shard,
       });
     }
-    expect(keySetShardObjectName('staging', 3)).toBe('staging:keyset:3');
+    expect(keySetShardObjectName('development', 3)).toBe('development:keyset:3');
     expect(() => keySetShardObjectName('production', KEY_SET_SHARD_COUNT)).toThrow();
     expect(keySetShardOfObjectName('production', 'production:keyset:8')).toBeNull();
     const shardRefusal = 'key-set shard object was not created by its key-set shard name';

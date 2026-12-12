@@ -37,8 +37,10 @@ import {
   BrowserSessionGrantSchema,
   BrowserSessionReadSchema,
   BrowserSessionTokenSchema,
+  DeviceListSchema,
   DeviceRevokeSchema,
   UTS_BROWSER_SESSION_DEADLINE_PARAM,
+  UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_ENDPOINTS,
 } from '@kilocode/uts-contracts';
@@ -312,8 +314,12 @@ async function deviceGrant(clientId: 'kilo-cli' | 'kilo-mobile'): Promise<Device
     url.searchParams.set(name, value);
   }
   // A native redirect (loopback or private-use) needs the confirm page's same-origin POST
-  // (RFC 8252 section 8.6).
-  const response = await browse(url.toString(), { method: 'POST', headers: { Origin: base } });
+  // (RFC 8252 section 8.6). The page carries the binding of this request and session.
+  const page = await browse(url.toString());
+  const html = await page.text();
+  check(page.status === 200, `${clientId} confirm page ${page.status}`);
+  const confirmation = z.string().parse(/name="confirmation" value="([^"]+)"/.exec(html)?.[1]);
+  const response = await browse(url.toString(), formPost({ confirmation }));
   const location = new URL(response.headers.get('Location') ?? 'invalid:');
   check(response.status === 302, `${clientId} code redirect ${response.status}`);
   const code = keep(location.searchParams.get('code') ?? '');
@@ -554,7 +560,22 @@ async function run(admin: pg.Client) {
   await stopFeeds(1);
   await sleep(12_000);
 
-  // 5. One-device revoke.
+  // 5. Device list, one-device revoke, list again.
+  const deviceList = async () => {
+    const listed = await bff('/account/devices/list', {
+      ...(await assertion(`${issuer}/account/devices/list`)),
+      session_handle: stepped.session_handle,
+    });
+    check(listed.status === 200, 'device list answers 200');
+    return DeviceListSchema.parse(listed.body);
+  };
+  const beforeRevoke = await deviceList();
+  check(
+    beforeRevoke.devices.some(device => device.sid === cliRevoked.sid) &&
+      beforeRevoke.devices.some(device => device.sid === cliKept.sid) &&
+      beforeRevoke.devices.some(device => device.sid === mobile.sid),
+    'list names every live device grant'
+  );
   const deviceSessionOf = await admin.query<{ device_session_id: string }>(
     'SELECT device_session_id FROM uts.refresh_grants WHERE id = $1',
     [cliRevoked.sid]
@@ -570,6 +591,13 @@ async function run(admin: pg.Client) {
     sid: randomUUID(),
   });
   DeviceRevokeSchema.parse(revoked.body);
+  const afterList = await deviceList();
+  check(
+    !afterList.devices.some(device => device.sid === cliRevoked.sid) &&
+      afterList.devices.some(device => device.sid === cliKept.sid) &&
+      afterList.devices.some(device => device.sid === mobile.sid),
+    'list omits the revoked device'
+  );
   const afterRevoke = {
     revoked: await refreshStatus(cliRevoked),
     cliKept: await refreshStatus(cliKept),
@@ -586,6 +614,8 @@ async function run(admin: pg.Client) {
   );
   check(grantEntry.rows[0].count === 1, 'one grant feed entry');
   log('5 one-device revoke', {
+    listedBefore: beforeRevoke.devices.length,
+    listedAfter: afterList.devices.length,
     revoke: revoked.status,
     foreignSid: foreign.status,
     refreshAfter: afterRevoke,
@@ -632,9 +662,8 @@ async function run(admin: pg.Client) {
   );
   const endAll = await sessionCall('end-all', stepped.session_handle);
   const endAllBody = BrowserSessionEndAllSchema.parse(endAll.body);
-  const endAllRepeat = BrowserSessionEndAllSchema.parse(
-    (await sessionCall('end-all', stepped.session_handle)).body
-  );
+  const repeatedEndAll = await sessionCall('end-all', stepped.session_handle);
+  const endAllRepeat = BrowserSessionEndAllSchema.parse(repeatedEndAll.body);
   const reads = [
     (await sessionCall('read', stepped.session_handle)).status,
     (await sessionCall('read', fourth.session_handle)).status,
@@ -649,7 +678,11 @@ async function run(admin: pg.Client) {
     [accountId]
   );
   check(endAllBody.ended === live.rows[0].count && endAllBody.ended >= 2, 'every browser session');
-  check(endAllRepeat.ended === 0, 'repeat ends nothing');
+  check(
+    endAllRepeat.ended === 0 &&
+      repeatedEndAll.headers.get(UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER) === '1',
+    'repeat confirms the batch'
+  );
   check(
     reads.every(status => status === 401),
     'both handles dead'

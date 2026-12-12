@@ -1,27 +1,14 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
 import { captureException } from '@sentry/nextjs';
-import { eq, type SQL } from 'drizzle-orm';
+import { eq, inArray, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
-import {
-  kilocode_users,
-  maintenance_windows,
-  microdollar_usage,
-  type User,
-} from '@kilocode/db/schema';
+import { kilocode_users, maintenance_windows, usage_daily, type User } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
-import type { RedisClient } from '@kilocode/web-shared/lib/redis';
-import { autocompleteUsedNovember2026RedisKey } from '@kilocode/web-shared/lib/redis-keys';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { insertUsageDaily, type UsageDailyFixture } from '@/tests/helpers/usage-daily.helper';
 import { generateUserNotifications, passesLegacyExtensionGate } from './notifications';
 
 jest.mock('@sentry/nextjs', () => ({ captureException: jest.fn() }));
-jest.mock('@kilocode/web-shared/lib/redis', () => {
-  const redisClient = { get: jest.fn(), set: jest.fn() };
-  return { redisClient, getRedisClient: async () => redisClient };
-});
-const { redisClient } = jest.requireMock<{ redisClient: RedisClient }>(
-  '@kilocode/web-shared/lib/redis'
-);
 
 describe('passesLegacyExtensionGate', () => {
   test('always shows notifications not gated to the legacy extension', () => {
@@ -38,24 +25,19 @@ describe('passesLegacyExtensionGate', () => {
 
 describe('autocomplete removal notification', () => {
   const NOTIFICATION_ID = 'autocomplete-removed-dec-2026';
-  const SIX_WEEKS_SECONDS = 6 * 7 * 24 * 60 * 60;
   let user: User;
+  const userNumericIds: number[] = [];
 
   async function notificationIds(): Promise<string[]> {
     const notifications = await generateUserNotifications(user);
     return notifications.map(n => n.id);
   }
 
-  async function insertUsage(overrides: Partial<typeof microdollar_usage.$inferInsert> = {}) {
-    await db.insert(microdollar_usage).values({
-      kilo_user_id: user.id,
-      cost: 0,
-      input_tokens: 10,
-      output_tokens: 5,
-      cache_write_tokens: 0,
-      cache_hit_tokens: 0,
-      created_at: '2026-11-15T12:00:00Z',
-      provider: 'mistral',
+  async function insertUsage(overrides: Partial<UsageDailyFixture> = {}) {
+    await insertUsageDaily({
+      day: '2026-11-15',
+      userNumericId: user.user_numeric_id,
+      feature: 'autocomplete',
       model: 'codestral-2508',
       ...overrides,
     });
@@ -66,8 +48,8 @@ describe('autocomplete removal notification', () => {
   const isUsageSelect = (fields: unknown) =>
     typeof fields === 'object' &&
     fields !== null &&
-    'id' in fields &&
-    fields.id === microdollar_usage.id;
+    'day' in fields &&
+    fields.day === usage_daily.day;
 
   const pgDialect = new PgDialect();
 
@@ -99,8 +81,6 @@ describe('autocomplete removal notification', () => {
     return spy;
   }
 
-  const usageSelectCalls = (spy: UsageQuerySpy) => spy.selects;
-
   function useFakeDate(now: string) {
     jest.useFakeTimers({
       now: new Date(now),
@@ -125,130 +105,72 @@ describe('autocomplete removal notification', () => {
 
   beforeEach(async () => {
     jest.resetAllMocks();
-    jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     useFakeDate('2026-12-01T12:00:00Z');
     user = await insertTestUser();
+    userNumericIds.push(user.user_numeric_id);
   });
 
   afterEach(async () => {
     jest.useRealTimers();
     jest.restoreAllMocks();
-    await db.delete(microdollar_usage).where(eq(microdollar_usage.kilo_user_id, user.id));
-    await db.delete(kilocode_users).where(eq(kilocode_users.id, user.id));
+    await db.delete(usage_daily).where(inArray(usage_daily.user_numeric_id, userNumericIds));
+    await db.delete(kilocode_users).where(inArray(kilocode_users.user_numeric_id, userNumericIds));
+    userNumericIds.length = 0;
   });
 
-  test('keys the cache per user', () => {
-    expect(autocompleteUsedNovember2026RedisKey('a')).not.toBe(
-      autocompleteUsedNovember2026RedisKey('b')
-    );
-  });
-
-  test('shows the notification on a cached positive result without querying the database', async () => {
-    jest.mocked(redisClient.get).mockResolvedValue('true');
-    const select = spyOnUsageSelect();
+  test('shows the notification after a successful autocomplete request in November', async () => {
+    await insertUsage();
 
     await expect(notificationIds()).resolves.toContain(NOTIFICATION_ID);
-
-    expect(redisClient.get).toHaveBeenCalledWith(autocompleteUsedNovember2026RedisKey(user.id));
-    expect(usageSelectCalls(select)).toHaveLength(0);
-    expect(redisClient.set).not.toHaveBeenCalled();
   });
 
-  test('hides the notification on a cached negative result without querying the database', async () => {
-    jest.mocked(redisClient.get).mockResolvedValue('false');
-    await insertUsage();
-    const select = spyOnUsageSelect();
+  test('counts autocomplete usage regardless of model', async () => {
+    await insertUsage({ model: 'some-future-autocomplete-model' });
 
-    await expect(notificationIds()).resolves.not.toContain(NOTIFICATION_ID);
-
-    expect(usageSelectCalls(select)).toHaveLength(0);
-    expect(redisClient.set).not.toHaveBeenCalled();
+    await expect(notificationIds()).resolves.toContain(NOTIFICATION_ID);
   });
 
-  test.each(['codestral-2508', 'mercury-edit-2'])(
-    'shows the notification and caches the result after a successful %s call in November',
-    async model => {
-      jest.mocked(redisClient.get).mockResolvedValue(null);
-      await insertUsage({ model });
+  test('shows the notification when some of the requests failed', async () => {
+    await insertUsage({ requestCount: 3, errorCount: 2 });
 
-      await expect(notificationIds()).resolves.toContain(NOTIFICATION_ID);
-
-      expect(redisClient.set).toHaveBeenCalledWith(
-        autocompleteUsedNovember2026RedisKey(user.id),
-        'true',
-        { ex: SIX_WEEKS_SECONDS }
-      );
-    }
-  );
+    await expect(notificationIds()).resolves.toContain(NOTIFICATION_ID);
+  });
 
   test('bounds the usage query with a 5 second statement timeout', async () => {
-    jest.mocked(redisClient.get).mockResolvedValue(null);
     await insertUsage();
     const spy = spyOnUsageSelect();
 
     await expect(notificationIds()).resolves.toContain(NOTIFICATION_ID);
 
-    expect(usageSelectCalls(spy)).toHaveLength(1);
+    expect(spy.selects).toHaveLength(1);
     expect(spy.statements[0]).toBe("SET LOCAL statement_timeout = '5s'");
   });
 
-  test('caches a negative result when there is no usage', async () => {
-    jest.mocked(redisClient.get).mockResolvedValue(null);
-
+  test('hides the notification when there is no usage', async () => {
     await expect(notificationIds()).resolves.not.toContain(NOTIFICATION_ID);
-
-    expect(redisClient.set).toHaveBeenCalledWith(
-      autocompleteUsedNovember2026RedisKey(user.id),
-      'false',
-      { ex: SIX_WEEKS_SECONDS }
-    );
   });
 
   test.each([
-    ['a chat model id', { model: 'mistralai/codestral-2508' }],
-    ['a failed call', { has_error: true }],
-    ['a December call', { created_at: '2026-12-01T00:00:00Z' }],
-    ['an October call', { created_at: '2026-10-31T23:59:59Z' }],
-    ['another model', { model: 'anthropic/claude-sonnet-4.6' }],
+    ['another feature', { feature: 'vscode-extension' }],
+    ['unattributed usage', { feature: null }],
+    ['only failed requests', { requestCount: 2, errorCount: 2 }],
+    ['a December day', { day: '2026-12-01' }],
+    ['an October day', { day: '2026-10-31' }],
   ])('ignores %s', async (_name, overrides) => {
-    jest.mocked(redisClient.get).mockResolvedValue(null);
     await insertUsage(overrides);
 
     await expect(notificationIds()).resolves.not.toContain(NOTIFICATION_ID);
   });
 
-  test('ignores autocomplete calls made by other users', async () => {
-    jest.mocked(redisClient.get).mockResolvedValue(null);
+  test('ignores autocomplete usage by other users', async () => {
     const other = await insertTestUser();
-    try {
-      await db.insert(microdollar_usage).values({
-        kilo_user_id: other.id,
-        cost: 0,
-        input_tokens: 10,
-        output_tokens: 5,
-        cache_write_tokens: 0,
-        cache_hit_tokens: 0,
-        created_at: '2026-11-15T12:00:00Z',
-        model: 'codestral-2508',
-      });
+    userNumericIds.push(other.user_numeric_id);
+    await insertUsage({ userNumericId: other.user_numeric_id });
 
-      await expect(notificationIds()).resolves.not.toContain(NOTIFICATION_ID);
-    } finally {
-      await db.delete(microdollar_usage).where(eq(microdollar_usage.kilo_user_id, other.id));
-      await db.delete(kilocode_users).where(eq(kilocode_users.id, other.id));
-    }
-  });
-
-  test('falls back to the database when Redis fails', async () => {
-    jest.mocked(redisClient.get).mockRejectedValue(new Error('redis down'));
-    jest.mocked(redisClient.set).mockRejectedValue(new Error('redis down'));
-    await insertUsage();
-
-    await expect(notificationIds()).resolves.toContain(NOTIFICATION_ID);
+    await expect(notificationIds()).resolves.not.toContain(NOTIFICATION_ID);
   });
 
   test('returns no notification and does not throw when the database fails', async () => {
-    jest.mocked(redisClient.get).mockResolvedValue(null);
     spyOnUsageSelect(new Error('db down'));
 
     await expect(notificationIds()).resolves.not.toContain(NOTIFICATION_ID);
@@ -256,18 +178,16 @@ describe('autocomplete removal notification', () => {
     expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
       tags: { source: 'autocomplete_removed_notification' },
     });
-    expect(redisClient.set).not.toHaveBeenCalled();
   });
 
-  test('does not touch Redis or the database once the notification has expired', async () => {
+  test('does not query the database once the notification has expired', async () => {
     useFakeDate('2027-01-15T00:00:00Z');
-    const select = spyOnUsageSelect();
+    await insertUsage();
+    const spy = spyOnUsageSelect();
 
     await expect(notificationIds()).resolves.not.toContain(NOTIFICATION_ID);
 
-    expect(redisClient.get).not.toHaveBeenCalled();
-    expect(redisClient.set).not.toHaveBeenCalled();
-    expect(usageSelectCalls(select)).toHaveLength(0);
+    expect(spy.selects).toHaveLength(0);
   });
 });
 

@@ -10,8 +10,11 @@ import { generateFeedKey, importSigningKey } from '../keys/ed25519';
 import {
   advance,
   bootstrapState,
+  FORGOTTEN_KIDS_KEY,
+  ForgottenKidsSchema,
   publishedKeys,
   SignerStateSchema,
+  storedSignerState,
   type SignerState,
 } from '../keys/lifecycle';
 import { FeedEntriesSchema, type FeedEntry } from '../revocation/entries';
@@ -250,7 +253,11 @@ export class UtsFeedDO extends DurableObject<Env> {
     const stored: unknown = await this.ctx.storage.get(KEY_STATE);
     if (stored !== undefined) {
       // A stored object needs no name: an alarm or a raw id opens it without one.
-      const state = SignerStateSchema.parse(stored);
+      const persisted = SignerStateSchema.parse(stored);
+      const forgotten = ForgottenKidsSchema.parse(
+        (await this.ctx.storage.get(FORGOTTEN_KIDS_KEY)) ?? []
+      );
+      const state: SignerState = { ...persisted, forgotten };
       const owner = storedFeedCheck(this.env, this.#config, this.ctx.id, state.signer);
       if (owner.status === 'refused') {
         this.#refuse(owner);
@@ -305,7 +312,11 @@ export class UtsFeedDO extends DurableObject<Env> {
       previous.status === 'ready' && previous.state.current.kid === state.current.kid
         ? previous.signingKey
         : await importSigningKey(state.current.privateJwk);
-    await this.ctx.storage.put(KEY_STATE, state);
+    await this.ctx.storage.transaction(async txn => {
+      await txn.put(KEY_STATE, storedSignerState(state));
+      if (state.forgotten.length > 0) await txn.put(FORGOTTEN_KIDS_KEY, state.forgotten);
+      else await txn.delete(FORGOTTEN_KIDS_KEY);
+    });
     this.#phase = { status: 'ready', feed, state, signingKey };
   }
 }

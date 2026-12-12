@@ -238,6 +238,7 @@ type CloudAgentSession = {
   retryRemoteModels: () => void;
   retryRemoteCommands: () => void;
   retryBackgroundActivity?: () => void;
+  refreshBackgroundActivity?: () => void;
   observeProjected: (messages: SessionSnapshot['messages']) => void;
   createRemoteSession: (input?: CreateRemoteSessionInput) => Promise<KiloSessionId>;
   exitRemoteSession: () => Promise<void>;
@@ -765,6 +766,9 @@ function createCloudAgentSession(config: CloudAgentSessionConfig): CloudAgentSes
     },
     retryBackgroundActivity() {
       transport?.retryBackgroundActivity?.();
+    },
+    refreshBackgroundActivity() {
+      transport?.refreshBackgroundActivity?.();
     },
     observeProjected(messages) {
       transport?.observeProjected?.(messages);

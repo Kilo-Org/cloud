@@ -1,4 +1,4 @@
-import { describe, test, expect, afterEach, jest } from '@jest/globals';
+import { describe, test, expect, afterEach, beforeEach } from '@jest/globals';
 import { randomUUID } from 'node:crypto';
 import { db, sql } from '@kilocode/web-shared/lib/drizzle';
 import {
@@ -13,9 +13,14 @@ import {
   organization_seats_purchases,
   organization_user_limits,
   kilocode_users,
+  uts_web_authority_intents,
+  uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { eq, and } from 'drizzle-orm';
+import { eq, and, asc, inArray } from 'drizzle-orm';
+import type * as WebAuthorityHoldModule from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   getUserOrganizationsWithSeats,
   getProfileOrganizations,
@@ -24,6 +29,7 @@ import {
   addSsoUserToOrganization,
   updateUserRoleInOrganization,
   inviteUserToOrganization,
+  hashOrganizationInviteToken,
   CHILD_ORGANIZATION_INVITE_REQUIRES_PARENT_MEMBER,
   CHILD_ORGANIZATION_ACCEPT_REQUIRES_PARENT_MEMBER,
   getOrganizationMembers,
@@ -34,11 +40,36 @@ import {
   markOrganizationAsDeleted,
 } from './organizations';
 import { getOrganizationGroupPolicyContext } from './organization-group-policy-context.server';
-import type { OrganizationSettings } from './organization-types';
+import type { OrganizationRole, OrganizationSettings } from './organization-types';
 import { bumpOrganizationGroupPolicyRevision } from './organization-groups';
 import { isOrganizationMember } from '@kilocode/worker-utils/account-access';
 import { fromMicrodollars } from '@kilocode/app-shared/utils';
 import { DEFAULT_MEMBER_DAILY_LIMIT_USD } from '@kilocode/web-shared/lib/organizations/constants';
+
+// The real hold reserves, re-plans and commits against the database; only the UTS round trip is a
+// stand-in that prepares every request.
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-authority-hold', () => {
+  const actual = jest.requireActual<typeof WebAuthorityHoldModule>(
+    '@kilocode/web-shared/lib/uts-bff/web-authority-hold'
+  );
+  return {
+    ...actual,
+    runHeldWebAuthorityMutation: jest.fn(
+      (mutation: Parameters<typeof actual.runHeldWebAuthorityMutation>[0]) =>
+        actual.runHeldWebAuthorityMutation(mutation, {
+          ready: async () => true,
+          command: async (action, request) => ({
+            outcome: action === 'prepare' ? 'prepared' : 'committed',
+            intent_id: request.intent_id,
+            batch_digest: 'b'.repeat(64),
+            applied_count: 0,
+          }),
+          cancel: async () => null,
+          effect: async () => true,
+        })
+    ),
+  };
+});
 
 /**
  * Resolves once `reportBlocked` sees a lock waiter row (same bounded poll the
@@ -1415,6 +1446,247 @@ describe('Organizations', () => {
 
       expect(membership.role).toBe('owner');
     });
+
+    describe('membership-removed demotion authority', () => {
+      const subjects: string[] = [];
+      let previousEnv: NodeJS.ProcessEnv;
+
+      beforeEach(() => {
+        previousEnv = process.env;
+        process.env = {
+          ...previousEnv,
+          UTS_WEB_AUTHORITY_SCRUB: 'on',
+          UTS_WEB_AUTHORITY_OUTBOX: 'on',
+          UTS_WEB_ACCOUNT_COPY: 'off',
+          UTS_BROWSER_SESSIONS: 'off',
+        };
+      });
+
+      afterEach(async () => {
+        process.env = previousEnv;
+        const ids = subjects.splice(0);
+        if (ids.length === 0) return;
+        await db
+          .delete(uts_web_authority_outbox)
+          .where(inArray(uts_web_authority_outbox.subject, ids));
+        await db
+          .delete(uts_web_authority_intents)
+          .where(inArray(uts_web_authority_intents.subject, ids));
+        await db
+          .delete(uts_web_authority_versions)
+          .where(inArray(uts_web_authority_versions.subject, ids));
+      });
+
+      function authorityRows(subject: string) {
+        return db
+          .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, subject))
+          .orderBy(asc(uts_web_authority_outbox.source_version));
+      }
+
+      async function roleOf(organizationId: string, userId: string) {
+        const [membership] = await db
+          .select({ role: organization_memberships.role })
+          .from(organization_memberships)
+          .where(
+            and(
+              eq(organization_memberships.organization_id, organizationId),
+              eq(organization_memberships.kilo_user_id, userId)
+            )
+          );
+        return membership?.role;
+      }
+
+      async function memberWithRole(from: OrganizationRole) {
+        const owner = await insertTestUser();
+        const member = await insertTestUser();
+        subjects.push(member.id, owner.id);
+        const organization = await createOrganization('Demotion Org', owner.id);
+        await addUserToOrganization(organization.id, member.id, from);
+        return { owner, member, organization };
+      }
+
+      test.each<[OrganizationRole, OrganizationRole]>([
+        ['owner', 'member'],
+        ['admin', 'member'],
+        ['owner', 'billing_manager'],
+        ['admin', 'billing_manager'],
+      ])('membership-removed: %s -> %s records one demoted event', async (from, to) => {
+        const { owner, member, organization } = await memberWithRole(from);
+
+        await expect(updateUserRoleInOrganization(organization.id, member.id, to)).resolves.toEqual(
+          { success: true, updated: 'membership' }
+        );
+
+        expect(await roleOf(organization.id, member.id)).toBe(to);
+        await expect(authorityRows(member.id)).resolves.toEqual([
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: 'system:organization-membership',
+              org_id: organization.id,
+              change: 'demoted',
+              notify: [owner.id],
+            },
+          },
+        ]);
+      });
+
+      test.each<[OrganizationRole, OrganizationRole]>([
+        ['member', 'member'],
+        ['member', 'admin'],
+        ['owner', 'admin'],
+      ])('membership-removed: %s -> %s records no event', async (from, to) => {
+        const { member, organization } = await memberWithRole(from);
+
+        await expect(updateUserRoleInOrganization(organization.id, member.id, to)).resolves.toEqual(
+          { success: true, updated: 'membership' }
+        );
+
+        expect(await roleOf(organization.id, member.id)).toBe(to);
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+      });
+
+      test('membership-removed: a repeated demotion records the event once', async () => {
+        const { member, organization } = await memberWithRole('admin');
+
+        await updateUserRoleInOrganization(organization.id, member.id, 'member');
+        await updateUserRoleInOrganization(organization.id, member.id, 'member');
+
+        await expect(authorityRows(member.id)).resolves.toEqual([
+          expect.objectContaining({ kind: 'membership-removed' }),
+        ]);
+      });
+
+      test('membership-removed: an invitation-only role change records no event', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        subjects.push(invitee.id);
+        const organization = await createOrganization('Invitation demotion Org', owner.id);
+        const invitation = await inviteUserToOrganization(
+          organization.id,
+          owner.id,
+          invitee.google_user_email,
+          'admin'
+        );
+
+        await expect(
+          updateUserRoleInOrganization(organization.id, invitee.id, 'member')
+        ).resolves.toEqual({ success: true, updated: 'invitation' });
+
+        const [updated] = await db
+          .select({ role: organization_invitations.role })
+          .from(organization_invitations)
+          .where(eq(organization_invitations.id, invitation.id));
+        expect(updated?.role).toBe('member');
+        await expect(authorityRows(invitee.id)).resolves.toEqual([]);
+      });
+
+      test('membership-removed: an authorized demotion names the locked actor', async () => {
+        const { owner, member, organization } = await memberWithRole('admin');
+        const check = jest.fn<
+          Promise<void>,
+          [lockedRole: OrganizationRole, actorRoles: { role: OrganizationRole }[]]
+        >(async () => undefined);
+
+        await expect(
+          updateUserRoleInOrganization(organization.id, member.id, 'member', {
+            authorization: { actorId: owner.id, check },
+          })
+        ).resolves.toEqual({ success: true, updated: 'membership' });
+
+        expect(check).toHaveBeenCalledWith('admin', expect.any(Array));
+        await expect(authorityRows(member.id)).resolves.toEqual([
+          {
+            kind: 'membership-removed',
+            body: {
+              actor: `user:${owner.id}`,
+              org_id: organization.id,
+              change: 'demoted',
+              notify: [owner.id],
+            },
+          },
+        ]);
+      });
+
+      test('membership-removed: an enrolled subject commits the demotion under a prepared hold', async () => {
+        const { owner, member, organization } = await memberWithRole('admin');
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'user', subject: member.id, source_version: 40, hold_required: true });
+        process.env.UTS_WEB_AUTHORITY_HOLD = 'on';
+
+        await expect(
+          updateUserRoleInOrganization(organization.id, member.id, 'billing_manager')
+        ).resolves.toEqual({ success: true, updated: 'membership' });
+
+        expect(await roleOf(organization.id, member.id)).toBe('billing_manager');
+        // The hold, not the outbox, carries an enrolled subject's effect.
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+        const [version] = await db
+          .select({ source_version: uts_web_authority_versions.source_version })
+          .from(uts_web_authority_versions)
+          .where(eq(uts_web_authority_versions.subject, member.id));
+        expect(version?.source_version).toBe(41);
+        const [intent] = await db
+          .select({
+            phase: uts_web_authority_intents.phase,
+            request: uts_web_authority_intents.request,
+          })
+          .from(uts_web_authority_intents)
+          .where(eq(uts_web_authority_intents.subject, member.id));
+        expect(intent?.phase).toBe('committed');
+        expect(intent?.request).toMatchObject({
+          subject: member.id,
+          predecessor_version: 40,
+          effects: [
+            {
+              kind: 'membership-removed',
+              body: {
+                actor: 'system:organization-membership',
+                org_id: organization.id,
+                change: 'demoted',
+                notify: [owner.id],
+                subject: member.id,
+                source_version: 41,
+              },
+            },
+          ],
+        });
+      });
+
+      test('membership-removed: an enrolled subject keeps its role when a caller transaction cannot hold', async () => {
+        const { member, organization } = await memberWithRole('owner');
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'user', subject: member.id, source_version: 40, hold_required: true });
+
+        await expect(
+          withWebAuthorityWriter(tx =>
+            updateUserRoleInOrganization(organization.id, member.id, 'member', { tx })
+          )
+        ).rejects.toThrow('Enrolled authority mutation has no prepared hold');
+
+        expect(await roleOf(organization.id, member.id)).toBe('owner');
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+      });
+
+      test('membership-removed: an enrolled subject promotion succeeds even when UTS_WEB_AUTHORITY_HOLD is off', async () => {
+        const { member, organization } = await memberWithRole('member');
+        await db
+          .insert(uts_web_authority_versions)
+          .values({ stream: 'user', subject: member.id, source_version: 40, hold_required: true });
+        process.env.UTS_WEB_AUTHORITY_HOLD = 'off';
+
+        await expect(
+          updateUserRoleInOrganization(organization.id, member.id, 'admin')
+        ).resolves.toEqual({ success: true, updated: 'membership' });
+
+        expect(await roleOf(organization.id, member.id)).toBe('admin');
+        await expect(authorityRows(member.id)).resolves.toEqual([]);
+      });
+    });
   });
 
   describe('inviteUserToOrganization', () => {
@@ -1464,6 +1736,27 @@ describe('Organizations', () => {
 
       const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
       expect(uuidRegex.test(invitation.token)).toBe(true);
+    });
+
+    test('persists the raw token with its digest for the rolling release', async () => {
+      const owner = await insertTestUser();
+      const organization = await createOrganization('Digest Only Org', owner.id);
+
+      const invitation = await inviteUserToOrganization(
+        organization.id,
+        owner.id,
+        'digest-only@example.com',
+        'member'
+      );
+
+      const stored = await db.query.organization_invitations.findFirst({
+        where: eq(organization_invitations.id, invitation.id),
+      });
+      // Phase 1 dual-writes the raw token so an instance that predates the
+      // digest lookup can still accept the invitation.
+      expect(stored?.token).toBe(invitation.token);
+      expect(stored?.token_hash).toBe(hashOrganizationInviteToken(invitation.token));
+      expect(stored?.token_hash).not.toBe(invitation.token);
     });
 
     test('should create invitation with owner role', async () => {
@@ -2701,6 +2994,56 @@ describe('Organizations', () => {
       });
     });
     describe('acceptOrganizationInvite', () => {
+      test('accepts an invitation written with a raw token before the digest cutover', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        const organization = await createOrganization('Legacy Invite Org', owner.id);
+        const legacyToken = randomUUID();
+
+        await db.insert(organization_invitations).values({
+          organization_id: organization.id,
+          email: invitee.google_user_email,
+          role: 'member',
+          invited_by: owner.id,
+          token: legacyToken,
+          expires_at: sql`NOW() + INTERVAL '7 days'`,
+        });
+
+        const result = await acceptOrganizationInvite(invitee.id, legacyToken);
+
+        expect(result.success).toBe(true);
+        if (result.success) {
+          expect(result.organizationId).toBe(organization.id);
+          expect(result.role).toBe('member');
+        }
+      });
+
+      test('accepts an invitation after its token rotates and drops the previous link', async () => {
+        const owner = await insertTestUser();
+        const invitee = await insertTestUser();
+        const other = await insertTestUser();
+        const organization = await createOrganization('Rotated Invite Org', owner.id);
+        const invitation = await inviteUserToOrganization(
+          organization.id,
+          owner.id,
+          invitee.google_user_email,
+          'member'
+        );
+
+        // What `resendInvite` does atomically: a new raw token and its digest.
+        const rotated = randomUUID();
+        await db
+          .update(organization_invitations)
+          .set({ token: rotated, token_hash: hashOrganizationInviteToken(rotated) })
+          .where(eq(organization_invitations.id, invitation.id));
+
+        const stale = await acceptOrganizationInvite(other.id, invitation.token);
+        expect(stale).toEqual({ success: false, error: 'Invitation not found' });
+
+        const accepted = await acceptOrganizationInvite(invitee.id, rotated);
+        expect(accepted.success).toBe(true);
+      });
+
       test('should accept valid invitation and add user to organization', async () => {
         const owner = await insertTestUser();
         const invitee = await insertTestUser();
@@ -2729,7 +3072,7 @@ describe('Organizations', () => {
         expect(userOrgs[0].role).toBe('member');
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).toBeDefined();
         expect(storedInvitation?.accepted_at).not.toBeNull();
@@ -3067,7 +3410,7 @@ describe('Organizations', () => {
         }
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).toBeNull();
 
@@ -3431,7 +3774,7 @@ describe('Organizations', () => {
         }
 
         const storedInvitation = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation.token),
+          where: eq(organization_invitations.id, invitation.id),
         });
         expect(storedInvitation?.accepted_at).not.toBeNull();
 
@@ -3468,12 +3811,12 @@ describe('Organizations', () => {
         await acceptOrganizationInvite(invitee1.id, invitation1.token);
 
         const storedInvitation1 = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation1.token),
+          where: eq(organization_invitations.id, invitation1.id),
         });
         expect(storedInvitation1?.accepted_at).not.toBeNull();
 
         const storedInvitation2 = await db.query.organization_invitations.findFirst({
-          where: eq(organization_invitations.token, invitation2.token),
+          where: eq(organization_invitations.id, invitation2.id),
         });
         expect(storedInvitation2?.accepted_at).toBeNull();
 

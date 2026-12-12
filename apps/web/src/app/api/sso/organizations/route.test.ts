@@ -135,6 +135,7 @@ describe('POST /api/sso/organizations', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'org-1',
+      workosOrganizationId: null,
     });
     mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-org-1' } as Awaited<
       ReturnType<typeof getWorkOSOrganization>
@@ -149,7 +150,7 @@ describe('POST /api/sso/organizations', () => {
   it('enforces required SSO for a second claimed domain', async () => {
     mockResolveSsoAuthorityForDomain.mockImplementation(async domain =>
       domain === 'second.example.com'
-        ? { status: 'required', domain, sourceOrganizationId: 'org-1' }
+        ? { status: 'required', domain, sourceOrganizationId: 'org-1', workosOrganizationId: null }
         : { status: 'not_required', domain }
     );
     mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-org-1' } as Awaited<
@@ -175,6 +176,7 @@ describe('POST /api/sso/organizations', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'organization-1',
+      workosOrganizationId: null,
     });
     mockGetWorkOSOrganization.mockResolvedValue({ id: 'workos-organization-1' } as never);
 
@@ -275,6 +277,7 @@ describe('POST /api/sso/organizations', () => {
       status: 'required',
       domain: 'example.com',
       sourceOrganizationId: 'org-1',
+      workosOrganizationId: null,
     });
     mockGetWorkOSOrganization.mockResolvedValue(null);
 

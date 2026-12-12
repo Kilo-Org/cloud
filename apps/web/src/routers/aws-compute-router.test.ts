@@ -151,6 +151,29 @@ beforeEach(async () => {
       );
     if (input.action === 'revalidate')
       return Response.json({ verified: true, egressIp: revalidatedEgressIp });
+    if (input.action === 'update_instructions')
+      return Response.json({
+        stackName: `kilo-${String(input.credentialId).replaceAll('-', '')}`,
+        stackId: ec2Configuration.stackId,
+        region: 'us-east-1',
+        accountId,
+        stackStatus: 'CREATE_COMPLETE',
+        rolledBack: false,
+        updateAvailable: true,
+        requiresStagedMigration: false,
+        currentTemplateVersion: 2,
+        latestTemplateVersion: 2,
+        currentHostAmiId: ec2Configuration.imageId,
+        latestHostAmiId: 'ami-fedcba98765432100',
+        tierSupport: 'supported',
+        egressAllocationId: 'eipalloc-0123456789abcdef0',
+        egressIp: '192.0.2.10',
+        proxy: { connected: true, proxyVersion: 'baked', protocolVersion: 2 },
+        templateUrl: `https://kilo-releases.s3.us-east-1.amazonaws.com/${hash}/template.json`,
+        changeSetCommand: 'aws cloudformation create-change-set --stack-name test',
+        consoleUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
+      });
+    if (input.action === 'disconnect') return Response.json({ disconnected: true });
     return Response.json({
       launchUrl: 'https://us-east-1.console.aws.amazon.com/cloudformation/home',
       accountId,
@@ -237,6 +260,15 @@ describe('EC2 owner and persistence contracts', () => {
       'state',
       'templateVersion',
     ]);
+    // The deployed web app parses the stored config with a strict legacy schema.
+    expect(Object.keys(stored.config).sort()).toEqual([
+      'accountId',
+      'egressIp',
+      'region',
+      'roleArn',
+      'stackId',
+      'templateVersion',
+    ]);
     expect(status).toMatchObject({ egressIp: '192.0.2.10' });
     expect(JSON.stringify(status)).not.toContain(configuration.externalId);
   });
@@ -263,7 +295,35 @@ describe('EC2 owner and persistence contracts', () => {
     await caller.validate();
     revalidatedEgressIp = '192.0.2.11';
     await expect(caller.validate()).resolves.toMatchObject({ egressIp: '192.0.2.11' });
-    expect(requests.at(-1)).toMatchObject({ action: 'revalidate', roleArn });
+    // The deployed Worker parses this request strictly, so the check sends no newer field.
+    expect(requests.at(-1)).toMatchObject({
+      action: 'revalidate',
+      roleArn,
+      envelope: expect.anything(),
+      provider: 'aws-ec2',
+    });
+    expect(requests.at(-1)).not.toHaveProperty('expectedEgressIp');
+    expect(Object.keys((await row()).config).sort()).toEqual([
+      'accountId',
+      'egressIp',
+      'region',
+      'roleArn',
+      'stackId',
+      'templateVersion',
+    ]);
+  });
+  it('loads Change Set update instructions and cleanly disconnects a ready AWS connection', async () => {
+    const caller = personalCaller({ user });
+    await caller.prepare({ accountId });
+    await caller.validate();
+    const instructions = await caller.updateInstructions();
+    expect(instructions.updateAvailable).toBe(true);
+    expect(instructions.latestTemplateVersion).toBe(2);
+    expect(requests.at(-1)).toMatchObject({ action: 'update_instructions', roleArn });
+
+    await expect(caller.disconnect()).resolves.toEqual({ disconnected: true });
+    expect(requests.at(-1)).toMatchObject({ action: 'disconnect', roleArn });
+    expect(await caller.getStatus()).toBeNull();
   });
   it('failed validation preserves the draft and returns fixed recovery text', async () => {
     const caller = personalCaller({ user });

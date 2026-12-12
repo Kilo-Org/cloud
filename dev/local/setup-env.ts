@@ -4,6 +4,7 @@ import { resolve } from 'node:path';
 import { privateFile } from './auth/state';
 
 const localKeyNames = [
+  'ANTHROPIC_USER_PROFILE_HASH_KEY',
   'BYOK_ENCRYPTION_KEY',
   'CALLBACK_TOKEN_SECRET',
   'CREDIT_CATEGORIES_ENCRYPTION_KEY_V2',

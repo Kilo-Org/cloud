@@ -21,6 +21,31 @@ export const ALLOCATION_KINDS = [
 export type AllocationKind = (typeof ALLOCATION_KINDS)[number];
 
 /**
+ * The bounded retry of fast storage-preflight create failures (spec §6).
+ * `until` closes the window even while a ladder step remains, because it is
+ * anchored at the first such failure. `retries` is the ladder position, held in
+ * the state so a restart cannot reset it. `paused` is true while the alarm waits
+ * out the pause before the next create; the tick that starts it clears it.
+ */
+export type CreateStorageRetry = {
+  until: number;
+  retries: number;
+  paused: boolean;
+};
+
+/**
+ * The bounded retry of retryable runtime startup failures. Every such failure
+ * stops its container and prepares a new allocation, so a fault that every start
+ * reproduces would spend one container per failure until the route deadline.
+ * `until` is anchored at the first failure of the window, and `attempts` counts
+ * the failures the window admitted; a count at the limit means it is spent.
+ */
+export type StartupFailureRetry = {
+  until: number;
+  attempts: number;
+};
+
+/**
  * One value per allocation (spec §6). The `kind` is the state; the other fields
  * are data the table and the timers need, not side flags that re-encode it.
  *
@@ -43,11 +68,17 @@ export type AllocationState = {
   createDeadlineAt: number | null;
   firstConnectDeadlineAt: number | null;
   /**
-   * Create attempts this preparing episode has made, 1 from `ensure`. The
-   * budget stops a provider that rejects every create, which otherwise retries
-   * every pause until the route attempt deadline.
+   * Ordinary create attempts this preparing episode has made, 1 from `ensure`.
+   * The budget stops a provider that rejects every create, which otherwise
+   * retries every pause until the route attempt deadline. A
+   * storage-preflight retry is not an ordinary attempt: it must not spend the
+   * budget that a provider, billing or timeout failure relies on.
    */
   createAttempt: number;
+  /** The bounded storage-preflight retry this episode is in, or null (spec §6). */
+  createStorageRetry: CreateStorageRetry | null;
+  /** The bounded retryable startup-failure retry this episode is in, or null. */
+  startupFailureRetry: StartupFailureRetry | null;
   /** Id of the current stop attempt; results for other ids are ignored (N1). */
   stopAttempt: number;
   /** True when the next attempt is scheduled but its stop call is not issued yet. */
@@ -80,6 +111,8 @@ export function initialAllocationState(): AllocationState {
     createDeadlineAt: null,
     firstConnectDeadlineAt: null,
     createAttempt: 0,
+    createStorageRetry: null,
+    startupFailureRetry: null,
     stopAttempt: 0,
     stopPending: false,
     stopAt: null,
@@ -112,6 +145,11 @@ export type AllocationEvent =
       retryAllowed: boolean;
       retryDeadlineAt?: number;
       launchFailure?: 'native_startup_probe_timeout' | 'launch_deadline';
+      /**
+       * The create failed in the runtime-release storage preflight, before any
+       * provider work. Only this cause uses the bounded fast-retry window.
+       */
+      transientStorage?: boolean;
     }
   | {
       type: 'hello-accepted';
@@ -146,6 +184,7 @@ export type AllocationEvent =
       /** Distinguishes idle expiry from a caller-requested stop with the same reason. */
       trigger?: 'idle-heartbeat';
     }
+  | { type: 'resume-verified-stop'; at: number; allocationId: string; providerRef: string }
   | {
       type: 'stop-result';
       at: number;
@@ -175,6 +214,13 @@ export type AllocationEffect =
  */
 export const CREATE_ATTEMPT_LIMIT = 2;
 
+/**
+ * Retryable runtime startup failures one preparation attempt may spend inside
+ * the startup-failure window. The first two leave the routes preparing for a new
+ * allocation; the third fails them with `runtime_startup_failed`.
+ */
+export const STARTUP_FAILURE_ATTEMPT_LIMIT = 3;
+
 export type AllocationReduction = {
   state: AllocationState;
   effects: AllocationEffect[];
@@ -196,6 +242,23 @@ const NO_EFFECTS: AllocationEffect[] = [];
 
 function maxStopAttempts(timers: SandboxTimers): number {
   return timers.providerStopLadderMs.length + 1;
+}
+
+/**
+ * The startup-failure window this failure joins. A window that already closed
+ * starts a fresh one, so isolated failures hours apart never accumulate.
+ */
+function startupFailureRetry(
+  state: AllocationState,
+  at: number,
+  timers: SandboxTimers
+): StartupFailureRetry {
+  const previous = state.startupFailureRetry;
+  const open = previous !== null && at < previous.until;
+  return {
+    until: open ? previous.until : at + timers.startupFailureRetryWindowMs,
+    attempts: (open ? previous.attempts : 0) + 1,
+  };
 }
 
 function enterStopping(
@@ -284,6 +347,34 @@ export function connectionMatches(
   );
 }
 
+/**
+ * The pause a failed create leaves, or null when the episode's create budget is
+ * spent. A fast storage-preflight failure retries inside the bounded window
+ * (spec §6) while the ladder has a step that still starts inside it; every other
+ * failure gets the budget's one pause.
+ */
+function createRetryPlan(
+  state: AllocationState,
+  event: Extract<AllocationEvent, { type: 'create-failed' }>,
+  timers: SandboxTimers
+): { pauseMs: number; storage: CreateStorageRetry | null } | null {
+  if (!event.retryAllowed) return null;
+  if (event.transientStorage) {
+    const until = state.createStorageRetry?.until ?? event.at + timers.createStorageRetryWindowMs;
+    const retries = state.createStorageRetry?.retries ?? 0;
+    const pauseMs = timers.createStorageRetryPausesMs[retries];
+    // A pause that would end past the window is not started: the last attempt
+    // fails at the window boundary instead of spending time it cannot use.
+    if (pauseMs === undefined || event.at + pauseMs >= until) return null;
+    return { pauseMs, storage: { until, retries: retries + 1, paused: true } };
+  }
+  if (state.createAttempt >= CREATE_ATTEMPT_LIMIT) return null;
+  // The budget retry keeps any open storage window: its position and end still
+  // bound a storage failure later in the same episode, and it never starts a
+  // second window.
+  return { pauseMs: timers.providerCreateRetryMs, storage: state.createStorageRetry };
+}
+
 export function reduceAllocation(
   state: AllocationState,
   event: AllocationEvent,
@@ -295,6 +386,9 @@ export function reduceAllocation(
       return {
         state: {
           ...initialAllocationState(),
+          // The window survives a confirmed stop so repeated startup failures
+          // across allocations share one budget; it expires on its own.
+          startupFailureRetry: state.startupFailureRetry,
           kind: 'creating',
           allocationId: event.allocationId,
           createDeadlineAt: event.at + timers.providerCreateMs,
@@ -318,12 +412,17 @@ export function reduceAllocation(
         state.allocationId !== event.allocationId
       )
         return { state, effects: NO_EFFECTS };
-      return enterStopping(
-        state,
-        event.at,
-        timers,
-        STARTUP_FAILURES[event.code].reason ?? 'connection_lost'
-      );
+      const reason = STARTUP_FAILURES[event.code].reason;
+      if (reason !== null) return enterStopping(state, event.at, timers, reason);
+      // A retryable code re-allocates after this stop. Spend its bounded budget
+      // here, at the owner of the decision, so a fault every start reproduces
+      // fails the routes instead of spending one container per retry.
+      const stopping = enterStopping(state, event.at, timers, 'connection_lost');
+      const retry = startupFailureRetry(state, event.at, timers);
+      const bounded = { ...stopping, state: { ...stopping.state, startupFailureRetry: retry } };
+      return retry.attempts >= STARTUP_FAILURE_ATTEMPT_LIMIT
+        ? { ...bounded, routeFailure: 'runtime_startup_failed' }
+        : bounded;
     }
 
     case 'snapshot-cleanup': {
@@ -367,23 +466,20 @@ export function reduceAllocation(
       if (state.kind !== 'creating' || state.allocationId !== event.allocationId) {
         return { state, effects: NO_EFFECTS };
       }
-      if (event.retryAllowed && state.createAttempt < CREATE_ATTEMPT_LIMIT) {
-        // Nothing is in flight now, so the deadline is the retry pause; the tick
-        // that reaches it starts the next attempt with a full create deadline.
-        return {
-          state: {
-            ...state,
-            allocationId: event.nextAllocationId,
-            providerRef: null,
-            createDeadlineAt: Math.min(
-              event.at + timers.providerCreateRetryMs,
-              event.retryDeadlineAt ?? Infinity
-            ),
-          },
-          effects: NO_EFFECTS,
-        };
-      }
-      return exhaustedCreate(event.retryAllowed);
+      const retry = createRetryPlan(state, event, timers);
+      if (retry === null) return exhaustedCreate(event.retryAllowed);
+      // Nothing is in flight now, so the deadline is the retry pause; the tick
+      // that reaches it starts the next attempt with a full create deadline.
+      return {
+        state: {
+          ...state,
+          allocationId: event.nextAllocationId,
+          providerRef: null,
+          createDeadlineAt: Math.min(event.at + retry.pauseMs, event.retryDeadlineAt ?? Infinity),
+          createStorageRetry: retry.storage,
+        },
+        effects: NO_EFFECTS,
+      };
     }
 
     case 'hello-accepted': {
@@ -397,6 +493,8 @@ export function reduceAllocation(
         connectionId: event.connectionId,
         wrapperId: event.wrapperId,
         lastFrameAt: event.at,
+        // The runtime started, so the startup-failure window is spent evidence.
+        startupFailureRetry: null,
       };
       // M3: the first connect (creating or starting) starts the idle clock; a
       // reconnect refreshes liveness but must not extend the idle window.
@@ -449,6 +547,22 @@ export function reduceAllocation(
       return enterStopping(state, event.at, timers, event.reason);
     }
 
+    case 'resume-verified-stop': {
+      if (state.kind !== 'stopped' || state.unconfirmedProviderRef !== event.providerRef)
+        return { state, effects: NO_EFFECTS };
+      return enterStopping(
+        {
+          ...state,
+          allocationId: event.allocationId,
+          providerRef: event.providerRef,
+          unconfirmedProviderRef: null,
+        },
+        event.at,
+        timers,
+        'sandbox_stopped'
+      );
+    }
+
     case 'stop-result': {
       if (state.kind !== 'stopping' || state.allocationId !== event.allocationId) {
         return { state, effects: NO_EFFECTS };
@@ -457,7 +571,11 @@ export function reduceAllocation(
       if (event.stopAttempt !== state.stopAttempt || state.stopPending) {
         return { state, effects: NO_EFFECTS };
       }
-      if (event.confirmed) return { state: initialAllocationState(), effects: NO_EFFECTS };
+      if (event.confirmed)
+        return {
+          state: { ...initialAllocationState(), startupFailureRetry: state.startupFailureRetry },
+          effects: NO_EFFECTS,
+        };
       return scheduleStopAttempt(state, event.at, timers);
     }
 
@@ -478,6 +596,27 @@ function reduceTick(
     case 'creating': {
       if (state.createDeadlineAt === null || event.at < state.createDeadlineAt) {
         return { state, effects: NO_EFFECTS };
+      }
+      if (state.createStorageRetry?.paused) {
+        const storageRetry = state.createStorageRetry;
+        // An alarm that wakes after the window closed must not start a create,
+        // and with no route attempt time left the routes' own deadline owns the
+        // failure, so nothing is failed here for that case.
+        if (!event.retryAllowed || event.at >= storageRetry.until) {
+          return exhaustedCreate(event.retryAllowed);
+        }
+        // A storage retry is not an ordinary create attempt, so the provider,
+        // billing and timeout budgets keep the base they had before it.
+        return {
+          state: {
+            ...state,
+            allocationId: event.nextAllocationId,
+            providerRef: null,
+            createDeadlineAt: event.at + timers.providerCreateMs,
+            createStorageRetry: { ...storageRetry, paused: false },
+          },
+          effects: [{ type: 'create', allocationId: event.nextAllocationId }],
+        };
       }
       if (event.retryAllowed && state.createAttempt < CREATE_ATTEMPT_LIMIT) {
         return {

@@ -1,5 +1,5 @@
 import * as Sentry from '@sentry/nextjs';
-import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-timeout';
+import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
 import type { CloudSessionMessagesWirePage } from '@kilocode/cloud-agent-sdk/schemas';
 import {
   RETAINED_MESSAGE_WINDOW,

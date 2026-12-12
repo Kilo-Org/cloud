@@ -2,14 +2,9 @@ import 'server-only';
 
 import type { User } from '@kilocode/db/schema';
 
-import {
-  device_refresh_tokens,
-  device_sessions,
-  kilocode_users,
-  organization_memberships,
-  organizations,
-} from '@kilocode/db/schema';
+import { device_refresh_tokens, device_sessions, kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
+import { loadEffectiveMembershipRows } from '@kilocode/web-shared/lib/organizations/effective-membership';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { kiloApiBearerFamily } from '@kilocode/web-shared/lib/user/kilo-api-bearer-family';
 import { and, eq, gt, isNull } from 'drizzle-orm';
@@ -82,16 +77,10 @@ async function assertCurrentPrincipal(
   });
   if (!refresh) unauthorized();
   if (claims.organizationId !== null) {
-    const organization = await db.query.organizations.findFirst({
-      where: and(eq(organizations.id, claims.organizationId), isNull(organizations.deleted_at)),
-    });
-    const membership = await db.query.organization_memberships.findFirst({
-      where: and(
-        eq(organization_memberships.kilo_user_id, user.id),
-        eq(organization_memberships.organization_id, claims.organizationId)
-      ),
-    });
-    if (!organization || !membership) unauthorized();
+    // The same effective-membership rule the minting context and UTS use: a role inherited from
+    // a live parent organization reads here exactly as it read when the credential was minted.
+    const memberships = await loadEffectiveMembershipRows(user.id, claims.organizationId);
+    if (memberships.length === 0) unauthorized();
   }
 }
 
@@ -148,10 +137,21 @@ export async function authenticateHomeWidget(
     if (principal !== null) return principal;
     unauthorized();
   }
+  let secret: string;
+  try {
+    secret = await readNextAuthSecret();
+  } catch {
+    // A secret-provider or configuration outage says nothing about the credential: answer it as
+    // retryable so the client keeps its otherwise valid widget credential.
+    throw new TRPCError({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Widget credential verification is temporarily unavailable',
+    });
+  }
   let claims: WidgetClaims;
   try {
     claims = claimsSchema.parse(
-      jwt.verify(bearer, await readNextAuthSecret(), {
+      jwt.verify(bearer, secret, {
         algorithms: ['HS256'],
         audience: HOME_WIDGET_AUDIENCE,
       })

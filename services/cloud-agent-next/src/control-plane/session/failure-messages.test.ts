@@ -66,6 +66,9 @@ describe('messageFailureText', () => {
       'Reading the repository commit timed out'
     );
     expect(specificWorkspaceSubtypeMessage('git_ip_allow_list_blocked')).toContain('IP allow list');
+    expect(specificWorkspaceSubtypeMessage('git_remote_server_error')).toBe(
+      'Repository server error'
+    );
     expect(specificWorkspaceSubtypeMessage('workspace_setup_unknown')).toBeUndefined();
     expect(specificWorkspaceSubtypeMessage('git_clone_timeout')).toBeUndefined();
     expect(specificWorkspaceSubtypeMessage(undefined)).toBeUndefined();

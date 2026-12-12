@@ -1,4 +1,4 @@
-import { asc, count, eq, inArray } from 'drizzle-orm';
+import { and, asc, count, eq, inArray, gt, sql } from 'drizzle-orm';
 import type { drizzle } from 'drizzle-orm/durable-sqlite';
 import { z } from 'zod';
 import {
@@ -25,7 +25,8 @@ import { workspaceArtifactOrphans, workspaceArtifacts } from './sqlite-schema.js
 
 export const WORKSPACE_ARTIFACT_REVISION_KEY = 'workspace_artifacts_revision';
 const WORKSPACE_ARTIFACT_RESERVATION_PREFIX = 'workspace_artifact_reservation:';
-
+/** The object-key prefix of a spilled exec replay receipt; the v1 idempotency layer owns it. */
+const V1_REPLAY_ARTIFACT_PREFIX = 'v1-idempotency/';
 const workspaceArtifactReservationSchema = z
   .object({
     sandboxId: z.string().min(1),
@@ -158,7 +159,17 @@ export function createWorkspaceArtifactIndex(input: {
   }
 
   function queuedOrphanCount(tx: WorkspaceArtifactTransaction): number {
-    return tx.select({ value: count() }).from(workspaceArtifactOrphans).get()?.value ?? 0;
+    // Spilled exec replay receipts share the orphan table but are not uploaded artifacts, so
+    // they must not consume the file budget. The literal prefix match mirrors the sweep.
+    return (
+      tx
+        .select({ value: count() })
+        .from(workspaceArtifactOrphans)
+        .where(
+          sql`instr(${workspaceArtifactOrphans.object_key}, ${V1_REPLAY_ARTIFACT_PREFIX}) <> 1`
+        )
+        .get()?.value ?? 0
+    );
   }
 
   function withinReservationQuota(
@@ -383,6 +394,31 @@ export function createWorkspaceArtifactIndex(input: {
 
     clear(): number {
       return clearRows();
+    },
+
+    queueReplayArtifact(objectKey: string, expiresAt: number): void {
+      input.db.transaction(tx => {
+        writeOrphan(
+          tx,
+          objectKey,
+          Math.max(now(), expiresAt - WORKSPACE_ARTIFACT_RESERVATION_TTL_MS)
+        );
+      });
+    },
+
+    expireReplayArtifacts(prefix: string): void {
+      const at = now();
+      input.db
+        .update(workspaceArtifactOrphans)
+        .set({ queued_at: at })
+        .where(
+          and(
+            // The literal replay prefix exceeds Durable Object SQLite's LIKE pattern limit.
+            eq(sql<number>`instr(${workspaceArtifactOrphans.object_key}, ${prefix})`, 1),
+            gt(workspaceArtifactOrphans.queued_at, at)
+          )
+        )
+        .run();
     },
 
     earliestOrphanAt(): number | null {

@@ -4,6 +4,9 @@ jest.mock('./api', () => ({
 jest.mock('@kilocode/web-shared/lib/ai-gateway/claude-billing/operator', () => ({
   isClaudeOperatorConfigured: jest.fn(() => true),
 }));
+jest.mock('./hash-key', () => ({
+  readAnthropicUserProfileHashKey: jest.fn(),
+}));
 
 import { beforeEach, describe, expect, it } from '@jest/globals';
 import { randomUUID } from 'crypto';
@@ -15,6 +18,7 @@ import { lockOrganizationHierarchyMutations } from '@kilocode/web-shared/lib/org
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createAnthropicUserProfile } from './api';
 import { ensureAnthropicUserProfile } from './ensure';
+import { readAnthropicUserProfileHashKey } from './hash-key';
 
 async function organizationProfile(organizationId: string) {
   const [row] = await db
@@ -44,6 +48,14 @@ describe('ensureAnthropicUserProfile', () => {
       .mocked(createAnthropicUserProfile)
       .mockReset()
       .mockImplementation(async () => `uprof_${++next}_${randomUUID()}`);
+    jest.mocked(readAnthropicUserProfileHashKey).mockReset().mockResolvedValue(Buffer.alloc(32));
+  });
+
+  it('creates nothing without the hash key', async () => {
+    jest.mocked(readAnthropicUserProfileHashKey).mockResolvedValue(null);
+    const user = await insertTestUser();
+    await expect(ensureAnthropicUserProfile({ kind: 'user', userId: user.id })).resolves.toBeNull();
+    expect(createAnthropicUserProfile).not.toHaveBeenCalled();
   });
 
   it('creates and stores a passthrough profile for a user once', async () => {
@@ -177,6 +189,44 @@ describe('ensureAnthropicUserProfile', () => {
     expect(await organizationProfile(parent.id)).toBe(profile);
     expect(await organizationProfile(child.id)).toBe(profile);
     expect(await organizationProfile(sibling.id)).toBe(profile);
+  });
+
+  it("shares a parent's existing profile without the hash key", async () => {
+    jest.mocked(readAnthropicUserProfileHashKey).mockResolvedValue(null);
+    const parent = await createOrganization(`Parent ${randomUUID()}`);
+    const child = await createOrganization(`Child ${randomUUID()}`);
+    const profile = `uprof_existing_${randomUUID()}`;
+    await db
+      .update(organizations)
+      .set({ anthropic_user_profile_id: profile })
+      .where(eq(organizations.id, parent.id));
+    await db
+      .update(organizations)
+      .set({ parent_organization_id: parent.id })
+      .where(eq(organizations.id, child.id));
+
+    await expect(
+      ensureAnthropicUserProfile({
+        kind: 'organization',
+        organizationId: child.id,
+        rootOrganizationId: parent.id,
+      })
+    ).resolves.toBe(profile);
+    expect(createAnthropicUserProfile).not.toHaveBeenCalled();
+    expect(await organizationProfile(child.id)).toBe(profile);
+  });
+
+  it('creates no organization profile without the hash key', async () => {
+    jest.mocked(readAnthropicUserProfileHashKey).mockResolvedValue(null);
+    const organization = await createOrganization(`Root ${randomUUID()}`);
+    await expect(
+      ensureAnthropicUserProfile({
+        kind: 'organization',
+        organizationId: organization.id,
+        rootOrganizationId: organization.id,
+      })
+    ).resolves.toBeNull();
+    expect(createAnthropicUserProfile).not.toHaveBeenCalled();
   });
 
   it('publishes the profile for an uppercase root id to its canonical hierarchy', async () => {

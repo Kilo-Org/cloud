@@ -640,6 +640,9 @@ describe('requirePrivilegedActor', () => {
     expect(() => assertPrivilegedPermission('api_request_log_exporter', user)).toThrow(
       'API request log export access required'
     );
+    expect(() => assertPrivilegedPermission('internal_read_proxy_user', user)).toThrow(
+      'Internal read proxy permission required'
+    );
   });
 
   it('refuses an actor whose primary row lost the permission', async () => {

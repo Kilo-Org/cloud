@@ -1,9 +1,11 @@
 import {
+  KILO_CLI_CLIENT_ID,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   UTS_GRANT_TYPES,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_REFRESH_TOKEN_TYPE_URN,
   UTS_TOKEN_PATH,
+  endpointScopesOfResource,
   type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -32,7 +34,14 @@ import {
 import { type SignerAccess, accessTokenClaims, tokenResponseBody } from '../token/mint';
 import { type ClientIdentity, type FirstPartyClient, requestClient } from './clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
-import { type Params, audiencesOfResources, parseScopes, readForm, targetMismatch } from './params';
+import {
+  type Params,
+  audiencesOfResources,
+  parseScopes,
+  readForm,
+  resourceTargetMismatch,
+  targetMismatch,
+} from './params';
 import { CodeVerifierSchema, s256Challenge } from './pkce';
 import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
 import { type TokenRefusals, auditTokenRefusal } from './refusals';
@@ -144,11 +153,16 @@ const GRANT_ERRORS = {
   invalid_scope:
     'the scopes are not all granted, a scope needs another role in the organization, or there are more than 8',
   invalid_target: 'each resource must name a Kilo service that a requested scope belongs to',
+  access_denied: 'too many grants; disconnect an existing sign-in and retry',
+  interaction_required: 'organization_sso_required',
+  invalid_request: 'org may only be requested by kilo-cli with an account-scoped refresh grant',
 } as const;
 
 /** The outcomes a grant statement refuses. */
 type GrantErrorOutcome =
-  | keyof typeof GRANT_ERRORS
+  | Exclude<keyof typeof GRANT_ERRORS, 'access_denied'>
+  | 'grant_limit'
+  | 'org_denied'
   | 'dpop_mismatch'
   | 'reuse_detected'
   | 'dpop_replay';
@@ -158,6 +172,7 @@ type GrantErrorCode = keyof typeof GRANT_ERRORS;
 
 /** The OAuth error the client sees for an outcome other than a refused proof. */
 function grantErrorCode(outcome: Exclude<GrantErrorOutcome, 'dpop_replay'>): GrantErrorCode {
+  if (outcome === 'grant_limit' || outcome === 'org_denied') return 'access_denied';
   return outcome === 'dpop_mismatch' || outcome === 'reuse_detected' ? 'invalid_grant' : outcome;
 }
 
@@ -173,6 +188,13 @@ function refusalError(outcome: GrantErrorOutcome): GrantErrorCode | 'invalid_dpo
  */
 export function grantError(outcome: GrantErrorOutcome): Response {
   if (outcome === 'dpop_replay') return replayedDpopProof();
+  if (outcome === 'org_denied') {
+    return oauthError(
+      'access_denied',
+      400,
+      'the account is not a member of the selected organization'
+    );
+  }
   const error = grantErrorCode(outcome);
   return oauthError(error, 400, GRANT_ERRORS[error]);
 }
@@ -206,7 +228,11 @@ function logGrantRefusal(grantType: string, client: MintClient, outcome: GrantEr
 }
 
 /** A refusal before the grant statement runs (a malformed code or token): logged, not audited. */
-function refuseGrant(grantType: string, client: MintClient, outcome: GrantErrorOutcome): Response {
+export function refuseGrant(
+  grantType: string,
+  client: MintClient,
+  outcome: GrantErrorOutcome
+): Response {
   logGrantRefusal(grantType, client, outcome);
   return grantError(outcome);
 }
@@ -215,7 +241,7 @@ function refuseGrant(grantType: string, client: MintClient, outcome: GrantErrorO
  * A refusal of a stored grant: logged, and audited in the background unless its statement already
  * wrote the denial. The 400 answer never waits on the audit store.
  */
-function refuseStoredGrant(
+export function refuseStoredGrant(
   deps: Pick<TokenDeps, 'config' | 'refusals'>,
   grantType: string,
   client: MintClient,
@@ -265,8 +291,37 @@ export function tokenSelection(
   let resources: string[] | null = null;
   if (resourceValues.length > 0) {
     resources = audiencesOfResources(resourceValues, deps.config.environment);
-    if (resources === null || (scopes !== null && targetMismatch(scopes, resources))) {
+    if (
+      resources === null ||
+      (scopes !== null &&
+        (targetMismatch(scopes, resources) ||
+          resourceTargetMismatch(scopes, resourceValues, deps.config.environment)))
+    ) {
       return grantError('invalid_target');
+    }
+    // When `scope` is omitted and any resource is a path-specific gateway endpoint, every resource
+    // must be a path-specific endpoint so mixed audience-wide + endpoint resources cannot broaden
+    // selection to unrelated gateway scopes; otherwise constrain selection to the endpoints' scopes.
+    if (scopes === null) {
+      const endpointLists = resourceValues.map(resource =>
+        endpointScopesOfResource(resource, deps.config.environment)
+      );
+      const hasEndpointResource = endpointLists.some(list => list !== null);
+      if (hasEndpointResource) {
+        if (!endpointLists.every((list): list is readonly string[] => list !== null)) {
+          return grantError('invalid_target');
+        }
+        const derived = [...new Set(endpointLists.flat())];
+        if (derived.length > UTS_MAX_TOKENS_PER_CALL) return grantError('invalid_scope');
+        if (clientScopeRefusal(derived, client, deps.scopes) !== null) {
+          return oauthError(
+            'invalid_scope',
+            400,
+            'a requested scope is not registered for this client'
+          );
+        }
+        scopes = derived;
+      }
     }
   }
   return { scopes, resources };
@@ -467,6 +522,16 @@ export async function completeMint(
   return response;
 }
 
+/**
+ * A third-party code or refresh token is spent by the statement before the signer runs, and
+ * replaying it is reuse: the family ends. A signer failure after that commit is terminal for
+ * this credential, so it answers `invalid_grant` and the client reauthorizes, exactly as the
+ * device grant does, instead of a retryable 503 that invites replay into revocation.
+ */
+function spentCredentialFailure(response: Response, description: string): Response {
+  return response.status >= 500 ? oauthError('invalid_grant', 400, description) : response;
+}
+
 async function exchangeCode(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
   const identity = requestClient(params);
   if (identity instanceof Response) return identity;
@@ -554,14 +619,22 @@ async function exchangeCode(request: Request, params: Params, deps: TokenDeps): 
     const audited = result.deniedAudited === true;
     return refuseStoredGrant(deps, 'authorization_code', client, result.outcome, audited);
   }
-  return await completeMint(
+  const minted = await completeMint(
     deps,
     client,
     grantId,
     result,
-    { token: refreshToken, expiresAt: result.refreshExpiresAt },
+    result.refreshExpiresAt === null
+      ? null
+      : { token: refreshToken, expiresAt: result.refreshExpiresAt },
     'authorization_code'
   );
+  return identity.kind === 'first_party'
+    ? minted
+    : spentCredentialFailure(
+        minted,
+        'the authorization code was spent but its tokens could not be issued; start the sign-in again'
+      );
 }
 
 async function refresh(request: Request, params: Params, deps: TokenDeps): Promise<Response> {
@@ -572,6 +645,26 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
   const client = mintClient(identity);
   const selection = tokenSelection(params, deps, client);
   if (selection instanceof Response) return selection;
+
+  const orgParam = params.one('org');
+  if (orgParam.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'org repeats');
+  }
+  let requestedOrgId: string | null = null;
+  if (orgParam.status === 'present') {
+    if (identity.kind !== 'first_party' || identity.client.clientId !== KILO_CLI_CLIENT_ID) {
+      return oauthError(
+        'invalid_request',
+        400,
+        'org may only be requested by kilo-cli on refresh_token'
+      );
+    }
+    const parsedOrg = z.uuid().safeParse(orgParam.value);
+    if (!parsedOrg.success) {
+      return oauthError('invalid_request', 400, 'org must be a UUID');
+    }
+    requestedOrgId = parsedOrg.data.toLowerCase();
+  }
 
   if (identity.kind === 'first_party') {
     const grantId = grantIdOfFirstPartyRefreshToken(token);
@@ -585,11 +678,14 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
         grantId,
         clientId: identity.client.clientId,
         proof,
+        ...(requestedOrgId !== null ? { requestedOrgId } : {}),
         ...selection,
       })
     );
     if (result.outcome !== 'issued')
-      return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
+      return result.outcome === 'temporarily_unavailable'
+        ? temporarilyUnavailable()
+        : refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
     return await completeMint(deps, client, grantId, result, null, 'refresh_token');
   }
 
@@ -607,17 +703,25 @@ async function refresh(request: Request, params: Params, deps: TokenDeps): Promi
       ...selection,
     })
   );
+  if (result.outcome === 'slow_down') {
+    return oauthError('temporarily_unavailable', 429, 'the refresh token rotated moments ago', {
+      'Retry-After': String(result.retryAfterSeconds),
+    });
+  }
   if (result.outcome !== 'issued') {
     await deps.publish(result.feedEntries);
     return refuseStoredGrant(deps, 'refresh_token', client, result.outcome);
   }
-  return await completeMint(
-    deps,
-    client,
-    result.familyId,
-    result,
-    { token: rotated, expiresAt: result.refreshExpiresAt },
-    'refresh_token'
+  return spentCredentialFailure(
+    await completeMint(
+      deps,
+      client,
+      result.familyId,
+      result,
+      { token: rotated, expiresAt: result.refreshExpiresAt },
+      'refresh_token'
+    ),
+    'the refresh token was rotated but its tokens could not be issued; sign in again'
   );
 }
 

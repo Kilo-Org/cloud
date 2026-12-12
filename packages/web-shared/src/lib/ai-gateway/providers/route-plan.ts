@@ -220,8 +220,9 @@ function decideDirectByokKey(
   key: ByokKeyState,
   apiKind: GatewayChatApiKind
 ): DirectByokPlanStep['decision'] {
-  if (!key.isEnabled) return 'disabled';
+  // A key outside catalog mode never serves catalog ids, so whether it is enabled is moot.
   if (!servesModelInCatalogMode(key, provider, model)) return 'not-catalog-mode';
+  if (!key.isEnabled) return 'disabled';
   return getDirectByokModelChatApis(provider, model).includes(apiKind)
     ? 'serves'
     : 'unsupported-api-kind';
@@ -303,12 +304,16 @@ async function planKeySteps(inputs: RoutePlanInputs): Promise<KeyPlanStep[]> {
     if (!gatewayRoutedProviders.includes(key.providerId)) continue;
     const routeOrder = rank(key.providerId);
     if (isGatewayUserByokProviderId(key.providerId)) {
+      // A gateway that does not offer the model never serves it, so whether the key is enabled is
+      // moot; otherwise a disabled key is reported as disabled.
+      const gatewayDecision = await decideGatewayKey(key.providerId);
       steps.push({
         route: 'gateway-byok',
         key,
         routeOrder,
         providerId: key.providerId,
-        decision: key.isEnabled ? await decideGatewayKey(key.providerId) : 'disabled',
+        decision:
+          key.isEnabled || gatewayDecision === 'model-unavailable' ? gatewayDecision : 'disabled',
       });
     } else {
       steps.push({

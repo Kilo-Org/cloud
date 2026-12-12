@@ -2,23 +2,28 @@ import { randomUUID } from 'node:crypto';
 import { SignJWT } from 'jose';
 import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import type { User } from '@kilocode/db/schema';
-import { getSandboxAllocationRequest } from '@kilocode/worker-utils/sandbox-allocation';
-import { loadSandboxCapabilities } from './sandbox-allocation-offers';
+import {
+  SELECTABLE_SANDBOX_ALLOCATIONS,
+  getSandboxAllocationRequest,
+} from '@kilocode/worker-utils/sandbox-allocation';
+import { CODE_REVIEW_SANDBOX_ALLOCATIONS } from '@kilocode/db/schema-types';
+import {
+  assertReviewAllocationOffered,
+  loadSandboxCapabilities,
+} from './sandbox-allocation-offers';
 
-const mockMint = jest.fn();
+const mockRequestMint = jest.fn();
 const mockSetup = jest.fn();
 const mockReadAuthority = jest.fn();
 const mockLegacyMint = jest.fn();
 const mockLegacyOptions = jest.fn();
-
-jest.mock('@kilocode/web-shared/lib/config.server', () => ({
-  NEXTAUTH_URL: 'http://localhost:3000',
-}));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: (...args: unknown[]) => mockSetup(...args),
+  existingBrowserSessionSetup: (...args: unknown[]) => mockSetup(...args),
+  mintFromRequestSession: (...args: unknown[]) => mockRequestMint(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
   readBrowserAuthority: (...args: unknown[]) => mockReadAuthority(...args),
 }));
 jest.mock('@/lib/auth/resource-delegation', () => ({
@@ -27,15 +32,20 @@ jest.mock('@/lib/auth/resource-delegation', () => ({
 jest.mock('./cloud-agent-client', () => ({
   createCloudAgentNextClient: () => ({ getSandboxSelectionOptions: mockLegacyOptions }),
 }));
-
-const flag = 'CLOUD_AGENT_ALLOCATION_OFFERS_TOKEN_ISSUER';
-const originalFlag = process.env[flag];
 const issuer = 'http://localhost:8800';
 const user = { id: 'synthetic-user' } as User;
 const sid = randomUUID();
 const handle = 'A'.repeat(43);
 const organizationId = 'a1b2c3d4-e5f6-4a7b-8c9d-0e1f2a3b4c5d';
 const scope = 'cloud-agent-next:allocation-offers.read';
+const expiresAt = Math.floor(Date.now() / 1000) + 3600;
+const browserSession = {
+  handle,
+  expiresAt,
+  generation: randomUUID(),
+  reservationLive: false,
+  sso: null,
+};
 let ctx: Parameters<typeof loadSandboxCapabilities>[0];
 const capabilities = {
   enabled: true,
@@ -68,7 +78,19 @@ async function tokenWith(overrides: Record<string, unknown> = {}) {
 
 beforeEach(async () => {
   jest.resetAllMocks();
-  process.env[flag] = 'uts';
+  mockReadAuthority.mockResolvedValue({
+    kind: 'current',
+    authority: {
+      family: 'uts',
+      user_id: user.id,
+      generation: browserSession.generation,
+      reservation_hash: null,
+      reservation_action: null,
+      reservation_expires_at: null,
+      reservation_rotated: false,
+    },
+    credential: `${handle}.none`,
+  });
   // A fresh Headers object per test stands in for a fresh request, so the request memo starts empty.
   ctx = {
     user,
@@ -76,26 +98,25 @@ beforeEach(async () => {
     webSessionId: sid,
     webSessionPepper: null,
     headersList: new Headers({ cookie: 'synthetic-browser-cookie' }),
+    utsBrowserSession: browserSession,
   };
   mockSetup.mockReturnValue({
     issuer,
     environment: 'development',
-    client: { mintAccountToken: mockMint },
+    client: { mintAccountToken: jest.fn() },
   });
-  mockReadAuthority.mockResolvedValue({
-    kind: 'current',
-    authority: { family: 'uts', user_id: user.id },
-    credential: `${handle}.none`,
+  mockRequestMint.mockResolvedValue({
+    kind: 'issued',
+    token: await tokenWith(),
+    expiresAt: new Date((expiresAt - 60) * 1000).toISOString(),
+    sessionDeadline: expiresAt,
   });
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith() });
   mockLegacyMint.mockResolvedValue({ token: 'legacy-fixture' });
   mockLegacyOptions.mockResolvedValue(capabilities);
 });
 
 afterEach(() => {
   jest.restoreAllMocks();
-  if (originalFlag === undefined) delete process.env[flag];
-  else process.env[flag] = originalFlag;
 });
 
 it('mints one tenant scope and sends exactly one unbatched GET without legacy credentials', async () => {
@@ -113,7 +134,7 @@ it('mints one tenant scope and sends exactly one unbatched GET without legacy cr
     expect(headers.has('cookie')).toBe(false);
     expect(headers.has('x-internal-api-key')).toBe(false);
     expect(headers.get('authorization')).toBe(
-      `Bearer ${(await mockMint.mock.results[0].value).value}`
+      `Bearer ${(await mockRequestMint.mock.results[0].value).token}`
     );
     return Response.json({ result: { data: capabilities } });
   });
@@ -121,7 +142,13 @@ it('mints one tenant scope and sends exactly one unbatched GET without legacy cr
   await expect(loadSandboxCapabilities(ctx, organizationId, 'github')).resolves.toEqual(
     capabilities
   );
-  expect(mockMint.mock.calls).toEqual([[handle, { scope, org: organizationId }]]);
+  expect(mockRequestMint).toHaveBeenCalledWith({
+    session: browserSession,
+    userId: user.id,
+    webSessionId: sid,
+    target: { scope, org: organizationId },
+    setup: expect.objectContaining({ environment: 'development' }),
+  });
   expect(mockLegacyMint).not.toHaveBeenCalled();
   expect(mockLegacyOptions).not.toHaveBeenCalled();
   expect(fetch).toHaveBeenCalledTimes(1);
@@ -139,8 +166,10 @@ it('canonicalizes the tenant and mints once per request, tenant and session', as
     capabilities
   );
 
-  expect(mockMint).toHaveBeenCalledTimes(1);
-  expect(mockMint).toHaveBeenCalledWith(handle, { scope, org: organizationId });
+  expect(mockRequestMint).toHaveBeenCalledTimes(1);
+  expect(mockRequestMint).toHaveBeenCalledWith(
+    expect.objectContaining({ target: { scope, org: organizationId } })
+  );
   expect(fetch).toHaveBeenCalledTimes(2);
   for (const [input] of fetch.mock.calls) {
     expect(JSON.parse(new URL(String(input)).searchParams.get('input') ?? '')).toMatchObject({
@@ -151,12 +180,7 @@ it('canonicalizes the tenant and mints once per request, tenant and session', as
 });
 
 it('refuses a UTS access denial without falling back to the control token', async () => {
-  mockMint.mockResolvedValue({
-    kind: 'failed',
-    reason: 'refused',
-    error: 'access_denied',
-    httpStatus: 403,
-  });
+  mockRequestMint.mockResolvedValue({ kind: 'refused', reason: 'denied', error: 'access_denied' });
   const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
   await expect(loadSandboxCapabilities(ctx, organizationId)).rejects.toMatchObject({
     code: 'FORBIDDEN',
@@ -168,10 +192,8 @@ it('refuses a UTS access denial without falling back to the control token', asyn
 it.each([
   ['personal owner', 'uts', undefined, 'request'],
   ['legacy browser or bearer', 'uts', organizationId, 'legacy'],
-] as const)('keeps the existing control mint for %s', async (_name, value, orgId, kind) => {
+] as const)('keeps the existing control mint for %s', async (_name, _value, orgId, kind) => {
   const context = kind === 'request' ? ctx : { user, headersList: new Headers() };
-  if (value === undefined) delete process.env[flag];
-  else process.env[flag] = value;
   mockLegacyOptions.mockResolvedValue(capabilities);
   await expect(loadSandboxCapabilities(context, orgId, 'github')).resolves.toEqual(capabilities);
   expect(mockLegacyMint).toHaveBeenCalledWith(user, 'cloud-agent-next', {
@@ -187,17 +209,10 @@ it.each([
 });
 
 it.each([
-  { sub: 'different-user' },
-  { sid: randomUUID() },
-  { aud: 'kilo-api' },
-  { scope: 'cloud-agent-next:sessions.read' },
-  { org: randomUUID() },
-  { org: undefined },
-  { act: { sub: 'workload' } },
-  { req: 'request' },
-  { bot_user: true },
-])('never forwards a bearer with mismatched claims %j', async override => {
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith(override) });
+  ['an unavailable mint', { kind: 'refused', reason: 'unavailable' }],
+  ['a retryable mint', { kind: 'retryable', retryAfterSeconds: 3 }],
+] as const)('never forwards a bearer after %s', async (_, outcome) => {
+  mockRequestMint.mockResolvedValue(outcome);
   const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
   await expect(loadSandboxCapabilities(ctx, organizationId, 'github')).rejects.toMatchObject({
     code: 'SERVICE_UNAVAILABLE',
@@ -207,7 +222,7 @@ it.each([
 });
 
 it('does not downgrade a tenant read whose browser session ended', async () => {
-  mockMint.mockResolvedValue({ kind: 'invalid_session' });
+  mockRequestMint.mockResolvedValue({ kind: 'invalid_session' });
   await expect(loadSandboxCapabilities(ctx, organizationId, 'github')).rejects.toMatchObject({
     code: 'UNAUTHORIZED',
   });
@@ -248,4 +263,59 @@ it('rejects a Worker answer that is not an offers document', async () => {
     code: 'SERVICE_UNAVAILABLE',
   });
   expect(mockLegacyMint).not.toHaveBeenCalled();
+});
+
+describe('assertReviewAllocationOffered', () => {
+  it('keeps the stored review allocation list equal to the Cloud Agent catalog', () => {
+    expect([...CODE_REVIEW_SANDBOX_ALLOCATIONS]).toEqual([...SELECTABLE_SANDBOX_ALLOCATIONS]);
+  });
+
+  it('accepts an allocation the owner is offered', () => {
+    expect(() =>
+      assertReviewAllocationOffered(capabilities, 'vercel-small', 'github')
+    ).not.toThrow();
+  });
+
+  it('refuses a Kilo-hosted size the review offers mark unavailable', () => {
+    const hosted = {
+      enabled: true,
+      options: [
+        {
+          allocation: getSandboxAllocationRequest('cloudflare-containers-standard-3'),
+          unavailableReason: 'Kilo-hosted container sizes are not available for code reviews.',
+        },
+      ],
+    };
+
+    expect(() =>
+      assertReviewAllocationOffered(hosted, 'cloudflare-containers-standard-3', 'github')
+    ).toThrow('Kilo-hosted container sizes');
+  });
+
+  it('refuses an allocation the owner is no longer offered', () => {
+    expect(() => assertReviewAllocationOffered(capabilities, 'aws-ec2-8g', 'github')).toThrow(
+      'This sandbox allocation is no longer offered'
+    );
+  });
+
+  it('refuses an allocation with the offer reason the picker shows', () => {
+    const reason = 'This session needs a newer Vercel runtime.';
+    const stale = {
+      enabled: true,
+      options: [
+        {
+          allocation: getSandboxAllocationRequest('vercel-small'),
+          unavailableReason: reason,
+        },
+      ],
+    };
+
+    expect(() => assertReviewAllocationOffered(stale, 'vercel-small', 'github')).toThrow(reason);
+  });
+
+  it('refuses an unselectable legacy key', () => {
+    expect(() =>
+      assertReviewAllocationOffered(capabilities, 'cloudflare-single', 'github')
+    ).toThrow('This sandbox allocation is no longer offered');
+  });
 });

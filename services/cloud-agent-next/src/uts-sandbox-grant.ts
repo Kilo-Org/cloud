@@ -329,10 +329,6 @@ export async function recordSandboxAttempt(storage: Storage, attemptId: string):
   await storage.put(UTS_SANDBOX_GRANT_KEY, { ...state, attempt: attemptId });
 }
 
-export async function currentSandboxAttempt(storage: Storage): Promise<string | null> {
-  return (await readState(storage)).attempt;
-}
-
 /**
  * The C5 state after a Stop, for the caller to write in the same storage write as its stop epoch,
  * or null when nothing changes. A Stop that names its attempt closes that attempt if it is

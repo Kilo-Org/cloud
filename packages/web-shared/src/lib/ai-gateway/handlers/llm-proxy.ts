@@ -6,6 +6,7 @@ import {
   resolveGatewayAnthropicUserProfile,
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
 import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
+import { rememberAutoFreeStickyModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/determineFallbackFeature';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
@@ -29,18 +30,29 @@ import {
   allowsAnonymousCustomLlm,
   findCustomLlm,
   isPublicCustomLlm,
+  requiresCustomLlmDataConsent,
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
+import {
+  customLlmDataConsentUrl,
+  getCustomLlmDataConsentDate,
+} from '@kilocode/web-shared/lib/ai-gateway/custom-llm/data-consent';
 import { requestCountryCode } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/country-deny-list';
 import {
   invalidPathResponse,
-  extractFraudAndProjectHeaders,
-  extractReasoningSetting,
   paidModelAuthRequiredResponse,
-  unknownModelResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { unknownModelResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import {
+  modelDataConsentBotRefusedResponse,
+  modelDataConsentRequiredResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/access-limit-responses';
+import { extractFraudAndProjectHeaders } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
+import {
+  extractReasoningSetting,
   lastUserPromptText,
   requestedLogprobs,
   requestedSamples,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/request-body-signals';
 import { type BalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { logUnrewrittenResponse } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse';
 import { isAnonymousContext } from '@kilocode/web-shared/lib/anonymous';
@@ -72,9 +84,9 @@ import { enkryptGuardrailRejectionResponse } from '@kilocode/web-shared/lib/ai-g
 import { admitEnkryptGuardrail } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/admission';
 import { extractRequestParts } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/request-text';
 import {
+  parseLlmProxyPath,
   parseLlmProxyRequest,
   readLlmProxyHeaders,
-  type LlmProxyPath,
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-request';
 import {
   autoRoutingFailureResponse,
@@ -83,7 +95,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-model-resolution';
 import { resolveProviderAndPolicy } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-provider-policy';
 import { respondToUpstream } from '@kilocode/web-shared/lib/ai-gateway/handlers/llm-proxy-respond';
-import { resolveEnkryptOutputScan } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/output-guardrail';
 import {
   gatewayUsageContextBase,
   readGatewayBalance,
@@ -119,19 +130,6 @@ export type BenchmarkCaseContext = {
   state: { admitted: boolean };
 };
 
-function llmProxyPath(url: URL): LlmProxyPath | null {
-  switch (url.pathname) {
-    case '/api/v1/chat/completions':
-      return '/chat/completions';
-    case '/api/v1/responses':
-      return '/responses';
-    case '/api/v1/messages':
-      return '/messages';
-    default:
-      return null;
-  }
-}
-
 /**
  * The status a benchmark call's terminal zero-charge receipt should carry, or null when the
  * gateway cannot prove the provider was never dialled.
@@ -163,7 +161,7 @@ export async function handleLlmProxyRequest(
   const benchmark = options?.benchmark;
 
   const url = new URL(request.url);
-  const path = llmProxyPath(url);
+  const path = parseLlmProxyPath(url);
   if (!path) return invalidPathResponse();
 
   const rawIpAddress = rawClientIp(request);
@@ -175,19 +173,17 @@ export async function handleLlmProxyRequest(
   // Direct installation grants serve only bot chat completions. A bot runtime lease
   // arrives through the Cloud Agent proxy with the caller's own feature header (or
   // none) and on whichever inference endpoint the model uses, so it gets its own
-  // route on all three; the lease branch itself stays selector-gated.
+  // route on every one; the lease branch itself stays selector-gated.
   const bearerRoute =
     request.method !== 'POST'
       ? undefined
-      : path === '/chat/completions'
+      : path.kind === 'chat_completions'
         ? request.headers.get(FEATURE_HEADER) === 'bot'
           ? 'bot-chat'
           : 'ci-chat'
-        : path === '/responses'
+        : path.kind === 'responses'
           ? 'responses'
-          : path === '/messages'
-            ? 'other-chat'
-            : undefined;
+          : 'other-chat';
   const gatewayBearer = benchmark
     ? undefined
     : await resolveGatewayBearer(request.headers, bearerRoute);
@@ -355,7 +351,7 @@ export async function handleLlmProxyRequest(
       'AI gateway client disconnected (aborting in-flight upstream work for this request), requested model: %s',
       requestedModelLowerCased,
       {
-        path,
+        path: url.pathname,
         elapsed_ms: Math.round(performance.now() - requestStartedAt),
         client_request_id: headers.clientRequestId,
         session_id: headers.sessionId,
@@ -468,6 +464,16 @@ export async function handleLlmProxyRequest(
     return withGatewayOAuthChallenge(request, paidModelAuthRequiredResponse());
   }
   const { user } = caller;
+  // Anonymous callers were refused above, since such a model never allows them. Started here so
+  // the lookup overlaps provider selection.
+  const dataConsentPromise =
+    customLlm && requiresCustomLlmDataConsent(customLlm.definition) && caller.kind === 'signed-in'
+      ? isOrganizationBot(caller.botId)
+        ? Promise.resolve(null)
+        : getCustomLlmDataConsentDate(readDb, caller.user.user_numeric_id, customLlm.public_id)
+      : null;
+  // An earlier refusal may return without awaiting it.
+  void dataConsentPromise?.catch(() => {});
   const organizationId = caller.kind === 'signed-in' ? caller.organizationId : undefined;
   const botId = caller.kind === 'signed-in' ? caller.botId : undefined;
   // Every personal accounting field names the request's principal, never the funding member.
@@ -522,7 +528,7 @@ export async function handleLlmProxyRequest(
   const autoModel = modelResolution.kind === 'routed' ? modelResolution.autoModel : null;
 
   const requestCostLimit = request.headers.get('x-kilo-max-cost-microdollars');
-  const providerMetadataCapture = createAiProviderMetadataCapture(usageId);
+  const providerMetadataCapture = createAiProviderMetadataCapture(usageId, headers.vercelRequestId);
   providerMetadataCapture?.captureEnkryptReport(() => enkryptGuardrail.report());
   const providerPolicy = await resolveProviderAndPolicy({
     request: requestBodyParsed,
@@ -548,6 +554,18 @@ export async function handleLlmProxyRequest(
     loadStoredByokKeys,
   });
   if (!providerPolicy.ok) return providerPolicy.response;
+  // After every model and provider policy, so a user is only sent to accept terms of a model
+  // they may use.
+  if (dataConsentPromise && customLlm && isOrganizationBot(botId)) {
+    return modelDataConsentBotRefusedResponse(customLlm.definition.display_name);
+  }
+  if (dataConsentPromise && (await dataConsentPromise) === null && customLlm) {
+    return modelDataConsentRequiredResponse({
+      modelId: customLlm.public_id,
+      displayName: customLlm.definition.display_name,
+      consentUrl: customLlmDataConsentUrl(customLlm.public_id),
+    });
+  }
   const { route, failoverRoutes, isNonTrialEnterprise, dataRegion } = providerPolicy;
 
   console.debug(`Routing request to ${route.provider.type}`, {
@@ -712,12 +730,21 @@ export async function handleLlmProxyRequest(
     return unknownModelResponse(effectiveModelIdLowerCased);
   }
   if (attempt.type === 'error') return attempt.response;
+  if (
+    attempt.response.ok &&
+    modelResolution.kind === 'routed' &&
+    modelResolution.autoFreeStickiness
+  ) {
+    rememberAutoFreeStickyModel(modelResolution.autoFreeStickiness);
+  }
   usageContext.provider = providerContext.provider.type;
+  // A Kilo-credits fallback after failed BYOK attempts is billed like any Kilo-paid request. Its
+  // free class matches the BYOK route's, since catalog-mode keys never serve free models.
+  usageContext.user_byok = !!providerContext.userByok;
   // A partner route bills its own pricing; the gateway route it fails over to bills the model's.
   usageContext.custom_llm_pricing =
     providerContext.customLlmPricing ?? customLlm?.definition.pricing ?? null;
 
-  const { settings: organizationSettings } = await balanceAndSettingsPromise;
   return await respondToUpstream({
     upstream: attempt,
     request: sentRequest,
@@ -731,26 +758,6 @@ export async function handleLlmProxyRequest(
     requestStartedAt,
     briefingSettlementToken: request.headers.get(BRIEFING_SETTLEMENT_HEADER),
     logging: { ...requestLogging, request: sentRequest },
-    enkryptOutputScan:
-      organizationId && !isAnonymousContext(user)
-        ? resolveEnkryptOutputScan(
-            {
-              sessionId: usageContext.session_id,
-              microdollarUsageId: usageId,
-              requestedModel: requestedModelLowerCased,
-              projectId: usageContext.project_id,
-              benchmarkCase: Boolean(benchmark),
-              organizationId,
-              kiloUserId: principalKiloUserId,
-              apiKind: requestBodyParsed.kind,
-              clientRequestId: headers.clientRequestId,
-            },
-            organizationSettings
-          )
-        : null,
-    signal: request.signal,
     keepAliveUntilFirstByte: caller.kind === 'signed-in' && caller.cloudAgentRuntimeProxied,
-    captureEnkryptOutputReport: report =>
-      providerMetadataCapture?.captureEnkryptOutputReport(report),
   });
 }

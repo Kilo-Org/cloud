@@ -40,6 +40,7 @@ import { TRPCError } from '@trpc/server';
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import { rootRouter } from '@/routers/root-router';
 import {
+  cliSessionsV2Router,
   getPrLinkVerificationKey,
   parseGitHubOwnerRepo,
   parseGitHubPrUrl,
@@ -49,6 +50,7 @@ import type {
   fetchSessionDiff as FetchSessionDiffType,
   fetchSessionMessagesPage as FetchSessionMessagesPageType,
 } from '@/lib/session-ingest-client';
+import { SessionIngestUnavailableError } from '@/lib/session-ingest-client';
 import { notifyCliSessionRenamed } from '@/lib/cloud-agent/session-events';
 import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
 import {
@@ -143,6 +145,7 @@ jest.mock('next/server', () => {
 
 jest.mock('@/lib/cloud-agent/session-events', () => ({
   notifyCliSessionRenamed: jest.fn().mockResolvedValue({ delivered: true }),
+  queueWorkspaceUpdates: jest.fn(),
 }));
 
 jest.mock('@sentry/nextjs', () => {
@@ -935,6 +938,35 @@ describe('cli-sessions-v2-router', () => {
       });
     });
 
+    it('caps the transcript read at the remaining mobile procedure window', async () => {
+      fetchSessionMessagesPage.mockResolvedValueOnce({
+        kiloSessionId: sessionId,
+        history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+      });
+      const caller = await createCallerForUser(regularUser.id, {
+        controlPlaneStartedAt: performance.now() - 7_000,
+      });
+
+      await caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId, limit: 50 });
+
+      const options = fetchSessionMessagesPage.mock.calls[0]?.[2] as
+        | { budgetMs?: number }
+        | undefined;
+      expect(options?.budgetMs).toBeGreaterThan(0);
+      expect(options?.budgetMs).toBeLessThanOrEqual(1_100);
+    });
+
+    it('maps two exhausted connects to the retryable SERVICE_UNAVAILABLE', async () => {
+      fetchSessionMessagesPage.mockRejectedValueOnce(
+        new ServiceFetchTimeoutError(8_000, 8_000, 'fetch_headers')
+      );
+
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.getSessionMessagesPage({ session_id: sessionId, limit: 50 })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    });
+
     describe.each(['direct', 'prefetch'] as const)('%s transcript read', surface => {
       it.each(['credential', 'fetch_headers', 'response_body'] as const)(
         'recovers from a %s timeout without losing history',
@@ -1628,6 +1660,41 @@ describe('cli-sessions-v2-router', () => {
       });
       // The timeout stays attributable rather than being swallowed.
       expect(rejection.cause).toBe(timeoutError);
+    });
+
+    it('records a retryable worker 503 in one line without a session or input value', async () => {
+      const unavailable = new SessionIngestUnavailableError(7);
+      fetchSessionMessagesPage.mockRejectedValueOnce(unavailable);
+      const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+      const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+
+      try {
+        const caller = await createCallerForUser(regularUser.id);
+        const rejection = await caller.cliSessionsV2
+          .getSessionMessagesPage({ session_id: sessionId, limit: 50 })
+          .catch(err => err);
+
+        expect(rejection).toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Failed to fetch session messages page',
+        });
+        expect(rejection.cause).toBe(unavailable);
+        expect(log).toHaveBeenCalledTimes(1);
+        const line = String(log.mock.calls[0]?.[0]);
+        expect(JSON.parse(line)).toEqual({
+          type: 'session_ingest_unavailable',
+          procedure: 'cliSessionsV2.getSessionMessagesPage',
+          endpoint: 'messagesPage',
+          cause: 'SessionIngestUnavailableError',
+          retryAfterSeconds: 7,
+        });
+        expect(line).not.toContain(sessionId);
+        expect(line).not.toContain(regularUser.id);
+        expect(errorLog).not.toHaveBeenCalled();
+      } finally {
+        log.mockRestore();
+        errorLog.mockRestore();
+      }
     });
 
     it('rejects a continuation cursor without a positive limit', async () => {
@@ -2381,6 +2448,151 @@ describe('cli-sessions-v2-router', () => {
       await removeCreatorMembership();
     });
 
+    function signedCaller(organizationId = testOrganization.id) {
+      return cliSessionsV2Router.createCaller({
+        user: regularUser,
+        userBearerFamily: 'uts',
+        signedOrganizationId: organizationId,
+      });
+    }
+
+    it('binds stored-session reads and writes to the organization the credential signs', async () => {
+      const personalSessionId = 'ses_signed_scope_personal';
+      await db.insert(cli_sessions_v2).values({
+        session_id: personalSessionId,
+        kilo_user_id: regularUser.id,
+        created_on_platform: 'cloud-agent',
+      });
+      try {
+        const caller = signedCaller();
+        await expect(caller.get({ session_id: organizationSessionId })).resolves.toMatchObject({
+          organization_id: testOrganization.id,
+        });
+        await expect(
+          signedCaller(crypto.randomUUID()).get({ session_id: organizationSessionId })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+
+        const input = { session_id: personalSessionId };
+        const refusal = {
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        };
+        await expect(caller.get(input)).rejects.toMatchObject(refusal);
+        await expect(caller.getWithRuntimeState(input)).rejects.toMatchObject(refusal);
+        await expect(caller.rename({ ...input, title: 'Wrong tenant' })).rejects.toMatchObject(
+          refusal
+        );
+        await expect(caller.share(input)).rejects.toMatchObject(refusal);
+        await expect(caller.delete(input)).rejects.toMatchObject(refusal);
+      } finally {
+        await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, personalSessionId));
+      }
+    });
+
+    it.each(['uts', undefined] as const)(
+      'pins lists, search and recent repositories to the signed organization (bearer family %s)',
+      async userBearerFamily => {
+        const title = 'signed-tenant-search';
+        const gitUrl = 'https://github.com/test/signed-tenant';
+        const updatedSince = '2026-01-01T00:00:00.000Z';
+        await db
+          .update(cli_sessions_v2)
+          .set({ title, git_url: gitUrl })
+          .where(eq(cli_sessions_v2.session_id, organizationSessionId));
+        const caller = cliSessionsV2Router.createCaller({
+          user: regularUser,
+          userBearerFamily,
+          signedOrganizationId: testOrganization.id,
+        });
+        const listed = await caller.list({});
+        expect(listed.cliSessions.map(row => row.session_id)).toEqual([organizationSessionId]);
+        const searched = await caller.search({ search_string: title });
+        expect(searched.results.map(row => row.session_id)).toEqual([organizationSessionId]);
+        const recent = await caller.recentRepositories({ updatedSince });
+        expect(recent.repositories.map(row => row.gitUrl)).toEqual([gitUrl]);
+        await expect(caller.list({ organizationId: testOrganization.id })).resolves.toEqual(listed);
+        await expect(
+          caller.search({ search_string: title, organizationId: testOrganization.id })
+        ).resolves.toEqual(searched);
+        await expect(
+          caller.recentRepositories({ updatedSince, organizationId: testOrganization.id })
+        ).resolves.toEqual(recent);
+
+        for (const organizationId of [null, crypto.randomUUID()]) {
+          await expect(caller.list({ organizationId })).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+          await expect(
+            caller.search({ search_string: title, organizationId })
+          ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+          await expect(
+            caller.recentRepositories({ updatedSince, organizationId })
+          ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        }
+      }
+    );
+
+    it.each([{ userBearerFamily: 'uts' }, { utsPersonalScopeOnly: true }] as const)(
+      'limits unbound UTS and personal delegated callers to personal history: %j',
+      async authority => {
+        const personalId = 'ses_history_scope_personal';
+        const title = 'personal-tenant-search';
+        const gitUrl = 'https://github.com/test/personal-tenant';
+        const updatedSince = '2026-01-01T00:00:00.000Z';
+        const organizationId = testOrganization.id;
+        await db.insert(cli_sessions_v2).values({
+          session_id: personalId,
+          kilo_user_id: regularUser.id,
+          created_on_platform: 'cloud-agent',
+          title,
+          git_url: gitUrl,
+        });
+        try {
+          await db
+            .update(cli_sessions_v2)
+            .set({ title, git_url: 'https://github.com/test/org-tenant' })
+            .where(eq(cli_sessions_v2.session_id, organizationSessionId));
+          const caller = cliSessionsV2Router.createCaller({ user: regularUser, ...authority });
+          expect((await caller.list({})).cliSessions.map(row => row.session_id)).toContain(
+            personalId
+          );
+          expect(
+            (await caller.search({ search_string: title })).results.map(row => row.session_id)
+          ).toEqual([personalId]);
+          expect(
+            (await caller.recentRepositories({ updatedSince })).repositories.map(row => row.gitUrl)
+          ).not.toContain('https://github.com/test/org-tenant');
+          await expect(caller.get({ session_id: organizationSessionId })).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+          await expect(caller.list({ organizationId })).rejects.toMatchObject({
+            code: 'FORBIDDEN',
+          });
+        } finally {
+          await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.session_id, personalId));
+        }
+      }
+    );
+
+    it('refuses cross-tenant worktree reads and writes before choosing a workspace', async () => {
+      const caller = signedCaller();
+      const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc' as const;
+      const refusal = { code: 'FORBIDDEN', message: 'Organization does not match the credential' };
+      for (const organizationId of [null, crypto.randomUUID()]) {
+        const scope = { organizationId, worktreeId };
+        const details = { organizationId, worktreeIds: [worktreeId] };
+        await expect(caller.worktreeDetails(details)).rejects.toMatchObject(refusal);
+        await expect(caller.worktreeParent(scope)).rejects.toMatchObject(refusal);
+        await expect(caller.listWorkspaces({ organizationId })).rejects.toMatchObject(refusal);
+        await expect(caller.workspaceSummaries(details)).rejects.toMatchObject(refusal);
+        await expect(caller.workspaceChats(scope)).rejects.toMatchObject(refusal);
+        await expect(
+          caller.renameWorktree({ ...scope, name: 'Wrong tenant' })
+        ).rejects.toMatchObject(refusal);
+        await expect(caller.deleteWorktree(scope)).rejects.toMatchObject(refusal);
+      }
+    });
+
     it('list omits organization sessions after their creator loses membership', async () => {
       const personalSessionId = 'ses_read_auth_personal_1234';
       await db.insert(cli_sessions_v2).values({
@@ -2410,7 +2622,7 @@ describe('cli-sessions-v2-router', () => {
       }
     });
 
-    it('list omits organization sessions after the organization is soft-deleted', async () => {
+    it('omits soft-deleted organizations in listings and hides their worktrees', async () => {
       const caller = await createCallerForUser(regularUser.id);
 
       try {
@@ -2423,6 +2635,16 @@ describe('cli-sessions-v2-router', () => {
         expect(result.cliSessions.map(session => session.session_id)).not.toContain(
           organizationSessionId
         );
+
+        const scoped = signedCaller();
+        const organizationId = testOrganization.id;
+        const worktreeId = 'worktree_12345678-1234-4234-9234-123456789abc' as const;
+        await expect(
+          scoped.worktreeDetails({ organizationId, worktreeIds: [worktreeId] })
+        ).resolves.toEqual({ worktrees: {} });
+        await expect(
+          scoped.renameWorktree({ organizationId, worktreeId, name: 'Unavailable workspace' })
+        ).rejects.toMatchObject({ code: 'NOT_FOUND' });
       } finally {
         await db
           .update(organizations)
@@ -2597,6 +2819,13 @@ describe('cli-sessions-v2-router', () => {
           );
         });
       });
+    });
+
+    it('rejects a search row offset beyond the bounded page window', async () => {
+      const caller = await createCallerForUser(regularUser.id);
+      await expect(
+        caller.cliSessionsV2.search({ search_string: 'bounded', cursor: 1_000_000 })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
 
     it('search omits organization sessions after their creator loses membership', async () => {

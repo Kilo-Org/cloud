@@ -87,6 +87,8 @@ describe('handleSecureProxyRequest', () => {
         headers: {
           'content-type': 'text/event-stream',
           'request-id': 'req-1',
+          'retry-after': '7',
+          'retry-after-ms': '6500',
           'set-cookie': 'upstream=1',
           'x-upstream-secret': 'leak',
         },
@@ -103,6 +105,8 @@ describe('handleSecureProxyRequest', () => {
     await expect(response.text()).resolves.toBe('data: hello\n\n');
     expect(response.headers.get('content-type')).toBe('text/event-stream');
     expect(response.headers.get('request-id')).toBe('req-1');
+    expect(response.headers.get('retry-after')).toBe('7');
+    expect(response.headers.get('retry-after-ms')).toBe('6500');
     expect(response.headers.get('content-encoding')).toBe('identity');
     expect(response.headers.get('set-cookie')).toBeNull();
     expect(response.headers.get('x-upstream-secret')).toBeNull();

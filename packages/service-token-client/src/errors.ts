@@ -1,4 +1,4 @@
-import type { MintDeniedReason } from '@kilocode/sts-contracts';
+import type { MintDeniedReason, StsFailureCode } from '@kilocode/sts-contracts';
 
 /**
  * Why STS refused a token: a per-token mint reason, or a whole-call refusal of the caller's
@@ -7,8 +7,23 @@ import type { MintDeniedReason } from '@kilocode/sts-contracts';
 export type ServiceTokenDeniedReason = MintDeniedReason | 'identity_rejected' | 'invalid_request';
 
 export type ServiceTokenErrorDetail =
-  | { reason: 'denied'; deniedReason: ServiceTokenDeniedReason }
-  | { reason: 'unavailable'; retryAfterSeconds: number };
+  | {
+      reason: 'denied';
+      deniedReason: ServiceTokenDeniedReason;
+      /** Defaults to `configuration` for `invalid_request` and `denied` otherwise. */
+      code?: StsFailureCode;
+    }
+  | {
+      reason: 'unavailable';
+      retryAfterSeconds: number;
+      /** Defaults to `upstream_unavailable`. */
+      code?: StsFailureCode;
+    };
+
+function defaultCode(detail: ServiceTokenErrorDetail): StsFailureCode {
+  if (detail.reason === 'unavailable') return 'upstream_unavailable';
+  return detail.deniedReason === 'invalid_request' ? 'configuration' : 'denied';
+}
 
 function describe(detail: ServiceTokenErrorDetail, audience: string, scope: string): string {
   return detail.reason === 'denied'
@@ -18,13 +33,14 @@ function describe(detail: ServiceTokenErrorDetail, audience: string, scope: stri
 
 /**
  * Raised when `tokens.get` cannot return a token. The reason is closed: `denied` with the mint
- * reason, or `unavailable` with the seconds after which a new attempt may succeed. The message and
- * fields never carry a token.
+ * reason, or `unavailable` with the seconds after which a new attempt may succeed. `code`
+ * classifies the failure without reading the message. The message and fields never carry a token.
  */
 export class ServiceTokenError extends Error {
   readonly reason: ServiceTokenErrorDetail['reason'];
   readonly deniedReason: ServiceTokenDeniedReason | undefined;
   readonly retryAfterSeconds: number | undefined;
+  readonly code: StsFailureCode;
   readonly audience: string;
   readonly scope: string;
 
@@ -41,6 +57,7 @@ export class ServiceTokenError extends Error {
     this.reason = detail.reason;
     this.deniedReason = detail.reason === 'denied' ? detail.deniedReason : undefined;
     this.retryAfterSeconds = detail.reason === 'unavailable' ? detail.retryAfterSeconds : undefined;
+    this.code = detail.code ?? defaultCode(detail);
     this.audience = target.audience;
     this.scope = target.scope;
   }

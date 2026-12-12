@@ -78,6 +78,18 @@ export const GIT_CREDENTIAL_HELPER = {
   linkPath: '/usr/local/bin/kilo-git-credential',
 } as const;
 
+/**
+ * The `gpg.ssh.program` shim that asks the Worker facade to sign a commit with
+ * the user's personal key. It reads the endpoint and the runtime handle from the
+ * environment, so no bearer file is written into the workspace HOME.
+ */
+export const GIT_SIGNING_HELPER = {
+  packagePath: 'scripts/kilo-git-sign',
+  installName: 'kilo-git-sign',
+  realPath: '/opt/kilo-cloud/kilo-git-sign',
+  linkPath: '/usr/local/bin/kilo-git-sign',
+} as const;
+
 export const RUNTIME_INSTALL_DIR = '/usr/local/bin';
 /** The bootstrap starts the supervisor, and so Kilo, with only this `PATH`. */
 export const RUNTIME_PROCESS_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin';
@@ -112,6 +124,8 @@ export const BASE_REQUIRED_BINARIES = [
   'gh',
   'glab',
   'rg',
+  // Personal commit signing delegates non-signing invocations to the real tool.
+  'ssh-keygen',
 ] as const;
 
 /** The bootstrap owns this value. User or profile env must not select the runtime. */

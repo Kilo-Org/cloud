@@ -21,11 +21,19 @@ permissions: {}
 
 jobs:
   notify:
+    # The mobile release runs on a schedule and a manual dispatch, not on push,
+    # so its failed scheduled run alerts. Its manual dispatch does not: a
+    # failure is already in front of the person who started it. Every other
+    # watched workflow alerts on its push run only.
     if: >-
       github.repository == 'Kilo-Org/cloud' &&
       github.ref == 'refs/heads/main' &&
       github.event.workflow_run.conclusion == 'failure' &&
-      github.event.workflow_run.event == 'push' &&
+      (
+        github.event.workflow_run.event == 'push' ||
+        (github.event.workflow_run.event == 'schedule' &&
+        github.event.workflow_run.name == 'kilo-app Release')
+      ) &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.head_repository.full_name == github.repository
     runs-on: ${{ vars.RUNNER_DEFAULT_LABEL || 'blacksmith-2vcpu-ubuntu-2404' }}

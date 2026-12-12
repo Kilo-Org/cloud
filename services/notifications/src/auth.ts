@@ -88,10 +88,11 @@ export function userBearerEnv(env: UserBearerBindings): UserBearerEnv {
 
 /**
  * Which stored widget grants the identity store no longer holds as active, read through the feed
- * Worker's widget-specific lookup (never the shared short-lived revocation feed).
+ * Worker's widget-specific lookup (never the shared short-lived revocation feed). The answer also
+ * names the grants a prepared authority hold masks, which delivery suppresses without retiring.
  */
 export function checkWidgetGrantRevocations(env: UserBearerBindings, sids: readonly string[]) {
-  return readWidgetGrantRevocations(env.UTS_FEED, sids);
+  return readWidgetGrantRevocations(env.UTS_FEED, sids, { held: true });
 }
 
 /**
@@ -151,8 +152,8 @@ export function createAuthMiddleware(
 /**
  * Names the served resource metadata on the legacy missing-bearer 401, so a UTS client can find
  * the issuer. `metadata` reads configuration only and answers 404 in `legacy-only` and in any
- * deployment without a complete UTS configuration (the closed staging one included), so those
- * answers stay byte-for-byte the legacy ones.
+ * deployment without a complete UTS configuration, so those answers stay byte-for-byte the
+ * legacy ones.
  */
 async function advertiseMetadata(
   response: Response,
@@ -184,11 +185,10 @@ async function legacyAuth(c: AuthCtx, next: Next, route: GuardRoute, token: stri
     return c.json({ error: 'Unauthorized' }, 401);
   }
 
-  // The Secrets Store source (staging and local development) hands the verifier its binding,
+  // The Secrets Store source (local development) hands the verifier its binding,
   // which keeps the verifier's per-isolate cache and its refusal of an empty value. Production
-  // hands it the bundle value, refused here when empty. A failed read answers 401, and so do an
-  // unsupported environment and a deployment that binds no signer (the closed staging
-  // environment), before the verifier or any database read.
+  // hands it the bundle value, refused here when empty. A failed read answers 401, and so does
+  // an unsupported environment, before the verifier or any database read.
   let nextAuthSecret: string | SecretsStoreSecret | undefined;
   try {
     nextAuthSecret =

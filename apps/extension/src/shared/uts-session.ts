@@ -59,13 +59,14 @@ function clearAccessTokens(environment: UtsTarget['environment']): void {
   }
 }
 
+/** The stored session, or the credential store's own refusal. */
+type StoredSessionRead = { ok: true; record: StoredUtsSession | undefined } | { ok: false };
+
 /**
  * The stored session, or `unreadable` when the credential store itself rejects the read. A
  * rejected or malformed store is recoverable: the panel retries, or resets it.
  */
-async function readStoredSession(
-  target: UtsTarget
-): Promise<{ ok: true; record: StoredUtsSession | undefined } | { ok: false }> {
+async function readStoredSession(target: UtsTarget): Promise<StoredSessionRead> {
   try {
     return { ok: true, record: await readSession(target.environment) };
   } catch {
@@ -73,8 +74,15 @@ async function readStoredSession(
   }
 }
 
-async function checkStoredSession(target: UtsTarget): Promise<UtsSessionStatus> {
-  const read = await readStoredSession(target);
+/**
+ * The check-in decision for the session no other transition may change: the caller already holds
+ * the session lock, so the record read under it is handed in instead of read again.
+ */
+async function checkStoredSession(
+  target: UtsTarget,
+  stored?: StoredSessionRead
+): Promise<UtsSessionStatus> {
+  const read = stored ?? (await readStoredSession(target));
   if (!read.ok) {
     return { canSignOut: false, kind: 'unavailable', storage: 'unreadable' };
   }
@@ -151,7 +159,7 @@ export function signInUts(
       } satisfies UtsSessionStatus;
     }
     if (read.record !== undefined) {
-      return checkStoredSession(target);
+      return checkStoredSession(target, read);
     }
     signal.throwIfAborted();
     try {

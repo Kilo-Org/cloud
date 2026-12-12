@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx ../../dev/local/auth/worker.ts",
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "test": "vitest run",
     "typecheck": "tsgo --noEmit",
     "lint": "pnpm -w exec oxlint --config .oxlintrc.json services/uts-feed/src services/uts-feed/test"

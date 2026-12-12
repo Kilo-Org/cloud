@@ -2,14 +2,17 @@ import {
   UTS_ATTESTATION_PARAMS,
   UTS_MAX_ATTESTATION_CHARS,
   UtsAttestationTypeSchema,
+  type UtsAttestationType,
   type UtsEnvironment,
   attestationChallengeInput,
+  emailStartAttestationChallengeInput,
 } from '@kilocode/uts-contracts';
 import { Buffer } from 'node:buffer';
 import type { UtsConfig } from '../env';
 import type { UtsSecrets } from '../secrets';
 import { oauthError, temporarilyUnavailable } from '../oauth/errors';
 import type { Params } from '../oauth/params';
+import { emailStartPlayDecodeAllowed } from '../signin/limits';
 import { verifyAssertion, verifyKeyAttestation } from './app-attest';
 import {
   ATTEST_VAR_NAMES,
@@ -30,7 +33,9 @@ import type { AttestationAccess, SettleInput } from './store';
  * 2. Claim the code's attestation (`uts.claim_code_attestation`), which first checks the code
  *    against the request, so a request without a valid code reaches no verifier and no Google
  *    call. An attested code skips the verification: an exchange retry decodes nothing again.
- * 3. Verify: App Attest in the Worker; Play Integrity through one `decodeIntegrityToken` call.
+ * 3. Verify: App Attest in the Worker; Play Integrity through one `decodeIntegrityToken` call,
+ *    after one decode of the code's account and of the whole exchange is reserved for today's
+ *    Pacific day (a spent budget answers `slow_down` and releases the claim).
  * 4. Settle the claim (`uts.settle_code_attestation`): attested, refused (the code is then
  *    dead), or released after a retryable failure.
  *
@@ -135,14 +140,38 @@ type Proof =
 
 const BASE64 = /^[A-Za-z0-9+/_-]+={0,2}$/;
 /**
- * A Play Integrity token is opaque to UTS: printable base64url characters, dots and padding,
- * within the size limit; `decodeIntegrityToken` decides whether it is one.
+ * A Play Integrity token is a compact JWE: five base64url segments (`header.key.iv.ciphertext.tag`).
+ * Google's `decodeIntegrityToken` decides whether the ciphertext is genuine, but the shape is
+ * checked here so an arbitrary string never spends a decode of the shared Play Integrity quota.
  */
-const INTEGRITY_TOKEN = /^[A-Za-z0-9_.=-]+$/;
+const INTEGRITY_TOKEN = /^[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+){4}$/;
+/** The shortest token the shape check admits: five segments, each with at least one character. */
+const INTEGRITY_TOKEN_MIN_CHARS = 40;
 const KEY_ID_BYTES = 32;
 
 function malformed(): Response {
   return oauthError('invalid_request', 400, 'the attestation parameters are malformed');
+}
+
+/** One proof's values, or null when they cannot be one: the token path and the JSON body share it. */
+function proofOf(type: unknown, value: string, keyId: string | null): Proof | null {
+  const kind = UtsAttestationTypeSchema.safeParse(type);
+  if (!kind.success || value.length === 0 || value.length > UTS_MAX_ATTESTATION_CHARS) return null;
+  if (kind.data === 'play_integrity') {
+    if (
+      keyId !== null ||
+      value.length < INTEGRITY_TOKEN_MIN_CHARS ||
+      !INTEGRITY_TOKEN.test(value)
+    ) {
+      return null;
+    }
+    return { type: 'play_integrity', token: value };
+  }
+  if (keyId === null || !BASE64.test(keyId) || !BASE64.test(value)) return null;
+  const keyIdBytes = new Uint8Array(Buffer.from(keyId, 'base64'));
+  const payload = new Uint8Array(Buffer.from(value, 'base64'));
+  if (keyIdBytes.length !== KEY_ID_BYTES || payload.length === 0) return null;
+  return { type: kind.data, keyId: keyIdBytes, payload };
 }
 
 /** The attestation the request carries; null when it carries none. */
@@ -153,26 +182,11 @@ function readProof(params: Params): Proof | null | Response {
   if (type.status === 'absent' && proof.status === 'absent' && keyId.status === 'absent') {
     return null;
   }
-  const kind = UtsAttestationTypeSchema.safeParse(type.status === 'present' ? type.value : null);
-  if (
-    !kind.success ||
-    proof.status !== 'present' ||
-    proof.value.length > UTS_MAX_ATTESTATION_CHARS ||
-    keyId.status === 'repeated'
-  ) {
+  if (type.status !== 'present' || proof.status !== 'present' || keyId.status === 'repeated') {
     return malformed();
   }
-  if (kind.data === 'play_integrity') {
-    if (keyId.status !== 'absent' || !INTEGRITY_TOKEN.test(proof.value)) return malformed();
-    return { type: 'play_integrity', token: proof.value };
-  }
-  if (keyId.status !== 'present' || !BASE64.test(keyId.value) || !BASE64.test(proof.value)) {
-    return malformed();
-  }
-  const keyIdBytes = new Uint8Array(Buffer.from(keyId.value, 'base64'));
-  const payload = new Uint8Array(Buffer.from(proof.value, 'base64'));
-  if (keyIdBytes.length !== KEY_ID_BYTES || payload.length === 0) return malformed();
-  return { type: kind.data, keyId: keyIdBytes, payload };
+  const read = proofOf(type.value, proof.value, keyId.status === 'present' ? keyId.value : null);
+  return read ?? malformed();
 }
 
 /** The code exchange the attestation is bound to, as the token request and its proof name it. */
@@ -194,29 +208,40 @@ async function sha256(bytes: Uint8Array): Promise<Uint8Array> {
 
 /**
  * The challenge (lowercase hex, Play Integrity's request hash as is) and `SHA-256(UTF-8(challenge))`
- * (App Attest's client data hash).
+ * (App Attest's client data hash). `input` is the domain-separated text: a code's own label or the
+ * email start's, so the two proofs can never be replayed on each other.
  */
-async function challengeOf(
-  code: string
-): Promise<{ challenge: string; clientDataHash: Uint8Array }> {
+async function challengeOf(input: string): Promise<AttestationChallenge> {
   const encoder = new TextEncoder();
-  const challenge = Buffer.from(
-    await sha256(encoder.encode(attestationChallengeInput(code)))
-  ).toString('hex');
+  const challenge = Buffer.from(await sha256(encoder.encode(input))).toString('hex');
   return { challenge, clientDataHash: await sha256(encoder.encode(challenge)) };
 }
+
+/** What one proof verified against: the platform's own values for `challengeOf`'s output. */
+type AttestationChallenge = { challenge: string; clientDataHash: Uint8Array };
+
+/**
+ * The verified meaning of a proof: the key an App Attest attestation certified, the counter an
+ * assertion signed, a Play Integrity verdict, a refusal, or Google's own unavailability.
+ */
+type ProofVerdict =
+  | { kind: 'app_attest_key'; publicKey: Uint8Array }
+  | { kind: 'app_attest_assertion'; signCount: number }
+  | { kind: 'play_integrity' }
+  | { kind: 'refused'; reason: string }
+  | { kind: 'released' };
 
 const ATTESTATION_REQUIRED =
   'a device attestation over this code is required; attest a new App Attest key if the stored one is unknown';
 
 /** Verifies the proof; never throws for anything the client sent. */
-async function verify(
+async function verifyProof(
   proof: Proof,
   storedKey: { publicKey: Uint8Array; signCount: number } | null,
-  code: string,
+  target: AttestationChallenge,
   deps: AttestationGateDeps
-): Promise<SettleInput['result']> {
-  const { challenge, clientDataHash } = await challengeOf(code);
+): Promise<ProofVerdict> {
+  const { challenge, clientDataHash } = target;
   if (proof.type === 'app_attest_key') {
     const result = await verifyKeyAttestation(
       {
@@ -228,7 +253,7 @@ async function verify(
       deps.settings.appAttest
     );
     return result.status === 'verified'
-      ? { kind: 'attested', publicKey: result.publicKey, signCount: null }
+      ? { kind: 'app_attest_key', publicKey: result.publicKey }
       : { kind: 'refused', reason: result.reason };
   }
   if (proof.type === 'app_attest_assertion') {
@@ -239,7 +264,7 @@ async function verify(
       deps.settings.appAttest
     );
     return result.status === 'verified'
-      ? { kind: 'attested', publicKey: null, signCount: result.signCount }
+      ? { kind: 'app_attest_assertion', signCount: result.signCount }
       : { kind: 'refused', reason: result.reason };
   }
   const decoded = await deps.decode(proof.token);
@@ -256,8 +281,65 @@ async function verify(
     deps.now()
   );
   return checked.status === 'verified'
-    ? { kind: 'attested', publicKey: null, signCount: null }
+    ? { kind: 'play_integrity' }
     : { kind: 'refused', reason: checked.reason };
+}
+
+/** A verdict as the code exchange settles it: a verified proof attests the code. */
+function settledResult(verdict: ProofVerdict): SettleInput['result'] {
+  switch (verdict.kind) {
+    case 'app_attest_key':
+      return { kind: 'attested', publicKey: verdict.publicKey, signCount: null };
+    case 'app_attest_assertion':
+      return { kind: 'attested', publicKey: null, signCount: verdict.signCount };
+    case 'play_integrity':
+      return { kind: 'attested', publicKey: null, signCount: null };
+    case 'refused':
+      return { kind: 'refused', reason: verdict.reason };
+    case 'released':
+      return { kind: 'released' };
+  }
+}
+
+const PACIFIC_CLOCK = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles',
+  hourCycle: 'h23',
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: 'numeric',
+  second: 'numeric',
+});
+
+/** America/Los_Angeles' offset from UTC at `instant`, in milliseconds (negative). */
+function pacificOffsetMs(instant: number): number {
+  const parts = PACIFIC_CLOCK.formatToParts(instant);
+  const field = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find(part => part.type === type)?.value);
+  const wall = Date.UTC(
+    field('year'),
+    field('month') - 1,
+    field('day'),
+    field('hour'),
+    field('minute'),
+    field('second')
+  );
+  return wall - Math.floor(instant / 1000) * 1000;
+}
+
+/**
+ * The seconds until the next midnight in America/Los_Angeles, when Google's Play Integrity quota
+ * and every Play decode budget start a new day, on either side of a daylight saving change.
+ */
+export function secondsUntilPacificMidnight(now: number): number {
+  const day = 86_400_000;
+  const offset = pacificOffsetMs(now);
+  const nextMidnightWall = (Math.floor((now + offset) / day) + 1) * day;
+  // A daylight saving change moves the offset at 2 a.m., never at midnight, so the offset read
+  // at the first guess of the midnight instant is that midnight's own.
+  const midnight = nextMidnightWall - pacificOffsetMs(nextMidnightWall - offset);
+  return Math.max(1, Math.ceil((midnight - now) / 1000));
 }
 
 async function runGate(
@@ -303,11 +385,8 @@ async function runGate(
     deps.store(store =>
       store.settle({ environment: deps.environment, codeHash: code.codeHash, claimId, result })
     );
-  let result: SettleInput['result'];
-  try {
-    result = await verify(proof, claim.storedKey, code.code, deps);
-  } catch (error) {
-    // Let a retry verify again; the original error answers 500, whatever the release does.
+  // Lets a retry verify again; a failed release only logs, since the claim's lease expires.
+  const release = async () => {
     try {
       await settle({ kind: 'released' });
     } catch (releaseError) {
@@ -318,6 +397,32 @@ async function runGate(
         })
       );
     }
+  };
+  let result: SettleInput['result'];
+  try {
+    // The budget is reserved, and its transaction committed, before Google is asked; it is never
+    // refunded, so a decode that fails or is refused still counts.
+    if (
+      proof.type === 'play_integrity' &&
+      !(await deps.store(store => store.reservePlayDecode(claim.accountId)))
+    ) {
+      await release();
+      console.error(JSON.stringify({ event: 'uts.attestation.play_decode_budget' }));
+      return oauthError('slow_down', 429, 'the daily device attestation budget is spent', {
+        'Retry-After': String(secondsUntilPacificMidnight(deps.now())),
+      });
+    }
+    result = settledResult(
+      await verifyProof(
+        proof,
+        claim.storedKey,
+        await challengeOf(attestationChallengeInput(code.code)),
+        deps
+      )
+    );
+  } catch (error) {
+    // The original error answers, whatever the release does.
+    await release();
     throw error;
   }
   if (result.kind === 'refused') {
@@ -355,4 +460,99 @@ export async function attestCodeExchange(
   } finally {
     deps.inFlight.delete(code.code);
   }
+}
+
+/** The device proof one native email start carries (packages/uts-contracts `native-signin.ts`). */
+export type EmailStartAttestation = {
+  type: UtsAttestationType;
+  proof: string;
+  key_id?: string;
+};
+
+/**
+ * How one email start's proof ended: `attested` (the start may send mail), `attestation_required`
+ * (the app must attest a new key over a fresh challenge), `refused` (the proof is not this device's
+ * genuine app), or `retryable` (Google could not be asked; nothing was decided).
+ */
+export type EmailStartAttestationOutcome =
+  | 'attested'
+  | 'attestation_required'
+  | 'refused'
+  | 'retryable'
+  /** The project-wide daily Play Integrity decode budget is spent; the start mails nothing. */
+  | 'rate_limited';
+
+function logEmailStartRefusal(type: UtsAttestationType, reason: string): void {
+  console.error(
+    JSON.stringify({ event: 'uts.attestation.refused', scope: 'email_start', type, reason })
+  );
+}
+
+/**
+ * Verifies the proof of one native email start against its single-use `email` challenge (design
+ * 5.5, decision Q67), registering a new App Attest key or advancing the stored key's counter with
+ * the same statements the code exchange uses. The caller consumes the challenge before this runs,
+ * so a replayed challenge never reaches Apple or Google. Never throws for anything the client sent.
+ */
+export async function attestEmailStart(input: {
+  attestation: EmailStartAttestation;
+  challenge: string;
+  deps: AttestationGateDeps;
+}): Promise<EmailStartAttestationOutcome> {
+  const { deps } = input;
+  const proof = proofOf(
+    input.attestation.type,
+    input.attestation.proof,
+    input.attestation.key_id ?? null
+  );
+  if (proof === null) {
+    logEmailStartRefusal(input.attestation.type, 'malformed');
+    return 'refused';
+  }
+  const target = await challengeOf(emailStartAttestationChallengeInput(input.challenge));
+  if (proof.type === 'play_integrity') {
+    // The unauthenticated start's decodes are budgeted per isolate (a minute) and, durably, per
+    // project and day (migration `email_start_play_decode_budget`): its traffic cannot spend the
+    // Google quota the code exchange's own decodes need, whatever isolates serve it.
+    if (!emailStartPlayDecodeAllowed(deps.now())) {
+      logEmailStartRefusal(proof.type, 'decode_window');
+      return 'retryable';
+    }
+    if (!(await deps.store(store => store.countEmailStartPlayDecode()))) {
+      logEmailStartRefusal(proof.type, 'decode_budget');
+      return 'rate_limited';
+    }
+    const verdict = await verifyProof(proof, null, target, deps);
+    if (verdict.kind === 'released') return 'retryable';
+    if (verdict.kind !== 'play_integrity') {
+      logEmailStartRefusal(proof.type, verdict.kind === 'refused' ? verdict.reason : 'mismatch');
+      return 'refused';
+    }
+    return 'attested';
+  }
+  if (proof.type === 'app_attest_assertion') {
+    const storedKey = await deps.store(store => store.appAttestKey(proof.keyId));
+    if (storedKey === null) return 'attestation_required';
+    const verdict = await verifyProof(proof, storedKey, target, deps);
+    if (verdict.kind === 'released') return 'retryable';
+    if (verdict.kind !== 'app_attest_assertion') {
+      logEmailStartRefusal(proof.type, verdict.kind === 'refused' ? verdict.reason : 'mismatch');
+      return 'refused';
+    }
+    const advanced = await deps.store(store =>
+      store.advanceAppAttestKey({ keyId: proof.keyId, signCount: verdict.signCount })
+    );
+    if (!advanced) logEmailStartRefusal(proof.type, 'counter_not_increased');
+    return advanced ? 'attested' : 'refused';
+  }
+  const verdict = await verifyProof(proof, null, target, deps);
+  if (verdict.kind === 'released') return 'retryable';
+  if (verdict.kind !== 'app_attest_key') {
+    logEmailStartRefusal(proof.type, verdict.kind === 'refused' ? verdict.reason : 'mismatch');
+    return 'refused';
+  }
+  const registered = await deps.store(store =>
+    store.registerAppAttestKey({ keyId: proof.keyId, publicKey: verdict.publicKey })
+  );
+  return registered === 'registered' ? 'attested' : 'attestation_required';
 }

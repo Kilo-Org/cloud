@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const UtsEnvironmentSchema = z.enum(['production', 'staging', 'development']);
+export const UtsEnvironmentSchema = z.enum(['production', 'development']);
 export type UtsEnvironment = z.infer<typeof UtsEnvironmentSchema>;
 
 /**
@@ -10,7 +10,6 @@ export type UtsEnvironment = z.infer<typeof UtsEnvironmentSchema>;
  */
 export const UTS_MINT_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
   production: 'uts',
-  staging: 'uts-staging',
   development: 'uts-local',
 };
 
@@ -37,6 +36,22 @@ export const UTS_JWKS_STALE_IF_ERROR_SECONDS = 24 * 60 * 60;
  */
 export const UTS_JWKS_OLDEST_AGE_HEADER = 'Kilo-Key-Set-Oldest-Age';
 
+/**
+ * Response header with the absolute time (integer epoch seconds) the oldest keys in the key set
+ * were read from their signer object. Unlike the relative oldest age, it does not grow younger
+ * while an HTTP cache holds the response, so a verifier can bound a removed key's last-good
+ * hold to its true read time plus 24 hours even through a caching proxy.
+ */
+export const UTS_JWKS_OLDEST_READ_AT_HEADER = 'Kilo-Key-Set-Oldest-Read-At';
+
+/**
+ * Response header naming the signer objects whose keys in this key set are not this read's answer:
+ * comma-separated signer indices, omitted when every signer answered. A verifier treats a `kid` of
+ * one as unavailable (503) rather than unknown (401), so a transient signer failure never retires a
+ * grant whose token key simply could not be read (design 5.7).
+ */
+export const UTS_JWKS_INCOMPLETE_SIGNERS_HEADER = 'Kilo-Key-Set-Incomplete-Signers';
+
 export type UtsEndpoints = {
   /** The exact `iss` of every token this environment's UTS signs (design 7). */
   issuer: string;
@@ -56,6 +71,5 @@ function endpoints(issuer: string, feedOrigin: string): UtsEndpoints {
  */
 export const UTS_ENDPOINTS: Readonly<Record<UtsEnvironment, UtsEndpoints>> = {
   production: endpoints('https://uts.kiloapps.io', 'https://uts-feed.kiloapps.io'),
-  staging: endpoints('https://uts-staging.kiloapps.io', 'https://uts-feed-staging.kiloapps.io'),
   development: endpoints('http://localhost:8800', 'http://localhost:8801'),
 };

@@ -1,17 +1,18 @@
 import {
   AuthorityHoldStateSchema,
   type AuthorityHoldAnswer,
+  type AuthorityHoldCancelAnswer,
+  type AuthorityHoldCancelRequest,
   type AuthorityHoldPrepare,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { writeAuditEvent } from '../audit/write';
 import { IdentityStoreError, type IdentityStore, type UtsDb } from '../db/client';
 import {
   accounts,
   authorityHoldEffects,
   authorityHolds,
-  orgMemberships,
   passkeyCredentials,
   signInMethods,
   subjectOperations,
@@ -76,7 +77,7 @@ async function prepare(
     prior?.subject !== subject &&
     (await freshReadiness(tx, environment)).length === 0
   ) {
-    return { ...refuse('heartbeat_stale'), intent_id: intentId };
+    return refuse('heartbeat_stale');
   }
   if (prior) {
     return prior.subject === subject && prior.matches
@@ -131,26 +132,7 @@ async function prepare(
   ) {
     return refuse('version_conflict');
   }
-  const orgIds = effects.flatMap(effect =>
-    effect.kind === 'membership' ? [effect.body.app_organization_id] : []
-  );
-  if (orgIds.length !== 0) {
-    const m = orgMemberships;
-    const [changed] = await tx
-      .select({ id: m.accountId })
-      .from(m)
-      .where(
-        and(
-          eq(m.accountId, subject),
-          inArray(m.orgId, orgIds),
-          gt(m.eventVersion, String(predecessor))
-        )
-      )
-      .limit(1);
-    if (changed) return refuse('version_conflict');
-  }
   const accountExists = (await lockAccount(tx, subject, 'update')).length !== 0;
-  if (!accountExists && orgIds.length !== 0) return refuse('membership_not_ready');
   const {
     rows: [prepared],
   } = await tx.execute<{ digest: Buffer }>(sql`
@@ -215,10 +197,7 @@ export async function authorityHold(
         })
         .from(h)
         .where(target);
-      if (!held)
-        return action === 'status'
-          ? { ...refuse('intent_unknown'), intent_id: intentId }
-          : refuse('intent_unknown');
+      if (!held) return refuse('intent_unknown');
       let outcome = held.state;
       if (action !== 'status') {
         if (held.state !== 'prepared') {
@@ -267,7 +246,67 @@ export async function authorityHold(
     });
   } catch (error) {
     if (error !== readinessExpired) throw error;
-    const refusal = { ...refuse('heartbeat_stale'), intent_id: intentId };
-    return refusal;
+    return refuse('heartbeat_stale');
   }
+}
+
+/**
+ * Web's cancel of an intent it reserved, for an intent whose prepare never answered a digest. No
+ * hold for the intent: nothing was prepared, so Web may drop it. A prepared hold no effect has
+ * touched: aborted, as an abort would. Any other state is a refusal Web keeps the intent for.
+ */
+export async function cancelHold(
+  store: IdentityStore,
+  input: { environment: UtsEnvironment; workload: string; request: AuthorityHoldCancelRequest }
+): Promise<AuthorityHoldCancelAnswer> {
+  const { environment, workload, request } = input;
+  if (workload !== 'web')
+    throw new IdentityStoreError('permanent', {
+      sqlState: '22004',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+  const intentId = request.intent_id.toLowerCase();
+  const { subject } = request;
+  return await store.transaction(async (tx): Promise<AuthorityHoldCancelAnswer> => {
+    await lockSubject(tx, subject);
+    const [held] = await tx
+      .select({
+        subject: h.subject,
+        state: h.state,
+        count: h.appliedCount,
+        digest: h.batchDigest,
+        lastVersion: h.lastVersion,
+      })
+      .from(h)
+      .where(eq(h.intentId, intentId));
+    if (!held) return { outcome: 'canceled', intent_id: intentId, subject };
+    if (held.subject !== subject) return refuse('intent_conflict');
+    if (held.state === 'aborted' && held.count === 0) {
+      return {
+        outcome: 'aborted',
+        intent_id: intentId,
+        batch_digest: held.digest.toString('hex'),
+        applied_count: 0,
+        subject,
+      };
+    }
+    if (held.state !== 'prepared') return refuse('already_resolved');
+    if (held.count !== 0) return refuse('effects_started');
+    const target = and(eq(h.intentId, intentId), eq(h.subject, subject));
+    await restoreHeldAccount(tx, subject, intentId);
+    await tx
+      .update(h)
+      .set({ state: 'aborted', resolvedAt: sql`now()`, savedStatus: null, savedBlockedAt: null })
+      .where(target);
+    await holdAudit(tx, environment, 'aborted', subject, intentId, held.lastVersion);
+    return {
+      outcome: 'aborted',
+      intent_id: intentId,
+      batch_digest: held.digest.toString('hex'),
+      applied_count: 0,
+      subject,
+    };
+  });
 }

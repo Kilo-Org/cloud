@@ -9,10 +9,7 @@ import {
 } from '@kilocode/db/schema';
 import {
   AUTHORITY_HOLD_CHUNK_SIZE,
-  AUTHORITY_HOLD_MAX_EFFECTS,
-  authorityHoldPlanDigest,
   AuthorityHoldCancelAnswerSchema,
-  AuthorityHoldChunkAnswerSchema,
   AuthorityHoldAnswerSchema,
   AuthorityHoldPrepareSchema,
   UTS_AUTHORITY_HOLD_PATH_PREFIX,
@@ -21,8 +18,6 @@ import {
   type AuthorityHoldAnswer,
   type AuthorityHoldCancelAnswer,
   type AuthorityHoldCancelRequest,
-  type AuthorityHoldChunkAnswer,
-  type AuthorityHoldChunkRequest,
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
 } from '@kilocode/uts-contracts';
@@ -30,41 +25,24 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { webAuthorityTransportConfig } from './web-authority-transport';
 import { webAccountCopyEnabled } from './account-import-config';
 import { markUtsAccountCopy } from './account-import-marker';
-import { invalidatesWebAccountCopy } from './web-authority-events';
+import { invalidatesWebAccountCopy, webAuthorityHoldEnabled } from './web-authority-events';
 import { createUtsImportReadiness } from './account-import-readiness';
 import { createWebAuthoritySender, type WebAuthorityScope } from './web-authority-drain';
 import {
+  revokeInternalReadProxyOnAuthorityEvents,
   webAuthorityEnabled,
   withWebAuthorityWriter,
   type UserAuthorityEvent,
 } from './web-authority-outbox';
-import {
-  runHeldWebOrganizationAuthorityMutation,
-  type OrganizationAuthorityMutation,
-} from './web-organization-authority-hold';
 import { withWebAuthorityReadiness } from './web-authority-readiness';
 
 type Effect = AuthorityHoldPrepare['effects'][number];
-const HoldPlanSchema = AuthorityHoldPrepareSchema.safeExtend({
-  effects: z
-    .array(AuthorityHoldPrepareSchema.shape.effects.element)
-    .min(1)
-    .max(AUTHORITY_HOLD_MAX_EFFECTS),
-}).refine(
-  plan =>
-    plan.effects.length <= AUTHORITY_HOLD_CHUNK_SIZE ||
-    plan.effects.every(effect => effect.kind === 'membership' && effect.body.role === null)
-);
-const MultipartSchema = z.strictObject({
-  parts: z.array(z.string()).min(2),
-  nextOffset: z.number().int().nonnegative(),
-});
-type Multipart = z.infer<typeof MultipartSchema>;
+const HoldPlanSchema = AuthorityHoldPrepareSchema;
+/** The durable effect cursor the drain keeps beside the plan it publishes. */
 const HoldProgressSchema = z
   .strictObject({
     prepare: HoldPlanSchema,
     acknowledged: z.number().int().nonnegative(),
-    multipart: MultipartSchema.optional(),
   })
   .refine(progress => progress.acknowledged <= progress.prepare.effects.length);
 export type WebAuthorityHoldTransport = {
@@ -75,10 +53,6 @@ export type WebAuthorityHoldTransport = {
     deadline?: AbortSignal
   ) => Promise<AuthorityHoldAnswer | null>;
   cancel: (request: AuthorityHoldCancelRequest) => Promise<AuthorityHoldCancelAnswer | null>;
-  prepareChunk: (
-    request: AuthorityHoldChunkRequest,
-    deadline?: AbortSignal
-  ) => Promise<AuthorityHoldChunkAnswer | null>;
   effect: (effect: Effect) => Promise<boolean>;
 };
 type SourcePlan = {
@@ -96,10 +70,11 @@ type SourceMutation<Result> = {
 const foregroundLease = sql<string>`clock_timestamp() + interval '75 seconds'`;
 const nextAttempt = sql<string>`clock_timestamp() + interval '30 seconds'`;
 const leaseIsCurrent = gt(uts_web_authority_intents.due_at, sql<string>`clock_timestamp()`);
-
-export function webAuthorityHoldEnabled() {
-  return webAuthorityEnabled() && process.env.UTS_WEB_AUTHORITY_HOLD === 'on';
-}
+/**
+ * A row the previous release wrote for a retired stream or kind is never a predecessor. The cron
+ * drain discards such stragglers, so one must not hold the foreground writer back either.
+ */
+const activeOutboxRow = sql`(${uts_web_authority_outbox.stream} <> 'organization' AND ${uts_web_authority_outbox.kind} NOT IN ('membership', 'sso-organization'))`;
 
 function subjectVersion(subject: string) {
   return and(
@@ -133,7 +108,7 @@ export function createWebAuthorityHoldTransport({
   const send = createWebAuthoritySender({ issuer, mint });
   const check = createUtsImportReadiness(issuer, ({ scope }) => mint(scope));
   async function post<Answer extends { outcome: string }>(
-    action: AuthorityHoldAction | 'cancel' | 'prepare-chunk',
+    action: AuthorityHoldAction | 'cancel',
     request: object,
     answerSchema: z.ZodType<Answer>,
     deadline?: AbortSignal
@@ -166,8 +141,6 @@ export function createWebAuthorityHoldTransport({
     command: (action, request, deadline) =>
       post(action, request, AuthorityHoldAnswerSchema, deadline),
     cancel: request => post('cancel', request, AuthorityHoldCancelAnswerSchema),
-    prepareChunk: (request, deadline) =>
-      post('prepare-chunk', request, AuthorityHoldChunkAnswerSchema, deadline),
     async effect({ kind, body }) {
       const { operation_id, subject, source_version, ...payload } = body;
       const result = await send({
@@ -178,59 +151,36 @@ export function createWebAuthorityHoldTransport({
         body: payload,
         attempts: 1,
       });
-      return result.state === 'done';
+      // UTS applied a removal that left the account in credential recovery: the effect landed,
+      // and resending it can only repeat that answer.
+      return (
+        result.state === 'done' ||
+        (result.state === 'dead' && result.reason === 'credential_recovery_required')
+      );
     },
   };
 }
 
+/**
+ * Sends the prepare. `not_sent` means it never left Web: readiness refused or could not be
+ * evaluated, so UTS holds nothing for this intent and the reservation may be released.
+ */
 async function prepareHold(
   transport: WebAuthorityHoldTransport,
   requireReadiness: boolean,
-  request: AuthorityHoldPrepare,
-  multipart: Multipart | undefined,
-  stage: (nextOffset: number) => Promise<boolean>
-): Promise<AuthorityHoldAnswer | null> {
-  const { effects, ...reference } = request;
+  request: AuthorityHoldPrepare
+): Promise<AuthorityHoldAnswer | null | 'not_sent'> {
   const signal = AbortSignal.timeout(45_000);
-  const send = async <T>(call: (deadline: AbortSignal) => Promise<T>) =>
-    requireReadiness
-      ? ((await withWebAuthorityReadiness(signal, call, {
-          stream: 'user',
-          intentId: request.intent_id,
-        })) ?? null)
-      : call(signal);
-  if (!multipart) return send(deadline => transport.command('prepare', request, deadline));
-  const plan_digest = await authorityHoldPlanDigest(multipart.parts);
-  let offset = multipart.nextOffset;
-  while (offset < effects.length && !signal.aborted) {
-    const effects_json = multipart.parts[offset / AUTHORITY_HOLD_CHUNK_SIZE];
-    if (effects_json === undefined) return null;
-    const answer = await send(deadline =>
-      transport.prepareChunk(
-        {
-          ...reference,
-          offset,
-          total_effects: effects.length,
-          plan_digest,
-          effects_json,
-        },
-        deadline
-      )
-    );
-    if (answer?.outcome !== 'staged') return answer;
-    if (
-      answer.intent_id !== request.intent_id ||
-      answer.subject !== request.subject ||
-      answer.plan_digest !== plan_digest ||
-      answer.next_offset < offset + AUTHORITY_HOLD_CHUNK_SIZE ||
-      answer.next_offset % AUTHORITY_HOLD_CHUNK_SIZE !== 0 ||
-      answer.next_offset >= effects.length
-    )
-      return null;
-    offset = answer.next_offset;
-    if (!(await stage(offset))) return null;
+  const call = (deadline: AbortSignal) => transport.command('prepare', request, deadline);
+  if (!requireReadiness) return call(signal);
+  try {
+    // `guarded` never answers undefined, so undefined means the prepare was never sent.
+    const answer = await withWebAuthorityReadiness(signal, call, { intentId: request.intent_id });
+    return answer === undefined ? 'not_sent' : answer;
+  } catch {
+    // The configured transport answers every failure as null, so a throw precedes the send.
+    return 'not_sent';
   }
-  return null;
 }
 
 function configuredTransport() {
@@ -271,20 +221,22 @@ function matchesReceipt(
 }
 
 export async function runHeldWebAuthorityMutation<Result>(
-  mutation: SourceMutation<Result> | OrganizationAuthorityMutation<Result>,
+  mutation: SourceMutation<Result>,
   suppliedTransport?: WebAuthorityHoldTransport
 ): Promise<Result | null> {
-  if ('organizationId' in mutation) return runHeldWebOrganizationAuthorityMutation(mutation);
-  if (!webAuthorityHoldEnabled()) throw new WebAuthorityHoldUnavailable();
-  const transport = suppliedTransport ?? configuredTransport();
-  if (!transport) throw new WebAuthorityHoldUnavailable();
-  if (suppliedTransport && !(await transport.ready())) throw new WebAuthorityHoldUnavailable();
   const lease = randomUUID();
   const reservation = await withWebAuthorityWriter(async tx => {
     const plan = await mutation.plan(tx);
     if (!plan) return null;
+    if (!webAuthorityHoldEnabled()) throw new WebAuthorityHoldUnavailable();
+    const transport = suppliedTransport ?? configuredTransport();
+    if (!transport) throw new WebAuthorityHoldUnavailable();
     const [version] = await tx
-      .select()
+      .select({
+        hold_required: uts_web_authority_versions.hold_required,
+        deleted: uts_web_authority_versions.deleted,
+        source_version: uts_web_authority_versions.source_version,
+      })
       .from(uts_web_authority_versions)
       .where(subjectVersion(mutation.subject))
       .for('update');
@@ -296,7 +248,8 @@ export async function runHeldWebAuthorityMutation<Result>(
       .where(
         and(
           eq(uts_web_authority_outbox.stream, 'user'),
-          eq(uts_web_authority_outbox.subject, mutation.subject)
+          eq(uts_web_authority_outbox.subject, mutation.subject),
+          activeOutboxRow
         )
       )
       .limit(1);
@@ -312,15 +265,14 @@ export async function runHeldWebAuthorityMutation<Result>(
       const previous = progress?.prepare ?? HoldPlanSchema.safeParse(existing.request).data;
       const custody =
         existing.phase === 'prepared' && existing.recovery_required && mutation.beforeApply;
-      const staged = existing.phase === 'reserved' && progress?.multipart;
       if (
-        (!custody && !staged) ||
+        !custody ||
         !previous ||
         previous.subject !== mutation.subject ||
         previous.intent_id !== existing.intent_id ||
         previous.mutation_digest !== digest ||
         previous.predecessor_version !== version.source_version ||
-        (custody && !existing.batch_digest)
+        !existing.batch_digest
       ) {
         throw new WebAuthorityHoldUnavailable();
       }
@@ -334,11 +286,7 @@ export async function runHeldWebAuthorityMutation<Result>(
           )
         );
       if (reclaimed.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
-      return {
-        request: previous,
-        multipart: progress?.multipart,
-        batchDigest: existing.batch_digest,
-      };
+      return { request: previous, batchDigest: existing.batch_digest, transport };
     }
     const planned = HoldPlanSchema.safeParse({
       intent_id: randomUUID(),
@@ -356,65 +304,52 @@ export async function runHeldWebAuthorityMutation<Result>(
       })),
     }).data;
     if (!planned) throw new WebAuthorityHoldUnavailable();
-    const parts: string[] = [];
-    if (planned.effects.length > AUTHORITY_HOLD_CHUNK_SIZE) {
-      for (let offset = 0; offset < planned.effects.length; offset += AUTHORITY_HOLD_CHUNK_SIZE) {
-        parts.push(
-          JSON.stringify(planned.effects.slice(offset, offset + AUTHORITY_HOLD_CHUNK_SIZE))
-        );
-      }
-    }
-    const multipart = parts.length ? { parts, nextOffset: 0 } : undefined;
     const reserved = await tx
       .insert(uts_web_authority_intents)
       .values({
         subject: mutation.subject,
         intent_id: planned.intent_id,
         phase: 'reserved',
-        request: multipart ? { prepare: planned, acknowledged: 0, multipart } : planned,
+        request: planned,
         lease_id: lease,
         due_at: foregroundLease,
       })
       .onConflictDoNothing();
     if (reserved.rowCount !== 1) throw new WebAuthorityHoldUnavailable();
-    return { request: planned, multipart, batchDigest: null };
+    return { request: planned, batchDigest: null, transport };
   });
   if (!reservation) return null;
-  const { request, multipart, batchDigest } = reservation;
+  const { request, batchDigest, transport } = reservation;
   const owns = intentOwner(request.intent_id, lease);
+  if (suppliedTransport && !(await transport.ready())) {
+    if (!batchDigest) {
+      await db
+        .delete(uts_web_authority_intents)
+        .where(and(owns, leaseIsCurrent, eq(uts_web_authority_intents.phase, 'reserved')));
+    }
+    throw new WebAuthorityHoldUnavailable();
+  }
   const prepared = batchDigest
     ? await transport.command('status', {
         intent_id: request.intent_id,
         subject: request.subject,
         batch_digest: batchDigest,
       })
-    : await prepareHold(transport, !suppliedTransport, request, multipart, async nextOffset => {
-        if (!multipart) return false;
-        const saved = await db
-          .update(uts_web_authority_intents)
-          .set({
-            request: {
-              prepare: request,
-              acknowledged: 0,
-              multipart: { parts: multipart.parts, nextOffset },
-            },
-          })
-          .where(and(owns, leaseIsCurrent));
-        return saved.rowCount === 1;
-      });
+    : await prepareHold(transport, !suppliedTransport, request);
   if (
-    !multipart &&
-    !batchDigest &&
-    prepared?.outcome === 'refused' &&
-    (prepared.error === 'heartbeat_stale' ||
-      prepared.error === 'membership_not_ready' ||
-      prepared.error === 'version_conflict')
+    prepared === 'not_sent' ||
+    (!batchDigest &&
+      prepared?.outcome === 'refused' &&
+      (prepared.error === 'heartbeat_stale' ||
+        prepared.error === 'version_conflict' ||
+        prepared.error === 'intent_conflict'))
   ) {
     await db
       .delete(uts_web_authority_intents)
       .where(and(owns, leaseIsCurrent, eq(uts_web_authority_intents.phase, 'reserved')));
   }
   if (
+    prepared === 'not_sent' ||
     prepared?.outcome !== 'prepared' ||
     prepared.intent_id !== request.intent_id ||
     prepared.applied_count !== 0 ||
@@ -453,7 +388,11 @@ export async function runHeldWebAuthorityMutation<Result>(
     if (!actual || mutationDigest(actual) !== request.mutation_digest)
       throw new WebAuthorityHoldUnavailable();
     const [version] = await tx
-      .select()
+      .select({
+        hold_required: uts_web_authority_versions.hold_required,
+        deleted: uts_web_authority_versions.deleted,
+        source_version: uts_web_authority_versions.source_version,
+      })
       .from(uts_web_authority_versions)
       .where(subjectVersion(mutation.subject))
       .for('update');
@@ -512,6 +451,10 @@ export async function runHeldWebAuthorityMutation<Result>(
         },
       ]);
     }
+    await revokeInternalReadProxyOnAuthorityEvents(
+      tx,
+      actual.effects.map(effect => ({ subject: mutation.subject, ...effect }))
+    );
     await tx
       .update(uts_web_authority_intents)
       .set({ phase: 'committed', due_at: sql`clock_timestamp()`, recovery_required: false })
@@ -522,29 +465,44 @@ export async function runHeldWebAuthorityMutation<Result>(
 
 async function claimIntent() {
   return db.transaction(async tx => {
-    const [row] = await tx
-      .select()
-      .from(uts_web_authority_intents)
-      .where(
-        and(
-          lte(uts_web_authority_intents.due_at, sql<string>`clock_timestamp()`),
-          eq(uts_web_authority_intents.recovery_required, false),
-          sql`NOT (${uts_web_authority_intents.phase} = 'reserved' AND ${uts_web_authority_intents.request} ? 'multipart')`
+    // A multipart reservation the previous release staged for SCIM memberships is retired: nothing
+    // here publishes those effects any more, and `claimIntent` never takes a reserved multipart
+    // row, so it would pin readiness and the subject's holds forever. Its local mutation never
+    // applied, so discarding the row discards the reservation.
+    await tx.execute(sql`
+      DELETE FROM ${uts_web_authority_intents} i
+      WHERE i.phase = 'reserved' AND i.request ? 'multipart'
+        AND i.due_at <= clock_timestamp()
+        AND NOT EXISTS (
+          SELECT 1 FROM jsonb_array_elements(i.request->'prepare'->'effects') AS effect
+          WHERE effect->>'kind' <> 'membership'
         )
-      )
-      .orderBy(uts_web_authority_intents.due_at, uts_web_authority_intents.subject)
-      .limit(1)
-      .for('update', { skipLocked: true });
-    if (!row) return null;
+    `);
     // A foreground writer must prove this same lease and prepared phase in its transaction.
     // Acquiring the row after its lease expires gives a durable, mutually exclusive abort decision.
-    const phase = row.phase === 'committed' ? 'committed' : 'aborted';
     const lease = randomUUID();
-    await tx
+    // One ordered pick under `FOR UPDATE SKIP LOCKED` decides the row; the typed update below
+    // states its lease and terminal phase, so the claim needs no raw row cast.
+    const picked = sql`(
+      SELECT intent_id
+      FROM ${uts_web_authority_intents}
+      WHERE due_at <= clock_timestamp()
+        AND recovery_required = false
+        AND NOT (phase = 'reserved' AND request ? 'multipart')
+      ORDER BY due_at, subject
+      LIMIT 1
+      FOR UPDATE SKIP LOCKED
+    )`;
+    const [claimed] = await tx
       .update(uts_web_authority_intents)
-      .set({ phase, lease_id: lease, due_at: foregroundLease })
-      .where(eq(uts_web_authority_intents.intent_id, row.intent_id));
-    return { ...row, phase, lease_id: lease };
+      .set({
+        phase: sql`CASE WHEN ${uts_web_authority_intents.phase} = 'committed' THEN 'committed' ELSE 'aborted' END`,
+        lease_id: lease,
+        due_at: foregroundLease,
+      })
+      .where(eq(uts_web_authority_intents.intent_id, picked))
+      .returning();
+    return claimed ?? null;
   });
 }
 

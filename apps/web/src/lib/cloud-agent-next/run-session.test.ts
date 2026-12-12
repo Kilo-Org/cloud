@@ -76,7 +76,6 @@ describe('runSessionToCompletion', () => {
     const settings = jest.replaceProperty(process, 'env', {
       ...process.env,
       DISCORD_RUN_STREAM_TICKET_ISSUER: 'uts',
-      DISCORD_BOT_CLOUD_AGENT_TOKEN_ISSUER: 'uts',
     });
     const issue = jest.mocked(issueDiscordRunStreamTicket);
     const socket = jest.mocked(createWebSocketManager);
@@ -147,7 +146,6 @@ describe('runSessionToCompletion', () => {
     const settings = jest.replaceProperty(process, 'env', {
       ...process.env,
       DISCORD_RUN_STREAM_TICKET_ISSUER: 'uts',
-      DISCORD_BOT_CLOUD_AGENT_TOKEN_ISSUER: 'uts',
     });
     const issue = jest.mocked(issueDiscordRunStreamTicket);
     const socket = jest.mocked(createWebSocketManager);
@@ -197,7 +195,6 @@ describe('runSessionToCompletion', () => {
     const settings = jest.replaceProperty(process, 'env', {
       ...process.env,
       DISCORD_RUN_STREAM_TICKET_ISSUER: 'uts',
-      DISCORD_BOT_CLOUD_AGENT_TOKEN_ISSUER: 'uts',
     });
     const issue = jest.mocked(issueDiscordRunStreamTicket);
     const socket = jest.mocked(createWebSocketManager);

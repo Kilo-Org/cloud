@@ -8,7 +8,6 @@ import {
   GITHUB_USER_ACCESS_TOKEN_AUDIENCE,
   GITHUB_USER_AUTHORIZATION_DISCONNECT_AUDIENCE,
   GITLAB_CREDENTIAL_BROKER_AUDIENCE,
-  KILO_GATEWAY_AUDIENCE,
   SESSION_INGEST_AUDIENCE,
   SESSION_INGEST_USER_DELETION_AUDIENCE,
   USER_DATA_EXPORT_AUDIENCE,
@@ -112,7 +111,7 @@ export async function generateBoundedInternalServiceToken(
      * The verified UTS grant behind the caller, for Session Ingest's relay ticket mint only: it
      * records the grant on the ticket so redemption and the open socket recheck its revocation.
      */
-    relayGrant?: { sid: string; issuedAt: number; expiresAt: number };
+    relayGrant?: { sid: string; issuedAt: number; expiresAt: number; kid?: string };
     deviceSessionId?: string;
   }
 ): Promise<string> {
@@ -126,6 +125,12 @@ export async function generateBoundedInternalServiceToken(
   }
 
   const issuedAt = Math.floor(Date.now() / 1000);
+  const relay = options.relayGrant;
+  // Keep the nested claim unchanged so an older Session Ingest deployment still accepts it.
+  const relayClaims = relay && {
+    relayGrant: { sid: relay.sid, issuedAt: relay.issuedAt, expiresAt: relay.expiresAt },
+    ...(relay.kid !== undefined && { relayGrantKid: relay.kid }),
+  };
   const payload = buildModernKiloTokenPayload({
     userId,
     audience: options.audience,
@@ -135,7 +140,7 @@ export async function generateBoundedInternalServiceToken(
     credentialExchange: false,
     extra: {
       ...(options.organizationId ? { organizationId: options.organizationId } : {}),
-      ...(options.relayGrant ? { relayGrant: options.relayGrant } : {}),
+      ...relayClaims,
       ...(options.deviceSessionId ? { deviceSessionId: options.deviceSessionId } : {}),
     },
   });
@@ -330,49 +335,6 @@ export async function generateCloudAgentWorkflowToken(
         authorizationUserId: authorizationUser.id,
         authorizationPepper: authorizationUser.api_token_pepper,
       },
-    },
-  });
-}
-
-/**
- * Generates a gateway credential for a server-side workflow. Unlike resource
- * delegation from an HTTP request, queued workflows have no browser bearer
- * token to delegate from. The workflow owner is therefore the authority and
- * the token is deliberately limited to the gateway and one hour.
- */
-export async function generateWorkflowGatewayToken(
-  user: User,
-  options: {
-    organizationId?: string;
-    tokenSource: string;
-    expiresIn?: number;
-  }
-): Promise<string> {
-  const expiresIn = Math.min(options.expiresIn ?? ONE_HOUR_IN_SECONDS, ONE_HOUR_IN_SECONDS);
-  if (expiresIn <= 0) {
-    throw new Error('Workflow gateway token expiry must be positive');
-  }
-  if (!isResourceTokenIssuanceEnabled('workflow-gateway')) {
-    // The audience-less payload keeps its compatibility shape. The one-hour
-    // bound and the organization claim apply to both payloads.
-    return await generateApiToken(
-      user,
-      { organizationId: options.organizationId, tokenSource: options.tokenSource },
-      { expiresIn }
-    );
-  }
-  return signWorkflowKiloToken({
-    user,
-    pepper: {
-      value: user.api_token_pepper,
-      message: 'Workflow gateway tokens require a current user pepper',
-    },
-    audience: KILO_GATEWAY_AUDIENCE,
-    expiresIn,
-    tokenPurpose: 'delegated-workload',
-    extra: {
-      organizationId: options.organizationId,
-      tokenSource: options.tokenSource,
     },
   });
 }

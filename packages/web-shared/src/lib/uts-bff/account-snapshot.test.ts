@@ -338,7 +338,7 @@ it('composes live OpenAI registration and production origin with the durable mai
       .where(eq(user_auth_provider.kilo_user_id, user.id));
     expect(await loadUtsAccountSnapshot(user.id)).toEqual({
       outcome: 'unsupported_snapshot',
-      reason: 'proof_environment_mismatch',
+      reason: 'mailbox_proof_refresh_required',
     });
 
     await db
@@ -940,6 +940,16 @@ it.each([
   ],
   ['Google legacy Gmail', 'google', 'exact+login@gmail.com', null, undefined, undefined, true],
   ['Google fresh negative', 'google', 'exact+login@gmail.com', null, null, null, false],
+  [
+    'Google legacy Googlemail',
+    'google',
+    'exact+login@googlemail.com',
+    null,
+    undefined,
+    undefined,
+    true,
+  ],
+  ['Google Googlemail negative', 'google', 'exact+login@googlemail.com', null, null, null, false],
   [
     'Google fresh Workspace',
     'google',

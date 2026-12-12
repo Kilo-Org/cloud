@@ -1,6 +1,8 @@
 import type { UtsEnvironment } from './environment';
 import { UTS_ACCESS_TOKEN_LIFETIME_SECONDS, audienceOfScope } from './token';
 import { UTS_RUNTIME_DELEGATION_ACTOR, UTS_TOKEN_EXCHANGE_ACTOR } from './exchange';
+import { UTS_KEYS_REVOKE_KID_SCOPE, UTS_KEYS_STAFF_LIST } from './key-revocation';
+import { UTS_RECOVERY_CLEAR_SCOPE } from './credential-recovery';
 import {
   SESSION_INGEST_RUNTIME_TOKEN_MAX_LIFETIME_SECONDS,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
@@ -57,6 +59,12 @@ export type UtsScopeEntry = {
   stepUp: boolean;
   /** Whether a PAT or an org bot key can carry it. */
   patEligible: boolean;
+  /**
+   * Whether an org bot key cannot carry it even though a PAT can. Absent means it can. The
+   * `/v1` sandbox scopes are minted only for a person (`kilo-user.sandbox`): a bot key names an
+   * organization and no user, so it can never satisfy the sandbox ownership contract.
+   */
+  botKeyEligible?: false;
   /** Whether the mint raises a high-severity audit event. */
   privileged: boolean;
   /**
@@ -172,12 +180,12 @@ export const KILO_MCP_CATALOG_READ_SCOPE = 'kilo-mcp:catalog.read';
  * or billing data. Minted only by the broker exchange, with `act` naming Kilo MCP.
  */
 export const KILO_API_MCP_READ_SCOPE = 'kilo-api:mcp.read';
-/** The fixed v1 catalog permissions that can be delegated after third-party consent. */
+/** Third-party consent to invoke the non-guarded Kilo MCP catalog. */
 export const KILO_MCP_CATALOG_INVOKE_SCOPE = 'kilo-mcp:catalog.invoke';
 /**
  * The Kilo API call a `kilo-mcp:catalog.invoke` consent delegates to. One token names one exact
- * procedure path in its signed `target`, with no user, organization, usage or billing data beyond
- * what that procedure itself reads.
+ * non-guarded procedure path in its signed `target`; admin and debug actions stay excluded at
+ * every layer, and an input organization must match the grant's signed tenant.
  */
 export const KILO_API_MCP_CALL_SCOPE = 'kilo-api:mcp.call';
 export const KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE =
@@ -247,6 +255,8 @@ export const KILO_API_UTS_SCOPES = {
   byokWrite: `${KILO_API_AUDIENCE}:byok.write`,
   codeReviewsRead: `${KILO_API_AUDIENCE}:code-reviews.read`,
   codeReviewsWrite: `${KILO_API_AUDIENCE}:code-reviews.write`,
+  codeReviewsDispatch: `${KILO_API_AUDIENCE}:code-reviews.dispatch`,
+  usageAnalyticsSelfRead: `${KILO_API_AUDIENCE}:usage-analytics.self.read`,
   kiloChatUse: `${KILO_API_AUDIENCE}:kilo-chat.use`,
   /** The model catalog and the caller's preferences: `modelPreferences.get`, `models.*`. */
   modelsRead: `${KILO_API_AUDIENCE}:models.read`,
@@ -296,9 +306,10 @@ export const PAGES_DEV_TOOLS_USE_SCOPE = 'pages-dev:tools.use';
  */
 export const KILO_MCP_CATALOG_CONSENT_TEXT =
   "Read your Kilo tool catalog and Kilo's global preferred models and model provider names through Kilo MCP";
-/** Consent for the fixed v1 invoke list, distinct from the read-only grant. */
+/** Consent for the full non-guarded invoke surface, distinct from the read-only grant. */
 export const KILO_MCP_CATALOG_INVOKE_CONSENT_TEXT =
-  'Let this app read Kilo account, usage, model, and agent profile data and change your profile, agent profiles, and model preferences through Kilo MCP. Admin and debug actions are excluded.';
+  'Let this app use the full Kilo API through Kilo MCP to read data and take actions. ' +
+  'Admin and debug actions are excluded.';
 
 /** The audience of the AI gateway (`apps/ai-gateway`), the one gateway user resource. */
 export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
@@ -310,6 +321,12 @@ export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
  * legacy org-model expansion is carried.
  */
 export const KILO_GATEWAY_INFERENCE_SCOPE = 'kilo-gateway:inference';
+export const KILO_GATEWAY_PROFILE_READ_SCOPE = 'kilo-gateway:profile.read';
+
+export const UTS_PREREGISTERED_THIRD_PARTY_SCOPES = [
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
+] as const;
 
 /** User operations on the auto-routing Worker, separate from its STS and Web API scopes. */
 export const AUTO_ROUTING_UTS_AUDIENCE = 'auto-routing';
@@ -397,7 +414,10 @@ const ACCOUNT_API = {
 /**
  * A first-party scope of a Kilo service that no PAT carries and no delegated token carries: any
  * user unless `orgRoles` limits it to the members of the bound organization, no step-up, not
- * privileged, 10 minutes unless `lifetimeSeconds` says less.
+ * privileged, 10 minutes unless `lifetimeSeconds` says less. A `staffList` names the people who
+ * may hold it instead of a user class. A privileged scope needs a passkey step-up at this mint,
+ * unless the Web action that alone mints it binds a target-bound step-up itself
+ * (`UTS_RECOVERY_CLEAR_SCOPE`).
  */
 function firstPartyScope(
   audience: string,
@@ -408,6 +428,9 @@ function firstPartyScope(
     orgRoles?: 'any' | readonly UtsOrgRole[];
     delegatesTo?: readonly string[];
     accountOnly?: boolean;
+    staffList?: string;
+    stepUp?: boolean;
+    privileged?: boolean;
   }
 ): UtsScopeEntry {
   return {
@@ -415,13 +438,15 @@ function firstPartyScope(
     maxLifetimeSeconds: options.lifetimeSeconds ?? UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
     allowedClients,
     subjects:
-      options.orgRoles === undefined
-        ? { kind: 'any_user' }
-        : { kind: 'org_member', roles: options.orgRoles },
+      options.staffList !== undefined
+        ? { kind: 'staff', list: options.staffList }
+        : options.orgRoles === undefined
+          ? { kind: 'any_user' }
+          : { kind: 'org_member', roles: options.orgRoles },
     thirdPartySafe: false,
-    stepUp: false,
+    stepUp: options.stepUp ?? false,
     patEligible: false,
-    privileged: false,
+    privileged: options.privileged ?? false,
     requiresSession: options.requiresSession,
     requiresOrgClaim: options.orgRoles !== undefined,
     ...(options.accountOnly === true ? { accountOnly: true } : {}),
@@ -432,7 +457,7 @@ function firstPartyScope(
   };
 }
 
-function botCatalogScope(audience: string): UtsScopeEntry {
+function orgBotMintScope(audience: string): UtsScopeEntry {
   return {
     ...firstPartyScope(audience, [], { requiresSession: false, orgRoles: ['owner', 'member'] }),
     issuance: 'bot_mint',
@@ -486,22 +511,147 @@ const personalRuntimeControlScope = firstPartyScope('cloud-agent-next', [BFF], {
   lifetimeSeconds: PERSONAL_RUNTIME_CONTROL_LIFETIME_SECONDS,
 });
 
+/**
+ * The three `/v1` Sandbox API capabilities. Each is a single scope a personal access token or an
+ * interactive access token can hold, so one credential covers a whole headless workflow without a
+ * multi-scope bundle. `read` observes metadata, `use` runs a sandbox end to end, and `config`
+ * manages environments and profiles; their exact routes live in the Worker's auditable map.
+ */
+export const SANDBOX_V1_SCOPES = {
+  /** Passive observer: metadata, status, changes, audit, chats, events, turns, interactions. */
+  read: 'cloud-agent-next:sandboxes.v1.read',
+  /** The headless workflow: create, files, exec, processes, previews, chats, lifecycle. */
+  use: 'cloud-agent-next:sandboxes.v1.use',
+  /** Environment and profile management, plus the caller's own `/v1/me`. */
+  config: 'cloud-agent-next:sandboxes.v1.config',
+} as const;
+export type SandboxV1Scope = (typeof SANDBOX_V1_SCOPES)[keyof typeof SANDBOX_V1_SCOPES];
+
+export function isSandboxV1Scope(scope: string): scope is SandboxV1Scope {
+  return Object.values<string>(SANDBOX_V1_SCOPES).includes(scope);
+}
+
+/** Audience and staff scope for `services/internal-read-proxy` token management. */
+export const INTERNAL_READ_PROXY_AUDIENCE = 'internal-read-proxy';
+export const INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE = 'internal-read-proxy:staff.manage';
+
+/** The parsed `SANDBOX_V1_ENABLED_IDS` list: every principal, or exact user and organization ids. */
+export type SandboxV1Allowlist = {
+  /** `*` admits every caller. */
+  any: boolean;
+  /** Kilo user ids and organization ids. */
+  ids: ReadonlySet<string>;
+};
+
+/** Splits `SANDBOX_V1_ENABLED_IDS`; an absent or empty value admits nobody. */
+export function readSandboxV1Allowlist(value: string | undefined): SandboxV1Allowlist {
+  const ids = (value ?? '')
+    .split(',')
+    .map(id => id.trim())
+    .filter(id => id.length > 0);
+  return { any: ids.includes('*'), ids: new Set(ids.filter(id => id !== '*')) };
+}
+
+/** Whether `userId`, acting personally or for `orgId`, is a named caller. */
+export function sandboxV1AllowlistAdmits(
+  allowlist: SandboxV1Allowlist,
+  userId: string,
+  orgId: string | null
+): boolean {
+  if (allowlist.any) return true;
+  if (allowlist.ids.has(userId)) return true;
+  return orgId !== null && allowlist.ids.has(orgId);
+}
+
+/**
+ * A `/v1` capability: a PAT carries it (so no session and no delegation), any user may hold it,
+ * and an org bot key never does. The two clients that mint a PAT are the CLI and the web BFF.
+ */
+function sandboxV1Scope(_scope: string): UtsScopeEntry {
+  return {
+    ...firstPartyScope('cloud-agent-next', [BFF, CLI], { requiresSession: false }),
+    patEligible: true,
+    botKeyEligible: false,
+  };
+}
+
 function kiloApiSessionScope(...clients: string[]): UtsScopeEntry {
   return firstPartyScope(KILO_API_AUDIENCE, clients, { requiresSession: true });
 }
 
 export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
-  [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: botCatalogScope(KILO_GATEWAY_AUDIENCE),
-  [KILO_API_BENCHMARK_CATALOG_SCOPE]: botCatalogScope(KILO_API_AUDIENCE),
-  [KILO_API_WATCH_CATALOG_SCOPE]: botCatalogScope(KILO_API_AUDIENCE),
+  [KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE]: orgBotMintScope(KILO_GATEWAY_AUDIENCE),
+  [KILO_API_BENCHMARK_CATALOG_SCOPE]: orgBotMintScope(KILO_API_AUDIENCE),
+  [KILO_API_WATCH_CATALOG_SCOPE]: orgBotMintScope(KILO_API_AUDIENCE),
   [UTS_PATS_MANAGE_SCOPE]: ACCOUNT_API,
-  // The routes check that the caller is an owner or admin of the organization in the path.
-  [UTS_BOT_KEYS_MANAGE_SCOPE]: ACCOUNT_API,
+  // Only the web BFF mints an organization bot key, and only for the organization its session
+  // acts in. UTS no longer reads the organization membership mirror, so the BFF's own effective
+  // membership check is the only authority check a bot key mint can rely on.
+  [UTS_BOT_KEYS_MANAGE_SCOPE]: {
+    ...ACCOUNT_API,
+    allowedClients: [BFF],
+    // The route acts for the organization the token names, and the BFF minted it for a member.
+    requiresOrgClaim: true,
+    subjects: { kind: 'org_member', roles: 'any' },
+  },
   [UTS_SECURITY_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
   }),
+  // Self-serve secret CRUD (Step 14): the web BFF mints this from a staff browser session and
+  // forwards it to STS, which verifies the staff member (and, for approvals, super-admin
+  // allowlist membership and fresh `auth_time`) itself. Session-bound, five minutes.
+  'sts:secret-crud': firstPartyScope('sts', [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: 300,
+  }),
+  // The approval half of the same surface: UTS refuses this mint without a fresh passkey
+  // step-up on the staff session, so an approval decision always rides a token the issuer
+  // itself gated on the ceremony. Privileged so every mint is a high-severity audit event.
+  'sts:secret-crud.approve': {
+    ...firstPartyScope('sts', [BFF], { requiresSession: true, lifetimeSeconds: 300 }),
+    stepUp: true,
+    privileged: true,
+  },
+  // Self-serve internal read-proxy token management: minted by the web BFF from a live admin
+  // browser session behind an issuer-enforced WebAuthn passkey step-up (within 10 minutes),
+  // account-only, 5 minutes, and never carried by a PAT, bot key, or third-party client. Admin
+  // eligibility (`is_admin && can_use_internal_read_proxy`) is gated by the Platform Admins toggle
+  // in `apps/web` and re-checked live on every data-plane query, keeping `UTS_STAFF_ACCOUNT_IDS`
+  // strictly for break-glass operators (`uts:keys.revoke-kid` and `uts:recovery.clear`).
+  [INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE]: {
+    ...firstPartyScope(INTERNAL_READ_PROXY_AUDIENCE, [BFF], {
+      requiresSession: true,
+      lifetimeSeconds: SHORT_LIFETIME_SECONDS,
+      accountOnly: true,
+    }),
+    stepUp: true,
+    privileged: true,
+  },
+
   [UTS_BROWSER_SESSION_READ_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
     requiresSession: true,
+  }),
+  // The emergency signing-key removal (design 5.7): a staff action behind a passkey step-up,
+  // minted only from a live web browser session, and never held by a grant, a PAT or a third
+  // party. `POST /internal/keys/revoke-kid` admits it for the `web` workload alone.
+  [UTS_KEYS_REVOKE_KID_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: 300,
+    staffList: UTS_KEYS_STAFF_LIST,
+    stepUp: true,
+    privileged: true,
+  }),
+  // The credential-recovery clear (0051): the staff action that lifts one account's quarantine
+  // after an authority sync refused to prove its credentials. A staff list, a per-browser-session
+  // mint, and `POST /internal/recovery/clear` admits it for the `web` workload alone. No UTS
+  // step-up: the Web repair binds its own target-bound passkey step-up to the exact account before
+  // it mints this token, and the route still re-reads the live session, the staff list and the
+  // account's revocation state.
+  [UTS_RECOVERY_CLEAR_SCOPE]: firstPartyScope(UTS_ACCOUNT_AUDIENCE, [BFF], {
+    requiresSession: true,
+    lifetimeSeconds: 300,
+    staffList: UTS_KEYS_STAFF_LIST,
+    privileged: true,
   }),
   [KILO_API_PROFILE_READ_SCOPE]: {
     audience: KILO_API_AUDIENCE,
@@ -537,6 +687,8 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
   [KILO_API_UTS_SCOPES.byokWrite]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.codeReviewsRead]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.codeReviewsWrite]: kiloApiSessionScope(MOBILE),
+  [KILO_API_UTS_SCOPES.codeReviewsDispatch]: orgBotMintScope(KILO_API_AUDIENCE),
+  [KILO_API_UTS_SCOPES.usageAnalyticsSelfRead]: orgBotMintScope(KILO_API_AUDIENCE),
   [KILO_API_UTS_SCOPES.kiloChatUse]: kiloApiSessionScope(MOBILE),
   [KILO_API_UTS_SCOPES.modelsRead]: kiloApiSessionScope(EXTENSION, MOBILE),
   [KILO_API_UTS_SCOPES.modelPreferencesRead]: kiloApiSessionScope(EXTENSION),
@@ -640,12 +792,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     accountOnly: true,
   }),
-  // Mutual organization writes: the mobile app and the BFF, plus the CLI's stored grants. The
-  // CLI is kept out of the Web tRPC admission (kilo-api-uts-procedures) and reports MCP
-  // guardrails through its dedicated REST scope.
+  // Organization writes: the mobile app and the BFF, plus the CLI's stored grants. The grant is
+  // personal, so a sign-in needs no organization claim; the receiving route re-reads the target
+  // organization and the caller's live membership and role before it writes. The CLI is kept out
+  // of the Web tRPC admission (kilo-api-uts-procedures) and reports MCP guardrails through its
+  // dedicated REST scope.
   'kilo-api:organizations.write': firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF, MOBILE], {
     requiresSession: true,
-    orgRoles: 'any',
   }),
   [KILO_API_AUTO_ROUTING_WRITE_SCOPE]: firstPartyScope(KILO_API_AUDIENCE, [CLI, BFF], {
     requiresSession: true,
@@ -819,6 +972,13 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
   }),
+  // The `/v1` Sandbox API: one single-scope capability per audience of work, so one PAT or one
+  // interactive token covers a whole headless workflow. No session is named (`requiresSession:
+  // false`), which is what lets a PAT carry them; an org bot key never does (the credential has no
+  // user to own a sandbox). The routes are fixed in the Worker's `SANDBOX_V1_ROUTE_SCOPES`.
+  [SANDBOX_V1_SCOPES.read]: sandboxV1Scope(SANDBOX_V1_SCOPES.read),
+  [SANDBOX_V1_SCOPES.use]: sandboxV1Scope(SANDBOX_V1_SCOPES.use),
+  [SANDBOX_V1_SCOPES.config]: sandboxV1Scope(SANDBOX_V1_SCOPES.config),
   'user-data-export:exports.dispatch': firstPartyScope('user-data-export', [BFF], {
     requiresSession: true,
     lifetimeSeconds: SHORT_LIFETIME_SECONDS,
@@ -927,6 +1087,23 @@ export const UTS_SCOPE_REGISTRY: Readonly<Record<string, UtsScopeEntry>> = {
     delegatesTo: [],
     consentText:
       'Run AI requests as you, using models, routers, and provider keys available to you or your organization. This may spend Kilo credits or incur provider charges.',
+  },
+  [KILO_GATEWAY_PROFILE_READ_SCOPE]: {
+    audience: KILO_GATEWAY_AUDIENCE,
+    maxLifetimeSeconds: UTS_ACCESS_TOKEN_LIFETIME_SECONDS,
+    allowedClients: [CLI, MOBILE, EXTENSION, BFF, PI, THIRD_PARTY_CLIENTS],
+    subjects: { kind: 'any_user' },
+    thirdPartySafe: true,
+    stepUp: false,
+    patEligible: false,
+    privileged: false,
+    requiresSession: false,
+    requiresOrgClaim: false,
+    delegable: false,
+    issuance: 'grant',
+    delegatesTo: [],
+    consentText:
+      'Read your Kilo account name, email, selected organization name, and credit balance.',
   },
   // Kilo MCP (design 5.9). A third-party grant names its consent family in `sid`, not a session.
   [KILO_MCP_CATALOG_READ_SCOPE]: {
@@ -1101,21 +1278,21 @@ export const UTS_EXCHANGE_POLICY: Readonly<Partial<Record<string, readonly Excha
       subjectAudience: KILO_MCP_AUDIENCE,
       targetScope: KILO_API_MCP_READ_SCOPE,
       renewable: false,
-      environments: ['production', 'staging', 'development'],
+      environments: ['production', 'development'],
     },
     {
       source: 'access_token',
       subjectAudience: KILO_MCP_AUDIENCE,
       targetScope: KILO_API_MCP_CALL_SCOPE,
       renewable: false,
-      environments: ['production', 'staging', 'development'],
+      environments: ['production', 'development'],
     },
     {
       source: 'access_token',
       subjectAudience: KILO_MCP_AUDIENCE,
       targetScope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
       renewable: false,
-      environments: ['production', 'staging', 'development'],
+      environments: ['production', 'development'],
     },
   ],
   [UTS_RUNTIME_DELEGATION_ACTOR]: [
@@ -1293,7 +1470,7 @@ export const BFF_RESOURCE_SCOPES: ReadonlySet<string> = new Set([
 
 /**
  * The attribution scopes the organization route offers: only when the environment registers the
- * receiving Attribution Worker's origin. Staging registers none, so it never offers them.
+ * receiving Attribution Worker's origin.
  */
 export function bffAttributionResourceScopes(
   environmentHasOrigin: boolean
@@ -1305,6 +1482,22 @@ export function bffAttributionResourceScopes(
 export function utsScopeEntry(scope: string): UtsScopeEntry | null {
   const entry = Object.hasOwn(UTS_SCOPE_REGISTRY, scope) ? UTS_SCOPE_REGISTRY[scope] : undefined;
   return entry !== undefined && entry.audience === audienceOfScope(scope) ? entry : null;
+}
+
+/**
+ * The `@kilocode/verify` `UtsScopeRegistry` shape over `lookup` (the UTS registry by default): a
+ * scope answers only for its own audience, with the session and PAT facts the verifier gates on.
+ * A verifier passes this where `config.scopeRegistry` names one, instead of restating the map.
+ */
+export function utsVerifierScopeRegistry(
+  lookup: (scope: string) => UtsScopeEntry | null = utsScopeEntry
+): (audience: string, scope: string) => { requiresSession: boolean; patEligible: boolean } | null {
+  return (audience, scope) => {
+    const entry = lookup(scope);
+    return entry !== null && entry.audience === audience
+      ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
+      : null;
+  };
 }
 
 /**

@@ -28,9 +28,8 @@ export type AutoRoutingSenderRoute =
 /**
  * Each receiver's production origin, its `RESOURCE_ORIGINS`
  * (`services/auto-routing/src/auth.ts`, `services/auto-routing-benchmark/src/auth.ts`): the only
- * place either app's sender sends a production STS token. Neither has a staging Vercel deployment,
- * so staging STS serves only the local Worker on loopback, whose dev-stack port carries the
- * worktree's offset.
+ * place either app's sender sends a production STS token. In development the sender only talks
+ * to the local Worker on loopback, whose dev-stack port carries the worktree's offset.
  */
 const RECEIVER_PRODUCTION_ORIGINS = {
   'auto-routing': 'https://auto-routing.kiloapps.io',
@@ -38,7 +37,7 @@ const RECEIVER_PRODUCTION_ORIGINS = {
 } as const;
 
 /** The STS environments the receivers serve. */
-export type AutoRoutingReceiverEnvironment = 'production' | 'staging';
+export type AutoRoutingReceiverEnvironment = 'production' | 'development';
 
 /** A loopback `http://localhost:<port>` / `http://127.0.0.1:<port>` origin, worktree offset included. */
 function isLoopbackOrigin(url: URL): boolean {
@@ -55,7 +54,7 @@ export function isAutoRoutingReceiverOrigin(
   url: URL,
   environment: AutoRoutingReceiverEnvironment
 ): boolean {
-  if (environment === 'staging') return isLoopbackOrigin(url);
+  if (environment === 'development') return isLoopbackOrigin(url);
   const receiver = route.startsWith('benchmark') ? 'auto-routing-benchmark' : 'auto-routing';
   return url.origin === RECEIVER_PRODUCTION_ORIGINS[receiver];
 }

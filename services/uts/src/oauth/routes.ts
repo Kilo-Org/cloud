@@ -7,25 +7,28 @@ import {
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_INTROSPECT_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
+  UTS_PASSKEY_STEP_UP_PATH,
   UTS_PASSKEY_VERIFY_PATH,
   UTS_PASSKEYS_PAGE_PATH,
   UTS_REVOKE_PATH,
+  UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
+  UTS_SECRET_CRUD_CONFIRM_PATH,
+  UTS_SECRET_CRUD_CONFIRM_START_PATH,
   UTS_SIGNED_IN_PATH,
-  UTS_SIGNIN_SCRIPT_PATH,
   UTS_TOKEN_PATH,
   UTS_TICKETS_PATH,
 } from '@kilocode/uts-contracts';
+import { shardAccessTokenKeys } from '../signer-keys';
 import { type AttestationService, attestationService } from '../attest/gate';
 import { attestationAccess } from '../attest/store';
 import { webClientKeys } from '../bff/client-auth';
 import type { WebClientDeps } from '../bff/deps';
 import type { HandleWindows } from '../bff/limits';
-import { handleBrowserSessionRequest } from '../bff/routes';
+import { handleBrowserSessionRequest, isBrowserSessionPath } from '../bff/routes';
 import { webSessionAccess } from '../bff/store';
 import { handleWebClientToken } from '../bff/token';
 import type { Env, UtsConfig } from '../env';
 import type { ExchangeService } from '../exchange/endpoint';
-import { isolateSignerKeys, newKeyCopyState, shardSignerKeys } from '../exchange/keys';
 import { newExchangeWindows } from '../exchange/limits';
 import { grantsAccess, identityStoreBinding } from '../grants/binding';
 import type { GrantsAccess } from '../grants/store';
@@ -38,7 +41,8 @@ import type { ScopeRegistry } from '../scopes/policy';
 import type { SignInDeps } from '../signin/deps';
 import { type DeviceDeps, handleDeviceAuthorization } from '../signin/device/authorization';
 import { deviceCodeGrant } from '../signin/device/grant';
-import { userCodeSecret } from '../signin/device/user-code';
+import { isDeviceFlow, newContinuation } from '../signin/device/continuation';
+import { normalizeUserCode, userCodeSecret } from '../signin/device/user-code';
 import {
   handleDeviceDecision,
   handleDevicePage,
@@ -52,16 +56,29 @@ import { signInResolver, signUpCreator } from '../signin/lazy-import';
 import { requestSession, signInHandoff } from '../signin/handoff';
 import { anonymousWriteRetryAfter } from '../signin/limits';
 import { handleNativeSignInRequest } from '../signin/native/routes';
-import { messagePage, passkeysPage, signInPage, unavailablePage } from '../signin/pages';
+import {
+  appProfileHref,
+  messagePage,
+  passkeysPage,
+  signInPage,
+  unavailablePage,
+} from '../signin/pages';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../signin/passkey/ceremonies';
+import { handlePasskeyStepUpPage } from '../signin/passkey-step-up';
+import {
+  handleSecretCrudConfirmFinish,
+  secretCrudChallengeLookup,
+  handleSecretCrudConfirmPage,
+  handleSecretCrudConfirmStart,
+} from '../signin/secret-crud-confirm';
 import { logMisconfigured, signInConfigFor } from '../signin/providers/config';
+import { ssoConnectionCard, ssoConnectionOf, ssoDispatchOf } from '../signin/providers/flow-store';
 import { handleProviderRequest } from '../signin/providers/routes';
 import { providerSignInAccess } from '../signin/providers/store';
-import { signInScript } from '../signin/script';
 import { handleSsoRequest } from '../signin/sso/routes';
+import { signupJa4Access } from '../signin/signup/ja4';
 import { handleSignUpRequest } from '../signin/signup/routes';
 import { signInAccess } from '../signin/store';
-import { SIGNIN_STYLE_PATH, signInStyle } from '../signin/style';
 import { type TicketDeps, handleTicketIssue } from '../tickets/routes';
 import { ticketAccess } from '../tickets/store';
 import {
@@ -70,7 +87,11 @@ import {
   thirdPartyClients,
 } from '../third-party/clients';
 import { consentStep, handleAppsPage } from '../third-party/consent';
+import { clientMetadataFetchBudget } from '../third-party/metadata';
 import { type ThirdPartyAccess, thirdPartyAccess } from '../third-party/store';
+import { memoizeOrgsDirectory, memoizeSsoAuthority } from '../sso-authority/cache';
+import { ssoAuthorityForConnection, type AuthorityPorts } from '../sso-authority/ports';
+import { stsOrgsDirectory, stsSsoAuthority } from '../sso-authority/sts';
 import { type SignerAccess, signerAccess } from '../token/mint';
 import {
   securityPrincipalResolver,
@@ -114,6 +135,8 @@ export type SecretDeps = {
  */
 export type OAuthDeps = {
   config: UtsConfig;
+  /** The memoized live authority and organization ports every org-bound statement reads. */
+  ports: AuthorityPorts;
   grants: GrantsAccess;
   /** The denied rows of refused grants (`src/oauth/refusals.ts`). */
   refusals: TokenRefusals;
@@ -152,13 +175,11 @@ const handleWindows: HandleWindows = new Map();
 export type HandoffChoice = (signInPages: AuthorizationHandoff) => AuthorizationHandoff;
 
 /**
- * Per isolate: the client ids whose metadata fetch failed in the last minute and the fetches in
- * flight (src/third-party/clients.ts), the signer keys the broker exchange verifies subject tokens
- * with (src/exchange/keys.ts) and its rate windows (src/exchange/limits.ts).
+ * Per isolate: the client ids whose metadata fetch failed in the last minute
+ * (src/third-party/clients.ts) and the broker exchange's rate windows (src/exchange/limits.ts).
  */
 const metadataFailures: ThirdPartyClientsDeps['failures'] = new Map();
-const metadataFetches: ThirdPartyClientsDeps['inFlight'] = new Map();
-const exchangeKeys = newKeyCopyState();
+const metadataBudget = clientMetadataFetchBudget();
 const exchangeWindows = newExchangeWindows();
 
 /** Per isolate: the denied-row times of refused token grants (src/oauth/refusals.ts). */
@@ -185,9 +206,26 @@ export function oauthService(
   if (binding.kind === 'unprovisioned') return binding;
   const scopes = options.scopes;
   const signer = options.signer ?? signerAccess(env, config);
-  const thirdParty = thirdPartyAccess(binding.connectionString, ctx);
-  const signInStore = signInAccess(binding.connectionString, ctx);
-  const methodStore = providerSignInAccess(binding.connectionString, ctx);
+  // The live organization authority and list, read from Web under this environment's STS scopes.
+  // The hint paths take a memoized answer; the paths that show, confirm, start or complete a
+  // WorkOS flow read `liveSso` so a change on Web's side is observed at once.
+  const liveSso = options.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx);
+  // Every authorization decision reads this memo, so a failed read is the answer: no stale
+  // authority serves a mint, refresh, exchange, ticket or consent.
+  const sso = memoizeSsoAuthority(liveSso);
+  const freshOrgs = options.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx);
+  const orgs = memoizeOrgsDirectory(freshOrgs);
+  const ports: AuthorityPorts = { orgs, sso };
+  const thirdParty = thirdPartyAccess(binding.connectionString, ctx, freshOrgs, sso);
+  const signInStore = signInAccess(binding.connectionString, ctx, sso, {
+    freshSso: liveSso,
+    freshOrgs,
+  });
+  const methodStore = providerSignInAccess(binding.connectionString, ctx, sso, {
+    freshSso: liveSso,
+    orgs: freshOrgs,
+  });
+  const signupJa4 = signupJa4Access(binding.connectionString, ctx);
   const handoff = options.authorizationHandoff;
   const publish = feedPublisher(env, config, ctx);
   const buildSecretDeps = async (): Promise<SecretDeps> => {
@@ -199,12 +237,20 @@ export function oauthService(
     const signIn: SignInDeps = {
       config,
       signIn: signInStore,
+      secretCrudChallenge: secretCrudChallengeLookup(env.STS),
       methods: {
         config,
         settings,
         store: methodStore,
+        signupJa4,
         resolve,
         create,
+        // A live read, bounded to one authority call and no database connection: the device
+        // approval page asks it only where it will offer the SSO recovery.
+        ssoStartAvailable: async domain => (await ssoConnectionOf(liveSso, domain)) !== undefined,
+        ssoDispatchOf: domain => ssoDispatchOf(sso, domain),
+        ssoConnectionCard: connectionId => ssoConnectionCard(liveSso, connectionId),
+        ssoAuthorityOf: connectionId => ssoAuthorityForConnection(liveSso, connectionId),
         ...(geoHashKey === undefined ? {} : { clientGeoHashKey: geoHashKey }),
         ...(settings.mail.status === 'on'
           ? {
@@ -272,7 +318,8 @@ export function oauthService(
     kind: 'ready',
     deps: {
       config,
-      grants: grantsAccess(binding.connectionString, ctx),
+      ports,
+      grants: grantsAccess(binding.connectionString, ctx, ports),
       refusals: {
         write: tokenRefusalAccess(binding.connectionString, ctx),
         background: work => ctx.waitUntil(work),
@@ -282,11 +329,11 @@ export function oauthService(
       sign: signer,
       scopes,
       publish,
-      tickets: { config, tickets: ticketAccess(binding.connectionString, ctx) },
+      tickets: { config, tickets: ticketAccess(binding.connectionString, ctx, ports) },
       web: {
         config,
         keys: () => webClientKeys(env),
-        sessions: webSessionAccess(binding.connectionString, ctx),
+        sessions: webSessionAccess(binding.connectionString, ctx, ports),
         sign: signer,
         scopes,
         publish,
@@ -298,7 +345,7 @@ export function oauthService(
         fetcher: options.metadataFetcher,
         now: Date.now,
         failures: metadataFailures,
-        inFlight: metadataFetches,
+        budget: metadataBudget,
         fetchRetryAfter: address => anonymousWriteRetryAfter(address, 'client_metadata_fetch'),
       }),
       thirdParty,
@@ -307,19 +354,24 @@ export function oauthService(
           ? null
           : {
               callers: options.stsCallers,
-              keys: isolateSignerKeys(shardSignerKeys(env, config), exchangeKeys, Date.now),
+              keys: shardAccessTokenKeys(env, config, {
+                freshMs: 5 * 60_000,
+                recheckMs: 10_000,
+                failureHoldMs: 60 * 60_000,
+              }),
               windows: exchangeWindows,
               now: Date.now,
               get work() {
                 return {
-                  store: workSources(binding.connectionString, ctx),
+                  store: workSources(binding.connectionString, ctx, ports),
                   resolvePrincipal: securityPrincipalResolver(env.STS, config, ctx),
                   validateLink: workGrantLinkValidator(env.STS, config, ctx),
                 };
               },
               runtime: {
-                store: runtimeDelegations(binding.connectionString, ctx),
+                store: runtimeDelegations(binding.connectionString, ctx, ports),
                 pepper: (id: string) => delegationPepper(secrets, id),
+                publish,
               },
             },
       secretDeps: () => {
@@ -339,7 +391,7 @@ async function handlePasskeysPage(request: Request, deps: SignInDeps): Promise<R
   try {
     return (await requestSession(request, deps)) === null
       ? signInPage(signInChoices(deps.methods, request, UTS_PASSKEYS_PAGE_PATH))
-      : passkeysPage(deps.config.relyingParty.rpId);
+      : passkeysPage(deps.config.relyingParty.rpId, appProfileHref(deps.config.environment));
   } catch (error) {
     return unavailablePage(
       classifyFailure(error, 'passkeys_page') === 'retryable',
@@ -380,11 +432,23 @@ function servedDevice(device: DeviceService): ServedDevice | 'unavailable' | nul
 function readsSecrets(pathname: string): boolean {
   return (
     pathname.startsWith('/signin/') ||
+    pathname.startsWith('/confirm/') ||
     pathname === UTS_AUTHORIZE_PATH ||
     pathname === UTS_DEVICE_AUTHORIZATION_PATH ||
     pathname === UTS_DEVICE_VERIFICATION_PATH ||
     pathname === UTS_DEVICE_DECISION_PATH ||
     pathname === UTS_DEVICE_SIGN_OUT_PATH
+  );
+}
+
+export function isOAuthPath(pathname: string): boolean {
+  return (
+    pathname === UTS_TOKEN_PATH ||
+    pathname === UTS_REVOKE_PATH ||
+    pathname === UTS_INTROSPECT_PATH ||
+    pathname === UTS_TICKETS_PATH ||
+    isBrowserSessionPath(pathname) ||
+    readsSecrets(pathname)
   );
 }
 
@@ -409,10 +473,6 @@ export async function handleOAuthRequest(
       return await handleRevoke(request, deps);
     case UTS_INTROSPECT_PATH:
       return await handleIntrospect(request, deps);
-    case UTS_SIGNIN_SCRIPT_PATH:
-      return signInScript(request);
-    case SIGNIN_STYLE_PATH:
-      return signInStyle(request);
     case UTS_TICKETS_PATH:
       return await handleTicketIssue(request, deps.tickets);
   }
@@ -445,8 +505,16 @@ export async function handleOAuthRequest(
       return await handlePasskeyOptions(request, signIn);
     case UTS_PASSKEY_VERIFY_PATH:
       return await handlePasskeyVerify(request, signIn);
+    case UTS_PASSKEY_STEP_UP_PATH:
+      return await handlePasskeyStepUpPage(request, signIn);
     case UTS_PASSKEYS_PAGE_PATH:
       return await handlePasskeysPage(request, signIn);
+    case UTS_SECRET_CRUD_CONFIRM_PATH:
+      return await handleSecretCrudConfirmPage(request, signIn);
+    case UTS_SECRET_CRUD_CONFIRM_START_PATH:
+      return await handleSecretCrudConfirmStart(request, signIn);
+    case UTS_SECRET_CRUD_CONFIRM_FINISH_PATH:
+      return await handleSecretCrudConfirmFinish(request, signIn);
     case UTS_APPS_PAGE_PATH:
       return await handleAppsPage(request, {
         config: deps.config,
@@ -462,12 +530,46 @@ export async function handleOAuthRequest(
     }
     case UTS_DEVICE_VERIFICATION_PATH: {
       const device = servedDevice(secret.device);
-      if (device === 'unavailable') return unavailablePage(true);
+      if (device === 'unavailable') {
+        if (request.method === 'GET') {
+          const url = new URL(request.url);
+          const rawCode = url.searchParams.get('user_code');
+          const withReferrer = (response: Response): Response => {
+            if (rawCode !== null) response.headers.set('Referrer-Policy', 'no-referrer');
+            return response;
+          };
+          // A legacy admitted `user_code` wins over a flow code, as on the healthy path: mint
+          // its continuation (no secret needed) so the raw code never appears in the page, its
+          // retry URL, or asset Referer headers.
+          const site = request.headers.get('Sec-Fetch-Site');
+          const normalized = rawCode === null ? null : normalizeUserCode(rawCode);
+          if (normalized !== null && (site === 'none' || site === 'same-origin')) {
+            const next = newContinuation(normalized);
+            return new Response(null, {
+              status: 303,
+              headers: {
+                Location: next.location,
+                'Set-Cookie': next.cookie,
+                'Cache-Control': 'no-store',
+                'Referrer-Policy': 'no-referrer',
+              },
+            });
+          }
+          const flow = url.searchParams.get('flow');
+          if (flow !== null && isDeviceFlow(flow)) {
+            return withReferrer(
+              unavailablePage(true, `${UTS_DEVICE_VERIFICATION_PATH}?flow=${flow}`)
+            );
+          }
+          return withReferrer(unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH));
+        }
+        return unavailablePage(true, UTS_DEVICE_VERIFICATION_PATH);
+      }
       return device === null ? null : await handleDevicePage(request, device.pages);
     }
     case UTS_DEVICE_DECISION_PATH: {
       const device = servedDevice(secret.device);
-      if (device === 'unavailable') return unavailablePage(true);
+      if (device === 'unavailable') return temporarilyUnavailable();
       return device === null ? null : await handleDeviceDecision(request, device.pages);
     }
     case UTS_DEVICE_SIGN_OUT_PATH:

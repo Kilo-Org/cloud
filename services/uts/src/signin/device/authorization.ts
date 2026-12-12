@@ -5,12 +5,22 @@ import {
   UTS_DEVICE_VERIFICATION_PATH,
   UTS_MAX_PUBLIC_CLIENT_GRANT_SCOPES,
 } from '@kilocode/uts-contracts';
-import { requestClient } from '../../oauth/clients';
+import { z } from 'zod';
+import { identifyClient } from '../../oauth/clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../../oauth/errors';
 import { parseScopes, readForm } from '../../oauth/params';
 import { jsonResponse } from '../../responses';
-import { type ScopeRegistry, clientScopeRefusal, orgScopeRefusal } from '../../scopes/policy';
-import type { ThirdPartyClients } from '../../third-party/clients';
+import {
+  type ScopeRegistry,
+  accountOnlyRefusal,
+  clientScopeRefusal,
+  orgScopeRefusal,
+} from '../../scopes/policy';
+import {
+  type ThirdPartyClients,
+  publicClientRefusalDescription,
+  publicUnknownClientDescription,
+} from '../../third-party/clients';
 import type { ThirdPartyAccess } from '../../third-party/store';
 import { randomCredential, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
@@ -40,13 +50,13 @@ export async function resolveDeviceClient(
         ? resolved.client
         : oauthError('unauthorized_client', 400, 'this client does not use the device grant');
     case 'unavailable':
-      return temporarilyUnavailable();
+      return temporarilyUnavailable(resolved.retryAfterSeconds);
     case 'rate_limited':
       return oauthError('temporarily_unavailable', 429, 'too many new clients from this network', {
         'Retry-After': String(resolved.retryAfterSeconds),
       });
-    default:
-      return oauthError('invalid_client', 401, 'unknown client');
+    case 'refused':
+      return oauthError('invalid_client', 401, publicClientRefusalDescription(resolved.reason));
   }
 }
 
@@ -63,8 +73,33 @@ export async function handleDeviceAuthorization(
   }
   const form = await readForm(request);
   if (form.status === 'invalid') return oauthError('invalid_request', 400, form.description);
-  const identity = requestClient(form.params);
-  if (identity instanceof Response) return identity;
+  const clientIdParam = form.params.one('client_id');
+  if (clientIdParam.status !== 'present') {
+    return oauthError('invalid_request', 400, 'client_id is required once');
+  }
+  const identity = identifyClient(clientIdParam.value);
+  if (identity.kind === 'unknown') {
+    return oauthError('invalid_client', 401, publicUnknownClientDescription(clientIdParam.value));
+  }
+  // A first-party client may name the organization its grant acts in (`org`), matching
+  // `/authorize`. A third-party client picks its organization on the approval page instead: its
+  // request carries none, and one it sends is refused rather than silently ignored.
+  const orgParam = form.params.one('org');
+  if (orgParam.status === 'repeated') {
+    return oauthError('invalid_request', 400, 'org must be one organization id');
+  }
+  if (identity.kind === 'third_party' && orgParam.status === 'present') {
+    return oauthError(
+      'invalid_request',
+      400,
+      'third-party clients choose their organization on the approval page'
+    );
+  }
+  const parsedOrg = orgParam.status === 'present' ? z.uuid().safeParse(orgParam.value) : null;
+  if (parsedOrg !== null && !parsedOrg.success) {
+    return oauthError('invalid_request', 400, 'org must be one organization id');
+  }
+  const orgId = parsedOrg?.data ?? null;
   const network = requestNetwork(request);
   const client =
     identity.kind === 'first_party'
@@ -95,9 +130,18 @@ export async function handleDeviceAuthorization(
   }
   if (
     identity.kind === 'first_party' &&
-    orgScopeRefusal(scopes, null, null, deps.scopes) !== null
+    (orgId === null
+      ? orgScopeRefusal(scopes, null, null, deps.scopes) !== null
+      : orgScopeRefusal(scopes, orgId, undefined, deps.scopes) !== null ||
+        accountOnlyRefusal(scopes, orgId, deps.scopes) !== null)
   ) {
-    return oauthError('invalid_scope', 400, 'an organization scope requires browser authorization');
+    return oauthError(
+      'invalid_scope',
+      400,
+      orgId === null
+        ? 'an organization scope needs an organization'
+        : 'a requested scope cannot be bound to an organization'
+    );
   }
   if (scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) && scopes.length !== 1) {
     return oauthError('invalid_scope', 400, 'request organization pending interactions separately');
@@ -117,6 +161,7 @@ export async function handleDeviceAuthorization(
           userCodeHash: await userCodeHash(key, userCode),
           clientId: client.clientId,
           scopes,
+          orgId,
           network,
         })
       );

@@ -5,7 +5,7 @@ import {
   type GitHubEgressTransport,
 } from '@kilocode/github-egress-client';
 import {
-  createWorkerServiceTokens,
+  workerServiceTokensFor,
   type MintBinding,
   type ServiceTokens,
 } from '@kilocode/service-token-client';
@@ -24,12 +24,6 @@ export const GITHUB_EGRESS_ROUTE_FAILED_EVENT = 'github_egress_route_failed';
 export type GitHubEgressRouteFailureCode =
   | 'egress_route_invalid_configuration'
   | 'egress_route_source_unavailable';
-
-/**
- * One STS service-token client per binding, shared by every request in the isolate. The client
- * holds the token cache; the per-request route resolver only adds the request's `waitUntil`.
- */
-const serviceTokensByBinding = new WeakMap<MintBinding, ServiceTokens>();
 
 /**
  * The bindings the egress client needs. `GITHUB_EGRESS_ORG_IDS` is the enrollment allowlist;
@@ -117,11 +111,7 @@ export function createGitHubEgressRoutes(
     if (options.serviceTokens !== undefined) return options.serviceTokens;
     const binding = env.STS;
     if (!binding) throw new Error('The STS service binding is missing');
-    const existing = serviceTokensByBinding.get(binding);
-    if (existing !== undefined) return existing;
-    const created = createWorkerServiceTokens(binding);
-    serviceTokensByBinding.set(binding, created);
-    return created;
+    return workerServiceTokensFor(binding);
   }
 
   function logRouteFailure(code: GitHubEgressRouteFailureCode): void {

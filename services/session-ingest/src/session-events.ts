@@ -58,16 +58,37 @@ export function notifyUserSessionEvent(
   retireSession?: true
 ): void {
   const notify = async () => {
-    try {
-      const stub = getUserConnectionDO(env, { kiloUserId });
-      if (retireSession) await stub.notifySessionEvent(event, retireSession);
-      else await stub.notifySessionEvent(event);
-    } catch (error) {
-      console.error('Failed to notify session event (non-fatal)', {
-        event: event.type,
-        sessionId: 'session' in event.data ? event.data.session.sessionId : event.data.sessionId,
-        error: error instanceof Error ? error.message : String(error),
-      });
+    const session =
+      'session' in event.data
+        ? event.data.session
+        : event.type === 'session.deleted'
+          ? event.data
+          : undefined;
+    const events: SessionEventPayload[] = [event];
+    if (session?.parentSessionId === null && session.worktreeId) {
+      events.push({ type: 'workspace.updated', data: { worktreeId: session.worktreeId } });
+    }
+    for (const notification of events) {
+      try {
+        const stub = getUserConnectionDO(env, { kiloUserId });
+        if (retireSession && notification === event) {
+          await stub.notifySessionEvent(notification, retireSession);
+        } else {
+          await stub.notifySessionEvent(notification);
+        }
+      } catch (error) {
+        console.error('Failed to notify session event (non-fatal)', {
+          event: notification.type,
+          ...('session' in notification.data
+            ? { sessionId: notification.data.session.sessionId }
+            : 'sessionId' in notification.data
+              ? { sessionId: notification.data.sessionId }
+              : 'cloudAgentSessionId' in notification.data
+                ? { sessionId: notification.data.cloudAgentSessionId }
+                : { worktreeId: notification.data.worktreeId }),
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
     }
   };
 

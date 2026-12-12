@@ -41,6 +41,27 @@ describe('feed entry schemas', () => {
     expect(FeedEntriesSchema.safeParse([{ kind: 'unknown', id: 'x' }]).success).toBe(false);
   });
 
+  it('counts id length in Unicode code points, as PostgreSQL varchar(255) does', () => {
+    // 255 non-BMP code points take 510 UTF-16 code units and are SQL-valid; 256 are not.
+    const widest = '𐀀'.repeat(255);
+    expect(widest.length).toBe(510);
+    expect(FeedEntrySchema.safeParse(entry({ kind: 'grant', id: widest })).success).toBe(true);
+    expect(
+      StatementFeedEntriesSchema.safeParse([
+        { kind: 'grant', id: widest, revoked_before: null, revoked_at: T0, expires_at: T0 + 1 },
+      ]).success
+    ).toBe(true);
+    expect(FeedEntrySchema.safeParse(entry({ kind: 'grant', id: '𐀀'.repeat(256) })).success).toBe(
+      false
+    );
+    expect(FeedEntrySchema.safeParse(entry({ kind: 'grant', id: 'a'.repeat(256) })).success).toBe(
+      false
+    );
+    // The serialized list a verifier parses carries the non-BMP id end to end.
+    const { text } = serializeList([entry({ kind: 'grant', id: widest })]);
+    expect(RevocationListWireSchema.parse(JSON.parse(text)).revoked_sids).toEqual([widest]);
+  });
+
   it('read the columns the identity store returns', () => {
     expect(
       StatementFeedEntriesSchema.parse([

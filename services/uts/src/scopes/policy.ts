@@ -1,7 +1,10 @@
 import {
   THIRD_PARTY_CLIENTS,
+  UTS_PREREGISTERED_THIRD_PARTY_SCOPES,
   type UtsOrgRole,
   type UtsScopeEntry,
+  isPersonalRuntimeControlScope,
+  isPreregisteredThirdPartyClientId,
   utsScopeEntry,
   workflowScopeEligible,
 } from '@kilocode/uts-contracts';
@@ -33,9 +36,14 @@ export function clientScopeRefusal(
   client: MintClient,
   registry: ScopeRegistry
 ): string | null {
+  const preregistered =
+    client.kind === 'third_party' && isPreregisteredThirdPartyClientId(client.clientId);
   for (const scope of scopes) {
     const entry = registry(scope);
     if (entry === null || entry.issuance !== 'grant') return scope;
+    if (preregistered && !UTS_PREREGISTERED_THIRD_PARTY_SCOPES.some(allowed => allowed === scope)) {
+      return scope;
+    }
     const allowed =
       client.kind === 'third_party'
         ? entry.thirdPartySafe && entry.allowedClients.includes(THIRD_PARTY_CLIENTS)
@@ -46,13 +54,21 @@ export function clientScopeRefusal(
 }
 
 /**
- * Whether any of `scopes` needs a passkey step-up (`stepUp`, design 5.3). A web BFF session mints
- * such a scope only through `POST /account/browser-sessions/token`, which checks the session's
- * passkey; `/authorize`, the code exchange and the legacy bridge refuse it for `kilo-web`
- * (`uts.scopes_need_step_up` mirrors this in the identity store).
+ * Whether any of `scopes` is minted only from a live browser session (design 5.3): a scope behind
+ * a passkey step-up, a staff-only scope such as the credential-recovery clear, or a personal
+ * runtime control. A web BFF session mints such a scope only through
+ * `POST /account/browser-sessions/token`; `/authorize`, the `kilo-web` code exchange and the
+ * legacy bridge refuse it before any code is stored, consumed or a handle rotated.
  */
-export function needsStepUp(scopes: readonly string[], registry: ScopeRegistry): boolean {
-  return scopes.some(scope => registry(scope)?.stepUp === true);
+export function needsPerSessionMint(scopes: readonly string[], registry: ScopeRegistry): boolean {
+  return scopes.some(scope => {
+    const entry = registry(scope);
+    return (
+      isPersonalRuntimeControlScope(scope) ||
+      entry?.stepUp === true ||
+      entry?.subjects.kind === 'staff'
+    );
+  });
 }
 
 /**
@@ -66,12 +82,25 @@ export type CredentialScopeCheck =
   | { status: 'allowed' }
   | { status: 'unknown_scope' }
   | { status: 'not_pat_eligible' }
+  | { status: 'not_bot_key_eligible' }
   | { status: 'org_required' };
 
-export function credentialScopeCheck(scope: string, orgId: string | null): CredentialScopeCheck {
+/**
+ * Whether a long-lived credential may carry `scope`. A PAT and an org bot key share the
+ * `patEligible` rule; a scope may additionally refuse bot keys (`botKeyEligible: false`), because a
+ * bot key names an organization and no user. `kind` defaults to `pat` for the create statements
+ * that predate that distinction.
+ */
+export function credentialScopeCheck(
+  scope: string,
+  orgId: string | null,
+  kind: 'pat' | 'bot_key' = 'pat'
+): CredentialScopeCheck {
   const entry = utsScopeEntry(scope);
   if (entry === null) return { status: 'unknown_scope' };
   if (!entry.patEligible) return { status: 'not_pat_eligible' };
+  if (kind === 'bot_key' && entry.botKeyEligible === false)
+    return { status: 'not_bot_key_eligible' };
   if (entry.subjects.kind === 'org_member' && orgId === null) return { status: 'org_required' };
   return { status: 'allowed' };
 }

@@ -485,3 +485,30 @@ describe('checkout session status of an organization', () => {
     expect(client.checkout.sessions.retrieve).not.toHaveBeenCalled();
   });
 });
+
+describe('billing history of an organization', () => {
+  it('reads an empty history without creating a Stripe customer', async () => {
+    await db.insert(organization_seats_purchases).values({
+      organization_id: organizationWithoutCustomerId,
+      subscription_stripe_id: `sub_history_${randomUUID()}`,
+      subscription_status: 'active',
+      seat_count: 1,
+      amount_usd: 18,
+      starts_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+    });
+    const caller = organizationsSubscriptionRouter.createCaller({
+      user,
+      headersList: new Headers(),
+    });
+
+    await expect(
+      caller.getBillingHistory({ organizationId: organizationWithoutCustomerId })
+    ).resolves.toEqual({ entries: [], hasMore: false, cursor: null });
+
+    const organization = await db.query.organizations.findFirst({
+      where: (table, { eq }) => eq(table.id, organizationWithoutCustomerId),
+    });
+    expect(organization?.stripe_customer_id).toBeNull();
+  });
+});

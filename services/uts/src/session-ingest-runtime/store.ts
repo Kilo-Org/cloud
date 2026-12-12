@@ -1,5 +1,6 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { eq, sql } from 'drizzle-orm';
+import { writeAuditEvent } from '../audit/write';
 import {
   IdentityStoreError,
   type IdentityStore,
@@ -7,7 +8,10 @@ import {
   withIdentityStore,
 } from '../db/client';
 import { accounts, revocations, sessionIngestRuntimeParents } from '../db/schema';
-import { lockAccount, lockMembership, lockSessionIngestParent } from '../subjects/authority-locks';
+import { runtimeParentBinding } from '../sso-authority/prefetch';
+import { resolveOrgAuthorityOrNull, type AuthorityPorts } from '../sso-authority/ports';
+import { lockAccount, lockSessionIngestParent } from '../subjects/authority-locks';
+import { authorityForBoundRow, orgAuthorityIsMember } from '../subjects/selected-sso';
 
 const parents = sessionIngestRuntimeParents;
 
@@ -34,9 +38,17 @@ export type RuntimeTokenResult =
 
 export type RuntimeTokenStore = (input: RuntimeTokenInput) => Promise<RuntimeTokenResult>;
 
-export function identityStoreRuntimeTokens(store: IdentityStore): RuntimeTokenStore {
-  return input =>
-    store.transaction<RuntimeTokenResult>(async tx => {
+export function identityStoreRuntimeTokens(
+  store: IdentityStore,
+  ports: AuthorityPorts
+): RuntimeTokenStore {
+  return async input => {
+    const binding = await store.drizzle(db => runtimeParentBinding(db, input.parentId));
+    const authority =
+      binding === null
+        ? null
+        : await resolveOrgAuthorityOrNull(ports, binding.accountId, binding.orgId);
+    return store.transaction<RuntimeTokenResult>(async tx => {
       if (
         !Number.isInteger(input.maxLifetimeSeconds) ||
         input.maxLifetimeSeconds < 1 ||
@@ -80,49 +92,75 @@ export function identityStoreRuntimeTokens(store: IdentityStore): RuntimeTokenSt
         .from(parents)
         .where(eq(parents.id, input.parentId));
       if (parent === undefined) throw new Error('Locked runtime parent disappeared');
-      if (parent.endedAt !== null || parent.expired) return { outcome: 'parent_ended' };
-      if (
-        input.workload !== 'cloud-agent-next' ||
-        parent.environment !== input.environment ||
-        parent.rootSessionId !== input.rootSessionId ||
-        parent.orgId !== (input.orgId?.toLowerCase() ?? null)
-      )
-        return { outcome: 'binding_mismatch' };
-      if (account?.status !== 'active' || parent.revoked) return { outcome: 'account_inactive' };
+      const decide = async (): Promise<RuntimeTokenResult> => {
+        if (parent.endedAt !== null || parent.expired) return { outcome: 'parent_ended' };
+        if (
+          input.workload !== 'cloud-agent-next' ||
+          parent.environment !== input.environment ||
+          parent.rootSessionId !== input.rootSessionId ||
+          parent.orgId !== (input.orgId?.toLowerCase() ?? null)
+        )
+          return { outcome: 'binding_mismatch' };
+        if (account?.status !== 'active' || parent.revoked) return { outcome: 'account_inactive' };
+        if (!orgAuthorityIsMember(authorityForBoundRow(parent.orgId, authority)))
+          return { outcome: 'membership_denied' };
 
-      if (parent.orgId !== null) {
-        const [membership] = await lockMembership(tx, parent.orgId, parent.accountId, 'share');
-        if (membership?.status !== 'active') return { outcome: 'membership_denied' };
-      }
-
-      const deadline = sql`date_trunc('second', least(
-        clock_timestamp() + make_interval(secs => ${input.maxLifetimeSeconds}::integer),
-        ${parents.expiresAt}
-      ))`;
-      const expiry = tx
-        .select({ deadline: deadline.as('deadline') })
-        .from(parents)
-        .where(eq(parents.id, input.parentId))
-        .as('expiry');
-      const [token] = await tx
-        .select({
-          expiresAt: sql<number>`extract(epoch from ${expiry.deadline})::double precision`,
-        })
-        .from(expiry)
-        .where(sql`${expiry.deadline} > clock_timestamp()`);
-      return token === undefined
-        ? { outcome: 'parent_ended' }
-        : {
-            outcome: 'issued',
-            tokenId: crypto.randomUUID(),
-            accountId: parent.accountId,
-            expiresAt: token.expiresAt,
-          };
+        const deadline = sql`date_trunc('second', least(
+          clock_timestamp() + make_interval(secs => ${input.maxLifetimeSeconds}::integer),
+          ${parents.expiresAt}
+        ))`;
+        const expiry = tx
+          .select({ deadline: deadline.as('deadline') })
+          .from(parents)
+          .where(eq(parents.id, input.parentId))
+          .as('expiry');
+        const [token] = await tx
+          .select({
+            expiresAt: sql<number>`extract(epoch from ${expiry.deadline})::double precision`,
+          })
+          .from(expiry)
+          .where(sql`${expiry.deadline} > clock_timestamp()`);
+        return token === undefined
+          ? { outcome: 'parent_ended' }
+          : {
+              outcome: 'issued',
+              tokenId: crypto.randomUUID(),
+              accountId: parent.accountId,
+              expiresAt: token.expiresAt,
+            };
+      };
+      const result = await decide();
+      // Every decision on a known parent is audited in the transaction that makes it (G1).
+      const issued = result.outcome === 'issued';
+      await writeAuditEvent(tx, {
+        environment: input.environment,
+        type: issued ? 'ai.kilo.uts.token.issued' : 'ai.kilo.uts.token.denied',
+        classUid: 6003,
+        activityId: 1,
+        outcome: issued ? 'success' : 'denied',
+        outcomeDetail: issued ? null : result.outcome,
+        accountId: parent.accountId,
+        actor: { kind: 'workload', id: input.workload },
+        attributes: {
+          grantType: 'session_ingest_runtime',
+          parentId: input.parentId,
+          org: parent.orgId,
+          ...(issued ? { tokenRefs: [result.tokenId] } : {}),
+        },
+      });
+      return result;
     });
+  };
 }
 
 /** Each call opens one identity-store connection and closes it in the background. */
-export function runtimeTokenStore(connectionString: string, context: WaitUntil): RuntimeTokenStore {
+export function runtimeTokenStore(
+  connectionString: string,
+  context: WaitUntil,
+  ports: AuthorityPorts
+): RuntimeTokenStore {
   return input =>
-    withIdentityStore(connectionString, context, store => identityStoreRuntimeTokens(store)(input));
+    withIdentityStore(connectionString, context, store =>
+      identityStoreRuntimeTokens(store, ports)(input)
+    );
 }

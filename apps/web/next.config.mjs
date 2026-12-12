@@ -169,13 +169,12 @@ const nextConfig = {
         ],
       },
       {
-        // Apply to all routes
+        // Apply to all routes. Default `X-Frame-Options` and `Referrer-Policy` are set in
+        // `src/proxy.ts` on the decoded pathname so percent-encoded auth/UTS aliases
+        // (e.g. `/api/%61uth/callback/google`, `/pages-%61uth`) never inherit generic
+        // `SAMEORIGIN` / `strict-origin-when-cross-origin` over a route's own headers.
         source: '/(.*)',
         headers: [
-          {
-            key: 'X-Frame-Options',
-            value: 'SAMEORIGIN',
-          },
           {
             key: 'X-Content-Type-Options',
             value: 'nosniff',
@@ -191,10 +190,6 @@ const nextConfig = {
           {
             key: 'X-XSS-Protection',
             value: '0',
-          },
-          {
-            key: 'Referrer-Policy',
-            value: 'strict-origin-when-cross-origin',
           },
           {
             key: 'Permissions-Policy',

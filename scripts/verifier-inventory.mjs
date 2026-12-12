@@ -12,7 +12,7 @@
 //   `compactDecrypt`, `jwt.verify`, `subtle.verify`, `timingSafeEqual`,
 //   `receiver.admitSts`), whatever key set or secret it uses;
 // - `oauth-provider`: an own OAuth server (`new OAuthProvider`);
-// - `helper-call`: a call of a shared legacy verifier (LEGACY_HELPERS);
+// - `helper-call`: a call of a shared verifier (LEGACY_HELPERS);
 // - `helper-import`: a value import of a shared legacy verifier from its package,
 //   at the package root or a subpath, under any local alias. Consumers of
 //   worker-utils and auto-routing-contracts are found only through
@@ -56,6 +56,7 @@ export const LEGACY_HELPERS = [
   'getUserFromAuth',
   'getUserFromAuthOrRedirect',
   'validateAuthorizationHeader',
+  'verifyServiceToken',
 ];
 
 // The packages that export LEGACY_HELPERS.

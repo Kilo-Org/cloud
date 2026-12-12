@@ -15,9 +15,12 @@ import {
   type AwsBootstrapSnapshot,
 } from './aws-account-access.js';
 import { ByocAwsProviderError } from './aws-errors.js';
+import type { AwsStack } from '@kilocode/worker-utils/aws-cloudformation';
 import {
   awsEc2TierSupport,
+  isAwsEc2StackReady,
   readAwsEc2StackForTiers,
+  resolveAwsEc2Stack,
   validateAwsEc2Stack,
 } from './aws-ec2-stack.js';
 import { createAwsRoleSessionCache } from './aws-runtime-access.js';
@@ -37,6 +40,19 @@ async function approvedHostImages(env: Env, ctx?: SecretsExecutionContext): Prom
   }
 }
 
+const STACK_SNAPSHOT_TTL_MS = 15_000;
+
+function sessionCacheKey(configuration: AwsEc2ByocConfiguration, fingerprint: string): string {
+  return [
+    configuration.region,
+    configuration.roleArn,
+    configuration.externalId,
+    configuration.stackId,
+    configuration.bucket,
+    fingerprint,
+  ].join('\n');
+}
+
 export function createAwsEc2RuntimeAccess(env: Env, ctx?: SecretsExecutionContext) {
   return createAwsRoleSessionCache(
     // A cached customer session outlives one launch, so it is only served while the bootstrap
@@ -45,7 +61,7 @@ export function createAwsEc2RuntimeAccess(env: Env, ctx?: SecretsExecutionContex
     async (configuration: AwsEc2ByocConfiguration) => {
       const snapshot = await readAwsBootstrapSnapshot(env, ctx);
       return {
-        cacheKey: `${JSON.stringify(configuration)}\n${snapshot.fingerprint}`,
+        cacheKey: sessionCacheKey(configuration, snapshot.fingerprint),
         key: snapshot,
       };
     },
@@ -57,36 +73,66 @@ export function createAwsEc2RuntimeAccess(env: Env, ctx?: SecretsExecutionContex
         snapshot.configuration
       );
       const ec2 = createAwsEc2Client({ credentials, region: configuration.region });
+      let lastSettled:
+        | { stack: AwsStack; config: AwsEc2ByocConfiguration; readAt: number }
+        | undefined;
       return {
         ...access,
         ec2,
-        verifyLaunch: async () =>
-          validateAwsEc2Stack({
+        async verifyLaunch() {
+          const approvedImages = await approvedHostImages(env, ctx);
+          const validated = await validateAwsEc2Stack({
             config: configuration,
-            approvedImages: await approvedHostImages(env, ctx),
+            approvedImages,
             read: signal => access.readStack(configuration.stackId, signal),
-            validateTemplate: signal => ec2.validateLaunchTemplate(configuration, signal),
-          }),
+            validateTemplate: (resolved, signal) => ec2.validateLaunchTemplate(resolved, signal),
+          });
+          lastSettled = {
+            stack: validated.stack,
+            config: validated.config,
+            readAt: Date.now(),
+          };
+          return { ...validated, approvedImages };
+        },
+        async resolveStack(): Promise<AwsEc2ByocConfiguration> {
+          if (lastSettled && Date.now() - lastSettled.readAt <= STACK_SNAPSHOT_TTL_MS)
+            return lastSettled.config;
+          const approvedImages = await approvedHostImages(env, ctx);
+          const stack = await access.readStack(configuration.stackId, AbortSignal.timeout(8000));
+          const resolved = resolveAwsEc2Stack(stack, configuration, approvedImages);
+          lastSettled = { stack, config: resolved, readAt: Date.now() };
+          return resolved;
+        },
         /**
          * A stack created before sandbox size tiers has no output and allows one size.
-         * Read the stack now rather than infer support from an AWS denial, which can
-         * also mean a role or policy problem.
+         * Reuse the settled stack snapshot from `verifyLaunch()` when fresh; otherwise read live
+         * rather than inferring support from an AWS denial.
          */
         async assertTierSupport(instanceType: AwsEc2InstanceType, deadlineAt: number) {
           if (instanceType === AWS_EC2_INSTANCE_TYPE) return;
-          const read = await readAwsEc2StackForTiers({
-            read: signal => access.readStack(configuration.stackId, signal),
-            deadlineAt,
-          });
-          if (read.kind === 'forbidden') throw new ProviderLifecycleError('byoc_aws_forbidden');
-          if (read.kind === 'unavailable')
-            throw new ProviderLifecycleError('byoc_aws_stack_unavailable');
-          const support = awsEc2TierSupport(read.stack);
+          let stack: AwsStack;
+          if (
+            lastSettled &&
+            Date.now() - lastSettled.readAt <= STACK_SNAPSHOT_TTL_MS &&
+            isAwsEc2StackReady(lastSettled.stack)
+          ) {
+            stack = lastSettled.stack;
+          } else {
+            const read = await readAwsEc2StackForTiers({
+              read: signal => access.readStack(configuration.stackId, signal),
+              deadlineAt,
+            });
+            if (read.kind === 'forbidden') throw new ProviderLifecycleError('byoc_aws_forbidden');
+            if (read.kind === 'unavailable')
+              throw new ProviderLifecycleError('byoc_aws_stack_unavailable');
+            stack = read.stack;
+          }
+          const support = awsEc2TierSupport(stack);
           if (support === 'supported') return;
           if (support === 'unavailable') {
             logger
               .withTags({ logTag: 'aws_ec2_stack_unavailable_for_tier_check' })
-              .withFields({ provider: 'aws-ec2', instanceType, status: read.stack.status })
+              .withFields({ provider: 'aws-ec2', instanceType, status: stack.status })
               .warn('AWS stack is not in a stable state for the sandbox size tier check');
             throw new ProviderLifecycleError('byoc_aws_stack_unavailable');
           }

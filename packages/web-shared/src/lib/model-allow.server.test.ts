@@ -212,11 +212,16 @@ describe('model access predicates', () => {
 
     function privateProviderDefinition(): ByokPrivateProviderDefinition {
       return {
+        type: 'standard',
+        credentials_type: 'api_key',
         name: 'Acme',
         base_url: 'https://llm.acme.example/v1',
         api_kinds: ['chat_completions'],
-        client_provider: 'openrouter',
+        client_api: 'chat_completions',
         reasoning_format: 'reasoning-details',
+        send_prompt_cache_key: false,
+        disable_url_suffix: false,
+        send_max_completion_tokens: false,
         models: [
           {
             id: 'acme/coder',

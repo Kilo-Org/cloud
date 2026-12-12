@@ -8,7 +8,7 @@ import { unstable_readConfig } from 'wrangler';
 import { afterEach, expect, it, vi } from 'vitest';
 import { Hono } from 'hono';
 import type { HonoContext } from '../index';
-import { serviceClaims, signToken, testSigner } from '../../test/unit/sts-token-fixture';
+import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 import { DISCOVERY_SCOPES, internalApiMiddleware, internalReceiver } from './auth';
 
 const issuer = STS_ISSUERS.production;

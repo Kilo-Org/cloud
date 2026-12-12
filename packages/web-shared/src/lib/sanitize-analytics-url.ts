@@ -1,4 +1,11 @@
-export const SENSITIVE_QUERY_PARAMS = new Set(['callbackurl', 'code', 'email', 'state', 'token']);
+export const SENSITIVE_QUERY_PARAMS = new Set([
+  'callbackurl',
+  'code',
+  'confirm_code',
+  'email',
+  'state',
+  'token',
+]);
 export const SENSITIVE_PATHS = new Set(['/auth/verify-magic-link']);
 /**
  * Query params whose value is itself a path with a query. Sign-in keeps the
@@ -45,16 +52,32 @@ export function sanitizeAnalyticsText(value: string): string {
   return redactCapabilityPaths(value);
 }
 
-/** A path with its own query sanitized; the path and fragment are kept. */
+/**
+ * A fragment carrying key-value pairs (the UTS confirmation returns its one-time code as
+ * `#confirm_code=...`) gets the same sensitive-key policy as a query string. A plain
+ * anchor fragment (`#top`) carries no pairs and is kept.
+ */
+export function sanitizeAnalyticsFragment(fragment: string): string {
+  if (!fragment.includes('=')) return fragment;
+  const sanitized = new URLSearchParams();
+  new URLSearchParams(fragment).forEach((value, key) => {
+    if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) return;
+    sanitized.append(key, value);
+  });
+  return sanitized.toString();
+}
+
+/** A path with its own query and fragment sanitized. */
 function sanitizeNestedPath(value: string): string {
-  const queryStart = value.indexOf('?');
-  if (queryStart === -1) return value;
-  const fragmentStart = value.indexOf('#', queryStart);
-  const queryEnd = fragmentStart === -1 ? value.length : fragmentStart;
-  const path = value.slice(0, queryStart);
-  const fragment = value.slice(queryEnd);
-  const query = sanitizeSearchParams(value.slice(queryStart + 1, queryEnd), false);
-  return `${path}${query ? `?${query}` : ''}${fragment}`;
+  const fragmentStart = value.indexOf('#');
+  const beforeFragment = fragmentStart === -1 ? value : value.slice(0, fragmentStart);
+  const fragment =
+    fragmentStart === -1 ? '' : sanitizeAnalyticsFragment(value.slice(fragmentStart + 1));
+  const queryStart = beforeFragment.indexOf('?');
+  const path = queryStart === -1 ? beforeFragment : beforeFragment.slice(0, queryStart);
+  const query =
+    queryStart === -1 ? '' : sanitizeSearchParams(beforeFragment.slice(queryStart + 1), false);
+  return `${path}${query ? `?${query}` : ''}${fragment ? `#${fragment}` : ''}`;
 }
 
 function sanitizeSearchParams(searchParams: string, sanitizeNested = true): string {
@@ -106,13 +129,19 @@ export function sanitizeAnalyticsUrlValue(value: unknown): unknown {
 
     const sanitizedPathname = redactCapabilityPaths(url.pathname);
     const sanitizedSearch = sanitizeSearchParams(url.searchParams.toString());
-    if (sanitizedPathname === url.pathname && sanitizedSearch === url.searchParams.toString()) {
+    const rawFragment = url.hash.slice(1);
+    const sanitizedFragment = sanitizeAnalyticsFragment(rawFragment);
+    if (
+      sanitizedPathname === url.pathname &&
+      sanitizedSearch === url.searchParams.toString() &&
+      sanitizedFragment === rawFragment
+    ) {
       return value;
     }
 
     return `${url.protocol}//${url.host}${sanitizedPathname}${
       sanitizedSearch ? `?${sanitizedSearch}` : ''
-    }`;
+    }${sanitizedFragment ? `#${sanitizedFragment}` : ''}`;
   } catch {
     return value;
   }

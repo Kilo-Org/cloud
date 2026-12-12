@@ -10,6 +10,7 @@ import {
   evictConversationAtoms,
   queuedMessageAtomFamily,
   runningConversationIdsAtom,
+  remoteMcpStoreAtom,
   sessionCostAtomFamily,
   streamingMessageIdAtomFamily,
 } from '@/entrypoints/sidepanel/agent-chat-atoms';
@@ -68,5 +69,26 @@ describe('per-conversation atom eviction', () => {
     clearPerConversationAtoms();
 
     expect(store.get(streamingMessageIdAtomFamily('conversation-streaming-only'))).toBeUndefined();
+  });
+
+  it('clearPerConversationAtoms empties the shared remote MCP store on sign-out', () => {
+    const store = getDefaultStore();
+    store.set(remoteMcpStoreAtom, {
+      servers: [
+        {
+          allowInSafeMode: false,
+          auth: { token: 'account-a-token', type: 'bearer' },
+          cachedTools: [],
+          displayName: 'Remote MCP',
+          enabled: true,
+          id: 'server-1',
+          slug: 'remote-mcp',
+          status: 'connected',
+          url: 'https://remote.example/mcp',
+        },
+      ],
+    });
+    clearPerConversationAtoms();
+    expect(store.get(remoteMcpStoreAtom)).toStrictEqual({ servers: [] });
   });
 });

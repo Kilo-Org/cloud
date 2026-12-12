@@ -1,5 +1,6 @@
 import { TRPCError } from '@trpc/server';
 import { WORKSPACE_STOP_RETRY_MESSAGE } from '@kilocode/app-shared/cloud-agent-error';
+import { getSandboxAllocationProvider } from '@kilocode/worker-utils/sandbox-allocation';
 import * as z from 'zod';
 import type { WorkerDb } from '@kilocode/db/client';
 import { logger, withLogTags } from '../../logger.js';
@@ -37,6 +38,13 @@ import type { CloudAgentSessionState } from '../../persistence/types.js';
 import type { ControlPlaneSessionMetadataSummary } from '../../control-plane/session/session-do.js';
 import type { MessageResultRPCResponse } from '../../session/message-result.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
+import {
+  getSandboxSelectionCapabilities,
+  isSandboxAllocationAvailable,
+  resolveVercelSelectionReadiness,
+} from '../../sandbox-selection.js';
+import { CODE_REVIEW_PLATFORM } from '../../session-identity.js';
 import { authorizeBotExecution } from './session-execution.js';
 import { getPgDb } from '../../db/pg.js';
 import { cli_sessions_v2, organization_memberships, organizations } from '@kilocode/db/schema';
@@ -344,6 +352,7 @@ export function createSessionManagementHandlers() {
               env: ctx.env,
               kiloUserId: ctx.userId,
               cloudAgentSessionId: sessionId,
+              expectedOrganizationId: expectedSessionOrganizationId(ctx),
             });
           })
         );
@@ -384,7 +393,7 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
@@ -469,9 +478,7 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            expectedOrganizationId: ctx.personalRuntimeControl
-              ? null
-              : ctx.cloudAgentAuthority?.organizationId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
             validatedSessionAccess: ctx.validatedSessionAccess,
           });
 
@@ -514,11 +521,10 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            ...(cloudAgentAuthority
-              ? { expectedOrganizationId: cloudAgentAuthority.organizationId }
-              : utsUserId !== undefined
-                ? { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }
-                : {}),
+            expectedOrganizationId:
+              utsUserId === undefined
+                ? expectedSessionOrganizationId(ctx)
+                : (ctx.utsSessionReaderOrganizationId ?? null),
           });
 
           const budget = createDOReplayBudget(signal);
@@ -730,7 +736,7 @@ export function createSessionManagementHandlers() {
           env: ctx.env,
           kiloUserId: ctx.userId,
           cloudAgentSessionId: sessionId,
-          expectedOrganizationId: ctx.utsSessionReaderOrganizationId,
+          expectedOrganizationId: expectedSessionOrganizationId(ctx),
         });
 
         try {
@@ -762,6 +768,7 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
+            expectedOrganizationId: expectedSessionOrganizationId(ctx),
           });
           await authorizeBotExecution(ctx, sessionId, 'health');
 
@@ -834,6 +841,59 @@ export function createSessionManagementHandlers() {
               }
             })();
 
+          const storedAllocation = metadata.workspace?.sandboxAllocation;
+          // Continuation reuses only compute the owner can still select. The
+          // default placement needs no check, and a non-review session has no
+          // review allocation to authorize.
+          const isCodeReviewSession =
+            metadata.identity.billingOrigin === CODE_REVIEW_PLATFORM ||
+            metadata.identity.createdOnPlatform === CODE_REVIEW_PLATFORM;
+          let sandboxAllocationAuthorized: boolean | undefined;
+          if (isCodeReviewSession) {
+            if (storedAllocation === undefined) {
+              sandboxAllocationAuthorized = true;
+            } else {
+              try {
+                const owner = {
+                  userId: metadata.identity.userId,
+                  ...(metadata.identity.orgId === undefined
+                    ? {}
+                    : { orgId: metadata.identity.orgId }),
+                };
+                // Reuse needs an allocation the owner can use now, including a
+                // Vercel runtime that carries the review publishing tools.
+                const readiness =
+                  getSandboxAllocationProvider(storedAllocation) === 'vercel'
+                    ? await resolveVercelSelectionReadiness(env, owner, 'review', ctx.executionCtx)
+                    : {};
+                const capabilities = await getSandboxSelectionCapabilities(env, owner, {
+                  ...(metadata.repository === undefined
+                    ? {}
+                    : { repositoryType: metadata.repository.type }),
+                  capability: 'review',
+                  ...readiness,
+                  ...(ctx.executionCtx === undefined ? {} : { ctx: ctx.executionCtx }),
+                });
+                sandboxAllocationAuthorized = isSandboxAllocationAvailable(
+                  capabilities,
+                  storedAllocation
+                );
+              } catch (error) {
+                // Keep authorization fail-closed, but make a failed lookup
+                // distinguishable from a revoked allocation in telemetry.
+                logger
+                  .withFields({
+                    logTag: 'sandbox_allocation_authorization_lookup_failed',
+                    orgId: metadata.identity.orgId ?? '(personal)',
+                    sandboxAllocation: storedAllocation,
+                    error: error instanceof Error ? error.message : String(error),
+                  })
+                  .warn('Sandbox allocation authorization lookup failed');
+                sandboxAllocationAuthorized = false;
+              }
+            }
+          }
+
           return {
             cloudAgentSessionId: sessionId,
             sandboxId,
@@ -841,6 +901,8 @@ export function createSessionManagementHandlers() {
             executionHealth,
             activeExecutionId: activeExecutionId ?? undefined,
             activeExecutionStatus,
+            ...(storedAllocation === undefined ? {} : { sandboxAllocation: storedAllocation }),
+            ...(sandboxAllocationAuthorized === undefined ? {} : { sandboxAllocationAuthorized }),
           };
         });
       }),
@@ -916,6 +978,7 @@ export function createSessionManagementHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
+              expectedOrganizationId: expectedSessionOrganizationId(ctx),
             });
           }
           const response: MessageResultRPCResponse = await readSessionDO(
@@ -955,9 +1018,10 @@ export function createSessionManagementHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            ...(utsSessionReaderUserId === undefined
-              ? {}
-              : { expectedOrganizationId: ctx.utsSessionReaderOrganizationId ?? null }),
+            expectedOrganizationId:
+              utsSessionReaderUserId === undefined
+                ? expectedSessionOrganizationId(ctx)
+                : (ctx.utsSessionReaderOrganizationId ?? null),
           });
           const attempts: PreparationAttempt[] = await readSessionDO(
             env,

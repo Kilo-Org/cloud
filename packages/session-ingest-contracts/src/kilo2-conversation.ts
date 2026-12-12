@@ -6,7 +6,24 @@ import { tokenUsageSchema } from './token-usage';
 
 const timestamp = z.number().finite();
 const model = z.object({ id: z.string(), providerID: z.string(), variant: z.string().optional() });
-const error = z.object({ type: z.string(), message: z.string(), status: z.number().optional() });
+/**
+ * The agent reads at most this many characters of a provider error body for
+ * quota evidence. A larger body has no classification value, so the transport
+ * schema drops it instead of carrying it.
+ */
+export const KILO2_ERROR_BODY_MAX_LENGTH = 4096;
+const error = z.object({
+  type: z.string(),
+  message: z.string(),
+  status: z.number().optional(),
+  // The runtime keeps the provider or gateway HTTP body of a failed request
+  // here. A reader checks only a bounded quota marker in it; a body the schema
+  // cannot use is dropped so one bad field cannot fail the whole message.
+  response: z
+    .object({ body: z.string().max(KILO2_ERROR_BODY_MAX_LENGTH) })
+    .optional()
+    .catch(() => undefined),
+});
 /** Native tool results carry files by URI, including stored media references. */
 export const kilo2FileContentSchema = z
   .object({

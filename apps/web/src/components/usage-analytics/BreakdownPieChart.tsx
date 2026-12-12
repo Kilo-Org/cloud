@@ -1,5 +1,6 @@
 'use client';
 import { useMemo, useState } from 'react';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Cell, Pie, PieChart, ResponsiveContainer, Tooltip } from 'recharts';
 import { cn } from '@/lib/utils';
@@ -77,11 +78,11 @@ export function BreakdownPieChart({ title, data, loading, labelFor }: BreakdownP
         {loading ? (
           <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-center">
             <div className="flex w-full justify-center sm:w-1/2">
-              <div className="bg-muted/30 aspect-square w-full max-w-[280px] animate-pulse rounded-full" />
+              <Skeleton className="aspect-square w-full max-w-[280px] rounded-full" />
             </div>
             <div className="flex w-full flex-col gap-2 sm:w-1/2">
               {Array.from({ length: 6 }).map((_, i) => (
-                <div key={i} className="bg-muted/30 h-4 w-full animate-pulse rounded" />
+                <Skeleton key={i} className="h-4 w-full" />
               ))}
             </div>
           </div>

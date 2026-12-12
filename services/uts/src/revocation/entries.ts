@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import type { RevocationListWire } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { REVOCATION_KINDS } from '../db/enums';
+import { revocationKind } from '../db/tables';
 
-type RevocationKind = (typeof REVOCATION_KINDS)[number];
+type RevocationKind = (typeof revocationKind.enumValues)[number];
 type IdKind = Exclude<RevocationKind, 'subject'>;
 
 /**
@@ -15,8 +15,18 @@ export const FEED_MAX_ENTRIES = 50_000;
 
 const EpochMs = z.number().int().positive();
 
-const ID_KINDS = REVOCATION_KINDS.filter((kind): kind is IdKind => kind !== 'subject');
-const EntryShape = { id: z.string().min(1).max(255), revokedAt: EpochMs, expiresAt: EpochMs };
+const ID_KINDS = revocationKind.enumValues.filter((kind): kind is IdKind => kind !== 'subject');
+const EntryShape = {
+  // PostgreSQL `varchar(255)` counts Unicode code points, so a non-BMP id can take 510 UTF-16
+  // code units; counting code units only would refuse SQL-valid rows and stop every backfill.
+  id: z
+    .string()
+    .min(1)
+    .max(510)
+    .refine(value => Array.from(value).length <= 255, 'id exceeds 255 code points'),
+  revokedAt: EpochMs,
+  expiresAt: EpochMs,
+};
 
 /**
  * One revocation-feed entry, as `uts.revocations` holds it (design 5.6), with times in epoch
@@ -40,7 +50,7 @@ export const FeedEntriesSchema = z.array(FeedEntrySchema).max(FEED_MAX_ENTRIES);
 /** `uts.feed_entries_of_statement()` and the backfill read name the columns this way. */
 export const StoredFeedEntrySchema = z
   .strictObject({
-    kind: z.enum(REVOCATION_KINDS),
+    kind: z.enum(revocationKind.enumValues),
     id: z.string().min(1),
     revoked_before: EpochMs.nullable(),
     revoked_at: EpochMs,

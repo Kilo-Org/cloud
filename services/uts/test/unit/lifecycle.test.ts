@@ -1,8 +1,10 @@
+import { UTS_SIGNER_KEYS_HOLD_MS } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import { generateSigningKey } from '../../src/keys/ed25519';
 import {
   advance,
   bootstrapState,
+  KID_REMOVAL_RECEIPT_MS,
   NEXT_KEY_MIN_LEAD_MS,
   nextChangeAt,
   publishedKeys,
@@ -92,7 +94,18 @@ describe('advance', () => {
     const dropped = await advance(rotated, T0 + 30 * DAY + RETIRED, generate);
     expect(kids(dropped.state)).toEqual([secondKid, rotated.next.kid]);
     expect(dropped.events).toEqual([]);
-    expect(nextChangeAt(dropped.state)).toBe(T0 + 60 * DAY);
+    // The dropped key stays removable while a verifier can still hold the key set it read.
+    expect(dropped.state.forgotten).toEqual([
+      { kid: firstKid, until: T0 + 30 * DAY + RETIRED + UTS_SIGNER_KEYS_HOLD_MS },
+    ]);
+    expect(nextChangeAt(dropped.state)).toBe(T0 + 30 * DAY + RETIRED + UTS_SIGNER_KEYS_HOLD_MS);
+    const forgotten = await advance(
+      dropped.state,
+      T0 + 30 * DAY + RETIRED + UTS_SIGNER_KEYS_HOLD_MS,
+      generate
+    );
+    expect(forgotten.state.forgotten).toEqual([]);
+    expect(nextChangeAt(forgotten.state)).toBe(T0 + 60 * DAY);
   });
 
   it('counts the next 30 days from a late rotation', async () => {
@@ -199,6 +212,35 @@ describe('removeKey', () => {
     expect(result.event).toMatchObject({ role: 'retired', kid: retiredKid });
   });
 
+  it('removes a retired key that already left the published set while a verifier can hold it', async () => {
+    const start = await bootstrapState(SIGNER, T0, generate);
+    const { state: rotated } = await advance(start, T0 + 30 * DAY, generate);
+    const retiredKid = start.current.kid;
+    // Two hours after the rotation: no longer published, still in a verifier's held key set.
+    const now = T0 + 30 * DAY + 2 * 60 * 60 * 1000;
+    const { state: dropped } = await advance(rotated, now, generate);
+    expect(kids(dropped)).not.toContain(retiredKid);
+    const result = await removed(dropped, retiredKid, now);
+    expect(result.removal).toEqual({
+      kid: retiredKid,
+      signer: SIGNER,
+      removedAt: now,
+      revokeUntil: now + RETIRED,
+    });
+    expect(result.event).toMatchObject({ role: 'retired', kid: retiredKid });
+    expect(result.state.forgotten).toEqual([]);
+    expect(kids(result.state)).toEqual(kids(dropped));
+    // Once no verifier can hold it, the kid is unknown again.
+    const { state: expired } = await advance(
+      dropped,
+      T0 + 30 * DAY + RETIRED + UTS_SIGNER_KEYS_HOLD_MS,
+      generate
+    );
+    expect(await removeKey(expired, retiredKid, T0 + 31 * DAY + RETIRED, generate)).toEqual({
+      status: 'unknown_kid',
+    });
+  });
+
   it('reports an unknown kid without a change', async () => {
     const start = await bootstrapState(SIGNER, T0, generate);
     expect(await removeKey(start, 'uts-token-03-unknown', T0, generate)).toEqual({
@@ -215,17 +257,34 @@ describe('removeKey', () => {
     });
   });
 
-  it('keeps a removal receipt until its revokeUntil, and wakes then to drop it', async () => {
+  it('keeps a removal receipt for the key-set hold without adding rollback-breaking fields', async () => {
     const start = await bootstrapState(SIGNER, T0, generate);
     const { state, removal } = await removed(start, start.next.kid, T0 + DAY);
-    expect(nextChangeAt(state)).toBe(removal.revokeUntil);
-    const before = await advance(state, removal.revokeUntil - 1, generate);
+    expect(KID_REMOVAL_RECEIPT_MS).toBe(24 * 60 * 60 * 1000 + 5_000);
+    expect(Object.keys(removal).sort()).toEqual(['kid', 'removedAt', 'revokeUntil', 'signer']);
+    const retainedUntil = removal.removedAt + KID_REMOVAL_RECEIPT_MS;
+    expect(nextChangeAt(state)).toBe(retainedUntil);
+    const before = await advance(state, retainedUntil - 1, generate);
     expect(before.state).toBe(state);
-    const after = await advance(state, removal.revokeUntil, generate);
+    const after = await advance(state, retainedUntil, generate);
     expect(after.state.removed).toEqual([]);
     expect(after.events).toEqual([]);
-    expect(await removeKey(after.state, start.next.kid, removal.revokeUntil, generate)).toEqual({
+    expect(await removeKey(after.state, start.next.kid, retainedUntil, generate)).toEqual({
       status: 'unknown_kid',
+    });
+  });
+
+  it('answers a retry 71 minutes after the removal with the original receipt', async () => {
+    const start = await bootstrapState(SIGNER, T0, generate);
+    const { state, removal } = await removed(start, start.current.kid, T0 + DAY);
+    // The feed entry's own window ends after 70 minutes; the receipt must still be there.
+    const later = T0 + DAY + 71 * 60 * 1000;
+    expect(later).toBeGreaterThan(removal.revokeUntil);
+    const advanced = await advance(state, later, generate);
+    expect(advanced.state).toBe(state);
+    expect(await removeKey(advanced.state, start.current.kid, later, generate)).toEqual({
+      status: 'already_removed',
+      removal,
     });
   });
 });

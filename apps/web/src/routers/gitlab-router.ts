@@ -7,6 +7,8 @@ import * as gitlabService from '@/lib/integrations/gitlab-service';
 import { getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import { ORGANIZATION_BILLING_ROLES } from '@kilocode/app-shared/organizations';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -72,6 +74,16 @@ export const gitlabRouter = createTRPCRouter({
         organizationId: z.string().uuid().optional(),
       })
     )
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides the target before the resolver stores the
+      // token: a tenant-bound credential may not fall through to the personal namespace. Its live
+      // SSO policy then decides the named organization.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      if (input.organizationId !== undefined) {
+        await assertOrganizationSso(ctx, input.organizationId);
+      }
+      return next();
+    })
     .mutation(async ({ ctx, input }) => {
       // Storing an organization credential is membership-only: a staff or
       // support grant never stands in (SUPPORT_NEVER_KEYS).
@@ -241,7 +253,9 @@ export const gitlabRouter = createTRPCRouter({
   regenerateWebhookSecret: baseProcedure.mutation(async ({ ctx }) => {
     // Self-only: resolve the caller's own owner directly. The org
     // surface uses `organizations.reviewAgent.rotateGitLabWebhookSecret`
-    // with `organizationBillingMutationProcedure` gating.
+    // with `organizationBillingMutationProcedure` gating. A credential
+    // bound to an organization never covers that personal owner.
+    assertSignedOrganizationScope(ctx, undefined);
     const owner = { type: 'user' as const, id: ctx.user.id };
 
     // Generate the new secret here so we can re-sync the Kilo-managed

@@ -8,9 +8,15 @@ import { buildEnterpriseSsoHref, buildNormalSignInHref } from '@/lib/auth/sign-i
 type InviteSignOutButtonProps = {
   callbackPath: string;
   requireSso: boolean;
+  /** The account this card rendered, so a newer sign-in is refused rather than revoked. */
+  expectedUserId?: string;
 };
 
-export function InviteSignOutButton({ callbackPath, requireSso }: InviteSignOutButtonProps) {
+export function InviteSignOutButton({
+  callbackPath,
+  requireSso,
+  expectedUserId,
+}: InviteSignOutButtonProps) {
   const mode = useBrowserSessionMode();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
@@ -24,7 +30,8 @@ export function InviteSignOutButton({ callbackPath, requireSso }: InviteSignOutB
         callbackUrl: requireSso
           ? buildEnterpriseSsoHref(searchParams)
           : buildNormalSignInHref(searchParams),
-        revokeAllBrowsers: true,
+        revokeAllBrowsers: false,
+        ...(expectedUserId === undefined ? {} : { expectedUserId }),
       });
     } catch {
       setIsSigningOut(false);
@@ -34,7 +41,7 @@ export function InviteSignOutButton({ callbackPath, requireSso }: InviteSignOutB
 
   return (
     <div className="mt-4">
-      <p className="mb-3 text-sm text-red-700">This signs you out of Kilo on all browsers.</p>
+      <p className="mb-3 text-sm text-red-700">This signs you out of Kilo in this browser.</p>
       <Button onClick={handleSignOut} disabled={isSigningOut} aria-busy={isSigningOut || undefined}>
         {isSigningOut
           ? 'Signing out…'

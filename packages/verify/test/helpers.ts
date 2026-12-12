@@ -163,6 +163,8 @@ export type FakeJwks = {
   keys: unknown[];
   age: number | null;
   oldestAge: number | null;
+  /** The signer indices the answer names as incomplete; null omits the field. */
+  incompleteSigners: number[] | null;
   mode: SourceMode;
   gate: Gate | null;
   calls: number;
@@ -174,6 +176,7 @@ export function fakeJwks(keys: unknown[]): FakeJwks {
     keys,
     age: 0,
     oldestAge: 0,
+    incompleteSigners: null,
     mode: 'ok',
     gate: null,
     calls: 0,
@@ -182,7 +185,12 @@ export function fakeJwks(keys: unknown[]): FakeJwks {
       if (fake.gate !== null) await fake.gate.promise;
       if (fake.mode === 'fail') throw new Error('issuer unreachable');
       if (fake.mode === 'hang') return await never();
-      return { body: { keys: fake.keys }, age: fake.age, oldestAge: fake.oldestAge };
+      return {
+        body: { keys: fake.keys },
+        age: fake.age,
+        oldestAge: fake.oldestAge,
+        ...(fake.incompleteSigners === null ? {} : { incompleteSigners: fake.incompleteSigners }),
+      };
     },
   };
   return fake;

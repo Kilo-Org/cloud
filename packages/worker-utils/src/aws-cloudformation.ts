@@ -13,7 +13,7 @@ function invalid(): never {
   throw new AwsRequestError(422, 'InvalidStackResponse');
 }
 const xml = createAwsQueryXmlReader('http://cloudformation.amazonaws.com/doc/2010-05-15/', invalid);
-const { child, required, scalar } = xml;
+const { child, optionalScalar, required, scalar } = xml;
 
 function members(
   node: ReturnType<typeof xml.parse>,
@@ -41,6 +41,7 @@ export type AwsStack = {
   stackId: string;
   stackName: string;
   status: string;
+  lastUpdatedTime?: string;
   parameters: Record<string, string>;
   outputs: Record<string, string>;
 };
@@ -89,10 +90,12 @@ export function createAwsCloudformationClient(input: {
         (identity.startsWith('arn:') ? identity !== id : identity !== name)
       )
         invalid();
+      const lastUpdatedTime = optionalScalar(record, 'LastUpdatedTime');
       return {
         stackId: id,
         stackName: name,
         status: scalar(record, 'StackStatus'),
+        ...(lastUpdatedTime ? { lastUpdatedTime } : {}),
         parameters: members(record, 'Parameters', 'ParameterKey', 'ParameterValue'),
         outputs: members(record, 'Outputs', 'OutputKey', 'OutputValue'),
       };

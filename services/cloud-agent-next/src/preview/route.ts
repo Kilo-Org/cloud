@@ -1,3 +1,5 @@
+import { revalidatePreviewCredential } from '../v1/auth.js';
+import { V1Failure } from '../v1/errors.js';
 import { TRPCError } from '@trpc/server';
 import { PreviewTicketTargetSchema, UTS_PREVIEW_SESSION_PREFIX } from '@kilocode/uts-contracts';
 import {
@@ -20,6 +22,7 @@ import { consumeStreamTicketNonce } from '../persistence/StreamTicketNonceDO.js'
 import { getSandboxSessionStub } from '../sandbox-session/session-stub.js';
 import {
   PREVIEW_MARKER_ALLOCATION_HEADER,
+  PREVIEW_MARKER_EXPIRES_HEADER,
   PREVIEW_MARKER_PORT_HEADER,
   filterPreviewRequestHeaders,
   previewCookieName,
@@ -29,6 +32,8 @@ import {
 } from '../shared/preview-headers.js';
 import { logger } from '../logger.js';
 import type { Env } from '../types.js';
+import type { UtsSocketRecord } from '../uts-socket-revocation.js';
+import { setPreviewParentMarkers } from './socket-auth.js';
 import {
   isPreviewEnabled,
   matchPreviewHost,
@@ -298,6 +303,8 @@ export async function handlePreviewOpen(
       await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null)
     );
     if (validated.success) {
+      if (method === 'HEAD' && validated.claims.credential !== undefined)
+        return entryResponse(405, 'Method not allowed');
       const targetId = previewTargetId(validated.claims);
       if (targetId !== null) label = previewLabel(targetId, validated.claims.port);
     }
@@ -330,7 +337,8 @@ async function handleEntry(
   ctx?: SecretsExecutionContext
 ): Promise<Response> {
   const method = request.method.toUpperCase();
-  if (method !== 'GET' && method !== 'HEAD') {
+  // An unfurl bot's HEAD must not consume the single-use ticket: only a browser GET opens it.
+  if (method !== 'GET') {
     return entryResponse(405, 'Method not allowed');
   }
   const url = new URL(request.url);
@@ -356,6 +364,28 @@ async function handleEntry(
       return entryResponse(401, 'Preview ticket is missing or invalid');
     }
     claims = ticket.claims;
+    if (claims.credential !== undefined) {
+      if (claims.worktreeId === undefined || claims.allocationGeneration === undefined)
+        return entryResponse(401, 'Preview ticket is missing or invalid');
+      try {
+        if (
+          !(await revalidatePreviewCredential(
+            env,
+            {
+              userId: claims.userId,
+              orgId: claims.organizationId ?? null,
+            },
+            claims.credential,
+            ctx
+          ))
+        )
+          return entryResponse(401, 'Preview ticket is missing or invalid');
+      } catch (error) {
+        if (error instanceof V1Failure && error.status === 403)
+          return entryResponse(403, 'Preview access denied');
+        return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
+      }
+    }
     legacy = { secret, nonce: ticket.nonce, expiresAtMs: ticket.expiresAtMs };
   }
   try {
@@ -376,7 +406,15 @@ async function handleEntry(
     logger.withFields({ error: errorMessage(error) }).warn('Preview target resolution failed');
     return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
   }
+  if (claims.allocationGeneration !== undefined && target.status === 'not_running') {
+    return entryResponse(409, 'The sandbox is not running. Start it and open a new preview.');
+  }
   if (target.status !== 'ok') return entryUnavailableTargetResponse(target);
+  if (
+    claims.allocationGeneration !== undefined &&
+    claims.allocationGeneration !== target.allocationGeneration
+  )
+    return entryResponse(409, 'Preview allocation changed. Open a new preview.');
   const coordinates = target.coordinates;
 
   let sessionToken: string;
@@ -390,9 +428,10 @@ async function handleEntry(
       logger.withFields({ error: errorMessage(error) }).warn('Preview ticket nonce consume failed');
       return entryResponse(503, PREVIEW_UNAVAILABLE_TEXT, true);
     }
+    const { credential: _credential, ...cookieClaims } = claims;
     sessionToken = mintPreviewSessionToken(
       {
-        ...claims,
+        ...cookieClaims,
         provider: coordinates.provider,
         logicalSandboxId: coordinates.logicalSandboxId,
         allocationRef: coordinates.allocationRef,
@@ -438,7 +477,9 @@ function upstreamRequest(
   request: Request,
   port: number,
   forwarded: readonly PreviewHeader[],
-  coordinates: PreviewProviderCoordinates
+  coordinates: PreviewProviderCoordinates,
+  expiresAtMs?: number,
+  parentSession?: UtsSocketRecord
 ): Request {
   const url = new URL(request.url);
   const headers = new Headers();
@@ -451,6 +492,10 @@ function upstreamRequest(
   // Every upstream reads or strips the markers before the request leaves the Worker.
   headers.set(PREVIEW_MARKER_PORT_HEADER, String(port));
   headers.set(PREVIEW_MARKER_ALLOCATION_HEADER, coordinates.allocationRef);
+  if (expiresAtMs !== undefined) {
+    headers.set(PREVIEW_MARKER_EXPIRES_HEADER, String(expiresAtMs));
+  }
+  if (parentSession !== undefined) setPreviewParentMarkers(headers, parentSession);
   const method = request.method.toUpperCase();
   const init: RequestInit & { duplex?: 'half' } = {
     method: request.method,
@@ -553,6 +598,8 @@ async function handleProxy(
   const secure = url.protocol === 'https:';
   const credential = readPreviewCookie(request.headers.get('Cookie'), secure);
   let claims;
+  let expiresAtMs: number | undefined;
+  let parentSession: UtsSocketRecord | undefined;
   if (credential?.startsWith(UTS_PREVIEW_SESSION_PREFIX)) {
     if (!utsPreviewTransportAllowed(url, env.ENVIRONMENT)) {
       return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
@@ -561,6 +608,8 @@ async function handleProxy(
     if (result.status === 'unavailable') return fixed(503, PREVIEW_UNAVAILABLE_TEXT, true);
     if (result.status !== 'ok') return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
     claims = result.value;
+    expiresAtMs = result.value.expiresAt * 1000;
+    if (websocket) parentSession = result.value.parentSession;
   } else {
     const secret = await readCloudAgentNextSecret(env, 'NEXTAUTH_SECRET', ctx).catch(() => null);
     const session = validatePreviewSessionToken(credential, secret);
@@ -590,7 +639,11 @@ async function handleProxy(
   const coordinates = target.coordinates;
 
   // A cookie minted for another allocation must not follow a replacement.
-  if (!claimsMatchTarget(claims, coordinates)) {
+  if (
+    !claimsMatchTarget(claims, coordinates) ||
+    (claims.allocationGeneration !== undefined &&
+      claims.allocationGeneration !== target.allocationGeneration)
+  ) {
     return fixed(401, PREVIEW_SESSION_MISSING_TEXT);
   }
 
@@ -599,7 +652,7 @@ async function handleProxy(
     response = await deps.fetchUpstream(
       env,
       coordinates,
-      upstreamRequest(request, claims.port, forwarded, coordinates)
+      upstreamRequest(request, claims.port, forwarded, coordinates, expiresAtMs, parentSession)
     );
   } catch (error) {
     logger

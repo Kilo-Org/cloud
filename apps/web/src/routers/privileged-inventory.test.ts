@@ -3,6 +3,8 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ZodEnum } from 'zod';
+import { isGuardedMcpTarget } from '@kilocode/uts-contracts';
+import { isDenylistedPath } from '@/lib/trpc/mcp-catalog-policy';
 import { rootRouter } from './root-router';
 import { appShellProceduresRouter } from './app-shell-procedures-router';
 import {
@@ -882,6 +884,13 @@ const privilegedProcedures = discoveredProcedures.filter(
 );
 
 describe('privileged inventory covers discovered tRPC procedures', () => {
+  test('the MCP issuer refuses all mounted staff-guarded paths', () => {
+    const unblocked = privilegedProcedures
+      .map(procedure => procedure.path)
+      .filter(path => !isGuardedMcpTarget(path));
+    expect(unblocked).toEqual([]);
+  });
+
   test('every mounted admin area has a checked-in policy', () => {
     const areas = new Set(
       adminProcedures
@@ -943,6 +952,7 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
         'credit_manager',
         'session_viewer',
         'api_request_log_exporter',
+        'internal_read_proxy_user',
       ])
     );
   });
@@ -1149,6 +1159,9 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
 
   test('every declared target field is a validated input the resolver receives unchanged', () => {
     const sample = '00000000-0000-4000-8000-000000000000';
+    // A `kid` target is no UUID: `UtsTokenKidSchema` requires the `uts-token-<signer>-<thumbprint>` form.
+    const sampleFor = (field: string) =>
+      field === 'kid' ? `uts-token-00-${'A'.repeat(43)}` : sample;
     type FieldSchema = { safeParse: (value: unknown) => { success: boolean; data?: unknown } };
     const problems: string[] = [];
 
@@ -1165,7 +1178,7 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
         continue;
       }
       for (const schema of schemas) {
-        for (const candidate of schema instanceof ZodEnum ? schema.options : [sample]) {
+        for (const candidate of schema instanceof ZodEnum ? schema.options : [sampleFor(field)]) {
           const parsed = schema.safeParse(candidate);
           if (!parsed.success || parsed.data !== candidate) {
             problems.push(`${route}: ${field} transforms its value`);
@@ -1997,6 +2010,16 @@ describe('support never-list keys resolve to real surfaces', () => {
     expect(missing).toEqual([]);
   });
 
+  test('every tRPC never key is guarded or denylisted for MCP catalog.invoke', () => {
+    // A procedure sensitive enough to bar support access must never run
+    // unguarded under a delegated MCP call: it is either behind the guarded
+    // approval gate or withheld from the catalog entirely.
+    const exposed = SUPPORT_NEVER_KEYS.filter(
+      key => !key.startsWith('/') && !isGuardedMcpTarget(key) && !isDenylistedPath(key)
+    );
+    expect(exposed).toEqual([]);
+  });
+
   test('path never keys are real app routes', () => {
     const routes = new Set(
       walkFiles(APP_ROOT).map(file => {
@@ -2351,5 +2374,36 @@ describe('admin target id fields name mounted mutations', () => {
 describe('admin mutations declare how they are audited', () => {
   test('every admin-guarded mutation carries valid adminAudit meta', () => {
     expect(adminMutationsMissingAuditSpec(procedures)).toEqual([]);
+  });
+});
+
+describe('admin.secrets step-up classes', () => {
+  test('approval decisions ride the session proof; other writes keep the operation proof', () => {
+    expect(actionClassForAdminProcedure('admin.secrets.approvalChallenge', 'mutation')).toEqual({
+      actionClass: 'platform_read',
+      inventoryId: 'trpc.admin.secrets.approvalChallenge',
+      targetKind: 'service',
+    });
+    expect(actionClassForAdminProcedure('admin.secrets.approve', 'mutation').actionClass).toBe(
+      'platform_write'
+    );
+    expect(actionClassForAdminProcedure('admin.secrets.reject', 'mutation').actionClass).toBe(
+      'platform_write'
+    );
+    expect(actionClassForAdminProcedure('admin.secrets.devRead', 'mutation').actionClass).toBe(
+      'platform_write'
+    );
+    expect(actionClassForAdminProcedure('admin.secrets.devExport', 'mutation').actionClass).toBe(
+      'platform_write'
+    );
+    for (const path of [
+      'admin.secrets.devWrite',
+      'admin.secrets.devDelete',
+      'admin.secrets.submitRequest',
+      'admin.secrets.executeWrite',
+      'admin.secrets.executeDelete',
+    ]) {
+      expect(actionClassForAdminProcedure(path, 'mutation').actionClass).toBe('worker_admin');
+    }
   });
 });

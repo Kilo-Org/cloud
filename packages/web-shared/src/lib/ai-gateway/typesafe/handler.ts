@@ -1,4 +1,5 @@
 import { after, NextResponse, type NextRequest } from 'next/server';
+import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import { z } from 'zod';
 import { getGatewayUserFromAuth, resolveGatewayBearer } from '../handlers/gateway-bearer';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
@@ -8,13 +9,18 @@ import {
   resolveOrganizationMemberModelDecision,
 } from '@kilocode/web-shared/lib/organizations/group-policies/model-access/model-access.server';
 import {
-  credentialUnreadableResponse,
-  extractHeaderAndLimitLength,
-  inferenceProvidersNotAllowedResponse,
-  makeErrorReadable,
   providerOptionsNotSupportedResponse,
-  wrapInSafeNextResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+  temporarilyUnavailableResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { inferenceProvidersNotAllowedResponse } from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import {
+  credentialUnreadableResponse,
+  byokKiloCreditsFallbackRefusedResponse,
+  kiloCreditsFallbackHint,
+} from '@kilocode/web-shared/lib/ai-gateway/byok-error-responses';
+import { makeErrorReadable } from '@kilocode/web-shared/lib/ai-gateway/upstream-error-rewrite';
+import { extractHeaderAndLimitLength } from '@kilocode/web-shared/lib/ai-gateway/request-headers';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
 import {
   isOrganizationBot,
@@ -33,6 +39,7 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/gateway-admission';
 import { getRouteInferenceRegion } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
 import { resolveEmbeddingOrDecisionRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/non-chat-routes';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import { getNonChatGatewayOptions } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { generateProviderSpecificHash } from '@kilocode/web-shared/lib/ai-gateway/providerHash';
@@ -80,6 +87,10 @@ import {
   responseUsageContext,
   rewriteBilledUsageEndpointBody,
 } from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.usageEndpoints';
+import {
+  archivedResponseIds,
+  forwardErrorResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/rewriteModelResponse.shared';
 import { signedInBouncerRequest } from '@kilocode/web-shared/lib/bouncer/request';
 import {
   bareIpLiteral,
@@ -159,7 +170,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
   const startedAtMs = Date.now();
   const ipAddress = rawClientIp(request);
   // Resolve the bearer first: the limiter keys a verified UTS subject by account, not by address.
-  const gatewayBearer = await resolveGatewayBearer(request.headers);
+  const gatewayBearer = await resolveGatewayBearer(request.headers, 'system-one');
   const accountRateLimited = await gatewayAccountRateLimitRejection(
     request,
     ipAddress,
@@ -223,11 +234,19 @@ export async function handleSystemOneRequest(request: NextRequest) {
     organizationBot
   );
   const { balance, settings, plan, payer } = account;
-  const gatewaySettings = await resolveOrganizationGatewaySettings({
-    organizationId,
-    plan,
-    settings,
-  });
+  let gatewaySettings;
+  try {
+    gatewaySettings = await resolveOrganizationGatewaySettings({
+      organizationId,
+      plan,
+      settings,
+    });
+  } catch (error) {
+    if (error instanceof OrganizationFeaturesUnavailableError) {
+      return temporarilyUnavailableResponse();
+    }
+    throw error;
+  }
   // The member's provider routes decide which of the owner's keys may serve the request.
   const organizationDecision = organizationId
     ? organizationBot
@@ -258,8 +277,15 @@ export async function handleSystemOneRequest(request: NextRequest) {
         ? new Set()
         : organizationDecision?.eligibleProviderRoutes,
     openRouterDisabled: gatewaySettings.openRouterDisabled,
+    kiloCreditsFallback: resolveByokKiloCreditsFallback(
+      organizationId ? { kind: 'organization', settings } : { kind: 'user', user }
+    ),
   });
-  if ('kind' in resolvedRoute) return credentialUnreadableResponse('byok');
+  if ('kind' in resolvedRoute) {
+    return resolvedRoute.kind === 'unreadable'
+      ? credentialUnreadableResponse('byok', kiloCreditsFallbackHint(organizationId))
+      : byokKiloCreditsFallbackRefusedResponse(resolvedRoute.reasons, organizationId);
+  }
   const route = resolvedRoute;
   const gatewayRejection = gatewaySettingsRejection(gatewaySettings, route);
   if (gatewayRejection) return gatewayRejection;
@@ -385,8 +411,12 @@ export async function handleSystemOneRequest(request: NextRequest) {
   const bouncerRejection = bouncer.apply(bouncerVerdict, bouncerUsage);
   if (bouncerRejection) return bouncerRejection;
 
+  // Every path below records exactly one usage row for the request, so each context carries the
+  // id, and the answer reports it as its id.
+  const usageId = createUsageId();
   const usageContextOf = (statusCode: number, ttfb: number | null): MicrodollarUsageContext => ({
     ...usageBase.context,
+    usageId,
     api_kind: 'systemone',
     provider: route.provider.type,
     requested_model: requestedModel,
@@ -525,6 +555,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
     );
   }
 
+  const vercelRequestId = extractHeaderAndLimitLength(request, 'x-vercel-id');
   const upstream = await fetchUpstream({
     provider: isVercelRoute
       ? { ...route.provider, apiUrl: VERCEL_TYPESAFE_API_URL }
@@ -549,7 +580,7 @@ export async function handleSystemOneRequest(request: NextRequest) {
     // client that leaves does not undo a generation the provider already started.
     // Only the duration bound stops the call, so a disconnect still reaches the
     // usage record below instead of discarding it.
-    vercelRequestId: extractHeaderAndLimitLength(request, 'x-vercel-id'),
+    vercelRequestId,
     // The route's maxDuration matches chat's, and so does the usage work after the response.
     durationBudgetMs: UPSTREAM_DURATION_BUDGET_MS,
   });
@@ -578,14 +609,16 @@ export async function handleSystemOneRequest(request: NextRequest) {
     if (kiloBalanceExhausted) {
       return errorResponse('Service temporarily unavailable', 'upstream_error', 503);
     }
+    const responseIds = archivedResponseIds(usageId, vercelRequestId);
     const readableError = await makeErrorReadable({
       provider: route.provider.type,
       requestedModel,
       request: null,
       response,
       userByokProviderIds: userByok?.map(byok => byok.providerId) ?? null,
+      responseIds,
     });
-    return readableError ?? wrapInSafeNextResponse(response);
+    return readableError ?? (await forwardErrorResponse(response, responseIds));
   }
 
   let responseBody: unknown;
@@ -624,10 +657,13 @@ export async function handleSystemOneRequest(request: NextRequest) {
     const generationId = (isVercelRoute ? vercelGenerationIdSchema : generationIdSchema).safeParse(
       responseBody
     );
+    const messageId = generationId.success ? generationIdOf(generationId.data) : stats.messageId;
+    // The client gets no answer to carry the usage id, but the row records this id.
+    if (messageId) archivedResponseIds(usageId, vercelRequestId).onUpstreamId(messageId);
     deferReconciledUsage(
       {
         ...stats,
-        messageId: generationId.success ? generationIdOf(generationId.data) : stats.messageId,
+        messageId,
         model: reportedModel.success ? reportedModel.data.model : resolvedModel,
         latency: ttfbMs,
         streamed: false,
@@ -663,6 +699,11 @@ export async function handleSystemOneRequest(request: NextRequest) {
     await logMicrodollarUsageAndReportToBouncer(stats, context);
   });
   // The caller gets the model id it asked for and the cost the ledger row bills, as on chat.
-  rewriteBilledUsageEndpointBody(answer, stats, responseUsageContext(context));
+  rewriteBilledUsageEndpointBody(
+    answer,
+    stats,
+    responseUsageContext(context),
+    archivedResponseIds(usageId, vercelRequestId)
+  );
   return NextResponse.json(answer);
 }

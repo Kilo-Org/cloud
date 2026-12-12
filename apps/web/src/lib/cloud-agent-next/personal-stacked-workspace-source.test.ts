@@ -14,7 +14,12 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: () => ({
     issuer,
     environment: 'development',
-    client: { mintAccountToken: mockMint },
+    client: { mintAccountToken: mockMint, mintAccountTokenWithDeadline: mockMint },
+  }),
+  existingBrowserSessionSetup: () => ({
+    issuer,
+    environment: 'development',
+    client: { mintAccountToken: mockMint, mintAccountTokenWithDeadline: mockMint },
   }),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
@@ -25,11 +30,19 @@ const issuer = 'http://localhost:8800';
 const user = { id: 'fixture-stacked-user' } as User;
 const sid = randomUUID();
 const handle = 'C'.repeat(43);
+const browserSession = {
+  handle,
+  expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  generation: sid,
+  reservationLive: false,
+  sso: null,
+};
 const scope = 'cloud-agent-next:sessions.read';
 const sessionId = `workspace_${randomUUID()}`;
 const ctx = {
   user,
   scopedUtsBrowserSession: true as const,
+  utsBrowserSession: browserSession,
   webSessionId: sid,
   webSessionPepper: null,
   headersList: new Headers({ cookie: 'fixture-stacked-cookie' }),
@@ -68,7 +81,10 @@ beforeEach(async () => {
     authority: { family: 'uts', user_id: user.id },
     credential: `${handle}.none`,
   });
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith() });
+  mockMint.mockResolvedValue({
+    kind: 'ok',
+    value: { token: await tokenWith(), sessionDeadline: null },
+  });
 });
 
 afterEach(() => jest.restoreAllMocks());
@@ -85,7 +101,7 @@ it('reads only the source fields of the owning session under one scoped bearer',
     return Response.json({ result: { data: session } });
   });
   await expect(readPersonalUtsStackedWorkspaceSource(ctx, sessionId)).resolves.toEqual(session);
-  expect(mockMint.mock.calls).toEqual([[handle, { scope }]]);
+  expect(mockMint.mock.calls).toEqual([[handle, { scope }, expect.any(AbortSignal)]]);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 

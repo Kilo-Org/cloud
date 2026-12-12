@@ -1,14 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { MAX_SEARCH_LIMIT, MAX_SEARCH_QUERY_LENGTH } from './search';
 import {
-  MAX_CLIENT_HEADER_LENGTH,
   callArgsSchema,
-  forwardedClientHeadersSchema,
   initializeParamsSchema,
   jsonRpcEnvelopeSchema,
-  orgPickerFormSchema,
-  orgPickerQuerySchema,
-  pairingStatusQuerySchema,
   searchArgsSchema,
   submitOtpArgsSchema,
   toolsCallParamsSchema,
@@ -214,128 +209,5 @@ describe('submitOtpArgsSchema', () => {
     expect(
       submitOtpArgsSchema.safeParse({ request_id: 'req-1', otp: '123456', input: {} }).success
     ).toBe(false);
-  });
-});
-
-describe('pairingStatusQuerySchema', () => {
-  it('accepts a non-empty code (the /authorize/status query field)', () => {
-    expect(pairingStatusQuerySchema.safeParse({ code: 'pair_123' }).success).toBe(true);
-  });
-
-  it('rejects a missing or empty code', () => {
-    expect(pairingStatusQuerySchema.safeParse({}).success).toBe(false);
-    expect(pairingStatusQuerySchema.safeParse({ code: '' }).success).toBe(false);
-    expect(pairingStatusQuerySchema.safeParse({ code: 1 }).success).toBe(false);
-  });
-});
-
-describe('orgPickerQuerySchema', () => {
-  it('accepts a non-empty code', () => {
-    expect(orgPickerQuerySchema.safeParse({ code: 'auth_code' }).success).toBe(true);
-  });
-
-  it('rejects a missing or empty code', () => {
-    expect(orgPickerQuerySchema.safeParse({}).success).toBe(false);
-    expect(orgPickerQuerySchema.safeParse({ code: '' }).success).toBe(false);
-  });
-});
-
-describe('orgPickerFormSchema', () => {
-  it('accepts a non-empty organization_id', () => {
-    expect(orgPickerFormSchema.safeParse({ organization_id: 'personal' }).success).toBe(true);
-  });
-
-  it('rejects a missing or empty organization_id', () => {
-    expect(orgPickerFormSchema.safeParse({}).success).toBe(false);
-    expect(orgPickerFormSchema.safeParse({ organization_id: '' }).success).toBe(false);
-    expect(orgPickerFormSchema.safeParse({ organization_id: null }).success).toBe(false);
-  });
-
-  it('accepts the admin opt-in, its absence, and a junk value (tolerant by design)', () => {
-    // Only the literal 'on' opts in (the handler decides); the schema must
-    // never reject the form over this field.
-    expect(
-      orgPickerFormSchema.safeParse({ organization_id: 'personal', admin_enabled: 'on' }).success
-    ).toBe(true);
-    expect(orgPickerFormSchema.safeParse({ organization_id: 'personal' }).success).toBe(true);
-    expect(
-      orgPickerFormSchema.safeParse({ organization_id: 'personal', admin_enabled: 'junk' }).success
-    ).toBe(true);
-  });
-
-  it('accepts an otp code and its absence; a non-string is a type error (tolerant by design)', () => {
-    // The handler reads only a string, so an absent code re-renders the picker
-    // asking for one instead of refusing the form.
-    expect(
-      orgPickerFormSchema.safeParse({ organization_id: 'personal', otp_code: '123456' }).success
-    ).toBe(true);
-    expect(orgPickerFormSchema.safeParse({ organization_id: 'personal' }).success).toBe(true);
-    expect(
-      orgPickerFormSchema.safeParse({ organization_id: 'personal', otp_code: 42 }).success
-    ).toBe(false);
-  });
-});
-
-describe('forwardedClientHeadersSchema', () => {
-  it('retains every header from the documented Object.fromEntries(headers) conversion', () => {
-    // The Fetch Headers iterator lowercases names, so a caller following the
-    // documented conversion hands the schema lowercase keys. Keying the schema
-    // on the canonical `CF-Connecting-IP` spelling silently drops its
-    // (optional) value.
-    const parsed = forwardedClientHeadersSchema.safeParse(
-      Object.fromEntries(
-        new Headers({
-          'CF-Connecting-IP': '203.0.113.7',
-          'x-forwarded-for': '203.0.113.7, 198.51.100.2',
-          'user-agent': 'claude-ai/0.1.0',
-        })
-      )
-    );
-    expect(parsed.success).toBe(true);
-    if (parsed.success) {
-      expect(parsed.data['cf-connecting-ip']).toBe('203.0.113.7');
-      expect(parsed.data['x-forwarded-for']).toBe('203.0.113.7, 198.51.100.2');
-      expect(parsed.data['user-agent']).toBe('claude-ai/0.1.0');
-    }
-  });
-
-  it('accepts the lowercase header keys directly', () => {
-    expect(
-      forwardedClientHeadersSchema.safeParse({
-        'cf-connecting-ip': '203.0.113.7',
-        'x-forwarded-for': '203.0.113.7, 198.51.100.2',
-        'user-agent': 'claude-ai/0.1.0',
-      }).success
-    ).toBe(true);
-  });
-
-  it('accepts an empty object (no client headers present)', () => {
-    expect(forwardedClientHeadersSchema.safeParse({}).success).toBe(true);
-  });
-
-  it('accepts a value at the length bound and rejects one over it', () => {
-    expect(
-      forwardedClientHeadersSchema.safeParse({
-        'user-agent': 'a'.repeat(MAX_CLIENT_HEADER_LENGTH),
-      }).success
-    ).toBe(true);
-    expect(
-      forwardedClientHeadersSchema.safeParse({
-        'user-agent': 'a'.repeat(MAX_CLIENT_HEADER_LENGTH + 1),
-      }).success
-    ).toBe(false);
-  });
-
-  it('rejects CR/LF header injection', () => {
-    expect(
-      forwardedClientHeadersSchema.safeParse({ 'x-forwarded-for': '1.2.3.4\r\nX-Evil: 1' }).success
-    ).toBe(false);
-    expect(
-      forwardedClientHeadersSchema.safeParse({ 'user-agent': 'agent\ninjected' }).success
-    ).toBe(false);
-  });
-
-  it('rejects a non-string header value', () => {
-    expect(forwardedClientHeadersSchema.safeParse({ 'user-agent': 1 }).success).toBe(false);
   });
 });

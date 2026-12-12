@@ -63,9 +63,12 @@ function storeRecording(withCode = true) {
   };
   const store: ProviderSignInStore = {
     startFlow: unexpected,
-    ssoDispatchOf: unexpected,
-    ssoConnectionCard: unexpected,
+    settleEmailStart: async ({ delivered }) => {
+      calls.push(`settleEmailStart:${delivered}`);
+    },
     readFlow: unexpected,
+    reserveExchangeAttempt: unexpected,
+    consumeFlow: unexpected,
     localSignInOwner: unexpected,
     finishResolvedEmail: unexpected,
     completeFlow: unexpected,
@@ -73,10 +76,16 @@ function storeRecording(withCode = true) {
     completeEmailLink: unexpected,
     beginSignUp: unexpected,
     readSignUp: unexpected,
+    consumeSignUp: unexpected,
     completeSignUp: unexpected,
     startEmail: async () => {
       calls.push('startEmail');
-      return { outcome: 'stored', withCode, expiresAt: new Date('2026-11-27T12:10:00Z') };
+      return {
+        outcome: 'stored',
+        id: '11111111-1111-4111-8111-111111111111',
+        withCode,
+        expiresAt: new Date('2026-11-27T12:10:00Z'),
+      };
     },
     verifyEmailCode: async () => {
       calls.push('verifyEmailCode');
@@ -122,6 +131,12 @@ function formOf(call: StandInCall | undefined): FormData {
   return body;
 }
 
+function textField(form: FormData, name: string): string {
+  const value = form.get(name);
+  if (typeof value !== 'string') throw new Error(`the Mailgun form has no text ${name} field`);
+  return value;
+}
+
 afterEach(() => vi.restoreAllMocks());
 
 describe('email start with Turnstile and Mailgun', () => {
@@ -134,7 +149,7 @@ describe('email start with Turnstile and Mailgun', () => {
       methods(fetcher, store)
     );
     expect(response?.status).toBe(200);
-    expect(stored).toEqual(['startEmail']);
+    expect(stored).toEqual(['startEmail', 'settleEmailStart:true']);
     expect(calls.map(call => call.url)).toEqual([SITEVERIFY, MESSAGES]);
 
     const verify = calls[0].init?.body;
@@ -153,13 +168,13 @@ describe('email start with Turnstile and Mailgun', () => {
     expect(message.getAll('to')).toEqual(['person@example.com']);
     expect(message.get('subject')).toBe('Sign in to Kilo');
     expect(message.get('o:tracking')).toBe('no');
-    const text = String(message.get('text'));
+    const text = textField(message, 'text');
     expect(text).toMatch(new RegExp(`${ISSUER}/signin/email/link#t=[A-Za-z0-9_-]{43}\\n`));
     expect(text).not.toContain('?token=');
     expect(text).toMatch(/enter this code on the sign-in page: \d{6}\n/);
     expect(text).toContain('until 12:10 UTC');
     // The HTML part carries the same link (as the button and as text) and the same code.
-    const html = String(message.get('html'));
+    const html = textField(message, 'html');
     const link = /signin\/email\/link#t=[A-Za-z0-9_-]{43}/.exec(text)?.[0];
     expect(link).toBeDefined();
     expect(html.split(`${ISSUER}/${link}`)).toHaveLength(3);
@@ -174,7 +189,7 @@ describe('email start with Turnstile and Mailgun', () => {
       '/signin/email/start',
       methods(fetcher, storeRecording(false).store)
     );
-    const text = String(formOf(calls[1]).get('text'));
+    const text = textField(formOf(calls[1]), 'text');
     expect(text).not.toContain('code');
     expect(text).toContain('The link works for 10 minutes');
   });
@@ -222,7 +237,7 @@ describe('email start with Turnstile and Mailgun', () => {
       signIn
     );
     expect(sent?.status).toBe(200);
-    expect(stored).toEqual(['startEmail']);
+    expect(stored).toEqual(['startEmail', 'settleEmailStart:true']);
   });
 
   it.each([
@@ -266,11 +281,11 @@ describe('email start with Turnstile and Mailgun', () => {
       fetcher,
       {
         ...store,
-        ssoDispatchOf: async domain => (domain === 'corp.example' ? 'sso' : 'none'),
         startFlow: async () => ({ outcome: 'started', workosConnectionId: 'conn_1' }),
       },
       { ...MAIL_ENV, SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' }
     );
+    signIn.ssoDispatchOf = async domain => (domain === 'corp.example' ? 'sso' : 'none');
     const sso = await handleEmailRequest(
       start({ email: 'person@corp.example' }),
       '/signin/email/start',
@@ -285,6 +300,28 @@ describe('email start with Turnstile and Mailgun', () => {
     );
     expect(email?.status).toBe(200);
     expect(await email?.text()).toContain('id="email-check-form"');
+    expect(stored).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
+  it('returns 503 without sending a code when SSO is on but domain dispatch is unavailable', async () => {
+    const { calls, fetcher } = standIns();
+    const { calls: stored, store } = storeRecording();
+    const signIn = methods(fetcher, store, {
+      ...MAIL_ENV,
+      SIGNIN_WORKOS_CLIENT_ID: 'client_workos',
+      SIGNIN_WORKOS_API_KEY: 'sk_test',
+    });
+    const response = await handleEmailRequest(
+      start({ email: 'person@example.com', 'cf-turnstile-response': TOKEN, return_to: '/device' }),
+      '/signin/email/start',
+      signIn
+    );
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Retry-After')).toBe('2');
+    const html = await response?.text();
+    expect(html).toContain('Sign-in is not available right now. Try again in a moment.');
+    expect(html).toContain('href="/device" class="back-link"');
     expect(stored).toEqual([]);
     expect(calls).toEqual([]);
   });
@@ -355,7 +392,7 @@ describe('email start with Turnstile and Mailgun', () => {
         methods(fetcher, store)
       );
       expect(response?.status).toBe(page);
-      expect(stored).toEqual(['startEmail']);
+      expect(stored).toEqual(['startEmail', 'settleEmailStart:false']);
       expect(calls.map(call => call.url)).toEqual([SITEVERIFY, MESSAGES]);
     }
   });
@@ -460,7 +497,7 @@ describe('recipient rule', () => {
     expect(calls).toHaveLength(1);
     const form = formOf(calls[0]);
     expect(form.getAll('to')).toEqual(['Owner@Example.com']);
-    expect(JSON.parse(String(form.get('recipient-variables')))).toEqual({
+    expect(JSON.parse(textField(form, 'recipient-variables'))).toEqual({
       'Owner@Example.com': {},
     });
     const logged = errors.mock.calls.flat().join('\n');
@@ -711,9 +748,10 @@ describe('switching the email sign-in on', () => {
       mailgun: { baseUrl: 'http://127.0.0.1:9503' },
       turnstile: { verifyUrl: 'http://127.0.0.1:9503/siteverify' },
     });
-    const staging: UtsConfig = { ...config, environment: 'staging' };
+    const production: UtsConfig = { ...config, environment: 'production' };
     expect(
-      readSignInConfig(signInInput({ ...MAIL_ENV, SIGNIN_DEV_ENDPOINTS: endpoints }), staging).mail
+      readSignInConfig(signInInput({ ...MAIL_ENV, SIGNIN_DEV_ENDPOINTS: endpoints }), production)
+        .mail
     ).toEqual({ status: 'misconfigured', missing: ['SIGNIN_DEV_ENDPOINTS'] });
   });
 });

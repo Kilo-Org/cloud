@@ -13,6 +13,7 @@ import { isNeedsInputStatus } from '../dos/session-ingest-attention';
 import { mapSessionEventRow, notifyUserSessionEvent } from '../session-events';
 import { refreshGlanceableSessions } from '../remote-session-notifications';
 import { SessionStatusSchema } from '../types/user-connection-protocol';
+import { dbFailureFields } from '../util/db-failure';
 import { isDefaultSessionTitle } from './default-session-title';
 import { isWorktreeDeleting } from '../services/worktree-deletion';
 import { sessionRetirementForCreation } from '../services/session-creation-fence';
@@ -752,10 +753,11 @@ export async function flushPartialMetadataChanges(
       );
     }
   } catch (err) {
-    console.error('Failed to flush partial metadata changes after ingest error', {
+    console.error({
+      event: 'partial_metadata_flush_failed',
       r2Key: params.r2Key,
       sessionId: params.sessionId,
-      error: err instanceof Error ? err.message : String(err),
+      ...dbFailureFields('partial_metadata_flush_write', err),
     });
   }
 }

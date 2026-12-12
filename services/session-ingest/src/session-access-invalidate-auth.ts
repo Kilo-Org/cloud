@@ -40,8 +40,8 @@ const ROUTE = {
 
 /**
  * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
- * challenge's metadata URL. Fixed here, never read from the request. It has a production
- * deployment only, so staging names the local Worker, on loopback.
+ * challenge's metadata URL. Fixed here, never read from the request. Production is the only
+ * deployed origin; a local run names the local Worker, on loopback.
  */
 function createReceiver() {
   return createInternalServiceReceiver({

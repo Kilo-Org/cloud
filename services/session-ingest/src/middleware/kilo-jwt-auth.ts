@@ -1,4 +1,5 @@
 import { findActiveDeviceSession } from '@kilocode/worker-utils/device-session-auth';
+import { getWorkerDb } from '@kilocode/db/client';
 import { createMiddleware } from 'hono/factory';
 import { extractBearerToken } from '@kilocode/worker-utils';
 import { internalCredentialAcceptance } from '@kilocode/worker-utils/internal-service-receiver';
@@ -16,8 +17,9 @@ import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
-import { decodeJwt, decodeProtectedHeader } from 'jose';
-import { RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
+import { decodeJwt, decodeProtectedHeader, type JWTPayload } from 'jose';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import { kiloTokenPayload, RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
 import { userBearerFamily } from '@kilocode/worker-uts-auth';
 import {
@@ -27,6 +29,7 @@ import {
   SESSION_INGEST_RENAME_NOTIFY_SCOPE,
   SESSION_INGEST_RUNTIME_WRITE_SCOPE,
   SessionIngestRootSessionIdSchema,
+  isInteractiveUserUtsGrant,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import { PAT_PREFIX } from '@kilocode/verify';
@@ -54,7 +57,13 @@ import { webRouteCredentialMetadata } from '../web-route-auth';
 import type { RuntimeIngestSession } from '../runtime-ingest';
 
 /** The verified grant a relay ticket was minted for, as the ticket and its socket keep it. */
-export type TicketSession = { sub: string; sid: string; issuedAt: number; expiresAt: number };
+export type TicketSession = {
+  sub: string;
+  sid: string;
+  issuedAt: number;
+  expiresAt: number;
+  kid?: string;
+};
 
 export type KiloJwtAuthVariables = {
   user_id: string;
@@ -64,7 +73,7 @@ export type KiloJwtAuthVariables = {
   userBearer?: 'uts';
   webSubscriptionOnly?: true;
   /** The verified browser grant behind a relay or scoped command ticket (UTC seconds). */
-  utsSession?: { sid: string; issuedAt: number; expiresAt: number };
+  utsSession?: Omit<TicketSession, 'sub'>;
   /** The grant a redeemed relay ticket names, after the redemption re-check. */
   ticketSession?: TicketSession & { confirmedAt: number };
   utsUploadOrganizationId?: string | null;
@@ -354,11 +363,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       const ctx = requestContext(c);
       const check = await checkUtsSession(
         c.env,
-        {
-          sub: consumed.session.sub,
-          sid: consumed.session.sid,
-          issuedAt: consumed.session.issuedAt,
-        },
+        consumed.session,
         promise => ctx?.waitUntil(promise),
         'refresh'
       );
@@ -489,6 +494,37 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
           'cache-control': 'no-store',
         });
       }
+      // An interactive user token acting for an organization answers to that organization's
+      // live SSO policy. A runtime or delegated token carries none of the interactive claims
+      // and keeps its grant-based admission.
+      if (decision.caller.org !== null && isInteractiveUserUtsGrant(decision.claims)) {
+        let admitted: boolean;
+        try {
+          admitted = await admitsInteractiveOrganizationCredential(
+            getWorkerDb(c.env.HYPERDRIVE.connectionString, { statement_timeout: 2_000 }),
+            {
+              organizationId: decision.caller.org,
+              amr: decision.claims.amr,
+              ...(decision.claims.org !== undefined && {
+                tokenOrganizationId: decision.claims.org,
+              }),
+              ...(decision.claims.sso_org !== undefined && {
+                ssoOrganizationId: decision.claims.sso_org,
+              }),
+            }
+          );
+        } catch {
+          return c.json({ success: false, error: 'Service temporarily unavailable' }, 503, {
+            'cache-control': 'no-store',
+            'retry-after': '5',
+          });
+        }
+        if (!admitted) {
+          return c.json({ success: false, error: 'sso_required' }, 403, {
+            'cache-control': 'no-store',
+          });
+        }
+      }
       c.set('user_id', userId);
       c.set('userBearer', 'uts');
       const sid = decision.claims.sid;
@@ -501,6 +537,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
           sid,
           issuedAt: decision.claims.iat,
           expiresAt: decision.claims.exp,
+          ...(decision.kid !== undefined && { kid: decision.kid }),
         });
       }
       if (route === 'ingest') c.set('utsUploadOrganizationId', decision.caller.org);
@@ -520,7 +557,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
         c.set('utsUploadOrganizationId', decision.caller.org);
       }
       if (cliWebsocketUpgrade && (route === 'connect' || route === 'dev-cli')) {
-        const kid = token === null ? undefined : decodeProtectedHeader(token).kid;
+        const kid = decision.kid;
         if (kid === undefined) return rejectCliWebsocket('invalid-token');
         c.set('cliRelayGrant', {
           sid: decision.caller.sessionId,
@@ -557,6 +594,19 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
   const ctx = requestContext(c);
 
+  // The audience selects which verifier runs. It is read from the unverified payload as a
+  // routing hint only: the verifier that runs still decides whether the token is admitted.
+  let claims: JWTPayload | null = null;
+  try {
+    claims = decodeJwt(token);
+  } catch {
+    // An undecodable payload fails both verifiers below; no hint is needed.
+  }
+  const deletionHint =
+    claims !== null &&
+    (claims.aud === SESSION_INGEST_USER_DELETION_AUDIENCE ||
+      (Array.isArray(claims.aud) && claims.aud.includes(SESSION_INGEST_USER_DELETION_AUDIENCE)));
+
   let auth;
   let deletionAudience = false;
   const activeReadRefusal: { reason?: KiloBearerRefusal } = {};
@@ -564,25 +614,27 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   try {
     nextAuthSecret = await readSessionIngestSecret(c.env, 'NEXTAUTH_SECRET', ctx);
     if (!nextAuthSecret) throw new Error('NEXTAUTH_SECRET is not configured');
-    const deletionAuth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
-      token,
-      nextAuthSecret,
-      connectionString: c.env.HYPERDRIVE.connectionString,
-      audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
-      allowBlocked: true,
-    });
-    if (deletionAuth) {
-      if (!isSessionLeafDelete(c.req.method, c.req.path)) {
-        const response = c.json(
-          { success: false, error: 'Deletion token cannot be used for this request' },
-          403
-        );
-        return activeRead
-          ? observeActiveSessionsAuthRefusal(response, 'deletion_credential_not_allowed')
-          : response;
+    if (deletionHint) {
+      auth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
+        token,
+        nextAuthSecret,
+        connectionString: c.env.HYPERDRIVE.connectionString,
+        audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
+        allowBlocked: true,
+      });
+      // Only a verified deletion credential is confined to a leaf delete.
+      if (auth) {
+        if (!isSessionLeafDelete(c.req.method, c.req.path)) {
+          const response = c.json(
+            { success: false, error: 'Deletion token cannot be used for this request' },
+            403
+          );
+          return activeRead
+            ? observeActiveSessionsAuthRefusal(response, 'deletion_credential_not_allowed')
+            : response;
+        }
+        deletionAudience = true;
       }
-      auth = deletionAuth;
-      deletionAudience = true;
     } else {
       auth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
         token,
@@ -626,7 +678,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     return response;
   }
 
-  if (!auth) {
+  if (!auth || claims === null) {
     if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
     const response = c.json({ success: false, error: 'Invalid or expired token' }, 401);
     return activeRead
@@ -634,7 +686,6 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       : response;
   }
 
-  const claims = decodeJwt(token);
   if (
     c.req.method === 'DELETE' &&
     /^\/api\/session\/[^/]+\/managed-personal$/.test(c.req.path) &&
@@ -686,11 +737,12 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     RELAY_TICKET_MINT_PATHS.includes(c.req.path) &&
     c.req.method === 'POST'
   ) {
-    const claims = decodeJwt(token);
     const relayGrant = RelayGrantClaimSchema.safeParse(claims.relayGrant);
+    const kid = kiloTokenPayload.shape.relayGrantKid.safeParse(claims.relayGrantKid);
     if (claims.tokenPurpose === 'internal-service' && relayGrant.success) {
-      c.set('utsSession', relayGrant.data);
-    } else if (claims.relayGrant !== undefined) {
+      if (!kid.success) return c.json({ success: false, error: 'Invalid or expired token' }, 401);
+      c.set('utsSession', { ...relayGrant.data, ...(kid.data !== undefined && { kid: kid.data }) });
+    } else if (claims.relayGrant !== undefined || claims.relayGrantKid !== undefined) {
       return c.json({ success: false, error: 'Invalid or expired token' }, 401);
     }
   }
@@ -701,6 +753,6 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   c.set('deletionAudience', deletionAudience);
   // The token is verified here, so its purpose claim is authentic. Only a server-minted
   // internal assertion may use the grandfathered personal rename path after cutover.
-  c.set('internalAssertion', decodeJwt(token).tokenPurpose === 'internal-service');
+  c.set('internalAssertion', claims.tokenPurpose === 'internal-service');
   return next();
 });

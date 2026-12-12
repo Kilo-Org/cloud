@@ -10,8 +10,12 @@ import { decodeJwt, decodeProtectedHeader } from 'jose';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recordDenial } from '../../src/audit/denials';
 import { SecretsBroker, serveWorkerMint } from '../../src/broker';
-import { TOKEN_SIGNER_RETRY_AFTER_SECONDS, TOKEN_SIGNER_SHARDS } from '../../src/constants';
-import type { TokenSignerDO } from '../../src/dos/TokenSignerDO';
+import {
+  TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+  TOKEN_SIGNER_SHARDS,
+  TOKEN_SIGNER_SLOW_MS,
+} from '../../src/constants';
+import type { TokenSignerDO, TokenSignRequest, TokenSignResult } from '../../src/dos/TokenSignerDO';
 import { handleRequest, mintResponse } from '../../src/http';
 import { loadPolicies } from '../../src/policy/load';
 import { defaultMintAuthority, serveMint, type MintAuthority } from '../../src/tokens/mint';
@@ -28,6 +32,7 @@ import {
   mintAsShipped,
   pending,
   refusalReason,
+  signUnder,
   waitUntil,
 } from './mint-support';
 
@@ -41,14 +46,14 @@ const FLY_CLAIMS = {
 };
 
 const VERCEL_ISSUER = 'https://oidc.vercel.com/acme';
-/** An exchanged preview function token (https://vercel.com/docs/oidc/reference). */
+/** An exchanged production function token (https://vercel.com/docs/oidc/reference). */
 const VERCEL_CLAIMS = {
-  sub: 'owner:acme:project:acme-web:environment:preview',
+  sub: 'owner:acme:project:acme-web:environment:production',
   owner: 'acme',
   owner_id: 'team_Acme1',
   project: 'acme-web',
   project_id: 'prj_Web1',
-  environment: 'preview',
+  environment: 'production',
   act: { iat: Math.floor(Date.now() / 1000) - 60, aud: 'https://vercel.com/acme' },
 };
 
@@ -59,16 +64,16 @@ it('issues a workflow-mint token only under an explicit STS workload policy', as
     policies: loadPolicies({
       'workflow-fixture.yaml': `
 workload: workflow-fixture
-environments: [staging]
+environments: [development]
 identity:
   kind: worker-binding
 secrets: []
-audiences: [uts]
 scopes: ['uts:workflow-token.mint']
 `,
     }),
   };
   const request = { tokens: [entry] };
+  signUnder(workflowAuthority);
   const minted = await serveWorkerMint(
     env,
     config,
@@ -89,9 +94,9 @@ scopes: ['uts:workflow-token.mint']
     status: 'unavailable',
     retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
   });
-  expect(await mintAsShipped('staging', 'web', entry)).toMatchObject({
+  expect(await mintAsShipped('development', 'web', entry)).toMatchObject({
     status: 'ok',
-    tokens: [{ ...entry, status: 'denied', reason: 'scope_not_allowed' }],
+    tokens: [{ ...entry, status: 'denied', reason: 'unknown_workload' }],
   });
 });
 
@@ -163,9 +168,10 @@ describe('worker-binding mint', () => {
 
   it('records the valid denials of a hop that also holds one no denial row can hold', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const hop = recordDenial(
+    recordDenial(
       env,
       config,
+      waitUntil,
       {
         kind: 'token',
         channel: 'worker-binding',
@@ -183,7 +189,6 @@ describe('worker-binding mint', () => {
         claims: {},
       }
     );
-    if (hop !== null) pending.push(hop);
     const denials = await flushedDenials();
     expect(denials.map(event => event.data.attributes.workload)).toEqual(['probe']);
   });
@@ -263,18 +268,19 @@ describe('worker-binding mint', () => {
     async outcome => {
       const log = vi.spyOn(console, 'error').mockImplementation(() => {});
       const namespace = env.STS_TOKEN_SIGNER_DO;
-      vi.spyOn(namespace, 'getByName').mockImplementation(
-        name =>
-          ({
-            id: namespace.idFromName(name),
-            mint: async () => {
-              if (outcome === 'failed') throw new TypeError('signer RPC rejected');
-              return outcome === 'unavailable'
-                ? { status: 'unavailable' }
-                : { status: 'signed', tokens: [] };
-            },
-          }) as unknown as DurableObjectStub<TokenSignerDO>
-      );
+      const addressed: string[] = [];
+      vi.spyOn(namespace, 'getByName').mockImplementation(name => {
+        addressed.push(name);
+        return {
+          id: namespace.idFromName(name),
+          mint: async () => {
+            if (outcome === 'failed') throw new TypeError('signer RPC rejected');
+            return outcome === 'unavailable'
+              ? { status: 'unavailable' }
+              : { status: 'signed', tokens: [] };
+          },
+        } as unknown as DurableObjectStub<TokenSignerDO>;
+      });
       const result = await mint('probe', { tokens: entries(2) });
       expect(result).toEqual({
         status: 'unavailable',
@@ -283,20 +289,91 @@ describe('worker-binding mint', () => {
       const response = mintResponse(result);
       expect(response.status).toBe(503);
       expect(response.headers.get('retry-after')).toBe(String(TOKEN_SIGNER_RETRY_AFTER_SECONDS));
+      if (outcome === 'incomplete') {
+        expect(log).toHaveBeenCalledExactlyOnceWith(
+          'sts: token signer answered without a requested token',
+          {
+            stage: 'signer',
+            workload: 'probe',
+            outcome,
+            elapsedMs: expect.any(Number),
+            retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
+          }
+        );
+        return;
+      }
       expect(log).toHaveBeenCalledExactlyOnceWith(
-        outcome === 'incomplete'
-          ? 'sts: token signer answered without a requested token'
-          : 'sts: token signer call failed; no token is returned',
+        'sts: token signer call failed; no token is returned',
         {
+          event: 'sts.token_signer.call_failed',
           stage: 'signer',
           workload: 'probe',
+          shard: expect.any(Number),
           outcome,
           elapsedMs: expect.any(Number),
           retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
         }
       );
+      // The record names one of the shards, and it is the one the call addressed.
+      const [, record] = log.mock.calls[0] as [string, { shard: number }];
+      expect(addressed).toEqual([`${config.environment}:${record.shard}`]);
     }
   );
+
+  it('logs a slow signer call and no slow record for a fast successful call', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const namespace = env.STS_TOKEN_SIGNER_DO;
+    const addressed: string[] = [];
+    let delayMs = TOKEN_SIGNER_SLOW_MS + 200;
+    vi.spyOn(namespace, 'getByName').mockImplementation(name => {
+      addressed.push(name);
+      return {
+        id: namespace.idFromName(name),
+        mint: async (request: TokenSignRequest): Promise<TokenSignResult> => {
+          await new Promise(resolve => setTimeout(resolve, delayMs));
+          return {
+            status: 'signed',
+            tokens: request.request.tokens.map(({ audience, scope }) => ({
+              status: 'issued',
+              audience,
+              scope,
+              token: 'issued-token',
+              jti: 'jti',
+              expiresAt: 1_800_000_000,
+            })),
+          };
+        },
+      } as unknown as DurableObjectStub<TokenSignerDO>;
+    });
+    const result = await mint('probe', { tokens: entries(1) });
+    expect(result).toMatchObject({ status: 'ok', tokens: [{ status: 'issued' }] });
+    expect(warn).toHaveBeenCalledExactlyOnceWith('sts: token signer call was slow', {
+      event: 'sts.token_signer.call_slow',
+      stage: 'signer',
+      workload: 'probe',
+      shard: expect.any(Number),
+      elapsedMs: expect.any(Number),
+      outcome: 'signed',
+    });
+    const [, record] = warn.mock.calls[0] as [string, { shard: number; elapsedMs: number }];
+    expect(record.elapsedMs).toBeGreaterThanOrEqual(TOKEN_SIGNER_SLOW_MS);
+    expect(addressed).toEqual([`${config.environment}:${record.shard}`]);
+    // The record names no token and no claim.
+    expect(Object.keys(record).sort()).toEqual([
+      'elapsedMs',
+      'event',
+      'outcome',
+      'shard',
+      'stage',
+      'workload',
+    ]);
+
+    warn.mockClear();
+    delayMs = 0;
+    const fast = await mint('probe', { tokens: entries(1) });
+    expect(fast).toMatchObject({ status: 'ok', tokens: [{ status: 'issued' }] });
+    expect(warn).not.toHaveBeenCalled();
+  });
 
   it('refuses a binding without valid props', async () => {
     const ctx = { props: {}, waitUntil: () => undefined, passThroughOnException: () => undefined };
@@ -320,6 +397,7 @@ describe('HTTP mint', () => {
 
   beforeEach(() => {
     vi.stubGlobal('fetch', providerFetch([provider, vercel]).fetch);
+    signUnder(authority);
   });
 
   async function post(body: string, token?: string): Promise<Response> {
@@ -335,36 +413,6 @@ describe('HTTP mint', () => {
       authority
     );
   }
-
-  it('uses only the scopes granted to the verified Vercel target', async () => {
-    const request = JSON.stringify({ tokens: entries(2) });
-    const preview = await post(request, await signToken(vercel, VERCEL_CLAIMS));
-    expect(preview.status).toBe(200);
-    expect(await preview.json()).toMatchObject({
-      status: 'ok',
-      tokens: [
-        { status: 'denied', audience: 'aud-1', reason: 'audience_not_allowed' },
-        { status: 'issued', audience: 'aud-2' },
-      ],
-    });
-    const custom = await post(
-      request,
-      await signToken(vercel, {
-        ...VERCEL_CLAIMS,
-        sub: 'owner:acme:project:acme-web:environment:staging',
-        environment: 'staging',
-        custom_environment_id: 'env_Staging1',
-      })
-    );
-    expect(custom.status).toBe(200);
-    expect(await custom.json()).toMatchObject({
-      status: 'ok',
-      tokens: [
-        { status: 'issued', audience: 'aud-1' },
-        { status: 'denied', audience: 'aud-2', reason: 'audience_not_allowed' },
-      ],
-    });
-  });
 
   it('caps the token at the attestation exp', async () => {
     const issuedAt = Math.floor(Date.now() / 1000);
@@ -388,23 +436,34 @@ describe('HTTP mint', () => {
     });
   });
 
-  it('issues a Vercel function the audience and scope its policy grants', async () => {
+  it('refuses a production Vercel function on a development STS, auditing the real reason', async () => {
     const issuedAt = Math.floor(Date.now() / 1000);
     const token = await signToken(vercel, VERCEL_CLAIMS, { issuedAt, expiresAt: issuedAt + 3600 });
     const response = await post(
       JSON.stringify({ tokens: [{ audience: 'aud-2', scope: 'aud-2:read' }] }),
       token
     );
-    expect(response.status).toBe(200);
-    const result = await response.json<MintResult>();
-    if (result.status !== 'ok' || result.tokens[0].status !== 'issued') {
-      throw new Error(`expected an issued token, got ${JSON.stringify(result)}`);
-    }
-    expect(decodeJwt(result.tokens[0].token)).toMatchObject({
-      sub: 'service:vercel-web',
-      aud: 'aud-2',
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ status: 'identity_rejected' });
+    expect(await issuedRows()).toEqual([]);
+    const denials = await flushedDenials();
+    expect(denials[0]?.data.attributes).toMatchObject({
+      reason: 'environment_mismatch',
+      workload: 'vercel-web',
     });
-    expect((await issuedRows())[0].data.attributes).toMatchObject({ identity: 'vercel' });
+  });
+
+  it('refuses a custom-environment Vercel token whatever its slug', async () => {
+    const response = await post(
+      JSON.stringify({ tokens: entries(1) }),
+      await signToken(vercel, {
+        ...VERCEL_CLAIMS,
+        custom_environment_id: 'env_Custom1',
+      })
+    );
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ status: 'identity_rejected' });
+    expect(await issuedRows()).toEqual([]);
   });
 
   it('denies every token as attestation_expiring when the attestation leaves under 60 seconds', async () => {
@@ -480,6 +539,24 @@ describe('HTTP mint', () => {
 
 describe('canary denied probe', () => {
   it('refuses the web function the reserved probe under the shipped policies and registry, and audits it as token.denied', async () => {
+    const shippedWeb = defaultMintAuthority.policies.get('production', STS_DENIED_PROBE_WORKLOAD);
+    expect(shippedWeb).not.toBeNull();
+    expect(shippedWeb?.audiences).not.toContain(STS_DENIED_PROBE.audience);
+    expect(shippedWeb?.scopes).toContain('usage-ingest:sts.canary');
+    const probeAuthority: MintAuthority = {
+      scopes: defaultMintAuthority.scopes,
+      policies: loadPolicies({
+        [`${STS_DENIED_PROBE_WORKLOAD}.yaml`]: [
+          `workload: ${STS_DENIED_PROBE_WORKLOAD}`,
+          'environments: [development]',
+          'identity:',
+          '  kind: worker-binding',
+          'secrets: []',
+          `scopes: [${(shippedWeb?.scopes ?? []).map(s => `'${s}'`).join(', ')}]`,
+        ].join('\n'),
+      }),
+    };
+    signUnder(probeAuthority);
     const result = await serveMint(env, config, {
       caller: {
         channel: 'http',
@@ -492,7 +569,7 @@ describe('canary denied probe', () => {
         tokens: [STS_DENIED_PROBE, { audience: 'usage-ingest', scope: 'usage-ingest:sts.canary' }],
       },
       waitUntil,
-      authority: defaultMintAuthority,
+      authority: probeAuthority,
     });
     if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
     expect(result.tokens[0]).toEqual({
@@ -528,8 +605,8 @@ describe('canary denied probe', () => {
 describe('phase 2 C1 mints under the shipped policies', () => {
   it.each(SENDERS)('lets the sender of %o, %s, mint it in production', async (entry, workload) => {
     // The policy admits the token, so the mint reaches the token signer. The test Worker's signers
-    // belong to staging and refuse a production request, so the answer is `unavailable`, never
-    // a denial.
+    // belong to development and refuse a production request, so the answer is `unavailable`,
+    // never a denial.
     expect(await mintAsShipped('production', workload, entry)).toEqual({
       status: 'unavailable',
       retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
@@ -539,28 +616,15 @@ describe('phase 2 C1 mints under the shipped policies', () => {
   });
 
   it.each([STS_WEB_USAGE_RECORD_REGION_HANDOFF])(
-    'lets only ai-gateway mint %o in staging',
+    'grants %o to ai-gateway alone, in production only',
     async entry => {
-      const issued = await mintAsShipped('staging', 'ai-gateway', entry);
-      if (issued.status !== 'ok' || issued.tokens[0]?.status !== 'issued') {
-        throw new Error(`expected an issued token, got ${JSON.stringify(issued)}`);
-      }
-      expect(decodeJwt(issued.tokens[0].token)).toMatchObject({
-        sub: 'service:ai-gateway',
-        env: 'staging',
-        aud: entry.audience,
-        scope: entry.scope,
-      });
-      expect(await flushedDenials()).toEqual([]);
-      expect(await mintAsShipped('staging', 'web', entry)).toEqual({
+      expect(defaultMintAuthority.policies.get('production', 'ai-gateway')?.scopes).toContain(
+        entry.scope
+      );
+      expect(refusalReason('production', 'web', entry.audience)).toBe('audience_not_allowed');
+      expect(await mintAsShipped('development', 'ai-gateway', entry)).toEqual({
         status: 'ok',
-        tokens: [
-          {
-            status: 'denied',
-            ...entry,
-            reason: refusalReason('staging', 'web', entry.audience),
-          },
-        ],
+        tokens: [{ status: 'denied', ...entry, reason: 'unknown_workload' }],
       });
     }
   );

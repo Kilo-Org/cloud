@@ -3,16 +3,9 @@ import { NextResponse } from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { microdollar_usage_view } from '@kilocode/db/schema';
-import { eq, desc, and, gte, sql, getViewSelectedFields } from 'drizzle-orm';
+import { eq, desc, and, gte, sql } from 'drizzle-orm';
 import type { HeuristicAnalysisResponse } from '../types';
 import { parseTimeWindow, timeWindowToInterval } from '../timeWindow';
-
-// A later migration drops these view columns, so this route must not select them.
-const {
-  cache_discount: _cacheDiscount,
-  abuse_classification: _abuseClassification,
-  ...selectedUsageColumns
-} = getViewSelectedFields(microdollar_usage_view);
 
 export async function GET(request: NextRequest): Promise<NextResponse<HeuristicAnalysisResponse>> {
   const { authFailedResponse } = await getUserFromAuth({ adminOnly: true });
@@ -40,7 +33,7 @@ export async function GET(request: NextRequest): Promise<NextResponse<HeuristicA
   // Fetch limit + 1 to detect whether another page exists, avoiding an
   // unbounded COUNT(*) over the user's full history.
   const rawData = await db
-    .select(selectedUsageColumns)
+    .select()
     .from(microdollar_usage_view)
     .where(whereCondition)
     .orderBy(desc(microdollar_usage_view.created_at))

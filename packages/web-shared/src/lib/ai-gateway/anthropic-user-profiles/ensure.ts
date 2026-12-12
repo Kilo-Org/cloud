@@ -4,11 +4,17 @@ import { kilocode_users, organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { isClaudeOperatorConfigured } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
 import { createAnthropicUserProfile } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/api';
+import { readAnthropicUserProfileHashKey } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/hash-key';
 import type { AnthropicUserProfileSubject } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/decision';
 
 // Everything here reads and writes the primary: it runs after the response
 // through `after()`, and a lagging replica would hide a profile another request
 // just stored and create a duplicate.
+
+/** Creating a profile needs the hash key; without it the subject stays unattributed. */
+async function canCreateProfile(): Promise<boolean> {
+  return (await readAnthropicUserProfileHashKey()) !== null;
+}
 
 // The final writes recheck the account: a soft deletion or block during the
 // remote create clears or forbids the slot, and must not be undone by a late write.
@@ -42,6 +48,7 @@ async function ensureUserProfile(userId: string, country: string | null): Promis
     .where(eq(kilocode_users.id, userId));
   if (!user || user.blockedReason !== null) return null;
   if (user.profileId) return user.profileId;
+  if (!(await canCreateProfile())) return null;
   const created = await createAnthropicUserProfile({
     kind: 'user',
     userId,
@@ -91,6 +98,8 @@ async function ensureRootOrganizationProfile(rootOrganizationId: string): Promis
     .from(organizations)
     .where(liveRootOrganization(rootOrganizationId));
   if (!root) return null;
+  // An existing root profile can still be shared with its children without the key.
+  if (!root.profileId && !(await canCreateProfile())) return null;
   const created = root.profileId
     ? null
     : await createAnthropicUserProfile({

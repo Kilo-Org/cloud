@@ -9,7 +9,7 @@ import { jsonResponse } from '../responses';
  */
 
 /** Seconds a client waits before it retries after a dependency failure. */
-const RETRY_AFTER_SECONDS = '2';
+const RETRY_AFTER_SECONDS = 2;
 
 export function oauthError(
   error: OAuthErrorCode,
@@ -31,9 +31,9 @@ export function invalidDpopProof(description: string): Response {
   });
 }
 
-export function temporarilyUnavailable(): Response {
+export function temporarilyUnavailable(retryAfterSeconds: number = RETRY_AFTER_SECONDS): Response {
   return oauthError('temporarily_unavailable', 503, undefined, {
-    'Retry-After': RETRY_AFTER_SECONDS,
+    'Retry-After': String(retryAfterSeconds),
   });
 }
 

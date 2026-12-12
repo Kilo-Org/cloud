@@ -1,0 +1,89 @@
+import { describe, test, expect, afterEach } from '@jest/globals';
+import {
+  organization_invitations,
+  organization_membership_removals,
+  organization_memberships,
+  organization_seats_purchases,
+  organization_user_limits,
+  organizations,
+} from '@kilocode/db/schema';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import { eq } from 'drizzle-orm';
+import { createOrganization } from './organizations';
+import { isOrganizationAccessBlocked } from './trial-middleware';
+
+const HARD_EXPIRED_TRIAL_END = '2020-01-01T00:00:00.000Z';
+
+describe('isOrganizationAccessBlocked', () => {
+  afterEach(async () => {
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_user_limits);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_invitations);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_memberships);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_membership_removals);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_seats_purchases);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organizations);
+  });
+
+  test('an active trial is not blocked', async () => {
+    const user = await insertTestUser();
+    const organization = await createOrganization('Active Trial', user.id);
+
+    await expect(isOrganizationAccessBlocked(organization.id)).resolves.toBe(false);
+  });
+
+  test('a hard-expired trial with no replacing entitlement is blocked', async () => {
+    const user = await insertTestUser();
+    const organization = await createOrganization('Expired Trial', user.id);
+    await db
+      .update(organizations)
+      .set({ free_trial_end_at: HARD_EXPIRED_TRIAL_END })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(isOrganizationAccessBlocked(organization.id)).resolves.toBe(true);
+  });
+
+  test('a hard-expired trial with an active seat purchase is not blocked', async () => {
+    const user = await insertTestUser();
+    const organization = await createOrganization('Renewed Trial', user.id);
+    await db
+      .update(organizations)
+      .set({ free_trial_end_at: HARD_EXPIRED_TRIAL_END })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(isOrganizationAccessBlocked(organization.id)).resolves.toBe(true);
+
+    await db.insert(organization_seats_purchases).values({
+      subscription_stripe_id: 'sub_admission_renewed',
+      organization_id: organization.id,
+      seat_count: 5,
+      amount_usd: 50.0,
+      starts_at: new Date().toISOString(),
+      expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
+      subscription_status: 'active',
+    });
+
+    await expect(isOrganizationAccessBlocked(organization.id)).resolves.toBe(false);
+  });
+
+  test('a missing organization is not reported as access-blocked', async () => {
+    await expect(isOrganizationAccessBlocked(crypto.randomUUID())).resolves.toBe(false);
+  });
+
+  test('a disabled seat requirement bypasses the trial gate', async () => {
+    const user = await insertTestUser();
+    const organization = await createOrganization('No Seat Gate', user.id);
+    await db
+      .update(organizations)
+      .set({ free_trial_end_at: HARD_EXPIRED_TRIAL_END, require_seats: false })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(isOrganizationAccessBlocked(organization.id)).resolves.toBe(false);
+  });
+});

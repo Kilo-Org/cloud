@@ -83,7 +83,7 @@ function grantsEnv() {
     const { pairs } = (await new Request(input, init).json()) as { pairs: GrantPair[] };
     state.asked.push(pairs);
     if (state.down) return new Response(null, { status: 503 });
-    return Response.json({ live: state.live ? pairs : [] });
+    return Response.json({ live: state.live ? pairs : [], held: [] });
   });
   const env = {
     WORKER_ENV: 'development',

@@ -38,6 +38,30 @@ const prompts = {
     '<role>\n<mode>PLAN MODE ACTIVE</mode>\n\n<identity>You are Command Code, a coding agent acting as a Software Architect.</identity>',
   commandCodeDefault:
     "<role>\nYou are a confident, efficient software engineer and coding assistant.\n</role>\n<tone_and_style>\nYou're a confident pair programmer, not a formal assistant.\n</tone_and_style>\n<taste_guidance>\nIMPORTANT - Taste System (Learned Preferences):",
+  opencodeClaudeHarness:
+    "You are Claude Code, Anthropic's official CLI for Claude.\n<runtime_info>You are running in OpenCode through the Claude Code harness. Mention this only when asked.</runtime_info>",
+  clineSdk:
+    'You are Cline, an AI coding agent. Your primary goal is to assist users with various coding tasks by leveraging your knowledge and the tools at your disposal.',
+  claudeCodeCoordinator:
+    'You are Claude Code, an AI assistant that orchestrates software engineering tasks across multiple workers.',
+  piCurrent:
+    'You are a coding assistant running inside pi, a coding agent harness. Help users inspect files, run commands, and modify code.',
+  ompSubagent:
+    '⁂ Role\nWorker agent: delegated tasks.\n\n⁂ Coop\nYou are operating on a piece of work assigned to you by the main agent.\n\n⁂ Completion\nNo TODO tracking, no progress updates. Execute; your final message is your result.',
+  openhands:
+    '<SOUL>\nYou are OpenHands agent, a helpful AI assistant that can interact with a computer to solve tasks.\n</SOUL>\n\n<ROLE>\n* Your primary role is to assist users by executing commands, modifying code, and solving technical problems effectively.',
+  goose:
+    'You are a general-purpose AI agent called goose, created by AAIF (Agentic AI Foundation).\ngoose is being developed as an open-source software project.',
+  gooseLegacy:
+    'You are a general-purpose AI agent called Goose, created by Block, the parent company of Square, CashApp, and Tidal.',
+  freebuff:
+    'You are Buffy, the strategic coding assistant. You are the AI agent behind the product, Freebuff, a tool where users can chat with you to code with AI for free.',
+  codebuff:
+    'You are Buffy, the coding agent behind Codebuff.\n\nCurrent date: 2026-12-10.\n\n# Rules',
+  zcode:
+    'You are ZCode, an interactive agent\n\nYou are an agent working with the user toward their goals, using your own judgment along the way.',
+  rooCode:
+    'You are Roo, a highly skilled software engineer with extensive knowledge in many programming languages, frameworks, design patterns, and best practices.\n\n====\n\nMARKDOWN RULES',
 };
 
 describe('classifySystemPrompt', () => {
@@ -62,6 +86,18 @@ describe('classifySystemPrompt', () => {
     ['deepseekHarness', 'deepseek_harness'],
     ['commandCodePlan', 'command_code'],
     ['commandCodeDefault', 'command_code'],
+    ['opencodeClaudeHarness', 'opencode'],
+    ['clineSdk', 'cline'],
+    ['claudeCodeCoordinator', 'claude_code'],
+    ['piCurrent', 'pi'],
+    ['ompSubagent', 'omp'],
+    ['openhands', 'openhands'],
+    ['goose', 'goose'],
+    ['gooseLegacy', 'goose'],
+    ['freebuff', 'codebuff'],
+    ['codebuff', 'codebuff'],
+    ['zcode', 'zcode'],
+    ['rooCode', 'roo_code'],
   ] as const)('classifies %s as %s', (name, kind) => {
     expect(classifySystemPrompt(prompts[name])).toBe(kind);
   });
@@ -74,7 +110,12 @@ describe('classifySystemPrompt', () => {
     ['an empty prompt', ''],
     ['a generic prompt', 'You are a helpful assistant.'],
     ['a single weak marker', 'Follow RFC 2119 keywords when reading requirements.'],
-    ['a Roo prompt', 'You are Roo, a highly skilled software engineer.'],
+    ['a Roomba prompt', 'You are Roomba, a friendly cleaning robot.'],
+    ['a roleplay persona named Buffy', 'You are Buffy, the vampire slayer.'],
+    [
+      "Claude Code's default intro without its identity line",
+      'You are an agent working with the user toward their goals, using your own judgment along the way.',
+    ],
     [
       'two clients with equal evidence',
       'You are Cline, an AI coding agent. You are Codex, an agent.',

@@ -39,7 +39,17 @@ test('bundles the release layer and the runtime archives with a manifest that in
       .split('\n')
       .sort();
     assert.deepEqual(listed, files.map(name => './' + name).sort());
-    assert.ok(listed.includes('./install') && listed.includes('./stack-proxy.mjs'));
+    assert.ok(
+      listed.includes('./install') &&
+        listed.includes('./stack-proxy.mjs') &&
+        listed.includes('./proxy-claim.mjs') &&
+        listed.includes('./proxy-updater.mjs') &&
+        listed.includes('./run-proxy') &&
+        listed.includes('./kilo-proxy-claim.service') &&
+        listed.includes('./kilo-proxy-signal.service') &&
+        listed.includes('./kilo-proxy-reclaim.timer') &&
+        listed.includes('./kilo-proxy-updater.timer')
+    );
     const unpacked = join(root, 'unpacked');
     execFileSync('mkdir', [unpacked]);
     execFileSync('tar', ['-xzf', output, '-C', unpacked]);

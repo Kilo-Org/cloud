@@ -17,7 +17,7 @@ const WORKFLOWS = 'Kilo-Org/cloud/.github/workflows';
 const MAIN = 'refs/heads/main';
 const CARVE_OUT_EVENTS = ['workflow_run', 'schedule', 'workflow_dispatch'];
 
-type StsEnvironment = 'production' | 'staging';
+type StsEnvironment = 'production' | 'development';
 
 type Expected = {
   workload: string;
@@ -105,11 +105,165 @@ const EXPECTED: Expected[] = [
     carveOut: false,
   },
   {
+    // o11y's account-wide Workers Scripts Write group is bound to this one job file, so no other
+    // Worker's deploy job can present its identity.
+    workload: 'ci-deploy-o11y',
+    stsEnvironment: 'production',
+    environment: 'production',
+    workflow: 'deploy-o11y.yml',
+    events: CARVE_OUT_EVENTS,
+    secrets: [],
+    callers: ['deploy-production.yml', 'deploy-workers.yml', 'worker-version-deploy.yml'],
+    dynamic: [
+      {
+        grant: 'cloudflare-deploy',
+        permissionSet: 'cloud-o11y-deploy',
+        permissionGroups: [
+          {
+            id: 'e086da7e2179491d91ee5f35b3ca210a',
+            name: 'Workers Scripts Write',
+            scope: 'account',
+          },
+          {
+            id: '28f4b596e7d643029c524985477ae49a',
+            name: 'Workers Routes Write',
+            scope: 'zone',
+          },
+          { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
+        ],
+        zones: ['9f7103cbcadbe93a052c120f231e8507'],
+        intendedScripts: ['o11y'],
+        intendedRoutes: [],
+        ttlSeconds: 3600,
+        maxActive: 1,
+        maxPerHour: 6,
+        maxPerRun: 2,
+      },
+    ],
+    carveOut: false,
+  },
+  {
+    // uts and uts-feed deploy from their own workflows under their own verified identities; sts
+    // registers the same shape, staged for the Phase 2 cutover. Each policy maps one script tag,
+    // so its token is scoped to that single Worker.
+    workload: 'ci-deploy-sts',
+    stsEnvironment: 'production',
+    environment: 'production',
+    workflow: 'deploy-sts.yml',
+    events: CARVE_OUT_EVENTS,
+    secrets: [],
+    callers: ['deploy-production.yml', 'deploy-workers.yml', 'worker-version-deploy.yml'],
+    dynamic: [
+      {
+        grant: 'cloudflare-deploy',
+        permissionSet: 'cloud-sts-deploy',
+        permissionGroups: [
+          {
+            id: 'e086da7e2179491d91ee5f35b3ca210a',
+            name: 'Workers Scripts Write',
+            scope: 'account',
+          },
+          {
+            id: '28f4b596e7d643029c524985477ae49a',
+            name: 'Workers Routes Write',
+            scope: 'zone',
+          },
+          { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
+          { id: '366f57075ffc42689627bcf8242a1b6d', name: 'Queues Write', scope: 'account' },
+        ],
+        zones: ['9f7103cbcadbe93a052c120f231e8507'],
+        intendedScripts: ['sts'],
+        scriptTags: { sts: '1c85818c62ee49379f27b2592db9330a' },
+        intendedRoutes: [],
+        ttlSeconds: 1800,
+        maxActive: 2,
+        maxPerHour: 12,
+        maxPerRun: 2,
+      },
+    ],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-deploy-uts',
+    stsEnvironment: 'production',
+    environment: 'production',
+    workflow: 'deploy-uts.yml',
+    events: CARVE_OUT_EVENTS,
+    secrets: [],
+    callers: ['deploy-production.yml', 'deploy-workers.yml', 'worker-version-deploy.yml'],
+    dynamic: [
+      {
+        grant: 'cloudflare-deploy',
+        permissionSet: 'cloud-uts-deploy',
+        permissionGroups: [
+          {
+            id: 'e086da7e2179491d91ee5f35b3ca210a',
+            name: 'Workers Scripts Write',
+            scope: 'account',
+          },
+          {
+            id: '28f4b596e7d643029c524985477ae49a',
+            name: 'Workers Routes Write',
+            scope: 'zone',
+          },
+          { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
+          { id: '366f57075ffc42689627bcf8242a1b6d', name: 'Queues Write', scope: 'account' },
+        ],
+        zones: ['9f7103cbcadbe93a052c120f231e8507'],
+        intendedScripts: ['uts'],
+        scriptTags: { uts: 'b9f7077af4ae4addbe235d82385fe75f' },
+        intendedRoutes: [],
+        ttlSeconds: 3600,
+        maxActive: 1,
+        maxPerHour: 12,
+        maxPerRun: 2,
+      },
+    ],
+    carveOut: false,
+  },
+  {
+    workload: 'ci-deploy-uts-feed',
+    stsEnvironment: 'production',
+    environment: 'production',
+    workflow: 'deploy-uts-feed.yml',
+    events: CARVE_OUT_EVENTS,
+    secrets: [],
+    callers: ['deploy-production.yml', 'deploy-workers.yml', 'worker-version-deploy.yml'],
+    dynamic: [
+      {
+        grant: 'cloudflare-deploy',
+        permissionSet: 'cloud-uts-feed-deploy',
+        permissionGroups: [
+          {
+            id: 'e086da7e2179491d91ee5f35b3ca210a',
+            name: 'Workers Scripts Write',
+            scope: 'account',
+          },
+          {
+            id: '28f4b596e7d643029c524985477ae49a',
+            name: 'Workers Routes Write',
+            scope: 'zone',
+          },
+          { id: 'c8fed203ed3043cba015a93ad1616f1f', name: 'Zone Read', scope: 'zone' },
+        ],
+        zones: ['9f7103cbcadbe93a052c120f231e8507'],
+        intendedScripts: ['uts-feed'],
+        scriptTags: { 'uts-feed': '944c7e786101476f93d024c78517d17b' },
+        intendedRoutes: [],
+        ttlSeconds: 3600,
+        maxActive: 1,
+        maxPerHour: 12,
+        maxPerRun: 2,
+      },
+    ],
+    carveOut: false,
+  },
+  {
     workload: 'ci-kilo-app-release',
     stsEnvironment: 'production',
     environment: 'release',
     workflow: 'kilo-app-release.yml',
-    events: ['push', 'schedule', 'workflow_dispatch'],
+    events: ['schedule', 'workflow_dispatch'],
     secrets: ['EXPO_TOKEN'],
     dynamic: [
       {
@@ -128,7 +282,7 @@ const EXPECTED: Expected[] = [
     stsEnvironment: 'production',
     environment: 'release-expo-preflight',
     workflow: 'kilo-app-release.yml',
-    events: ['push', 'schedule', 'workflow_dispatch'],
+    events: ['schedule', 'workflow_dispatch'],
     secrets: ['EXPO_TOKEN'],
     carveOut: false,
   },
@@ -137,7 +291,7 @@ const EXPECTED: Expected[] = [
     stsEnvironment: 'production',
     environment: 'release-catalog-notes',
     workflow: 'kilo-app-release.yml',
-    events: ['push', 'schedule', 'workflow_dispatch'],
+    events: ['schedule', 'workflow_dispatch'],
     secrets: [],
     mint: STS_WEB_MCP_CATALOG_TOKEN_MINT,
     carveOut: false,
@@ -389,7 +543,7 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
         throw new Error(`${expected.workload} is not served in ${expected.stsEnvironment}`);
       }
       expect(policy.identity.environment).toBe(expected.environment);
-      for (const other of ['production', 'staging'] as const) {
+      for (const other of ['production', 'development'] as const) {
         if (other !== expected.stsEnvironment) {
           expect(policyIndex.get(other, expected.workload)).toBeNull();
         }
@@ -567,14 +721,17 @@ describe('shipped Kilo-Org/cloud CI bundle policies', () => {
           for (const event of CARVE_OUT_EVENTS) {
             const outcome = await verify(claims(policy.environment, file, event));
             expect(outcome, `${file} ${event}`).not.toMatchObject({ workload: policy.workload });
-            // A token of another file may match only that file's own policy, which then is not a
-            // secret bundle of another workflow.
+            // A token of another file may match only a policy that holds no secret bundle, or its
+            // own file's policy: it must never open another workflow's bundle.
             if (outcome.status === 'verified') {
-              expect(holders.has(outcome.workload), `${file} ${event}`).toBe(
-                EXPECTED.some(
-                  other => other.workload === outcome.workload && other.workflow === file
-                )
-              );
+              if (holders.has(outcome.workload)) {
+                expect(
+                  EXPECTED.some(
+                    other => other.workload === outcome.workload && other.workflow === file
+                  ),
+                  `${file} ${event}`
+                ).toBe(true);
+              }
             }
           }
         }
@@ -652,7 +809,7 @@ ${overrides.extra ?? ''}`;
       ['another repository id', { repositoryId: '1395255492' }],
       ['no GitHub environment', { environment: null }],
       ['no secret', { secrets: '[]' }],
-      ['a token grant', { extra: "audiences: [web]\nscopes: ['web:sts.canary']" }],
+      ['a token grant', { extra: "scopes: ['web:sts.canary']" }],
       ['another repository owner id', { repositoryOwnerId: '1' }],
       [
         'an environment grant',

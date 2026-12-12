@@ -9,6 +9,8 @@ import {
   getDirectByokModelsForUser,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/direct-byok';
 import { organizationMemberCatalog, usableCustomRouters } from './organization-catalog';
+import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
 import {
   addDirectByokCatalogAvailability,
   addUserByokAvailability,
@@ -159,6 +161,9 @@ export async function handleModelsRequest(
     // cache entry.
     return NextResponse.json(personal, { headers: CATALOG_CACHE_HEADERS.perCaller });
   } catch (error) {
+    if (error instanceof OrganizationFeaturesUnavailableError) {
+      return temporarilyUnavailableResponse();
+    }
     captureException(error, {
       tags: { endpoint: 'openrouter/models' },
       extra: {

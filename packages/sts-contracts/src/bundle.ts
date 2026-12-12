@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const STS_ENVIRONMENTS = ['staging', 'production'] as const;
+export const STS_ENVIRONMENTS = ['development', 'production'] as const;
 export const StsEnvironmentSchema = z.enum(STS_ENVIRONMENTS);
 export type StsEnvironment = z.infer<typeof StsEnvironmentSchema>;
 

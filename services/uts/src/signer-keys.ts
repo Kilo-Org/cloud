@@ -1,10 +1,12 @@
 import {
+  feedOfFeedKid,
   signerOfTokenKid,
   UTS_FEED_COUNT,
   UTS_SIGNER_COUNT,
   UTS_SIGNER_KEYS_HOLD_MS,
   SignerKeysRequestSchema,
   UtsPublicJwkSchema,
+  plainRpcResult,
   type FeedKeysEntry,
   type SignerKeysAnswer,
   type SignerKeysBinding,
@@ -15,8 +17,13 @@ import {
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
+import {
+  cachedAccessTokenKeys,
+  type AccessTokenKeyCopy,
+  type AccessTokenKeys,
+  type KeyCopyOptions,
+} from './account/bearer';
 import { callerOf } from './callers';
-import type { KeySetShardResult } from './dos/UtsKeySetDO';
 import type { PublicKeysResult } from './dos/UtsSignerDO';
 import { getFeedStub, getKeySetShardStub, getSignerStub, KEY_SET_SHARD_COUNT } from './dos/stubs';
 import { FEED_DEPLOYMENTS, readConfig, type Env, type UtsConfig } from './env';
@@ -56,19 +63,19 @@ export const HELD_KEYS_STORE_MS = 10 * 60 * 1000;
 
 export type HeldSignerKeys = { keys: UtsPublicJwk[]; readAt: number };
 
+const StoredHeldKeysEntrySchema = z.strictObject({
+  keys: z.array(UtsPublicJwkSchema).min(1),
+  readAt: z.number().int().positive(),
+});
+
 /**
- * The held signer keys as a shard stores them: one entry per signer, in signer order, each `kid` a
- * token `kid` of its signer. Public keys only. The feed objects' keys stay in memory only.
+ * The held signer keys as a shard stores them under `held-keys`: one entry per signer, in signer
+ * order, each `kid` a token `kid` of its signer. Public keys only. This is exactly the blob every
+ * release since the key set was stored reads, so rolling the mint Worker back keeps its held
+ * signer keys.
  */
-export const StoredHeldKeysSchema = z
-  .array(
-    z
-      .strictObject({
-        keys: z.array(UtsPublicJwkSchema).min(1),
-        readAt: z.number().int().positive(),
-      })
-      .nullable()
-  )
+export const StoredSignerKeysSchema = z
+  .array(StoredHeldKeysEntrySchema.nullable())
   .length(UTS_SIGNER_COUNT)
   .refine(
     held =>
@@ -78,6 +85,30 @@ export const StoredHeldKeysSchema = z
       ),
     'every kid must be a token kid of its signer'
   );
+
+/** The held feed keys, stored under their own `held-feed-keys` entry in the same format. */
+export const StoredFeedKeysSchema = z
+  .array(StoredHeldKeysEntrySchema.nullable())
+  .length(UTS_FEED_COUNT)
+  .refine(
+    held =>
+      held.every(
+        (entry, feed) => entry === null || entry.keys.every(key => feedOfFeedKid(key.kid) === feed)
+      ),
+    'every kid must be a feed kid of its feed object'
+  );
+
+/** The signer keys a shard stored, or null when the blob is not a signer array. */
+export function readStoredSignerKeys(stored: unknown): ReadonlyArray<HeldSignerKeys | null> | null {
+  const parsed = StoredSignerKeysSchema.safeParse(stored);
+  return parsed.success ? parsed.data : null;
+}
+
+/** The feed keys a shard stored, or null when the blob is not a feed array. */
+export function readStoredFeedKeys(stored: unknown): ReadonlyArray<HeldSignerKeys | null> | null {
+  const parsed = StoredFeedKeysSchema.safeParse(stored);
+  return parsed.success ? parsed.data : null;
+}
 
 /** Each key object's last good keys, which stand in for its failed calls for 24 hours. */
 export type HeldKeys = {
@@ -100,8 +131,8 @@ export type ReadSigners = (startedAt: number) => Promise<SignerAnswers>;
  */
 export type SignerKeysCache = {
   held: HeldKeys;
-  /** The held signer keys as last stored, and when; null until this shard instance stores them. */
-  stored: { held: ReadonlyArray<HeldSignerKeys | null>; at: number } | null;
+  /** The held keys as last stored, and when; null until this shard instance stores them. */
+  stored: { held: HeldKeys; at: number } | null;
   copy: { answer: SignerKeysAnswer; readAt: number } | null;
   read: { status: 'idle' } | { status: 'reading'; startedAt: number };
 };
@@ -121,22 +152,16 @@ const kidsOf = (entry: HeldSignerKeys | null | undefined) =>
   entry?.keys.map(key => key.kid).join(' ') ?? '';
 
 /**
- * The held signer keys a shard must store at `now`, or null when its stored copy still stands: no
- * signer keys are held, or a copy under 10 minutes old lists the same kids for every signer.
+ * The held keys a shard must store at `now`, or null when its stored copy still stands: no keys
+ * are held, or a copy under 10 minutes old lists the same kids for every object.
  */
-export function heldKeysToStore(
-  cache: SignerKeysCache,
-  now: number
-): ReadonlyArray<HeldSignerKeys | null> | null {
-  const held = cache.held.signers;
-  const { stored } = cache;
-  if (held.every(entry => entry === null)) return null;
-  if (
-    stored !== null &&
-    now - stored.at < HELD_KEYS_STORE_MS &&
-    held.every((entry, signer) => kidsOf(entry) === kidsOf(stored.held[signer]))
-  ) {
-    return null;
+export function heldKeysToStore(cache: SignerKeysCache, now: number): HeldKeys | null {
+  const { held, stored } = cache;
+  const entries = [...held.signers, ...held.feeds];
+  if (entries.every(entry => entry === null)) return null;
+  if (stored !== null && now - stored.at < HELD_KEYS_STORE_MS) {
+    const earlier = [...stored.held.signers, ...stored.held.feeds];
+    if (entries.every((entry, index) => kidsOf(entry) === kidsOf(earlier[index]))) return null;
   }
   return held;
 }
@@ -155,10 +180,10 @@ function heldEntry(
   held: HeldSignerKeys | null,
   now: number,
   failure: 'misconfigured' | 'unavailable'
-): ObjectEntry {
+): { entry: ObjectEntry; fromHeld: boolean } {
   return held !== null && now - held.readAt < UTS_SIGNER_KEYS_HOLD_MS
-    ? { status: 'ok', keys: held.keys, readAt: held.readAt }
-    : { status: failure };
+    ? { entry: { status: 'ok', keys: held.keys, readAt: held.readAt }, fromHeld: true }
+    : { entry: { status: failure }, fromHeld: false };
 }
 
 /**
@@ -175,9 +200,10 @@ function combineObjects(
   held: ReadonlyArray<HeldSignerKeys | null>,
   readAt: number,
   now: number
-): { entries: ObjectEntry[]; held: Array<HeldSignerKeys | null> } {
+): { entries: ObjectEntry[]; held: Array<HeldSignerKeys | null>; heldFallback: number[] } {
   const nextHeld: Array<HeldSignerKeys | null> = [];
   const entries: ObjectEntry[] = [];
+  const heldFallback: number[] = [];
   for (const [index, answer] of answers.entries()) {
     const previous = held[index] ?? null;
     let failure: { status: 'misconfigured' | 'unavailable'; event: string; error: string };
@@ -202,7 +228,7 @@ function combineObjects(
       entries.push({ status: 'ok', keys: best.keys, readAt: best.readAt });
       continue;
     }
-    const entry = heldEntry(previous, now, failure.status);
+    const { entry, fromHeld } = heldEntry(previous, now, failure.status);
     console.error(
       JSON.stringify({
         event: failure.event,
@@ -213,8 +239,9 @@ function combineObjects(
     );
     nextHeld.push(previous);
     entries.push(entry);
+    if (fromHeld) heldFallback.push(index);
   }
-  return { entries, held: nextHeld };
+  return { entries, held: nextHeld, heldFallback };
 }
 
 const asSignerEntries = (entries: readonly ObjectEntry[]): SignerKeysEntry[] =>
@@ -231,8 +258,17 @@ export function combineSignerKeys(
 ): { answer: SignerKeysAnswer; held: HeldKeys } {
   const signers = combineObjects('signer', answers.signers, held.signers, readAt, now);
   const feeds = combineObjects('feed', answers.feeds, held.feeds, readAt, now);
+  const heldSigners = new Set(signers.heldFallback);
+  const incompleteSigners = signers.entries.flatMap((entry, signer) =>
+    entry.status !== 'ok' || heldSigners.has(signer) ? [signer] : []
+  );
   return {
-    answer: { signers: asSignerEntries(signers.entries), feeds: asFeedEntries(feeds.entries) },
+    answer: {
+      signers: asSignerEntries(signers.entries),
+      ...(signers.heldFallback.length === 0 ? {} : { heldSigners: signers.heldFallback }),
+      ...(incompleteSigners.length === 0 ? {} : { incompleteSigners }),
+      feeds: asFeedEntries(feeds.entries),
+    },
     held: { signers: signers.held, feeds: feeds.held },
   };
 }
@@ -249,9 +285,15 @@ async function waitForRead(cache: SignerKeysCache, startedAt: number): Promise<S
   if (cache.copy !== null && cache.copy.readAt >= startedAt) return cache.copy.answer;
   const now = Date.now();
   const fromHeld = (held: ReadonlyArray<HeldSignerKeys | null>) =>
-    held.map(entry => heldEntry(entry, now, 'unavailable'));
+    held.map(entry => heldEntry(entry, now, 'unavailable').entry);
+  const heldSigners = cache.held.signers.flatMap((entry, signer) =>
+    entry !== null && now - entry.readAt < UTS_SIGNER_KEYS_HOLD_MS ? [signer] : []
+  );
   return {
     signers: asSignerEntries(fromHeld(cache.held.signers)),
+    ...(heldSigners.length === 0 ? {} : { heldSigners }),
+    // No signer answered this read, so no signer's keys are this read's answer.
+    incompleteSigners: Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) => signer),
     feeds: asFeedEntries(fromHeld(cache.held.feeds)),
   };
 }
@@ -287,24 +329,6 @@ export async function signerKeysAnswer(
 }
 
 /**
- * Copies a key object's RPC result out and runs its disposer: workerd gives every object an RPC
- * call returns a disposer, and the call stays open until it runs. The keys are plain data, so the
- * copy stays readable. https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/
- */
-async function plainResult<Result extends object>(
-  call: () => Promise<Result & Partial<Disposable>>
-): Promise<Result> {
-  // Partial: only a workerd RPC result carries a disposer.
-  const result = await call();
-  try {
-    // The disposer is non-enumerable, so the spread leaves it behind.
-    return { ...result };
-  } finally {
-    result[Symbol.dispose]?.();
-  }
-}
-
-/**
  * Every signer's and both feed objects' published keys, read in parallel, each call under the
  * read's deadline with the runtime's own retries bounded by it.
  */
@@ -319,18 +343,14 @@ export async function readSignerObjects(
     Promise.allSettled(
       Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) =>
         withCallScope({ deadlineAt }, () =>
-          plainResult<PublicKeysResult>(() =>
-            getSignerStub(env, config, signer, { retry }).publicKeys()
-          )
+          plainRpcResult(getSignerStub(env, config, signer, { retry }).publicKeys())
         )
       )
     ),
     Promise.allSettled(
       Array.from({ length: UTS_FEED_COUNT }, (_, feed) =>
         withCallScope({ deadlineAt }, () =>
-          plainResult<FeedPublicKeysResult>(() =>
-            getFeedStub(env, config, feed, { retry }).publicKeys()
-          )
+          plainRpcResult(getFeedStub(env, config, feed, { retry }).publicKeys())
         )
       )
     ),
@@ -396,7 +416,16 @@ export async function signerKeysRead(
   if (read.status !== 'answered' || SignerKeysRequestSchema.safeParse(request).data?.feeds) {
     return read;
   }
-  return { status: 'answered', answer: { signers: read.answer.signers } };
+  return {
+    status: 'answered',
+    answer: {
+      signers: read.answer.signers,
+      ...(read.answer.heldSigners === undefined ? {} : { heldSigners: read.answer.heldSigners }),
+      ...(read.answer.incompleteSigners === undefined
+        ? {}
+        : { incompleteSigners: read.answer.incompleteSigners }),
+    },
+  };
 }
 
 /**
@@ -413,9 +442,7 @@ export async function readKeySetShard(
   const deadlineAt = Date.now() + KEY_SET_SHARD_DEADLINE_MS;
   const retry = stubRetryForDeadline(deadlineAt);
   const result = await withCallScope({ deadlineAt }, () =>
-    plainResult<KeySetShardResult>(() =>
-      getKeySetShardStub(env, config, shard, { retry }).signerKeys()
-    )
+    plainRpcResult(getKeySetShardStub(env, config, shard, { retry }).signerKeys())
   );
   if (result.status === 'misconfigured') {
     console.error(
@@ -424,6 +451,35 @@ export async function readKeySetShard(
     return { status: 'misconfigured' };
   }
   return { status: 'answered', answer: result.answer };
+}
+
+const isolateCopies = new WeakMap<UtsConfig, Map<string, AccessTokenKeyCopy>>();
+
+/** Isolate-cached access-token key lookup backed by this isolate's key-set shard. */
+export function shardAccessTokenKeys(
+  env: Env,
+  config: UtsConfig,
+  options?: KeyCopyOptions
+): AccessTokenKeys {
+  let copies = isolateCopies.get(config);
+  if (copies === undefined) {
+    copies = new Map();
+    isolateCopies.set(config, copies);
+  }
+  const policy =
+    options === undefined
+      ? 'default'
+      : `${options.freshMs}:${options.recheckMs}:${options.failureHoldMs}`;
+  let held = copies.get(policy);
+  if (held === undefined) {
+    held = { copy: null };
+    copies.set(policy, held);
+  }
+  return cachedAccessTokenKeys(
+    held,
+    () => readThroughIsolateShard(shard => readKeySetShard(env, config, shard)),
+    options
+  );
 }
 
 /**

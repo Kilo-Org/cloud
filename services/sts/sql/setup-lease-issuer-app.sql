@@ -514,7 +514,24 @@ DECLARE
   att record;
   fn record;
   schema_priv record;
+  def_acl_count int;
 BEGIN
+  IF pg_catalog.current_setting('max_prepared_transactions')::int <> 0 THEN
+    RAISE EXCEPTION 'max_prepared_transactions must be 0 so revocation cannot be bypassed by prepared transactions';
+  END IF;
+
+  IF pg_catalog.has_database_privilege('public', pg_catalog.current_database(), 'CREATE') THEN
+    RAISE EXCEPTION 'PUBLIC holds CREATE on database %', pg_catalog.current_database();
+  END IF;
+
+  SELECT count(*) INTO def_acl_count
+  FROM pg_catalog.pg_default_acl d
+  CROSS JOIN LATERAL pg_catalog.aclexplode(d.defaclacl) acl
+  WHERE acl.grantee = 0;
+  IF def_acl_count > 0 THEN
+    RAISE EXCEPTION 'PUBLIC appears in % pg_default_acl entr(ies)', def_acl_count;
+  END IF;
+
   FOR rel IN
     SELECT c.oid::regclass AS name, acl.privilege_type
     FROM pg_catalog.pg_class c
@@ -523,7 +540,7 @@ BEGIN
       coalesce(c.relacl, pg_catalog.acldefault('r', c.relowner))
     ) acl
     WHERE n.nspname = 'public'
-      AND c.relkind IN ('r', 'p', 'v', 'm')
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
       AND acl.grantee = 0
   LOOP
     RAISE EXCEPTION 'PUBLIC holds % on %', rel.privilege_type, rel.name;
@@ -536,7 +553,7 @@ BEGIN
     JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
     CROSS JOIN LATERAL pg_catalog.aclexplode(a.attacl) acl
     WHERE n.nspname = 'public'
-      AND c.relkind IN ('r', 'p', 'v', 'm')
+      AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
       AND a.attnum > 0
       AND NOT a.attisdropped
       AND acl.grantee = 0
@@ -561,36 +578,55 @@ BEGIN
     RAISE EXCEPTION 'PUBLIC holds % on sequence %', rel.privilege_type, rel.name;
   END LOOP;
 
-  -- USAGE on `public` is the stock grant every login already has; CREATE is not.
+  -- Check every non-system schema: only stock PUBLIC USAGE on `public` and Supabase's `pgsodium`
+  -- is permitted; PUBLIC CREATE anywhere or USAGE on any other schema fails closed.
   FOR schema_priv IN
     SELECT n.nspname AS name, acl.privilege_type
     FROM pg_catalog.pg_namespace n
     CROSS JOIN LATERAL pg_catalog.aclexplode(
       coalesce(n.nspacl, pg_catalog.acldefault('n', n.nspowner))
     ) acl
-    WHERE n.nspname IN ('public', 'drizzle', 'kilo_mig_lease')
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND n.nspname NOT LIKE 'pg_toast%'
+      AND n.nspname NOT LIKE 'pg_temp%'
       AND acl.grantee = 0
   LOOP
-    IF schema_priv.name = 'public' AND schema_priv.privilege_type = 'USAGE' THEN
+    IF schema_priv.name IN ('public', 'pgsodium') AND schema_priv.privilege_type = 'USAGE' THEN
       CONTINUE;
     END IF;
     RAISE EXCEPTION 'PUBLIC holds % on schema %', schema_priv.privilege_type, schema_priv.name;
   END LOOP;
 
+  -- Check SECURITY DEFINER functions across every non-system schema, pinning Supabase's 8 pgsodium helpers.
   FOR fn IN
-    SELECT p.oid::regprocedure AS name
+    SELECT p.oid::regprocedure AS sig, n.nspname
     FROM pg_catalog.pg_proc p
     JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
     CROSS JOIN LATERAL pg_catalog.aclexplode(
       coalesce(p.proacl, pg_catalog.acldefault('f', p.proowner))
     ) acl
-    WHERE n.nspname = 'public' AND p.prosecdef AND acl.grantee = 0
+    WHERE n.nspname NOT IN ('pg_catalog', 'information_schema')
+      AND n.nspname NOT LIKE 'pg_toast%'
+      AND n.nspname NOT LIKE 'pg_temp%'
+      AND p.prosecdef
+      AND acl.grantee = 0
   LOOP
-    RAISE EXCEPTION 'PUBLIC can execute SECURITY DEFINER function %', fn.name;
+    IF fn.nspname = 'pgsodium' AND fn.sig::text IN (
+      'pgsodium.create_key(pgsodium.key_type,text,bytea,bytea,uuid,bytea,timestamp with time zone,text)',
+      'pgsodium.disable_security_label_trigger()',
+      'pgsodium.enable_security_label_trigger()',
+      'pgsodium.get_key_by_id(uuid)',
+      'pgsodium.get_key_by_name(text)',
+      'pgsodium.get_named_keys(text)',
+      'pgsodium.mask_role(regrole,text,text)',
+      'pgsodium.update_mask(oid,boolean)'
+    ) THEN
+      CONTINUE;
+    END IF;
+    RAISE EXCEPTION 'PUBLIC can execute SECURITY DEFINER function %', fn.sig;
   END LOOP;
 END
 $$;
-
 -- 3d. Fail-closed platform boundary: this database and the templates are the only connectable
 -- databases. `template1` is owned by `supabase_admin` on Supabase, so non-superuser `postgres`
 -- cannot alter its ACL; a second application database would let a hostile operator script leave
@@ -979,6 +1015,7 @@ BEGIN
   IF pg_catalog.pg_has_role('kilo_lease_issuer', username, 'MEMBER') THEN
     EXECUTE format('REVOKE %I FROM kilo_lease_issuer', username);
   END IF;
+  PERFORM kilo_mig_lease.end_sessions(username);
   EXECUTE format('ALTER ROLE %I NOLOGIN VALID UNTIL ''-infinity''', username);
   PERFORM kilo_mig_lease.end_sessions(username);
 END

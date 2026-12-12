@@ -25,9 +25,8 @@ import { ORGANIZATION_HUB_PATH } from '@/lib/organization-navigation';
 const TITLE_KEY = 'organizationGuardrails.title';
 
 /**
- * The organization's AI guardrails, natively: the input guardrail and the
- * output guardrail the web page configures, with the same detectors, the same
- * options, and the same cap on saved rules. The form itself lives in
+ * The organization's AI guardrails, natively: the input guardrail the web page
+ * configures, with the same detectors and options. The form itself lives in
  * `guardrails-form.tsx`; this screen resolves the organization boundary and the
  * payloads it needs.
  */

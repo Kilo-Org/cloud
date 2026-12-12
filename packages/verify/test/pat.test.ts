@@ -385,6 +385,19 @@ describe('two cache layers keyed by the full hash', () => {
     expect(lookup.hashes).toHaveLength(2);
   });
 
+  it('finds a revocation on a refresh route while the held list is still warm', async () => {
+    h.feed.headIssuedAt = Date.now() - 2_000;
+    expect(await verify()).toMatchObject({ ok: true, credential: 'pat' });
+    await drain(h.background);
+    h.feed.headIssuedAt = Date.now();
+    h.feed.list = { ...emptyList(), revokedPatIds: new Set(['pat-1']) };
+    expect(await verify(pat, { feed: 'refresh' })).toMatchObject({
+      ok: false,
+      status: 401,
+      reason: 'pat_revoked',
+    });
+  });
+
   it('keys shared entries by workload and hash, never by the PAT', async () => {
     await verify();
     await drain(h.background);
@@ -435,14 +448,14 @@ describe('the feed entry for a PAT id overrides both layers', () => {
     expect(await verify(pat, {}, other)).toMatchObject({ ok: false, reason: 'pat_revoked' });
   });
 
-  it('refuses a PAT, cached or not, once the signed head is over 60 s old', async () => {
+  it('refuses a PAT, cached or not, once the signed head is past its ceiling', async () => {
     await verify();
     h.feed.mode = 'fail';
     advance(60_001);
     expect(await verify()).toMatchObject({ ok: false, status: 503, reason: 'feed_unavailable' });
   });
 
-  it('serves no stale entry once the signed head is over 60 s old', async () => {
+  it('serves no stale entry once the signed head is past its ceiling', async () => {
     await verify();
     lookup.answer = 'throw';
     h.feed.mode = 'fail';
@@ -511,15 +524,15 @@ describe('the feed entry for a PAT id overrides both layers', () => {
     expect(lookup.hashes).toHaveLength(3);
   });
 
-  it('refuses a PAT whose feed head passes 60 s while its lookup runs', async () => {
+  it('refuses a PAT whose feed head passes its ceiling while its lookup runs', async () => {
     h.feed.headAgeMs = 25_000;
     await verify();
     await drain(h.background);
     const other = createPatString();
     lookup.records.set(await hashPat(other), record({ patId: 'pat-other' }));
     h.feed.mode = 'fail';
-    // The head is 59 s old when the request starts, 61 s old when the lookup answers.
-    advance(34_000);
+    // The head is 54 s old when the request starts, 56 s old when the lookup answers.
+    advance(29_000);
     lookup.gate = gate();
     const pending = verify(other);
     await vi.waitFor(() => expect(lookup.hashes).toHaveLength(2));
@@ -942,6 +955,31 @@ describe('bounded bookkeeping', () => {
     expect(calls).toBe(count);
     await resolver.resolve('hash-0', request('c-2'), null);
     expect(calls).toBe(count + 1);
+  });
+
+  it('keeps a found entry while unknown hashes fill the instance cache', async () => {
+    const known = record();
+    let lookups = 0;
+    const resolver = createPatResolver({
+      lookup: async hash => {
+        lookups++;
+        return hash === 'known' ? { status: 'found', record: known } : { status: 'not_found' };
+      },
+      workload: 'w',
+    });
+    expect(await resolver.resolve('known', request('k-1'), null)).toEqual({
+      status: 'found',
+      record: known,
+    });
+    for (let i = 0; i <= MAX_INSTANCE_ENTRIES; i++) {
+      await resolver.resolve(`miss-${i}`, request(`a-${i}`), null);
+    }
+    // The misses filled their own bound; the positive entry still answers without a lookup.
+    expect(await resolver.resolve('known', request('k-2'), null)).toEqual({
+      status: 'found',
+      record: known,
+    });
+    expect(lookups).toBe(MAX_INSTANCE_ENTRIES + 2);
   });
 
   it('never tracks more addresses than its bound', async () => {

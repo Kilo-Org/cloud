@@ -29,8 +29,16 @@ async function resetObject(
 export async function resetBundleObject(stub: DurableObjectStub): Promise<void> {
   await resetObject(
     stub,
-    ['bundle', 'delivery_counter'],
-    ['bundle-keys', 'bundle-fill-id', 'bundle-generation']
+    ['bundle', 'delivery_counter', 'bundle_delivered_key'],
+    [
+      'bundle-keys',
+      'bundle-fill-id',
+      'bundle-generation',
+      'producer_last_event_at',
+      'bundle-delivered-key-index-v1-through-seq',
+      'audit-relay-next-at',
+      'delivered-key-backfill-pending',
+    ]
   );
 }
 
@@ -52,6 +60,11 @@ export async function resetRefresherObject(stub: DurableObjectStub): Promise<voi
 
 export async function resetDenialObject(stub: DurableObjectStub): Promise<void> {
   await resetObject(stub, ['denial_window']);
+}
+
+/** The approval ledger clears whole, so the per-requester active cap starts every test empty. */
+export async function resetSecretCrudObject(stub: DurableObjectStub): Promise<void> {
+  await resetObject(stub, ['secret_change_requests', 'approval_challenges', 'used_staff_jtis']);
 }
 
 /** The key ring goes too, so each test starts from a signer that has never generated a key. */
@@ -85,6 +98,13 @@ export async function resetDbMigrationLeaseObject(stub: DurableObjectStub): Prom
 
 /** The aborted instance also forgets its minting credential and manager access token. */
 export async function resetDeployTokenObject(stub: DurableObjectStub): Promise<void> {
+  await runInDurableObject(stub, (_instance, state) => {
+    for (const [key] of state.storage.kv.list({ prefix: 'slot_routes_by_script:' })) {
+      state.storage.kv.delete(key);
+    }
+    state.storage.kv.delete('window_check_script_baseline');
+    state.storage.kv.delete('window_check_custom_domains');
+  });
   await resetObject(stub, [
     'deploy_token',
     'deploy_token_sweep',

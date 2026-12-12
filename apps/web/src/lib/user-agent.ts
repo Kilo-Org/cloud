@@ -1,27 +1,11 @@
-/**
- * To refresh these heuristics, query recently recorded raw user agents in PostgreSQL
- * (prefer a read replica; this scans the last 24 hours of request metadata):
- *
- * SELECT ua.http_user_agent, COUNT(*) AS request_count
- * FROM microdollar_usage_metadata AS m
- * JOIN http_user_agent AS ua
- *   ON ua.http_user_agent_id = m.http_user_agent_id
- * WHERE m.created_at >= NOW() - INTERVAL '24 hours'
- *   AND m.created_at < NOW()
- * GROUP BY ua.http_user_agent
- * ORDER BY request_count DESC;
- *
- * Review the frequent signatures, verify public product names, and update the
- * aliases or parsing rules below. Add synthetic, version-varied regression cases
- * to user-agent.test.ts. Keep exports private: raw agents can contain identifying
- * details, so do not commit the export or copy private client names into fixtures.
- */
+// To refresh these heuristics from production traffic, use the user-agent-labels skill.
 
 // Product names are matched exactly, not as prefixes: e.g. kilo-proxy is not Kilo.
 const appNames = new Map<string, string>([
   ['kilo-code', 'Kilo Code'],
   ['kilocode', 'Kilo Code'],
   ['kilo-cli', 'Kilo CLI'],
+  ['kilocode-cli', 'Kilo CLI'],
   ['claude-cli', 'Claude Code'],
   ['codex-tui', 'Codex CLI'],
   ['codex_cli_rs', 'Codex CLI'],
@@ -46,6 +30,11 @@ const appNames = new Map<string, string>([
   ['zed', 'Zed'],
   ['cherrystudio', 'Cherry Studio'],
   ['litellm', 'LiteLLM'],
+  ['astrbot', 'AstrBot'],
+  ['anythingllm', 'AnythingLLM'],
+  ['chatwise', 'ChatWise'],
+  ['iterm2', 'iTerm2'],
+  ['wordpress', 'WordPress'],
 ]);
 
 const clientNames = new Map<string, string>([
@@ -67,20 +56,54 @@ const clientNames = new Map<string, string>([
   ['lua-resty-http', 'lua-resty-http'],
   ['node-fetch', 'node-fetch'],
   ['dart', 'Dart'],
+  ['cfnetwork', 'CFNetwork'],
+  ['dalvik', 'Dalvik'],
+  ['ktor-client', 'Ktor'],
+  ['reactornetty', 'Reactor Netty'],
+  ['apache-httpclient', 'Apache HttpClient'],
+  ['fasthttp', 'fasthttp'],
+  ['ureq', 'ureq'],
+  ['reqwest', 'reqwest'],
+  ['python-urllib3', 'urllib3'],
+  ['ruby', 'Ruby'],
+  ['tauri-plugin-http', 'Tauri HTTP Plugin'],
 ]);
 
+// Also used to rejoin camel-case splits, e.g. OpenAIClient -> Open AI Client -> OpenAI Client.
 const wordNames = new Map<string, string>([
   ['ai', 'AI'],
   ['api', 'API'],
   ['cli', 'CLI'],
+  ['github', 'GitHub'],
   ['gpt', 'GPT'],
   ['http', 'HTTP'],
   ['js', 'JS'],
   ['llm', 'LLM'],
+  ['mcp', 'MCP'],
   ['n8n', 'n8n'],
   ['openai', 'OpenAI'],
+  ['openclaw', 'OpenClaw'],
+  ['opencode', 'OpenCode'],
+  ['powershell', 'PowerShell'],
   ['sdk', 'SDK'],
   ['ui', 'UI'],
+]);
+
+const sdkLanguages = new Map<string, string>([
+  ['python', 'Python'],
+  ['js', 'JavaScript'],
+  ['go', 'Go'],
+  ['java', 'Java'],
+]);
+
+// Compatibility tokens in browser and Electron agents that never name the client.
+const browserTokens = new Set([
+  'mozilla',
+  'applewebkit',
+  'chrome',
+  'safari',
+  'electron',
+  'version',
 ]);
 
 type Product = { name: string; path: string[] };
@@ -129,11 +152,21 @@ function getProducts(userAgent: string): Product[] {
   finishToken();
 
   return tokens
-    .filter(token => /^[a-z0-9][a-z0-9._+-]*(?:\/[^\s]*)?$/i.test(token))
+    .filter(token => /^[a-z0-9][a-z0-9._+%-]*(?:\/[^\s]*)?$/i.test(token))
     .map(token => {
       const [name, ...path] = token.split('/');
-      return { name, path };
+      return { name: decodeName(name), path };
     });
+}
+
+// CFNetwork agents percent-encode app names, e.g. My%20App/1 CFNetwork/1.
+function decodeName(name: string): string {
+  if (!name.includes('%')) return name;
+  try {
+    return decodeURIComponent(name);
+  } catch {
+    return name;
+  }
 }
 
 function appName(product: Product, next?: Product): string | undefined {
@@ -159,33 +192,50 @@ function appName(product: Product, next?: Product): string | undefined {
   return appNames.get(name);
 }
 
-function sdkName(product: Product): string | undefined {
+function sdkName(product: Product, next?: Product): string | undefined {
   const name = product.name.toLowerCase();
-  const language = product.path[0]?.toLowerCase();
-  if (name === 'ai' || name === 'ai-sdk' || name === 'ai-sdk-openai') return 'Vercel AI SDK';
-  if (name === 'openai' || name === 'asyncopenai' || name === 'anthropic') {
-    const provider = name === 'anthropic' ? 'Anthropic' : 'OpenAI';
-    if (language === 'python') return `${provider} Python SDK`;
-    if (language === 'js') return `${provider} JavaScript SDK`;
-  }
+  const language = sdkLanguages.get(product.path[0]?.toLowerCase() ?? '');
+  if (name === 'ai' || name === 'ai-sdk' || name.startsWith('ai-sdk-')) return 'Vercel AI SDK';
+  if (name === 'openai-python') return 'OpenAI Python SDK';
+  if (name.startsWith('langchainjs')) return 'LangChain.js';
+  if (name.startsWith('langchain4j')) return 'LangChain4j';
+  if (name === 'spring-ai' || name.startsWith('spring-ai-')) return 'Spring AI';
+  if (!language) return undefined;
+  // The SDKs send `${client class name}/${language}`, e.g. OpenAIClientAsyncImpl/Java.
+  const provider = /^(?:async)?(openai|anthropic)/.exec(name)?.[1];
+  if (provider) return `${provider === 'anthropic' ? 'Anthropic' : 'OpenAI'} ${language} SDK`;
+  if (name === 'agents' && language === 'Python') return 'OpenAI Agents SDK';
+  // Bundlers minify the client class name, e.g. nt/JS 6.27.0. The major version tells the
+  // SDKs apart: OpenAI's is 4 or later, Anthropic's is still 0.x.
+  if (language !== 'JavaScript' || name.length > 3) return undefined;
+  const major = Number(/^(\d+)\./.exec(next?.name ?? '')?.[1]);
+  if (major >= 4) return 'OpenAI JavaScript SDK';
+  if (major === 0) return 'Anthropic JavaScript SDK';
   return undefined;
 }
 
 function fallbackName(product: Product | undefined): string {
   if (!product || !/[a-z]/i.test(product.name)) return 'Unknown';
-  const name = product.name
+  // Reverse-DNS app IDs such as xyz.example.app are named by their second label.
+  const reverseDns = /^(?:com|org|net|io|xyz|dev|app|ai|co)\.([a-z0-9-]+)\.[a-z0-9.-]+$/i.exec(
+    product.name
+  );
+  const name = (reverseDns?.[1] ?? product.name)
     .replace(/[-_.]v?\d+(?:[._]\d+)*(?:[-+][a-z0-9.+-]+)?$/i, '')
     .replace(/[-_.](?:latest|stable|beta|alpha|nightly|preview|canary)$/i, '')
     .replace(/([a-z])([A-Z])/g, '$1 $2')
     .replace(/([A-Z])([A-Z][a-z])/g, '$1 $2')
-    .replace(/[-_.]+/g, ' ')
+    .replace(/[-_.\s]+/g, ' ')
     .trim();
   if (!name) return 'Unknown';
-  return name
-    .split(' ')
-    .map(word => wordNames.get(word.toLowerCase()) ?? word.charAt(0).toUpperCase() + word.slice(1))
-    .join(' ')
-    .slice(0, 80);
+  const words: string[] = [];
+  for (const word of name.split(' ')) {
+    const joined = wordNames.get(`${words.at(-1) ?? ''}${word}`.toLowerCase());
+    if (joined && words.length > 0) words[words.length - 1] = joined;
+    else
+      words.push(wordNames.get(word.toLowerCase()) ?? word.charAt(0).toUpperCase() + word.slice(1));
+  }
+  return words.join(' ').slice(0, 80);
 }
 
 /** Returns a bounded, versionless best-effort name, without inferring from comments or URLs. */
@@ -197,8 +247,10 @@ export function getUserAgentName(userAgent: string | null | undefined): string {
   }
 
   const names = new Set(products.map(product => product.name.toLowerCase()));
-  // Browser variants and Electron include Chrome/Safari compatibility tokens.
-  if (names.has('electron')) return 'Electron';
+  const nonBrowser = products.filter(product => !browserTokens.has(product.name.toLowerCase()));
+  // Browser variants and Electron include Chrome/Safari compatibility tokens. Electron
+  // apps usually add their own product token, e.g. ExampleApp/1.0 Chrome/1 Electron/1.
+  if (names.has('electron')) return nonBrowser[0] ? fallbackName(nonBrowser[0]) : 'Electron';
   if (names.has('edg') || names.has('edga') || names.has('edgios')) return 'Microsoft Edge';
   if (names.has('opr')) return 'Opera';
   if (names.has('samsungbrowser')) return 'Samsung Internet';
@@ -207,21 +259,22 @@ export function getUserAgentName(userAgent: string | null | undefined): string {
   if (names.has('chrome') || names.has('crios')) return 'Chrome';
   if (names.has('safari')) return 'Safari';
 
-  const first = products[0];
+  // A bare Mozilla/5.0 is a spoofed compatibility token, not a client name.
+  const first = nonBrowser[0];
   // Keep an unrecognized leading app rather than replacing it with its embedded SDK.
   if (
     first &&
-    !sdkName(first) &&
+    !sdkName(first, nonBrowser[1]) &&
     !clientNames.has(first.name.toLowerCase()) &&
     first.name.toLowerCase() !== 'python'
   ) {
     return fallbackName(first);
   }
-  for (const product of products) {
-    const name = sdkName(product);
+  for (const [index, product] of nonBrowser.entries()) {
+    const name = sdkName(product, nonBrowser[index + 1]);
     if (name) return name;
   }
-  for (const product of products) {
+  for (const product of nonBrowser) {
     const name = clientNames.get(product.name.toLowerCase());
     if (name) return name;
   }

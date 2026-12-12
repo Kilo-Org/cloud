@@ -128,13 +128,16 @@ function CloudAgentSettings({
     organizationId,
     enabled: settings?.canManage === true,
   });
-  const canManageCompute =
+  // Each provider section uses its own eligibility. A saved connection stays reachable so it can
+  // be checked or removed even when onboarding is closed.
+  const vercelComputeEligible =
     settings?.canManage === true &&
     ((enrollmentQuery.isSuccess && enrollmentQuery.data.enrolled) ||
       statusQuery.data != null ||
       enrollmentQuery.isError ||
-      statusQuery.isError ||
-      awsComputeAccess);
+      statusQuery.isError);
+  const awsComputeEligible = settings?.canManage === true && awsComputeAccess;
+  const canManageCompute = vercelComputeEligible || awsComputeEligible;
   const activeSection = section === 'compute' && !canManageCompute ? 'general' : section;
 
   return (
@@ -368,14 +371,25 @@ function CloudAgentSettings({
             value="compute"
             className="mt-0 min-h-0 min-w-0 flex-1 overflow-y-auto px-6 py-5"
           >
-            <div className="space-y-4">
-              <VercelComputeSettings
-                organizationId={organizationId}
-                enrollmentQuery={enrollmentQuery}
-                statusQuery={statusQuery}
-              />
-              <AwsComputeSettings organizationId={organizationId} />
-            </div>
+            <section aria-labelledby="compute-settings-heading" className="space-y-6">
+              <header className="space-y-1">
+                <h3 id="compute-settings-heading" className="text-base font-medium">
+                  Compute
+                </h3>
+                <p className="text-muted-foreground text-sm">
+                  Cloud Agent runs sandboxes on the providers enabled for this workspace. Connect a
+                  provider or review an existing connection.
+                </p>
+              </header>
+              {vercelComputeEligible && (
+                <VercelComputeSettings
+                  organizationId={organizationId}
+                  enrollmentQuery={enrollmentQuery}
+                  statusQuery={statusQuery}
+                />
+              )}
+              {awsComputeEligible && <AwsComputeSettings organizationId={organizationId} />}
+            </section>
           </TabsContent>
         )}
       </Tabs>

@@ -12,13 +12,15 @@ import {
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isControlPlaneReadBudgetExceededError } from '@kilocode/web-shared/lib/trpc/control-plane-budget';
 import { isExpectedSessionIngestCredentialFailure } from '@kilocode/web-shared/lib/trpc/session-ingest-credential-unavailable';
+import { isSessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
 import { RESTRICTED_DATA_COLLECTION } from '@kilocode/web-shared/lib/observability/sentry-data-collection';
 import { isAnswerBudgetError } from '@kilocode/web-shared/lib/observability/answer-budget-error';
 import { retryableServiceCredentialFailure } from '@kilocode/web-shared/lib/service-credential-failure';
 import {
   SESSION_MESSAGES_PAGE_PROCEDURE,
   isSessionMessagesPageTimeout,
-} from '@kilocode/web-shared/lib/trpc/session-messages-page-timeout';
+  isSessionMessagesPageUnavailable,
+} from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
 import {
   dropTraceTransactionName,
   scrubSentryBreadcrumb,
@@ -40,14 +42,18 @@ type DrizzleQueryError = Error & {
 const GENERIC_ERROR_TYPE_NAMES = new Set(['Error', 'error']);
 
 /**
- * The web tRPC procedures that dispatch a Cloud Agent message. A credential mint that fails
- * transiently here never reaches the Worker, so its retryable answer is not a defect: the sender
- * already logs the closed reason. A refused sender configuration does not match and keeps its
- * report.
+ * The web tRPC procedures that dispatch a Cloud Agent turn. A credential mint that fails
+ * transiently here never reaches the Worker, so its retryable answer is not a defect: the
+ * procedure answers a retryable error and the sender already logs the closed reason. A refused
+ * sender configuration does not match and keeps its report.
  */
-const CLOUD_AGENT_SEND_PROCEDURES: ReadonlySet<string> = new Set([
+const CLOUD_AGENT_DISPATCH_PROCEDURES: ReadonlySet<string> = new Set([
   'cloudAgentNext.sendMessage',
   'organizations.cloudAgentNext.sendMessage',
+  'cloudAgentNext.prepareSession',
+  'organizations.cloudAgentNext.prepareSession',
+  'cloudAgentNext.initiateFromPreparedSession',
+  'organizations.cloudAgentNext.initiateFromPreparedSession',
 ]);
 
 function isDrizzleQueryError(error: unknown): error is DrizzleQueryError {
@@ -245,6 +251,15 @@ export function initServerSentry(): void {
         return null;
       }
 
+      // A session read the router deliberately answered as retryable: a worker
+      // outage or a transport deadline (for example the web client's upstream
+      // budget) is counted in one structured line and the app retries. Only
+      // this typed class is dropped; the same code or copy from another error
+      // still reports, and so does an unclassified failure on these procedures.
+      if (isSessionReadUnavailableError(hint.originalException)) {
+        return null;
+      }
+
       // An answer-budget expiry is a retryable overload signal, not a defect:
       // the phase that raised it reported it in its own structured Axiom event.
       // Capturing it here turns one slow read into an unhandled issue per
@@ -253,14 +268,15 @@ export function initServerSentry(): void {
         return null;
       }
 
-      // A send whose service credential could not be minted never reached the
-      // Worker: the sender logged the closed reason and the app answers with a
-      // retryable error. During an STS stall every retry otherwise becomes an
-      // unhandled issue even though the request is expected to succeed later.
-      const sendProcedure = event.contexts?.trpc?.procedure_path;
+      // A dispatch whose service credential could not be minted never reached
+      // the Worker: the client logged the closed reason and the procedure
+      // answers with a retryable error. During an STS stall every retry
+      // otherwise becomes an unhandled issue even though the request is
+      // expected to succeed later.
+      const dispatchProcedure = event.contexts?.trpc?.procedure_path;
       if (
-        typeof sendProcedure === 'string' &&
-        CLOUD_AGENT_SEND_PROCEDURES.has(sendProcedure) &&
+        typeof dispatchProcedure === 'string' &&
+        CLOUD_AGENT_DISPATCH_PROCEDURES.has(dispatchProcedure) &&
         retryableServiceCredentialFailure(hint.originalException) !== undefined
       ) {
         return null;
@@ -275,10 +291,20 @@ export function initServerSentry(): void {
         return null;
       }
 
+      if (isTRPC4xxError(hint.originalException)) {
+        return null;
+      }
+
+      // The two deliberate retryable answers of the session messages page
+      // read: a control-plane budget expiry, and a worker 503 that names its
+      // retry window while a cold key set loads. The route counts both in one
+      // structured line, so the app retries them and the error tracker files
+      // no defect. An unexpected worker answer on the same procedure keeps its
+      // report.
       if (
-        isTRPC4xxError(hint.originalException) ||
-        (event.contexts?.trpc?.procedure_path === SESSION_MESSAGES_PAGE_PROCEDURE &&
-          isSessionMessagesPageTimeout(hint.originalException))
+        event.contexts?.trpc?.procedure_path === SESSION_MESSAGES_PAGE_PROCEDURE &&
+        (isSessionMessagesPageTimeout(hint.originalException) ||
+          isSessionMessagesPageUnavailable(hint.originalException))
       ) {
         return null;
       }

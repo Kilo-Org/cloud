@@ -6,6 +6,7 @@ import {
   organization_invitations,
   organization_membership_removals,
   organization_memberships,
+  shared_cloud_agent_sessions,
 } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { sql } from '@kilocode/web-shared/lib/drizzle';
@@ -14,48 +15,75 @@ import { errorExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { invalidateOrganizationSessionAccess } from '@/lib/session-ingest-client';
 import { closeCloudAgentOrgStreams } from '@/lib/cloud-agent-next/cloud-agent-internal-api';
-import { bumpOrganizationGroupPolicyRevision } from '@kilocode/web-shared/lib/organizations/organization-groups';
+import {
+  bumpOrganizationGroupPolicyRevision,
+  lockOrganizationGroupPolicy,
+} from '@kilocode/web-shared/lib/organizations/organization-groups';
 import { lockOrganizationMembershipMutation } from '@kilocode/web-shared/lib/organizations/organizations';
 import {
-  enqueueUserAuthorities,
-  membershipAuthorityEvent,
+  enqueueMembershipRemoved,
+  membershipRemovedEvent,
   userAuthorityActor,
   withWebAuthorityWriter,
+  type MembershipRemoval,
+  type UserAuthorityEvent,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   requiresWebAuthorityHold,
   runHeldWebAuthorityMutation,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 
+type MembershipRemovalResult = { rowCount: number; effects: readonly UserAuthorityEvent[] };
+
+/**
+ * The `removed` change `removeUserFromOrganization` records. A held plan names the same change
+ * before the write, so both sides must derive it here.
+ */
+export function organizationMembershipRemoval(
+  organizationId: Organization['id'],
+  userId: User['id'],
+  removedBy?: User['id']
+): MembershipRemoval {
+  return {
+    subject: userId,
+    organizationId,
+    change: 'removed',
+    actor: userAuthorityActor(removedBy, 'organization-membership'),
+  };
+}
+
+/**
+ * Deletes the membership and, when a row was deleted, records the subject's `membership-removed`
+ * authority event in the same transaction.
+ *
+ * A caller-supplied `txn` keeps the caller's boundary. With `held`, the caller applies the removal
+ * inside a prepared hold for `userId`: the event is returned in `effects` for the hold to commit,
+ * never enqueued. Without it, an enrolled subject's enqueue refuses and rolls the removal back.
+ */
 export async function removeUserFromOrganization(
   organizationId: Organization['id'],
   userId: User['id'],
   removedBy?: User['id'],
   txn?: DrizzleTransaction,
-  captureAuthority = true
-): Promise<{ rowCount: number | null }> {
-  const effect = membershipAuthorityEvent(
-    userId,
-    organizationId,
-    null,
-    userAuthorityActor(removedBy, 'membership-removed')
-  );
+  held = false
+): Promise<MembershipRemovalResult> {
   const memberWhere = and(
     eq(organization_memberships.organization_id, organizationId),
     eq(organization_memberships.kilo_user_id, userId)
   );
-  const run = async (tx: DrizzleTransaction, capture = true) => {
+  const run = async (
+    tx: DrizzleTransaction,
+    holding: boolean
+  ): Promise<MembershipRemovalResult> => {
     await lockOrganizationMembershipMutation(tx, organizationId, userId);
     await bumpOrganizationGroupPolicyRevision(tx, organizationId, removedBy ?? userId);
-    const [membership] = await tx
-      .select({ role: organization_memberships.role })
-      .from(organization_memberships)
-      .where(memberWhere);
-
-    const result = await tx.delete(organization_memberships).where(memberWhere);
+    const [membership] = await tx.delete(organization_memberships).where(memberWhere).returning({
+      role: organization_memberships.role,
+      organizationId: organization_memberships.organization_id,
+    });
 
     // Record the removal so webhook handlers don't re-add the user (Subscription Lifecycle 2)
-    if (membership && (result.rowCount ?? 0) > 0) {
+    if (membership) {
       await tx
         .update(cli_sessions_v2)
         .set({ public_id: null })
@@ -63,6 +91,19 @@ export async function removeUserFromOrganization(
           and(
             eq(cli_sessions_v2.kilo_user_id, userId),
             eq(cli_sessions_v2.organization_id, organizationId)
+          )
+        );
+
+      // Public links are also recorded in the share table, so removal revokes them in the same
+      // transaction. A later rejoin must not restore a link the removed member had published.
+      await tx
+        .update(shared_cloud_agent_sessions)
+        .set({ revoked_at: sql`now()` })
+        .where(
+          and(
+            eq(shared_cloud_agent_sessions.kilo_user_id, userId),
+            eq(shared_cloud_agent_sessions.organization_id, organizationId),
+            isNull(shared_cloud_agent_sessions.revoked_at)
           )
         );
 
@@ -134,41 +175,53 @@ export async function removeUserFromOrganization(
             .where(eq(external_side_effect_outbox.invitation_id, invitation.id));
         }
       }
-      if (capture) await enqueueUserAuthorities(tx, [effect]);
+
+      const removal = organizationMembershipRemoval(membership.organizationId, userId, removedBy);
+      if (holding) return { rowCount: 1, effects: [await membershipRemovedEvent(tx, removal)] };
+      await enqueueMembershipRemoved(tx, removal);
+      return { rowCount: 1, effects: [] };
     }
 
-    return result;
+    return { rowCount: 0, effects: [] };
   };
 
-  const result = txn
-    ? await run(txn, captureAuthority)
-    : (await requiresWebAuthorityHold(userId))
-      ? ((await runHeldWebAuthorityMutation({
-          subject: userId,
-          async plan(tx) {
-            await lockOrganizationMembershipMutation(tx, organizationId, userId);
-            const [membership] = await tx
-              .select({ role: organization_memberships.role })
-              .from(organization_memberships)
-              .where(memberWhere)
-              .for('update');
-            return membership
-              ? {
-                  mutation: ['membership-remove', organizationId, membership.role],
-                  effects: [effect],
-                }
-              : null;
-          },
-          async apply(tx) {
-            const value = await run(tx, false);
-            return { value, effects: value.rowCount === 1 ? [effect] : [] };
-          },
-        })) ?? { rowCount: 0 })
-      : await withWebAuthorityWriter(run);
+  if (txn) return run(txn, held);
+
+  const result = (await requiresWebAuthorityHold(userId))
+    ? ((await runHeldWebAuthorityMutation({
+        subject: userId,
+        async plan(tx) {
+          await lockOrganizationMembershipMutation(tx, organizationId, userId);
+          await lockOrganizationGroupPolicy(tx, organizationId);
+          const [membership] = await tx
+            .select({
+              role: organization_memberships.role,
+              organizationId: organization_memberships.organization_id,
+            })
+            .from(organization_memberships)
+            .where(memberWhere)
+            .for('update');
+          if (!membership) return null;
+          return {
+            mutation: ['membership-removed', membership.organizationId, membership.role],
+            effects: [
+              await membershipRemovedEvent(
+                tx,
+                organizationMembershipRemoval(membership.organizationId, userId, removedBy)
+              ),
+            ],
+          };
+        },
+        async apply(tx) {
+          const value = await run(tx, true);
+          return { value, effects: value.effects };
+        },
+      })) ?? { rowCount: 0, effects: [] })
+    : await withWebAuthorityWriter(tx => run(tx, false));
 
   // Session access invalidation is a best-effort network call and must not run
   // inside a caller-provided transaction; the caller handles it after commit.
-  if (!txn && (result.rowCount ?? 0) > 0) {
+  if (result.rowCount > 0) {
     await invalidateMemberSessionAccess(organizationId, userId);
   }
 

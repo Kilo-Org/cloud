@@ -60,12 +60,14 @@ function summary(id: string, name: string, isDefault: boolean): CloudAgentProfil
   };
 }
 
-function caller() {
+function caller(legacyTokenOrganizationId?: string) {
   return router({
     listHostedWorkspaceProfiles,
     setHostedWorkspacePersonalDefaultProfile,
     clearHostedWorkspacePersonalDefaultProfile,
-  }).createCaller(ctx);
+  }).createCaller(
+    legacyTokenOrganizationId === undefined ? ctx : { ...ctx, legacyTokenOrganizationId }
+  );
 }
 
 beforeEach(() => {
@@ -102,6 +104,21 @@ describe('hosted workspace profiles', () => {
       effectiveDefaultProfileId: profileId,
     });
     expect(mocks.hasOrganizationAccess).not.toHaveBeenCalled();
+  });
+
+  it('hides personal profiles from an organization-bound legacy token', async () => {
+    const result = await caller(organizationId).listHostedWorkspaceProfiles({
+      kilocodeOrganizationId: organizationId,
+    });
+    expect(result.personalProfiles).toEqual([]);
+    expect(result.personalDefaultProfileId).toBeNull();
+  });
+
+  it('refuses personal default writes from an organization-bound legacy token', async () => {
+    await expect(
+      caller(organizationId).setHostedWorkspacePersonalDefaultProfile({ profileId })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    expect(mocks.setDefaultProfile).not.toHaveBeenCalled();
   });
 
   it('returns organization profiles with organization-default attributes', async () => {

@@ -1,20 +1,24 @@
 import { eq, sql } from 'drizzle-orm';
 import {
-  BOUNCER_WATCH_BOT,
+  ensurableInternalBotAccount,
   type EnsurableInternalBot,
   InternalBotAccountInputSchema,
   type InternalBotAccountResponse,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
 } from '@kilocode/uts-contracts';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { ServiceTokenVerifier } from '../subjects/service-tokens';
 import { writeAuditEvent } from '../audit/write';
 import { type UtsDb, type WaitUntil, withIdentityStore } from '../db/client';
-import { accounts, orgMemberships } from '../db/schema';
-import { lockAccount, lockMembership, lockSubject } from '../subjects/authority-locks';
+import { accounts } from '../db/schema';
+import { lockAccount, lockSubject } from '../subjects/authority-locks';
 import { botAccountRevoked } from './revocation';
 
 type InternalBotEnsure = (bot: EnsurableInternalBot) => Promise<InternalBotAccountResponse | null>;
+
+/** A provision request names one bot: nothing needs more than this. */
+const MAX_BODY_BYTES = 4 * 1024;
 
 async function admitWebBotProvision(request: Request, verify: ServiceTokenVerifier) {
   if (request.method !== 'POST') {
@@ -45,7 +49,9 @@ export async function handleInternalBotAccount(
 ): Promise<Response> {
   const refusal = await admitWebBotProvision(request, verify);
   if (refusal !== null) return refusal;
-  const input = InternalBotAccountInputSchema.safeParse(await request.json().catch(() => null));
+  const input = InternalBotAccountInputSchema.safeParse(
+    await readBoundedJson(request, MAX_BODY_BYTES)
+  );
   if (!input.success) return jsonResponse({ error: 'invalid_request' }, 400);
   try {
     if (ensure !== null) {
@@ -68,14 +74,15 @@ export function ensureInternalBotAccount(
   environment: string,
   bot: EnsurableInternalBot
 ): Promise<InternalBotAccountResponse | null> {
-  const orgId = BOUNCER_WATCH_BOT.organizationId;
-  const accountId = `bot-internal-${bot}`;
-  const primaryEmail = `${bot}-internal-bot@kilocode.internal`;
+  const {
+    userId: accountId,
+    email: primaryEmail,
+    organizationId: orgId,
+  } = ensurableInternalBotAccount(bot);
   return withIdentityStore(connectionString, context, store =>
     store.transaction(async tx => {
       const { ensured, accountCreated, membershipCreated } = await provisionBot(
         tx,
-        orgId,
         accountId,
         primaryEmail
       );
@@ -89,14 +96,14 @@ export function ensureInternalBotAccount(
         outcome: ensured ? 'success' : 'denied',
         accountId,
         actor: { kind: 'workload', id: 'web' },
-        attributes: { bot, org: orgId, orgRole: 'member', accountCreated, membershipCreated },
+        attributes: { bot, org: orgId, accountCreated, membershipCreated },
       });
       return ensured ? { outcome: 'ensured', accountCreated, membershipCreated } : null;
     })
   );
 }
 
-async function provisionBot(tx: UtsDb, orgId: string, accountId: string, primaryEmail: string) {
+async function provisionBot(tx: UtsDb, accountId: string, primaryEmail: string) {
   await lockSubject(tx, accountId);
   const {
     rows: [state],
@@ -108,7 +115,7 @@ async function provisionBot(tx: UtsDb, orgId: string, accountId: string, primary
     rows: [created],
   } = await tx.execute(sql`
     insert into ${accounts} (id, primary_email) values (${accountId}, ${primaryEmail})
-    on conflict (id) do nothing returning id
+    on conflict do nothing returning id
   `);
   const accountCreated = created !== undefined;
   await lockAccount(tx, accountId, 'update');
@@ -119,17 +126,5 @@ async function provisionBot(tx: UtsDb, orgId: string, accountId: string, primary
   if (account?.status !== 'active' || account.email !== primaryEmail) {
     return { ensured: false, accountCreated, membershipCreated: false };
   }
-  const [membership] = await lockMembership(tx, orgId, accountId, 'update');
-  if (membership !== undefined) {
-    return {
-      ensured: membership.status === 'active' && membership.role === 'member',
-      accountCreated,
-      membershipCreated: false,
-    };
-  }
-  await tx.execute(sql`
-    insert into ${orgMemberships} (org_id, account_id, role, event_version)
-    values (${orgId}, ${accountId}, 'member', 0)
-  `);
-  return { ensured: true, accountCreated, membershipCreated: true };
+  return { ensured: true, accountCreated, membershipCreated: false };
 }

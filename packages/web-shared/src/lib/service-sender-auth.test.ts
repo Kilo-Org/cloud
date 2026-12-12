@@ -190,6 +190,26 @@ describe('serviceSenderHeaders', () => {
     expect((error as ServiceSenderCredentialError).failure).toEqual({
       kind: 'unavailable',
       reason: 'unavailable',
+      code: 'upstream_unavailable',
+    });
+  });
+
+  test('a timed-out mint keeps the timeout code', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    mint.mockRejectedValueOnce(
+      new ServiceTokenError(
+        { reason: 'unavailable', retryAfterSeconds: 5, code: 'timeout' },
+        {
+          audience: 'notifications',
+          scope: 'notifications:internal.call',
+        }
+      )
+    );
+    const error = await caught({ kind: 'sts', environment: 'production' });
+    expect((error as ServiceSenderCredentialError).failure).toEqual({
+      kind: 'unavailable',
+      reason: 'unavailable',
+      code: 'timeout',
     });
   });
 
@@ -208,6 +228,7 @@ describe('serviceSenderHeaders', () => {
     expect((error as ServiceSenderCredentialError).failure).toEqual({
       kind: 'refused',
       reason: 'identity_rejected',
+      code: 'denied',
     });
   });
 

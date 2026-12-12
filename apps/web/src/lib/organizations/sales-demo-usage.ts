@@ -1,11 +1,9 @@
-import { randomUUID } from 'node:crypto';
 import { createUsageId } from '@kilocode/worker-utils/usage-id';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import {
   feature,
   mode,
   microdollar_usage,
-  microdollar_usage_daily,
   microdollar_usage_metadata,
   organizations,
   type Organization,
@@ -72,7 +70,6 @@ type PlannedRawRow = {
 
 type PlannedMetadataRow = {
   id: string;
-  message_id: string;
   system_prompt_length: number;
   max_tokens: number;
   feature: string;
@@ -211,7 +208,6 @@ export function buildSalesDemoUsagePlan(
     });
     metadataRows.push({
       id,
-      message_id: randomUUID(),
       system_prompt_length: randInt(rand, 100, 1000),
       max_tokens: randInt(rand, 1000, 4000),
       feature: featureValue,
@@ -375,34 +371,18 @@ export async function populateSalesDemoUsage(
 
   const metadataValues = plan.metadataRows.map(
     row =>
-      sql`(${row.id}::uuid, ${row.message_id}, ${row.system_prompt_length}::integer, ${row.max_tokens}::bigint, ${featureIds.get(row.feature) ?? null}::integer, ${modeIds.get(row.mode) ?? null}::integer)`
+      sql`(${row.id}::uuid, ${row.system_prompt_length}::integer, ${row.max_tokens}::bigint, ${featureIds.get(row.feature) ?? null}::integer, ${modeIds.get(row.mode) ?? null}::integer)`
   );
   for (let i = 0; i < metadataValues.length; i += INSERT_CHUNK_SIZE) {
     await txn.execute(sql`
       INSERT INTO ${microdollar_usage_metadata} (
-        id, message_id, system_prompt_length, max_tokens, feature_id, mode_id
+        id, system_prompt_length, max_tokens, feature_id, mode_id
       )
       VALUES ${sql.join(metadataValues.slice(i, i + INSERT_CHUNK_SIZE), sql`, `)}
     `);
   }
 
   for (const { kiloUserId, usageDate, total } of plan.perUserDayTotals) {
-    await txn.execute(sql`
-      INSERT INTO ${microdollar_usage_daily} (
-        kilo_user_id, organization_id, usage_date, total_cost_microdollars
-      )
-      SELECT
-        ${kiloUserId},
-        ${organization.id}::uuid,
-        ${usageDate}::date,
-        ${total}::bigint
-      ON CONFLICT (kilo_user_id, organization_id, usage_date) WHERE organization_id IS NOT NULL
-      DO UPDATE SET
-        total_cost_microdollars =
-          ${microdollar_usage_daily.total_cost_microdollars} + EXCLUDED.total_cost_microdollars,
-        updated_at = NOW()
-    `);
-
     await mutateOrganizationUsage(txn, {
       kilo_user_id: kiloUserId,
       organization_id: organization.id,

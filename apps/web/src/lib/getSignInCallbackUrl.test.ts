@@ -26,6 +26,32 @@ describe('getSignInCallbackUrl', () => {
       expect(result).toBe('/users/after-sign-in');
     });
 
+    test('allows the exact admin secrets path (step-up re-auth return)', () => {
+      const searchParams = { callbackPath: '/admin/secrets' };
+      const result = getSignInCallbackUrl(searchParams);
+
+      expect(result).toBe('/users/after-sign-in?callbackPath=%2Fadmin%2Fsecrets');
+      expect(isValidCallbackPath('/admin/secrets')).toBe(true);
+      // Still exact-only: siblings and lookalikes stay rejected.
+      expect(isValidCallbackPath('/admin/secrets/extra')).toBe(false);
+      expect(isValidCallbackPath('/admin/secrets-fake')).toBe(false);
+    });
+
+    test('allows the exact admin secrets production-tab path (re-auth return to PRODUCTION)', () => {
+      const searchParams = { callbackPath: '/admin/secrets?tab=production' };
+      const result = getSignInCallbackUrl(searchParams);
+
+      expect(result).toBe(
+        '/users/after-sign-in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction'
+      );
+      expect(isValidCallbackPath('/admin/secrets?tab=production')).toBe(true);
+      // Arbitrary query params stay rejected: only the production tab spelling is allowed.
+      expect(isValidCallbackPath('/admin/secrets?tab=other')).toBe(false);
+      expect(isValidCallbackPath('/admin/secrets?tab=dev')).toBe(false);
+      expect(isValidCallbackPath('/admin/secrets?foo=1')).toBe(false);
+      expect(isValidCallbackPath('/admin/secrets?tab=production&foo=1')).toBe(false);
+    });
+
     test('does not allow URLs as callbackPath', () => {
       const searchParams = { callbackPath: 'http://example.com/foo' };
       const result = getSignInCallbackUrl(searchParams);
@@ -117,6 +143,10 @@ describe('getSignInCallbackUrl', () => {
       test('accepts integrations/ prefixed paths', () => {
         expect(isValidCallbackPath('/integrations/github')).toBe(true);
         expect(isValidCallbackPath('/integrations/gitlab')).toBe(true);
+      });
+
+      test('accepts custom LLM data consent paths with a multi-segment model id', () => {
+        expect(isValidCallbackPath('/consent/stealth/space-bunny')).toBe(true);
       });
 
       test('accepts standard OAuth connect API paths', () => {

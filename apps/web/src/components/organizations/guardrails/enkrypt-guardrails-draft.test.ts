@@ -1,42 +1,23 @@
+import { createDefaultEnkryptInputDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import {
-  createEmptyEnkryptOutputDetectors,
-  createKiloDefaultEnkryptInputDetectors,
-} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
-import {
-  applyKiloDefaultPreset,
   configKey,
-  createPolicyRule,
   draftsEqual,
   fromDraft,
   fromDraftDetectors,
   getEnkryptGuardrailsIssues,
-  getEnkryptOutputGuardrailIssues,
+  hasBlockingDetector,
   issueAt,
   parseLineList,
   toDraft,
   toDraftDetectors,
   type EnkryptGuardrailsDraft,
 } from './enkrypt-guardrails-draft';
-import { KILO_DEFAULT_POLICY_TEXT } from '@kilocode/app-shared/organizations';
-
-function offOutput() {
-  return { enabled: false, detectors: createEmptyEnkryptOutputDetectors() };
-}
-
-function policyRules(count: number) {
-  return Array.from({ length: count }, (_, index) => ({
-    ...createPolicyRule([]),
-    id: `rule-${index}`,
-    text: 'Do not share customer records.',
-  }));
-}
 
 function enabledDraft(): EnkryptGuardrailsDraft {
   return toDraft({
     enabled: true,
     group_id: null,
-    detectors: createKiloDefaultEnkryptInputDetectors(),
-    output: offOutput(),
+    detectors: createDefaultEnkryptInputDetectors(),
   });
 }
 
@@ -51,7 +32,7 @@ describe('parseLineList', () => {
 
 describe('draft conversion', () => {
   it('round-trips keyword and topic lists through editable text', () => {
-    const detectors = createKiloDefaultEnkryptInputDetectors();
+    const detectors = createDefaultEnkryptInputDetectors();
     detectors.keyword_detector = {
       enabled: true,
       action: 'block',
@@ -65,23 +46,44 @@ describe('draft conversion', () => {
   });
 
   it('round-trips the whole configuration', () => {
-    const outputDetectors = createEmptyEnkryptOutputDetectors();
-    outputDetectors.keyword_detector = { enabled: true, action: 'log', banned_keywords: ['Acme'] };
-    outputDetectors.topic_detector = { enabled: true, action: 'block', topic: ['weapons'] };
     const config = {
       enabled: true,
       group_id: 'bbbbbbbb-2222-4222-8222-222222222222',
-      detectors: createKiloDefaultEnkryptInputDetectors(),
-      output: { enabled: true, detectors: outputDetectors },
+      detectors: createDefaultEnkryptInputDetectors(),
     };
     const draft = toDraft(config);
-    expect(draft.output.detectors.topic_detector).toEqual({
-      enabled: true,
-      action: 'block',
-      topic: 'weapons',
-    });
     expect(draft.group_id).toBe(config.group_id);
     expect(fromDraft(draft)).toEqual(config);
+  });
+});
+
+describe('saved PII entities the form no longer offers', () => {
+  it('drops IP addresses and URLs so the draft can be saved', () => {
+    const detectors = createDefaultEnkryptInputDetectors();
+    detectors.pii = { enabled: true, action: 'block', entities: ['ip_address', 'secrets', 'url'] };
+    const draft = toDraft({ enabled: true, group_id: null, detectors });
+
+    expect(draft.detectors.pii.entities).toEqual(['secrets']);
+    expect(getEnkryptGuardrailsIssues(draft).size).toBe(0);
+  });
+});
+
+describe('a policy saved on before its support was removed', () => {
+  it('reads as off, matching what the next save stores, so autosave does not loop', () => {
+    const detectors = createDefaultEnkryptInputDetectors();
+    detectors.policy_violation = { ...detectors.policy_violation, enabled: true };
+    const draft = toDraft({ enabled: true, group_id: null, detectors });
+    const savedResponse = toDraft({
+      enabled: true,
+      group_id: null,
+      detectors: {
+        ...detectors,
+        policy_violation: { ...detectors.policy_violation, enabled: false },
+      },
+    });
+
+    expect(draft.detectors.policy_violation.enabled).toBe(false);
+    expect(draftsEqual(draft, savedResponse)).toBe(true);
   });
 });
 
@@ -89,7 +91,6 @@ describe('draftsEqual', () => {
   it('ignores key order and list formatting that would save the same configuration', () => {
     const draft = enabledDraft();
     const reordered: EnkryptGuardrailsDraft = {
-      output: draft.output,
       detectors: Object.fromEntries(
         Object.entries(draft.detectors).reverse()
       ) as EnkryptGuardrailsDraft['detectors'],
@@ -106,16 +107,6 @@ describe('draftsEqual', () => {
     expect(draftsEqual(draft, edited)).toBe(false);
   });
 
-  it('treats an output change as a change', () => {
-    const saved = enabledDraft();
-    const edited = enabledDraft();
-    edited.output.enabled = true;
-    edited.output.detectors.toxicity.enabled = true;
-
-    expect(draftsEqual(saved, edited)).toBe(false);
-    expect(configKey(fromDraft(saved))).not.toBe(configKey(fromDraft(edited)));
-  });
-
   it('treats a different group as a change', () => {
     const saved = enabledDraft();
     const edited = { ...enabledDraft(), group_id: 'bbbbbbbb-2222-4222-8222-222222222222' };
@@ -130,59 +121,33 @@ describe('draftsEqual', () => {
   });
 });
 
-describe('applyKiloDefaultPreset', () => {
-  it('restores the default detector selection and turns on the Kilo default policy text, logging', () => {
+describe('hasBlockingDetector', () => {
+  it('is false for the default detectors, which log prompt injection and turn PII off', () => {
+    expect(hasBlockingDetector(enabledDraft().detectors)).toBe(false);
+  });
+
+  it('is true while prompt injection or PII detection is on and set to Block', () => {
     const { detectors } = enabledDraft();
-    const rules = [{ ...createPolicyRule([]), text: 'No customer data.' }];
     detectors.injection_attack = { enabled: true, action: 'block' };
-    detectors.toxicity.enabled = true;
-    detectors.keyword_detector = { enabled: true, action: 'log', banned_keywords: 'Acme' };
-    detectors.policy_violation = {
-      enabled: false,
-      action: 'block',
-      format: 'rules',
-      policy_text: 'Old policy.',
-      rules,
-    };
+    expect(hasBlockingDetector(detectors)).toBe(true);
 
-    const preset = applyKiloDefaultPreset(detectors);
-    expect(preset.injection_attack).toEqual({ enabled: true, action: 'log' });
-    expect(preset.toxicity.enabled).toBe(false);
-    expect(preset.keyword_detector).toEqual({
-      enabled: false,
-      action: 'log',
-      banned_keywords: 'Acme',
-    });
-    expect(preset.policy_violation).toEqual({
-      enabled: true,
-      action: 'log',
-      format: 'policy_text',
-      policy_text: KILO_DEFAULT_POLICY_TEXT,
-      rules,
-    });
+    detectors.injection_attack = { enabled: false, action: 'block' };
+    expect(hasBlockingDetector(detectors)).toBe(false);
+
+    detectors.pii = { enabled: true, action: 'block', entities: ['secrets'] };
+    expect(hasBlockingDetector(detectors)).toBe(true);
   });
 
-  it('produces a configuration that saves as is', () => {
-    const draft = enabledDraft();
-    draft.detectors = applyKiloDefaultPreset(draft.detectors);
-
-    expect(getEnkryptGuardrailsIssues(draft).size).toBe(0);
-    expect(fromDraft(draft).detectors.policy_violation.policy_text).toBe(KILO_DEFAULT_POLICY_TEXT);
-    expect(KILO_DEFAULT_POLICY_TEXT).toBe(KILO_DEFAULT_POLICY_TEXT.trim());
-  });
-});
-
-describe('createPolicyRule', () => {
-  it('picks the next unused rule ID', () => {
-    const first = createPolicyRule([]);
-    expect(first.id).toBe('rule-1');
-    expect(createPolicyRule([first, { ...first, id: 'rule-3' }]).id).toBe('rule-4');
-    expect(createPolicyRule([{ ...first, id: 'rule-2' }]).id).toBe('rule-3');
+  it('ignores detectors the page does not configure', () => {
+    const { detectors } = enabledDraft();
+    detectors.keyword_detector = { enabled: true, action: 'block', banned_keywords: 'Acme' };
+    detectors.policy_violation = { ...detectors.policy_violation, enabled: true, action: 'block' };
+    expect(hasBlockingDetector(detectors)).toBe(false);
   });
 });
 
 describe('getEnkryptGuardrailsIssues', () => {
-  it('reports nothing for Kilo Default, on or off', () => {
+  it('reports nothing for the default detectors, on or off', () => {
     expect(getEnkryptGuardrailsIssues(enabledDraft()).size).toBe(0);
     expect(getEnkryptGuardrailsIssues({ ...enabledDraft(), enabled: false }).size).toBe(0);
   });
@@ -191,11 +156,6 @@ describe('getEnkryptGuardrailsIssues', () => {
     const draft = enabledDraft();
     draft.detectors.injection_attack.enabled = false;
     draft.detectors.toxicity.enabled = true;
-    expect(issueAt(getEnkryptGuardrailsIssues(draft), 'detectors')).toBe(
-      'Turn on at least one input detector.'
-    );
-    expect(getEnkryptGuardrailsIssues({ ...draft, enabled: false }).size).toBe(0);
-
     draft.detectors.policy_violation = {
       enabled: true,
       action: 'log',
@@ -203,6 +163,12 @@ describe('getEnkryptGuardrailsIssues', () => {
       policy_text: 'No customer data.',
       rules: [],
     };
+    expect(issueAt(getEnkryptGuardrailsIssues(draft), 'detectors')).toBe(
+      'Turn on at least one input detector.'
+    );
+    expect(getEnkryptGuardrailsIssues({ ...draft, enabled: false }).size).toBe(0);
+
+    draft.detectors.pii = { enabled: true, action: 'log', entities: ['secrets'] };
     expect(getEnkryptGuardrailsIssues(draft).size).toBe(0);
   });
 
@@ -214,111 +180,28 @@ describe('getEnkryptGuardrailsIssues', () => {
     );
   });
 
-  it('maps schema issues to the fields that caused them', () => {
+  it('reports PII detection with no entity on the entities field', () => {
     const draft = enabledDraft();
-    draft.detectors.policy_violation = {
-      enabled: true,
-      action: 'block',
-      format: 'rules',
-      policy_text: '',
-      rules: [{ ...createPolicyRule([]), text: '' }],
-    };
+    draft.detectors.pii = { enabled: true, action: 'block', entities: [] };
 
-    const issues = getEnkryptGuardrailsIssues(draft);
-    expect(issueAt(issues, 'policy_violation.rules')).toBe(
-      'Describe what the rule forbids or requires.'
-    );
-    expect(issueAt(issues, 'policy_violation.rules.0.text')).toBe(
-      'Describe what the rule forbids or requires.'
-    );
-    expect(issueAt(issues, 'policy_violation.rules.0.id')).toBeUndefined();
-  });
-
-  it('reports invalid output alongside input validation', () => {
-    const draft = enabledDraft();
-    draft.output.enabled = true;
-    draft.output.detectors.topic_detector = { enabled: true, action: 'block', topic: '' };
-
-    expect(getEnkryptGuardrailsIssues(draft).get('output.topic_detector.topic')).toBe(
-      'Add at least one topic.'
+    expect(issueAt(getEnkryptGuardrailsIssues(draft), 'pii.entities')).toBe(
+      'Select at least one type of data to detect.'
     );
 
-    draft.detectors.keyword_detector = { enabled: true, action: 'block', banned_keywords: '' };
-    const issues = getEnkryptGuardrailsIssues(draft);
-    expect(issueAt(issues, 'keyword_detector')).toBe('Add at least one keyword.');
-    expect(issueAt(issues, 'output.topic_detector.topic')).toBe('Add at least one topic.');
-  });
-
-  it('caps structured rules at five and policy text at 10,000 characters', () => {
-    const draft = enabledDraft();
-    draft.detectors.policy_violation = {
-      enabled: true,
-      action: 'block',
-      format: 'rules',
-      policy_text: '',
-      rules: policyRules(5),
-    };
+    draft.detectors.pii.enabled = false;
     expect(getEnkryptGuardrailsIssues(draft).size).toBe(0);
-
-    draft.detectors.policy_violation.rules = policyRules(6);
-    expect(getEnkryptGuardrailsIssues(draft).get('policy_violation.rules')).toBe(
-      'Add up to 5 rules.'
-    );
-
-    draft.detectors.policy_violation = {
-      enabled: true,
-      action: 'block',
-      format: 'policy_text',
-      policy_text: 'x'.repeat(10_000),
-      rules: [],
-    };
-    expect(getEnkryptGuardrailsIssues(draft).size).toBe(0);
-
-    draft.detectors.policy_violation.policy_text = 'x'.repeat(10_001);
-    expect(issueAt(getEnkryptGuardrailsIssues(draft), 'policy_violation.policy_text')).toBe(
-      'Policy text can be up to 10,000 characters.'
-    );
-  });
-});
-
-describe('getEnkryptOutputGuardrailIssues', () => {
-  it('reports nothing while output guardrails are off and no detector is set', () => {
-    expect(getEnkryptOutputGuardrailIssues(enabledDraft().output).size).toBe(0);
   });
 
-  it('requires an output detector while output guardrails are on', () => {
-    const { output } = enabledDraft();
-    output.enabled = true;
-    expect(issueAt(getEnkryptOutputGuardrailIssues(output), 'detectors')).toBe(
-      'Turn on at least one output detector.'
-    );
-
-    output.detectors.toxicity = { enabled: true, action: 'log' };
-    expect(getEnkryptOutputGuardrailIssues(output).size).toBe(0);
-  });
-
-  it('is reported under output. in the whole configuration', () => {
+  it('accepts personal data, credentials, or both and rejects other entities', () => {
     const draft = enabledDraft();
-    draft.output.detectors.topic_detector = { enabled: true, action: 'block', topic: '' };
+    for (const entities of [['pii'], ['secrets'], ['pii', 'secrets']] as const) {
+      draft.detectors.pii = { enabled: true, action: 'block', entities: [...entities] };
+      expect(getEnkryptGuardrailsIssues(draft).size).toBe(0);
+    }
 
+    draft.detectors.pii = { enabled: true, action: 'block', entities: ['pii', 'ip_address'] };
     const issues = getEnkryptGuardrailsIssues(draft);
-    expect(issueAt(issues, 'output.topic_detector.topic')).toBe('Add at least one topic.');
-    expect(issueAt(issues, 'topic_detector')).toBeUndefined();
-  });
-
-  it('caps structured rules at five', () => {
-    const { output } = enabledDraft();
-    output.enabled = true;
-    output.detectors.policy_violation = {
-      enabled: true,
-      action: 'block',
-      format: 'rules',
-      policy_text: '',
-      rules: policyRules(6),
-    };
-
-    expect(getEnkryptOutputGuardrailIssues(output).get('policy_violation.rules')).toBe(
-      'Add up to 5 rules.'
-    );
+    expect(issueAt(issues, 'pii.entities')).toBe('Select personal data, credentials, or both.');
+    expect(issues.has('pii.entities.1')).toBe(true);
   });
 });

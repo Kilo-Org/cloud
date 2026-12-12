@@ -21,6 +21,7 @@ import {
   magic_link_tokens,
   microdollar_usage,
   organization_memberships,
+  organization_sso_domains,
   organizations,
   passkey_credentials,
   session_step_up_proofs,
@@ -29,6 +30,8 @@ import {
   user_push_tokens,
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 import {
   deleteTransactionalEmailLogForUsers,
   insertTestUser,
@@ -73,6 +76,15 @@ jest.mock('@kilocode/web-shared/lib/email', () => {
 
 jest.mock('@/lib/user/gdpr-removal', () => ({
   performGdprRemoval: jest.fn(),
+}));
+
+jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
+  endUtsBrowserSessionsOf: jest.fn(async () => true),
+  requiresUtsSignOutConfirmation: jest.fn(() => true),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session-config'),
+  utsBrowserSessionServingEnvironment: jest.fn(() => 'development'),
 }));
 
 jest.mock('@/lib/user', () => {
@@ -639,6 +651,191 @@ describe('session and API token reset mutations', () => {
         origin: { actor: 'owner', device: null, location: null },
       },
     ]);
+  });
+
+  it('keys each mobile browser sign-out by the pepper that sign-out ended', async () => {
+    jest.mocked(endUtsBrowserSessionsOf).mockClear();
+    const user = await insertNoticeRecipient();
+    const first = await createCallerForUser(user.id);
+    await first.user.signOutBrowserSessions();
+    const second = await createCallerForUser(user.id);
+    await second.user.signOutBrowserSessions();
+
+    const endedSessions = jest.mocked(endUtsBrowserSessionsOf).mock.calls.map(call => call[2]);
+    expect(endedSessions).toHaveLength(2);
+    // A later sign-out must end its own batch instead of replaying the one an earlier sign-out
+    // already ended.
+    expect(endedSessions[0]).not.toBe(endedSessions[1]);
+  });
+
+  it('keys a mobile sign-out by the primary pepper even when its caller holds a lagging replica value', async () => {
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const user = await insertNoticeRecipient({ web_session_pepper: 'pepper-before-sign-out' });
+    const first = await createCallerForUser(user.id);
+    // This request's user row was read before the rotation, like a replica that has not caught up.
+    const lagging = await createCallerForUser(user.id);
+
+    await first.user.signOutBrowserSessions();
+    const rotated = await findRequiredUser(user.id);
+    expect(rotated.web_session_pepper).not.toBe('pepper-before-sign-out');
+
+    await lagging.user.signOutBrowserSessions();
+    expect(endSessions.mock.calls.map(call => call[2])).toEqual([
+      'mobile:pepper:pepper-before-sign-out',
+      `mobile:pepper:${rotated.web_session_pepper}`,
+    ]);
+
+    // An unconfirmed end leaves the pepper untouched, so its retry repeats the exact same batch
+    // instead of replaying the one an earlier sign-out already ended.
+    const pepper = (await findRequiredUser(user.id)).web_session_pepper ?? '';
+    endSessions.mockResolvedValueOnce(false);
+    await expect(lagging.user.signOutBrowserSessions()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+    expect((await findRequiredUser(user.id)).web_session_pepper).toBe(pepper);
+
+    await lagging.user.signOutBrowserSessions();
+    const endedSessions = endSessions.mock.calls.map(call => call[2]);
+    expect(endedSessions).toHaveLength(4);
+    expect(endedSessions[3]).toBe(`mobile:pepper:${pepper}`);
+    expect(endedSessions[2]).toBe(endedSessions[3]);
+  });
+
+  it('reuses one attempt id for a retry and gives a separate confirmation its own batch', async () => {
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const user = await insertNoticeRecipient({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createCallerForUser(user.id);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+
+    // Two confirmations fail to publish while the pepper stays unchanged.
+    endSessions.mockResolvedValueOnce(false);
+    await expect(caller.user.signOutBrowserSessions({ attemptId: attemptA })).rejects.toMatchObject(
+      { code: 'SERVICE_UNAVAILABLE' }
+    );
+    endSessions.mockResolvedValueOnce(false);
+    await expect(caller.user.signOutBrowserSessions({ attemptId: attemptB })).rejects.toMatchObject(
+      { code: 'SERVICE_UNAVAILABLE' }
+    );
+    expect((await findRequiredUser(user.id)).web_session_pepper).toBe('pepper-before-sign-out');
+
+    // The retry of the first confirmation republishes that exact batch; the second confirmation
+    // named its own, so a session that appeared between the two is not replayed away.
+    await caller.user.signOutBrowserSessions({ attemptId: attemptA });
+    const endedSessions = endSessions.mock.calls.map(call => call[2]);
+    expect(endedSessions).toEqual([
+      `mobile:attempt:${attemptA}`,
+      `mobile:attempt:${attemptB}`,
+      `mobile:attempt:${attemptA}`,
+    ]);
+    expect(endedSessions[2]).toBe(endedSessions[0]);
+    expect(endedSessions[1]).not.toBe(endedSessions[0]);
+  });
+
+  it('replays an attempt id without rotating the pepper again or sending a second notice', async () => {
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const user = await insertNoticeRecipient({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createCallerForUser(user.id);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+
+    await caller.user.signOutBrowserSessions({ attemptId: attemptA });
+    const rotated = await findRequiredUser(user.id);
+    expect(rotated.web_session_pepper).not.toBe('pepper-before-sign-out');
+    expect(securityPushes()).toHaveLength(1);
+
+    // The response was lost, so the app retries the same confirmation: the durable Web receipt
+    // short-circuits before calling UTS (even if UTS is unavailable), keeps the pepper, and sends
+    // no second notice.
+    endSessions.mockResolvedValue(false);
+    await caller.user.signOutBrowserSessions({ attemptId: attemptA });
+    expect(endSessions).toHaveBeenCalledTimes(1);
+    expect((await findRequiredUser(user.id)).web_session_pepper).toBe(rotated.web_session_pepper);
+    expect(mockSendBrowserSessionsRevoked).toHaveBeenCalledTimes(1);
+    expect(securityPushes()).toHaveLength(1);
+
+    // A second, independent confirmation calls UTS, rotates, and notices again.
+    endSessions.mockResolvedValue(true);
+    await caller.user.signOutBrowserSessions({ attemptId: attemptB });
+    expect(endSessions).toHaveBeenCalledTimes(2);
+    expect((await findRequiredUser(user.id)).web_session_pepper).not.toBe(
+      rotated.web_session_pepper
+    );
+    expect(mockSendBrowserSessionsRevoked).toHaveBeenCalledTimes(2);
+    expect(securityPushes()).toHaveLength(2);
+  });
+
+  it('leaves a session created after a later attempt alive when an earlier attempt retries', async () => {
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const user = await insertNoticeRecipient({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createCallerForUser(user.id);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+
+    await caller.user.signOutBrowserSessions({ attemptId: attemptA });
+    await caller.user.signOutBrowserSessions({ attemptId: attemptB });
+    const pepperAfterB = (await findRequiredUser(user.id)).web_session_pepper;
+    expect(pepperAfterB).not.toBe('pepper-before-sign-out');
+    expect(securityPushes()).toHaveLength(2);
+
+    // A fresh sign-in after B owns a new step-up proof bound to the pepper B installed.
+    const [credential] = await db
+      .insert(passkey_credentials)
+      .values({
+        kilo_user_id: user.id,
+        credential_id: `attempt-retry-${crypto.randomUUID()}`,
+        public_key: 'unused',
+      })
+      .returning({ id: passkey_credentials.id });
+    if (!credential) throw new Error('Failed to insert test passkey credential');
+    const [proof] = await db
+      .insert(session_step_up_proofs)
+      .values({
+        kilo_user_id: user.id,
+        session_id_hash: hashWebSessionId('attempt-retry-session'),
+        method: 'webauthn_uv',
+        passkey_credential_id: credential.id,
+        purpose: 'session',
+        verified_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+      })
+      .returning({ id: session_step_up_proofs.id });
+    if (!proof) throw new Error('Failed to insert test step-up proof');
+
+    // A's response was lost; the delayed retry must not rotate B's pepper, revoke the new proof,
+    // or send the owner a third notice.
+    await caller.user.signOutBrowserSessions({ attemptId: attemptA });
+    expect((await findRequiredUser(user.id)).web_session_pepper).toBe(pepperAfterB);
+    const [storedProof] = await db
+      .select({ revokedAt: session_step_up_proofs.revoked_at })
+      .from(session_step_up_proofs)
+      .where(eq(session_step_up_proofs.id, proof.id));
+    expect(storedProof?.revokedAt).toBeNull();
+    expect(mockSendBrowserSessionsRevoked).toHaveBeenCalledTimes(2);
+    expect(securityPushes()).toHaveLength(2);
+  });
+
+  it('keeps the pepper when UTS does not confirm the mobile browser sign-out', async () => {
+    const user = await insertNoticeRecipient({ web_session_pepper: 'web-session-pepper-before' });
+    const caller = await createCallerForUser(user.id);
+    jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+
+    await expect(caller.user.signOutBrowserSessions()).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+    });
+
+    // UTS never confirmed the end, so the local pepper stays as it was for the retry.
+    const updated = await findRequiredUser(user.id);
+    expect(updated.web_session_pepper).toBe('web-session-pepper-before');
+    expect(mockSendBrowserSessionsRevoked).not.toHaveBeenCalled();
   });
 
   it('lets admins reset a user API key without signing out browser sessions', async () => {
@@ -2807,6 +3004,34 @@ describe('user router - device sessions', () => {
     expect(result.some(row => row.id === otherOwnedSessionId)).toBe(false);
   });
 
+  it('lists sessions only for the expected signed-in account', async () => {
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(caller.user.listDeviceSessions({ expectedUserId: owner.id })).resolves.toEqual(
+      await caller.user.listDeviceSessions()
+    );
+    await expect(
+      caller.user.listDeviceSessions({ expectedUserId: otherUser.id })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('does not revoke a device when the expected account differs from the signed-in account', async () => {
+    mockDispatchSecurityPush.mockClear();
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.user.revokeDeviceSessionById({
+        expectedUserId: otherUser.id,
+        sessionId: currentSessionId,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    await expect(caller.user.listDeviceSessions()).resolves.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: currentSessionId })])
+    );
+    expect(securityPushes()).toEqual([]);
+  });
+
   it('marks no session as current when the request carries no deviceSessionId claim', async () => {
     const caller = await createCallerForUser(owner.id);
 
@@ -2820,7 +3045,12 @@ describe('user router - device sessions', () => {
     mockDispatchSecurityPush.mockClear();
     const caller = await createCallerForUser(owner.id);
 
-    await caller.user.revokeDeviceSessionById({ sessionId: revokeByIdSessionId });
+    await expect(
+      caller.user.revokeDeviceSessionById({
+        sessionId: revokeByIdSessionId,
+        expectedUserId: owner.id,
+      })
+    ).resolves.toEqual({ success: true, revoked: true });
 
     const [row] = await db
       .select()
@@ -2837,7 +3067,9 @@ describe('user router - device sessions', () => {
     ]);
 
     // Revoking the same session again changes nothing and sends nothing.
-    await caller.user.revokeDeviceSessionById({ sessionId: revokeByIdSessionId });
+    await expect(
+      caller.user.revokeDeviceSessionById({ sessionId: revokeByIdSessionId })
+    ).resolves.toEqual({ success: true, revoked: false });
     expect(securityPushes()).toHaveLength(1);
   });
 
@@ -2845,7 +3077,12 @@ describe('user router - device sessions', () => {
     mockDispatchSecurityPush.mockClear();
     const caller = await createCallerForUser(otherUser.id);
 
-    await caller.user.revokeDeviceSessionById({ sessionId: currentSessionId });
+    await expect(
+      caller.user.revokeDeviceSessionById({ sessionId: currentSessionId })
+    ).resolves.toEqual({
+      success: true,
+      revoked: false,
+    });
 
     // The owner's session stays active.
     const [row] = await db
@@ -3868,5 +4105,127 @@ describe('user router - self-cleanup procedures', () => {
     }
 
     expect(problems).toEqual([]);
+  });
+});
+
+describe('user router - organization-scoped account linking', () => {
+  function bearerCaller(
+    user: User,
+    extra: {
+      signedOrganizationId?: string;
+      utsInteractiveSso?: { amr: readonly string[] | undefined };
+    }
+  ) {
+    return createCallerFactory(userRouter)({
+      user,
+      credential: 'uts_session',
+      browserSessionFamily: 'uts' as const,
+      authViaToken: false,
+      headersList: new Headers(),
+      userBearerFamily: 'uts' as const,
+      ...extra,
+    });
+  }
+
+  async function linkableOrganization(ownerId: string) {
+    return createTestOrganization(`link-${crypto.randomUUID()}`, ownerId, 0);
+  }
+
+  const linkInput = (organizationId: string) => ({
+    provider: 'openai' as const,
+    organizationId,
+    openAiIntent: 'connect' as const,
+    code: 'synthetic-code',
+    challengeId: crypto.randomUUID(),
+  });
+
+  it('refuses an organization the credential does not sign before any link starts', async () => {
+    const user = await insertTestUser();
+    const signed = await linkableOrganization(user.id);
+    const other = await linkableOrganization(user.id);
+    const caller = bearerCaller(user, { signedOrganizationId: signed.id });
+
+    await expect(caller.linkAuthProvider(linkInput(other.id))).rejects.toThrow(
+      'Organization does not match the credential'
+    );
+  });
+
+  it('refuses an SSO-required organization before any link starts', async () => {
+    const user = await insertTestUser();
+    const organization = await linkableOrganization(user.id);
+    await db.insert(organization_sso_domains).values({
+      organization_id: organization.id,
+      domain: `link-sso-${crypto.randomUUID()}.example.test`,
+    });
+    try {
+      const caller = bearerCaller(user, { utsInteractiveSso: { amr: undefined } });
+
+      await expect(caller.linkAuthProvider(linkInput(organization.id))).rejects.toThrow(
+        'This organization requires SSO sign-in'
+      );
+    } finally {
+      await db
+        .delete(organization_sso_domains)
+        .where(eq(organization_sso_domains.organization_id, organization.id));
+    }
+  });
+
+  it('refuses a tenant-bound credential on signOutBrowserSessions before touching UTS or pepper', async () => {
+    const user = await insertTestUser({ web_session_pepper: 'pepper-stays-intact' });
+    const signed = await linkableOrganization(user.id);
+    const caller = bearerCaller(user, { signedOrganizationId: signed.id });
+    jest.mocked(endUtsBrowserSessionsOf).mockClear();
+
+    await expect(caller.signOutBrowserSessions()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    expect(endUtsBrowserSessionsOf).not.toHaveBeenCalled();
+    const row = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+      columns: { web_session_pepper: true },
+    });
+    expect(row?.web_session_pepper).toBe('pepper-stays-intact');
+  });
+
+  it('refuses a tenant-bound credential on resetAPIKey, listDeviceSessions, and revokeDeviceSessionById', async () => {
+    const user = await insertTestUser({
+      api_token_pepper: 'api-pepper-stays',
+      web_session_pepper: 'web-pepper-stays',
+    });
+    const signed = await linkableOrganization(user.id);
+    const [deviceSession] = await db
+      .insert(device_sessions)
+      .values({ kilo_user_id: user.id, user_agent: 'Kilo-CLI/1.0' })
+      .returning({ id: device_sessions.id });
+    const sessionId = deviceSession.id;
+    const caller = bearerCaller(user, { signedOrganizationId: signed.id });
+
+    await expect(caller.resetAPIKey()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(caller.listDeviceSessions()).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(caller.revokeDeviceSessionById({ sessionId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+
+    const row = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+      columns: { api_token_pepper: true, web_session_pepper: true },
+    });
+    expect(row).toEqual({
+      api_token_pepper: 'api-pepper-stays',
+      web_session_pepper: 'web-pepper-stays',
+    });
+    const [device] = await db
+      .select({ revoked_at: device_sessions.revoked_at })
+      .from(device_sessions)
+      .where(eq(device_sessions.id, sessionId));
+    expect(device?.revoked_at).toBeNull();
   });
 });

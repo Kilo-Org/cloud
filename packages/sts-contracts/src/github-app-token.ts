@@ -114,8 +114,6 @@ export const GITHUB_APP_PERMISSION_NAMES = [
   'workflows',
 ] as const;
 
-export type GithubAppPermissionName = (typeof GITHUB_APP_PERMISSION_NAMES)[number];
-
 export const GITHUB_APP_PERMISSION_LEVELS = ['read', 'write'] as const;
 export type GithubAppPermissionLevel = (typeof GITHUB_APP_PERMISSION_LEVELS)[number];
 
@@ -136,8 +134,6 @@ export const GithubAppPermissionMapSchema = z
     message: 'metadata is read-only',
   });
 
-export type GithubAppPermissionMap = z.infer<typeof GithubAppPermissionMapSchema>;
-
 /**
  * The mint body: nothing, so the policy's whole grant is used, or a subset of it. A repository or
  * permission outside the policy's grant is refused, never widened; a permission may be narrowed
@@ -147,7 +143,6 @@ export const GithubAppTokenRequestSchema = z.strictObject({
   repositories: z.array(GithubRepositoryNameSchema).min(1).max(32).optional(),
   permissions: GithubAppPermissionMapSchema.optional(),
 });
-export type GithubAppTokenRequest = z.infer<typeof GithubAppTokenRequestSchema>;
 
 /**
  * Non-retryable: the caller holds no grant (`grant_not_allowed`), asked for more than it grants
@@ -160,7 +155,6 @@ export const GITHUB_APP_TOKEN_DENIED_REASONS = [
   'request_exceeds_grant',
   'not_configured',
 ] as const;
-export type GithubAppTokenDeniedReason = (typeof GITHUB_APP_TOKEN_DENIED_REASONS)[number];
 
 /**
  * Retryable after `retryAfterSeconds`: the workload made its policy's number of mint requests in
@@ -176,7 +170,6 @@ const IssuedGithubAppTokenSchema = z.strictObject({
   /** GitHub's own expiry, never more than one hour after the mint. */
   expiresAt: z.iso.datetime(),
 });
-export type IssuedGithubAppToken = z.infer<typeof IssuedGithubAppTokenSchema>;
 
 export const GithubAppTokenResultSchema = z.discriminatedUnion('status', [
   IssuedGithubAppTokenSchema,

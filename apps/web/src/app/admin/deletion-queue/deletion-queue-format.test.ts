@@ -3,6 +3,8 @@ import {
   deletionNotifyStepSkipped,
   deletionPreflightProgress,
   deletionStepCountLabel,
+  deletionStepDescription,
+  deletionStepLabel,
   deletionStepProgressLabel,
   formatActivityDetail,
   parseDeletionEntries,
@@ -75,6 +77,15 @@ describe('parseDeletionEntries', () => {
 
   it('keeps a junk-only line as a malformed email candidate', () => {
     expect(parseDeletionEntries('not-an-email')).toEqual([{ email: 'not-an-email' }]);
+  });
+});
+
+describe('deletion step labels', () => {
+  it('labels the Iterable GDPR forget step', () => {
+    expect(deletionStepLabel('iterable')).toBe('Iterable');
+    expect(deletionStepDescription('iterable')).toBe(
+      'Submit GDPR forget request (delete and suppress)'
+    );
   });
 });
 

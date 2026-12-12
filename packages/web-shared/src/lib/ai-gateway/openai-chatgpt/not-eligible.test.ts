@@ -14,7 +14,9 @@ import { isChatGptUserNotEligible, probeOpenAiChatGptEligibility } from './eligi
 import {
   getOpenAiChatGptConnection,
   getOpenAiChatGptStoredConnection,
+  hasEnabledOpenAiChatGptConnectionRow,
   markOpenAiChatGptNotEligible,
+  readOpenAiChatGptStoredConnection,
   saveOpenAiChatGptConnection,
   type OpenAiChatGptOwner,
 } from './store';
@@ -155,7 +157,7 @@ describe('markOpenAiChatGptNotEligible (real database)', () => {
     return row ?? null;
   }
 
-  it('disables the refused connection and keeps the reason for the card', async () => {
+  it('marks the refused connection errored, keeps it enabled and keeps the reason for the card', async () => {
     const { credentialKeyId } = await saveOpenAiChatGptConnection(
       owner,
       connection('refused'),
@@ -165,7 +167,7 @@ describe('markOpenAiChatGptNotEligible (real database)', () => {
     await markOpenAiChatGptNotEligible(owner, refusal('refused', credentialKeyId));
 
     const stored = await getOpenAiChatGptStoredConnection(owner);
-    expect(stored?.isEnabled).toBe(false);
+    expect(stored?.isEnabled).toBe(true);
     expect(stored?.connection).toMatchObject({
       status: 'error',
       error_message: 'not eligible',
@@ -184,7 +186,7 @@ describe('markOpenAiChatGptNotEligible (real database)', () => {
     await markOpenAiChatGptNotEligible(owner, refusal('refused-no-id', null));
 
     await expect(getOpenAiChatGptStoredConnection(owner)).resolves.toMatchObject({
-      isEnabled: false,
+      isEnabled: true,
       connection: { status: 'error' },
     });
   });
@@ -228,13 +230,13 @@ describe('markOpenAiChatGptNotEligible (real database)', () => {
       key_id: row?.envelope?.key_id,
     });
     await expect(getOpenAiChatGptStoredConnection(owner)).resolves.toMatchObject({
-      isEnabled: false,
+      isEnabled: true,
       connection: { status: 'error', error_message: 'not eligible', access_token: '' },
     });
   });
 
   describe('when the KMS service cannot create a data key', () => {
-    it('deletes the refused credential, so it reads as no connection', async () => {
+    it('clears the refused credential and keeps the row enabled, so routing refuses it', async () => {
       const { credentialKeyId } = await saveOpenAiChatGptConnection(
         owner,
         connection('kms-down'),
@@ -246,11 +248,13 @@ describe('markOpenAiChatGptNotEligible (real database)', () => {
         markOpenAiChatGptNotEligible(owner, refusal('kms-down', credentialKeyId))
       ).resolves.toBeUndefined();
 
-      await expect(readPayloadColumns()).resolves.toBeNull();
+      await expect(readPayloadColumns()).resolves.toEqual({ envelope: null, isEnabled: true });
       await expect(getOpenAiChatGptConnection(owner)).resolves.toBeNull();
+      await expect(readOpenAiChatGptStoredConnection(owner)).resolves.toEqual({ kind: 'invalid' });
+      await expect(hasEnabledOpenAiChatGptConnectionRow(owner)).resolves.toBe(true);
     });
 
-    it('deletes a credential the refusal names without decrypting it under the row lock', async () => {
+    it('clears a credential the refusal names without decrypting it under the row lock', async () => {
       const { credentialKeyId } = await saveOpenAiChatGptConnection(
         owner,
         connection('kms-down-no-decrypt'),
@@ -267,7 +271,7 @@ describe('markOpenAiChatGptNotEligible (real database)', () => {
       }
 
       expect(kms.requests.filter(request => request.path === '/decrypt')).toEqual([]);
-      await expect(readPayloadColumns()).resolves.toBeNull();
+      await expect(readPayloadColumns()).resolves.toEqual({ envelope: null, isEnabled: true });
     });
 
     it('leaves a connection made after the refused request untouched', async () => {
@@ -291,7 +295,7 @@ describe('markOpenAiChatGptNotEligible (real database)', () => {
   });
 
   describe('when the KMS service cannot open the stored envelope', () => {
-    it('deletes the credential the refusal names, without decrypting it', async () => {
+    it('clears the credential the refusal names, without decrypting it', async () => {
       const { credentialKeyId } = await saveOpenAiChatGptConnection(
         owner,
         connection('kms-fully-down'),
@@ -304,7 +308,7 @@ describe('markOpenAiChatGptNotEligible (real database)', () => {
         await markOpenAiChatGptNotEligible(owner, refusal('kms-fully-down', credentialKeyId));
 
         expect(consoleError).toHaveBeenCalledWith(
-          expect.stringContaining('deleting the refused credential'),
+          expect.stringContaining('clearing the refused credential'),
           expect.any(String),
           expect.any(String)
         );
@@ -312,7 +316,7 @@ describe('markOpenAiChatGptNotEligible (real database)', () => {
       } finally {
         consoleError.mockRestore();
       }
-      await expect(readPayloadColumns()).resolves.toBeNull();
+      await expect(readPayloadColumns()).resolves.toEqual({ envelope: null, isEnabled: true });
     });
 
     it('leaves a credential sealed since the refused request untouched', async () => {

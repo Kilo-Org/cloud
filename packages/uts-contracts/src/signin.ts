@@ -18,6 +18,16 @@ export const UTS_DEVICE_SIGN_OUT_PATH = '/device/sign-out';
 /** The passkey pages' JSON calls: ceremony options, then the authenticator's response. */
 export const UTS_PASSKEY_OPTIONS_PATH = '/signin/passkey/options';
 export const UTS_PASSKEY_VERIFY_PATH = '/signin/passkey/verify';
+/**
+ * The issuer page a handle-backed session visits to prove a fresh passkey for a
+ * step-up-gated mint (a staff token) whose session authenticated another way first.
+ */
+export const UTS_PASSKEY_STEP_UP_PATH = '/signin/passkey/step-up';
+/** The secret-CRUD approval confirmation page and its JSON calls (STS Step 14). */
+export const UTS_SECRET_CRUD_CONFIRM_PATH = '/confirm/secret-crud';
+export const UTS_SECRET_CRUD_CONFIRM_START_PATH = '/confirm/secret-crud/start';
+export const UTS_SECRET_CRUD_CONFIRM_FINISH_PATH = '/confirm/secret-crud/finish';
+
 /** The page where a signed-in user adds a passkey. */
 export const UTS_PASSKEYS_PAGE_PATH = '/signin/passkeys';
 /**
@@ -166,5 +176,21 @@ export const TicketRedemptionSchema = z.strictObject({
   audience: UtsAudienceSchema,
   resource: UtsTicketResourceSchema.optional(),
   org: z.uuid().optional(),
+  sourceExpiresAt: z.number().int().positive().optional(),
 });
 export type TicketRedemption = z.infer<typeof TicketRedemptionSchema>;
+
+/**
+ * What the `TicketRedeemer` entrypoint answers: the redemption UTS consumed, or one of its four
+ * bare refusals (`refused`: the caller is no listed redeemer for the audience; `invalid_ticket`:
+ * unknown, used, expired, revoked, or minted for another target; `unavailable`/`failed`: a store
+ * failure). Strict, so a redeemer that adds a field is a contract breach at the caller's boundary.
+ */
+export const TicketRedeemResultSchema = z.discriminatedUnion('status', [
+  z.strictObject({ status: z.literal('redeemed'), redemption: TicketRedemptionSchema }),
+  z.strictObject({ status: z.literal('refused') }),
+  z.strictObject({ status: z.literal('invalid_ticket') }),
+  z.strictObject({ status: z.literal('unavailable') }),
+  z.strictObject({ status: z.literal('failed') }),
+]);
+export type TicketRedeemResult = z.infer<typeof TicketRedeemResultSchema>;

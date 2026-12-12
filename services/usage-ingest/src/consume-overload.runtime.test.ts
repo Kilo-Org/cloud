@@ -95,7 +95,7 @@ async function testQueueRetryDelay(randomValue: number) {
         vars: {
           ...service.vars,
           // A loopback writer is a local destination: the production environment refuses it.
-          STS_ENVIRONMENT: 'staging',
+          STS_ENVIRONMENT: 'development',
           USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
           USAGE_WRITER_PROTECTION_BYPASS: 'synthetic-bypass-secret',
         },

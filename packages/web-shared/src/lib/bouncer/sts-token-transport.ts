@@ -13,7 +13,7 @@ import {
   type BouncerTransportHooks,
 } from '@kilocode/web-shared/lib/bouncer/sts-auth-contract';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
-import { stsEnvironmentOfDeployment } from '@kilocode/web-shared/lib/sts-secret-transport';
+import { stsEnvironmentOfRuntime } from '@kilocode/web-shared/lib/sts-deployment';
 import { getCache } from '@vercel/functions';
 import { getVercelOidcToken } from '@vercel/oidc';
 
@@ -49,13 +49,11 @@ export function createBouncerTransportFor(options: {
   stsUrl: string;
   connect: (stsIssuer: string) => Connection;
 }): BouncerTransport {
-  let production: boolean;
-  try {
-    production = stsEnvironmentOfDeployment(options.runtime) === 'production';
-  } catch {
+  const environment = stsEnvironmentOfRuntime(options.runtime);
+  if (environment === null) {
     throw new BouncerStsConfigError('This deployment environment has no STS environment');
   }
-  if (!production) {
+  if (environment !== 'production') {
     throw new BouncerStsConfigError('Bouncer accepts STS tokens from production deployments only');
   }
   if (options.stsUrl !== STS_ISSUERS.production) {
@@ -243,16 +241,15 @@ export function createBouncerTransport(hooks: BouncerTransportHooks): BouncerTra
     connect: stsIssuer => {
       // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
       const cache = getCache({ namespace: 'sts-exchange', keyHashFunction: key => key });
-      const readiness = new SharedExchangedToken(cache);
+      const readiness = new SharedExchangedToken(cache, {
+        settings: { jitterMs: 0, claim: false },
+      });
       return connectBouncerSts({
         stsIssuer,
         hooks,
         identity: vercelIdentity({ stsAudience: stsIssuer, cache }),
         exchangeHeld: async () => {
-          const found = await readiness.get(await getVercelOidcToken(), stsIssuer, NO_EXCHANGE, {
-            jitterMs: 0,
-            claim: false,
-          });
+          const found = await readiness.get(await getVercelOidcToken(), stsIssuer, NO_EXCHANGE);
           return found.status === 'ok';
         },
       });

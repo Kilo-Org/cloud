@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach } from '@jest/globals';
+import { NextResponse } from 'next/server';
 import type { User } from '@kilocode/db/schema';
 import { ProxyErrorType } from '@kilocode/web-shared/lib/proxy-error-types';
 import { isFreeModel } from '@kilocode/web-shared/lib/ai-gateway/is-free-model';
@@ -96,6 +97,46 @@ describe('checkDirectProviderAccess', () => {
     mockedGetBalance.mockResolvedValue({ balance: 0, settings: undefined });
     const result = await checkDirectProviderAccess(params(overrides));
     expect(result).toEqual({ access: { balance: 0, plan: undefined, payer: undefined } });
+  });
+
+  describe('the BYOK refusal', () => {
+    const refusal = () => NextResponse.json({ error: 'refused' }, { status: 400 });
+
+    it('rejects before the balance check and the model decision', async () => {
+      mockedGetBalance.mockResolvedValue({ balance: 0, settings: undefined });
+      const byokRefusal = jest.fn(refusal);
+
+      const result = await checkDirectProviderAccess(params({ byokRefusal }));
+
+      expect(result.rejection?.status).toBe(400);
+      expect(result.access).toBeUndefined();
+      expect(mockedDecision).not.toHaveBeenCalled();
+    });
+
+    it('is given the account settings to resolve the owner’s setting', async () => {
+      const settings = { byok_kilo_credits_fallback: true };
+      mockedGetBalance.mockResolvedValue({ balance: 10, plan: 'teams', payer, settings });
+      const byokRefusal = jest.fn((_account: { settings?: unknown }) => null);
+
+      await checkDirectProviderAccess(params({ byokRefusal }));
+
+      expect(byokRefusal).toHaveBeenCalledWith(expect.objectContaining({ settings }));
+    });
+
+    it('continues with the usual checks when it does not refuse', async () => {
+      const result = await checkDirectProviderAccess(params({ byokRefusal: () => null }));
+
+      expect(result).toEqual({ access: { balance: 10, plan: 'teams', payer } });
+      expect(mockedDecision).toHaveBeenCalledTimes(1);
+    });
+
+    it('still blocks an insufficient balance when it does not refuse', async () => {
+      mockedGetBalance.mockResolvedValue({ balance: 0, settings: undefined });
+
+      const result = await checkDirectProviderAccess(params({ byokRefusal: () => null }));
+
+      expect(result.rejection?.status).toBe(402);
+    });
   });
 
   it('skips the model decision without an organization', async () => {

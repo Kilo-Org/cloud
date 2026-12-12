@@ -137,6 +137,8 @@ function request(apiKind: GatewayChatApiKind, ignore?: string[]): GatewayRequest
       return { kind: apiKind, body: { model: MODEL, input: 'hello', provider } };
     case 'messages':
       return { kind: apiKind, body: { model: MODEL, messages: [], max_tokens: 16, provider } };
+    case 'generate_content':
+      return { kind: apiKind, body: { model: MODEL, contents: [] } };
   }
 }
 
@@ -498,6 +500,8 @@ describe('getProvider routing decision', () => {
       requested_model: MODEL,
       api_kind: 'chat_completions',
       owner_type: 'user',
+      byok_kilo_credits_fallback: false,
+      byok_kilo_credits_fallback_source: 'setting',
       steps: [
         NO_CUSTOM_LLM,
         NO_DIRECT_BYOK_MODEL,
@@ -535,6 +539,13 @@ describe('getProvider routing decision', () => {
       NO_CUSTOM_LLM,
       NO_DIRECT_BYOK_MODEL,
       { step: 'byok-key', outcome: 'rejected', reason: 'unreadable-credential' },
+      {
+        step: 'kilo-credits-fallback',
+        outcome: 'refused',
+        reasons: [
+          { route: 'byok-key', provider_id: 'moonshotai', reason: 'unreadable-credential' },
+        ],
+      },
     ]);
     expect(decision.byok_candidates).toEqual([
       candidate('vercel-byok', 'moonshotai', 0, 'skipped', { reason: 'unreadable-credential' }),
@@ -729,6 +740,8 @@ describe('getProvider routing decision', () => {
       requested_model: MODEL,
       api_kind: 'responses',
       owner_type: 'user',
+      byok_kilo_credits_fallback: false,
+      byok_kilo_credits_fallback_source: 'setting',
       steps: [NO_CUSTOM_LLM, NO_DIRECT_BYOK_MODEL, { step: 'chatgpt', outcome: 'selected' }],
       byok_candidates: [candidate('vercel-byok', 'moonshotai', 0, 'unreached')],
       result: {
@@ -746,7 +759,7 @@ describe('getProvider routing decision', () => {
     const user = await insertTestUser();
     jest
       .mocked(checkOpenAiChatGptByok)
-      .mockResolvedValue({ kind: 'reconnect', message: 'Reconnect ChatGPT' });
+      .mockResolvedValue({ kind: 'unservable', reason: 'reconnect' });
 
     const decision = await routeAndRecord({
       requestedModel: MODEL,
@@ -755,12 +768,17 @@ describe('getProvider routing decision', () => {
       organizationId: undefined,
     });
 
-    expect(decision.steps.at(-1)).toEqual({
+    expect(decision.steps).toContainEqual({
       step: 'chatgpt',
-      outcome: 'rejected',
+      outcome: 'skipped',
       reason: 'reconnect',
     });
-    expect(decision.result).toEqual({ kind: 'chatgpt-reconnect' });
+    expect(decision.steps.at(-1)).toEqual({
+      step: 'kilo-credits-fallback',
+      outcome: 'refused',
+      reasons: [{ route: 'chatgpt', reason: 'reconnect' }],
+    });
+    expect(decision.result).toEqual({ kind: 'byok-kilo-credits-fallback-refused' });
   });
 
   test('records the Kilo-paid fallback with its spend bound and provider exclusions', async () => {
@@ -785,6 +803,8 @@ describe('getProvider routing decision', () => {
       requested_model: MODEL,
       api_kind: 'chat_completions',
       owner_type: 'organization',
+      byok_kilo_credits_fallback: false,
+      byok_kilo_credits_fallback_source: 'setting',
       steps: [
         NO_CUSTOM_LLM,
         NO_DIRECT_BYOK_MODEL,
@@ -811,6 +831,43 @@ describe('getProvider routing decision', () => {
       expect.objectContaining({ requestedModel: MODEL, boundedSpending: true }),
       expect.any(Function)
     );
+  });
+
+  test('records the Kilo route of a managed-routes-only call that passes over the owner keys', async () => {
+    const user = await insertTestUser();
+    await insertKeys(user, [{ providerId: 'moonshotai' }]);
+    jest.mocked(shouldRouteToVercel).mockResolvedValue(true);
+
+    const decision = await routeAndRecord({
+      requestedModel: MODEL,
+      request: request('chat_completions'),
+      user,
+      organizationId: undefined,
+      managedRoutesOnly: true,
+      kiloIgnoredProviders: ['deepinfra'],
+    });
+
+    expect(decision.steps).toEqual([
+      NO_CUSTOM_LLM,
+      { step: 'managed-routes-only' },
+      {
+        step: 'kilo',
+        outcome: 'selected',
+        gateway: 'vercel',
+        bounded_spending: false,
+        kilo_ignored_providers: ['deepinfra'],
+      },
+    ]);
+    expect(decision.byok_candidates).toEqual([]);
+    expect(decision.result).toEqual({
+      kind: 'provider',
+      route: 'kilo',
+      provider_type: 'vercel',
+      byok_provider_ids: [],
+      payer: 'kilo',
+      is_free: false,
+    });
+    expect(checkOpenAiChatGptByok).not.toHaveBeenCalled();
   });
 
   test('tells the Vercel routing decision that OpenRouter is disabled', async () => {
@@ -878,13 +935,18 @@ describe('getProvider routing decision', () => {
     expect(decision.byok_candidates).toEqual([
       candidate('direct-byok', 'synthetic', 0, 'selected', { reason: 'unsupported-api-kind' }),
     ]);
-    expect(decision.steps.slice(-2)).toEqual([
+    expect(decision.steps.slice(-3)).toEqual([
       { step: 'byok-key', outcome: 'skipped', reason: 'none-served' },
       {
         step: 'unsupported-api-kind',
         outcome: 'selected',
         provider_id: 'synthetic',
         supported_api_kinds: ['chat_completions'],
+      },
+      {
+        step: 'kilo-credits-fallback',
+        outcome: 'refused',
+        reasons: [{ route: 'byok-key', provider_id: 'synthetic', reason: 'unsupported-api-kind' }],
       },
     ]);
     expect(decision.result).toMatchObject({
@@ -1129,7 +1191,7 @@ describe('getProvider route order with a ChatGPT connection', () => {
             status === 'connected'
               ? chatGptProvider
               : status === 'reconnect'
-                ? { kind: 'reconnect', message: 'Reconnect ChatGPT' }
+                ? { kind: 'unservable', reason: 'reconnect' }
                 : null
           );
 
@@ -1149,7 +1211,7 @@ describe('getProvider route order with a ChatGPT connection', () => {
             'direct-byok',
             'zai-coding',
             0,
-            status === 'unavailable' ? 'selected' : 'unreached',
+            status === 'connected' ? 'unreached' : 'selected',
             {
               priority: 0,
             }
@@ -1157,9 +1219,12 @@ describe('getProvider route order with a ChatGPT connection', () => {
           candidate('vercel-byok', 'moonshotai', 1, 'unreached', { priority: 1 }),
           candidate('gateway-byok', 'openrouter', 2, 'unreached', { priority: 2 }),
         ]);
-        if (status === 'unavailable') {
+        if (status !== 'connected') {
+          // A connection that must be reconnected lets the owner's serving key take the request.
           expect(decision.steps.slice(2)).toEqual([
-            CHATGPT_UNAVAILABLE,
+            status === 'unavailable'
+              ? CHATGPT_UNAVAILABLE
+              : { step: 'chatgpt', outcome: 'skipped', reason: 'reconnect' },
             {
               step: 'byok-key',
               outcome: 'selected',
@@ -1170,11 +1235,10 @@ describe('getProvider route order with a ChatGPT connection', () => {
           expect(decision.result).toMatchObject({ route: 'direct-byok', payer: 'owner-byok-key' });
           expect(decryptApiKey).toHaveBeenCalledTimes(1);
         } else {
-          expect(decision.result).toMatchObject(
-            status === 'connected'
-              ? { route: 'chatgpt', payer: 'chatgpt-subscription' }
-              : { kind: 'chatgpt-reconnect' }
-          );
+          expect(decision.result).toMatchObject({
+            route: 'chatgpt',
+            payer: 'chatgpt-subscription',
+          });
           expect(decryptApiKey).not.toHaveBeenCalled();
         }
       }
@@ -1213,7 +1277,9 @@ describe('getProvider route order with a ChatGPT connection', () => {
     jest
       .mocked(findDirectByokCatalogModels)
       .mockResolvedValue([catalogModel('zai-coding', ['chat_completions', 'responses'])]);
-    jest.mocked(checkOpenAiChatGptByok).mockResolvedValue({ kind: 'disabled' });
+    jest
+      .mocked(checkOpenAiChatGptByok)
+      .mockResolvedValue({ kind: 'unservable', reason: 'disabled' });
 
     const decision = await routeAndRecord({
       requestedModel: MODEL,
@@ -1591,24 +1657,36 @@ describe('getProvider BYOK failover candidates', () => {
     expect(result.routes).toHaveLength(1);
   });
 
-  test('gives Kilo-paid routing no failover route', async () => {
-    const user = await insertTestUser();
-    await insertKeys(user, [{ providerId: 'moonshotai', isEnabled: false }]);
-    jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
+  test.each([
+    { label: 'no key', keys: [], byokKiloCreditsFallback: false },
+    { label: 'no key and falling back on', keys: [], byokKiloCreditsFallback: true },
+    {
+      label: 'a disabled key and falling back on',
+      keys: [{ providerId: 'moonshotai' as const, isEnabled: false }],
+      byokKiloCreditsFallback: true,
+    },
+  ])(
+    'gives Kilo-paid routing no failover route with $label',
+    async ({ keys, byokKiloCreditsFallback }) => {
+      const user = await insertTestUser();
+      await insertKeys(user, keys);
+      jest.mocked(shouldRouteToVercel).mockResolvedValue(false);
 
-    const result = await routeProvider({
-      requestedModel: MODEL,
-      request: request('chat_completions'),
-      user,
-      organizationId: undefined,
-    });
+      const result = await routeProvider({
+        requestedModel: MODEL,
+        request: request('chat_completions'),
+        user,
+        organizationId: undefined,
+        byokKiloCreditsFallback,
+      });
 
-    expect(await result.routes[0]()).toMatchObject({
-      provider: { type: 'openrouter' },
-      userByok: null,
-    });
-    expect(result.routes).toHaveLength(1);
-  });
+      expect(await result.routes[0]()).toMatchObject({
+        provider: { type: 'openrouter' },
+        userByok: null,
+      });
+      expect(result.routes).toHaveLength(1);
+    }
+  );
 
   test('answers a catalog key served over another API kind with the mismatch, not a route', async () => {
     const user = await insertTestUser();

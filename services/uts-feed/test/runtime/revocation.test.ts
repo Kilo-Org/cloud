@@ -2,10 +2,12 @@ import { createExecutionContext, env as poolEnv, waitOnExecutionContext } from '
 import {
   decodeBase64Url,
   encodeBase64Url,
+  feedKid,
   feedListHash,
   FeedReaderBootstrapSchema,
   FeedReaderHeadSchema,
   FeedReaderJwksSchema,
+  UTS_JWKS_INCOMPLETE_SIGNERS_HEADER,
   UtsBootstrapWireSchema,
   type FeedReaderBinding,
   type FeedReadsBinding,
@@ -16,7 +18,7 @@ import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { resetFeedVerifier } from '../../src/https-auth';
 import { resetIsolate } from '../../src/jwks';
-import { FeedReader, readerJwks } from '../../src/reader';
+import { FeedReader, WIDGET_READ_GUARD_MS, readerJwks } from '../../src/reader';
 import {
   FEED_FAILED_OBJECT_MS,
   FEED_HEAD_MAX_SERVED_AGE_MS,
@@ -36,6 +38,14 @@ const readers = poolEnv as unknown as {
 const LIST =
   '{"revoked_before":{},"revoked_sids":["g-1"],"revoked_kids":[],"revoked_pat_ids":[],"blocked_accounts":[]}';
 let listHash: string;
+
+/** Feed object `feed`'s two keys: without them a key set verifies no head. */
+function feedKeysOf(feed: number) {
+  return [0, 1].map(slot => {
+    const x = `${String(feed)}${String(slot)}${'D'.repeat(41)}`;
+    return { kty: 'OKP', crv: 'Ed25519', x, kid: feedKid(feed, x), alg: 'EdDSA', use: 'sig' };
+  });
+}
 
 type Answer = () => Promise<unknown>;
 
@@ -281,18 +291,16 @@ describe('routes', () => {
     expect(response.headers.get('Retry-After')).toBe('5');
   });
 
-  it('answer 503 with Retry-After in staging and production, where no STS issuer is set', async () => {
+  it('answer 503 with Retry-After in production, where no STS issuer is set', async () => {
     const reads = feedReads([okHead()], [okList]);
-    for (const environment of ['staging', 'production']) {
-      for (const path of [
-        '/revocation/head',
-        `/revocation/list/${listHash}`,
-        '/revocation/bootstrap',
-      ]) {
-        const response = await get(path, reads.binding, environment);
-        expect(response.status).toBe(503);
-        expect(response.headers.get('Retry-After')).toBe('60');
-      }
+    for (const path of [
+      '/revocation/head',
+      `/revocation/list/${listHash}`,
+      '/revocation/bootstrap',
+    ]) {
+      const response = await get(path, reads.binding, 'production');
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('60');
     }
     expect(reads.calls).toEqual([]);
   });
@@ -301,13 +309,17 @@ describe('routes', () => {
     const signer = { signer: 0, status: 'ok', readAt: Date.now() };
     const kid = `uts-token-00-${'A'.repeat(43)}`;
     const keys = [{ kty: 'OKP', crv: 'Ed25519', x: 'A'.repeat(43), kid, alg: 'EdDSA', use: 'sig' }];
+    const feedKeys = feedKeysOf(0);
     const answer = {
       status: 'answered',
       answer: {
         signers: Array.from({ length: 16 }, (_, index) =>
           index === 0 ? { ...signer, keys } : { signer: index, status: 'unavailable' }
         ),
-        feeds: [0, 1].map(feed => ({ feed, status: 'unavailable' })),
+        feeds: [
+          { feed: 0, status: 'ok', readAt: Date.now(), keys: feedKeys },
+          { feed: 1, status: 'unavailable' },
+        ],
       },
     };
     const response = await send('/revocation/bootstrap', {
@@ -318,10 +330,17 @@ describe('routes', () => {
       ...HTTPS_ON,
     });
     expect(response.status).toBe(200);
-    const body = UtsBootstrapWireSchema.parse(await response.json());
+    const raw: unknown = await response.json();
+    // The strict shape the earlier reader releases parse; the incomplete signers travel in the
+    // response header alone, where every reader counts them.
+    const body = UtsBootstrapWireSchema.parse(raw);
+    expect(raw).not.toHaveProperty('incomplete_signers');
+    expect(response.headers.get(UTS_JWKS_INCOMPLETE_SIGNERS_HEADER)).toBe(
+      Array.from({ length: 15 }, (_, index) => index + 1).join(',')
+    );
     expect(body.head).toEqual(named('abc'));
-    expect(body.jwks).toEqual({ keys });
-    // Signer 0 was read now and no other signer has keys: both ages are 0, and the headers agree.
+    expect(body.jwks).toEqual({ keys: [...keys, ...feedKeys] });
+    // Signer 0 and feed 0 were read now and no other object has keys: both ages are 0.
     expect(body.key_ages).toEqual({ newest: 0, oldest: 0 });
     expect(response.headers.get('Age')).toBe('0');
     expect(response.headers.get('Kilo-Key-Set-Oldest-Age')).toBe('0');
@@ -345,6 +364,10 @@ describe('routes', () => {
           keys: keysOf(signer),
           readAt: signer === 3 ? now - 3_600_000 : now,
         })),
+        feeds: [
+          { feed: 0, status: 'ok', readAt: now, keys: feedKeysOf(0) },
+          { feed: 1, status: 'unavailable' },
+        ],
       },
     };
     const response = await send('/revocation/bootstrap', {
@@ -373,12 +396,13 @@ describe('FeedReader entrypoint', () => {
     'notifications',
     'session-ingest',
     'session-sync',
+    'sts',
     'user-data-export',
+    'internal-read-proxy',
   ];
 
   it.each([
     ...allowed.map(caller => ({ environment: 'production', caller })),
-    { environment: 'staging', caller: 'o11y' },
     { environment: 'development', caller: 'o11y' },
   ])('serves a well-formed $caller in $environment', async ({ environment, caller }) => {
     const ctx = Object.assign(createExecutionContext(), { props: { caller } });
@@ -394,56 +418,237 @@ describe('FeedReader entrypoint', () => {
     await waitOnExecutionContext(ctx);
   });
 
-  it('serves kilo-ai-attribution its verifier methods but refuses widgetRevocations', async () => {
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  it.each([
+    { environment: 'production', caller: 'kilo-ai-attribution' },
+    { environment: 'production', caller: 'sts' },
+    { environment: 'development', caller: 'sts-local' },
+    { environment: 'production', caller: 'internal-read-proxy' },
+    { environment: 'development', caller: 'internal-read-proxy-local' },
+  ])(
+    'serves $caller its verifier methods in $environment but refuses widgetRevocations',
+    async ({ environment, caller }) => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      const ctx = Object.assign(createExecutionContext(), { props: { caller } });
+      const reader = new FeedReader(ctx, {
+        UTS_ENVIRONMENT: environment,
+        UTS_MINT: { signerKeys: async () => null },
+        UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+        CF_VERSION_METADATA: { ...VERSION, id: `reader-limited-${environment}-${caller}` },
+      });
+      expect(await reader.head()).toMatchObject({ status: 'ok' });
+      expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+        status: 'refused',
+      });
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({
+          event: 'uts_feed.reader.refused',
+          method: 'widgetRevocations',
+          caller,
+        })
+      );
+      await waitOnExecutionContext(ctx);
+    }
+  );
+
+  it('refuses internal-read-proxy in development', async () => {
     const ctx = Object.assign(createExecutionContext(), {
-      props: { caller: 'kilo-ai-attribution' },
+      props: { caller: 'internal-read-proxy' },
     });
     const reader = new FeedReader(ctx, {
-      UTS_ENVIRONMENT: 'production',
+      UTS_ENVIRONMENT: 'development',
       UTS_MINT: { signerKeys: async () => null },
       UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      CF_VERSION_METADATA: { ...VERSION, id: 'reader-irp-refused-development' },
+    });
+    expect(await reader.head()).toEqual({ status: 'refused' });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('asks the widget-grant store for held grants only when its caller does', async () => {
+    const status = vi.fn(async (_sids: readonly string[], options?: { held?: boolean }) => ({
+      status: 'ok',
+      revoked: [],
+      ...(options?.held === true ? { held: ['00000000-0000-4000-8000-000000000002'] } : {}),
+    }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
       CF_VERSION_METADATA: VERSION,
     });
-    expect(await reader.head()).toMatchObject({ status: 'ok' });
-    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
-      status: 'refused',
+    const sid = '00000000-0000-4000-8000-000000000001';
+    expect(await reader.widgetRevocations([sid])).toEqual({ status: 'ok', revoked: [] });
+    expect(status).toHaveBeenLastCalledWith([sid], undefined);
+    expect(await reader.widgetRevocations([sid], { held: true })).toEqual({
+      status: 'ok',
+      revoked: [],
+      held: ['00000000-0000-4000-8000-000000000002'],
     });
-    expect(warn).toHaveBeenCalledWith(
-      JSON.stringify({
-        event: 'uts_feed.reader.refused',
-        method: 'widgetRevocations',
-        caller: 'kilo-ai-attribution',
-      })
+    expect(status).toHaveBeenLastCalledWith([sid], { held: true });
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('disposes the widget-grant result once it holds the validated copy', async () => {
+    const dispose = vi.fn();
+    const status = vi.fn(async () => ({
+      status: 'ok',
+      revoked: [],
+      [Symbol.dispose]: dispose,
+    }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: VERSION,
+    });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'ok',
+      revoked: [],
+    });
+    expect(dispose).toHaveBeenCalledOnce();
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('disposes a malformed widget-grant result and answers unavailable', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const dispose = vi.fn();
+    const status = vi.fn(async () => ({
+      status: 'ok',
+      revoked: 'not-an-array',
+      [Symbol.dispose]: dispose,
+    }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: VERSION,
+    });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: 5,
+    });
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(error).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'uts_feed.widget_revocations.invalid_answer' })
     );
     await waitOnExecutionContext(ctx);
   });
 
-  it.each(['o11y', 'web', 'ai-gateway', 'ai-attribution', 'session-sync-staging', 'constructor'])(
-    'refuses production caller %s on every method before reading',
-    async caller => {
-      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
-      const objects = feedReads([okHead()], [okList]);
-      const signerKeys = vi.fn(async () => null);
-      const ctx = Object.assign(createExecutionContext(), { props: { caller } });
-      const reader = new FeedReader(ctx, {
-        UTS_ENVIRONMENT: 'production',
-        UTS_MINT: { signerKeys },
-        UTS_FEED_READS: objects.binding,
-        CF_VERSION_METADATA: { ...VERSION, id: `reader-refused-${caller}` },
+  it('normalizes the mint plain unavailable without logging an invalid answer', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const dispose = vi.fn();
+    const status = vi.fn(async () => ({
+      status: 'unavailable',
+      [Symbol.dispose]: dispose,
+    }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: VERSION,
+    });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: 5,
+    });
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(error).not.toHaveBeenCalledWith(
+      JSON.stringify({ event: 'uts_feed.widget_revocations.invalid_answer' })
+    );
+    expect(error).not.toHaveBeenCalled();
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('gives up a stalled widget-grant read after the guard and disposes a late result', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const late = Promise.withResolvers<unknown>();
+      const dispose = vi.fn();
+      const status = vi.fn(async () => await late.promise);
+      const ctx = Object.assign(createExecutionContext(), {
+        props: { caller: 'notifications' },
       });
-      for (const method of ['jwks', 'head', 'list', 'bootstrap'] as const) {
-        const answer = method === 'list' ? await reader.list(listHash) : await reader[method]();
-        expect(answer).toEqual({ status: 'refused' });
-        expect(warn).toHaveBeenCalledWith(
-          JSON.stringify({ event: 'uts_feed.reader.refused', method, caller })
-        );
-      }
-      expect(signerKeys).not.toHaveBeenCalled();
-      expect(objects.calls).toEqual([]);
-      await waitOnExecutionContext(ctx);
+      const reader = new FeedReader(ctx, {
+        UTS_ENVIRONMENT: 'development',
+        UTS_MINT: { signerKeys: async () => null },
+        UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+        UTS_WIDGET_GRANTS: { status },
+        CF_VERSION_METADATA: VERSION,
+      });
+      const pending = reader.widgetRevocations(['00000000-0000-4000-8000-000000000001']);
+      await vi.advanceTimersByTimeAsync(WIDGET_READ_GUARD_MS);
+      expect(await pending).toEqual({ status: 'unavailable', retryAfterSeconds: 5 });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.widget_revocations.timed_out' })
+      );
+      late.resolve({ status: 'ok', revoked: [], [Symbol.dispose]: dispose });
+      await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+    } finally {
+      vi.useRealTimers();
     }
-  );
+  });
+
+  it.each([
+    { caller: 'notifications', answer: { status: 'ok', revoked: [] } },
+    { caller: 'session-sync', answer: { status: 'refused' } },
+  ])('serves production widgetRevocations to $caller only if it reads them', async args => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const status = vi.fn(async () => ({ status: 'ok', revoked: [] }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: args.caller } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'production',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: { ...VERSION, id: `reader-widget-${args.caller}` },
+    });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual(
+      args.answer
+    );
+    expect(status).toHaveBeenCalledTimes(args.answer.status === 'ok' ? 1 : 0);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it.each([
+    'o11y',
+    'web',
+    'ai-gateway',
+    'ai-attribution',
+    'session-sync-local',
+    'sts-local',
+    'internal-read-proxy-local',
+    'constructor',
+  ])('refuses production caller %s on every method before reading', async caller => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const objects = feedReads([okHead()], [okList]);
+    const signerKeys = vi.fn(async () => null);
+    const ctx = Object.assign(createExecutionContext(), { props: { caller } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'production',
+      UTS_MINT: { signerKeys },
+      UTS_FEED_READS: objects.binding,
+      CF_VERSION_METADATA: { ...VERSION, id: `reader-refused-${caller}` },
+    });
+    for (const method of ['jwks', 'head', 'list', 'bootstrap'] as const) {
+      const answer = method === 'list' ? await reader.list(listHash) : await reader[method]();
+      expect(answer).toEqual({ status: 'refused' });
+      expect(warn).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.reader.refused', method, caller })
+      );
+    }
+    expect(signerKeys).not.toHaveBeenCalled();
+    expect(objects.calls).toEqual([]);
+    await waitOnExecutionContext(ctx);
+  });
 
   it('refuses a binding without a caller', async () => {
     expect(await readers.PROPLESS_READER.head()).toEqual({ status: 'refused' });
@@ -473,6 +678,7 @@ describe('FeedReader entrypoint', () => {
     const keys = [
       { kty: 'OKP', crv: 'Ed25519', x, kid: `uts-token-00-${x}`, alg: 'EdDSA', use: 'sig' },
     ];
+    const feedKeys = feedKeysOf(0);
     const answer = {
       status: 'answered',
       answer: {
@@ -481,6 +687,10 @@ describe('FeedReader entrypoint', () => {
             ? { signer, status: 'ok', keys, readAt: now - 120_000 }
             : { signer, status: 'unavailable' }
         ),
+        feeds: [
+          { feed: 0, status: 'ok', readAt: now - 120_000, keys: feedKeys },
+          { feed: 1, status: 'unavailable' },
+        ],
       },
     };
     const objects = feedReads([], []);
@@ -490,11 +700,65 @@ describe('FeedReader entrypoint', () => {
       UTS_FEED_READS: objects.binding,
       CF_VERSION_METADATA: VERSION,
     };
-    const ctx = createExecutionContext();
-    const read = FeedReaderJwksSchema.parse(await readerJwks(env, ctx));
-    await waitOnExecutionContext(ctx);
-    expect(read).toEqual({ status: 'ok', jwks: { keys }, keyAges: { newest: 120, oldest: 120 } });
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, env);
+    const held = {
+      status: 'ok',
+      jwks: { keys: [...keys, ...feedKeys] },
+      keyAges: { newest: 120, oldest: 120 },
+    };
+    // Called with no options, the answer keeps the pre-PR strict shape: signers 1–15 answered no
+    // keys, and a verifier of the earlier release still parses it.
+    const withoutOptions = FeedReaderJwksSchema.parse(await reader.jwks());
+    expect(withoutOptions).toEqual(held);
+    expect(Object.hasOwn(withoutOptions, 'incompleteSigners')).toBe(false);
+    // Only a caller that asks for them is told which signers cannot be judged from this set.
+    expect(FeedReaderJwksSchema.parse(await reader.jwks({ incompleteSigners: true }))).toEqual({
+      ...held,
+      incompleteSigners: Array.from({ length: 15 }, (_, signer) => signer + 1),
+    });
     expect(objects.calls).toEqual([]);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('answers bootstrap() with the incomplete signers only when its caller asks', async () => {
+    const now = Date.now();
+    const x = 'A'.repeat(43);
+    const keys = [
+      { kty: 'OKP', crv: 'Ed25519', x, kid: `uts-token-00-${x}`, alg: 'EdDSA', use: 'sig' },
+    ];
+    const answer = {
+      status: 'answered',
+      answer: {
+        signers: Array.from({ length: 16 }, (_, signer) =>
+          signer === 0
+            ? { signer, status: 'ok', keys, readAt: now }
+            : { signer, status: 'unavailable' }
+        ),
+        feeds: [
+          { feed: 0, status: 'ok', readAt: now, keys: feedKeysOf(0) },
+          { feed: 1, status: 'unavailable' },
+        ],
+      },
+    };
+    const env: Env = {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => answer },
+      UTS_FEED_READS: feedReads([okHead('abc')], [okList]).binding,
+      CF_VERSION_METADATA: VERSION,
+    };
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, env);
+    const withoutOptions = FeedReaderBootstrapSchema.parse(await reader.bootstrap());
+    expect(withoutOptions.status).toBe('ok');
+    expect(Object.hasOwn(withoutOptions, 'incompleteSigners')).toBe(false);
+    expect(
+      FeedReaderBootstrapSchema.parse(await reader.bootstrap({ incompleteSigners: true }))
+    ).toMatchObject({
+      status: 'ok',
+      incompleteSigners: Array.from({ length: 15 }, (_, signer) => signer + 1),
+    });
+    await waitOnExecutionContext(ctx);
   });
 
   it('answers jwks() unavailable, not a feed-keys-only set, when no signer key is held', async () => {

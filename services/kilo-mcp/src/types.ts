@@ -241,27 +241,6 @@ export type ProtectedRequestsApi = {
 };
 
 /**
- * The authenticator enrollment surface the org picker depends on. The
- * DurableObjectStub of KiloMcpOAuthStore satisfies it structurally.
- */
-export type AuthenticatorEnrollmentApi = {
-  /**
-   * The admin's authenticator, created on first call. Every later call returns
-   * the SAME secret (a picker re-render must never invalidate the secret the
-   * admin already scanned) plus whether a code has verified against it.
-   */
-  ensureAuthenticator(
-    kiloUserId: string,
-    nowIso: string
-  ): Promise<{ secret: string; verified: boolean }>;
-  /**
-   * Verify an enrollment code against the stored secret and mark the
-   * authenticator verified; false when the code does not match.
-   */
-  confirmAuthenticator(kiloUserId: string, code: string, nowIso: string): Promise<boolean>;
-};
-
-/**
  * Injectable Vectorize kNN hook (filled by s3). Returns extra candidates with
  * semantic scores keyed by catalog path; defaults to none.
  */

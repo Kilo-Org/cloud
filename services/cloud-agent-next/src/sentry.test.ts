@@ -11,6 +11,7 @@ import { ZodError } from 'zod';
 import { DrizzleQueryError } from 'drizzle-orm/errors';
 import { logger, withLogTags } from './logger.js';
 import { ContainersLaunchInterruptedError } from './sandbox-containers/launch-interrupted.js';
+import { CLOUD_AGENT_PARENT_AUTHORITY_DENIED } from './cloud-agent-authority.js';
 import {
   captureCloudAgentException,
   cloudAgentSentryOptions,
@@ -84,6 +85,27 @@ describe('Cloud Agent exception policy', () => {
       true
     );
     expect(shouldCaptureCloudAgentException(new TypeError('Unexpected bug'))).toBe(true);
+  });
+
+  it('does not report a deliberate Cloud Agent authority refusal', () => {
+    const denial = new Error(CLOUD_AGENT_PARENT_AUTHORITY_DENIED);
+    expect(shouldCaptureCloudAgentException(denial, 'workspace')).toBe(false);
+    expect(shouldCaptureCloudAgentException(denial, 'session')).toBe(false);
+    expect(
+      shouldCaptureCloudAgentException(
+        new Error(`Cloud Agent delegation failed: ${CLOUD_AGENT_PARENT_AUTHORITY_DENIED}`),
+        'workspace'
+      )
+    ).toBe(false);
+    expect(
+      shouldCaptureCloudAgentException(new Error('Workspace launch failed'), 'workspace')
+    ).toBe(true);
+    const event: ErrorEvent = {
+      type: undefined,
+      exception: { values: [{ type: 'Error', value: 'Cloud Agent internal error' }] },
+    };
+    const hint = { originalException: denial };
+    expect(cloudAgentSentryOptions(telemetryEnv, 'workspace').beforeSend?.(event, hint)).toBeNull();
   });
 
   it('does not report a lost client or Durable Object connection', () => {

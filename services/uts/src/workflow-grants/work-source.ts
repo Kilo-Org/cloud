@@ -23,10 +23,12 @@ import {
 } from '@kilocode/uts-contracts';
 import type { z } from 'zod';
 import type { UtsConfig } from '../env';
+import { type ExchangeWindows, exchangeRetryAfter, newExchangeWindows } from '../exchange/limits';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
-import type { ServiceTokenCheck, ServiceTokenVerifier } from '../subjects/service-tokens';
+import { callerFailure, type ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import type { WorkSources } from './work-source-store';
 
@@ -100,19 +102,27 @@ export type WorkGrantLinkValidator = (
   input: z.infer<typeof WorkGrantLinkSchema>
 ) => Promise<'valid' | 'not_found' | 'unavailable'>;
 
-function callerFailure(caller: Exclude<ServiceTokenCheck, { status: 'verified' }>) {
-  switch (caller.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, { 'WWW-Authenticate': 'Bearer' });
-    case 'unavailable':
-      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-        'Retry-After': String(caller.retryAfterSeconds),
-      });
-    case 'insufficient_scope':
-    case 'workload_refused':
-      return jsonResponse({ error: 'insufficient_scope' }, 403);
+const MAX_WORK_GRANT_BODY_BYTES = 4096;
+
+async function readWorkGrantBody<Schema extends z.ZodType>(
+  request: Request,
+  schema: Schema,
+  description: string
+): Promise<z.output<Schema> | Response> {
+  const body = await readBoundedJsonResult(request, MAX_WORK_GRANT_BODY_BYTES);
+  if (body.status === 'too_large') {
+    return oauthError('invalid_request', 413, 'request body is too large');
   }
+  if (body.status !== 'ok') return oauthError('invalid_request', 400, description);
+  const parsed = schema.safeParse(body.value);
+  return parsed.success ? parsed.data : oauthError('invalid_request', 400, description);
+}
+
+/** This isolate's derive budgets: per calling workload, and per named root grant. */
+const DERIVE_WINDOWS = newExchangeWindows();
+
+function slowDown(limit: 'caller' | 'subject', seconds: number): Response {
+  return jsonResponse({ error: 'slow_down', limit }, 429, { 'Retry-After': String(seconds) });
 }
 
 export async function handleWorkSourceDerive(
@@ -122,6 +132,7 @@ export async function handleWorkSourceDerive(
     callers: ServiceTokenVerifier;
     store: WorkSources;
     validateLink: WorkGrantLinkValidator;
+    windows?: ExchangeWindows;
   }
 ): Promise<Response> {
   if (request.method !== 'POST') {
@@ -132,10 +143,22 @@ export async function handleWorkSourceDerive(
     UTS_WORK_GRANT_DERIVE_SCOPE
   );
   if (caller.status !== 'verified') return callerFailure(caller);
-  const body = WorkGrantDeriveSchema.safeParse(await request.json().catch(() => null));
-  if (!body.success)
-    return oauthError('invalid_request', 400, 'grant_id, target and scope are required');
-  const { scope, grant_id, target } = body.data;
+  // Both budgets are charged before the store, Web's link check or the provider is reached.
+  const windows = deps.windows ?? DERIVE_WINDOWS;
+  const nowMs = Date.now();
+  const callerWait = exchangeRetryAfter(windows, 'caller', caller.workload, nowMs);
+  if (callerWait !== null) return slowDown('caller', callerWait);
+  const body = await readWorkGrantBody(
+    request,
+    WorkGrantDeriveSchema,
+    'grant_id, target and scope are required'
+  );
+  if (body instanceof Response) return body;
+  const { scope, target } = body;
+  // One spelling of the root id, as revoke uses: the stored rows and the budget key compare text.
+  const grantId = body.grant_id.toLowerCase();
+  const grantWait = exchangeRetryAfter(windows, 'subject', grantId, nowMs);
+  if (grantWait !== null) return slowDown('subject', grantWait);
   const environment = deps.config.environment;
   const rule = UTS_EXCHANGE_POLICY[caller.workload]?.find(
     (rule): rule is WorkGrantExchangeRule =>
@@ -144,13 +167,14 @@ export async function handleWorkSourceDerive(
       rule.environments.includes(environment)
   );
   if (rule === undefined) return jsonResponse({ error: 'insufficient_scope' }, 403);
-  const lookup = { environment, actor: caller.workload, rule, grantId: grant_id };
+  const lookup = { environment, actor: caller.workload, rule, grantId };
   const invalid = () => oauthError('invalid_grant', 400, 'the root or job is invalid or revoked');
   try {
     const root = await deps.store.findRoot(lookup);
     if (root === null) return invalid();
     const link = WorkGrantLinkSchema.safeParse({
-      ...body.data,
+      ...body,
+      grant_id: grantId,
       root: root.target,
       org: root.org_id,
     });
@@ -171,6 +195,7 @@ export async function handleWorkSourceDerive(
 export async function exchangeWorkSource(input: {
   config: UtsConfig;
   now: number;
+  clock: () => number;
   maximumLifetime: number;
   actor: string;
   rule: WorkGrantExchangeRule;
@@ -240,11 +265,13 @@ export async function exchangeWorkSource(input: {
     const signed = await input.sign(grantId, [claims]);
     if (signed.status === 'unavailable') return temporarilyUnavailable();
     if (signed.status === 'misconfigured') return oauthError('server_error', 500);
+    const expiresIn = Math.floor((claims.exp * 1000 - input.clock()) / 1000);
+    if (expiresIn <= 0) return temporarilyUnavailable();
     const response: TokenExchangeResponse = {
       access_token: signed.tokens[0],
       issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
       token_type: 'Bearer',
-      expires_in: lifetime,
+      expires_in: expiresIn,
       scope,
     };
     return jsonResponse(response, 200, { Pragma: 'no-cache' });
@@ -287,16 +314,21 @@ export async function handleWorkSourceRevoke(
     UTS_WORK_GRANT_REVOKE_SCOPE
   );
   if (caller.status !== 'verified') return callerFailure(caller);
-  const body = WorkGrantRevokeSchema.safeParse(await request.json().catch(() => null));
-  if (!body.success) return oauthError('invalid_request', 400, 'grant_id and target are required');
+  const body = await readWorkGrantBody(
+    request,
+    WorkGrantRevokeSchema,
+    'grant_id and target are required'
+  );
+  if (body instanceof Response) return body;
+  const { grant_id, target } = body;
   try {
-    const forgeScope = forgeRetirementScope(body.data.target);
+    const forgeScope = forgeRetirementScope(target);
     if (forgeScope !== null && (caller.workload !== 'web' || !deps.revokeGitForgeGrant)) {
       return jsonResponse({ error: 'not_found' }, 404);
     }
-    const grantId = body.data.grant_id.toLowerCase();
+    const grantId = grant_id.toLowerCase();
     if (caller.workload === 'web') {
-      const revocation = WebWorkGrantRevokeSchema.safeParse(body.data);
+      const revocation = WebWorkGrantRevokeSchema.safeParse(body);
       if (!revocation.success) return jsonResponse({ error: 'not_found' }, 404);
       const verified = await deps.validateWebRevocation({
         ...revocation.data,
@@ -312,7 +344,7 @@ export async function handleWorkSourceRevoke(
             environment: deps.config.environment,
             actor: caller.workload,
             grantId,
-            target: body.data.target,
+            target,
           });
     if (result.outcome === 'not_found') return jsonResponse({ error: 'not_found' }, 404);
     if ((await deps.publish(result.feed_entries)) !== 'published') return temporarilyUnavailable();

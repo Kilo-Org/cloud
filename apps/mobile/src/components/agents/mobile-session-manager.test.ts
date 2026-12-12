@@ -93,6 +93,7 @@ const getCloudSessionMessagesPageQuery = vi.fn();
 const getOrganizationCloudSessionQuery = vi.fn();
 const getOrganizationCloudSessionMessagesPageQuery = vi.fn();
 const activeSessionsListQuery = vi.fn();
+const questionMutate = vi.fn();
 vi.mock('@/lib/trpc', () => ({
   trpcClient: {
     activeSessions: {
@@ -110,6 +111,8 @@ vi.mock('@/lib/trpc', () => ({
       prepareSession: { mutate: prepareSessionMutate },
       sendMessage: { mutate: sendMessageMutate },
       cancelQueuedMessage: { mutate: cancelQueuedMessageMutate },
+      answerQuestion: { mutate: questionMutate },
+      rejectQuestion: { mutate: questionMutate },
     },
     organizations: {
       cloudAgentNext: {
@@ -896,7 +899,8 @@ describe('createMobileAgentSessionManager api.respondToPermission', () => {
   beforeEach(() => {
     configHolder.current = null;
     mockCreateSessionManager.mockClear();
-    answerSessionPermissionMock.mockReset();
+    answerSessionPermissionMock.mockReset().mockResolvedValue({ success: true });
+    questionMutate.mockReset();
   });
 
   function setup(organizationId?: string): SessionManagerConfig {
@@ -939,6 +943,35 @@ describe('createMobileAgentSessionManager api.respondToPermission', () => {
       organizationId: ORGANIZATION_ID,
     });
   });
+
+  it('rejects with not_pending when the shared body reports success false', async () => {
+    answerSessionPermissionMock.mockResolvedValue({ success: false });
+    const config = setup();
+    await expect(
+      config.api.respondToPermission({
+        sessionId: 'c-1' as CloudAgentSessionId,
+        requestId: 'p-1',
+        response: 'once',
+      })
+    ).rejects.toMatchObject({ name: 'PermissionNotPendingError', kind: 'not_pending' });
+  });
+
+  it.each(['answer', 'reject'] as const)(
+    'does not report an unapplied question %s as success',
+    async action => {
+      const config = setup();
+      const input = {
+        sessionId: 'c-1' as CloudAgentSessionId,
+        requestId: 'q-1',
+        answers: [['answer']],
+      };
+      questionMutate
+        .mockResolvedValueOnce({ success: false })
+        .mockResolvedValueOnce({ success: true });
+      await expect(config.api[action](input)).rejects.toMatchObject({ kind: 'not_pending' });
+      await expect(config.api[action](input)).resolves.toBeUndefined();
+    }
+  );
 });
 
 describe('isCancelQueuedUpgradeRequired', () => {

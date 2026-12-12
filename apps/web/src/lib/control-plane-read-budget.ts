@@ -22,6 +22,17 @@ const RESPONSE_SLACK_MS = 2_000;
  */
 export type ControlPlaneReadClock = { controlPlaneStartedAt?: number; trpcPath?: string };
 
+/**
+ * What remains of the mobile procedure budget for one read, or null for a
+ * caller with no mobile budget (web, CLI, tests). Resolvers that hand a
+ * deadline to an outbound call use the same value {@link
+ * withControlPlaneReadBudget} hands the read, so the transport's cutoff and
+ * the read's abort signal describe one window.
+ */
+export function controlPlaneReadBudgetMs(clock: ControlPlaneReadClock): number | null {
+  return remainingBudgetMs(clock);
+}
+
 export type ControlPlaneReadBudgetOptions<TResult> = {
   /** The procedure context (`ctx`); only the budget clock and path are read. */
   clock: ControlPlaneReadClock;

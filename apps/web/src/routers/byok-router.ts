@@ -8,6 +8,8 @@ import {
   type OrganizationRole,
 } from '@kilocode/app-shared/organizations';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
 } from '@kilocode/web-shared/routers/organizations/utils';
@@ -23,7 +25,12 @@ import {
   previewByokRouting,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import { byok_api_keys, MODELS_BY_PROVIDER_ADMIN_URL } from '@kilocode/db/schema';
+import { byok_api_keys, kilocode_users, MODELS_BY_PROVIDER_ADMIN_URL } from '@kilocode/db/schema';
+import {
+  getOrganizationById,
+  mutateOrganizationSettings,
+} from '@kilocode/web-shared/lib/organizations/organizations';
+import { resolveByokKiloCreditsFallback } from '@kilocode/web-shared/lib/ai-gateway/byok/kilo-credits-fallback';
 import { and, eq, ne, sql } from 'drizzle-orm';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import {
@@ -36,6 +43,8 @@ import {
   ReorderBYOKKeysInputSchema,
   TestBYOKKeyInputSchema,
   PreviewBYOKRoutingInputSchema,
+  KiloCreditsFallbackSchema,
+  SetKiloCreditsFallbackInputSchema,
   BYOKApiKeyResponseSchema,
   CreateByokPrivateProviderInputSchema,
   UpdateByokPrivateProviderInputSchema,
@@ -132,16 +141,21 @@ import {
 } from '@/lib/byok/private-provider-models-dev';
 import { loadModelsDevCatalog } from '@/lib/providers/direct-byok/models-dev';
 import {
-  findPrivateProviderOriginChanges,
-  getPrivateProviderBaseUrls,
+  findPrivateProviderCredentialsChange,
+  findPrivateProviderModelsUrlChange,
   getPrivateProviderOrigin,
-  isOutsidePrivateProviderOrigins,
+  PRIVATE_PROVIDER_CREDENTIALS_CHANGE_MESSAGES,
 } from '@/lib/byok/private-provider-origin';
+import {
+  getByokPrivateModelBaseUrls,
+  getByokPrivateProviderModelsUrl,
+} from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/route';
 
 const KEYS_CHANGED_MESSAGE = 'Your API keys changed. Reload the page and try again.';
 const PRIVATE_PROVIDER_NOT_FOUND_MESSAGE = 'BYOK private provider not found';
 const PRIVATE_PROVIDER_CHANGED_MESSAGE = 'The private provider changed; reload and try again';
-const PRIVATE_PROVIDER_HOST_CHANGED_MESSAGE = 'Enter the credentials again to use a different host';
+const PRIVATE_PROVIDER_UNREADABLE_DEFINITION_MESSAGE =
+  'The saved private provider configuration is no longer valid; enter the credentials again';
 const PRIVATE_PROVIDER_CREDENTIALS_UNREADABLE_MESSAGE =
   'The stored private provider credentials could not be read. Try again, or enter the credentials again.';
 const logByokWarning = sentryLogger('byok-key-test', 'warning');
@@ -335,12 +349,12 @@ async function rejectUnavailablePrivateProviders(organizationId: string) {
 }
 
 /**
- * Applies the upstream URL policy to every base URL of `definition`. The policy depends only on the
- * scheme and host, so each origin is checked once.
+ * Applies the upstream URL policy to every base URL `definition`'s models use. The policy depends
+ * only on the scheme and host, so each origin is checked once.
  */
 async function rejectDisallowedPrivateProviderUrls(definition: ByokPrivateProviderDefinition) {
   const byOrigin = new Map<string, string>();
-  for (const baseUrl of getPrivateProviderBaseUrls(definition)) {
+  for (const baseUrl of getByokPrivateModelBaseUrls(definition)) {
     const origin = getPrivateProviderOrigin(baseUrl) ?? baseUrl;
     if (!byOrigin.has(origin)) byOrigin.set(origin, baseUrl);
   }
@@ -395,29 +409,53 @@ async function findOrganizationPrivateProviderKey(organizationId: string, id: st
   return key;
 }
 
-/** The stored definition of private provider key `key`, or BAD_REQUEST when it no longer parses. */
+/**
+ * The stored definition of private provider key `key`, or BAD_REQUEST when it no longer parses: its
+ * credentials can then only be replaced, together with the definition.
+ */
 function readStoredPrivateProviderDefinition(
   key: Parameters<typeof readByokPrivateProviderDefinition>[0]
 ): ByokPrivateProviderDefinition {
   const stored = readByokPrivateProviderDefinition(key);
   if (!stored) {
-    throw new TRPCError({ code: 'BAD_REQUEST', message: PRIVATE_PROVIDER_HOST_CHANGED_MESSAGE });
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: PRIVATE_PROVIDER_UNREADABLE_DEFINITION_MESSAGE,
+    });
   }
   return stored;
 }
 
 /**
- * Stored credentials may only be sent to the hosts they were saved for: every base URL of
- * `definition`, the private provider's and each model's, must be on a host one of the stored base
- * URLs is on.
+ * Stored credentials may only be kept for the same provider type and credentials type, and sent
+ * only to the hosts they were saved for (`findPrivateProviderCredentialsChange`).
  */
-function rejectPrivateProviderHostChange(
+function rejectPrivateProviderCredentialsChange(
   key: Parameters<typeof readByokPrivateProviderDefinition>[0],
-  definition: Pick<ByokPrivateProviderDefinition, 'base_url' | 'models'>
+  definition: ByokPrivateProviderDefinition
 ): void {
-  const stored = readStoredPrivateProviderDefinition(key);
-  if (findPrivateProviderOriginChanges(stored, definition).length > 0) {
-    throw new TRPCError({ code: 'BAD_REQUEST', message: PRIVATE_PROVIDER_HOST_CHANGED_MESSAGE });
+  const change = findPrivateProviderCredentialsChange(
+    readStoredPrivateProviderDefinition(key),
+    definition
+  );
+  if (change) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: PRIVATE_PROVIDER_CREDENTIALS_CHANGE_MESSAGES[change],
+    });
+  }
+}
+
+/** The credentials must be of the type the definition says they are. */
+function rejectCredentialsTypeMismatch(
+  credentials: ByokPrivateProviderCredentials,
+  connection: Pick<ByokPrivateProviderDefinition, 'credentials_type'>
+): void {
+  if (credentials.type !== connection.credentials_type) {
+    throw new TRPCError({
+      code: 'BAD_REQUEST',
+      message: `The credentials must be of type ${connection.credentials_type}, as the private provider says`,
+    });
   }
 }
 
@@ -442,6 +480,31 @@ function rejectManagedKeyMutation(managementSource: 'user' | 'coding_plan') {
       message: MANAGED_KEY_READ_ONLY_MESSAGE,
     });
   }
+}
+
+/**
+ * The owner's fall-back-to-Kilo-credits setting, read from the primary so the settings page shows
+ * what was just saved.
+ */
+async function readKiloCreditsFallback(userId: string, organizationId: string | undefined) {
+  if (organizationId) {
+    const organization = await getOrganizationById(organizationId);
+    if (!organization) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'Organization not found' });
+    }
+    return {
+      enabled: resolveByokKiloCreditsFallback({
+        kind: 'organization',
+        settings: organization.settings,
+      }),
+    };
+  }
+  const [user] = await db
+    .select({ byok_kilo_credits_fallback: kilocode_users.byok_kilo_credits_fallback })
+    .from(kilocode_users)
+    .where(eq(kilocode_users.id, userId));
+  if (!user) throw new TRPCError({ code: 'NOT_FOUND', message: 'User not found' });
+  return { enabled: resolveByokKiloCreditsFallback({ kind: 'user', user }) };
 }
 
 async function fetchCatalogModeSupportedModels(): Promise<Record<string, string[]>> {
@@ -592,6 +655,8 @@ export const byokRouter = createTRPCRouter({
     .input(ListBYOKKeysInputSchema)
     .output(z.boolean())
     .query(async ({ input, ctx }) => {
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
@@ -604,6 +669,8 @@ export const byokRouter = createTRPCRouter({
     .output(z.array(BYOKApiKeyResponseSchema))
     .query(async ({ input, ctx }): Promise<BYOKApiKeyResponse[]> => {
       const { organizationId } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       // If organizationId provided, verify membership; otherwise use user's own keys
       const organizationRole = organizationId
@@ -637,6 +704,8 @@ export const byokRouter = createTRPCRouter({
     .input(ListBYOKKeysInputSchema)
     .output(z.array(z.object({ id: UserByokProviderIdSchema, name: z.string() })))
     .query(async ({ input, ctx }) => {
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
       if (input.organizationId) {
         await ensureOrganizationAccess(ctx, input.organizationId);
       }
@@ -652,6 +721,8 @@ export const byokRouter = createTRPCRouter({
     .output(z.array(BYOKApiKeyResponseSchema))
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse[]> => {
       const { organizationId } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
       const organizationRole = organizationId
         ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES)
         : null;
@@ -699,29 +770,102 @@ export const byokRouter = createTRPCRouter({
     .output(ByokRoutingPreviewSchema)
     .query(async ({ input, ctx }) => {
       const { organizationId, modelId, apiKind } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
       if (organizationId) {
         await ensureOrganizationAccess(ctx, organizationId);
       }
+      const { enabled } = await readKiloCreditsFallback(ctx.user.id, organizationId);
       return previewByokRouting({
         fromDb: db,
         owner: byokOwner(ctx.user.id, organizationId),
         requestedModel: modelId.toLowerCase(),
         apiKind,
+        kiloCreditsFallback: enabled,
       });
+    }),
+
+  /**
+   * Whether a request the owner's BYOK cannot serve continues on Kilo credits. Any organization
+   * member reads it, because it governs their requests too.
+   */
+  getKiloCreditsFallback: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokRead })
+    .input(ListBYOKKeysInputSchema)
+    .output(KiloCreditsFallbackSchema)
+    .query(async ({ input, ctx }) => {
+      const { organizationId } = input;
+      if (organizationId) {
+        await ensureOrganizationAccess(ctx, organizationId);
+      }
+      return readKiloCreditsFallback(ctx.user.id, organizationId);
+    }),
+
+  /** Turns the Kilo credits fallback on or off. Only organization owners and admins change an organization's. */
+  setKiloCreditsFallback: baseProcedure
+    .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
+    .input(SetKiloCreditsFallbackInputSchema)
+    .output(KiloCreditsFallbackSchema)
+    .mutation(async ({ input, ctx }) => {
+      const { organizationId, enabled } = input;
+      if (!organizationId) {
+        await db
+          .update(kilocode_users)
+          .set({ byok_kilo_credits_fallback: enabled })
+          .where(eq(kilocode_users.id, ctx.user.id));
+        return { enabled };
+      }
+      await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES);
+      await db.transaction(async tx => {
+        let previouslyEnabled = enabled;
+        await mutateOrganizationSettings(
+          organizationId,
+          organization => {
+            previouslyEnabled = resolveByokKiloCreditsFallback({
+              kind: 'organization',
+              settings: organization.settings,
+            });
+            return {
+              ...organization.settings,
+              byok_kilo_credits_fallback: enabled,
+            };
+          },
+          tx
+        );
+        if (previouslyEnabled === enabled) return;
+        await createAuditLog({
+          action: 'organization.settings.change',
+          actor_email: ctx.user.google_user_email,
+          actor_id: ctx.user.id,
+          actor_name: ctx.user.google_user_name,
+          message: `BYOK fallback to Kilo credits turned ${enabled ? 'on' : 'off'}`,
+          organization_id: organizationId,
+          tx,
+        });
+      });
+      return { enabled };
     }),
 
   create: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(CreateBYOKKeyInputSchema)
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides the target before the resolver reads or
+      // stores anything; a tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      return next();
+    })
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, provider_id, api_key } = input;
 
       // Storing an organization credential needs a real owner or billing-manager
-      // membership: no staff admission or support grant stands in.
+      // membership: no staff admission or support grant stands in. The credential's signed
+      // organization decided above; the organization's live SSO policy decides below.
       const organizationRole = organizationId
         ? await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES)
         : null;
+      if (organizationId !== undefined) await assertOrganizationSso(ctx, organizationId);
 
       if (isByokPrivateProviderId(provider_id)) {
         throw new TRPCError({
@@ -827,15 +971,23 @@ export const byokRouter = createTRPCRouter({
   update: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(UpdateBYOKKeyInputSchema)
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides the target before the resolver reads or
+      // stores anything; a tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      return next();
+    })
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, id, api_key } = input;
 
       // Replacing an organization credential needs a real owner or billing-manager
-      // membership: no staff admission or support grant stands in.
+      // membership: no staff admission or support grant stands in. The credential's signed
+      // organization decided above; the organization's live SSO policy decides below.
       const organizationRole = organizationId
         ? await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES)
         : null;
+      if (organizationId !== undefined) await assertOrganizationSso(ctx, organizationId);
 
       // Verify key exists and belongs to the organization or user
       const [existingKey] = await db
@@ -874,6 +1026,13 @@ export const byokRouter = createTRPCRouter({
       }
 
       rejectManagedKeyMutation(existingKey.management_source);
+      // A key whose provider was removed serves no request, so a new credential would be stored for nothing.
+      if (!UserByokProviderIdSchema.safeParse(existingKey.provider_id).success) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: `Provider ${existingKey.provider_id} is no longer supported. Delete this key instead.`,
+        });
+      }
       if (isByokPrivateProviderId(existingKey.provider_id)) {
         throw new TRPCError({
           code: 'BAD_REQUEST',
@@ -939,6 +1098,8 @@ export const byokRouter = createTRPCRouter({
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, id, is_enabled } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       const organizationRole = organizationId
         ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES)
@@ -1012,6 +1173,8 @@ export const byokRouter = createTRPCRouter({
     .output(BYOKApiKeyResponseSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKApiKeyResponse> => {
       const { organizationId, id, serve_catalog_models } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       const organizationRole = organizationId
         ? await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_MANAGE_ROLES)
@@ -1078,6 +1241,8 @@ export const byokRouter = createTRPCRouter({
     .output(BYOKKeyTestResultSchema)
     .mutation(async ({ input, ctx }): Promise<BYOKKeyTestResult> => {
       const { organizationId, id, modelId } = input;
+      // A tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, organizationId);
 
       if (organizationId) {
         await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
@@ -1355,6 +1520,7 @@ export const byokRouter = createTRPCRouter({
         ORGANIZATION_BILLING_ROLES
       );
       await rejectUnavailablePrivateProviders(organizationId);
+      rejectCredentialsTypeMismatch(credentials, definition);
       rejectModelCatalogModeChanges(organizationRole, null, definition);
       await rejectDisallowedPrivateProviderUrls(definition);
 
@@ -1415,13 +1581,14 @@ export const byokRouter = createTRPCRouter({
         definition
       );
       const keepsCredentials = !credentials;
-      // Without new credentials, the write is valid only while the definition the host check read,
-      // and with it every host the saved credentials may be sent to, is still in place.
-      if (keepsCredentials) rejectPrivateProviderHostChange(existingKey, definition);
+      // Without new credentials, the write is valid only while the definition the check read, and
+      // with it every host the saved credentials may be sent to, is still in place.
+      if (credentials) rejectCredentialsTypeMismatch(credentials, definition);
+      else rejectPrivateProviderCredentialsChange(existingKey, definition);
       // The stored definition as written, which the conditional write compares against.
-      const checkedDefinition = StoredPrivateProviderSettingsSchema.parse(
-        existingKey.settings
-      ).private_provider;
+      const checkedDefinition = keepsCredentials
+        ? StoredPrivateProviderSettingsSchema.parse(existingKey.settings).private_provider
+        : undefined;
       await rejectDisallowedPrivateProviderUrls(definition);
 
       const envelope = credentials
@@ -1469,28 +1636,39 @@ export const byokRouter = createTRPCRouter({
     }),
 
   /**
-   * The models a private provider lists at `GET <base_url>/models`, ready to add to its definition. Uses
-   * the given credentials, or the stored credentials of private provider key `id`.
+   * The models a private provider connection lists (`getByokPrivateProviderModelsUrl`), ready to add
+   * to its definition. Uses the given credentials, or the stored credentials of private provider key
+   * `id`, which must have been saved for the same provider type, credentials type and host.
    */
   listModelsFromPrivateProvider: baseProcedure
     .input(ListByokPrivateProviderModelsInputSchema)
     .output(ListByokPrivateProviderModelsResponseSchema)
     .mutation(async ({ input, ctx }) => {
-      const { organizationId, base_url, id } = input;
+      const { organizationId, connection, id } = input;
       await ensureOrganizationAccess(ctx, organizationId, ORGANIZATION_BILLING_ROLES);
       await rejectUnavailablePrivateProviders(organizationId);
+      const modelsUrl = getByokPrivateProviderModelsUrl(connection);
+      if (!modelsUrl) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'This private provider cannot list its models; add them by hand.',
+        });
+      }
 
       let credentials = input.credentials;
-      if (!credentials && id) {
+      if (credentials) rejectCredentialsTypeMismatch(credentials, connection);
+      else if (id) {
         const key = await findOrganizationPrivateProviderKey(organizationId, id);
-        if (isOutsidePrivateProviderOrigins(readStoredPrivateProviderDefinition(key), base_url)) {
+        const definition = readStoredPrivateProviderDefinition(key);
+        const change = findPrivateProviderModelsUrlChange(definition, connection, modelsUrl);
+        if (change) {
           throw new TRPCError({
             code: 'BAD_REQUEST',
-            message: PRIVATE_PROVIDER_HOST_CHANGED_MESSAGE,
+            message: PRIVATE_PROVIDER_CREDENTIALS_CHANGE_MESSAGES[change],
           });
         }
         const stored = await decryptPrivateProviderCredentials(key);
-        if (!stored) {
+        if (stored?.type !== definition.credentials_type) {
           throw new TRPCError({
             code: 'PRECONDITION_FAILED',
             message: PRIVATE_PROVIDER_CREDENTIALS_UNREADABLE_MESSAGE,
@@ -1503,7 +1681,7 @@ export const byokRouter = createTRPCRouter({
       }
 
       try {
-        return await fetchByokPrivateProviderModels({ baseUrl: base_url, credentials });
+        return await fetchByokPrivateProviderModels({ connection, credentials });
       } catch (e) {
         if (e instanceof ByokPrivateProviderRequestError) {
           throw new TRPCError({ code: 'BAD_REQUEST', message: e.message });
@@ -1522,15 +1700,23 @@ export const byokRouter = createTRPCRouter({
   delete: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.byokWrite })
     .input(DeleteBYOKKeyInputSchema)
+    .use(async ({ ctx, input, next }) => {
+      // The credential's signed organization decides the target before the resolver reads or
+      // deletes anything; a tenant-bound credential may not fall through to the personal namespace.
+      assertSignedOrganizationScope(ctx, input.organizationId);
+      return next();
+    })
     .output(z.object({ success: z.boolean() }))
     .mutation(async ({ input, ctx }) => {
       const { organizationId, id } = input;
 
       // Removing an organization credential needs a real owner or billing-manager
-      // membership: no staff admission or support grant stands in.
+      // membership: no staff admission or support grant stands in. The credential's signed
+      // organization decided above; the organization's live SSO policy decides below.
       if (organizationId) {
         await ensureMemberOrganizationAccess(ctx.user, organizationId, ORGANIZATION_BILLING_ROLES);
       }
+      if (organizationId !== undefined) await assertOrganizationSso(ctx, organizationId);
 
       // Verify key exists and belongs to the organization or user
       const [existingKey] = await db

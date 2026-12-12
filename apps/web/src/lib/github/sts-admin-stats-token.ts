@@ -11,7 +11,6 @@ import {
 } from '@kilocode/sts-contracts';
 import { isConfirmedProductionRuntime, STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { getRedisClient, type RedisClient } from '@kilocode/web-shared/lib/redis';
-import { readServerSecret } from '@kilocode/web-shared/lib/server-secret';
 import { deploymentStsIdentity } from '@kilocode/web-shared/lib/sts-deployment-identity';
 import { getCache } from '@vercel/functions';
 
@@ -19,8 +18,7 @@ import { getCache } from '@vercel/functions';
  * The token the admin GitHub reads use: a Vercel production deployment mints the Kilo Maintainer
  * installation token from STS (`services/sts/policy/web.yaml` grants the `web` workload the
  * `pull_requests: read` and `members: read` permissions on the Kilo-Org repositories those reads
- * cover), and every other runtime reads `GITHUB_ADMIN_STATS_TOKEN`: local development, tests,
- * previews and the staging environment.
+ * cover), and every other runtime reads `GITHUB_ADMIN_STATS_TOKEN` from the environment.
  *
  * STS counts the mints of the whole `web` workload against one hourly budget, whatever instance or
  * region asks, so the deployment shares one installation token through the Vercel Runtime Cache
@@ -737,9 +735,12 @@ async function mintFromSts(budgetMs: number): Promise<CachedToken> {
   };
 }
 
-/** Every runtime but a confirmed Vercel production deployment keeps the environment value. */
-async function environmentToken(): Promise<string> {
-  const token = await readServerSecret('GITHUB_ADMIN_STATS_TOKEN');
+/**
+ * Every runtime but a confirmed Vercel production deployment reads its own environment value: a
+ * production deployment mints from STS and never falls back to a static token.
+ */
+function environmentToken(): string {
+  const token = process.env.GITHUB_ADMIN_STATS_TOKEN?.trim();
   if (!token) {
     throw new Error('Missing env var GITHUB_ADMIN_STATS_TOKEN; required for admin GitHub stats.');
   }
@@ -770,7 +771,7 @@ function sharedInstallationToken(): SharedInstallationToken {
 }
 
 export async function getGitHubAdminStatsToken(): Promise<string> {
-  if (!isConfirmedProductionRuntime()) return await environmentToken();
+  if (!isConfirmedProductionRuntime()) return environmentToken();
   if (STS_URL !== STS_ISSUERS.production) {
     throw new Error('STS_URL is not the production STS issuer this deployment mints from');
   }

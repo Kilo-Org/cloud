@@ -25,3 +25,50 @@ export class ActiveSessionsReadError extends TRPCError {
     });
   }
 }
+
+export type HostedCandidatesFailureReason =
+  | 'unconfigured'
+  | 'sender_refused'
+  | 'credential_unavailable'
+  | 'transport_error'
+  | 'invalid_response'
+  | 'http_error'
+  | 'rejected'
+  | 'timeout'
+  | 'summaries_unavailable';
+
+const RETRYABLE_HOSTED_CANDIDATES_REASONS: Partial<Record<HostedCandidatesFailureReason, true>> = {
+  credential_unavailable: true,
+  transport_error: true,
+  http_error: true,
+  timeout: true,
+  summaries_unavailable: true,
+};
+
+/** A hosted summary read that did not answer. The reason is a fixed code, never an error text. */
+export class HostedCandidatesReadError extends Error {
+  constructor(
+    readonly reason: HostedCandidatesFailureReason,
+    readonly status: number | null = null
+  ) {
+    super(reason);
+    this.name = 'HostedCandidatesReadError';
+  }
+
+  /** Transient dependency/upstream failures that a snapshot caller can retry on the next tick. */
+  get retryable(): boolean {
+    if (this.reason === 'http_error') return this.status === null || this.status >= 500;
+    return RETRYABLE_HOSTED_CANDIDATES_REASONS[this.reason] === true;
+  }
+}
+
+/** Walks the error cause chain (e.g. a TRPCError wrapper) to find a hosted summary failure. */
+export function unwrapHostedCandidatesReadError(error: unknown): HostedCandidatesReadError | null {
+  let current: unknown = error;
+  for (let depth = 0; depth < 6 && current !== undefined && current !== null; depth += 1) {
+    if (current instanceof HostedCandidatesReadError) return current;
+    if (typeof current !== 'object' || !('cause' in current)) return null;
+    current = current.cause;
+  }
+  return null;
+}

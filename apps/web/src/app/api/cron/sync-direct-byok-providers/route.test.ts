@@ -30,6 +30,7 @@ const summary = {
   total_providers: 2,
   total_models: 7,
   direct_byok_model_counts: { neuralwatt: 3, 'chutes-byok': 4 },
+  removed_unsupported_byok_keys: 0,
   time: 5,
 };
 

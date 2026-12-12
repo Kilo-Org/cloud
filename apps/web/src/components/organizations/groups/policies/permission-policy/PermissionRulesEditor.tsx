@@ -830,7 +830,6 @@ export function PermissionRulesEditor({
   const [patternOrder, setPatternOrder] = useState<Record<string, Rule[]>>({});
   const [moveError, setMoveError] = useState<string | null>(null);
   const common = getPermissionScope(document, 'all');
-  const tools = common.tools ?? {};
   const scoped = scopes.map(os => ({ os, scope: getPermissionScope(document, os) }));
   const visibleScopes = scoped.filter(
     ({ os }) => filter === 'all' || os === 'all' || os === filter
@@ -982,9 +981,10 @@ export function PermissionRulesEditor({
 
   function toolDefaults({ keys, label, description, pattern }: ToolRow) {
     const key = keys[0];
+    if (key === 'bash') return [bashDefault()];
     return visibleScopes.map(({ os, scope }) => {
       const fallback = toolDefault(scope.tools?.[key]);
-      if (os !== 'all' && (key === 'bash' || !fallback)) return null;
+      if (os !== 'all' && !fallback) return null;
       if (!pattern && !matches(...keys, label, description, fallback, osLabels[os])) return null;
       return (
         <DefaultRuleRow
@@ -1002,6 +1002,38 @@ export function PermissionRulesEditor({
     });
   }
 
+  function bashDefault() {
+    const profile = common.shell?.bash;
+    return (
+      <DefaultRuleRow
+        key="bash:all"
+        label="All commands (*)"
+        target="default for Bash"
+        value={profile?.fallback}
+        options={guardedActions}
+        unavailableHint="Allow is only available for individual Bash commands"
+        disabled={disabled}
+        onChange={fallback =>
+          update('all', {
+            ...common,
+            shell: { ...common.shell, bash: { rules: profile?.rules ?? [], fallback } },
+          })
+        }
+        onReset={
+          profile?.rules.length
+            ? undefined
+            : () =>
+                update('all', {
+                  ...common,
+                  shell: common.shell?.powershell
+                    ? { powershell: common.shell.powershell }
+                    : undefined,
+                })
+        }
+      />
+    );
+  }
+
   function renderPatternTool(tool: ToolRow) {
     const { keys, label, description, pattern } = tool;
     if (!pattern) return null;
@@ -1014,7 +1046,7 @@ export function PermissionRulesEditor({
       label,
       description,
       ...(key === 'bash'
-        ? [toolDefault(tools.bash)]
+        ? [common.shell?.bash?.fallback]
         : visibleScopes.map(({ scope }) => toolDefault(scope.tools?.[key])))
     );
     if (!includesMatch(rules, filterRule)) return null;
@@ -1043,9 +1075,11 @@ export function PermissionRulesEditor({
         >
           {toolDefaults(tool)}
         </RulesTable>
-        {key === 'bash' && !common.shell?.bash && filter === 'all' && (
+        {key === 'bash' && filter === 'all' && (
           <p className="type-label text-muted-foreground">
-            Adding a command enables a Bash profile. Shells without a profile are denied.
+            {common.shell?.bash
+              ? 'Commands that match no rule use All commands. Shells without a profile, such as PowerShell or zsh, are denied.'
+              : 'Setting All commands or adding a command enables a Bash profile. Shells without a profile are then denied.'}
           </p>
         )}
       </div>
@@ -1131,8 +1165,8 @@ export function PermissionRulesEditor({
             <div role="group" aria-label="PowerShell" className="py-4">
               <h4 className="type-body font-medium">PowerShell</h4>
               <p className="type-label text-muted-foreground mt-1">
-                Set rules for PowerShell commands. Shells without a profile are denied when shell
-                rules are set.
+                Set rules for PowerShell commands. Commands that match no rule use All commands.
+                Shells without a profile are denied when shell rules are set.
               </p>
               <RulesTable
                 name="PowerShell"

@@ -35,23 +35,29 @@ import {
 import type { OpenRouterProviderConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 import { withoutVirtualProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/virtual-models';
 import {
-  accountFreeModelLimitResponse,
-  anonymousFreeModelLimitResponse,
-  creditsBlockedResponse,
+  invalidTokenResponse,
+  paidModelAuthRequiredResponse,
+  temporarilyUnavailableResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { creditsBlockedResponse } from '@kilocode/web-shared/lib/ai-gateway/credits-blocked-responses';
+import {
   dataCollectionRequiredResponse,
   zeroDataRetentionUnavailableResponse,
+  inferenceRegionRefusedResponse,
+  managedGatewayDisabledResponse,
+  modelNotAllowedResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/model-routing-responses';
+import {
+  accountFreeModelLimitResponse,
+  anonymousFreeModelLimitResponse,
+  gatewayAccountRateLimitResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/access-limit-responses';
+import {
   extractFraudAndProjectHeaders,
   extractHeaderAndLimitLength,
   extractParentSessionId,
-  gatewayAccountRateLimitResponse,
-  getOrganizationProviderPrivacy,
-  inferenceRegionRefusedResponse,
-  invalidTokenResponse,
-  managedGatewayDisabledResponse,
-  modelNotAllowedResponse,
-  paidModelAuthRequiredResponse,
-  temporarilyUnavailableResponse,
-} from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+} from '@kilocode/web-shared/lib/ai-gateway/request-headers';
+import { getOrganizationProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import {
   gatewayRateLimitKey,
   isGatewayAccountRateLimited,
@@ -79,7 +85,13 @@ import {
   type GatewayPolicyRoute,
   type OrganizationGatewaySettings,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/organization-gateway-settings';
-import { getRuntimeOrganizationFeatures } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
+import {
+  OrganizationFeaturesUnavailableError,
+  getRuntimeOrganizationFeatures,
+  isOrganizationFeatureEnabled,
+  organizationFeaturesRefreshFailed,
+  organizationFeaturesServedColdDefault,
+} from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 
 type GatewayAuthResult = Awaited<ReturnType<typeof getUserFromAuth>>;
 
@@ -120,7 +132,8 @@ export async function gatewayAccountRateLimitRejection(
       gatewayBearer?.kind === 'uts-cimd' ||
       gatewayBearer?.kind === 'uts-watch' ||
       gatewayBearer?.kind === 'uts-ci-bot' ||
-      gatewayBearer?.kind === 'uts-benchmark'
+      gatewayBearer?.kind === 'uts-benchmark' ||
+      gatewayBearer?.kind === 'uts-internal-bot'
     ) {
       accountKey = gatewayBearer.subject;
     } else if (
@@ -222,7 +235,18 @@ export async function resolveOrganizationGatewaySettings(params: {
 }): Promise<OrganizationGatewaySettings> {
   const { organizationId, plan, settings } = params;
   if (!organizationId || !settings) return NO_ORGANIZATION_GATEWAY_SETTINGS;
-  return getOrganizationGatewaySettings(await getRuntimeOrganizationFeatures(), {
+  const features = await getRuntimeOrganizationFeatures();
+  const restricted =
+    plan === 'enterprise' && Boolean(settings.disable_openrouter || settings.data_region);
+  if (
+    restricted &&
+    (organizationFeaturesServedColdDefault() ||
+      (organizationFeaturesRefreshFailed() &&
+        !isOrganizationFeatureEnabled(features, 'gateway_settings', organizationId)))
+  ) {
+    throw new OrganizationFeaturesUnavailableError();
+  }
+  return getOrganizationGatewaySettings(features, {
     id: organizationId,
     plan,
     settings,

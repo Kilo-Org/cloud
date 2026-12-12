@@ -1,5 +1,6 @@
 'use client';
 import { useMemo } from 'react';
+import { Skeleton } from '@/components/ui/skeleton';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import {
   Bar,
@@ -98,7 +99,7 @@ export function BreakdownBarChart({
           {loading ? (
             <div className="flex h-full flex-col justify-between py-1">
               {Array.from({ length: 5 }).map((_, i) => (
-                <div key={i} className="bg-muted/30 h-6 w-full animate-pulse rounded" />
+                <Skeleton key={i} className="h-6 w-full" />
               ))}
             </div>
           ) : items.length === 0 ? (

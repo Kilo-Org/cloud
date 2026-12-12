@@ -6,13 +6,15 @@
  * and revoked; a web-app-only scope refused to the CLI at `/authorize`; an owner-or-member scope
  * refused to an org admin at `/authorize` and minted for a member with the `org` claim, then
  * refused at refresh once the member is an admin again, neither refusal writing an audit row;
- * then the audit rows from the database, checked for credential values and hashes and for each
- * token's lifetime. It mints only scopes the registry allows `kilo-cli`. Synthetic data only; it
- * prints ids and audit references, never a token, a PAT or a key.
+ * the membership and role come from the development organization fixture
+ * (`POST /__dev/authority/organizations`); then the audit rows from the database, checked for
+ * credential values and hashes and for each token's lifetime. It mints only scopes the registry
+ * allows `kilo-cli`. Synthetic data only; it prints ids and audit references, never a token, a
+ * PAT or a key.
  *
  *   UTS_E2E_BASE_URL   the mint Worker, such as http://127.0.0.1:8800
- *   UTS_E2E_ADMIN_URL  admin login to the identity-store database (loopback only), for the seed,
- *                      the role and stale-session steps and the audit read
+ *   UTS_E2E_ADMIN_URL  admin login to the identity-store database (loopback only), for the account
+ *                      seed, the stale-session step and the audit read
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
@@ -170,6 +172,21 @@ async function api(path: string, token: string, init: { method?: string; json?: 
   };
 }
 
+/**
+ * Replaces the isolate's organization fixture (`POST /__dev/authority/organizations`) with this
+ * run's one organization, `ACCOUNT` its member in `role`: the local run has no Web deployment to
+ * answer the membership and role it gates an organization-bound scope on.
+ */
+async function seedRole(role: 'admin' | 'member') {
+  const response = await fetch(new URL('/__dev/authority/organizations', base), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify([{ id: ORG, members: [{ appUserId: ACCOUNT, role }] }]),
+  });
+  if (response.status !== 200)
+    throw new Error(`organization fixture seed refused: status ${response.status}`);
+}
+
 async function main() {
   const admin = new pg.Client({ connectionString: adminUrl });
   await admin.connect();
@@ -178,10 +195,7 @@ async function main() {
     `INSERT INTO uts.accounts (id, primary_email) VALUES ($1, 'e2e@example.com') ON CONFLICT DO NOTHING`,
     [ACCOUNT]
   );
-  await admin.query(
-    `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'admin', 1)`,
-    [ORG, ACCOUNT]
-  );
+  await seedRole('admin');
   const startId = (
     await admin.query<{ id: string }>('SELECT coalesce(max(id), 0) AS id FROM uts.audit_events')
   ).rows[0].id;
@@ -283,12 +297,6 @@ async function main() {
   // Organization roles at mint: the attribution scope is for owners and members only. A refused
   // role writes nothing, not even an audit row.
   const attribution = 'ai-attribution:identity.read';
-  const setRole = (role: string) =>
-    admin.query('UPDATE uts.org_memberships SET role = $3 WHERE org_id = $1 AND account_id = $2', [
-      ORG,
-      ACCOUNT,
-      role,
-    ]);
   const beforeAdmin = await lastAuditId();
   const asAdmin = await cliGrant(attribution, ORG);
   const adminRows = (await lastAuditId()) === beforeAdmin ? 0 : 'some';
@@ -300,7 +308,7 @@ async function main() {
     asAdmin.authorizeError === 'invalid_scope' && adminRows === 0,
     'org admin refused at /authorize with no row written'
   );
-  await setRole('member');
+  await seedRole('member');
   const asMember = await cliGrant(attribution, ORG);
   const memberToken =
     asMember.authorizeError === null ? asMember.exchanged.tokens?.issued_tokens[0] : undefined;
@@ -313,7 +321,7 @@ async function main() {
     expires_in: memberToken?.expires_in ?? null,
   });
   expectThat(memberOrg === ORG, 'member gets the scope with the org claim');
-  await setRole('admin');
+  await seedRole('admin');
   const beforeDemoted = await lastAuditId();
   const demoted = asMember.authorizeError === null ? await asMember.refresh() : null;
   const demotedRows = (await lastAuditId()) === beforeDemoted ? 0 : 'some';

@@ -1,7 +1,9 @@
 import { trpcServer } from '@hono/trpc-server';
 import type * as DbClientModule from '@kilocode/db/client';
+import type * as OrganizationSsoModule from '@kilocode/worker-utils/organization-sso';
 import type * as UserTokenAuthModule from '@kilocode/worker-utils/kilo-token-auth';
 import type * as SessionAccessModule from '@kilocode/worker-utils/cloud-agent-session-access';
+import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { Hono } from 'hono';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +14,8 @@ import type { HonoContext } from '../hono-context.js';
 import { router } from '../router/auth.js';
 import { createSessionExecutionV2Handlers } from '../router/handlers/session-execution.js';
 import { createSessionQuestionHandlers } from '../router/handlers/session-questions.js';
+import { createSessionWorktreeChangesHandlers } from '../router/handlers/session-worktree-changes.js';
+import { createTrpcContext } from '../trpc-context.js';
 import type * as QueueMessageModule from '../session/queue-message.js';
 import type * as ModelPreflightModule from '../session/model-preflight.js';
 import type * as SessionMetadataModule from '../session/metadata.js';
@@ -32,6 +36,12 @@ const { enqueue, initiate, answer } = vi.hoisted(() => ({
 vi.mock('@kilocode/db/client', async importOriginal => ({
   ...(await importOriginal<typeof DbClientModule>()),
   getWorkerDb: vi.fn(),
+}));
+// The write path answers the live organization SSO policy from the real database; this suite
+// fixes its answer so the write flow stays the subject. SSO itself has its own tests.
+vi.mock('@kilocode/worker-utils/organization-sso', async importOriginal => ({
+  ...(await importOriginal<typeof OrganizationSsoModule>()),
+  admitsInteractiveOrganizationCredential: vi.fn(async () => true),
 }));
 vi.mock('@kilocode/worker-utils/kilo-token-auth', async importOriginal => ({
   ...(await importOriginal<typeof UserTokenAuthModule>()),
@@ -81,28 +91,22 @@ app.use(
   '/trpc/*',
   trpcServer({
     endpoint: '/trpc',
-    router: router({ ...createSessionExecutionV2Handlers(), ...createSessionQuestionHandlers() }),
-    createContext: (_opts, c) => ({
-      env: c.env,
-      userId: c.get('userId'),
-      authToken: c.get('authToken'),
-      utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
-      utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
-      utsWriteBearer: c.get('utsWriteBearer'),
-      utsAdmittedModelId: c.get('utsAdmittedModelId'),
-      validatedSessionAccess: c.get('validatedSessionAccess'),
-      request: c.req.raw,
+    router: router({
+      ...createSessionExecutionV2Handlers(),
+      ...createSessionQuestionHandlers(),
+      ...createSessionWorktreeChangesHandlers(),
     }),
+    createContext: createTrpcContext,
   })
 );
 
-async function writeBearer(organizationId = ORG_A) {
+async function writeBearer(organizationId: string | null = ORG_A) {
   return fixture.mint({
     aud: 'kilo-api',
     scope: 'kilo-api:cloud-agent.sessions.write',
     client_id: 'kilo-extension',
     sub: USER,
-    org: organizationId,
+    ...(organizationId === null ? {} : { org: organizationId }),
   });
 }
 
@@ -182,6 +186,57 @@ describe('UTS writes through auth, billing and tRPC', () => {
       );
     }
   );
+
+  it('admits an organization write with an unbound UTS bearer and no organization header', async () => {
+    answer.mockResolvedValue({ outcome: 'sent' });
+    const admission = vi.fn(async (url: URL, init: RequestInit) => {
+      expect(await new Request(url, init).json()).toMatchObject({
+        organizationId: ORG_A,
+        requiresBalance: false,
+      });
+      return new Response(null, { status: 204 });
+    });
+    vi.stubGlobal('fetch', admission);
+    const response = await post('answerQuestion', await writeBearer(null), {
+      sessionId: SESSION_A,
+      questionId: 'question',
+      answers: [['yes']],
+    });
+
+    expect(response.status).toBe(200);
+    await expect(response.json()).resolves.toMatchObject({ result: { data: { success: true } } });
+    expect(admission).toHaveBeenCalledOnce();
+  });
+
+  it('refuses a direct personal session reader on a same-owner organization worktree', async () => {
+    const bearer = await fixture.mint({
+      aud: 'cloud-agent-next',
+      scope: 'cloud-agent-next:sessions.read',
+      client_id: 'kilo-web',
+      sub: USER,
+    });
+    const query = new URLSearchParams({
+      input: JSON.stringify({
+        cloudAgentSessionId: SESSION_A,
+        path: 'README.md',
+        expectedRevision: 1,
+      }),
+    });
+    const response = await app.request(
+      `/trpc/getWorktreeFile?${query.toString()}`,
+      { headers: { Authorization: `Bearer ${bearer}` } },
+      env
+    );
+
+    expect(response.status).toBe(403);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { message: 'Session access denied', data: { code: 'FORBIDDEN' } },
+    });
+    expect(vi.mocked(queryAccessibleCloudAgentSession).mock.calls[0]?.[1]).toEqual({
+      kiloUserId: USER,
+      cloudAgentSessionId: SESSION_A,
+    });
+  });
 
   it.each(['kilo-auto/free', 'kilo/kilo-auto/free'])(
     'admits low-balance prompts on %s but still requires balance for slash commands',

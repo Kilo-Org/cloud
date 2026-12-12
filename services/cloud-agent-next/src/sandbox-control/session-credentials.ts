@@ -50,6 +50,7 @@ import {
   hostedGitHubRepositoryIdentitySchema,
   type ControlPlaneCredentialRepository,
   type ControlPlaneCredentialSource,
+  type ControlPlaneGitSigning,
   type ControlPlaneReviewPublicationTarget,
 } from '../shared/control-plane-protocol.js';
 import type { SessionAttachPayload } from '../shared/sandbox-control-protocol.js';
@@ -60,6 +61,7 @@ import {
   sessionIdSchema,
   type AgentSandboxProvider,
   type Env,
+  type GitHubCommitSigningGrant,
 } from '../types.js';
 import {
   brokerGrantFailure,
@@ -152,6 +154,21 @@ const capabilitySchema = cachedCapabilitySchema(hasCurrentCapabilityPrefix);
 const legacyKiloCapabilitySchema = cachedCapabilitySchema(credential =>
   credential.startsWith(LEGACY_CAPABILITY_PREFIX.kilo)
 );
+
+/**
+ * The personal signing identity sealed into one SCM grant. It is not a secret:
+ * the public key is registered on GitHub as a signing key.
+ */
+export const gitSigningGrantSchema = z
+  .object({
+    authorizationId: z.string().uuid(),
+    connectionGeneration: z.string().uuid(),
+    signingKeyVersion: z.number().int().positive(),
+    publicKey: z.string().min(1).max(1024),
+    email: z.string().min(1).max(320),
+  })
+  .strict();
+export type GitSigningGrant = z.infer<typeof gitSigningGrantSchema>;
 export const repositorySchema = z.discriminatedUnion('type', [
   z
     .object({
@@ -200,6 +217,12 @@ export const scmSchema = z
     hostedRepositoryVerifiedAt: timestampSchema.optional(),
     capability: capabilitySchema.optional(),
     nativeToken: realTokenSchema.optional(),
+    /**
+     * The personal commit-signing identity this repository was authorized with.
+     * Present only for a personal GitHub grant on a provider that proves the
+     * runtime proxy origin, and only when every root of the workspace agrees.
+     */
+    signing: gitSigningGrantSchema.optional(),
     gitlab: z
       .object({
         instanceOrigin: z.string().url(),
@@ -446,6 +469,9 @@ function assertScmGrantValid(
   options?: { allowStaleCapabilityBinding?: boolean }
 ): void {
   if ((scm.author || scm.githubAppType) && scm.purpose !== 'github') reject();
+  // Personal signing is a personal, standard-app, GitHub-only grant.
+  if (scm.signing !== undefined && (scm.purpose !== 'github' || scm.githubAppType !== 'standard'))
+    reject();
   if (
     scm.hostedRepositoryVerifiedAt !== undefined &&
     (repository.type !== 'github' || repository.hostedRepositoryId === undefined)
@@ -466,6 +492,7 @@ function assertScmGrantValid(
     if (
       scm.alias !== undefined ||
       scm.capability !== undefined ||
+      scm.signing !== undefined ||
       !scm.nativeToken ||
       (scm.purpose === 'gitlab') !== (scm.gitlab !== undefined)
     ) {
@@ -904,6 +931,67 @@ function withoutCachedScmCapability(scm: ScmGrant | undefined): ScmGrant | undef
 }
 
 /**
+ * The personal signing grant a capability issuance proved, or undefined. The
+ * runtime keeps it only for a personal GitHub authorization on a provider that
+ * proves the caller's egress: an unmarked provider cannot carry the strict
+ * origin proof `/api/git-sign` requires.
+ */
+function personalSigningGrant(
+  issued: { source: 'user' | 'installation'; gitSigning?: GitHubCommitSigningGrant },
+  provider: AgentSandboxProvider | undefined
+): GitSigningGrant | undefined {
+  if (issued.source !== 'user' || issued.gitSigning === undefined) return undefined;
+  if (provider === undefined || !PROVIDER_DESCRIPTORS[provider].addsRuntimeProxyOriginProof)
+    return undefined;
+  return issued.gitSigning;
+}
+
+function sameGitSigning(left: GitSigningGrant, right: GitSigningGrant): boolean {
+  return (
+    left.authorizationId === right.authorizationId &&
+    left.connectionGeneration === right.connectionGeneration &&
+    left.signingKeyVersion === right.signingKeyVersion &&
+    left.publicKey === right.publicKey &&
+    left.email === right.email
+  );
+}
+
+/**
+ * The signing identity one grant's managed repository roots agree on, or null.
+ * Every root must carry the same identity; a mixed or unsigned root disables
+ * signing for the whole grant, so a sibling authorization is never borrowed.
+ */
+export function grantGitSigning(grant: SessionCredentialGrant): GitSigningGrant | null {
+  if (grant.containmentEnabled === false) return null;
+  if (!PROVIDER_DESCRIPTORS[grant.provider].addsRuntimeProxyOriginProof) return null;
+  const signing = grant.scm?.signing;
+  if (signing === undefined || grant.scm?.purpose !== 'github') return null;
+  for (const entry of grant.additionalRepositories ?? []) {
+    const other = entry.scm.signing;
+    if (other === undefined || !sameGitSigning(signing, other)) return null;
+  }
+  return signing;
+}
+
+/**
+ * The one signing identity every live route of the sandbox agrees on, or null.
+ * A workspace mixes chats that share one runtime and one HOME, so one unsigned
+ * or differently authorized route disables signing for all of them.
+ */
+export function unanimousWorkspaceGitSigning(
+  grants: readonly SessionCredentialGrant[]
+): GitSigningGrant | null {
+  if (grants.length === 0) return null;
+  const first = grantGitSigning(grants[0]);
+  if (first === null) return null;
+  for (const grant of grants) {
+    const signing = grantGitSigning(grant);
+    if (signing === null || !sameGitSigning(first, signing)) return null;
+  }
+  return first;
+}
+
+/**
  * Returns `existingScm` unchanged while its cached capability is current for this container
  * (a GitHub grant must also record its app type).
  * Otherwise issues a new capability and keeps the existing alias and pinned SCM identity.
@@ -911,7 +999,13 @@ function withoutCachedScmCapability(scm: ScmGrant | undefined): ScmGrant | undef
  */
 export async function refreshScmCapability(
   env: Partial<Pick<Env, 'GIT_TOKEN_SERVICE'>>,
-  grant: { userId: string; orgId?: string; sandboxId: string },
+  grant: {
+    userId: string;
+    orgId?: string;
+    sandboxId: string;
+    /** The sandbox provider decides whether a personal signing grant may be kept. */
+    provider?: AgentSandboxProvider;
+  },
   repository: CredentialRepository,
   outboundContainerId: string,
   now: number,
@@ -988,6 +1082,18 @@ export async function refreshScmCapability(
       );
       throw new ScmCapabilityIssueError('github', issued.success ? 'unknown' : issued.error.reason);
     }
+    const issuedSigning = personalSigningGrant(issued.value, grant.provider);
+    // A renewal must not replace or add signing authority. The refreshed grant
+    // keeps its identity only when the issued capability seals that same
+    // identity, so a rotated key cannot sign under an existing runtime grant.
+    const signing =
+      existingScm === undefined
+        ? issuedSigning
+        : existingScm.signing !== undefined &&
+            issuedSigning !== undefined &&
+            sameGitSigning(existingScm.signing, issuedSigning)
+          ? issuedSigning
+          : undefined;
     scm = {
       purpose: 'github',
       alias,
@@ -1001,6 +1107,7 @@ export async function refreshScmCapability(
         now,
         diagnostic
       ),
+      ...(signing === undefined ? {} : { signing }),
     };
   } else if (repository.type === 'gitlab') {
     const issued = await issueCloudAgentGitLabSessionCapability(env, {
@@ -1798,10 +1905,15 @@ export async function prepareSessionCredentials(input: {
  */
 export function sessionCredentialsPayloadFromGrant(
   grant: SessionCredentialGrant,
-  sessionId: string
+  sessionId: string,
+  signing?: ControlPlaneGitSigning
 ): {
   sessionId: string;
-  git?: { token: string; platform?: 'github' | 'gitlab' | 'bitbucket' };
+  git?: {
+    token: string;
+    platform?: 'github' | 'gitlab' | 'bitbucket';
+    signing?: ControlPlaneGitSigning;
+  };
   kilo: { token: string };
   gitCredentials?: ReturnType<typeof additionalGitCredentials>;
   proxy?: {
@@ -1827,6 +1939,7 @@ export function sessionCredentialsPayloadFromGrant(
           git: {
             token: scmToken,
             ...(grant.scm.purpose ? { platform: grant.scm.purpose } : {}),
+            ...(signing === undefined ? {} : { signing }),
           },
         }
       : {}),
@@ -1904,6 +2017,7 @@ export function buildControlCredentialPolicy(
       rootSessionIds: grant.members.map(member => member.kiloSessionId),
       organizationId: grant.orgId,
       originProof,
+      gitSigning: grantGitSigning(grant) !== null,
       runtimeProxy: {
         ...grant.kilo.runtimeProxy,
         handles: acceptedHandlesByScopeId?.get(grant.scopeId) ?? [],

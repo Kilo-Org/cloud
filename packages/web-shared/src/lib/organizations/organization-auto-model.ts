@@ -1,5 +1,6 @@
 import type { Organization } from '@kilocode/db/schema';
 import type { OrganizationAutoModelSettings } from '@kilocode/web-shared/lib/organizations/organization-types';
+import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { getEnhancedOpenRouterModels } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter';
 import {
   createAllowPredicateFromRestrictions,
@@ -167,7 +168,7 @@ export async function validateOrganizationAutoTarget(
   organization: OrganizationAutoPolicyOrganization,
   targetModelId: string,
   options: {
-    apiKind?: 'chat_completions' | 'responses' | 'messages';
+    apiKind?: GatewayChatApiKind;
     read?: OrganizationAutoRead;
   } = {}
 ): Promise<OrganizationAutoTargetValidationResult> {

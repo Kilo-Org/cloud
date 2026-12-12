@@ -5,12 +5,12 @@ import { organizations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { sendOrganizationLowBalanceAlert } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { toMicrodollars } from '@kilocode/web-shared/lib/microdollars';
-import { authorizeInternalRouteRequest } from '@/lib/internal-api-auth';
+import { authorizeInternalStsOnlyRequest } from '@/lib/internal-api-auth';
 
 const bodySchema = z.object({ organizationId: z.uuid() }).strict();
 
 export async function POST(request: NextRequest) {
-  const auth = await authorizeInternalRouteRequest(
+  const auth = await authorizeInternalStsOnlyRequest(
     request,
     'compute_balance_alert',
     'compute_balance_alert'

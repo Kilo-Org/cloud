@@ -2,6 +2,14 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { experimental_readRawConfig } from 'wrangler';
+import { policyIndex } from '../../src/policy';
+import {
+  LocalWorkloadOverridesSchema,
+  buildLocalWorkloads,
+  localPolicySources,
+  localScopeRegistry,
+} from '../../src/policy/local';
+import { loadPolicies } from '../../src/policy/load';
 import { repoRoot, serviceRoot } from './repo';
 import { parseWorkerConfig } from './worker-configs';
 
@@ -49,5 +57,35 @@ describe('local STS entrypoint', () => {
       .filter(binding => !exported.has(binding.class_name))
       .map(binding => `${binding.name} binds ${binding.class_name}`);
     expect(missing).toEqual([]);
+  });
+});
+
+describe('local policies', () => {
+  const overrides: unknown = JSON.parse(
+    readFileSync(join(repoRoot, 'dev/local/auth/workloads.json'), 'utf8')
+  );
+  const workloads = buildLocalWorkloads(policyIndex.all(), overrides);
+
+  // External OIDC policies (`github-oidc`, `gcp-oidc`) never run as local Workers, so the local
+  // sources must never carry them or emit unused `/workloads/*` fixtures.
+  it('serves no GitHub or GCP OIDC policy as a local workload', () => {
+    const external = policyIndex
+      .all()
+      .filter(
+        policy => policy.identity.kind === 'github-oidc' || policy.identity.kind === 'gcp-oidc'
+      )
+      .map(policy => policy.workload);
+    expect(Object.keys(workloads).filter(workload => external.includes(workload))).toEqual([]);
+  });
+  it('loads every local policy and grants the local cloud-agent-next sandbox scopes', () => {
+    const policies = loadPolicies(localPolicySources(workloads), {
+      scopeRegistry: localScopeRegistry(LocalWorkloadOverridesSchema.parse(overrides)),
+    });
+    expect(policies.all().map(policy => policy.workload)).toEqual(
+      Object.keys(workloads).sort((left, right) => left.localeCompare(right))
+    );
+    expect(workloads['cloud-agent-next']?.scopes).toEqual(
+      expect.arrayContaining(['uts:sandbox-grant.issue', 'uts:sandbox-token.mint'])
+    );
   });
 });

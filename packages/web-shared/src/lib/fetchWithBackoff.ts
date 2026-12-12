@@ -5,6 +5,8 @@ type FetchWithBackoffOptions = {
   maxDelayMs?: number;
   retryResponse?: (r: Response) => boolean;
   requestErrorMessage?: string;
+  /** The transport under the retry loop; `globalThis.fetch` by default. */
+  fetch?: typeof fetch;
 };
 
 export async function fetchWithBackoff(
@@ -12,6 +14,7 @@ export async function fetchWithBackoff(
   init?: Parameters<typeof fetch>[1],
   options?: FetchWithBackoffOptions
 ): Promise<Response> {
+  const transport = options?.fetch ?? fetch;
   const baseDelayMs = options?.baseDelayMs ?? 200;
   const maxDelayMs = options?.maxDelayMs ?? 20000;
   const delayFactor = 1.5;
@@ -23,7 +26,7 @@ export async function fetchWithBackoff(
   let nextDelay = baseDelayMs * (1 + (Math.random() - 0.5) / 10);
   while (true) {
     try {
-      const response = await fetch(input, init);
+      const response = await transport(input, init);
       if (!retryResponse(response)) {
         return response;
       }
@@ -57,6 +60,9 @@ export async function fetchWithBackoff(
         );
         return response;
       }
+      // The retry replaces this response: release its body now so a streamed egress response frees
+      // its shared caller slot instead of holding it until GC.
+      void response.body?.cancel().catch(() => {});
     } catch (err) {
       if (hasElapsed()) {
         if (requestErrorMessage !== undefined) {

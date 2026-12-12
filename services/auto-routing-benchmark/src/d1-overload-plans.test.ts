@@ -39,6 +39,10 @@ import {
   stagePaidBenchmarkRequest,
 } from './paid-benchmark';
 import { benchmarkErrorHandler, isD1OverloadError } from './index';
+import {
+  listPaidBenchmarkAdminRequests,
+  readPaidBenchmarkAdminRequest,
+} from './paid-benchmark-admin';
 import type { PaidBenchmarkPlan } from './paid-benchmark-plan';
 
 const AT = '2026-12-01T00:00:00.000Z';
@@ -1404,5 +1408,141 @@ describe('profile settlement query plans', () => {
     // A scan of either side is the overload this statement replaced.
     expect(detail).not.toMatch(/\bSCAN (?:prev|curr)\b/);
     expect(detail).not.toMatch(/VIRTUAL TABLE/);
+  });
+});
+
+describe('paid benchmark admin query plans', () => {
+  function seedPaidRequests(): void {
+    for (const [id, routerId, at] of [
+      ['req-admin-1', 'router-admin-1', '2026-12-01T00:00:00.000Z'],
+      ['req-admin-2', 'router-admin-2', '2026-12-01T01:00:00.000Z'],
+    ] as const) {
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_requests (
+            id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+            engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
+            charged_microdollars, pause_reason, actor_user_id, context, created_at, updated_at
+          ) VALUES (?, 'user', 'u1', NULL, 'efficient', ?, 'pool-1', ?, 'paused', ?,
+            1000, 2000, 0, 'owner', 'actor-1', '{}', ?, ?)`
+        )
+        .run(id, routerId, ENGINE, `quote-${id}`, at, at);
+      sqlite
+        .prepare(
+          `INSERT INTO paid_benchmark_request_cases (
+            request_id, engine_identity, model, variant, rep, case_id, status, generation,
+            covered_by_kilo, charged_microdollars, reason, updated_at
+          ) VALUES (?, ?, 'vendor/alpha', '', 0, 'case-1', 'paused', 1, 0, 0, NULL, ?)`
+        )
+        .run(id, ENGINE, at);
+    }
+  }
+
+  it('drives list and single payer splits from IX_paid_model_requests_pool_payer without touching request cases', async () => {
+    seedPaidRequests();
+
+    const listCaptured: string[] = [];
+    await listPaidBenchmarkAdminRequests(capturingD1(listCaptured), { router: 'efficient' });
+    const listPayerSql = listCaptured.find(sql => sql.includes('FROM paid_model_requests m'));
+    expect(listPayerSql).toBeDefined();
+
+    const listDetail = plan(listPayerSql as string);
+    expect(listDetail).toContain(
+      'SEARCH m USING COVERING INDEX IX_paid_model_requests_pool_payer (pool_request_id=?)'
+    );
+    expect(listDetail).toContain(
+      'SEARCH r USING INDEX UQ_paid_attempt_usage_model_request (model_request_id=?) LEFT-JOIN'
+    );
+    expect(listDetail).not.toContain('paid_benchmark_request_cases');
+    expect(listDetail).not.toMatch(/\bSCAN m\b/);
+    expect(listDetail).not.toContain('TEMP B-TREE');
+
+    const singleCaptured: string[] = [];
+    await readPaidBenchmarkAdminRequest(capturingD1(singleCaptured), 'req-admin-1');
+    const singlePayerSql = singleCaptured.find(sql => sql.includes('FROM paid_model_requests m'));
+    expect(singlePayerSql).toBeDefined();
+
+    const singleDetail = plan(singlePayerSql as string);
+    expect(singleDetail).toContain(
+      'SEARCH m USING COVERING INDEX IX_paid_model_requests_pool_payer (pool_request_id=?)'
+    );
+    expect(singleDetail).toContain(
+      'SEARCH r USING INDEX UQ_paid_attempt_usage_model_request (model_request_id=?) LEFT-JOIN'
+    );
+    expect(singleDetail).not.toContain('paid_benchmark_request_cases');
+    expect(singleDetail).not.toMatch(/\bSCAN m\b/);
+    expect(singleDetail).not.toContain('TEMP B-TREE');
+  });
+
+  it('gates platform coverage by materialized non-reused covered pairs and seeks receipts by exact five-column case key', async () => {
+    seedPaidRequests();
+
+    // Seed a reused-only request plus 200 unrelated covered receipts for the same pair to
+    // verify the query bounds receipt probes to eligible staged cases (5-column key seek)
+    // and never scans unrelated historical receipts for sparse or reused-only requests.
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_requests (
+          id, owner_type, owner_id, organization_id, router, router_id, pool_version,
+          engine_identity, status, quote_id, estimate_microdollars, maximum_microdollars,
+          charged_microdollars, pause_reason, actor_user_id, context, created_at, updated_at
+        ) VALUES ('req-reused-only', 'user', 'u1', NULL, 'efficient', 'router-reused', 'pool-1',
+          ?, 'completed', 'quote-reused', 0, 0, 0, NULL, 'actor-1', '{}', ?, ?)`
+      )
+      .run(ENGINE, '2026-12-01T02:00:00.000Z', '2026-12-01T02:00:00.000Z');
+    sqlite
+      .prepare(
+        `INSERT INTO paid_benchmark_request_cases (
+          request_id, engine_identity, model, variant, rep, case_id, status, generation,
+          covered_by_kilo, charged_microdollars, reason, updated_at
+        ) VALUES ('req-reused-only', ?, 'vendor/alpha', '', 0, 'case-1', 'reused', NULL, 0, 0, NULL, ?)`
+      )
+      .run(ENGINE, AT);
+    const insertReceipt = sqlite.prepare(
+      `INSERT INTO paid_attempt_usage (
+        usage_id, model_request_id, request_id, engine_identity, model, variant, rep,
+        case_id, generation, owner_type, owner_id, microdollars, platform_covered, created_at
+      ) VALUES (?, ?, '', ?, 'vendor/alpha', '', 0, ?, 1, 'organization', 'platform-org', 50, 1, ?)`
+    );
+    insertReceipt.run('usage-match', 'mr-match', ENGINE, 'case-1', AT);
+    for (let i = 0; i < 200; i++) {
+      insertReceipt.run(`usage-other-${i}`, `mr-other-${i}`, ENGINE, `unrelated-case-${i}`, AT);
+    }
+
+    const captured: string[] = [];
+    const listed = await listPaidBenchmarkAdminRequests(capturingD1(captured), {
+      router: 'efficient',
+    });
+    const reusedOnly = listed.requests.find(entry => entry.id === 'req-reused-only');
+    const sparse = listed.requests.find(entry => entry.id === 'req-admin-1');
+    expect(reusedOnly?.kiloCoveredModelRequests).toBe(0);
+    expect(reusedOnly?.kiloCoveredMicrodollars).toBe(0);
+    expect(sparse?.kiloCoveredModelRequests).toBe(1);
+    expect(sparse?.kiloCoveredMicrodollars).toBe(50);
+
+    const coverSql = captured.find(sql => sql.includes('kilo_covered_requests'));
+    expect(coverSql).toBeDefined();
+
+    const detail = plan(coverSql as string);
+    expect(detail).toContain('MATERIALIZE covered_pairs');
+    expect(detail).toContain('CO-ROUTINE req_pairs');
+    expect(detail).toContain(
+      'SEARCH live EXISTS USING COVERING INDEX IX_paid_benchmark_request_cases_pair ' +
+        '(request_id=? AND model=? AND variant=? AND status=?)'
+    );
+    expect(detail).toContain(
+      'SEARCH u0 EXISTS USING COVERING INDEX IX_paid_attempt_usage_covered_case ' +
+        '(engine_identity=? AND model=? AND variant=?)'
+    );
+    expect(detail).toContain(
+      'SEARCH rc USING INDEX sqlite_autoindex_paid_benchmark_request_cases_1 ' +
+        '(request_id=? AND engine_identity=? AND model=? AND variant=?)'
+    );
+    expect(detail).toContain(
+      'SEARCH u USING INDEX IX_paid_attempt_usage_covered_case ' +
+        '(engine_identity=? AND model=? AND variant=? AND rep=? AND case_id=?)'
+    );
+    expect(detail).not.toContain('IX_paid_benchmark_request_cases_status');
+    expect(detail).not.toContain('TEMP B-TREE FOR count(DISTINCT)');
   });
 });

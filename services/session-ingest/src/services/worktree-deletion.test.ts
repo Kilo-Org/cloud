@@ -8,6 +8,7 @@ import {
   cloud_agent_worktrees,
   organization_memberships,
   operation_ledgers,
+  shared_cloud_agent_sessions,
   type CloudAgentWorktree,
   type CloudAgentPrWatch,
 } from '@kilocode/db/schema';
@@ -16,11 +17,13 @@ import {
   cloudAgentWorktreeDeletionManifestSchema,
   cloudAgentWorktreeDeletionSchema,
   WORKTREE_MEMBERSHIP_CHANGED,
+  WORKTREE_RUNTIME_HISTORY_UNAVAILABLE,
   type CloudAgentWorktreeDeletionParams,
   type CanDestroyCloudAgentWorktreeSandboxParams,
 } from '@kilocode/session-ingest-contracts';
 import {
   beginWorktreeDeletion,
+  inspectWorktreeDeletion,
   recordWorktreeCleanup,
   completeWorktreeDeletion,
   deleteWorktreeContent,
@@ -60,6 +63,7 @@ function worktree(values: Partial<CloudAgentWorktree> = {}): CloudAgentWorktree 
   return {
     worktree_id: worktreeId,
     kilo_user_id: userId,
+    version: 1,
     organization_id: null,
     parent_worktree_id: null,
     base_branch: null,
@@ -77,6 +81,10 @@ function worktree(values: Partial<CloudAgentWorktree> = {}): CloudAgentWorktree 
     deletion_manifest: null,
     deletion_sole_root_session_id: null,
     deleted_session_ids: [],
+    closed_session_ids: [],
+    tab_order: [],
+    last_activity_at: null,
+    session_manifest: [],
     ...values,
   };
 }
@@ -153,6 +161,48 @@ describe('watch settlement at the deletion fence', () => {
       await beginWorktreeDeletion(env, input);
       expect(f.watchActivity).toHaveLength(2);
       expect(f.watches[0].generation).toBe(5);
+    }
+  );
+
+  it.each([1, 2])(
+    'keeps the journal and PR watch unchanged without runtime history (%i roots)',
+    async rootCount => {
+      const f = database(rootCount);
+      f.members[0].cloudAgentSessionId = 'agent_legacy_session';
+      f.worktrees[0].runtime_locations = [];
+      f.watches.push({
+        id: 'watch',
+        worktree_id: worktreeId,
+        kilo_user_id: userId,
+        organization_id: null,
+        status: 'watching',
+        generation: 1,
+        lifecycle_reason: null,
+        projection: { pending: [{ key: 'failure' }], needsAttention: true },
+      });
+      const before = structuredClone({ worktrees: f.worktrees, watches: f.watches });
+      await expect(beginWorktreeDeletion(env, params)).rejects.toThrow(
+        WORKTREE_RUNTIME_HISTORY_UNAVAILABLE
+      );
+      if (rootCount === 1) {
+        await expect(inspectWorktreeDeletion(env, params)).rejects.toThrow(
+          WORKTREE_RUNTIME_HISTORY_UNAVAILABLE
+        );
+      } else {
+        await expect(inspectWorktreeDeletion(env, params)).resolves.toMatchObject({
+          runtimeLocations: [],
+        });
+        await expect(
+          beginWorktreeDeletion(env, {
+            ...params,
+            inspectedRuntimeLocations: [
+              { sessionId: kiloId(0), cloudAgentSessionId: cloudId(1), location },
+            ],
+          })
+        ).rejects.toThrow(WORKTREE_RUNTIME_HISTORY_UNAVAILABLE);
+      }
+      expect({ worktrees: f.worktrees, watches: f.watches }).toEqual(before);
+      expect(f.watchActivity).toEqual([]);
     }
   );
 
@@ -381,6 +431,16 @@ function database(rootCount = 1, descendantCount = 0) {
               return finished;
             },
           }),
+        }),
+      };
+    }
+    if (table === shared_cloud_agent_sessions) {
+      return {
+        set: () => ({
+          where: () => {
+            events.push('revokeShares');
+            return Promise.resolve(undefined);
+          },
         }),
       };
     }
@@ -711,7 +771,9 @@ describe('durable worktree deletion journal', () => {
 
       // The refresh is held, yet delivery is already registered.
       expect(cacheCalls).toBe(2);
-      expect(f.notifications).toHaveLength(1);
+      // The deletion event is registered before the held refresh settles; the derived
+      // workspace.updated can land in the same batch.
+      expect(f.notifications.map(row => row.event.type)).toContain('session.deleted');
       expect(f.pendingNotifications).toHaveLength(1);
 
       refresh.resolve(undefined);
@@ -744,6 +806,7 @@ describe('durable worktree deletion journal', () => {
           data: {
             source: 'v2',
             sessionId: row.sessionId,
+            worktreeId,
             parentSessionId: row.parentSessionId,
             organizationId: scope,
             gitUrl: row.gitUrl,
@@ -772,7 +835,13 @@ describe('durable worktree deletion journal', () => {
         success: true,
         deletedSessionIds: [kiloId(0), kiloId(1), kiloId(2), kiloId(3), kiloId(99)],
       });
-      expect(f.notifications).toHaveLength(4);
+      expect(f.notifications).toHaveLength(6);
+      expect(f.notifications.filter(row => row.event.type === 'workspace.updated')).toEqual(
+        Array.from({ length: 2 }, () => ({
+          kiloUserId: userId,
+          event: { type: 'workspace.updated', data: { worktreeId } },
+        }))
+      );
       expect(f.notifications).toEqual(expect.arrayContaining(expectedEvents));
       expect(f.pendingNotifications).toHaveLength(4);
       const firstNotification = f.events.indexOf('notifySessionEvent');
@@ -787,7 +856,7 @@ describe('durable worktree deletion journal', () => {
       await expect(
         completeWorktreeDeletion(env, scopedParams, f.executionContext)
       ).resolves.toEqual(result);
-      expect(f.notifications).toHaveLength(4);
+      expect(f.notifications).toHaveLength(6);
       expect(f.pendingNotifications).toHaveLength(4);
     }
   );
@@ -809,7 +878,7 @@ describe('durable worktree deletion journal', () => {
     await completeWorktreeDeletion(env, params, f.executionContext);
     await Promise.all(f.pendingNotifications);
     expect(f.members).toEqual([]);
-    expect(f.notifications).toHaveLength(3);
+    expect(f.notifications).toHaveLength(5);
   });
 
   it('publishes deletion events after content commit so a tombstone failure cannot lose them', async () => {
@@ -831,7 +900,7 @@ describe('durable worktree deletion journal', () => {
         deletion_manifest: manifest,
         runtime_locations: [location],
       });
-      expect(f.notifications).toHaveLength(1);
+      expect(f.notifications).toHaveLength(2);
 
       f.failCommit();
       await expect(completeWorktreeDeletion(env, params, f.executionContext)).resolves.toEqual({
@@ -839,7 +908,7 @@ describe('durable worktree deletion journal', () => {
         deletedSessionIds: [kiloId(0)],
       });
       await Promise.all(f.pendingNotifications);
-      expect(f.notifications).toHaveLength(1);
+      expect(f.notifications).toHaveLength(2);
       expect(f.worktrees[0].deletion_completed_at).not.toBeNull();
       expect(f.worktrees[0].deletion_manifest).toBeNull();
     } finally {
@@ -1388,7 +1457,7 @@ describe('durable worktree deletion journal', () => {
     expect(f.events).not.toContain('deleteRows');
   });
 
-  it('denies lost or soft-deleted organization membership on completed tombstone retries', async () => {
+  it('replays a completed tombstone without live membership but denies a new deletion', async () => {
     const f = database(0);
     f.worktrees[0] = worktree({
       organization_id: organizationId,
@@ -1398,6 +1467,15 @@ describe('durable worktree deletion journal', () => {
       deleted_session_ids: [kiloId(0)],
     });
     f.denyMembership();
+    // The journal was authorized when it started; a membership that ended since then must not
+    // stop the tombstone replay.
+    await expect(beginWorktreeDeletion(env, { ...params, organizationId })).resolves.toMatchObject({
+      completed: true,
+    });
+    expect(mocks.ingest).not.toHaveBeenCalled();
+
+    // A workspace whose journal never started is a new action and still needs live membership.
+    f.worktrees[0] = worktree({ organization_id: organizationId });
     await expect(beginWorktreeDeletion(env, { ...params, organizationId })).rejects.toThrow(
       'access_denied'
     );
@@ -2055,12 +2133,14 @@ describe('deleteWorktreeContent', () => {
 
     expect(f.members).toEqual([]);
     expect(f.cleared).toEqual(new Set(sessionIds));
-    expect(f.notifications).toHaveLength(3);
+    expect(f.notifications).toHaveLength(5);
     expect(f.worktrees[0]).toMatchObject({
       deletion_completed_at: null,
       deletion_manifest: manifest,
       runtime_locations: [location],
       deleted_session_ids: sessionIds,
+      closed_session_ids: [],
+      tab_order: [],
     });
   });
 
@@ -2073,7 +2153,7 @@ describe('deleteWorktreeContent', () => {
     await Promise.all(f.pendingNotifications);
 
     expect(second).toEqual(first);
-    expect(f.notifications).toHaveLength(1);
+    expect(f.notifications).toHaveLength(2);
     expect(f.worktrees[0].deletion_completed_at).toBeNull();
     expect(f.worktrees[0].deletion_manifest).not.toBeNull();
   });
@@ -2089,7 +2169,7 @@ describe('deleteWorktreeContent', () => {
     );
     await Promise.all(f.pendingNotifications);
 
-    expect(f.notifications).toHaveLength(1);
+    expect(f.notifications).toHaveLength(2);
     expect(f.worktrees[0]).toMatchObject({
       name: null,
       runtime_locations: [],

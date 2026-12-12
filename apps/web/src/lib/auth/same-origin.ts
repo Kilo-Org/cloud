@@ -1,3 +1,5 @@
+import { LANDING_URL } from '@kilocode/web-shared/lib/constants';
+
 /**
  * Origin checks for request admission.
  *
@@ -72,4 +74,61 @@ export function isSameOriginNavigation(request: Request): boolean {
   if (originMatches === undefined) return fetchMetadataAdmits;
 
   return originMatches && (fetchSite === null || fetchMetadataAdmits);
+}
+
+/** The first-party origins a trusted navigation may arrive from. */
+const TRUSTED_FIRST_PARTY_ORIGINS: Record<string, true> = {
+  'https://kilo.ai': true,
+  'https://www.kilo.ai': true,
+  'https://app.kilo.ai': true,
+  'https://docs.kilo.ai': true,
+};
+
+/** The marketing origin a first-party page may navigate from. */
+function landingOrigin(): string | null {
+  try {
+    return new URL(LANDING_URL).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether a user-activated top-level document navigation arrived from a trusted
+ * first-party Kilo origin on a sibling subdomain. This admits only a deliberate
+ * click (Fetch Metadata `navigate`/`document`/`?1`) from `same-site` whose
+ * `Referer` origin is on the explicit first-party allowlist. A missing or
+ * untrusted `Referer`, an `Origin` header that differs from the Referer origin,
+ * a cross-site arrival, or a navigation without user activation never passes,
+ * so callers keep their Continue interstitial for those arrivals. Callers must
+ * keep strictly same-origin admission for credential-bearing requests such as
+ * reauth.
+ */
+export function isTrustedFirstPartyDocumentNavigation(request: Request): boolean {
+  if (request.headers.get('sec-fetch-site') !== 'same-site') return false;
+  if (request.headers.get('sec-fetch-mode') !== 'navigate') return false;
+  if (request.headers.get('sec-fetch-dest') !== 'document') return false;
+  if (request.headers.get('sec-fetch-user') !== '?1') return false;
+  const referer = request.headers.get('referer');
+  if (!referer) return false;
+  let refererOrigin: string;
+  try {
+    refererOrigin = new URL(referer).origin;
+  } catch {
+    return false;
+  }
+  const landing = landingOrigin();
+  if (TRUSTED_FIRST_PARTY_ORIGINS[refererOrigin] !== true && refererOrigin !== landing)
+    return false;
+  const origin = request.headers.get('origin');
+  if (origin !== null) {
+    let originValue: string;
+    try {
+      originValue = new URL(origin).origin;
+    } catch {
+      return false;
+    }
+    if (originValue !== refererOrigin) return false;
+  }
+  return true;
 }

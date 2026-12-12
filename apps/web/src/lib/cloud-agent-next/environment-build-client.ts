@@ -9,6 +9,7 @@ import {
   type EnvironmentBuildLogs,
   type EnvironmentBuildRequestResult,
   type EnvironmentBuildStatus,
+  type EnvironmentNetworkSecretPins,
 } from '@cloud-agent-shared/environment-build-status';
 import type { User } from '@kilocode/db/schema';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
@@ -34,7 +35,7 @@ type PersonalRead = 'getEnvironmentBuildStatus' | 'getEnvironmentBuildLogs';
 
 type EnvironmentBuildReadContext = Pick<
   TRPCContext,
-  'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
+  'scopedUtsBrowserSession' | 'utsBrowserSession' | 'webSessionId' | 'webSessionPepper'
 >;
 
 export type EnvironmentBuildClient = {
@@ -43,6 +44,7 @@ export type EnvironmentBuildClient = {
   logs(input: EnvironmentBuildLogsInput): Promise<EnvironmentBuildLogs>;
   cancel(input: EnvironmentBuildCancelInput): Promise<EnvironmentBuildCancelResult>;
   environmentDeleted(environmentId: string): Promise<void>;
+  networkSecretPins(input: EnvironmentBuildScope): Promise<EnvironmentNetworkSecretPins>;
 };
 
 function personalReadContext(
@@ -68,8 +70,15 @@ async function readPersonalEnvironmentBuild<T>(
   input: object,
   output: z.ZodType<T>
 ): Promise<T> {
-  const { scopedUtsBrowserSession, webSessionId, webSessionPepper } = read;
-  const ctx = { user, headersList, scopedUtsBrowserSession, webSessionId, webSessionPepper };
+  const { scopedUtsBrowserSession, utsBrowserSession, webSessionId, webSessionPepper } = read;
+  const ctx = {
+    user,
+    headersList,
+    scopedUtsBrowserSession,
+    utsBrowserSession,
+    webSessionId,
+    webSessionPepper,
+  };
   try {
     return output.parse(await queryScopedEnvironmentBuild(ctx, procedure, input, unavailable));
   } catch (error) {
@@ -103,14 +112,14 @@ export function createEnvironmentBuildClient(authToken: string): EnvironmentBuil
     cancel: input => call(() => client.cancelEnvironmentBuild(input)),
     environmentDeleted: environmentId =>
       call(() => client.notifyEnvironmentDeleted({ environmentId })),
+    networkSecretPins: input => call(() => client.getEnvironmentNetworkSecretPins(input)),
   };
 }
 
 /**
- * A Worker client acting as the caller, scoped to the organization when one is given. With
- * `CLOUD_AGENT_ENVIRONMENT_BUILD_READ_TOKEN_ISSUER=uts`, the two reads of a personal environment
- * come from the request's own scoped browser session; every other call, and every other request,
- * keeps the customer control token it has today.
+ * A Worker client acting as the caller, scoped to the organization when one is given. The two reads
+ * of a personal environment come from the request's own scoped browser session; every other call,
+ * and every other request, keeps the customer control token it has today.
  */
 export async function environmentBuildClientFor(
   user: User,
@@ -155,5 +164,7 @@ export async function environmentBuildClientFor(
     cancel: input => call(async () => (await customer()).cancelEnvironmentBuild(input)),
     environmentDeleted: environmentId =>
       call(async () => (await customer()).notifyEnvironmentDeleted({ environmentId })),
+    networkSecretPins: input =>
+      call(async () => (await customer()).getEnvironmentNetworkSecretPins(input)),
   };
 }

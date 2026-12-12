@@ -1,7 +1,9 @@
 import { and, eq, gt, isNotNull, isNull, lte, ne, or, sql } from 'drizzle-orm';
+import { writeSessionAudit } from '../bff/session-audit';
 import type { UtsDb } from '../db/client';
 import { discordRunStreams as runs, discordRunStreamTickets as streamTickets } from '../db/schema';
 import { liveBotRuntimeLease, lockBotRuntime } from '../exchange/bot-runtime-authority';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 
 function liveTicket() {
   return and(
@@ -11,8 +13,13 @@ function liveTicket() {
   );
 }
 
-async function liveRun(tx: UtsDb, environment: string, runId: string) {
-  const row = await liveBotRuntimeLease(tx, environment, runId);
+async function liveRun(
+  tx: UtsDb,
+  environment: string,
+  runId: string,
+  authority: OrgAuthorityAnswer | null
+) {
+  const row = await liveBotRuntimeLease(tx, environment, runId, authority);
   return row?.purpose === 'discord-bot' ? row : null;
 }
 
@@ -28,10 +35,11 @@ export async function registerDiscordStreamRun(
     payerOrganizationId: string | null;
     rootId: string;
     deadline: number;
-  }
+  },
+  authority: OrgAuthorityAnswer | null
 ) {
   await lockBotRuntime(tx, environment, input.runId);
-  const live = await liveRun(tx, environment, input.runId);
+  const live = await liveRun(tx, environment, input.runId, authority);
   if (
     !live ||
     live.subject !== input.subject ||
@@ -73,7 +81,8 @@ export async function registerDiscordStreamRun(
 export async function readDiscordStreamLink(
   tx: UtsDb,
   environment: string,
-  input: { reference: string } | { hash: Buffer; runId: string }
+  input: { reference: string } | { hash: Buffer; runId: string },
+  authority: OrgAuthorityAnswer | null
 ) {
   const [target] =
     'reference' in input
@@ -89,7 +98,7 @@ export async function readDiscordStreamLink(
             )
           );
   if (!target) return null;
-  const live = await liveRun(tx, environment, target.runId);
+  const live = await liveRun(tx, environment, target.runId, authority);
   if (!live) return null;
   return {
     grantId: live.grantId,
@@ -105,7 +114,8 @@ export async function issueDiscordStreamTicket(
   environment: string,
   reference: string,
   hash: Buffer,
-  rootId: string
+  rootId: string,
+  authority: OrgAuthorityAnswer | null
 ) {
   const [target] = await tx
     .select({ runId: runs.runId })
@@ -113,7 +123,7 @@ export async function issueDiscordStreamTicket(
     .where(eq(runs.reference, reference));
   if (!target) return false;
   await lockBotRuntime(tx, environment, target.runId);
-  const live = await liveRun(tx, environment, target.runId);
+  const live = await liveRun(tx, environment, target.runId, authority);
   if (!live || live.grantId !== rootId.toLowerCase()) return false;
   const inserted =
     await tx.execute(sql`INSERT INTO ${streamTickets} (ticket_hash, run_id, expires_at)
@@ -137,10 +147,25 @@ export async function issueDiscordStreamTicket(
         )
       )
     );
-  await tx
+  const superseded = await tx
     .update(streamTickets)
     .set({ supersededAt: sql`now()` })
     .where(and(olderTickets, liveTicket()));
+  await writeSessionAudit(tx, {
+    environment,
+    type: 'ai.kilo.uts.ticket.issued',
+    activity: 1,
+    accountId: live.subject,
+    system: true,
+    attributes: {
+      ticketRef: hash.toString('base64url').slice(0, 8),
+      purpose: 'discord-stream',
+      runId: target.runId,
+      grantId: live.grantId,
+      org: live.organizationId,
+      superseded: superseded.rowCount ?? 0,
+    },
+  });
   return true;
 }
 
@@ -149,10 +174,11 @@ export async function redeemDiscordStreamTicket(
   environment: string,
   hash: Buffer,
   runId: string,
-  rootId: string
+  rootId: string,
+  authority: OrgAuthorityAnswer | null
 ) {
   await lockBotRuntime(tx, environment, runId);
-  const live = await liveRun(tx, environment, runId);
+  const live = await liveRun(tx, environment, runId, authority);
   if (!live || live.grantId !== rootId.toLowerCase()) return null;
   const [stream] = await tx
     .select({ kiloSessionId: runs.kiloSessionId })
@@ -170,12 +196,25 @@ export async function redeemDiscordStreamTicket(
     .set({ consumedAt: sql`now()` })
     .where(and(eq(streamTickets.ticketHash, hash), eq(streamTickets.runId, runId), liveTicket()))
     .returning({ runId: streamTickets.runId });
-  return ticket
-    ? {
-        runId: ticket.runId,
-        kiloSessionId: stream.kiloSessionId,
-        subject: live.subject,
-        organizationId: live.organizationId,
-      }
-    : null;
+  if (!ticket) return null;
+  await writeSessionAudit(tx, {
+    environment,
+    type: 'ai.kilo.uts.ticket.redeemed',
+    activity: 2,
+    accountId: live.subject,
+    system: true,
+    attributes: {
+      ticketRef: hash.toString('base64url').slice(0, 8),
+      purpose: 'discord-stream',
+      runId: ticket.runId,
+      grantId: live.grantId,
+      org: live.organizationId,
+    },
+  });
+  return {
+    runId: ticket.runId,
+    kiloSessionId: stream.kiloSessionId,
+    subject: live.subject,
+    organizationId: live.organizationId,
+  };
 }

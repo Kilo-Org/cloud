@@ -10,6 +10,5 @@ identity:
   jobWorkflowRefs: [Kilo-Org/handbook/.github/workflows/kilo-review.yml@refs/heads/main]
   events: [workflow_dispatch]
   directWorkflow: true
-audiences: [uts]
 scopes: [uts:bot-token.mint]
 secrets: []

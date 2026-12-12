@@ -133,8 +133,8 @@ describe('feed objects', () => {
     expect(await stray.publicKeys()).toMatchObject({ status: 'misconfigured' });
     expect(await stray.head()).toEqual({ status: 'misconfigured' });
     expect(await stray.publish([grantEntry()])).toMatchObject({ status: 'misconfigured' });
-    const staging = namespace.getByName('staging:feed:0');
-    expect(await staging.publicKeys()).toMatchObject({ status: 'misconfigured' });
+    const production = namespace.getByName('production:feed:0');
+    expect(await production.publicKeys()).toMatchObject({ status: 'misconfigured' });
   });
 
   it('load their stored keys when opened by a raw id, which carries no name, as an alarm does', async () => {
@@ -150,7 +150,7 @@ describe('feed objects', () => {
     const state: unknown = await runInDurableObject(feedStub(1), (_instance, object) =>
       object.storage.get('feed-key-state')
     );
-    const stub = () => env.UTS_FEED_DO.getByName('staging:feed:1');
+    const stub = () => env.UTS_FEED_DO.getByName('production:feed:1');
     await runInDurableObject(stub(), async (_instance, object) => {
       await object.storage.deleteAlarm();
       await object.storage.deleteAll();

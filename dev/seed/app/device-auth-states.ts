@@ -55,8 +55,8 @@ export async function run(...args: string[]): Promise<SeedResult | void> {
   await db.delete(device_auth_requests).where(
     or(
       inArray(
-        device_auth_requests.code,
-        requests.map(request => request.code)
+        device_auth_requests.device_code_hash,
+        requests.map(request => hashDeviceCode(request.deviceCode))
       ),
       inArray(
         device_auth_requests.user_code,

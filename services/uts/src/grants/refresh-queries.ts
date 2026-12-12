@@ -1,20 +1,23 @@
 import { type UtsOrgRole, utsScopeEntry } from '@kilocode/uts-contracts';
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
+import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
 import {
   accounts,
   deviceSessions,
   dpopProofs,
-  orgMemberships,
-  orgSsoPolicies,
   refreshGrants as refreshGrantsTable,
-  ssoConnections,
   thirdPartyClients,
   thirdPartyConsents,
   thirdPartyGrantFamilies as thirdPartyGrantFamiliesTable,
   thirdPartyRefreshTokens as thirdPartyRefreshTokensTable,
+  thirdPartyRotatedTokens,
 } from '../db/schema';
+import type { DpopProof } from '../oauth/dpop';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { orgAuthorityIsMember, orgAuthorityRole } from '../subjects/selected-sso';
+import { allowsRefreshGrant } from '../third-party/store';
 
 const refreshGrants = alias(refreshGrantsTable, 'grant_row');
 const thirdPartyGrantFamilies = alias(thirdPartyGrantFamiliesTable, 'family');
@@ -24,23 +27,21 @@ const thirdPartyRefreshTokens = alias(thirdPartyRefreshTokensTable, 'token');
  * The account and its active membership of `orgId`, without any SSO judgement: an SSO sign-in for
  * another organization cannot stand in for this one, so callers verify the selected organization's
  * authority through `browserSessionSatisfiesOrgSso` (a browser session) or
- * `selectedOrgAuthorityIsCurrent` (a stored proof).
+ * `selectedOrgAuthorityIsCurrent` (a stored proof). Both come from the authority read the caller
+ * hoisted before its transaction.
  */
-export async function grantAuthority(tx: UtsDb, accountId: string, orgId: string | null) {
+export async function grantAuthority(
+  tx: UtsDb,
+  accountId: string,
+  authority: OrgAuthorityAnswer | null
+) {
   const [account] = await tx
     .select({ status: accounts.status })
     .from(accounts)
     .where(eq(accounts.id, accountId));
-  const [member] =
-    orgId === null
-      ? []
-      : await tx
-          .select({ status: orgMemberships.status, role: orgMemberships.role })
-          .from(orgMemberships)
-          .where(and(eq(orgMemberships.accountId, accountId), eq(orgMemberships.orgId, orgId)));
   return {
-    active: account?.status === 'active' && (orgId === null || member?.status === 'active'),
-    role: member?.role ?? null,
+    active: account?.status === 'active' && orgAuthorityIsMember(authority),
+    role: orgAuthorityRole(authority),
   };
 }
 
@@ -92,16 +93,28 @@ export function roleAllowsScopes(scopes: readonly string[], role: UtsOrgRole | n
   });
 }
 
-export async function consumeProof(tx: UtsDb, jkt: Buffer, jti: string): Promise<boolean> {
+export async function consumeProof(tx: UtsDb, { jkt, jti, iat }: DpopProof): Promise<boolean> {
   const rows = await tx
     .insert(dpopProofs)
-    .values({ jkt, jti, expiresAt: sql`now() + interval '121 seconds'` })
+    .values({
+      jkt: Buffer.from(jkt.buffer, jkt.byteOffset, jkt.byteLength),
+      jti,
+      expiresAt: sql`greatest(
+        to_timestamp(${iat}) + interval '121 seconds',
+        now() + interval '121 seconds'
+      )`,
+    })
     .onConflictDoNothing({ target: [dpopProofs.jkt, dpopProofs.jti] })
     .returning({ jti: dpopProofs.jti });
   return rows.length !== 0;
 }
 
-export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lock = false) {
+export async function readFirstPartyRefresh(
+  tx: UtsDb,
+  tokenHash: Uint8Array,
+  lock: false | 'update' | 'no_wait' | 'share_no_wait' = false,
+  match?: { clientId: string; jkt: Uint8Array }
+) {
   const query = tx
     .select({
       id: refreshGrants.id,
@@ -123,40 +136,53 @@ export async function readFirstPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       revision: refreshGrants.widgetRevision,
       authTime: deviceSessions.authTime,
       amr: deviceSessions.amr,
-      live: sql<boolean>`(${and(
+      /** The SSO organization the interactive sign-in proved, for the `sso_org` claim. */
+      ssoOrganizationId: deviceSessions.ssoOrganizationId,
+      /**
+       * The grant itself is live: its row and device session are active and unexpired. It says
+       * nothing about the account, so a read can compare it with `accountActive` and `accountHeld`
+       * from the same snapshot instead of treating a prepared hold's masked account as ended.
+       */
+      grantLive: sql<boolean>`(${and(
         eq(refreshGrants.status, 'active'),
         eq(deviceSessions.status, 'active'),
-        eq(accounts.status, 'active'),
         gt(refreshGrants.expiresAt, sql`now()`),
         gt(refreshGrants.idleExpiresAt, sql`now()`)
       )})`,
-      orgAllowed: sql<boolean>`(${refreshGrants.orgId} IS NULL OR (
-      ${orgMemberships.status} IS NOT DISTINCT FROM 'active'
-      AND (${orgSsoPolicies.enforcement} IS DISTINCT FROM 'required' OR EXISTS (
-        SELECT 1 FROM ${ssoConnections}
-        WHERE ${ssoConnections.orgId} = ${refreshGrants.orgId}
-          AND ${ssoConnections.status} = 'active'
-          AND ${ssoConnections.workosConnectionId} = ${refreshGrants.selectedSsoConnection}
-          AND ${ssoConnections.workosOrganizationId} = ${refreshGrants.selectedSsoOrganization}
-          AND ${ssoConnections.selectedSsoActivation} = ${refreshGrants.selectedSsoActivation}
-      ))
-    ))`,
-      role: orgMemberships.role,
+      accountActive: sql<boolean>`${accounts.status} = 'active'`,
+      /**
+       * A prepared hold that began on an active account masks it as blocked while the removal is
+       * in flight. The hold clears without the account being blocked, so a caller answers a
+       * retryable 503 instead of the terminal refusal that would make a client delete its
+       * credentials. A hold that began blocked stays terminal.
+       */
+      accountHeld: sql<boolean>`(${accounts.status} = 'blocked' AND EXISTS (
+        SELECT 1 FROM uts.authority_holds AS h
+        WHERE h.subject = ${accounts.id}
+          AND h.state = 'prepared'
+          AND h.saved_status = 'active'
+      ))`,
       due: sql<boolean>`${refreshGrants.lastUsedAt} < now() - interval '1 hour'`,
     })
     .from(refreshGrants)
     .innerJoin(deviceSessions, eq(deviceSessions.id, refreshGrants.deviceSessionId))
     .innerJoin(accounts, eq(accounts.id, refreshGrants.accountId))
-    .leftJoin(
-      orgMemberships,
-      and(
-        eq(orgMemberships.orgId, refreshGrants.orgId),
-        eq(orgMemberships.accountId, refreshGrants.accountId)
-      )
-    )
-    .leftJoin(orgSsoPolicies, eq(orgSsoPolicies.orgId, refreshGrants.orgId))
-    .where(sql`${refreshGrants.tokenHash} = ${tokenHash}`);
-  const [row] = await (lock ? query.for('no key update', { of: refreshGrants }) : query);
+    .where(
+      match === undefined
+        ? sql`${refreshGrants.tokenHash} = ${tokenHash}`
+        : and(
+            sql`${refreshGrants.tokenHash} = ${tokenHash}`,
+            eq(refreshGrants.clientId, match.clientId),
+            sql`${refreshGrants.dpopJkt} = ${match.jkt}`
+          )
+    );
+  const [row] = await (lock === false
+    ? query
+    : lock === 'update'
+      ? query.for('no key update', { of: refreshGrants })
+      : lock === 'share_no_wait'
+        ? query.for('share', { of: refreshGrants, noWait: true })
+        : query.for('no key update', { of: refreshGrants, noWait: true }));
   return row;
 }
 
@@ -171,7 +197,25 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       authTime: thirdPartyGrantFamilies.authTime,
       amr: thirdPartyGrantFamilies.amr,
       browserSessionId: thirdPartyGrantFamilies.selectedSsoBrowserSessionId,
+      connection: thirdPartyGrantFamilies.selectedSsoConnection,
+      organization: thirdPartyGrantFamilies.selectedSsoOrganization,
+      /** The organization the approving browser proved through SSO; null for a legacy family. */
+      ssoOrganizationId: thirdPartyGrantFamilies.ssoOrganizationId,
       issuedAt: thirdPartyRefreshTokens.issuedAt,
+      /**
+       * Seconds until a rotated token may rotate again: a family that already rotated waits 30
+       * seconds between rotations, so a client cannot loop refreshes into unbounded rotated-token
+       * and audit rows. Null when the token may rotate now (or has never rotated). The tombstone
+       * read goes through the `family_expires_at` index, which a rotation copies from its family,
+       * so it touches only this family's tombstones instead of scanning the table.
+       */
+      rotationRetryAfter: sql<
+        number | null
+      >`case when ${thirdPartyRefreshTokens.issuedAt} > now() - interval '30 seconds'
+        and exists (select 1 from ${thirdPartyRotatedTokens}
+          where ${thirdPartyRotatedTokens.familyExpiresAt} = ${thirdPartyGrantFamilies.expiresAt}
+            and ${thirdPartyRotatedTokens.familyId} = ${thirdPartyGrantFamilies.id})
+        then greatest(1, ceil(extract(epoch from ${thirdPartyRefreshTokens.issuedAt} + interval '30 seconds' - now())))::int end`,
       expiresAt: thirdPartyGrantFamilies.expiresAt,
       deadline: sql<string>`least(${thirdPartyGrantFamilies.expiresAt}, ${thirdPartyRefreshTokens.idleExpiresAt})::text`,
       live: sql<boolean>`(${thirdPartyRefreshTokens.idleExpiresAt} > now()
@@ -179,19 +223,8 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
       AND ${thirdPartyGrantFamilies.expiresAt} > now()
       AND ${thirdPartyConsents.status} = 'active'
       AND ${accounts.status} = 'active'
-      AND (SELECT client.status FROM ${thirdPartyClients} AS client WHERE client.client_id = ${thirdPartyGrantFamilies.clientId}) = 'active'
-      AND (${thirdPartyGrantFamilies.orgId} IS NULL OR (
-        (SELECT membership.status FROM ${orgMemberships} AS membership
-          WHERE membership.org_id = ${thirdPartyGrantFamilies.orgId} AND membership.account_id = ${thirdPartyGrantFamilies.accountId}) IS NOT DISTINCT FROM 'active'
-        AND ((SELECT policy.enforcement FROM ${orgSsoPolicies} AS policy
-          WHERE policy.org_id = ${thirdPartyGrantFamilies.orgId}) IS DISTINCT FROM 'required' OR EXISTS (
-          SELECT 1 FROM ${ssoConnections}
-          WHERE ${ssoConnections.orgId} = ${thirdPartyGrantFamilies.orgId}
-            AND ${ssoConnections.status} = 'active'
-            AND ${ssoConnections.workosConnectionId} = ${thirdPartyGrantFamilies.selectedSsoConnection}
-            AND ${ssoConnections.workosOrganizationId} = ${thirdPartyGrantFamilies.selectedSsoOrganization}
-        ))
-      )))`,
+      AND ${thirdPartyClients.status} = 'active'
+      AND ${allowsRefreshGrant})`,
     })
     .from(thirdPartyRefreshTokens)
     .innerJoin(
@@ -200,6 +233,7 @@ export async function readThirdPartyRefresh(tx: UtsDb, tokenHash: Uint8Array, lo
     )
     .innerJoin(thirdPartyConsents, eq(thirdPartyConsents.id, thirdPartyGrantFamilies.consentId))
     .innerJoin(accounts, eq(accounts.id, thirdPartyGrantFamilies.accountId))
+    .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, thirdPartyGrantFamilies.clientId))
     .where(sql`${thirdPartyRefreshTokens.tokenHash} = ${tokenHash}`);
   const [row] = await (lock
     ? query.for('update', { of: [thirdPartyRefreshTokens, thirdPartyGrantFamilies] })

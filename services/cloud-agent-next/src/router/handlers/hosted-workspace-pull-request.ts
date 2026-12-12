@@ -425,24 +425,15 @@ async function resolveInstallationCredential(
     allowUserAuthorization: false,
   });
   if (installation.success) {
-    // Only the workspace organization's installation credential proves the call acts for that
-    // organization. Anything else is missing provenance; an enrolled organization must not fall
-    // back to a direct call.
-    if (installation.value.source !== 'installation') {
+    if (
+      installation.value.source !== 'installation' ||
+      (workspace.organizationId !== null &&
+        installation.value.ownedByOrganizationId !== workspace.organizationId)
+    ) {
       logHostedPullRequestEgressRefusal('egress_installation_owner_mismatch');
       return { kind: 'unavailable', reason: 'installation_unavailable' };
     }
-    if (organizationRoute === 'shared') {
-      // The broker reports the organization that owns the resolved installation. A personal
-      // installation, or an older broker without the proof, is refused instead of being routed as
-      // the enrolled organization.
-      if (
-        workspace.organizationId === null ||
-        installation.value.ownedByOrganizationId !== workspace.organizationId
-      ) {
-        logHostedPullRequestEgressRefusal('egress_installation_owner_mismatch');
-        return { kind: 'unavailable', reason: 'installation_unavailable' };
-      }
+    if (organizationRoute === 'shared' && workspace.organizationId !== null) {
       try {
         return {
           kind: 'installation',

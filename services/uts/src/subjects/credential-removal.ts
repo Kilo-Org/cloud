@@ -11,15 +11,20 @@ import {
   subjectOperations,
   subjectTombstones,
 } from '../db/schema';
+import type { FeedMode } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
-import { lockAccount, lockSubject } from './authority-locks';
+import { lockSubject } from './authority-locks';
 import {
   containCredentialRecovery,
   identityRef,
   importBytes,
   lockCredentialMailbox,
+  mailboxDomain,
   passkeyRef,
+  remainingAuthorityUnavailable,
   remainingMethods,
+  type SsoRequirement,
+  type UnmirroredWorkos,
 } from './credential-authority';
 import {
   beginAuthorityEffect,
@@ -35,10 +40,20 @@ const operation = 'credential_removal_sync';
 const effectKind = 'credential-removal';
 const recoveryError = 'credential_recovery_required';
 
+/**
+ * `required` is the live policy of the account's mailbox domain the caller resolved before its
+ * transaction (null: that read failed). `checkedEmail` is the address it was resolved for (null:
+ * the pre-read found no account); the decision retries when the locked account's domain differs.
+ * A caller that resolved the policy inside this transaction from its own snapshot omits it.
+ */
 export async function syncCredentialRemoval(
   tx: UtsDb,
   input: CredentialRemovalInput,
-  mirroredLegacyRef?: Buffer
+  mirroredLegacyRef: Buffer | undefined,
+  required: SsoRequirement | null,
+  unmirrored: UnmirroredWorkos = new Map(),
+  feedMode: FeedMode = 'credential',
+  checkedEmail?: string | null
 ): Promise<SyncRow> {
   const { request, workload, environment } = input;
   const { subject, actor, credential, source_version: version } = request;
@@ -76,6 +91,7 @@ export async function syncCredentialRemoval(
   const a = accounts;
   const [account] = await tx
     .select({
+      status: a.status,
       email: a.primaryEmail,
       imported: a.importedAt,
       version: a.credentialImportVersion,
@@ -94,16 +110,27 @@ export async function syncCredentialRemoval(
       .from(ops)
       .where(eq(ops.operationId, operationId));
     if (!receipt.ref?.equals(ref)) rejectAuthorityEffect('22023');
+    const feedEntries =
+      account?.status === 'active'
+        ? repeated.filter(entry => entry.kind !== 'blocked_account')
+        : repeated;
     const result = receipt.recovery
-      ? ({ outcome: 'refused', error: recoveryError, feedEntries: repeated } as const)
-      : ({ outcome: 'already_applied', feedEntries: repeated } as const);
+      ? ({ outcome: 'refused', error: recoveryError, feedEntries } as const)
+      : ({ outcome: 'already_applied', feedEntries } as const);
     if (effect.kind === 'held')
       await settleAuthorityEffect(tx, { subject, operationId, effectKind, hold: effect, result });
     return result;
   }
   if (account) {
     await lockCredentialMailbox(tx, account.email);
-    await lockAccount(tx, subject, 'update');
+    // The pre-lock read may predate a concurrent settle, so the quarantine decision reads the
+    // recovery flag from the locked row itself.
+    const [locked] = await tx
+      .select({ recovery: a.credentialRecoveryRequired })
+      .from(a)
+      .where(eq(a.id, subject))
+      .for('update');
+    account.recovery = locked?.recovery ?? account.recovery;
   }
   if (effect.kind === 'held') await restoreHeldAccount(tx, subject, effect.intentId);
   const t = subjectTombstones;
@@ -153,12 +180,28 @@ export async function syncCredentialRemoval(
         }
       }
     }
-    const methods = await remainingMethods(tx, subject, account.email);
-    if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
-    else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
-      strongestClassLost = 'sso';
-    quarantine =
-      !account.recovery && (quarantine || strongestClassLost !== null || !methods.usable);
+    // An account already in credential recovery, or already quarantined by an unproven
+    // import, has its terminal outcome decided: never consult the live SSO authority for
+    // it, so a WorkOS outage cannot roll the removal back with a retryable failure and
+    // stall the very recovery flow that must clear it.
+    if (!account.recovery && !quarantine) {
+      if (required === null) throw remainingAuthorityUnavailable();
+      // The policy was read for the address the caller saw before the lock: a mailbox that moved
+      // since then names another domain, whose policy that answer never covered.
+      if (
+        checkedEmail !== undefined &&
+        (checkedEmail === null || mailboxDomain(checkedEmail) !== mailboxDomain(account.email))
+      )
+        throw remainingAuthorityUnavailable();
+      const methods = await remainingMethods(tx, subject, account.email, required, unmirrored);
+      if (method === 'passkey' && !methods.passkey) strongestClassLost = 'passkey';
+      else if (method === 'workos' && (methods.ssoRequired || !methods.passkey) && !methods.sso)
+        strongestClassLost = 'sso';
+      // An SSO strength the live read could not prove is unknown, not lost: a transient
+      // WorkOS outage must retry, never quarantine the account into credential recovery.
+      if (methods.ssoUnknown && strongestClassLost === 'sso') throw remainingAuthorityUnavailable();
+      quarantine = strongestClassLost !== null || !methods.usable;
+    }
   }
   if (!deleted) {
     const f = credentialRemovalFences;
@@ -178,8 +221,17 @@ export async function syncCredentialRemoval(
         legacy_class = coalesce(${f.legacyClass}, excluded.legacy_class)
     `);
   }
-  if (quarantine) await containCredentialRecovery(tx, subject, 'credential_change', environment);
-  else if (removed) await revokeEverything(tx, subject, 'credential_change', 70, { environment });
+  if (quarantine)
+    await containCredentialRecovery(tx, subject, 'credential_change', environment, feedMode);
+  else if (removed)
+    await revokeEverything(
+      tx,
+      subject,
+      'credential_change',
+      70,
+      { environment, auditPats: true },
+      feedMode
+    );
   if (!deleted && (removed || quarantine || !account)) {
     const eventId = await writeAuditEvent(tx, {
       environment,

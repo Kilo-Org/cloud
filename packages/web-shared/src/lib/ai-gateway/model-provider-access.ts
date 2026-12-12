@@ -1,4 +1,4 @@
-import { getOrganizationProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { getOrganizationProviderPrivacy } from '@kilocode/web-shared/lib/ai-gateway/provider-privacy';
 import {
   composeProviderPreferences,
   type getEffectiveProviderPrivacy,

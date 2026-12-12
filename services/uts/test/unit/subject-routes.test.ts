@@ -1,11 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import {
+  AuthorityHoldCancelAnswerSchema,
   SubjectOperationAnswerSchema,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
   UTS_ACCOUNT_IMPORT_PATH,
-  UTS_AUTHORITY_SCOPE,
-  UTS_MEMBERSHIP_PROJECTION_PATH,
   UTS_SUBJECT_OPERATIONS,
   UTS_UNCONFIRMED_MAILBOX_PATH,
 } from '@kilocode/uts-contracts';
@@ -19,7 +18,7 @@ import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
 import type {
   OperationRow,
   CredentialRemovalInput,
-  SsoOrganizationSyncInput,
+  MembershipRemovalInput,
   SubjectStore,
   SyncRow,
 } from '../../src/subjects/store';
@@ -53,19 +52,19 @@ const entry: FeedEntry = {
 type Stub = {
   operation?: OperationRow | Error;
   publish?: 'published' | 'unpublished';
-  sso?: SyncRow | Error;
   credentialRemoval?: SyncRow;
+  membershipRemoval?: SyncRow | Error;
   mirror?: { outcome: 'imported'; feedEntries: FeedEntry[] };
 };
 
 function deps(stub: Stub = {}): InternalDeps & {
   published: FeedEntry[][];
-  ssoSyncs: SsoOrganizationSyncInput[];
   removals: CredentialRemovalInput[];
+  memberships: MembershipRemovalInput[];
 } {
   const published: FeedEntry[][] = [];
-  const ssoSyncs: SsoOrganizationSyncInput[] = [];
   const removals: CredentialRemovalInput[] = [];
+  const memberships: MembershipRemovalInput[] = [];
   const store: SubjectStore = {
     async applyOperation() {
       if (stub.operation instanceof Error) throw stub.operation;
@@ -85,16 +84,10 @@ function deps(stub: Stub = {}): InternalDeps & {
       removals.push(input);
       return stub.credentialRemoval ?? { outcome: 'applied', feedEntries: [entry] };
     },
-    async syncMembership() {
-      return { outcome: 'applied', feedEntries: [entry] };
-    },
-    async readMembershipProjection() {
-      return { outcome: 'active', memberships: [] };
-    },
-    async syncSsoOrganization(input) {
-      ssoSyncs.push(input);
-      if (stub.sso instanceof Error) throw stub.sso;
-      return stub.sso ?? { outcome: 'already_applied', feedEntries: [] };
+    async syncMembershipRemoval(input) {
+      memberships.push(input);
+      if (stub.membershipRemoval instanceof Error) throw stub.membershipRemoval;
+      return stub.membershipRemoval ?? { outcome: 'applied', feedEntries: [entry] };
     },
     async authorityHold({ request }) {
       return {
@@ -103,6 +96,9 @@ function deps(stub: Stub = {}): InternalDeps & {
         batch_digest: 'a'.repeat(64),
         applied_count: 0,
       };
+    },
+    async cancelHold({ request }) {
+      return { outcome: 'canceled', intent_id: request.intent_id, subject: request.subject };
     },
   };
   const publish: FeedPublish = async entries => {
@@ -122,8 +118,8 @@ function deps(stub: Stub = {}): InternalDeps & {
     subjects,
     importSubjects: subjects,
     published,
-    ssoSyncs,
     removals,
+    memberships,
   };
 }
 
@@ -179,27 +175,6 @@ it('only reads receiver continuity for a scoped Web workload without caller-supp
   expect(read).toHaveBeenCalledTimes(1);
 });
 
-it('only reads a bounded membership projection for the authorized Web workload', async () => {
-  const path = UTS_MEMBERSHIP_PROJECTION_PATH;
-  const body = { subject: 'oauth/test-user', organization_ids: [randomUUID()] };
-  const routeDeps = deps();
-  const web = `web ${UTS_AUTHORITY_SCOPE}`;
-  expect((await call(post(path, body, null), routeDeps)).status).toBe(401);
-  expect((await call(post(path, body, REVOKE), routeDeps)).status).toBe(403);
-  expect((await call(post(path, body, `other ${UTS_AUTHORITY_SCOPE}`), routeDeps)).status).toBe(
-    403
-  );
-  expect((await call(post(path, { ...body, organization_ids: [] }, web), routeDeps)).status).toBe(
-    400
-  );
-  expect((await call(post(path, body, web), { ...routeDeps, subjects: null })).status).toBe(503);
-  expect(await call(post(path, body, web), routeDeps)).toMatchObject({
-    status: 200,
-    body: { outcome: 'active', memberships: [] },
-  });
-  expect(routeDeps.published).toEqual([]);
-});
-
 describe('Web authority holds', () => {
   it('admits only the Web authority scope and rejects mixed subjects or noncontiguous versions', async () => {
     const path = '/internal/authority/hold/prepare';
@@ -223,6 +198,33 @@ describe('Web authority holds', () => {
       outcome: 'prepared',
       intent_id: body.intent_id,
     });
+  });
+
+  it('routes Web’s cancel of an unprepared intent, which answered 404 before', async () => {
+    const path = '/internal/authority/hold/cancel';
+    const bearer = 'web uts:authority.sync';
+    const body = { intent_id: randomUUID(), subject: 'user-1' };
+    expect((await call(post(path, body, REVOKE), deps())).status).toBe(403);
+    const withDigest = { ...body, batch_digest: 'a'.repeat(64) };
+    expect((await call(post(path, withDigest, bearer), deps())).status).toBe(400);
+    const answer = await call(post(path, body, bearer), deps());
+    expect(answer.status).toBe(200);
+    expect(AuthorityHoldCancelAnswerSchema.parse(answer.body)).toEqual({
+      outcome: 'canceled',
+      ...body,
+    });
+  });
+
+  it('refuses a valid body padded past the internal cap without parsing it', async () => {
+    const path = '/internal/authority/hold/cancel';
+    const body = { intent_id: randomUUID(), subject: 'user-1' };
+    const padded = new Request(`${ISSUER}${path}`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer web uts:authority.sync' },
+      body: `${JSON.stringify(body)}${' '.repeat(300 * 1024)}`,
+    });
+    expect((await call(padded, deps())).status).toBe(400);
+    expect((await call(post(path, body, 'web uts:authority.sync'), deps())).status).toBe(200);
   });
 });
 describe('admission', () => {
@@ -267,13 +269,15 @@ describe('admission', () => {
     expect((await call(post(path, body, 'web uts:browser-sessions.end'), deps())).status).toBe(200);
   });
 
-  it('lets the web workload end browser sessions for a user sign out and its outbox reasons only', async () => {
+  it('lets the web workload end browser sessions for a user sign out, its outbox reasons and a mailbox move only', async () => {
     const path = '/internal/subjects/end-browser-sessions';
     const scope = 'web uts:browser-sessions.end';
     for (const allowed of [
       operationBody({ reason: 'sign_out', actor: 'user:user-1' }),
       operationBody({ reason: 'apple_consent_revoked', actor: 'system:apple-notification' }),
       operationBody({ reason: 'workos_relink', actor: 'admin:staff-1' }),
+      operationBody({ reason: 'staff_signout', actor: 'admin:staff-1' }),
+      operationBody({ reason: 'scim_mailbox_move', actor: 'system:scim-mailbox-move' }),
     ]) {
       expect({
         reason: allowed.reason,
@@ -281,8 +285,10 @@ describe('admission', () => {
       }).toMatchObject({ reason: allowed.reason, status: 200 });
     }
     for (const refused of [
-      operationBody({ reason: 'staff_signout', actor: 'admin:staff-1' }),
       operationBody({ reason: 'scim_mailbox_move', actor: 'system:scim' }),
+      operationBody({ reason: 'scim_mailbox_move', actor: 'admin:staff-1' }),
+      operationBody({ reason: 'staff_signout', actor: 'user:user-1' }),
+      operationBody({ reason: 'staff_signout', actor: 'system:web' }),
       operationBody({ reason: 'sign_out', actor: 'user:user-2' }),
       operationBody({ reason: 'sign_out', actor: 'admin:staff-1' }),
       operationBody({ reason: 'sign_out', actor: 'system:web' }),
@@ -296,6 +302,17 @@ describe('admission', () => {
       });
       expect(routeDeps.published).toEqual([]);
     }
+    // An empty administrator id never reaches the guard: the actor shape rejects it first.
+    const emptyAdmin = deps();
+    expect(
+      (
+        await call(
+          post(path, operationBody({ reason: 'staff_signout', actor: 'admin:' }), scope),
+          emptyAdmin
+        )
+      ).status
+    ).toBe(400);
+    expect(emptyAdmin.published).toEqual([]);
   });
 
   it('answers a refused workload with a bare 403 and logs the scope and the workload', async () => {
@@ -491,6 +508,67 @@ describe('credential removal authority', () => {
   });
 });
 
+describe('membership removal authority', () => {
+  const path = '/internal/authority/membership-removed';
+  const bearer = 'web uts:authority.sync';
+  const body = {
+    operation_id: randomUUID(),
+    subject: 'web-account',
+    actor: 'user:owner-account',
+    source_version: 5,
+    org_id: randomUUID(),
+    change: 'removed',
+    notify: ['owner-account'],
+  };
+
+  it('requires Web authority and a strict payload before writing', async () => {
+    const routeDeps = deps();
+    expect((await call(post(path, body, null), routeDeps)).status).toBe(401);
+    expect((await call(post(path, body, REVOKE), routeDeps)).status).toBe(403);
+    expect((await call(post(path, body, 'o11y uts:authority.sync'), routeDeps)).status).toBe(403);
+    for (const invalid of [
+      { ...body, role: 'member' },
+      { ...body, change: 'added' },
+      { ...body, org_id: 'org-1' },
+      { ...body, notify: Array.from({ length: 65 }, (_, index) => `owner-${index}`) },
+      { ...body, notify: undefined },
+    ]) {
+      expect((await call(post(path, invalid, bearer), routeDeps)).status).toBe(400);
+    }
+    expect(routeDeps.memberships).toEqual([]);
+    expect(await call(post(path, body, bearer), routeDeps)).toMatchObject({
+      status: 200,
+      body: { outcome: 'applied', operation_id: body.operation_id },
+    });
+    expect(routeDeps.memberships).toEqual([
+      { environment: 'development', workload: 'web', request: body },
+    ]);
+    expect(routeDeps.published).toEqual([[entry]]);
+  });
+
+  it('answers a reused operation id 400 and an unpublished revocation 503', async () => {
+    const reused = new IdentityStoreError('permanent', {
+      sqlState: '22023',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+    expect((await call(post(path, body, bearer), deps({ membershipRemoval: reused }))).status).toBe(
+      400
+    );
+    expect(await call(post(path, body, bearer), deps({ publish: 'unpublished' }))).toMatchObject({
+      status: 503,
+      retryAfter: '2',
+    });
+    expect(
+      await call(
+        post(path, body, bearer),
+        deps({ membershipRemoval: { outcome: 'no_subject', feedEntries: [] } })
+      )
+    ).toMatchObject({ status: 200, body: { outcome: 'no_subject' } });
+  });
+});
+
 describe('import and authority sync', () => {
   it('maps each answer to its status', async () => {
     const importBody = {
@@ -652,72 +730,6 @@ describe('import and authority sync', () => {
       retryAfter: '30',
       body: { outcome: 'retry_later', error: 'email_taken', operation_id: common.operation_id },
     });
-    const routeDeps = deps();
-    expect(
-      await call(
-        post(
-          '/internal/authority/membership',
-          { ...common, subject: 'u', app_organization_id: randomUUID(), role: null },
-          sync
-        ),
-        routeDeps
-      )
-    ).toMatchObject({
-      status: 200,
-      body: { outcome: 'applied', operation_id: common.operation_id },
-    });
-    expect(routeDeps.published).toEqual([[entry]]);
-
-    const ssoBody = {
-      ...common,
-      app_organization_id: randomUUID(),
-      workos_organization_id: 'org_1',
-      workos_connection_ids: ['conn_1'],
-      verified_domains: ['example.com', 'eu.example.org'],
-      enforcement: 'required',
-    };
-    const ssoDeps = deps({ sso: { outcome: 'retry_later', error: 'domain_conflict' } });
-    expect(
-      await call(post('/internal/authority/sso-organization', ssoBody, sync), ssoDeps)
-    ).toEqual({
-      status: 409,
-      retryAfter: '30',
-      body: {
-        outcome: 'retry_later',
-        error: 'domain_conflict',
-        operation_id: common.operation_id,
-      },
-    });
-    expect(ssoDeps.ssoSyncs.map(input => input.verifiedDomains)).toEqual([
-      ['example.com', 'eu.example.org'],
-    ]);
-    // The aborted side of a deadlock between two organizations' syncs asks for a retry.
-    const deadlock = new IdentityStoreError('retryable', {
-      sqlState: '40P01',
-      constraint: undefined,
-      table: undefined,
-      systemCode: undefined,
-    });
-    expect(
-      await call(
-        post('/internal/authority/sso-organization', ssoBody, sync),
-        deps({ sso: deadlock })
-      )
-    ).toMatchObject({ status: 503, retryAfter: '2' });
-    for (const invalid of [
-      Object.fromEntries(Object.entries(ssoBody).filter(([key]) => key !== 'verified_domains')),
-      { ...ssoBody, verified_domains: ['Example.com'] },
-      { ...ssoBody, verified_domains: ['example.com', 'example.com'] },
-      { ...ssoBody, verified_domains: ['localhost'] },
-      { ...ssoBody, verified_domains: ['-a.example.com'] },
-    ]) {
-      const refusedDeps = deps();
-      expect(
-        (await call(post('/internal/authority/sso-organization', invalid, sync), refusedDeps))
-          .status
-      ).toBe(400);
-      expect(refusedDeps.ssoSyncs).toEqual([]);
-    }
   });
 });
 

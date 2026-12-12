@@ -48,6 +48,7 @@ import { codingPlansRouter } from '@/routers/coding-plans-router';
 import { unifiedSessionsRouter } from '@/routers/unified-sessions-router';
 import { activeSessionsRouter } from '@/routers/active-sessions-router';
 import { usageAnalyticsRouter } from '@/routers/usage-analytics-router';
+import { requestLogsRouter } from '@/routers/request-logs-router';
 import { modelPreferencesRouter } from '@/routers/model-preferences-router';
 import { githubPrReviewRouter } from '@/routers/github-pr-review-router';
 import { providerReviewRouter } from '@/routers/provider-review-router';
@@ -59,6 +60,7 @@ import { customRouterBenchmarksRouter } from '@/routers/custom-router-benchmarks
 import { agentBriefingRouter } from '@/routers/agent-briefing-router';
 import { personalVercelComputeRouter } from '@/routers/organizations/organization-vercel-compute-router';
 import { computeBillingRouter } from '@/routers/compute-billing-router';
+import { customLlmDataConsentRouter } from '@/routers/custom-llm-data-consent-router';
 export const rootRouter = createTRPCRouter({
   vercelCompute: personalVercelComputeRouter,
   awsCompute: personalAwsComputeRouter,
@@ -111,6 +113,7 @@ export const rootRouter = createTRPCRouter({
   unifiedSessions: unifiedSessionsRouter,
   activeSessions: activeSessionsRouter,
   usageAnalytics: usageAnalyticsRouter,
+  requestLogs: requestLogsRouter,
   modelPreferences: modelPreferencesRouter,
   githubPrReview: githubPrReviewRouter,
   providerReview: providerReviewRouter,
@@ -121,6 +124,7 @@ export const rootRouter = createTRPCRouter({
   customRouterBenchmarks: customRouterBenchmarksRouter,
   agentBriefing: agentBriefingRouter,
   computeBilling: computeBillingRouter,
+  customLlmDataConsent: customLlmDataConsentRouter,
 });
 // export type definition of API
 export type RootRouter = typeof rootRouter;

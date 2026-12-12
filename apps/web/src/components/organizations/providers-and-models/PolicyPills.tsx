@@ -6,6 +6,9 @@ const PILL_BASE =
 export const BYOK_ONLY_DESCRIPTION =
   'Only serves requests through your organization’s own API key for this provider, when the key uses Kilo catalog model IDs. Its training and prompt retention badges are a best-effort summary of the provider’s published policies. Your organization’s own terms with the provider govern these requests.';
 
+export const RETAINS_PROMPTS_DESCRIPTION =
+  'Routinely stores prompts or responses after processing. “No” means zero data retention, which may still allow keeping them to prevent abuse or meet legal obligations.';
+
 export function PolicyPill({ value, variant }: { value: boolean; variant: PolicyPillVariant }) {
   if (!value) {
     return <span className={`${PILL_BASE} border-border bg-muted text-muted-foreground`}>No</span>;
@@ -38,7 +41,10 @@ export function ProviderPolicyTag({
   }
 
   return (
-    <span className={`${PILL_BASE} border-orange-500/30 bg-orange-500/15 text-orange-300`}>
+    <span
+      className={`${PILL_BASE} border-orange-500/30 bg-orange-500/15 text-orange-300`}
+      title={RETAINS_PROMPTS_DESCRIPTION}
+    >
       Retains prompts
     </span>
   );

@@ -14,7 +14,11 @@ import {
   type ControlPlaneSessionPeer,
 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
-import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
+import {
+  parseSessionMetadata,
+  type SessionMetadata,
+} from '../../src/persistence/session-metadata.js';
+import { GIT_SIGN_QUOTA_KEY } from '../../src/control-plane/sandbox/git-sign-quota.js';
 import {
   runtimeCredentialProxyFacadeBaseUrl,
   runtimeProxyHandleGrantId,
@@ -40,6 +44,8 @@ import {
 } from '../../src/shared/control-plane-protocol.js';
 import {
   createFakeCredentialBroker,
+  type FakeCredentialBroker,
+  type FakeGitSigning,
   fakeOutboundContainerId,
   FAKE_SANDBOX_CONTAINERS_NAMESPACE,
   fakeRuntimeProxyOrigin,
@@ -49,6 +55,8 @@ import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
 import { routes as routesTable } from '../../src/control-plane/sandbox/sqlite-schema.js';
+import { listScopeGrants, writeScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
+import { resolveSessionCredential } from '../../src/sandbox-control/session-credentials.js';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 
@@ -104,6 +112,7 @@ function metadata(input: {
   provider?: AgentSandboxProvider;
   worktreeId?: string;
   encryptedSecrets?: Record<string, unknown>;
+  repository?: SessionMetadata['repository'];
 }) {
   return parseSessionMetadata({
     metadataSchemaVersion: 2,
@@ -118,7 +127,7 @@ function metadata(input: {
     ...(input.encryptedSecrets === undefined
       ? {}
       : { profile: { encryptedSecrets: input.encryptedSecrets } }),
-    repository: {
+    repository: input.repository ?? {
       type: 'git',
       url: 'https://github.com/acme/widgets.git',
       platform: 'github',
@@ -245,6 +254,7 @@ async function createVercelSession(input: {
   worktreeId?: string;
   encryptedSecrets?: Record<string, unknown>;
   billing?: Record<string, unknown>;
+  repository?: SessionMetadata['repository'];
 }): Promise<DurableObjectStub<SandboxSessionV2>> {
   const provider = input.provider ?? 'vercel';
   const sessionStub = sessions.getByName(sessionDoName(USER_ID, input.sessionId));
@@ -260,6 +270,7 @@ async function createVercelSession(input: {
       provider,
       worktreeId: input.worktreeId,
       encryptedSecrets: input.encryptedSecrets,
+      repository: input.repository,
     }),
     message: promptPayload(messageId()),
     sandboxSelection: {
@@ -338,6 +349,494 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       directory: first.spec.directory,
     };
   }
+
+  it('applies the strict personal signing admission gates before any signer call', async () => {
+    const { creator, creatorId, sandbox, origin, directory } = await prepareProxy();
+    const metadata = await creator.getMetadata();
+    const kiloId = metadata?.auth.kiloSessionId;
+    if (!kiloId) throw new Error('missing kilo session id');
+    const fence = await sandbox.getRuntimeCredentialProxyFence({
+      ownerId: USER_ID,
+      sessionId: creatorId,
+      kiloSessionId: kiloId,
+      directory,
+      originProof: origin,
+    });
+    if (fence === null) throw new Error('missing live fence');
+    await runInDurableObject(sandbox, instance => {
+      // The fixture wrapper did not negotiate signing; every other gate is real.
+      const original = instance.readAttachment.bind(instance);
+      Object.assign(instance, {
+        readAttachment: socket => ({ ...original(socket), supportsGitSigning: true }),
+      });
+    });
+
+    // No platform proof: refused even with the rollout allowlist unset.
+    expect(await sandbox.authorizeGitCommitSigning({ sessionId: creatorId, fence })).toMatchObject({
+      type: 'denied',
+      reason: 'origin_unverified',
+    });
+    // A handle from another allocation cannot pass the live binding.
+    expect(
+      await sandbox.authorizeGitCommitSigning({
+        sessionId: creatorId,
+        fence: { ...fence, allocationId: 'allocation-other' },
+        originProof: origin,
+      })
+    ).toMatchObject({ type: 'denied', reason: 'runtime_binding_changed' });
+    // A provider without the origin proof fails closed before the route read.
+    const providerSpy = vi
+      .spyOn(SandboxControlV2.prototype, 'currentProvider')
+      .mockReturnValue('aws-ec2');
+    expect(
+      await sandbox.authorizeGitCommitSigning({
+        sessionId: creatorId,
+        fence,
+        originProof: origin,
+      })
+    ).toMatchObject({ type: 'denied', reason: 'provider_unsupported' });
+    providerSpy.mockRestore();
+    // The verified request reaches the workspace rule: this fixture has no
+    // personal signing grant, so the whole workspace signs nothing.
+    expect(
+      await sandbox.authorizeGitCommitSigning({
+        sessionId: creatorId,
+        fence,
+        originProof: origin,
+      })
+    ).toMatchObject({ type: 'denied', reason: 'workspace_mixed' });
+  });
+
+  it('refuses signing for a wrapper that did not negotiate it', async () => {
+    const { creator, creatorId, sandbox, origin, directory } = await prepareProxy();
+    const metadata = await creator.getMetadata();
+    const kiloId = metadata?.auth.kiloSessionId;
+    if (!kiloId) throw new Error('missing kilo session id');
+    const fence = await sandbox.getRuntimeCredentialProxyFence({
+      ownerId: USER_ID,
+      sessionId: creatorId,
+      kiloSessionId: kiloId,
+      directory,
+      originProof: origin,
+    });
+    if (fence === null) throw new Error('missing live fence');
+    expect(
+      await sandbox.authorizeGitCommitSigning({ sessionId: creatorId, fence, originProof: origin })
+    ).toMatchObject({ type: 'denied', reason: 'wrapper_unsupported' });
+  });
+
+  const SIGNING_EMAIL = 'user-1@users.noreply.github.com';
+  const SIGNING_IDENTITY = {
+    authorizationId: '11111111-1111-4111-8111-111111111111',
+    connectionGeneration: '22222222-2222-4222-8222-222222222222',
+    signingKeyVersion: 1,
+    publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeSigningKeyFixtureForTestsOnly',
+    email: SIGNING_EMAIL,
+  };
+
+  function signingCommit(body: string): Uint8Array {
+    return new TextEncoder().encode(
+      [
+        `tree ${'a'.repeat(40)}`,
+        `author user-1 <${SIGNING_EMAIL}> 1765209600 +0000`,
+        `committer user-1 <${SIGNING_EMAIL}> 1765209600 +0000`,
+        '',
+        body,
+        '',
+      ].join('\n')
+    );
+  }
+
+  async function sha256Hex(bytes: Uint8Array): Promise<string> {
+    const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+    return [...digest].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+
+  type FakeSigner = {
+    calls: Array<{ capability: string; outboundContainerId: string; commitBytes: Uint8Array }>;
+    signGitCommit: (input: {
+      capability: string;
+      outboundContainerId: string;
+      commitBytes: Uint8Array;
+    }) => Promise<{ success: true; signature: string }>;
+  };
+
+  /** Signs nothing: the armor carries the digest of the exact bytes received. */
+  function createFakeSigner(): FakeSigner {
+    const calls: FakeSigner['calls'] = [];
+    return {
+      calls,
+      async signGitCommit(input) {
+        const commitBytes =
+          input.commitBytes instanceof Uint8Array
+            ? input.commitBytes
+            : new Uint8Array(input.commitBytes);
+        calls.push({
+          capability: input.capability,
+          outboundContainerId: input.outboundContainerId,
+          commitBytes,
+        });
+        return {
+          success: true,
+          signature: `-----BEGIN SSH SIGNATURE-----\n${await sha256Hex(commitBytes)}\n-----END SSH SIGNATURE-----`,
+        };
+      },
+    };
+  }
+
+  /** A broker whose GitHub issuance can change, to model a signing-key rotation. */
+  function createRotatingBroker(initial: FakeCredentialBroker) {
+    let active = initial;
+    const broker: FakeCredentialBroker = {
+      githubIssued: () => active.githubIssued(),
+      githubCapabilityRepositories: () => active.githubCapabilityRepositories(),
+      issueGitHubSessionCapability: params => active.issueGitHubSessionCapability(params),
+    };
+    return { broker, use: (next: FakeCredentialBroker) => (active = next) };
+  }
+
+  function personalSigningBroker(identity: FakeGitSigning): FakeCredentialBroker {
+    return createFakeCredentialBroker('standard', { source: 'user', gitSigning: identity });
+  }
+
+  function requestGitSign(handle: string, origin: string, body: Uint8Array, signer: FakeSigner) {
+    return worker.fetch(
+      new Request(`${WORKER_URL}/api/git-sign`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${handle}`, [RUNTIME_PROXY_ORIGIN_HEADER]: origin },
+        body,
+      }),
+      { ...env, WORKER_URL, GIT_COMMIT_SIGNER: signer } as unknown as Env,
+      createExecutionContext()
+    );
+  }
+
+  async function prepareSigningProxy(broker?: FakeCredentialBroker) {
+    const creatorId = newSessionId();
+    const sandboxId = await generateSandboxId(creatorId);
+    const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
+    const provider = createProvider();
+    const credentialBroker =
+      broker ??
+      createFakeCredentialBroker('standard', {
+        source: 'user',
+        gitSigning: SIGNING_IDENTITY,
+      });
+    const sandbox = await installSandbox(sandboxId, provider, credentialBroker);
+    const { seal, token } = await sealedRuntimeAuthorization(creatorId);
+    const creator = await createVercelSession({
+      sessionId: creatorId,
+      kiloId: kiloSessionId(),
+      sandboxId,
+      kiloToken: token,
+      seal,
+      contained: true,
+      repository: { type: 'github', repo: 'acme/widgets', allowUserAuthorization: true },
+    });
+    await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
+    const identity = launchIdentity(provider);
+    const wrapper = await FakeWrapper.connect({ sandboxId, credential: identity.credential });
+    await wrapper.hello({
+      wrapperId: 'wr_signing',
+      allocationId: identity.allocationId,
+      supportsGitSigning: true,
+    });
+    const first = await wrapper.next();
+    if (first?.type !== 'session.prepare' || !first.credentials.proxy)
+      throw new Error('missing signing proxy');
+    wrapper.send({ type: 'session.ready', sessionId: creatorId });
+    await waitFor(async () =>
+      expect((await sandbox.status({ sessionId: creatorId })).view.state).toBe('ready')
+    );
+    expect((await wrapper.next())?.type).toBe('session.prompt');
+    return {
+      creator,
+      creatorId,
+      sandbox,
+      sandboxId,
+      origin,
+      handle: first.credentials.proxy.handle,
+      wrapper,
+    };
+  }
+
+  function readQuota(sandbox: DurableObjectStub<SandboxControlV2>) {
+    return runInDurableObject(sandbox, (_instance, state) =>
+      state.storage.get<{ utcDay: string; count: number }>(GIT_SIGN_QUOTA_KEY)
+    );
+  }
+
+  it('signs one admitted commit through both durable objects with the exact bytes', async () => {
+    const { sandbox, sandboxId, origin, handle, wrapper } = await prepareSigningProxy();
+    const signer = createFakeSigner();
+    const bytes = signingCommit('personal signing');
+    try {
+      const response = await requestGitSign(handle, origin, bytes, signer);
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain(await sha256Hex(bytes));
+      expect(signer.calls).toHaveLength(1);
+      expect(signer.calls[0]).toMatchObject({
+        capability: expect.stringMatching(/^kgh2\./),
+        outboundContainerId: sandboxId,
+      });
+      expect(signer.calls[0]?.commitBytes).toEqual(bytes);
+      expect(await readQuota(sandbox)).toEqual({
+        utcDay: new Date().toISOString().slice(0, 10),
+        count: 1,
+      });
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it('admits only the remaining quota slot under concurrent requests', async () => {
+    const { sandbox, origin, handle, wrapper } = await prepareSigningProxy();
+    const signer = createFakeSigner();
+    const utcDay = new Date().toISOString().slice(0, 10);
+    try {
+      await runInDurableObject(sandbox, (_instance, state) =>
+        state.storage.put(GIT_SIGN_QUOTA_KEY, { utcDay, count: 999 })
+      );
+      const responses = await Promise.all([
+        requestGitSign(handle, origin, signingCommit('first'), signer),
+        requestGitSign(handle, origin, signingCommit('second'), signer),
+      ]);
+      expect(responses.map(response => response.status).sort()).toEqual([200, 429]);
+      await Promise.all(responses.map(response => response.text()));
+      expect(signer.calls).toHaveLength(1);
+      expect(await readQuota(sandbox)).toEqual({ utcDay, count: 1_000 });
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it('refuses a malformed commit without consuming quota or reaching the signer', async () => {
+    const { sandbox, origin, handle, wrapper } = await prepareSigningProxy();
+    const signer = createFakeSigner();
+    const utcDay = new Date().toISOString().slice(0, 10);
+    try {
+      await runInDurableObject(sandbox, (_instance, state) =>
+        state.storage.put(GIT_SIGN_QUOTA_KEY, { utcDay, count: 5 })
+      );
+      const response = await requestGitSign(
+        handle,
+        origin,
+        new TextEncoder().encode('not a commit object'),
+        signer
+      );
+      expect(response.status).toBe(400);
+      expect(signer.calls).toHaveLength(0);
+      expect(await readQuota(sandbox)).toEqual({ utcDay, count: 5 });
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it('refreshes a stale SCM capability before signing a warm session', async () => {
+    const { sandbox, origin, handle, wrapper } = await prepareSigningProxy();
+    const signer = createFakeSigner();
+    try {
+      // A warm route can outlive the three-hour capability cache; the route
+      // itself stays live.
+      await runInDurableObject(sandbox, (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const grant = listScopeGrants(db)[0];
+        if (grant === undefined || grant.scm?.capability === undefined)
+          throw new Error('missing signing grant');
+        writeScopeGrant(db, {
+          ...grant,
+          scm: {
+            ...grant.scm,
+            capability: { ...grant.scm.capability, expiresAt: Date.now() - 1 },
+          },
+        });
+      });
+
+      const response = await requestGitSign(
+        handle,
+        origin,
+        signingCommit('stale capability'),
+        signer
+      );
+      expect(response.status).toBe(200);
+      expect(await response.text()).toContain('BEGIN SSH SIGNATURE');
+      expect(signer.calls).toHaveLength(1);
+
+      const expiresAt = await runInDurableObject(sandbox, (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        return listScopeGrants(db)[0]?.scm?.capability?.expiresAt;
+      });
+      expect(expiresAt).toBeGreaterThan(Date.now());
+
+      // The refresh keeps the identity the grant was issued with.
+      const identity = await runInDurableObject(sandbox, (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        return listScopeGrants(db)[0]?.scm?.signing;
+      });
+      expect(identity).toMatchObject({
+        publicKey: SIGNING_IDENTITY.publicKey,
+        email: SIGNING_IDENTITY.email,
+        signingKeyVersion: SIGNING_IDENTITY.signingKeyVersion,
+      });
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it('refuses a refresh that seals a rotated signing key and leaves the grant unchanged', async () => {
+    const rotation = createRotatingBroker(personalSigningBroker(SIGNING_IDENTITY));
+    const rotatedIdentity = {
+      ...SIGNING_IDENTITY,
+      signingKeyVersion: SIGNING_IDENTITY.signingKeyVersion + 1,
+      publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRotatedSigningKeyFixtureForTests',
+    };
+    const { sandbox, origin, handle, wrapper } = await prepareSigningProxy(rotation.broker);
+    const signer = createFakeSigner();
+    try {
+      const expiredAt = Date.now() - 1;
+      await runInDurableObject(sandbox, (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const grant = listScopeGrants(db)[0];
+        if (grant === undefined || grant.scm?.capability === undefined)
+          throw new Error('missing signing grant');
+        writeScopeGrant(db, {
+          ...grant,
+          scm: {
+            ...grant.scm,
+            capability: { ...grant.scm.capability, expiresAt: expiredAt },
+          },
+        });
+      });
+
+      // The key rotates before the stale capability is refreshed.
+      rotation.use(personalSigningBroker(rotatedIdentity));
+      const response = await requestGitSign(handle, origin, signingCommit('rotated key'), signer);
+      expect(response.status).toBe(403);
+      expect(await response.text()).toBe('Signing denied');
+      expect(signer.calls).toHaveLength(0);
+
+      const stored = await runInDurableObject(sandbox, (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const grant = listScopeGrants(db)[0];
+        return {
+          expiresAt: grant?.scm?.capability?.expiresAt,
+          signing: grant?.scm?.signing,
+        };
+      });
+      expect(stored.expiresAt).toBe(expiredAt);
+      expect(stored.signing).toMatchObject({
+        publicKey: SIGNING_IDENTITY.publicKey,
+        email: SIGNING_IDENTITY.email,
+        signingKeyVersion: SIGNING_IDENTITY.signingKeyVersion,
+      });
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it('renews Git credentials after a key rotation without granting signing', async () => {
+    const rotation = createRotatingBroker(personalSigningBroker(SIGNING_IDENTITY));
+    const rotatedIdentity = {
+      ...SIGNING_IDENTITY,
+      signingKeyVersion: SIGNING_IDENTITY.signingKeyVersion + 1,
+      publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRotatedSigningKeyFixtureForTests',
+    };
+    const { sandbox, origin, handle, wrapper } = await prepareSigningProxy(rotation.broker);
+    const signer = createFakeSigner();
+    try {
+      await runInDurableObject(sandbox, (_instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const grant = listScopeGrants(db)[0];
+        if (grant === undefined || grant.scm?.capability === undefined)
+          throw new Error('missing signing grant');
+        writeScopeGrant(db, {
+          ...grant,
+          scm: {
+            ...grant.scm,
+            capability: { ...grant.scm.capability, expiresAt: Date.now() - 1 },
+          },
+        });
+      });
+
+      // The user rotates the key, then a managed Git request renews the
+      // capability through the same resolve + persist pair the sandbox uses.
+      rotation.use(personalSigningBroker(rotatedIdentity));
+      const renewed = await runInDurableObject(sandbox, async (instance, state) => {
+        const db = drizzle(state.storage, { logger: false });
+        const grant = listScopeGrants(db)[0];
+        if (
+          grant === undefined ||
+          grant.scm?.alias === undefined ||
+          grant.outboundContainerId === undefined
+        ) {
+          throw new Error('missing signing grant');
+        }
+        const result = await resolveSessionCredential({
+          env: instance.env,
+          grant,
+          credential: grant.scm.alias,
+          url: 'https://github.com/acme/widgets.git',
+          method: 'GET',
+          outboundContainerId: grant.outboundContainerId,
+        });
+        if (result === null) throw new Error('Git credential renewal failed');
+        writeScopeGrant(db, result.grant);
+        return { signing: result.grant.scm?.signing, credential: result.credential };
+      });
+      // The renewal succeeds and the grant keeps no signing authority.
+      expect(renewed.credential).toMatch(/^kgh2\./);
+      expect(renewed.signing).toBeUndefined();
+
+      const response = await requestGitSign(
+        handle,
+        origin,
+        signingCommit('after rotation'),
+        signer
+      );
+      expect(response.status).toBe(403);
+      expect(await response.text()).toBe('Signing denied');
+      expect(signer.calls).toHaveLength(0);
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it('denies a signing handle after its runtime authorization is revoked', async () => {
+    const { creator, origin, handle, wrapper } = await prepareSigningProxy();
+    const signer = createFakeSigner();
+    try {
+      await revokeProxyAuthorization(creator);
+      const response = await requestGitSign(handle, origin, signingCommit('revoked'), signer);
+      expect(response.status).toBe(403);
+      expect(await response.text()).toBe('Signing denied');
+      expect(signer.calls).toHaveLength(0);
+    } finally {
+      wrapper.close();
+    }
+  });
+
+  it('denies a signing handle whose stored grant names a replaced allocation', async () => {
+    const { creator, origin, handle, wrapper } = await prepareSigningProxy();
+    const signer = createFakeSigner();
+    try {
+      // A reconnect or replacement mints a new allocation; the stored grant still
+      // attributes the handle to the previous one.
+      await runInDurableObject(creator, async (_instance, state) => {
+        const grant = await state.storage.get<Record<string, unknown>>(RUNTIME_PROXY_GRANT_KEY);
+        if (grant === null) throw new Error('missing runtime proxy grant');
+        await state.storage.put(RUNTIME_PROXY_GRANT_KEY, {
+          ...grant,
+          allocationId: 'allocation-replaced',
+        });
+      });
+      const response = await requestGitSign(handle, origin, signingCommit('replaced'), signer);
+      expect(response.status).toBe(403);
+      expect(await response.text()).toBe('Signing denied');
+      expect(signer.calls).toHaveLength(0);
+    } finally {
+      wrapper.close();
+    }
+  });
 
   async function prepareSharedProxy() {
     const prepared = await prepareProxy(`worktree_${crypto.randomUUID()}`);

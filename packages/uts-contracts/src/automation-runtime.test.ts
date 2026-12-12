@@ -59,6 +59,15 @@ describe('automation execution source', () => {
     expect(sameAutomationRun(launch, verified({ ...review, org }))).toBe(false);
   });
 
+  it('refuses an uppercase case variant of the Review attempt', () => {
+    expect(
+      readAutomationRuntimeSource(
+        { ...review, target: `review-attempt:${firstRequest.toUpperCase()}` },
+        undefined
+      )
+    ).toBeNull();
+  });
+
   it('requires the Security finding attempt and its exact workload and root', () => {
     const securityActor = 'security-auto-analysis';
     const security = {

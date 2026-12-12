@@ -59,7 +59,10 @@ import { INTEGRATION_STATUS, PLATFORM } from '@/lib/integrations/core/constants'
 
 jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrCreateStripeCustomerIdForOrganization: jest.fn().mockResolvedValue('cus_test_admin_org'),
+  syncOrganizationStripeRootMetadata: jest.fn().mockResolvedValue(undefined),
 }));
+
+import { syncOrganizationStripeRootMetadata } from '@/lib/organizations/organization-billing';
 
 async function runScheduledAfterResponse(): Promise<void> {
   const callbacks = mockAfterResponse.mock.calls.map(([callback]) => callback);
@@ -78,6 +81,7 @@ describe('organization admin router', () => {
     jest.mocked(invalidateOrganizationSessionAccess).mockClear();
     jest.mocked(closeCloudAgentOrgStreams).mockClear();
     getWorkOsGroup.mockReset();
+    jest.mocked(syncOrganizationStripeRootMetadata).mockClear();
   });
 
   beforeAll(async () => {
@@ -1600,6 +1604,8 @@ describe('organization admin router', () => {
           parentOrganizationId: parentOrganization.id,
         });
 
+        expect(syncOrganizationStripeRootMetadata).toHaveBeenCalledWith(childOrganization.id);
+
         const hierarchy = await caller.organizations.admin.getHierarchy({
           organizationId: parentOrganization.id,
         });
@@ -1633,7 +1639,7 @@ describe('organization admin router', () => {
       }
     });
 
-    it('refuses to attach a child to an enrolled root owning an SSO domain', async () => {
+    it('attaches a child to an enrolled root owning an SSO domain', async () => {
       const parent = await createTestOrganization('Enrolled SSO root', adminUser.id, 0);
       const child = await createTestOrganization('Standalone organization', adminUser.id, 0);
       const previous = process.env;
@@ -1642,6 +1648,8 @@ describe('organization admin router', () => {
           .update(organizations)
           .set({ sso_domain: `${parent.id}.example.test` })
           .where(eq(organizations.id, parent.id));
+        // A version row a previous release wrote for the retired organization stream. Nothing
+        // reads it now, so it must not refuse the hierarchy write.
         await db.insert(uts_web_authority_versions).values({
           stream: 'organization',
           subject: parent.id,
@@ -1659,14 +1667,18 @@ describe('organization admin router', () => {
             organizationId: child.id,
             parentOrganizationId: parent.id,
           })
-        ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+        ).resolves.toBeDefined();
         const [row] = await db.select().from(organizations).where(eq(organizations.id, child.id));
-        expect(row.parent_organization_id).toBeNull();
+        expect(row.parent_organization_id).toBe(parent.id);
       } finally {
         process.env = previous;
         await db
           .delete(uts_web_authority_versions)
           .where(eq(uts_web_authority_versions.subject, parent.id));
+        await db
+          .update(organizations)
+          .set({ parent_organization_id: null })
+          .where(eq(organizations.id, child.id));
         await db.delete(organizations).where(eq(organizations.id, child.id));
         await db.delete(organizations).where(eq(organizations.id, parent.id));
       }

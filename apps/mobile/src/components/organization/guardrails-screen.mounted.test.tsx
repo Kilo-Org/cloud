@@ -108,9 +108,6 @@ vi.mock('@/components/organization/permission-denied', () => ({
 vi.mock('@/components/organization/guardrails-input-section', () => ({
   InputGuardrailsSection: 'InputGuardrailsSection',
 }));
-vi.mock('@/components/organization/guardrails-output-section', () => ({
-  OutputGuardrailsSection: 'OutputGuardrailsSection',
-}));
 vi.mock('@/components/query-error', () => ({ QueryError: 'QueryError' }));
 vi.mock('@/components/screen-header', () => ({
   ScreenHeader: (props: { title?: string; subtitle?: string }) =>

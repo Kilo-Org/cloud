@@ -17,14 +17,6 @@ const SEED = `
   INSERT INTO uts.accounts (id, primary_email)
   SELECT 'oauth/seed-' || n, 'seed' || n || '@example.com' FROM generate_series(1, 2000) AS n;
 
-  INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version)
-  SELECT md5('org' || n)::uuid, 'optional', 1 FROM generate_series(1, 2000) AS n;
-
-  -- Each account belongs to two of 200 organizations.
-  INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
-  SELECT md5('org' || ((n + shift) % 200))::uuid, 'oauth/seed-' || n, 'member', 1
-  FROM generate_series(1, 2000) AS n CROSS JOIN generate_series(0, 1) AS shift;
-
   INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
   SELECT id, 'desktop', 'seed', 'linux', now(), '{passkey}' FROM uts.accounts;
 
@@ -91,7 +83,7 @@ const SEED = `
          'wxyz', 'gateway', 'gateway:models.read', id, now() + interval '90 days'
   FROM uts.gate_passes WHERE action = 'bot_key_create';
 
-  ANALYZE uts.accounts, uts.org_sso_policies, uts.org_memberships, uts.device_sessions,
+  ANALYZE uts.accounts, uts.device_sessions,
     uts.refresh_grants, uts.browser_sessions, uts.third_party_clients,
     uts.third_party_grant_families, uts.third_party_refresh_tokens,
     uts.third_party_rotated_tokens, uts.third_party_consents, uts.personal_access_tokens,

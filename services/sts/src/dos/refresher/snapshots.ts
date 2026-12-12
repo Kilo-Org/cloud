@@ -1,6 +1,10 @@
-import { SecretNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { FolderCopySchema, type FolderCopy } from '../../bundle/resolve';
+import {
+  FolderCopySchema,
+  ReferenceRowSchema,
+  ServedEntrySchema,
+  type FolderCopy,
+} from '../../bundle/resolve';
 import { openJson, sealJson, type SealedPayload } from '../../crypto/aes';
 import type { SnapshotFolder } from '../../db/refresher-schema';
 
@@ -10,29 +14,8 @@ export type SealedCopy = { canonical: SealedPayload; sidecar: SealedPayload };
 const SidecarEnvelopeSchema = z.strictObject({ iv: z.string(), ciphertext: z.string() });
 const SidecarSchema = z.strictObject({
   snapshotIv: z.string(),
-  references: z
-    .array(
-      z.strictObject({
-        path: z.string(),
-        name: z.string(),
-        version: z.number().int().nonnegative(),
-        target: SecretNameSchema.nullable(),
-      })
-    )
-    .optional(),
-  aliases: z.array(
-    z.tuple([
-      z.number().int().nonnegative(),
-      z.strictObject({
-        path: z.string(),
-        name: z.string(),
-        version: z.number().int().nonnegative(),
-        id: z.string(),
-        value: z.string(),
-        sharedTarget: SecretNameSchema.optional(),
-      }),
-    ])
-  ),
+  references: z.array(ReferenceRowSchema).optional(),
+  aliases: z.array(z.tuple([z.number().int().nonnegative(), ServedEntrySchema])),
 });
 
 function sidecarKey(folder: SnapshotFolder): string {

@@ -3,6 +3,7 @@ import {
   createCallerForUser,
   createSessionCallerForUser,
 } from '@/routers/test-utils';
+import { organizationsMembersRouter } from './organization-members-router';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import {
   createOrganization,
@@ -18,11 +19,13 @@ import {
   organization_invitations,
   organization_membership_removals,
   organization_memberships,
+  organization_sso_domains,
   organization_user_limits,
   organizations,
   external_side_effect_outbox,
   passkey_credentials,
   session_step_up_proofs,
+  support_access_grant_events,
   support_access_grants,
   type User,
   type Organization,
@@ -149,7 +152,6 @@ let testOrganization: Organization;
 
 describe('organizations members trpc router', () => {
   beforeAll(async () => {
-    // Create test users using the helper function
     regularUser = await insertTestUser({
       google_user_email: 'regular-members@example.com',
       google_user_name: 'Regular Members User',
@@ -186,7 +188,6 @@ describe('organizations members trpc router', () => {
       is_admin: false,
     });
 
-    // Create test organization using the CRUD method
     testOrganization = await createOrganization('Test Members Organization', regularUser.id);
     // The invite procedure refuses a seat-consuming invitation when the
     // organization has no free seat, so the fixture buys enough for the invite
@@ -196,7 +197,6 @@ describe('organizations members trpc router', () => {
       .set({ seat_count: 50 })
       .where(eq(organizations.id, testOrganization.id));
 
-    // Add member user to organization using CRUD method
     await addUserToOrganization(testOrganization.id, memberUser.id, 'member');
     await addUserToOrganization(testOrganization.id, billingManagerUser.id, 'billing_manager');
     await addUserToOrganization(testOrganization.id, orgAdminUser.id, 'admin');
@@ -268,6 +268,47 @@ describe('organizations members trpc router', () => {
           },
         ],
       });
+    });
+
+    it('refuses members of another organization when the credential signs a different organization', async () => {
+      const caller = organizationsMembersRouter.createCaller({
+        user: memberUser,
+        userBearerFamily: 'uts',
+        signedOrganizationId: crypto.randomUUID(),
+      });
+      await expect(
+        caller.search({ organizationId: testOrganization.id, query: 'regular' })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
+    });
+
+    it('requires an SSO sign-in before searching an SSO organization', async () => {
+      const organization = await createOrganization('SSO member search', regularUser.id);
+      try {
+        await db.insert(organization_sso_domains).values({
+          organization_id: organization.id,
+          domain: 'sso-search-' + crypto.randomUUID() + '.example.test',
+        });
+        await db
+          .update(organizations)
+          .set({ external_org_id: 'org_' + crypto.randomUUID() })
+          .where(eq(organizations.id, organization.id));
+        const caller = organizationsMembersRouter.createCaller({
+          user: regularUser,
+          userBearerFamily: 'uts',
+          utsInteractiveSso: { amr: ['oauth'] },
+        });
+        await expect(
+          caller.search({ organizationId: organization.id, query: 'regular' })
+        ).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'This organization requires SSO sign-in',
+        });
+      } finally {
+        await db.delete(organizations).where(eq(organizations.id, organization.id));
+      }
     });
 
     it('refuses a Kilo admin who holds no membership of their own', async () => {
@@ -422,6 +463,87 @@ describe('organizations members trpc router', () => {
         'organization.owner_authority.elevate',
       ]);
       expect(audits.map(audit => audit.target_id)).toEqual([organization.id, organization.id]);
+    });
+
+    it('refuses a support write grant acting on an owner invitation', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const organization = await createOrganizationWithSeats('Support Owner Invite Org', owner.id);
+      const ownerCaller = await createSessionCallerForUser(owner.id);
+      const invitation = await ownerCaller.organizations.members.invite({
+        organizationId: organization.id,
+        email: `owner-support-${crypto.randomUUID()}@example.com`,
+        role: 'owner',
+      });
+      const staff = await insertTestUser({ is_admin: true });
+      const approver = await insertTestUser({ is_admin: true });
+      const now = new Date();
+      await db.insert(support_access_grants).values({
+        actor_kilo_user_id: staff.id,
+        organization_id: organization.id,
+        action_class: 'support_write',
+        status: 'active',
+        reason: 'investigating a customer report',
+        approved_by_kilo_user_id: approver.id,
+        decided_at: now.toISOString(),
+        requested_duration_seconds: 900,
+        issued_at: now.toISOString(),
+        expires_at: new Date(now.getTime() + 15 * 60 * 1000).toISOString(),
+      });
+      const webSessionId = 'support-owner-invite-session';
+      const [credential] = await db
+        .insert(passkey_credentials)
+        .values({
+          kilo_user_id: staff.id,
+          credential_id: `support-owner-invite-${crypto.randomUUID()}`,
+          public_key: 'unused-public-key',
+        })
+        .returning();
+      await db.insert(session_step_up_proofs).values({
+        kilo_user_id: staff.id,
+        session_id_hash: hashWebSessionId(webSessionId),
+        method: 'webauthn_uv',
+        passkey_credential_id: credential!.id,
+        purpose: 'operation',
+        action_binding_hash: hashStepUpBinding('support_write', {
+          surface: 'trpc',
+          route: 'organizations.members.resendInvite',
+          method: 'mutation',
+          target: { kind: 'organization', id: organization.id },
+        }),
+        verified_at: now.toISOString(),
+        expires_at: new Date(now.getTime() + 5 * 60_000).toISOString(),
+      });
+      const originalStepUp = process.env.ADMIN_STEP_UP_ENABLED;
+      process.env.ADMIN_STEP_UP_ENABLED = 'true';
+      enableSupportAccess(true);
+      try {
+        const caller = await createSessionCallerForUser(staff.id, { webSessionId });
+        await expect(
+          caller.organizations.members.resendInvite({
+            organizationId: organization.id,
+            inviteId: invitation.invitationId,
+          })
+        ).rejects.toMatchObject({
+          code: 'UNAUTHORIZED',
+          message: 'You do not have the required organizational role to access this feature',
+        });
+      } finally {
+        enableSupportAccess(false);
+        if (originalStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
+        else process.env.ADMIN_STEP_UP_ENABLED = originalStepUp;
+        const grantRows = await db
+          .select({ id: support_access_grants.id })
+          .from(support_access_grants)
+          .where(eq(support_access_grants.actor_kilo_user_id, staff.id));
+        for (const row of grantRows) {
+          await db
+            .delete(support_access_grant_events)
+            .where(eq(support_access_grant_events.grant_id, row.id));
+        }
+        await db
+          .delete(support_access_grants)
+          .where(eq(support_access_grants.actor_kilo_user_id, staff.id));
+      }
     });
 
     it('records nothing when a real owner acts on an owner invitation', async () => {
@@ -938,7 +1060,6 @@ describe('organizations members trpc router', () => {
     });
 
     it('should throw FORBIDDEN error when non-owner tries to assign owner role', async () => {
-      // Create a test user to be the target of the role update
       const targetUser = await insertTestUser({
         google_user_email: 'target-role-update@example.com',
         google_user_name: 'Target Role Update User',
@@ -2644,14 +2765,12 @@ describe('organizations members trpc router', () => {
     });
 
     beforeAll(async () => {
-      // Create dedicated test users for remove tests to avoid conflicts
       testMemberUser = await insertTestUser({
         google_user_email: 'test-member-remove@example.com',
         google_user_name: 'Test Member Remove User',
         is_admin: false,
       });
 
-      // Add them to the organization
       await addUserToOrganization(testOrganization.id, testMemberUser.id, 'member');
     });
 
@@ -2672,7 +2791,6 @@ describe('organizations members trpc router', () => {
         testOrganization.id
       );
 
-      // Add the user back for other tests
       await addUserToOrganization(testOrganization.id, testMemberUser.id, 'member');
     });
 
@@ -2721,7 +2839,6 @@ describe('organizations members trpc router', () => {
         updated: testMemberUser.id,
       });
 
-      // Add the user back for other tests
       await addUserToOrganization(testOrganization.id, testMemberUser.id, 'member');
     });
 
@@ -3156,6 +3273,16 @@ describe('organizations members trpc router', () => {
       expect(outboxRows).toHaveLength(1);
       expect(outboxRows[0].status).toBe('pending');
       expect(outboxRows[0].payload.to).toBe(email);
+      expect(outboxRows[0].payload.acceptInviteUrl).toMatch(/\/users\/accept-invite\/.+/);
+
+      // Phase 1 keeps the raw token beside the digest so a rolling-release
+      // instance can still accept the invitation.
+      const [invitation] = await db
+        .select()
+        .from(organization_invitations)
+        .where(eq(organization_invitations.id, result.invitationId));
+      expect(invitation.token).not.toBeNull();
+      expect(invitation.token_hash).toMatch(/^[0-9a-f]{64}$/);
     });
 
     it('drain sends the invite email once and marks the row delivered', async () => {
@@ -3247,6 +3374,16 @@ describe('organizations members trpc router', () => {
       expect(outboxRows[0].status).toBe('pending');
       expect(outboxRows[0].attempts).toBe(0);
       expect(outboxRows[0].last_error).toBeNull();
+      expect(outboxRows[0].payload.acceptInviteUrl).toMatch(/\/users\/accept-invite\/.+/);
+
+      // A resend starts a fresh link: the invitation carries the new raw token
+      // and its digest during the rolling release.
+      const [invitation] = await db
+        .select()
+        .from(organization_invitations)
+        .where(eq(organization_invitations.id, result.invitationId));
+      expect(invitation.token).not.toBeNull();
+      expect(invitation.token_hash).toMatch(/^[0-9a-f]{64}$/);
     });
 
     it('resendInvite refuses a revoked invitation and leaves the outbox row terminal', async () => {
@@ -3299,7 +3436,11 @@ describe('organizations members trpc router', () => {
 
       // Call the DB reset directly, bypassing the router-level guard, to prove
       // the fence itself refuses a revoked invitation.
-      const reset = await resetInviteEmailForResend(db, result.invitationId);
+      const reset = await resetInviteEmailForResend(
+        db,
+        result.invitationId,
+        'https://app.kilo.ai/users/accept-invite/test-token'
+      );
 
       expect(reset).toBeNull();
 
@@ -3327,7 +3468,11 @@ describe('organizations members trpc router', () => {
         .set({ status: 'sending', claimed_at: sql`NOW()` })
         .where(eq(external_side_effect_outbox.invitation_id, result.invitationId));
 
-      const reset = await resetInviteEmailForResend(db, result.invitationId);
+      const reset = await resetInviteEmailForResend(
+        db,
+        result.invitationId,
+        'https://app.kilo.ai/users/accept-invite/test-token'
+      );
 
       expect(reset).toBeNull();
 

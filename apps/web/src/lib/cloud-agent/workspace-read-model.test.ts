@@ -1,0 +1,588 @@
+import { beforeAll, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { db } from '@kilocode/web-shared/lib/drizzle';
+import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
+import {
+  cli_sessions_v2,
+  cloud_agent_sessions,
+  cloud_agent_session_runs,
+  cloud_agent_worktrees,
+  github_branch_pull_requests,
+  type User,
+} from '@kilocode/db/schema';
+import { eq, inArray } from 'drizzle-orm';
+import type { SessionSummary } from '@kilocode/worker-utils/session-sync-internal-contract';
+import type { WorktreeSessionManifestEntry } from '@kilocode/session-ingest-contracts';
+import type { HostedSummaryRead } from './session-sync-summaries';
+
+const mockGetSummaries =
+  jest.fn<
+    (
+      scope: { userId: string; organizationId: string | null },
+      ids: readonly string[]
+    ) => Promise<HostedSummaryRead<SessionSummary[]>>
+  >();
+
+jest.mock('./session-sync-summaries', () => ({
+  getHostedSessionSummaries: (...args: Parameters<typeof mockGetSummaries>) =>
+    mockGetSummaries(...args),
+  logHostedSummaryFallback: jest.fn(),
+}));
+
+import type {
+  hydrateWorkspaceSummaries as HydrateWorkspaceSummaries,
+  readWorkspaceChatPage as ReadWorkspaceChatPage,
+  readWorkspaceDirectory as ReadWorkspaceDirectory,
+} from './workspace-read-model-queries';
+
+let readWorkspaceDirectory: typeof ReadWorkspaceDirectory;
+let readWorkspaceChatPage: typeof ReadWorkspaceChatPage;
+let hydrateWorkspaceSummaries: typeof HydrateWorkspaceSummaries;
+
+const USER_ID = 'oauth/github|manifest-read-model';
+const GIT_URL = 'https://github.com/manifest-tests/repository';
+const BRANCH = 'feature/manifest';
+const UUID = '11111111-1111-4111-8111-111111111111';
+const UUID_LEGACY = '22222222-2222-4222-8222-222222222222';
+const WORKTREE = `worktree_${UUID}`;
+const LEGACY_WORKTREE = `worktree_${UUID_LEGACY}`;
+const CLOUD_1 = `workspace_${UUID}`;
+const CLOUD_2 = `workspace_22222222-2222-4222-8222-222222222221`;
+const CLOUD_3 = `workspace_33333333-3333-4333-8333-333333333333`;
+const SESSION_1 = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
+const SESSION_2 = 'ses_bbbbbbbbbbbbbbbbbbbbbbbbbb';
+const SESSION_3 = 'ses_cccccccccccccccccccccccccc';
+const SESSION_LEGACY = 'ses_dddddddddddddddddddddddddd';
+const NOW = Date.now();
+const DAY = 86_400_000;
+
+let user: User;
+
+function at(offset: number): string {
+  return new Date(NOW - offset).toISOString();
+}
+
+function summary(
+  sessionID: string,
+  cloudAgentSessionId: string | null,
+  overrides: Partial<SessionSummary> = {}
+): SessionSummary {
+  return {
+    sessionID,
+    tenant: { type: 'user', id: USER_ID },
+    title: `chat ${sessionID}`,
+    status: 'idle',
+    statusUpdatedAt: NOW - 60_000,
+    createdAt: NOW - 3 * DAY,
+    updatedAt: NOW - 60_000,
+    lastActivityAt: NOW - 60_000,
+    cloudAgentSessionId,
+    createdOnPlatform: 'cloud-agent-web',
+    ...overrides,
+  };
+}
+
+const summaries = new Map<string, SessionSummary>([
+  [
+    SESSION_1,
+    summary(SESSION_1, CLOUD_1, {
+      title: 'Root chat',
+      createdAt: NOW - 3 * DAY,
+      lastActivityAt: NOW - 2 * 60 * 60_000,
+    }),
+  ],
+  [
+    SESSION_2,
+    summary(SESSION_2, CLOUD_2, {
+      title: 'Busy chat',
+      status: 'busy',
+      statusUpdatedAt: NOW - 60_000,
+      createdAt: NOW - 2 * DAY,
+      lastActivityAt: NOW - 60_000,
+    }),
+  ],
+  [
+    SESSION_3,
+    summary(SESSION_3, CLOUD_3, {
+      title: 'Waiting chat',
+      status: 'question',
+      statusUpdatedAt: NOW - 5 * 60_000,
+      createdAt: NOW - DAY,
+      lastActivityAt: NOW - 5 * 60_000,
+    }),
+  ],
+]);
+
+async function seed() {
+  await db.insert(cloud_agent_worktrees).values([
+    {
+      worktree_id: WORKTREE,
+      kilo_user_id: USER_ID,
+      git_url: GIT_URL,
+      git_branch: BRANCH,
+      base_branch: 'main',
+      created_at: at(3 * DAY),
+      last_activity_at: at(60_000),
+      tab_order: [SESSION_2, SESSION_1],
+      closed_session_ids: [SESSION_3],
+      session_manifest: [
+        { sessionId: SESSION_1, cloudAgentSessionId: CLOUD_1, createdAt: at(3 * DAY) },
+        { sessionId: SESSION_2, cloudAgentSessionId: CLOUD_2, createdAt: at(2 * DAY) },
+        { sessionId: SESSION_3, cloudAgentSessionId: CLOUD_3, createdAt: at(DAY) },
+      ],
+    },
+    {
+      worktree_id: LEGACY_WORKTREE,
+      kilo_user_id: USER_ID,
+      git_url: GIT_URL,
+      git_branch: 'feature/legacy',
+      created_at: at(2 * DAY),
+    },
+  ]);
+  await db.insert(github_branch_pull_requests).values({
+    git_url: GIT_URL,
+    git_branch: BRANCH,
+    owned_by_user_id: USER_ID,
+    owned_by_organization_id: null,
+    pr_url: `${GIT_URL}/pull/7`,
+    pr_number: 7,
+    pr_state: 'open',
+    pr_title: 'Manifest workspace',
+    pr_last_synced_at: at(60_000),
+  });
+  await db.insert(cloud_agent_sessions).values([
+    {
+      cloud_agent_session_id: CLOUD_1,
+      kilo_session_id: SESSION_1,
+      initial_message_id: `msg_${UUID}`,
+      created_at: at(3 * DAY),
+    },
+  ]);
+  await db.insert(cloud_agent_session_runs).values({
+    cloud_agent_session_id: CLOUD_1,
+    message_id: 'msg-run-1',
+    status: 'accepted',
+    queued_at: at(60_000),
+  });
+  await db.insert(cli_sessions_v2).values({
+    session_id: SESSION_LEGACY,
+    kilo_user_id: USER_ID,
+    version: 2,
+    title: 'Legacy chat',
+    cloud_agent_session_id: `workspace_${UUID_LEGACY}`,
+    cloud_agent_worktree_id: LEGACY_WORKTREE,
+    created_on_platform: 'cloud-agent-web',
+    created_at: at(2 * DAY),
+    updated_at: at(DAY),
+  });
+}
+
+beforeAll(async () => {
+  user = await insertTestUser({ id: USER_ID, is_admin: false });
+  expect(user.id).toBe(USER_ID);
+  ({ readWorkspaceDirectory, readWorkspaceChatPage, hydrateWorkspaceSummaries } =
+    await import('./workspace-read-model-queries'));
+});
+
+/** Appends a membership entry, as a PostgreSQL backfill would, without adopting Session Sync. */
+async function appendManifestEntry(entry: WorktreeSessionManifestEntry): Promise<void> {
+  const [row] = await db
+    .select({ sessionManifest: cloud_agent_worktrees.session_manifest })
+    .from(cloud_agent_worktrees)
+    .where(eq(cloud_agent_worktrees.worktree_id, WORKTREE));
+  const manifest = row?.sessionManifest ?? [];
+  await db
+    .update(cloud_agent_worktrees)
+    .set({ session_manifest: [...manifest, entry] })
+    .where(eq(cloud_agent_worktrees.worktree_id, WORKTREE));
+}
+
+beforeEach(async () => {
+  jest.clearAllMocks();
+  await db
+    .delete(cloud_agent_worktrees)
+    .where(inArray(cloud_agent_worktrees.kilo_user_id, [USER_ID]));
+  await db
+    .delete(github_branch_pull_requests)
+    .where(eq(github_branch_pull_requests.owned_by_user_id, USER_ID));
+  await db.delete(cli_sessions_v2).where(eq(cli_sessions_v2.kilo_user_id, USER_ID));
+  await db
+    .delete(cloud_agent_sessions)
+    .where(inArray(cloud_agent_sessions.cloud_agent_session_id, [CLOUD_1, CLOUD_2, CLOUD_3]));
+  await seed();
+  mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+    ok: true,
+    value: ids.flatMap(id => {
+      const found = summaries.get(id);
+      return found === undefined ? [] : [found];
+    }),
+  }));
+});
+
+const scope = { userId: USER_ID, organizationId: null };
+
+describe('manifest workspace directory', () => {
+  it('reads the workspace chats from the manifest and the legacy workspace from its rows', async () => {
+    const rows = await readWorkspaceDirectory(scope, {});
+    expect(rows.map(row => row.worktreeId).sort()).toEqual([LEGACY_WORKTREE, WORKTREE].sort());
+
+    const manifest = rows.find(row => row.worktreeId === WORKTREE);
+    expect(manifest).toMatchObject({
+      branch: BRANCH,
+      gitUrl: GIT_URL,
+      latest: { sessionId: SESSION_2, title: 'Busy chat', sessionStatus: 'busy' },
+      pr: { pr_number: 7, pr_state: 'open' },
+    });
+    expect(manifest?.active.map(chat => chat.sessionId).sort()).toEqual(
+      [SESSION_2, SESSION_3].sort()
+    );
+
+    const legacy = rows.find(row => row.worktreeId === LEGACY_WORKTREE);
+    expect(legacy?.latest).toMatchObject({ sessionId: SESSION_LEGACY, title: 'Legacy chat' });
+  });
+
+  it('flags a manifest chat title only the manifest path knows', async () => {
+    const rows = await readWorkspaceDirectory(scope, { search: 'waiting chat' });
+    expect(rows.find(row => row.worktreeId === WORKTREE)?.searchMatch).toBe(true);
+    expect(rows.find(row => row.worktreeId === LEGACY_WORKTREE)?.searchMatch).toBe(false);
+  });
+
+  it('keeps a registered chat visible while its summary is pending', async () => {
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        if (id === SESSION_2) return [];
+        const found = summaries.get(id);
+        return found === undefined ? [] : [found];
+      }),
+    }));
+
+    const rows = await readWorkspaceDirectory(scope);
+    expect(rows.some(row => row.worktreeId === WORKTREE)).toBe(true);
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 10,
+      sessionId: SESSION_2,
+    });
+    expect(page.chats).toHaveLength(1);
+    expect(page.chats[0]).toMatchObject({ sessionId: SESSION_2, title: null });
+  });
+
+  it('keeps every manifest chat visible when Session Sync cannot answer', async () => {
+    mockGetSummaries.mockResolvedValue({
+      ok: false,
+      failure: { reason: 'timeout', status: null },
+    });
+    const rows = await readWorkspaceDirectory(scope, {});
+    const manifest = rows.find(row => row.worktreeId === WORKTREE);
+    expect(manifest?.latest.title).toBeNull();
+    expect(manifest?.active).toHaveLength(0);
+  });
+
+  it('keeps an older pre-manifest chat beside a newer manifest chat', async () => {
+    const oldSession = 'ses_eeeeeeeeeeeeeeeeeeeeeeeeee';
+    const oldCloud = 'workspace_44444444-4444-4444-8444-444444444444';
+    // A workspace created before the manifest migration: the new chat is in the manifest, the
+    // older chat still exists only in cli_sessions_v2 and has no Session Sync summary yet.
+    await db.insert(cli_sessions_v2).values({
+      session_id: oldSession,
+      kilo_user_id: USER_ID,
+      version: 2,
+      title: 'Older pre-manifest chat',
+      cloud_agent_session_id: oldCloud,
+      cloud_agent_worktree_id: WORKTREE,
+      created_on_platform: 'cloud-agent-web',
+      created_at: at(5 * DAY),
+      updated_at: at(4 * DAY),
+    });
+
+    const [hydrated] = await hydrateWorkspaceSummaries(scope, [WORKTREE]);
+    expect(hydrated?.chatCount).toBe(4);
+
+    const page = await readWorkspaceChatPage(scope, { worktreeId: WORKTREE, limit: 10 });
+    expect(page.chats.map(chat => chat.sessionId)).toContain(oldSession);
+    expect(page.chats.find(chat => chat.sessionId === oldSession)).toMatchObject({
+      title: 'Older pre-manifest chat',
+      cloudAgentSessionId: oldCloud,
+      sessionStatus: null,
+    });
+  });
+
+  it('keeps a backfilled manifest chat whose summary is missing by reading its legacy row', async () => {
+    const sessionId = 'ses_ffffffffffffffffffffffffff';
+    const cloudId = 'workspace_55555555-5555-4555-8555-555555555555';
+    await appendManifestEntry({
+      sessionId,
+      cloudAgentSessionId: cloudId,
+      createdAt: at(4 * DAY),
+    });
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: USER_ID,
+      version: 2,
+      title: 'Backfilled legacy chat',
+      status: 'busy',
+      cloud_agent_session_id: cloudId,
+      cloud_agent_worktree_id: WORKTREE,
+      created_on_platform: 'cloud-agent-web',
+      created_at: at(4 * DAY),
+      updated_at: at(4 * DAY),
+    });
+
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 10,
+      sessionId,
+    });
+
+    expect(page.chats).toHaveLength(1);
+    expect(page.chats[0]).toMatchObject({
+      sessionId,
+      title: 'Backfilled legacy chat',
+      cloudAgentSessionId: cloudId,
+      sessionStatus: 'busy',
+    });
+    const [hydrated] = await hydrateWorkspaceSummaries(scope, [WORKTREE]);
+    expect(hydrated?.chatCount).toBe(4);
+  });
+
+  it('keeps the manifest runtime id when an unadopted summary carries none', async () => {
+    const sessionId = 'ses_ffffffffffffffffffffffffff';
+    const cloudId = 'workspace_55555555-5555-4555-8555-555555555555';
+    await appendManifestEntry({
+      sessionId,
+      cloudAgentSessionId: cloudId,
+      createdAt: at(4 * DAY),
+    });
+    await db.insert(cli_sessions_v2).values({
+      session_id: sessionId,
+      kilo_user_id: USER_ID,
+      version: 2,
+      title: 'Retired row title',
+      cloud_agent_session_id: cloudId,
+      cloud_agent_worktree_id: WORKTREE,
+      created_on_platform: 'cloud-agent-web',
+      created_at: at(4 * DAY),
+      updated_at: at(4 * DAY),
+    });
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        if (id === sessionId) {
+          return [
+            summary(sessionId, null, {
+              title: 'Adopted without a runtime id',
+              status: 'idle',
+              createdAt: NOW - 4 * DAY,
+              updatedAt: NOW - 4 * DAY,
+              lastActivityAt: NOW - 4 * DAY,
+            }),
+          ];
+        }
+        const found = summaries.get(id);
+        return found === undefined ? [] : [found];
+      }),
+    }));
+
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 10,
+      sessionId,
+    });
+
+    expect(page.chats).toHaveLength(1);
+    expect(page.chats[0]).toMatchObject({
+      sessionId,
+      title: 'Adopted without a runtime id',
+      sessionStatus: 'idle',
+      cloudAgentSessionId: cloudId,
+    });
+  });
+});
+
+describe('manifest workspace hydration', () => {
+  it('counts open and closed chats and reports an open run', async () => {
+    const [hydrated] = await hydrateWorkspaceSummaries(scope, [WORKTREE]);
+    expect(hydrated).toMatchObject({
+      worktreeId: WORKTREE,
+      rootSessionId: SESSION_1,
+      rootTitle: 'Root chat',
+      latestOpenSessionId: SESSION_2,
+      latestOpenCloudAgentSessionId: CLOUD_2,
+      chatCount: 3,
+      closedChatCount: 1,
+      hasOpenRun: true,
+    });
+    expect(hydrated?.chatTabsRevision).toMatch(/^[a-f0-9]{32}$/);
+  });
+
+  it('still hydrates the legacy workspace through its rows', async () => {
+    const hydrated = await hydrateWorkspaceSummaries(scope, [LEGACY_WORKTREE]);
+    expect(hydrated[0]).toMatchObject({
+      worktreeId: LEGACY_WORKTREE,
+      chatCount: 1,
+      closedChatCount: 0,
+    });
+  });
+
+  it('falls back to legacy cli_sessions_v2.title when Session Sync summary has no real title', async () => {
+    await db.insert(cli_sessions_v2).values({
+      session_id: SESSION_1,
+      kilo_user_id: USER_ID,
+      version: 2,
+      title: 'Generated legacy title',
+      cloud_agent_session_id: CLOUD_1,
+      cloud_agent_worktree_id: WORKTREE,
+      created_on_platform: 'cloud-agent-web',
+      created_at: at(3 * DAY),
+      updated_at: at(60_000),
+    });
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        const found = summaries.get(id);
+        if (found === undefined) return [];
+        return [id === SESSION_1 ? { ...found, title: null } : found];
+      }),
+    }));
+
+    const [hydrated] = await hydrateWorkspaceSummaries(scope, [WORKTREE]);
+    expect(hydrated?.rootTitle).toBe('Generated legacy title');
+
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 10,
+      sessionId: SESSION_1,
+    });
+    expect(page.chats[0]?.title).toBe('Generated legacy title');
+
+    // Once Session Sync carries a real title, it takes precedence over the legacy row.
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        const found = summaries.get(id);
+        if (found === undefined) return [];
+        return [id === SESSION_1 ? { ...found, title: 'Renamed in Session Sync' } : found];
+      }),
+    }));
+    const [renamed] = await hydrateWorkspaceSummaries(scope, [WORKTREE]);
+    expect(renamed?.rootTitle).toBe('Renamed in Session Sync');
+  });
+
+  it('falls back only on title for legacy chats outside the manifest and keeps cleared Session Sync status', async () => {
+    const extraLegacySessionId = 'ses_eeeeeeeeeeeeeeeeeeeeeeeeee';
+    const extraCloudAgentId = 'workspace_44444444-4444-4444-8444-444444444444';
+    await db.insert(cli_sessions_v2).values({
+      session_id: extraLegacySessionId,
+      kilo_user_id: USER_ID,
+      version: 2,
+      title: 'Legacy generated title',
+      status: 'question',
+      status_updated_at: at(5 * 60_000),
+      cloud_agent_session_id: extraCloudAgentId,
+      cloud_agent_worktree_id: WORKTREE,
+      created_on_platform: 'slack',
+      created_at: at(2 * DAY),
+      updated_at: at(5 * 60_000),
+      last_activity_at: at(10_000),
+    });
+    mockGetSummaries.mockImplementation(async (_scope, ids) => ({
+      ok: true,
+      value: ids.flatMap(id => {
+        if (id === extraLegacySessionId) {
+          return [
+            summary(extraLegacySessionId, extraCloudAgentId, {
+              title: null,
+              status: null,
+              statusUpdatedAt: null,
+              createdOnPlatform: null,
+              lastActivityAt: NOW - 10_000,
+            }),
+          ];
+        }
+        const found = summaries.get(id);
+        return found === undefined ? [] : [found];
+      }),
+    }));
+
+    const directory = await readWorkspaceDirectory(scope, { createdOnPlatform: 'slack' });
+    const manifestRow = directory.find(row => row.worktreeId === WORKTREE);
+    expect(manifestRow?.latest).toMatchObject({
+      sessionId: extraLegacySessionId,
+      title: 'Legacy generated title',
+      sessionStatus: null,
+      sessionStatusUpdatedAt: null,
+    });
+    expect(manifestRow?.active.map(chat => chat.sessionId)).not.toContain(extraLegacySessionId);
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 10,
+      tabState: 'open',
+    });
+    const extraChat = page.chats.find(chat => chat.sessionId === extraLegacySessionId);
+    expect(extraChat).toMatchObject({
+      sessionId: extraLegacySessionId,
+      title: 'Legacy generated title',
+      sessionStatus: null,
+      sessionStatusUpdatedAt: null,
+    });
+  });
+});
+
+describe('manifest tab paging', () => {
+  it('pages open chats by tab_order then dispatches closed chats', async () => {
+    const first = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 1,
+      tabState: 'open',
+    });
+    expect(first.chats.map(chat => chat.sessionId)).toEqual([SESSION_2]);
+    expect(first.nextCursor).not.toBeNull();
+
+    const second = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 1,
+      tabState: 'open',
+      cursor: first.nextCursor!,
+    });
+    expect(second.chats.map(chat => chat.sessionId)).toEqual([SESSION_1]);
+    expect(second.nextCursor).toBeNull();
+    // Each page hydrates only its own chats; page two never reads the whole tab strip.
+    expect(mockGetSummaries.mock.calls.map(call => call[1])).toEqual([[SESSION_2], [SESSION_1]]);
+
+    const closed = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 10,
+      tabState: 'closed',
+    });
+    expect(closed.chats.map(chat => chat.sessionId)).toEqual([SESSION_3]);
+    expect(closed.chats[0]?.tabClosed).toBe(true);
+  });
+
+  it('rejects a cursor whose tab revision changed', async () => {
+    const first = await readWorkspaceChatPage(scope, {
+      worktreeId: WORKTREE,
+      limit: 1,
+      tabState: 'open',
+    });
+    await expect(
+      readWorkspaceChatPage(scope, {
+        worktreeId: WORKTREE,
+        limit: 1,
+        tabState: 'open',
+        cursor: {
+          ...first.nextCursor!,
+          tabOrderVersion: '00000000000000000000000000000000',
+        },
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('keeps the legacy tab paging for a workspace without a manifest', async () => {
+    const page = await readWorkspaceChatPage(scope, {
+      worktreeId: LEGACY_WORKTREE,
+      limit: 10,
+      tabState: 'open',
+    });
+    expect(page.chats.map(chat => chat.sessionId)).toEqual([SESSION_LEGACY]);
+  });
+});

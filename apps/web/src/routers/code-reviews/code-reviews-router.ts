@@ -5,11 +5,12 @@
  * Supports both organization and personal user code reviews.
  */
 
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { KILO_API_UTS_SCOPES, KWF_DISPATCH_GRANT } from '@kilocode/uts-contracts';
 import { createTRPCRouter, baseProcedure } from '@kilocode/web-shared/lib/trpc/init';
 import {
   organizationMemberProcedure,
   ensureOrganizationAccess,
+  assertSignedOrganizationScope,
 } from '@kilocode/web-shared/routers/organizations/utils';
 import { TRPCError } from '@trpc/server';
 import { captureException } from '@sentry/nextjs';
@@ -30,6 +31,7 @@ import { getIntegrationById } from '@/lib/integrations/db/platform-integrations'
 import { readCodeReviewContainerCost } from '@/lib/code-reviews/compute-billing';
 import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
 import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
+import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import {
   getValidGitLabProjectAccessToken,
   getValidGitLabToken,
@@ -57,7 +59,8 @@ import { getAgentConfigForOwner } from '@/lib/agent-config/db/agent-configs';
 import type { CloudAgentCodeReview } from '@kilocode/db/schema';
 import { cliSessions, cli_sessions_v2 } from '@kilocode/db/schema';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
-import { fetchSessionTranscript } from '@/lib/session-transcript';
+import { readSessionTranscriptForDisplay } from '@/lib/session-transcript';
+import { describeTranscriptFailure } from '@/lib/transcript-read-failure';
 import { getBlobContent } from '@/lib/r2/cli-sessions';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, eq, isNull } from 'drizzle-orm';
@@ -142,13 +145,21 @@ async function cancelPRGateCheck(review: CloudAgentCodeReview, actor: GitLabCred
     const accessToken = review.platform_project_id
       ? await getValidGitLabProjectAccessToken(integration, review.platform_project_id, actor)
       : await getValidGitLabToken(integration, actor);
+    const ref = await resolveGitLabCommitStatusRef({
+      accessToken,
+      projectId: review.platform_project_id ?? review.repo_full_name,
+      mergeRequestIid: review.pr_number,
+      sha: review.head_sha,
+      instanceUrl,
+      fallbackRef: review.head_ref,
+    });
 
     await setCommitStatus(
       accessToken,
       review.platform_project_id ?? review.repo_full_name,
       review.head_sha,
       'canceled',
-      { targetUrl: detailsUrl, description: 'Kilo Code Review cancelled' },
+      { targetUrl: detailsUrl, description: 'Kilo Code Review cancelled', ref },
       instanceUrl
     );
     logExceptInTest(
@@ -355,6 +366,7 @@ export const codeReviewRouter = createTRPCRouter({
           canSeeRawIds = callerRole === 'owner' || callerRole === 'admin';
         } else if (review.owned_by_user_id) {
           // Personal review: verify user owns it
+          assertSignedOrganizationScope(ctx, undefined);
           if (review.owned_by_user_id !== ctx.user.id) {
             throw new TRPCError({
               code: 'FORBIDDEN',
@@ -529,6 +541,7 @@ export const codeReviewRouter = createTRPCRouter({
         await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
       } else if (review.owned_by_user_id) {
         // Personal review: verify user owns it
+        assertSignedOrganizationScope(ctx, undefined);
         if (review.owned_by_user_id !== ctx.user.id) {
           throw new TRPCError({
             code: 'FORBIDDEN',
@@ -624,7 +637,12 @@ export const codeReviewRouter = createTRPCRouter({
       try {
         const review = await getCodeReviewById(input.reviewId);
 
-        if (!review) {
+        if (
+          !review ||
+          (ctx.userBearerClientId === KWF_DISPATCH_GRANT.workload &&
+            ctx.signedOrganizationId !== undefined &&
+            review.owned_by_organization_id !== ctx.signedOrganizationId)
+        ) {
           throw new TRPCError({
             code: 'NOT_FOUND',
             message: 'Code review not found',
@@ -637,6 +655,7 @@ export const codeReviewRouter = createTRPCRouter({
           await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
         } else if (review.owned_by_user_id) {
           // Personal review: verify user owns it
+          assertSignedOrganizationScope(ctx, undefined);
           if (review.owned_by_user_id !== ctx.user.id) {
             throw new TRPCError({
               code: 'FORBIDDEN',
@@ -754,6 +773,7 @@ export const codeReviewRouter = createTRPCRouter({
         if (review.owned_by_organization_id) {
           await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
         } else if (review.owned_by_user_id) {
+          assertSignedOrganizationScope(ctx, undefined);
           if (review.owned_by_user_id !== ctx.user.id) {
             throw new TRPCError({
               code: 'FORBIDDEN',
@@ -816,6 +836,7 @@ export const codeReviewRouter = createTRPCRouter({
         if (review.owned_by_organization_id) {
           await ensureOrganizationAccess(ctx, review.owned_by_organization_id);
         } else if (review.owned_by_user_id) {
+          assertSignedOrganizationScope(ctx, undefined);
           if (review.owned_by_user_id !== ctx.user.id) {
             throw new TRPCError({
               code: 'FORBIDDEN',
@@ -853,6 +874,7 @@ export const codeReviewRouter = createTRPCRouter({
               userId: cli_sessions_v2.kilo_user_id,
               organizationId: cli_sessions_v2.organization_id,
               version: cli_sessions_v2.version,
+              cloudAgentSessionId: cli_sessions_v2.cloud_agent_session_id,
             })
             .from(cli_sessions_v2)
             .where(
@@ -875,15 +897,61 @@ export const codeReviewRouter = createTRPCRouter({
             return successResult({ entries: [] });
           }
 
-          const snapshot = await fetchSessionTranscript(session);
-          if (!snapshot) {
-            return successResult({ entries: [] });
+          const read = await readSessionTranscriptForDisplay(session);
+          if (
+            read.messages.length === 0 &&
+            read.incompleteMessageCount === 0 &&
+            read.failures.length > 0
+          ) {
+            logExceptInTest(
+              JSON.stringify({
+                event: 'code_review_session_log_read',
+                outcome: 'failed',
+                sources: read.failures.map(failure => failure.source),
+              })
+            );
+            return failureResult(
+              `Failed to load the session transcript: ${describeTranscriptFailure(
+                read.failures[0]?.error
+              )}`
+            );
+          }
+          if (
+            read.messages.length === 0 &&
+            read.incompleteMessageCount > 0 &&
+            read.failures.length > 0
+          ) {
+            logExceptInTest(
+              JSON.stringify({
+                event: 'code_review_session_log_read',
+                outcome: 'incomplete',
+                failedSources: read.failures.map(failure => failure.source),
+              })
+            );
+          }
+          if (read.source === 'cloud-agent' || read.source === 'ingest-history') {
+            logExceptInTest(
+              JSON.stringify({
+                event: 'code_review_session_log_read',
+                outcome: 'fallback',
+                source: read.source,
+                ...(read.failures.length > 0
+                  ? { failedSources: read.failures.map(failure => failure.source) }
+                  : {}),
+              })
+            );
           }
 
           return successResult({
-            entries: v2SnapshotToLogEntries(snapshot, {
-              includeFullAssistantText: isLocalKiloCodeReview(review),
-            }),
+            entries: v2SnapshotToLogEntries(
+              {
+                messages: read.messages,
+                incompleteMessageCount: read.incompleteMessageCount,
+              },
+              {
+                includeFullAssistantText: isLocalKiloCodeReview(review),
+              }
+            ),
           });
         }
 

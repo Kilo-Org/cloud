@@ -1,5 +1,5 @@
 import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE } from '@kilocode/uts-contracts';
-import { and, eq, exists, gt, isNull, sql } from 'drizzle-orm';
+import { and, count, eq, exists, gt, isNull, sql } from 'drizzle-orm';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
@@ -7,17 +7,18 @@ import {
   browserSessions,
   gatePasses,
   notices,
-  orgMemberships,
   stepUps,
   thirdPartyClients,
   thirdPartyConsents,
   thirdPartyGrantFamilies,
 } from '../db/schema';
-import { endGrant } from '../grants/end';
+import { revokeThirdPartyFamilies } from '../grants/end';
 import { feedEntriesOfTransaction } from '../revocation/store';
 import { lockAccount } from '../subjects/authority-locks';
-import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { browserSessionSatisfiesOrgSso, selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { claimDeniedAudit } from '../token/denied-audit';
+import { subjectNotRevoked } from '../bff/session-queries';
 import type {
   GrantConsentInput,
   GrantConsentResult,
@@ -30,7 +31,10 @@ async function readSession(tx: UtsDb, tokenHash: Uint8Array) {
     .select({
       id: browserSessions.id,
       accountId: browserSessions.accountId,
+      primaryEmail: accounts.primaryEmail,
       authTime: browserSessions.authTime,
+      ssoConnectionId: browserSessions.ssoConnectionId,
+      ssoOrganizationId: browserSessions.ssoOrganizationId,
     })
     .from(browserSessions)
     .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
@@ -40,7 +44,8 @@ async function readSession(tx: UtsDb, tokenHash: Uint8Array) {
         eq(browserSessions.status, 'active'),
         eq(accounts.status, 'active'),
         gt(browserSessions.expiresAt, sql`now()`),
-        gt(browserSessions.idleExpiresAt, sql`now()`)
+        gt(browserSessions.idleExpiresAt, sql`now()`),
+        subjectNotRevoked(tx, browserSessions.accountId, browserSessions.createdAt)
       )
     );
   return session;
@@ -48,7 +53,8 @@ async function readSession(tx: UtsDb, tokenHash: Uint8Array) {
 
 export async function grantConsent(
   tx: UtsDb,
-  input: GrantConsentInput
+  input: GrantConsentInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<GrantConsentResult> {
   const { clientId, orgId, scopes, environment } = input;
   const session = await readSession(tx, input.sessionTokenHash);
@@ -59,28 +65,22 @@ export async function grantConsent(
     .where(and(eq(thirdPartyClients.clientId, clientId), eq(thirdPartyClients.status, 'active')));
   if (!client) return { outcome: 'unknown_client' };
   await lockAccount(tx, session.accountId, 'no key update');
-  if (orgId !== null) {
-    const [member] = await tx
-      .select({ account: orgMemberships.accountId })
-      .from(orgMemberships)
-      .where(
-        and(
-          eq(orgMemberships.orgId, orgId),
-          eq(orgMemberships.accountId, session.accountId),
-          eq(orgMemberships.status, 'active')
-        )
-      );
-    if (!member) return { outcome: 'org_denied' };
+  if (
+    orgId !== null &&
+    (authority === null || !browserSessionSatisfiesOrgSso(authority, session))
+  ) {
+    return { outcome: 'org_denied' };
   }
   let selectedSso = null;
   if (scopes.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)) {
     if (orgId === null || scopes.length !== 1) return { outcome: 'org_denied' };
     selectedSso = await selectedOrgSsoFromBrowser(
       tx,
+      authority,
       session.id,
       session.accountId,
-      orgId,
-      new Date(session.authTime).toISOString()
+      new Date(session.authTime).toISOString(),
+      orgId
     );
     if (!selectedSso) return { outcome: 'org_denied' };
   }
@@ -180,6 +180,9 @@ export async function withdrawConsent(
 ): Promise<WithdrawConsentResult> {
   const session = await readSession(tx, input.sessionTokenHash);
   if (!session) return { outcome: 'no_session' };
+  if (input.expectedAccountId !== undefined && session.accountId !== input.expectedAccountId) {
+    return { outcome: 'wrong_account', primaryEmail: session.primaryEmail };
+  }
   const [withdrawn] = await tx
     .update(thirdPartyConsents)
     .set({ status: 'revoked', revokedAt: sql`now()` })
@@ -192,21 +195,22 @@ export async function withdrawConsent(
     )
     .returning({ clientId: thirdPartyConsents.clientId });
   if (!withdrawn) return { outcome: 'not_found' };
-  const families = await tx
-    .select({ id: thirdPartyGrantFamilies.id })
-    .from(thirdPartyGrantFamilies)
+  const ended = await revokeThirdPartyFamilies(
+    tx,
+    eq(thirdPartyGrantFamilies.consentId, input.consentId),
+    'user_revoke'
+  );
+  const endedFamilies = ended.length;
+  const [remaining] = await tx
+    .select({ size: count() })
+    .from(thirdPartyConsents)
     .where(
       and(
-        eq(thirdPartyGrantFamilies.consentId, input.consentId),
-        eq(thirdPartyGrantFamilies.status, 'active')
+        eq(thirdPartyConsents.accountId, session.accountId),
+        eq(thirdPartyConsents.clientId, withdrawn.clientId),
+        eq(thirdPartyConsents.status, 'active')
       )
-    )
-    .orderBy(thirdPartyGrantFamilies.id)
-    .for('update');
-  let endedFamilies = 0;
-  for (const family of families) {
-    if ((await endGrant(tx, 'third_party', family.id, 'user_revoke')) !== null) endedFamilies++;
-  }
+    );
   await writeAuditEvent(tx, {
     environment: input.environment,
     type: 'ai.kilo.uts.consent.withdrawn',
@@ -222,5 +226,10 @@ export async function withdrawConsent(
       sessionId: session.id,
     },
   });
-  return { outcome: 'withdrawn', endedFamilies, feedEntries: await feedEntriesOfTransaction(tx) };
+  return {
+    outcome: 'withdrawn',
+    endedFamilies,
+    remainingForClient: remaining.size,
+    feedEntries: await feedEntriesOfTransaction(tx),
+  };
 }

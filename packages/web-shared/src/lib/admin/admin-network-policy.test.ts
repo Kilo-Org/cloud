@@ -6,6 +6,7 @@ import {
   checkAdminAllowedNetworksForDeployment,
   classifyAdminEdgePath,
   isAdminEdgePath,
+  isAdminEdgePrefix,
   normalizeClientAddress,
   parseAdminAllowedNetworks,
 } from '@kilocode/web-shared/lib/admin/admin-network-policy';
@@ -296,6 +297,19 @@ describe('canonicalAdminPath', () => {
       pathname: '/api/scim/v2/Users/%FF',
       encoded: true,
     });
+  });
+});
+
+describe('isAdminEdgePrefix', () => {
+  test.each([
+    ['/%61dmin/api/users/%ZZ', true],
+    ['//admin/api/users/%ZZ', true],
+    ['/%2561dmin/users/%ZZ', true],
+    ['/%61pi/trpc/admin.users.list%ZZ', true],
+    ['/profile/%ZZ', false],
+    ['/%61bout/%ZZ', false],
+  ])('a malformed path %s names an admin prefix: %s', (pathname, expected) => {
+    expect(isAdminEdgePrefix(pathname)).toBe(expected);
   });
 });
 

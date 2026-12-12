@@ -3,12 +3,13 @@ import { waitUntil } from '@vercel/functions';
 import {
   createHttpServiceTokens,
   ServiceTokenError,
+  type HeldServiceTokens,
   type ServiceTokenRequest,
-  type ServiceTokens,
 } from '@kilocode/service-token-client';
-import { LOCAL_STS_ISSUER, STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
+import { STS_ISSUERS, type StsEnvironment } from '@kilocode/sts-contracts';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
 import { deploymentStsIdentity } from './sts-deployment-identity';
+import { localStsIssuerOf } from './sts-deployment';
 
 /**
  * The STS service tokens `apps/web` and `apps/ai-gateway` present to other Kilo services. One token
@@ -18,9 +19,9 @@ import { deploymentStsIdentity } from './sts-deployment-identity';
  * sender's STS mode, so a deployment on its legacy credential never loads the client or the Vercel
  * OIDC exchange.
  */
-const clients = new Map<string, ServiceTokens>();
+const clients = new Map<string, HeldServiceTokens>();
 
-function clientFor(issuer: string): ServiceTokens {
+function clientFor(issuer: string): HeldServiceTokens {
   const held = clients.get(issuer);
   if (held !== undefined) return held;
   const client = createHttpServiceTokens({
@@ -64,7 +65,7 @@ export function stsServiceTokenFrom(issuer: string, request: ServiceTokenRequest
  * (`sts-local-identity.ts`), so no other loopback port is a usable issuer.
  */
 export function localStsIssuer(): string | null {
-  return STS_URL === LOCAL_STS_ISSUER ? LOCAL_STS_ISSUER : null;
+  return localStsIssuerOf(STS_URL);
 }
 
 /** A `development` STS read without the loopback issuer its receiver verifies: never production. */
@@ -118,7 +119,7 @@ export async function stsServiceTokenWithin(
   options: StsServiceTokenWithinOptions = {}
 ): Promise<string> {
   const issuer =
-    issuerOrEnvironment === 'production' || issuerOrEnvironment === 'staging'
+    issuerOrEnvironment === 'production' || issuerOrEnvironment === 'development'
       ? STS_ISSUERS[issuerOrEnvironment]
       : issuerOrEnvironment;
   const { timeoutMs, signal } = options;
@@ -150,16 +151,28 @@ export async function stsServiceTokenWithin(
 /** Why there was no token: the error's name and the token client's closed reasons, never a message. */
 export type StsTokenFailure = {
   errorName: string;
+  /** The producer's classification, when it has one; never an error message. */
+  code?: ServiceTokenError['code'];
   reason?: ServiceTokenError['reason'];
   deniedReason?: ServiceTokenError['deniedReason'];
 };
 
 /** The loggable part of a token read's error; the message, which names the scope, is left out. */
 export function stsTokenFailure(error: unknown): StsTokenFailure {
+  // The wrapper's own deadline and configuration refusals are failures of this read too.
+  if (error instanceof StsTokenTimeoutError) return { errorName: error.name, code: 'timeout' };
+  if (error instanceof StsCallerConfigError) {
+    return { errorName: error.name, code: 'configuration' };
+  }
   if (error instanceof ServiceTokenError) {
     return error.deniedReason === undefined
-      ? { errorName: error.name, reason: error.reason }
-      : { errorName: error.name, reason: error.reason, deniedReason: error.deniedReason };
+      ? { errorName: error.name, code: error.code, reason: error.reason }
+      : {
+          errorName: error.name,
+          code: error.code,
+          reason: error.reason,
+          deniedReason: error.deniedReason,
+        };
   }
   return { errorName: error instanceof Error ? error.name : typeof error };
 }
@@ -170,17 +183,10 @@ export type HeldTokenRead =
   | { kind: 'failed'; error: unknown };
 
 /**
- * Reads still waiting for a token, one per STS issuer and scope. While one waits the client holds
- * no usable token for that scope, so a later read answers `not_held` without asking it.
- */
-const waiting = new Map<string, Promise<unknown>>();
-
-/**
  * For a best-effort sender that never waits on STS: the token when the client holds a usable one,
- * or its refusal when it refuses at once (a denial, or a backoff after a failed mint), both
- * answered within the current turn of the event loop. Otherwise `not_held` at once: the read, and
- * the mint it started, run on under `waitUntil`, so a later send finds the token. One such read
- * waits per issuer and scope; others answer `not_held` without a read of their own.
+ * or its refusal when it refuses at once (a denial, or a backoff after a failed mint). Otherwise
+ * `not_held` at once: the client starts or joins one mint for the scope under `waitUntil`, so a
+ * later send finds the token. The client answers from its own cache without a timer or I/O.
  *
  * It takes one explicit issuer: the loopback issuer a local run's `sts-local` serves, which a local
  * web build names in its own `STS_URL`, or an `STS_ISSUERS` entry.
@@ -189,26 +195,13 @@ export async function stsServiceTokenIfHeldFrom(
   issuer: string,
   request: ServiceTokenRequest
 ): Promise<HeldTokenRead> {
-  const key = `${issuer} ${request.scope}`;
-  if (waiting.has(key)) return { kind: 'not_held' };
-  const read: Promise<HeldTokenRead> = stsServiceTokenFrom(issuer, request).then(
-    token => ({ kind: 'token', token }),
-    (error: unknown) => ({ kind: 'failed', error })
-  );
-  // A held token or an immediate refusal settles in microtasks, before any timer fires.
-  const later = Promise.withResolvers<null>();
-  const timer = setTimeout(() => later.resolve(null), 0);
-  try {
-    const now = await Promise.race([read, later.promise]);
-    if (now !== null) return now;
-  } finally {
-    clearTimeout(timer);
+  const held = clientFor(issuer).getHeld(request, lifetime);
+  switch (held.status) {
+    case 'token':
+      return { kind: 'token', token: held.token };
+    case 'not_held':
+      return { kind: 'not_held' };
+    case 'unavailable':
+      return { kind: 'failed', error: held.error };
   }
-  // Reads that started together share the client's one mint; the first to wait is the one kept.
-  const settled: Promise<unknown> = read.finally(() => {
-    if (waiting.get(key) === settled) waiting.delete(key);
-  });
-  if (!waiting.has(key)) waiting.set(key, settled);
-  lifetime.waitUntil(settled);
-  return { kind: 'not_held' };
 }

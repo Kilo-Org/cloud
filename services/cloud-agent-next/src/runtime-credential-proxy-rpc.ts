@@ -10,6 +10,7 @@ import {
   requestUtsLocalCredential,
   type UtsLocalCredentialsEnv,
 } from './uts-local-credentials.js';
+import type { HostedProducer } from '@kilocode/worker-utils/cloud-agent-session-sync';
 import type { RuntimeAuthorization } from '@kilocode/worker-utils/runtime-authorization-contract';
 import {
   RuntimeAuthorizationExpiredError,
@@ -27,7 +28,7 @@ import {
   runtimeProxyGrantSchema,
   runtimeProxyClaimsMatchFence,
   sameRuntimeProxyControlBinding,
-  sameRuntimeProxyPhysicalBinding,
+  sameRuntimeProxyGrantFence,
   isUtsRuntimeHandle,
   verifyRuntimeCredentialProxyHandle,
   verifyRuntimeCredentialProxyHandleWithSecret,
@@ -73,7 +74,14 @@ export type RuntimeProxyCredential = {
   runtimeAuthorization: { userId: string; authorizationId: string; resourceId: string };
   scopeView?: ScopeGrantView;
   verifiedAllocationId?: string;
+  /** The verified wrapper instance of the same fence as `verifiedAllocationId`. */
+  verifiedWrapperInstanceId?: string;
   utsInference?: true;
+  /**
+   * The hosted producer this grant's verified runtime incarnation is bound to, for Session Sync's
+   * epoch fence. Absent for a local (non-hosted) session, or while no lease can be committed.
+   */
+  hostedProducer?: HostedProducer;
 };
 
 export type RuntimeProxyGrantResolution =
@@ -198,11 +206,6 @@ function context(metadata: SessionMetadata, fence: RuntimeProxyFence) {
   };
 }
 
-function samePersistedGrantFence(grant: RuntimeProxyGrant, fence: RuntimeProxyFence): boolean {
-  if (fence.plane === 'legacy') return sameRuntimeProxyPhysicalBinding(grant, fence);
-  return grant.plane === 'control' && sameRuntimeProxyControlBinding(grant, fence);
-}
-
 function upgradeLegacyGrantToV3(
   grant: RuntimeProxyGrant,
   instanceGeneration: number
@@ -319,7 +322,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     if (
       !pending.success ||
       pending.data.grantId !== grant.grantId ||
-      !samePersistedGrantFence(pending.data, current.fence) ||
+      !sameRuntimeProxyGrantFence(pending.data, current.fence) ||
       (pending.data.plane === 'control' &&
         current.fence.plane === 'control' &&
         pending.data.connectionId !== current.fence.connectionId)
@@ -342,7 +345,7 @@ export async function issuePersistedRuntimeProxyGrant(input: {
     parsedExisting.data.mode === input.mode &&
     parsedExisting.data.leaseExpiresAt > now &&
     parsedExisting.data.leaseExpiresAt <= delegationExpiresAt &&
-    samePersistedGrantFence(parsedExisting.data, current.fence)
+    sameRuntimeProxyGrantFence(parsedExisting.data, current.fence)
   ) {
     const stored = parsedExisting.data;
     const upgraded =

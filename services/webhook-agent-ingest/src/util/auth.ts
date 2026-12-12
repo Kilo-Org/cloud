@@ -43,12 +43,12 @@ export const internalApiMiddleware = createMiddleware<HonoContext>(async (c, nex
 });
 
 /** `/api/*` but the callbacks: the web app's trigger routes, one scope, sent only by `web`. */
-const API_ROUTE: InternalRouteContract = {
+const API_ROUTE = {
   label: 'api',
   scope: STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL.scope,
   workloads: ['web'],
   legacyHeader: 'X-Internal-API-Key',
-};
+} as const satisfies InternalRouteContract;
 
 const receiverConfig = {
   receiver: 'webhook-agent-ingest',

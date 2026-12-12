@@ -169,20 +169,17 @@ describe('emergency key removal', () => {
     expect(states(revoked.ring)).toEqual({ [kid(2)]: 'current' });
   });
 
-  it('drops a next or retired key without touching the current one', async () => {
+  it('drops co-resident current key when revoking next key, while retired revocation leaves current intact', async () => {
     const generate = keyFactory();
-    const first = await ringAt({ keys: [] }, START, generate);
-    const published = await ringAt(first.ring, START + 23 * DAY_MS, generate);
+    const initial = await ringAt({ keys: [] }, START, generate);
+    const published = await ringAt(initial.ring, START + 23 * DAY_MS, generate);
     const nextRevoked = await ringAt(published.ring, START + 23 * DAY_MS + 1, generate, [kid(2)]);
-    // A replacement next key is published at once, 7 days ahead.
+    // Revoking `next` also rotates co-resident `current` (`cause: 'same_ring'`) since both live in the same DO storage.
     expect(nextRevoked.revocations).toEqual([
-      { kid: kid(2), state: 'next', cause: 'listed', replacementKid: kid(3) },
+      { kid: kid(1), state: 'current', cause: 'same_ring', replacementKid: kid(3) },
+      { kid: kid(2), state: 'next', cause: 'listed', replacementKid: kid(4) },
     ]);
-    expect(nextRevoked.changes).toEqual([]);
-    expect(nextRevoked.ring.keys.find(key => key.kid === kid(3))?.activatesAt).toBe(
-      START + 23 * DAY_MS + 1 + TOKEN_KEY_PUBLISH_AHEAD_MS
-    );
-    expect(states(nextRevoked.ring)).toEqual({ [kid(1)]: 'current', [kid(3)]: 'next' });
+    expect(states(nextRevoked.ring)).toEqual({ [kid(3)]: 'current', [kid(4)]: 'next' });
 
     const switched = await ringAt(published.ring, START + 30 * DAY_MS, generate);
     const retiredRevoked = await ringAt(switched.ring, START + 30 * DAY_MS + 1, generate, [kid(1)]);

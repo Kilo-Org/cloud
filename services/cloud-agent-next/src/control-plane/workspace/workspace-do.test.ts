@@ -17,6 +17,7 @@ import type { WorkspaceAuthoritySeed } from '../../cloud-agent-authority.js';
 import type { Env } from '../../types.js';
 import { WorkspaceParentBindingSchema } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import type * as WorkspaceUtsGrants from '../../workspace-uts-grants.js';
+import { logger } from '../../logger.js';
 
 const callWorkspaceUtsGrant = vi.hoisted(() =>
   vi.fn<typeof WorkspaceUtsGrants.callWorkspaceUtsGrant>()
@@ -289,6 +290,93 @@ describe('workspace sidebar authority', () => {
       '/internal/workspace-sidebar-grants',
       { action: 'derive', parent, operation }
     );
+  });
+
+  it('records the workspace of a sidebar refusal that has no sidebar parent', async () => {
+    const warn = vi.fn();
+    const withFields = vi
+      .spyOn(logger, 'withFields')
+      .mockReturnValue({ info: vi.fn(), warn } as never);
+    try {
+      const { workspace } = fixture();
+      const authority = CloudAgentAuthoritySchema.parse(
+        scopeOf((await workspace.issueMcpGrant(binding))?.token)
+      );
+      await expect(
+        workspace.authorizeSidebar({ authority, operation: { type: 'list' } })
+      ).rejects.toThrow('Cloud Agent parent authority denied');
+      expect(withFields).toHaveBeenCalledWith({
+        sessionId: workspaceSessionId,
+        stage: 'workspace_authority',
+        reason: 'sidebar_parent_missing',
+      });
+      expect(warn).toHaveBeenCalledWith('Runtime authorization diagnostic');
+    } finally {
+      withFields.mockRestore();
+    }
+  });
+
+  it('answers the live grant status without minting a proof', async () => {
+    const linked = fixture();
+    const parent = WorkspaceParentBindingSchema.parse({
+      ...binding,
+      authorizationId,
+      grantId: '4a345678-1234-4234-9234-123456789abc',
+      deadline: Math.floor(now.getTime() / 1000) + 3600,
+    });
+    if (!linked.seed.current) throw new Error('Missing fixture anchor');
+    linked.seed.current.sidebarParent = parent;
+    const authority = CloudAgentAuthoritySchema.parse(
+      scopeOf((await linked.workspace.issueMcpGrant(binding))?.token)
+    );
+
+    callWorkspaceUtsGrant.mockResolvedValueOnce(Response.json({ allowed: true }));
+    await expect(linked.workspace.sidebarGrantStatus(authority)).resolves.toEqual({
+      allowed: true,
+    });
+    expect(callWorkspaceUtsGrant).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      '/internal/workspace-sidebar-grants',
+      { action: 'status', parent }
+    );
+
+    callWorkspaceUtsGrant.mockResolvedValueOnce(Response.json({ allowed: false }));
+    await expect(linked.workspace.sidebarGrantStatus(authority)).resolves.toEqual({
+      allowed: false,
+    });
+
+    // A workspace that never registered a grant answers false without a grant-service call.
+    const unlinked = fixture();
+    callWorkspaceUtsGrant.mockClear();
+    await expect(unlinked.workspace.sidebarGrantStatus(authority)).resolves.toEqual({
+      allowed: false,
+    });
+    expect(callWorkspaceUtsGrant).not.toHaveBeenCalled();
+  });
+
+  it('refuses a forged authority and a malformed status response', async () => {
+    const linked = fixture();
+    const parent = WorkspaceParentBindingSchema.parse({
+      ...binding,
+      authorizationId,
+      grantId: '4a345678-1234-4234-9234-123456789abc',
+      deadline: Math.floor(now.getTime() / 1000) + 3600,
+    });
+    if (!linked.seed.current) throw new Error('Missing fixture anchor');
+    linked.seed.current.sidebarParent = parent;
+    const authority = CloudAgentAuthoritySchema.parse(
+      scopeOf((await linked.workspace.issueMcpGrant(binding))?.token)
+    );
+
+    await expect(
+      linked.workspace.sidebarGrantStatus({ ...authority, authorizationId: crypto.randomUUID() })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+    expect(callWorkspaceUtsGrant).not.toHaveBeenCalled();
+
+    callWorkspaceUtsGrant.mockResolvedValueOnce(Response.json({ allowed: 'yes' }));
+    await expect(linked.workspace.sidebarGrantStatus(authority)).rejects.toThrow();
+    expect(callWorkspaceUtsGrant).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -660,5 +748,93 @@ describe('workspace delegation and child registry', () => {
     await expect(
       workspace.recordChild({ cloudAgentSessionId: workspaceSessionId })
     ).rejects.toThrow();
+  });
+});
+
+describe('workspace-first establishment', () => {
+  const organizationId = '44444444-4444-4444-8444-444444444444';
+
+  it('records identity without granting authority, delegation or child launch', async () => {
+    const { workspace, seed } = fixture();
+    // A workspace created before its first chat has no anchor chat to adopt.
+    seed.current = null;
+    await expect(
+      workspace.establishFromWorkspace({
+        ownerId,
+        organizationId: null,
+        worktreeId,
+      })
+    ).resolves.toBe('established');
+
+    await expect(workspace.describe()).resolves.toEqual({
+      state: 'unestablished',
+      authorizationId: null,
+      worktreeId,
+      organizationId: null,
+    });
+    await expect(workspace.issueMcpGrant(binding)).resolves.toBeUndefined();
+    await expect(workspace.listChildren({ limit: 5 })).rejects.toThrow(
+      'Cloud Agent parent authority denied'
+    );
+    await expect(
+      workspace.authorizeChild({
+        authority: {
+          version: 1,
+          ownerId,
+          parentSessionId: workspaceSessionId,
+          organizationId: null,
+          authorizationId,
+          expiresAt: Math.floor(now.getTime() / 1000) + 3600,
+        },
+        childSessionId,
+      })
+    ).rejects.toThrow('Cloud Agent parent authority denied');
+  });
+
+  it('is idempotent and refuses a different identity', async () => {
+    const { workspace, storage } = fixture();
+    const principal = { ownerId, organizationId: null, worktreeId };
+    await expect(workspace.establishFromWorkspace(principal)).resolves.toBe('established');
+    await expect(workspace.establishFromWorkspace(principal)).resolves.toBe('unchanged');
+    await expect(workspace.establishFromWorkspace({ ...principal, organizationId })).resolves.toBe(
+      'denied'
+    );
+    await expect(
+      workspace.establishFromWorkspace({
+        ...principal,
+        worktreeId: 'worktree_22345678-1234-4234-8234-123456789abc',
+      })
+    ).resolves.toBe('denied');
+    expect(await storage.get('identity')).toMatchObject({
+      ownerId,
+      organizationId: null,
+      worktreeId,
+    });
+  });
+
+  it('refuses adoption when the first chat is from another scope', async () => {
+    const { workspace, seed } = fixture();
+    await workspace.establishFromWorkspace({ ownerId, organizationId, worktreeId });
+    expect(seed.current).not.toBeNull();
+
+    await expect(workspace.describe()).resolves.toMatchObject({
+      state: 'unestablished',
+      worktreeId,
+      organizationId,
+    });
+    await expect(workspace.issueMcpGrant({ ...binding, organizationId })).resolves.toBeUndefined();
+  });
+
+  it('deletes a workspace that never established an authority, repeatedly', async () => {
+    const { workspace, seed, storage } = fixture();
+    seed.current = null;
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'unestablished' });
+    await workspace.markDeleted();
+    await expect(workspace.describe()).resolves.toMatchObject({ state: 'deleted' });
+    const tombstone = await storage.get('deleted');
+    await workspace.markDeleted();
+    expect(await storage.get('deleted')).toEqual(tombstone);
+    expect(await storage.get('authority')).toBeUndefined();
+    expect(await storage.get('identity')).toBeUndefined();
   });
 });

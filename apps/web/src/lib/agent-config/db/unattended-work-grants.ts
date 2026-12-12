@@ -32,8 +32,8 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { stsCallerToken, stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  browserSessionSetup,
   decodeBrowserSessionCookie,
+  existingBrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
@@ -104,7 +104,7 @@ export function workGrantEnrollment(
     const cookie = ctx.headersList?.get('cookie');
     if (!cookie || ctx.interactiveUtsBrowser !== true || !ctx.webSessionPepper)
       throw unauthorized();
-    const setup = browserSessionSetup(undefined, undefined, 'existing');
+    const setup = existingBrowserSessionSetup();
     if (!setup) throw unavailable();
     const authority = await readBrowserAuthority(
       cookie,
@@ -277,7 +277,7 @@ export async function revokePendingWorkGrants(
 ): Promise<void> {
   if (pending.length === 0) return;
 
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   if (!setup) throw unavailable();
   const request = { audience: 'uts', scope: UTS_WORK_GRANT_REVOKE_SCOPE } as const;
   try {

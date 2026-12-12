@@ -35,7 +35,8 @@ type SignInFormProps = {
   subtitle?: string;
   emailOnly?: boolean; // If true, only show email input (for SSO page)
   ssoMode?: boolean; // If true, triggers SSO-specific messaging and email input view
-  accountMismatch?: SsoAccountMismatch; // SSO request for a different account than the session
+  // SSO request for a different account than the signed-in session.
+  accountMismatch?: SsoAccountMismatch & { currentUserId?: string };
   checkPasskeyBrowserSession?: boolean;
   storybookInitialState?: SignInFormInitialState;
   /**
@@ -77,7 +78,13 @@ export function SignInForm({
   // session cannot proceed; offer the one-tap switch before any normal
   // sign-in UI renders (including the returning-user hint loading state).
   if (accountMismatch) {
-    return <SsoAccountMismatchNotice mismatch={accountMismatch} searchParams={searchParams} />;
+    return (
+      <SsoAccountMismatchNotice
+        mismatch={accountMismatch}
+        searchParams={searchParams}
+        expectedUserId={accountMismatch.currentUserId}
+      />
+    );
   }
 
   // Show minimal loading state while checking localStorage for returning user hint

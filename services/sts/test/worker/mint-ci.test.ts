@@ -12,7 +12,6 @@ import {
   STS_WEB_SECURITY_NOTIFICATIONS_DISPATCH,
   STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
 } from '@kilocode/sts-contracts';
-import { decodeJwt } from 'jose';
 import { describe, expect, it, vi } from 'vitest';
 import { TOKEN_SIGNER_RETRY_AFTER_SECONDS } from '../../src/constants';
 import type { TokenSignerDO } from '../../src/dos/TokenSignerDO';
@@ -43,7 +42,7 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
    * The dual-accept grants, each the caller its receiver admits: usage-ingest's queue consumer
    * records usage at the web app; the AI gateway publishes LLM and Enkrypt usage and the web app
    * Exa usage to usage-ingest; both write O11y API metrics and only the web app reads and changes
-   * O11y alerting; only the AI gateway forwards to the Secure Proxy. Every environment.
+   * O11y alerting; only the AI gateway forwards to the Secure Proxy. Production only.
    */
   const GRANTED: Readonly<Record<string, readonly { audience: string; scope: string }[]>> = {
     'usage-ingest': [STS_USAGE_RECORD],
@@ -70,14 +69,14 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
       .map(policy => ({ environment, workload: policy.workload, policy }))
   );
 
-  it('covers the web, usage-ingest, ai-gateway and o11y policies in every environment', () => {
-    for (const environment of STS_ENVIRONMENTS) {
-      const workloads = shipped
-        .filter(entry => entry.environment === environment)
-        .map(entry => entry.workload);
-      expect(workloads).toEqual(
-        expect.arrayContaining(['web', 'usage-ingest', 'ai-gateway', 'o11y'])
-      );
+  it('covers the web, usage-ingest, ai-gateway and o11y policies in production only', () => {
+    const workloads = (environment: string) =>
+      shipped.filter(entry => entry.environment === environment).map(entry => entry.workload);
+    expect(workloads('production')).toEqual(
+      expect.arrayContaining(['web', 'usage-ingest', 'ai-gateway', 'o11y'])
+    );
+    for (const workload of ['web', 'usage-ingest', 'ai-gateway', 'o11y']) {
+      expect(workloads('development')).not.toContain(workload);
     }
   });
 
@@ -85,43 +84,35 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
     'admits %s to mint the catalog scope only in production',
     async workload => {
       const entry = STS_WEB_MCP_CATALOG_TOKEN_MINT;
-      // Production reaches the signer; the local signer only serves staging.
+      // Production reaches the signer; the local signer only serves development.
       expect(await mintAsShipped('production', workload, entry)).toEqual({
         status: 'unavailable',
         retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
       });
       expect(await flushedDenials()).toEqual([]);
-      expect(await mintAsShipped('staging', workload, entry)).toEqual({
+      expect(await mintAsShipped('development', workload, entry)).toEqual({
         status: 'ok',
         tokens: [{ status: 'denied', ...entry, reason: 'unknown_workload' }],
       });
     }
   );
 
-  it('issues each dual-accept scope to exactly its caller in staging', async () => {
+  it('serves none of the dual-accept callers in development', async () => {
     for (const [workload, granted] of Object.entries(GRANTED)) {
       for (const entry of granted) {
-        const result = await mintAsShipped('staging', workload, entry);
-        if (result.status !== 'ok' || result.tokens[0]?.status !== 'issued') {
-          throw new Error(
-            `expected ${workload} to get ${entry.scope}, got ${JSON.stringify(result)}`
-          );
-        }
-        expect(decodeJwt(result.tokens[0].token)).toMatchObject({
-          sub: `service:${workload}`,
-          env: 'staging',
-          aud: entry.audience,
-          scope: entry.scope,
+        expect(await mintAsShipped('development', workload, entry)).toEqual({
+          status: 'ok',
+          tokens: [{ status: 'denied', ...entry, reason: 'unknown_workload' }],
         });
       }
     }
   });
 
-  it.each(['staging', 'production'] as const)(
+  it.each(['production'] as const)(
     'hands each dual-accept scope of exactly its caller to the %s token signer',
     async environment => {
-      // The test Worker's signer objects run as staging and refuse a request for another
-      // environment, so this records what the policy decision hands the signer instead of signing.
+      // The test Worker's signer objects run as development and refuse a production request, so
+      // this records what the policy decision hands the signer instead of signing.
       const signed: Array<Parameters<TokenSignerDO['mint']>[0]> = [];
       const namespace = env.STS_TOKEN_SIGNER_DO;
       const spy = vi.spyOn(namespace, 'getByName').mockImplementation(
@@ -180,6 +171,7 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
   it.each(STS_ENVIRONMENTS)(
     'refuses each dual-accept scope to the other receivers and callers in %s',
     async environment => {
+      const production = environment === 'production';
       const refusals = [
         { workload: 'usage-ingest', entry: STS_USAGE_PUBLISH, reason: 'audience_not_allowed' },
         {
@@ -194,7 +186,7 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
         {
           workload: 'ai-gateway',
           entry: STS_USAGE_RECORD,
-          // The gateway holds audience web in staging, but not the queue scope.
+          // The gateway holds audience web, but not the queue scope.
           reason: 'scope_not_allowed',
         },
         { workload: 'o11y', entry: STS_O11Y_API_METRICS_WRITE, reason: 'audience_not_allowed' },
@@ -207,7 +199,9 @@ describe('phase 4 service scopes and CI scopes under the shipped policies', () =
       for (const { workload, entry, reason } of refusals) {
         expect(await mintAsShipped(environment, workload, entry)).toEqual({
           status: 'ok',
-          tokens: [{ status: 'denied', ...entry, reason }],
+          tokens: [
+            { status: 'denied', ...entry, reason: production ? reason : 'unknown_workload' },
+          ],
         });
       }
     }

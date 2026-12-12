@@ -40,7 +40,7 @@ const misnamedEnv: Env = {
   UTS_MANAGER_AUTH_DO: {
     jurisdiction: () => misnamedEnv.UTS_MANAGER_AUTH_DO,
     getByName: (_name: string, options?: DurableObjectNamespaceGetDurableObjectOptions) =>
-      env.UTS_MANAGER_AUTH_DO.getByName('staging:manager-auth', options),
+      env.UTS_MANAGER_AUTH_DO.getByName('production:manager-auth', options),
   } as unknown as Env['UTS_MANAGER_AUTH_DO'],
 };
 
@@ -125,6 +125,27 @@ describe('manager login key', () => {
     } finally {
       error.mockRestore();
     }
+  });
+
+  it('lets concurrent misses poll the one key-set read in flight instead of reading again (B3-24)', async () => {
+    const { promise: gate, resolve: release } = Promise.withResolvers<void>();
+    const jwks = vi.fn(async () => {
+      await gate;
+      return { status: 'ok' as const, jwks: { keys: [] } };
+    });
+    const target: Env = {
+      ...env,
+      UTS_MANAGER_AUTH_DO: {
+        jurisdiction: () => target.UTS_MANAGER_AUTH_DO,
+        getByName: () => ({ jwks }),
+      } as unknown as Env['UTS_MANAGER_AUTH_DO'],
+    };
+    const reads = Array.from({ length: 50 }, () => fetchKeySet(target));
+    await vi.waitFor(() => expect(jwks).toHaveBeenCalledTimes(1));
+    release();
+    const responses = await Promise.all(reads);
+    expect(responses.every(response => response.status === 200)).toBe(true);
+    expect(jwks).toHaveBeenCalledTimes(1);
   });
 
   it('reads the key object once per JWKS read and never replays login signing', async () => {
@@ -230,7 +251,6 @@ describe('manager config', () => {
         audience: 'https://eu.infisical.com/identities/35559137-4dbb-466e-9673-1d9ecd3d3ec5',
       },
     });
-    expect(MANAGER_IDENTITIES.staging.identityId).toBe('49efdbc2-f186-4ae0-ba06-941d4b311b21');
     expect(managerConfig({ ...config, managerBaseUrl: null })).toBeNull();
   });
 });

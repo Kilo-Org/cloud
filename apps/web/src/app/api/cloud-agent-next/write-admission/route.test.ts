@@ -5,7 +5,10 @@ import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { POST } from './route';
+
+const admits = jest.mocked(admitsInteractiveOrganizationCredential);
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({ db: {} }));
 jest.mock('@kilocode/worker-utils/cloud-agent-session-access', () => ({
@@ -17,8 +20,21 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-usage', () => ({
 jest.mock('@kilocode/web-shared/lib/organizations/trial-middleware', () => ({
   requireActiveSubscriptionOrTrial: jest.fn(),
 }));
+/** The interactive SSO marker the authenticated bearer carries, per test. */
+let mockInteractiveSso: { amr: readonly string[] | undefined; ssoOrganizationId?: string } = {
+  amr: ['sso'],
+  ssoOrganizationId: 'org_target',
+};
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
-  getUserFromAuth: jest.fn(async () => ({ user: { id: 'fixture-user' }, userBearerFamily: 'uts' })),
+  getUserFromAuth: jest.fn(async () => ({
+    user: { id: 'fixture-user' },
+    userBearerFamily: 'uts',
+    utsInteractiveSso: mockInteractiveSso,
+  })),
+}));
+jest.mock('@kilocode/worker-utils/organization-sso', () => ({
+  ...jest.requireActual<Record<string, unknown>>('@kilocode/worker-utils/organization-sso'),
+  admitsInteractiveOrganizationCredential: jest.fn(),
 }));
 jest.mock('@/lib/trpc/uts-signed-organization', () => ({ utsSignedOrganizationId: jest.fn() }));
 jest.mock('@/lib/cloud-agent-next/balance-check-eligibility', () => ({
@@ -34,7 +50,7 @@ const payer = {
   totalMicrodollarsAcquired: 2_000_000,
 };
 
-function post(organizationId = ORG, requiresBalance = true, modelId?: string) {
+function post(organizationId: string | null = ORG, requiresBalance = true, modelId?: string) {
   return POST(
     new Request('http://localhost/api/cloud-agent-next/write-admission', {
       method: 'POST',
@@ -51,6 +67,9 @@ function post(organizationId = ORG, requiresBalance = true, modelId?: string) {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockInteractiveSso = { amr: ['sso'], ssoOrganizationId: 'org_target' };
+  admits.mockReset();
+  admits.mockResolvedValue(true);
   jest.mocked(utsSignedOrganizationId).mockReset();
   jest
     .mocked(queryAccessibleCloudAgentSession)
@@ -99,6 +118,57 @@ test('does not permit a signed organization to authorize another organization', 
   jest.mocked(utsSignedOrganizationId).mockResolvedValue(OTHER);
   expect((await post()).status).toBe(403);
   expect(queryAccessibleCloudAgentSession).not.toHaveBeenCalled();
+});
+
+test('refuses a session signed through another organization than the one it pays', async () => {
+  mockInteractiveSso = { amr: ['sso'], ssoOrganizationId: 'org_other' };
+  admits.mockResolvedValueOnce(false);
+
+  expect((await post()).status).toBe(403);
+  expect(admits).toHaveBeenCalledWith(expect.anything(), {
+    organizationId: ORG,
+    amr: ['sso'],
+    ssoOrganizationId: 'org_other',
+  });
+  expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
+});
+
+test('refuses a personal token without SSO on an SSO-required organization session', async () => {
+  mockInteractiveSso = { amr: ['oauth'] };
+  admits.mockResolvedValueOnce(false);
+
+  expect((await post()).status).toBe(403);
+  expect(admits).toHaveBeenCalledWith(expect.anything(), {
+    organizationId: ORG,
+    amr: ['oauth'],
+  });
+});
+
+test('admits a session signed through the organization it pays', async () => {
+  mockInteractiveSso = { amr: ['sso'], ssoOrganizationId: 'org_target' };
+
+  expect((await post()).status).toBe(204);
+  expect(admits).toHaveBeenCalledWith(expect.anything(), {
+    organizationId: ORG,
+    amr: ['sso'],
+    ssoOrganizationId: 'org_target',
+  });
+});
+
+test('does not consult an SSO policy for a personal session', async () => {
+  jest
+    .mocked(queryAccessibleCloudAgentSession)
+    .mockResolvedValue({ kiloSessionId: ORG, organizationId: null });
+
+  expect((await post(null)).status).toBe(204);
+  expect(admits).not.toHaveBeenCalled();
+});
+
+test('keeps a policy read failure retryable', async () => {
+  admits.mockRejectedValueOnce(new Error('database unavailable'));
+
+  expect((await post()).status).toBe(503);
+  expect(getBalanceAndOrgSettings).not.toHaveBeenCalled();
 });
 
 test('enforces organization entitlement even when no new turn is billed', async () => {

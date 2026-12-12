@@ -58,7 +58,11 @@ export default async function AcceptInvitePage({ params }: AcceptInvitePageProps
             ? 'Sign out and sign in through your organization SSO to accept this invitation.'
             : 'Unable to find or process the invitation. It may have expired or already been used.'}
         </p>
-        <InviteSignOutButton callbackPath={callbackPath} requireSso={requiresSso} />
+        <InviteSignOutButton
+          callbackPath={callbackPath}
+          requireSso={requiresSso}
+          expectedUserId={user.id}
+        />
       </div>
     </div>
   );

@@ -36,6 +36,7 @@ function stripHistoricalThinkingBlocks(
   messages: GatewayMessagesRequest['messages']
 ): GatewayMessagesRequest['messages'] {
   const cleanedMessages: GatewayMessagesRequest['messages'] = [];
+  let removedBlocks = 0;
   const carrier = createCacheControlCarrier();
   for (const message of messages) {
     if (message.role !== 'assistant' || !Array.isArray(message.content)) {
@@ -49,6 +50,7 @@ function stripHistoricalThinkingBlocks(
       carrier.keep(message);
       continue;
     }
+    removedBlocks += message.content.length - content.length;
     const strippedMessage = { ...message, content };
     if (!isWhitespaceOnlyMessage(strippedMessage)) {
       cleanedMessages.push(strippedMessage);
@@ -59,6 +61,12 @@ function stripHistoricalThinkingBlocks(
     if (carriedMessage) {
       cleanedMessages[cleanedMessages.length - 1] = carriedMessage;
     }
+  }
+  if (removedBlocks > 0) {
+    console.debug('[dropThinkingBlocksOnPrefixMismatch] removed historical thinking blocks', {
+      removedBlocks,
+      removedMessages: messages.length - cleanedMessages.length,
+    });
   }
   return cleanedMessages;
 }
@@ -102,5 +110,6 @@ export function dropThinkingBlocksOnPrefixMismatch({
   const binding = thinking.block_binding ?? {};
   if (binding.prefix_mismatch_behavior === undefined && binding.mismatch_behavior === undefined) {
     thinking.block_binding = { ...binding, prefix_mismatch_behavior: 'drop_block' };
+    console.debug('[dropThinkingBlocksOnPrefixMismatch] enabled upstream prefix mismatch handling');
   }
 }

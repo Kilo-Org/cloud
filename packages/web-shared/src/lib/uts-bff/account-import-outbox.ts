@@ -18,7 +18,7 @@ import {
 } from './account-import-config';
 import { keyUtsImportSubjects, type UtsImportSubject } from './account-import-key';
 import { webCopySubject } from './account-import-marker';
-import type { SourceRefusal } from './account-import-source';
+import type { SourceRefusal } from './account-snapshot';
 
 const pending = sql`${outbox.status} = 'pending'`;
 const refused = sql`${outbox.status} = 'refused'`;
@@ -247,7 +247,7 @@ export async function claimUtsImportBatch(
                 ? sql`NOT EXISTS (
                     SELECT 1 FROM ${uts_web_authority_outbox} effect
                     WHERE effect.stream = 'user' AND effect.subject = ${outbox.user_id}
-                      AND effect.kind <> 'membership'
+                      AND effect.kind <> 'membership' AND effect.dead_reason IS NULL
                   ) AND NOT EXISTS (
                     SELECT 1 FROM ${uts_web_authority_intents} intent
                     WHERE intent.subject = ${outbox.user_id}

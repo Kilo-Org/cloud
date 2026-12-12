@@ -8,7 +8,5 @@ environments:
 identity:
   kind: worker-binding
 secrets: []
-audiences:
-  - uts
 scopes:
   - uts:token-exchange

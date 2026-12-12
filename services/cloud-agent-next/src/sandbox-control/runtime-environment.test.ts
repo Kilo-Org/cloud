@@ -7,7 +7,11 @@ import { encryptWithPublicKey } from '../utils/encryption.js';
 import {
   CONTROL_PLANE_COMMIT_READ_TIMEOUT_SUBTYPE_ENV,
   CONTROL_RUNTIME_RESERVED_ENV_VARS,
+  GIT_COMMITTER_EMAIL_ENV,
+  KILO_GIT_SIGN_URL_ENV,
+  buildSystemGitConfigEnv,
   commitReadTimeoutSubtypeEnabled,
+  gitSigningEnvironmentActive,
 } from '../shared/runtime-environment.js';
 
 describe('cloud-agent Sentry reserved environment names', () => {
@@ -80,5 +84,45 @@ describe('cloud-agent Sentry reserved environment names', () => {
 
     expect(result.env).toEqual({ PUBLIC_VALUE: 'preserved', SENTRY_DSN: 'application-dsn' });
     expect(result.secretEnvKeys).toEqual(['SENTRY_DSN']);
+  });
+});
+
+describe('personal commit signing Git environment', () => {
+  const signing = {
+    publicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample',
+    email: 'user-1+user-1@users.noreply.github.com',
+    signUrl: 'https://worker.example.com/api/git-sign',
+  };
+
+  it('keeps the platform credential helper alone without signing', () => {
+    const env = buildSystemGitConfigEnv(undefined);
+    expect(env).toEqual({
+      GIT_CONFIG_COUNT: '2',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_VALUE_0: '/opt/kilo-cloud/kilo-git-credential',
+      GIT_CONFIG_KEY_1: 'credential.useHttpPath',
+      GIT_CONFIG_VALUE_1: 'false',
+    });
+    expect(gitSigningEnvironmentActive(env)).toBe(false);
+  });
+
+  it('pins signing last with the verified identity and the facade endpoint', () => {
+    const env = buildSystemGitConfigEnv(signing);
+    expect(env).toMatchObject({
+      GIT_CONFIG_COUNT: '6',
+      GIT_CONFIG_KEY_0: 'credential.helper',
+      GIT_CONFIG_KEY_1: 'credential.useHttpPath',
+      GIT_CONFIG_KEY_2: 'gpg.format',
+      GIT_CONFIG_VALUE_2: 'ssh',
+      GIT_CONFIG_KEY_3: 'user.signingkey',
+      GIT_CONFIG_VALUE_3: `key::${signing.publicKey}`,
+      GIT_CONFIG_KEY_4: 'commit.gpgsign',
+      GIT_CONFIG_VALUE_4: 'true',
+      GIT_CONFIG_KEY_5: 'gpg.ssh.program',
+      GIT_CONFIG_VALUE_5: '/opt/kilo-cloud/kilo-git-sign',
+      [GIT_COMMITTER_EMAIL_ENV]: signing.email,
+      [KILO_GIT_SIGN_URL_ENV]: signing.signUrl,
+    });
+    expect(gitSigningEnvironmentActive(env)).toBe(true);
   });
 });

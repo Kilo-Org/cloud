@@ -387,6 +387,40 @@ describe('Claude customer-billed routing', () => {
     expect(getClaudeOperatorToken).not.toHaveBeenCalled();
   });
 
+  it('reports a retryable unavailable instead of throwing when the operator token cannot be fetched', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest
+      .mocked(getClaudeOperatorToken)
+      .mockRejectedValue(new Error('federation timed out with secret-detail'));
+
+    try {
+      await expect(checkClaudeBilling(input())).resolves.toEqual({
+        kind: 'unavailable',
+        message: CLAUDE_BILLING_OPERATOR_UNAVAILABLE_MESSAGE,
+        retryable: true,
+      });
+      expect(getClaudeOperatorToken).toHaveBeenCalledTimes(1);
+      expect(error).toHaveBeenCalledWith('[claude-billing] operator token unavailable', {
+        errorType: 'Error',
+      });
+      expect(JSON.stringify(error.mock.calls)).not.toContain('secret-detail');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('serves again once the operator token can be fetched', async () => {
+    const error = jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.mocked(getClaudeOperatorToken).mockRejectedValueOnce(new Error('transient'));
+
+    try {
+      expect((await checkClaudeBilling(input()))?.kind).toBe('unavailable');
+      expect((await checkClaudeBilling(input()))?.kind).toBe('provider');
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it('tells the operator cause apart from the connection cause', async () => {
     jest.mocked(isClaudeOperatorConfigured).mockReturnValue(false);
     const operatorResult = await checkClaudeBilling(input());

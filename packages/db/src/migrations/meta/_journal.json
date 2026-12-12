@@ -3123,6 +3123,188 @@
       "when": 1796683709163,
       "tag": "0445_cli_session_ingest_scope_revision",
       "breakpoints": true
+    },
+    {
+      "idx": 446,
+      "version": "7",
+      "when": 1796692684642,
+      "tag": "0446_wonderful_kylun",
+      "breakpoints": true
+    },
+    {
+      "idx": 447,
+      "version": "7",
+      "when": 1796694898922,
+      "tag": "0447_sharp_dorian_gray",
+      "breakpoints": true
+    },
+    {
+      "idx": 448,
+      "version": "7",
+      "when": 1796720604433,
+      "tag": "0448_true_metal_master",
+      "breakpoints": true
+    },
+    {
+      "idx": 449,
+      "version": "7",
+      "when": 1796745712934,
+      "tag": "0449_custom_llm_data_consents",
+      "breakpoints": true
+    },
+    {
+      "idx": 450,
+      "version": "7",
+      "when": 1796748684814,
+      "tag": "0450_user_github_signing_key",
+      "breakpoints": true
+    },
+    {
+      "idx": 451,
+      "version": "7",
+      "when": 1796748685814,
+      "tag": "0451_purge_uts_org_authority_sync_rows",
+      "breakpoints": true
+    },
+    {
+      "idx": 452,
+      "version": "7",
+      "when": 1796769084220,
+      "tag": "0452_drop_uts_org_authority_tables",
+      "breakpoints": true
+    },
+    {
+      "idx": 453,
+      "version": "7",
+      "when": 1796810612838,
+      "tag": "0453_byok_kilo_credits_fallback",
+      "breakpoints": true
+    },
+    {
+      "idx": 454,
+      "version": "7",
+      "when": 1796812182305,
+      "tag": "0454_workspace_read_model",
+      "breakpoints": true
+    },
+    {
+      "idx": 455,
+      "version": "7",
+      "when": 1796815568473,
+      "tag": "0455_webhook_events_v2_nullable_bodies",
+      "breakpoints": true
+    },
+    {
+      "idx": 456,
+      "version": "7",
+      "when": 1796830222596,
+      "tag": "0456_auto_routing_usage_hourly",
+      "breakpoints": true
+    },
+    {
+      "idx": 457,
+      "version": "7",
+      "when": 1796833879791,
+      "tag": "0457_milky_omega_sentinel",
+      "breakpoints": true
+    },
+    {
+      "idx": 458,
+      "version": "7",
+      "when": 1796839488002,
+      "tag": "0458_web_session_signout_attempts",
+      "breakpoints": true
+    },
+    {
+      "idx": 459,
+      "version": "7",
+      "when": 1796846530790,
+      "tag": "0459_bitbucket_grant_retirement_intents",
+      "breakpoints": true
+    },
+    {
+      "idx": 460,
+      "version": "7",
+      "when": 1796847859834,
+      "tag": "0460_sandbox_v1_workspace_foundation",
+      "breakpoints": true
+    },
+    {
+      "idx": 461,
+      "version": "7",
+      "when": 1796850462827,
+      "tag": "0461_worktree_session_manifest",
+      "breakpoints": true
+    },
+    {
+      "idx": 462,
+      "version": "7",
+      "when": 1796911654080,
+      "tag": "0462_microdollar_usage_production_indexes",
+      "breakpoints": true
+    },
+    {
+      "idx": 463,
+      "version": "7",
+      "when": 1796915321703,
+      "tag": "0463_drop_idx_abuse_classification",
+      "breakpoints": true
+    },
+    {
+      "idx": 464,
+      "version": "7",
+      "when": 1796917659210,
+      "tag": "0464_usage_first_flag_drop_abuse_classification",
+      "breakpoints": true
+    },
+    {
+      "idx": 465,
+      "version": "7",
+      "when": 1796925114807,
+      "tag": "0465_admin_org_usage_export_permission",
+      "breakpoints": true
+    },
+    {
+      "idx": 466,
+      "version": "7",
+      "when": 1796947313842,
+      "tag": "0466_drop_grok_code_fast_usage",
+      "breakpoints": true
+    },
+    {
+      "idx": 467,
+      "version": "7",
+      "when": 1796950711106,
+      "tag": "0467_internal_read_proxy_permissions_and_revocations",
+      "breakpoints": true
+    },
+    {
+      "idx": 468,
+      "version": "7",
+      "when": 1796982204204,
+      "tag": "0468_usage_metadata_message_id_nullable",
+      "breakpoints": true
+    },
+    {
+      "idx": 469,
+      "version": "7",
+      "when": 1796985309475,
+      "tag": "0469_drop_usage_metadata_message_id",
+      "breakpoints": true
+    },
+    {
+      "idx": 470,
+      "version": "7",
+      "when": 1796990194551,
+      "tag": "0470_light_gabe_jones",
+      "breakpoints": true
+    },
+    {
+      "idx": 471,
+      "version": "7",
+      "when": 1796994899605,
+      "tag": "0471_drop_legacy_webhook_events",
+      "breakpoints": true
     }
   ]
 }

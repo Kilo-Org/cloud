@@ -34,12 +34,6 @@ function isLoopback(connectionString) {
   }
 }
 
-// The SCIM staging watchdog re-arms its own Durable Object's alarm against the
-// WorkOS Staging stream (services/scim-sync/wrangler.jsonc), so its inherited
-// schedule is intentional. Every other staging schedule must be restated.
-const isScimWatchdog = (service, env, crons) =>
-  service === 'scim-sync' && env === 'staging' && crons.join('\n') === '*/5 * * * *';
-
 function violations({ service, env, explicitCrons, previewUrls, config }, production) {
   const where = `${service} env.${env}`;
   const found = [];
@@ -54,7 +48,7 @@ function violations({ service, env, explicitCrons, previewUrls, config }, produc
     if (owner) found.push(`${where} hyperdrive ${binding}: ${owner} production id`);
   }
   if (env === 'staging') {
-    if (crons.length > 0 && !explicitCrons && !isScimWatchdog(service, env, crons)) {
+    if (crons.length > 0 && !explicitCrons) {
       found.push(`${where} triggers.crons: inherited from production`);
     }
     return found;

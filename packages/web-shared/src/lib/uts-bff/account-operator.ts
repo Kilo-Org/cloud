@@ -6,7 +6,7 @@ import {
 } from '@kilocode/uts-contracts';
 import { stsServiceToken, stsServiceTokenFrom } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { STS_URL } from '@kilocode/web-shared/lib/config.server';
-import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-secret-transport';
+import { stsIssuerOfDeployment } from '@kilocode/web-shared/lib/sts-deployment';
 import { utsBrowserSessionServingEnvironment } from './browser-session-config';
 import { createUtsAuthorityHeartbeat, createUtsImportReadiness } from './account-import-readiness';
 import { webAuthorityTransportConfig } from './web-authority-transport';

@@ -157,8 +157,10 @@ jobs:
             extension_e2e:
               - 'apps/extension/**'
               - '.github/workflows/extension-ci.yml'
+              - 'packages/app-shared/**'
               - 'packages/cloud-agent-sdk/**'
               - 'packages/session-ingest-contracts/**'
+              - 'packages/uts-contracts/**'
               - 'package.json'
               - '.nvmrc'
               - '.npmrc'

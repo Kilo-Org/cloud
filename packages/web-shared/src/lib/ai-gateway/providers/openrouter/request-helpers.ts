@@ -2,6 +2,7 @@ import type Anthropic from '@anthropic-ai/sdk';
 import type OpenAI from 'openai';
 import { ReasoningDetailType } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-details';
 import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
+import { removeUnsupportedFields } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import type {
   GatewayRequest,
   GatewayResponsesRequest,
@@ -11,23 +12,33 @@ import type {
 } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/types';
 
 export function getMaxTokens(request: GatewayRequest) {
-  if (request.kind === 'responses') {
-    return request.body.max_output_tokens ?? null;
+  switch (request.kind) {
+    case 'responses':
+      return request.body.max_output_tokens ?? null;
+    case 'messages':
+      return request.body.max_tokens ?? null;
+    case 'generate_content': {
+      const maxOutputTokens: unknown = request.body.generationConfig?.maxOutputTokens;
+      return typeof maxOutputTokens === 'number' ? maxOutputTokens : null;
+    }
+    case 'chat_completions':
+      return request.body.max_completion_tokens ?? request.body.max_tokens ?? null;
   }
-  if (request.kind === 'messages') {
-    return request.body.max_tokens ?? null;
-  }
-  return request.body.max_completion_tokens ?? request.body.max_tokens ?? null;
 }
 
 export function getReasoningEffort(request: GatewayRequest) {
-  if (request.kind === 'messages') {
-    return request.body.output_config?.effort ?? null;
+  switch (request.kind) {
+    case 'messages':
+      return request.body.output_config?.effort ?? null;
+    case 'responses':
+      return request.body.reasoning?.effort ?? null;
+    case 'generate_content': {
+      const level: unknown = request.body.generationConfig?.thinkingConfig?.thinkingLevel;
+      return typeof level === 'string' ? level.toLowerCase() : null;
+    }
+    case 'chat_completions':
+      return request.body.reasoning?.effort ?? request.body.reasoning_effort ?? null;
   }
-  if (request.kind === 'responses') {
-    return request.body.reasoning?.effort ?? null;
-  }
-  return request.body.reasoning?.effort ?? request.body.reasoning_effort ?? null;
 }
 
 export function getReasoningEffortTimeoutSuggestion(effort: string | null): string {
@@ -326,17 +337,20 @@ export function fixResponsesRequest(request: GatewayResponsesRequest) {
   if (!Array.isArray(request.input)) {
     return;
   }
+  let patchedMessages = 0;
   for (const msg of request.input) {
     const outputMsg = msg as Partial<OpenAI.Responses.ResponseOutputMessage>;
-    if (outputMsg.role !== 'assistant') {
+    if (outputMsg.role !== 'assistant' || (outputMsg.type && outputMsg.status)) {
       continue;
     }
-    if (!outputMsg.type) {
-      outputMsg.type = 'message';
-    }
-    if (!outputMsg.status) {
-      outputMsg.status = 'completed';
-    }
+    outputMsg.type ||= 'message';
+    outputMsg.status ||= 'completed';
+    patchedMessages++;
+  }
+  if (patchedMessages > 0) {
+    console.debug('[fixResponsesRequest] filled missing assistant message fields', {
+      patchedMessages,
+    });
   }
 }
 
@@ -402,10 +416,11 @@ export function mapReasoningDetailsToReasoning(request: OpenRouterChatCompletion
 }
 
 export function scrubOpenCodeSpecificProperties(request: OpenRouterChatCompletionRequest) {
-  const body = request as OpenCodeSpecificProperties;
-  delete body.description;
-  delete body.usage;
-  delete body.reasoningEffort;
+  removeUnsupportedFields(
+    request as OpenCodeSpecificProperties,
+    ['description', 'usage', 'reasoningEffort'],
+    'scrubOpenCodeSpecificProperties'
+  );
 }
 
 export function enableReasoningSummaries(request: GatewayRequest) {
@@ -416,10 +431,12 @@ export function enableReasoningSummaries(request: GatewayRequest) {
     !request.body.thinking.display
   ) {
     request.body.thinking.display = 'summarized';
+    console.debug('[enableReasoningSummaries] enabled Messages thinking summaries');
   }
   if (request.kind === 'responses' && !request.body.reasoning?.summary) {
     // Requested even without a reasoning object: Vercel omits summaries otherwise,
     // although models with mandatory reasoning (e.g. Muse Spark) still reason.
     request.body.reasoning = { ...request.body.reasoning, summary: 'auto' };
+    console.debug('[enableReasoningSummaries] enabled Responses reasoning summaries');
   }
 }

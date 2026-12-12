@@ -41,6 +41,18 @@ export function attestationChallengeInput(code: string): string {
   return `${UTS_ATTESTATION_CHALLENGE_LABEL}${code}`;
 }
 
+/**
+ * The label of the native email start's attestation challenge. It is a label of its own, so a
+ * proof for an email start can never be replayed at `POST /token` and a code's proof can never
+ * start an email: the two hashed inputs never coincide.
+ */
+export const UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL = 'kilo-uts-email-start-attestation-v1:';
+
+/** The text whose SHA-256, in lowercase hex, is the attestation challenge of an email start. */
+export function emailStartAttestationChallengeInput(challenge: string): string {
+  return `${UTS_EMAIL_START_ATTESTATION_CHALLENGE_LABEL}${challenge}`;
+}
+
 /** The token-request parameters that carry the attestation. */
 export const UTS_ATTESTATION_PARAMS = {
   type: 'attestation_type',

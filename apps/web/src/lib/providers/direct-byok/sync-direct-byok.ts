@@ -23,6 +23,8 @@ import {
   type RawModel,
 } from './models-dev';
 import { recordSyncCompleted } from '@/lib/providers/sync-state';
+import { captureException } from '@sentry/nextjs';
+import { removeUnsupportedByokKeys } from './remove-unsupported-byok-keys';
 
 const OpenAICompatibleModelsResponseSchema = z.object({
   data: z.array(
@@ -50,14 +52,6 @@ function openAICompatibleModelsSource(url: string): MetadataSource<OpenAICompati
     },
   };
 }
-
-// A models.dev per-model `provider.npm` names the SDK for the model's own endpoint. Several SDK
-// names, such as `@ai-sdk/mistral`, still speak Chat Completions, so only SDKs for the native
-// Gemini API, which the gateway cannot proxy, are excluded.
-const GEMINI_API_MODELS_DEV_SDKS: ReadonlySet<string> = new Set([
-  '@ai-sdk/google',
-  '@ai-sdk/google-vertex',
-]);
 
 const MODELS_DEV_OPENROUTER_ID = 'openrouter';
 
@@ -105,16 +99,13 @@ function toOpenAICompatibleRawModels(parsed: OpenAICompatibleModelsResponse): Ra
 
 export function parseModelsDevProviderModels(
   entry: unknown,
-  providerId: DirectUserByokInferenceProviderId,
   availableModelIds?: ReadonlySet<string>
 ): RawModel[] {
   const provider = ModelsDevProviderSchema.parse(entry);
   return Object.values(provider.models)
     .filter(
       model =>
-        isUsableModelsDevModel(model) &&
-        (!availableModelIds || availableModelIds.has(model.id)) &&
-        (!model.provider?.npm || !GEMINI_API_MODELS_DEV_SDKS.has(model.provider.npm))
+        isUsableModelsDevModel(model) && (!availableModelIds || availableModelIds.has(model.id))
     )
     .map(model => toRawModel(model));
 }
@@ -208,11 +199,11 @@ function modelsDevFetcher(
     async fetch(ctx) {
       const entry = getModelsDevEntry(providerId, await ctx.getModelsDevCatalog());
       if (!metadataSource) {
-        return parseModelsDevProviderModels(entry, providerId);
+        return parseModelsDevProviderModels(entry);
       }
       const availableModels = await getMetadata(metadataSource, readDb);
       const availableModelIds = new Set(availableModels.data.map(model => model.id));
-      return parseModelsDevProviderModels(entry, providerId, availableModelIds);
+      return parseModelsDevProviderModels(entry, availableModelIds);
     },
   };
 }
@@ -303,10 +294,28 @@ export async function syncDirectByokModels(): Promise<
   return Object.fromEntries(entries);
 }
 
+async function removeUnsupportedByokKeysSafely(): Promise<number> {
+  try {
+    const providerIds = await removeUnsupportedByokKeys();
+    if (providerIds.length > 0) {
+      console.log(
+        `[sync-direct-byok-providers] removed ${providerIds.length} BYOK keys of unsupported providers:`,
+        [...new Set(providerIds)]
+      );
+    }
+    return providerIds.length;
+  } catch (err) {
+    console.error('[sync-direct-byok-providers] removing unsupported BYOK keys failed', err);
+    captureException(err, { tags: { component: 'sync-direct-byok-unsupported-keys' } });
+    return 0;
+  }
+}
+
 export async function syncAndStoreDirectByokProviders() {
   const startTime = performance.now();
   const direct_byok_model_counts = await syncDirectByokModels();
   console.log('[sync-direct-byok-providers] model counts:', direct_byok_model_counts);
+  const removed_unsupported_byok_keys = await removeUnsupportedByokKeysSafely();
   const completed_at = await recordSyncCompleted('direct_byok');
   const counts = Object.values(direct_byok_model_counts);
   return {
@@ -314,6 +323,7 @@ export async function syncAndStoreDirectByokProviders() {
     total_providers: counts.length,
     total_models: counts.reduce((sum, count) => sum + count, 0),
     direct_byok_model_counts,
+    removed_unsupported_byok_keys,
     time: performance.now() - startTime,
   };
 }

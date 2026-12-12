@@ -73,7 +73,7 @@ async function signedToken(claims: Record<string, unknown>, kidPrefix: string): 
   const now = Math.floor(Date.now() / 1000);
   const token = await new SignJWT({
     scope: 'session-ingest:events.write',
-    env: 'staging',
+    env: 'production',
     ...claims,
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid })
@@ -204,7 +204,9 @@ it.each<[Cold, Partial<Calls>]>([
 
 it('merges two concurrent lookups of one cold PAT into one lookup', async () => {
   const pat = createPatString();
-  await setup({ pat: await knownPat(pat) });
+  // A UTS key set carries a token key and a feed key; the fixture adds the feed key.
+  const { jwk } = await utsToken();
+  await setup({ utsJwks: { keys: [jwk] }, pat: await knownPat(pat) });
 
   const replies = await Promise.all([verify('uts', pat), verify('uts', pat)]);
 

@@ -4,9 +4,12 @@ import {
   UTS_EMAIL_LINK_PATH,
   UTS_PASSKEY_OPTIONS_PATH,
   UTS_PASSKEY_VERIFY_PATH,
+  UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
+  UTS_SECRET_CRUD_CONFIRM_START_PATH,
   UTS_SIGNIN_SCRIPT_PATH,
 } from '@kilocode/uts-contracts';
 import { createHash } from 'node:crypto';
+import { USER_CODE_ALPHABET } from './device/user-code';
 import { RANDOM_CREDENTIAL } from '../token/credentials';
 
 /**
@@ -24,10 +27,11 @@ import { RANDOM_CREDENTIAL } from '../token/credentials';
  * page's `passkey-unavailable` notice before any challenge is asked for. A missing key means "not
  * known", and older browsers lack the method; such a browser finds out at the ceremony: when rp.id
  * is not the page's host, `SecurityError` means that the browser has no related-origin support or
- * the related-origin check failed (sections 5.1.3.1 and 5.1.4.3), and the page then shows the same
- * notice. `NotAllowedError` stays an ordinary failure the user can retry, because the
- * specification also uses it for a cancelled ceremony. So a passkey sign-in or registration on
- * such a browser never fails without saying why.
+ * the related-origin check failed (sections 5.1.3.1 and 5.1.4.3), and the page then shows the
+ * same notice. A cancelled ceremony (`NotAllowedError` or `AbortError`) is quiet: the user
+ * changed their mind, so the page says nothing and re-enables its controls. Every other
+ * refusal shows the friendly line for its reason (`PASSKEY_ERRORS`). So a passkey sign-in or
+ * registration on such a browser never fails without saying why.
  */
 const SCRIPT = `'use strict';
 (() => {
@@ -36,7 +40,10 @@ const SCRIPT = `'use strict';
   const DECISION = ${JSON.stringify(UTS_DEVICE_DECISION_PATH)};
   const DEVICE = ${JSON.stringify(UTS_DEVICE_VERIFICATION_PATH)};
   const EMAIL_LINK = ${JSON.stringify(UTS_EMAIL_LINK_PATH)};
+  const CONFIRM_START = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_START_PATH)};
+  const CONFIRM_FINISH = ${JSON.stringify(UTS_SECRET_CRUD_CONFIRM_FINISH_PATH)};
   const CREDENTIAL = new RegExp(${JSON.stringify(RANDOM_CREDENTIAL.source)});
+  const CODE_ALPHABET = ${JSON.stringify(USER_CODE_ALPHABET)};
   const TRANSPORTS = ['ble', 'hybrid', 'internal', 'nfc', 'usb', 'smart-card', 'cable'];
   const PAGE = document.body.dataset.page;
 
@@ -78,10 +85,19 @@ const SCRIPT = `'use strict';
     }
   })();
 
+  let passkeysUnavailable = false;
+  let syncConsentStepUp = null;
   const showUnavailable = () => {
-    for (const element of document.querySelectorAll('[data-passkey]')) element.hidden = true;
-    const notice = document.getElementById('passkey-unavailable');
-    if (notice) notice.hidden = false;
+    passkeysUnavailable = true;
+    const passkeys = document.querySelectorAll('[data-passkey]');
+    for (const element of passkeys) element.hidden = true;
+    // A consent page whose selected organization needs no passkey has no such control: the notice
+    // would say the page cannot do what it is waiting to do, so it stays hidden there.
+    if (passkeys.length > 0 || PAGE !== 'consent') {
+      const notice = document.getElementById('passkey-unavailable');
+      if (notice) notice.hidden = false;
+    }
+    if (syncConsentStepUp) syncConsentStepUp();
     status('');
   };
   if (RP_ID !== undefined) {
@@ -105,11 +121,11 @@ const SCRIPT = `'use strict';
     }
   };
 
-  const post = async (path, body) => {
+  const post = async (path, body, headers = {}) => {
     const response = await fetch(path, {
       method: 'POST',
       credentials: 'same-origin',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', ...headers },
       body: JSON.stringify(body),
     });
     const data = await response.json().catch(() => ({}));
@@ -117,9 +133,13 @@ const SCRIPT = `'use strict';
   };
   const failure = data => {
     const error = new Error(typeof data.error === 'string' ? data.error : 'failed');
-    // Only a verified \`sso_required\` names the address; every other refusal answers with its
-    // reason alone, so a payload without one changes nothing.
+    // Only a verified sso_required answer names the address; every other refusal answers with
+    // its reason alone, so a payload without one changes nothing.
     if (typeof data.email === 'string' && data.email !== '') error.email = data.email;
+    // Only an authenticated step_up refusal says whether the session is fresh or signed in
+    // through SSO; the device page picks the recovery that can approve with it.
+    if (typeof data.recent === 'boolean') error.recent = data.recent;
+    if (typeof data.sso === 'boolean') error.sso = data.sso;
     return error;
   };
 
@@ -162,6 +182,9 @@ const SCRIPT = `'use strict';
   // same-origin relative path is navigated to: another origin, a scheme, a backslash or a control
   // character a browser folds into one reloads the page instead.
   const SAFE_RETURN = /^\\/(?![\\/\\\\])[^\\x00-\\x20\\\\]*$/;
+  // The passkey step-up page returns to the absolute admin URL its server validated; only that
+  // shape is navigated to, so a rewritten attribute cannot leave for another origin.
+  const SAFE_ADMIN_RETURN = /^https?:\\/\\/[^/?#@\\\\]+\\/admin(?:[/?#]|$)/;
   const finishSignIn = () => {
     const returnTo = passkeyTile === null ? null : passkeyTile.dataset.returnTo;
     if (typeof returnTo === 'string' && SAFE_RETURN.test(returnTo)) {
@@ -191,10 +214,20 @@ const SCRIPT = `'use strict';
     };
     await requireSupport();
     stopIfAborted();
-    const options = await post(OPTIONS, {
-      ceremony,
-      ...(request.mediation === 'conditional' ? { autofill: true } : {}),
-    });
+    // A step-up's context is a header, never part of the JSON body: a page served by this script
+    // must still pass the previous Worker's strict body schema during a rollout. The device
+    // approval names itself on the options call only; the staff step-up names itself on both
+    // calls, because its purpose is bound into the stored challenge and verified against it.
+    const staffContext = request.staff === true ? { 'X-UTS-Step-Up-Context': 'staff' } : {};
+    const options = await post(
+      OPTIONS,
+      {
+        ceremony,
+        ...(request.mediation === 'conditional' ? { autofill: true } : {}),
+        ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
+      },
+      request.device === true ? { 'X-UTS-Step-Up-Context': 'device' } : staffContext
+    );
     if (!options.ok) throw failure(options.data);
     stopIfAborted();
     const publicKey = options.data.options;
@@ -210,7 +243,11 @@ const SCRIPT = `'use strict';
     if (ceremony === 'sign_in' && owner !== null && !claimSignIn(owner)) {
       throw Object.assign(new Error('Aborted.'), { name: 'AbortError' });
     }
-    const verified = await post(VERIFY, { ceremony, response: assertionJson(credential) });
+    const verified = await post(VERIFY, {
+      ceremony,
+      response: assertionJson(credential),
+      ...(typeof request.expectedSessionId === 'string' ? { expectedSessionId: request.expectedSessionId } : {}),
+    }, staffContext);
     // \`picked\`: the user chose a passkey and the server refused it, the one autofill failure
     // the page reports.
     if (!verified.ok) throw Object.assign(failure(verified.data), { picked: true });
@@ -235,11 +272,47 @@ const SCRIPT = `'use strict';
     return verified.data;
   };
 
+  // The friendly line for each passkey refusal reason; an unlisted reason keeps its own text.
+  // A user who cancels the browser prompt (NotAllowedError) or whose request was aborted
+  // (AbortError) changed nothing and gets no error line at all.
+  const PASSKEY_ERRORS = {
+    unknown_passkey: 'That passkey is not recognized for this account. Use another sign-in method.',
+    passkey_refused: 'That passkey was refused. Try again, or use another sign-in method.',
+    account_managed_by_web:
+      'This account is managed in your Kilo account settings, so a passkey cannot be added here.',
+    gate_required: 'Passkey enrollment must be started from your account settings.',
+    wrong_account: 'This approval was started by another account.',
+    no_passkey: 'This account has no passkey. Sign in another way.',
+    no_session: 'Your sign-in ended. Start again.',
+    unknown_challenge: 'That passkey check expired. Try again.',
+    challenge_used: 'That passkey check was already used. Try again.',
+    limit_reached: 'This account already has the most passkeys it can hold.',
+    already_registered: 'That passkey is already on this account.',
+    account_inactive: 'This account cannot sign in right now.',
+    session_mismatch: 'Your sign-in changed. Reload this page and try again.',
+    rate_limited: 'Too many attempts. Wait a moment and try again.',
+    temporarily_unavailable: 'Passkeys are not available right now. Try again in a moment.',
+  };
+  const passkeyCancelled = error =>
+    error !== null &&
+    typeof error === 'object' &&
+    (error.name === 'NotAllowedError' || error.name === 'AbortError');
+  // A listed refusal keeps its friendly line; any other error keeps its own message, so a caller
+  // that prefixes "That did not work: " never repeats it.
+  const passkeyMessage = error =>
+    error instanceof Error && Object.hasOwn(PASSKEY_ERRORS, error.message)
+      ? PASSKEY_ERRORS[error.message]
+      : error instanceof Error && error.message !== ''
+        ? error.message
+        : 'failed';
+
   // A refused decision, with whether the code is still pending: only then can the user try again.
   const DECISION_ERRORS = {
     no_session: 'Your sign-in ended. Enter the code again.',
     unknown_code: 'That code is unknown or has expired. Check the code on your device.',
     too_many_attempts: 'Too many wrong codes. Try again in an hour.',
+    rate_limited: 'Too many recent authorizations. Wait a minute and retry.',
+    grant_limit: 'Too many grants. Disconnect an existing sign-in and retry.',
     session_changed: 'Your sign-in changed. Go back and enter the code again.',
     gate_required: 'This sign-in needs a passkey check first. Try again.',
     consent_required: 'Tick each box to allow this access.',
@@ -262,6 +335,8 @@ const SCRIPT = `'use strict';
       user_code: element.dataset.userCode,
       source: element.dataset.codeSource,
       approval_session: element.dataset.approvalSession,
+      approval_binding: element.dataset.approvalBinding,
+      device_code_id: element.dataset.deviceCodeId,
       approve,
     };
     const consent = document.getElementById('device-consent');
@@ -286,7 +361,14 @@ const SCRIPT = `'use strict';
     let result = await post(DECISION, decision);
     if (!result.ok && result.data.error === 'gate_required') {
       status('Confirm with your passkey.');
-      await assertion('step_up');
+      // The step-up belongs to the session this page showed: another tab's cookie never
+      // completes it for the account named here. device marks the one page whose refusal
+      // offers the SSO recovery; the assertion sends it as a header, never in the body.
+      const expectedSessionId = element.dataset.sessionId;
+      await assertion('step_up', {
+        device: true,
+        ...(typeof expectedSessionId === 'string' ? { expectedSessionId } : {}),
+      });
       result = await post(DECISION, decision);
     }
     if (!result.ok) throw decisionFailure(result.data);
@@ -301,12 +383,16 @@ const SCRIPT = `'use strict';
       try {
         await handler();
       } catch (error) {
+        element.disabled = false;
         if (error instanceof Error && error.message === UNAVAILABLE) {
           showUnavailable();
           return;
         }
-        status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
-        element.disabled = false;
+        if (passkeyCancelled(error)) {
+          status('');
+          return;
+        }
+        status('That did not work: ' + passkeyMessage(error));
         if (typeof element.focus === 'function') element.focus();
       }
     });
@@ -445,7 +531,7 @@ const SCRIPT = `'use strict';
         if (error.message === 'sso_required') showSsoNotice(error.email);
         else {
           hideSsoNotice();
-          status('That did not work: ' + error.message);
+          status('That did not work: ' + passkeyMessage(error));
         }
       }
     } finally {
@@ -486,38 +572,103 @@ const SCRIPT = `'use strict';
           showSsoNotice(error.email);
           return;
         }
-        const previousSignIn = document.getElementById('previous-sign-in');
-        if (previousSignIn && error instanceof Error && error.message === 'unknown_passkey') {
-          status('Use your previous sign-in method once to move your account.');
+        if (passkeyCancelled(error)) {
+          status('');
           return;
         }
-        status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
+        status('That did not work: ' + passkeyMessage(error));
         if (typeof passkeyTile.focus === 'function') passkeyTile.focus();
       }
     });
   }
-  on('passkey-register', async () => {
-    const name = document.getElementById('passkey-name').value;
-    status('Waiting for your passkey.');
-    await register(name);
-    status('Passkey added.');
-  });
+  // The add-a-passkey form: submitting it (not a bare click) validates the name first, so an
+  // empty name never reaches a registration challenge or the authenticator.
+  const passkeyRegisterForm = document.getElementById('passkey-register-form');
+  if (passkeyRegisterForm) {
+    const registerButton = document.getElementById('passkey-register');
+    passkeyRegisterForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      const nameField = document.getElementById('passkey-name');
+      const name = nameField && typeof nameField.value === 'string' ? nameField.value.trim() : '';
+      if (name === '') {
+        status('Enter a name for this passkey.');
+        if (nameField && typeof nameField.focus === 'function') nameField.focus();
+        return;
+      }
+      if (registerButton) registerButton.disabled = true;
+      try {
+        status('Waiting for your passkey.');
+        await register(name);
+        status('Passkey added.');
+      } catch (error) {
+        if (registerButton) registerButton.disabled = false;
+        if (error instanceof Error && error.message === UNAVAILABLE) {
+          showUnavailable();
+          return;
+        }
+        if (passkeyCancelled(error)) {
+          status('Passkey adding cancelled. Try again when you are ready.');
+          return;
+        }
+        status('That did not work: ' + passkeyMessage(error));
+        if (registerButton && typeof registerButton.focus === 'function') registerButton.focus();
+      }
+    });
+  }
   // The approval page's decision: Approve, Deny and sign out are one guarded state. All three
   // are disabled while a decision or a sign-out is in flight, stay disabled once a decision
   // settled, and come back only after a failure the user can retry or a restored page.
   const deviceControls = ['device-approve', 'device-deny', 'device-sign-out']
     .map(id => document.getElementById(id))
     .filter(element => element !== null);
+  // The no-passkey notice and the one recovery it shows: typing the code instead, SSO, or a new
+  // sign-in. They post while the notice is up, so they share the decision's in-flight guard.
+  const deviceNoPasskeyNotice = document.getElementById('device-no-passkey-notice');
+  const deviceNoPasskeyBody = document.getElementById('device-no-passkey-body');
+  const deviceNoPasskeyTypeCode = document.getElementById('device-no-passkey-type-code');
+  const deviceNoPasskeySsoForm = document.getElementById('device-no-passkey-sso-form');
+  const deviceNoPasskeySignInForm = document.getElementById('device-no-passkey-sign-in-form');
+  // The refusal of a first-party organization's SSO offer navigates away the same way.
+  const deviceOrganizationSsoForm = document.getElementById('device-organization-sso-form');
+  const deviceRecoveryButtons = [];
+  for (const form of [deviceNoPasskeySsoForm, deviceNoPasskeySignInForm, deviceOrganizationSsoForm]) {
+    if (!form) continue;
+    for (const button of form.querySelectorAll('button')) deviceRecoveryButtons.push(button);
+  }
+  const deviceLinkNotice = document.getElementById('device-link-notice');
+  const deviceApprove = document.getElementById('device-approve');
   const deviceActions = document.getElementById('device-actions');
+  const deviceConsent = document.getElementById('device-consent');
   const signOutForm = document.getElementById('device-sign-out-form');
+  // The approval controls of a third-party page: nothing there can be ticked or chosen once the
+  // session cannot approve, while Deny stays usable.
+  const deviceConsentControls = () => {
+    const controls = [];
+    if (deviceConsent) {
+      for (const box of deviceConsent.querySelectorAll('input[name="consent"]')) controls.push(box);
+    }
+    const organization = document.getElementById('consent-organization');
+    if (organization) controls.push(organization);
+    return controls;
+  };
   let deviceDecided = false;
   let deviceInFlight = false;
+  // A session without a passkey cannot approve: Approve is gone for good, while Deny, sign out
+  // and the recovery stay usable.
+  let deviceNoPasskey = false;
   const deviceSet = disabled => {
     for (const element of deviceControls) element.disabled = disabled;
+    for (const element of deviceRecoveryButtons) element.disabled = disabled;
   };
   const deviceRelease = () => {
     deviceInFlight = false;
     if (!deviceDecided) deviceSet(false);
+    // Approve never comes back for a session without a passkey; every other control does, while
+    // the consent the approval would have sent stays uneditable.
+    if (deviceNoPasskey) {
+      if (deviceApprove) deviceApprove.disabled = true;
+      for (const element of deviceConsentControls()) element.disabled = true;
+    }
     if (deviceActions) deviceActions.setAttribute('aria-busy', 'false');
   };
   const deviceSettle = () => {
@@ -525,6 +676,51 @@ const SCRIPT = `'use strict';
     for (const element of deviceControls) element.dataset.decided = 'true';
   };
   onRestore(deviceRelease);
+
+  // The refusal that says the session cannot approve. The server's answer names whether it
+  // signed in within 10 minutes and through SSO; a page from an older deployment carries
+  // neither, so a link page assumes its own, and the notice's presence decides the rest. Returns
+  // the control to focus once the caller released the page, never before: a disabled button
+  // takes no focus.
+  const showNoPasskey = error => {
+    deviceNoPasskey = true;
+    status('');
+    const code = document.getElementById('device-user-code');
+    const source = code === null ? null : code.dataset.codeSource;
+    const recent = typeof error.recent === 'boolean' ? error.recent : source === 'link';
+    const mode =
+      source === 'link' && recent
+        ? 'type_code'
+        : error.sso === true && deviceNoPasskeySsoForm
+          ? 'sso'
+          : 'sign_in';
+    const email =
+      deviceNoPasskeyNotice === null ? '' : deviceNoPasskeyNotice.dataset.accountEmail || '';
+    const address = email === '' ? '' : mode === 'sign_in' ? ' as ' + email : ' for ' + email;
+    const copy =
+      mode === 'type_code'
+        ? 'Approving a link' + address + ' requires a passkey. Type the code from your device instead.'
+        : mode === 'sso'
+          ? 'Approving requires a passkey or a recent sign-in. Continue with SSO' + address + ', then type the code from your device.'
+          : 'Approving requires a passkey or a recent sign-in. Sign in again' + address + ', then type the code from your device.';
+    if (deviceNoPasskeyTypeCode) deviceNoPasskeyTypeCode.hidden = mode !== 'type_code';
+    if (deviceNoPasskeySsoForm) deviceNoPasskeySsoForm.hidden = mode !== 'sso';
+    if (deviceNoPasskeySignInForm) deviceNoPasskeySignInForm.hidden = mode !== 'sign_in';
+    // A page from an older deployment may have no notice: it keeps the link it already shows and
+    // says the same in plain words.
+    if (deviceNoPasskeyNotice === null) {
+      status(copy);
+      return null;
+    }
+    if (deviceLinkNotice) deviceLinkNotice.hidden = true;
+    if (deviceNoPasskeyBody) deviceNoPasskeyBody.textContent = copy;
+    deviceNoPasskeyNotice.hidden = false;
+    return mode === 'type_code'
+      ? deviceNoPasskeyTypeCode
+      : document.getElementById(
+          mode === 'sso' ? 'device-no-passkey-sso' : 'device-no-passkey-sign-in'
+        );
+  };
 
   const deviceDecision = async (approve, source) => {
     if (deviceInFlight || deviceDecided) return;
@@ -540,11 +736,39 @@ const SCRIPT = `'use strict';
           : 'Device sign-in denied.'
       );
     } catch (error) {
+      // The passkey check found no passkey this session can approve with: the notice names the
+      // recovery, which does not need a retry of Approve. Release first, then focus: a disabled
+      // control takes no focus.
+      if (error instanceof Error && error.message === 'no_passkey') {
+        const target = showNoPasskey(error);
+        deviceRelease();
+        if (target && typeof target.focus === 'function') target.focus();
+        return;
+      }
+      // The step-up found another session, or none: nothing here can decide for the account the
+      // page showed, so the decision settles with the words a changed session gets.
+      if (
+        error instanceof Error &&
+        (error.message === 'session_mismatch' || error.message === 'no_session')
+      ) {
+        const changed = decisionFailure({
+          error: error.message === 'session_mismatch' ? 'session_changed' : 'no_session',
+        });
+        status(changed.message);
+        deviceSettle();
+        return;
+      }
+      // A cancelled passkey prompt changed nothing: release quietly, with no error line.
+      if (passkeyCancelled(error)) {
+        status('');
+        deviceRelease();
+        return;
+      }
       const settled = error instanceof Error && error.settled === true;
       if (error instanceof Error && error.message === UNAVAILABLE) {
         showUnavailable();
       } else {
-        status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
+        status('That did not work: ' + passkeyMessage(error));
       }
       if (settled) deviceSettle();
       else {
@@ -559,10 +783,17 @@ const SCRIPT = `'use strict';
     const element = document.getElementById(id);
     if (element) element.addEventListener('click', () => deviceDecision(approve, element));
   }
-  // Signing out ends the session the decision is made in, so it is the same guarded state: no
-  // decision starts while its post is in flight, and a restored page releases all three.
-  if (signOutForm) {
-    signOutForm.addEventListener('submit', event => {
+  // Signing out ends the session the decision is made in, and a recovery form leaves the page
+  // the same way: the decision's in-flight guard covers each of them, so a double submit or a
+  // racing Deny starts nothing. A restored page releases every control (above).
+  for (const form of [
+    signOutForm,
+    deviceNoPasskeySsoForm,
+    deviceNoPasskeySignInForm,
+    deviceOrganizationSsoForm,
+  ]) {
+    if (!form) continue;
+    form.addEventListener('submit', event => {
       if (deviceInFlight || deviceDecided) {
         event.preventDefault();
         return;
@@ -610,15 +841,36 @@ const SCRIPT = `'use strict';
       return null;
     }
   };
+  // A page that drops a link code (data-drop-link-code, pages.ts) discards the fragment and any
+  // tab-kept code instead of keeping them, and shows the notice when a code was actually dropped
+  // (unless the server already rendered \`#device-code-error\`).
+  const dropLinkCode =
+    document.getElementById('device-code-form')?.dataset.dropLinkCode === '1';
+  const LINK_DROP_NOTICE =
+    'Approving a code from a link needs a passkey this account does not have. Type the code shown on your device instead.';
+  const notifyLinkDropped = () => {
+    if (!document.getElementById('device-code-error')) status(LINK_DROP_NOTICE);
+  };
   // A fragment with \`user_code\` leaves the address bar and the history entry once its code is kept.
   const takeDeviceFragment = () => {
     const code = new URLSearchParams(window.location.hash.slice(1)).get('user_code');
     if (code === null) return false;
+    if (dropLinkCode) {
+      keepDeviceCode(null);
+      window.history.replaceState(null, '', DEVICE + window.location.search);
+      notifyLinkDropped();
+      return false;
+    }
     keepDeviceCode(code);
     window.history.replaceState(null, '', DEVICE + window.location.search);
     return true;
   };
   if (window.location.pathname === DEVICE) {
+    if (dropLinkCode) {
+      const hadKept = deviceCode() !== null;
+      keepDeviceCode(null);
+      if (hadKept) notifyLinkDropped();
+    }
     takeDeviceFragment();
     const handoff = document.getElementById('device-code-handoff');
     if (handoff) {
@@ -639,14 +891,391 @@ const SCRIPT = `'use strict';
       if (takeDeviceFragment()) window.location.assign(DEVICE);
     });
   }
+  if (PAGE === 'secret-crud-confirm') {
+    on('secret-crud-confirm-button', async () => {
+      const box = document.getElementById('secret-crud-confirm');
+      if (!box) return;
+      const refuse = data => {
+        const error = failure(data);
+        // An ended issuer session does not tell us if the operator is still signed in on Web,
+        // so offer both admin re-authentication and direct Web sign-in.
+        const recoveries = {
+          no_passkey: [
+            'secret-crud-account-settings',
+            'This account has no passkey. Add one in your Kilo account settings, then start this approval again.',
+          ],
+          no_session: [
+            'secret-crud-admin-recovery',
+            'Your sign-in ended. Sign in to Kilo again, then start this approval again.',
+            'secret-crud-sign-in',
+          ],
+          wrong_account: [
+            'secret-crud-admin-recovery',
+            'This approval was started by another account. Return to the admin secrets page and sign in again through Kilo, then start this approval again.',
+          ],
+          unknown_challenge: [
+            'secret-crud-admin-secrets',
+            'This confirmation link has expired. Return to the admin secrets page and start this approval again.',
+          ],
+          challenge_used: [
+            'secret-crud-admin-secrets',
+            'This confirmation was already used. Return to the admin secrets page and start this approval again.',
+          ],
+          server_error: [
+            'secret-crud-admin-secrets',
+            'Something went wrong while confirming this change. Return to the admin secrets page and start the approval again.',
+          ],
+        };
+        const [primary, message, alternate] = Object.hasOwn(recoveries, error.message)
+          ? recoveries[error.message]
+          : [];
+        for (const id of [
+          'secret-crud-account-settings',
+          'secret-crud-sign-in',
+          'secret-crud-admin-recovery',
+          'secret-crud-admin-secrets',
+        ]) {
+          const link = document.getElementById(id);
+          if (link) link.hidden = id !== primary && id !== alternate;
+        }
+        if (primary === undefined) throw error;
+        const button = document.getElementById('secret-crud-confirm-button');
+        if (button) button.hidden = true;
+        const recovery = document.getElementById(primary);
+        if (recovery && typeof recovery.focus === 'function') recovery.focus();
+        status(message);
+      };
+      const binding = {
+        requestId: box.dataset.requestId,
+        nonce: box.dataset.nonce,
+      };
+      await requireSupport();
+      status('Confirm with your passkey.');
+      const started = await post(CONFIRM_START, binding);
+      if (!started.ok) return refuse(started.data);
+      const publicKey = started.data.options;
+      const credential = await webauthn(() => navigator.credentials.get({
+        publicKey: {
+          ...publicKey,
+          challenge: toBytes(publicKey.challenge),
+          allowCredentials: (publicKey.allowCredentials || []).map(item => ({ ...item, id: toBytes(item.id) })),
+        },
+      }));
+      const finished = await post(CONFIRM_FINISH, { ...binding, response: assertionJson(credential) });
+      if (!finished.ok) return refuse(finished.data);
+      window.location.assign(finished.data.redirect_to);
+    });
+  }
+  if (PAGE === 'passkey-step-up') {
+    on('passkey-step-up-button', async () => {
+      const box = document.getElementById('passkey-step-up');
+      const expectedSessionId = box === null ? undefined : box.dataset.sessionId;
+      const fail = () => {
+        const button = document.getElementById('passkey-step-up-button');
+        const failed = document.getElementById('passkey-step-up-failed');
+        if (button) button.hidden = true;
+        if (failed) failed.hidden = false;
+        status('This sign-in cannot complete the passkey step-up.');
+      };
+      status('Verify with your passkey.');
+      let verified;
+      try {
+        verified = await assertion('step_up', { staff: true, expectedSessionId });
+      } catch (error) {
+        // Another tab replaced or cleared the issuer cookie: this page's session is gone.
+        if (
+          error instanceof Error &&
+          (error.message === 'session_mismatch' || error.message === 'no_session')
+        ) {
+          fail();
+          return;
+        }
+        // No passkey of this account: asking again cannot succeed, so the button stays disabled
+        // (the \`on\` helper re-enables only a thrown failure) and the status says what to do.
+        if (error instanceof Error && error.message === 'no_passkey') {
+          status(
+            'This account has no passkey. Add a passkey in your Kilo account settings, then try again.'
+          );
+          return;
+        }
+        throw error;
+      }
+      // A handle-less session still completes the ceremony but cannot mint the staff token.
+      if (verified.handle_updated !== true) {
+        fail();
+        return;
+      }
+      const returnTo = box === null ? undefined : box.dataset.returnTo;
+      if (typeof returnTo === 'string' && SAFE_ADMIN_RETURN.test(returnTo)) {
+        window.location.assign(returnTo);
+        return;
+      }
+      window.location.reload();
+    });
+  }
   if (PAGE === 'device-approval' || PAGE === 'device-retry' || PAGE === 'device-message') {
     keepDeviceCode(null);
   }
+  // The page that leaves for the automatic device SSO ends the tab's code: after the sign-in the
+  // device page asks for it again, and replaying the submitted one would only add a round trip.
+  if (PAGE === 'continue' && document.getElementById('device-code-clear') !== null) {
+    keepDeviceCode(null);
+  }
+  // The device code's eight boxes (src/signin/pages.ts): four, a dash, four. Without this script
+  // the plain field posts the code. Here that field becomes the hidden value the boxes keep in
+  // step with, so the form still posts what the user typed, and the boxes decide whether Continue
+  // is enabled.
+  const setupDeviceCode = () => {
+    const form = document.getElementById('device-code-form');
+    const field = document.getElementById('user-code');
+    const boxes = document.getElementById('user-code-slots');
+    if (form === null || field === null || boxes === null) return null;
+    const slots = [];
+    for (let index = 1; index <= 8; index += 1) {
+      const slot = document.getElementById('user-code-' + index);
+      if (slot === null) return null;
+      slots.push(slot);
+    }
+    const existing = field.value;
+    const hadFocus = document.activeElement === field;
+    // The script can arrive after the user has typed (a slow or repeated download). Only an
+    // entry the eight boxes can hold exactly is imported; anything else keeps the plain field,
+    // so no character the user typed is lost and the focus stays where it was.
+    if (existing.trim() !== '') {
+      const importable = /^[\\s-]*([BCDFGHJKLMNPQRSTVWXZ][\\s-]*){1,8}$/;
+      if (!importable.test(existing.toUpperCase())) return null;
+    }
+    // The plain field stays in the form as its hidden value, so the server receives the code. It
+    // takes no focus and never blocks the submission that its boxes now decide.
+    field.hidden = true;
+    field.removeAttribute('required');
+    field.setAttribute('aria-hidden', 'true');
+    boxes.hidden = false;
+    // The label now names the first box rather than the hidden field, so a screen reader and a
+    // click both reach a control the user can use.
+    const label = document.getElementById('user-code-label');
+    if (label) label.setAttribute('for', 'user-code-1');
+    const submit = form.querySelector('button');
+    // What each box holds once its entry is accepted, so an invalid keystroke or paste restores
+    // the character it replaced instead of emptying the box.
+    const accepted = slots.map(() => '');
+    const value = () => slots.map(slot => slot.value).join('');
+    const sync = () => {
+      const code = value();
+      field.value = code.length === 8 ? code.slice(0, 4) + '-' + code.slice(4) : code;
+      if (submit !== null) {
+        submit.disabled = code.length !== 8 || form.getAttribute('aria-busy') === 'true';
+      }
+    };
+    const clearInvalid = () => {
+      for (const slot of slots) {
+        if (slot.getAttribute('aria-invalid') === 'true') {
+          slot.removeAttribute('aria-invalid');
+          slot.removeAttribute('aria-describedby');
+        }
+      }
+    };
+    const focusSlot = index => {
+      const slot = slots[Math.min(Math.max(index, 0), slots.length - 1)];
+      if (slot && typeof slot.focus === 'function') slot.focus();
+    };
+    const firstEmpty = () => {
+      for (let index = 0; index < slots.length; index += 1) {
+        if (slots[index].value === '') return index;
+      }
+      return slots.length - 1;
+    };
+    // Every character of the RFC 8628 alphabet in what the user typed or pasted, upper case; a
+    // vowel, a digit or a separator is dropped rather than stored.
+    const alphabet = raw =>
+      [...String(raw).toUpperCase()].filter(character => CODE_ALPHABET.includes(character));
+    const writeOne = (index, raw) => {
+      const characters = alphabet(raw);
+      if (characters.length !== 1) return false;
+      slots[index].value = characters[0];
+      accepted[index] = characters[0];
+      return true;
+    };
+    // A whole code fills from the first box; a partial one from the box it was typed or pasted
+    // into. More characters than boxes is not a code this form holds, so it is refused whole
+    // rather than truncated.
+    const write = (raw, from, focus) => {
+      const characters = alphabet(raw);
+      if (characters.length === 0) return false;
+      const start = characters.length === slots.length ? 0 : from;
+      // A paste that would run past the last box is refused whole rather than truncated.
+      if (start + characters.length > slots.length) return false;
+      for (let offset = 0; offset < characters.length && start + offset < slots.length; offset += 1) {
+        slots[start + offset].value = characters[offset];
+        accepted[start + offset] = characters[offset];
+      }
+      clearInvalid();
+      sync();
+      // The box after the entry, so a partial paste continues from where it ended.
+      if (focus !== false) focusSlot(Math.min(start + characters.length, slots.length - 1));
+      return true;
+    };
+    // One entry, from a keypress, an autofill, a paste or an IME's committed text: a character
+    // replaces the box's character, longer text spreads from the box, and a refused entry leaves
+    // the box as it was.
+    const commit = (index, text) => {
+      if (text.length > 1) {
+        if (!write(text, index)) {
+          slots[index].value = accepted[index];
+          sync();
+        }
+        return;
+      }
+      if (text === '') {
+        accepted[index] = '';
+        sync();
+        return;
+      }
+      if (writeOne(index, text)) {
+        clearInvalid();
+        sync();
+        focusSlot(index + 1);
+      } else {
+        slots[index].value = accepted[index];
+        sync();
+      }
+    };
+    for (let index = 0; index < slots.length; index += 1) {
+      const slot = slots[index];
+      // An IME composes its text inside the box: nothing provisional is accepted or moves the
+      // focus, and a cancelled composition gives the box back its accepted character.
+      let composing = false;
+      slot.addEventListener('compositionstart', () => {
+        composing = true;
+      });
+      slot.addEventListener('compositionend', event => {
+        composing = false;
+        const text = event && typeof event.data === 'string' ? event.data : '';
+        slot.value = accepted[index];
+        if (text === '') sync();
+        else commit(index, text);
+      });
+      // A keypress, an autofill, an IME and a programmatic fill all arrive as an input event. The
+      // events of a composition, and the one that repeats its committed text afterwards, belong
+      // to the IME and change nothing here.
+      slot.addEventListener('input', event => {
+        if (
+          composing ||
+          (event && event.isComposing) ||
+          (event &&
+            typeof event.inputType === 'string' &&
+            event.inputType.endsWith('Composition'))
+        ) {
+          return;
+        }
+        const typed = event && typeof event.data === 'string' ? event.data : null;
+        if (typed !== null && typed.length === 1) {
+          commit(index, typed);
+          return;
+        }
+        const raw = slot.value;
+        slot.value = '';
+        commit(index, typed !== null && typed.length > 1 ? typed : raw);
+      });
+      slot.addEventListener('keydown', event => {
+        // The IME owns the keys of its session, and a browser shortcut belongs to the browser:
+        // Cmd+ArrowLeft is Back on macOS, not a move between boxes.
+        if (event.isComposing || composing || event.key === 'Process' || event.keyCode === 229) {
+          return;
+        }
+        if (event.ctrlKey || event.metaKey || event.altKey) return;
+        const key = event.key;
+        if (key === 'Backspace') {
+          event.preventDefault();
+          if (slot.value !== '') {
+            slot.value = '';
+            accepted[index] = '';
+          } else if (index > 0) {
+            slots[index - 1].value = '';
+            accepted[index - 1] = '';
+            focusSlot(index - 1);
+          }
+          clearInvalid();
+          sync();
+        } else if (key === 'Delete') {
+          event.preventDefault();
+          slot.value = '';
+          accepted[index] = '';
+          clearInvalid();
+          sync();
+        } else if (key === 'ArrowLeft') {
+          event.preventDefault();
+          focusSlot(index - 1);
+        } else if (key === 'ArrowRight') {
+          event.preventDefault();
+          focusSlot(index + 1);
+        } else if (key === 'Home') {
+          event.preventDefault();
+          focusSlot(0);
+        } else if (key === 'End') {
+          event.preventDefault();
+          focusSlot(slots.length - 1);
+        } else if (key === 'Enter') {
+          if (value().length !== 8) {
+            event.preventDefault();
+            focusSlot(firstEmpty());
+            return;
+          }
+          event.preventDefault();
+          // A post already in flight owns the form: another Enter starts nothing.
+          if (form.getAttribute('aria-busy') === 'true') return;
+          if (typeof form.requestSubmit === 'function') {
+            form.requestSubmit();
+            return;
+          }
+          // Without \`requestSubmit\` the submit event never runs, so the form's own lock takes
+          // the busy state that keeps a second press out.
+          const lock = formLocks.get(form);
+          if (lock) lock();
+          form.submit();
+        } else if (key === '-' || key === ' ') {
+          // The dash is a separator, not a box: after the fourth box it steps over itself.
+          event.preventDefault();
+          if (index === 3) focusSlot(4);
+        }
+      });
+      slot.addEventListener('paste', event => {
+        const text = event.clipboardData ? event.clipboardData.getData('text') : '';
+        if (text === '') return;
+        event.preventDefault();
+        // The box keeps its character unless the paste brings one for it.
+        if (!write(text, index)) {
+          slot.value = accepted[index];
+          sync();
+        }
+      });
+    }
+    // A code typed into the plain field before the script ran is imported here, and the focus
+    // follows it to the box after its last character.
+    if (existing.trim() !== '') {
+      const count = alphabet(existing).length;
+      write(existing, 0, false);
+      if (hadFocus) focusSlot(Math.min(count, slots.length - 1));
+    } else if (hadFocus) {
+      focusSlot(0);
+    }
+    if (label) {
+      label.addEventListener('click', event => {
+        if (event && typeof event.preventDefault === 'function') event.preventDefault();
+        focusSlot(firstEmpty());
+      });
+    }
+    sync();
+    return { fill: code => write(code, 0, false), sync };
+  };
+  const deviceCodeInput =
+    PAGE === 'device-entry' || PAGE === 'device-retry' ? setupDeviceCode() : null;
   const linkedCode = deviceCode();
   if (PAGE === 'device-entry' && linkedCode !== null) {
     document.getElementById('user-code').value = linkedCode;
     document.getElementById('linked-code').value = linkedCode;
     document.getElementById('linked-code-note').hidden = false;
+    if (deviceCodeInput !== null) deviceCodeInput.fill(linkedCode);
   }
   const emailDeviceCode = document.getElementById('email-device-code');
   if (emailDeviceCode && linkedCode !== null) emailDeviceCode.value = linkedCode;
@@ -833,7 +1462,19 @@ const SCRIPT = `'use strict';
   };
   const consentForm = document.getElementById('consent-form');
   for (const form of document.querySelectorAll('form')) {
-    if (form === consentForm || form === signOutForm || !form.querySelector('button')) continue;
+    // The consent and device forms own their guard (below and above), so the generic lock,
+    // which only knows a form's own buttons, never runs beside them.
+    if (
+      form === consentForm ||
+      form === passkeyRegisterForm ||
+      form === signOutForm ||
+      form === deviceNoPasskeySsoForm ||
+      form === deviceNoPasskeySignInForm ||
+      form === deviceOrganizationSsoForm ||
+      !form.querySelector('button')
+    ) {
+      continue;
+    }
     lockForm(form);
   }
   // Only a page the browser restored from its history cache releases anything; an ordinary
@@ -841,6 +1482,13 @@ const SCRIPT = `'use strict';
   window.addEventListener('pageshow', event => {
     if (event && event.persisted === true) for (const reset of restorations) reset();
   });
+  // A restored page releases every button of a form above, and Continue on the device page is
+  // enabled only by a complete code: put the boxes' state back after that release.
+  if (deviceCodeInput !== null) {
+    window.addEventListener('pageshow', event => {
+      if (event && event.persisted === true) deviceCodeInput.sync();
+    });
+  }
 
   // The consent form's controls: allowing writes the consent and leaves for the app, denying
   // answers with \`access_denied\`, so both are one decision. When the session needs the tier B
@@ -854,16 +1502,54 @@ const SCRIPT = `'use strict';
     const enable = disabled => {
       for (const element of controls) element.disabled = disabled;
     };
+    const orgSelect = document.getElementById('consent-organization');
+    const allowButton = document.getElementById('consent-allow');
+    const signInAgain = document.getElementById('consent-sign-in-again');
+    const stepUpNotice = document.getElementById('consent-step-up-notice');
     let allowing = false;
+    const blockedAtRender = signInAgain !== null && signInAgain.dataset.stepUpBlocked !== 'false';
+    let noPasskey = blockedAtRender;
     let choice = null;
-    const release = () => {
+    const initialNeedsStepUp =
+      allowButton?.hasAttribute('data-step-up') || (signInAgain !== null && !signInAgain.hidden);
+    const unavailable = document.getElementById('passkey-unavailable');
+    const syncStepUp = () => {
+      if (allowButton === null) return;
+      const needed = orgSelect === null
+        ? initialNeedsStepUp
+        : orgSelect.selectedOptions?.[0]?.hasAttribute('data-step-up') === true;
+      const available = !noPasskey && !passkeysUnavailable;
+      const armed = needed && available;
+      if (armed) {
+        allowButton.setAttribute('data-step-up', '');
+        allowButton.setAttribute('data-passkey', '');
+      } else {
+        allowButton.removeAttribute('data-step-up');
+        allowButton.removeAttribute('data-passkey');
+      }
+      allowButton.textContent = armed ? 'Allow with passkey' : 'Allow';
+      allowButton.hidden = needed && (passkeysUnavailable || (noPasskey && signInAgain !== null));
+      if (!allowing) allowButton.disabled = noPasskey && needed;
+      if (signInAgain !== null) signInAgain.hidden = !needed || available;
+      if (stepUpNotice) stepUpNotice.hidden = !needed || (!armed && !blockedAtRender);
+      if (unavailable) unavailable.hidden = !needed || !passkeysUnavailable || noPasskey;
+    };
+    syncConsentStepUp = syncStepUp;
+    if (orgSelect !== null) orgSelect.addEventListener('change', () => {
+      syncStepUp();
+      if (noPasskey) status('');
+    });
+    syncStepUp();
+    const release = (sync = true) => {
       allowing = false;
       dropChoice(choice);
       choice = null;
       consentForm.removeAttribute('aria-busy');
       enable(false);
+      if (orgSelect !== null) orgSelect.disabled = false;
+      if (sync) syncStepUp();
     };
-    onRestore(release);
+    onRestore(() => release());
     const submitChoice = submitter => {
       choice = keepChoice(consentForm, submitter);
       consentForm.submit();
@@ -887,19 +1573,45 @@ const SCRIPT = `'use strict';
       // fires \`invalid\` and no submit event; the page must not stay locked then.
       const invalid = () => release();
       consentForm.addEventListener('invalid', invalid, true);
+      const selectedOrg = orgSelect !== null ? orgSelect.value : null;
+      if (orgSelect !== null) orgSelect.disabled = true;
       try {
         status('Confirm with your passkey.');
-        await assertion('step_up');
+        // The step-up belongs to the session this page showed: another tab's cookie never
+        // completes it for the account named here.
+        const expectedSessionId = consentForm.dataset.sessionId;
+        await assertion('step_up', {
+          ...(typeof expectedSessionId === 'string' ? { expectedSessionId } : {}),
+        });
+        if (orgSelect !== null && orgSelect.value !== selectedOrg) {
+          release();
+          return;
+        }
         submitter.removeAttribute('data-step-up');
-        release();
+        release(false);
         consentForm.requestSubmit(submitter);
       } catch (error) {
+        if (error instanceof Error && error.message === 'no_passkey') {
+          noPasskey = true;
+          release();
+          status(
+            'This account has no passkey. Sign in again to allow this app.'
+          );
+          const recovery = signInAgain ?? document.getElementById('consent-deny');
+          if (recovery && typeof recovery.focus === 'function') recovery.focus();
+          return;
+        }
         release();
         if (error instanceof Error && error.message === UNAVAILABLE) {
           showUnavailable();
           return;
         }
-        status('That did not work: ' + (error instanceof Error ? error.message : 'failed'));
+        // A cancelled passkey prompt changed nothing: release quietly, with no error line.
+        if (passkeyCancelled(error)) {
+          status('');
+          return;
+        }
+        status('That did not work: ' + passkeyMessage(error));
         if (typeof submitter?.focus === 'function') submitter.focus();
       } finally {
         consentForm.removeEventListener('invalid', invalid, true);

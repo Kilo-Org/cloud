@@ -1,10 +1,13 @@
 import { type IntrospectionResponse, UTS_INTROSPECT_PATH } from '@kilocode/uts-contracts';
 import type { UtsConfig } from '../env';
-import type { GrantsAccess, ProofBinding } from '../grants/store';
+import type { GrantsAccess } from '../grants/store';
 import { jsonResponse } from '../responses';
+import { anonymousWriteRetryAfter } from '../signin/limits';
+import { requestNetwork } from '../signin/network';
 import { grantIdOfFirstPartyRefreshToken, isRandomCredential, sha256 } from '../token/credentials';
 import { requestClient } from './clients';
-import { failureResponse, oauthError } from './errors';
+import type { DpopProof } from './dpop';
+import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
 import { readForm } from './params';
 import { firstPartyProof, refuseThirdPartyProof, replayedDpopProof } from './proof';
 
@@ -40,22 +43,34 @@ export async function handleIntrospect(request: Request, deps: IntrospectDeps): 
     return oauthError('invalid_request', 400, 'token is required once');
   }
 
-  let proof: ProofBinding | null = null;
-  let clientId: string;
-  if (identity.kind === 'first_party') {
-    clientId = identity.client.clientId;
-    if (grantIdOfFirstPartyRefreshToken(token.value) === null) return answer(INACTIVE);
+  const firstParty = identity.kind === 'first_party';
+  if (!firstParty) {
+    const refused = refuseThirdPartyProof(request);
+    if (refused !== null) return refused;
+  }
+  if (
+    firstParty
+      ? grantIdOfFirstPartyRefreshToken(token.value) === null
+      : !isRandomCredential(token.value)
+  ) {
+    return answer(INACTIVE);
+  }
+  const retryAfter = anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'token_introspect');
+  if (retryAfter !== null) {
+    return oauthError('temporarily_unavailable', 429, undefined, {
+      'Retry-After': String(retryAfter),
+    });
+  }
+
+  let proof: DpopProof | null = null;
+  const clientId = firstParty ? identity.client.clientId : identity.clientId;
+  if (firstParty) {
     const verified = await firstPartyProof(
       request,
       `${deps.config.endpoints.issuer}${UTS_INTROSPECT_PATH}`
     );
     if (verified instanceof Response) return verified;
     proof = verified;
-  } else {
-    clientId = identity.clientId;
-    const refused = refuseThirdPartyProof(request);
-    if (refused !== null) return refused;
-    if (!isRandomCredential(token.value)) return answer(INACTIVE);
   }
 
   try {
@@ -63,6 +78,7 @@ export async function handleIntrospect(request: Request, deps: IntrospectDeps): 
       grants.introspect({ tokenHash: await sha256(token.value), clientId, proof })
     );
     if (result.outcome !== 'active') {
+      if (result.outcome === 'temporarily_unavailable') return temporarilyUnavailable();
       return result.outcome === 'dpop_replay' ? replayedDpopProof() : answer(INACTIVE);
     }
     return answer({

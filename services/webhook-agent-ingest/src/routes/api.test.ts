@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { encodeUserIdForPath } from '@kilocode/worker-utils/user-id-encoding';
 import { STS_ISSUERS, STS_WEBHOOK_AGENT_INGEST_INTERNAL_CALL } from '@kilocode/sts-contracts';
-import { serviceClaims, signToken, testSigner } from '../../test/unit/sts-token-fixture';
+import { serviceClaims, signToken, testSigner } from '@kilocode/sts-contracts/testing';
 
 import { api, TriggerConfigInput, TriggerConfigUpdateInput } from './api';
 import type { CapturedRequest } from '../dos/TriggerDO';

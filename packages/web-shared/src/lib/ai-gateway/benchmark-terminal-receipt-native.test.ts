@@ -22,7 +22,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 import type * as UsageWriter from '@kilocode/web-shared/lib/ai-gateway/processUsage';
 import type * as TerminalReceipt from '@kilocode/web-shared/lib/ai-gateway/terminal-no-charge-receipt';
 
-/** The handler as the web route serves it under its legacy credential. */
+/** The handler as the route serves it, with the route's STS authorization replaced by a stub. */
 let handleBenchmarkUsageReceipts: (request: Request) => Promise<Response>;
 let insertUsageRecord: typeof UsageWriter.insertUsageRecord;
 let recordTerminalNoChargeReceipt: typeof TerminalReceipt.recordTerminalNoChargeReceipt;
@@ -31,7 +31,7 @@ beforeAll(async () => {
   jest.resetModules();
   const receipts = await import('./handlers/benchmark-usage-receipts');
   handleBenchmarkUsageReceipts = request =>
-    receipts.handleBenchmarkUsageReceipts(request, receipts.authorizeBenchmarkUsageReceiptsLegacy);
+    receipts.handleBenchmarkUsageReceipts(request, async () => null);
   ({ insertUsageRecord } = await import('@kilocode/web-shared/lib/ai-gateway/processUsage'));
   ({ recordTerminalNoChargeReceipt } =
     await import('@kilocode/web-shared/lib/ai-gateway/terminal-no-charge-receipt'));

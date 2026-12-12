@@ -26,6 +26,9 @@ export function defineTestUser(userData: Partial<User> = {}): User {
     can_view_sessions: false,
     can_manage_credits: false,
     can_export_api_request_logs: false,
+    can_export_org_usage: false,
+    can_use_internal_read_proxy: false,
+    internal_read_proxy_generation: 1,
     blocked_reason: null,
     blocked_at: null,
     blocked_by_kilo_user_id: null,
@@ -54,6 +57,8 @@ export function defineTestUser(userData: Partial<User> = {}): User {
     external_id: null,
     personal_account_disabled: false,
     anthropic_user_profile_id: null,
+    byok_kilo_credits_fallback: false,
+    has_usage: false,
     user_numeric_id: 0,
     ...userData,
   } satisfies User;

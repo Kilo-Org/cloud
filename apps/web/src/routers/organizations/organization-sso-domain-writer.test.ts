@@ -237,6 +237,7 @@ describe('SSO domain authority writer contract', () => {
       status: 'required',
       domain,
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
   });
 
@@ -267,6 +268,7 @@ describe('SSO domain authority writer contract', () => {
       status: 'required',
       domain: second,
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
   });
 
@@ -311,6 +313,7 @@ describe('SSO domain authority writer contract', () => {
       status: 'required',
       domain: parentDomain,
       sourceOrganizationId: parent.id,
+      workosOrganizationId: null,
     });
   });
 
@@ -813,11 +816,18 @@ describe('SSO domain authority writer contract', () => {
       for (let attempt = 0; attempt < 2000 && !finished; attempt++) await db.execute(sql`SELECT 1`);
       expect(finished).toBe(true);
       await expect(second).resolves.toEqual({ id: root.id, deleted: true });
-      const effects = await db
-        .select({ body: uts_web_authority_outbox.body })
-        .from(uts_web_authority_outbox)
-        .where(eq(uts_web_authority_outbox.subject, member.id));
-      expect(effects.map(({ body }) => body.app_organization_id).sort()).toEqual(groups.sort());
+      // The directory retires its groups once, and membership authority is UTS-owned now, so
+      // nothing is enqueued for the removed member.
+      await expect(
+        db
+          .select()
+          .from(uts_web_authority_outbox)
+          .where(eq(uts_web_authority_outbox.subject, member.id))
+      ).resolves.toEqual([]);
+      await expect(deleteDirectoryOrganization(directory)).resolves.toEqual({
+        id: '',
+        deleted: false,
+      });
     } finally {
       releaseHeld();
       await Promise.allSettled([holder, first, second]);
@@ -887,11 +897,13 @@ describe('SSO domain authority writer contract', () => {
       status: 'required',
       domain: retainedDomain,
       sourceOrganizationId: organization.id,
+      workosOrganizationId: null,
     });
     await expect(resolveSsoAuthorityForDomain(takenDomain)).resolves.toEqual({
       status: 'required',
       domain: takenDomain,
       sourceOrganizationId: claimant.id,
+      workosOrganizationId: null,
     });
   });
 });

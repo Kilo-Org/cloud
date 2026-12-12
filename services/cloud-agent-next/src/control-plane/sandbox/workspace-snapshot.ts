@@ -47,6 +47,8 @@ const allocationSchema = z.object({
    * so only a prepared allocation can become the next retained restore source.
    */
   prepared: z.literal(true).optional(),
+  /** Verified retained root whose previous preparation did not report success. */
+  retainedAllocationId: z.string().min(1).optional(),
   restore: z
     .object({
       sourceAllocationId: z.string().min(1),
@@ -160,18 +162,19 @@ export function writeWorkspaceSnapshotAllocation(db: RouteDatabase, value: unkno
  */
 export function retainedWorkspaceRestore(
   previous: WorkspaceSnapshotAllocation | undefined,
-  owner: WorkspaceSnapshotIdentity
+  owner: WorkspaceSnapshotIdentity,
+  verifiedAllocationId?: string
 ): { sourceAllocationId: string; confirmed: true } | undefined {
   if (previous === undefined || !sameWorkspaceSnapshotIdentity(previous.owner, owner))
     return undefined;
-  if (previous.prepared === true) {
-    return previous.idleConnectionId === undefined
-      ? undefined
-      : { sourceAllocationId: previous.allocationId, confirmed: true };
+  const verified = previous.allocationId === verifiedAllocationId;
+  if (previous.prepared === true && (verified || previous.idleConnectionId !== undefined)) {
+    return { sourceAllocationId: previous.allocationId, confirmed: true };
   }
-  return previous.restore?.confirmed === true
-    ? { sourceAllocationId: previous.restore.sourceAllocationId, confirmed: true }
-    : undefined;
+  if (previous.prepared !== true && previous.restore?.confirmed === true) {
+    return { sourceAllocationId: previous.restore.sourceAllocationId, confirmed: true };
+  }
+  return undefined;
 }
 
 /**
@@ -181,7 +184,13 @@ export function retainedWorkspaceRestore(
 export function discardedWorkspaceDisk(
   disk: WorkspaceSnapshotAllocation
 ): WorkspaceSnapshotAllocation {
-  return { ...disk, restore: undefined, recovery: undefined, prepared: undefined };
+  return {
+    ...disk,
+    restore: undefined,
+    recovery: undefined,
+    prepared: undefined,
+    retainedAllocationId: undefined,
+  };
 }
 
 /** Record that a ready route on this allocation stamped the owner workspace. */
@@ -433,6 +442,7 @@ export function fenceWorkspaceSnapshot(
   writeWorkspaceSnapshotAllocation(db, {
     ...disk,
     invalidationGeneration: generation,
+    captureId: undefined,
     idleConnectionId: undefined,
     attemptedIdleAt: undefined,
     lastMutationAt: Date.now(),
@@ -510,9 +520,19 @@ export async function captureIdleWorkspaceSnapshot(input: {
   read(): Promise<CaptureContext>;
   enqueue<T>(operation: () => Promise<T>): Promise<T>;
   eligible(route: RouteRecord): boolean;
+  /**
+   * A workspace-first sandbox has no chat route yet, and its persisted spec
+   * owns the disk identity, so it is a capture candidate on its own.
+   */
+  allowNoRoutes?: boolean;
+  /**
+   * A stop capture ignores the idle clock and the idle-connection marker: the
+   * caller is about to release compute and must know whether the disk is safe.
+   */
+  stopCapture?: boolean;
   stored(): Promise<void>;
-}): Promise<void> {
-  if (!input.provider.capture) return;
+}): Promise<'stored' | 'skipped' | 'failed'> {
+  if (!input.provider.capture) return 'skipped';
   const logCapture = (
     phase: string,
     fields: Record<string, string | number | boolean | null | undefined>
@@ -544,14 +564,16 @@ export async function captureIdleWorkspaceSnapshot(input: {
     if (state.kind !== 'connected') return reject('not_connected');
     if (state.providerRef === null) return reject('no_provider_ref');
     if (state.connectionId === null) return reject('no_connection');
-    if (state.lastActivityAt === null) return reject('no_activity');
+    if (state.lastActivityAt === null && input.stopCapture !== true) return reject('no_activity');
     if (disk === undefined) return reject('untracked');
     if (disk.allocationId !== state.allocationId) return reject('allocation_mismatch');
-    if (disk.idleConnectionId !== state.connectionId) return reject('idle_connection_mismatch');
+    if (input.stopCapture !== true && disk.idleConnectionId !== state.connectionId)
+      return reject('idle_connection_mismatch');
     const idleMs = typeof input.idleMs === 'function' ? input.idleMs() : input.idleMs;
-    if (Date.now() < workspaceSnapshotIdleAt(state, disk) + idleMs) return reject('not_idle');
+    if (input.stopCapture !== true && Date.now() < workspaceSnapshotIdleAt(state, disk) + idleMs)
+      return reject('not_idle');
     if (!capable) return reject('not_capable');
-    if (live.length === 0) return reject('no_routes');
+    if (live.length === 0 && input.allowNoRoutes !== true) return reject('no_routes');
     if (live.some(route => route.state !== 'ready')) return reject('route_not_ready');
     if (!workspaceSnapshotRoutesEligible(routes, route => input.eligible(route)))
       return reject('route_ineligible');
@@ -572,7 +594,8 @@ export async function captureIdleWorkspaceSnapshot(input: {
     const current = await candidate();
     const reason = !current.ok
       ? current.reason
-      : current.disk.attemptedIdleAt === workspaceSnapshotIdleAt(current.state, current.disk)
+      : input.stopCapture !== true &&
+          current.disk.attemptedIdleAt === workspaceSnapshotIdleAt(current.state, current.disk)
         ? 'already_attempted'
         : undefined;
     if (!current.ok || reason !== undefined) {
@@ -590,7 +613,7 @@ export async function captureIdleWorkspaceSnapshot(input: {
     });
     return current;
   });
-  if (fence === null) return;
+  if (fence === null) return 'skipped';
   logCapture('started', {
     allocationId: fence.state.allocationId,
     connectionId: fence.state.connectionId,
@@ -633,8 +656,8 @@ export async function captureIdleWorkspaceSnapshot(input: {
     allocationId: fence.state.allocationId,
     workspaceId: fence.disk.owner.workspaceId,
   });
-  if (result.status !== 'stored') return;
-  await input.enqueue(async () => {
+  if (result.status !== 'stored') return 'failed';
+  return input.enqueue(async () => {
     const current = await candidate();
     const reason = changed(current);
     if (reason !== undefined) {
@@ -652,7 +675,7 @@ export async function captureIdleWorkspaceSnapshot(input: {
         expectedGeneration: fence.disk.invalidationGeneration,
         currentGeneration: current.disk?.invalidationGeneration,
       });
-      return;
+      return 'failed' as const;
     }
     const data = {
       ...fence.disk.owner,
@@ -677,5 +700,6 @@ export async function captureIdleWorkspaceSnapshot(input: {
       capturedAt: data.capturedAt,
       sessionId: fence.live[0]?.sessionId,
     });
+    return 'stored' as const;
   });
 }

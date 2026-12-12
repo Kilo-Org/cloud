@@ -30,6 +30,7 @@ export type Env = Omit<
   | 'USAGE_INGEST_HEDGE_DELAY_MS'
   | 'USAGE_INGEST_HEDGE_PERCENT'
   // `StsEnv` (sts.ts) types the STS binding and vars, `StsCanaryEnv` (sts-canary.ts) the canary's.
+  | 'INTERNAL_AUTH_COUNTER'
   | 'STS'
   | 'STS_CANARY_ENABLED'
   | 'STS_URL'

@@ -77,8 +77,6 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
   readonly #config: UtsConfig;
   readonly #phase: Phase;
   #alarmRunning = false;
-  /** Counts `wake()` calls, so a run that overlapped one keeps its immediate follow-up. */
-  #wakeSeq = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -106,21 +104,6 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
     return true;
   }
 
-  /**
-   * Arms a run at once and drops the idle backoff, for a caller that has just added audit rows.
-   * The write path has no relay binding today, so nothing calls this yet and the longest idle
-   * delay bounds a new row's wait (`RELAY_IDLE_DELAYS_MS`); a wake replayed over a run that found
-   * nothing only restarts the backoff. A wake that lands while a run is already reading makes that
-   * run schedule the next one at once instead of on its own delay.
-   */
-  async wake(): Promise<void> {
-    if (this.#phase.status === 'refused') return;
-    this.#wakeSeq += 1;
-    const storage = this.ctx.storage;
-    if ((await storage.get(IDLE_RUNS_KEY)) !== undefined) await storage.delete(IDLE_RUNS_KEY);
-    await storage.setAlarm(Date.now());
-  }
-
   override async alarm(): Promise<void> {
     const phase = this.#phase;
     if (phase.status === 'refused') return;
@@ -129,7 +112,6 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
     if (binding.kind === 'unprovisioned') return;
 
     this.#alarmRunning = true;
-    const wakeBefore = this.#wakeSeq;
     try {
       const storage = this.ctx.storage;
       const failedBefore = FailedRunsSchema.parse((await storage.get(FAILED_RUNS_KEY)) ?? 0);
@@ -141,29 +123,23 @@ export class UtsAuditRelayDO extends DurableObject<Env> {
         outcome = { kind: 'failed', failure: classifyRelayFailure(error) };
       }
       const next = nextRelayRun(outcome, failedBefore, idleBefore);
-      // A wake that arrived while this run stood treats it as work: the next run starts at once
-      // with no idle delay, even when this run's read found nothing.
-      const scheduled =
-        this.#wakeSeq === wakeBefore
-          ? next
-          : { delayMs: 0, failedRuns: next.failedRuns, idleRuns: 0 };
-      const at = Date.now() + scheduled.delayMs;
-      if (scheduled.failedRuns !== failedBefore || scheduled.idleRuns !== idleBefore) {
+      const at = Date.now() + next.delayMs;
+      if (next.failedRuns !== failedBefore || next.idleRuns !== idleBefore) {
         await storage.transaction(async txn => {
-          if (scheduled.failedRuns !== failedBefore) {
-            if (scheduled.failedRuns === 0) await txn.delete(FAILED_RUNS_KEY);
-            else await txn.put(FAILED_RUNS_KEY, scheduled.failedRuns);
+          if (next.failedRuns !== failedBefore) {
+            if (next.failedRuns === 0) await txn.delete(FAILED_RUNS_KEY);
+            else await txn.put(FAILED_RUNS_KEY, next.failedRuns);
           }
-          if (scheduled.idleRuns !== idleBefore) {
-            if (scheduled.idleRuns === 0) await txn.delete(IDLE_RUNS_KEY);
-            else await txn.put(IDLE_RUNS_KEY, scheduled.idleRuns);
+          if (next.idleRuns !== idleBefore) {
+            if (next.idleRuns === 0) await txn.delete(IDLE_RUNS_KEY);
+            else await txn.put(IDLE_RUNS_KEY, next.idleRuns);
           }
           await txn.setAlarm(at);
         });
       } else {
         await storage.setAlarm(at);
       }
-      logOutcome(phase.stream, outcome, scheduled);
+      logOutcome(phase.stream, outcome, next);
     } finally {
       this.#alarmRunning = false;
     }

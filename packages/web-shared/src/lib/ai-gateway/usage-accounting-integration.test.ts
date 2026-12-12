@@ -7,14 +7,18 @@ import type * as NextWork from 'next/dist/server/app-render/work-async-storage.e
 import type * as NextAfter from 'next/dist/server/after/after-context';
 import { beforeEach, afterEach, describe, expect, test } from '@jest/globals';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { createServer } from 'node:http';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import type { SQL } from 'drizzle-orm';
 import type { MicrodollarUsageContext, MicrodollarUsageStats } from './processUsage.types';
-import { toUsageRecordWireBody, type UsageRecordRequest } from '@kilocode/usage-contracts';
+import {
+  ROUTING_OUTCOME_CODES,
+  RoutingUsageMetadataSchema,
+  toUsageRecordWireBody,
+  UsageRecordRequestSchema,
+  type UsageRecordRequest,
+} from '@kilocode/usage-contracts';
 import type { UserForBalance } from '@kilocode/web-shared/lib/user/balance-types';
 
-const nativeFetch = globalThis.fetch;
 const nativeDateNow = Date.now;
 let publisherReportClockMs = 0;
 
@@ -63,7 +67,6 @@ jest.mock('@kilocode/web-shared/lib/kilo-pass/threshold', () => ({
   getEffectiveKiloPassThreshold: () => null,
 }));
 jest.mock('@kilocode/web-shared/lib/kilo-pass/issuance', () => ({}));
-jest.mock('./usage-daily-rollup-repairs', () => ({ enqueueDailyUsageRollupRepair: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/kilo-pass-org/consumption', () => ({}));
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   sentryLogger: () => () => {},
@@ -388,7 +391,7 @@ describe('production queued accounting eligibility', () => {
     {
       name: 'staging target outside production',
       env: { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' },
-      queued: true,
+      queued: false,
     },
   ])('$name uses exactly one existing accounting path', async ({ env, queued }) => {
     configureQueueEnvironment(env);
@@ -412,6 +415,57 @@ describe('production queued accounting eligibility', () => {
       !queued && process.env.VERCEL_REGION !== 'sfo1' ? 1 : 0
     );
     expect(lifecycle.errors).toEqual([]);
+  });
+
+  test.each([false, true])('emits routing coverage after persistence (queued=%s)', async queued => {
+    if (queued) configureQueueEnvironment();
+    process.env.USAGE_RECORD_COMPLETION_SAMPLE_RATE = '1';
+    const lifecycle = requestLifetime();
+    const { parent_session_id, ...routing_usage } = RoutingUsageMetadataSchema.parse({
+      routing_outcome: ROUTING_OUTCOME_CODES.fallback,
+    });
+    const result = await lifecycle.run(() =>
+      logMicrodollarUsage(
+        { ...stats },
+        {
+          ...personalContext,
+          auto_model: 'kilo-auto/efficient',
+          routing_usage,
+          parent_session_id,
+        }
+      )
+    );
+    lifecycle.close();
+    await lifecycle.drain();
+
+    if (queued) {
+      expect(result?.status).toBe('queued');
+      expect(completionLogs).toHaveLength(0);
+      const payload = UsageRecordRequestSchema.parse(sent[0]);
+      await saveUsageRelatedDataLocally(
+        payload.core,
+        payload.metadata,
+        payload.prior_microdollar_usage,
+        null,
+        null,
+        {
+          entrypoint: 'writer_endpoint',
+          writer_caller: 'queue',
+        }
+      );
+    } else {
+      expect(result?.status).toBe('recorded');
+    }
+
+    expect(completionLogs).toHaveLength(1);
+    expect(JSON.parse(completionLogs[0])).toMatchObject({
+      usage_id: result?.usageId,
+      outcome: 'recorded',
+      entrypoint: queued ? 'writer_endpoint' : 'gateway',
+      auto_routing_tier: 'efficient',
+      routing_fields_expected: ['routing_outcome'],
+      routing_fields_missing: [],
+    });
   });
 
   test.each([
@@ -616,45 +670,6 @@ describe('production queued transport details', () => {
     }
   );
 
-  test('selected staging queue retries a real HTTP publication with the same finalized identity', async () => {
-    jest.spyOn(Math, 'random').mockReturnValue(0);
-    // Staging is also the queue transport and keeps the legacy secret, so the real HTTP server
-    // below is a valid destination; Vercel production is pinned to the fixed STS origin.
-    configureQueueEnvironment({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' });
-    const bodies: UsageRecordRequest[] = [];
-    const server = createServer(async (request, response) => {
-      const chunks: Buffer[] = [];
-      for await (const chunk of request) chunks.push(Buffer.from(chunk));
-      bodies.push(JSON.parse(Buffer.concat(chunks).toString()) as UsageRecordRequest);
-      response.writeHead(bodies.length === 1 ? 503 : 202).end();
-    });
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    try {
-      const address = server.address();
-      if (!address || typeof address === 'string') throw new Error('Missing local HTTP address');
-      config.USAGE_INGEST_URL = `http://127.0.0.1:${address.port}/usage`;
-      jest.mocked(fetch).mockImplementation(nativeFetch);
-      const lifetime = requestLifetime();
-      const result = await lifetime.run(() =>
-        logMicrodollarUsage({ ...stats }, { ...personalContext })
-      );
-      lifetime.close();
-      await lifetime.drain();
-      expect(result).toMatchObject({ status: 'queued', usageId: bodies[0].core.id });
-      expect(bodies).toHaveLength(2);
-      expect(bodies[0]).toEqual(bodies[1]);
-      expect(bodies[0].metadata.id).toBe(bodies[0].core.id);
-      expect(publisher.enqueueUsage).toHaveBeenCalledTimes(1);
-      expect(writer).not.toHaveBeenCalled();
-      expect(db.transaction).not.toHaveBeenCalled();
-      expect(lifetime.errors).toEqual([]);
-    } finally {
-      await new Promise<void>((resolve, reject) =>
-        server.close(error => (error ? reject(error) : resolve()))
-      );
-    }
-  });
-
   test('selected missing_config writes the row directly instead of dropping it', async () => {
     configureQueueEnvironment();
     config.USAGE_INGEST_URL = '';
@@ -719,10 +734,8 @@ describe('production queued transport details', () => {
   });
 
   test('writes every unconfigured-publisher row but reports at most once per interval', async () => {
-    // Staging is the queue transport that still reads the legacy secret, so its absence is the
-    // unconfigured state; production is pinned to STS and no longer reads it.
-    configureQueueEnvironment({ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' });
-    delete process.env.USAGE_INGEST_PUBLISH_SECRET;
+    configureQueueEnvironment();
+    config.USAGE_INGEST_URL = '';
     const record = async () => {
       const lifetime = requestLifetime();
       const result = await lifetime.run(() =>
@@ -845,12 +858,10 @@ describe('gateway accounting integration', () => {
     ['fra1', 'sfo1'].flatMap(region =>
       [undefined, 'false', 'true'].map(master => ({ region, master }))
     )
-  )('staging $region queues with retired master=$master', async ({ region, master }) => {
+  )('production $region queues with retired master=$master', async ({ region, master }) => {
     configureQueueEnvironment({
       USAGE_QUEUE_ONLY_ENABLED: master,
       VERCEL_REGION: region,
-      VERCEL_ENV: 'preview',
-      VERCEL_TARGET_ENV: 'staging',
     });
     const lifecycle = requestLifetime();
     const record = await lifecycle.run(() => logMicrodollarUsage({ ...stats }, { ...context }));
@@ -923,9 +934,7 @@ describe('gateway accounting integration', () => {
   test.each(['fra1', 'sfo1'])(
     '%s sends the exact finalized event once, with one ID and complete bouncer data',
     async region => {
-      process.env.VERCEL_TARGET_ENV = 'staging';
-      process.env.VERCEL_ENV = 'preview';
-      process.env.VERCEL_REGION = region;
+      configureQueueEnvironment({ VERCEL_REGION: region });
       const lifecycle = requestLifetime();
       const event = { request_id: 'synthetic-request', payload: { cost: 0 } };
       const record = await lifecycle.run(() =>
@@ -1043,9 +1052,7 @@ describe('gateway accounting integration', () => {
   test.each([false, true])(
     'processTokenData preserves final free/BYOK costs (BYOK=%s)',
     async byok => {
-      process.env.VERCEL_TARGET_ENV = 'staging';
-      process.env.VERCEL_ENV = 'preview';
-      process.env.VERCEL_REGION = 'sfo1';
+      configureQueueEnvironment({ VERCEL_REGION: 'sfo1' });
       const lifecycle = requestLifetime();
       const ctx = {
         ...context,
@@ -1094,9 +1101,7 @@ describe('gateway accounting integration', () => {
   ])(
     'processTokenData keeps the response finish_reason only when the generation lookup has none ($generationFinishReason)',
     async ({ generationFinishReason, expected }) => {
-      process.env.VERCEL_TARGET_ENV = 'staging';
-      process.env.VERCEL_ENV = 'preview';
-      process.env.VERCEL_REGION = 'sfo1';
+      configureQueueEnvironment({ VERCEL_REGION: 'sfo1' });
       fetchGeneration.mockResolvedValue({
         data: {
           id: 'synthetic-message',
@@ -1133,10 +1138,7 @@ describe('queued usage accounting', () => {
     ['', 'unknown'],
     [undefined, 'unknown'],
   ])('logs %s publication failure in execution region %s', async (region, expectedRegion) => {
-    process.env.VERCEL_TARGET_ENV = 'staging';
-    process.env.VERCEL_ENV = 'preview';
-    if (region === undefined) delete process.env.VERCEL_REGION;
-    else process.env.VERCEL_REGION = region;
+    configureQueueEnvironment({ VERCEL_REGION: region });
     jest
       .mocked(publisher.enqueueUsage)
       .mockResolvedValue({ kind: 'unavailable', reason: 'http_401' });
@@ -1157,18 +1159,18 @@ describe('queued usage accounting', () => {
   });
 
   test.each([
-    [undefined, 'staging', 'preview', true],
-    ['false', 'staging', 'preview', true],
-    ['TRUE', 'staging', 'preview', true],
-    ['1', 'staging', 'preview', true],
+    [undefined, 'production', 'production', true],
+    ['false', 'production', 'production', true],
+    ['TRUE', 'production', 'production', true],
+    ['1', 'production', 'production', true],
     ['true', undefined, undefined, false],
     ['true', 'preview', 'preview', false],
     ['true', 'production', 'production', true],
     ['true', 'production', undefined, false],
     ['true', 'STAGING', 'preview', false],
     ['true', 'staging', 'production', false],
-    ['true', 'staging', 'preview', true],
-    ['true', 'staging', undefined, true],
+    ['true', 'staging', 'preview', false],
+    ['true', 'staging', undefined, false],
   ])(
     'retired master %s / target %s / Vercel %s selects queue=%s',
     async (flag, target, vercel, enabled) => {
@@ -1211,11 +1213,7 @@ describe('queued usage accounting', () => {
   ])(
     '%s confirmed acceptance logs execution region %s and queues once without a direct write',
     async (region, expectedRegion) => {
-      process.env.VERCEL_TARGET_ENV = 'staging';
-      process.env.VERCEL_ENV = 'preview';
-
-      if (region === undefined) delete process.env.VERCEL_REGION;
-      else process.env.VERCEL_REGION = region;
+      configureQueueEnvironment({ VERCEL_REGION: region });
       const lifecycle = requestLifetime();
       const event = { request_id: 'synthetic-request', payload: { cost: 1234 } };
       const record = await lifecycle.run(() =>
@@ -1259,9 +1257,7 @@ describe('queued usage accounting', () => {
     'Next accounting lifetime awaits $region HTTP $status from $mode work',
     async ({ region, mode, status }) => {
       if (status === 503) jest.spyOn(Math, 'random').mockReturnValue(0);
-      process.env.VERCEL_TARGET_ENV = 'staging';
-      process.env.VERCEL_ENV = 'preview';
-      process.env.VERCEL_REGION = region;
+      configureQueueEnvironment({ VERCEL_REGION: region });
       const lifecycle = requestLifetime();
       const acceptance = Promise.withResolvers<Response>();
       const generation = Promise.withResolvers<void>();
@@ -1316,9 +1312,7 @@ describe('queued usage accounting', () => {
       let drain: Promise<void> | undefined;
       try {
         jest.spyOn(Math, 'random').mockReturnValue(0.5);
-        process.env.VERCEL_TARGET_ENV = 'staging';
-        process.env.VERCEL_ENV = 'preview';
-        process.env.VERCEL_REGION = region;
+        configureQueueEnvironment({ VERCEL_REGION: region });
         const secondAttempt = Promise.withResolvers<void>();
         jest.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 503 }));
         jest.mocked(fetch).mockImplementation(() => {
@@ -1385,7 +1379,6 @@ describe('queued usage accounting', () => {
   ];
   const failures = [
     'missing_url',
-    'missing_secret',
     'http_401',
     'http_503',
     'timeout',
@@ -1415,9 +1408,7 @@ describe('queued usage accounting', () => {
       async ({ region, failure }) => {
         if (['http_503', 'timeout', 'transport_failure'].includes(failure))
           jest.spyOn(Math, 'random').mockReturnValue(0);
-        process.env.VERCEL_TARGET_ENV = 'staging';
-        process.env.VERCEL_ENV = 'preview';
-        process.env.VERCEL_REGION = region;
+        configureQueueEnvironment({ VERCEL_REGION: region });
         fetchGeneration.mockResolvedValue(null);
         if (failure === 'timeout') {
           const nativeTimeout = AbortSignal.timeout;
@@ -1572,9 +1563,7 @@ describe('queued usage accounting', () => {
     )(
       '$region / $missing falls back to direct accounting instead of dropping usage',
       async ({ region, missing }) => {
-        process.env.VERCEL_TARGET_ENV = 'staging';
-        process.env.VERCEL_ENV = 'preview';
-        process.env.VERCEL_REGION = region;
+        configureQueueEnvironment({ VERCEL_REGION: region });
         fetchGeneration.mockResolvedValue(null);
         const lifecycle = requestLifetime(false);
         const work = () => run({ ...stats }, { ...watchedContext });
@@ -1636,9 +1625,7 @@ describe('queued usage accounting', () => {
     'Bouncer $region HTTP $status spendWatch=$spendWatch avoids gateway outbox delivery',
     async ({ region, spendWatch, status }) => {
       if (status === 503) jest.spyOn(Math, 'random').mockReturnValue(0);
-      process.env.VERCEL_TARGET_ENV = 'staging';
-      process.env.VERCEL_ENV = 'preview';
-      process.env.VERCEL_REGION = region;
+      configureQueueEnvironment({ VERCEL_REGION: region });
       jest.mocked(fetch).mockImplementation(async (_url, init) => {
         sent.push(JSON.parse(init?.body as string) as UsageRecordRequest);
         return new Response(null, { status });
@@ -1772,14 +1759,6 @@ describe('prompt ordinary Bouncer reports for the selected queue transport', () 
   const selected = [
     { name: 'production SFO', env: {} },
     { name: 'production FRA', env: { VERCEL_REGION: 'fra1' } },
-    {
-      name: 'staging FRA',
-      env: { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging', VERCEL_REGION: 'fra1' },
-    },
-    {
-      name: 'staging SFO',
-      env: { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging', VERCEL_REGION: 'sfo1' },
-    },
   ];
   beforeEach(() => {
     client.reportUsageEvent.mockResolvedValue(undefined);

@@ -77,9 +77,16 @@ async function readBoundedText(response: Response, limit: number): Promise<strin
 export async function ingestAuditEvents(
   config: AxiomIngestConfig,
   events: readonly AuditEvent[],
-  http: typeof fetch
+  http: typeof fetch,
+  fromSeq?: number
 ): Promise<AxiomIngestResult> {
-  const body = events.map(event => ({ ...event, _time: event.time }));
+  // The Axiom copy carries the producer sequence (`seq`, fromSeq + index) so a reader
+  // can prove per-stream coverage up to a sequence; the R2 archive keeps the originals.
+  const body = events.map((event, index) => ({
+    ...event,
+    _time: event.time,
+    ...(fromSeq === undefined ? {} : { seq: fromSeq + index }),
+  }));
   try {
     return await timedFetch(
       http,

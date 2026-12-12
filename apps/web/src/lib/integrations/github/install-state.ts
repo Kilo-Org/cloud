@@ -2,12 +2,26 @@ import 'server-only';
 import crypto from 'node:crypto';
 import { TRPCError } from '@trpc/server';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { sql, eq, and, isNull } from 'drizzle-orm';
+import { sql, eq, and, isNull, inArray } from 'drizzle-orm';
 import { github_install_states, type GitHubInstallState } from '@kilocode/db/schema';
+import { hashOpaqueSecret } from '@/lib/auth/secret-hash';
 import { validateReturnPath } from '@/lib/integrations/validate-return-path';
 import { APP_SHELL_PREFIX } from '@/lib/app-shell/shell-paths';
 
 const STATE_TTL_MINUTES = 10;
+/** A state token is 32 random bytes as base64url: exactly 43 URL-safe characters. */
+const STATE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * The row keys to try for a presented state token: the digest the contract
+ * phase writes, and the raw token this phase writes for rolling-release
+ * compatibility. The raw arm accepts only the state-token format, so a stored
+ * 64-character digest can never satisfy it.
+ */
+function stateTokenCandidates(token: string): string[] {
+  const digest = hashOpaqueSecret(token);
+  return STATE_TOKEN_PATTERN.test(token) ? [digest, token] : [digest];
+}
 
 export type CreateInstallStateParams = {
   kiloUserId: string;
@@ -35,6 +49,9 @@ export async function createInstallState(params: CreateInstallStateParams): Prom
   const expiresAt = new Date(Date.now() + STATE_TTL_MINUTES * 60 * 1000).toISOString();
 
   await db.insert(github_install_states).values({
+    // Phase 1 writes the raw token so an instance that predates the dual-read
+    // lookup can still consume this state; the contract phase switches it to
+    // `hashOpaqueSecret(token)`.
     token,
     kilo_user_id: params.kiloUserId,
     owner_type: params.ownerType,
@@ -76,6 +93,9 @@ export async function checkInstallState(
   token: string,
   userId: string
 ): Promise<InstallStatePreflightResult> {
+  // A malformed token (an array, a bot-link state, junk) is unusable; it must
+  // never reach a hash or the database.
+  if (!STATE_TOKEN_PATTERN.test(token)) return { status: 'unusable' };
   const [state] = await db
     .select({
       userId: github_install_states.kilo_user_id,
@@ -86,7 +106,7 @@ export async function checkInstallState(
     .from(github_install_states)
     .where(
       and(
-        eq(github_install_states.token, token),
+        inArray(github_install_states.token, stateTokenCandidates(token)),
         isNull(github_install_states.consumed_at),
         sql`${github_install_states.expires_at} > NOW()`
       )
@@ -109,6 +129,9 @@ export async function consumeInstallState(
   userId: string,
   mode: 'web' | 'shell' = 'web'
 ): Promise<ConsumeInstallStateResult> {
+  // A malformed token names no stored state; answer as a miss instead of
+  // hashing or querying with it.
+  if (!STATE_TOKEN_PATTERN.test(token)) return { status: 'unusable', reason: 'not_found' };
   const pathname = sql`split_part(split_part(${github_install_states.return_to}, '?', 1), '#', 1)`;
   const shellPath = sql<boolean>`COALESCE(${pathname} = ${APP_SHELL_PREFIX} OR ${pathname} LIKE ${`${APP_SHELL_PREFIX}/%`}, false)`;
   const result = await db
@@ -116,7 +139,7 @@ export async function consumeInstallState(
     .set({ consumed_at: sql`NOW()` })
     .where(
       and(
-        eq(github_install_states.token, token),
+        inArray(github_install_states.token, stateTokenCandidates(token)),
         eq(github_install_states.kilo_user_id, userId),
         mode === 'shell' ? shellPath : sql`NOT ${shellPath}`,
         isNull(github_install_states.consumed_at),
@@ -139,7 +162,7 @@ export async function consumeInstallState(
       expired: sql<boolean>`${github_install_states.expires_at} <= NOW()`,
     })
     .from(github_install_states)
-    .where(eq(github_install_states.token, token))
+    .where(inArray(github_install_states.token, stateTokenCandidates(token)))
     .limit(1);
 
   if (!diagnostic) return { status: 'unusable', reason: 'not_found' };

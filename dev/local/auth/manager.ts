@@ -1,16 +1,16 @@
 import { createPublicKey, randomBytes, verify } from 'node:crypto';
 import { createServer } from 'node:http';
 import { z } from 'zod';
+import { localWorkloads } from './local-workloads';
 import { managerOrigin, stsOrigin } from './paths';
 import { localFixtureValues } from './state';
-import workloads from './workloads.json';
 
 const loginSchema = z.object({ identityId: z.literal('sts-local'), jwt: z.string().max(4096) });
 const headerSchema = z.object({ alg: z.literal('ES256'), kid: z.string() });
 const claimsSchema = z.object({
   iss: z.literal(`${stsOrigin}/manager-auth`),
   aud: z.literal(`${managerOrigin}/identities/sts-local`),
-  sub: z.literal('sts:staging:refresher'),
+  sub: z.literal('sts:development:refresher'),
   exp: z.number().int(),
 });
 const keysetSchema = z.object({
@@ -56,7 +56,7 @@ async function verifyLogin(jwt: string): Promise<boolean> {
   }
 }
 
-const fixtures = localFixtureValues(workloads);
+const fixtures = localFixtureValues(localWorkloads);
 const inventory = Object.entries(fixtures).flatMap(([workload, values]) =>
   Object.entries(values).map(([name, value]) => ({
     id: `${workload}/${name}`,

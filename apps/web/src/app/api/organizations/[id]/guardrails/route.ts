@@ -9,9 +9,9 @@ import {
 
 /**
  * The organization's guardrails for its clients to apply: the MCP allow list and enforcement
- * mode, skill guardrails, and whether input and response scanning are on for the caller. Readable
- * by any member, because every member's client needs it. Organizations without AI Guardrails get
- * everything off.
+ * mode, skill guardrails, and whether input scanning is on for the caller. Response scanning is
+ * always reported off. Readable by any member, because every member's client needs it.
+ * Organizations without AI Guardrails get everything off.
  */
 export async function GET(
   request: NextRequest,

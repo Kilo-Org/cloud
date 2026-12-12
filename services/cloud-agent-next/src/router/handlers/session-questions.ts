@@ -18,6 +18,7 @@ import {
 import { sessionIdSchema } from '../schemas.js';
 import { readPendingInteractions } from '../../sandbox-session/session-rpc.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import { answerWithAdmission } from '../../session/answer-admission.js';
 import type { ResolvedPayer } from '../../session/prompt-balance.js';
 import {
@@ -132,9 +133,7 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
-              expectedOrganizationId: ctx.personalRuntimeControl
-                ? null
-                : ctx.utsSessionReaderOrganizationId,
+              expectedOrganizationId: expectedSessionOrganizationId(ctx),
               validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
@@ -185,9 +184,7 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
-              expectedOrganizationId: ctx.personalRuntimeControl
-                ? null
-                : ctx.utsSessionReaderOrganizationId,
+              expectedOrganizationId: expectedSessionOrganizationId(ctx),
               validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
@@ -238,9 +235,7 @@ export function createSessionQuestionHandlers() {
               env,
               kiloUserId: userId,
               cloudAgentSessionId: sessionId,
-              expectedOrganizationId: ctx.personalRuntimeControl
-                ? null
-                : ctx.utsSessionReaderOrganizationId,
+              expectedOrganizationId: expectedSessionOrganizationId(ctx),
               validatedSessionAccess: ctx.validatedSessionAccess,
             });
             const result = await answerControlPlane(
@@ -326,7 +321,8 @@ export function createSessionQuestionHandlers() {
             env,
             kiloUserId: userId,
             cloudAgentSessionId: sessionId,
-            ...(utsSessionReaderUserId === undefined ? {} : { expectedOrganizationId: null }),
+            expectedOrganizationId:
+              utsSessionReaderUserId === undefined ? expectedSessionOrganizationId(ctx) : null,
           });
         }
         const pending = await readPendingInteractions(

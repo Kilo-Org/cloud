@@ -81,7 +81,7 @@ describe('DetectorCard options body', () => {
     expect(painted).toEqual(['View', 'SegmentedControl']);
   });
 
-  // The output section passes one conditional child per detector, so a detector
+  // The input section passes one conditional child per detector, so a detector
   // with no options of its own receives an array of `null`s rather than nothing.
   it('draws no options block for a list of conditional children that all skip', () => {
     const painted = mount('log', [null, false, null]).children.map(child =>

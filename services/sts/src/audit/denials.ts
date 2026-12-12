@@ -321,6 +321,12 @@ export const DenialCountsSchema: z.ZodType<DenialCount[]> = z
   .min(1)
   .max(MAX_RETRY_ENTRIES + MAX_ISOLATE_DISTINCT_PER_MINUTE + MAX_OVERFLOW_KEYS);
 
+const DENIAL_COUNT_MAX = 1_000_000;
+
+function saturate(count: number): number {
+  return Math.min(DENIAL_COUNT_MAX, Math.max(1, Math.floor(count) || 1));
+}
+
 export function utcMinute(time: number): string {
   return new Date(time).toISOString().slice(0, 16);
 }
@@ -414,7 +420,7 @@ export class DenialBuffer {
   private countOf(entry: Pending): DenialCount {
     const count: DenialCount = {
       denial: entry.denial,
-      count: entry.unsent,
+      count: saturate(entry.unsent),
       overflow: entry.overflow,
       minute: entry.minute,
     };
@@ -440,14 +446,15 @@ export class DenialBuffer {
   private keep(count: DenialCount): void {
     const key = `${count.minute}\n${entryKey(count)}`;
     const held = this.retry.get(key);
-    if (held !== undefined) held.count += count.count;
-    else if (this.retry.size < MAX_RETRY_ENTRIES) this.retry.set(key, count);
+    if (held !== undefined) held.count = saturate(held.count + count.count);
+    else if (this.retry.size < MAX_RETRY_ENTRIES)
+      this.retry.set(key, { ...count, count: saturate(count.count) });
   }
 
   private restore(count: DenialCount): void {
     const entry = this.pending.get(entryKey(count));
     if (entry !== undefined && entry.minute === count.minute) {
-      entry.unsent += count.count;
+      entry.unsent = saturate(entry.unsent + count.count);
       entry.sent = false;
       return;
     }
@@ -458,17 +465,18 @@ export class DenialBuffer {
 const buffers = new Map<string, DenialBuffer>();
 
 /**
- * Counts refused requests in this isolate's buffer and returns the one denial-object hop to pass
- * to `waitUntil`, or null. A failed hop is logged and its counts are kept for the next hop: the
- * request is refused either way. A denial the denial object would refuse (`DenialSchema`) is
- * logged and dropped here, so it never makes the valid denials of its hop, or of later hops it
- * would be retried with, fail too.
+ * Counts refused requests in this isolate's buffer and hands the one denial-object hop, if any, to
+ * `waitUntil`, so it runs after the response. A failed hop is logged and its counts are kept for
+ * the next hop: the request is refused either way. A denial the denial object would refuse
+ * (`DenialSchema`) is logged and dropped here, so it never makes the valid denials of its hop, or
+ * of later hops it would be retried with, fail too.
  */
 export function recordDenial(
   env: Env,
   config: StsConfig,
+  waitUntil: (promise: Promise<unknown>) => void,
   ...denials: Denial[]
-): Promise<void> | null {
+): void {
   const recordable = denials.filter(denial => {
     if (DenialSchema.safeParse(denial).success) return true;
     console.error('sts: denial does not fit a denial row; dropped', {
@@ -477,7 +485,7 @@ export function recordDenial(
     });
     return false;
   });
-  if (recordable.length === 0) return null;
+  if (recordable.length === 0) return;
   let buffer = buffers.get(config.environment);
   if (buffer === undefined) {
     buffer = new DenialBuffer(
@@ -491,7 +499,8 @@ export function recordDenial(
     );
     buffers.set(config.environment, buffer);
   }
-  return buffer.add(counts => getDenialStub(env, config).record(counts), ...recordable);
+  const hop = buffer.add(counts => getDenialStub(env, config).record(counts), ...recordable);
+  if (hop !== null) waitUntil(hop);
 }
 
 /** Test seam: forgets every isolate buffer, so a test's first denial is sent again. */

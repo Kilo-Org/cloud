@@ -21,6 +21,7 @@ import {
   ByokOnlyTag,
   PolicyPill,
   ProviderPolicyTag,
+  RETAINS_PROMPTS_DESCRIPTION,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import {
   KILO_BYOK_ONLY_OFFERING_DESCRIPTION,
@@ -169,7 +170,7 @@ export function ProviderDetailsDialog({
                 <TableHead>In</TableHead>
                 <TableHead>Out</TableHead>
                 <TableHead>Trains</TableHead>
-                <TableHead>Retains prompts</TableHead>
+                <TableHead title={RETAINS_PROMPTS_DESCRIPTION}>Retains prompts</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>

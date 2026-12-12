@@ -1,5 +1,5 @@
 import { getVercelOidcToken } from '@vercel/oidc';
-import type { IdentityTokenSource } from '../http';
+import type { IdentityTokenSource } from '@kilocode/sts-contracts';
 import {
   SharedExchangedToken,
   type Exchange,

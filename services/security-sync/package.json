@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "tsx ../../dev/local/auth/worker.ts",
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "deploy:prod": "wrangler deploy",
     "deploy:dev": "wrangler deploy --env dev",
     "typecheck": "tsgo --noEmit",

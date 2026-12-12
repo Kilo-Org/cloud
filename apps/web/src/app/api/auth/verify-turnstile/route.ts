@@ -7,7 +7,7 @@ import { NextResponse } from 'next/server';
 import jwt from 'jsonwebtoken';
 import { randomUUID } from 'crypto';
 import { sentryLogger } from '@kilocode/web-shared/lib/utils.server';
-import type { TurnstileJwtPayload } from '@/lib/user/next-auth-options';
+import type { TurnstileJwtPayload } from '@/lib/auth/verify-turnstile-jwt';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 
 export async function POST(request: NextRequest) {

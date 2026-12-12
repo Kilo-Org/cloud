@@ -216,6 +216,27 @@ export type GitAuthorConfig = {
   email: string;
 };
 
+/**
+ * The personal commit-signing identity a GitHub session capability may carry.
+ * The private key stays in `git-token-service`; this is the verified public half.
+ */
+export type GitHubCommitSigningGrant = {
+  authorizationId: string;
+  connectionGeneration: string;
+  signingKeyVersion: number;
+  publicKey: string;
+  email: string;
+};
+
+/** The dedicated `GitCommitSigningRPCEntrypoint` of `git-token-service`. */
+export type GitCommitSigner = {
+  signGitCommit(params: {
+    capability: string;
+    outboundContainerId: string;
+    commitBytes: Uint8Array;
+  }): Promise<{ success: true; signature: string } | { success: false; reason: string }>;
+};
+
 type ManagedGitHubAuthParams = {
   accessPurpose?: 'workflow' | 'agent';
   githubRepo: string;
@@ -255,6 +276,7 @@ type IssueGitHubSessionCapabilityResult =
       source: 'user' | 'installation';
       gitAuthor: GitAuthorConfig;
       commitCoAuthor?: GitAuthorConfig;
+      gitSigning?: GitHubCommitSigningGrant;
       fallbackReason?: ManagedGitHubFallbackReason;
     }
   | {
@@ -618,6 +640,11 @@ export type Env = {
   CLOUD_AGENT_REPORT_QUEUE: Queue<CloudAgentQueueReport>;
   /** Service binding for centralized git token generation */
   GIT_TOKEN_SERVICE: GitTokenService;
+  /**
+   * Dedicated personal commit-signing entrypoint. The caller supplies only the
+   * sealed capability, the container id and the raw commit bytes.
+   */
+  GIT_COMMIT_SIGNER: GitCommitSigner;
   /** Service binding for dispatching push notifications */
   NOTIFICATIONS: NotificationsBinding;
   /** GitHub Lite App slug for git commit attribution (e.g., 'kiloconnect-lite') */
@@ -694,6 +721,13 @@ export type Env = {
   /** Comma-separated user or org IDs allowed to pick a sandbox destination. `*` includes personal. */
   SANDBOX_SELECTION_IDS?: string;
   /**
+   * Comma-separated user or org ids (or `*`) that may use the `/v1` Sandbox API and its compute.
+   * Empty or absent keeps the API off. A plain Worker secret, never a dashboard variable.
+   */
+  SANDBOX_V1_ENABLED_IDS?: string;
+  /** Comma-separated ids (or `*`) allowed managed containers compute without a paid record. */
+  SANDBOX_V1_MANAGED_COMPUTE_IDS?: string;
+  /**
    * Wrapper-side tool/server memory cgroup partition configuration. See
    * MEMORY_CGROUPS_PLAN.md (W4).
    */
@@ -745,6 +779,8 @@ export type TRPCContext = {
   cloudAgentAuthority?: CloudAgentAuthority;
   botWorkGrant?: BotWorkGrant;
   utsSessionReaderUserId?: string;
+  /** True for a direct UTS read grant restricted to the caller's personal tenant. */
+  utsPersonalSessionReader?: boolean;
   /** The organization a scoped UTS read named; absent for a personal read. */
   utsSessionReaderOrganizationId?: string;
   utsOrgPendingInteractionsOrganizationId?: string;

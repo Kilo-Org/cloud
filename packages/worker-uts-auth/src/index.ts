@@ -4,10 +4,14 @@ import {
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
   WidgetGrantRevocationsSchema,
+  ProtectedResourceMetadataSchema,
   type WidgetGrantRevocations,
+  decodeBase64Url,
   feedReaderSources,
   resourceOriginOf,
+  rpcCall,
   utsScopeEntry,
+  utsVerifierScopeRegistry,
   workflowScopeEligible,
   type FeedReaderBinding,
   type UtsEnvironment,
@@ -35,10 +39,9 @@ export type UtsAccessTokenClaims = Extract<VerifySuccess, { credential: 'access_
 function base64UrlJson(segment: string): unknown {
   if (!/^[A-Za-z0-9_-]+$/.test(segment)) return null;
   try {
-    const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
-    const binary = atob(padded.padEnd(padded.length + ((4 - (padded.length % 4)) % 4), '='));
-    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes));
+    return JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(decodeBase64Url(segment))
+    );
   } catch {
     return null;
   }
@@ -130,7 +133,7 @@ export type UserBearerDecision =
   /** Run the route's legacy path unchanged. */
   | { kind: 'legacy' }
   /** A verified UTS user token; `claims` are the verified claims (`iat`, `exp`, `sid`, ...). */
-  | { kind: 'uts'; caller: UtsUserCaller; claims: UtsAccessTokenClaims }
+  | { kind: 'uts'; caller: UtsUserCaller; claims: UtsAccessTokenClaims; kid?: string }
   /**
    * The answer to send: status, headers (`WWW-Authenticate`, `Retry-After`) and body. `code` is
    * the public error code the body carries; `reason` is the gate's own, more specific reason.
@@ -167,7 +170,8 @@ export type UtsUserGate<Route extends string> = {
   checkTokenRecord(
     record: UtsTokenRecord,
     env: UserBearerEnv,
-    waitUntil: WaitUntil
+    waitUntil: WaitUntil,
+    feed?: BrowserSessionCheckContext['feed']
   ): Promise<RecordCheckResult>;
   /**
    * Re-checks a browser session or access-token record the Worker authenticated earlier (a
@@ -186,6 +190,45 @@ export type UtsUserGate<Route extends string> = {
 
 /** RFC 9728 metadata path; the challenge of every UTS 401 names it. */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
+
+const ProtectedResourceMetadata = ProtectedResourceMetadataSchema.omit({ resource_name: true });
+
+/**
+ * Merges this Worker's UTS RFC 9728 document with the STS document served at the same path, so a
+ * deployment admitting both publishes one document naming both issuers and both scope sets. A
+ * 404 UTS document leaves the STS answer untouched; with no STS document the UTS one stands.
+ * Both derive `resource` from the Worker's origin, so a difference is a configuration error and
+ * keeps the STS answer.
+ */
+export async function mergeProtectedResourceMetadata(
+  sts: Response | null,
+  uts: Response
+): Promise<Response | null> {
+  if (!uts.ok) return sts;
+  if (sts === null) return uts;
+
+  try {
+    const internal = ProtectedResourceMetadata.safeParse(await sts.clone().json());
+    const user = ProtectedResourceMetadata.safeParse(await uts.json());
+    if (!internal.success || !user.success || internal.data.resource !== user.data.resource) {
+      return sts;
+    }
+    return Response.json(
+      {
+        ...internal.data,
+        authorization_servers: [
+          ...new Set([...internal.data.authorization_servers, ...user.data.authorization_servers]),
+        ],
+        scopes_supported: [
+          ...new Set([...internal.data.scopes_supported, ...user.data.scopes_supported]),
+        ],
+      },
+      { headers: { 'cache-control': 'public, max-age=300' } }
+    );
+  } catch {
+    return sts;
+  }
+}
 
 const NO_STORE = { 'cache-control': 'no-store' };
 
@@ -252,12 +295,7 @@ export function createUtsUserGate<Route extends string>(
     config.resourceOriginOf ??
     ((environment: UtsEnvironment) => resourceOriginOf(environment, config.audience));
   const registry = config.scopeRegistry ?? utsScopeEntry;
-  const scopeRegistry: UtsScopeRegistry = (audience, scope) => {
-    const entry = registry(scope);
-    return entry !== null && entry.audience === audience
-      ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
-      : null;
-  };
+  const scopeRegistry: UtsScopeRegistry = utsVerifierScopeRegistry(registry);
   const verifiers = new Map<UtsEnvironment, Verifier<false>>();
 
   /**
@@ -392,6 +430,7 @@ export function createUtsUserGate<Route extends string>(
     return {
       kind: 'uts',
       claims: result.claims,
+      ...(result.kid !== undefined && { kid: result.kid }),
       caller: {
         userId: caller.subject,
         clientId: caller.clientId,
@@ -434,12 +473,12 @@ export function createUtsUserGate<Route extends string>(
       if ('error' in configured) return misconfigured(configured.error);
       return await verifyUts(token, configured, config.routes[routeName], waitUntil, requestOrg);
     },
-    async checkTokenRecord(record, env, waitUntil) {
+    async checkTokenRecord(record, env, waitUntil, feed) {
       const configured = utsConfig(env);
       if ('error' in configured) {
         return { ok: false, status: 503, reason: 'revocation_unavailable' };
       }
-      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil });
+      return await verifierFor(configured).checkUtsTokenRecord(record, { waitUntil, feed });
     },
 
     async checkSession(record, env, ctx) {
@@ -476,19 +515,41 @@ export function createUtsUserGate<Route extends string>(
 }
 
 /**
+ * How long a widget-grant read waits for the feed Worker: past the feed Worker's own guard, so
+ * its bounded `unavailable` answer can arrive first. A result that lands later is only disposed.
+ */
+export const WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS = 5_000;
+
+const WIDGET_REVOCATIONS_UNAVAILABLE: WidgetGrantRevocations = {
+  status: 'unavailable',
+  retryAfterSeconds: 5,
+};
+
+/**
  * Which of these widget grants the identity store no longer holds as active. It reads the grant
  * rows through the feed Worker's widget lookup, never the shared short-lived revocation feed.
+ * `options.held` also names the live grants a prepared authority hold masks, so a caller can
+ * suppress their delivery without retiring the row.
  */
 export async function readWidgetGrantRevocations(
   feed: UtsFeedBinding | undefined,
-  sids: readonly string[]
+  sids: readonly string[],
+  options?: { held?: boolean }
 ): Promise<WidgetGrantRevocations> {
   if (feed?.widgetRevocations === undefined || sids.length === 0) {
-    return { status: 'unavailable', retryAfterSeconds: 5 };
+    return WIDGET_REVOCATIONS_UNAVAILABLE;
   }
+  const controller = new AbortController();
+  const handle = setTimeout(() => controller.abort(), WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS);
   try {
-    return WidgetGrantRevocationsSchema.parse(await feed.widgetRevocations(sids));
+    return await rpcCall(
+      () => feed.widgetRevocations?.(sids, options) ?? Promise.resolve(undefined),
+      WidgetGrantRevocationsSchema,
+      controller.signal
+    );
   } catch {
-    return { status: 'unavailable', retryAfterSeconds: 5 };
+    return WIDGET_REVOCATIONS_UNAVAILABLE;
+  } finally {
+    clearTimeout(handle);
   }
 }

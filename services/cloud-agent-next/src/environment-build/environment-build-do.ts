@@ -30,12 +30,17 @@ import type {
 import type {
   EnvironmentBuildCancelResult,
   EnvironmentBuildLogs,
+  EnvironmentBuildSummary,
   EnvironmentBuildRequestResult,
   EnvironmentBuildStatus,
 } from '../shared/environment-build-status.js';
 import { environmentActorAccess, resolveBuilderGitSource } from './access.js';
 import { builderSandboxId, createBuilderProvider } from './builder-provider.js';
-import { resolveEnvironmentBuildTarget, snapshotsRuntimeUnsupportedReason } from './target.js';
+import {
+  resolveEnvironmentBuildTarget,
+  snapshotsRuntimeUnsupportedReason,
+  type EnvironmentBuildTarget,
+} from './target.js';
 import {
   EnvironmentBuildCoordinator,
   type CoordinatorDeps,
@@ -46,9 +51,11 @@ import {
 import { mintRunnerCredential } from './runner-credential.js';
 import type { PublishedSnapshot } from './policy.js';
 import type { EnvironmentScope } from './reference.js';
-import type { BuildTrigger } from './sqlite-schema.js';
-import { BuildStore } from './store.js';
+import type { BuildAdmission, BuildTrigger } from './sqlite-schema.js';
+import { BuildStore, parseBuildInput } from './store.js';
+import { admitLiveEnvironmentBuildTarget, sandboxV1Enabled } from '../v1/admission.js';
 import migrations from './drizzle/migrations';
+import { ENVIRONMENT_SECRET_READ_TTL_MS } from '../environment-secret-reads.js';
 import { networkSecretInfrastructureUrls } from '../network-secrets/grants.js';
 import { builderNetworkSecretEnvironmentId } from '../network-secrets/builder-scope.js';
 import { parseControlPlaneCredential } from '../shared/control-plane-credential.js';
@@ -89,6 +96,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
   static {
     /* oxlint-disable typescript/unbound-method -- Cloudflare needs the original prototype functions; a bound copy loses the mark. */
     markRetryable(this.prototype.logs);
+    markRetryable(this.prototype.hasRecentSecretRead);
     /* oxlint-enable typescript/unbound-method */
   }
 
@@ -117,6 +125,12 @@ export class EnvironmentBuild extends DurableObject<Env> {
     const sandboxId = await builderSandboxId(environmentId);
     this.coordinator = new EnvironmentBuildCoordinator(environmentId, this.createDeps(sandboxId));
     return this.coordinator;
+  }
+
+  /** One alarm slot: an earlier reminder wins, and a later one never replaces it. */
+  private async armAlarm(at: number): Promise<void> {
+    const current = await this.ctx.storage.getAlarm();
+    if (current === null || at < current) await this.ctx.storage.setAlarm(at);
   }
 
   private createDeps(sandboxId: string): CoordinatorDeps {
@@ -156,10 +170,7 @@ export class EnvironmentBuild extends DurableObject<Env> {
       uuid: () => crypto.randomUUID(),
       store: this.store,
       transaction: write => storage.transactionSync(write),
-      armAlarm: async at => {
-        const current = await storage.getAlarm();
-        if (current === null || at < current) await storage.setAlarm(at);
-      },
+      armAlarm: at => this.armAlarm(at),
       environment: {
         reference: id => readEnvironmentReference(getPgDb(env), id),
         buildInput: id => loadEnvironmentBuildInput(getPgDb(env), id),
@@ -206,6 +217,18 @@ export class EnvironmentBuild extends DurableObject<Env> {
         const secret = await signingSecret();
         return timingSafeEqual(await deriveRunnerCredential(secret, claims), credential);
       },
+      sandboxV1Admission: async ({ build, target }) => {
+        const reference = parseBuildInput(build).reference;
+        const owner = reference.owner;
+        const principal =
+          owner.type === 'organization'
+            ? { userId: build.actor_user_id, orgId: owner.id }
+            : { userId: owner.id, orgId: null };
+        if (!sandboxV1Enabled(env, principal)) {
+          return { ok: false as const, reason: 'sandbox_v1_not_enabled', retryable: false };
+        }
+        return await admitLiveEnvironmentBuildTarget(env, principal, target);
+      },
       preparation: createBuilderPreparation({
         aws,
         gitSource: input => resolveBuilderGitSource(env, input),
@@ -249,9 +272,19 @@ export class EnvironmentBuild extends DurableObject<Env> {
     requestId: string;
     trigger: BuildTrigger;
     actorUserId: string;
+    expectedTarget?: EnvironmentBuildTarget;
+    admission?: BuildAdmission;
   }): Promise<EnvironmentBuildRequestResult> {
     const { environmentId, ...request } = input;
     return (await this.coordinatorFor(environmentId)).requestBuild(request);
+  }
+
+  /** The build an accepted request id resolved to, for a retry after a lost acknowledgement. */
+  async acceptedBuild(input: {
+    environmentId: string;
+    requestId: string;
+  }): Promise<{ kind: 'none' } | { kind: 'accepted'; buildId: string } | { kind: 'pruned' }> {
+    return (await this.coordinatorFor(input.environmentId)).acceptedBuild(input.requestId);
   }
 
   async status(input: {
@@ -262,6 +295,17 @@ export class EnvironmentBuild extends DurableObject<Env> {
     return await (
       await this.coordinatorFor(input.environmentId)
     ).status(input.configurationRevision, input.owner);
+  }
+
+  /**
+   * One stored build addressed by its immutable id. The object is bound to one
+   * environment, so a build of another environment is absent here.
+   */
+  async build(input: {
+    environmentId: string;
+    buildId: string;
+  }): Promise<EnvironmentBuildSummary | null> {
+    return (await this.coordinatorFor(input.environmentId)).build(input.buildId);
   }
 
   async logs(input: {
@@ -286,6 +330,35 @@ export class EnvironmentBuild extends DurableObject<Env> {
 
   async environmentDeleted(input: { environmentId: string }): Promise<void> {
     await (await this.coordinatorFor(input.environmentId)).environmentDeleted();
+  }
+
+  // --- session preflight secret reads ------------------------------------------
+
+  /**
+   * Remember that a session start read this environment's secret references. The marker is
+   * independent of any build: an environment that never ran one, or that was just deleted, still
+   * records and expires it. The alarm deletes it even when no build timer arms one.
+   */
+  async recordSecretRead(input: {
+    ownerType: 'user' | 'organization';
+    ownerId: string;
+    ttlMs?: number;
+  }): Promise<void> {
+    await this.initialized;
+    const now = Date.now();
+    const expiresAt = now + Math.max(1, input.ttlMs ?? ENVIRONMENT_SECRET_READ_TTL_MS);
+    this.ctx.storage.transactionSync(() => {
+      this.store.recordSecretRead(input.ownerType, input.ownerId, expiresAt, now);
+    });
+    await this.armAlarm(expiresAt);
+  }
+
+  async hasRecentSecretRead(input: {
+    ownerType: 'user' | 'organization';
+    ownerId: string;
+  }): Promise<boolean> {
+    await this.initialized;
+    return this.store.hasRecentSecretRead(input.ownerType, input.ownerId, Date.now());
   }
 
   // --- session launch (Sandbox DO) --------------------------------------------
@@ -372,8 +445,16 @@ export class EnvironmentBuild extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     await this.initialized;
+    this.store.pruneExpiredSecretReads(Date.now());
     const bound = this.store.environment();
-    if (bound === null) return;
-    await (await this.coordinatorFor(bound.environmentId)).alarm();
+    try {
+      if (bound !== null) await (await this.coordinatorFor(bound.environmentId)).alarm();
+    } finally {
+      // The coordinator may have replaced the single alarm slot with its next build timer;
+      // remaining secret-read markers still need to delete themselves on time.
+      this.store.pruneExpiredSecretReads(Date.now());
+      const next = this.store.nextSecretReadExpiry();
+      if (next !== null) await this.armAlarm(next);
+    }
   }
 }

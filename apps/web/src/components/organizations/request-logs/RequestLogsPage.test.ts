@@ -9,6 +9,7 @@ let mockSearchParams = new URLSearchParams();
 let RequestLogsPage: typeof RequestLogsPageComponent;
 let EnkryptUsageTab: typeof EnkryptUsageTabComponent;
 const mockListQueryOptions = jest.fn<(input: object) => object>(() => ({}));
+const mockPersonalListQueryOptions = jest.fn<(input: object) => object>(() => ({}));
 const mockReplaceState = jest.fn();
 const { window: testWindow, document: testDocument } = parseHTML(
   '<html><body><div id="root"></div></body></html>'
@@ -32,6 +33,7 @@ jest.mock('@tanstack/react-query', () => ({
 jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     organizations: { requestLogs: { list: { queryOptions: mockListQueryOptions } } },
+    requestLogs: { list: { queryOptions: mockPersonalListQueryOptions } },
   }),
 }));
 
@@ -41,6 +43,10 @@ jest.mock('@/app/api/organizations/hooks', () => ({
 
 jest.mock('@/components/organizations/OrganizationPageHeader', () => ({
   OrganizationPageHeader: () => null,
+}));
+
+jest.mock('@/components/SetPageTitle', () => ({
+  SetPageTitle: () => null,
 }));
 
 jest.mock('./RequestLogDetailsSheet', () => ({
@@ -107,7 +113,16 @@ beforeEach(() => {
 
 function render(enkryptEnabled: boolean) {
   const markup = renderToStaticMarkup(
-    createElement(RequestLogsPage, { organizationId: 'org-1', enkryptEnabled })
+    createElement(RequestLogsPage, {
+      scope: { kind: 'organization', organizationId: 'org-1', enkryptEnabled },
+    })
+  );
+  return parseHTML(markup).document;
+}
+
+function renderPersonal() {
+  const markup = renderToStaticMarkup(
+    createElement(RequestLogsPage, { scope: { kind: 'personal' } })
   );
   return parseHTML(markup).document;
 }
@@ -151,7 +166,9 @@ describe('RequestLogsPage filters', () => {
     const { createRoot } = await import('react-dom/client');
     const root = createRoot(container);
     const page = () =>
-      createElement(RequestLogsPage, { organizationId: 'org-1', enkryptEnabled: true });
+      createElement(RequestLogsPage, {
+        scope: { kind: 'organization', organizationId: 'org-1', enkryptEnabled: true },
+      });
     const editProject = (value: string) => {
       const input = container.querySelector('#request-logs-project');
       if (!(input instanceof testWindow.HTMLInputElement))
@@ -211,6 +228,65 @@ describe('RequestLogsPage filters', () => {
     expect(document.querySelector('[role="tabpanel"]')?.textContent).toContain(
       'No requests in the hour before the start time.'
     );
+  });
+});
+
+describe('RequestLogsPage personal scope', () => {
+  it('queries the personal list without organization or user filters and ignores the user param', () => {
+    mockSearchParams = new URLSearchParams({
+      user: 'user-1',
+      tab: 'enkrypt',
+      model: 'anthropic/',
+      project: 'Team/Repo',
+      auto: 'kilo-auto/frontier',
+      task: 'implementation',
+      subtask: 'feature_development',
+    });
+
+    renderPersonal();
+
+    expect(mockPersonalListQueryOptions).toHaveBeenCalledWith({
+      startTime: undefined,
+      modelPrefix: 'anthropic/',
+      projectId: undefined,
+      autoModel: 'kilo-auto/frontier',
+      taskType: 'implementation',
+      subtask: 'feature_development',
+    });
+    for (const call of mockPersonalListQueryOptions.mock.calls) {
+      expect(call[0]).not.toHaveProperty('organizationId');
+      expect(call[0]).not.toHaveProperty('userId');
+    }
+    expect(EnkryptUsageTab).not.toHaveBeenCalled();
+  });
+
+  it('has no User filter, User column, or tabs', () => {
+    mockSearchParams = new URLSearchParams('user=user-1&tab=enkrypt');
+
+    const document = renderPersonal();
+
+    expect(document.querySelector('#request-logs-user')).toBeNull();
+    expect(document.querySelector('#request-logs-project')).not.toBeNull();
+    expect(document.querySelectorAll('[role="tab"]')).toHaveLength(0);
+    expect(document.querySelectorAll('[role="tablist"]')).toHaveLength(0);
+    const headers = Array.from(document.querySelectorAll('th'), th => th.textContent);
+    expect(headers).not.toContain('User');
+    expect(headers).toEqual(expect.arrayContaining(['Time', 'Project ID', 'Cost']));
+    expect(document.documentElement.textContent).toContain(
+      'No requests in the hour before the start time.'
+    );
+    expect(document.documentElement.textContent).not.toContain('Enkrypt');
+  });
+
+  it('does not treat the ignored user param as an active filter', () => {
+    mockSearchParams = new URLSearchParams('user=user-1');
+
+    const document = renderPersonal();
+
+    expect(document.documentElement.textContent).toContain(
+      'No requests in the hour before the start time.'
+    );
+    expect(document.documentElement.textContent).not.toContain('match these filters');
   });
 });
 

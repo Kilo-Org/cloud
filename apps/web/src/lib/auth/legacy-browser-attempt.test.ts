@@ -47,7 +47,10 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: () => ({ appOrigin: 'https://app.example.test', environment: 'staging' }),
+  browserSessionSetup: () => ({
+    appOrigin: 'https://app.example.test',
+    environment: 'development',
+  }),
 }));
 jest.mock('@kilocode/web-shared/lib/tokens', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/tokens'),
@@ -97,6 +100,7 @@ beforeEach(() => {
         expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
         ...init,
       });
+      return true;
     });
   jest.mocked(readBrowserContinuation).mockImplementation(async (key, kind) => {
     const pending = stored.get(key);
@@ -248,7 +252,7 @@ function finish(
   );
 }
 
-test('a stored signup OAuth attempt restarts at the create entry without a session', async () => {
+test('a stored signup OAuth attempt is unavailable without a session', async () => {
   const state = 'retired-signup-state';
   const started = await start('github', state);
   const [row] = [...stored.values()];
@@ -260,8 +264,8 @@ test('a stored signup OAuth attempt restarts at the create entry without a sessi
     true,
     'link'
   );
-  expect(callback.status).toBe(303);
-  expect(callback.headers.get('location')).toBe('/users/sign_up');
+  expect(callback.status).toBe(503);
+  expect(callback.headers.get('location')).toBeNull();
   expect(callback.headers.getSetCookie()).toEqual([]);
 });
 

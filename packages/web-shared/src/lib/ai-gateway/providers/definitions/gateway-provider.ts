@@ -1,10 +1,10 @@
 import type {
+  GatewayChatApiKind,
   Provider,
   ProviderType,
   ServerSecretApiKey,
   TransformRequestContext,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
-import { GatewayChatApiKindSchema } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import {
   providerApiKeyHeaderValue,
   type ProviderApiKeyFormat,
@@ -34,6 +34,13 @@ export async function resolveProviderApiKey(
   return providerApiKeyHeaderValue(key, format);
 }
 
+/** The APIs OpenRouter and Vercel serve, Kilo's gateways; neither serves Gemini's `generateContent`. */
+export const KILO_GATEWAY_CHAT_APIS: ReadonlyArray<GatewayChatApiKind> = [
+  'chat_completions',
+  'responses',
+  'messages',
+];
+
 export function defineGatewayProvider<
   const Type extends ProviderType,
   const ApiUrl extends string,
@@ -56,7 +63,7 @@ export function defineGatewayProvider<
     disableUrlSuffix: false,
     apiKey: definition.apiKey,
     apiKeyHeader: null,
-    supportedChatApis: GatewayChatApiKindSchema.options,
+    supportedChatApis: KILO_GATEWAY_CHAT_APIS,
     responseTransforms: null,
     async transformRequest(context: TransformRequestContext) {
       await requestTransform?.(context);

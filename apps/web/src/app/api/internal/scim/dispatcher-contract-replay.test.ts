@@ -25,6 +25,7 @@ import { NextRequest, type NextResponse } from 'next/server';
 // `jest.mock('@/lib/scim/directory-sync')` here, unlike `scim-routes.test.ts`.
 jest.mock('@/lib/organizations/organization-billing', () => ({
   getOrCreateStripeCustomerIdForOrganization: jest.fn().mockResolvedValue('cus_test_scim_replay'),
+  syncOrganizationStripeRootMetadata: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('@kilocode/web-shared/lib/stripe-client', () => ({

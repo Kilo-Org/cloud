@@ -20,10 +20,6 @@ secrets:
   - NEXTAUTH_SECRET
   - O11Y_CF_AE_API_TOKEN
   - OPENROUTER_API_KEY
-audiences:
-  - web
-  - auto-routing-benchmark
-  - ai-gateway
 scopes:
   - web:usage.classifier.record
   - auto-routing-benchmark:routing-tables.read

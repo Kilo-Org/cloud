@@ -24,5 +24,5 @@ export function stsBinding(
         missing,
       };
     },
-  } as BundleBinding;
+  };
 }

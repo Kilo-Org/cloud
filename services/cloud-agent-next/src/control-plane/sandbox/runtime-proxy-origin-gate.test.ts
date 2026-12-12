@@ -157,3 +157,54 @@ it('verifies only a matching proof on a marked allocation with proof-adding egre
     'proof_mismatch'
   );
 });
+
+describe('runtimeProxyOriginStatus strict gate', () => {
+  it('requires this egress proof whatever the rollout list says', async () => {
+    const storage = memoryStorage();
+    markRuntimeProxyOriginAllocation(storage, 'alloc-1');
+    const proof = await runtimeProxyOriginProof(env, 'egress-1');
+    const check = (presented: string | undefined, enforceIds: string | undefined) =>
+      runtimeProxyOriginStatus({
+        storage,
+        env: { ...env, RUNTIME_PROXY_ORIGIN_ENFORCE_IDS: enforceIds },
+        owner,
+        provider: 'vercel',
+        allocationId: 'alloc-1',
+        outboundId: 'egress-1',
+        presented,
+      });
+    expect(await check(undefined, undefined)).toBe('proof_missing');
+    expect(await check(undefined, '')).toBe('proof_missing');
+    expect(await check('A'.repeat(43), undefined)).toBe('proof_mismatch');
+    expect(await check(proof ?? undefined, undefined)).toBe('verified');
+    expect(await check(proof ?? undefined, '')).toBe('verified');
+  });
+
+  it('fails closed for an unsupported provider, an unmarked allocation or no egress id', async () => {
+    const storage = memoryStorage();
+    markRuntimeProxyOriginAllocation(storage, 'alloc-1');
+    const check = (input: {
+      provider: 'vercel' | 'aws-ec2';
+      allocationId: string;
+      outboundId: string | null;
+    }) =>
+      runtimeProxyOriginStatus({
+        storage,
+        env,
+        owner,
+        provider: input.provider,
+        allocationId: input.allocationId,
+        outboundId: input.outboundId,
+        presented: 'A'.repeat(43),
+      });
+    expect(
+      await check({ provider: 'aws-ec2', allocationId: 'alloc-1', outboundId: 'egress-1' })
+    ).toBe('unsupported_provider');
+    expect(
+      await check({ provider: 'vercel', allocationId: 'alloc-2', outboundId: 'egress-1' })
+    ).toBe('allocation_unmarked');
+    expect(await check({ provider: 'vercel', allocationId: 'alloc-1', outboundId: null })).toBe(
+      'outbound_unavailable'
+    );
+  });
+});

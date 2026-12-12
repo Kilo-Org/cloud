@@ -30,6 +30,8 @@ export function persistConversationEvent(input: {
   event: SandboxControlSessionEventInput;
   queries: SessionEventQueries;
   partText: PartTextBuffer;
+  /** Called when a native text delta only extends the buffer, so the feed coalesces it. */
+  onBuffered?: () => void;
 }): StoredEvent | null {
   const { event, queries, sessionId } = input;
   const timestamp = Date.now();
@@ -115,6 +117,7 @@ export function persistConversationEvent(input: {
       // Take the cursor before the buffer change: a failed write must not keep the text.
       queries.advanceCursor();
       input.partText.set(messageEntityId, { ...buffered, properties: next, timestamp });
+      input.onBuffered?.();
       return stored(buffered.rowId);
     }
     entityId = messageEntityId;

@@ -5,8 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { SNAPSHOT_FILL_MAX_AGE_MS } from '../../src/constants';
 import { createEncryptionKey, openJson, sealJson, type SealedPayload } from '../../src/crypto/aes';
-import { BundleDO } from '../../src/dos/BundleDO';
-import { backoffDelayMs, RefresherDO } from '../../src/dos/RefresherDO';
+import { backoffDelayMs } from '../../src/dos/RefresherDO';
+import { BundleDO, RefresherDO } from '../fixtures/worker';
 import { getBundleStub, getRefresherStub, getSignerStub } from '../../src/dos/stubs';
 import { loadPolicies, type PolicyIndex } from '../../src/policy/load';
 import type {
@@ -72,7 +72,7 @@ function refresherEvents(): Promise<string[]> {
 }
 
 async function o11yBundle() {
-  const result = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {});
+  const result = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'development', {});
   if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
   return result;
 }
@@ -105,8 +105,27 @@ function policyBundle(policies: PolicyIndex, workload: string, ifNoneMatch?: str
     static override readonly policies = policies;
   }
   return runInDurableObject(getBundleStub(env, config, workload), (_instance, state) =>
-    new PolicyBundleDO(state, env).getBundle(workload, 'staging', { ifNoneMatch })
+    new PolicyBundleDO(state, env).getBundle(workload, 'development', { ifNoneMatch })
   );
+}
+
+function kwfJanitorPolicy(sharedFolder = true): string {
+  return `
+workload: kwf-janitor
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: [OWN_SECRET, GROUP_SECRET, SHARED_SECRET, MISSING_SECRET]
+${sharedFolder ? 'sharedFolder: /workloads/kwf\n' : ''}`;
+}
+
+function latestBundleAudit(workload: string): Promise<Record<string, unknown> | null> {
+  return runInDurableObject(getBundleStub(env, config, workload), (_instance, state) => {
+    const row = state.storage.sql
+      .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq DESC LIMIT 1')
+      .toArray()[0];
+    return row === undefined ? null : (JSON.parse(row.event) as Record<string, unknown>);
+  });
 }
 
 function o11yAliasPolicy(target?: string): string {
@@ -114,13 +133,13 @@ function o11yAliasPolicy(target?: string): string {
     target === undefined
       ? ''
       : `environmentGrants:
-  staging:
+  development:
     aliases:
       O11Y_CF_AE_API_TOKEN: ${target}
 `;
   return `
 workload: o11y
-environments: [staging]
+environments: [development]
 identity:
   kind: worker-binding
 secrets: [O11Y_CF_AE_API_TOKEN, O11Y_CF_CONTAINERS_API_TOKEN, O11Y_KILO_GATEWAY_CLIENT_SECRET, O11Y_SLACK_WEBHOOK_PAGE, O11Y_SLACK_WEBHOOK_TICKET]
@@ -166,7 +185,7 @@ describe('manager login', () => {
       {
         issuer: `${config.issuer}/manager-auth`,
         audience: 'https://manager.sts-test.invalid/identities/test-identity-id',
-        subject: 'sts:staging:refresher',
+        subject: 'sts:development:refresher',
         algorithms: ['ES256'],
       }
     );
@@ -201,11 +220,11 @@ describe('manager reads', () => {
     const manager = installManager({ secrets: MANAGER });
     await getRefresherStub(env, config).refreshAll();
 
-    // Staging serves no GitHub policy, so the refresher does not read /ci.
+    // The served development policies hold no GitHub policy, so the refresher does not read /ci.
     expect(manager.reads.map(read => read.folder).sort()).toEqual(['/shared', '/workloads']);
     for (const read of manager.reads) {
       expect(read.url.searchParams.get('projectId')).toBe('test-project-id');
-      expect(read.url.searchParams.get('environment')).toBe('staging');
+      expect(read.url.searchParams.get('environment')).toBe('development');
       expect(read.url.searchParams.get('recursive')).toBe('true');
       expect(read.url.searchParams.get('expandSecretReferences')).toBe('false');
       expect(read.url.searchParams.get('includeImports')).toBe('false');
@@ -231,7 +250,7 @@ describe('manager reads', () => {
 
     const auditRelay = await getBundleStub(env, config, 'audit-relay').getBundle(
       'audit-relay',
-      'staging',
+      'development',
       {}
     );
     if (auditRelay.status !== 'ok') throw new Error('expected ok');
@@ -252,10 +271,10 @@ describe('manager reads', () => {
     const policies = loadPolicies({
       'o11y.yaml': `${o11yAliasPolicy()}localOnlySecrets: [O11Y_SLACK_WEBHOOK_PAGE]\n`,
     });
-    expect(await policies.workloadHash('staging', 'o11y')).not.toBe(
-      await baseline.workloadHash('staging', 'o11y')
+    expect(await policies.workloadHash('development', 'o11y')).not.toBe(
+      await baseline.workloadHash('development', 'o11y')
     );
-    expect(await policies.hash('staging')).not.toBe(await baseline.hash('staging'));
+    expect(await policies.hash('development')).not.toBe(await baseline.hash('development'));
     await withPolicy(baseline, refresher => refresher.refreshAll());
     const before = await policyBundle(baseline, 'o11y');
     if (before.status !== 'ok') throw new Error(`expected ok, got ${before.status}`);
@@ -278,6 +297,190 @@ describe('manager reads', () => {
       value: 'ordinary-shared-fixture',
       source: 'shared',
     });
+  });
+
+  it('shared folder: resolves own, group, then /shared from the one /workloads read and tags the hash', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    const manager = installManager({
+      secrets: [
+        secret('/workloads/kwf-janitor', 'OWN_SECRET', 'own-value'),
+        secret('/workloads/kwf', 'GROUP_SECRET', 'group-value'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+        secret('/shared', 'SHARED_SECRET', 'shared-value'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy() });
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    // The group folder rides the recursive /workloads read: no request names it.
+    expect(manager.reads.map(read => read.folder).sort()).toEqual(['/shared', '/workloads']);
+
+    const built = await withPolicy(policies, refresher => buildBundle(refresher, 'kwf-janitor'));
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    expect(built.bundle.policyHash).toMatch(/^group:\/workloads\/kwf:\/workloads\/kwf-janitor:/);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'group-value',
+      source: 'group',
+    });
+    expect(built.bundle.missing).toEqual(['MISSING_SECRET']);
+
+    const served = await policyBundle(policies, 'kwf-janitor');
+    if (served.status !== 'ok') throw new Error(`expected ok, got ${served.status}`);
+    expect(served.secrets.OWN_SECRET?.value).toBe('own-value');
+    expect(served.secrets.GROUP_SECRET?.value).toBe('group-value');
+    expect(served.secrets.SHARED_SECRET?.value).toBe('shared-value');
+    const audit = await latestBundleAudit('kwf-janitor');
+    expect(audit).toMatchObject({
+      data: { attributes: { sources: ['own', 'group', 'shared'] } },
+    });
+
+    // A manager 304 reuses the stored copy, and the grouped bundle still answers 304.
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    expect(
+      manager.reads
+        .slice(2)
+        .map(read => read.ifNoneMatch)
+        .sort()
+    ).toEqual(['"shared-1"', '"workloads-1"']);
+    expect(await policyBundle(policies, 'kwf-janitor', served.etag)).toMatchObject({
+      status: 'not_modified',
+      etag: served.etag,
+    });
+
+    // A failed manager read still serves the grouped copy, marked stale.
+    manager.setReadStatus(503);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    const stale = await policyBundle(policies, 'kwf-janitor');
+    if (stale.status !== 'ok') throw new Error(`expected ok, got ${stale.status}`);
+    expect(stale.stale).toBe(true);
+    expect(stale.secrets.GROUP_SECRET?.value).toBe('group-value');
+  });
+
+  it('shared folder: an opted-out policy never resolves from /workloads/kwf', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    installManager({
+      secrets: [
+        secret('/workloads/kwf', 'GROUP_SECRET', 'group-only-value'),
+        secret('/workloads/kwf', 'SHARED_SECRET', 'group-only-shared'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy(false) });
+    const built = await withPolicy(policies, async refresher => {
+      await refresher.refreshAll();
+      return buildBundle(refresher, 'kwf-janitor');
+    });
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    // No opt-in: the group copy serves nothing, so /shared wins and a group-only name is missing.
+    expect(built.bundle.policyHash).toMatch(/^\/workloads\/kwf-janitor:/);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'shared-copy',
+      source: 'shared',
+    });
+    expect(built.bundle.secrets).not.toHaveProperty('SHARED_SECRET');
+    expect(built.bundle.missing).toContain('SHARED_SECRET');
+    expect(JSON.stringify(built.bundle.secrets)).not.toContain('group-only-value');
+    expect(JSON.stringify(built.bundle.secrets)).not.toContain('group-only-shared');
+  });
+
+  it('shared folder: an absent or empty group leaves /shared eligible and the hash untagged', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    installManager({
+      secrets: [
+        secret('/workloads/kwf', 'UNGRANTED_SECRET', 'never-ships'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+        secret('/shared', 'SHARED_SECRET', 'shared-value'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy() });
+    const built = await withPolicy(policies, async refresher => {
+      await refresher.refreshAll();
+      return buildBundle(refresher, 'kwf-janitor');
+    });
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    expect(built.bundle.policyHash).toMatch(/^\/workloads\/kwf-janitor:/);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'shared-copy',
+      source: 'shared',
+    });
+    expect(built.bundle.secrets).not.toHaveProperty('UNGRANTED_SECRET');
+  });
+
+  it('shared folder: a group reference row is refused there and leaves /shared eligible', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    installManager({
+      secrets: [
+        secret('/workloads/kwf', 'GROUP_SECRET', '${development.shared.CANONICAL}'),
+        secret('/shared', 'CANONICAL', 'canonical-value'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy() });
+    const built = await withPolicy(policies, async refresher => {
+      await refresher.refreshAll();
+      return buildBundle(refresher, 'kwf-janitor');
+    });
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'shared-copy',
+      source: 'shared',
+    });
+    expect(errors).toHaveBeenCalled();
+  });
+
+  it('shared folder: a refused group interpolation retains no prior literal on fresh read or 304', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const manager = installManager({
+      secrets: [
+        secret('/workloads/kwf', 'GROUP_SECRET', 'group-literal-value'),
+        secret('/shared', 'CANONICAL', 'canonical-value'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy() });
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    const before = await readPinnedManagerSnapshots();
+    expect(
+      before
+        .get('/workloads')
+        ?.entries.some(
+          entry =>
+            entry.path === '/workloads/kwf' &&
+            entry.name === 'GROUP_SECRET' &&
+            entry.value === 'group-literal-value'
+        )
+    ).toBe(true);
+
+    // The plain group row becomes a refused interpolation: no last-good literal may be
+    // retained in the snapshot, on this fresh read or on the 304 re-resolution after it.
+    manager.setFolderSecrets('/workloads', [
+      secret('/workloads/kwf', 'GROUP_SECRET', '${development.shared.CANONICAL}'),
+    ]);
+    const built = await withPolicy(policies, async refresher => {
+      await refresher.refreshAll();
+      await refresher.refreshAll();
+      return buildBundle(refresher, 'kwf-janitor');
+    });
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'shared-copy',
+      source: 'shared',
+    });
+    const after = await readPinnedManagerSnapshots();
+    const workloads = after.get('/workloads');
+    expect(workloads?.refused).toContainEqual({
+      path: '/workloads/kwf',
+      name: 'GROUP_SECRET',
+      version: 1,
+    });
+    expect(
+      workloads?.entries.some(
+        entry => entry.path === '/workloads/kwf' && entry.name === 'GROUP_SECRET'
+      )
+    ).toBe(false);
+    expect(JSON.stringify(workloads)).not.toContain('group-literal-value');
   });
 
   it('revalidates each folder with its ETag and builds from the stored copy on 304', async () => {
@@ -386,7 +589,7 @@ describe('manager reads', () => {
             if (property !== 'getByName') return Reflect.get(target, property);
             return (name: string) => {
               const stub = target.getByName(name);
-              if (name !== 'staging:o11y') return stub;
+              if (name !== 'development:o11y') return stub;
               return new Proxy(stub, {
                 get(stub, method) {
                   if (method !== 'putBundleV2') return Reflect.get(stub, method);
@@ -582,23 +785,23 @@ describe('manager reads', () => {
 
   it.each([
     ['another environment', '${production.shared.CANONICAL}'],
-    ['another workload', '${staging.workloads.audit-relay.CANONICAL}'],
-    ['a shared subfolder', '${staging.shared.nested.CANONICAL}'],
-    ['a minting folder', '${staging.ci.minting.CANONICAL}'],
-    ['a name found only under minting', '${staging.shared.MINT_ONLY}', 'MINT_ONLY'],
+    ['another workload', '${development.workloads.audit-relay.CANONICAL}'],
+    ['a shared subfolder', '${development.shared.nested.CANONICAL}'],
+    ['a minting folder', '${development.ci.minting.CANONICAL}'],
+    ['a name found only under minting', '${development.shared.MINT_ONLY}', 'MINT_ONLY'],
     [
       'a name found only in a shared subfolder',
-      '${staging.shared.SUBFOLDER_ONLY}',
+      '${development.shared.SUBFOLDER_ONLY}',
       'SUBFOLDER_ONLY',
     ],
     ['a local name', '${CANONICAL}'],
-    ['an invalid secret name', '${staging.shared.canonical}'],
-    ['a missing target', '${staging.shared.ABSENT}', 'ABSENT'],
-    ['a different target than the policy approves', '${staging.shared.OTHER}'],
-    ['an embedded interpolation', 'prefix-${staging.shared.CANONICAL}'],
-    ['a trailing suffix', '${staging.shared.CANONICAL}-suffix'],
-    ['a trailing newline', '${staging.shared.CANONICAL}\n'],
-    ['a second reference', '${staging.shared.CANONICAL}${staging.shared.CANONICAL}'],
+    ['an invalid secret name', '${development.shared.canonical}'],
+    ['a missing target', '${development.shared.ABSENT}', 'ABSENT'],
+    ['a different target than the policy approves', '${development.shared.OTHER}'],
+    ['an embedded interpolation', 'prefix-${development.shared.CANONICAL}'],
+    ['a trailing suffix', '${development.shared.CANONICAL}-suffix'],
+    ['a trailing newline', '${development.shared.CANONICAL}\n'],
+    ['a second reference', '${development.shared.CANONICAL}${development.shared.CANONICAL}'],
   ])(
     'refuses %s without falling through to the shared secret of the same name',
     async (_label, value, approved = 'CANONICAL') => {
@@ -640,7 +843,7 @@ describe('manager reads', () => {
     const alias = secret(
       '/workloads/o11y',
       'O11Y_CF_AE_API_TOKEN',
-      '${staging.shared.O11Y_SLACK_WEBHOOK_TICKET}'
+      '${development.shared.O11Y_SLACK_WEBHOOK_TICKET}'
     );
     const canonical = secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'ticket-fixture');
     const other = secret('/shared', 'OTHER', 'other-fixture');
@@ -650,7 +853,7 @@ describe('manager reads', () => {
 
     manager.setSecrets([
       alias,
-      { ...canonical, value: '${staging.shared.OTHER}', version: 2 },
+      { ...canonical, value: '${development.shared.OTHER}', version: 2 },
       { ...other, name: 'O11Y_SLACK_WEBHOOK_PAGE', version: 2 },
       other,
     ]);
@@ -676,7 +879,11 @@ describe('manager reads', () => {
   it('keeps a resolved alias last-good when its target disappears and recovers on 304', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     const canonical = secret('/shared', 'CANONICAL', 'first-fixture', { version: 7 });
-    const alias = secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', '${staging.shared.CANONICAL}');
+    const alias = secret(
+      '/workloads/o11y',
+      'O11Y_CF_AE_API_TOKEN',
+      '${development.shared.CANONICAL}'
+    );
     const other = secret('/shared', 'O11Y_SLACK_WEBHOOK_TICKET', 'ticket-fixture');
     const manager = installManager({ secrets: [canonical, alias, other] });
     const policies = loadPolicies({ 'o11y.yaml': o11yAliasPolicy(canonical.name) });
@@ -719,7 +926,9 @@ describe('manager reads', () => {
     async retainedPlain => {
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const name = 'O11Y_CF_AE_API_TOKEN';
-      const alias = secret('/workloads/o11y', name, '${staging.shared.CANONICAL}', { version: 2 });
+      const alias = secret('/workloads/o11y', name, '${development.shared.CANONICAL}', {
+        version: 2,
+      });
       const fallback = secret('/shared', name, 'same-name-fixture');
       const manager = installManager({
         secrets: retainedPlain
@@ -743,7 +952,7 @@ describe('manager reads', () => {
       const built = await buildBundle(base, 'o11y');
       if (built.status !== 'built') throw new Error('expected a fill from stored folders');
       expect(built.bundle.missing).toContain(name);
-      const reply = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'staging', {
+      const reply = await getBundleStub(env, config, 'o11y').getBundle('o11y', 'development', {
         ifNoneMatch: approved.etag,
       });
       expect(manager.reads).toHaveLength(priorReads);
@@ -899,7 +1108,7 @@ describe('the /ci folder', () => {
     'o11y.yaml': o11yAliasPolicy('CANONICAL'),
     'ci-release.yaml': `
 workload: ci-release
-environments: [staging]
+environments: [development]
 identity:
   kind: github-oidc
   repository: acme/repo
@@ -910,7 +1119,7 @@ identity:
   events: [workflow_dispatch]
 secrets: [CI_RELEASE_KEY, CI_ALIAS, CANONICAL]
 environmentGrants:
-  staging:
+  development:
     aliases: { CI_RELEASE_KEY: CANONICAL, CI_ALIAS: CANONICAL }
 `,
   });
@@ -938,7 +1147,11 @@ environmentGrants:
     const own = secret('/workloads/o11y', 'O11Y_KILO_GATEWAY_CLIENT_SECRET', 'plain-fixture');
     const shared = secret('/shared', 'CANONICAL', 'canonical-fixture', { version: 6 });
     const ci = secret('/ci/ci-release', 'CI_RELEASE_KEY', 'ci-fixture');
-    const alias = secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', '${staging.shared.CANONICAL}');
+    const alias = secret(
+      '/workloads/o11y',
+      'O11Y_CF_AE_API_TOKEN',
+      '${development.shared.CANONICAL}'
+    );
     const manager = installManager({ secrets: [own, shared, ci, alias] });
     await withCiPolicy(refresher => refresher.refreshAll());
     manager.setReadStatus(503);
@@ -1003,7 +1216,7 @@ environmentGrants:
       vi.spyOn(console, 'error').mockImplementation(() => {});
       const name = 'O11Y_CF_AE_API_TOKEN';
       const path = '/workloads/o11y';
-      const alias = secret(path, name, '${staging.shared.CANONICAL}', { version: 2 });
+      const alias = secret(path, name, '${development.shared.CANONICAL}', { version: 2 });
       const canonical = secret('/shared', 'CANONICAL', 'canonical-fixture');
       const fallback = secret('/shared', name, 'different-shared-fixture');
       const retained = secret(path, name, 'retained-fixture');
@@ -1093,7 +1306,7 @@ environmentGrants:
 
   it('uses the canonical id and version and rotates both dependent bundles on 304', async () => {
     const alias = 'O11Y_CF_AE_API_TOKEN';
-    const ref = '${staging.shared.CANONICAL}';
+    const ref = '${development.shared.CANONICAL}';
     const canonical = secret('/shared', 'CANONICAL', 'first-fixture', {
       version: 6,
       id: 'canonical-id',
@@ -1189,8 +1402,8 @@ environmentGrants:
       secret('/shared/nested', 'OTHER_DUPLICATE', 'synthetic-other-value'),
       secret('/ci/minting', 'MINT_ROOT', value),
       secret('/ci/minting/nested', 'MINT_CHILD', value),
-      secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', '${staging.shared.CANONICAL}'),
-      secret('/ci/ci-release', 'CI_ALIAS', '${staging.shared.CANONICAL}'),
+      secret('/workloads/o11y', 'O11Y_CF_AE_API_TOKEN', '${development.shared.CANONICAL}'),
+      secret('/ci/ci-release', 'CI_ALIAS', '${development.shared.CANONICAL}'),
       secret('/workloads/o11y', 'EMPTY_A', ''),
       secret('/shared', 'EMPTY_B', ''),
     ];
@@ -1213,7 +1426,7 @@ environmentGrants:
     expect(initial.map(event => event.data.attributes)).toEqual([
       {
         count: 2,
-        environment: 'staging',
+        environment: 'development',
         duplicateGroups: [
           '1:/ci/ci-release/CI_RELEASE_KEY',
           '1:/shared/CANONICAL',
@@ -1230,9 +1443,9 @@ environmentGrants:
       },
     ]);
     expect(logs.mock.calls.filter(call => call[0] === 'sts: manager duplicate values')).toEqual([
-      ['sts: manager duplicate values', { environment: 'staging', count: 2 }],
-      ['sts: manager duplicate values', { environment: 'staging', count: 2 }],
-      ['sts: manager duplicate values', { environment: 'staging', count: 2 }],
+      ['sts: manager duplicate values', { environment: 'development', count: 2 }],
+      ['sts: manager duplicate values', { environment: 'development', count: 2 }],
+      ['sts: manager duplicate values', { environment: 'development', count: 2 }],
     ]);
     expect(JSON.stringify(initial)).not.toMatch(/synthetic-|MINT_|EMPTY_/);
   });
@@ -1291,7 +1504,7 @@ environmentGrants:
     expect(await ciBundleRow()).toEqual({ ...firstCopy, stale: 1 });
     expect(warn).toHaveBeenCalledWith(
       'sts: /ci read failed; CI bundles keep their last copy, marked stale',
-      expect.objectContaining({ environment: 'staging' })
+      expect.objectContaining({ environment: 'development' })
     );
   });
 
@@ -1301,7 +1514,7 @@ environmentGrants:
     const manager = installManager({
       secrets: [
         canonical,
-        secret('/ci/ci-release', 'CI_RELEASE_KEY', '${staging.shared.CANONICAL}'),
+        secret('/ci/ci-release', 'CI_RELEASE_KEY', '${development.shared.CANONICAL}'),
       ],
     });
     await withCiPolicy(refresher => refresher.refreshAll());
@@ -1508,14 +1721,13 @@ describe('policy audit stream', () => {
     expect(rows).toHaveLength(1);
     const event = JSON.parse(rows[0]);
     expect(event.type).toBe('ai.kilo.sts.policy.changed');
-    // Every active policy the refresher applies, and no registration: a workload that activates
-    // its own policy file changes this list without a change here.
+    // Every active policy the refresher applies: a workload that activates its own policy file
+    // changes this list without a change here.
     const policies = RefresherDO.policies;
     const active = policies.snapshot(config.environment).map(entry => entry.workload);
     expect(active.length).toBeGreaterThan(0);
     const added: string[] = event.data.attributes.addedWorkloads;
     expect([...added].sort()).toEqual([...active].sort());
-    expect(added.filter(workload => policies.registered().includes(workload))).toEqual([]);
     expect(event.data.attributes.removedWorkloads).toEqual([]);
   });
 
@@ -1553,16 +1765,16 @@ describe('policy audit stream', () => {
         .one()
     );
     expect(legacySnapshot.parse(JSON.parse(persisted.snapshot))).toEqual([
-      { ...before.snapshot('staging')[0], audiences: [], scopes: [] },
+      { ...before.snapshot('development')[0], audiences: [], scopes: [] },
     ]);
-    expect(persisted.hash).toBe(await after.hash('staging'));
-    expect(persisted.hash).not.toBe(await before.hash('staging'));
+    expect(persisted.hash).toBe(await after.hash('development'));
+    expect(persisted.hash).not.toBe(await before.hash('development'));
     await withPolicy(plain, refresher => refresher.refreshAll());
     const events = (await refresherEvents())
       .map(row => AuditEventSchema.parse(JSON.parse(row)))
       .filter(event => event.type === 'ai.kilo.sts.policy.changed');
-    const canonical = 'staging:o11y:O11Y_CF_AE_API_TOKEN->CANONICAL';
-    const other = 'staging:o11y:O11Y_CF_AE_API_TOKEN->OTHER';
+    const canonical = 'development:o11y:O11Y_CF_AE_API_TOKEN->CANONICAL';
+    const other = 'development:o11y:O11Y_CF_AE_API_TOKEN->OTHER';
     expect(events.map(event => event.data.attributes)).toMatchObject([
       { addedAliases: [], removedAliases: [], aliasBaselineUnknown: true },
       { addedAliases: [canonical], removedAliases: [], aliasBaselineUnknown: false },
@@ -1576,7 +1788,7 @@ describe('policy audit stream', () => {
     async scenario => {
       const approved = loadPolicies({ 'o11y.yaml': o11yAliasPolicy('CANONICAL') });
       const plain = loadPolicies({ 'o11y.yaml': o11yAliasPolicy() });
-      const alias = 'staging:o11y:O11Y_CF_AE_API_TOKEN->CANONICAL';
+      const alias = 'development:o11y:O11Y_CF_AE_API_TOKEN->CANONICAL';
       installManager({ secrets: [] });
       await withPolicy(approved, refresher => refresher.refreshAll());
       await runInDurableObject(getRefresherStub(env, config), (_instance, state) => {

@@ -11,6 +11,7 @@ import { isTerminalTrpcCode, readTrpcErrorField } from '@/lib/trpc-error';
 import { type LiveSessionManagerHandle } from '@/components/agents/live-session-manager-registry';
 
 import { whenGlanceableAckHydrationSettled } from './ack-hydration';
+import { isPermissionNotPendingError } from './permission-not-pending';
 import { resolveAnsweredRaises } from './attention-rows';
 import { type FrontApprovableRow, pickFrontApprovableSession } from './front-approval';
 
@@ -184,6 +185,9 @@ async function answerFrontAsk(
   try {
     await handle.manager.respondToPermission(wait.requestId, 'once');
   } catch (error) {
+    if (isPermissionNotPendingError(error)) {
+      return { kind: 'request-gone' };
+    }
     return { kind: 'failed', retryable: deps.classifyFailure(error) === 'retryable' };
   }
   // The same ack the permission card performs once the wrapper accepted it,

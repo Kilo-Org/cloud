@@ -13,7 +13,7 @@ import {
 } from '@kilocode/cloud-agent-sdk';
 import { cloudSessionMessagesPageSchema } from '@kilocode/cloud-agent-sdk/schemas';
 import { createTRPCContext } from '@kilocode/web-shared/lib/trpc/init';
-import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-timeout';
+import { isSessionMessagesPageTimeout } from '@kilocode/web-shared/lib/trpc/session-messages-page-retryable';
 import { rootRouter } from '@/routers/root-router';
 import { toFetchedSessionData } from '../fetched-session-data';
 import {

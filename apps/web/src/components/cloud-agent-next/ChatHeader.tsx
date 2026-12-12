@@ -93,7 +93,7 @@ type ChatHeaderProps = {
   sessionTitle?: string;
   sessionActive: boolean;
   sandboxStatusEligible?: boolean;
-  /** This chat, to return to after a sign-in that replaces a retired session. */
+  /** This chat, to return to after a sign-in that replaces a retired browser session. */
   signInCallbackPath: string;
   /** Whether the source session is a Cloud Agent session that can be forked. */
   canForkToCloud?: boolean;
@@ -261,7 +261,6 @@ export function ChatHeader({
           <SandboxStatusIndicator
             key={`sandbox-status:${organizationId ?? 'personal'}:${sandboxScopeId}`}
             scopeId={sandboxScopeId}
-            cloudAgentSessionId={cloudAgentSessionId}
             organizationId={organizationId}
             sessionActive={sessionActive}
             signInCallbackPath={signInCallbackPath}

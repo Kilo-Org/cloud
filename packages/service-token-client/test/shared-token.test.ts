@@ -374,24 +374,6 @@ describe('shared exchanged token (D10)', () => {
     }
   });
 
-  it('does not share entries between key prefixes, in the cache or in memory', async () => {
-    const { calls, exchange } = fakeExchange({ budget: 100 });
-    const cache = fakeCache();
-    const instance = new SharedExchangedToken(cache, { settings: { jitterMs: 1 } });
-    const first = await instance.get(BASE_TOKEN, AUDIENCE, exchange, { keyPrefix: 'run-a' });
-    expect(first.report.source).toBe('exchanged');
-    const again = await instance.get(BASE_TOKEN, AUDIENCE, exchange, { keyPrefix: 'run-a' });
-    expect(again.report.source).toBe('memory');
-    const otherRun = await instance.get(BASE_TOKEN, AUDIENCE, exchange, { keyPrefix: 'run-b' });
-    expect(otherRun.report.source).toBe('exchanged');
-    const otherInstance = new SharedExchangedToken(cache, { settings: { jitterMs: 1 } });
-    const fromCache = await otherInstance.get(BASE_TOKEN, AUDIENCE, exchange, {
-      keyPrefix: 'run-b',
-    });
-    expect(fromCache.report.source).toBe('cache');
-    expect(calls.attempts).toBe(2);
-  });
-
   it('exchanges once per instance when the cache keeps nothing', async () => {
     const { calls, exchange } = fakeExchange({ budget: 100 });
     const nothing: SharedCache = {
@@ -840,8 +822,8 @@ describe('shared exchanged token (D10)', () => {
       return { cache, calls };
     }
 
-    const STAGING = baseToken({
-      environment: 'staging',
+    const CUSTOM = baseToken({
+      environment: 'qa',
       custom_environment_id: 'env_AWLwIFdyYSjUqXEoh7aH9E8Kg39b',
     });
 
@@ -849,14 +831,14 @@ describe('shared exchanged token (D10)', () => {
       const { cache, calls } = watchedCache();
       const { calls: exchanges, exchange } = fakeExchange({ budget: 100 });
       const instance = new SharedExchangedToken(cache);
-      const first = await instance.get(STAGING, AUDIENCE, exchange);
+      const first = await instance.get(CUSTOM, AUDIENCE, exchange);
       expect(first).toMatchObject({
         status: 'ok',
         report: { source: 'exchanged', cacheReads: 0, cacheWrites: 0, waitedMs: 0 },
       });
-      expect((await instance.get(STAGING, AUDIENCE, exchange)).report.source).toBe('memory');
+      expect((await instance.get(CUSTOM, AUDIENCE, exchange)).report.source).toBe('memory');
       // Another instance shares nothing: it exchanges for itself.
-      const other = await new SharedExchangedToken(cache).get(STAGING, AUDIENCE, exchange);
+      const other = await new SharedExchangedToken(cache).get(CUSTOM, AUDIENCE, exchange);
       expect(other.report.source).toBe('exchanged');
       expect(exchanges.attempts).toBe(2);
       // STS refusing its own token keeps it and writes no refusal marker.
@@ -868,7 +850,7 @@ describe('shared exchanged token (D10)', () => {
       const { cache, calls } = watchedCache();
       const { exchange } = fakeExchange({ budget: 100 });
       const result = await new SharedExchangedToken(cache).get(
-        baseToken({ environment: 'staging' }),
+        baseToken({ environment: 'qa' }),
         AUDIENCE,
         exchange
       );
@@ -879,7 +861,7 @@ describe('shared exchanged token (D10)', () => {
     it('fails at once on a 429, with no poll', async () => {
       const { cache, calls } = watchedCache();
       const { exchange } = fakeExchange({ budget: 0 });
-      const result = await new SharedExchangedToken(cache).get(STAGING, AUDIENCE, exchange);
+      const result = await new SharedExchangedToken(cache).get(CUSTOM, AUDIENCE, exchange);
       expect(result).toMatchObject({
         status: 'failed',
         detail: 'the exchange answered 429 and a custom environment shares no token',

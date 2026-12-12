@@ -13,7 +13,7 @@ import {
   readCappedText,
 } from '../../src/http';
 import { IdentityVerifier } from '../../src/identity/verify';
-import { policyIndex } from '../../src/policy';
+import { servedPolicies } from '../fixtures/served-policies';
 import { installManager, stubOfflineNetwork } from './manager';
 import { resetBundleObject, resetDenialObject } from './reset';
 import { config, env } from './test-env';
@@ -289,7 +289,7 @@ describe('worker-binding entry', () => {
       secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 7, id: 'id-ae' } },
       missing: [],
       fetchedAt: new Date().toISOString(),
-      policyHash: await policyIndex.workloadHash('staging', 'o11y'),
+      policyHash: await servedPolicies.workloadHash('development', 'o11y'),
       stale: false,
       generation: 1,
     });
@@ -301,7 +301,8 @@ describe('worker-binding entry', () => {
       'o11y',
       {},
       promise => pending.push(promise),
-      'worker_rpc'
+      'worker_rpc',
+      servedPolicies
     );
     if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
     expect(result.workload).toBe('o11y');

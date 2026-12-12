@@ -196,6 +196,20 @@ describe('GET /users/after-sign-in', () => {
     expect(response.headers.get('location')).toBe('http://localhost:3000/claw');
   });
 
+  it('preserves callbackPath=/admin/secrets through after-sign-in', async () => {
+    // The full round trip the recovery arms rely on: getSignInCallbackUrl keeps the
+    // callback, and this route redirects a signed-in operator onto it (not /profile).
+    expect(getSignInCallbackUrl({ callbackPath: '/admin/secrets' })).toBe(
+      '/users/after-sign-in?callbackPath=%2Fadmin%2Fsecrets'
+    );
+    const response = await GET(
+      new NextRequest('http://localhost:3000/users/after-sign-in?callbackPath=%2Fadmin%2Fsecrets')
+    );
+
+    expect(response.status).toBe(307);
+    expect(response.headers.get('location')).toBe('http://localhost:3000/admin/secrets');
+  });
+
   it('routes callbackPath=/cloud/sessions through the interstitial', async () => {
     const response = await GET(
       new NextRequest('http://localhost:3000/users/after-sign-in?callbackPath=%2Fcloud%2Fsessions')

@@ -13,6 +13,9 @@ import {
   type CloudAgentWorktreeId,
   type DeleteHostedWorkspaceSessionParams,
 } from '@kilocode/session-ingest-contracts';
+import { removeDeletedSessionsFromManifests } from './worktree-session-manifest';
+import { recordHostedDeleteBindings } from './hosted-delete-ledger';
+import { revokeSessionShareGenerations } from './session-share-token';
 import { lockSessionRetirement } from './session-row';
 import { SessionDeleteRaceError } from './session-delete-serialization';
 
@@ -20,8 +23,10 @@ type SessionTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 
 type SessionDeleteRow = {
   session_id: string;
+  cloud_agent_worktree_id: string | null;
   parent_session_id: string | null;
   organization_id: string | null;
+  cloud_agent_session_id: string | null;
   git_url: string | null;
   git_branch: string | null;
   created_on_platform: string;
@@ -46,6 +51,49 @@ export class HostedWorkspaceSessionDeleteError extends Error {
     this.name = 'HostedWorkspaceSessionDeleteError';
     this.code = code;
   }
+}
+
+export async function lockSessionWorkspaces(
+  tx: SessionTransaction,
+  kiloUserId: string,
+  rows: readonly Pick<SessionDeleteRow, 'cloud_agent_worktree_id'>[]
+): Promise<void> {
+  const worktreeIds = rows.flatMap(row =>
+    row.cloud_agent_worktree_id == null ? [] : [row.cloud_agent_worktree_id]
+  );
+  if (worktreeIds.length === 0) return;
+  await tx
+    .select({ worktreeId: cloud_agent_worktrees.worktree_id })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(
+        inArray(cloud_agent_worktrees.worktree_id, [...new Set(worktreeIds)]),
+        eq(cloud_agent_worktrees.kilo_user_id, kiloUserId)
+      )
+    )
+    .orderBy(asc(cloud_agent_worktrees.worktree_id))
+    .for('update');
+}
+
+export async function removeWorkspaceSessionTabs(
+  tx: SessionTransaction,
+  kiloUserId: string,
+  row: Pick<SessionDeleteRow, 'session_id' | 'cloud_agent_worktree_id'>
+): Promise<void> {
+  if (row.cloud_agent_worktree_id == null) return;
+  await tx
+    .update(cloud_agent_worktrees)
+    .set({
+      closed_session_ids: sql`array_remove(${cloud_agent_worktrees.closed_session_ids}, ${row.session_id})`,
+      tab_order: sql`array_remove(${cloud_agent_worktrees.tab_order}, ${row.session_id})`,
+    })
+    .where(
+      and(
+        eq(cloud_agent_worktrees.worktree_id, row.cloud_agent_worktree_id),
+        eq(cloud_agent_worktrees.kilo_user_id, kiloUserId),
+        sql`${row.session_id} = ANY(${cloud_agent_worktrees.closed_session_ids} || ${cloud_agent_worktrees.tab_order})`
+      )
+    );
 }
 
 /**
@@ -73,6 +121,7 @@ export async function lockAndAssertWorkspaceRootSurvives(
       deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
       organizationId: cloud_agent_worktrees.organization_id,
       ownerId: cloud_agent_worktrees.kilo_user_id,
+      version: cloud_agent_worktrees.version,
     })
     .from(cloud_agent_worktrees)
     .where(eq(cloud_agent_worktrees.worktree_id, workspaceId))
@@ -113,7 +162,10 @@ export async function lockAndAssertWorkspaceRootSurvives(
   ) {
     throw new HostedWorkspaceSessionDeleteError(WORKSPACE_IDENTITY_CONFLICT);
   }
-  if (roots.length < 2) {
+  if (roots.length < 2 && (worktree?.version ?? 1) < 2) {
+    // A version 2 workspace exists before its first chat and outlives its last
+    // one; deleting the last chat keeps the workspace and its compute. Legacy
+    // chat workspaces keep the confirmation-and-delete behavior unchanged.
     throw new HostedWorkspaceSessionDeleteError(WORKSPACE_REQUIRES_ROOT_SESSION);
   }
   return workspaceId;
@@ -182,6 +234,7 @@ export async function deleteHostedWorkspaceSessionRows(
         cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
         cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
         parent_session_id: cli_sessions_v2.parent_session_id,
+        organization_id: cli_sessions_v2.organization_id,
       })
       .from(cli_sessions_v2)
       .where(
@@ -248,7 +301,9 @@ export async function deleteHostedWorkspaceSessionRows(
       .select({
         session_id: cli_sessions_v2.session_id,
         parent_session_id: cli_sessions_v2.parent_session_id,
+        cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
         organization_id: cli_sessions_v2.organization_id,
+        cloud_agent_session_id: cli_sessions_v2.cloud_agent_session_id,
         git_url: cli_sessions_v2.git_url,
         git_branch: cli_sessions_v2.git_branch,
         created_on_platform: cli_sessions_v2.created_on_platform,
@@ -277,6 +332,9 @@ export async function deleteHostedWorkspaceSessionRows(
       }
     }
 
+    for (const deletedRow of rows) {
+      await removeWorkspaceSessionTabs(tx, params.kiloUserId, deletedRow);
+    }
     for (const sessionId of orderedSessionIds) {
       await tx
         .delete(cli_sessions_v2)
@@ -287,6 +345,10 @@ export async function deleteHostedWorkspaceSessionRows(
           )
         );
     }
+    await revokeSessionShareGenerations(tx, {
+      kiloUserId: params.kiloUserId,
+      sessionIds: orderedSessionIds,
+    });
     if (params.requirePersonalSubtree) {
       await tx.execute(sql`
         INSERT INTO ${cli_session_retirements}
@@ -295,6 +357,26 @@ export async function deleteHostedWorkspaceSessionRows(
         FROM unnest(${sql.param(orderedSessionIds)}::text[]) AS sessions(id)
       `);
     }
+    await removeDeletedSessionsFromManifests(
+      tx,
+      orderedSessionIds.map(sessionId => ({
+        session_id: sessionId,
+        cloud_agent_worktree_id: params.workspaceId,
+      }))
+    );
+    const organizationId = params.organizationId ?? row.organization_id;
+    await recordHostedDeleteBindings(tx, {
+      kiloUserId: params.kiloUserId,
+      sessionId: params.sessionId,
+      organizationId,
+      bindings: [
+        {
+          kiloSessionId: params.sessionId,
+          organizationId,
+          cloudAgentSessionId: params.cloudAgentSessionId,
+        },
+      ],
+    });
 
     return { deleted: true, deletedSessionIds: orderedSessionIds, rows };
   });

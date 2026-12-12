@@ -593,4 +593,26 @@ describe('token key-set object', () => {
       );
     expect(shardOutcome).toBe('refused');
   });
+
+  it('refuses to sign a stale snapshot after rebuild failure and throttles foreground rebuilds', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await read();
+    const spy = vi
+      .spyOn(TokenSignerDO.prototype, 'getJwks')
+      .mockRejectedValue(new Error('shard down'));
+    await runInDurableObject(keySet(), async (instance, state) => {
+      await instance.invalidate(0);
+      await state.storage.deleteAlarm();
+    });
+    const first = await keySet().read([]);
+    const callsAfterFirst = spy.mock.calls.length;
+    const second = await keySet().read([]);
+    expect(first).toMatchObject({ status: 'ok', stale: true });
+    expect(second).toMatchObject({ status: 'ok', stale: true });
+    // Second immediate foreground read honors backoff without fanning out to shards again.
+    expect(spy.mock.calls.length).toBe(callsAfterFirst);
+
+    const signed = await keySet().signSnapshot('v1', []);
+    expect(signed.jws).toBeNull();
+  });
 });

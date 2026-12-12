@@ -196,7 +196,16 @@ async function call(url: string, init: CallInit, step: string): Promise<unknown>
   } catch {
     throw new ProviderError('retryable', `${step}_unreachable`);
   }
-  const body: unknown = await response.json().catch(() => null);
+  let body: unknown;
+  try {
+    body = await response.json();
+  } catch (error) {
+    // A completed body that is not JSON classifies by its status alone; a transport failure
+    // while the body streamed (abort, timeout, reset) is retryable, never a malformed answer.
+    if (!(error instanceof SyntaxError))
+      throw new ProviderError('retryable', `${step}_unreachable`);
+    body = null;
+  }
   const code = oauthErrorCode(body);
   const reason =
     code === null ? `${step}_${response.status}` : `${step}_${response.status}_${code}`;
@@ -365,24 +374,59 @@ export const IdTokenClaimsSchema = z.looseObject({
  * drops the fact instead of failing the whole parse, so a provider cannot refuse a sign-in with
  * a name. The picture is not a page image (`img-src 'self'`); it is stored for the Web account.
  */
-const ProfileNameSchema = z.string().min(1).max(256);
-const ProfilePictureSchema = z.string().min(1).max(2048);
+const ProfileNameSchema = z.string().trim().min(1).max(256);
+const ProfileNamePartSchema = z.string().trim().min(1);
+const ProfilePictureSchema = z.string().trim().min(1).max(2048);
+const RawAttributesSchema = z.record(z.string(), z.unknown());
+const PLACEHOLDER_DISPLAY_NAME_RE = /^(undefined|null)(\s+(undefined|null))?$/i;
+
+function isUsableDisplayName(value: string | undefined): value is string {
+  return (
+    value !== undefined &&
+    !value.includes('@') &&
+    !value.includes('＠') &&
+    !PLACEHOLDER_DISPLAY_NAME_RE.test(value)
+  );
+}
+
+function isEmailLocalPart(value: string, email?: string | null): boolean {
+  const localPart = email?.split('@')[0]?.toLowerCase();
+  return localPart !== undefined && localPart.length > 0 && value.toLowerCase() === localPart;
+}
+
+/**
+ * The `name` claim, else the given and family names. Prefers a real name over
+ * an email local-part fallback and drops email-shaped or placeholder values so
+ * private addresses never enter display-name fields.
+ */
+function displayNameOf(payload: JWTPayload, email?: string | null): string | undefined {
+  const rawName = ProfileNameSchema.safeParse(payload.name).data;
+  const name = isUsableDisplayName(rawName) ? rawName : undefined;
+  const parts = [payload.given_name, payload.family_name].flatMap(
+    part => ProfileNamePartSchema.safeParse(part).data ?? []
+  );
+  const rawFull = ProfileNameSchema.safeParse(parts.join(' ')).data;
+  const fullName = isUsableDisplayName(rawFull) ? rawFull : undefined;
+  if (name !== undefined && !isEmailLocalPart(name, email)) return name;
+  if (fullName !== undefined && !isEmailLocalPart(fullName, email)) return fullName;
+  return name ?? fullName;
+}
 
 export async function verifyIdToken(
   spec: OidcSpec,
   audience: string | readonly string[],
   idToken: string
 ): Promise<JWTPayload> {
+  let payload: JWTPayload;
   try {
-    const { payload } = await jwtVerify(idToken, keySet(spec.endpoints.jwks), {
+    ({ payload } = await jwtVerify(idToken, keySet(spec.endpoints.jwks), {
       issuer: [...spec.endpoints.issuers],
       audience: typeof audience === 'string' ? audience : [...audience],
       algorithms: [...spec.idTokenAlgorithms],
       requiredClaims:
         spec.idTokenNonce === 'required' ? ['sub', 'iat', 'exp', 'nonce'] : ['sub', 'iat', 'exp'],
       clockTolerance: 60,
-    });
-    return payload;
+    }));
   } catch (error) {
     if (error instanceof errors.JWKSTimeout) throw new ProviderError('retryable', 'jwks_timeout');
     if (error instanceof errors.JOSEError)
@@ -390,6 +434,16 @@ export async function verifyIdToken(
     // createRemoteJWKSet rethrows a failed key-set fetch as it came.
     throw new ProviderError('retryable', 'jwks_unreachable');
   }
+  // OIDC Core section 3.1.3.7: an ID token may name several audiences, and the client must be one
+  // of them. `jwtVerify` refuses a token that names none of the trusted audiences; this closes the
+  // other side, so a token carrying a trusted audience plus an extra one is refused too.
+  const allowed = new Set(typeof audience === 'string' ? [audience] : audience);
+  const named = payload.aud;
+  const audiences = typeof named === 'string' ? [named] : Array.isArray(named) ? named : [];
+  if (audiences.length === 0 || audiences.some(value => !allowed.has(value))) {
+    throw new ProviderError('refused', 'id_token_audience');
+  }
+  return payload;
 }
 
 /** Whether the ID token proves control of `email` (src/signin/providers/specs.ts). */
@@ -439,7 +493,7 @@ async function oidcIdentity(
       ? claims.hd
       : undefined;
   // Read apart: an over-long picture never drops a valid name, and the reverse.
-  const displayName = ProfileNameSchema.safeParse(payload.name).data;
+  const displayName = displayNameOf(payload, email);
   const displayPicture = ProfilePictureSchema.safeParse(payload.picture).data;
   return {
     subject: claims.sub,
@@ -610,15 +664,40 @@ export async function workosIdentity(
       ),
       'profile_response'
     );
+    const email = normalizeEmail(profile.email);
+    const rawAttributes = RawAttributesSchema.safeParse(profile.raw_attributes).data ?? {};
+    const displayName = displayNameOf(
+      {
+        name:
+          typeof rawAttributes.name === 'string'
+            ? rawAttributes.name
+            : typeof rawAttributes.displayName === 'string'
+              ? rawAttributes.displayName
+              : undefined,
+        given_name: ProfileNamePartSchema.safeParse(profile.first_name).data,
+        family_name: ProfileNamePartSchema.safeParse(profile.last_name).data,
+      },
+      email
+    );
+    const displayPicture = ProfilePictureSchema.safeParse(rawAttributes.picture).data;
     return {
       status: 'ok',
       identity: {
         subject: profile.id,
-        email: normalizeEmail(profile.email),
+        email,
         // An SSO sign-in never links by email (design 5.2); its domain is checked instead.
         emailProven: false,
         workosConnectionId: profile.connection_id,
         workosOrganizationId: profile.organization_id ?? null,
+        ...(displayName !== undefined || displayPicture !== undefined
+          ? {
+              profile: {
+                clientId,
+                ...(displayName === undefined ? {} : { name: displayName }),
+                ...(displayPicture === undefined ? {} : { imageUrl: displayPicture }),
+              },
+            }
+          : {}),
       },
     };
   } catch (error) {

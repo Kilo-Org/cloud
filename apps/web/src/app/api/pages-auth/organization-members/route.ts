@@ -11,7 +11,6 @@ import {
   findOrganizationMembers,
   OrganizationMemberSearchQuerySchema,
 } from '@/lib/organizations/organization-member-search';
-import { pagesAuthAcceptMode } from '@/lib/pages-auth/pages-auth-accept';
 import { PAGES_AUTH_MEMBERS_GRANT, pagesAuthCaller } from '@/lib/pages-auth/pages-auth-caller';
 import { isPagesMemberSearchEnabled } from '@/lib/pages-auth/pages-directory';
 import { isPagesMemberSearchProofFor } from '@/lib/pages-auth/pages-member-search-proof';
@@ -58,8 +57,8 @@ function refuse(status: number, error: string) {
  * Searches one organization's members, or confirms one member, for a person
  * signed in to a Pages deployment.
  *
- * A Pages deployment calls this from its server with its shared secret or an
- * STS token for the `pages-dev` workload as a bearer credential, and one of:
+ * A Pages deployment calls this from its server with a scoped STS token for the `pages-dev`
+ * workload as a bearer credential, and one of:
  *
  *     { audience, searcher_id, organization_id, proof, query }
  *     { audience, searcher_id, organization_id, proof, member_id }
@@ -87,9 +86,6 @@ function refuse(status: number, error: string) {
 export const POST = withRestTiming(
   '/api/pages-auth/organization-members',
   async (request: Request) => {
-    // An unknown acceptance mode is a configuration fault: 503 before the endpoint switch or a
-    // body read, so it can never fold into 404 or 400.
-    if (pagesAuthAcceptMode() === null) return refuse(503, 'temporarily_unavailable');
     if (!isPagesMemberSearchEnabled()) return refuse(404, 'not_found');
 
     const body: unknown = await request.json().catch(() => null);

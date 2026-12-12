@@ -1,6 +1,8 @@
 import { createExecutionContext } from 'cloudflare:test';
 import {
   UTS_ENDPOINTS,
+  UTS_EXCHANGE_LIMITS,
+  UTS_WORK_GRANT_DERIVE_PATH,
   UTS_WORK_GRANT_LINK_PATH,
   UTS_WORK_GRANT_LINK_SCOPE,
   UTS_WORK_GRANT_REVOKE_PATH,
@@ -8,11 +10,15 @@ import {
 } from '@kilocode/uts-contracts';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { UtsConfig } from '../../src/env';
+import { newExchangeWindows } from '../../src/exchange/limits';
 import {
   workGrantLinkValidator,
   type PrincipalMintBinding,
 } from '../../src/workflow-grants/security-principal';
-import { handleWorkSourceRevoke } from '../../src/workflow-grants/work-source';
+import {
+  handleWorkSourceDerive,
+  handleWorkSourceRevoke,
+} from '../../src/workflow-grants/work-source';
 import type { WorkSources } from '../../src/workflow-grants/work-source-store';
 
 const config: UtsConfig = {
@@ -27,6 +33,49 @@ const config: UtsConfig = {
 const grantId = 'c0bf70eb-a135-49c3-ab7b-d8ffb1475338';
 
 afterEach(() => vi.restoreAllMocks());
+
+it.each([
+  {
+    path: UTS_WORK_GRANT_DERIVE_PATH,
+    handle: handleWorkSourceDerive,
+    body: { target: `review-attempt:${grantId}`, scope: 'cloud-agent-next:review-session.start' },
+    acceptedStatus: 200,
+  },
+  {
+    path: UTS_WORK_GRANT_REVOKE_PATH,
+    handle: handleWorkSourceRevoke,
+    body: { target: `review-attempt:${grantId}` },
+    acceptedStatus: 204,
+  },
+])('bounds $path before parsing the request', async ({ path, handle, body, acceptedStatus }) => {
+  const deps = {
+    config,
+    callers: async () => ({ status: 'verified', workload: 'kilo-code-review-worker' }),
+    store: {
+      create: vi.fn(),
+      findRoot: async () => ({ target: `review-installation:${grantId}`, org_id: null }),
+      derive: async () => grantId,
+      exchange: vi.fn(),
+      revoke: async () => ({ outcome: 'revoked', feed_entries: [] }),
+    },
+    validateLink: async () => 'valid',
+    validateWebRevocation: vi.fn(),
+    publish: async () => 'published',
+  } satisfies Parameters<typeof handleWorkSourceDerive>[1] &
+    Parameters<typeof handleWorkSourceRevoke>[1];
+  const send = (payload: string) =>
+    handle(
+      new Request(`${config.endpoints.issuer}${path}`, { method: 'POST', body: payload }),
+      deps
+    );
+  const json = JSON.stringify({ grant_id: grantId, ...body });
+  const atLimit = json.padEnd(4096, ' ');
+  expect((await send(atLimit)).status).toBe(acceptedStatus);
+  const rejected = await send(`${atLimit} `);
+  expect(rejected.status).toBe(413);
+  expect(await rejected.json()).toMatchObject({ error: 'invalid_request' });
+  expect((await send('{')).status).toBe(400);
+});
 
 it.each([302, 307])(
   'refuses a %i callback without following it or retiring the grant',
@@ -79,3 +128,39 @@ it.each([302, 307])(
     expect(publish).not.toHaveBeenCalled();
   }
 );
+
+it('charges the per-grant derive budget before the store, Web or a provider is reached', async () => {
+  const findRoot = vi.fn(async () => null);
+  const validateLink = vi.fn(async () => 'valid' as const);
+  const deps = {
+    config,
+    callers: async () => ({ status: 'verified' as const, workload: 'kilo-code-review-worker' }),
+    store: { create: vi.fn(), findRoot, derive: vi.fn(), exchange: vi.fn(), revoke: vi.fn() },
+    validateLink,
+    windows: newExchangeWindows(),
+  };
+  const derive = (id: string) =>
+    handleWorkSourceDerive(
+      new Request(`${config.endpoints.issuer}${UTS_WORK_GRANT_DERIVE_PATH}`, {
+        method: 'POST',
+        body: JSON.stringify({
+          grant_id: id,
+          target: `review-attempt:${grantId}`,
+          scope: 'cloud-agent-next:review-session.start',
+        }),
+      }),
+      deps
+    );
+  const limit = UTS_EXCHANGE_LIMITS.subject;
+  for (let attempt = 0; attempt < limit; attempt += 1) {
+    expect((await derive(grantId)).status).toBe(400);
+  }
+  // The same root, spelled in capitals, is the same budget.
+  const refused = await derive(grantId.toUpperCase());
+  expect(refused.status).toBe(429);
+  expect(refused.headers.get('Retry-After')).not.toBeNull();
+  expect(findRoot).toHaveBeenCalledTimes(limit);
+  expect(validateLink).not.toHaveBeenCalled();
+  // Another root keeps its own budget.
+  expect((await derive(crypto.randomUUID())).status).toBe(400);
+});

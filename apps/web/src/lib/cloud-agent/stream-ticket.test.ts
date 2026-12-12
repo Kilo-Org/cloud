@@ -117,17 +117,14 @@ describe('signStreamTicket', () => {
     expect(defaulted.aud).toBe('cloud-agent-stream');
   });
 
-  it('keeps the terminal audience and the 60s default TTL for terminal tickets', async () => {
+  it('signs the mobile UTS key provenance without changing the 60s stream TTL', async () => {
     const { ticket } = await signStreamTicket({
-      purpose: 'terminal',
       userId: 'u',
       cloudAgentSessionId: 's',
-      ptyId: 'pty_1',
+      utsGrantKid: 'fixture-key',
     });
-
     const decoded = decode(ticket);
-    expect(decoded.aud).toBe('cloud-agent-terminal');
-    expect(decoded.purpose).toBe('terminal');
+    expect(decoded.utsGrantKid).toBe('fixture-key');
     expect(decoded.exp! - decoded.iat!).toBe(60);
   });
 });

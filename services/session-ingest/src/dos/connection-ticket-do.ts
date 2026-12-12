@@ -14,6 +14,7 @@ const ticketSessionSchema = z.object({
   sid: z.string().min(1),
   issuedAt: z.number().int(),
   expiresAt: z.number().int(),
+  kid: z.string().min(1).optional(),
 });
 
 const ticketStateSchema = z.object({

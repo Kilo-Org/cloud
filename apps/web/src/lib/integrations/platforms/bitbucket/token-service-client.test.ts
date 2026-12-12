@@ -217,7 +217,6 @@ describe('fetchBitbucketRepositoriesFromTokenService', () => {
 });
 
 describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
-  const originalIssuer = process.env.GIT_FORGE_TOKEN_ISSUER;
   const mint = jest.mocked(mintForgeAccountToken);
   const origin = jest.mocked(forgeTokenServiceOrigin);
   const auth = jest.mocked(gitTokenServiceAuth);
@@ -231,7 +230,6 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
   };
 
   beforeEach(() => {
-    process.env.GIT_FORGE_TOKEN_ISSUER = 'uts';
     mint.mockReset();
     origin.mockReset().mockReturnValue('https://git-token-service.example.test');
     auth.mockClear();
@@ -239,8 +237,6 @@ describe('fetchBitbucketRepositoriesFromTokenService UTS arm', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
-    if (originalIssuer === undefined) delete process.env.GIT_FORGE_TOKEN_ISSUER;
-    else process.env.GIT_FORGE_TOKEN_ISSUER = originalIssuer;
   });
 
   it('mints one organization-bound UTS token and never the HS256 signer', async () => {

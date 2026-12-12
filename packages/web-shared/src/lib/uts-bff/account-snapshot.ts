@@ -104,6 +104,9 @@ export type AccountSnapshotRefusal =
         | 'unsupported_passkey';
     };
 
+/** The refusal reasons a drain records against an account's import row. */
+export type SourceRefusal = AccountSnapshotRefusal['reason'];
+
 export type AccountSnapshotResult =
   | { outcome: 'snapshot'; snapshot: AccountImportRequest }
   | AccountSnapshotRefusal
@@ -159,7 +162,7 @@ function continuityProofFor(stored: unknown): ContinuityProof | null {
     verifiedEmail: proof.verifiedEmail,
     workosConnectionId: proof.workosConnectionId ?? null,
     workosOrganizationId: proof.workosOrganizationId ?? null,
-    sourceEnvironment: proof.sourceEnvironment,
+    sourceEnvironment: proof.sourceEnvironment === 'staging' ? undefined : proof.sourceEnvironment,
     observedAt: proof.observedAt,
   };
 }
@@ -279,11 +282,16 @@ export function loadUtsAccountSnapshot(
   return readQualifiedSnapshot(userId, mode, readContinuity);
 }
 
-export function loadWebAccountMirror(
+export async function loadWebAccountMirror(
   userId: string,
   readContinuity: UtsImportContinuityReader = createUtsImportContinuityReader()
 ): Promise<WebMirrorSnapshotResult> {
-  return readQualifiedSnapshot(userId, 'mirror', readContinuity);
+  // One implementation for one account and many: the batch read answers `read_failed` instead of
+  // throwing, and the single read rethrows it as the transaction always did.
+  const [read] = await loadWebAccountMirrors([userId], readContinuity);
+  if (read === undefined) throw new Error('Missing Web account mirror');
+  if (read.outcome === 'read_failed') throw read.error;
+  return read;
 }
 
 /** The most accounts one batched mirror read binds into its per-table queries. */
@@ -386,16 +394,11 @@ function readQualifiedSnapshot(
   mode: 'manual' | 'bulk',
   read: UtsImportContinuityReader
 ): Promise<AccountSnapshotResult>;
-function readQualifiedSnapshot(
-  userId: string,
-  mode: 'mirror',
-  read: UtsImportContinuityReader
-): Promise<WebMirrorSnapshotResult>;
 async function readQualifiedSnapshot(
   userId: string,
-  mode: SnapshotMode,
+  mode: 'manual' | 'bulk',
   readContinuity: UtsImportContinuityReader
-): Promise<AccountSnapshotResult | WebMirrorSnapshotResult> {
+): Promise<AccountSnapshotResult> {
   const continuity = continuityContextFromEnv(process.env, {
     openai: OPENAI_ISSUER,
     claude: CLAUDE_OIDC_ISSUER,
@@ -423,17 +426,13 @@ async function readQualifiedSnapshot(
 
 function readSnapshot(
   userId: string,
-  mode: SnapshotMode,
+  mode: 'manual' | 'bulk',
   continuity: ContinuityContext
-): Promise<SnapshotRead | MirrorRead> {
-  const passkeyRowLimit =
-    (mode === 'mirror' ? UTS_WEB_MIRROR_PASSKEY_LIMIT : LEGACY_PASSKEY_CAP) + 1;
+): Promise<SnapshotRead> {
   return db.transaction(
-    async (tx): Promise<SnapshotRead | MirrorRead> => {
-      const rows = rowsFor(await readSnapshotRows(tx, [userId], passkeyRowLimit), userId);
-      return mode === 'mirror'
-        ? buildSnapshot(userId, 'mirror', continuity, rows)
-        : buildSnapshot(userId, mode, continuity, rows);
+    async (tx): Promise<SnapshotRead> => {
+      const rows = rowsFor(await readSnapshotRows(tx, [userId], LEGACY_PASSKEY_CAP + 1), userId);
+      return buildSnapshot(userId, mode, continuity, rows);
     },
     { isolationLevel: 'repeatable read', accessMode: 'read only' }
   );

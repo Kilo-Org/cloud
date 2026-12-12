@@ -14,6 +14,7 @@ import {
   controlPlaneWorkspaceFailureSubtypeSchema,
   type ControlPlaneCredentialSource,
   type ControlPlaneFailureReason,
+  type ControlPlaneGitFailure,
   type ControlPlanePreparationStep,
   type ControlPlaneReviewCheckoutDiagnostics,
   type ControlPlaneRouteSpec,
@@ -92,6 +93,12 @@ export type RoutePreparationProgress = {
   step: ControlPlanePreparationStep;
   detail?: string;
   snapshotCapturedAt?: number;
+};
+
+/** Closed diagnostics a wrapper puts on its own failure frame. */
+export type RouteWrapperFailure = {
+  step?: ControlPlanePreparationStep;
+  gitFailure?: ControlPlaneGitFailure;
 };
 
 /** The grant outcome for a route attempt: a re-projected spec plus the grant. */
@@ -827,7 +834,9 @@ export async function onRouteFailed(
   reason: ControlPlaneFailureReason,
   subtype: ControlPlaneWorkspaceFailureSubtype | undefined,
   current: boolean,
-  reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics
+  reviewCheckout?: ControlPlaneReviewCheckoutDiagnostics,
+  remoteBranchRefCount?: number,
+  wrapperFailure?: RouteWrapperFailure
 ): Promise<void> {
   if (!current) return;
   const route = await readRoute(ctx.db, sessionId);
@@ -839,7 +848,20 @@ export async function onRouteFailed(
     reason,
     stage: 'wrapper_reported',
     subtype,
+    ...(wrapperFailure?.step === undefined ? {} : { step: wrapperFailure.step }),
+    ...(wrapperFailure?.gitFailure === undefined
+      ? {}
+      : {
+          gitMatcher: wrapperFailure.gitFailure.matcher,
+          gitOperation: wrapperFailure.gitFailure.operation,
+          gitRoute: wrapperFailure.gitFailure.route,
+          gitTermination: wrapperFailure.gitFailure.termination,
+          ...(wrapperFailure.gitFailure.httpStatus === undefined
+            ? {}
+            : { httpStatus: wrapperFailure.gitFailure.httpStatus }),
+        }),
     ...(reviewCheckout ?? {}),
+    ...(remoteBranchRefCount === undefined ? {} : { remoteBranchRefCount }),
   });
   if (subtype === 'git_ip_allow_list_blocked') {
     logGitHubIpAllowListBlocked(sessionId, route.attemptId, reason, 'wrapper_reported');

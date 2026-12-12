@@ -44,7 +44,7 @@ const EMAIL_NOTE =
 const DATA_NOTE =
   'Linking changes only who pays. Requests still run in Kilo’s Anthropic organization under Kilo’s data terms with Anthropic, so your organization’s BAA, customer-managed keys, and data retention settings do not apply.';
 const REFUSED_BILLING_NOTE =
-  'If Anthropic declines billing, Claude requests pause. Kilo does not fall back to Kilo credits.';
+  'If Anthropic declines billing, Claude requests pause unless "Fall back to Kilo credits" is turned on.';
 
 const SCOPE_COPY: Record<
   ClaudeBillingScope,

@@ -1,4 +1,7 @@
 import type * as DrizzleOrm from 'drizzle-orm';
+import type * as PersonalSessionTree from './services/personal-session-tree';
+import type * as HostedWorkspaceSession from './services/hosted-workspace-session';
+import type * as HostedDeleteLedger from './services/hosted-delete-ledger';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -45,12 +48,47 @@ vi.mock('./session-events', () => ({
   mapSessionEventRow: vi.fn(row => ({ id: row.session_id, updatedAt: row.updated_at })),
   notifyUserSessionEvent: vi.fn(),
 }));
+vi.mock('./dos/UserConnectionDO', () => ({ getUserConnectionDO: vi.fn() }));
+vi.mock('@kilocode/worker-utils/cloud-agent-session-access', async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, queryAccessibleCloudAgentSession: vi.fn() };
+});
 
 vi.mock('./services/user-session-admission', () => ({
   canCreateCliSessionForUser: vi.fn(),
   USER_SESSION_ADMISSION_ERROR: 'User session creation is not allowed',
 }));
 vi.mock('./ingest/metadata', () => ({ applyMetadataChanges: vi.fn() }));
+vi.mock('./services/personal-session-tree', async importOriginal => {
+  const actual = await importOriginal<typeof PersonalSessionTree>();
+  return { ...actual, commitPersonalSessionErase: vi.fn() };
+});
+
+const hostedRpcMocks = vi.hoisted(() => ({ rows: vi.fn(), tombstone: vi.fn() }));
+vi.mock('./services/hosted-workspace-session', async importOriginal => ({
+  ...(await importOriginal<typeof HostedWorkspaceSession>()),
+  deleteHostedWorkspaceSessionRows: hostedRpcMocks.rows,
+}));
+vi.mock('./services/hosted-delete-ledger', async importOriginal => ({
+  ...(await importOriginal<typeof HostedDeleteLedger>()),
+  tombstoneHostedDeleteRecord: hostedRpcMocks.tombstone,
+}));
+const personalTreeMocks = vi.hoisted(() => ({
+  commit: vi.fn(),
+  prepare: vi.fn(),
+  confirm: vi.fn(),
+  settle: vi.fn(),
+}));
+vi.mock('./services/personal-session-tree', async importOriginal => ({
+  ...(await importOriginal<typeof PersonalSessionTree>()),
+  commitPersonalSessionErase: personalTreeMocks.commit,
+  prepareManagedPersonalSessionDelete: personalTreeMocks.prepare,
+  confirmManagedPersonalSessionTeardown: personalTreeMocks.confirm,
+  settleManagedPersonalSessionErase: personalTreeMocks.settle,
+}));
+vi.mock('./services/session-local-state', () => ({
+  clearSessionLocalState: vi.fn(async () => undefined),
+}));
 
 import { getWorkerDb } from '@kilocode/db/client';
 import {
@@ -78,9 +116,11 @@ import {
   cloudAgentWorktreeIdSchema,
   messageIdSchema,
   partIdSchema,
+  SESSION_DELETE_RETRY,
   validateCloudAgentRootSessionsCursor,
   validateCloudAgentWorkspacesCursor,
   validateKiloSdkMessagesCursor,
+  WORKSPACE_IDENTITY_CONFLICT,
   type CanGenerateTitleForCloudAgentParams,
   type SessionIngestRpcMethods,
   type SetGeneratedTitleForCloudAgentParams,
@@ -92,6 +132,9 @@ import { SessionIngestRPC } from './session-ingest-rpc';
 import { notifyUserSessionEvent } from './session-events';
 import { canCreateCliSessionForUser } from './services/user-session-admission';
 import { applyMetadataChanges } from './ingest/metadata';
+import { commitPersonalSessionErase } from './services/personal-session-tree';
+import { getUserConnectionDO } from './dos/UserConnectionDO';
+import { queryAccessibleCloudAgentSession } from '@kilocode/worker-utils/cloud-agent-session-access';
 
 describe('publishCloudAgentSessionStatus', () => {
   const input = {
@@ -159,6 +202,201 @@ describe('publishCloudAgentSessionStatus', () => {
   });
 });
 
+describe('publishCloudAgentSessionLiveState', () => {
+  const kiloUserId = 'user-1';
+  const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+  const ctx = { waitUntil: vi.fn() } as unknown as ExecutionContext;
+  const env = { HYPERDRIVE: { connectionString: 'postgres://unused' } };
+  const notifySessionEvent = vi.fn(async (_event: unknown) => ({ delivered: 2 }));
+  const access = vi.mocked(queryAccessibleCloudAgentSession);
+
+  beforeEach(() => {
+    vi.mocked(getUserConnectionDO).mockReturnValue({ notifySessionEvent } as never);
+    access.mockResolvedValue({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: null,
+    });
+  });
+
+  it.each([
+    [{ kind: 'wakeup', cloudAgentSessionId }, 'cloud.wakeup.updated'],
+    [{ kind: 'background-activity', cloudAgentSessionId }, 'cloud.background.activity.changed'],
+    [
+      {
+        kind: 'sandbox-status',
+        cloudAgentSessionId,
+        worktreeId: null,
+        sandbox: { status: 'active' },
+      },
+      'cloud.sandbox.status',
+    ],
+  ])('fans out a %j publication as a system event', async (update, event) => {
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    await rpc.publishCloudAgentSessionLiveState({ kiloUserId, update } as never);
+
+    expect(getUserConnectionDO).toHaveBeenCalledWith(env, { kiloUserId });
+    expect(notifySessionEvent).toHaveBeenCalledTimes(1);
+    expect(notifySessionEvent.mock.calls[0]?.[0]).toMatchObject({
+      type: event,
+      data: { v: 1, cloudAgentSessionId, organizationId: null },
+    });
+    expect(ctx.waitUntil).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the sandbox snapshot on a personal frame', async () => {
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    await rpc.publishCloudAgentSessionLiveState({
+      kiloUserId,
+      update: {
+        kind: 'sandbox-status',
+        cloudAgentSessionId,
+        worktreeId: 'worktree-1',
+        sandbox: { status: 'active', observedAt: 2 },
+      },
+    });
+
+    expect(notifySessionEvent.mock.calls[0]?.[0]).toEqual({
+      type: 'cloud.sandbox.status',
+      data: {
+        v: 1,
+        cloudAgentSessionId,
+        worktreeId: 'worktree-1',
+        organizationId: null,
+        sandbox: { status: 'active', observedAt: 2 },
+      },
+    });
+  });
+
+  it('publishes an organization sandbox frame as routing fields without the snapshot', async () => {
+    access.mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org-1',
+    });
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    await rpc.publishCloudAgentSessionLiveState({
+      kiloUserId,
+      update: {
+        kind: 'sandbox-status',
+        cloudAgentSessionId,
+        worktreeId: 'worktree-1',
+        sandbox: { status: 'active', observedAt: 2 },
+      },
+    });
+
+    const event = notifySessionEvent.mock.calls[0]?.[0] as {
+      type: string;
+      data: Record<string, unknown>;
+    };
+    expect(event.type).toBe('cloud.sandbox.status');
+    expect(event.data).toEqual({
+      v: 1,
+      cloudAgentSessionId,
+      worktreeId: 'worktree-1',
+      organizationId: 'org-1',
+    });
+    expect('sandbox' in event.data).toBe(false);
+  });
+
+  it('rejects a wakeup update that still carries a prompt', async () => {
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    await expect(
+      rpc.publishCloudAgentSessionLiveState({
+        kiloUserId,
+        update: {
+          kind: 'wakeup',
+          cloudAgentSessionId,
+          wakeup: { prompt: 'continue the turn' },
+        },
+      } as never)
+    ).rejects.toThrow();
+    expect(notifySessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('logs queued and delivered outcomes with the fan-out count', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    try {
+      const rpc = new SessionIngestRPC(ctx, env as never);
+      await rpc.publishCloudAgentSessionLiveState({
+        kiloUserId,
+        update: { kind: 'background-activity', cloudAgentSessionId },
+      });
+      await Promise.resolve();
+
+      expect(log).toHaveBeenCalledWith(
+        'Cloud agent live-state publication queued',
+        expect.objectContaining({ outcome: 'queued', kind: 'background-activity' })
+      );
+      expect(log).toHaveBeenCalledWith(
+        'Cloud agent live-state publication delivered',
+        expect.objectContaining({ outcome: 'delivered', delivered: 2 })
+      );
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('carries the session organization so restricted sockets can be filtered', async () => {
+    access.mockResolvedValueOnce({
+      kiloSessionId: 'ses_12345678901234567890123456',
+      organizationId: 'org-1',
+    });
+    const rpc = new SessionIngestRPC(ctx, env as never);
+    await rpc.publishCloudAgentSessionLiveState({
+      kiloUserId,
+      update: { kind: 'background-activity', cloudAgentSessionId },
+    });
+
+    expect(notifySessionEvent.mock.calls[0]?.[0]).toMatchObject({
+      type: 'cloud.background.activity.changed',
+      data: { v: 1, cloudAgentSessionId, organizationId: 'org-1' },
+    });
+  });
+
+  it('refuses a session the user can no longer reach', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      access.mockResolvedValueOnce(null);
+      const rpc = new SessionIngestRPC(ctx, env as never);
+      await rpc.publishCloudAgentSessionLiveState({
+        kiloUserId,
+        update: { kind: 'wakeup', cloudAgentSessionId },
+      });
+
+      expect(notifySessionEvent).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        'Refused cloud agent live-state publication',
+        expect.objectContaining({ event: 'cloud_agent_live_state_push', outcome: 'refused' })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('drops a publication larger than the frame bound', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const rpc = new SessionIngestRPC(ctx, env as never);
+      await rpc.publishCloudAgentSessionLiveState({
+        kiloUserId,
+        update: {
+          kind: 'sandbox-status',
+          cloudAgentSessionId,
+          worktreeId: null,
+          sandbox: { blob: 'x'.repeat(40_000) },
+        },
+      });
+
+      expect(notifySessionEvent).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledWith(
+        'Dropped oversized cloud agent live-state publication',
+        expect.objectContaining({ event: 'cloud_agent_live_state_push', outcome: 'too_large' })
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
 describe('SessionIngestRPC caller authorization', () => {
   const methods = Object.getOwnPropertyNames(SessionIngestRPC.prototype).filter(
     (name): name is keyof SessionIngestRpcMethods => name !== 'constructor' && name !== 'fetch'
@@ -171,7 +409,7 @@ describe('SessionIngestRPC caller authorization', () => {
         { props } as ExecutionContext,
         { SESSION_INGEST_RPC_CALLER_ACCEPT: 'binding-only' } as never
       );
-      expect(methods).toHaveLength(29);
+      expect(methods).toHaveLength(32);
       for (const method of methods) {
         await expect(Reflect.apply(rpc[method], rpc, [{}])).rejects.toThrow(
           'Session Ingest RPC caller refused'
@@ -409,14 +647,19 @@ function makeCanGenerateTitleDbFakes(params: {
   };
 }
 
-function makeWorkspaceDbFakes(results: unknown[][]) {
+function makeWorkspaceDbFakes(results: unknown[][], zeroChatResults: unknown[][] = []) {
   const queuedResults = [...results];
+  const queuedZeroChat = [...zeroChatResults];
   const whereConditions: SQL[] = [];
   const havingConditions: Array<SQL | undefined> = [];
   const builders: Array<Record<string, ReturnType<typeof vi.fn>>> = [];
-  const db = {
-    select: vi.fn(() => {
-      const rows = queuedResults.shift() ?? [];
+  const queryDb = {
+    select: vi.fn((columns?: Record<string, unknown>) => {
+      // The zero-chat workspace query is the only select that projects a
+      // worktree `gitUrl`, `gitBranch` and `name` without a session aggregate.
+      const zeroChat =
+        columns !== undefined && 'gitUrl' in columns && 'gitBranch' in columns && 'name' in columns;
+      const rows = zeroChat ? (queuedZeroChat.shift() ?? []) : (queuedResults.shift() ?? []);
       const builder = {
         from: vi.fn(() => builder),
         leftJoin: vi.fn(() => builder),
@@ -440,6 +683,10 @@ function makeWorkspaceDbFakes(results: unknown[][]) {
       builders.push(builder);
       return builder;
     }),
+  };
+  const db = {
+    ...queryDb,
+    transaction: vi.fn((run: (tx: typeof queryDb) => unknown) => run(queryDb)),
   };
   return { db, builders, havingConditions, whereConditions };
 }
@@ -2904,6 +3151,45 @@ describe('createSessionForCloudAgent clone path', () => {
   });
 });
 
+describe('SessionIngestRPC.eraseManagedPersonalSession', () => {
+  const ownerId = 'usr_managed_owner';
+  const sessionId = 'ses_12345678901234567890123456';
+  const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  it('rejects with a fixed code when the erase worklist query fails', async () => {
+    vi.mocked(commitPersonalSessionErase).mockResolvedValue({
+      kind: 'deleted',
+      ids: [],
+      rows: [],
+      bindings: [],
+    });
+    const queryError = Object.assign(
+      new Error(`erase worklist query failed for ${ownerId} / ${sessionId}`),
+      { kiloUserId: ownerId, sessionId }
+    );
+    const db = {
+      select: vi.fn(() => {
+        throw queryError;
+      }),
+    };
+    const rpc = makeRpc(db as never);
+
+    const rejection = await rpc
+      .eraseManagedPersonalSession({ kiloUserId: ownerId, sessionId, cloudAgentSessionId })
+      .catch((error: unknown) => error);
+
+    expect(rejection).toBeInstanceOf(Error);
+    expect((rejection as Error).message).toBe('session_erase_query_failed');
+    expect((rejection as Error).message).not.toContain(ownerId);
+    expect((rejection as Error).message).not.toContain(sessionId);
+    expect((rejection as Error).message).not.toContain('erase worklist query failed');
+  });
+});
+
 describe('deleteSessionForCloudAgent clone rollback', () => {
   const sourceSessionId = 'ses_12345678901234567890123456';
   const destinationSessionId = 'ses_abcdefghijklmnopqrstuvwxyz';
@@ -2916,12 +3202,15 @@ describe('deleteSessionForCloudAgent clone rollback', () => {
       from: vi.fn(() => select),
       where: vi.fn(() => select),
       limit: vi.fn(() => select),
+      for: vi.fn(() => select),
       then: vi.fn((resolve: (value: unknown) => unknown) => resolve(selectResult())),
     };
     const db = {
       select: vi.fn(() => select),
       delete: deleteFn,
+      transaction: vi.fn(async callback => callback(db)),
     };
+    db.transaction.mockImplementation(async (run: (tx: typeof db) => Promise<unknown>) => run(db));
     return { db, selectResult, deleteFn };
   }
 
@@ -3022,6 +3311,241 @@ describe('deleteSessionForCloudAgent clone rollback', () => {
 
     expect(resetCloneStage).not.toHaveBeenCalled();
     expect(deleteFn).not.toHaveBeenCalled();
+  });
+});
+
+describe('deleteHostedWorkspaceSession pending hosted tombstone', () => {
+  it('reports the pending tombstone as a post-commit result and logs safely', async () => {
+    const userId = 'oauth/delete-hosted-owner';
+    const sessionId = 'ses_12345678901234567890123456';
+    const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+    hostedRpcMocks.rows.mockResolvedValue({
+      deleted: false,
+      deletedSessionIds: [],
+      rows: [],
+    });
+    hostedRpcMocks.tombstone.mockRejectedValue(
+      new Error(`query failed for ${userId} ${sessionId}`)
+    );
+    const ctx = {
+      waitUntil: () => undefined,
+      passThroughOnException: () => undefined,
+    } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
+    const env = {
+      HYPERDRIVE: { connectionString: 'postgres://test' },
+    } as unknown as ConstructorParameters<typeof SessionIngestRPC>[1];
+    const rpc = new SessionIngestRPC(ctx, env);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      await expect(
+        rpc.deleteHostedWorkspaceSession({
+          kiloUserId: userId,
+          workspaceId: 'worktree_11111111-1111-4111-8111-111111111111',
+          sessionId,
+          cloudAgentSessionId,
+        })
+      ).resolves.toEqual({
+        success: true,
+        sessionId,
+        deletedSessionIds: [],
+        hostedCleanupPending: true,
+      });
+      const logged = errorSpy.mock.calls
+        .flat()
+        .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+        .join('\n');
+      expect(logged).not.toContain(userId);
+      expect(logged).not.toContain(sessionId);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
+
+describe('session delete transaction failures', () => {
+  const userId = 'oauth/delete-ledger-owner';
+  const sessionId = 'ses_12345678901234567890123456';
+  const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111' as const;
+  const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
+  const ctx = {
+    waitUntil: () => undefined,
+    passThroughOnException: () => undefined,
+  } as unknown as ConstructorParameters<typeof SessionIngestRPC>[0];
+  const env = {
+    HYPERDRIVE: { connectionString: 'postgres://test' },
+  } as unknown as ConstructorParameters<typeof SessionIngestRPC>[1];
+
+  const failure = () =>
+    new DrizzleQueryError(
+      'insert into operation_ledgers (kilo_user_id, operation_key) values ($1, $2)',
+      [userId, sessionId],
+      new Error(`ledger write failed for ${userId} ${sessionId}`)
+    );
+
+  /** Captures every console call so a leak check covers error, log and warn alike. */
+  function captureLogs() {
+    const calls: unknown[][] = [];
+    const capture = (...args: unknown[]) => {
+      calls.push(args);
+    };
+    const error = vi.spyOn(console, 'error').mockImplementation(capture);
+    const log = vi.spyOn(console, 'log').mockImplementation(capture);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(capture);
+    return {
+      error,
+      calls,
+      restore: () => {
+        error.mockRestore();
+        log.mockRestore();
+        warn.mockRestore();
+      },
+    };
+  }
+
+  function expectNoLeak(calls: unknown[][]): void {
+    const logged = calls
+      .flat()
+      .map(value => {
+        if (value instanceof Error) return `${value.name}: ${value.message}\n${value.stack ?? ''}`;
+        if (typeof value === 'string') return value;
+        return JSON.stringify(value);
+      })
+      .join('\n');
+    expect(logged).not.toContain(userId);
+    expect(logged).not.toContain(sessionId);
+    expect(logged).not.toContain('ledger write failed');
+  }
+
+  beforeEach(() => {
+    hostedRpcMocks.rows.mockReset();
+    personalTreeMocks.commit.mockReset();
+    personalTreeMocks.prepare.mockReset();
+    personalTreeMocks.confirm.mockReset();
+    personalTreeMocks.settle.mockReset();
+  });
+
+  it('sanitizes a failed hosted-delete transaction into the retryable refusal', async () => {
+    hostedRpcMocks.rows.mockRejectedValue(failure());
+    const logs = captureLogs();
+
+    try {
+      await expect(
+        new SessionIngestRPC(ctx, env).deleteHostedWorkspaceSession({
+          kiloUserId: userId,
+          workspaceId,
+          sessionId,
+          cloudAgentSessionId,
+        })
+      ).rejects.toThrow(SESSION_DELETE_RETRY);
+
+      expect(logs.error.mock.calls).toStrictEqual([
+        [
+          'hosted_delete_failed',
+          { route: 'rpc_delete_hosted_workspace', reason: 'database_error' },
+        ],
+      ]);
+      expectNoLeak(logs.calls);
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('sanitizes a failed managed-delete reservation and keeps the identity conflict', async () => {
+    personalTreeMocks.prepare.mockRejectedValueOnce(failure());
+    const logs = captureLogs();
+
+    try {
+      await expect(
+        new SessionIngestRPC(ctx, env).prepareManagedPersonalSessionDelete({
+          kiloUserId: userId,
+          sessionId,
+          cloudAgentSessionId,
+          generation: null,
+        })
+      ).rejects.toThrow(SESSION_DELETE_RETRY);
+
+      expect(logs.error.mock.calls).toStrictEqual([
+        [
+          'hosted_delete_failed',
+          { route: 'rpc_prepare_managed_personal_delete', reason: 'database_error' },
+        ],
+      ]);
+      expectNoLeak(logs.calls);
+
+      personalTreeMocks.prepare.mockRejectedValueOnce(new Error(WORKSPACE_IDENTITY_CONFLICT));
+      await expect(
+        new SessionIngestRPC(ctx, env).prepareManagedPersonalSessionDelete({
+          kiloUserId: userId,
+          sessionId,
+          cloudAgentSessionId,
+          generation: null,
+        })
+      ).rejects.toThrow(WORKSPACE_IDENTITY_CONFLICT);
+      expect(logs.error).toHaveBeenCalledTimes(1);
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('sanitizes a failed managed-delete confirmation', async () => {
+    personalTreeMocks.confirm.mockRejectedValue(failure());
+    const logs = captureLogs();
+
+    try {
+      await expect(
+        new SessionIngestRPC(ctx, env).confirmManagedPersonalSessionTeardown({
+          kiloUserId: userId,
+          sessionId,
+          cloudAgentSessionId,
+          generation: null,
+        })
+      ).rejects.toThrow(SESSION_DELETE_RETRY);
+
+      expect(logs.error.mock.calls).toStrictEqual([
+        [
+          'hosted_delete_failed',
+          { route: 'rpc_confirm_managed_personal_teardown', reason: 'database_error' },
+        ],
+      ]);
+      expectNoLeak(logs.calls);
+    } finally {
+      logs.restore();
+    }
+  });
+
+  it('sanitizes a failed erase transaction and a failed settle', async () => {
+    const params = { kiloUserId: userId, sessionId, cloudAgentSessionId };
+    personalTreeMocks.commit.mockRejectedValueOnce(failure());
+    const logs = captureLogs();
+
+    try {
+      await expect(
+        new SessionIngestRPC(ctx, env).eraseManagedPersonalSession(params)
+      ).rejects.toThrow(SESSION_DELETE_RETRY);
+      expect(logs.error.mock.calls).toStrictEqual([
+        [
+          'hosted_delete_failed',
+          { route: 'rpc_erase_managed_personal_session', reason: 'database_error' },
+        ],
+      ]);
+      expectNoLeak(logs.calls);
+
+      personalTreeMocks.commit.mockResolvedValueOnce({
+        kind: 'deleted',
+        ids: [],
+        rows: [],
+        bindings: [],
+      });
+      personalTreeMocks.settle.mockRejectedValueOnce(failure());
+      await expect(
+        new SessionIngestRPC(ctx, env).eraseManagedPersonalSession(params)
+      ).rejects.toThrow(SESSION_DELETE_RETRY);
+      expect(logs.error).toHaveBeenCalledTimes(2);
+      expectNoLeak(logs.calls);
+    } finally {
+      logs.restore();
+    }
   });
 });
 
@@ -4312,6 +4836,13 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
 
     expect(page.items).toEqual([
       expect.objectContaining({
+        workspaceId: secondWorkspaceId,
+        repositoryProvider: 'gitlab',
+        gitBranch: 'feature/second',
+        deletionState: 'deleting',
+        sessions: [expect.objectContaining({ workspaceId: secondWorkspaceId })],
+      }),
+      expect.objectContaining({
         workspaceId: firstWorkspaceId,
         repositoryProvider: 'github',
         gitUrl: 'https://github.com/acme/repo',
@@ -4320,13 +4851,6 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
         sessions: [
           expect.objectContaining({ workspaceId: firstWorkspaceId, gitBranch: 'feature/first' }),
         ],
-      }),
-      expect.objectContaining({
-        workspaceId: secondWorkspaceId,
-        repositoryProvider: 'gitlab',
-        gitBranch: 'feature/second',
-        deletionState: 'deleting',
-        sessions: [expect.objectContaining({ workspaceId: secondWorkspaceId })],
       }),
     ]);
     expect(page.nextCursor).toBeNull();
@@ -4340,6 +4864,34 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
     expect(havingQuery.params).toContain('https://github.com/acme/repo');
     expect(builders[0]!.limit).toHaveBeenCalledWith(51);
     expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('projects a worktree-only workspace without a chat profile', async () => {
+    const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
+    const timestamp = '2026-05-28 09:13:37.651263+00';
+    const { db } = makeWorkspaceDbFakes(
+      [[], [], []],
+      [
+        [
+          {
+            workspaceId,
+            userId: 'user-1',
+            organizationId: null,
+            name: 'Blank workspace',
+            gitUrl: null,
+            gitBranch: null,
+            deletionStartedAt: null,
+            createdAt: timestamp,
+            updatedAt: timestamp,
+          },
+        ],
+      ]
+    );
+
+    const rpc = makeRpc(db);
+    await expect(
+      rpc.getCloudAgentWorkspace({ kiloUserId: 'user-1', workspaceId })
+    ).resolves.toMatchObject({ workspaceId, sessions: [], profileId: null });
   });
 
   it('uses a stable workspace cursor and rejects guessed owner/cursor input before IO', async () => {
@@ -4367,7 +4919,7 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
     expect(decodeCloudAgentWorkspacesCursor(page.nextCursor!)).toEqual({
       version: 1,
       updatedAt,
-      workspaceId,
+      workspaceId: 'worktree_22222222-2222-4222-8222-222222222222',
     });
 
     vi.mocked(getWorkerDb).mockClear();
@@ -4486,6 +5038,7 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
       userId: 'usr_owner',
       organizationId: null,
       deletionState: 'active',
+      sandboxId: null,
       activeSessionCount: 2,
       deletion: {
         started: false,
@@ -4538,6 +5091,45 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
     ).resolves.toMatchObject({ workspaceId, activeSessionCount: 1 });
     expect(builders).toHaveLength(2);
   });
+
+  it.each([
+    {
+      version: 2,
+      runtimeLocations: [
+        { sandboxId: 'invalid-provider', provider: 'unknown' },
+        { sandboxId: 'sandbox-1', provider: 'cloudflare-containers' },
+        { sandboxId: 'sandbox-2', provider: 'cloudflare-containers' },
+      ],
+      expectedSandboxId: 'sandbox-1',
+    },
+    { version: 2, runtimeLocations: [], expectedSandboxId: null },
+    {
+      version: 1,
+      runtimeLocations: [{ sandboxId: 'sandbox-1', provider: 'cloudflare-containers' }],
+      expectedSandboxId: null,
+    },
+  ])(
+    'returns sandboxId $expectedSandboxId for a version $version workspace',
+    async ({ version, runtimeLocations, expectedSandboxId }) => {
+      const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
+      const { db } = makeWorkspaceDbFakes([
+        [{ version, runtimeLocations }],
+        [{ activeSessionCount: 0 }],
+      ]);
+      const rpc = makeRpc(db);
+      await expect(
+        rpc.getCloudAgentWorkspaceStatus({
+          kiloUserId: 'user-1',
+          workspaceId,
+          authorizedWorkspace: {
+            userId: 'user-1',
+            organizationId: null,
+            deletionState: 'active',
+          },
+        })
+      ).resolves.toMatchObject({ sandboxId: expectedSandboxId });
+    }
+  );
 
   it('reports incomplete journal progress without touching a deleted workspace twice', async () => {
     const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
@@ -4640,6 +5232,7 @@ describe('SessionIngestRPC hosted workspace catalog', () => {
       userId: 'usr_owner',
       organizationId: null,
       deletionState: 'deleted',
+      sandboxId: null,
       activeSessionCount: 0,
       deletion: {
         started: true,
@@ -4712,12 +5305,14 @@ describe('SessionIngestRPC.getSessionMessages (authorized generic history)', () 
 
     expect(select.leftJoin).toHaveBeenCalledWith(organization_memberships, expect.anything());
     expect(select.leftJoin).toHaveBeenCalledWith(organizations, expect.anything());
-    const condition = select.where.mock.calls[0]?.[0];
-    if (!(condition instanceof SQL)) {
-      throw new Error('Expected where condition');
-    }
-    const generated = new PgDialect().sqlToQuery(condition);
-    expect(generated.sql).toMatch(/"organizations"\."deleted_at" is null/i);
+    // The manifest membership read runs first; the legacy accessibility query follows it and
+    // still proves the live organization.
+    const generated = select.where.mock.calls
+      .map(call => call[0])
+      .filter((condition): condition is SQL => condition instanceof SQL)
+      .map(condition => new PgDialect().sqlToQuery(condition).sql);
+    expect(generated[0]).toContain('jsonb_array_elements');
+    expect(generated.some(sql => /"organizations"\."deleted_at" is null/i.test(sql))).toBe(true);
   });
 
   it('defaults omitted limit to the shared page size and pairs it with a continuation cursor', async () => {

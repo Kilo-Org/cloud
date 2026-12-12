@@ -4,7 +4,7 @@ import { LOCAL_STS_ISSUER, STS_ISSUERS, STS_O11Y_API_METRICS_WRITE } from '@kilo
 
 // `stsServiceTokenIfHeldFrom` over the real `createHttpServiceTokens` client: only the network
 // (the STS mint call) and the Vercel identity are faked. A held token must come back as a token,
-// never as `not_held`: the client answers it within microtasks (see `HELD_TOKEN_MARGIN_SECONDS`).
+// never as `not_held`: the client's synchronous `getHeld` answers it from its cache.
 
 const mockWaitUntil = jest.fn<void, [Promise<unknown>]>();
 jest.mock('@vercel/functions', () => ({
@@ -135,6 +135,30 @@ describe('stsServiceTokenIfHeldFrom over the real token client', () => {
       name: 'ServiceTokenError',
       reason: 'denied',
       deniedReason: 'scope_not_allowed',
+      code: 'denied',
+    });
+  });
+
+  test('a failed mint keeps the producer failure code for the caller', async () => {
+    const { stsServiceTokenIfHeldFrom, stsTokenFailure } = await freshModule();
+    mockFetch.mockImplementation(async () =>
+      Response.json({ status: 'unavailable', retryAfterSeconds: 5 }, { status: 503 })
+    );
+    await expect(
+      stsServiceTokenIfHeldFrom(STS_ISSUERS.production, STS_O11Y_API_METRICS_WRITE)
+    ).resolves.toEqual({ kind: 'not_held' });
+    await settleBackground();
+
+    const failed = await stsServiceTokenIfHeldFrom(
+      STS_ISSUERS.production,
+      STS_O11Y_API_METRICS_WRITE
+    );
+    expect(failed.kind).toBe('failed');
+    if (failed.kind !== 'failed') throw new Error('expected a failed held-token read');
+    expect(stsTokenFailure(failed.error)).toEqual({
+      errorName: 'ServiceTokenError',
+      code: 'upstream_unavailable',
+      reason: 'unavailable',
     });
   });
 });
@@ -156,7 +180,7 @@ describe('stsCallerToken', () => {
   test.each([
     ['unset', ''],
     ['production STS', STS_ISSUERS.production],
-    ['staging STS', STS_ISSUERS.staging],
+    ['foreign STS', 'https://sts.example.test'],
   ])('development refuses the %s STS_URL and never mints', async (_name, stsUrl) => {
     const { stsCallerToken } = await freshWithStsUrl(stsUrl);
     await expect(stsCallerToken('development', STS_O11Y_API_METRICS_WRITE)).rejects.toMatchObject({
@@ -191,6 +215,14 @@ describe('stsCallerToken', () => {
 });
 
 describe('stsServiceTokenWithin', () => {
+  test('development mints from the canonical loopback issuer', async () => {
+    const { stsServiceTokenWithin } = await freshModule();
+    await expect(stsServiceTokenWithin('development', STS_O11Y_API_METRICS_WRITE)).resolves.toBe(
+      'held-token-1'
+    );
+    expect(mockFetch.mock.calls[0]?.[0]).toBe(`${LOCAL_STS_ISSUER}/v1/token`);
+  });
+
   test('a held token resolves inside a deadline without waiting for a mint', async () => {
     const { stsServiceTokenIfHeldFrom, stsServiceTokenWithin } = await freshModule();
     await stsServiceTokenIfHeldFrom(STS_ISSUERS.production, STS_O11Y_API_METRICS_WRITE);

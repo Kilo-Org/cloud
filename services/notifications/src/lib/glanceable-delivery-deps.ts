@@ -20,13 +20,15 @@ import { sendWidgetApns } from './apns-widget';
 import { deliverableRows, utsGrantLiveness, type DeliveryGrantRow } from './delivery-grants';
 import { sendPushNotifications, type ExpoPushMessage } from './expo-push';
 import type { GlanceableDeliveryDeps, IosActivityToken } from './glanceable-delivery';
-import { skipProviderPush } from './push-gate';
 import { sessionCardSourceSchema, sessionLiveUpdateExpoMessage } from './session-card-delivery';
 
 const deliveryExtrasSchema = z.object({
   liveActivitySnapshot: z.record(z.string(), z.unknown()).optional(),
   sessionCards: sessionCardSourceSchema.array().optional(),
 });
+
+/** The identity store's widget-grant read accepts at most 200 SIDs per request. */
+const WIDGET_GRANT_STATUS_CHUNK = 200;
 
 /**
  * One target per installation token. A grant-bound row outranks a legacy row,
@@ -329,7 +331,6 @@ export function glanceableDeliveryDeps(
       );
     },
     sendAndroidSessionLiveUpdate: async (send, isCurrent) => {
-      if (skipProviderPush(env, 'expo_push')) return false;
       const accessToken = await readNotificationsSecret(
         env,
         'NOTIFICATIONS_EXPO_ACCESS_TOKEN',
@@ -484,22 +485,36 @@ export function glanceableDeliveryDeps(
       const grants = live.flatMap(row =>
         row.grant_id === null ? [] : [{ row, sid: row.grant_id }]
       );
+      const sids = [...new Set(grants.map(grant => grant.sid))];
       const revoked = new Set<string>();
-      let grantCheckUnavailable = false;
-      if (grants.length > 0) {
-        const check = await checkWidgetGrantRevocations(
-          env,
-          grants.map(grant => grant.sid)
-        );
+      const held = new Set<string>();
+      // SIDs of a chunk whose read failed. Only those rows are suppressed: a confirmed chunk
+      // keeps delivering while another one is unreachable.
+      const unavailableSids = new Set<string>();
+      for (let start = 0; start < sids.length; start += WIDGET_GRANT_STATUS_CHUNK) {
+        const chunk = sids.slice(start, start + WIDGET_GRANT_STATUS_CHUNK);
+        const check = await checkWidgetGrantRevocations(env, chunk);
+        // A chunk whose read failed is suppressed: a wake is never sent on an unconfirmed grant.
         if (check.status !== 'ok') {
-          grantCheckUnavailable = true;
+          for (const sid of chunk) unavailableSids.add(sid);
           console.warn('notifications_widget_grant_check_unavailable');
-        } else {
-          for (const sid of check.revoked) revoked.add(sid);
+          continue;
         }
+        // The producer this deployment negotiates with always answers `held` when delivery asks
+        // for it. An answer without it comes from a degraded or rolled-back producer that cannot
+        // name a masked grant, so the chunk is unconfirmed: its rows skip this wake without being
+        // retired, and a later hint delivers them again once the answer is whole.
+        if (check.held === undefined) {
+          for (const sid of chunk) unavailableSids.add(sid);
+          console.warn('notifications_widget_grant_check_unavailable');
+          continue;
+        }
+        for (const sid of check.revoked) revoked.add(sid);
+        for (const sid of check.held) held.add(sid);
       }
-      // A grant row with no verified issuance or no live session is never delivered. A
-      // revoked grant is retired here so the suppression outlives the feed entry.
+      // A revoked grant is retired here so the suppression outlives the feed entry. A held grant
+      // is only suppressed: its account is under a prepared hold that clears on its own, so
+      // delivery resumes without a new registration.
       for (const grant of grants) {
         if (!revoked.has(grant.sid)) continue;
         await withDiagnosticStage('activity_token_cleanup', () =>
@@ -517,8 +532,8 @@ export function glanceableDeliveryDeps(
       }
       const deliverable = live.filter(row => {
         if (row.grant_id === null) return true;
-        if (grantCheckUnavailable) return false;
-        return !revoked.has(row.grant_id);
+        if (unavailableSids.has(row.grant_id)) return false;
+        return !revoked.has(row.grant_id) && !held.has(row.grant_id);
       });
       const credentials = await readApnsCredentials(env, ctx);
       if (!credentials || (isCurrent && !(await isCurrent()))) return;
@@ -608,7 +623,6 @@ export function glanceableDeliveryDeps(
       return row !== undefined;
     },
     sendExpoPush: async (messages, isCurrent) => {
-      if (skipProviderPush(env, 'expo_push')) return;
       const accessToken = await readNotificationsSecret(
         env,
         'NOTIFICATIONS_EXPO_ACCESS_TOKEN',
@@ -625,14 +639,12 @@ export function glanceableDeliveryDeps(
 }
 
 /**
- * `null` skips the APNs send. The staging push gate answers before any
- * credential binding is read, so its skip never logs a missing credential.
+ * `null` skips the APNs send.
  */
 async function readApnsCredentials(
   env: Env,
   ctx: SecretsExecutionContext
 ): Promise<ApnsCredentials | null> {
-  if (skipProviderPush(env, 'apns')) return null;
   const { APNS_TEAM_ID: teamId, APNS_KEY_ID: keyId, APNS_TOPIC: topic } = env;
   // The Secrets Store binding is optional; the STS bundle holds the key or reports it unavailable,
   // which skips delivery below like a failed Secrets Store read.

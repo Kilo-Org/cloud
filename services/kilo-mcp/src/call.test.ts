@@ -992,6 +992,22 @@ describe('callCatalogEndpoint', () => {
 });
 
 describe('forwardCatalogCall (the shared upstream path)', () => {
+  it('sends personal request log filters in a POST body', async () => {
+    const row = { ...testCatalog['organizations.list']!, path: 'requestLogs.list' };
+    const input = { projectId: 'Team/PrivateRepo_% ' };
+    const fetchImpl = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(upstreamResponse({ result: { data: [] } }));
+
+    await expect(
+      forwardCatalogCall({ row, input, auth, webBaseUrl: WEB_BASE_URL, fetchImpl })
+    ).resolves.toEqual({ text: '[]', truncated: false });
+    expect(fetchImpl).toHaveBeenCalledExactlyOnceWith(
+      'https://app.kilo.ai/api/trpc/requestLogs.list',
+      expect.objectContaining({ method: 'POST', body: JSON.stringify(input) })
+    );
+  });
+
   it('sends request log filters in a POST body and keeps query failures retryable', async () => {
     const row = {
       ...testCatalog['organizations.list']!,

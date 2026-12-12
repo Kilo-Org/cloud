@@ -1,0 +1,150 @@
+import type { z } from 'zod';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
+
+/**
+ * The public `/v1` error envelope. Every refusal has one stable `code`, a `retryable` flag that
+ * says whether the same request may succeed later, and optional `details` that never carry
+ * credentials, prompts or internal identifiers.
+ */
+export type V1ErrorKind =
+  | 'InvalidRequest'
+  | 'Unauthorized'
+  | 'PaymentRequired'
+  | 'Forbidden'
+  | 'NotFound'
+  | 'Conflict'
+  | 'PayloadTooLarge'
+  | 'RateLimited'
+  | 'Unavailable'
+  | 'Internal';
+
+const KIND_BY_STATUS: Readonly<Record<number, V1ErrorKind>> = {
+  400: 'InvalidRequest',
+  401: 'Unauthorized',
+  402: 'PaymentRequired',
+  403: 'Forbidden',
+  404: 'NotFound',
+  409: 'Conflict',
+  413: 'PayloadTooLarge',
+  429: 'RateLimited',
+  503: 'Unavailable',
+  500: 'Internal',
+};
+
+const RETRYABLE_BY_STATUS: Readonly<Record<number, boolean>> = {
+  429: true,
+  503: true,
+};
+
+export type V1ErrorOptions = {
+  retryable?: boolean;
+  retryAfterSeconds?: number;
+  details?: Record<string, unknown>;
+};
+
+export function v1Error(
+  status: number,
+  code: string,
+  message: string,
+  options: V1ErrorOptions = {}
+): Response {
+  const headers = new Headers({ 'cache-control': 'no-store' });
+  if (options.retryAfterSeconds !== undefined) {
+    headers.set('retry-after', String(options.retryAfterSeconds));
+  }
+  return Response.json(
+    {
+      error: {
+        kind: KIND_BY_STATUS[status] ?? 'Internal',
+        code,
+        message,
+        retryable: options.retryable ?? RETRYABLE_BY_STATUS[status] ?? false,
+        details: options.details ?? null,
+      },
+    },
+    { status, headers }
+  );
+}
+
+/** A failure a handler may throw to answer with the public envelope and one Axiom event. */
+export class V1Failure extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+    readonly options: V1ErrorOptions & { event?: string; fields?: Record<string, unknown> } = {}
+  ) {
+    super(message);
+    this.name = 'V1Failure';
+  }
+
+  response(): Response {
+    return v1Error(this.status, this.code, this.message, this.options);
+  }
+}
+
+export const unauthorized = (message = 'Authentication is required') =>
+  new V1Failure(401, 'unauthorized', message);
+
+export const forbidden = (code: string, message: string) => new V1Failure(403, code, message);
+
+export const notFound = (message = 'Not found') => new V1Failure(404, 'not_found', message);
+
+export const conflict = (code: string, message: string) => new V1Failure(409, code, message);
+
+export const invalid = (code: string, message: string, details?: Record<string, unknown>) =>
+  new V1Failure(400, code, message, details === undefined ? {} : { details });
+
+export const unavailable = (code: string, message: string, retryAfterSeconds?: number) =>
+  new V1Failure(503, code, message, {
+    retryable: true,
+    ...(retryAfterSeconds === undefined ? {} : { retryAfterSeconds }),
+  });
+
+/** A JSON body read with a byte bound; a larger body is `413`, not an unbounded read. */
+export async function readJsonBody(request: Request, limitBytes: number): Promise<unknown> {
+  const declared = Number(request.headers.get('content-length') ?? '0');
+  if (Number.isFinite(declared) && declared > limitBytes) {
+    throw new V1Failure(413, 'payload_too_large', 'The request body is too large');
+  }
+  if (request.body === null) return undefined;
+  const read = await readBoundedStream(request.body, limitBytes);
+  if (!read.ok) {
+    throw new V1Failure(413, 'payload_too_large', 'The request body is too large');
+  }
+  const text = new TextDecoder().decode(read.bytes);
+  if (text.trim() === '') return undefined;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw invalid('invalid_json', 'The request body is not JSON');
+  }
+}
+
+/** A strict schema parse: an unknown field or a bad value is always `400 invalid_request`. */
+export function parseBody<Schema extends z.ZodType>(
+  schema: Schema,
+  value: unknown
+): z.output<Schema> {
+  const parsed = schema.safeParse(value);
+  if (!parsed.success) {
+    throw invalid('invalid_request', 'The request body does not match the schema', {
+      issues: parsed.error.issues.slice(0, 8).map(issue => ({
+        path: issue.path.join('.'),
+        message: issue.message,
+      })),
+    });
+  }
+  return parsed.data;
+}
+
+export function parseQuery<Schema extends z.ZodType>(schema: Schema, url: URL): z.output<Schema> {
+  const entries: Record<string, string> = {};
+  for (const [key, value] of url.searchParams) {
+    if (Object.hasOwn(entries, key)) {
+      throw invalid('invalid_request', `The query parameter ${key} appears twice`);
+    }
+    entries[key] = value;
+  }
+  return parseBody(schema, entries);
+}

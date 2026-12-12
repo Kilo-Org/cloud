@@ -65,8 +65,8 @@ function parsePagesAuthGrant(payload: Record<string, unknown>): PagesAuthGrant |
  *
  * A code is not stored, so it is not single use. It is bound instead: it is
  * good for a minute, only for the deployment and the `state` it was minted
- * for, and only when presented with that deployment's secret. So nobody but
- * Pages can trade a code, and Pages trades it only for the sign-in it names.
+ * for, and only when presented by that deployment. So nobody but Pages can
+ * trade a code, and Pages trades it only for the sign-in it names.
  *
  * The rest is Pages' side of the contract: a `state` is good for one callback,
  * and a session follows only in the browser that started it. A callback that

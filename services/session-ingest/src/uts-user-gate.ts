@@ -128,9 +128,17 @@ export function userBearerEnv(env: Env) {
  */
 export function checkUtsSession(
   env: Env,
-  record: BrowserSessionRecord,
+  record: BrowserSessionRecord & { kid?: string },
   waitUntil: (promise: Promise<unknown>) => void,
   feed?: BrowserSessionCheckContext['feed']
 ): Promise<RecordCheckResult> {
+  if (record.kid !== undefined) {
+    return userGate.checkTokenRecord(
+      { sub: record.sub, sid: record.sid, issuedAt: record.issuedAt, kid: record.kid },
+      userBearerEnv(env),
+      waitUntil,
+      feed
+    );
+  }
   return userGate.checkSession(record, userBearerEnv(env), { waitUntil, feed });
 }

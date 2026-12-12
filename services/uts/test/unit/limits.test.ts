@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { anonymousWriteRefusal, anonymousWriteRetryAfter } from '../../src/signin/limits';
+import {
+  anonymousWriteRefusal,
+  anonymousWriteRetryAfter,
+  emailStartPlayDecodeAllowed,
+} from '../../src/signin/limits';
 import { anonymousWriter, requestNetwork } from '../../src/signin/network';
+import { ticketIssueRetryAfter } from '../../src/tickets/routes';
 
 /**
  * The isolate's anonymous sign-in write limit (design 3, "Anonymous sign-in writes"). The windows
@@ -47,6 +52,20 @@ describe('client address', () => {
     expect(clientIp('::1')).toBe('::1');
     expect(clientIp('64:ff9b::192.0.2.1')).toBe('64:ff9b::192.0.2.1');
     expect(clientIp('not an address')).toBeNull();
+  });
+});
+
+describe('email start Play Integrity decode budget', () => {
+  it('allows 60 decodes a minute per isolate, then refuses without spending another', () => {
+    // A clock before every real request keeps this window out of the tests that run later.
+    const start = 1_000_000;
+    for (let decode = 0; decode < 60; decode++) {
+      expect(emailStartPlayDecodeAllowed(start + decode)).toBe(true);
+    }
+    expect(emailStartPlayDecodeAllowed(start + 40_000)).toBe(false);
+    expect(emailStartPlayDecodeAllowed(start + 59_999)).toBe(false);
+    // The window ends a minute after its first decode.
+    expect(emailStartPlayDecodeAllowed(start + 60_000)).toBe(true);
   });
 });
 
@@ -188,15 +207,16 @@ describe('anonymous sign-in write limit', () => {
     expect(anonymousWriteRetryAfter(office, 'sso_sign_in_start', start + 30_000)).toBe(30);
   });
 
-  it('gives client metadata fetches their own 10 a minute, apart from the sign-in writes', () => {
+  it('limits metadata fetches to two per IPv4 /24, apart from sign-in writes', () => {
     const start = 4_000_000;
     const network = '198.51.10.10';
-    for (let lookup = 0; lookup < 10; lookup++) {
-      expect(anonymousWriteRetryAfter(network, 'client_metadata_fetch', start + lookup)).toBeNull();
-    }
-    expect(anonymousWriteRetryAfter(network, 'client_metadata_fetch', start + 15_000)).toBe(45);
-    // Client lookups never use up a sign-in of the same network.
-    expect(anonymousWriteRetryAfter(network, 'passkey_sign_in_challenge', start + 100)).toBeNull();
+    expect(anonymousWriteRetryAfter(network, 'client_metadata_fetch', start)).toBeNull();
+    expect(anonymousWriteRetryAfter('198.51.10.11', 'client_metadata_fetch', start)).toBeNull();
+    expect(anonymousWriteRetryAfter('198.51.10.12', 'client_metadata_fetch', start + 15_000)).toBe(
+      45
+    );
+    expect(anonymousWriteRetryAfter('198.51.11.10', 'client_metadata_fetch', start)).toBeNull();
+    expect(anonymousWriteRetryAfter(network, 'passkey_sign_in_challenge', start)).toBeNull();
   });
 
   it('gives passkey sign-in challenges their own 60 a minute, so page views leave the email starts', () => {
@@ -232,5 +252,19 @@ describe('anonymous sign-in write limit', () => {
       ).toBeNull();
     }
     expect(anonymousWriteRetryAfter(office, 'passkey_sign_in_challenge', start + 30_000)).toBe(30);
+  });
+});
+
+describe('ticket issue limit', () => {
+  it('answers a wait once one network spent its 120 ticket requests of the minute', () => {
+    const start = Date.UTC(2026, 0, 1, 12);
+    const request = (ip: string) =>
+      new Request('https://uts.example/tickets', { headers: { 'CF-Connecting-IP': ip } });
+    for (let issue = 0; issue < 120; issue++) {
+      expect(ticketIssueRetryAfter(request('198.51.13.13'), start + issue)).toBeNull();
+    }
+    expect(ticketIssueRetryAfter(request('198.51.13.13'), start + 30_000)).toBe(30);
+    expect(ticketIssueRetryAfter(request('198.51.13.14'), start + 30_000)).toBeNull();
+    expect(ticketIssueRetryAfter(request('198.51.13.13'), start + 60_000)).toBeNull();
   });
 });

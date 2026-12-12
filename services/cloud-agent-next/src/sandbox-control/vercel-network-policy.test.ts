@@ -336,3 +336,76 @@ describe('Vercel runtime proxy origin proof', () => {
     expect(JSON.stringify(policy)).not.toContain(RUNTIME_PROXY_ORIGIN_HEADER);
   });
 });
+
+describe('personal commit signing injection rule', () => {
+  const member = { sessionId, kiloSessionId: root, handle: 'member-handle' };
+
+  function gitSignRules(input: VercelCredentialPolicyInput) {
+    const policy = buildVercelCredentialNetworkPolicy(input);
+    return policy.injectionRules.filter(rule => {
+      const path = rule.match.path;
+      return path !== undefined && 'exact' in path && path.exact.endsWith('/api/git-sign');
+    });
+  }
+
+  it('is absent while the workspace holds no signing identity', () => {
+    expect(
+      gitSignRules({ rootSessionIds: [root], runtimeProxy: { targets, members: [member] } })
+    ).toHaveLength(0);
+  });
+
+  it('is one exact POST rule, injected with the origin proof', () => {
+    const input: VercelCredentialPolicyInput = {
+      originProof: 'synthetic-origin-proof',
+      rootSessionIds: [root],
+      gitSigning: true,
+      runtimeProxy: { targets, members: [member] },
+    };
+    const policy = buildVercelCredentialNetworkPolicy(input);
+    const rules = gitSignRules(input);
+    expect(rules).toHaveLength(1);
+    expect(rules[0]).toMatchObject({
+      match: { method: ['POST'], path: { exact: '/api/git-sign' } },
+      headers: {
+        authorization: 'Bearer member-handle',
+        [RUNTIME_PROXY_ORIGIN_HEADER]: 'synthetic-origin-proof',
+      },
+    });
+    const transformed = buildVercelTransformNetworkPolicy(
+      policy.allowedDomains,
+      policy.injectionRules
+    );
+    const post = applyPolicy(
+      transformed,
+      request(`${targets.backendBaseUrl}/api/git-sign`, 'POST', 'Bearer member-handle')
+    );
+    expect(post.headers.get(RUNTIME_PROXY_ORIGIN_HEADER)).toBe('synthetic-origin-proof');
+    const get = applyPolicy(
+      transformed,
+      request(`${targets.backendBaseUrl}/api/git-sign`, 'GET', 'Bearer member-handle')
+    );
+    expect(get.headers.has(RUNTIME_PROXY_ORIGIN_HEADER)).toBe(false);
+    const foreign = applyPolicy(
+      transformed,
+      request(`${targets.backendBaseUrl}/api/git-sign`, 'POST', 'Bearer other-handle')
+    );
+    expect(foreign.headers.has(RUNTIME_PROXY_ORIGIN_HEADER)).toBe(false);
+  });
+
+  it('uses the deployment path prefix of the facade', () => {
+    const prefixedTargets = {
+      backendBaseUrl: 'https://worker.example.com/preview/kilo',
+      providerBaseUrl: 'https://worker.example.com/preview/kilo',
+      sessionIngestBaseUrl: 'https://worker.example.com/preview/kilo',
+    };
+    const input: VercelCredentialPolicyInput = {
+      originProof: 'synthetic-origin-proof',
+      rootSessionIds: [root],
+      gitSigning: true,
+      runtimeProxy: { targets: prefixedTargets, members: [member] },
+    };
+    const rules = gitSignRules(input);
+    expect(rules).toHaveLength(1);
+    expect(rules[0]?.match.path).toEqual({ exact: '/preview/kilo/api/git-sign' });
+  });
+});

@@ -5,7 +5,7 @@ import type { VerifierDO } from './dos/VerifierDO';
 import type { SecretsEnv } from './secrets';
 
 /** `AUDIT_ENVIRONMENT` of the deployment; STS serves the bundle for the matching environment. */
-export const AUDIT_ENVIRONMENTS = ['production', 'staging', 'local'] as const;
+export const AUDIT_ENVIRONMENTS = ['production', 'development'] as const;
 export type AuditEnvironment = (typeof AUDIT_ENVIRONMENTS)[number];
 
 export type Env = SecretsEnv & {
@@ -17,6 +17,10 @@ export type Env = SecretsEnv & {
   AXIOM_DATASET: string;
   AXIOM_URL: string;
   AUDIT_ENVIRONMENT: AuditEnvironment;
+  /** Base URL of the Infisical deployment whose organization audit log is exported. */
+  INFISICAL_AUDIT_URL?: string;
+  /** `false` pauses the scheduled Infisical audit export without removing its cron. */
+  INFISICAL_AUDIT_EXPORT_ENABLED?: string;
   /**
    * JSON object of `{ "<stream>": <last pre-cutover sequence> }`. Only raises a stream's hole-scan
    * floor, and the raised floor persists in Durable Object storage.

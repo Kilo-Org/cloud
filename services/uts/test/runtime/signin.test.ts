@@ -1,3 +1,4 @@
+import { createExecutionContext } from 'cloudflare:test';
 import {
   DeviceAuthorizationResponseSchema,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
@@ -11,18 +12,31 @@ import { sessionSyncRelayResource } from '@kilocode/worker-utils/cloud-agent-ses
 import { Buffer } from 'node:buffer';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import type { PendingAuthorization } from '../../src/oauth/authorize';
+import { handleRequest } from '../../src/http';
+import type { AuthorizationSignInHint, PendingAuthorization } from '../../src/oauth/authorize';
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import { type DeviceDeps, handleDeviceAuthorization } from '../../src/signin/device/authorization';
 import { deviceCodeGrant } from '../../src/signin/device/grant';
+import { plainReturnPath, readDeviceRenewal } from '../../src/signin/device/continuation';
 import { handleDeviceDecision, handleDevicePage } from '../../src/signin/device/verification';
 import { signInHandoff } from '../../src/signin/handoff';
+import { cliOrgSsoReturnTo } from '../../src/signin/cli-org-continuation';
 import { handlePasskeyOptions, handlePasskeyVerify } from '../../src/signin/passkey/ceremonies';
-import type { BrowserSession, DeviceCodeRead, DeviceExchangeResult } from '../../src/signin/store';
+import { returnPathOf, type SignInMethods } from '../../src/signin/flows';
+import { readSignInConfig } from '../../src/signin/providers/config';
+import type { StartFlowInput } from '../../src/signin/providers/store';
+import type {
+  BrowserSession,
+  ChallengeResult,
+  DeviceCodeRead,
+  DeviceEntrySession,
+  DeviceExchangeResult,
+} from '../../src/signin/store';
 import type { ConsentStep } from '../../src/third-party/consent';
 import { TICKET_REDEEMERS, handleTicketIssue, redeemTicket } from '../../src/tickets/routes';
 import { firstPartyRefreshToken, randomCredential, sha256 } from '../../src/token/credentials';
 import { signerAccess } from '../../src/token/mint';
+import { signInInput } from '../secrets-support';
 import {
   dpopKey,
   dpopProof,
@@ -34,7 +48,15 @@ import {
   storeFailure,
   testScopes,
 } from './oauth-support';
-import { ORIGIN, deviceDeps, fakeSignIn, fakeTickets, pageForm, pageJson } from './signin-support';
+import {
+  ORIGIN,
+  deviceDeps,
+  fakeSignIn,
+  fakeTickets,
+  pageForm,
+  pageJson,
+  ssoStartMethods,
+} from './signin-support';
 import { config, env } from './test-env';
 
 const COOKIE = randomCredential();
@@ -49,6 +71,36 @@ function session(minutesAgo = 1): BrowserSession {
     amr: ['passkey'],
   };
 }
+
+/** Sign-in methods whose SSO is configured and whose route answers the domain start. */
+const ssoMethods = (ssoStartAvailable: (domain: string) => Promise<boolean>): SignInMethods => ({
+  config,
+  settings: readSignInConfig(
+    signInInput({ SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' }),
+    config
+  ),
+  // The device page reads no provider store: the SSO start check is a live authority call.
+  store: async () => {
+    throw new Error('the sign-in page reads no provider store');
+  },
+  email: { status: 'off' },
+  ssoStartAvailable,
+});
+
+describe('returnPathOf for the apps page', () => {
+  it('keeps only a valid account parameter', () => {
+    expect(returnPathOf('/signin/apps?account=account-a&foo=bar&return_to=/evil')).toBe(
+      '/signin/apps?account=account-a'
+    );
+    expect(returnPathOf('/signin/apps?account=account-a&account=account-b')).toBe('/signin/apps');
+    const longSubject = 'a'.repeat(200);
+    expect(returnPathOf(`/signin/apps?account=${longSubject}`)).toBe(
+      `/signin/apps?account=${longSubject}`
+    );
+    expect(returnPathOf(`/signin/apps?account=${'a'.repeat(256)}`)).toBe('/signin/apps');
+    expect(returnPathOf('/signin/apps')).toBe('/signin/apps');
+  });
+});
 
 function pending(
   redirectKind: 'loopback' | 'private_use_scheme' = 'loopback'
@@ -166,17 +218,25 @@ describe('sign-in hand-off', () => {
     const confirmButton = body.indexOf('id="confirm-app"');
     expect(confirmButton).toBeGreaterThan(0);
     const beforeConfirm = body.slice(0, confirmButton);
-    for (const scope of cli.scopes) {
-      expect(beforeConfirm).toContain(`<li><code>${scope}</code></li>`);
-    }
+    expect(beforeConfirm).toContain('<dl class="details"><dt>Access requested</dt><dd><ul>');
+    expect(beforeConfirm).toContain('<li>Read your Kilo profile and organizations</li>');
+    expect(beforeConfirm).toContain('<li>Send AI model requests through Kilo Gateway</li>');
+    expect(beforeConfirm).toContain('<li>Use Kilo Auto Routing</li>');
     // `form-action` names the loopback origin itself, not every `http:` target.
     expect(shown.response.headers.get('Content-Security-Policy')).toContain(
       "form-action 'self' http://127.0.0.1:4100;"
     );
+    const confirmation = /name="confirmation" value="([^"]+)"/.exec(body)?.[1];
+    if (confirmation === undefined) throw new Error('expected the form binding');
     const confirm = (origin: string) =>
       new Request(authorizeUrl, {
         method: 'POST',
-        headers: { Cookie: `__Host-uts_session=${COOKIE}`, Origin: origin },
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          Origin: origin,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: `confirmation=${confirmation}`,
       });
     expect((await handoff(confirm('https://evil.example'), cli)).status).toBe('interaction');
     const result = await handoff(confirm(ORIGIN), cli);
@@ -194,22 +254,70 @@ describe('sign-in hand-off', () => {
   });
 
   it('shows every private-use-scheme request a page, and approves only the confirm page POST (RFC 8252 section 8.6)', async () => {
-    const handoff = signInHandoff(fakeSignIn({ readSession: async () => session(0) }).deps, null);
+    const live = session(0);
+    const handoff = signInHandoff(fakeSignIn({ readSession: async () => live }).deps, null);
     const mobile = pending('private_use_scheme');
     const shown = await handoff(withCookie(authorizeUrl), mobile);
     if (shown.status !== 'interaction') throw new Error('expected the confirm page');
-    expect(await shown.response.text()).toContain('id="confirm-app"');
+    const html = await shown.response.clone().text();
+    expect(html).toContain('id="confirm-app"');
     // The form's POST ends in a redirect to the app, which `form-action` must allow.
     expect(shown.response.headers.get('Content-Security-Policy')).toContain(
       "form-action 'self' com.kilocode.kiloapp:;"
     );
+    const confirmation = /name="confirmation" value="([^"]+)"/.exec(html)?.[1];
+    if (confirmation === undefined) throw new Error('expected the form binding');
     const confirm = (origin: string) =>
       new Request(authorizeUrl, {
         method: 'POST',
-        headers: { Cookie: `__Host-uts_session=${COOKIE}`, Origin: origin },
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          Origin: origin,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: `confirmation=${confirmation}`,
       });
     expect((await handoff(confirm('https://evil.example'), mobile)).status).toBe('interaction');
     expect((await handoff(confirm(ORIGIN), mobile)).status).toBe('approved');
+  });
+
+  it('re-renders the confirm page for the account signed in now instead of approving another tab', async () => {
+    const first = session(60);
+    const second = { ...session(0), accountId: 'oauth/other-user' };
+    let live: BrowserSession = first;
+    const handoff = signInHandoff(fakeSignIn({ readSession: async () => live }).deps, null);
+    const mobile = pending('private_use_scheme');
+    const shown = await handoff(withCookie(authorizeUrl), mobile);
+    if (shown.status !== 'interaction') throw new Error('expected the confirm page');
+    const firstBinding = /name="confirmation" value="([^"]+)"/.exec(
+      await shown.response.text()
+    )?.[1];
+    if (firstBinding === undefined) throw new Error('expected the form binding');
+    // Another tab signs into a second account before this page's form is submitted.
+    live = second;
+    const post = (confirmation: string) =>
+      new Request(authorizeUrl, {
+        method: 'POST',
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          Origin: ORIGIN,
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: `confirmation=${confirmation}`,
+      });
+    const stale = await handoff(post(firstBinding), mobile);
+    if (stale.status !== 'interaction') throw new Error('expected the confirm page again');
+    expect(stale.response.status).toBe(200);
+    const html = await stale.response.text();
+    expect(html).toContain('id="confirm-app"');
+    const secondBinding = /name="confirmation" value="([^"]+)"/.exec(html)?.[1];
+    if (secondBinding === undefined) throw new Error('expected the current session binding');
+    expect(secondBinding).not.toBe(firstBinding);
+    const approved = await handoff(post(secondBinding), mobile);
+    expect(approved).toMatchObject({
+      status: 'approved',
+      approval: { accountId: second.accountId },
+    });
   });
 
   it('approves the web BFF on its exact HTTPS callback without the confirm page', async () => {
@@ -443,6 +551,82 @@ describe('passkey ceremonies', () => {
     expect(await errorOf(response)).toBe('limit_reached');
   });
 
+  it('names the session state of a step-up for an account without a passkey', async () => {
+    const store = fakeSignIn({
+      createChallenge: async () => ({
+        outcome: 'no_passkey',
+        recent: false,
+        sso: true,
+        email: 'Person@Corp.Example',
+      }),
+    });
+    const response = await handlePasskeyOptions(
+      pageJson('/signin/passkey/options', { ceremony: 'step_up' }, { cookie: COOKIE }),
+      store.deps
+    );
+    // These deps have no SSO route, so the recovery can only sign in again; the address the
+    // store named never reaches the answer.
+    expect(response.status).toBe(409);
+    expect(await response.json()).toEqual({ error: 'no_passkey', recent: false, sso: false });
+  });
+
+  it("reads the SSO authority only for the device page's stale SSO step-up", async () => {
+    const asked: string[] = [];
+    const methods = ssoMethods(async domain => {
+      asked.push(domain);
+      return true;
+    });
+    /** A step-up options request; the device marker is a header, never a body field. */
+    const stepUp = (body: unknown, device = false) =>
+      new Request(`${config.endpoints.issuer}/signin/passkey/options`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Origin: ORIGIN,
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          ...(device ? { 'X-UTS-Step-Up-Context': 'device' } : {}),
+        },
+        body: JSON.stringify(body),
+      });
+    const decide = async (created: ChallengeResult, device = true) => {
+      const store = fakeSignIn({ createChallenge: async () => created });
+      const response = await handlePasskeyOptions(stepUp({ ceremony: 'step_up' }, device), {
+        ...store.deps,
+        methods,
+      });
+      return await response.json();
+    };
+    const stale = {
+      outcome: 'no_passkey',
+      recent: false,
+      sso: true,
+      email: 'Person@Corp.Example',
+    } as const;
+    expect(await decide(stale)).toEqual({ error: 'no_passkey', recent: false, sso: true });
+    // The consent and passkey step-up pages ignore `sso`, so their step-up never reads, and the
+    // other session states cannot start SSO either.
+    expect(await decide(stale, false)).toEqual({
+      error: 'no_passkey',
+      recent: false,
+      sso: false,
+    });
+    for (const created of [
+      { outcome: 'no_passkey', recent: true, sso: true, email: 'Person@Corp.Example' },
+      { outcome: 'no_passkey', recent: false, sso: false, email: 'Person@Corp.Example' },
+      { outcome: 'no_passkey', recent: false, sso: true, email: null },
+    ] as const) {
+      expect(await decide(created)).toMatchObject({ error: 'no_passkey', sso: false });
+    }
+    // A body naming the marker would be refused by an older Worker's strict schema, so the page
+    // never sends one: the header alone marks the device step-up.
+    const marked = await handlePasskeyOptions(stepUp({ ceremony: 'step_up', device: true }), {
+      ...fakeSignIn().deps,
+      methods,
+    });
+    expect(marked.status).toBe(400);
+    expect(asked).toEqual(['corp.example']);
+  });
+
   it('refuse an assertion whose signature does not verify, and record the refusal', async () => {
     const challenge = randomCredential();
     const clientData = Buffer.from(
@@ -534,6 +718,59 @@ describe('device authorization', () => {
       clientId: 'kilo-cli',
       scopes: ['gateway:models.read', 'kilo-chat:messages.read'],
     });
+  });
+
+  it('stores the organization a first-party client names for an organization scope', async () => {
+    const store = fakeSignIn({
+      createDeviceCode: async () => ({
+        outcome: 'created',
+        expiresAt: new Date(Date.now() + 600_000),
+        interval: 5,
+      }),
+    });
+    const org = '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b';
+    const response = await handleDeviceAuthorization(
+      request({
+        client_id: 'kilo-cli',
+        scope: 'kilo-api:permission-policy.read',
+        org,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(response.status).toBe(200);
+    expect(store.calls[0].input[0]).toMatchObject({
+      clientId: 'kilo-cli',
+      scopes: ['kilo-api:permission-policy.read'],
+      orgId: org,
+    });
+  });
+
+  it('refuses a malformed organization before it stores a code', async () => {
+    const store = fakeSignIn();
+    const response = await handleDeviceAuthorization(
+      request({
+        client_id: 'kilo-cli',
+        scope: 'kilo-api:permission-policy.read',
+        org: 'not-an-organization',
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(await errorOf(response)).toBe('invalid_request');
+    expect(store.calls).toEqual([]);
+  });
+
+  it('refuses a personal-only scope bound to an organization', async () => {
+    const store = fakeSignIn();
+    const response = await handleDeviceAuthorization(
+      request({
+        client_id: 'kilo-cli',
+        scope: 'kilo-api:cloud-agent.repositories.read',
+        org: '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b',
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(await errorOf(response)).toBe('invalid_scope');
+    expect(store.calls).toEqual([]);
   });
 
   it('refuses a client without the device grant, and a request without scopes', async () => {
@@ -659,10 +896,14 @@ describe('device authorization', () => {
 });
 
 describe('device verification page', () => {
+  const DEVICE_CODE_ID = '7c1e7f1e-6a4e-4d4e-9c1e-000000000001';
+  const ORGANIZATION = '3f1a2b3c-4d5e-4f60-8a7b-9c0d1e2f3a4b';
   const pageUrl = (code?: string) =>
     `${config.endpoints.issuer}/device${code === undefined ? '' : `?user_code=${code}`}`;
-  const pendingDevice: DeviceCodeRead = {
+  const pendingDevice = {
     outcome: 'pending',
+    deviceCodeId: DEVICE_CODE_ID,
+    accountId: 'oauth/runtime-user',
     accountEmail: 'issuer-account@example.test',
     clientId: 'kilo-cli',
     scopes: ['gateway:models.read'],
@@ -671,20 +912,90 @@ describe('device verification page', () => {
     userAgent: '<script>alert(1)</script>',
     country: 'DE',
     city: 'Berlin',
-  };
-  const approvalPageHtml = async (cookie: string) => {
-    const store = fakeSignIn({ readDeviceCode: async () => pendingDevice });
+    recent: true,
+    sso: false,
+    hasPasskey: true,
+    hasFreshStepUp: false,
+    sessionId: '9f0a1f5e-6f5e-4f5e-8f5e-000000000001',
+  } satisfies DeviceCodeRead;
+
+  /** The approval page of `read`, rendered with `methods`, for a typed or linked code. */
+  const approvalHtml = async (
+    read: DeviceCodeRead,
+    methods: SignInMethods,
+    source: 'typed' | 'link' = 'typed'
+  ): Promise<string> => {
     const page = await handleDevicePage(
-      pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie }),
-      deviceDeps(store.deps)
+      pageForm(
+        '/device',
+        {
+          user_code: 'BCDF-GHJK',
+          ...(source === 'link' ? { linked_code: 'BCDF-GHJK' } : {}),
+        },
+        { cookie: COOKIE }
+      ),
+      { ...deviceDeps(fakeSignIn({ readDeviceCode: async () => read }).deps), methods }
     );
     return await page.text();
   };
-  const approvalSessionOf = async (cookie: string) => {
-    const binding = /data-approval-session="([^"]+)"/.exec(await approvalPageHtml(cookie))?.[1];
+
+  /** The stale SSO session that cannot approve. */
+  const staleSso = { ...pendingDevice, recent: false, sso: true, hasPasskey: false };
+  /** The live session the entry page finds before a code is entered. */
+  const entrySession = (overrides: Partial<DeviceEntrySession> = {}): DeviceEntrySession => ({
+    accountId: 'oauth/runtime-user',
+    sessionId: '9f0a1f5e-6f5e-4f5e-8f5e-000000000001',
+    accountEmail: 'issuer-account@example.test',
+    recent: true,
+    sso: false,
+    approval: null,
+    ...overrides,
+  });
+  /** The stale SSO session the entry page can start SSO for. */
+  const staleEntry = (approval: { hasPasskey: boolean; hasFreshStepUp: boolean }) =>
+    entrySession({ recent: false, sso: true, approval });
+  const approvalPage = async (cookie: string, source: 'typed' | 'link' = 'typed') => {
+    const store = fakeSignIn({ readDeviceCode: async () => pendingDevice });
+    const page = await handleDevicePage(
+      pageForm(
+        '/device',
+        {
+          user_code: 'BCDF-GHJK',
+          ...(source === 'link' ? { linked_code: 'BCDF-GHJK' } : {}),
+        },
+        { cookie }
+      ),
+      deviceDeps(store.deps)
+    );
+    const html = await page.text();
+    return {
+      html,
+      approvalSession: /data-approval-session="([^"]+)"/.exec(html)?.[1],
+      approvalBinding: /data-approval-binding="([^"]+)"/.exec(html)?.[1],
+    };
+  };
+  const approvalPageHtml = async (cookie: string) => (await approvalPage(cookie)).html;
+  const approvalSessionOf = async (cookie: string, source: 'typed' | 'link' = 'typed') => {
+    const binding = (await approvalPage(cookie, source)).approvalSession;
     if (binding === undefined) throw new Error('expected an approval session');
     return binding;
   };
+  const approvalBindingOf = async (cookie: string, source: 'typed' | 'link') => {
+    const binding = (await approvalPage(cookie, source)).approvalBinding;
+    if (binding === undefined) throw new Error('expected a page approval binding');
+    return binding;
+  };
+  /** A decision POST from the approval page, carrying its session cookie and its page binding. */
+  const decisionRequest = (cookie: string, body: Record<string, unknown>) =>
+    new Request(`${config.endpoints.issuer}/device/decision`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      headers: {
+        'Content-Type': 'application/json',
+        Origin: ORIGIN,
+        Cookie: `__Host-uts_session=${cookie}`,
+      },
+    });
   const signOutFormOf = async (cookie: string): Promise<Record<string, string>> => {
     const binding = /name="approval_session" value="([^"]+)"/.exec(
       await approvalPageHtml(cookie)
@@ -695,6 +1006,7 @@ describe('device verification page', () => {
     userCodeHash: z.instanceof(Uint8Array),
     sessionTokenHash: z.instanceof(Uint8Array),
     clientIp: z.string().nullable(),
+    rpId: z.string(),
   });
 
   const CONTINUATION =
@@ -709,6 +1021,16 @@ describe('device verification page', () => {
     if (cookies !== '') headers.set('Cookie', cookies);
     return new Request(url, { headers });
   };
+  /** A top-level navigation as a browser sends it: every Fetch Metadata header is present. */
+  const pageNavigation = (url: string, site: string, cookies = '') =>
+    new Request(url, {
+      headers: {
+        'Sec-Fetch-Site': site,
+        'Sec-Fetch-Dest': 'document',
+        'Sec-Fetch-Mode': 'navigate',
+        ...(cookies === '' ? {} : { Cookie: cookies }),
+      },
+    });
   /** The continuation a query link's 303 starts: its page URL, cookie pair and id. */
   const followQueryLink = async (code: string) => {
     const redirect = await handleDevicePage(
@@ -723,6 +1045,12 @@ describe('device verification page', () => {
       flow,
     };
   };
+
+  it('only reads a renewal marker on the device page', () => {
+    const injected = '/authorize?client_id=kilo-mobile&uts_device_renew=YWJj';
+    expect(readDeviceRenewal(injected)).toBeNull();
+    expect(plainReturnPath(injected)).toBe(injected);
+  });
 
   it('takes a query link code out of the URL with a 303 and a per-flow cookie, before any statement', async () => {
     for (const site of ['none', 'same-origin']) {
@@ -766,7 +1094,7 @@ describe('device verification page', () => {
 
   it('hands a continuation code to the tab once: the page ends its cookie', async () => {
     const { location, pair, flow } = await followQueryLink('BCDF-GHJK');
-    const store = fakeSignIn({ readSession: async () => session() });
+    const store = fakeSignIn({ readDeviceEntrySession: async () => entrySession() });
     const response = await handleDevicePage(
       withCookies(location, `__Host-uts_session=${COOKIE}; ${pair}`),
       deviceDeps(store.deps)
@@ -778,7 +1106,7 @@ describe('device verification page', () => {
     expect(html).toContain('name="user_code" value=""');
     expect(html).toContain('id="linked-code" name="linked_code" value=""');
     expect(response.headers.get('Set-Cookie')).toBe(ended(flow));
-    expect(store.calls.map(call => call.method)).toEqual(['readSession']);
+    expect(store.calls.map(call => call.method)).toEqual(['readDeviceEntrySession']);
 
     // Without its cookie (ended, repeated, malformed) the id hands nothing over.
     for (const cookies of [
@@ -786,7 +1114,7 @@ describe('device verification page', () => {
       `__Host-uts_session=${COOKIE}; __Host-uts_device_${flow}=AAAA1111`,
       `__Host-uts_session=${COOKIE}; ${pair}; __Host-uts_device_${flow}=BCDFGHJL`,
     ]) {
-      const other = fakeSignIn({ readSession: async () => session() });
+      const other = fakeSignIn({ readDeviceEntrySession: async () => entrySession() });
       const empty = await (
         await handleDevicePage(withCookies(location, cookies), deviceDeps(other.deps))
       ).text();
@@ -795,7 +1123,7 @@ describe('device verification page', () => {
     // An id of another shape names no cookie, and the response ends none.
     const malformed = await handleDevicePage(
       withCookies(`${pageUrl()}?flow=XYZ`, `__Host-uts_session=${COOKIE}; ${pair}`),
-      deviceDeps(fakeSignIn({ readSession: async () => session() }).deps)
+      deviceDeps(fakeSignIn({ readDeviceEntrySession: async () => entrySession() }).deps)
     );
     expect(await malformed.text()).not.toContain('device-code-handoff');
     expect(malformed.headers.get('Set-Cookie')).toBeNull();
@@ -810,7 +1138,7 @@ describe('device verification page', () => {
       [first.flow, first.location, 'BCDF-GHJK'],
       [second.flow, second.location, 'ZXWV-TSRQ'],
     ]) {
-      const store = fakeSignIn({ readSession: async () => session() });
+      const store = fakeSignIn({ readDeviceEntrySession: async () => entrySession() });
       const response = await handleDevicePage(withCookies(location, both), deviceDeps(store.deps));
       expect(await response.text()).toContain(`data-code="${code}"`);
       expect(response.headers.get('Set-Cookie')).toBe(ended(flow));
@@ -829,7 +1157,7 @@ describe('device verification page', () => {
 
     // A store failure keeps the continuation for the retry.
     const failing = fakeSignIn({
-      readSession: async () => {
+      readDeviceEntrySession: async () => {
         throw storeFailure('retryable');
       },
     });
@@ -846,9 +1174,499 @@ describe('device verification page', () => {
     expect(back).toBe(`/device?flow=${flow}`);
     const retried = await handleDevicePage(
       withCookies(new URL(back ?? '', location).href, `__Host-uts_session=${COOKIE}; ${pair}`),
-      deviceDeps(fakeSignIn({ readSession: async () => session() }).deps)
+      deviceDeps(fakeSignIn({ readDeviceEntrySession: async () => entrySession() }).deps)
     );
     expect(await retried.text()).toContain('data-code="BCDF-GHJK"');
+  });
+
+  it('starts the domain SSO from the entry page for a stale SSO session with no passkey', async () => {
+    const asked: string[] = [];
+    const starts: StartFlowInput[] = [];
+    const store = fakeSignIn({
+      readDeviceEntrySession: async () => staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
+    });
+    const response = await handleDevicePage(
+      pageNavigation(pageUrl(), 'none', `__Host-uts_session=${COOKIE}`),
+      {
+        ...deviceDeps(store.deps),
+        methods: ssoStartMethods(
+          async domain => {
+            asked.push(domain);
+            return true;
+          },
+          async input => {
+            starts.push(input);
+            return { outcome: 'started', workosConnectionId: 'conn_1' };
+          }
+        ),
+      }
+    );
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('data-page="continue"');
+    const workosUrl = /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(html)?.[1];
+    const workos = new URL(workosUrl?.replaceAll('&amp;', '&') ?? 'about:blank');
+    expect(workos.searchParams.get('connection')).toBe('conn_1');
+    expect(asked).toEqual(['example.test']);
+    expect(starts[0]).toMatchObject({ provider: 'workos' });
+    // The renewal binding is stored only in the flow's return path; no page carries it.
+    expect(starts[0]?.returnTo).toContain('uts_device_renew=');
+    expect(html).not.toContain('uts_device_renew');
+    expect(html).toContain('id="device-code-clear"');
+    // One store read, before the page decided anything.
+    expect(store.calls.map(call => call.method)).toEqual(['readDeviceEntrySession']);
+  });
+
+  it('does not start SSO without the Fetch Metadata of a top-level navigation', async () => {
+    const asked: string[] = [];
+    const store = fakeSignIn({
+      readDeviceEntrySession: async () => staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
+    });
+    for (const request of [
+      // A browser that omits Fetch Metadata still sends the Lax cookie cross-site: fail closed.
+      withCookies(pageUrl(), `__Host-uts_session=${COOKIE}`),
+      new Request(pageUrl(), {
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          'Sec-Fetch-Site': 'none',
+          'Sec-Fetch-Mode': 'navigate',
+        },
+      }),
+      new Request(pageUrl(), {
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          'Sec-Fetch-Site': 'none',
+          'Sec-Fetch-Dest': 'document',
+        },
+      }),
+    ]) {
+      const html = await (
+        await handleDevicePage(request, {
+          ...deviceDeps(store.deps),
+          methods: ssoStartMethods(async domain => {
+            asked.push(domain);
+            return true;
+          }),
+        })
+      ).text();
+      expect(html).toContain('data-page="device-entry"');
+    }
+    expect(asked).toEqual([]);
+  });
+
+  it('keeps the tab’s continuation when the SSO start fails', async () => {
+    const { location, pair, flow } = await followQueryLink('BCDF-GHJK');
+    const store = fakeSignIn({
+      readDeviceEntrySession: async () => staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
+    });
+    const methods = ssoStartMethods(
+      async () => true,
+      async () => {
+        throw storeFailure('retryable');
+      }
+    );
+    const response = await handleDevicePage(
+      pageNavigation(location, 'none', `__Host-uts_session=${COOKIE}; ${pair}`),
+      { ...deviceDeps(store.deps), methods }
+    );
+    expect(response.status).toBe(503);
+    // The continuation stays: its cookie and its `?flow=` back link survive the failure.
+    expect(response.headers.get('Set-Cookie')).toBeNull();
+    const html = await response.text();
+    const href = /<a href="([^"]+)" class="back-link">Back<\/a>/.exec(html)?.[1];
+    const back = new URL(href ?? '', config.endpoints.issuer);
+    expect(back.pathname + back.search).toBe(new URL(location).pathname + new URL(location).search);
+    expect(html).not.toContain(ended(flow));
+    // The way back still hands the code over, so the retry needs no second link.
+    const retried = await handleDevicePage(
+      pageNavigation(back.href, 'none', `__Host-uts_session=${COOKIE}; ${pair}`),
+      deviceDeps(fakeSignIn({ readDeviceEntrySession: async () => entrySession() }).deps)
+    );
+    expect(await retried.text()).toContain('<div id="device-code-handoff" data-code="BCDF-GHJK"');
+  });
+
+  it('keeps the code field for a cross-site subresource request', async () => {
+    const asked: string[] = [];
+    const store = fakeSignIn({
+      readDeviceEntrySession: async () => staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
+    });
+    const html = await (
+      await handleDevicePage(
+        pageNavigation(pageUrl(), 'cross-site', `__Host-uts_session=${COOKIE}`),
+        {
+          ...deviceDeps(store.deps),
+          methods: ssoStartMethods(async domain => {
+            asked.push(domain);
+            return true;
+          }),
+        }
+      )
+    ).text();
+    expect(html).toContain('data-page="device-entry"');
+    expect(asked).toEqual([]);
+  });
+
+  it('keeps the code field when the session can approve, is not SSO, or SSO is off', async () => {
+    const asked: string[] = [];
+    const available = async (domain: string) => {
+      asked.push(domain);
+      return true;
+    };
+    const cases: [string, DeviceEntrySession, boolean][] = [
+      ['a recent sign-in after the SSO callback', entrySession({ recent: true, sso: true }), true],
+      ['a passkey of its own', staleEntry({ hasPasskey: true, hasFreshStepUp: false }), true],
+      ['a fresh step-up', staleEntry({ hasPasskey: false, hasFreshStepUp: true }), true],
+      ['a non-SSO session', entrySession({ recent: false, sso: false }), true],
+      ['an SSO-off deployment', staleEntry({ hasPasskey: false, hasFreshStepUp: false }), false],
+    ];
+    for (const [label, session, ssoConfigured] of cases) {
+      const store = fakeSignIn({ readDeviceEntrySession: async () => session });
+      const methods = ssoConfigured ? ssoStartMethods(available) : store.deps.methods;
+      const html = await (
+        await handleDevicePage(pageNavigation(pageUrl(), 'none', `__Host-uts_session=${COOKIE}`), {
+          ...deviceDeps(store.deps),
+          methods,
+        })
+      ).text();
+      expect(html, label).toContain('data-page="device-entry"');
+    }
+    expect(asked).toEqual([]);
+  });
+
+  it('keeps the code field when the domain cannot start SSO, or the read fails', async () => {
+    for (const ssoStartAvailable of [
+      async () => false,
+      async (): Promise<boolean> => {
+        throw new Error('unavailable');
+      },
+    ]) {
+      const store = fakeSignIn({
+        readDeviceEntrySession: async () =>
+          staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
+      });
+      const html = await (
+        await handleDevicePage(pageNavigation(pageUrl(), 'none', `__Host-uts_session=${COOKIE}`), {
+          ...deviceDeps(store.deps),
+          methods: ssoStartMethods(ssoStartAvailable),
+        })
+      ).text();
+      expect(html).toContain('data-page="device-entry"');
+    }
+  });
+
+  it('starts SSO from the entry page keeping the tab’s continuation as the return', async () => {
+    const { location, pair, flow } = await followQueryLink('BCDF-GHJK');
+    const starts: StartFlowInput[] = [];
+    const store = fakeSignIn({
+      readDeviceEntrySession: async () => staleEntry({ hasPasskey: false, hasFreshStepUp: false }),
+    });
+    const response = await handleDevicePage(
+      pageNavigation(location, 'none', `__Host-uts_session=${COOKIE}; ${pair}`),
+      {
+        ...deviceDeps(store.deps),
+        methods: ssoStartMethods(
+          async () => true,
+          async input => {
+            starts.push(input);
+            return { outcome: 'started', workosConnectionId: 'conn_1' };
+          }
+        ),
+      }
+    );
+    expect(await response.text()).toContain('data-page="continue"');
+    // The continuation is not ended: the SSO return path names its flow (never the code), so
+    // the entry page hands the code over again after the fresh sign-in.
+    expect(response.headers.get('Set-Cookie') ?? '').not.toContain(ended(flow));
+    expect(starts[0]?.returnTo).toContain(`flow=${flow}`);
+    expect(starts[0]?.returnTo).not.toContain('BCDFGHJK');
+  });
+
+  it('sends a stale non-SSO session with no passkey to sign in before any code entry', async () => {
+    const store = fakeSignIn({
+      readDeviceEntrySession: async () =>
+        entrySession({
+          recent: false,
+          sso: false,
+          approval: { hasPasskey: false, hasFreshStepUp: false },
+        }),
+    });
+    const html = await (
+      await handleDevicePage(
+        pageNavigation(pageUrl(), 'none', `__Host-uts_session=${COOKIE}`),
+        deviceDeps(store.deps)
+      )
+    ).text();
+    expect(html).toContain('data-page="sign-in"');
+    expect(html).toContain('Sign in again, then enter the code from your device.');
+    expect(html).not.toContain('data-page="device-entry"');
+  });
+
+  it('drops a handed-over link code a no-passkey fresh session cannot approve', async () => {
+    const { location, pair } = await followQueryLink('BCDF-GHJK');
+    const store = fakeSignIn({
+      readDeviceEntrySession: async () =>
+        entrySession({
+          recent: true,
+          sso: false,
+          approval: { hasPasskey: false, hasFreshStepUp: false },
+        }),
+    });
+    const html = await (
+      await handleDevicePage(
+        withCookies(location, `__Host-uts_session=${COOKIE}; ${pair}`),
+        deviceDeps(store.deps)
+      )
+    ).text();
+    expect(html).toContain('data-page="device-retry"');
+    expect(html).toContain('Type the code shown on your device instead.');
+    expect(html).not.toContain('device-code-handoff');
+    expect(html).not.toContain('data-code="BCDF-GHJK"');
+    expect(html).toContain('name="user_code" value=""');
+  });
+
+  it('keeps a typed code typed across the stale-SSO detour and lands on its review', async () => {
+    const starts: StartFlowInput[] = [];
+    const methods = ssoStartMethods(
+      async () => true,
+      async input => {
+        starts.push(input);
+        return { outcome: 'started', workosConnectionId: 'conn_1' };
+      }
+    );
+    // The user types the code on a stale SSO session with no passkey: the look-up routes to SSO.
+    const lookupStore = fakeSignIn({ readDeviceCode: async () => staleSso });
+    const posted = await handleDevicePage(
+      pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+      { ...deviceDeps(lookupStore.deps), methods }
+    );
+    expect(posted.status).toBe(200);
+    const cookieHeader = posted.headers.get('Set-Cookie') ?? '';
+    expect(cookieHeader).toContain('typed:');
+    expect(cookieHeader).not.toContain('typed:BCDFGHJK');
+    const flow = /flow=([0-9a-f]{32})/.exec(starts.at(-1)?.returnTo ?? '')?.[1];
+    expect(flow).toBeDefined();
+    const pair =
+      /__Host-uts_device_[0-9a-f]{32}=typed:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.exec(
+        cookieHeader
+      )?.[0] ?? '';
+    expect(pair).not.toBe('');
+
+    // The SSO callback returns to the continuation with a fresh session and no passkey: the
+    // typed code renders its review directly, source intact, Approve enabled.
+    const returning = fakeSignIn({
+      readDeviceEntrySession: async () =>
+        entrySession({
+          recent: true,
+          sso: true,
+          approval: { hasPasskey: false, hasFreshStepUp: false },
+        }),
+      readDeviceCode: async () => ({
+        ...pendingDevice,
+        recent: true,
+        sso: true,
+        hasPasskey: false,
+      }),
+    });
+    const response = await handleDevicePage(
+      withCookies(`${pageUrl()}?flow=${flow}`, `__Host-uts_session=${COOKIE}; ${pair}`),
+      deviceDeps(returning.deps)
+    );
+    const html = await response.text();
+    expect(html).toContain('data-page="device-approval"');
+    expect(html).toContain('data-code-source="typed"');
+    expect(html).toContain('<button type="button" id="device-approve">Approve</button>');
+    expect(html).toContain(
+      'id="device-no-passkey-notice" role="alert" data-account-email="issuer-account@example.test" hidden'
+    );
+    expect(response.headers.get('Set-Cookie') ?? '').toContain('Max-Age=0');
+  });
+
+  it('keeps a typed code typed across the organization SSO detour, and never via a forged binding', async () => {
+    const orgRead = {
+      ...pendingDevice,
+      organization: {
+        id: ORGANIZATION,
+        name: 'Acme',
+        member: true,
+        roleDenied: false,
+        ssoRequired: true,
+        eligible: false,
+        canStartSso: true,
+      },
+    } satisfies DeviceCodeRead;
+    const shown = await approvalHtml(
+      orgRead,
+      ssoMethods(async () => true)
+    );
+    expect(shown).not.toContain('name="code_source"');
+    const field = (name: string) =>
+      new RegExp(`name="${name}" value="([^"]*)"`).exec(shown)?.[1] ?? '';
+    const approvalSessionValue = field('approval_session');
+    const approvalBinding = field('approval_binding');
+    expect(approvalBinding).not.toBe('');
+
+    const starts: StartFlowInput[] = [];
+    const methods = ssoStartMethods(
+      async () => true,
+      async input => {
+        starts.push(input);
+        return { outcome: 'started', workosConnectionId: 'conn_1' };
+      }
+    );
+    const postOrgSso = (binding: string) =>
+      handleDevicePage(
+        pageForm(
+          '/device',
+          {
+            user_code: 'BCDF-GHJK',
+            sso_org: '1',
+            approval_session: approvalSessionValue,
+            approval_binding: binding,
+          },
+          { cookie: COOKIE }
+        ),
+        {
+          ...deviceDeps(fakeSignIn({ readDeviceCode: async () => orgRead }).deps),
+          methods,
+        }
+      );
+    const started = await postOrgSso(approvalBinding);
+    expect(started.status).toBe(200);
+    const cookieHeader = started.headers.get('Set-Cookie') ?? '';
+    expect(cookieHeader).toContain('typed:');
+    expect(cookieHeader).not.toContain('typed:BCDFGHJK');
+    const flow = /flow=([0-9a-f]{32})/.exec(starts.map(start => start.returnTo).join(' '))?.[1];
+    expect(flow).toBeDefined();
+    const pair =
+      /__Host-uts_device_[0-9a-f]{32}=typed:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.exec(
+        cookieHeader
+      )?.[0] ?? '';
+
+    // A forged binding proves nothing: the same form falls back to the stricter link source.
+    const forged = await postOrgSso('b'.repeat(43));
+    const forgedCookie = forged.headers.get('Set-Cookie') ?? '';
+    expect(forgedCookie).toContain('=BCDFGHJK;');
+    expect(forgedCookie).not.toContain('typed:');
+
+    const returning = fakeSignIn({
+      readDeviceEntrySession: async () =>
+        entrySession({
+          recent: true,
+          sso: false,
+          approval: { hasPasskey: false, hasFreshStepUp: false },
+        }),
+      readDeviceCode: async () => ({ ...pendingDevice, hasPasskey: false }),
+    });
+    const html = await (
+      await handleDevicePage(
+        withCookies(`${pageUrl()}?flow=${flow}`, `__Host-uts_session=${COOKIE}; ${pair}`),
+        deviceDeps(returning.deps)
+      )
+    ).text();
+    expect(html).toContain('data-page="device-approval"');
+    expect(html).toContain('data-code-source="typed"');
+    expect(html).toContain('<button type="button" id="device-approve">Approve</button>');
+  });
+
+  it('downgrades a sealed typed continuation after an account switch or a row change', async () => {
+    const starts: StartFlowInput[] = [];
+    const methods = ssoStartMethods(
+      async () => true,
+      async input => {
+        starts.push(input);
+        return { outcome: 'started', workosConnectionId: 'conn_1' };
+      }
+    );
+    // Mint the sealed typed continuation as the stale-SSO detour test does.
+    const lookupStore = fakeSignIn({ readDeviceCode: async () => staleSso });
+    const posted = await handleDevicePage(
+      pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+      { ...deviceDeps(lookupStore.deps), methods }
+    );
+    const cookieHeader = posted.headers.get('Set-Cookie') ?? '';
+    const flow = /flow=([0-9a-f]{32})/.exec(starts.at(-1)?.returnTo ?? '')?.[1];
+    const pair =
+      /__Host-uts_device_[0-9a-f]{32}=typed:[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/.exec(
+        cookieHeader
+      )?.[0] ?? '';
+    expect(flow).toBeDefined();
+    expect(pair).not.toBe('');
+
+    // Another account's session returns with the same cookie: the sealed binding names the
+    // first account, so the code renders as a link code, never as typed.
+    const switched = fakeSignIn({
+      readDeviceEntrySession: async () =>
+        entrySession({
+          accountId: 'oauth/other-account',
+          recent: true,
+          sso: true,
+          approval: { hasPasskey: true, hasFreshStepUp: false },
+        }),
+      readDeviceCode: async () => ({
+        ...pendingDevice,
+        accountId: 'oauth/other-account',
+        recent: true,
+        sso: true,
+        hasPasskey: true,
+      }),
+    });
+    const switchedHtml = await (
+      await handleDevicePage(
+        withCookies(`${pageUrl()}?flow=${flow}`, `__Host-uts_session=${COOKIE}; ${pair}`),
+        deviceDeps(switched.deps)
+      )
+    ).text();
+    expect(switchedHtml).toContain('data-page="device-entry"');
+    expect(switchedHtml).toContain('data-code="BCDF-GHJK"');
+    expect(switchedHtml).not.toContain('data-code-source="typed"');
+
+    // The same account with a newer pending row reusing the code downgrades the same way.
+    const rerowed = fakeSignIn({
+      readDeviceEntrySession: async () =>
+        entrySession({
+          recent: true,
+          sso: true,
+          approval: { hasPasskey: true, hasFreshStepUp: false },
+        }),
+      readDeviceCode: async () => ({
+        ...pendingDevice,
+        deviceCodeId: '7c1e7f1e-6a4e-4d4e-9c1e-000000000099',
+        recent: true,
+        sso: true,
+        hasPasskey: true,
+      }),
+    });
+    const rerowedHtml = await (
+      await handleDevicePage(
+        withCookies(`${pageUrl()}?flow=${flow}`, `__Host-uts_session=${COOKIE}; ${pair}`),
+        deviceDeps(rerowed.deps)
+      )
+    ).text();
+    expect(rerowedHtml).toContain('data-page="device-approval"');
+    expect(rerowedHtml).toContain('data-code-source="link"');
+    expect(rerowedHtml).not.toContain('data-code-source="typed"');
+
+    // A retryable failure on the honored typed return keeps the cookie and the `?flow=` way back.
+    const failing = fakeSignIn({
+      readDeviceEntrySession: async () =>
+        entrySession({
+          recent: true,
+          sso: true,
+          approval: { hasPasskey: false, hasFreshStepUp: false },
+        }),
+      readDeviceCode: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const retry = await handleDevicePage(
+      withCookies(`${pageUrl()}?flow=${flow}`, `__Host-uts_session=${COOKIE}; ${pair}`),
+      deviceDeps(failing.deps)
+    );
+    expect(retry.status).toBe(503);
+    expect(await retry.text()).toContain(
+      `<a href="/device?flow=${flow}" class="back-link">Back</a>`
+    );
+    expect(retry.headers.get('Set-Cookie') ?? '').not.toContain('Max-Age=0');
   });
 
   it('looks a posted code up with one statement and shows what asks and from where, escaped', async () => {
@@ -880,9 +1698,295 @@ describe('device verification page', () => {
     expect(html).not.toContain('<script>alert');
     expect(store.calls.map(call => call.method)).toEqual(['readDeviceCode']);
     expect(EntryInputSchema.parse(store.calls[0].input[0]).clientIp).toBe('198.51.100.7');
-    // The page after a lookup ends the tab's code (src/signin/script.ts).
+    expect(EntryInputSchema.parse(store.calls[0].input[0]).rpId).toBe(config.relyingParty.rpId);
+    // The page after a lookup ends the tab's code (src/signin/script.ts) and carries the proof of
+    // the source it showed for this code in the page itself; no session cookie is set here.
     expect(html).toContain('data-page="device-approval"');
     expect(response.headers.get('Set-Cookie')).toBeNull();
+  });
+
+  it('explains a session that cannot approve, and offers the sign-in that can', async () => {
+    const store = fakeSignIn({
+      readDeviceCode: async () => ({ ...pendingDevice, recent: false, hasPasskey: false }),
+    });
+    const html = await (
+      await handleDevicePage(
+        pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+        deviceDeps(store.deps)
+      )
+    ).text();
+    expect(html).toContain('id="device-no-passkey-notice"');
+    expect(html).toContain(
+      'Approving requires a passkey or a recent sign-in. Sign in again as issuer-account@example.test, then type the code from your device.'
+    );
+    expect(html).toContain('id="device-no-passkey-sign-in"');
+    expect(html).not.toContain('id="device-approve"');
+    expect(html).not.toContain('id="device-link-notice"');
+    expect(html).toContain('Denying a device needs JavaScript.');
+  });
+
+  it('starts the domain SSO for a stale SSO session whose domain can start it', async () => {
+    const asked: string[] = [];
+    const starts: StartFlowInput[] = [];
+    const html = await approvalHtml(
+      staleSso,
+      ssoStartMethods(
+        async domain => {
+          asked.push(domain);
+          return true;
+        },
+        async input => {
+          starts.push(input);
+          return { outcome: 'started', workosConnectionId: 'conn_1' };
+        }
+      )
+    );
+    // The start asks for the address's domain, not for the deployment's SSO setting alone, and
+    // returns to the entry page the fresh session signs in on.
+    expect(asked).toEqual(['example.test']);
+    expect(html).toContain('data-page="continue"');
+    expect(html).toContain('id="device-code-clear"');
+    const workosUrl = /<meta http-equiv="refresh" content="0;url=([^"]+)">/.exec(html)?.[1];
+    const workos = new URL(workosUrl?.replaceAll('&amp;', '&') ?? 'about:blank');
+    expect(workos.searchParams.get('connection')).toBe('conn_1');
+    const start = starts[0];
+    expect(start).toMatchObject({ provider: 'workos', ssoDomain: 'example.test' });
+    const returnTo = start?.returnTo ?? '';
+    expect(readDeviceRenewal(returnTo)).toMatchObject({
+      kind: 'bound',
+      binding: { accountId: pendingDevice.accountId, sessionId: pendingDevice.sessionId },
+    });
+    expect(plainReturnPath(returnTo)).toBe('/device');
+    expect(returnTo).toContain('flow=');
+    expect(returnTo).not.toContain('BCDFGHJK');
+    // The page explains nothing: the user never sees the code field first.
+    expect(html).not.toContain('device-no-passkey-notice');
+  });
+
+  it('answers a refused SSO start with the session-bound sign-in, never another start', async () => {
+    const html = await approvalHtml(
+      staleSso,
+      ssoStartMethods(
+        async () => true,
+        async () => ({ outcome: 'sso_unavailable' })
+      )
+    );
+    expect(html).toContain('id="device-sign-in-again-form"');
+    expect(html).toContain('Sign-in is not available right now. Try again in a moment.');
+    expect(html).not.toContain('device-no-passkey-notice');
+    expect(html).not.toContain('data-page="continue"');
+  });
+
+  it('offers a new sign-in when the domain cannot start SSO, or the read fails', async () => {
+    for (const ssoStartAvailable of [
+      async () => false,
+      async (): Promise<boolean> => {
+        throw new Error('unavailable');
+      },
+    ]) {
+      const html = await approvalHtml(staleSso, ssoMethods(ssoStartAvailable));
+      expect(html).toContain('Sign in again as issuer-account@example.test');
+      expect(html).not.toContain('device-no-passkey-sso-form');
+      expect(html).toContain(
+        '<form method="post" action="/device/sign-out" id="device-no-passkey-sign-in-form">'
+      );
+    }
+  });
+
+  it('reads no SSO authority for a page that can approve', async () => {
+    const asked: string[] = [];
+    const methods = ssoMethods(async domain => {
+      asked.push(domain);
+      return true;
+    });
+    const reads = [
+      { ...pendingDevice, sso: true },
+      { ...pendingDevice, sso: true, hasPasskey: false },
+      { ...pendingDevice, recent: false, sso: true, hasPasskey: true },
+      { ...pendingDevice, recent: false, sso: true, hasPasskey: false, hasFreshStepUp: true },
+    ];
+    for (const read of reads) {
+      const html = await approvalHtml(read, methods);
+      expect(html).toContain('id="device-approve"');
+      // The hidden SSO form is present for the reactive refusal; nothing was read for it.
+      expect(html).toContain('id="device-no-passkey-sso-form"');
+    }
+    expect(asked).toEqual([]);
+  });
+
+  it('shows the organization a first-party code is bound to', async () => {
+    const html = await approvalHtml(
+      {
+        ...pendingDevice,
+        organization: {
+          id: ORGANIZATION,
+          name: 'Acme',
+          member: true,
+          roleDenied: false,
+          ssoRequired: false,
+          eligible: true,
+          canStartSso: false,
+        },
+      },
+      ssoMethods(async () => {
+        throw new Error('an eligible page reads no SSO start');
+      })
+    );
+    expect(html).toContain('<dt>Organization</dt>');
+    expect(html).toContain(`Acme <code>${ORGANIZATION}</code>`);
+    expect(html).toContain('id="device-approve"');
+    expect(html).not.toContain('id="device-no-first-party-organization"');
+  });
+
+  it('offers the organization SSO when the approval needs it', async () => {
+    const asked: string[] = [];
+    const html = await approvalHtml(
+      {
+        ...pendingDevice,
+        organization: {
+          id: ORGANIZATION,
+          name: null,
+          member: true,
+          roleDenied: false,
+          ssoRequired: true,
+          eligible: false,
+          canStartSso: true,
+        },
+      },
+      ssoMethods(async domain => {
+        asked.push(domain);
+        return true;
+      })
+    );
+    expect(asked).toEqual([]);
+    expect(html).toContain('id="device-no-first-party-organization"');
+    expect(html).toContain('id="device-organization-sso-form"');
+    expect(html).toContain('name="sso_org" value="1"');
+    expect(html).not.toContain('id="device-approve"');
+  });
+
+  it('keeps the selected-organization recovery over a mailbox SSO renewal', async () => {
+    const asked: string[] = [];
+    const html = await approvalHtml(
+      {
+        ...pendingDevice,
+        recent: false,
+        sso: true,
+        hasPasskey: false,
+        organization: {
+          id: ORGANIZATION,
+          name: 'Example',
+          member: true,
+          roleDenied: false,
+          ssoRequired: true,
+          eligible: false,
+          canStartSso: true,
+        },
+      },
+      ssoMethods(async domain => {
+        asked.push(domain);
+        return true;
+      })
+    );
+    // The page owns this refusal: the organization's own flow, not the mailbox's domain.
+    expect(asked).toEqual([]);
+    expect(html).toContain('data-page="device-approval"');
+    expect(html).toContain('id="device-organization-sso-form"');
+    expect(html).toContain('name="sso_org" value="1"');
+    expect(html).not.toContain('data-page="continue"');
+  });
+
+  it('reads no SSO start for an organization the account does not belong to', async () => {
+    const asked: string[] = [];
+    const html = await approvalHtml(
+      {
+        ...pendingDevice,
+        organization: {
+          id: ORGANIZATION,
+          name: null,
+          member: false,
+          roleDenied: false,
+          ssoRequired: false,
+          eligible: false,
+          canStartSso: false,
+        },
+      },
+      ssoMethods(async domain => {
+        asked.push(domain);
+        return true;
+      })
+    );
+    expect(asked).toEqual([]);
+    expect(html).toContain('Your account is not a member of this organization.');
+    expect(html).not.toContain('device-organization-sso-form');
+    expect(html).not.toContain('id="device-approve"');
+  });
+
+  it('refuses an organization SSO start that its page did not bind', async () => {
+    const store = fakeSignIn();
+    const response = await handleDevicePage(
+      pageForm(
+        '/device',
+        { user_code: 'BCDF-GHJK', sso_org: '1', approval_session: 'b'.repeat(43) },
+        { cookie: COOKIE }
+      ),
+      { ...deviceDeps(store.deps), methods: ssoMethods(async () => true) }
+    );
+    expect(response.status).toBe(403);
+    expect(store.calls).toEqual([]);
+  });
+
+  it('consumes the signed organization SSO outcome on the entry page', async () => {
+    const location = (outcome: 'verified' | 'denied' | 'refused' | 'unavailable') =>
+      `${config.endpoints.issuer}${cliOrgSsoReturnTo('/device', COOKIE, outcome)}`;
+    const store = () =>
+      fakeSignIn({
+        readSession: async () => session(),
+        readDeviceEntrySession: async () => entrySession(),
+      });
+    const navigate = (url: string) =>
+      handleDevicePage(
+        new Request(url, { headers: { Cookie: `__Host-uts_session=${COOKIE}` } }),
+        deviceDeps(store().deps)
+      );
+    const verified = await navigate(location('verified'));
+    expect(verified.status).toBe(303);
+    expect(verified.headers.get('Location')).toBe('/device');
+    const entry = await handleDevicePage(
+      new Request(`${config.endpoints.issuer}/device`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deviceDeps(store().deps)
+    );
+    expect(await entry.text()).toContain('id="user-code-1"');
+    for (const outcome of ['denied', 'refused'] as const) {
+      const response = await navigate(location(outcome));
+      expect(response.status).toBe(403);
+      expect(await response.text()).toContain('did not complete the sign-in');
+    }
+    const retry = await navigate(location('unavailable'));
+    expect(retry.status).toBe(503);
+    expect(await retry.text()).toContain('href="/device"');
+    const tampered = await navigate(location('verified').replace('verified.', 'verified0.'));
+    expect(tampered.status).toBe(403);
+  });
+
+  it('offers the typed code to a recent link page without an SSO read', async () => {
+    const asked: string[] = [];
+    const html = await approvalHtml(
+      { ...pendingDevice, sso: true, hasPasskey: false },
+      ssoMethods(async domain => {
+        asked.push(domain);
+        return true;
+      }),
+      'link'
+    );
+    // A link page that signed in recently approves by typing the code; it has no Approve, so no
+    // SSO recovery either.
+    expect(html).toContain('id="device-no-passkey-type-code" href="/device">');
+    expect(html).not.toContain('id="device-approve"');
+    expect(html).not.toContain('device-no-passkey-sso-form');
+    expect(asked).toEqual([]);
   });
 
   it('treats a code that differs from the linked one, or with no link, as typed', async () => {
@@ -1062,6 +2166,7 @@ describe('device verification page', () => {
 
   it('answers each decision outcome with its status, and passes the code source on', async () => {
     const binding = await approvalSessionOf(COOKIE);
+    const linkBinding = await approvalBindingOf(COOKIE, 'link');
     for (const [outcome, status] of [
       ['approved', 200],
       ['denied', 200],
@@ -1072,11 +2177,14 @@ describe('device verification page', () => {
     ] as const) {
       const store = fakeSignIn({ decideDeviceCode: async () => outcome });
       const response = await handleDeviceDecision(
-        pageJson(
-          '/device/decision',
-          { user_code: 'BCDF-GHJK', source: 'link', approval_session: binding, approve: true },
-          { cookie: COOKIE }
-        ),
+        decisionRequest(COOKIE, {
+          user_code: 'BCDF-GHJK',
+          source: 'link',
+          approval_session: binding,
+          approval_binding: linkBinding,
+          device_code_id: DEVICE_CODE_ID,
+          approve: true,
+        }),
         deviceDeps(store.deps)
       );
       expect(response.status).toBe(status);
@@ -1104,6 +2212,169 @@ describe('device verification page', () => {
     expect(invalid.status).toBe(400);
     expect([...crossOrigin.calls, ...sourceless.calls]).toEqual([]);
   });
+
+  it('refuses a first-party decision that claims another source than its approval page showed', async () => {
+    const binding = await approvalSessionOf(COOKIE);
+    const linkBinding = await approvalBindingOf(COOKIE, 'link');
+    const typedBinding = await approvalBindingOf(COOKIE, 'typed');
+    expect(typedBinding).not.toBe(linkBinding);
+    const store = fakeSignIn({ decideDeviceCode: async () => 'approved' });
+    // The page came from a link, so approving it needs a passkey: the link page's own proof
+    // posted as typed names a source the page never showed, so nothing is approved.
+    const spoofed = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'typed',
+        approval_session: binding,
+        approval_binding: linkBinding,
+        device_code_id: DEVICE_CODE_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(spoofed.status).toBe(404);
+    expect(await spoofed.json()).toEqual({ error: 'client_denied' });
+    // Without a page binding the decision is refused too.
+    const missing = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'link',
+        approval_session: binding,
+        device_code_id: DEVICE_CODE_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(missing.status).toBe(404);
+    expect(store.calls).toEqual([]);
+    // The source the page showed is accepted.
+    const accepted = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'link',
+        approval_session: binding,
+        approval_binding: linkBinding,
+        device_code_id: DEVICE_CODE_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(accepted.status).toBe(200);
+    expect(store.calls).toHaveLength(1);
+  });
+
+  it('keeps a linked page and a typed page of one code distinct, so neither approves for the other', async () => {
+    const binding = await approvalSessionOf(COOKIE);
+    const typedBinding = await approvalBindingOf(COOKIE, 'typed');
+    const linkBinding = await approvalBindingOf(COOKIE, 'link');
+    // Both pages stay valid: the typed decision carries the typed page's proof and the linked
+    // decision its own, whichever the browser rendered last.
+    for (const [source, proof] of [
+      ['typed', typedBinding],
+      ['link', linkBinding],
+    ] as const) {
+      const store = fakeSignIn({ decideDeviceCode: async () => 'approved' });
+      const response = await handleDeviceDecision(
+        decisionRequest(COOKIE, {
+          user_code: 'BCDF-GHJK',
+          source,
+          approval_session: binding,
+          approval_binding: proof,
+          device_code_id: DEVICE_CODE_ID,
+          approve: true,
+        }),
+        deviceDeps(store.deps)
+      );
+      expect(response.status).toBe(200);
+      expect(z.object({ source: z.string() }).parse(store.calls[0].input[0]).source).toBe(source);
+    }
+    // A typed page cannot approve as a link that needs a passkey the page never offered.
+    const store = fakeSignIn({ decideDeviceCode: async () => 'approved' });
+    const swapped = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'link',
+        approval_session: binding,
+        approval_binding: typedBinding,
+        device_code_id: DEVICE_CODE_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(swapped.status).toBe(404);
+    expect(store.calls).toEqual([]);
+  });
+
+  it('cannot approve or deny a newer row that reused the short code from an older page', async () => {
+    const OLD_ID = '7c1e7f1e-6a4e-4d4e-9c1e-000000000002';
+    const NEW_ID = '7c1e7f1e-6a4e-4d4e-9c1e-000000000003';
+    let current = OLD_ID;
+    const store = fakeSignIn({
+      readDeviceCode: async () => ({ ...pendingDevice, deviceCodeId: current }),
+      decideDeviceCode: async input =>
+        input.deviceCodeId === current ? 'approved' : 'unknown_code',
+    });
+    const oldHtml = await (
+      await handleDevicePage(
+        pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+        deviceDeps(store.deps)
+      )
+    ).text();
+    const approvalSession = /data-approval-session="([^"]+)"/.exec(oldHtml)?.[1];
+    const oldBinding = /data-approval-binding="([^"]+)"/.exec(oldHtml)?.[1];
+    expect(/data-device-code-id="([^"]+)"/.exec(oldHtml)?.[1]).toBe(OLD_ID);
+    // The old row expired or was cleaned up, and a newer request reused the same short code.
+    current = NEW_ID;
+    for (const approve of [true, false]) {
+      const response = await handleDeviceDecision(
+        decisionRequest(COOKIE, {
+          user_code: 'BCDF-GHJK',
+          source: 'typed',
+          approval_session: approvalSession,
+          approval_binding: oldBinding,
+          device_code_id: OLD_ID,
+          approve,
+        }),
+        deviceDeps(store.deps)
+      );
+      expect(response.status).toBe(404);
+      expect(await response.json()).toEqual({ error: 'unknown_code' });
+    }
+    // The old page's proof names the old row, so claiming the new row fails before the store.
+    const claimed = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'typed',
+        approval_session: approvalSession,
+        approval_binding: oldBinding,
+        device_code_id: NEW_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(claimed.status).toBe(404);
+    expect(await claimed.json()).toEqual({ error: 'client_denied' });
+    // The page rendered for the new row decides it.
+    const newHtml = await (
+      await handleDevicePage(
+        pageForm('/device', { user_code: 'BCDF-GHJK' }, { cookie: COOKIE }),
+        deviceDeps(store.deps)
+      )
+    ).text();
+    const decided = await handleDeviceDecision(
+      decisionRequest(COOKIE, {
+        user_code: 'BCDF-GHJK',
+        source: 'typed',
+        approval_session: approvalSession,
+        approval_binding: /data-approval-binding="([^"]+)"/.exec(newHtml)?.[1],
+        device_code_id: NEW_ID,
+        approve: true,
+      }),
+      deviceDeps(store.deps)
+    );
+    expect(decided.status).toBe(200);
+    expect(await decided.json()).toEqual({ outcome: 'approved' });
+  });
 });
 
 describe('device grant at the token endpoint', () => {
@@ -1128,6 +2399,12 @@ describe('device grant at the token endpoint', () => {
           sign: signerAccess(env, config),
           scopes: testScopes,
           publish: recordingPublisher().publish,
+          refusals: {
+            write: async () => undefined,
+            background: () => undefined,
+            windows: new Map(),
+            now: Date.now,
+          },
         },
         store.deps.signIn
       ),
@@ -1177,7 +2454,18 @@ describe('device grant at the token endpoint', () => {
     });
     const { publish, batches } = recordingPublisher();
     const hook = deviceCodeGrant(
-      { config, sign: signerAccess(env, config), scopes: testScopes, publish },
+      {
+        config,
+        sign: signerAccess(env, config),
+        scopes: testScopes,
+        publish,
+        refusals: {
+          write: async () => undefined,
+          background: () => undefined,
+          windows: new Map(),
+          now: Date.now,
+        },
+      },
       store.deps.signIn
     );
     const response = await handleOAuthRequest(
@@ -1215,6 +2503,7 @@ describe('device grant at the token endpoint', () => {
       grantId: crypto.randomUUID(),
       orgRole: null,
       orgId: null,
+      ssoOrganizationId: null,
       authTime: new Date(Date.now() - 60_000),
       amr: ['passkey', 'device_grant'],
       tokenIds: [crypto.randomUUID()],
@@ -1225,6 +2514,51 @@ describe('device grant at the token endpoint', () => {
     const body = TokenResponseSchema.parse(await response.json());
     expect(body.refresh_token).toMatch(/^kilo_rt_/);
     expect(body.refresh_token_expires_in).toBeGreaterThan(29 * 86_400);
+  });
+
+  it('derives one refresh credential from the device code and its DPoP key', async () => {
+    const result: DeviceExchangeResult = {
+      outcome: 'issued',
+      subjectId: 'oauth/runtime-user',
+      grantId: crypto.randomUUID(),
+      orgRole: null,
+      orgId: null,
+      ssoOrganizationId: null,
+      authTime: new Date(Date.now() - 60_000),
+      amr: ['passkey', 'device_grant'],
+      tokenIds: [crypto.randomUUID()],
+      scopes: ['gateway:models.read'],
+      refreshExpiresAt: new Date(Date.now() + 30 * 86_400_000),
+    };
+    const { grant: hook, store } = grant(result);
+    const deps = oauthDeps(fakeGrants().access, {
+      device: { status: 'served', grant: hook, pages: deviceDeps(store.deps) },
+    });
+    const key = await dpopKey();
+    const request = async () =>
+      formRequest(
+        '/token',
+        {
+          grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+          device_code: deviceCode,
+          client_id: 'kilo-cli',
+        },
+        { DPoP: await dpopProof(key) }
+      );
+    // Two overlapping polls with the same code and key carry different proofs but must answer the
+    // one refresh credential the grant holds, so the later answer never breaks the earlier one.
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      expect((await handleOAuthRequest(await request(), '/token', deps))?.status).toBe(200);
+    }
+    const hashes = store.calls
+      .filter(call => call.method === 'exchangeDeviceCode')
+      .map(
+        call =>
+          z.object({ refreshTokenHash: z.instanceof(Uint8Array) }).parse(call.input[0])
+            .refreshTokenHash
+      );
+    expect(hashes).toHaveLength(2);
+    expect(Buffer.from(hashes[1]).equals(Buffer.from(hashes[0]))).toBe(true);
   });
 });
 
@@ -1392,15 +2726,6 @@ describe('one-time tickets', () => {
     }
     expect(none.calls).toEqual([]);
 
-    // Staging runs no Cloud Agent Next: refused before the statement, and not as an ended grant.
-    const staging = {
-      ...none.deps,
-      config: { ...none.deps.config, environment: 'staging' as const },
-    };
-    const absent = await handleTicketIssue(await issueRequest(stream), staging);
-    expect([absent.status, await errorOf(absent)]).toEqual([400, 'invalid_request']);
-    expect(none.calls).toEqual([]);
-
     const elapsed = fakeTickets({
       issueForScope: async () => ({ outcome: 'issued', expiresAt: new Date(Date.now() + 500) }),
     });
@@ -1417,6 +2742,7 @@ describe('one-time tickets', () => {
         orgId: null,
         grantId,
         clientId: 'kilo-cli',
+        sourceExpiresAt: 2_000_000_000,
       }),
     });
 
@@ -1443,6 +2769,23 @@ describe('one-time tickets', () => {
     expect(store.calls.map(call => call.input.slice(2))).toEqual([
       ['kilo-chat', 'stream', 'session-1'],
     ]);
+  });
+
+  it('returns the source deadline only to a caller that requests it', async () => {
+    const store = redeemedStore();
+    const result = await redeemTicket(
+      store.deps,
+      'uts-ticket-test',
+      randomCredential(),
+      'kilo-chat',
+      'stream',
+      'session-1',
+      true
+    );
+    expect(result).toMatchObject({
+      status: 'redeemed',
+      redemption: { sourceExpiresAt: 2_000_000_000 },
+    });
   });
 
   it('refuse an unlisted caller, a binding without props and an audience not the caller’s, before any statement', async () => {
@@ -1479,14 +2822,13 @@ describe('one-time tickets', () => {
     expect(store.calls).toEqual([]);
   });
 
-  it('list cloud-agent-next in production and staging and Session Sync in production, for their own audiences', async () => {
+  it('list cloud-agent-next and Session Sync in production, for their own audiences', async () => {
     const audiences = ['cloud-agent-stream', 'cloud-agent-terminal', 'cloud-agent-preview'];
     expect(TICKET_REDEEMERS.production).toEqual({
       'cloud-agent-next': audiences,
       'session-sync': ['session-sync-live'],
     });
-    expect(TICKET_REDEEMERS.staging).toEqual({ 'cloud-agent-next': audiences });
-    for (const environment of ['production', 'staging'] as const) {
+    for (const environment of ['production'] as const) {
       const refused = fakeTickets();
       const deps = { ...refused.deps, config: { ...config, environment } };
       for (const [caller, audience] of [
@@ -1620,14 +2962,15 @@ describe('one-time tickets', () => {
 });
 
 describe('sign-in routes', () => {
-  it('serve the page script from the issuer origin with its type', async () => {
-    const response = await handleOAuthRequest(
+  it('serves the page script from the issuer origin', async () => {
+    const response = await handleRequest(
       new Request(`${config.endpoints.issuer}/signin/assets/signin.js`),
-      '/signin/assets/signin.js',
-      oauthDeps(fakeGrants().access)
+      env,
+      createExecutionContext()
     );
-    expect(response?.headers.get('Content-Type')).toBe('text/javascript; charset=utf-8');
-    expect(await response?.text()).toContain('navigator.credentials.get');
+    expect(response.status).toBe(200);
+    expect(response.headers.get('Content-Type')).toBe('text/javascript; charset=utf-8');
+    expect(await response.text()).toContain('navigator.credentials.get');
   });
 
   it('do not serve the device pages without the user-code secret', async () => {
@@ -1640,5 +2983,153 @@ describe('sign-in routes', () => {
         )
       ).toBeNull();
     }
+  });
+});
+
+describe('mobile browser hand-off hints', () => {
+  const authorizeUrl = `${config.endpoints.issuer}/authorize`;
+  const mobileUrl = (extra: Record<string, string> = {}) => {
+    const url = new URL(authorizeUrl);
+    const params = {
+      client_id: 'kilo-mobile',
+      redirect_uri: 'com.kilocode.kiloapp:/oauth/callback',
+      response_type: 'code',
+      code_challenge: Buffer.alloc(32, 1).toString('base64url'),
+      code_challenge_method: 'S256',
+      dpop_jkt: Buffer.alloc(32, 2).toString('base64url'),
+      scope: 'kilo-api:profile.read',
+      state: 'mobile-state',
+      ...extra,
+    };
+    for (const [name, value] of Object.entries(params)) url.searchParams.set(name, value);
+    return url.toString();
+  };
+  /**
+   * The sign-in methods of one test: Google on or off, and WorkOS SSO on or off. No store call is
+   * expected, so any statement fails the request.
+   */
+  function methodsWith(google: boolean, sso: boolean): SignInMethods {
+    return {
+      config,
+      settings: readSignInConfig(
+        signInInput({
+          ...(google
+            ? {
+                SIGNIN_GOOGLE_CLIENT_ID: 'google-client',
+                SIGNIN_GOOGLE_CLIENT_SECRET: 'google-secret',
+              }
+            : {}),
+          ...(sso
+            ? { SIGNIN_WORKOS_CLIENT_ID: 'client_workos', SIGNIN_WORKOS_API_KEY: 'sk_test' }
+            : {}),
+        }),
+        config
+      ),
+      store: async () => {
+        throw new Error('unexpected sign-in method store call');
+      },
+      email: { status: 'off' },
+    };
+  }
+  const mobilePending = (signInHint: AuthorizationSignInHint): PendingAuthorization => ({
+    ...pending('private_use_scheme'),
+    signInHint,
+  });
+
+  it('starts the named provider without the chooser and returns to the request with the hint dropped', async () => {
+    const request = mobileUrl({ provider: 'google' });
+    const handoff = signInHandoff(
+      { ...fakeSignIn().deps, methods: methodsWith(true, false) },
+      null
+    );
+    const result = await handoff(
+      new Request(request),
+      mobilePending({ kind: 'provider', provider: 'google' })
+    );
+    if (result.status !== 'interaction') throw new Error('expected the provider redirect');
+    expect(result.response.status).toBe(302);
+    expect(result.response.headers.get('Cache-Control')).toBe('no-store');
+    const location = new URL(result.response.headers.get('Location') ?? '/', ORIGIN);
+    expect(location.pathname).toBe('/signin/oauth/google/start');
+    const returnTo = location.searchParams.get('return_to');
+    if (returnTo === null) throw new Error('expected a return target');
+    const returned = new URL(returnTo, ORIGIN);
+    const expected = new URL(request);
+    expected.searchParams.delete('provider');
+    expect(`${returned.pathname}${returned.search}`).toBe(`${expected.pathname}${expected.search}`);
+    expect(returned.searchParams.has('provider')).toBe(false);
+  });
+
+  it('keeps the ordinary page for a browser that already holds a session', async () => {
+    const live = session(0);
+    const handoff = signInHandoff(
+      { ...fakeSignIn({ readSession: async () => live }).deps, methods: methodsWith(true, false) },
+      null
+    );
+    const result = await handoff(
+      withCookie(mobileUrl({ provider: 'google' })),
+      mobilePending({ kind: 'provider', provider: 'google' })
+    );
+    if (result.status !== 'interaction') throw new Error('expected the confirm page');
+    expect(result.response.status).toBe(200);
+    expect(result.response.headers.get('Location')).toBeNull();
+    expect(await result.response.text()).toContain('id="confirm-app"');
+  });
+
+  it('shows the company SSO form over a live session, keeping the hint for a failed start', async () => {
+    const live = session(0);
+    const handoff = signInHandoff(
+      { ...fakeSignIn({ readSession: async () => live }).deps, methods: methodsWith(false, true) },
+      null
+    );
+    const result = await handoff(
+      withCookie(mobileUrl({ sso: 'true', domain: 'acme.com' })),
+      mobilePending({ kind: 'sso', domain: 'acme.com' })
+    );
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    const html = await result.response.text();
+    // The app asked for the company account, so the form comes before the session's confirm page.
+    expect(html).toContain('Continue with your company account at acme.com.');
+    expect(html).not.toContain('id="confirm-app"');
+    const returnTo = /<input type="hidden" name="return_to" value="([^"]+)"/.exec(html)?.[1];
+    if (returnTo === undefined) throw new Error('no return target');
+    // A failed or cancelled start returns to this hinted request, so the form shows again; only a
+    // completed sign-in drops the hint (src/signin/flows.ts `completedReturnPath`).
+    const returned = new URL(returnTo.replaceAll('&amp;', '&'), ORIGIN);
+    expect(returned.pathname).toBe('/authorize');
+    expect(returned.searchParams.get('sso')).toBe('true');
+    expect(returned.searchParams.get('domain')).toBe('acme.com');
+  });
+
+  it('keeps the ordinary page when the named provider is not served', async () => {
+    const handoff = signInHandoff(
+      { ...fakeSignIn().deps, methods: methodsWith(false, false) },
+      null
+    );
+    const result = await handoff(
+      new Request(mobileUrl({ provider: 'google' })),
+      mobilePending({ kind: 'provider', provider: 'google' })
+    );
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    expect(result.response.status).toBe(200);
+    expect(result.response.headers.get('Location')).toBeNull();
+    expect(await result.response.text()).toContain('Sign in with a passkey');
+  });
+
+  it('shows the company domain of the SSO recovery hint on the ordinary page', async () => {
+    const handoff = signInHandoff(
+      { ...fakeSignIn().deps, methods: methodsWith(false, true) },
+      null
+    );
+    const result = await handoff(
+      new Request(mobileUrl({ sso: 'true', domain: 'example.com' })),
+      mobilePending({ kind: 'sso', domain: 'example.com' })
+    );
+    if (result.status !== 'interaction') throw new Error('expected the sign-in page');
+    const html = await result.response.text();
+    expect(result.response.status).toBe(200);
+    expect(html).toContain('Continue with your company account at example.com.');
+    expect(html).toContain('placeholder="you@example.com"');
   });
 });

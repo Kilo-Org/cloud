@@ -13,7 +13,10 @@ import {
   type AdminStepUpState,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
 import { stepUpOperationSchema } from '@kilocode/web-shared/lib/admin/step-up-binding';
-import type { runStepUpGuard as RunStepUpGuard } from './step-up-guard';
+import type {
+  freshUtsSessionStepUpState as FreshUtsSessionStepUpState,
+  runStepUpGuard as RunStepUpGuard,
+} from './step-up-guard';
 
 const mockEvaluateStepUp = (
   jest.requireMock('@kilocode/web-shared/lib/admin/step-up-store') as {
@@ -27,9 +30,10 @@ const mockReportStepUpFailure = (
 ).reportStepUpFailure;
 
 let runStepUpGuard!: typeof RunStepUpGuard;
+let freshUtsSessionStepUpState!: typeof FreshUtsSessionStepUpState;
 
 beforeAll(async () => {
-  ({ runStepUpGuard } = await import('./step-up-guard'));
+  ({ runStepUpGuard, freshUtsSessionStepUpState } = await import('./step-up-guard'));
 });
 
 function params(overrides: Partial<Parameters<typeof RunStepUpGuard>[0]> = {}) {
@@ -278,5 +282,102 @@ describe('runStepUpGuard', () => {
     );
 
     expect(cause).toMatchObject({ code: 'MFA_REQUIRED', purpose: 'session', binding: null });
+  });
+
+  it('accepts a fresh UTS passkey verification for session-class actions on a UTS browser session', async () => {
+    const verifiedAt = new Date(Date.now() - 60_000);
+    const state = await runStepUpGuard(
+      params({
+        credential: 'uts_session',
+        utsPasskeyVerifiedAt: verifiedAt,
+        actionClass: 'platform_read',
+      })
+    );
+
+    expect(state).toMatchObject({
+      status: 'fresh',
+      method: 'webauthn_uv',
+      verifiedAt: verifiedAt.toISOString(),
+    });
+    expect(mockEvaluateStepUp).not.toHaveBeenCalled();
+  });
+
+  it('rejects expired or future-skewed UTS passkey verification and falls through to Web proofs', async () => {
+    mockEvaluateStepUp.mockResolvedValue({
+      state: { status: 'required' },
+      proof: null,
+      passkeyCount: 1,
+    });
+
+    const expired = new Date(Date.now() - 31 * 60_000);
+    const future = new Date(Date.now() + 5 * 60_000);
+
+    for (const utsPasskeyVerifiedAt of [expired, future, null]) {
+      const cause = await refusal(
+        runStepUpGuard(
+          params({
+            credential: 'uts_session',
+            utsPasskeyVerifiedAt,
+            actionClass: 'platform_read',
+          })
+        )
+      );
+      expect(cause).toMatchObject({ code: 'MFA_REQUIRED' });
+    }
+    expect(mockEvaluateStepUp).toHaveBeenCalledTimes(3);
+  });
+
+  it('never accepts a UTS session passkey verification for operation-class actions or non-UTS sessions', async () => {
+    mockEvaluateStepUp.mockResolvedValue({
+      state: { status: 'required' },
+      proof: null,
+      passkeyCount: 1,
+    });
+    const fresh = new Date(Date.now() - 30_000);
+
+    const opCause = await refusal(
+      runStepUpGuard(
+        params({
+          credential: 'uts_session',
+          utsPasskeyVerifiedAt: fresh,
+          actionClass: 'support_write',
+          target: { kind: 'organization', id: 'org-1' },
+        })
+      )
+    );
+    expect(opCause).toMatchObject({ code: 'MFA_REQUIRED' });
+
+    const nonUtsCause = await refusal(
+      runStepUpGuard(
+        params({
+          credential: 'session',
+          utsPasskeyVerifiedAt: fresh,
+          actionClass: 'platform_read',
+        })
+      )
+    );
+    expect(nonUtsCause).toMatchObject({ code: 'MFA_REQUIRED' });
+    expect(mockEvaluateStepUp).toHaveBeenCalledTimes(2);
+  });
+
+  it('pins exact skew and max-age boundaries on freshUtsSessionStepUpState', () => {
+    const now = new Date('2026-12-11T12:00:00.000Z');
+    const maxAgeMs = 30 * 60 * 1000;
+
+    // Exactly +60s future skew is accepted; +60_001ms is rejected.
+    expect(
+      freshUtsSessionStepUpState(new Date(now.getTime() + 60_000), 'platform_read', now)
+    ).not.toBeNull();
+    expect(
+      freshUtsSessionStepUpState(new Date(now.getTime() + 60_001), 'platform_read', now)
+    ).toBeNull();
+
+    // Exactly maxAgeMs old is accepted; maxAgeMs + 1ms is rejected.
+    expect(
+      freshUtsSessionStepUpState(new Date(now.getTime() - maxAgeMs), 'platform_read', now)
+    ).not.toBeNull();
+    expect(
+      freshUtsSessionStepUpState(new Date(now.getTime() - maxAgeMs - 1), 'platform_read', now)
+    ).toBeNull();
   });
 });

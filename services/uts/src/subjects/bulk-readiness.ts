@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { type WaitUntil, withIdentityStore } from '../db/client';
 import type { Env, UtsConfig } from '../env';
 import { identityStoreBinding } from '../grants/binding';
+import type { SsoAuthority } from '../sso-authority/ports';
 import { accountImportDeps } from './deps';
 import type { ImportContinuity } from './import-continuity';
 import type { SubjectDeps } from './operations';
@@ -32,14 +33,22 @@ export function bulkReadinessDeps(
   env: Env,
   config: UtsConfig,
   context: WaitUntil,
-  importContinuity?: ImportContinuity
+  importContinuity?: ImportContinuity,
+  ssoAuthority?: SsoAuthority
 ): BulkImportDeps | null {
   const raw = env.UTS_ACCOUNT_IMPORT_ADDITIONAL_PROVIDERS?.trim();
   const providers = ProviderList.safeParse(raw ? raw.split(',').map(item => item.trim()) : []);
   if (!providers.success) return null;
   const binding = identityStoreBinding(env);
   if (binding.kind === 'unprovisioned') return null;
-  const subjects = accountImportDeps(env, context, config, importContinuity, providers.data);
+  const subjects = accountImportDeps(
+    env,
+    context,
+    config,
+    importContinuity,
+    providers.data,
+    ssoAuthority
+  );
   if (config.accountImportBulkReceiver === true && subjects === null) return null;
   return {
     subjects,

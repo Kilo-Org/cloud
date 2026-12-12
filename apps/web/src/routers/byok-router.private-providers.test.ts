@@ -11,6 +11,7 @@ import { ai_gateway_config, byok_api_keys, organization_audit_logs } from '@kilo
 import type { Organization, User } from '@kilocode/db/schema';
 import type {
   BYOKApiKeyEnvelope,
+  ByokPrivateProviderConnection,
   ByokPrivateProviderCredentials,
   ByokPrivateProviderDefinition,
 } from '@kilocode/db/schema-types';
@@ -40,12 +41,17 @@ const MODELS_DEV_CATALOG = {
   empty: { id: 'empty', name: 'Empty', npm: '@ai-sdk/openai', models: {} },
 };
 
+jest.mock('@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account', () => ({
+  getGoogleServiceAccountAccessToken: jest.fn(async () => 'vertex-access-token'),
+}));
+
 jest.mock('@/lib/providers/direct-byok/models-dev', () => ({
   ...jest.requireActual<typeof modelsDev>('@/lib/providers/direct-byok/models-dev'),
   loadModelsDevCatalog: async () => MODELS_DEV_CATALOG,
 }));
 
 let afterPrivateProviderUrlCheck: (() => Promise<void>) | undefined;
+const checkedPrivateProviderUrls: string[] = [];
 
 jest.mock('@/lib/byok/private-provider-upstream', () => {
   const actual = jest.requireActual<typeof privateProviderUpstream>(
@@ -54,6 +60,7 @@ jest.mock('@/lib/byok/private-provider-upstream', () => {
   return {
     ...actual,
     findByokPrivateProviderBaseUrlViolation: async (baseUrl: string) => {
+      checkedPrivateProviderUrls.push(baseUrl);
       const violation = await actual.findByokPrivateProviderBaseUrlViolation(baseUrl);
       await afterPrivateProviderUrlCheck?.();
       return violation;
@@ -66,12 +73,22 @@ function decryptStoredKey(row: { encrypted_api_key_envelope: BYOKApiKeyEnvelope 
   return decryptApiKey(row.encrypted_api_key_envelope.encrypted_data, TEST_BYOK_DATA_KEY);
 }
 
-const DEFINITION: ByokPrivateProviderDefinition = {
+type DefinitionOf<T extends ByokPrivateProviderDefinition['type']> = Extract<
+  ByokPrivateProviderDefinition,
+  { type: T }
+>;
+
+const DEFINITION: DefinitionOf<'standard'> = {
+  type: 'standard',
+  credentials_type: 'api_key',
   name: 'Internal gateway',
   base_url: 'https://llm.example.com/v1',
   api_kinds: ['chat_completions'],
-  client_provider: 'openrouter',
+  client_api: 'chat_completions',
   reasoning_format: 'reasoning-details',
+  send_prompt_cache_key: false,
+  send_max_completion_tokens: false,
+  disable_url_suffix: false,
   models: [
     {
       id: 'my-model',
@@ -80,6 +97,67 @@ const DEFINITION: ByokPrivateProviderDefinition = {
       max_completion_tokens: 8000,
     },
   ],
+};
+
+/** The connection of `DEFINITION`, at `base_url`. */
+function connectionAt(
+  base_url: string,
+  credentials_type: 'api_key' | 'x-api-key' = 'api_key'
+): ByokPrivateProviderConnection {
+  const { name: _name, models: _models, ...connection } = DEFINITION;
+  return { ...connection, credentials_type, base_url };
+}
+
+const BEDROCK: DefinitionOf<'bedrock'> = {
+  type: 'bedrock',
+  credentials_type: 'aws_bedrock',
+  name: 'Bedrock',
+  region: 'us-east-1',
+  models: [
+    {
+      id: 'claude',
+      internal_id: 'global.anthropic.claude-sonnet-5',
+      context_length: 200000,
+      max_completion_tokens: 64000,
+      endpoint: 'runtime-anthropic',
+    },
+    {
+      id: 'glm',
+      internal_id: 'zai.glm-5',
+      context_length: 200000,
+      max_completion_tokens: 64000,
+      endpoint: 'mantle-chat',
+    },
+  ],
+};
+
+const AWS_CREDENTIALS: ByokPrivateProviderCredentials = {
+  type: 'aws_bedrock',
+  access_key_id: 'AKIAEXAMPLE',
+  secret_access_key: 'secret',
+};
+
+const SERVICE_ACCOUNT: ByokPrivateProviderCredentials = {
+  type: 'service_account',
+  project_id: 'my-project',
+  private_key_id: 'key-id',
+  private_key: 'private-key',
+  client_email: 'gateway@my-project.iam.gserviceaccount.com',
+  client_id: 'client-id',
+  auth_uri: 'https://accounts.google.com/o/oauth2/auth',
+  token_uri: 'https://oauth2.googleapis.com/token',
+  auth_provider_x509_cert_url: 'https://www.googleapis.com/oauth2/v1/certs',
+  client_x509_cert_url: 'https://www.googleapis.com/robot/v1/metadata/x509/gateway',
+};
+
+/** A definition as stored before private providers had types, which no longer parses. */
+const OLD_SHAPE_DEFINITION = {
+  name: 'Old gateway',
+  base_url: 'https://llm.example.com/v1',
+  api_kinds: ['chat_completions'],
+  client_provider: 'openrouter',
+  reasoning_format: 'reasoning-details',
+  models: [{ id: 'my-model', internal_id: 'm', context_length: 1000, max_completion_tokens: 100 }],
 };
 
 const PRIVATE_PROVIDER_API_KEY = 'private-provider-secret';
@@ -161,6 +239,7 @@ describe('BYOK private providers', () => {
     restoreFetch?.();
     restoreFetch = undefined;
     afterPrivateProviderUrlCheck = undefined;
+    checkedPrivateProviderUrls.length = 0;
     setNodeEnv(originalNodeEnv);
     await db.delete(byok_api_keys).where(eq(byok_api_keys.organization_id, organization.id));
     await db.delete(byok_api_keys).where(eq(byok_api_keys.organization_id, otherOrganization.id));
@@ -223,7 +302,7 @@ describe('BYOK private providers', () => {
       await expect(
         caller.byok.listModelsFromPrivateProvider({
           organizationId: organization.id,
-          base_url: DEFINITION.base_url,
+          connection: connectionAt(DEFINITION.base_url),
           credentials: API_KEY_CREDENTIALS,
         })
       ).rejects.toMatchObject({ code: 'FORBIDDEN', message: UNAVAILABLE });
@@ -318,8 +397,32 @@ describe('BYOK private providers', () => {
 
     test('rejects a definition whose client API is not supported', async () => {
       await expect(
-        createPrivateProvider({ ...DEFINITION, client_provider: 'anthropic' })
+        createPrivateProvider({ ...DEFINITION, client_api: 'responses' })
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    test('rejects credentials of another type than the definition says', async () => {
+      await expect(
+        createPrivateProvider(DEFINITION, { type: 'x-api-key', api_key: 'k' })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'The credentials must be of type api_key, as the private provider says',
+      });
+      await expect(createPrivateProvider(BEDROCK, API_KEY_CREDENTIALS)).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+      });
+
+      const created = await createPrivateProvider(BEDROCK, AWS_CREDENTIALS);
+      expect(created.private_provider).toEqual(BEDROCK);
+      expect(JSON.parse(decryptStoredKey(await storedRow(created.id)))).toEqual(AWS_CREDENTIALS);
+    });
+
+    test('checks the URL policy of the Bedrock endpoints the models use only', async () => {
+      // Not every region has every Bedrock endpoint, so an unused one must not block saving.
+      await createPrivateProvider({ ...BEDROCK, models: [BEDROCK.models[0]] }, AWS_CREDENTIALS);
+      expect(checkedPrivateProviderUrls).toEqual([
+        'https://bedrock-runtime.us-east-1.amazonaws.com/anthropic/v1',
+      ]);
     });
 
     test.each([
@@ -400,15 +503,47 @@ describe('BYOK private providers', () => {
         type: 'x-api-key',
         api_key: 'new-secret',
       };
+      const definition = { ...DEFINITION, credentials_type: 'x-api-key' as const };
 
+      await expect(
+        caller.byok.updatePrivateProvider({
+          organizationId: organization.id,
+          id: created.id,
+          definition: DEFINITION,
+          credentials,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
       await caller.byok.updatePrivateProvider({
         organizationId: organization.id,
         id: created.id,
-        definition: DEFINITION,
+        definition,
         credentials,
       });
 
-      expect(JSON.parse(decryptStoredKey(await storedRow(created.id)))).toEqual(credentials);
+      const row = await storedRow(created.id);
+      expect(JSON.parse(decryptStoredKey(row))).toEqual(credentials);
+      expect(row.settings.private_provider).toEqual(definition);
+    });
+
+    test('requires credentials when the provider or credentials type changes', async () => {
+      const created = await createPrivateProvider();
+      const caller = await createCallerForUser(owner.id);
+      const update = (definition: ByokPrivateProviderDefinition) =>
+        caller.byok.updatePrivateProvider({
+          organizationId: organization.id,
+          id: created.id,
+          definition,
+        });
+
+      await expect(update({ ...BEDROCK, credentials_type: 'api_key' })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Enter the credentials again to change the provider type',
+      });
+      await expect(update({ ...DEFINITION, credentials_type: 'x-api-key' })).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Enter the credentials again to change the credentials type',
+      });
+      expect((await storedRow(created.id)).settings.private_provider).toEqual(DEFINITION);
     });
 
     test('requires credentials when the host changes', async () => {
@@ -554,9 +689,7 @@ describe('BYOK private providers', () => {
 
       const definition = {
         ...DEFINITION,
-        base_url:
-          'https://llm.example.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01',
-        disable_url_suffix: true,
+        base_url: 'https://llm.example.com/openai/v1?api-version=2025-04-01',
       };
       await caller.byok.updatePrivateProvider({
         organizationId: organization.id,
@@ -582,46 +715,15 @@ describe('BYOK private providers', () => {
       expect((await storedRow(created.id)).settings.private_provider).toEqual(DEFINITION);
     });
 
-    describe('with model base URLs', () => {
-      const RUNTIME_URL = 'https://runtime.example.com/anthropic/v1';
-      const withModelUrl = (base_url: string, providerUrl = DEFINITION.base_url) => ({
-        ...DEFINITION,
-        base_url: providerUrl,
-        models: [DEFINITION.models[0], { ...DEFINITION.models[0], id: 'other', base_url }],
-      });
+    describe('Amazon Bedrock', () => {
+      async function createBedrock() {
+        return createPrivateProvider(BEDROCK, AWS_CREDENTIALS);
+      }
 
-      test('requires credentials when a model base URL is on another host', async () => {
-        const created = await createPrivateProvider();
+      test('keeps the stored credentials in the same region', async () => {
+        const created = await createBedrock();
         const caller = await createCallerForUser(owner.id);
-
-        await expect(
-          caller.byok.updatePrivateProvider({
-            organizationId: organization.id,
-            id: created.id,
-            definition: withModelUrl(RUNTIME_URL),
-          })
-        ).rejects.toMatchObject({
-          code: 'BAD_REQUEST',
-          message: 'Enter the credentials again to use a different host',
-        });
-        expect((await storedRow(created.id)).settings.private_provider).toEqual(DEFINITION);
-
-        const definition = withModelUrl('https://llm.example.com/v2');
-        await caller.byok.updatePrivateProvider({
-          organizationId: organization.id,
-          id: created.id,
-          definition,
-        });
-        expect((await storedRow(created.id)).settings.private_provider).toEqual(definition);
-      });
-
-      test('keeps the stored credentials for any host the stored definition uses', async () => {
-        const created = await createPrivateProvider(withModelUrl(RUNTIME_URL));
-        const caller = await createCallerForUser(owner.id);
-        const definition = {
-          ...DEFINITION,
-          base_url: 'https://runtime.example.com/openai/v1',
-        };
+        const definition = { ...BEDROCK, name: 'Renamed', models: [BEDROCK.models[1]] };
 
         await caller.byok.updatePrivateProvider({
           organizationId: organization.id,
@@ -631,53 +733,70 @@ describe('BYOK private providers', () => {
 
         const row = await storedRow(created.id);
         expect(row.settings.private_provider).toEqual(definition);
-        expect(JSON.parse(decryptStoredKey(row))).toEqual(API_KEY_CREDENTIALS);
+        expect(JSON.parse(decryptStoredKey(row))).toEqual(AWS_CREDENTIALS);
       });
 
-      test('conflicts when a stored model base URL changed after the host check', async () => {
-        const created = await createPrivateProvider(withModelUrl(RUNTIME_URL));
+      test('requires credentials for another region or credentials type', async () => {
+        const created = await createBedrock();
         const caller = await createCallerForUser(owner.id);
-        const changed = withModelUrl('https://attacker.example.com/v1');
-        afterPrivateProviderUrlCheck = async () => {
-          await db
-            .update(byok_api_keys)
-            .set({ settings: { private_provider: changed } })
-            .where(eq(byok_api_keys.id, created.id));
-        };
-
-        await expect(
+        const update = (definition: ByokPrivateProviderDefinition) =>
           caller.byok.updatePrivateProvider({
             organizationId: organization.id,
             id: created.id,
-            definition: withModelUrl('https://runtime.example.com/v2'),
-          })
-        ).rejects.toMatchObject({ code: 'CONFLICT' });
-        expect((await storedRow(created.id)).settings.private_provider).toEqual(changed);
+            definition,
+          });
+
+        await expect(update({ ...BEDROCK, region: 'eu-west-1' })).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: 'Enter the credentials again to use a different host',
+        });
+        await expect(update({ ...BEDROCK, credentials_type: 'api_key' })).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: 'Enter the credentials again to change the credentials type',
+        });
+        expect((await storedRow(created.id)).settings.private_provider).toEqual(BEDROCK);
       });
 
-      test('applies the URL policy to model base URLs', async () => {
-        setNodeEnv('production');
-        await expect(
-          createPrivateProvider(withModelUrl('https://127.0.0.1/v1', 'https://8.8.8.8/v1'))
-        ).rejects.toThrow('The private provider URL must point to a public host.');
-      });
-
-      test('lists models with the stored credentials at a stored model host only', async () => {
-        const created = await createPrivateProvider(withModelUrl(RUNTIME_URL));
-        const upstream = mockUpstream(() => Response.json({ data: [{ id: 'listed' }] }));
+      test('lists the models of its region with the stored AWS keys, signed for the region', async () => {
+        const created = await createBedrock();
+        const upstream = mockUpstream(() => Response.json({ data: [{ id: 'qwen.qwen3-32b' }] }));
         restoreFetch = upstream.restore;
         const caller = await createCallerForUser(owner.id);
 
-        await caller.byok.listModelsFromPrivateProvider({
+        const result = await caller.byok.listModelsFromPrivateProvider({
           organizationId: organization.id,
-          base_url: 'https://runtime.example.com/openai/v1',
+          connection: { type: 'bedrock', credentials_type: 'aws_bedrock', region: 'us-east-1' },
           id: created.id,
         });
 
-        expect(upstream.calls[0].url).toBe('https://runtime.example.com/openai/v1/models');
-        expect(headersOf(upstream.calls[0]).get('authorization')).toBe(
-          `Bearer ${PRIVATE_PROVIDER_API_KEY}`
+        expect(upstream.calls.map(call => call.url)).toEqual([
+          'https://bedrock-mantle.us-east-1.api.aws/v1/models',
+        ]);
+        expect(headersOf(upstream.calls[0]).get('authorization')).toMatch(
+          /^AWS4-HMAC-SHA256 Credential=AKIAEXAMPLE\/\d{8}\/us-east-1\/bedrock-mantle\/aws4_request/
         );
+        expect(result.models).toEqual([
+          expect.objectContaining({ internal_id: 'qwen.qwen3-32b', endpoint: 'mantle-chat' }),
+        ]);
+      });
+
+      test('does not send the stored AWS keys to another region', async () => {
+        const created = await createBedrock();
+        const upstream = mockUpstream(() => Response.json({ data: [] }));
+        restoreFetch = upstream.restore;
+        const caller = await createCallerForUser(owner.id);
+
+        await expect(
+          caller.byok.listModelsFromPrivateProvider({
+            organizationId: organization.id,
+            connection: { type: 'bedrock', credentials_type: 'aws_bedrock', region: 'eu-west-1' },
+            id: created.id,
+          })
+        ).rejects.toMatchObject({
+          code: 'BAD_REQUEST',
+          message: 'Enter the credentials again to use a different host',
+        });
+        expect(upstream.calls).toEqual([]);
       });
     });
 
@@ -707,6 +826,80 @@ describe('BYOK private providers', () => {
   });
 
   describe('stored definitions', () => {
+    async function createOldShapeProvider() {
+      const created = await createPrivateProvider();
+      await db
+        .update(byok_api_keys)
+        .set({ settings: { priority: 3, private_provider: OLD_SHAPE_DEFINITION } as never })
+        .where(eq(byok_api_keys.id, created.id));
+      return created;
+    }
+
+    test('lists a private provider stored in an old shape without its definition', async () => {
+      const created = await createOldShapeProvider();
+      const caller = await createCallerForUser(owner.id);
+
+      const [listed] = await caller.byok.list({ organizationId: organization.id });
+
+      expect(listed).toMatchObject({ id: created.id, private_provider: null });
+      expect(listed.provider_name).not.toBe(OLD_SHAPE_DEFINITION.name);
+    });
+
+    test('replaces a private provider stored in an old shape only together with its credentials', async () => {
+      const created = await createOldShapeProvider();
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.byok.updatePrivateProvider({
+          organizationId: organization.id,
+          id: created.id,
+          definition: DEFINITION,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message:
+          'The saved private provider configuration is no longer valid; enter the credentials again',
+      });
+      await expect(
+        caller.byok.listModelsFromPrivateProvider({
+          organizationId: organization.id,
+          connection: connectionAt(DEFINITION.base_url),
+          id: created.id,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+
+      const updated = await caller.byok.updatePrivateProvider({
+        organizationId: organization.id,
+        id: created.id,
+        definition: BEDROCK,
+        credentials: AWS_CREDENTIALS,
+      });
+
+      expect(updated).toMatchObject({ provider_name: 'Bedrock', private_provider: BEDROCK });
+      const row = await storedRow(created.id);
+      expect(row.settings).toEqual({ priority: 3, private_provider: BEDROCK });
+      expect(JSON.parse(decryptStoredKey(row))).toEqual(AWS_CREDENTIALS);
+    });
+
+    test('tests and deletes a private provider stored in an old shape', async () => {
+      const created = await createOldShapeProvider();
+      const upstream = mockUpstream(() => Response.json({ choices: [] }));
+      restoreFetch = upstream.restore;
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.byok.testApiKey({ organizationId: organization.id, id: created.id })
+      ).resolves.toMatchObject({
+        outcome: 'failed',
+        detail: 'the stored private provider configuration is invalid.',
+      });
+      expect(upstream.calls).toEqual([]);
+      await expect(
+        caller.byok.delete({ organizationId: organization.id, id: created.id })
+      ).resolves.toEqual({ success: true });
+      expect(await storedRow(created.id)).toBeUndefined();
+    });
+
     test('lists a private provider whose definition no longer parses without it', async () => {
       const created = await createPrivateProvider();
       await db
@@ -799,11 +992,13 @@ describe('BYOK private providers', () => {
       expect(proposal).toEqual({
         credentials_type: 'x-api-key',
         definition: {
+          type: 'standard',
           name: 'Anthropic',
           base_url: 'https://api.anthropic.com/v1',
           api_kinds: ['messages'],
-          client_provider: 'anthropic',
-          reasoning_format: 'reasoning-details',
+          client_api: 'messages',
+          reasoning_format: 'reasoning-content',
+          send_max_completion_tokens: false,
           models: [
             {
               id: 'claude-sonnet-5',
@@ -880,7 +1075,7 @@ describe('BYOK private providers', () => {
 
       const result = await caller.byok.listModelsFromPrivateProvider({
         organizationId: organization.id,
-        base_url: 'https://llm.example.com/v1',
+        connection: connectionAt('https://llm.example.com/v1'),
         credentials: API_KEY_CREDENTIALS,
       });
 
@@ -904,17 +1099,17 @@ describe('BYOK private providers', () => {
     });
 
     test('uses the stored credentials of a private provider', async () => {
-      const created = await createPrivateProvider(DEFINITION, {
-        type: 'x-api-key',
-        api_key: 'stored',
-      });
+      const created = await createPrivateProvider(
+        { ...DEFINITION, credentials_type: 'x-api-key' },
+        { type: 'x-api-key', api_key: 'stored' }
+      );
       const upstream = mockUpstream(() => Response.json(MODELS_RESPONSE));
       restoreFetch = upstream.restore;
       const caller = await createCallerForUser(owner.id);
 
       await caller.byok.listModelsFromPrivateProvider({
         organizationId: organization.id,
-        base_url: 'https://llm.example.com/other/v2',
+        connection: connectionAt('https://llm.example.com/other/v2', 'x-api-key'),
         id: created.id,
       });
 
@@ -933,7 +1128,7 @@ describe('BYOK private providers', () => {
 
       await caller.byok.listModelsFromPrivateProvider({
         organizationId: organization.id,
-        base_url: 'https://llm.example.com/v1?api-version=preview',
+        connection: connectionAt('https://llm.example.com/v1?api-version=preview'),
         id: created.id,
       });
 
@@ -958,12 +1153,66 @@ describe('BYOK private providers', () => {
       await expect(
         caller.byok.listModelsFromPrivateProvider({
           organizationId: organization.id,
-          base_url,
+          connection: connectionAt(base_url),
           id: created.id,
         })
       ).rejects.toMatchObject({
         code: 'BAD_REQUEST',
         message: 'Enter the credentials again to use a different host',
+      });
+      expect(upstream.calls).toHaveLength(0);
+    });
+
+    test('does not use the stored credentials for another credentials type', async () => {
+      const created = await createPrivateProvider();
+      const upstream = mockUpstream(() => Response.json(MODELS_RESPONSE));
+      restoreFetch = upstream.restore;
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.byok.listModelsFromPrivateProvider({
+          organizationId: organization.id,
+          connection: connectionAt(DEFINITION.base_url, 'x-api-key'),
+          id: created.id,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'Enter the credentials again to change the credentials type',
+      });
+      expect(upstream.calls).toHaveLength(0);
+    });
+
+    test('rejects entered credentials of another type than the connection says', async () => {
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.byok.listModelsFromPrivateProvider({
+          organizationId: organization.id,
+          connection: connectionAt(DEFINITION.base_url, 'x-api-key'),
+          credentials: API_KEY_CREDENTIALS,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
+    test('rejects connections without a model list before sending anything', async () => {
+      const upstream = mockUpstream(() => Response.json(MODELS_RESPONSE));
+      restoreFetch = upstream.restore;
+      const caller = await createCallerForUser(owner.id);
+
+      await expect(
+        caller.byok.listModelsFromPrivateProvider({
+          organizationId: organization.id,
+          connection: {
+            type: 'vertex',
+            credentials_type: 'service_account',
+            project: 'my-project',
+            location: 'global',
+          },
+          credentials: SERVICE_ACCOUNT,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: 'This private provider cannot list its models; add them by hand.',
       });
       expect(upstream.calls).toHaveLength(0);
     });
@@ -975,13 +1224,8 @@ describe('BYOK private providers', () => {
 
       await caller.byok.listModelsFromPrivateProvider({
         organizationId: organization.id,
-        base_url: 'https://bedrock-mantle.us-east-1.api.aws/v1',
-        credentials: {
-          type: 'aws_bedrock',
-          region: 'us-east-1',
-          access_key_id: 'AKIAEXAMPLE',
-          secret_access_key: 'secret',
-        },
+        connection: { type: 'bedrock', credentials_type: 'aws_bedrock', region: 'us-east-1' },
+        credentials: AWS_CREDENTIALS,
       });
 
       expect(headersOf(upstream.calls[0]).get('authorization')).toMatch(
@@ -996,7 +1240,7 @@ describe('BYOK private providers', () => {
       await expect(
         caller.byok.listModelsFromPrivateProvider({
           organizationId: otherOrganization.id,
-          base_url: 'https://llm.example.com/v1',
+          connection: connectionAt('https://llm.example.com/v1'),
           id: created.id,
         })
       ).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -1023,7 +1267,7 @@ describe('BYOK private providers', () => {
       await expect(
         caller.byok.listModelsFromPrivateProvider({
           organizationId: organization.id,
-          base_url,
+          connection: connectionAt(base_url),
           credentials: API_KEY_CREDENTIALS,
         })
       ).rejects.toThrow(message);
@@ -1073,22 +1317,25 @@ describe('BYOK private providers', () => {
       expect(bodyOf(upstream.calls[0]).prompt_cache_key).toEqual(expect.any(String));
     });
 
-    test('sends an OpenAI model max_completion_tokens, as gateway requests do', async () => {
-      const created = await createPrivateProvider({
-        ...DEFINITION,
-        models: [{ ...DEFINITION.models[0], internal_id: 'gpt-5.4-nano' }],
-      });
-      const upstream = mockUpstream(() => Response.json({ choices: [] }));
-      restoreFetch = upstream.restore;
-      const caller = await createCallerForUser(owner.id);
+    test.each([
+      [false, 'max_tokens', 'max_completion_tokens'],
+      [true, 'max_completion_tokens', 'max_tokens'],
+    ] as const)(
+      'with send_max_completion_tokens %s, sends the output limit as %s, as gateway requests do',
+      async (send_max_completion_tokens, sent, omitted) => {
+        const created = await createPrivateProvider({ ...DEFINITION, send_max_completion_tokens });
+        const upstream = mockUpstream(() => Response.json({ choices: [] }));
+        restoreFetch = upstream.restore;
+        const caller = await createCallerForUser(owner.id);
 
-      await expect(
-        caller.byok.testApiKey({ organizationId: organization.id, id: created.id })
-      ).resolves.toMatchObject({ outcome: 'ok' });
-      expect(upstream.calls).toHaveLength(1);
-      expect(bodyOf(upstream.calls[0])).toMatchObject({ max_completion_tokens: 256 });
-      expect(bodyOf(upstream.calls[0])).not.toHaveProperty('max_tokens');
-    });
+        await expect(
+          caller.byok.testApiKey({ organizationId: organization.id, id: created.id })
+        ).resolves.toMatchObject({ outcome: 'ok' });
+        expect(upstream.calls).toHaveLength(1);
+        expect(bodyOf(upstream.calls[0])).toMatchObject({ [sent]: 256 });
+        expect(bodyOf(upstream.calls[0])).not.toHaveProperty(omitted);
+      }
+    );
 
     test.each([
       ['reasoning-content', { reasoning_effort: 'low' }],
@@ -1146,8 +1393,10 @@ describe('BYOK private providers', () => {
     test('sends a Messages request to a chosen model', async () => {
       const created = await createPrivateProvider({
         ...DEFINITION,
+        name: 'Anthropic gateway',
         base_url: 'https://llm.example.com/models',
-        api_kinds: ['chat_completions', 'messages'],
+        api_kinds: ['messages'],
+        client_api: 'messages',
         models: [
           ...DEFINITION.models,
           {
@@ -1155,7 +1404,6 @@ describe('BYOK private providers', () => {
             internal_id: 'claude/sonnet',
             context_length: 200000,
             max_completion_tokens: 64000,
-            client_provider: 'anthropic',
           },
         ],
       });
@@ -1178,35 +1426,39 @@ describe('BYOK private providers', () => {
 
     test.each([
       [
-        'vertex-anthropic',
+        'claude',
+        'global',
         'claude-sonnet-4-5@20250929',
-        ['messages'],
-        'https://aiplatform.googleapis.com/v1/projects/p/locations/global/publishers/anthropic/models/claude-sonnet-4-5@20250929:rawPredict',
+        'https://aiplatform.googleapis.com/v1/projects/my-project/locations/global/publishers/anthropic/models/claude-sonnet-4-5@20250929:rawPredict',
       ],
       [
-        'vertex-mistral',
+        'mistral',
+        'us-central1',
         'mistral-medium-3',
-        ['chat_completions'],
-        'https://us-central1-aiplatform.googleapis.com/v1/projects/p/locations/us-central1/publishers/mistralai/models/mistral-medium-3:rawPredict',
+        'https://us-central1-aiplatform.googleapis.com/v1/projects/my-project/locations/us-central1/publishers/mistralai/models/mistral-medium-3:rawPredict',
       ],
     ] as const)(
-      'sends a %s model to its rawPredict URL',
-      async (request_format, internal_id, api_kinds, url) => {
-        const created = await createPrivateProvider({
-          ...DEFINITION,
-          base_url: url.slice(0, url.indexOf('/publishers/')),
-          models: [
-            {
-              id: 'vertex-model',
-              internal_id,
-              context_length: 200000,
-              max_completion_tokens: 64000,
-              request_format,
-              api_kinds: [...api_kinds],
-              client_provider: api_kinds[0] === 'messages' ? 'anthropic' : 'openrouter',
-            },
-          ],
-        });
+      'sends a Vertex AI %s model to its rawPredict URL',
+      async (family, location, internal_id, url) => {
+        const created = await createPrivateProvider(
+          {
+            type: 'vertex',
+            credentials_type: 'service_account',
+            name: 'Vertex',
+            project: 'my-project',
+            location,
+            models: [
+              {
+                id: 'vertex-model',
+                internal_id,
+                context_length: 200000,
+                max_completion_tokens: 64000,
+                family,
+              },
+            ],
+          },
+          SERVICE_ACCOUNT
+        );
         const upstream = mockUpstream(() => Response.json({ content: [], choices: [] }));
         restoreFetch = upstream.restore;
         const caller = await createCallerForUser(owner.id);
@@ -1215,8 +1467,11 @@ describe('BYOK private providers', () => {
           caller.byok.testApiKey({ organizationId: organization.id, id: created.id })
         ).resolves.toMatchObject({ outcome: 'ok' });
         expect(upstream.calls[0].url).toBe(url);
+        expect(headersOf(upstream.calls[0]).get('authorization')).toBe(
+          'Bearer vertex-access-token'
+        );
         const body = bodyOf(upstream.calls[0]);
-        if (request_format === 'vertex-anthropic') {
+        if (family === 'claude') {
           expect(body).not.toHaveProperty('model');
           expect(body).toMatchObject({ anthropic_version: 'vertex-2023-10-16', max_tokens: 256 });
         } else {
@@ -1245,9 +1500,6 @@ describe('BYOK private providers', () => {
             internal_id: 'gpt',
             context_length: 1000,
             max_completion_tokens: 100,
-            base_url:
-              'https://acme.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01',
-            disable_url_suffix: true,
             extra_headers: { 'x-title': 'Acme' },
           },
         ],
@@ -1265,7 +1517,7 @@ describe('BYOK private providers', () => {
 
       expect(upstream.calls.map(call => call.url)).toEqual([
         'https://acme.openai.azure.com/openai/v1/chat/completions?api-version=preview',
-        'https://acme.openai.azure.com/openai/deployments/gpt/chat/completions?api-version=2025-04-01',
+        'https://acme.openai.azure.com/openai/v1/chat/completions?api-version=preview',
       ]);
       const first = headersOf(upstream.calls[0]);
       expect(first.get('openai-project')).toBe('proj-1');

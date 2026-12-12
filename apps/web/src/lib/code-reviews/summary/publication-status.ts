@@ -113,6 +113,17 @@ function isGenuineCurrentReviewSummary(section: string): boolean {
   return !AUTHORED_SUMMARY_SECTIONS.has(current);
 }
 
+/**
+ * Whether a summary comment body carries a real current summary rather than a
+ * marker-only comment or one of Kilo's own notices.
+ *
+ * The GitHub publication re-read uses this before it credits a comment the first
+ * read did not see. The first-read classifier keeps its existing behaviour.
+ */
+export function hasGenuineCurrentReviewSummary(body: string): boolean {
+  return isGenuineCurrentReviewSummary(currentSummarySection(body));
+}
+
 /** Why a GitLab summary observation could not be resolved either way. */
 export type GitLabReviewSummaryUnknownReason =
   | 'lookup_error'

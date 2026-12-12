@@ -7,8 +7,8 @@ import {
 } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 /**
- * The STS side of `O11Y_API_METRICS_SENDER_AUTH=sts`. `api-metrics.server.ts` imports this module
- * only for an STS send, so a `legacy` deployment never loads it.
+ * The STS side of the API-metrics sender. `api-metrics.server.ts` imports this module only for an
+ * STS send, so a deployment that sends nothing never loads it.
  */
 
 export type ApiMetricsTokenRead =

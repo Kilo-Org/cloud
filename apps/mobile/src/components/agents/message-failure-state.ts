@@ -153,7 +153,7 @@ function assistantErrorMarkedNonRetryable(
 /**
  * The HTTP status the Kilo AI gateway answers a paid request with when the
  * account cannot pay (no balance, no allowance). See
- * `usageLimitExceededResponse` in packages/web-shared (`llm-proxy-helpers.ts`).
+ * `usageLimitExceededResponse` in packages/web-shared (`credits-blocked-responses.ts`).
  */
 const PAYMENT_REQUIRED = 402;
 

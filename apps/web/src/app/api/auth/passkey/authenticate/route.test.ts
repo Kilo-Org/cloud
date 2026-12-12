@@ -36,7 +36,12 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
   const actual = jest.requireActual<typeof BrowserSession>(
     '@kilocode/web-shared/lib/uts-bff/browser-session'
   );
-  return { ...actual, browserSessionSetup: jest.fn(actual.browserSessionSetup) };
+  const setup = jest.fn(actual.browserSessionSetup);
+  return {
+    ...actual,
+    browserSessionSetup: setup,
+    existingBrowserSessionSetup: () => setup(undefined, undefined, 'existing'),
+  };
 });
 
 import {

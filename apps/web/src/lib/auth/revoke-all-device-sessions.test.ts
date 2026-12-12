@@ -1,14 +1,13 @@
 import { describe, test, expect, beforeEach, afterEach } from '@jest/globals';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { device_sessions, kilocode_users } from '@kilocode/db/schema';
-import type { User } from '@kilocode/db/schema';
+import { device_refresh_tokens, device_sessions, kilocode_users } from '@kilocode/db/schema';
 import { asc, inArray } from 'drizzle-orm';
 import {
   isDeviceSessionActive,
   resetDeviceSessionCacheForTest,
 } from '@kilocode/web-shared/lib/auth/device-session-cache';
-import { issueSessionCredentials, rotateRefreshToken } from './device-sessions';
+import { rotateRefreshToken } from './device-sessions';
 import {
   SECRET_ROTATION_REVOKED_REASON,
   countLiveDeviceSessions,
@@ -159,10 +158,12 @@ describe('revokeAllLiveDeviceSessions', () => {
 
   test('refresh after the revocation returns SESSION_REVOKED', async () => {
     const [sessionId] = fixture.liveApp;
-    const user = await db.query.kilocode_users.findFirst({
-      where: (users, { eq }) => eq(users.id, userIds[0]),
+    const refreshToken = `rt_${randomBytes(32).toString('base64url')}`;
+    await db.insert(device_refresh_tokens).values({
+      token_hash: createHash('sha256').update(refreshToken).digest('hex'),
+      device_session_id: sessionId,
+      expires_at: new Date(Date.now() + 30 * 24 * 60 * 60 * 1000).toISOString(),
     });
-    const { refreshToken } = await issueSessionCredentials(user as User, sessionId);
 
     await revokeAllLiveDeviceSessions({ createdBefore: cutoff });
 

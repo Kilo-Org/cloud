@@ -15,7 +15,12 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: () => ({
     issuer,
     environment: 'development',
-    client: { mintAccountToken: mockMint },
+    client: { mintAccountToken: mockMint, mintAccountTokenWithDeadline: mockMint },
+  }),
+  existingBrowserSessionSetup: () => ({
+    issuer,
+    environment: 'development',
+    client: { mintAccountToken: mockMint, mintAccountTokenWithDeadline: mockMint },
   }),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
@@ -26,11 +31,19 @@ const issuer = 'http://localhost:8800';
 const user = { id: 'fixture-preview-user' } as User;
 const sid = randomUUID();
 const handle = 'B'.repeat(43);
+const browserSession = {
+  handle,
+  expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  generation: sid,
+  reservationLive: false,
+  sso: null,
+};
 const scope = 'cloud-agent-next:preview-options.read';
 const target = { worktreeId: 'worktree_84e4feae-4ad1-417d-8174-d733b7452a2f' } as const;
 const ctx = {
   user,
   scopedUtsBrowserSession: true as const,
+  utsBrowserSession: browserSession,
   webSessionId: sid,
   webSessionPepper: null,
   headersList: new Headers({ cookie: 'fixture-preview-cookie' }),
@@ -66,7 +79,10 @@ beforeEach(async () => {
     authority: { family: 'uts', user_id: user.id },
     credential: `${handle}.none`,
   });
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith() });
+  mockMint.mockResolvedValue({
+    kind: 'ok',
+    value: { token: await tokenWith(), sessionDeadline: null },
+  });
 });
 
 afterEach(() => jest.restoreAllMocks());
@@ -95,7 +111,7 @@ it('sends only the preview-options GET, with cancellation and no browser or inte
   await expect(
     queryScopedPreviewOptions(ctx, target, unavailable, controller.signal)
   ).resolves.toEqual(answer);
-  expect(mockMint.mock.calls).toEqual([[handle, { scope }]]);
+  expect(mockMint.mock.calls).toEqual([[handle, { scope }, expect.any(AbortSignal)]]);
   expect(fetch).toHaveBeenCalledTimes(1);
 });
 
@@ -105,7 +121,10 @@ it.each([
   ['subject', { sub: 'some-other-user' }],
   ['organization', { org: '11111111-1111-4111-8111-111111111111' }],
 ])('rejects a returned bearer with a different %s before sending it', async (_kind, claims) => {
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith(claims) });
+  mockMint.mockResolvedValue({
+    kind: 'ok',
+    value: { token: await tokenWith(claims), sessionDeadline: null },
+  });
   const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
   await expect(queryScopedPreviewOptions(ctx, target, unavailable)).rejects.toMatchObject({
     code: 'SERVICE_UNAVAILABLE',
@@ -118,7 +137,7 @@ it('does not mint for a stale binding or a caller also carrying Authorization', 
   headersList.set('authorization', 'Bearer fixture');
   for (const invalid of [
     { ...ctx, headersList },
-    { ...ctx, webSessionPepper: 'changed' },
+    { ...ctx, utsBrowserSession: { ...browserSession, generation: null } },
   ]) {
     await expect(queryScopedPreviewOptions(invalid, target, unavailable)).rejects.toMatchObject({
       code: 'UNAUTHORIZED',

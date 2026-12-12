@@ -7,7 +7,12 @@ import {
   SESSION_ACCESS_INVALIDATE_SCOPE,
   SESSION_INGEST_STS_AUDIENCE,
 } from '../session-access-invalidate-auth';
-import { serviceClaims, signToken, testSigner, type TestSigner } from '../sts-token.test-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 export const STS_ISSUER = STS_ISSUERS.production;
 export const STS_JWKS_URL = `${STS_ISSUER}/.well-known/jwks.json`;

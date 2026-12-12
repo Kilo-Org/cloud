@@ -20,12 +20,14 @@ import {
 import { awsEc2ByocConfigurationSchema } from '@kilocode/worker-utils/aws-ec2';
 import { AWS_BYOC_ENVELOPE_KEY_ID } from '@kilocode/worker-utils/aws-byoc';
 import {
+  awsDisconnectSchema,
   awsEnrollmentSchema,
   awsInstructionsSchema,
   awsNetworkSecretDeleteSchema,
   awsNetworkSecretPutSchema,
   awsPublicConfigurationSchema,
   awsSetupValidationSchema,
+  awsUpdateInstructionsSchema,
   awsVerificationSchema,
 } from '@kilocode/worker-utils/aws-onboarding-api';
 import { awsSetupRequest } from '@/lib/cloud-agent-next/aws-setup-client';
@@ -203,6 +205,7 @@ export async function validateAwsCompute(owner: AwsSetupOwner) {
       .update(byoc_connections)
       .set({
         config: { ...config, egressIp },
+        // A connection check refreshes the pinned address only; the update panel reads live status.
         runtime: sql`${byoc_connections.runtime} || ${JSON.stringify({ last_verified_at: now() })}::jsonb`,
       })
       .where(
@@ -243,6 +246,56 @@ export async function validateAwsCompute(owner: AwsSetupOwner) {
     .returning();
   if (!updated[0]) changed();
   return awsStatusFromRow(updated[0]);
+}
+
+/** Loads live Change Set update instructions for a connected AWS stack. */
+export async function getAwsComputeUpdateInstructions(owner: AwsSetupOwner) {
+  const row = await find(owner);
+  if (!row || row.setup_status !== 'ready') changed();
+  const config = awsPublicConfigurationSchema.parse(row.config);
+  return awsSetupRequest(
+    {
+      action: 'update_instructions',
+      ...binding(owner, row),
+      envelope: row.credentials_encrypted,
+      roleArn: config.roleArn,
+      provider,
+    },
+    awsUpdateInstructionsSchema
+  );
+}
+
+/**
+ * Disconnects a ready AWS compute connection: revokes proxy Durable Object authority and removes
+ * the Kilo connection record. Customer AWS resources and retained Elastic IPs are untouched.
+ */
+export async function disconnectAwsCompute(owner: AwsSetupOwner) {
+  const row = await find(owner);
+  if (!row || row.setup_status !== 'ready') changed();
+  const config = awsPublicConfigurationSchema.parse(row.config);
+  await awsSetupRequest(
+    {
+      action: 'disconnect',
+      ...binding(owner, row),
+      envelope: row.credentials_encrypted,
+      roleArn: config.roleArn,
+      provider,
+    },
+    awsDisconnectSchema
+  );
+  const removed = await db
+    .delete(byoc_connections)
+    .where(
+      and(
+        ownerCondition(owner),
+        eq(byoc_connections.id, row.id),
+        eq(byoc_connections.build_generation, row.build_generation),
+        eq(byoc_connections.setup_status, 'ready')
+      )
+    )
+    .returning({ id: byoc_connections.id });
+  if (!removed[0]) changed();
+  return { disconnected: true };
 }
 
 /** This removes only an unfinished local draft. It never deletes customer AWS resources. */

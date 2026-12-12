@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from '@jest/globals';
+import { beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { cleanupDbForTest, db } from '@kilocode/web-shared/lib/drizzle';
 import {
   ai_gateway_config,
@@ -15,6 +15,10 @@ import {
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
+import {
+  installServerSecretRead,
+  type ServerSecretRead,
+} from '@kilocode/web-shared/lib/server-secret';
 import { eq } from 'drizzle-orm';
 
 let admin: User;
@@ -596,6 +600,46 @@ describe('adminGatewayConfigRouter', () => {
       await expect(
         caller.admin.gatewayConfig.listAnthropicUserProfileDeletions()
       ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+      await expect(
+        caller.admin.gatewayConfig.getAnthropicUserProfilesStatus()
+      ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    });
+
+    it('reports whether the hash key is configured', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      jest.replaceProperty(process, 'env', {
+        ...process.env,
+        ANTHROPIC_USER_PROFILE_HASH_KEY: Buffer.alloc(32, 1).toString('base64'),
+      });
+      try {
+        await expect(caller.admin.gatewayConfig.getAnthropicUserProfilesStatus()).resolves.toEqual(
+          expect.objectContaining({ hashKeyConfigured: true })
+        );
+
+        jest.replaceProperty(process, 'env', {
+          ...process.env,
+          ANTHROPIC_USER_PROFILE_HASH_KEY: '',
+        });
+        await expect(caller.admin.gatewayConfig.getAnthropicUserProfilesStatus()).resolves.toEqual(
+          expect.objectContaining({ hashKeyConfigured: false })
+        );
+
+        // A failed read is not reported as a missing key.
+        const read: ServerSecretRead = async () => {
+          throw new Error('STS unavailable');
+        };
+        read.fromSts = name => name === 'ANTHROPIC_USER_PROFILE_HASH_KEY';
+        read.many = async () => {
+          throw new Error('STS unavailable');
+        };
+        installServerSecretRead(read);
+        await expect(caller.admin.gatewayConfig.getAnthropicUserProfilesStatus()).rejects.toThrow(
+          'STS unavailable'
+        );
+      } finally {
+        delete globalThis.__kilocodeServerSecretRead;
+        jest.restoreAllMocks();
+      }
     });
 
     it('lists pending deletions first, then deletions of the last 30 days newest first', async () => {

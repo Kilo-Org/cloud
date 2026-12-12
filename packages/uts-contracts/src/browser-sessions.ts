@@ -40,6 +40,9 @@ export type BrowserSessionTicket = z.infer<typeof BrowserSessionTicketSchema>;
 
 export const UTS_BROWSER_SESSION_DEADLINE_PARAM = 'include_session_deadline';
 
+/** The single-use secret-CRUD confirmation code a browser-session mint redeems. */
+export const UTS_BROWSER_CONFIRMATION_CODE_PARAM = 'confirmation_code';
+
 /** An effective membership in the organization named by the form's `org` field. */
 export const UTS_BROWSER_INHERITED_MEMBERSHIP_PARAM = 'inherited_membership';
 export const BrowserInheritedMembershipSchema = z.strictObject({
@@ -48,13 +51,20 @@ export const BrowserInheritedMembershipSchema = z.strictObject({
 });
 export type BrowserInheritedMembership = z.infer<typeof BrowserInheritedMembershipSchema>;
 
+/**
+ * A signed approval-decision binding for one STS secret-CRUD decision (Step 14): the BFF
+ * presents it at the per-session mint of the step-up-gated `sts:secret-crud.approve`
+ * scope, and UTS signs it into the token's `decision_binding` claim, so the approval a
+ * fresh-passkey token authorizes is bound inside the token itself to one request, one
+ * decision and the STS-issued single-use nonce.
+ */
+export const UTS_BROWSER_DECISION_BINDING_PARAM = 'decision_binding';
+export const STS_SECRET_CRUD_APPROVE_SCOPE = 'sts:secret-crud.approve';
 /** The recent-sign-in window of the Tier B credential gate. */
 export const UTS_BROWSER_REAUTH_MAX_AGE_SECONDS = 600;
 
 export const UTS_BROWSER_RECOVERY_REQUEST_PARAM = 'recovery_request';
 export const UTS_BROWSER_RECOVERY_GRANT_TYPE = 'urn:kilo:oauth:grant-type:web-recovery';
-export const UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE =
-  'urn:kilo:oauth:grant-type:web-code-inspection';
 export const KILO_WEB_RECOVERY_REQUEST_TYP = 'kilo-web-recovery+jwt';
 
 export const BrowserRecoveryBindingSchema = z.strictObject({
@@ -67,6 +77,8 @@ export type BrowserRecoveryBinding = z.infer<typeof BrowserRecoveryBindingSchema
 export const UTS_BROWSER_SESSION_END_PATH = '/account/browser-sessions/end';
 /** `POST <issuer>/account/browser-sessions/end-all`: ends every browser session of the subject. */
 export const UTS_BROWSER_SESSION_END_ALL_PATH = '/account/browser-sessions/end-all';
+/** `1` confirms that a previous end-all batch was published, without changing its JSON shape. */
+export const UTS_BROWSER_SESSION_END_ALL_REPLAYED_HEADER = 'x-uts-end-all-replayed';
 /** `POST <issuer>/account/devices/revoke`: ends one CLI or mobile grant of the subject. */
 export const UTS_DEVICE_REVOKE_PATH = '/account/devices/revoke';
 
@@ -129,7 +141,10 @@ const LowercaseUuid = z.uuid().regex(/^[0-9a-f-]{36}$/);
 /**
  * The session fields of a code exchange and a `read`. `subject` is the account id and every access
  * token's `sub`. `auth_time` is the last sign-in or step-up; `issued_at` is when the current
- * handle was issued (a sign-in or a step-up) and never moves on `read` or `token`.
+ * handle was issued, at the code exchange that minted it, and never moves on `read` or `token`.
+ * An in-place step-up (passkey or secret-CRUD confirmation) advances `auth_time` without rotating
+ * the handle, so `auth_time` may be after `issued_at`; `issued_at` remains the handle's issuance
+ * time and the subject-revocation fence.
  * `sso_connection` and `sso_organization` are the WorkOS ids of a verified SSO profile, present
  * only when `amr` includes `sso`.
  */
@@ -199,7 +214,7 @@ export const BrowserSessionEndSchema = z.strictObject({
   session_id: LowercaseUuid.optional(),
 });
 
-/** `end-all` (200): how many browser sessions this call ended; 0 for a repeat or a dead handle. */
+/** `end-all` (200): how many browser sessions this call ended. */
 export const BrowserSessionEndAllSchema = z.strictObject({
   status: z.literal('ended'),
   ended: z.number().int().nonnegative(),
@@ -207,3 +222,28 @@ export const BrowserSessionEndAllSchema = z.strictObject({
 
 /** `devices/revoke` (200): the same answer whether or not the `sid` was the caller's own. */
 export const DeviceRevokeSchema = z.strictObject({ status: z.literal('ended') });
+
+/** `POST <issuer>/account/devices/list`: the caller's live first-party device sign-ins. */
+export const UTS_DEVICE_LIST_PATH = '/account/devices/list';
+/** The most device sign-ins one list answers; the web client caps the body at 256 KiB. */
+export const UTS_DEVICE_LIST_MAX = 100;
+/** JS Date range upper bound in Unix seconds (8.64e12). */
+const DeviceEpochSeconds = EpochSeconds.max(8_640_000_000_000);
+
+/** One live root device grant of the caller, as `devices/list` names it. */
+export const DeviceGrantSchema = z.strictObject({
+  sid: LowercaseUuid,
+  client_id: z.string().min(1).max(255),
+  device_label: z.string().min(1).max(128),
+  platform: z.string().min(1).max(64),
+  org: LowercaseUuid.nullable(),
+  signed_in_at: DeviceEpochSeconds,
+  last_used_at: DeviceEpochSeconds,
+  expires_at: DeviceEpochSeconds,
+});
+export type DeviceGrant = z.infer<typeof DeviceGrantSchema>;
+
+/** `devices/list` (200): the caller's active root device grants, most recently used first. */
+export const DeviceListSchema = z.strictObject({
+  devices: z.array(DeviceGrantSchema).max(UTS_DEVICE_LIST_MAX),
+});

@@ -4,6 +4,7 @@ import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
+  accounts,
   refreshGrants,
   thirdPartyClients,
   thirdPartyConsents,
@@ -12,8 +13,12 @@ import {
   thirdPartyRotatedTokens,
 } from '../db/schema';
 import { feedEntriesOfTransaction, liveFeedEntries } from '../revocation/store';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
-  browserSessionSatisfiesOrgSso,
+  authorityForBoundRow,
+  browserSessionSatisfiesOrgSsoById,
+  orgAuthorityRole,
+  selectedOrgAuthorityIsCurrent,
   selectedOrgSsoFromBrowser,
   selectedOrgSsoRequirement,
 } from '../subjects/selected-sso';
@@ -31,6 +36,7 @@ import type {
 
 export async function selectedOrgMcpGrantIsCurrent(
   tx: UtsDb,
+  authority: OrgAuthorityAnswer | null,
   accountId: string,
   grantId: string,
   clientId: string,
@@ -53,7 +59,8 @@ export async function selectedOrgMcpGrantIsCurrent(
     .from(family)
     .innerJoin(client, eq(client.clientId, family.clientId))
     .innerJoin(consent, eq(consent.id, family.consentId))
-    .innerJoin(token, eq(token.familyId, family.id))
+    .leftJoin(token, eq(token.familyId, family.id))
+    .innerJoin(accounts, and(eq(accounts.id, family.accountId), eq(accounts.status, 'active')))
     .where(
       and(
         eq(family.id, grantId),
@@ -62,7 +69,8 @@ export async function selectedOrgMcpGrantIsCurrent(
         eq(family.orgId, orgId),
         eq(family.scopes, scopes),
         eq(family.status, 'active'),
-        sql`now() < least(${family.expiresAt}, ${token.idleExpiresAt})`,
+        sql`now() < ${family.expiresAt}`,
+        sql`(${token.familyId} is null or now() < ${token.idleExpiresAt})`,
         eq(client.status, 'active'),
         eq(consent.status, 'active'),
         eq(consent.accountId, accountId),
@@ -75,10 +83,11 @@ export async function selectedOrgMcpGrantIsCurrent(
   if (!source || source.browserId === null) return false;
   const browser = await selectedOrgSsoFromBrowser(
     tx,
+    authority,
     source.browserId,
     accountId,
-    orgId,
-    source.authTime
+    source.authTime,
+    orgId
   );
   return (
     browser !== null &&
@@ -107,72 +116,50 @@ async function rotatedFamily(tx: UtsDb, tokenHash: Uint8Array, lock: boolean) {
 }
 
 /**
- * Whether a device-approved family still holds its selected organization's SSO authority. The
+ * Whether a family still holds its selected organization's live authority. A device-approved
  * family carries no activation of its own, so it binds to the browser session that approved it:
- * rotating the organization's current activation then invalidates the family.
+ * rotating the organization's current activation then invalidates the family. Every other
+ * org-bound family (an authorization-code grant) carries the proof it was issued under, which must
+ * still name the organization's live authority; a missing membership or a changed connection
+ * refuses it. A policy that requires SSO is decided by the live proof, never by a stored one.
  */
-export async function deviceFamilyOrgAuthorityIsCurrent(
+export async function familyOrgAuthorityIsCurrent(
   tx: UtsDb,
   family: {
     accountId: string;
     orgId: string | null;
-    amr: string[];
+    amr: readonly string[];
     browserSessionId: string | null;
-  }
+    connection: string | null;
+    organization: string | null;
+  },
+  authority: OrgAuthorityAnswer | null
 ): Promise<boolean> {
-  if (family.orgId === null || !family.amr.includes('device_grant')) return true;
-  const requirement = await selectedOrgSsoRequirement(tx, family.accountId, family.orgId);
-  if (requirement === 'not_member') return false;
-  if (requirement !== 'required') return true;
-  return (
-    family.browserSessionId !== null &&
-    (await browserSessionSatisfiesOrgSso(
-      tx,
-      family.browserSessionId,
-      family.accountId,
-      family.orgId
-    ))
-  );
+  if (family.orgId === null) return true;
+  if (family.amr.includes('device_grant')) {
+    const requirement = selectedOrgSsoRequirement(authority);
+    if (requirement === 'not_member') return false;
+    if (requirement !== 'required') return true;
+    return family.browserSessionId !== null
+      ? await browserSessionSatisfiesOrgSsoById(
+          tx,
+          authority,
+          family.browserSessionId,
+          family.accountId
+        )
+      : false;
+  }
+  return selectedOrgAuthorityIsCurrent(authority, {
+    connection: family.connection,
+    organization: family.organization,
+  });
 }
 
 export async function refreshThirdParty(
   tx: UtsDb,
-  input: ThirdPartyRefreshInput
+  input: ThirdPartyRefreshInput,
+  authority: OrgAuthorityAnswer | null
 ): Promise<ThirdPartyRefreshResult> {
-  const [selected] = await tx
-    .select({
-      id: thirdPartyGrantFamilies.id,
-      accountId: thirdPartyGrantFamilies.accountId,
-      orgId: thirdPartyGrantFamilies.orgId,
-    })
-    .from(thirdPartyRefreshTokens)
-    .innerJoin(
-      thirdPartyGrantFamilies,
-      eq(thirdPartyGrantFamilies.id, thirdPartyRefreshTokens.familyId)
-    )
-    .where(
-      and(
-        sql`${thirdPartyRefreshTokens.tokenHash} = ${input.tokenHash}`,
-        eq(thirdPartyGrantFamilies.clientId, input.clientId),
-        sql`${thirdPartyGrantFamilies.scopes} = ARRAY[${KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE}]::text[]`
-      )
-    )
-    .for('update');
-  if (selected) {
-    if (input.selectedMcpEnabled !== true) return { outcome: 'invalid_scope', feedEntries: [] };
-    if (
-      !(await selectedOrgMcpGrantIsCurrent(
-        tx,
-        selected.accountId,
-        selected.id,
-        input.clientId,
-        selected.orgId
-      ))
-    ) {
-      return { outcome: 'invalid_grant', feedEntries: [] };
-    }
-  }
-
   const grant = await readThirdPartyRefresh(tx, input.tokenHash, true);
   const refreshRef = base64url(input.tokenHash.subarray(0, 6));
   if (!grant) {
@@ -196,12 +183,40 @@ export async function refreshThirdParty(
     });
     return { outcome: 'reuse_detected', feedEntries: await feedEntriesOfTransaction(tx) };
   }
+  // The organization-pending MCP grant keeps its own checks before the generic liveness answer:
+  // a grant the caller did not enable, or whose selected organization changed, keeps its exact
+  // refusal even when the family has also ended.
+  if (
+    grant.clientId === input.clientId &&
+    grant.scopes.length === 1 &&
+    grant.scopes[0] === KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE
+  ) {
+    if (input.selectedMcpEnabled !== true) return { outcome: 'invalid_scope', feedEntries: [] };
+    authorityForBoundRow(grant.orgId, authority);
+    if (
+      !(await selectedOrgMcpGrantIsCurrent(
+        tx,
+        authority,
+        grant.accountId,
+        grant.id,
+        input.clientId,
+        grant.orgId
+      ))
+    ) {
+      return { outcome: 'invalid_grant', feedEntries: [] };
+    }
+  }
   if (!grant.live || grant.clientId !== input.clientId)
     return { outcome: 'invalid_grant', feedEntries: [] };
-  if (!(await deviceFamilyOrgAuthorityIsCurrent(tx, grant)))
+  authorityForBoundRow(grant.orgId, authority);
+  if (!(await familyOrgAuthorityIsCurrent(tx, grant, authority)))
     return { outcome: 'invalid_grant', feedEntries: [] };
-  const chosen = selectTokenScopes(grant.scopes, input, null);
+  const role = orgAuthorityRole(authority);
+  const chosen = selectTokenScopes(grant.scopes, input, role);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome, feedEntries: [] };
+  // Under the family lock: a token rotated moments ago waits, and keeps working once it may.
+  if (grant.rotationRetryAfter !== null)
+    return { outcome: 'slow_down', retryAfterSeconds: grant.rotationRetryAfter };
 
   await tx.insert(thirdPartyRotatedTokens).values({
     tokenKey: sql`encode(substring(${input.tokenHash}::bytea FROM 1 FOR 16), 'hex')::uuid`,
@@ -246,7 +261,8 @@ export async function refreshThirdParty(
     subjectId: grant.accountId,
     familyId: grant.id,
     orgId: grant.orgId,
-    orgRole: null,
+    ssoOrganizationId: grant.ssoOrganizationId,
+    orgRole: role,
     authTime: new Date(grant.authTime),
     amr: grant.amr,
     scopes: chosen.scopes,

@@ -3,18 +3,18 @@ name: kilo-app CI
 # The mobile suite runs on every PR and every main push (no path filters), and
 # the `mobile-changes` job gates the work. An unrelated PR or push still reports
 # the suite checks as skipped (a skipped job satisfies a required check) instead
-# of leaving them "Expected". A push that starts a release is inside the
-# detection below and carries an app path, so its run executes the suite, and
-# that release consumes this run's conclusion for the commit. A change that only
-# edits a lint plugin skips the suite jobs (the Detect step marks it lint-only),
-# and a release that finds such a run for its commit falls back to running the
-# suite in its own workflow. The notifications copy of the catalog audit reads
-# the services tree beside the push package, and the `i18n-catalogs` job runs
-# the audit and its test for exactly those paths when no mobile family selected
-# them; `i18n-leftover` runs the same audit for a mobile change. The hourly
-# schedule and a
-# manual run of main stand on the tip of main and reuse that commit's push run
-# as well, but only a run that passed and whose shard job proves the suite
+# of leaving them "Expected". A push that carries an app path is inside the
+# detection below, so its run executes the suite, and the release of that commit
+# consumes this run's conclusion instead of executing the suite again. A change
+# that only edits a lint plugin skips the suite jobs (the Detect step marks it
+# lint-only), and a release that finds such a run for its commit falls back to
+# running the suite in its own workflow. The notifications copy of the catalog
+# audit reads the services tree beside the push package, and the `i18n-catalogs`
+# job runs the audit and its test for exactly those paths when no mobile family
+# selected them; `i18n-leftover` runs the same audit for a mobile change. The
+# release runs on a twice-daily schedule and a manual dispatch, and a scheduled
+# or manual run of main stands on the tip of main and reuses that commit's push
+# run as well, but only a run that passed and whose shard job proves the suite
 # executed. The release calls the suite through `workflow_call` for any reuse it
 # cannot prove: no run for the commit, a run that ended without a pass (a
 # cancelled run carries no verdict about its commit), a run still in flight, and
@@ -352,7 +352,8 @@ jobs:
         run: pnpm --filter kilo-app run typecheck
 
       # The release preflight is the only other job that evaluates app.config.ts,
-      # and it runs nightly. Read the config here so a broken import fails the PR.
+      # and it runs on the twice-daily schedule. Read the config here so a broken
+      # import fails the PR.
       - name: Read Expo config
         run: pnpm --filter kilo-app exec expo config --type public > /dev/null
 

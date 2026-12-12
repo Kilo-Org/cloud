@@ -977,6 +977,7 @@ export async function publishPlatformRoutingTable(
     generatedAt,
     minAccuracy,
     accuracyNoiseBand: policy.accuracyNoiseBand,
+    accuracyShrinkK: policy.accuracyShrinkK,
     switchCostFactor: policy.switchCostFactor,
     bestAccuracySwitchThreshold: policy.bestAccuracySwitchThreshold,
     productionTokenProfile: policy.productionTokenProfile,
@@ -988,6 +989,9 @@ export async function publishPlatformRoutingTable(
     perCaseResults: tableCaseResults,
     complexityLabels: ComplexityLabelsSchema.parse(caseComplexity),
     fallbackRoutes,
+    ...(previous?.table.effortByComplexity
+      ? { fallbackEffortByComplexity: previous.table.effortByComplexity }
+      : {}),
   });
   table.version = `${computeRegistryRoutingTableVersion(
     readyEntries.map(r => ({ runId: r.runId, model: r.entry.model, variant: r.entry.variant })),
@@ -995,6 +999,7 @@ export async function publishPlatformRoutingTable(
       router,
       engineIdentity: current.engineIdentity,
       accuracyNoiseBand: policy.accuracyNoiseBand,
+      accuracyShrinkK: policy.accuracyShrinkK,
       frontierMinAccuracyDelta: policy.frontierMinAccuracyDelta,
       minAccuracy,
       switchCostFactor: policy.switchCostFactor,

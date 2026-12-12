@@ -9,6 +9,10 @@ import {
   GIT_TOKEN_USER_ASSERTION_HEADER,
   INTERNAL_SERVICE_AUTHORIZATION_HEADER,
 } from '@kilocode/worker-utils/internal-auth-observation';
+import {
+  readGitAssertionSigningKey,
+  signGitUserAssertion,
+} from '@kilocode/worker-utils/git-token-assertion';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { admitGitAssertion, type GitAssertionEnv } from './git-assertion-auth';
 
@@ -22,6 +26,8 @@ const SCOPE = 'git-token-service:gitlab.credentials.read';
 let stsKey: CryptoKey;
 let stsKid: string;
 let stsJwks: { keys: Record<string, unknown>[] };
+let webSigningKey: Awaited<ReturnType<typeof readGitAssertionSigningKey>>;
+let webPublicJwk: Record<string, unknown>;
 let uts: UtsFixture;
 
 const b64url = (bytes: Uint8Array) =>
@@ -38,6 +44,21 @@ beforeAll(async () => {
     keys: [{ kty: 'OKP', crv: 'Ed25519', x: exported.x, kid: stsKid, alg: 'EdDSA', use: 'sig' }],
   };
   uts = await createUtsFixture('development');
+
+  const webPair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  if (!('privateKey' in webPair)) throw new Error('no web key pair');
+  const webPrivate = await crypto.subtle.exportKey('jwk', webPair.privateKey);
+  if (
+    webPrivate instanceof ArrayBuffer ||
+    typeof webPrivate.x !== 'string' ||
+    typeof webPrivate.d !== 'string'
+  ) {
+    throw new Error('no web private key');
+  }
+  webPublicJwk = { kty: 'OKP', crv: 'Ed25519', kid: 'web-test-key', x: webPrivate.x };
+  webSigningKey = await readGitAssertionSigningKey(
+    JSON.stringify({ ...webPublicJwk, d: webPrivate.d })
+  );
 });
 
 beforeEach(() => {
@@ -47,7 +68,7 @@ beforeEach(() => {
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input instanceof Request ? input.url : input);
-      if (url === `${STS_ISSUERS.staging}/.well-known/jwks.json`) return Response.json(stsJwks);
+      if (url === `${STS_ISSUERS.development}/.well-known/jwks.json`) return Response.json(stsJwks);
       return new Response(null, { status: 404 });
     })
   );
@@ -62,7 +83,7 @@ async function stsToken(): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const encode = (part: object) => b64url(new TextEncoder().encode(JSON.stringify(part)));
   const input = `${encode({ typ: 'at+jwt', kid: stsKid, alg: 'EdDSA' })}.${encode({
-    iss: STS_ISSUERS.staging,
+    iss: STS_ISSUERS.development,
     exp: now + 300,
     aud: ROUTE.audience,
     sub: 'service:web',
@@ -71,7 +92,7 @@ async function stsToken(): Promise<string> {
     jti: crypto.randomUUID(),
     scope: ROUTE.scope,
     req: 'web',
-    env: 'staging',
+    env: 'development',
   })}`;
   const signature = await crypto.subtle.sign('Ed25519', stsKey, new TextEncoder().encode(input));
   return `${input}.${b64url(new Uint8Array(signature))}`;
@@ -98,10 +119,11 @@ function workflowToken(overrides: Partial<FixtureClaims> = {}): Promise<string> 
 function env(): GitAssertionEnv {
   return {
     INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
-    STS_ENVIRONMENT: 'staging',
+    STS_ENVIRONMENT: 'development',
     STS_RESOURCE_ORIGIN: ORIGIN,
     WORKER_ENV: 'development',
     UTS_FEED: uts.feed,
+    GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({ keys: [webPublicJwk] }),
   };
 }
 
@@ -116,6 +138,35 @@ async function admit(assertion: string) {
     body: JSON.stringify({ credential: 'project-exact', integrationId: GRANT_ID, projectId: '42' }),
   });
   return admitGitAssertion(request, env(), PATH);
+}
+
+const FALLBACK_PATH = '/internal/unenrolled/gitlab/credentials';
+const WEB_BODY = JSON.stringify({
+  credential: 'project-exact',
+  integrationId: GRANT_ID,
+  projectId: '42',
+});
+
+async function webAssertion(fallback?: 'unenrolled'): Promise<string> {
+  return signGitUserAssertion(
+    webSigningKey,
+    { kiloUserId: 'user-1' },
+    { route: PATH, environment: 'development', ...(fallback === undefined ? {} : { fallback }) },
+    new Uint8Array(new TextEncoder().encode(WEB_BODY))
+  );
+}
+
+async function admitWeb(path: string, assertion: string, unenrolledFallback = false) {
+  const request = new Request(`${ORIGIN}${path}`, {
+    method: 'POST',
+    headers: {
+      [INTERNAL_SERVICE_AUTHORIZATION_HEADER]: `Bearer ${await stsToken()}`,
+      [GIT_TOKEN_USER_ASSERTION_HEADER]: assertion,
+      'content-type': 'application/json',
+    },
+    body: WEB_BODY,
+  });
+  return admitGitAssertion(request, env(), PATH, undefined, { unenrolledFallback });
 }
 
 describe('GitLab credential reads with a git-forge workflow token', () => {
@@ -188,5 +239,29 @@ describe('GitLab credential reads with a git-forge workflow token', () => {
     const unavailable = await admit(otherBearer);
     expect(unavailable.kind).toBe('refused');
     if (unavailable.kind === 'refused') expect(unavailable.response.status).toBe(503);
+  });
+});
+
+describe('web assertion route-family binding', () => {
+  it('admits a canonical assertion on the canonical route', async () => {
+    const admission = await admitWeb(PATH, await webAssertion());
+    expect(admission).toMatchObject({ kind: 'sts', actor: { kiloUserId: 'user-1' } });
+  });
+
+  it('refuses a fallback assertion replayed on the canonical route', async () => {
+    const admission = await admitWeb(PATH, await webAssertion('unenrolled'));
+    expect(admission.kind).toBe('refused');
+    if (admission.kind === 'refused') expect(admission.response.status).toBe(401);
+  });
+
+  it('admits a fallback assertion on the prefixed fallback route', async () => {
+    const admission = await admitWeb(FALLBACK_PATH, await webAssertion('unenrolled'), true);
+    expect(admission).toMatchObject({ kind: 'sts', actor: { kiloUserId: 'user-1' } });
+  });
+
+  it('refuses a canonical assertion replayed on the prefixed fallback route', async () => {
+    const admission = await admitWeb(FALLBACK_PATH, await webAssertion(), true);
+    expect(admission.kind).toBe('refused');
+    if (admission.kind === 'refused') expect(admission.response.status).toBe(401);
   });
 });

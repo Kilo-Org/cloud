@@ -1,4 +1,7 @@
 import { createCallerForUser } from '@/routers/test-utils';
+import { rootRouter } from '@/routers/root-router';
+import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
+import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createTestOrganization } from '@kilocode/web-shared/tests/helpers/organization.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -18,6 +21,17 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => {
 
 let regularUser: User;
 let otherUser: User;
+
+const createRootCaller = createCallerFactory(rootRouter);
+
+/** Test-only caller bound to a real user row and a signed organization claim. */
+async function createSignedCallerForUser(userId: string, signedOrganizationId: string) {
+  const user = await findUserById(userId);
+  if (!user) {
+    throw new Error(`Test user not found: ${userId}`);
+  }
+  return createRootCaller({ user, signedOrganizationId });
+}
 
 function mockWorkerSessions(
   sessions: Array<Record<string, unknown>>,
@@ -911,6 +925,102 @@ describe('active-sessions-router.list', () => {
       expect(result.sessions[0]?.organizationId).toBeNull();
       // Unenriched rows never carry totalCostMicrodollars — the key is absent.
       expect(result.sessions[0]).not.toHaveProperty('totalCostMicrodollars');
+    });
+  });
+
+  describe('signed organization credential', () => {
+    const personalSessionId = 'ses_signed_org_personal_1234';
+    const orgASessionId = 'ses_signed_org_a_1234';
+    const orgBSessionId = 'ses_signed_org_b_1234';
+
+    afterEach(async () => {
+      await db
+        .delete(cli_sessions_v2)
+        .where(
+          inArray(cli_sessions_v2.session_id, [personalSessionId, orgASessionId, orgBSessionId])
+        );
+    });
+
+    it('defaults an omitted context to its organization and refuses personal or foreign contexts', async () => {
+      const orgA = await createTestOrganization('Active Sessions Signed Org A', regularUser.id, 0);
+      const orgB = await createTestOrganization('Active Sessions Signed Org B', regularUser.id, 0);
+
+      await db.insert(cli_sessions_v2).values([
+        {
+          session_id: personalSessionId,
+          kilo_user_id: regularUser.id,
+          created_on_platform: 'cli',
+          organization_id: null,
+        },
+        {
+          session_id: orgASessionId,
+          kilo_user_id: regularUser.id,
+          created_on_platform: 'cli',
+          organization_id: orgA.id,
+        },
+        {
+          session_id: orgBSessionId,
+          kilo_user_id: regularUser.id,
+          created_on_platform: 'cli',
+          organization_id: orgB.id,
+        },
+      ]);
+
+      fetchSpy = mockWorkerSessions([
+        { id: personalSessionId, status: 'busy', title: 'personal', connectionId: 'conn-sp' },
+        { id: orgASessionId, status: 'busy', title: 'org a', connectionId: 'conn-sa' },
+        { id: orgBSessionId, status: 'busy', title: 'org b', connectionId: 'conn-sb' },
+      ]);
+
+      const signed = await createSignedCallerForUser(regularUser.id, orgA.id);
+      const scoped = await signed.activeSessions.list();
+
+      // The omitted-context read never falls through to the account-wide roster.
+      expect(scoped.sessions.map(session => session.id)).toEqual([orgASessionId]);
+
+      for (const organizationId of [null, orgB.id]) {
+        await expect(signed.activeSessions.list({ organizationId })).rejects.toMatchObject({
+          code: 'FORBIDDEN',
+          message: 'Organization does not match the credential',
+        });
+      }
+
+      // An unbound caller keeps the account-wide unfiltered default.
+      const unbound = await createCallerForUser(regularUser.id);
+      const all = await unbound.activeSessions.list();
+      expect(all.sessions.map(session => session.id).sort()).toEqual(
+        [personalSessionId, orgASessionId, orgBSessionId].sort()
+      );
+    });
+
+    it('reads the roster its credential signs however the organization UUID is spelled', async () => {
+      const orgA = await createTestOrganization('Active Sessions Signed Case A', regularUser.id, 0);
+
+      await db.insert(cli_sessions_v2).values({
+        session_id: orgASessionId,
+        kilo_user_id: regularUser.id,
+        created_on_platform: 'cli',
+        organization_id: orgA.id,
+      });
+      fetchSpy = mockWorkerSessions([
+        { id: orgASessionId, status: 'busy', title: 'org a', connectionId: 'conn-sa' },
+      ]);
+
+      const signed = await createSignedCallerForUser(regularUser.id, orgA.id);
+      const lower = await signed.activeSessions.list({ organizationId: orgA.id });
+      const upper = await signed.activeSessions.list({ organizationId: orgA.id.toUpperCase() });
+
+      // One canonical spelling reaches the same scoped roster, not an empty filter miss.
+      expect(lower.sessions.map(session => session.id)).toEqual([orgASessionId]);
+      expect(upper).toEqual(lower);
+
+      // A genuinely different organization still refuses the credential.
+      await expect(
+        signed.activeSessions.list({ organizationId: '00000000-0000-4000-8000-00000000000b' })
+      ).rejects.toMatchObject({
+        code: 'FORBIDDEN',
+        message: 'Organization does not match the credential',
+      });
     });
   });
 });

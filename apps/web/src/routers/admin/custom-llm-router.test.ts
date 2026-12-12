@@ -775,6 +775,65 @@ describe('adminCustomLlmRouter', () => {
       ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
     });
 
+    const consentPublic = {
+      inference_providers: ['acme'],
+      description: 'A stealth model',
+      require_data_consent: true,
+    };
+
+    it('stores a free public custom LLM that requires data consent', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+
+      const result = await caller.admin.customLlm.upsert({
+        public_id: 'stealth/consent-model',
+        definition: { ...publicDefinition, public: consentPublic },
+        credentials,
+      });
+
+      expect(result.definition.public?.require_data_consent).toBe(true);
+    });
+
+    it('rejects data consent on a model id that is not free', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+
+      await expect(
+        caller.admin.customLlm.upsert({
+          public_id: 'acme/consent-model',
+          definition: { ...publicDefinition, public: consentPublic },
+          credentials,
+        })
+      ).rejects.toMatchObject({
+        code: 'BAD_REQUEST',
+        message: expect.stringContaining('require_data_consent must not be set'),
+      });
+    });
+
+    it('rejects data consent together with pricing', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+
+      await expect(
+        caller.admin.customLlm.upsert({
+          public_id: 'acme/priced-consent-model',
+          definition: {
+            ...publicDefinition,
+            public: consentPublic,
+            pricing: [
+              {
+                start_context_length: 0,
+                pricing: {
+                  prompt_per_million: 1,
+                  completion_per_million: 2,
+                  input_cache_read_per_million: null,
+                  input_cache_write_per_million: null,
+                },
+              },
+            ],
+          },
+          credentials,
+        })
+      ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    });
+
     it('stores a private definition that nobody is granted yet', async () => {
       const caller = await createSessionCallerForUser(admin.id);
       const {

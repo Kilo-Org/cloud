@@ -7,14 +7,16 @@ import {
   NETWORK_SECRET_LIMITS,
   networkSecretStoredPolicySchema,
 } from './network-secrets';
-import { STANDARD_SCM_HOSTS } from './scm-capability-contract';
+import { MAX_GITHUB_LEGACY_GRAPHQL_BYTES, STANDARD_SCM_HOSTS } from './scm-capability-contract';
 
 /**
  * Link between the per-stack egress proxy and the Worker. The proxy opens one WebSocket, proves its
  * instance role, then mirrors the Worker's grants. The Worker owns the address-to-allocation map
  * and sends changes in order on that one socket, so the proxy applies them as a replica.
  */
-export const AWS_STACK_PROXY_PROTOCOL_VERSION = 1;
+export const AWS_STACK_PROXY_MIN_PROTOCOL_VERSION = 1;
+export const AWS_STACK_PROXY_PROTOCOL_VERSION = 2;
+export const awsStackProxyVersionSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
 /** The proxy sends a heartbeat at this interval; each reply renews the grants. */
 export const AWS_STACK_PROXY_HEARTBEAT_MS = 10_000;
 /** A proxy without a renewal for this long drops every grant, so a lost link fails closed. */
@@ -26,6 +28,14 @@ export const AWS_STACK_PROXY_NONCE_HEADER = 'x-kilo-proxy-nonce';
 export const AWS_STACK_PROXY_VM_PORT = 3129;
 /** Request headers that can carry a managed SCM credential alias. Only these go to the Worker. */
 export const AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS = ['authorization', 'private-token'] as const;
+/**
+ * The largest GitHub GraphQL body the link carries with an SCM decision. The token service's
+ * `kgh2` policy inspects that body, so the cap matches the one the managed forwarding path uses.
+ */
+export const AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES = MAX_GITHUB_LEGACY_GRAPHQL_BYTES;
+/** Base64 turns three bytes into four characters, so the JSON wire form is bounded here. */
+export const AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BASE64_CHARS =
+  Math.ceil(AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BYTES / 3) * 4;
 
 export const awsStackProxyInstallationIdSchema = z.uuid();
 
@@ -155,8 +165,14 @@ export const awsStackProxyMessageSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('proof'),
-      protocolVersion: z.literal(AWS_STACK_PROXY_PROTOCOL_VERSION),
+      protocolVersion: z
+        .number()
+        .int()
+        .min(AWS_STACK_PROXY_MIN_PROTOCOL_VERSION)
+        .max(AWS_STACK_PROXY_PROTOCOL_VERSION),
       proof: awsStackProxyProofSchema,
+      proxyVersion: awsStackProxyVersionSchema.optional(),
+      generation: z.uuid().optional(),
     })
     .strict(),
   z.object({ type: z.literal('heartbeat') }).strict(),
@@ -174,7 +190,10 @@ export const awsStackProxyMessageSchema = z.discriminatedUnion('type', [
       request: EgressAuditRequestSchema,
     })
     .strict(),
-  /** One intercepted SCM request. Only the credential headers go to the Worker, never the body. */
+  /**
+   * One intercepted SCM request. The credential headers and, for a GitHub GraphQL POST, the JSON
+   * body the token service's `kgh2` policy inspects. No other body crosses the link.
+   */
   z
     .object({
       type: z.literal('scm'),
@@ -186,6 +205,21 @@ export const awsStackProxyMessageSchema = z.discriminatedUnion('type', [
       headers: z
         .array(z.tuple([z.enum(AWS_STACK_PROXY_SCM_CREDENTIAL_HEADERS), headerValueSchema]))
         .max(2),
+      /**
+       * The GitHub GraphQL JSON body, base64-encoded, bounded to the policy cap. Absent for a
+       * request whose policy reads no body, including one whose body exceeds the cap.
+       */
+      body: z
+        .object({
+          contentType: z
+            .string()
+            .min(1)
+            .max(256)
+            .refine(value => !/[\r\n\0]/.test(value)),
+          base64: z.string().max(AWS_STACK_PROXY_MAX_GRAPHQL_BODY_BASE64_CHARS),
+        })
+        .strict()
+        .optional(),
     })
     .strict(),
   /** One network secret placeholder in a request to a bound host. Only the alias and target go. */

@@ -16,7 +16,7 @@ describe('shipped cloudflare-scim-sync policy', () => {
     expect(policy.aliases).toBeUndefined();
     expect(policyFileProblems(policy)).toEqual([]);
     expect(bundleFolder(policy)).toEqual({ root: '/workloads', path: `/workloads/${WORKLOAD}` });
-    expect(policyIndex.get('staging', WORKLOAD)).toBeNull();
+    expect(policyIndex.get('development', WORKLOAD)).toBeNull();
   });
 
   it('serves the API key only from its own row', () => {

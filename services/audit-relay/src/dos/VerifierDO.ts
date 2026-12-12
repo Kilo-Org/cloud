@@ -1,41 +1,20 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
-import { z } from 'zod';
 import type { Env } from '../env';
 import { pageArchiveHole } from '../page';
 import { archiveObjectKey, archiveSequenceOf, archiveStreamPrefix } from '../relay/archive';
 import { recheckPageCandidate, scanHoles, type HoleScanState } from '../relay/holes';
+import { legacyFloorOverride } from './legacy-floor';
 import { getRegistryDOStub } from './RegistryDO';
 import { getStreamDOStub } from './StreamDO';
 
 const STATE = 'sequence_holes';
+const SCAN_COMPLETE = 'scan_complete';
 const LEGACY_FLOOR = 'legacy_floor';
 const LAST_PAGE = 'last_hole_page';
 const SWEEP_CURSOR = 'sequence_sweep_cursor';
 const COORDINATOR_NAME = 'verifier';
 const DAY_MS = 24 * 60 * 60_000;
-
-const LegacyFloorOverridesSchema = z.record(
-  z.string().min(1),
-  z.number().int().min(0).max(Number.MAX_SAFE_INTEGER)
-);
-
-/**
- * A one-time pre-cutover boundary per stream: sequences at or below it were never archived by the
- * legacy writer, so the hourly check must not treat them as holes. The floor only ever rises; a
- * malformed override is ignored so holes keep reporting rather than disappearing.
- */
-function legacyFloorOverride(env: Env, stream: string): number {
-  const raw = env.AUDIT_LEGACY_FLOOR_OVERRIDES;
-  if (raw === undefined || raw.length === 0) return 0;
-  try {
-    const value: unknown = JSON.parse(raw);
-    const parsed = LegacyFloorOverridesSchema.safeParse(value);
-    return parsed.success ? (parsed.data[stream] ?? 0) : 0;
-  } catch {
-    return 0;
-  }
-}
 
 /**
  * Keeps post-cutover holes (and their ages) when a configured floor rises. Only ranges at or
@@ -106,7 +85,10 @@ export class VerifierDO extends DurableObject<Env> {
       const seed = await this.completeLegacyFloor(stream, legacyFloor);
       // The registry floor was read before this listing. A truncated listing keeps its progress
       // checkpoint so the next check resumes above the pages already scanned.
-      if (seed === null) return;
+      if (seed === null) {
+        await this.ctx.storage.put(SCAN_COMPLETE, false);
+        return;
+      }
       legacyFloor = seed;
       if (legacyFloor > (savedFloor ?? 0)) {
         await this.ctx.storage.put(LEGACY_FLOOR, legacyFloor);
@@ -114,6 +96,14 @@ export class VerifierDO extends DurableObject<Env> {
     }
     const result = await scanHoles(this.env.AUDIT_ARCHIVE, { stream, legacyFloor, nowMs, state });
     await this.ctx.storage.put(STATE, result.state);
+    // Complete only when neither scan left a continuation: a forward cursor or an
+    // in-flight recheck means the archive has not been proven end to end yet.
+    await this.ctx.storage.put(
+      SCAN_COMPLETE,
+      result.state.forwardCursor === undefined &&
+        result.state.forwardScanUnfinished !== true &&
+        result.state.recheck === undefined
+    );
     for (const hole of result.agedHoles) {
       console.warn(
         JSON.stringify({
@@ -175,6 +165,33 @@ export class VerifierDO extends DurableObject<Env> {
     }
     await this.ctx.storage.put(LEGACY_FLOOR, floor);
     return null;
+  }
+
+  /**
+   * This stream's hole custody for the delete gate: `complete` is true only when a check
+   * has stored state AND its last scan finished without truncation — no legacy-floor
+   * listing cut short, no forward cursor, no in-flight recheck. Absent state is never
+   * reported as zero holes proven.
+   */
+  async holeCustody(): Promise<{
+    complete: boolean;
+    unresolvedHoles: number;
+    highSeq: number;
+    legacyFloor: number;
+  }> {
+    const [state, scanComplete] = await Promise.all([
+      this.ctx.storage.get<HoleScanState>(STATE),
+      this.ctx.storage.get<boolean>(SCAN_COMPLETE),
+    ]);
+    if (state === undefined) {
+      return { complete: false, unresolvedHoles: 0, highSeq: 0, legacyFloor: 0 };
+    }
+    return {
+      complete: scanComplete === true,
+      unresolvedHoles: state.holes.length,
+      highSeq: state.highSeq,
+      legacyFloor: state.legacyFloor,
+    };
   }
 
   async readSweepCursor(): Promise<string | undefined> {

@@ -1,19 +1,37 @@
 import { createHash, randomUUID } from 'node:crypto';
 import {
   SubjectOperationRequestSchema,
-  UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE,
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_ENDPOINTS,
+  type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
+
+export function fixtureBrowserMintClaims(
+  overrides: Partial<UtsAccessTokenClaims> = {}
+): UtsAccessTokenClaims {
+  const iat = Math.floor(Date.now() / 1000);
+  return {
+    iss: UTS_ENDPOINTS.development.issuer,
+    aud: 'kilo-api',
+    scope: 'kilo-api:profile.read',
+    env: 'development',
+    client_id: 'kilo-web',
+    sub: 'synthetic-user',
+    sid: randomUUID(),
+    jti: randomUUID(),
+    iat,
+    exp: iat + 300,
+    ...overrides,
+  };
+}
 
 /**
  * A generated `kilo-web` key and an in-process stand-in for the UTS browser-session endpoints of
  * the development issuer, with the contract's form, assertion and answer rules. Synthetic only:
  * every key is generated per test.
  */
-
 export type KiloWebTestKey = { privateJwk: string; publicKey: CryptoKey; kid: string };
 
 export async function generateKiloWebTestKey(): Promise<KiloWebTestKey> {
@@ -155,17 +173,12 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
       const verifier = form.get('code_verifier') ?? '';
       const grant = form.get('grant_type');
       if (
-        (grant !== 'authorization_code' &&
-          grant !== UTS_BROWSER_RECOVERY_GRANT_TYPE &&
-          grant !== UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE) ||
+        (grant !== 'authorization_code' && grant !== UTS_BROWSER_RECOVERY_GRANT_TYPE) ||
         pending === undefined ||
         pending.redirectUri !== form.get('redirect_uri') ||
         pending.challenge !== sha256(verifier)
       ) {
         return json(400, { error: 'invalid_grant' });
-      }
-      if (grant === UTS_BROWSER_CODE_INSPECTION_GRANT_TYPE) {
-        return json(200, { subject: pending.subject });
       }
       const handleValue = sha256(`${code}.${verifier}`);
       const issued = now();
@@ -221,6 +234,7 @@ export function createFakeUts(key: KiloWebTestKey): FakeUts {
         token_type: 'Bearer',
         expires_in: 600,
         scope: 'uts:browser-session.read',
+        session_deadline: session.idle_expires_at,
       });
     }
     if (path === '/account/browser-sessions/end') {

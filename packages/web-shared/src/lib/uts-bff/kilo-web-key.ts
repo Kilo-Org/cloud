@@ -1,5 +1,6 @@
 import 'server-only';
-import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { createHash } from 'node:crypto';
+import { isLocalStsIssuer } from '@kilocode/web-shared/lib/sts-deployment';
 import {
   KILO_WEB_CLIENT_ID,
   KILO_WEB_RECOVERY_REQUEST_TYP,
@@ -22,8 +23,8 @@ import { stsSecretReadFailureReason } from '@kilocode/web-shared/lib/sts-secret-
  *
  * The key is the `UTS_KILO_WEB_CLIENT_KEY` field of the web workload's STS bundle: one private JWK,
  * `kid` = `kilo-web-` plus its RFC 7638 thumbprint. During a rotation `UTS_KILO_WEB_CLIENT_KEY_NEXT`
- * stages the next key until its public half reaches UTS; this module never reads it. Production and
- * staging read the bundle only. Local development reads the same name from its environment, unless
+ * stages the next key until its public half reaches UTS; this module never reads it. Production
+ * reads the bundle only. Local development reads the same name from its environment, unless
  * `STS_URL` names the local STS.
  */
 export const KILO_WEB_CLIENT_KEY_SECRET = 'UTS_KILO_WEB_CLIENT_KEY';
@@ -163,9 +164,41 @@ function failureAnswer(error: unknown): KiloWebSigningKeyAnswer {
 }
 
 /**
- * The key provider of a deployment. It keeps no key itself: each call reads the current value and
- * imports it, so a rotation applies as soon as the bundle serves it. A rejected read's error, which
- * may name the secret, is dropped.
+ * The single-entry import cache, keyed by SHA-256 digest of the raw secret string so plaintext key
+ * material is never retained at module scope. The secret is read on every provider call, so a
+ * rotation takes effect immediately; only the thumbprint, the two `importKey` calls and the
+ * sign/verify probe are skipped for an unchanged value.
+ * `unavailable`/`invalid` read failures are never cached: they carry no digest to key on. An
+ * import that settles `invalid` or rejects leaves the cache too, so one transient failure never
+ * pins the key as unusable for the life of the process.
+ * A mismatched digest replaces the entry synchronously (before any await), so a stale in-flight
+ * import for the old value can never overwrite the entry for the new one.
+ */
+let cachedImport: { digest: string; promise: Promise<KiloWebSigningKeyAnswer> } | null = null;
+
+function importCached(value: string): Promise<KiloWebSigningKeyAnswer> {
+  const digest = createHash('sha256').update(value).digest('hex');
+  if (cachedImport?.digest === digest) return cachedImport.promise;
+  const entry = { digest, promise: importKiloWebSigningKey(value) };
+  // A rejection or a non-`ready` answer is never cached: a transient import failure must not pin
+  // the key as unusable until a rotation. Evicting only the entry this call still owns means an
+  // older failure settling after a rotation leaves the rotated key in place.
+  entry.promise.then(
+    answer => {
+      if (answer.status !== 'ready' && cachedImport === entry) cachedImport = null;
+    },
+    () => {
+      if (cachedImport === entry) cachedImport = null;
+    }
+  );
+  cachedImport = entry;
+  return entry.promise;
+}
+
+/**
+ * The key provider of a deployment. Each call reads the current secret value, so a rotation
+ * applies as soon as the bundle serves it; the import of an unchanged value is reused from the
+ * module-level single-entry cache. A rejected read's error, which may name the secret, is dropped.
  */
 export function kiloWebSigningKeyProvider(
   environment: UtsEnvironment,
@@ -177,10 +210,10 @@ export function kiloWebSigningKeyProvider(
     if (
       environment === 'development' &&
       runtime.VERCEL === undefined &&
-      runtime.STS_URL !== LOCAL_STS_ISSUER
+      !isLocalStsIssuer(runtime.STS_URL)
     ) {
       const value = runtime[KILO_WEB_CLIENT_KEY_SECRET];
-      return value ? await importKiloWebSigningKey(value) : { status: 'invalid' };
+      return value ? await importCached(value) : { status: 'invalid' };
     }
     let value: string;
     try {
@@ -188,6 +221,6 @@ export function kiloWebSigningKeyProvider(
     } catch (error) {
       return failureAnswer(error);
     }
-    return await importKiloWebSigningKey(value);
+    return await importCached(value);
   };
 }

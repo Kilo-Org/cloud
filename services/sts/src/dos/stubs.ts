@@ -9,14 +9,15 @@ import type { RefresherDO } from './RefresherDO';
 import type { SignerDO } from './SignerDO';
 import type { TokenKeySetDO } from './TokenKeySetDO';
 import type { TokenSignerDO } from './TokenSignerDO';
+import type { SecretCrudDO } from './SecretCrudDO';
 
-/** Durable Object names carry the environment so a staging object can never serve production. */
+/** Durable Object names carry the environment so a development object can never serve production. */
 export function bundleObjectName(environment: string, workload: string): string {
   return `${environment}:${workload}`;
 }
 
 /**
- * Secret-holding objects live in the `eu` jurisdiction in production and staging.
+ * Secret-holding objects live in the `eu` jurisdiction in production.
  * workerd enforces no residency, so local development and tests set `DO_JURISDICTION`
  * to `none` and address the same names in the default jurisdiction.
  */
@@ -59,6 +60,12 @@ export function getSignerStub(
 ): DurableObjectStub<SignerDO> {
   const namespace = scoped(config, env.STS_SIGNER_DO);
   return namespace.getByName(config.environment, options);
+}
+
+/** The environment's secret-CRUD approval ledger (one object, EU-scoped like the rest). */
+export function getSecretCrudStub(env: Env, config: StsConfig): DurableObjectStub<SecretCrudDO> {
+  const namespace = scoped(config, env.STS_SECRET_CRUD_DO);
+  return namespace.getByName(`secret-crud:${config.environment}`);
 }
 
 export function getDenialStub(env: Env, config: StsConfig): DurableObjectStub<DenialDO> {

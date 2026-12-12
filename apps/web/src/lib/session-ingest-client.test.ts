@@ -559,6 +559,45 @@ describe('shareSession', () => {
     expect(mockCaptureException).not.toHaveBeenCalled();
   });
 
+  it('keeps a worker 503 retryable on the legacy credential without attaching the session', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response('worker detail for ses_abc123', {
+        status: 503,
+        headers: { 'Retry-After': '9' },
+      })
+    );
+
+    const error = await shareSession('ses_abc123', 'user_123').catch((cause: unknown) => cause);
+
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(9);
+    expect(String((error as Error).message)).not.toContain('worker detail');
+    expect(sessionIngestTrpcError('Failed to share session', error).code).toBe(
+      'SERVICE_UNAVAILABLE'
+    );
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('keeps a worker 503 retryable on the browser credential without attaching the session', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response('worker detail for ses_abc123', {
+        status: 503,
+        headers: { 'Retry-After': '9' },
+      })
+    );
+
+    const error = await shareSession('ses_abc123', { token: 'uts-token' }).catch(
+      (cause: unknown) => cause
+    );
+
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(9);
+    expect(sessionIngestTrpcError('Failed to share session', error).code).toBe(
+      'SERVICE_UNAVAILABLE'
+    );
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
   it('throws and calls captureException on 500', async () => {
     mockFetch.mockResolvedValue({
       ok: false,
@@ -660,6 +699,45 @@ describe('unshareSession', () => {
         extra: { sessionId: 'ses_abc123', status: 500 },
       })
     );
+  });
+
+  it('keeps a worker 503 retryable on the legacy credential without attaching the session', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response('worker detail for ses_abc123', {
+        status: 503,
+        headers: { 'Retry-After': '9' },
+      })
+    );
+
+    const error = await unshareSession('ses_abc123', 'user_123').catch((cause: unknown) => cause);
+
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(9);
+    expect(String((error as Error).message)).not.toContain('worker detail');
+    expect(sessionIngestTrpcError('Failed to unshare session', error).code).toBe(
+      'SERVICE_UNAVAILABLE'
+    );
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('keeps a worker 503 retryable on the browser credential without attaching the session', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response('worker detail for ses_abc123', {
+        status: 503,
+        headers: { 'Retry-After': '9' },
+      })
+    );
+
+    const error = await unshareSession('ses_abc123', { token: 'uts-token' }).catch(
+      (cause: unknown) => cause
+    );
+
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(9);
+    expect(sessionIngestTrpcError('Failed to unshare session', error).code).toBe(
+      'SERVICE_UNAVAILABLE'
+    );
+    expect(mockCaptureException).not.toHaveBeenCalled();
   });
 });
 
@@ -1047,6 +1125,195 @@ describe('fetchSessionMessagesPage', () => {
     );
   });
 
+  it('maps two exhausted connects to the typed retryable timeout', async () => {
+    const connectFailure = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), {
+        code: 'UND_ERR_CONNECT_TIMEOUT',
+      }),
+    });
+    mockFetch.mockRejectedValue(connectFailure);
+
+    const error = await fetchSessionMessagesPage(validSessionId, 'user_123', {
+      limit: 50,
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
+    expect(error).toMatchObject({ stage: 'fetch_headers' });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(sessionIngestTrpcError('Failed', error).code).toBe('SERVICE_UNAVAILABLE');
+  });
+
+  it('records completion for a valid page after a replay', async () => {
+    const connectFailure = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), {
+        code: 'UND_ERR_CONNECT_TIMEOUT',
+      }),
+    });
+    mockFetch.mockRejectedValueOnce(connectFailure).mockResolvedValueOnce(
+      Response.json({
+        success: true,
+        kiloSessionId: validSessionId,
+        history: { messages: [], nextCursor: null, omittedItemCount: 0 },
+      })
+    );
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const result = await fetchSessionMessagesPage(validSessionId, 'user_123', { limit: 50 });
+      expect(result?.history).toEqual({ messages: [], nextCursor: null, omittedItemCount: 0 });
+      const procedure = log.mock.calls
+        .map(call => {
+          try {
+            return JSON.parse(String(call[0])) as Record<string, unknown>;
+          } catch {
+            return undefined;
+          }
+        })
+        .filter(
+          (line): line is Record<string, unknown> =>
+            line?.type === 'worker_connect_retry' && line.event === 'procedure'
+        );
+      expect(procedure).toEqual([expect.objectContaining({ outcome: 'completed' })]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it.each([
+    { kind: 'retryable_failure', phase: 'page_parts' },
+    { kind: 'too_large', maximumBytes: 8 * 1024 * 1024, phase: 'message_scan' },
+    { kind: 'invalid_data' },
+  ])('records one procedure error for a $kind history after a replay', async history => {
+    const connectFailure = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), {
+        code: 'UND_ERR_CONNECT_TIMEOUT',
+      }),
+    });
+    mockFetch
+      .mockRejectedValueOnce(connectFailure)
+      .mockResolvedValueOnce(
+        Response.json({ success: true, kiloSessionId: validSessionId, history })
+      );
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const result = await fetchSessionMessagesPage(validSessionId, 'user_123', { limit: 50 });
+      expect(result?.history).toEqual(history);
+      const procedure = log.mock.calls
+        .map(call => {
+          try {
+            return JSON.parse(String(call[0])) as Record<string, unknown>;
+          } catch {
+            return undefined;
+          }
+        })
+        .filter(
+          (line): line is Record<string, unknown> =>
+            line?.type === 'worker_connect_retry' && line.event === 'procedure'
+        );
+      expect(procedure).toEqual([
+        expect.objectContaining({
+          destination: 'session-ingest',
+          procedure: 'session_messages_page',
+          outcome: 'error',
+          errorKind: 'history',
+          failureKind: history.kind,
+        }),
+      ]);
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('counts a transcript refusal on the replay as an error, not a completion', async () => {
+    const connectFailure = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), {
+        code: 'UND_ERR_CONNECT_TIMEOUT',
+      }),
+    });
+    mockFetch
+      .mockRejectedValueOnce(connectFailure)
+      .mockResolvedValueOnce(new Response('not found', { status: 404 }));
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      await expect(
+        fetchSessionMessagesPage(validSessionId, 'user_123', { limit: 50 })
+      ).resolves.toBeNull();
+
+      const lines = log.mock.calls
+        .map(call => {
+          try {
+            return JSON.parse(String(call[0])) as Record<string, unknown>;
+          } catch {
+            return undefined;
+          }
+        })
+        .filter((line): line is Record<string, unknown> => line?.type === 'worker_connect_retry');
+      const procedure = lines.filter(line => line.event === 'procedure');
+      expect(procedure).toEqual([
+        expect.objectContaining({
+          destination: 'session-ingest',
+          procedure: 'session_messages_page',
+          outcome: 'error',
+          errorKind: 'transport',
+          statusClass: '4xx',
+        }),
+      ]);
+      expect(lines).not.toContainEqual(expect.objectContaining({ outcome: 'completed' }));
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('records a stalled response body after a replay as an expiry, not a recovery', async () => {
+    const connectFailure = Object.assign(new TypeError('fetch failed'), {
+      cause: Object.assign(new Error('Connect Timeout Error'), {
+        code: 'UND_ERR_CONNECT_TIMEOUT',
+      }),
+    });
+    const encoder = new TextEncoder();
+    let pulls = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls === 1) controller.enqueue(encoder.encode('{"success":'));
+      },
+    });
+    mockFetch
+      .mockRejectedValueOnce(connectFailure)
+      .mockResolvedValueOnce(new Response(stream, { status: 200 }));
+    const log = jest.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const error = await fetchSessionMessagesPage(validSessionId, 'user_123', {
+        limit: 50,
+        budgetMs: 900,
+      }).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(ServiceFetchTimeoutError);
+      expect(error).toMatchObject({ stage: 'response_body' });
+      const lines = log.mock.calls
+        .map(call => {
+          try {
+            return JSON.parse(String(call[0])) as Record<string, unknown>;
+          } catch {
+            return undefined;
+          }
+        })
+        .filter((line): line is Record<string, unknown> => line?.type === 'worker_connect_retry');
+      expect(lines).toContainEqual(
+        expect.objectContaining({ event: 'transport', outcome: 'response', statusClass: '2xx' })
+      );
+      expect(lines).toContainEqual(
+        expect.objectContaining({ event: 'procedure', outcome: 'expiry' })
+      );
+      expect(JSON.stringify(lines)).not.toContain('recovered');
+    } finally {
+      log.mockRestore();
+    }
+  }, 5_000);
+
   it('preserves retryable_failure, too_large, and invalid_data outcomes from the worker', async () => {
     for (const history of [
       { kind: 'retryable_failure', phase: 'page_parts' },
@@ -1182,6 +1449,62 @@ describe('UTS worker answers', () => {
 
     expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBeNull();
     expect(sessionIngestResponseHeaders([sessionIngestTrpcError('Failed', error)])).toEqual({});
+  });
+
+  it('keeps the messages page 503 out of the error tracker', async () => {
+    mockFetch.mockResolvedValueOnce(
+      new Response('worker detail', { status: 503, headers: { 'Retry-After': '7' } })
+    );
+
+    const error = await fetchSessionMessagesPage('ses_abc123', { token: 'uts-token' }, {}).catch(
+      (cause: unknown) => cause
+    );
+
+    expect(error).toBeInstanceOf(SessionIngestUnavailableError);
+    expect((error as SessionIngestUnavailableError).retryAfterSeconds).toBe(7);
+    expect(mockCaptureException).not.toHaveBeenCalled();
+  });
+
+  it('keeps reporting a 503 from an endpoint that does not expect it', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+
+    await expect(fetchSessionSnapshot('ses_abc123', { token: 'uts-token' })).rejects.toBeInstanceOf(
+      SessionIngestUnavailableError
+    );
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.any(SessionIngestUnavailableError),
+      expect.objectContaining({
+        tags: { source: 'session-ingest-client', endpoint: 'export' },
+      })
+    );
+  });
+
+  it('still reports a refused authorization on the messages page', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+
+    await expect(
+      fetchSessionMessagesPage('ses_abc123', { token: 'uts-token' }, {})
+    ).rejects.toBeInstanceOf(SessionIngestAuthDeniedError);
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.any(SessionIngestAuthDeniedError),
+      expect.objectContaining({
+        tags: { source: 'session-ingest-client', endpoint: 'messagesPage' },
+      })
+    );
+  });
+
+  it('still reports an unexpected worker answer on the messages page', async () => {
+    mockFetch.mockResolvedValueOnce(new Response(null, { status: 500 }));
+
+    await expect(
+      fetchSessionMessagesPage('ses_abc123', { token: 'uts-token' }, {})
+    ).rejects.toThrow(/Session ingest messages page failed/);
+    expect(mockCaptureException).toHaveBeenCalledWith(
+      expect.any(Error),
+      expect.objectContaining({
+        tags: { source: 'session-ingest-client', endpoint: 'messagesPage' },
+      })
+    );
   });
 
   it('forwards the Retry-After of a typed interactive-credential answer', () => {

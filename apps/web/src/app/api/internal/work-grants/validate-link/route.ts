@@ -34,7 +34,7 @@ import {
   security_findings as findings,
   work_grant_root_retirements as retirements,
 } from '@kilocode/db/schema';
-import { LOCAL_STS_ISSUER } from '@kilocode/sts-contracts';
+import { matchesUtsEnvironment } from '@kilocode/web-shared/lib/sts-deployment';
 import {
   UTS_WORK_GRANT_LINK_SCOPE,
   UtsGitHubForgeRetirementTargetSchema,
@@ -91,13 +91,7 @@ async function pendingWebRevocation(
 ) {
   if (UtsGitHubForgeRetirementTargetSchema.safeParse(input.target).success) {
     const environment = utsBrowserSessionServingEnvironment();
-    if (
-      environment === null ||
-      (environment === 'development'
-        ? deployment.issuer !== LOCAL_STS_ISSUER
-        : deployment.environment !== environment)
-    )
-      return false;
+    if (environment === null || !matchesUtsEnvironment(deployment, environment)) return false;
     return githubForgeGrantRetirementPending({
       grantId: input.grant_id,
       generation: input.target.slice('github-user-authorization:'.length),
@@ -106,13 +100,7 @@ async function pendingWebRevocation(
   }
   if (input.target.startsWith('installation:')) {
     const environment = utsBrowserSessionServingEnvironment();
-    if (
-      !environment ||
-      (environment === 'development'
-        ? deployment.issuer !== LOCAL_STS_ISSUER
-        : deployment.environment !== environment)
-    )
-      return false;
+    if (!environment || !matchesUtsEnvironment(deployment, environment)) return false;
 
     const integrationId = input.target.slice('installation:'.length);
     try {

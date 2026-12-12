@@ -28,6 +28,7 @@ import {
   fetchGitLabProjects,
   fetchGitLabBranchHead,
   fetchGitLabBranches,
+  fetchGitLabMergeRequestPipelines,
   fetchGitLabBoundToAddress,
   fetchGitLabRootTextFileAtRef,
   fetchGitLabRepositorySize,
@@ -1646,6 +1647,47 @@ describe('revokeProjectAccessToken', () => {
       statusCode: 403,
     });
   });
+
+  it('aborts a stalled self-hosted DNS lookup when the caller signal fires', async () => {
+    const controller = new AbortController();
+    const lookupStarted = Promise.withResolvers<void>();
+    const stalledLookup = Promise.withResolvers<never>();
+    mockLookup.mockImplementationOnce(() => {
+      lookupStarted.resolve();
+      return stalledLookup.promise;
+    });
+
+    const pending = revokeProjectAccessToken(
+      'user-token',
+      42,
+      601,
+      'https://gitlab.self-hosted.example',
+      controller.signal
+    );
+    await lookupStarted.promise;
+    controller.abort(new Error('settlement deadline elapsed'));
+
+    await expect(pending).rejects.toThrow('settlement deadline elapsed');
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
+
+  it('skips DNS lookup when the caller signal is already aborted', async () => {
+    mockLookup.mockClear();
+    const controller = new AbortController();
+    controller.abort(new Error('already elapsed'));
+
+    await expect(
+      revokeProjectAccessToken(
+        'user-token',
+        42,
+        601,
+        'https://gitlab.self-hosted.example',
+        controller.signal
+      )
+    ).rejects.toThrow('already elapsed');
+    expect(mockLookup).not.toHaveBeenCalled();
+    expect(mockFetch).not.toHaveBeenCalled();
+  });
 });
 
 describe('validatePersonalAccessToken', () => {
@@ -1925,6 +1967,78 @@ describe('provider failure content', () => {
       projectId: 123,
       mrIid: 7,
     });
+  });
+});
+
+describe('setCommitStatus', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockLogExceptInTest.mockReset();
+  });
+
+  it('returns set for an applied status', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, status: 201, text: async () => '{}' });
+
+    await expect(
+      setCommitStatus('test-token', 123, 'abc123def456', 'running', { description: 'in progress' })
+    ).resolves.toBe('set');
+
+    expect(mockFetch).toHaveBeenCalledWith(
+      expect.stringContaining('/api/v4/projects/123/statuses/abc123def456'),
+      expect.objectContaining({ method: 'POST' })
+    );
+    expect(mockLogExceptInTest).toHaveBeenCalledWith('[setCommitStatus] Set commit status', {
+      projectId: 123,
+      sha: 'abc123de',
+      state: 'running',
+      description: 'in progress',
+    });
+  });
+
+  it('accepts a repeated running state that GitLab refuses to transition', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      text: async () =>
+        JSON.stringify({
+          message:
+            'Cannot transition status via :run from :running (Reason(s): Status cannot transition via "run")',
+        }),
+    });
+
+    await expect(setCommitStatus('test-token', 123, 'abc123def456', 'running')).resolves.toBe(
+      'already-running'
+    );
+
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[setCommitStatus] Commit status already running',
+      { projectId: 123, sha: 'abc123de', state: 'running' }
+    );
+  });
+
+  it('still fails a running 400 that is not the duplicate transition', async () => {
+    const providerText = 'private-request-detail-7f3a';
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      status: 400,
+      text: async () => JSON.stringify({ message: providerText }),
+    });
+
+    await expect(setCommitStatus('test-token', 123, 'abc123def456', 'running')).rejects.toThrow(
+      'GitLab set commit status failed: POST /api/v4/projects/123/statuses/abc123def456 returned 400'
+    );
+
+    expect(mockLogExceptInTest).toHaveBeenCalledWith(
+      '[setCommitStatus] Failed to set commit status',
+      {
+        status: 400,
+        reason: 'request_failed',
+        projectId: 123,
+        sha: 'abc123de',
+        state: 'running',
+      }
+    );
+    expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(providerText);
   });
 });
 
@@ -2365,6 +2479,70 @@ describe('webhook and project access token refusals', () => {
     expect(refusal).toBeInstanceOf(expectedError);
     expect(refusal).toMatchObject({ statusCode: 403, projectId: 123 });
     expect((refusal as Error).message).toContain('Requires Maintainer role or higher');
+  });
+});
+
+describe('createProjectAccessToken 400 refusals', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockLogExceptInTest.mockReset();
+  });
+
+  function loggedOutput(): string {
+    return JSON.stringify(mockLogExceptInTest.mock.calls);
+  }
+
+  it('classifies the GitLab permission refusal as a group plan or setting refusal', async () => {
+    mockFetch.mockResolvedValueOnce(
+      Response.json(
+        {
+          message:
+            '400 Bad request - User does not have permission to create project access token ' +
+            '(synthetic-provider-detail)',
+        },
+        { status: 400 }
+      )
+    );
+
+    const refusal = await createProjectAccessToken('token', 123, 'Kilo bot', '2027-01-01').catch(
+      (error: unknown) => error
+    );
+
+    expect(refusal).toBeInstanceOf(GitLabProjectAccessTokenPermissionError);
+    expect(refusal).toMatchObject({ statusCode: 400, projectId: 123 });
+    expect((refusal as Error).message).toContain(
+      'Check that the group plan and settings allow project access tokens'
+    );
+    expect((refusal as Error).message).not.toContain('Maintainer');
+    expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith('[createProjectAccessToken] Failed:', {
+      status: 400,
+      projectId: 123,
+      gitlabMessage: 'User does not have permission to create project access token',
+    });
+    expect(loggedOutput()).not.toContain('synthetic-provider-detail');
+  });
+
+  it('keeps an unrelated GitLab 400 reported as a generic failure without logging its body', async () => {
+    mockFetch.mockResolvedValueOnce(
+      Response.json({ message: '400 Bad request - synthetic-provider-detail' }, { status: 400 })
+    );
+
+    const refusal = await createProjectAccessToken('token', 123, 'Kilo bot', '2027-01-01').catch(
+      (error: unknown) => error
+    );
+
+    expect(refusal).not.toBeInstanceOf(GitLabProjectAccessTokenPermissionError);
+    expect(refusal).toMatchObject({
+      message: 'GitLab create Project Access Token failed: 400',
+    });
+    expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith('[createProjectAccessToken] Failed:', {
+      status: 400,
+      projectId: 123,
+      gitlabMessage: 'unrecognized',
+    });
+    expect(loggedOutput()).not.toContain('synthetic-provider-detail');
   });
 });
 
@@ -2817,6 +2995,40 @@ describe('setCommitStatus', () => {
     mockLogExceptInTest.mockReset();
   });
 
+  it('names the merge request source branch so the status stays on its pipeline', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, status: 201, headers: { get: () => null } });
+
+    await setCommitStatus('test-token', 123, SHA, 'pending', {
+      targetUrl: 'https://app.example.com/code-reviews/review-1',
+      description: 'Kilo Code Review queued',
+      ref: 'feature/widgets',
+    });
+
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`https://gitlab.com/api/v4/projects/123/statuses/${SHA}`);
+    expect(init.method).toBe('POST');
+    expect(JSON.parse(String(init.body))).toEqual({
+      state: 'pending',
+      name: 'kilo/code-review',
+      ref: 'feature/widgets',
+      target_url: 'https://app.example.com/code-reviews/review-1',
+      description: 'Kilo Code Review queued',
+    });
+  });
+
+  it('omits the ref when the review knows no source branch', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: true, status: 201, headers: { get: () => null } });
+
+    await setCommitStatus('test-token', 123, SHA, 'success');
+
+    const [, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(String(init.body))).toEqual({
+      state: 'success',
+      name: 'kilo/code-review',
+    });
+  });
+
   it('classifies a denied status without copying the provider response', async () => {
     mockFetch.mockResolvedValueOnce({
       ok: false,
@@ -2883,5 +3095,36 @@ describe('setCommitStatus', () => {
       }
     );
     expect(JSON.stringify(mockLogExceptInTest.mock.calls)).not.toContain(PRIVATE_MARKER);
+  });
+});
+
+describe('fetchGitLabMergeRequestPipelines', () => {
+  const SHA = 'abcdef0123456789abcdef0123456789abcdef01';
+
+  beforeEach(() => {
+    mockFetch.mockReset();
+  });
+
+  it('puts the page size in the query string, not in the path', async () => {
+    mockFetch.mockResolvedValueOnce({
+      ok: true,
+      status: 200,
+      json: async () => [{ id: 1, sha: SHA, ref: 'feature/widgets' }],
+      headers: { get: () => null },
+    });
+
+    const pipelines = await fetchGitLabMergeRequestPipelines({
+      accessToken: 'test-token',
+      projectId: 'group/project',
+      mrIid: 7,
+    });
+
+    expect(pipelines).toEqual([{ id: 1, sha: SHA, ref: 'feature/widgets' }]);
+    const [url, init] = mockFetch.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(
+      `https://gitlab.com/api/v4/projects/group%2Fproject/merge_requests/7/pipelines?per_page=100`
+    );
+    expect(url).not.toContain('%3F');
+    expect(init.method).toBeUndefined();
   });
 });

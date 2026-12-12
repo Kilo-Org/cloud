@@ -4,6 +4,7 @@ import {
   CloudAgentAuthoritySchema,
   cloudAgentAuthorityProcedure,
   validateCloudAgentAuthorityRequest,
+  workspaceAnchorSessionId,
   type CloudAgentAuthority,
 } from '@kilocode/worker-utils/cloud-agent-authority';
 import { environmentSetupClaimSchema } from '@kilocode/worker-utils/environment-setup-authority';
@@ -56,10 +57,7 @@ export function workspaceSessionIdForScope(
   if (scopeId === null || scopeId === undefined || !scopeId.startsWith(WORKTREE_ID_PREFIX)) {
     return sessionId;
   }
-  const parsed = workspaceSessionIdSchema.safeParse(
-    `${WORKSPACE_SESSION_ID_PREFIX}${scopeId.slice(WORKTREE_ID_PREFIX.length)}`
-  );
-  return parsed.success ? parsed.data : undefined;
+  return workspaceAnchorSessionId(scopeId);
 }
 
 export function workspaceSessionIdForMetadata(metadata: SessionMetadata): string | undefined {
@@ -137,6 +135,44 @@ export const WorkspaceAuthorityRecordSchema = z
   });
 
 export type WorkspaceAuthorityRecord = z.infer<typeof WorkspaceAuthorityRecordSchema>;
+
+/**
+ * The workspace's identity before any chat established its authority. A
+ * workspace-first sandbox records this so the first attached chat can prove it
+ * is the same workspace. It carries no runtime authorization and grants no
+ * child launch or MCP authority.
+ */
+export const WorkspaceIdentityRecordSchema = z
+  .object({
+    version: z.literal(1),
+    workspaceSessionId: workspaceSessionIdSchema,
+    worktreeId: cloudAgentWorktreeIdSchema.nullable(),
+    ownerId: z.string().min(1),
+    organizationId: z.string().min(1).nullable(),
+    establishedAt: z.number().int().nonnegative(),
+  })
+  .strict()
+  .superRefine((record, ctx) => {
+    if (
+      record.worktreeId !== null &&
+      workspaceSessionIdForScope(record.worktreeId, record.workspaceSessionId) !==
+        record.workspaceSessionId
+    ) {
+      ctx.addIssue({ code: 'custom', message: 'Workspace identity binding mismatch' });
+    }
+  });
+
+export type WorkspaceIdentityRecord = z.infer<typeof WorkspaceIdentityRecordSchema>;
+
+export const workspacePrincipalSchema = z
+  .object({
+    ownerId: z.string().min(1),
+    organizationId: z.string().min(1).nullable(),
+    worktreeId: cloudAgentWorktreeIdSchema,
+  })
+  .strict();
+
+export type WorkspacePrincipal = z.infer<typeof workspacePrincipalSchema>;
 
 export type WorkspaceChildEntry = {
   cloudAgentSessionId: string;

@@ -245,7 +245,10 @@ export function planRollupSegments(
  * the rows are read in, since a day's rows and its record commit together and
  * a later rebuild of one of its hours would make the day stale.
  */
-export async function loadDailyDays(db: DrizzleDatabase, window: HourWindow): Promise<Set<string>> {
+export async function loadDailyDays(
+  db: Pick<DrizzleDatabase, 'execute'>,
+  window: HourWindow
+): Promise<Set<string>> {
   const firstDayMs = ceilUtcDayMs(Date.parse(window.start));
   const endDayMs = floorUtcDayMs(Date.parse(window.end));
   if (firstDayMs >= endDayMs) return new Set();

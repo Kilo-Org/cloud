@@ -1,4 +1,5 @@
 import type { WorkerDb } from '@kilocode/db/client';
+import { driverField } from '../util/db-failure';
 
 export type SessionDeleteTransaction = Parameters<Parameters<WorkerDb['transaction']>[0]>[0];
 
@@ -22,30 +23,8 @@ export class SessionDeleteRaceError extends Error {
   }
 }
 
-function causeOf(error: unknown): unknown {
-  if (typeof error !== 'object' || error === null) return undefined;
-  if ('cause' in error) return error.cause;
-  if ('originalError' in error) return error.originalError;
-  return undefined;
-}
-
-/** A string driver field on the error or one of its wrapped causes. */
-function driverField(error: unknown, read: (value: object) => unknown): string | undefined {
-  let current: unknown = error;
-  for (let depth = 0; depth < 4; depth += 1) {
-    if (typeof current !== 'object' || current === null) return undefined;
-    const value = read(current);
-    if (typeof value === 'string') return value;
-    current = causeOf(current);
-  }
-  return undefined;
-}
-
 export function isSerializationFailure(error: unknown): boolean {
-  return (
-    driverField(error, value => ('code' in value ? value.code : undefined)) ===
-    SERIALIZATION_FAILURE
-  );
+  return driverField(error, 'code') === SERIALIZATION_FAILURE;
 }
 
 /**
@@ -54,12 +33,11 @@ export function isSerializationFailure(error: unknown): boolean {
  * inserted after discovery. An unrelated foreign-key failure is not retried.
  */
 export function isRetryableDeleteConflict(error: unknown): boolean {
-  const code = driverField(error, value => ('code' in value ? value.code : undefined));
+  const code = driverField(error, 'code');
   if (code === SERIALIZATION_FAILURE || code === DEADLOCK_DETECTED) return true;
   return (
     code === FOREIGN_KEY_VIOLATION &&
-    driverField(error, value => ('constraint' in value ? value.constraint : undefined)) ===
-      SESSION_TREE_PARENT_CONSTRAINT
+    driverField(error, 'constraint') === SESSION_TREE_PARENT_CONSTRAINT
   );
 }
 

@@ -2,10 +2,15 @@ import { testSts } from './sts-test-fixture';
 import { generateKeyPairSync } from 'node:crypto';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
-import { kilocode_users, oauth_refresh_exchange_leases } from '@kilocode/db/schema';
+import {
+  kilocode_users,
+  oauth_refresh_exchange_leases,
+  user_github_forge_grants,
+} from '@kilocode/db/schema';
 
 const database = vi.hoisted(() => ({
   rows: [] as Array<Record<string, unknown>>,
+  grantRows: [] as Array<Record<string, unknown>>,
   updates: [] as Array<Record<string, unknown>>,
   updatedRow: undefined as Record<string, unknown> | undefined,
   // Test seam: lets a test store a newer credential generation, so a
@@ -43,6 +48,7 @@ vi.mock('@kilocode/db/client', () => ({
             limit: async () => {
               if (table === kilocode_users)
                 return [{ blockedReason: null, deletionRequestedAt: null }];
+              if (table === user_github_forge_grants) return database.grantRows;
               if (database.selectSequence && database.selectSequence.length > 0) {
                 return [database.selectSequence.shift()].filter(Boolean);
               }
@@ -129,6 +135,7 @@ function makeRow(
     refresh: 'refresh-token',
   }
 ) {
+  const connectionGeneration: string | null = null;
   return {
     id: 'authorization_1',
     kilo_user_id: 'user_1',
@@ -150,6 +157,7 @@ function makeRow(
       aad('refresh')
     ),
     refresh_token_expires_at: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+    connection_generation: connectionGeneration,
     credential_version: 1,
     revoked_at: null,
     revocation_reason: null,
@@ -940,6 +948,7 @@ describe('GitHubUserAuthorizationService disconnect', () => {
 describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
   beforeEach(() => {
     database.rows = [makeRow()];
+    database.grantRows = [];
     database.updates = [];
     database.updatedRow = undefined;
     database.deleted = false;
@@ -993,6 +1002,52 @@ describe('GitHubUserAuthorizationService.getUserAccessToken', () => {
     expect(result).toEqual({ connected: false, reason: 'not_connected' });
     expect(fetch).not.toHaveBeenCalled();
     expect(database.updates).toHaveLength(0);
+  });
+
+  it('refuses the STS release when the live generation carries a grant row', async () => {
+    vi.stubGlobal('fetch', vi.fn());
+    database.rows = [{ ...makeRow(), connection_generation: 'generation_1' }];
+    database.grantRows = [{ id: 'grant_1' }];
+
+    const result = await makeService().getUserAccessToken('user_1', { op: 'fetch' });
+
+    expect(result).toBe('grant_not_bound');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(database.updates).toHaveLength(0);
+  });
+
+  it('refuses the STS release when a reconnect binds a grant during the refresh', async () => {
+    const row = { ...makeRow(), connection_generation: 'generation_refresh' };
+    row.access_token_expires_at = new Date(Date.now() - 1000).toISOString();
+    database.rows = [row];
+    const refreshedRow = {
+      ...makeRow(activePublicKey, 'active', {
+        access: 'refreshed-access',
+        refresh: 'refreshed-refresh',
+      }),
+      connection_generation: 'generation_refresh',
+      credential_version: 2,
+      access_token_expires_at: new Date(Date.now() + 3600 * 1000).toISOString(),
+      refresh_token_expires_at: new Date(Date.now() + 7200 * 1000).toISOString(),
+    };
+    database.updatedRow = refreshedRow;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        // A reconnect commits while the provider exchange is in flight.
+        database.grantRows = [{ id: 'grant_during_refresh' }];
+        return Response.json({
+          access_token: 'refreshed-access',
+          expires_in: 3600,
+          refresh_token: 'refreshed-refresh',
+          refresh_token_expires_in: 7200,
+        });
+      })
+    );
+
+    const result = await makeService().getUserAccessToken('user_1', { op: 'fetch' });
+
+    expect(result).toBe('grant_not_bound');
   });
 
   it('returns revoked when the existing row is already revoked', async () => {

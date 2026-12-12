@@ -132,14 +132,14 @@ describe('SignerKeys entrypoint reads', () => {
   });
 
   it('answers misconfigured when its shard refuses to load under the name it is asked by', async () => {
-    // Staging names in a development Worker: the shard refuses, as after a wrong deploy.
-    const staging = {
+    // Production names in a development Worker: the shard refuses, as after a wrong deploy.
+    const production = {
       ...config,
-      environment: 'staging' as const,
-      endpoints: UTS_ENDPOINTS.staging,
+      environment: 'production' as const,
+      endpoints: UTS_ENDPOINTS.production,
     };
     expect(
-      await signerKeysRead(env, staging, { caller: 'uts-feed-staging' }, 0, { feeds: true })
+      await signerKeysRead(env, production, { caller: 'uts-feed' }, 0, { feeds: true })
     ).toEqual({
       status: 'misconfigured',
     });

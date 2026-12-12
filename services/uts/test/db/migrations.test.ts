@@ -10,7 +10,9 @@ import {
   applyMigrations,
   loadMigrations,
 } from '../../scripts/migrator';
-import { IDENTITY_STORE_TABLES } from '../../src/db/rows';
+import { is } from 'drizzle-orm';
+import { PgTable, getTableConfig } from 'drizzle-orm/pg-core';
+import * as schema from '../../src/db/schema';
 import { TestDatabase, insertAccount, sqlStateOf } from './harness';
 
 describe('identity-store migrations', () => {
@@ -41,7 +43,11 @@ describe('identity-store migrations', () => {
        WHERE relnamespace = 'uts'::regnamespace AND relkind IN ('r', 'p') AND NOT relispartition
        ORDER BY relname`
     );
-    expect(tables.rows.map(row => row.relname)).toEqual(Object.keys(IDENTITY_STORE_TABLES).sort());
+    const expected = Object.values(schema)
+      .filter(table => is(table, PgTable))
+      .map(table => getTableConfig(table).name)
+      .sort();
+    expect(tables.rows.map(row => row.relname)).toEqual(expected);
 
     const owners = await admin.query<{ owner: string; count: number }>(
       `SELECT pg_get_userbyid(relowner) AS owner, count(*)::int AS count FROM pg_class

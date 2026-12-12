@@ -34,6 +34,7 @@ import { openai_chatgpt_connections } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import type { BYOKResult } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { useFakeByokKms } from '@kilocode/web-shared/tests/helpers/byok-kms.helper';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
@@ -43,6 +44,7 @@ import { AUTO_SMALL_TARGET_MODELS } from '@kilocode/web-shared/lib/ai-gateway/au
 import { EmptyFraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detection-headers';
 import {
   getOpenAiChatGptStoredConnection,
+  readOpenAiChatGptStoredConnection,
   readOpenAiChatGptUsageLimit,
   saveOpenAiChatGptConnection,
   type OpenAiChatGptOwner,
@@ -258,7 +260,7 @@ describe('upstream model catalog validation', () => {
     providerId?: AttemptInput['providerContext']['provider']['type'];
     requestedModel: string;
     wireModel: string;
-    kind?: AttemptInput['request']['kind'];
+    kind?: Exclude<AttemptInput['request']['kind'], 'generate_content'>;
     userByok?: BYOKResult[] | null;
   }) {
     const request: AttemptInput['request'] =
@@ -334,9 +336,11 @@ describe('upstream model catalog validation', () => {
         expect(upstreamRequest).toHaveBeenCalledTimes(1);
         expect(upstreamRequest).toHaveBeenCalledWith(
           expect.objectContaining({
-            chatApi: kind,
-            body: expect.objectContaining({
-              model: 'alibaba/qwen3-coder',
+            request: expect.objectContaining({
+              kind,
+              body: expect.objectContaining({
+                model: 'alibaba/qwen3-coder',
+              }),
             }),
           })
         );
@@ -385,7 +389,9 @@ describe('upstream model catalog validation', () => {
       expect(upstreamRequest).toHaveBeenCalledTimes(1);
       expect(upstreamRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-          body: expect.objectContaining({ model: wireModel }),
+          request: expect.objectContaining({
+            body: expect.objectContaining({ model: wireModel }),
+          }),
           durationBudgetMs: upstreamDurationBudgetMs,
         })
       );
@@ -409,7 +415,9 @@ describe('upstream model catalog validation', () => {
       expect(upstreamRequest).toHaveBeenCalledTimes(1);
       expect(upstreamRequest).toHaveBeenCalledWith(
         expect.objectContaining({
-          body: expect.objectContaining({ model: AUTO_SMALL_TARGET_MODELS.paid }),
+          request: expect.objectContaining({
+            body: expect.objectContaining({ model: AUTO_SMALL_TARGET_MODELS.paid }),
+          }),
         })
       );
     }
@@ -498,7 +506,7 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     });
   }
 
-  it('disables the connection when OpenAI refuses the account, and passes the 403 on', async () => {
+  it('marks the connection errored when OpenAI refuses the account, and passes the 403 on', async () => {
     const result = await send(
       jsonResponse(403, {
         error: {
@@ -510,14 +518,14 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
 
     expect(result.type === 'success' && result.response.status).toBe(403);
     const stored = await getOpenAiChatGptStoredConnection(owner);
-    expect(stored?.isEnabled).toBe(false);
+    expect(stored?.isEnabled).toBe(true);
     expect(stored?.connection).toMatchObject({
       status: 'error',
       error_message: OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE,
     });
   });
 
-  it('passes the 403 on and still disables the connection when the KMS service cannot create a data key', async () => {
+  it('passes the 403 on and still clears the refused credential when the KMS service cannot create a data key', async () => {
     kms.fail('/data-key');
 
     const result = await send(
@@ -530,17 +538,21 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
     );
 
     expect(result.type === 'success' && result.response.status).toBe(403);
-    // The refusal cannot be sealed, so the refused credential is deleted: it reads as no
-    // connection.
+    // The refusal cannot be sealed, so the refused credential is cleared. The row stays enabled,
+    // so routing refuses it as not connected instead of reading no connection at all.
     const rows = await db
-      .select({ id: openai_chatgpt_connections.id })
+      .select({
+        isEnabled: openai_chatgpt_connections.is_enabled,
+        envelope: openai_chatgpt_connections.encrypted_connection_envelope,
+      })
       .from(openai_chatgpt_connections)
       .where(eq(openai_chatgpt_connections.kilo_user_id, owner.kiloUserId as string));
-    expect(rows).toEqual([]);
+    expect(rows).toEqual([{ isEnabled: true, envelope: null }]);
     await expect(getOpenAiChatGptStoredConnection(owner)).resolves.toBeNull();
+    await expect(readOpenAiChatGptStoredConnection(owner)).resolves.toEqual({ kind: 'invalid' });
   });
 
-  it('deletes the refused credential by its key id when the KMS service cannot open it', async () => {
+  it('clears the refused credential by its key id when the KMS service cannot open it', async () => {
     kms.fail('/decrypt');
     const consoleError = jest.spyOn(console, 'error').mockImplementation(() => {});
 
@@ -555,10 +567,13 @@ describe('sendUpstreamAttempt with a ChatGPT connection (real database)', () => 
 
     expect(result.type === 'success' && result.response.status).toBe(403);
     const rows = await db
-      .select({ id: openai_chatgpt_connections.id })
+      .select({
+        isEnabled: openai_chatgpt_connections.is_enabled,
+        envelope: openai_chatgpt_connections.encrypted_connection_envelope,
+      })
       .from(openai_chatgpt_connections)
       .where(eq(openai_chatgpt_connections.kilo_user_id, owner.kiloUserId as string));
-    expect(rows).toEqual([]);
+    expect(rows).toEqual([{ isEnabled: true, envelope: null }]);
   });
 
   it('keeps the connection on another 403', async () => {
@@ -701,5 +716,44 @@ describe('Anthropic user profile header', () => {
         'anthropic-user-profile-id'
       ]
     ).toBeUndefined();
+  });
+
+  it('returns retryable 503 with notInvoked when routing config is unavailable on cold start', async () => {
+    jest
+      .mocked(applyProviderSpecificLogic)
+      .mockRejectedValueOnce(
+        new GatewayRoutingConfigUnavailableError('preferredProviderOrderConfig')
+      );
+    jest.mocked(upstreamRequest).mockClear();
+
+    const result = await sendUpstreamAttempt({
+      upstreamDurationBudgetMs,
+      providerContext: { provider: { type: 'openrouter' }, userByok: null } as never,
+      requestedModel: 'anthropic/claude-opus-5.5',
+      request: {
+        kind: 'chat_completions',
+        body: {
+          model: 'anthropic/claude-opus-5.5',
+          messages: [{ role: 'user', content: 'Hi' }],
+          stream: false,
+        },
+      } as never,
+      fraudHeaders: {} as never,
+      userId: 'test-user',
+      organizationId: null,
+      sessionId: null,
+      taskId: null,
+      isNonTrialEnterprise: false,
+      search: '',
+      method: 'POST',
+      dataRegion: null,
+    });
+
+    expect(result.type).toBe('error');
+    if (result.type === 'error') {
+      expect(result.response.status).toBe(503);
+      expect(result.notInvoked).toBe(true);
+    }
+    expect(upstreamRequest).not.toHaveBeenCalled();
   });
 });

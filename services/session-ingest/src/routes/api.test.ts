@@ -1,8 +1,12 @@
-import { cli_session_retirements } from '@kilocode/db/schema';
+import {
+  cli_session_retirements,
+  cloud_agent_worktrees,
+  shared_cloud_agent_sessions,
+} from '@kilocode/db/schema';
 import { createHash } from 'node:crypto';
 import { SESSION_DELETE_ATTEMPT_ID_HEADER } from '@kilocode/worker-utils/session-delete-attempt';
 import { testSts } from '../sts-test-fixture';
-import { SQL } from 'drizzle-orm';
+import { DrizzleQueryError, SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { Hono } from 'hono';
 import {
@@ -12,6 +16,14 @@ import {
 import { afterEach, describe, expect, it, vi, beforeEach } from 'vitest';
 
 import { api, SESSION_DELETE_CLEANUP_BUDGET_MS, SESSION_DELETE_CONFIRM_BUDGET_MS } from './api';
+
+vi.mock('cloudflare:workers', () => ({
+  WorkerEntrypoint: class {},
+  DurableObject: class {},
+}));
+vi.mock('cloudflare:durable-objects', () => ({
+  retryable: (run: unknown) => run,
+}));
 
 vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(),
@@ -39,6 +51,12 @@ vi.mock('../services/session-access', () => ({
   provePersonalDiffUpload: vi.fn(async () => undefined),
 }));
 
+const tombstoneSessionSyncMock = vi.hoisted(() => vi.fn());
+vi.mock('../services/session-sync-hosted-lifecycle', async importOriginal => ({
+  ...(await importOriginal<typeof HostedLifecycleModule>()),
+  tombstoneSessionSyncSession: tombstoneSessionSyncMock,
+}));
+
 const { TEST_STAGING_MAX_BYTES } = vi.hoisted(() => ({ TEST_STAGING_MAX_BYTES: 8 * 1024 * 1024 }));
 
 // Real limit constants, except the staging ceiling: an 8 MiB test value
@@ -51,8 +69,10 @@ vi.mock('../util/ingest-limits', async importOriginal => {
 import { getWorkerDb } from '@kilocode/db/client';
 import { MAX_KILO_SDK_MESSAGES_CURSOR_LENGTH } from '@kilocode/session-ingest-contracts';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
+import { logUnhandledRequestFailure } from '../app';
 import type { TicketMintCorrelation, TicketMintRequest } from '../dos/connection-ticket-do';
 import type * as IngestLimitsModule from '../util/ingest-limits';
+import type * as HostedLifecycleModule from '../services/session-sync-hosted-lifecycle';
 import { getSessionAccessCacheDO } from '../dos/SessionAccessCacheDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { applyMetadataChanges } from '../ingest/metadata';
@@ -90,6 +110,7 @@ type TestBindings = {
   SESSION_SHARE_TOKEN_MIN_IAT: string;
   SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT?: string;
   STS_ENVIRONMENT?: string;
+  SESSION_SYNC?: Fetcher;
 };
 
 function makeTestEnv(overrides: Partial<TestBindings> = {}): TestBindings {
@@ -121,6 +142,7 @@ function makeApiApp(options?: {
   internalAssertion?: boolean;
   userBearer?: 'uts';
   deviceSessionId?: string;
+  reportUnhandledFailures?: boolean;
 }) {
   const app = new Hono<{
     Bindings: TestBindings;
@@ -141,6 +163,12 @@ function makeApiApp(options?: {
     await next();
   });
   app.route('/', api);
+  if (options?.reportUnhandledFailures === true) {
+    app.onError((error, c) => {
+      logUnhandledRequestFailure(error, { method: c.req.method, routePath: c.req.routePath });
+      return c.text('Internal Server Error', 500);
+    });
+  }
   return app;
 }
 
@@ -208,11 +236,68 @@ function r2StagingStub(env: Parameters<typeof getSessionIngestDO>[0]) {
   };
 }
 
+/** A frozen hosted share reads its publication revision from Session Sync. */
+function shareCreationEnv(): TestBindings {
+  return makeTestEnv({
+    SESSION_SYNC: {
+      fetch: async () =>
+        Response.json({
+          version: 1,
+          sessionID: 'ses_12345678901234567890123456',
+          deleted: false,
+          position: 0,
+          revision: 4,
+        }),
+    } as unknown as Fetcher,
+    STS: testSts({
+      SESSION_SHARE_JWT_SECRET: 'session-share-secret-for-tests-32-bytes',
+      NEXTAUTH_SECRET: 'next-auth-secret-for-tests-32-bytes',
+    }),
+  });
+}
+
 function shareIngestStub() {
   return {
     captureShareInfo: vi.fn(async (_publicId: string, _duration: string) => Date.now()),
     deleteShareInfo: vi.fn(async (_publicId: string) => undefined),
   };
+}
+
+/**
+ * Runs one unshare whose database read or write fails and checks the fixed retryable answer, the
+ * single fixed log line, and that no console call carries an owner or session identifier.
+ */
+async function expectUnshareFailure(reason: string): Promise<void> {
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+  const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  try {
+    const res = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/unshare', {
+        method: 'POST',
+      }),
+      makeTestEnv()
+    );
+
+    expect(res.status).toBe(503);
+    await expect(res.json()).resolves.toEqual({
+      success: false,
+      error: 'share_unavailable',
+      reason: 'database_error',
+    });
+    expect(errorSpy.mock.calls).toStrictEqual([['share_unavailable', { reason }]]);
+    const logged = [...errorSpy.mock.calls, ...warnSpy.mock.calls, ...logSpy.mock.calls]
+      .flat()
+      .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+      .join('\n');
+    expect(logged).not.toContain('usr_test');
+    expect(logged).not.toContain('ses_12345678901234567890123456');
+    expect(logged).not.toContain('failed for');
+  } finally {
+    errorSpy.mockRestore();
+    warnSpy.mockRestore();
+    logSpy.mockRestore();
+  }
 }
 
 function prepareIngestRoute(
@@ -249,10 +334,12 @@ function makeDbFakes() {
   // Drizzle select chain: db.select({}).from(table).where().limit()
   const selectResult = vi.fn<() => Promise<unknown[]>>(async () => []);
   const retirementResult = vi.fn<() => Promise<unknown[]>>(async () => []);
+  const selectTables: unknown[] = [];
   let selectedTable: unknown;
   const select = {
     from: vi.fn((table: unknown) => {
       selectedTable = table;
+      selectTables.push(table);
       return select;
     }),
     leftJoin: vi.fn(() => select),
@@ -317,6 +404,7 @@ function makeDbFakes() {
       select: selectFn,
       selectWhere: select.where,
       selectFor: select.for,
+      selectTables,
       update: updateFn,
       updateSet,
       updateWhere,
@@ -345,11 +433,102 @@ describe('api routes', () => {
       organizationId: null,
       cloudAgentSessionScopeId: null,
     });
+    tombstoneSessionSyncMock.mockReset().mockResolvedValue('unavailable');
   });
 
   afterEach(() => {
     // A failed test must not leave fake timers active for the next one.
     vi.useRealTimers();
+  });
+
+  it('POST /workspaces/notify uses one authorization query and one RPC for a maximum batch', async () => {
+    const worktreeIds = Array.from(
+      { length: 200 },
+      (_, index) => `worktree_${index.toString(16).padStart(8, '0')}-1111-4111-8111-111111111111`
+    );
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce(worktreeIds.map(worktreeId => ({ worktreeId })));
+    const notifyWorkspaceUpdates = vi.fn(async () => ({ delivered: 2 }));
+    vi.mocked(getUserConnectionDO).mockReturnValue({ notifyWorkspaceUpdates } as never);
+    const response = await makeApiApp().fetch(
+      new Request('http://local/workspaces/notify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ organizationId: null, worktreeIds }),
+      }),
+      makeTestEnv()
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ delivered: 2 });
+    expect(fns.select).toHaveBeenCalledTimes(1);
+    expect(notifyWorkspaceUpdates.mock.calls).toEqual([[worktreeIds]]);
+    expect(fns.update).not.toHaveBeenCalled();
+  });
+
+  it('POST /workspaces/notify rejects the entire batch before notifying when one ID is inaccessible', async () => {
+    const worktreeIds = [
+      'worktree_11111111-1111-4111-8111-111111111111',
+      'worktree_22222222-2222-4222-8222-222222222222',
+    ];
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValueOnce([{ worktreeId: worktreeIds[0] }]);
+    const response = await makeApiApp().fetch(
+      new Request('http://local/workspaces/notify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ organizationId: null, worktreeIds }),
+      }),
+      makeTestEnv()
+    );
+    expect(response.status).toBe(404);
+    expect(getUserConnectionDO).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { worktreeIds: ['invalid'] },
+    {
+      worktreeIds: [
+        'worktree_11111111-1111-4111-8111-111111111111',
+        'worktree_11111111-1111-4111-8111-111111111111',
+      ],
+    },
+    {
+      worktreeIds: Array.from(
+        { length: 201 },
+        (_, index) => `worktree_${index.toString(16).padStart(8, '0')}-1111-4111-8111-111111111111`
+      ),
+    },
+    { worktreeIds: null },
+    { worktreeIds: [], organizationId: undefined },
+  ])('POST /workspaces/notify rejects invalid batch %#', async input => {
+    const response = await makeApiApp().fetch(
+      new Request('http://local/workspaces/notify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ organizationId: null, ...input }),
+      }),
+      makeTestEnv()
+    );
+    expect(response.status).toBe(400);
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    expect(getUserConnectionDO).not.toHaveBeenCalled();
+  });
+
+  it('POST /workspaces/notify handles an empty batch without querying or notifying', async () => {
+    const response = await makeApiApp().fetch(
+      new Request('http://local/workspaces/notify', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ organizationId: null, worktreeIds: [] }),
+      }),
+      makeTestEnv()
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ delivered: 0 });
+    expect(getWorkerDb).not.toHaveBeenCalled();
+    expect(getUserConnectionDO).not.toHaveBeenCalled();
   });
 
   it('returns 400 for invalid sessionId on ingest/delete/share/unshare', async () => {
@@ -926,6 +1105,131 @@ describe('api routes', () => {
     expect(typeof queueMsg['ingestedAt']).toBe('number');
   });
 
+  it('labels an ingest access lookup failure and keeps the 500 response', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const failure = new DrizzleQueryError(
+      'select "session_id" from "cli_session_retirements" where "kilo_user_id" = $1',
+      ['usr_test', sessionId],
+      Object.assign(new Error('socket closed'), { code: 'ECONNRESET' })
+    );
+    vi.mocked(resolveAccessibleKiloSession).mockRejectedValueOnce(failure);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp({ reportUnhandledFailures: true }).fetch(
+        new Request(`http://local/session/${sessionId}/ingest`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ data: [] }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(500);
+      expect(await res.text()).toBe('Internal Server Error');
+      // Exactly one line: the labeled operation, with the boundary staying silent.
+      expect(errorSpy.mock.calls).toStrictEqual([
+        [
+          {
+            event: 'db_operation_failed',
+            operation: 'session_access_read',
+            errorClass: 'DrizzleQueryError',
+            sqlState: null,
+            reason: 'connection_lost',
+          },
+        ],
+      ]);
+      const labeled = JSON.stringify(errorSpy.mock.calls[0]?.[0]);
+      expect(labeled).not.toContain('cli_session_retirements');
+      expect(labeled).not.toContain('usr_test');
+      expect(labeled).not.toContain(sessionId);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('labels a Drizzle query error whose cause is unclassified', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const failure = new DrizzleQueryError(
+      'select "session_id" from "cli_session_retirements" where "kilo_user_id" = $1',
+      ['usr_test', sessionId],
+      new Error('driver failed')
+    );
+    vi.mocked(resolveAccessibleKiloSession).mockRejectedValueOnce(failure);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp({ reportUnhandledFailures: true }).fetch(
+        new Request(`http://local/session/${sessionId}/ingest`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ data: [] }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(500);
+      expect(await res.text()).toBe('Internal Server Error');
+      expect(errorSpy.mock.calls).toStrictEqual([
+        [
+          {
+            event: 'db_operation_failed',
+            operation: 'session_access_read',
+            errorClass: 'DrizzleQueryError',
+            sqlState: null,
+            reason: 'unknown',
+          },
+        ],
+      ]);
+      const labeled = JSON.stringify(errorSpy.mock.calls[0]?.[0]);
+      expect(labeled).not.toContain('cli_session_retirements');
+      expect(labeled).not.toContain('usr_test');
+      expect(labeled).not.toContain(sessionId);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('leaves a non-database access failure to the request boundary', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    vi.mocked(resolveAccessibleKiloSession).mockRejectedValueOnce(
+      new Error('durable object stub unavailable')
+    );
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp({ reportUnhandledFailures: true }).fetch(
+        new Request('http://local/session/ses_12345678901234567890123456/ingest', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ data: [] }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(500);
+      expect(errorSpy.mock.calls).toStrictEqual([
+        [
+          {
+            event: 'unhandled_request_error',
+            method: 'POST',
+            route: '/session/:sessionId/ingest',
+            errorClass: 'Error',
+            sqlState: null,
+            reason: 'unknown',
+          },
+        ],
+      ]);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   it('timestamps a gate-miss legacy message after R2 staging', async () => {
     const { db } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -990,6 +1294,439 @@ describe('api routes', () => {
     expect(response.status).toBe(200);
     expect(ingestStub.deleteShareInfo).toHaveBeenCalledExactlyOnceWith('previous-generation');
     expect(fns.selectFor).toHaveBeenCalledWith('update');
+  });
+
+  it('POST /session/:sessionId/share never wakes the ingest object for a hosted share', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
+    fns.selectResult
+      .mockResolvedValueOnce([
+        {
+          worktreeId,
+          organizationId: null,
+          sessionManifest: [
+            {
+              sessionId,
+              cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+              createdAt: '2026-08-19T10:00:00.000Z',
+            },
+          ],
+        },
+      ])
+      .mockResolvedValueOnce([{ worktreeId }])
+      .mockResolvedValueOnce([{ publicId: null }]);
+    fns.executeResult.mockImplementation(async query => {
+      if (!(query instanceof SQL)) return { rows: [] };
+      const generated = new PgDialect().sqlToQuery(query);
+      if (generated.sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      return { rows: [{ public_id: generated.params[0] }] };
+    });
+    vi.mocked(getSessionIngestDO).mockImplementation(() => {
+      throw new Error('The ingest object must not be touched for a hosted share');
+    });
+
+    const response = await makeApiApp().fetch(
+      new Request(`http://local/session/${sessionId}/share`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ include_new_messages: true }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { share_token: string };
+    await expect(verifySessionShareToken(makeTestEnv(), body.share_token)).resolves.toMatchObject({
+      include_new_messages: true,
+    });
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('shares a workspace chat and locks its manifest workspace', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
+    fns.selectResult
+      // The manifest names the chat, so the workspace row also guards the publication.
+      .mockResolvedValueOnce([
+        {
+          worktreeId,
+          organizationId: null,
+          sessionManifest: [
+            {
+              sessionId,
+              cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+              createdAt: '2026-08-19T10:00:00.000Z',
+            },
+          ],
+        },
+      ])
+      // The locked workspace is live and still names the chat.
+      .mockResolvedValueOnce([{ worktreeId }])
+      // The locked legacy row is present: PR 2 dual-writes it with the manifest entry.
+      .mockResolvedValueOnce([{ publicId: 'previous-generation' }]);
+    fns.executeResult.mockImplementation(async query => {
+      if (!(query instanceof SQL)) throw new Error('Expected share query');
+      const generated = new PgDialect().sqlToQuery(query);
+      if (generated.sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      return { rows: [{ public_id: generated.params[0] }] };
+    });
+    vi.mocked(resolveAccessibleKiloSession).mockResolvedValueOnce({
+      kiloSessionId: sessionId,
+      organizationId: null,
+      cloudAgentSessionScopeId: 'workspace_11111111-1111-4111-8111-111111111111',
+    });
+    vi.mocked(getSessionIngestDO).mockImplementation(() => {
+      throw new Error('The ingest object must not be touched for a hosted share');
+    });
+    const env = shareCreationEnv();
+
+    const response = await makeApiApp({ userBearer: 'uts' }).fetch(
+      new Request(`http://local/session/${sessionId}/share`, { method: 'POST' }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { share_token: string; public_id: string };
+    expect(body.public_id).toMatch(
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+    );
+    await expect(verifySessionShareToken(env, body.share_token)).resolves.toMatchObject({
+      include_new_messages: false,
+      sync_revision: 4,
+    });
+    // Identity reads the workspace once, and the transaction locks it before the session row.
+    expect(fns.selectTables.filter(table => table === cloud_agent_worktrees)).toHaveLength(2);
+    expect(fns.selectFor).toHaveBeenCalledWith('update');
+    expect(fns.update).toHaveBeenCalledWith(shared_cloud_agent_sessions);
+    expect(fns.insert).toHaveBeenCalledWith(shared_cloud_agent_sessions);
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('shares a hosted standalone session through Session Sync', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    // No workspace manifest carries the chat; the legacy row still names its runtime id.
+    fns.selectResult
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          organizationId: null,
+        },
+      ])
+      // The standalone chat has no workspace row to lock, but its legacy row is present.
+      .mockResolvedValueOnce([{ publicId: null }]);
+    fns.executeResult.mockImplementation(async query => {
+      if (!(query instanceof SQL)) return { rows: [] };
+      const generated = new PgDialect().sqlToQuery(query);
+      if (generated.sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      return { rows: [{ public_id: generated.params[0] }] };
+    });
+    vi.mocked(getSessionIngestDO).mockImplementation(() => {
+      throw new Error('The ingest object must not be touched for a hosted share');
+    });
+    const env = shareCreationEnv();
+
+    const response = await makeApiApp().fetch(
+      new Request('http://local/session/ses_12345678901234567890123456/share', { method: 'POST' }),
+      env
+    );
+
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { share_token: string };
+    await expect(verifySessionShareToken(env, body.share_token)).resolves.toMatchObject({
+      include_new_messages: false,
+      sync_revision: 4,
+    });
+    // Only the identity read touches the workspace table: there is no workspace row to lock.
+    expect(fns.selectTables.filter(table => table === cloud_agent_worktrees)).toHaveLength(1);
+    expect(fns.insert).toHaveBeenCalledWith(shared_cloud_agent_sessions);
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 when a standalone chat is deleted after share authorization', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const legacyRow = {
+      cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+      organizationId: null,
+    };
+    // The identity comes from the legacy row, which still exists while authorization is recorded
+    // and is gone by the time the share transaction locks it. The fake would let a blind
+    // publication look successful, so only the locked re-check can refuse it.
+    fns.selectResult
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([legacyRow])
+      .mockResolvedValueOnce([]);
+    fns.executeResult.mockImplementation(async query => {
+      if (!(query instanceof SQL)) return { rows: [] };
+      const generated = new PgDialect().sqlToQuery(query);
+      if (generated.sql.includes('pg_advisory_xact_lock')) return { rows: [] };
+      return { rows: [{ public_id: generated.params[0] }] };
+    });
+
+    const response = await makeApiApp().fetch(
+      new Request(`http://local/session/${sessionId}/share`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ include_new_messages: true }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ success: false, error: 'session_not_found' });
+    // No generation is published for the deleted session: the transaction ran no share update.
+    expect(fns.insert).not.toHaveBeenCalled();
+    const executed = fns.executeResult.mock.calls.map(([query]) =>
+      query instanceof SQL ? new PgDialect().sqlToQuery(query).sql : ''
+    );
+    expect(executed.every(statement => statement.includes('pg_advisory_xact_lock'))).toBe(true);
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('answers 404 when the workspace stops naming the chat after share authorization', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const worktree = {
+      worktreeId: 'worktree_11111111-1111-4111-8111-111111111111',
+      organizationId: null,
+      sessionManifest: [
+        {
+          sessionId,
+          cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+          createdAt: '2026-08-19T10:00:00.000Z',
+        },
+      ],
+    };
+    fns.selectResult
+      .mockResolvedValueOnce([worktree])
+      // The workspace row no longer names the chat (removed or deletion started).
+      .mockResolvedValueOnce([]);
+
+    const response = await makeApiApp().fetch(
+      new Request(`http://local/session/${sessionId}/share`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ include_new_messages: true }),
+      }),
+      makeTestEnv()
+    );
+
+    expect(response.status).toBe(404);
+    expect(await response.json()).toEqual({ success: false, error: 'session_not_found' });
+    expect(fns.insert).not.toHaveBeenCalled();
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('answers a retryable 503 with one fixed log line when share authorization cannot read', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const failure = new DrizzleQueryError(
+      'select * from cli_sessions_v2 where kilo_user_id = $1 and session_id = $2',
+      ['usr_test', sessionId],
+      new Error(`authorization read failed for usr_test ${sessionId}`)
+    );
+    vi.mocked(resolveAccessibleKiloSession).mockRejectedValueOnce(failure);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp().fetch(
+        new Request(`http://local/session/${sessionId}/share`, { method: 'POST' }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({
+        success: false,
+        error: 'share_unavailable',
+        reason: 'database_error',
+      });
+      expect(errorSpy.mock.calls).toStrictEqual([
+        ['share_unavailable', { reason: 'authorization_failed' }],
+      ]);
+      const logged = errorSpy.mock.calls
+        .flat()
+        .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+        .join('\n');
+      expect(logged).not.toContain('usr_test');
+      expect(logged).not.toContain(sessionId);
+      expect(logged).not.toContain('authorization read failed');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('answers a retryable 503 with one fixed log line when the hosted identity cannot read', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const failure = new DrizzleQueryError(
+      'select * from cloud_agent_worktrees where kilo_user_id = $1',
+      ['usr_test'],
+      new Error(`identity read failed for usr_test ${sessionId}`)
+    );
+    fns.selectResult.mockRejectedValueOnce(failure);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp().fetch(
+        new Request(`http://local/session/${sessionId}/share`, { method: 'POST' }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({
+        success: false,
+        error: 'share_unavailable',
+        reason: 'database_error',
+      });
+      expect(errorSpy.mock.calls).toStrictEqual([
+        ['share_unavailable', { reason: 'identity_failed' }],
+      ]);
+      const logged = errorSpy.mock.calls
+        .flat()
+        .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+        .join('\n');
+      expect(logged).not.toContain('usr_test');
+      expect(logged).not.toContain(sessionId);
+      expect(logged).not.toContain('identity read failed');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('answers a retryable 503 and drops the unpublished snapshot when the share transaction fails', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    fns.selectResult.mockResolvedValue([]);
+    const ingestStub = shareIngestStub();
+    vi.mocked(getSessionIngestDO).mockReturnValue(ingestStub as never);
+    const failure = new DrizzleQueryError(
+      'update cli_sessions_v2 set public_id = $1 where kilo_user_id = $2',
+      ['public-id', 'usr_test'],
+      new Error(`share write failed for usr_test ${sessionId}`)
+    );
+    fns.transaction.mockRejectedValueOnce(failure);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp().fetch(
+        new Request(`http://local/session/${sessionId}/share`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ include_new_messages: false }),
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({
+        success: false,
+        error: 'share_unavailable',
+        reason: 'database_error',
+      });
+      const capturedPublicId = ingestStub.captureShareInfo.mock.calls[0]?.[0];
+      expect(capturedPublicId).toEqual(expect.any(String));
+      expect(ingestStub.deleteShareInfo).toHaveBeenCalledExactlyOnceWith(capturedPublicId);
+      expect(errorSpy.mock.calls).toStrictEqual([
+        ['share_unavailable', { reason: 'publication_failed' }],
+      ]);
+      const logged = errorSpy.mock.calls
+        .flat()
+        .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+        .join('\n');
+      expect(logged).not.toContain('usr_test');
+      expect(logged).not.toContain(sessionId);
+      expect(logged).not.toContain('share write failed');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('keeps a real cancellation on the share transaction instead of answering 503', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    fns.selectResult.mockResolvedValue([]);
+    const ingestStub = shareIngestStub();
+    vi.mocked(getSessionIngestDO).mockReturnValue(ingestStub as never);
+    const controller = new AbortController();
+    controller.abort();
+    fns.transaction.mockRejectedValueOnce(controller.signal.reason);
+    const app = makeApiApp();
+    app.onError(error => {
+      throw error;
+    });
+
+    const outcome = Promise.resolve(
+      app.fetch(
+        new Request(`http://local/session/${sessionId}/share`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ include_new_messages: false }),
+          signal: controller.signal,
+        }),
+        makeTestEnv()
+      )
+    ).catch((error: unknown) => error);
+
+    await expect(outcome).resolves.toBe(controller.signal.reason);
+    const capturedPublicId = ingestStub.captureShareInfo.mock.calls[0]?.[0];
+    expect(ingestStub.deleteShareInfo).toHaveBeenCalledExactlyOnceWith(capturedPublicId);
+  });
+
+  it('sanitizes a share database failure on an aborted request instead of rethrowing the abort', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    fns.selectResult.mockResolvedValue([]);
+    const ingestStub = shareIngestStub();
+    vi.mocked(getSessionIngestDO).mockReturnValue(ingestStub as never);
+    const failure = new DrizzleQueryError(
+      'update cli_sessions_v2 set public_id = $1',
+      ['public-id'],
+      new Error(`share write failed for usr_test ${sessionId}`)
+    );
+    fns.transaction.mockRejectedValueOnce(failure);
+    const controller = new AbortController();
+    controller.abort();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp().fetch(
+        new Request(`http://local/session/${sessionId}/share`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ include_new_messages: false }),
+          signal: controller.signal,
+        }),
+        makeTestEnv()
+      );
+
+      // The signal is aborted, but the failure is not the abort: it must take the sanitized path.
+      expect(res.status).toBe(503);
+      await expect(res.json()).resolves.toEqual({
+        success: false,
+        error: 'share_unavailable',
+        reason: 'database_error',
+      });
+      expect(errorSpy.mock.calls).toStrictEqual([
+        ['share_unavailable', { reason: 'publication_failed' }],
+      ]);
+      const capturedPublicId = ingestStub.captureShareInfo.mock.calls[0]?.[0];
+      expect(ingestStub.deleteShareInfo).toHaveBeenCalledExactlyOnceWith(capturedPublicId);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 
   it('POST /session/:sessionId/share returns 413 before rotation for an oversized snapshot', async () => {
@@ -2141,7 +2878,9 @@ describe('api routes', () => {
   });
 
   it('does not let a stalled session-metadata read hold the page open', async () => {
-    vi.useFakeTimers();
+    // Fake only the timer APIs `withCallScope` uses, so the request's own async
+    // work settles without the clock moving.
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const { db, fns } = makeDbFakes();
@@ -2149,10 +2888,14 @@ describe('api routes', () => {
       fns.selectResult.mockResolvedValueOnce([{ session_id: 'ses_12345678901234567890123456' }]);
 
       const history = { messages: [], nextCursor: null, omittedItemCount: 0 };
+      const snapshotStarted = Promise.withResolvers<void>();
       vi.mocked(getSessionIngestDO).mockReturnValue({
         readKiloSdkMessages: vi.fn(async () => history),
         // The best-effort metadata read never answers.
-        readKiloSdkSessionSnapshot: vi.fn(() => Promise.withResolvers<unknown>().promise),
+        readKiloSdkSessionSnapshot: vi.fn(() => {
+          snapshotStarted.resolve();
+          return new Promise<unknown>(() => {});
+        }),
       } as never);
 
       const pending = makeApiApp().fetch(
@@ -2161,9 +2904,10 @@ describe('api routes', () => {
         }),
         makeTestEnv()
       );
-      // Flush the request to the metadata deadline, then run past it: the page
-      // must answer with the history and no metadata rather than wait.
-      await vi.advanceTimersByTimeAsync(0);
+      // The metadata deadline is armed before the read starts, so its deferred
+      // is the signal that the budget timer exists. Run past it only then: the
+      // page must answer with the history and no metadata rather than wait.
+      await awaitStartedOrEarlyResponse(snapshotStarted.promise, pending, 'session-metadata read');
       await vi.advanceTimersByTimeAsync(5_000);
       const res = await pending;
 
@@ -2375,6 +3119,49 @@ describe('api routes', () => {
       { kiloUserId: 'usr_test', sessionId: 'ses_12345678901234567890123456' },
       { retry: { timeoutMs: expect.any(Number) } }
     );
+  });
+
+  it('answers a Durable Object storage startup reset as the retryable read failure', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.selectResult.mockResolvedValue([{ session_id: 'ses_12345678901234567890123456' }]);
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      // The platform raises this when the object's storage fails to start. It is
+      // not marked retryable and it appends an instance reference, so the read
+      // can only answer it as a platform failure the page retries.
+      const startupReset = new Error(
+        'Internal error while starting up Durable Object storage caused object to be reset; reference = test-reference'
+      );
+      vi.mocked(getSessionIngestDO).mockReturnValue({
+        readKiloSdkMessages: vi.fn(async () => {
+          throw startupReset;
+        }),
+      } as never);
+
+      const res = await makeApiApp().fetch(
+        new Request('http://local/session/ses_12345678901234567890123456/messages?limit=50', {
+          method: 'GET',
+        }),
+        makeTestEnv()
+      );
+
+      expect(res.status).toBe(200);
+      expect(await res.json()).toMatchObject({
+        success: true,
+        kiloSessionId: 'ses_12345678901234567890123456',
+        history: { kind: 'retryable_failure', phase: 'message_scan' },
+      });
+      expect(warn).toHaveBeenCalledWith({
+        event: 'kilo_sdk_history_read_failed',
+        stage: 'history_do_read',
+        budget: 'session_history_read',
+        outcome: 'transient_failure',
+      });
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('answers an unreadable read outcome as retryable instead of claiming the history is gone', async () => {
@@ -3128,6 +3915,29 @@ describe('api routes', () => {
     }
   );
 
+  /**
+   * Fails on the wait itself when the request settles before the stage the
+   * budget bounds, instead of hanging until the test timeout and hiding the
+   * status that ended it.
+   */
+  async function awaitStartedOrEarlyResponse(
+    started: Promise<void>,
+    responsePromise: Promise<Response> | Response,
+    stage: string
+  ): Promise<void> {
+    let entered = false;
+    await Promise.race([
+      started.then(() => {
+        entered = true;
+      }),
+      Promise.resolve(responsePromise).then(res => {
+        if (!entered) {
+          throw new Error(`${stage} never ran: request settled early with HTTP ${res.status}`);
+        }
+      }),
+    ]);
+  }
+
   function prepareLegacyTreeDelete(sessionId: string) {
     const { db, fns } = makeDbFakes();
     vi.mocked(getWorkerDb).mockReturnValue(db);
@@ -3157,17 +3967,60 @@ describe('api routes', () => {
     });
   }
 
+  const setDeleteTestTimeout = setTimeout;
+  const clearDeleteTestTimeout = clearTimeout;
+
+  function startLegacyDelete(sessionId: string) {
+    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
+    const response = Promise.resolve(
+      makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+        waitUntil,
+      } as unknown as ExecutionContext)
+    );
+    return {
+      response,
+      waitUntil,
+      async waitForEntry(entered: Promise<void>, operation: string) {
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await Promise.race([
+            entered,
+            response.then(({ status }) => {
+              throw new Error(`Delete answered HTTP ${status} before ${operation}`);
+            }),
+            new Promise<never>((_resolve, reject) => {
+              timeout = setDeleteTestTimeout(
+                () => reject(new Error(`Delete did not reach ${operation}`)),
+                1_000
+              );
+            }),
+          ]);
+        } finally {
+          if (timeout !== undefined) clearDeleteTestTimeout(timeout);
+        }
+      },
+      async drain() {
+        await Promise.allSettled([response]);
+        await Promise.allSettled(waitUntil.mock.calls.map(([work]) => work));
+      },
+    };
+  }
+
   it('DELETE /session/:sessionId answers cleanupPending when access eviction misses its budget', async () => {
     const sessionId = 'ses_12345678901234567890123456';
     prepareLegacyTreeDelete(sessionId);
     const cachedSessions = new Set([sessionId]);
+    const evictionEntered = Promise.withResolvers<void>();
+    const firstEviction = Promise.withResolvers<void>();
     const retryEviction = Promise.withResolvers<void>();
     let evictionAttempts = 0;
     const sessionCache = {
       remove: vi.fn(async (id: string) => {
         evictionAttempts += 1;
-        if (evictionAttempts === 1) await new Promise(() => {});
-        else await retryEviction.promise;
+        if (evictionAttempts === 1) {
+          evictionEntered.resolve();
+          await firstEviction.promise;
+        } else await retryEviction.promise;
         cachedSessions.delete(id);
       }),
       has: (id: string) => cachedSessions.has(id),
@@ -3180,24 +4033,16 @@ describe('api routes', () => {
     const connectionStub = { clearSession: vi.fn(async () => undefined) };
     vi.mocked(getUserConnectionDO).mockReturnValue(connectionStub as never);
 
-    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const request = startLegacyDelete(sessionId);
     try {
-      const responsePromise = Promise.resolve(
-        makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
-          waitUntil,
-        } as unknown as ExecutionContext)
-      );
-      // Let the request reach the eviction call before advancing its budget.
-      for (let i = 0; i < 100 && sessionCache.remove.mock.calls.length === 0; i += 1) {
-        await vi.advanceTimersByTimeAsync(0);
-      }
+      await request.waitForEntry(evictionEntered.promise, 'access eviction');
       expect(sessionCache.remove).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(SESSION_DELETE_CONFIRM_BUDGET_MS);
-      const res = await responsePromise;
+      const res = await request.response;
 
       // The answer arrives at the confirmation budget, not at the wider cleanup
       // bound.
@@ -3207,9 +4052,9 @@ describe('api routes', () => {
       expect(sessionCache.has(sessionId)).toBe(true);
 
       // The handoff retries the eviction, so a cached read is refused afterwards.
-      expect(waitUntil).toHaveBeenCalledTimes(1);
+      expect(request.waitUntil).toHaveBeenCalledTimes(1);
       retryEviction.resolve();
-      await waitUntil.mock.calls[0]?.[0];
+      await request.waitUntil.mock.calls[0]?.[0];
       expect(sessionCache.has(sessionId)).toBe(false);
       expect(connectionStub.clearSession).toHaveBeenCalledWith(sessionId);
 
@@ -3229,8 +4074,10 @@ describe('api routes', () => {
         failures: [{ object: 'access_cache', code: 'deadline_exceeded', count: 1 }],
       });
     } finally {
-      vi.useRealTimers();
+      firstEviction.resolve();
       retryEviction.resolve();
+      await request.drain();
+      vi.useRealTimers();
       log.mockRestore();
       warnLog.mockRestore();
       errorLog.mockRestore();
@@ -3241,7 +4088,13 @@ describe('api routes', () => {
     const sessionId = 'ses_12345678901234567890123456';
     prepareLegacyTreeDelete(sessionId);
     const eviction = Promise.withResolvers<void>();
-    const sessionCache = { remove: vi.fn(() => eviction.promise) };
+    const evictionEntered = Promise.withResolvers<void>();
+    const sessionCache = {
+      remove: vi.fn(() => {
+        evictionEntered.resolve();
+        return eviction.promise;
+      }),
+    };
     vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
     const ingestClear = Promise.withResolvers<void>();
     const ingestStub = {
@@ -3255,17 +4108,12 @@ describe('api routes', () => {
     const connectionStub = { clearSession: vi.fn(() => connectionClear.promise) };
     vi.mocked(getUserConnectionDO).mockReturnValue(connectionStub as never);
 
-    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const request = startLegacyDelete(sessionId);
     try {
-      const responsePromise = Promise.resolve(
-        makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
-          waitUntil,
-        } as unknown as ExecutionContext)
-      );
       let settled = false;
-      void responsePromise.then(
+      void request.response.then(
         () => {
           settled = true;
         },
@@ -3273,18 +4121,19 @@ describe('api routes', () => {
           settled = true;
         }
       );
+      await request.waitForEntry(evictionEntered.promise, 'access eviction');
       await new Promise<void>(resolve => setTimeout(resolve, 0));
 
       // The access eviction still holds the answer, and the rest has not started.
       expect(settled).toBe(false);
       expect(ingestStub.clear).not.toHaveBeenCalled();
-      expect(waitUntil).not.toHaveBeenCalled();
+      expect(request.waitUntil).not.toHaveBeenCalled();
 
       eviction.resolve();
-      const res = await responsePromise;
+      const res = await request.response;
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ success: true });
-      expect(waitUntil).toHaveBeenCalledTimes(1);
+      expect(request.waitUntil).toHaveBeenCalledTimes(1);
       expect(ingestStub.clear).toHaveBeenCalledWith({ kiloUserId: 'usr_test', sessionId });
       expect(connectionStub.clearSession).toHaveBeenCalledWith(sessionId);
       expect(
@@ -3296,15 +4145,40 @@ describe('api routes', () => {
 
       ingestClear.resolve();
       connectionClear.resolve();
-      await waitUntil.mock.calls[0]?.[0];
+      await request.waitUntil.mock.calls[0]?.[0];
       expect(errorLog).not.toHaveBeenCalled();
     } finally {
       eviction.resolve();
       ingestClear.resolve();
       connectionClear.resolve();
+      await request.drain();
       log.mockRestore();
       errorLog.mockRestore();
     }
+  });
+
+  it('DELETE /session/:sessionId revokes the share generations inside the delete transaction', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { fns } = prepareLegacyTreeDelete(sessionId);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      remove: vi.fn(async () => undefined),
+    } as never);
+    const ingestStub = {
+      markDeleted: vi.fn(async () => undefined),
+      clear: vi.fn(async () => undefined),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(ingestStub as never);
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    const response = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
+      waitUntil: vi.fn(),
+    } as unknown as ExecutionContext);
+
+    expect(response.status).toBe(200);
+    expect(fns.update).toHaveBeenCalledWith(shared_cloud_agent_sessions);
+    expect(fns.updateSet).toHaveBeenCalledWith(
+      expect.objectContaining({ revoked_at: expect.anything() })
+    );
   });
 
   it('DELETE /session/:sessionId keeps the cleanup handoff running after an early clear failure', async () => {
@@ -3422,8 +4296,12 @@ describe('api routes', () => {
     const sessionCache = { remove: vi.fn(async () => undefined) };
     vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
     const marker = Promise.withResolvers<void>();
+    const markerEntered = Promise.withResolvers<void>();
     const ingestStub = {
-      markDeleted: vi.fn(() => marker.promise),
+      markDeleted: vi.fn(() => {
+        markerEntered.resolve();
+        return marker.promise;
+      }),
       clear: vi.fn(async () => undefined),
     };
     vi.mocked(getSessionIngestDO).mockReturnValue(
@@ -3433,16 +4311,11 @@ describe('api routes', () => {
       clearSession: vi.fn(async () => undefined),
     } as never);
 
-    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const request = startLegacyDelete(sessionId);
     try {
-      const responsePromise = Promise.resolve(
-        makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
-          waitUntil,
-        } as unknown as ExecutionContext)
-      );
       let settled = false;
-      void responsePromise.then(
+      void request.response.then(
         () => {
           settled = true;
         },
@@ -3450,6 +4323,7 @@ describe('api routes', () => {
           settled = true;
         }
       );
+      await request.waitForEntry(markerEntered.promise, 'ingest marker');
       await new Promise<void>(resolve => setTimeout(resolve, 0));
 
       // The marker write holds the answer, and physical cleanup has not started.
@@ -3458,14 +4332,15 @@ describe('api routes', () => {
       expect(ingestStub.clear).not.toHaveBeenCalled();
 
       marker.resolve();
-      const res = await responsePromise;
+      const res = await request.response;
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ success: true });
-      expect(waitUntil).toHaveBeenCalledTimes(1);
+      expect(request.waitUntil).toHaveBeenCalledTimes(1);
       expect(ingestStub.clear).toHaveBeenCalledWith({ kiloUserId: 'usr_test', sessionId });
-      await waitUntil.mock.calls[0]?.[0];
+      await request.waitUntil.mock.calls[0]?.[0];
     } finally {
       marker.resolve();
+      await request.drain();
       log.mockRestore();
     }
   });
@@ -3475,8 +4350,13 @@ describe('api routes', () => {
     prepareLegacyTreeDelete(sessionId);
     const sessionCache = { remove: vi.fn(async () => undefined) };
     vi.mocked(getSessionAccessCacheDO).mockReturnValue(sessionCache as never);
+    const marker = Promise.withResolvers<void>();
+    const markerEntered = Promise.withResolvers<void>();
     const ingestStub = {
-      markDeleted: vi.fn(() => new Promise<void>(() => {})),
+      markDeleted: vi.fn(() => {
+        markerEntered.resolve();
+        return marker.promise;
+      }),
       clear: vi.fn(async () => undefined),
     };
     vi.mocked(getSessionIngestDO).mockReturnValue(
@@ -3486,28 +4366,21 @@ describe('api routes', () => {
       clearSession: vi.fn(async () => undefined),
     } as never);
 
-    const waitUntil = vi.fn<(promise: Promise<unknown>) => void>();
     const warnLog = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const errorLog = vi.spyOn(console, 'error').mockImplementation(() => {});
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const request = startLegacyDelete(sessionId);
     try {
-      const responsePromise = Promise.resolve(
-        makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv(), {
-          waitUntil,
-        } as unknown as ExecutionContext)
-      );
-      for (let i = 0; i < 100 && ingestStub.markDeleted.mock.calls.length === 0; i += 1) {
-        await vi.advanceTimersByTimeAsync(0);
-      }
+      await request.waitForEntry(markerEntered.promise, 'ingest marker');
       expect(ingestStub.markDeleted).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(SESSION_DELETE_CONFIRM_BUDGET_MS);
-      const res = await responsePromise;
+      const res = await request.response;
 
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ success: true, cleanupPending: true });
       // The physical clear still runs in the handoff and writes the marker again.
       expect(ingestStub.clear).toHaveBeenCalledWith({ kiloUserId: 'usr_test', sessionId });
-      await waitUntil.mock.calls[0]?.[0];
+      await request.waitUntil.mock.calls[0]?.[0];
 
       expect(warnLog.mock.calls.map(([line]) => JSON.parse(String(line)))).toContainEqual({
         type: 'session_delete_cleanup_pending',
@@ -3521,6 +4394,8 @@ describe('api routes', () => {
         failures: [{ object: 'ingest_marker', code: 'deadline_exceeded', count: 1 }],
       });
     } finally {
+      marker.resolve();
+      await request.drain();
       vi.useRealTimers();
       warnLog.mockRestore();
       errorLog.mockRestore();
@@ -3575,6 +4450,8 @@ describe('api routes', () => {
     } as never);
     // Warm access answers from the database and fills the cache.
     fns.selectResult
+      // The manifest membership read runs first; this historical row has none.
+      .mockResolvedValueOnce([])
       .mockResolvedValueOnce([
         {
           kiloSessionId: sessionId,
@@ -3806,6 +4683,370 @@ describe('api routes', () => {
     });
   });
 
+  it('records a verified hosted binding and tombstones it after the generic tree delete', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: true }],
+    });
+    fns.selectResult
+      .mockResolvedValueOnce([{ worktreeId: null, scopeId: null }])
+      .mockResolvedValueOnce([
+        {
+          session_id: sessionId,
+          parent_session_id: null,
+          organization_id: null,
+          cloud_agent_session_id: cloudAgentSessionId,
+          cloud_agent_worktree_id: null,
+          git_url: null,
+          git_branch: null,
+          created_on_platform: null,
+          cloud_agent_session_scope_id: null,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          status: 'admitted',
+          canonical_result: {
+            hostedBindings: [
+              {
+                kiloSessionId: sessionId,
+                organizationId: null,
+                cloudAgentSessionId,
+              },
+            ],
+          },
+        },
+      ]);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      remove: vi.fn(async () => undefined),
+    } as never);
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      markDeleted: vi.fn(async () => undefined),
+      clear: vi.fn(async () => undefined),
+    } as never);
+    tombstoneSessionSyncMock.mockResolvedValue('deleted');
+
+    const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv());
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ success: true });
+    expect(tombstoneSessionSyncMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kiloUserId: 'usr_test',
+        organizationId: null,
+        kiloSessionId: sessionId,
+        cloudAgentSessionId,
+      })
+    );
+  });
+
+  it('reports pending cleanup when the recorded hosted tombstone is refused', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: true }],
+    });
+    fns.selectResult
+      .mockResolvedValueOnce([{ worktreeId: null, scopeId: null }])
+      .mockResolvedValueOnce([
+        {
+          session_id: sessionId,
+          parent_session_id: null,
+          organization_id: null,
+          cloud_agent_session_id: cloudAgentSessionId,
+          cloud_agent_worktree_id: null,
+          git_url: null,
+          git_branch: null,
+          created_on_platform: null,
+          cloud_agent_session_scope_id: null,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          status: 'admitted',
+          canonical_result: {
+            hostedBindings: [
+              {
+                kiloSessionId: sessionId,
+                organizationId: null,
+                cloudAgentSessionId,
+              },
+            ],
+          },
+        },
+      ]);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      remove: vi.fn(async () => undefined),
+    } as never);
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      markDeleted: vi.fn(async () => undefined),
+      clear: vi.fn(async () => undefined),
+    } as never);
+    tombstoneSessionSyncMock.mockResolvedValue('failed');
+
+    const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv());
+
+    // The PostgreSQL delete committed; only the hosted transcript is pending and replayable.
+    expect(res.status).toBe(200);
+    await expect(res.json()).resolves.toEqual({ success: true, cleanupPending: true });
+    expect(fns.deleteWhere).toHaveBeenCalled();
+  });
+
+  it('logs a safe reason when the hosted tombstone query fails', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: true }],
+    });
+    fns.selectResult
+      .mockResolvedValueOnce([{ worktreeId: null, scopeId: null }])
+      .mockResolvedValueOnce([
+        {
+          session_id: sessionId,
+          parent_session_id: null,
+          organization_id: null,
+          cloud_agent_session_id: cloudAgentSessionId,
+          cloud_agent_worktree_id: null,
+          git_url: null,
+          git_branch: null,
+          created_on_platform: null,
+          cloud_agent_session_scope_id: null,
+        },
+      ])
+      .mockResolvedValueOnce([
+        {
+          status: 'admitted',
+          canonical_result: {
+            hostedBindings: [
+              {
+                kiloSessionId: sessionId,
+                organizationId: null,
+                cloudAgentSessionId,
+              },
+            ],
+          },
+        },
+      ]);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      remove: vi.fn(async () => undefined),
+    } as never);
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      markDeleted: vi.fn(async () => undefined),
+      clear: vi.fn(async () => undefined),
+    } as never);
+    tombstoneSessionSyncMock.mockRejectedValue(new Error(`query failed for usr_test ${sessionId}`));
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv());
+
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toEqual({ success: true, cleanupPending: true });
+      const logged = errorSpy.mock.calls
+        .flat()
+        .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+        .join('\n');
+      expect(logged).not.toContain('usr_test');
+      expect(logged).not.toContain(sessionId);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('answers a retryable failure and logs safely when the hosted-delete ledger write fails', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: true }],
+    });
+    fns.selectResult
+      .mockResolvedValueOnce([{ worktreeId: null, scopeId: null }])
+      .mockResolvedValueOnce([
+        {
+          session_id: sessionId,
+          parent_session_id: null,
+          organization_id: null,
+          cloud_agent_session_id: cloudAgentSessionId,
+          cloud_agent_worktree_id: null,
+          git_url: null,
+          git_branch: null,
+          created_on_platform: null,
+          cloud_agent_session_scope_id: null,
+        },
+      ]);
+    const failure = new DrizzleQueryError(
+      'insert into operation_ledgers (kilo_user_id, operation_key) values ($1, $2)',
+      ['usr_test', sessionId],
+      new Error(`ledger write failed for usr_test ${sessionId}`)
+    );
+    fns.insertResult.mockRejectedValueOnce(failure);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv());
+
+      // The transaction rolled back, so the delete is retryable and not a pending cleanup.
+      expect(res.status).toBe(409);
+      await expect(res.json()).resolves.toEqual({
+        success: false,
+        error: 'session_delete_retry',
+      });
+      expect(fns.deleteWhere).toHaveBeenCalled();
+      expect(tombstoneSessionSyncMock).not.toHaveBeenCalled();
+      expect(errorSpy.mock.calls).toStrictEqual([
+        ['hosted_delete_failed', { route: 'http_delete', reason: 'database_error' }],
+      ]);
+      const logged = [...errorSpy.mock.calls, ...logSpy.mock.calls]
+        .flat()
+        .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+        .join('\n');
+      expect(logged).not.toContain('usr_test');
+      expect(logged).not.toContain(sessionId);
+      expect(logged).not.toContain('ledger write failed');
+    } finally {
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
+  it('sanitizes a database failure on an aborted request instead of rethrowing the abort', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: true }],
+    });
+    fns.selectResult
+      .mockResolvedValueOnce([{ worktreeId: null, scopeId: null }])
+      .mockResolvedValueOnce([
+        {
+          session_id: sessionId,
+          parent_session_id: null,
+          organization_id: null,
+          cloud_agent_session_id: null,
+          cloud_agent_worktree_id: null,
+          git_url: null,
+          git_branch: null,
+          created_on_platform: null,
+          cloud_agent_session_scope_id: null,
+        },
+      ]);
+    const failure = new DrizzleQueryError(
+      'delete from cli_sessions_v2 where kilo_user_id = $1',
+      ['usr_test'],
+      new Error(`delete failed for usr_test ${sessionId}`)
+    );
+    fns.transaction.mockRejectedValueOnce(failure);
+    const controller = new AbortController();
+    controller.abort();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp().fetch(
+        new Request(`http://local/session/${sessionId}`, {
+          method: 'DELETE',
+          headers: { [SESSION_DELETE_ATTEMPT_ID_HEADER]: crypto.randomUUID() },
+          signal: controller.signal,
+        }),
+        makeTestEnv()
+      );
+
+      // The signal is aborted, but the failure is not the abort: it must take the sanitized path.
+      expect(res.status).toBe(409);
+      await expect(res.json()).resolves.toEqual({
+        success: false,
+        error: 'session_delete_retry',
+      });
+      expect(errorSpy.mock.calls).toStrictEqual([
+        ['hosted_delete_failed', { route: 'http_delete', reason: 'database_error' }],
+      ]);
+      const logged = [...errorSpy.mock.calls, ...logSpy.mock.calls]
+        .flat()
+        .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+        .join('\n');
+      expect(logged).not.toContain('usr_test');
+      expect(logged).not.toContain(sessionId);
+      expect(logged).not.toContain('delete failed');
+    } finally {
+      errorSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
+  it('rejects a revoked organization member before any hosted tombstone', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: false }],
+    });
+    fns.selectResult.mockResolvedValueOnce([{ worktreeId: null, scopeId: null }]);
+
+    const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv());
+
+    expect(res.status).toBe(404);
+    expect(tombstoneSessionSyncMock).not.toHaveBeenCalled();
+    expect(fns.deleteWhere).not.toHaveBeenCalled();
+  });
+
+  it('rejects deleting the final workspace root before any hosted tombstone', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+    const worktreeId = 'worktree_11111111-1111-4111-8111-111111111111';
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    fns.executeResult.mockResolvedValueOnce({
+      rows: [{ session_id: sessionId, has_access: true }],
+    });
+    fns.selectResult
+      // isWorktreeSessionDeleting: the session names a workspace, and the workspace is live.
+      .mockResolvedValueOnce([{ worktreeId, scopeId: null }])
+      .mockResolvedValueOnce([{ started: null }])
+      // The rows selected for deletion, including the verified hosted binding.
+      .mockResolvedValueOnce([
+        {
+          session_id: sessionId,
+          parent_session_id: null,
+          organization_id: null,
+          cloud_agent_session_id: cloudAgentSessionId,
+          cloud_agent_worktree_id: worktreeId,
+          git_url: null,
+          git_branch: null,
+          created_on_platform: null,
+          cloud_agent_session_scope_id: null,
+        },
+      ])
+      // lockAndAssertWorkspaceRootSurvives: the live workspace row, then only itself as a root.
+      .mockResolvedValueOnce([
+        { deletionStartedAt: null, organizationId: null, ownerId: 'usr_test' },
+      ])
+      .mockResolvedValueOnce([
+        {
+          sessionId,
+          cloudAgentSessionId,
+          worktreeId,
+          parentSessionId: null,
+        },
+      ]);
+
+    const res = await makeApiApp().fetch(legacyDeleteRequest(sessionId), makeTestEnv());
+
+    expect(res.status).toBe(409);
+    expect(tombstoneSessionSyncMock).not.toHaveBeenCalled();
+    expect(fns.deleteWhere).not.toHaveBeenCalled();
+  });
+
   it('DELETE /session/:sessionId rejects the cascade when a descendant is inaccessible', async () => {
     const parentSessionId = 'ses_12345678901234567890123456';
     const childSessionId = 'ses_abcdefghijklmnopqrstuvwxyz';
@@ -3887,6 +5128,7 @@ describe('api routes', () => {
       .mockResolvedValueOnce([{ worktreeId: orgSession.cloud_agent_worktree_id, scopeId: null }])
       .mockResolvedValueOnce([{ started: null }])
       .mockResolvedValueOnce([orgSession])
+      .mockResolvedValueOnce([{ worktreeId: orgSession.cloud_agent_worktree_id }])
       .mockResolvedValueOnce([orgSession])
       .mockResolvedValueOnce([]);
 
@@ -4193,11 +5435,12 @@ describe('api routes', () => {
       ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
     );
     let sharedPublicId: string | undefined;
-    fns.executeResult.mockImplementationOnce(async query => {
+    fns.executeResult.mockImplementation(async query => {
       if (!(query instanceof SQL)) {
         throw new Error('Expected share query');
       }
       const generated = new PgDialect().sqlToQuery(query);
+      if (generated.sql.includes('pg_advisory_xact_lock')) return { rows: [] };
       expect(generated.sql).not.toContain('COALESCE');
       sharedPublicId = generated.params[0] as string;
       return { rows: [{ public_id: sharedPublicId }] };
@@ -4244,6 +5487,7 @@ describe('api routes', () => {
           throw new Error('Expected share query');
         }
         const generated = new PgDialect().sqlToQuery(query);
+        if (generated.sql.includes('pg_advisory_xact_lock')) return { rows: [] };
         const publicId = generated.params[0] as string;
         issuedPublicIds.push(publicId);
         return { rows: [{ public_id: publicId }] };
@@ -4289,7 +5533,8 @@ describe('api routes', () => {
         iat: Math.floor((firstIssuedAt.getTime() + 1000) / 1000),
         shared_at: firstIssuedAt.getTime() + 1000,
       });
-      expect(fns.executeResult).toHaveBeenCalledTimes(2);
+      // Two advisory retirement locks and two share UPDATEs.
+      expect(fns.executeResult).toHaveBeenCalledTimes(4);
     } finally {
       vi.useRealTimers();
     }
@@ -4303,11 +5548,12 @@ describe('api routes', () => {
     vi.mocked(getSessionIngestDO).mockReturnValue(
       ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
     );
-    fns.executeResult.mockImplementationOnce(async query => {
+    fns.executeResult.mockImplementation(async query => {
       if (!(query instanceof SQL)) {
         throw new Error('Expected share query');
       }
       const generated = new PgDialect().sqlToQuery(query);
+      if (generated.sql.includes('pg_advisory_xact_lock')) return { rows: [] };
       expect(generated.sql).toContain('INNER JOIN "organizations"');
       expect(generated.sql).toMatch(/"organizations"\."deleted_at" is null/i);
       expect(generated.sql).toContain('"organization_memberships"."kilo_user_id" = $4');
@@ -4456,6 +5702,128 @@ describe('api routes', () => {
     expect(fns.updateSet).toHaveBeenCalled();
     expect(ingestStub.deleteShareInfo).toHaveBeenCalledWith('retired-generation');
     expect(fns.selectFor).toHaveBeenCalledWith('update');
+  });
+
+  it('keeps the committed unshare success and warns without identifiers when snapshot cleanup fails', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const livePublicId = 'live-shared-generation';
+    // The legacy row exists with no public_id; the live generation comes from the share table.
+    fns.selectResult
+      .mockResolvedValueOnce([{ publicId: null }])
+      .mockResolvedValueOnce([{ publicId: livePublicId }]);
+    const ingestStub = {
+      deleteShareInfo: vi.fn(async (..._args: unknown[]) => {
+        throw new Error(`snapshot cleanup failed for usr_test ${sessionId}`);
+      }),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(
+      ingestStub as unknown as ReturnType<typeof getSessionIngestDO>
+    );
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+
+    try {
+      const res = await makeApiApp().fetch(
+        new Request(`http://local/session/${sessionId}/unshare`, { method: 'POST' }),
+        makeTestEnv()
+      );
+
+      // The revocation committed, so the caller still sees success.
+      expect(res.status).toBe(200);
+      await expect(res.json()).resolves.toEqual({ success: true });
+      expect(ingestStub.deleteShareInfo).toHaveBeenCalledExactlyOnceWith(livePublicId);
+      expect(fns.update).toHaveBeenCalled();
+      expect(warnSpy.mock.calls).toStrictEqual([
+        ['share_snapshot_cleanup_failed', { stage: 'unshare' }],
+      ]);
+      const logged = [...errorSpy.mock.calls, ...warnSpy.mock.calls, ...logSpy.mock.calls]
+        .flat()
+        .map(value => (typeof value === 'string' ? value : JSON.stringify(value)))
+        .join('\n');
+      expect(logged).not.toContain(sessionId);
+      expect(logged).not.toContain('usr_test');
+      expect(logged).not.toContain('snapshot cleanup failed');
+    } finally {
+      errorSpy.mockRestore();
+      warnSpy.mockRestore();
+      logSpy.mockRestore();
+    }
+  });
+
+  it('answers a retryable 503 with one fixed log line when unshare authorization cannot read', async () => {
+    const { db } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const failure = new DrizzleQueryError(
+      'select * from cli_sessions_v2 where kilo_user_id = $1 and session_id = $2',
+      ['usr_test', sessionId],
+      new Error(`authorization read failed for usr_test ${sessionId}`)
+    );
+    vi.mocked(resolveAccessibleKiloSession).mockRejectedValueOnce(failure);
+
+    await expectUnshareFailure('unshare_authorization_failed');
+  });
+
+  it('answers a retryable 503 with one fixed log line when the share-table read cannot read', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const failure = new DrizzleQueryError(
+      'select * from shared_cloud_agent_sessions where kilo_user_id = $1',
+      ['usr_test'],
+      new Error(`share-table read failed for usr_test ${sessionId}`)
+    );
+    fns.selectResult.mockResolvedValueOnce([{ publicId: null }]).mockRejectedValueOnce(failure);
+
+    await expectUnshareFailure('unshare_failed');
+  });
+
+  it('answers a retryable 503 with one fixed log line when the revocation update cannot write', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const failure = new DrizzleQueryError(
+      'update shared_cloud_agent_sessions set revoked_at = $1 where kilo_user_id = $2',
+      ['now()', 'usr_test'],
+      new Error(`revocation failed for usr_test ${sessionId}`)
+    );
+    fns.selectResult.mockResolvedValueOnce([{ publicId: 'retired-generation' }]);
+    fns.updateResult.mockResolvedValueOnce(undefined).mockRejectedValueOnce(failure);
+    vi.mocked(getSessionIngestDO).mockImplementation(() => {
+      throw new Error('An unshare that rolled back must not clean a snapshot up');
+    });
+
+    await expectUnshareFailure('unshare_failed');
+    // The transaction rolled back, so no generation was revoked and no snapshot is touched.
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('keeps a real cancellation on the unshare transaction instead of answering 503', async () => {
+    const { db, fns } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db);
+    const sessionId = 'ses_12345678901234567890123456';
+    const controller = new AbortController();
+    controller.abort();
+    fns.transaction.mockRejectedValueOnce(controller.signal.reason);
+    const app = makeApiApp();
+    app.onError(error => {
+      throw error;
+    });
+
+    const outcome = Promise.resolve(
+      app.fetch(
+        new Request(`http://local/session/${sessionId}/unshare`, {
+          method: 'POST',
+          signal: controller.signal,
+        }),
+        makeTestEnv()
+      )
+    ).catch((error: unknown) => error);
+
+    await expect(outcome).resolves.toBe(controller.signal.reason);
   });
 
   it('GET /sessions/active returns sessions from UserConnectionDO', async () => {
@@ -4685,7 +6053,7 @@ describe('api routes', () => {
     });
 
     it('falls back to heartbeat titles when the overlay query outlives its budget', async () => {
-      vi.useFakeTimers();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
       try {
         const connectionStub = {
@@ -4702,15 +6070,21 @@ describe('api routes', () => {
         // an answer that is already complete, so the route must return the
         // heartbeat titles instead of holding the caller open until its own
         // budget expires — which is what made this route a client timeout.
-        fns.selectResult.mockImplementationOnce(() => Promise.withResolvers<unknown[]>().promise);
+        const overlayStarted = Promise.withResolvers<void>();
+        fns.selectResult.mockImplementationOnce(() => {
+          overlayStarted.resolve();
+          return new Promise<unknown[]>(() => {});
+        });
 
         const app = makeApiApp();
         const pending = app.fetch(
           new Request('http://local/sessions/active', { method: 'GET' }),
           makeTestEnv()
         );
-        // Flush the request to its budget timer, then run past it.
-        await vi.advanceTimersByTimeAsync(0);
+        // The overlay budget is armed before the stalled query starts, so its
+        // deferred is the signal that the budget timer exists. Run past it only
+        // then.
+        await awaitStartedOrEarlyResponse(overlayStarted.promise, pending, 'title overlay query');
         await vi.advanceTimersByTimeAsync(5_000);
         const res = await pending;
 

@@ -6,6 +6,10 @@ import type {
   UserProfileCreateParams,
 } from '@anthropic-ai/sdk/resources/user-profiles/user-profiles';
 import { getClaudeOperatorClient } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/operator';
+import {
+  ANTHROPIC_USER_PROFILE_HASH_KEY_NAME,
+  readAnthropicUserProfileHashKey,
+} from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/hash-key';
 
 /**
  * Marks profiles this feature creates, so the cleanup never touches the Claude
@@ -37,19 +41,30 @@ export type AnthropicUserProfileDetails =
       createdAt: string;
     };
 
-/**
- * Anthropic only matches hashes computed with the same pepper, so it must never
- * change once profiles carry it.
- */
-const EMAIL_HASH_PEPPER = 'kilo-anthropic-user-profile-702b0503d7b03c50efb2fe8d4bc5a2df';
+// The field prefix keeps an email and an ID with the same text from hashing alike.
+function keyedHash(key: Buffer, field: string, value: string): string {
+  return createHmac('sha256', key).update(`${field}:${value}`).digest('hex');
+}
 
-export function anthropicUserProfileEmailHash(email: string): string {
-  return createHmac('sha256', EMAIL_HASH_PEPPER).update(email.trim().toLowerCase()).digest('hex');
+export function anthropicUserProfileEmailHash(key: Buffer, email: string): string {
+  return keyedHash(key, 'email', email.trim().toLowerCase());
+}
+
+/** A stable stand-in for the Kilo ID, which can embed the user's sign-in provider account. */
+export function anthropicUserProfileReferenceId(
+  key: Buffer,
+  details: AnthropicUserProfileDetails
+): string {
+  return details.kind === 'user'
+    ? keyedHash(key, 'user', details.userId)
+    : keyedHash(key, 'organization', details.organizationId);
 }
 
 export function anthropicUserProfileCreateParams(
-  details: AnthropicUserProfileDetails
+  details: AnthropicUserProfileDetails,
+  hashKey: Buffer
 ): UserProfileCreateParams {
+  const reference_id = anthropicUserProfileReferenceId(hashKey, details);
   const metadata = {
     [ANTHROPIC_USER_PROFILE_SOURCE_KEY]: ANTHROPIC_USER_PROFILE_SOURCE,
     kilo_entity: details.kind,
@@ -60,11 +75,11 @@ export function anthropicUserProfileCreateParams(
       access_type: 'passthrough',
       metadata,
       external_user_details: {
-        reference_id: details.userId,
+        reference_id,
         entity_type: 'individual',
         account_status: 'active',
         onboarded_at,
-        email_hash: anthropicUserProfileEmailHash(details.email),
+        email_hash: anthropicUserProfileEmailHash(hashKey, details.email),
         // Anthropic accepts only an ISO 3166-1 alpha-2 code and cannot clear one later.
         ...(details.country && /^[A-Z]{2}$/.test(details.country)
           ? { country: details.country }
@@ -77,7 +92,7 @@ export function anthropicUserProfileCreateParams(
     name: details.name,
     metadata,
     external_user_details: {
-      reference_id: details.organizationId,
+      reference_id,
       entity_type: 'business',
       account_status: 'active',
       onboarded_at,
@@ -89,8 +104,10 @@ export function anthropicUserProfileCreateParams(
 export async function createAnthropicUserProfile(
   details: AnthropicUserProfileDetails
 ): Promise<string> {
+  const hashKey = await readAnthropicUserProfileHashKey();
+  if (!hashKey) throw new Error(`${ANTHROPIC_USER_PROFILE_HASH_KEY_NAME} is not configured`);
   const profile = await getClaudeOperatorClient().userProfiles.create(
-    anthropicUserProfileCreateParams(details)
+    anthropicUserProfileCreateParams(details, hashKey)
   );
   return profile.id;
 }

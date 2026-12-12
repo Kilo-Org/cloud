@@ -11,7 +11,11 @@ The cost of the request path, the background fetches and the memory bounds is in
 
 ## Use
 
-Create one verifier per isolate or process, at module scope, so its caches serve every request:
+Create one verifier per isolate or process, at module scope, so its caches serve every request.
+Verifiers built in one isolate from the same UTS sources (`jwks`, `revocation` and `bootstrap`
+objects) share one key-set, feed and bootstrap cache; `feedReaderSources` answers the same three
+objects for one binding, so a Worker with several verifiers reads UTS once. Audience, scope
+registry, PAT and bot-key ports stay per verifier.
 
 ```ts
 import { STS_ISSUERS } from '@kilocode/sts-contracts';
@@ -67,7 +71,7 @@ choose; pass `null` when the header is absent, and the library refuses any PAT w
 | Input | Meaning |
 |---|---|
 | `config.audience` | This service; the one `aud` it accepts |
-| `config.environment` | The one `env` claim it accepts, from either issuer: `staging` or `production`, and `development` in a UTS-only verifier of a local UTS deployment |
+| `config.environment` | The one `env` claim it accepts, from either issuer: `production`, or `development` in a local run |
 | `config.resourceMetadataUrl` | RFC 9728 metadata URL sent in every 401 challenge; optional, and a verifier without one names no document |
 | `config.sts` | `{ issuer, jwks, scopeRegistry? }`; the registry defaults to `STS_SCOPE_REGISTRY` |
 | `config.uts` | `{ issuer, jwks, scopeRegistry, revocation, bootstrap?, pat? }` (ports below) |
@@ -100,7 +104,7 @@ data.
 ### Record checks
 
 Two narrow checks of a record the caller already authenticated against the verifier's held
-revocation feed. They read the same copy as `verify`, with its refresh and the 60 s head-age limit
+revocation feed. They read the same copy as `verify`, with its refresh and the 55 s head-age limit
 of a long-lived credential (as for a PAT), so they apply to the environment the verifier's UTS
 issuer and feed serve. Neither grants anything: `{ ok: true }` only says the feed revokes nothing
 about the record. Both take `ctx = { waitUntil }`, under which a background feed refresh runs.
@@ -119,7 +123,7 @@ Both answer `RecordCheckResult`: `{ ok: true }`, `{ ok: false, status: 401, reas
    integer Unix seconds, positive and at most `RECORD_FUTURE_SKEW_SECONDS` (60) in the future; for
    a token record, `kid` under `uts-token-` and at most 255 characters. Anything else is 401
    `invalid_session_record` (session) or `invalid_record` (token).
-2. The feed: unavailable (cold and unreachable, or the held head over 60 s old) is 503
+2. The feed: unavailable (cold and unreachable, or the held head past its 55 s ceiling) is 503
    `revocation_unavailable`.
 3. Token record only: `kid` in `revoked_kids` is 401 `revoked_key`.
 4. `sid` in `revoked_sids`, or `revoked_before[sub] >= issuedAt`, is 401 `revoked_session`, even
@@ -158,7 +162,7 @@ They reject only when the config has no `uts` (a programming error). Step-up str
   a head over 30 s old, and a head more than 5 s in the future (the design 5.6 clock skew); a head
   up to 5 s ahead ages from its fetch time. It fetches the list only when `list_hash` changes.
   An update signed in the held head's second therefore waits for the next head: a revocation in
-  it can arrive up to one re-sign later, still within the 30 s and 60 s head-age limits.
+  it can arrive up to one re-sign later, still within the 30 s wait and 55 s head-age limits.
 
 ## PAT format
 
@@ -187,11 +191,11 @@ Code is in `src/verifier.ts` unless named; tests are table-driven, one `describe
 
 | Row | Rule | Code | Tests |
 |---|---|---|---|
-| 1 Algorithm | `EdDSA` only, header names a `kid`; no `crit` or `b64` | `verifySignedToken`, `jws.ts` | `rows.test.ts` row 1 |
-| 2 Signature | The JWKS key for that `kid`, Ed25519 only, over the bytes received (decoded once) | `verifySignedToken`, `jws.ts`, `jwks.ts` `importKeySet` | row 2; `jwks.test.ts` key-set validation |
-| 3 Issuer | Exact `iss`, checked again on the verified claims; key only from that issuer's set; no feed key; `env` equals `config.environment` | `verifySignedToken`, one `KeySetCache` per issuer, kid prefixes | row 3; environment |
+| 1 Algorithm | `EdDSA` only, header names a `kid`; no `crit` or `b64` | `inspectSignedToken`, `jws.ts` | `rows.test.ts` row 1 |
+| 2 Signature | The JWKS key for that `kid`, Ed25519 only, over the bytes received (decoded once) | `verifyTokenSignature`, `jws.ts`, `jwks.ts` `importKeySet` | row 2; `jwks.test.ts` key-set validation |
+| 3 Issuer | Exact `iss`, checked again on the verified claims; key only from that issuer's set; no feed key; `env` equals `config.environment` | `inspectSignedToken`, `verifyTokenSignature`, the shared `KeySetCache` per issuer, kid prefixes | row 3; environment |
 | 4 Audience | One string equal to this service; an array is refused | `AccessTokenClaimsSchema` (`sts-contracts`), `verifyStsToken`, `verifyUtsToken`, `verifyPat` | row 4; PAT record checks |
-| 5 Type | `typ` is `at+jwt` | `verifySignedToken` | row 5 |
+| 5 Type | `typ` is `at+jwt` | `inspectSignedToken` | row 5 |
 | 6 Time | `exp` after `iat` and after any `nbf`; then `exp`, `iat`, `nbf` with 60 s skew | `timeFailure` | row 6 |
 | 7 Identity | `sub`, `jti`, `client_id`; STS profile | claim schemas, `claimsReason` | row 7 |
 | 8 Scope | Registered scope of this audience, equal to the route scope; PATs only for PAT-eligible scopes | `verifyStsToken`, `verifyUtsToken`, `verifyPat` | row 8; PAT record checks |
@@ -200,7 +204,7 @@ Code is in `src/verifier.ts` unless named; tests are table-driven, one `describe
 | 11 Session | A session-bound route or scope needs a live `sid`; a PAT never qualifies | `verifyUtsToken`, `verifyPat` | row 11; PAT record checks |
 | 12 PAT | Offline check, client address, two cache layers, feed override, fail-closed lookups | `pat-format.ts`, `pat.ts`, `verifyPat` | row 12; `pat.test.ts` |
 | 13 Account | Blocked accounts from the feed; STS skips | `verifyUtsToken`, `verifyPat` | row 13; PAT record checks |
-| 14 Issuer per route | One issuer per route; a PAT is a UTS credential | `dispatch`, `verifySignedToken` | row 14 |
+| 14 Issuer per route | One issuer per route; a PAT is a UTS credential | `dispatch`, `inspectSignedToken` | row 14 |
 
 Fail-closed and caching rules:
 
@@ -216,16 +220,18 @@ Fail-closed and caching rules:
 | Feed: the library verifies each head under a feed key and each new list against its hash | `revocation.ts` `verifyFeedHead`, `parseRevocationList` | heads and lists that do not count |
 | Feed: a head over 30 s old, more than 5 s in the future, older than the held one, or of the held head's second over another list counts as failed | `revocation.ts` | heads and lists that do not count; heads from the future |
 | Feed: retry wait 5 s, doubling per failure up to 30 s while the copy still serves short tokens | `revocation.ts` | head-age limits while the feed is down |
-| Feed: tokens up to 10 min accept a 10-min head; longer credentials refuse past 60 s, even cached | `maxHeadAgeForLifetime` | head-age limits while the feed is down |
+| Feed: every credential refuses a head older than 55 s, even cached (I1: revocation within 60 s wall clock, less the 5 s head skew) | `FEED_MAX_HEAD_AGE_MS` | head-age limits while the feed is down |
 | Cold start: one bootstrap call fills the UTS key set and the feed; `warm` starts it beside the STS key set | `bootstrap.ts`, `warm` | `bootstrap.test.ts` |
+| Cold start: a UTS bearer that cannot be a token of the route (not a compact JWS, another issuer, a non-token `kid`) is 401 before a bootstrap call; a plausible one still starts it and is 503 while verification data is unavailable | `inspectSignedToken`, `verifyUtsToken` | `cold-bootstrap.test.ts` |
 | PAT: malformed is 401 with no cache write | `verifyPat` | `pat.test.ts` offline check |
 | PAT: no client address is 400 `invalid_request`, before any cache or feed read | `verifyPat` | the client address |
 | PAT: 60 s positive / 30 s negative in the instance and in the shared cache, by full hash; HMAC keys read per access (current and previous); workload in the key; a shared read over 1 s is a miss | `pat.ts` | two cache layers; shared-cache keys from the bundle; a slow shared cache |
 | PAT: the hash and the shared-cache read run alongside the feed read | `verifyPat`, `pat.ts` `prefetch` | the shared-cache read on a cold instance |
 | PAT: feed entry overrides both layers; the decision reads the feed again after the lookup, so a revocation installed meanwhile counts and the head is still at most 60 s old | `verifyPat` | the feed entry for a PAT id overrides both layers |
 | PAT: lookup failure is 503; an expired entry serves stale up to 10 min, refreshed by at most one background lookup at a time, only with a head under 60 s | `pat.ts`, `verifyPat` | fail-closed lookups |
-| PAT: one lookup per hash; 429 above 20 uncached lookups/s per address, before the lookup; 503 above 1,000 pending lookups per instance, before the lookup; a 429 or 503 never evicts | `pat.ts` | merging and the per-address limit; fail-closed lookups; bounded bookkeeping |
-| PAT: bounded bookkeeping (10,000 instance entries and failure records, oldest first; 1,000 pending lookups; 10,000 tracked addresses, oldest first) | `pat.ts` | bounded bookkeeping |
+| PAT: one lookup per hash; 429 above 20 uncached lookups/s per address (an IPv6 address by its /64), before the lookup; 503 above 1,000 pending lookups per instance, before the lookup; a 429 or 503 never evicts | `pat.ts` | merging and the per-address limit; fail-closed lookups; bounded bookkeeping |
+| PAT: bounded bookkeeping (10,000 found and 10,000 "no such PAT" instance entries held apart, so misses never evict a found entry, and 10,000 failure records, oldest first; 1,000 pending lookups; 10,000 tracked addresses, oldest first) | `pat.ts` | bounded bookkeeping |
+| Bot key: the PAT resolver's bounds (one lookup per hash, the per-address limit, 1,000 pending lookups, the retry wait, a 30 s "no such bot key" entry); a found key is never cached | `verifyBotKey`, `createCredentialResolver` | `bot-key.test.ts` |
 | Record checks: validation before any fetch; the held feed with its refresh and the 60 s head-age limit (503 when unavailable); token record `kid` first, then `revoked_sids`, `revoked_before >= issuedAt`, `blocked_accounts`; no grant | `checkBrowserSession`, `checkUtsTokenRecord`, `checkRecord` | `records.test.ts` |
 | No promise shared across requests: owner + pollers, `waitUntil` hand-off | `flight.ts` | `runtime.test.ts` (real workerd: concurrent cold requests, one call each; `warm`) |
 | A request cancelled mid-call does not stall others: after 1 s without its heartbeat, a key-set, feed or bootstrap call counts as failed (with its retry wait); a PAT lookup lets the next request make its own | `flight.ts` `abandoned` | `runtime.test.ts` races; the cancellation tests in each test file |

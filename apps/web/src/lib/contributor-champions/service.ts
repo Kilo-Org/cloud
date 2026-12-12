@@ -4,8 +4,12 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { fetchWithBackoff } from '@kilocode/web-shared/lib/fetchWithBackoff';
 import { CONTRIBUTOR_CHAMPION_TEAM_EMAILS } from '@kilocode/web-shared/lib/config.server';
 import { providerApiKeyHeaderValue } from '@kilocode/web-shared/lib/ai-gateway/providers/provider-api-key-header';
-import { readGitHubAdminJson } from '@/lib/integrations/platforms/github/admin-response';
+import {
+  logGitHubAdminFailure,
+  readGitHubAdminJson,
+} from '@/lib/integrations/platforms/github/admin-response';
 import { withGitHubAdminStatsToken } from '@/lib/github/sts-admin-stats-token';
+import { gitHubEgressFetchForKiloOrganization } from '@/lib/integrations/platforms/github/egress';
 import teamLoginsJson from '@/data/contributor-champion-kilo-team.json';
 import {
   contributor_champion_contributors,
@@ -325,6 +329,7 @@ function parseContributorTier(value: string | null): ContributorTier | null {
 }
 
 async function githubRequest(url: string): Promise<Response> {
+  const egress = await gitHubEgressFetchForKiloOrganization();
   return await withGitHubAdminStatsToken(token =>
     fetchWithBackoff(
       url,
@@ -333,6 +338,7 @@ async function githubRequest(url: string): Promise<Response> {
         headers: {
           Accept: 'application/vnd.github+json',
           Authorization: providerApiKeyHeaderValue(token, 'bearer'),
+          'User-Agent': 'kilo-cloud-web',
           'X-GitHub-Api-Version': '2022-11-28',
         },
       },
@@ -340,6 +346,7 @@ async function githubRequest(url: string): Promise<Response> {
         retryResponse: response => response.status === 429 || response.status >= 500,
         maxDelayMs: 10_000,
         requestErrorMessage: 'GitHub contributor champions request failed',
+        ...(egress === null ? {} : { fetch: egress }),
       }
     )
   );
@@ -449,6 +456,7 @@ async function getPullRequestAuthorEmail(options: {
 
   const response = await githubRequest(url.toString());
   if (!response.ok) {
+    await logGitHubAdminFailure(response, 'list PR commits');
     return null;
   }
 

@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
 import {
+  assertSignedOrganizationScope,
   ensureMemberOrganizationAccess,
   ensureOrganizationAccess,
   ensureOrganizationAccessAndFetchOrg,
@@ -10,6 +11,7 @@ import {
   organizationBillingMutationProcedure,
   organizationBillingProcedure,
   organizationMemberMutationProcedure,
+  organizationMemberOnlyMutationProcedure,
   organizationMemberProcedure,
   OrganizationIdInputSchema,
   organizationRestAccessContext,
@@ -24,6 +26,7 @@ import {
   type AdminAccessEvent,
 } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { supportStepUpPort } from '@kilocode/web-shared/lib/admin/support-step-up';
+import { evaluateSupportAccess } from '@kilocode/web-shared/lib/admin/support-access-resolver';
 import type { AdminStepUpDecision } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
   adminProcedure,
@@ -39,6 +42,7 @@ import {
   admin_action_audit_logs,
   kilocode_users,
   organization_memberships,
+  organization_sso_domains,
   organizations,
   passkey_credentials,
   session_step_up_proofs,
@@ -82,6 +86,7 @@ describe('organization access kilo_admin_elevation telemetry', () => {
       user,
       authViaToken: false,
       credential: 'session',
+      webSessionId: 'test-web-session',
       tokenSource: null,
       ip: '203.0.113.7',
       trpcPath: 'organizations.getSettings',
@@ -213,7 +218,12 @@ describe('organization access kilo_admin_elevation telemetry', () => {
     const organization = await orgOwnedByAnotherUser();
     const restCtx: OrganizationAccessContext = {
       user: admin,
-      restAuth: { user: admin, authFailedResponse: null, credential: 'session' },
+      restAuth: {
+        user: admin,
+        authFailedResponse: null,
+        credential: 'session',
+        webSessionId: 'test-web-session',
+      },
       auditSurface: 'rest',
       auditMethod: 'GET',
       headersList: new Headers(),
@@ -240,7 +250,12 @@ describe('organization access kilo_admin_elevation telemetry', () => {
       where: eq(organizations.id, organization.id),
     });
     const restCtx = organizationRestAccessContext(
-      { user: admin, authFailedResponse: null, credential: 'session' },
+      {
+        user: admin,
+        authFailedResponse: null,
+        credential: 'session',
+        webSessionId: 'test-web-session',
+      },
       { headers: new Headers(), method: 'GET' }
     );
 
@@ -1608,6 +1623,47 @@ describe('binary support organization access', () => {
     ).resolves.toBe('admin');
   });
 
+  test('an emergency grant stops admitting once its actor is no longer a superadmin', async () => {
+    setSupportEnabled(true);
+    const { organization } = await orgAndAdmin();
+    const superadmin = await staffAdmin({ is_super_admin: true });
+    const now = new Date();
+    const [grant] = await db
+      .insert(support_access_grants)
+      .values({
+        actor_kilo_user_id: superadmin.id,
+        organization_id: organization.id,
+        action_class: 'support_write',
+        grant_kind: 'emergency',
+        status: 'active',
+        reason: 'production incident mitigation',
+        requested_duration_seconds: 600,
+        issued_at: now.toISOString(),
+        expires_at: new Date(now.getTime() + 10 * 60 * 1000).toISOString(),
+        review_required: true,
+      })
+      .returning();
+    const evaluate = () =>
+      evaluateSupportAccess({
+        actorKiloUserId: superadmin.id,
+        organizationId: organization.id,
+        requiredActionClass: 'support_write',
+        roles: undefined,
+        surface: 'trpc',
+        key: 'organizations.withMembers',
+        supportActionId: null,
+      });
+    expect((await evaluate()).grantId).toBe(grant!.id);
+
+    // Still a platform admin, no longer a superadmin, and the grant row is still active.
+    await db
+      .update(kilocode_users)
+      .set({ is_super_admin: false })
+      .where(eq(kilocode_users.id, superadmin.id));
+
+    await expect(evaluate()).resolves.toMatchObject({ decision: 'deny_no_grant', grantId: null });
+  });
+
   test('the fetch helper admits an allowlisted read when ON', async () => {
     setSupportEnabled(true);
     const { organization, admin } = await orgAndAdmin();
@@ -2379,6 +2435,340 @@ describe('organizationMemberProcedure replica membership read', () => {
 });
 
 /**
+ * The credential's own tenant constraints decide before membership: a signed organization must
+ * equal the one the procedure names, and an interactive UTS bearer answers to that organization's
+ * live SSO policy once the procedure resolves it.
+ */
+describe('organization credential binding', () => {
+  const router = createTRPCRouter({
+    memberPing: organizationMemberProcedure.query(({ ctx }) => ctx.user.id),
+    memberMutation: organizationMemberMutationProcedure.mutation(({ ctx }) => ctx.user.id),
+    memberOnlyMutation: organizationMemberOnlyMutationProcedure.mutation(({ ctx }) => ctx.user.id),
+  });
+  const createCaller = createCallerFactory(router);
+
+  afterEach(async () => {
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organization_memberships);
+    // eslint-disable-next-line drizzle/enforce-delete-with-where
+    await db.delete(organizations);
+  });
+
+  function utsCtx(user: User, extra: Partial<TRPCContext> = {}): TRPCContext {
+    return {
+      user,
+      authViaToken: true,
+      tokenSource: null,
+      ip: null,
+      userBearerFamily: 'uts',
+      ...extra,
+    };
+  }
+
+  async function ownedOrganization(userId: string) {
+    return createTestOrganization(`binding-${crypto.randomUUID()}`, userId, 0);
+  }
+
+  async function requireSso(organizationId: string) {
+    await db.insert(organization_sso_domains).values({
+      organization_id: organizationId,
+      domain: `sso-${crypto.randomUUID()}.example.test`,
+    });
+  }
+
+  test('refuses a personal bearer without SSO on an SSO-required organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: ['google'] } })).memberPing({
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('denies the SSO refusal before a mutation runs', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: undefined } })).memberMutation({
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('reaches the membership-only surfaces only after the SSO policy admits', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: ['google'] } })).memberOnlyMutation({
+        organizationId: organization.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('admits a personal bearer whose SSO session covers the organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+  });
+
+  test('refuses a personal bearer whose SSO session signed through another organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      createCaller(
+        utsCtx(user, {
+          utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_other' },
+        })
+      ).memberPing({ organizationId: organization.id })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('admits a personal bearer whose SSO session signed through this organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      createCaller(
+        utsCtx(user, {
+          utsInteractiveSso: { amr: ['sso'], ssoOrganizationId: 'org_target' },
+        })
+      ).memberPing({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+  });
+
+  test('admits a personal bearer minted before provenance was recorded', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+    await db
+      .update(organizations)
+      .set({ external_org_id: 'org_target' })
+      .where(eq(organizations.id, organization.id));
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+  });
+
+  test('admits a personal bearer to an organization without an SSO policy', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+
+    await expect(
+      createCaller(utsCtx(user, { utsInteractiveSso: { amr: undefined } })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+  });
+
+  test('refuses a signed organization when the procedure names another', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+    const other = await ownedOrganization(user.id);
+
+    await expect(
+      createCaller(utsCtx(user, { signedOrganizationId: signed.id })).memberPing({
+        organizationId: other.id,
+      })
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('admits a signed organization the procedure names', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+
+    await expect(
+      createCaller(utsCtx(user, { signedOrganizationId: organization.id })).memberPing({
+        organizationId: organization.id,
+      })
+    ).resolves.toBe(user.id);
+  });
+
+  test('keeps an unbound personal bearer on the membership check', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+
+    await expect(
+      createCaller(utsCtx(user)).memberPing({ organizationId: organization.id })
+    ).resolves.toBe(user.id);
+  });
+
+  test('refuses a signed organization in a batch that names another', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+    const other = await ownedOrganization(user.id);
+
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { signedOrganizationId: signed.id }), [other.id])
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { signedOrganizationId: signed.id }), [signed.id])
+    ).resolves.toBeUndefined();
+  });
+
+  test('the batched role resolver refuses a batch that names another signed organization', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+    const other = await ownedOrganization(user.id);
+
+    await expect(
+      getOrganizationsAccessRoles(utsCtx(user, { signedOrganizationId: signed.id }), [
+        signed.id,
+        other.id,
+      ])
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      getOrganizationsAccessRoles(utsCtx(user, { signedOrganizationId: signed.id }), [signed.id])
+    ).resolves.toEqual(new Map([[signed.id, 'owner']]));
+    // An unbound caller keeps its multi-organization lookup.
+    await expect(getOrganizationsAccessRoles(utsCtx(user), [signed.id, other.id])).resolves.toEqual(
+      new Map([
+        [signed.id, 'owner'],
+        [other.id, 'owner'],
+      ])
+    );
+  });
+
+  test('the batched access check accepts either UUID case for the organization it signs', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+
+    // Owning the organization would admit it on membership alone; the casing must not decide.
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { signedOrganizationId: signed.id }), [
+        signed.id.toUpperCase(),
+      ])
+    ).resolves.toBeUndefined();
+  });
+
+  test('a tenant-bound credential names its target on a procedure whose target is optional', () => {
+    const signed = crypto.randomUUID();
+    const refusal = 'Organization does not match the credential';
+
+    for (const ctx of [{ signedOrganizationId: signed }, { utsSignedOrganizationId: signed }]) {
+      expect(() => assertSignedOrganizationScope(ctx, undefined)).toThrow(refusal);
+      expect(() => assertSignedOrganizationScope(ctx, null)).toThrow(refusal);
+      expect(() => assertSignedOrganizationScope(ctx, signed.toUpperCase())).not.toThrow();
+      expect(() => assertSignedOrganizationScope(ctx, crypto.randomUUID())).toThrow(refusal);
+    }
+    // A personal credential signs no organization and keeps its personal namespace.
+    expect(() => assertSignedOrganizationScope({}, undefined)).not.toThrow();
+    expect(() => assertSignedOrganizationScope({}, null)).not.toThrow();
+  });
+
+  test('a personal MCP grant fails closed on every organization target', () => {
+    const refusal = 'Organization does not match the credential';
+    const ctx = { utsPersonalScopeOnly: true as const };
+    expect(() => assertSignedOrganizationScope(ctx, crypto.randomUUID())).toThrow(refusal);
+    expect(() => assertSignedOrganizationScope(ctx, undefined)).not.toThrow();
+    expect(() => assertSignedOrganizationScope(ctx, null)).not.toThrow();
+  });
+
+  test('a personal MCP grant is refused organization access even as a member', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await expect(
+      ensureOrganizationAccess(utsCtx(user, { utsPersonalScopeOnly: true }), organization.id)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+  });
+
+  test('refuses a personal bearer on an SSO-required organization in a batch', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { utsInteractiveSso: { amr: undefined } }), [
+        organization.id,
+      ])
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ensureOrganizationsAccess(utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } }), [
+        organization.id,
+      ])
+    ).resolves.toBeUndefined();
+  });
+
+  test('the support-aware resolver binds the signed organization before the staff branch', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const signed = await ownedOrganization(admin.id);
+    const other = await ownedOrganization(admin.id);
+
+    await expect(
+      ensureOrganizationAccess(utsCtx(admin, { signedOrganizationId: signed.id }), other.id)
+    ).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: 'Organization does not match the credential',
+    });
+    await expect(
+      ensureOrganizationAccess(utsCtx(admin, { signedOrganizationId: signed.id }), signed.id)
+    ).resolves.toBe('owner');
+  });
+
+  test('the support-aware resolver binds the signed organization for a plain member', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const signed = await ownedOrganization(user.id);
+    const other = await ownedOrganization(user.id);
+
+    // Owning both organizations would admit either one on membership alone; the credential decides.
+    await expect(
+      ensureOrganizationAccess(utsCtx(user, { signedOrganizationId: signed.id }), other.id)
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ensureOrganizationAccess(utsCtx(user, { signedOrganizationId: signed.id }), signed.id)
+    ).resolves.toBe('owner');
+  });
+
+  test('the support-aware resolver enforces the organization SSO policy', async () => {
+    const user = await insertTestUser({ is_admin: false });
+    const organization = await ownedOrganization(user.id);
+    await requireSso(organization.id);
+
+    await expect(
+      ensureOrganizationAccess(
+        utsCtx(user, { utsInteractiveSso: { amr: undefined } }),
+        organization.id
+      )
+    ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(
+      ensureOrganizationAccess(
+        utsCtx(user, { utsInteractiveSso: { amr: ['sso'] } }),
+        organization.id
+      )
+    ).resolves.toBe('owner');
+  });
+});
+
+/**
  * The three access helpers share one refusal (`organizationRoleDeniedError`):
  * a soft-deleted organization reads as missing, and a caller that is a member
  * of a live organization gets the role-specific sentence. Every case here goes
@@ -2560,6 +2950,7 @@ describe('organization builders staff elevation audit', () => {
       user,
       authViaToken: false,
       credential: 'session',
+      webSessionId: 'test-web-session',
       tokenSource: null,
       ip: '203.0.113.7',
       trpcPath: 'organizations.ping',

@@ -6,6 +6,8 @@ import {
   KILO_EXTENSION_ORG_AGENT_SCOPES,
   TokenResponseSchema,
   UTS_ENDPOINTS,
+  type UtsOrgsListResponse,
+  type UtsSsoResolveResponse,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { SignJWT, calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
@@ -20,13 +22,25 @@ import {
   type FirstPartyRefreshInput,
   type GrantStore,
   type IssueCodeInput,
-  type ProofBinding,
   identityStoreGrants,
 } from '../../src/grants/store';
 import { tokenRefusalAccess } from '../../src/oauth/refusals';
+import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { handleToken, type TokenDeps } from '../../src/oauth/token-endpoint';
 import { firstPartyRefreshToken } from '../../src/token/credentials';
-import { TestDatabase, insertAccount, insertGatePass, sqlStateOf } from './harness';
+import {
+  TestDatabase,
+  insertAccount,
+  insertBrowserSession,
+  insertGatePass,
+  proofOf,
+  sqlStateOf,
+  waitForLockWaiters,
+} from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * The OAuth grant functions (migration 0004) through the Worker's own statements
@@ -44,7 +58,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  grants = identityStoreGrants(new IdentityStore(app));
+  grants = identityStoreGrants(new IdentityStore(app), authorityFixture.ports);
 });
 afterAll(() => db.drop());
 
@@ -55,8 +69,6 @@ const reference = (value: string) => sha256(value).toString('base64url').slice(0
 const feedEntry = (kind: 'grant' | 'third_party_family', id: string) =>
   expect.objectContaining({ kind, id, revokedBefore: null });
 const token = () => randomBytes(32).toString('base64url');
-/** A verified DPoP proof of the key `jkt`, with a fresh `jti`. */
-const proofOf = (jkt: Buffer): ProofBinding => ({ jkt, jti: randomUUID() });
 const device: DeviceContext = {
   label: 'Kilo CLI',
   platform: 'linux',
@@ -172,11 +184,7 @@ async function thirdPartyConsent(accountId: string, scopes = '{mcp:tools.read}')
   return { clientId, consentId: consent.rows[0].id };
 }
 
-/**
- * A third-party family created through a code exchange; returns its first refresh token and the
- * exchange it came from.
- */
-async function thirdPartyFamily(accountId: string) {
+async function issueThirdPartyCode(accountId: string) {
   const { clientId, consentId } = await thirdPartyConsent(accountId);
   const code = token();
   const verifier = token();
@@ -211,8 +219,13 @@ async function thirdPartyFamily(accountId: string) {
     scopes: null,
     resources: null,
   };
-  expect((await grants.exchangeCode(exchange)).outcome).toBe('issued');
   return { clientId, consentId, familyId, refreshToken, exchange };
+}
+
+async function thirdPartyFamily(accountId: string) {
+  const fixture = await issueThirdPartyCode(accountId);
+  expect((await grants.exchangeCode(fixture.exchange)).outcome).toBe('issued');
+  return fixture;
 }
 
 function refreshThirdParty(clientId: string, presented: string, next = token()) {
@@ -230,13 +243,48 @@ function refreshThirdParty(clientId: string, presented: string, next = token()) 
 }
 
 describe('authorization codes', () => {
+  it('counts redeemed codes against the recent account and client allowance', async () => {
+    const accountId = await insertAccount(owner);
+    for (let count = 0; count < 10; count++) {
+      const fixture = await issueFirstPartyCode(accountId);
+      expect((await grants.exchangeCode(exchangeInput(fixture))).outcome).toBe('issued');
+    }
+    const issue: Omit<IssueCodeInput, 'client'> = {
+      environment,
+      accountId,
+      browserSessionId: null,
+      redirectUri: 'http://127.0.0.1:4100/callback',
+      codeHash: sha256(token()),
+      codeChallenge: token(),
+      audiences: ['gateway'],
+      scopes: ['gateway:models.read'],
+      orgId: null,
+      authTime: new Date(),
+      amr: ['passkey'],
+    };
+    const cli: IssueCodeInput['client'] = {
+      kind: 'first_party',
+      clientId: 'kilo-cli',
+      dpopJkt: randomBytes(32),
+    };
+    await expect(grants.issueCode({ ...issue, client: cli })).resolves.toEqual({
+      outcome: 'rate_limited',
+    });
+    await expect(
+      grants.issueCode({
+        ...issue,
+        client: { ...cli, clientId: 'kilo-mobile' },
+        redirectUri: 'com.kilocode.kiloapp:/oauth/callback',
+        audiences: ['kilo-api'],
+        scopes: [KILO_API_PROFILE_READ_SCOPE],
+      })
+    ).resolves.toMatchObject({ outcome: 'issued' });
+  });
+
   it('issues, exchanges and refreshes an open-organization extension grant without SSO', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-      [orgId, accountId]
-    );
+    authorityFixture.member(accountId, orgId, 'member');
     const jkt = randomBytes(32);
     const redirectUri = `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`;
     const code = token();
@@ -288,24 +336,6 @@ describe('authorization codes', () => {
         resources: null,
       })
     ).toMatchObject({ outcome: 'issued' });
-
-    await owner.query(
-      `INSERT INTO uts.web_organization_authority_holds
-         (intent_id, org_id, predecessor_version, operation_id, batch_digest, effect, state)
-       VALUES ($1, $2, 0, $3, $4, '{}'::jsonb, 'prepared')`,
-      [randomUUID(), orgId, randomUUID(), randomBytes(32)]
-    );
-    await expect(
-      grants.refreshFirstParty({
-        environment,
-        tokenHash: sha256(refreshToken),
-        grantId,
-        clientId: 'kilo-extension',
-        proof: proofOf(jkt),
-        scopes: null,
-        resources: null,
-      })
-    ).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
   });
 
   it('stores a first-party code with its DPoP key and writes one audit row without the code', async () => {
@@ -368,14 +398,8 @@ describe('authorization codes', () => {
     expect(await grants.issueCode({ ...base, accountId: member, orgId })).toEqual({
       outcome: 'access_denied',
     });
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-      [orgId, member]
-    );
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
-      [orgId]
-    );
+    authorityFixture.member(member, orgId, 'member');
+    authorityFixture.policy(orgId, 'required');
     expect(await grants.issueCode({ ...base, accountId: member, orgId })).toEqual({
       outcome: 'access_denied',
     });
@@ -415,9 +439,83 @@ describe('authorization codes', () => {
       orgRole: null,
     });
   });
+
+  it('caps codes at the grant limit for a public client but not for the web client', async () => {
+    const accountId = await insertAccount(owner);
+    const existing = await firstPartyGrant(accountId);
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (
+         account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+         allowed_scopes, idle_expires_at, expires_at
+       )
+       SELECT account_id, device_session_id, client_id, client_class,
+              sha256(uuid_send(gen_random_uuid())), dpop_jkt, allowed_scopes,
+              idle_expires_at, expires_at
+       FROM uts.refresh_grants CROSS JOIN generate_series(1, 29)
+       WHERE id = $1`,
+      [existing.grantId]
+    );
+    const input = {
+      environment,
+      accountId,
+      browserSessionId: null,
+      audiences: ['gateway'],
+      scopes: ['gateway:models.read'],
+      orgId: null,
+      codeChallenge: sha256(token()).toString('base64url'),
+      authTime: new Date(),
+      amr: ['passkey'],
+    } satisfies Omit<IssueCodeInput, 'codeHash' | 'client' | 'redirectUri'>;
+    expect(
+      await grants.issueCode({
+        ...input,
+        codeHash: sha256(token()),
+        client: { kind: 'first_party', clientId: 'kilo-cli', dpopJkt: randomBytes(32) },
+        redirectUri: 'http://127.0.0.1:4100/callback',
+      })
+    ).toEqual({ outcome: 'grant_limit' });
+    expect(
+      await grants.issueCode({
+        ...input,
+        codeHash: sha256(token()),
+        client: { kind: 'confidential_web', clientId: 'kilo-web' },
+        browserSessionId: await insertBrowserSession(owner, accountId),
+        redirectUri: 'http://localhost:3000/api/auth/uts/callback',
+      })
+    ).toEqual({ outcome: 'issued', orgRole: null });
+  });
 });
 
 describe('code exchange', () => {
+  it('caps concurrent live grants without removing the right to revoke one and free a slot', async () => {
+    const accountId = await insertAccount(owner);
+    const existing = await firstPartyGrant(accountId);
+    const fixture = await issueFirstPartyCode(accountId);
+    const input = exchangeInput(fixture);
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (
+         account_id, device_session_id, client_id, client_class, token_hash, dpop_jkt,
+         allowed_scopes, idle_expires_at, expires_at
+       )
+       SELECT account_id, device_session_id, client_id, client_class,
+              sha256(uuid_send(gen_random_uuid())), dpop_jkt, allowed_scopes,
+              idle_expires_at, expires_at
+       FROM uts.refresh_grants CROSS JOIN generate_series(1, 29)
+       WHERE id = $1`,
+      [existing.grantId]
+    );
+    expect(await grants.exchangeCode(input)).toEqual({ outcome: 'grant_limit', feedEntries: [] });
+    const revoked = await grants.revoke({
+      environment,
+      tokenHash: existing.refreshTokenHash,
+      clientId: input.clientId,
+    });
+    expect(revoked.feedEntries).toEqual([feedEntry('grant', existing.grantId)]);
+    expect(
+      (await grants.exchangeCode(exchangeInput(fixture, { grantId: input.grantId }))).outcome
+    ).toBe('issued');
+  });
+
   it('creates a device session and a DPoP-bound desktop grant, and lists every jti in one audit row', async () => {
     const accountId = await insertAccount(owner);
     const fixture = await issueFirstPartyCode(accountId);
@@ -547,6 +645,51 @@ describe('code exchange', () => {
       feedEntries: [],
     });
   });
+
+  it.each(['first_party', 'third_party'])(
+    'does not create a %s grant when the code expires during exchange',
+    async kind => {
+      const accountId = await insertAccount(owner);
+      const input =
+        kind === 'first_party'
+          ? exchangeInput(await issueFirstPartyCode(accountId))
+          : (await issueThirdPartyCode(accountId)).exchange;
+
+      const { rows } = await owner.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      let redeem: Promise<{ outcome: string }> | undefined;
+      await owner.query('BEGIN');
+      try {
+        await owner.query(
+          'SELECT code_hash FROM uts.authorization_codes WHERE code_hash = $1 FOR UPDATE',
+          [input.codeHash]
+        );
+        redeem = grants.exchangeCode(input);
+        await waitForLockWaiters(owner, rows[0].pid, 1);
+        await owner.query(
+          'UPDATE uts.authorization_codes SET expires_at = clock_timestamp() WHERE code_hash = $1',
+          [input.codeHash]
+        );
+        await owner.query('COMMIT');
+      } catch (error) {
+        await owner.query('ROLLBACK');
+        await redeem?.catch(() => undefined);
+        throw error;
+      }
+
+      await expect(redeem).resolves.toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+      const state = await owner.query(
+        `SELECT status, grant_id FROM uts.authorization_codes WHERE code_hash = $1`,
+        [input.codeHash]
+      );
+      expect(state.rows).toEqual([{ status: 'issued', grant_id: null }]);
+      const created = await owner.query(
+        `SELECT id FROM uts.refresh_grants WHERE id = $1
+         UNION ALL SELECT id FROM uts.third_party_grant_families WHERE id = $1`,
+        [input.grantId]
+      );
+      expect(created.rows).toEqual([]);
+    }
+  );
 
   it('selects the requested scopes and refuses a scope or resource outside the code', async () => {
     const accountId = await insertAccount(owner);
@@ -811,6 +954,252 @@ describe('code exchange', () => {
     });
   });
 
+  it('detects a reused org code and ends its grant even after the authority changed (B3-17)', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'member');
+    const jkt = randomBytes(32);
+    const redirectUri = `https://${'b'.repeat(32)}.chromiumapp.org/kilo-account`;
+    const code = token();
+    const challenge = sha256(token()).toString('base64url');
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(code),
+        client: { kind: 'first_party', clientId: 'kilo-extension', dpopJkt: jkt },
+        accountId,
+        browserSessionId: null,
+        redirectUri,
+        audiences: ['kilo-api'],
+        scopes: [...KILO_EXTENSION_ORG_AGENT_SCOPES],
+        orgId,
+        codeChallenge: challenge,
+        authTime: new Date(),
+        amr: ['passkey'],
+      })
+    ).toMatchObject({ outcome: 'issued' });
+    const exchange = (grantId: string) =>
+      grants.exchangeCode({
+        environment,
+        codeHash: sha256(code),
+        clientId: 'kilo-extension',
+        redirectUri,
+        codeChallenge: challenge,
+        binding: { kind: 'first_party', proof: proofOf(jkt), clientClass: 'desktop', device },
+        grantId,
+        refreshTokenHash: sha256(token()),
+        scopes: null,
+        resources: null,
+      });
+    const grantId = randomUUID();
+    expect(await exchange(grantId)).toMatchObject({ outcome: 'issued' });
+    authorityFixture.removeMember(accountId, orgId);
+    expect(await exchange(randomUUID())).toEqual({
+      outcome: 'invalid_grant',
+      feedEntries: [feedEntry('grant', grantId)],
+      deniedAudited: true,
+    });
+    expect(
+      (await owner.query('SELECT status FROM uts.refresh_grants WHERE id = $1', [grantId])).rows
+    ).toEqual([{ status: 'revoked' }]);
+    expect((await auditRows(accountId)).at(-1)?.type).toBe('ai.kilo.uts.authorization_code.reused');
+  });
+
+  it('creates no family under a client whose block commits during the exchange (B3-06)', async () => {
+    const accountId = await insertAccount(owner);
+    const fixture = await issueThirdPartyCode(accountId);
+    const blocker = await db.connectAsOwner();
+    const {
+      rows: [{ pid }],
+    } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+    await blocker.query('BEGIN');
+    await blocker.query(
+      `UPDATE uts.third_party_clients SET status = 'blocked' WHERE client_id = $1`,
+      [fixture.clientId]
+    );
+    let exchanged;
+    try {
+      exchanged = grants.exchangeCode(fixture.exchange);
+      // The exchange's FOR SHARE on the client waits for the uncommitted block.
+      await waitForLockWaiters(owner, pid, 1);
+      await blocker.query('COMMIT');
+    } finally {
+      await blocker.end();
+    }
+    expect(await exchanged).toMatchObject({ outcome: 'invalid_grant' });
+    expect(
+      (
+        await owner.query(
+          `SELECT 1 FROM uts.third_party_grant_families WHERE client_id = $1 AND status = 'active'`,
+          [fixture.clientId]
+        )
+      ).rowCount
+    ).toBe(0);
+  });
+
+  it('carries the SSO organization of the approving browser session onto a third-party exchange (B3-32)', async () => {
+    const accountId = await insertAccount(owner);
+    const { clientId, consentId } = await thirdPartyConsent(accountId);
+    const ssoOrganization = `org_${randomUUID()}`;
+    const authTime = new Date();
+    const session = await owner.query<{ id: string }>(
+      `INSERT INTO uts.browser_sessions
+         (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at, sso_connection_id, sso_organization_id)
+       VALUES ($1, $2, $3, '{sso}', now() + interval '1 day', now() + interval '2 days', $4, $5)
+       RETURNING id`,
+      [accountId, sha256(token()), authTime, `conn_${randomUUID()}`, ssoOrganization]
+    );
+    const code = token();
+    const challenge = sha256(token()).toString('base64url');
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(code),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId,
+        browserSessionId: session.rows[0].id,
+        redirectUri: 'https://client.example.com/callback',
+        audiences: ['mcp'],
+        scopes: ['mcp:tools.read'],
+        orgId: null,
+        codeChallenge: challenge,
+        authTime,
+        amr: ['sso'],
+      })
+    ).toEqual({ outcome: 'issued', orgRole: null });
+    const familyId = randomUUID();
+    const refreshToken = token();
+    expect(
+      await grants.exchangeCode({
+        environment,
+        codeHash: sha256(code),
+        clientId,
+        redirectUri: 'https://client.example.com/callback',
+        codeChallenge: challenge,
+        binding: { kind: 'third_party' },
+        grantId: familyId,
+        refreshTokenHash: sha256(refreshToken),
+        scopes: null,
+        resources: null,
+      })
+    ).toMatchObject({ outcome: 'issued', ssoOrganizationId: ssoOrganization });
+    const stored = await owner.query<{ sso_organization_id: string | null }>(
+      'SELECT sso_organization_id FROM uts.third_party_grant_families WHERE id = $1',
+      [familyId]
+    );
+    expect(stored.rows).toEqual([{ sso_organization_id: ssoOrganization }]);
+    // The browser session moving on does not move the family: rotation reads what approval stored.
+    await owner.query('UPDATE uts.browser_sessions SET sso_organization_id = $2 WHERE id = $1', [
+      session.rows[0].id,
+      `org_${randomUUID()}`,
+    ]);
+    const rotated = refreshThirdParty(clientId, refreshToken);
+    expect(await rotated.result).toMatchObject({
+      outcome: 'issued',
+      familyId,
+      ssoOrganizationId: ssoOrganization,
+    });
+    expect(
+      await sqlStateOf(() =>
+        app.query(
+          `UPDATE uts.third_party_grant_families SET sso_organization_id = 'org_other' WHERE id = $1`,
+          [familyId]
+        )
+      )
+    ).toBe('42501');
+  });
+
+  it('B3-32: binds an org-bound third-party family sso_organization_id to the code selected proof even if the browser session switches SSO org before exchange', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const connectionId = `conn_${randomUUID()}`;
+    const ssoOrganization = `org_${randomUUID()}`;
+    const switchedOrg = `org_${randomUUID()}`;
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.policy(orgId, 'required');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: connectionId,
+      workosOrganizationId: ssoOrganization,
+    });
+    const proof = authorityFixture.connectionOf(orgId);
+    const { clientId, consentId } = await thirdPartyConsent(accountId, '{kilo-api:profile.read}');
+    await owner.query('UPDATE uts.third_party_consents SET org_id = $2 WHERE id = $1', [
+      consentId,
+      orgId,
+    ]);
+    const authTime = new Date();
+    const session = await owner.query<{ id: string }>(
+      `INSERT INTO uts.browser_sessions
+         (account_id, token_hash, auth_time, amr, idle_expires_at, expires_at, sso_connection_id, sso_organization_id, selected_sso_activation)
+       VALUES ($1, $2, $3, '{sso}', now() + interval '1 day', now() + interval '2 days', $4, $5, $6)
+       RETURNING id`,
+      [
+        accountId,
+        sha256(token()),
+        authTime,
+        proof.workosConnectionId,
+        proof.workosOrganizationId,
+        proof.selectedSsoActivation,
+      ]
+    );
+    const code = token();
+    const challenge = sha256(token()).toString('base64url');
+    expect(
+      await grants.issueCode({
+        environment,
+        codeHash: sha256(code),
+        client: { kind: 'third_party', clientId, consentId },
+        accountId,
+        browserSessionId: session.rows[0].id,
+        redirectUri: 'https://client.example.com/callback',
+        audiences: ['kilo-api'],
+        scopes: ['kilo-api:profile.read'],
+        orgId,
+        codeChallenge: challenge,
+        authTime,
+        amr: ['sso'],
+      })
+    ).toEqual({ outcome: 'issued', orgRole: 'member' });
+    // Browser session switches to another SSO org before the code is exchanged.
+    await owner.query('UPDATE uts.browser_sessions SET sso_organization_id = $2 WHERE id = $1', [
+      session.rows[0].id,
+      switchedOrg,
+    ]);
+    const familyId = randomUUID();
+    const refreshToken = token();
+    const exchanged = await grants.exchangeCode({
+      environment,
+      codeHash: sha256(code),
+      clientId,
+      redirectUri: 'https://client.example.com/callback',
+      codeChallenge: challenge,
+      binding: { kind: 'third_party' },
+      grantId: familyId,
+      refreshTokenHash: sha256(refreshToken),
+      scopes: null,
+      resources: null,
+    });
+    expect(exchanged).toMatchObject({ outcome: 'issued', ssoOrganizationId: ssoOrganization });
+    const stored = await owner.query<{ sso_organization_id: string | null }>(
+      'SELECT sso_organization_id FROM uts.third_party_grant_families WHERE id = $1',
+      [familyId]
+    );
+    expect(stored.rows).toEqual([{ sso_organization_id: ssoOrganization }]);
+  });
+
+  it('B3-32: keeps a family without a stored SSO organization at null through rotation', async () => {
+    const accountId = await insertAccount(owner);
+    const { clientId, familyId, refreshToken } = await thirdPartyFamily(accountId);
+    const stored = await owner.query<{ sso_organization_id: string | null }>(
+      'SELECT sso_organization_id FROM uts.third_party_grant_families WHERE id = $1',
+      [familyId]
+    );
+    expect(stored.rows).toEqual([{ sso_organization_id: null }]);
+    const rotated = refreshThirdParty(clientId, refreshToken);
+    const result = await rotated.result;
+    expect(result).toMatchObject({ outcome: 'issued', familyId, ssoOrganizationId: null });
+  });
+
   it('creates a third-party family whose id is the grant id, with its first token', async () => {
     const accountId = await insertAccount(owner);
     const { familyId, refreshToken } = await thirdPartyFamily(accountId);
@@ -848,22 +1237,13 @@ describe('first-party refresh', () => {
     const authTime = new Date();
     const scopes = [KILO_API_UTS_SCOPES.permissionPolicyRead];
     const amr = ['sso'] as const;
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-      [orgId, accountId]
-    );
-    await owner.query(
-      `INSERT INTO uts.org_sso_policies (org_id, enforcement, event_version) VALUES ($1, 'required', 1)`,
-      [orgId]
-    );
-    await owner.query(
-      `INSERT INTO uts.sso_connections (org_id, workos_connection_id, workos_organization_id) VALUES ($1, $2, $3)`,
-      [orgId, connection, workosOrg]
-    );
-    await owner.query(
-      `INSERT INTO uts.sso_domains (org_id, domain, status, dns_challenge_hash, verified_at) VALUES ($1, $2, 'verified', $3, now())`,
-      [orgId, `${randomUUID()}.example.org`, randomBytes(32)]
-    );
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.policy(orgId, 'required');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+    authorityFixture.domain(orgId, `${randomUUID()}.example.org`);
     await owner.query(
       `INSERT INTO uts.browser_sessions (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at) VALUES ($1, $2, $3, $4, '{sso}', now() + interval '1 day', now() + interval '2 days')`,
       [browserSessionId, accountId, randomBytes(32), authTime]
@@ -884,9 +1264,16 @@ describe('first-party refresh', () => {
         amr,
       })
     ).toEqual({ outcome: 'access_denied' });
+    const proof = authorityFixture.connectionOf(orgId);
     await owner.query(
-      `UPDATE uts.browser_sessions b SET sso_connection_id = s.workos_connection_id, sso_organization_id = s.workos_organization_id, selected_sso_activation = s.selected_sso_activation FROM uts.sso_connections s WHERE b.id = $1 AND s.org_id = $2`,
-      [browserSessionId, orgId]
+      `UPDATE uts.browser_sessions SET sso_connection_id = $2, sso_organization_id = $3,
+         selected_sso_activation = $4 WHERE id = $1`,
+      [
+        browserSessionId,
+        proof.workosConnectionId,
+        proof.workosOrganizationId,
+        proof.selectedSsoActivation,
+      ]
     );
     const issue = () =>
       issueFirstPartyCode(accountId, { browserSessionId, orgId, authTime, amr }, scopes);
@@ -900,14 +1287,289 @@ describe('first-party refresh', () => {
       refreshToken: exchanged.refreshToken,
     };
     expect(await refresh(grant)).toMatchObject({ outcome: 'issued', orgId, scopes });
-    await owner.query(
-      `UPDATE uts.sso_connections SET workos_organization_id = $1 WHERE org_id = $2`,
-      [`org_${randomUUID()}`, orgId]
-    );
+    authorityFixture.organizationAuthority(orgId, `org_${randomUUID()}`);
     expect(await grants.exchangeCode(exchangeInput(pending))).toMatchObject({
       outcome: 'invalid_grant',
     });
     expect(await refresh(grant)).toEqual({ outcome: 'invalid_grant' });
+  });
+
+  it('refuses a CLI permission-policy grant once the organization serves a second connection', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const connection = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    const domain = `${randomUUID().slice(0, 8)}.example.org`;
+    const browserSessionId = randomUUID();
+    const authTime = new Date();
+    const scopes = [KILO_API_UTS_SCOPES.permissionPolicyRead];
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+    // The issue path reads the same required policy through the mirror port, so the code records
+    // the browser session's proof; the exchange then re-checks it against the live authority.
+    authorityFixture.policy(orgId, 'required');
+    authorityFixture.domain(orgId, domain);
+    await owner.query(
+      `INSERT INTO uts.browser_sessions (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at)
+       VALUES ($1, $2, $3, $4, '{sso}', now() + interval '1 day', now() + interval '2 days')`,
+      [browserSessionId, accountId, randomBytes(32), authTime]
+    );
+    const secondProof = authorityFixture.connectionOf(orgId);
+    await owner.query(
+      `UPDATE uts.browser_sessions SET sso_connection_id = $2,
+         sso_organization_id = $3, selected_sso_activation = $4
+       WHERE id = $1`,
+      [
+        browserSessionId,
+        secondProof.workosConnectionId,
+        secondProof.workosOrganizationId,
+        secondProof.selectedSsoActivation,
+      ]
+    );
+    // The live authority an organization with two connections answers: both serve its policy.
+    const connections = [connection];
+    const ports: AuthorityPorts = {
+      orgs: async () =>
+        ({
+          outcome: 'ok',
+          organizations: [{ id: orgId, name: 'Acme', role: 'member', ssoEnforcement: 'required' }],
+        }) satisfies UtsOrgsListResponse,
+      sso: async () =>
+        ({
+          outcome: 'ok',
+          appOrganizationId: orgId,
+          orgName: 'Acme',
+          workosOrganizationId: workosOrg,
+          workosConnectionIds: connections,
+          workosConnectionId: connections[0],
+          verifiedDomains: [domain],
+          enforcement: 'required',
+        }) satisfies UtsSsoResolveResponse,
+    };
+    const cliGrants = identityStoreGrants(new IdentityStore(app), ports);
+    const code = await issueFirstPartyCode(
+      accountId,
+      { browserSessionId, orgId, authTime, amr: ['sso'] },
+      scopes
+    );
+    const exchanged = exchangeInput(code);
+    expect(await cliGrants.exchangeCode(exchanged)).toMatchObject({ outcome: 'issued', orgId });
+    const grant = {
+      grantId: exchanged.grantId,
+      jkt: code.jkt,
+      refreshToken: exchanged.refreshToken,
+    };
+    const refresh = () =>
+      cliGrants.refreshFirstParty({
+        environment,
+        tokenHash: sha256(grant.refreshToken),
+        grantId: grant.grantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(grant.jkt),
+        scopes: null,
+        resources: null,
+      });
+    expect(await refresh()).toMatchObject({ outcome: 'issued', orgId });
+    connections.push(`conn_${randomUUID()}`);
+    // The grant was issued for one connection; a second one makes the authority ambiguous, so the
+    // stored proof that still names a live connection is not enough.
+    expect(await refresh()).toEqual({ outcome: 'invalid_grant' });
+    expect(
+      await cliGrants.introspect({
+        tokenHash: sha256(grant.refreshToken),
+        clientId: 'kilo-cli',
+        proof: proofOf(grant.jkt),
+      })
+    ).toEqual({ outcome: 'inactive' });
+  });
+
+  it('fences an organization-bound refresh on a prepared credential-removal hold', async () => {
+    const accountId = await insertAccount(owner);
+    const orgId = randomUUID();
+    const connection = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    const domain = `${randomUUID().slice(0, 8)}.example.org`;
+    authorityFixture.member(accountId, orgId, 'member');
+    authorityFixture.connection(orgId, {
+      workosConnectionId: connection,
+      workosOrganizationId: workosOrg,
+    });
+    authorityFixture.domain(orgId, domain);
+    authorityFixture.policy(orgId, 'required');
+    const device = await owner.query<{ id: string }>(
+      `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
+       VALUES ($1, 'desktop', 'hold fence', 'linux', now(), '{passkey}') RETURNING id`,
+      [accountId]
+    );
+    const grantId = randomUUID();
+    const refreshToken = randomBytes(32);
+    const jkt = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (id, account_id, device_session_id, client_id, client_class,
+         token_hash, dpop_jkt, allowed_scopes, org_id, idle_expires_at, expires_at,
+         selected_sso_connection, selected_sso_organization, selected_sso_activation)
+       VALUES ($1, $2, $3, 'kilo-cli', 'desktop', $4, $5, array['kilo-api:profile.read']::text[], $6,
+         now() + interval '1 hour', now() + interval '30 days', $7, $8, gen_random_uuid())`,
+      [grantId, accountId, device.rows[0].id, refreshToken, jkt, orgId, connection, workosOrg]
+    );
+    const refresh = () =>
+      grants.refreshFirstParty({
+        environment,
+        tokenHash: refreshToken,
+        grantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(jkt),
+        scopes: null,
+        resources: null,
+      });
+    expect(await refresh()).toMatchObject({ outcome: 'issued', orgId });
+    // A prepared credential removal holds the subject's user stream: nothing it holds is current.
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state)
+       VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared')`,
+      [randomUUID(), accountId]
+    );
+    expect(await refresh()).toEqual({ outcome: 'invalid_grant' });
+  });
+
+  it('answers a retryable 503 while a prepared hold masks an active account, and refuses once blocked', async () => {
+    const accountId = await insertAccount(owner);
+    const device = await owner.query<{ id: string }>(
+      `INSERT INTO uts.device_sessions (account_id, client_class, device_label, platform, auth_time, amr)
+       VALUES ($1, 'desktop', 'hold retry', 'linux', now(), '{passkey}') RETURNING id`,
+      [accountId]
+    );
+    const grantId = randomUUID();
+    const refreshToken = randomBytes(32);
+    const jkt = randomBytes(32);
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (id, account_id, device_session_id, client_id, client_class,
+         token_hash, dpop_jkt, allowed_scopes, idle_expires_at, expires_at)
+       VALUES ($1, $2, $3, 'kilo-cli', 'desktop', $4, $5, array['kilo-api:profile.read']::text[],
+         now() + interval '1 hour', now() + interval '30 days')`,
+      [grantId, accountId, device.rows[0].id, refreshToken, jkt]
+    );
+    const refresh = () =>
+      grants.refreshFirstParty({
+        environment,
+        tokenHash: refreshToken,
+        grantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(jkt),
+        scopes: null,
+        resources: null,
+      });
+    const introspect = () =>
+      grants.introspect({ tokenHash: refreshToken, clientId: 'kilo-cli', proof: proofOf(jkt) });
+    expect(await refresh()).toMatchObject({ outcome: 'issued' });
+    // A prepared removal masks an otherwise active account for the length of the hold.
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [accountId]
+    );
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state, saved_status)
+       VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'active')`,
+      [randomUUID(), accountId]
+    );
+    expect(await refresh()).toEqual({ outcome: 'temporarily_unavailable' });
+    expect(await introspect()).toEqual({ outcome: 'temporarily_unavailable' });
+    // A hold that began on an account blocked already keeps the terminal answer.
+    await owner.query(
+      `UPDATE uts.authority_holds SET saved_status = 'blocked' WHERE subject = $1`,
+      [accountId]
+    );
+    expect(await refresh()).toEqual({ outcome: 'invalid_grant' });
+    expect(await introspect()).toEqual({ outcome: 'inactive' });
+  });
+
+  it('keeps a revoked grant and a wrong proof terminal under a prepared hold, and a live one retryable', async () => {
+    const accountId = await insertAccount(owner);
+    const grant = await firstPartyGrant(accountId);
+    // The hold masks an otherwise active account for the length of a credential removal.
+    await owner.query(
+      `UPDATE uts.accounts SET status = 'blocked', blocked_at = now() WHERE id = $1`,
+      [accountId]
+    );
+    await owner.query(
+      `INSERT INTO uts.authority_holds (intent_id, subject, predecessor_version, last_version,
+         batch_digest, state, saved_status)
+       VALUES ($1, $2, 0, 1, decode(repeat('02', 32), 'hex'), 'prepared', 'active')`,
+      [randomUUID(), accountId]
+    );
+    const refresh = (overrides: Partial<FirstPartyRefreshInput> = {}) =>
+      grants.refreshFirstParty({
+        environment,
+        tokenHash: sha256(grant.refreshToken),
+        grantId: grant.grantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(grant.jkt),
+        scopes: null,
+        resources: null,
+        ...overrides,
+      });
+    const introspect = (proof = proofOf(grant.jkt)) =>
+      grants.introspect({ tokenHash: sha256(grant.refreshToken), clientId: 'kilo-cli', proof });
+    // A live grant behind the same snapshot is retryable, never terminal.
+    expect(await refresh()).toEqual({ outcome: 'temporarily_unavailable' });
+    expect(await introspect()).toEqual({ outcome: 'temporarily_unavailable' });
+    // A wrong key is a denial, not a hold answer, and is still audited.
+    expect(await refresh({ proof: proofOf(randomBytes(32)) })).toEqual({
+      outcome: 'dpop_mismatch',
+    });
+    expect(await introspect(proofOf(randomBytes(32)))).toEqual({ outcome: 'inactive' });
+    const denied = (await auditRows(accountId)).filter(
+      row => row.type === 'ai.kilo.uts.token.denied'
+    );
+    expect(denied.at(-1)).toMatchObject({
+      event: { data: { outcome: 'denied', outcomeDetail: 'dpop key mismatch' } },
+    });
+    // A revoked grant stays terminal despite the same hold: the hold never revives it.
+    // `refresh_grants_status_shape` requires both columns with the revoked status.
+    await owner.query(
+      `UPDATE uts.refresh_grants
+         SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = $1`,
+      [grant.grantId]
+    );
+    expect(await refresh()).toEqual({ outcome: 'invalid_grant' });
+    expect(await introspect()).toEqual({ outcome: 'inactive' });
+  });
+
+  it('answers retryable while a hold transaction holds the subject lock, and issues once it commits', async () => {
+    const accountId = await insertAccount(owner);
+    const grant = await firstPartyGrant(accountId);
+    const blocker = await db.connectAsOwner();
+    const refresh = () =>
+      grants.refreshFirstParty({
+        environment,
+        tokenHash: sha256(grant.refreshToken),
+        grantId: grant.grantId,
+        clientId: 'kilo-cli',
+        proof: proofOf(grant.jkt),
+        scopes: null,
+        resources: null,
+      });
+    // A credential removal holds the subject's user stream for its whole transaction; the
+    // non-blocking shared lock is what tells a refresh the hold is still open.
+    await blocker.query('BEGIN');
+    try {
+      await blocker.query(
+        `SELECT pg_advisory_xact_lock(hashtextextended('uts.subject:' || $1::text, 0))`,
+        [accountId]
+      );
+      expect(await refresh()).toEqual({ outcome: 'temporarily_unavailable' });
+      await blocker.query('COMMIT');
+    } finally {
+      await blocker.end();
+    }
+    // The same token answers issued once the hold transaction ends.
+    expect(await refresh()).toMatchObject({ outcome: 'issued' });
   });
 
   it.each([true, false])('drops retired refresh scopes (profile: %s)', async keepProfile => {
@@ -1009,21 +1671,23 @@ describe('first-party refresh', () => {
   it('records the proof jti under the proof key and refuses it a second time', async () => {
     const accountId = await insertAccount(owner);
     const grant = await firstPartyGrant(accountId);
-    const proof = proofOf(grant.jkt);
+    const time = await owner.query<{ iat: number }>(
+      'SELECT floor(extract(epoch FROM now()))::int + 45 AS iat'
+    );
+    const proof = { ...proofOf(grant.jkt), iat: time.rows[0].iat };
     expect((await refresh(grant, { proof })).outcome).toBe('issued');
     const before = (await auditRows(accountId)).length;
     expect(await refresh(grant, { proof })).toEqual({ outcome: 'dpop_replay' });
     expect(await auditRows(accountId)).toHaveLength(before);
-    const stored = await owner.query<{ kept: number }>(
-      `SELECT extract(epoch FROM expires_at - now()) AS kept FROM uts.dpop_proofs
+    const stored = await owner.query<{ expiry: number }>(
+      `SELECT extract(epoch FROM expires_at)::int AS expiry FROM uts.dpop_proofs
        WHERE jkt = $1 AND jti = $2`,
       [grant.jkt, proof.jti]
     );
-    expect(Number(stored.rows[0].kept)).toBeGreaterThan(119);
-    expect(Number(stored.rows[0].kept)).toBeLessThanOrEqual(121);
+    expect(stored.rows).toEqual([{ expiry: proof.iat + 121 }]);
     // The same jti under another key is another proof.
     const other = await firstPartyGrant(accountId);
-    const sameJti = await refresh(other, { proof: { jkt: other.jkt, jti: proof.jti } });
+    const sameJti = await refresh(other, { proof: { ...proof, jkt: other.jkt } });
     expect(sameJti.outcome).toBe('issued');
   });
 
@@ -1161,20 +1825,14 @@ describe('first-party refresh', () => {
 
     const memberId = await insertAccount(owner);
     const orgId = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-      [orgId, memberId]
-    );
+    authorityFixture.member(memberId, orgId, 'member');
     const fixture = await issueFirstPartyCode(memberId, { orgId });
     const input = exchangeInput(fixture);
     const exchanged = await grants.exchangeCode(input);
     expect(exchanged).toMatchObject({ outcome: 'issued', orgId });
     const orgGrant = { ...input, jkt: fixture.jkt };
     expect((await refresh(orgGrant)).outcome).toBe('issued');
-    await owner.query(
-      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now() WHERE org_id = $1`,
-      [orgId]
-    );
+    authorityFixture.removeOrganizationMembers(orgId);
     expect(await refresh(orgGrant)).toEqual({ outcome: 'invalid_grant' });
   });
 
@@ -1236,7 +1894,48 @@ describe('third-party refresh rotation', () => {
       },
     });
     expect(await eventsText(accountId)).not.toContain(first.next);
+    // A second rotation waits out the 30-second floor; past it, the new token rotates again.
+    await owner.query(
+      `UPDATE uts.third_party_refresh_tokens
+       SET issued_at = issued_at - interval '31 seconds',
+           idle_expires_at = idle_expires_at - interval '31 seconds'
+       WHERE family_id = $1`,
+      [family.familyId]
+    );
     expect((await refreshThirdParty(family.clientId, first.next).result).outcome).toBe('issued');
+  });
+
+  it('refuses a second rotation within 30 seconds without revoking the family (B3-28)', async () => {
+    const accountId = await insertAccount(owner);
+    const family = await thirdPartyFamily(accountId);
+    const first = refreshThirdParty(family.clientId, family.refreshToken);
+    expect((await first.result).outcome).toBe('issued');
+    const rotatedBefore = await owner.query(
+      'SELECT 1 FROM uts.third_party_rotated_tokens WHERE family_id = $1',
+      [family.familyId]
+    );
+    const quick = refreshThirdParty(family.clientId, first.next);
+    const answer = await quick.result;
+    expect(answer).toMatchObject({ outcome: 'slow_down' });
+    if (answer.outcome === 'slow_down') {
+      expect(answer.retryAfterSeconds).toBeGreaterThan(0);
+      expect(answer.retryAfterSeconds).toBeLessThanOrEqual(30);
+    }
+    // Nothing rotated and the family lives: the same token still holds, and no new tombstone.
+    expect(
+      (
+        await owner.query('SELECT 1 FROM uts.third_party_rotated_tokens WHERE family_id = $1', [
+          family.familyId,
+        ])
+      ).rowCount
+    ).toBe(rotatedBefore.rowCount);
+    const stored = await owner.query(
+      `SELECT family.status, token.token_hash FROM uts.third_party_grant_families AS family
+       JOIN uts.third_party_refresh_tokens AS token ON token.family_id = family.id
+       WHERE family.id = $1`,
+      [family.familyId]
+    );
+    expect(stored.rows).toEqual([{ status: 'active', token_hash: sha256(first.next) }]);
   });
 
   it('revokes the whole family and writes a feed entry when a replaced token comes back at once', async () => {
@@ -1297,6 +1996,26 @@ describe('third-party refresh rotation', () => {
 });
 
 describe('revocation', () => {
+  it('revokes an old expired grant without recording a feed entry', async () => {
+    const accountId = await insertAccount(owner);
+    const grant = await firstPartyGrant(accountId);
+    await owner.query(
+      `UPDATE uts.refresh_grants SET idle_expires_at = now() - interval '21 minutes' WHERE id = $1`,
+      [grant.grantId]
+    );
+    expect(
+      await grants.revoke({
+        environment,
+        tokenHash: grant.refreshTokenHash,
+        clientId: grant.clientId,
+      })
+    ).toEqual({ outcome: 'revoked', feedEntries: [] });
+    const stored = await owner.query('SELECT status FROM uts.refresh_grants WHERE id = $1', [
+      grant.grantId,
+    ]);
+    expect(stored.rows).toEqual([{ status: 'revoked' }]);
+  });
+
   it('revokes a first-party grant and its device session once, with a feed entry and an audit row', async () => {
     const accountId = await insertAccount(owner);
     const grant = await firstPartyGrant(accountId);
@@ -1386,9 +2105,15 @@ describe('revocation', () => {
     const family = await thirdPartyFamily(accountId);
     const child = refreshThirdParty(family.clientId, family.refreshToken);
     expect((await child.result).outcome).toBe('issued');
+    await owner.query(
+      `UPDATE uts.third_party_refresh_tokens
+       SET issued_at = issued_at - interval '31 seconds',
+           idle_expires_at = idle_expires_at - interval '31 seconds'
+       WHERE family_id = $1`,
+      [family.familyId]
+    );
     const current = refreshThirdParty(family.clientId, child.next);
     expect((await current.result).outcome).toBe('issued');
-    // A row's `xmin` and `ctid` change with every UPDATE of it.
     const versions = async (table: string, column: string) =>
       (
         await owner.query<{ version: string }>(
@@ -1505,10 +2230,7 @@ describe('introspection', () => {
   it('rechecks a first-party organization grant against its membership before answering', async () => {
     const accountId = await insertAccount(owner);
     const orgId = randomUUID();
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version) VALUES ($1, $2, 'member', 1)`,
-      [orgId, accountId]
-    );
+    authorityFixture.member(accountId, orgId, 'member');
     const jkt = randomBytes(32);
     const redirectUri = `https://${'a'.repeat(32)}.chromiumapp.org/kilo-account`;
     const code = token();
@@ -1556,28 +2278,45 @@ describe('introspection', () => {
       kind: 'first_party',
       grantId,
     });
-    await expect(
-      owner.query(
-        `UPDATE uts.org_memberships SET status = 'removed', removed_at = now(), event_version = 2
-         WHERE org_id = $1 AND account_id = $2`,
-        [orgId, accountId]
-      )
-    ).resolves.toMatchObject({ rowCount: 1 });
+    authorityFixture.removeMember(accountId, orgId);
+    await expect(introspect()).resolves.toEqual({ outcome: 'inactive' });
+    authorityFixture.member(accountId, orgId, 'member');
+    await expect(introspect()).resolves.toMatchObject({ outcome: 'active', grantId });
+  });
+
+  it('answers inactive during a prepared credential-removal hold, like refresh', async () => {
+    const accountId = await insertAccount(owner);
+    const grant = await firstPartyGrant(accountId);
+    const introspect = () =>
+      grants.introspect({
+        tokenHash: sha256(grant.refreshToken),
+        clientId: 'kilo-cli',
+        proof: proofOf(grant.jkt),
+      });
+    await expect(introspect()).resolves.toMatchObject({ outcome: 'active' });
+    await owner.query(
+      `INSERT INTO uts.authority_holds
+       (intent_id, subject, predecessor_version, last_version, batch_digest, state)
+       VALUES ($1, $2, 1, 2, $3, 'prepared')`,
+      [randomUUID(), accountId, randomBytes(32)]
+    );
     await expect(introspect()).resolves.toEqual({ outcome: 'inactive' });
     await expect(
-      owner.query(
-        `UPDATE uts.org_memberships SET status = 'active', removed_at = NULL, event_version = 3
-         WHERE org_id = $1 AND account_id = $2`,
-        [orgId, accountId]
-      )
-    ).resolves.toMatchObject({ rowCount: 1 });
+      grants.refreshFirstParty({
+        environment,
+        tokenHash: sha256(grant.refreshToken),
+        clientId: 'kilo-cli',
+        grantId: grant.grantId,
+        proof: proofOf(grant.jkt),
+        scopes: null,
+        resources: null,
+      })
+    ).resolves.toEqual({ outcome: 'invalid_grant' });
     await owner.query(
-      `INSERT INTO uts.web_organization_authority_holds
-         (intent_id, org_id, predecessor_version, operation_id, batch_digest, effect, state)
-       VALUES ($1, $2, 0, $3, $4, '{}'::jsonb, 'prepared')`,
-      [randomUUID(), orgId, randomUUID(), randomBytes(32)]
+      "UPDATE uts.authority_holds SET state = 'aborted', resolved_at = now() WHERE subject = $1",
+      [accountId]
     );
-    await expect(introspect()).rejects.toMatchObject({ failure: 'retryable', sqlState: '40001' });
+    await expect(introspect()).resolves.toMatchObject({ outcome: 'active' });
   });
 
   it('answers for the active third-party token, not for a rotated one', async () => {
@@ -1623,14 +2362,6 @@ describe('a blocked third-party client', () => {
     const accountId = await insertAccount(owner);
     const family = await thirdPartyFamily(accountId);
     const other = await thirdPartyFamily(accountId);
-    // More live families of the client than one maintenance batch (5,000).
-    await owner.query(
-      `INSERT INTO uts.third_party_grant_families
-         (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at)
-       SELECT $1, $2, $3, '{mcp:tools.read}', now(), '{oauth}', now() + interval '90 days'
-       FROM generate_series(1, 5000)`,
-      [accountId, family.clientId, family.consentId]
-    );
     // A code of the same client, issued before the block and not yet exchanged.
     const code = token();
     const challenge = sha256(token()).toString('base64url');
@@ -1650,6 +2381,14 @@ describe('a blocked third-party client', () => {
         amr: ['oauth'],
       })
     ).toEqual({ outcome: 'issued', orgRole: null });
+    // More live families of the client than one maintenance batch (5,000).
+    await owner.query(
+      `INSERT INTO uts.third_party_grant_families
+         (account_id, client_id, consent_id, scopes, auth_time, amr, expires_at)
+       SELECT $1, $2, $3, '{mcp:tools.read}', now(), '{oauth}', now() + interval '90 days'
+       FROM generate_series(1, 5000)`,
+      [accountId, family.clientId, family.consentId]
+    );
 
     // The block is the status change alone: no family changes in that statement. Only an operator
     // changes a client's status (migration 0021 takes the app login's DML away).
@@ -1738,9 +2477,15 @@ describe('third-party reuse detection', () => {
     // A thief copies the client's current token, uses it first, and keeps its own chain going.
     const stolen = refreshThirdParty(family.clientId, family.refreshToken);
     expect((await stolen.result).outcome).toBe('issued');
+    await owner.query(
+      `UPDATE uts.third_party_refresh_tokens
+       SET issued_at = issued_at - interval '31 seconds',
+           idle_expires_at = idle_expires_at - interval '31 seconds'
+       WHERE family_id = $1`,
+      [family.familyId]
+    );
     const thiefNext = refreshThirdParty(family.clientId, stolen.next);
     expect((await thiefNext.result).outcome).toBe('issued');
-    // Weeks pass: the family is 60 days old, and the row maintenance runs.
     await owner.query(
       `UPDATE uts.third_party_grant_families
        SET created_at = now() - interval '60 days', expires_at = now() + interval '30 days'
@@ -1777,6 +2522,13 @@ describe('third-party reuse detection', () => {
     expect(
       await refreshThirdParty('https://client.example.com/other', family.refreshToken).result
     ).toEqual({ outcome: 'invalid_grant', feedEntries: [] });
+    await owner.query(
+      `UPDATE uts.third_party_refresh_tokens
+       SET issued_at = issued_at - interval '31 seconds',
+           idle_expires_at = idle_expires_at - interval '31 seconds'
+       WHERE family_id = $1`,
+      [family.familyId]
+    );
     expect((await refreshThirdParty(family.clientId, next.next).result).outcome).toBe('issued');
   });
 });
@@ -1960,5 +2712,225 @@ describe('refused grants', () => {
     });
     // The row never carries the client id the request named.
     expect(JSON.stringify(event)).not.toContain(clientId);
+  });
+});
+
+describe('kilo-cli silent org mint on refreshFirstParty', () => {
+  it('mints org-scoped permission-policy and session-sync tokens for non-SSO orgs, and requires SSO for enforced orgs', async () => {
+    const accountId = await insertAccount(owner);
+    const openOrg = randomUUID();
+    const ssoOrg = randomUUID();
+    const otherOrg = randomUUID();
+    authorityFixture
+      .organization(openOrg)
+      .policy(openOrg, 'off')
+      .member(accountId, openOrg, 'member')
+      .organization(ssoOrg)
+      .policy(ssoOrg, 'required')
+      .domain(ssoOrg, 'sso.example.test', 'verified')
+      .member(accountId, ssoOrg, 'member');
+    authorityFixture.connection(ssoOrg, {
+      workosConnectionId: `conn_${randomUUID().slice(0, 8)}`,
+      workosOrganizationId: `org_${randomUUID().slice(0, 8)}`,
+    });
+    authorityFixture.organization(otherOrg).policy(otherOrg, 'off');
+
+    const brokenSsoOrg = randomUUID();
+    authorityFixture
+      .organization(brokenSsoOrg)
+      .policy(brokenSsoOrg, 'required')
+      .member(accountId, brokenSsoOrg, 'member');
+
+    const baseCode = await issueFirstPartyCode(accountId, {}, [
+      KILO_API_PROFILE_READ_SCOPE,
+      'kilo-gateway:inference',
+    ]);
+    const baseExchanged = exchangeInput(baseCode);
+    expect((await grants.exchangeCode(baseExchanged)).outcome).toBe('issued');
+
+    // Non-SSO org: silent mint succeeds for read-only permission-policy.read with canonical org UUID.
+    const policyMint = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(baseExchanged.refreshToken),
+      grantId: baseExchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(baseCode.jkt),
+      requestedOrgId: openOrg.toUpperCase(),
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(policyMint).toMatchObject({
+      outcome: 'issued',
+      orgId: openOrg,
+      orgRole: 'member',
+      ssoOrganizationId: null,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+    });
+
+    // Grant without session-sync:grants.exchange cannot widen scope to mint it silently.
+    const widenedSync = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(baseExchanged.refreshToken),
+      grantId: baseExchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(baseCode.jkt),
+      requestedOrgId: openOrg,
+      scopes: ['session-sync:grants.exchange'],
+      resources: ['session-sync'],
+    });
+    expect(widenedSync).toEqual({ outcome: 'invalid_scope' });
+
+    // Grant that DOES hold session-sync:grants.exchange can mint org-scoped session-sync silently.
+    const code = await issueFirstPartyCode(accountId, {}, [
+      KILO_API_PROFILE_READ_SCOPE,
+      'kilo-gateway:inference',
+      'session-sync:grants.exchange',
+    ]);
+    const exchanged = exchangeInput(code);
+    expect((await grants.exchangeCode(exchanged)).outcome).toBe('issued');
+
+    const syncMint = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(code.jkt),
+      requestedOrgId: openOrg,
+      scopes: ['session-sync:grants.exchange'],
+      resources: ['session-sync'],
+    });
+    expect(syncMint).toMatchObject({
+      outcome: 'issued',
+      orgId: openOrg,
+      orgRole: 'member',
+      scopes: ['session-sync:grants.exchange'],
+    });
+
+    // Misconfigured SSO org returns non-terminal interaction_required, never invalid_grant.
+    const brokenSso = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(code.jkt),
+      requestedOrgId: brokenSsoOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(brokenSso).toEqual({ outcome: 'interaction_required' });
+
+    // SSO-enforced org: refuses silently with interaction_required so SSO proof is never bypassed.
+    const ssoRefused = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(code.jkt),
+      requestedOrgId: ssoOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(ssoRefused).toEqual({ outcome: 'interaction_required' });
+
+    // Non-member org: refuses with org_denied.
+    const nonMember = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(code.jkt),
+      requestedOrgId: otherOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(nonMember).toEqual({ outcome: 'org_denied' });
+
+    // Non-SSO org: silent mint succeeds for org-scoped profile.read (already held by primary grant).
+    const profileMint = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(code.jkt),
+      requestedOrgId: openOrg.toUpperCase(),
+      scopes: [KILO_API_PROFILE_READ_SCOPE],
+      resources: ['kilo-api'],
+    });
+    expect(profileMint).toMatchObject({
+      outcome: 'issued',
+      orgId: openOrg,
+      orgRole: 'member',
+      ssoOrganizationId: null,
+      scopes: [KILO_API_PROFILE_READ_SCOPE],
+    });
+
+    // SSO-enforced org: silent org-scoped profile.read still refuses with interaction_required.
+    const ssoProfileRefused = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(code.jkt),
+      requestedOrgId: ssoOrg,
+      scopes: [KILO_API_PROFILE_READ_SCOPE],
+      resources: ['kilo-api'],
+    });
+    expect(ssoProfileRefused).toEqual({ outcome: 'interaction_required' });
+
+    // Disallowed scope on silent org mint: refuses with invalid_scope.
+    const disallowedScope = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(exchanged.refreshToken),
+      grantId: exchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(code.jkt),
+      requestedOrgId: openOrg,
+      scopes: ['kilo-gateway:inference'],
+      resources: ['kilo-gateway'],
+    });
+    expect(disallowedScope).toEqual({ outcome: 'invalid_scope' });
+
+    // Org-bound grant repeating its own org refreshes normally; a different org gets invalid_request.
+    const boundSessionId = randomUUID();
+    const boundAuthTime = new Date();
+    await owner.query(
+      `INSERT INTO uts.browser_sessions (id, account_id, token_hash, auth_time, amr, idle_expires_at, expires_at) VALUES ($1, $2, $3, $4, '{passkey}', now() + interval '1 day', now() + interval '2 days')`,
+      [boundSessionId, accountId, randomBytes(32), boundAuthTime]
+    );
+    const boundCode = await issueFirstPartyCode(
+      accountId,
+      { orgId: openOrg, browserSessionId: boundSessionId, authTime: boundAuthTime },
+      [KILO_API_UTS_SCOPES.permissionPolicyRead]
+    );
+    const boundExchanged = exchangeInput(boundCode);
+    expect((await grants.exchangeCode(boundExchanged)).outcome).toBe('issued');
+
+    const sameOrgRefresh = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(boundExchanged.refreshToken),
+      grantId: boundExchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(boundCode.jkt),
+      requestedOrgId: openOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(sameOrgRefresh).toMatchObject({
+      outcome: 'issued',
+      orgId: openOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+    });
+
+    const otherOrgRefresh = await grants.refreshFirstParty({
+      environment,
+      tokenHash: sha256(boundExchanged.refreshToken),
+      grantId: boundExchanged.grantId,
+      clientId: 'kilo-cli',
+      proof: proofOf(boundCode.jkt),
+      requestedOrgId: ssoOrg,
+      scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+      resources: ['kilo-api'],
+    });
+    expect(otherOrgRefresh).toEqual({ outcome: 'invalid_request' });
   });
 });

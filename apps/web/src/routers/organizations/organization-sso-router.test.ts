@@ -1,6 +1,7 @@
 jest.mock('@workos-inc/node', () => {
   const mockWorkOSInstance = {
     organizations: {
+      getOrganization: jest.fn(),
       getOrganizationByExternalId: jest.fn(),
       createOrganization: jest.fn(),
       deleteOrganization: jest.fn(),
@@ -34,7 +35,6 @@ import {
   organization_sso_domains,
   organizations,
   support_access_grants,
-  uts_web_authority_versions,
   type Organization,
   type User,
 } from '@kilocode/db/schema';
@@ -47,18 +47,11 @@ import {
 } from '@/lib/organizations/workos-organization-link';
 import { createCallerForUser, createSessionCallerForUser } from '@/routers/test-utils';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
-import { planSsoAuthorityEffect, runHeldSsoMutation } from '@/lib/organizations/held-sso-mutation';
-
-jest.mock('@/lib/organizations/held-sso-mutation', () => ({
-  ...jest.requireActual('@/lib/organizations/held-sso-mutation'),
-  runHeldSsoMutation: jest.fn(
-    jest.requireActual('@/lib/organizations/held-sso-mutation').runHeldSsoMutation
-  ),
-}));
 
 const { mockWorkOSInstance } = jest.requireMock('@workos-inc/node') as {
   mockWorkOSInstance: {
     organizations: {
+      getOrganization: jest.Mock;
       getOrganizationByExternalId: jest.Mock;
       createOrganization: jest.Mock;
       deleteOrganization: jest.Mock;
@@ -70,6 +63,7 @@ const { mockWorkOSInstance } = jest.requireMock('@workos-inc/node') as {
   };
 };
 
+const getOrganization = mockWorkOSInstance.organizations.getOrganization;
 const getOrganizationByExternalId = mockWorkOSInstance.organizations.getOrganizationByExternalId;
 const createWorkOSOrganization = mockWorkOSInstance.organizations.createOrganization;
 const deleteOrganization = mockWorkOSInstance.organizations.deleteOrganization;
@@ -147,58 +141,6 @@ describe('organization SSO router', () => {
       await db.delete(organizations).where(eq(organizations.id, organizationId));
     }
   });
-
-  test.each(['sso', 'domain-verification'] as const)(
-    'refuses new %s portal links while enrolled; off still uses the legacy provider',
-    async linkType => {
-      const enrolled = await createSsoOrganization('Held SSO Portal', null);
-      const caller = await createSessionCallerForUser(admin.id);
-      const previous = process.env;
-      try {
-        process.env = {
-          ...previous,
-          UTS_WEB_AUTHORITY_SCRUB: 'on',
-          UTS_WEB_AUTHORITY_OUTBOX: 'on',
-        };
-        await db.insert(uts_web_authority_versions).values({
-          stream: 'organization',
-          subject: enrolled.id,
-          source_version: 100,
-          hold_required: true,
-        });
-        getOrganizationByExternalId.mockReset().mockResolvedValue({ id: 'org_portal_fixture' });
-        mockWorkOSInstance.adminPortal.generateLink
-          .mockReset()
-          .mockResolvedValue({ link: 'https://portal.example.test/' });
-        await expect(
-          caller.organizations.sso.generateAdminPortalLink({
-            organizationId: enrolled.id,
-            linkType,
-          })
-        ).rejects.toMatchObject({
-          code: 'SERVICE_UNAVAILABLE',
-          message: expect.stringContaining('SSO changes are paused'),
-        });
-        expect(getOrganizationByExternalId).not.toHaveBeenCalled();
-        expect(mockWorkOSInstance.adminPortal.generateLink).not.toHaveBeenCalled();
-        delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
-        process.env.UTS_BROWSER_SESSIONS = 'off';
-        await expect(
-          caller.organizations.sso.generateAdminPortalLink({
-            organizationId: enrolled.id,
-            linkType,
-          })
-        ).resolves.toEqual({ link: 'https://portal.example.test/' });
-        expect(mockWorkOSInstance.adminPortal.generateLink).toHaveBeenCalledTimes(1);
-      } finally {
-        process.env = previous;
-        await db
-          .delete(uts_web_authority_versions)
-          .where(eq(uts_web_authority_versions.subject, enrolled.id));
-        getOrganizationByExternalId.mockReset();
-      }
-    }
-  );
 
   test('does not eagerly rotate same-domain credentials when SSO is enabled', async () => {
     const caller = await createSessionCallerForUser(admin.id);
@@ -589,39 +531,13 @@ describe('organization SSO router', () => {
 
     beforeEach(() => {
       getOrganizationByExternalId.mockReset();
+      getOrganization.mockReset();
       deleteOrganization.mockReset();
       getOrganizationByExternalId.mockResolvedValue(null);
+      getOrganization.mockRejectedValue(
+        Object.assign(new Error('WorkOS organization not found'), { status: 404 })
+      );
       deleteOrganization.mockResolvedValue({});
-    });
-
-    test('records the admin audit after a held local-only release', async () => {
-      const caller = await createSessionCallerForUser(admin.id);
-      const target = await createSsoOrganization('Held local SSO', 'held-local.test');
-      await db.insert(uts_web_authority_versions).values({
-        stream: 'organization',
-        subject: target.id,
-        hold_required: true,
-        source_version: 1,
-        workos_organization_id: 'org_absent',
-      });
-      const previous = process.env;
-      process.env = { ...previous, UTS_WEB_AUTHORITY_SCRUB: 'on', UTS_WEB_AUTHORITY_OUTBOX: 'on' };
-      try {
-        jest
-          .mocked(runHeldSsoMutation)
-          .mockImplementationOnce(input => db.transaction(input.apply));
-        await caller.organizations.sso.deleteConfig({ organizationId: target.id });
-        await expect(readSsoDomains(target.id)).resolves.toEqual([]);
-        expect(deleteOrganization).not.toHaveBeenCalled();
-        await expect(readAdminActions(target.id)).resolves.toEqual([
-          expect.objectContaining({ action: 'organization.sso.config.delete' }),
-        ]);
-      } finally {
-        process.env = previous;
-        await db
-          .delete(uts_web_authority_versions)
-          .where(eq(uts_web_authority_versions.subject, target.id));
-      }
     });
 
     test('releases the SSO domain together with the WorkOS configuration', async () => {
@@ -710,6 +626,7 @@ describe('organization SSO router', () => {
         status: 'required',
         domain: 'released.test',
         sourceOrganizationId: claimant.id,
+        workosOrganizationId: null,
       });
     });
 
@@ -783,6 +700,91 @@ describe('organization SSO router', () => {
         ])
       );
       expect(rows).toHaveLength(2);
+    });
+
+    test('clears a stale local binding whose WorkOS organization no longer exists', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const workosOrgId = `workos_org_${crypto.randomUUID()}`;
+      const target = await createSsoOrganization('Stale Binding Organization', null);
+      await db
+        .update(organizations)
+        .set({ external_org_id: workosOrgId })
+        .where(eq(organizations.id, target.id));
+
+      await caller.organizations.sso.deleteConfig({ organizationId: target.id });
+
+      expect(deleteOrganization).not.toHaveBeenCalled();
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+      const [cleared] = await db
+        .select({ external_org_id: organizations.external_org_id })
+        .from(organizations)
+        .where(eq(organizations.id, target.id));
+      expect(cleared?.external_org_id).toBeNull();
+      await expect(readAdminActions(target.id)).resolves.toEqual([
+        { action: 'organization.sso.config.delete', metadata: null },
+      ]);
+    });
+
+    test('keeps the binding when the provider still maps it to this organization', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const workosOrgId = `workos_org_${crypto.randomUUID()}`;
+      const target = await createSsoOrganization('Racy Binding Organization', null);
+      await db
+        .update(organizations)
+        .set({ external_org_id: workosOrgId })
+        .where(eq(organizations.id, target.id));
+      // The unlocked read above missed a provider record a concurrent move created meanwhile.
+      getOrganization.mockResolvedValue({ id: workosOrgId, externalId: target.id });
+
+      await expect(
+        caller.organizations.sso.deleteConfig({ organizationId: target.id })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+      expect(getOrganization).toHaveBeenCalledWith(workosOrgId);
+      const [kept] = await db
+        .select({ external_org_id: organizations.external_org_id })
+        .from(organizations)
+        .where(eq(organizations.id, target.id));
+      expect(kept?.external_org_id).toBe(workosOrgId);
+    });
+
+    test('clears the binding when the provider names another organization', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const workosOrgId = `workos_org_${crypto.randomUUID()}`;
+      const target = await createSsoOrganization('Rebound Binding Organization', null);
+      await db
+        .update(organizations)
+        .set({ external_org_id: workosOrgId })
+        .where(eq(organizations.id, target.id));
+      getOrganization.mockResolvedValue({ id: workosOrgId, externalId: crypto.randomUUID() });
+
+      await caller.organizations.sso.deleteConfig({ organizationId: target.id });
+
+      const [cleared] = await db
+        .select({ external_org_id: organizations.external_org_id })
+        .from(organizations)
+        .where(eq(organizations.id, target.id));
+      expect(cleared?.external_org_id).toBeNull();
+    });
+
+    test('keeps a stale binding that a directory still uses', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const workosOrgId = `workos_org_${crypto.randomUUID()}`;
+      const target = await createSsoOrganization('Directory Binding Organization', null);
+      await db
+        .update(organizations)
+        .set({ external_org_id: workosOrgId, directory_id: `directory_${crypto.randomUUID()}` })
+        .where(eq(organizations.id, target.id));
+
+      await expect(
+        caller.organizations.sso.deleteConfig({ organizationId: target.id })
+      ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+      const [kept] = await db
+        .select({ external_org_id: organizations.external_org_id })
+        .from(organizations)
+        .where(eq(organizations.id, target.id));
+      expect(kept?.external_org_id).toBe(workosOrgId);
     });
 
     test('refuses to delete when the organization has no SSO configuration', async () => {
@@ -888,6 +890,81 @@ describe('organization SSO router', () => {
     });
   });
 
+  describe('addSsoDomain on a bound WorkOS organization', () => {
+    async function bindWorkosDomain(domain: string, state: string) {
+      const target = await createSsoOrganization('Bound Domain Organization', null);
+      const workosOrganizationId = `workos_org_${crypto.randomUUID()}`;
+      await db
+        .update(organizations)
+        .set({ external_org_id: workosOrganizationId })
+        .where(eq(organizations.id, target.id));
+      getOrganizationByExternalId.mockResolvedValue({
+        object: 'organization',
+        id: workosOrganizationId,
+        name: 'Bound SSO Organization',
+        domains: [{ object: 'organization_domain', domain, state }],
+        externalId: target.id,
+      });
+      listConnections.mockResolvedValue({ data: [], listMetadata: {} });
+      return target;
+    }
+
+    beforeEach(() => {
+      getOrganizationByExternalId.mockReset();
+      listConnections.mockReset();
+    });
+
+    test('refuses a domain WorkOS has not verified', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const domain = `unverified-${crypto.randomUUID()}.example.com`;
+      const target = await bindWorkosDomain(domain, 'pending');
+
+      await expect(
+        caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: 'Verify the SSO domain before changing sign-in.',
+      });
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+    });
+
+    test('refuses domains when the provider names a different WorkOS organization', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const domain = `mismatched-${crypto.randomUUID()}.example.com`;
+      const target = await createSsoOrganization('Mismatched Domain Organization', null);
+      await db
+        .update(organizations)
+        .set({ external_org_id: 'workos_app_binding' })
+        .where(eq(organizations.id, target.id));
+      getOrganizationByExternalId.mockResolvedValue({
+        object: 'organization',
+        id: 'workos_other_organization',
+        name: 'Other SSO Organization',
+        domains: [{ object: 'organization_domain', domain, state: 'verified' }],
+        externalId: target.id,
+      });
+      listConnections.mockResolvedValue({ data: [], listMetadata: {} });
+
+      await expect(
+        caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain })
+      ).rejects.toMatchObject({
+        code: 'PRECONDITION_FAILED',
+        message: 'This organization is bound to a different WorkOS SSO organization.',
+      });
+      await expect(readSsoDomains(target.id)).resolves.toEqual([]);
+    });
+
+    test('adds a domain WorkOS verified for the bound organization', async () => {
+      const caller = await createSessionCallerForUser(admin.id);
+      const domain = `verified-${crypto.randomUUID()}.example.com`;
+      const target = await bindWorkosDomain(domain, 'verified');
+
+      await caller.organizations.sso.addSsoDomain({ organizationId: target.id, domain });
+
+      await expect(readSsoDomains(target.id)).resolves.toEqual([domain]);
+    });
+  });
+
   describe('removeSsoDomain', () => {
     test('releases the recorded domain and lets another organization claim it', async () => {
       const caller = await createSessionCallerForUser(admin.id);
@@ -947,56 +1024,5 @@ describe('organization SSO router', () => {
         },
       ]);
     });
-  });
-});
-
-describe('held SSO provider plan', () => {
-  const actor = 'user:fixture';
-
-  test('refuses a provider that no longer matches the durable binding', () => {
-    expect(() =>
-      planSsoAuthorityEffect({
-        mode: 'policy',
-        actor,
-        targetDomains: [],
-        durableProvider: 'org_old',
-        observed: { id: 'org_new', connectionIds: ['conn_new'], verifiedDomains: [] },
-      })
-    ).toThrow('SSO changes are paused');
-  });
-
-  test('releases a domain-only configuration from the durable predecessor', () => {
-    expect(
-      planSsoAuthorityEffect({
-        mode: 'delete',
-        actor,
-        targetDomains: [],
-        durableProvider: 'org_gone',
-        observed: null,
-      })
-    ).toEqual({
-      localRelease: true,
-      providerPredecessor: 'org_gone',
-      effect: {
-        kind: 'sync',
-        actor,
-        workos_organization_id: 'org_gone',
-        workos_connection_ids: [],
-        verified_domains: [],
-        enforcement: 'off',
-      },
-    });
-  });
-
-  test('refuses a delete with neither a live provider nor a durable mapping', () => {
-    expect(() =>
-      planSsoAuthorityEffect({
-        mode: 'delete',
-        actor,
-        targetDomains: [],
-        durableProvider: null,
-        observed: null,
-      })
-    ).toThrow('SSO changes are paused');
   });
 });

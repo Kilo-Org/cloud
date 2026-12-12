@@ -1,4 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
+import { decodeProtectedHeader } from 'jose';
+import type { Env } from '../env';
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {
@@ -13,16 +16,15 @@ vi.mock('cloudflare:workers', () => ({
 
 const rosterMocks = vi.hoisted(() => ({
   releaseLiveRoster: vi.fn(async () => undefined),
+  claimLiveRoster: vi.fn(async () => ({ claimed: [] })),
 }));
 
 vi.mock('../services/live-roster', () => ({
-  claimLiveRoster: vi.fn(),
+  claimLiveRoster: rosterMocks.claimLiveRoster,
   liveRosterEnabled: vi.fn(() => true),
   readInterruptFence: vi.fn(),
   releaseLiveRoster: rosterMocks.releaseLiveRoster,
 }));
-
-vi.mock('../uts-user-gate', () => ({ checkUtsSession: vi.fn() }));
 
 const dbMocks = vi.hoisted(() => ({ getWorkerDb: vi.fn(() => ({})) }));
 
@@ -51,12 +53,53 @@ function makeSocket() {
   return socket;
 }
 
-function makeDO() {
+it('closes a roster socket when the next heartbeat sees a revoked signing key', async () => {
+  const fixture = await createUtsFixture();
+  const { kid } = decodeProtectedHeader(
+    await fixture.mint({ aud: 'session-ingest', scope: 'session-ingest:live.register' })
+  );
+  if (!kid) throw new Error('Missing fixture signing key');
+  const start = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  const original = makeSocket();
+  const socket = {
+    ...original,
+    readyState: WebSocket.OPEN,
+    send: vi.fn(),
+    serializeAttachment: vi.fn(),
+    deserializeAttachment: () => ({
+      ...original.attachment,
+      issuedAt: Math.floor(start / 1000),
+      kid,
+    }),
+  };
+  const instance = makeDO({ WORKER_ENV: 'development', UTS_FEED: fixture.feed });
+  const heartbeat = JSON.stringify({
+    type: 'heartbeat',
+    instanceId: crypto.randomUUID(),
+    sessionIds: [],
+  });
+  try {
+    await instance.webSocketMessage(socket as never, heartbeat);
+    expect(socket.send).toHaveBeenCalledOnce();
+
+    await fixture.setRevokedKids([kid]);
+    clock.mockReturnValue(start + 30_000);
+    await instance.webSocketMessage(socket as never, heartbeat);
+    expect(socket.close).toHaveBeenCalledWith(4401, 'Grant check refused');
+    expect(socket.send).toHaveBeenCalledOnce();
+  } finally {
+    clock.mockRestore();
+  }
+});
+
+function makeDO(env: Partial<Env> = {}) {
   const ctx = { getWebSockets: () => [], waitUntil: vi.fn(), storage: {} };
   return new TenantConnectionDO(
     ctx as never,
     {
       HYPERDRIVE: { connectionString: CONNECTION },
+      ...env,
     } as never
   );
 }

@@ -30,6 +30,7 @@ import {
   listCodeReviewAttempts,
   createInfraRetryAttemptIfMissing,
   recordCodeReviewAttemptPublicationStatus,
+  recordGitLabRunningStatus,
   failCodeReviewAttemptAndParentForMissingPublication,
 } from '@/lib/code-reviews/db/code-reviews';
 import { isTerminalCodeReviewStatus } from '@/lib/code-reviews/dispatch/dispatch-constants';
@@ -49,6 +50,10 @@ import {
   updateKiloReviewComment,
   updateCheckRun,
 } from '@/lib/integrations/platforms/github/adapter';
+import {
+  GITHUB_CHECK_RUN_UPDATE_REQUEST,
+  GitHubCheckRunUpdateError,
+} from '@/lib/integrations/platforms/github/check-run-update-error';
 import type { CheckRunConclusion } from '@/lib/integrations/platforms/github/adapter';
 import {
   addReactionToMR,
@@ -60,6 +65,7 @@ import {
   GitLabCommitStatusPermissionError,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import type { GitLabCommitStatusState } from '@/lib/integrations/platforms/gitlab/adapter';
+import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
 import {
   resolveReviewProviderIntegration,
   reviewOwnerScope,
@@ -199,6 +205,17 @@ function parseCodeReviewPlatform(platform: string): CodeReviewPlatform {
   return CodeReviewPlatformSchema.parse(platform);
 }
 
+/**
+ * Reads the HTTP status GitHub answered with. The check run adapter wraps its
+ * failures with `httpStatus`; a raw Octokit error carries `status`.
+ */
+export function getGitHubFailureStatus(error: unknown): number | undefined {
+  if (typeof error !== 'object' || error === null) return undefined;
+  const record = error as { httpStatus?: unknown; status?: unknown };
+  const status = record.httpStatus ?? record.status;
+  return typeof status === 'number' ? status : undefined;
+}
+
 function getModelNotFoundRuntimeDiagnostics(
   payload: StatusUpdatePayload,
   terminalReason?: CodeReviewTerminalReason
@@ -261,11 +278,9 @@ function normalizePayload(raw: StatusUpdatePayload): {
   gateResult?: 'pass' | 'fail';
   failure?: CloudAgentSafeFailure;
 } {
-  // Map cloud-agent-next 'interrupted' → 'cancelled'
   let status: 'running' | 'completed' | 'failed' | 'cancelled' =
     raw.status === 'interrupted' ? 'cancelled' : raw.status;
 
-  // Map cloud-agent-next 'kiloSessionId' → 'cliSessionId'
   const cliSessionId =
     'cliSessionId' in raw
       ? raw.cliSessionId
@@ -273,7 +288,6 @@ function normalizePayload(raw: StatusUpdatePayload): {
         ? raw.kiloSessionId
         : undefined;
 
-  // Map cloud-agent-next 'cloudAgentSessionId' → 'sessionId' as fallback
   const sessionId =
     raw.sessionId ?? ('cloudAgentSessionId' in raw ? raw.cloudAgentSessionId : undefined);
   const failure =
@@ -541,10 +555,16 @@ function failedSessionTokenCount(usage: FailedSessionUsage): number {
 }
 
 function canRetryFailedSessionUsage(usage: FailedSessionUsage): boolean {
-  return (
-    usage.totalCostMusd < MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY &&
-    failedSessionTokenCount(usage) < MAX_FAILED_SESSION_TOKENS_FOR_AUTO_RETRY
-  );
+  if (usage.totalCostMusd >= MAX_FAILED_SESSION_COST_MUSD_FOR_AUTO_RETRY) {
+    return false;
+  }
+  // A session that billed nothing spent nothing the retry cap has to protect,
+  // so the token bound alone must not skip its single retry. This covers runs
+  // on a free model or a run the provider rate limited before it could bill.
+  if (usage.totalCostMusd === 0) {
+    return true;
+  }
+  return failedSessionTokenCount(usage) < MAX_FAILED_SESSION_TOKENS_FOR_AUTO_RETRY;
 }
 
 /**
@@ -1206,6 +1226,7 @@ async function updatePRGateCheck(
   review: CloudAgentCodeReview,
   integration: PlatformIntegration,
   reviewStatus: string,
+  attemptId: string,
   errorMessage?: string,
   terminalReason?: CodeReviewTerminalReason,
   gitlabAccessToken?: string,
@@ -1254,7 +1275,24 @@ async function updatePRGateCheck(
       }
     );
   } else if (platform === PLATFORM.GITLAB) {
-    // GitLab: update commit status
+    // GitLab: update commit status. GitLab cannot apply a second 'running'
+    // status: its run event only moves pending -> running, and a repeated post
+    // answers 400. A later running callback usually only adds session metadata,
+    // but skip its post only when GitLab already confirmed running for this
+    // exact commit from this attempt. A failed or timed-out first post leaves no
+    // confirmation and retries; a new head commit, such as a merge-commit
+    // migration, does not match and gets its own status. The attempt scope keeps
+    // a delayed confirmation write from an attempt a retry replaced from
+    // skipping the retry's post.
+    if (
+      reviewStatus === 'running' &&
+      review.status === 'running' &&
+      review.gitlab_running_status_sha === review.head_sha &&
+      review.gitlab_running_status_attempt_id === attemptId
+    ) {
+      return;
+    }
+
     const instanceUrl = getGitLabInstanceUrl(integration);
     const projectId = review.platform_project_id;
     const accessToken =
@@ -1262,8 +1300,16 @@ async function updatePRGateCheck(
       (await resolveGitLabAccessToken(integration, projectId, review.gitlab_instance_url));
 
     const state = mapStatusToGitLabState(reviewStatus, gateResult);
+    const ref = await resolveGitLabCommitStatusRef({
+      accessToken,
+      projectId: projectId ?? review.repo_full_name,
+      mergeRequestIid: review.pr_number,
+      sha: review.head_sha,
+      instanceUrl,
+      fallbackRef: review.head_ref,
+    });
 
-    await setCommitStatus(
+    const outcome = await setCommitStatus(
       accessToken,
       projectId ?? review.repo_full_name,
       review.head_sha,
@@ -1276,9 +1322,31 @@ async function updatePRGateCheck(
           terminalReason,
           gateResult
         ),
+        ref,
       },
       instanceUrl
     );
+
+    if (state === 'running') {
+      try {
+        await recordGitLabRunningStatus({
+          codeReviewId: review.id,
+          attemptId,
+          sha: review.head_sha,
+        });
+      } catch {
+        // Best effort: a lost confirmation only makes a later running callback
+        // post a duplicate that the adapter accepts. The raw error can carry the
+        // bound review ID and commit, so log only the stable event.
+        logExceptInTest('[code-review-status] Failed to record GitLab running status', {
+          reason: 'write_failed',
+        });
+      }
+    }
+
+    // The adapter already emitted the stable duplicate event. Do not report a
+    // status update that GitLab refused as a new one.
+    if (outcome === 'already-running') return;
 
     logExceptInTest(
       `[code-review-status] Updated commit status for GitLab MR ${review.repo_full_name}!${review.pr_number}`,
@@ -2370,6 +2438,7 @@ export async function POST(
           providerReview,
           integration,
           status,
+          attempt.id,
           errorMessage,
           providerTerminalReason,
           gitlabAccessToken,
@@ -2391,6 +2460,50 @@ export async function POST(
               requestPath: gateCheckError.requestPath,
               reason: gateCheckError.reason,
             });
+          }
+        } else if (reviewPlatform === PLATFORM.GITHUB) {
+          const httpStatus = getGitHubFailureStatus(gateCheckError);
+          const checkRunUpdateFailure =
+            gateCheckError instanceof GitHubCheckRunUpdateError ? gateCheckError : null;
+          const missingCheckRun = checkRunUpdateFailure?.httpStatus === 404;
+          const failureFields = {
+            reviewId,
+            status,
+            checkRunId: String(review.check_run_id ?? ''),
+            // A failure before the PATCH (installation token or authorization)
+            // is not a missing check run and stays reportable.
+            stage: checkRunUpdateFailure ? 'check_run_update' : 'gate_check_setup',
+            request: checkRunUpdateFailure ? GITHUB_CHECK_RUN_UPDATE_REQUEST : null,
+            // Named cause for failures that carry no final HTTP status, such as the
+            // shared deadline. It keeps deadline expiries countable as their own reason.
+            reason: checkRunUpdateFailure?.reason ?? null,
+          };
+          if (missingCheckRun) {
+            // The check run, its pull request or its repository was removed or
+            // is no longer visible to the app while the review ran. There is
+            // nothing left to update, so this is expected and stays out of
+            // Sentry; the Axiom event keeps it countable.
+            logExceptInTest(
+              JSON.stringify({
+                event: 'code_review_gate_check_missing',
+                ...failureFields,
+                httpStatus: 404,
+              })
+            );
+          } else {
+            logExceptInTest(
+              JSON.stringify({
+                event: 'code_review_gate_check_update_failed',
+                ...failureFields,
+                httpStatus: httpStatus ?? null,
+              })
+            );
+            if (isTerminal) {
+              captureException(gateCheckError, {
+                tags: { source: 'code-review-status-gate-check' },
+                extra: { ...failureFields, httpStatus: httpStatus ?? null },
+              });
+            }
           }
         } else {
           logExceptInTest('[code-review-status] Failed to update PR gate check:', gateCheckError);
@@ -2471,6 +2584,7 @@ export async function POST(
       sessionId,
       cliSessionId,
       status,
+      ...(terminalReason ? { terminalReason } : {}),
     });
 
     // Only trigger dispatch for terminal states (completed/failed/cancelled)

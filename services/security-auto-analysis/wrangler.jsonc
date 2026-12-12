@@ -37,6 +37,8 @@
   ],
   "vars": {
     "ENVIRONMENT": "production",
+    "GITHUB_EGRESS_ORIGIN": "https://ghe.kiloapps.io",
+    "GITHUB_EGRESS_ORG_IDS": "9d278969-5453-4ae3-a51f-a8d2274a7b56",
     "STS_ENVIRONMENT": "production",
     "STS_RESOURCE_ORIGIN": "https://security-auto-analysis.kilosessions.ai",
     "KILOCODE_BACKEND_BASE_URL": "https://api.kilo.ai",
@@ -177,7 +179,7 @@
       "vars": {
         "ENVIRONMENT": "development",
         "KILOCODE_BACKEND_BASE_URL": "http://localhost:3000",
-        // The local app accepts only the secret.
+        // Standalone `wrangler dev --env dev` runs without STS; the local stack overrides this to `sts`.
         "WEB_INTERNAL_AUTH": "legacy",
         "SESSION_INGEST_WORKER_URL": "http://localhost:8821",
         "SECURITY_ANALYSIS_CALLBACK_ROUTING_MODE": "worker",

@@ -85,9 +85,21 @@ function sanitizeStringQuery(queryString: string): string {
     .join('&');
 }
 
+/**
+ * A fragment carrying key-value pairs (`#confirm_code=...`, where the UTS confirmation
+ * returns its one-time code) gets the query policy; a plain anchor (`#done`) is kept.
+ */
+function sanitizeFragment(fragment: string): string {
+  if (!fragment.startsWith('#')) return fragment;
+  const raw = fragment.slice(1);
+  if (!raw.includes('=')) return fragment;
+  const sanitized = sanitizeStringQuery(raw);
+  return sanitized.length > 0 ? `#${sanitized}` : '';
+}
+
 function sanitizeRelativeRequestUrl(url: string): string {
   const hashIndex = url.indexOf('#');
-  const fragment = hashIndex === -1 ? '' : url.slice(hashIndex);
+  const fragment = hashIndex === -1 ? '' : sanitizeFragment(url.slice(hashIndex));
   const pathAndQuery = hashIndex === -1 ? url : url.slice(0, hashIndex);
   const queryIndex = pathAndQuery.indexOf('?');
   const path = sanitizeAnalyticsPathname(
@@ -104,6 +116,7 @@ function sanitizeRequestUrl(url: string): string {
   try {
     const parsed = new URL(url);
     parsed.pathname = sanitizeAnalyticsPathname(parsed.pathname);
+    parsed.hash = sanitizeFragment(parsed.hash);
     if (SENSITIVE_PATHS.has(parsed.pathname)) {
       parsed.search = '';
       return parsed.toString();

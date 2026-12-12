@@ -3,7 +3,7 @@ import {
   type UtsEnvironment,
   UTS_GRANT_TYPES,
 } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, isNotNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   IdentityStoreError,
   type IdentityStore,
@@ -13,11 +13,20 @@ import {
 import {
   accounts,
   browserSessions,
-  orgMemberships,
+  passkeyCredentials,
+  stepUps,
   thirdPartyClients,
   thirdPartyConsents,
 } from '../db/schema';
+import { subjectNotRevoked } from '../bff/session-queries';
 import type { FeedEntry } from '../revocation/entries';
+import { requiresSelectedOrgProof, sessionAuthorityTarget } from '../sso-authority/prefetch';
+import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
+import {
+  type OrgAuthorityAnswer,
+  orgsListOf,
+  resolveOrgAuthorityOrNull,
+} from '../sso-authority/ports';
 import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
 import { grantConsent, withdrawConsent } from './consent-store';
 import type { ClientMetadata } from './metadata';
@@ -37,6 +46,8 @@ export type CachedClient =
       status: 'active';
       record: ThirdPartyClientRecord;
       etag: string | null;
+      /** When the stored document was fetched; a save names it to replace only this version. */
+      fetchedAt: string;
       /** Whether the copy is inside its cache time; a stale copy is revalidated first. */
       fresh: boolean;
     };
@@ -46,6 +57,12 @@ export type SaveClientInput = {
   metadata: ClientMetadata;
   etag: string | null;
   cacheSeconds: number;
+  /**
+   * The `fetchedAt` of the row the fetch started from, or null when there was no row. The save
+   * replaces only that version, so two fetches committed in reverse order never overwrite the
+   * newer document with the older answer.
+   */
+  expectedFetchedAt: string | null;
 };
 
 export type GrantConsentInput = {
@@ -86,11 +103,30 @@ export type WithdrawConsentInput = {
   environment: UtsEnvironment;
   sessionTokenHash: Uint8Array;
   consentId: string;
+  expectedAccountId?: string;
+};
+
+/** One keyset page boundary of the apps listing: the last consent of the page before it. `grantedAt` is the exact PostgreSQL timestamp text, so microsecond precision survives the round trip. */
+export type ConsentCursor = { grantedAt: string; consentId: string };
+
+export type AccountConsents = {
+  accountId: string;
+  primaryEmail: string;
+  consents: ConsentListing[];
+  /** The boundary of the next page of older consents, or null on the last page. */
+  nextCursor: ConsentCursor | null;
 };
 
 /** The outcome and the feed entries of the families the statement ended, which the caller publishes. */
 export type WithdrawConsentResult =
-  | { outcome: 'withdrawn'; endedFamilies: number; feedEntries: FeedEntry[] }
+  | {
+      outcome: 'withdrawn';
+      endedFamilies: number;
+      /** Active consents the account still holds for the same client after this withdrawal. */
+      remainingForClient: number;
+      feedEntries: FeedEntry[];
+    }
+  | { outcome: 'wrong_account'; primaryEmail: string }
   | { outcome: 'not_found' }
   | { outcome: 'no_session' };
 
@@ -98,22 +134,56 @@ export type ThirdPartyStore = {
   /** The cached client, or null when UTS has never stored one under this id. */
   readClient(clientId: string): Promise<CachedClient | null>;
   /**
-   * Stores a fetched document. A blocked client keeps its status and its old document, and
-   * answers `blocked`.
+   * Stores a fetched document, replacing only the version named by `expectedFetchedAt` (or
+   * creating the row when null). A blocked client keeps its status and its old document; a row
+   * another fetch committed first is the newer document and the save answers it unchanged.
    */
   saveClient(input: SaveClientInput): Promise<CachedClient>;
-  /** Moves the cache time of a document its host revalidated with `304`. */
-  extendClient(clientId: string, cacheSeconds: number): Promise<void>;
-  /** Active memberships and the most recent active organization consent for this client. */
+  /**
+   * Moves the cache time of a document its host revalidated with `304`, but only while the row is
+   * still active and still carries the ETag that was revalidated. Answers the authoritative row:
+   * a client blocked (or a document replaced) while the revalidation was in flight keeps its
+   * current status and redirect URIs. Null when the row no longer exists.
+   */
+  extendClient(
+    clientId: string,
+    cacheSeconds: number,
+    expectedEtag: string | null
+  ): Promise<CachedClient | null>;
+  /**
+   * The account's organizations, each with its name, and the most recent active organization
+   * consent for this client. The list is the live Web answer; `retry` throws a retryable store
+   * error so the page shows its try-again state.
+   */
   consentOrganizations(
     accountId: string,
     clientId: string
-  ): Promise<{ id: string; lastConsented: boolean }[]>;
+  ): Promise<{ id: string; name: string; lastConsented: boolean }[]>;
   /** The active consent of the account that covers every scope, or null. */
   findConsent(input: FindConsentInput): Promise<string | null>;
+  /**
+   * The organizations (and `null` for the account itself) whose active consent this client holds
+   * for exactly these scopes, which `grantConsent` reuses without the tier B check. Only consents
+   * the picker offers count: one that names a selected SSO activation is bound to that sign-in.
+   */
+  exactConsentedOrganizations(
+    accountId: string,
+    clientId: string,
+    scopes: readonly string[]
+  ): Promise<ReadonlySet<string | null>>;
+  /**
+   * Whether this browser session holds a gate step-up completed within 10 minutes: the passkey
+   * check the tier B gate accepts beside a recent sign-in.
+   */
+  hasFreshGateStepUp(accountId: string, browserSessionId: string): Promise<boolean>;
+  /** Whether the account has a passkey for the relying party: a step-up needs one to run. */
+  hasPasskey(accountId: string, rpId: string): Promise<boolean>;
   grantConsent(input: GrantConsentInput): Promise<GrantConsentResult>;
   /** The active consents of the account the session cookie names; null without a live session. */
-  listConsents(sessionTokenHash: Uint8Array): Promise<ConsentListing[] | null>;
+  listConsents(
+    sessionTokenHash: Uint8Array,
+    cursor?: ConsentCursor | null
+  ): Promise<AccountConsents | null>;
   withdrawConsent(input: WithdrawConsentInput): Promise<WithdrawConsentResult>;
 };
 
@@ -123,16 +193,37 @@ export type ThirdPartyAccess = <Result>(
 
 export const declaresDeviceGrant = sql<boolean>`${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.deviceCode] })}::jsonb`;
 
+/** Refresh stays eligible when the document omits `grant_types`, never when it lists grants without it. A declared device grant counts: its clients must enumerate `grant_types` for the device grant itself, and that grant's token answer carries the refresh token. Parenthesized so it can sit inside an AND chain. */
+export const allowsRefreshGrant = sql<boolean>`(NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.refreshToken] })}::jsonb OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.deviceCode] })}::jsonb)`;
+
 const clientFields = {
   status: thirdPartyClients.status,
   name: thirdPartyClients.clientName,
   redirectUris: thirdPartyClients.redirectUris,
   etag: thirdPartyClients.etag,
+  fetchedAt: thirdPartyClients.fetchedAt,
   authorizationCode: sql<boolean>`NOT (${thirdPartyClients.document} ? 'grant_types') OR ${thirdPartyClients.document} @> ${JSON.stringify({ grant_types: [UTS_GRANT_TYPES.authorizationCode] })}::jsonb`,
   deviceGrant: declaresDeviceGrant,
 };
 
 const clientFresh = gt(thirdPartyClients.cacheExpiresAt, sql`now()`);
+
+/**
+ * One account's live authority in one organization, read before a consent statement's
+ * transaction. Without both ports there is no answer, and only a request that names no
+ * organization can proceed.
+ */
+function consentAuthority(
+  orgs: OrgsDirectory | null,
+  sso: SsoAuthority | null,
+  accountId: string | null,
+  orgId: string | null,
+  requireSsoAuthority = false
+): Promise<OrgAuthorityAnswer | null> {
+  return accountId === null || orgId === null || orgs === null || sso === null
+    ? Promise.resolve(null)
+    : resolveOrgAuthorityOrNull({ orgs, sso }, accountId, orgId, { requireSsoAuthority });
+}
 
 function cacheWindow(cacheSeconds: number) {
   if (!Number.isInteger(cacheSeconds) || cacheSeconds < 300 || cacheSeconds > 86400) {
@@ -151,7 +242,10 @@ function cacheWindow(cacheSeconds: number) {
 
 function cachedClient(
   clientId: string,
-  row: Pick<typeof thirdPartyClients.$inferSelect, 'status' | 'redirectUris' | 'etag'> & {
+  row: Pick<
+    typeof thirdPartyClients.$inferSelect,
+    'status' | 'redirectUris' | 'etag' | 'fetchedAt'
+  > & {
     name: string;
     fresh: boolean;
     authorizationCode: boolean;
@@ -169,12 +263,17 @@ function cachedClient(
       deviceGrant: row.deviceGrant,
     },
     etag: row.etag,
+    fetchedAt: row.fetchedAt,
     fresh: row.fresh,
   };
 }
 
 /** Every third-party statement over one identity-store connection. */
-export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
+export function identityStoreThirdParty(
+  store: IdentityStore,
+  orgs: OrgsDirectory | null,
+  sso: SsoAuthority | null
+): ThirdPartyStore {
   return {
     async readClient(clientId) {
       return store.drizzle(async db => {
@@ -187,27 +286,37 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
     },
 
     async saveClient(input) {
-      const { clientId, metadata, etag, cacheSeconds } = input;
+      const { clientId, metadata, etag, cacheSeconds, expectedFetchedAt } = input;
       const { fetchedAt, cacheExpiresAt } = cacheWindow(cacheSeconds);
       return store.transaction(async tx => {
-        const saved = await tx.execute(sql`
-          INSERT INTO ${thirdPartyClients} (
-            client_id, client_name, redirect_uris, document, etag, fetched_at, cache_expires_at
-          ) VALUES (
-            ${clientId}, ${metadata.client_name}, ${sql.param(metadata.redirect_uris)}::text[],
-            ${JSON.stringify(metadata)}::jsonb, ${etag}, ${fetchedAt}, ${cacheExpiresAt}
-          )
-          ON CONFLICT ON CONSTRAINT third_party_clients_pkey DO UPDATE SET
-            client_name = excluded.client_name,
-            redirect_uris = excluded.redirect_uris,
-            document = excluded.document,
-            etag = excluded.etag,
-            fetched_at = excluded.fetched_at,
-            cache_expires_at = excluded.cache_expires_at
-          WHERE ${thirdPartyClients.status} = 'active'
-          RETURNING 1
-        `);
-        if (saved.rows.length > 0) {
+        // The write replaces only the version the fetch started from: a row that another fetch
+        // committed first is the newer document, and the older answer leaves it alone.
+        const written =
+          expectedFetchedAt === null
+            ? await tx.execute<{ fetched_at: string }>(sql`
+                INSERT INTO ${thirdPartyClients} (
+                  client_id, client_name, redirect_uris, document, etag, fetched_at, cache_expires_at
+                ) VALUES (
+                  ${clientId}, ${metadata.client_name}, ${sql.param(metadata.redirect_uris)}::text[],
+                  ${JSON.stringify(metadata)}::jsonb, ${etag}, ${fetchedAt}, ${cacheExpiresAt}
+                )
+                ON CONFLICT ON CONSTRAINT third_party_clients_pkey DO NOTHING
+                RETURNING fetched_at::text AS fetched_at
+              `)
+            : await tx.execute<{ fetched_at: string }>(sql`
+                UPDATE ${thirdPartyClients} SET
+                  client_name = ${metadata.client_name},
+                  redirect_uris = ${sql.param(metadata.redirect_uris)}::text[],
+                  document = ${JSON.stringify(metadata)}::jsonb,
+                  etag = ${etag},
+                  fetched_at = ${fetchedAt},
+                  cache_expires_at = ${cacheExpiresAt}
+                WHERE client_id = ${clientId}
+                  AND status = 'active'
+                  AND fetched_at = ${expectedFetchedAt}::timestamptz
+                RETURNING fetched_at::text AS fetched_at
+              `);
+        if (written.rows.length > 0) {
           return cachedClient(clientId, {
             status: 'active',
             name: metadata.client_name,
@@ -216,28 +325,50 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
               metadata.grant_types?.includes(UTS_GRANT_TYPES.authorizationCode) ?? true,
             deviceGrant: metadata.grant_types?.includes(UTS_GRANT_TYPES.deviceCode) ?? false,
             etag,
+            fetchedAt: written.rows[0].fetched_at,
             fresh: true,
           });
         }
 
-        const [blocked] = await tx
-          .select({ status: thirdPartyClients.status })
+        // The row another writer committed decides: a blocked client is refused, and a document
+        // that replaced the one the fetch started from answers its own current redirect URIs.
+        const [current] = await tx
+          .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
           .from(thirdPartyClients)
           .where(eq(thirdPartyClients.clientId, clientId));
-        if (blocked?.status !== 'blocked') throw new Error('client upsert returned no row');
-        return { status: 'blocked' };
+        if (!current) throw new Error('client upsert returned no row');
+        return cachedClient(clientId, current);
       });
     },
 
-    async extendClient(clientId, cacheSeconds) {
-      const window = cacheWindow(cacheSeconds);
-      await store.transaction(async tx => {
-        await tx
+    async extendClient(clientId, cacheSeconds, expectedEtag) {
+      const { cacheExpiresAt } = cacheWindow(cacheSeconds);
+      return store.transaction(async tx => {
+        const [extended] = await tx
           .update(thirdPartyClients)
-          .set(window)
+          // A 304 says the document is the one the row already holds: the cache window moves, and
+          // `fetched_at` stays the generation `saveClient`'s compare-and-set replaces, so a fetch
+          // that started from it still replaces this row.
+          .set({ cacheExpiresAt })
           .where(
-            and(eq(thirdPartyClients.clientId, clientId), eq(thirdPartyClients.status, 'active'))
-          );
+            and(
+              eq(thirdPartyClients.clientId, clientId),
+              eq(thirdPartyClients.status, 'active'),
+              expectedEtag === null
+                ? isNull(thirdPartyClients.etag)
+                : eq(thirdPartyClients.etag, expectedEtag)
+            )
+          )
+          .returning({ ...clientFields, fresh: sql<boolean>`true` });
+        if (extended) return cachedClient(clientId, extended);
+        // Another isolate blocked the client or replaced its document while the 304 was in
+        // flight. The row it wrote decides: a blocked client is refused, and a replaced document
+        // answers its current redirect URIs.
+        const [current] = await tx
+          .select({ ...clientFields, fresh: sql<boolean>`${clientFresh}` })
+          .from(thirdPartyClients)
+          .where(eq(thirdPartyClients.clientId, clientId));
+        return current ? cachedClient(clientId, current) : null;
       });
     },
 
@@ -246,13 +377,15 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
         const browser = input.selectedOrganizationBrowser;
         const orgId = input.orgId;
         if (input.scopes.length !== 1 || orgId === null || browser === undefined) return null;
+        const authority = await consentAuthority(orgs, sso, input.accountId, orgId, true);
         return store.transaction(async tx => {
           const proof = await selectedOrgSsoFromBrowser(
             tx,
+            authority,
             browser.sessionId,
             input.accountId,
-            orgId,
-            browser.authTime.toISOString()
+            browser.authTime.toISOString(),
+            orgId
           );
           if (!proof) return null;
           const { rows } = await tx.execute(sql`SELECT id FROM ${thirdPartyConsents}
@@ -281,9 +414,67 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
       });
     },
 
+    exactConsentedOrganizations: (accountId, clientId, scopes) =>
+      store.drizzle(async db => {
+        const rows = await db
+          .select({ orgId: thirdPartyConsents.orgId })
+          .from(thirdPartyConsents)
+          .where(
+            and(
+              eq(thirdPartyConsents.accountId, accountId),
+              eq(thirdPartyConsents.clientId, clientId),
+              // The statement's own test (`consent-store.ts`): the same scope set, the same
+              // status, and no selected SSO activation, so a picker offers exactly what it reuses.
+              sql`${thirdPartyConsents.scopes} = ${sql.param(scopes)}::text[]`,
+              isNull(thirdPartyConsents.selectedSsoActivation),
+              eq(thirdPartyConsents.status, 'active')
+            )
+          );
+        return new Set(rows.map(row => row.orgId));
+      }),
+    hasFreshGateStepUp: (accountId, browserSessionId) =>
+      store.drizzle(async db => {
+        const [row] = await db
+          .select({ accountId: stepUps.accountId })
+          .from(stepUps)
+          .where(
+            and(
+              eq(stepUps.accountId, accountId),
+              eq(stepUps.browserSessionId, browserSessionId),
+              isNull(stepUps.deviceSessionId),
+              eq(stepUps.purpose, 'gate'),
+              gt(stepUps.completedAt, sql`now() - interval '10 minutes'`),
+              gt(stepUps.expiresAt, sql`now()`)
+            )
+          )
+          .limit(1);
+        return row !== undefined;
+      }),
+    hasPasskey: (accountId, rpId) =>
+      store.drizzle(async db => {
+        const [row] = await db
+          .select({ credentialId: passkeyCredentials.credentialId })
+          .from(passkeyCredentials)
+          .where(
+            and(eq(passkeyCredentials.accountId, accountId), eq(passkeyCredentials.rpId, rpId))
+          )
+          .limit(1);
+        return row !== undefined;
+      }),
+
     async consentOrganizations(accountId, clientId) {
-      return store.drizzle(db => {
-        const lastOrganization = db
+      const unavailable = () =>
+        new IdentityStoreError('retryable', {
+          sqlState: '40001',
+          constraint: undefined,
+          table: undefined,
+          systemCode: undefined,
+        });
+      if (orgs === null) throw unavailable();
+      const listed = orgsListOf(await orgs({ appUserId: accountId }));
+      if (listed.kind !== 'ok') throw unavailable();
+      const lastOrganization = await store.drizzle(db =>
+        db
           .select({ id: thirdPartyConsents.orgId })
           .from(thirdPartyConsents)
           .where(
@@ -295,21 +486,32 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
             )
           )
           .orderBy(desc(thirdPartyConsents.grantedAt), desc(thirdPartyConsents.id))
-          .limit(1);
-        return db
-          .select({
-            id: orgMemberships.orgId,
-            lastConsented: sql<boolean>`coalesce(${orgMemberships.orgId} = (${lastOrganization}), false)`,
-          })
-          .from(orgMemberships)
-          .where(and(eq(orgMemberships.accountId, accountId), eq(orgMemberships.status, 'active')))
-          .orderBy(orgMemberships.orgId);
-      });
+          .limit(1)
+          .then(rows => rows[0]?.id ?? null)
+      );
+      return listed.organizations.map(organization => ({
+        id: organization.id,
+        name: organization.name,
+        lastConsented: organization.id === lastOrganization,
+      }));
     },
 
-    grantConsent: input => store.transaction(tx => grantConsent(tx, input)),
+    grantConsent: async input => {
+      const session =
+        input.orgId === null
+          ? null
+          : await store.drizzle(db => sessionAuthorityTarget(db, input.sessionTokenHash));
+      const authority = await consentAuthority(
+        orgs,
+        sso,
+        session?.accountId ?? null,
+        input.orgId,
+        requiresSelectedOrgProof(input.scopes)
+      );
+      return await store.transaction(tx => grantConsent(tx, input, authority));
+    },
 
-    async listConsents(sessionTokenHash) {
+    async listConsents(sessionTokenHash, cursor) {
       return store.drizzle(async db => {
         const consents = db
           .select({
@@ -327,6 +529,8 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
           .as('active_consents');
         const rows = await db
           .select({
+            accountId: accounts.id,
+            primaryEmail: accounts.primaryEmail,
             consent: {
               consentId: consents.consentId,
               clientId: consents.clientId,
@@ -338,24 +542,48 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
           })
           .from(browserSessions)
           .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
-          .leftJoin(consents, eq(consents.accountId, browserSessions.accountId))
+          .leftJoin(
+            consents,
+            and(
+              eq(consents.accountId, browserSessions.accountId),
+              ...(cursor === null || cursor === undefined
+                ? []
+                : [
+                    sql`(${consents.grantedAt} < ${cursor.grantedAt}::timestamptz OR (${consents.grantedAt} = ${cursor.grantedAt}::timestamptz AND ${consents.consentId} > ${cursor.consentId}::uuid))`,
+                  ])
+            )
+          )
           .where(
             and(
               sql`${browserSessions.tokenHash} = ${sessionTokenHash}`,
               eq(browserSessions.status, 'active'),
               gt(browserSessions.idleExpiresAt, sql`now()`),
               gt(browserSessions.expiresAt, sql`now()`),
-              eq(accounts.status, 'active')
+              eq(accounts.status, 'active'),
+              subjectNotRevoked(db, browserSessions.accountId, browserSessions.createdAt)
             )
           )
           .orderBy(sql`${consents.grantedAt} DESC NULLS LAST`, consents.consentId)
-          .limit(200);
+          .limit(201);
         if (rows.length === 0) return null;
         const listings: ConsentListing[] = [];
+        const grantedAtTexts: string[] = [];
         for (const { consent } of rows) {
-          if (consent) listings.push({ ...consent, grantedAt: new Date(consent.grantedAt) });
+          if (consent) {
+            listings.push({ ...consent, grantedAt: new Date(consent.grantedAt) });
+            grantedAtTexts.push(consent.grantedAt);
+          }
         }
-        return listings;
+        const nextCursor =
+          listings.length > 200
+            ? { grantedAt: grantedAtTexts[199], consentId: listings[199].consentId }
+            : null;
+        return {
+          accountId: rows[0].accountId,
+          primaryEmail: rows[0].primaryEmail,
+          consents: listings.slice(0, 200),
+          nextCursor,
+        };
       });
     },
 
@@ -364,7 +592,14 @@ export function identityStoreThirdParty(store: IdentityStore): ThirdPartyStore {
 }
 
 /** Each call opens one identity-store connection for its work and closes it in the background. */
-export function thirdPartyAccess(connectionString: string, context: WaitUntil): ThirdPartyAccess {
+export function thirdPartyAccess(
+  connectionString: string,
+  context: WaitUntil,
+  orgs: OrgsDirectory | null,
+  sso: SsoAuthority | null
+): ThirdPartyAccess {
   return work =>
-    withIdentityStore(connectionString, context, store => work(identityStoreThirdParty(store)));
+    withIdentityStore(connectionString, context, store =>
+      work(identityStoreThirdParty(store, orgs, sso))
+    );
 }

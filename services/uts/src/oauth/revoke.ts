@@ -2,6 +2,8 @@ import type { UtsConfig } from '../env';
 import type { GrantsAccess } from '../grants/store';
 import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
+import { anonymousWriteRetryAfter } from '../signin/limits';
+import { requestNetwork } from '../signin/network';
 import { grantIdOfFirstPartyRefreshToken, isRandomCredential, sha256 } from '../token/credentials';
 import { identifyClient } from './clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from './errors';
@@ -51,6 +53,12 @@ export async function handleRevoke(request: Request, deps: RevokeDeps): Promise<
   const revoked = new Response(null, { status: 200, headers: { 'Cache-Control': 'no-store' } });
   if (grantIdOfFirstPartyRefreshToken(token.value) === null && !isRandomCredential(token.value)) {
     return revoked;
+  }
+  const retryAfter = anonymousWriteRetryAfter(requestNetwork(request).clientIp, 'token_revoke');
+  if (retryAfter !== null) {
+    return oauthError('temporarily_unavailable', 429, undefined, {
+      'Retry-After': String(retryAfter),
+    });
   }
   let feedEntries: FeedEntry[];
   try {

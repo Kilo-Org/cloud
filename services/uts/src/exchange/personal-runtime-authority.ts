@@ -9,6 +9,7 @@ import {
   runtimeDelegationRevokedKeys as revokedKeys,
 } from '../db/schema';
 import type { DelegatedExchangeInput } from '../grants/store';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { selectedOrgAuthorityIsCurrent } from '../subjects/selected-sso';
 
 type Exchange = DelegatedExchangeInput;
@@ -86,12 +87,12 @@ export async function grantAuthority(
   );
 }
 
-export async function selectedOrgCurrent(
-  tx: UtsDb,
-  { clientId, accountId, orgId }: Pick<Exchange, 'clientId' | 'accountId' | 'orgId'>,
+export function selectedOrgCurrent(
+  authority: OrgAuthorityAnswer | null,
+  { orgId }: Pick<Exchange, 'orgId'>,
   grant: GrantAuthority | undefined
 ) {
-  if (clientId !== 'kilo-extension' || orgId === null) return true;
+  if (orgId === null) return true;
   if (grant === undefined || grant.boundOrg !== orgId.toLowerCase()) return false;
-  return selectedOrgAuthorityIsCurrent(tx, accountId, orgId, grant);
+  return selectedOrgAuthorityIsCurrent(authority, grant);
 }

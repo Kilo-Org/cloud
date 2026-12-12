@@ -7,6 +7,7 @@ import {
   type RuntimeReleaseDescriptor,
 } from './runtime-release.js';
 import { runtimeArtifactObjectKey, runtimeArtifactReleaseKey } from './runtime-artifact-keys.js';
+import { describeStorageError } from './storage-failure.js';
 
 export type RuntimeArtifactReader = {
   head(key: string): Promise<{ size: number } | null>;
@@ -16,19 +17,29 @@ export type RuntimeArtifactReader = {
 /** The preflight steps whose storage errors stay transient but need attribution. */
 export type RuntimeReleaseStep = 'runtime_release_read' | 'runtime_release_artifact_head';
 
+/** R2's code for an internal error that clears without a configuration change. */
+const TRANSIENT_STORAGE_CODE = 10001;
+
 /**
  * An R2 failure in the runtime-release preflight. It keeps an Error's message
- * and stays transient; `step` names the failing subsystem for the create
- * diagnostic so triage does not attribute it to the container provider. A
- * non-Error rejection keeps the base diagnostic's `unknown` cause text.
+ * and `step` names the failing subsystem for the create diagnostic so triage
+ * does not attribute it to the container provider. A non-Error rejection keeps
+ * the base diagnostic's `unknown` cause text. Only an error whose parsed R2 code
+ * is the transient internal error may retry on the bounded storage ladder; a
+ * permission denial or an unclassified error keeps the ordinary create budget.
  */
 export class RuntimeReleaseStorageError extends Error {
+  readonly transient: boolean;
+
   constructor(
     readonly step: RuntimeReleaseStep,
     cause: unknown
   ) {
     super(cause instanceof Error ? cause.message : 'unknown', { cause });
     this.name = 'RuntimeReleaseStorageError';
+    // The binding reports its numeric code as a parenthesised suffix; digits
+    // elsewhere in the message are never the code.
+    this.transient = describeStorageError(cause).errorCode === TRANSIENT_STORAGE_CODE;
   }
 }
 
@@ -65,7 +76,11 @@ async function readDescriptor(reference: string, reader: RuntimeArtifactReader):
   return new TextDecoder().decode(result.bytes);
 }
 
-/** Descriptor and payload checks precede provider work. Storage errors remain transient. */
+/**
+ * Descriptor and payload checks precede provider work. Storage errors are
+ * typed and may retry on the ladder when transient; a missing or mismatched
+ * object stays a configuration error.
+ */
 export async function loadRuntimeRelease(
   descriptor: string,
   reader: RuntimeArtifactReader | undefined

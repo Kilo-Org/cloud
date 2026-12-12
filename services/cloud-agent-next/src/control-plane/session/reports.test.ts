@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import type { SessionMessage } from './messages.js';
 import { buildControlPlaneMessageReport, projectSettledMessageFailure } from './reports.js';
-import { classifyAssistantFailure } from '../../shared/assistant-failure.js';
+import {
+  assistantFailureMessage,
+  classifyAssistantFailure,
+} from '../../shared/assistant-failure.js';
 
 function message(
   overrides: Partial<SessionMessage> & Pick<SessionMessage, 'state'>
@@ -22,6 +25,51 @@ function message(
 }
 
 describe('projectSettledMessageFailure', () => {
+  it('records a catalog network failure in the run report and callback', () => {
+    const classified = classifyAssistantFailure({
+      type: 'provider.no-route',
+      message:
+        'Failed to load the Kilo model catalog (network). Check your connection and credentials.',
+    });
+    const settled = message({ state: 'failed', acceptedAt: 1, reason: classified.safeMessage });
+    const facts = { assistantReason: classified.reason };
+
+    expect(
+      buildControlPlaneMessageReport({
+        cloudAgentSessionId: 'workspace_11111111-1111-1111-1111-111111111111',
+        message: settled,
+        facts,
+      })?.run
+    ).toMatchObject({
+      status: 'failed',
+      failureCode: 'assistant_error',
+      failureReason: 'model_catalog_unavailable',
+      failureResponsibility: 'platform',
+      diagnostic: { errorMessageRedacted: 'The Kilo model catalog could not be loaded' },
+    });
+    expect(projectSettledMessageFailure(settled, facts)).toMatchObject({
+      code: 'assistant_error',
+      assistantReason: 'model_catalog_unavailable',
+      message: 'The Kilo model catalog could not be loaded',
+    });
+  });
+
+  it('projects a confirmed account quota through the terminal callback', () => {
+    const settled = message({
+      state: 'failed',
+      acceptedAt: 1,
+      reason: assistantFailureMessage('account_quota_exceeded'),
+    });
+
+    expect(
+      projectSettledMessageFailure(settled, { assistantReason: 'account_quota_exceeded' })
+    ).toMatchObject({
+      stage: 'agent_activity',
+      code: 'assistant_error',
+      assistantReason: 'account_quota_exceeded',
+    });
+  });
+
   it.each(['completion_unconfirmed', 'no_outcome'])(
     'keeps %s classified in reports and terminal callbacks',
     reason => {

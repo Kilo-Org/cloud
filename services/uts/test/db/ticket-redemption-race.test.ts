@@ -1,8 +1,14 @@
+import { randomBytes, randomUUID } from 'node:crypto';
 import type pg from 'pg';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
+import type { AuthorityPorts } from '../../src/sso-authority/ports';
 import { identityStoreTickets } from '../../src/tickets/store';
-import { insertAccount, randomHash, TestDatabase } from './harness';
+import { insertAccount, insertDeviceSession, proofOf, randomHash, TestDatabase } from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 let db: TestDatabase;
 let owner: pg.Client;
@@ -19,12 +25,12 @@ it('returns exactly one ticket to two queued Drizzle writers', async () => {
   const hash = randomHash();
   const {
     rows: [browser],
-  } = await owner.query<{ id: string }>(
+  } = await owner.query<{ id: string; idle_expires_at: Date }>(
     `INSERT INTO uts.browser_sessions
     (account_id, auth_time, amr, handle_hash, handle_issued_at, handle_auth_time, handle_amr,
       expires_at, idle_expires_at)
     VALUES ($1, now(), '{passkey}', $2, now(), now(), '{passkey}',
-      now() + interval '20 minutes', now() + interval '20 minutes') RETURNING id`,
+      now() + interval '20 minutes', now() + interval '20 minutes') RETURNING id, idle_expires_at`,
     [user, randomHash()]
   );
   await owner.query(
@@ -58,7 +64,7 @@ it('returns exactly one ticket to two queued Drizzle writers', async () => {
   await owner.query('SELECT ticket_hash FROM uts.tickets WHERE ticket_hash = $1 FOR UPDATE', [
     hash,
   ]);
-  const first = identityStoreTickets(new IdentityStore(racers[0])).redeem(
+  const first = identityStoreTickets(new IdentityStore(racers[0]), authorityFixture.ports).redeem(
     'development',
     hash,
     'cloud-agent-preview',
@@ -68,7 +74,7 @@ it('returns exactly one ticket to two queued Drizzle writers', async () => {
   let second: Promise<unknown> | undefined;
   try {
     await waitForLock(pids[0]);
-    second = identityStoreTickets(new IdentityStore(racers[1])).redeem(
+    second = identityStoreTickets(new IdentityStore(racers[1]), authorityFixture.ports).redeem(
       'development',
       hash,
       'cloud-agent-preview',
@@ -89,6 +95,7 @@ it('returns exactly one ticket to two queued Drizzle writers', async () => {
     resource: '/fixture',
     clientId: 'kilo-web',
     orgId: null,
+    sourceExpiresAt: Math.floor(browser.idle_expires_at.getTime() / 1000),
   });
   expect(two).toEqual({ outcome: 'unknown' });
   const { rows: state } = await owner.query(
@@ -119,4 +126,71 @@ it('returns exactly one ticket to two queued Drizzle writers', async () => {
       retained_parent: true,
     },
   ]);
+});
+
+/** The ticket store over `client`, counting the transactions it opens and the authority reads. */
+function countingTickets(client: pg.Client) {
+  const counts = { transactions: 0, authority: 0 };
+  const identity = new IdentityStore(client);
+  const store = new Proxy(identity, {
+    get(target, property) {
+      const value: unknown = Reflect.get(target, property, target);
+      if (typeof value !== 'function') return value;
+      return (...args: unknown[]) => {
+        if (property === 'transaction') counts.transactions++;
+        return value.apply(target, args);
+      };
+    },
+  });
+  const ports: AuthorityPorts = {
+    orgs: async input => {
+      counts.authority++;
+      return authorityFixture.orgs(input);
+    },
+    sso: async input => {
+      counts.authority++;
+      return authorityFixture.sso(input);
+    },
+  };
+  return { tickets: identityStoreTickets(store, ports), counts };
+}
+
+it('asks Web nothing and opens no transaction for a forged token naming a real grant', async () => {
+  const user = await insertAccount(owner);
+  const orgId = randomUUID();
+  authorityFixture.member(user, orgId, 'member');
+  const device = await insertDeviceSession(owner, user);
+  const {
+    rows: [grant],
+  } = await owner.query<{ id: string }>(
+    `INSERT INTO uts.refresh_grants (account_id, device_session_id, client_id, client_class,
+       token_hash, dpop_jkt, allowed_scopes, org_id, idle_expires_at, expires_at)
+     VALUES ($1, $2, 'kilo-cli', 'desktop', $3, $4, '{gateway:models.read}', $5,
+       now() + interval '30 days', now() + interval '180 days')
+     RETURNING id`,
+    [user, device, randomBytes(32), randomBytes(32), orgId]
+  );
+  const { tickets, counts } = countingTickets(racers[0]);
+  expect(
+    await tickets.issue({
+      environment: 'development',
+      tokenHash: randomBytes(32),
+      grantId: grant.id,
+      clientId: 'kilo-cli',
+      proof: proofOf(randomBytes(32)),
+      ticketHash: randomBytes(32),
+      purpose: 'stream',
+      audience: 'gateway',
+      resource: null,
+    })
+  ).toEqual({ outcome: 'invalid_grant' });
+  expect(counts).toEqual({ transactions: 0, authority: 0 });
+});
+
+it('answers an unknown ticket without opening a transaction', async () => {
+  const { tickets, counts } = countingTickets(racers[0]);
+  expect(
+    await tickets.redeem('development', randomHash(), 'cloud-agent-preview', 'preview', '/fixture')
+  ).toEqual({ outcome: 'unknown' });
+  expect(counts.transactions).toBe(0);
 });

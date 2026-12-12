@@ -18,6 +18,7 @@ import {
   managedPersonalSessionDeleteSchema,
   cloudAgentWorktreeIdSchema,
   PERSONAL_SESSION_TENANT_CONFLICT,
+  SESSION_DELETE_RETRY,
   WORKSPACE_DELETING,
   WORKSPACE_IDENTITY_CONFLICT,
   WORKSPACE_REQUIRES_ROOT_SESSION,
@@ -31,6 +32,11 @@ import { getPgDb } from '../../db/pg.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { logControlDiagnostic } from '../../sandbox-control/diagnostics.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import {
+  assertHostedTenant,
+  effectiveHostedTenant,
+  type HostedTenant,
+} from '../../hosted-tenant.js';
 import {
   assertSessionOperationIdentity,
   createSessionWithLedger,
@@ -365,16 +371,19 @@ async function deleteHostedWorkspaceSessionInIngest(input: {
   workspaceId: CloudAgentWorktreeId;
   sessionId: HostedWorkspaceSessionId;
   kiloSessionId: string;
+  organizationId?: string | null;
   personalOnly?: true;
-}): Promise<void> {
+}): Promise<{ hostedCleanupPending: boolean }> {
   try {
-    await input.env.SESSION_INGEST.deleteHostedWorkspaceSession({
+    const result = await input.env.SESSION_INGEST.deleteHostedWorkspaceSession({
       kiloUserId: input.userId,
       workspaceId: input.workspaceId,
       sessionId: input.kiloSessionId,
+      ...(input.organizationId ? { organizationId: input.organizationId } : {}),
       cloudAgentSessionId: input.sessionId,
       ...(input.personalOnly ? { requirePersonalSubtree: input.personalOnly } : {}),
     });
+    return { hostedCleanupPending: result.hostedCleanupPending };
   } catch (error) {
     const code = rpcErrorCode(error);
     const conflict = [
@@ -395,6 +404,12 @@ async function deleteHostedWorkspaceSessionInIngest(input: {
       }).catch(() => undefined);
       throw deletionConflict(conflict);
     }
+    if (code.includes(SESSION_DELETE_RETRY)) {
+      // A pre-commit failure stops before teardown. Forward the known retry code instead of a
+      // captured unavailable failure, so the caller retries without session or workspace ids.
+      await markReconcilePending(input.db, { rowId: input.rowId }).catch(() => undefined);
+      throw new TRPCError({ code: 'CONFLICT', message: SESSION_DELETE_RETRY });
+    }
     await markReconcilePending(input.db, { rowId: input.rowId }).catch(() => undefined);
     throw new TRPCError({
       code: 'SERVICE_UNAVAILABLE',
@@ -412,6 +427,7 @@ async function teardownHostedWorkspaceSession(input: {
   sessionId: HostedWorkspaceSessionId;
   workspaceId: CloudAgentWorktreeId;
   kiloSessionId: string;
+  organizationId?: string | null;
   generation: string | null | undefined;
 }): Promise<'complete' | 'pending'> {
   try {
@@ -617,7 +633,7 @@ async function resumeMissingSessionDeletion(input: {
 async function finishHostedWorkspaceDeletion(
   input: Parameters<typeof teardownHostedWorkspaceSession>[0]
 ) {
-  await deleteHostedWorkspaceSessionInIngest({
+  const ingest = await deleteHostedWorkspaceSessionInIngest({
     ...input,
     personalOnly: input.generation === undefined ? undefined : true,
   });
@@ -630,7 +646,10 @@ async function finishHostedWorkspaceDeletion(
       cleanup,
     };
   }
-  return settleHostedWorkspaceDeletion(input);
+  // Runtime teardown is complete, so the Cloud Agent operation settles even when Session Ingest
+  // still owns the pending hosted tombstone. The response still reports that pending cleanup.
+  const settled = await settleHostedWorkspaceDeletion(input);
+  return ingest.hostedCleanupPending ? { ...settled, cleanup: 'pending' as const } : settled;
 }
 
 export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
@@ -730,6 +749,271 @@ export async function reconcilePersonalSessionDeletes(env: Env): Promise<void> {
   }
 }
 
+export async function deleteSandboxV1Chat(target: {
+  env: Env;
+  userId: string;
+  organizationId: string | null;
+  requestedId: string;
+  operationKey: string;
+  chat: { worktreeId: string; cloudAgentSessionId: string; sessionId: string } | null;
+}) {
+  const { env, userId, organizationId, requestedId, operationKey, chat } = target;
+  let input: z.infer<typeof DeleteHostedWorkspaceSessionInput>;
+  if (chat !== null) {
+    input = {
+      workspaceId: cloudAgentWorktreeIdSchema.parse(chat.worktreeId),
+      sessionId: workspaceSessionIdSchema.parse(chat.cloudAgentSessionId),
+      kiloSessionId: chat.sessionId,
+      operationKey,
+    };
+  } else {
+    const existing = await getOperation(getPgDb(env), { userId, domain: 'session', operationKey });
+    const progress = existing && readDeletionProgress(existing);
+    if (
+      !existing?.resource_key ||
+      existing.intent !== 'delete_workspace_session' ||
+      existing.organization_id !== organizationId ||
+      !progress ||
+      (progress.cloudAgentSessionId !== requestedId && progress.kiloSessionId !== requestedId)
+    ) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'workspace_session_not_found' });
+    }
+    input = {
+      workspaceId: cloudAgentWorktreeIdSchema.parse(existing.resource_key),
+      sessionId: progress.cloudAgentSessionId,
+      kiloSessionId: progress.kiloSessionId,
+      operationKey,
+    };
+  }
+  return deleteHostedWorkspaceSession(input, env, userId, organizationId === null, {
+    organizationId,
+  });
+}
+
+async function deleteHostedWorkspaceSession(
+  input: z.infer<typeof DeleteHostedWorkspaceSessionInput>,
+  env: Env,
+  userId: string,
+  personalOnly: boolean,
+  tenant: HostedTenant | undefined
+) {
+  if (personalOnly && input.kiloSessionId === undefined) {
+    throw new TRPCError({ code: 'BAD_REQUEST' });
+  }
+  const db = getPgDb(env);
+  if (personalOnly) {
+    assertHostedTenant(tenant, null);
+    const existing = await getOperation(db, {
+      userId,
+      domain: 'session',
+      operationKey: input.operationKey,
+    });
+    const recorded = existing && readDeletionProgress(existing);
+    if (existing && recorded && recorded.generation !== undefined) {
+      assertSessionOperationIdentity(existing, {
+        userId,
+        intent: 'delete_workspace_session',
+        resourceKey: input.workspaceId,
+      });
+      if (
+        recorded.cloudAgentSessionId !== input.sessionId ||
+        recorded.kiloSessionId !== input.kiloSessionId
+      ) {
+        throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
+      }
+      return resumeMissingSessionDeletion({
+        db,
+        env,
+        userId,
+        organizationId: null,
+        operationKey: input.operationKey,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        kiloSessionId: recorded.kiloSessionId,
+        recorded: { rowId: existing.id, generation: recorded.generation },
+      });
+    }
+  }
+  const [workspace] = await db
+    .select({
+      organizationId: cloud_agent_worktrees.organization_id,
+      deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
+    })
+    .from(cloud_agent_worktrees)
+    .where(
+      and(
+        eq(cloud_agent_worktrees.worktree_id, input.workspaceId),
+        eq(cloud_agent_worktrees.kilo_user_id, userId)
+      )
+    )
+    .limit(1);
+  if (!workspace) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'workspace_not_found' });
+  }
+  assertHostedTenant(tenant, workspace.organizationId);
+  if (workspace.deletionStartedAt !== null) {
+    throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_DELETING });
+  }
+  if (personalOnly && workspace.organizationId !== null) {
+    throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
+  }
+  if (workspace.organizationId) {
+    await assertOrganizationMembership(db, userId, workspace.organizationId);
+  }
+
+  const row = await findHostedWorkspaceSession(db, userId, input.sessionId);
+  if (!row || (input.kiloSessionId !== undefined && row.sessionId !== input.kiloSessionId)) {
+    const existing = await getOperation(db, {
+      userId,
+      domain: 'session',
+      operationKey: input.operationKey,
+    });
+    if (!existing) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'workspace_session_not_found' });
+    }
+    assertSessionOperationIdentity(existing, {
+      userId,
+      intent: 'delete_workspace_session',
+      organizationId: workspace.organizationId ?? undefined,
+      resourceKey: input.workspaceId,
+    });
+    const recorded = readDeletionProgress(existing);
+    if (
+      recorded?.cloudAgentSessionId !== input.sessionId ||
+      (input.kiloSessionId !== undefined && recorded.kiloSessionId !== input.kiloSessionId) ||
+      (recorded.generation === undefined && (personalOnly || row !== null))
+    ) {
+      if (!personalOnly && row === null && recorded?.generation === undefined) {
+        throw new TRPCError({ code: 'NOT_FOUND', message: 'workspace_session_not_found' });
+      }
+      throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
+    }
+    if (existing.status === 'completed') {
+      return {
+        success: true as const,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        cleanup: 'complete' as const,
+      };
+    }
+    if (existing.status === 'failed') throw deletionConflict(existing.outcome_code);
+
+    return resumeMissingSessionDeletion({
+      db,
+      env,
+      userId,
+      organizationId: workspace.organizationId,
+      operationKey: input.operationKey,
+      workspaceId: input.workspaceId,
+      sessionId: input.sessionId,
+      kiloSessionId: recorded.kiloSessionId,
+      recorded:
+        recorded.generation === undefined
+          ? undefined
+          : { rowId: existing.id, generation: recorded.generation },
+    });
+  }
+  if (row.worktreeId !== input.workspaceId || row.parentSessionId !== null) {
+    throw new TRPCError({ code: 'NOT_FOUND', message: 'workspace_session_not_found' });
+  }
+  await requireCurrentSessionAccess({
+    env,
+    kiloUserId: userId,
+    cloudAgentSessionId: input.sessionId,
+    expectedKiloSessionId: row.sessionId,
+    expectedOrganizationId: workspace.organizationId,
+  });
+
+  const getStub = () => getSandboxSessionStub(env, userId, input.sessionId);
+  const target = personalOnly
+    ? await getStub().preparePersonalSessionDeletion({
+        ownerId: userId,
+        cloudAgentSessionId: input.sessionId,
+        kiloSessionId: row.sessionId,
+        workspaceId: input.workspaceId,
+      })
+    : undefined;
+  if (target === null) {
+    throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
+  }
+
+  const admission = await admitOperation(db, {
+    userId,
+    orgId: workspace.organizationId ?? undefined,
+    domain: 'session',
+    intent: 'delete_workspace_session',
+    operationKey: input.operationKey,
+    resourceKey: input.workspaceId,
+    taxonomy: 'safe-retry',
+    leaseSeconds: DELETE_LEDGER_LEASE_SECONDS,
+  });
+  if (admission.admission === 'organization_mismatch') {
+    throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
+  }
+  assertSessionOperationIdentity(admission.row, {
+    userId,
+    intent: 'delete_workspace_session',
+    organizationId: workspace.organizationId ?? undefined,
+    resourceKey: input.workspaceId,
+  });
+
+  const recorded = readDeletionProgress(admission.row);
+  const replacedKiloSession = recorded !== undefined && recorded.kiloSessionId !== row.sessionId;
+  if (
+    recorded &&
+    (recorded.cloudAgentSessionId !== input.sessionId ||
+      replacedKiloSession ||
+      (personalOnly && recorded.generation !== target?.receipt.generation))
+  ) {
+    if (!personalOnly && !replacedKiloSession && recorded.generation === undefined) {
+      throw new TRPCError({ code: 'NOT_FOUND', message: 'workspace_session_not_found' });
+    }
+    throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
+  }
+
+  if (admission.admission === 'duplicate_settled') {
+    if (admission.row.status === 'completed') {
+      return {
+        success: true as const,
+        workspaceId: input.workspaceId,
+        sessionId: input.sessionId,
+        cleanup: 'complete' as const,
+      };
+    }
+    throw deletionConflict(admission.row.outcome_code);
+  }
+  if (
+    admission.admission === 'duplicate_in_flight' ||
+    admission.admission === 'duplicate_reconcile_in_progress'
+  ) {
+    throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_in_progress' });
+  }
+
+  const generation = recorded === undefined ? target?.receipt.generation : recorded.generation;
+  if (!recorded) {
+    const progress = await recordOperationProgress(db, admission.row.id, {
+      cloudAgentSessionId: input.sessionId,
+      kiloSessionId: row.sessionId,
+      ...(generation === undefined ? {} : { generation }),
+    });
+    if (generation !== undefined && progress === null) {
+      throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_in_progress' });
+    }
+  }
+
+  return finishHostedWorkspaceDeletion({
+    db,
+    env,
+    rowId: admission.row.id,
+    userId,
+    workspaceId: input.workspaceId,
+    sessionId: input.sessionId,
+    kiloSessionId: recorded?.kiloSessionId ?? row.sessionId,
+    organizationId: workspace.organizationId,
+    generation,
+  });
+}
+
 const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProcedure
   .input(DeleteHostedWorkspaceSessionInput)
   .output(DeleteHostedWorkspaceSessionOutput)
@@ -738,220 +1022,13 @@ const deleteHostedWorkspaceSessionHandler = cloudAgentHostedWorkspaceDeleteProce
       throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
     }
     const scopedUserId = ctx.utsHostedWorkspaceDeleteUserId;
-    const userId = scopedUserId ?? ctx.userId;
-    const personalOnly = scopedUserId !== undefined;
-    if (personalOnly && input.kiloSessionId === undefined) {
-      throw new TRPCError({ code: 'BAD_REQUEST' });
-    }
-    const db = getPgDb(ctx.env);
-    if (personalOnly) {
-      const existing = await getOperation(db, {
-        userId,
-        domain: 'session',
-        operationKey: input.operationKey,
-      });
-      const recorded = existing && readDeletionProgress(existing);
-      if (existing && recorded && recorded.generation !== undefined) {
-        assertSessionOperationIdentity(existing, {
-          userId,
-          intent: 'delete_workspace_session',
-          resourceKey: input.workspaceId,
-        });
-        if (
-          recorded.cloudAgentSessionId !== input.sessionId ||
-          recorded.kiloSessionId !== input.kiloSessionId
-        ) {
-          throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
-        }
-        return resumeMissingSessionDeletion({
-          db,
-          env: ctx.env,
-          userId,
-          organizationId: null,
-          operationKey: input.operationKey,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          kiloSessionId: recorded.kiloSessionId,
-          recorded: { rowId: existing.id, generation: recorded.generation },
-        });
-      }
-    }
-    const [workspace] = await db
-      .select({
-        organizationId: cloud_agent_worktrees.organization_id,
-        deletionStartedAt: cloud_agent_worktrees.deletion_started_at,
-      })
-      .from(cloud_agent_worktrees)
-      .where(
-        and(
-          eq(cloud_agent_worktrees.worktree_id, input.workspaceId),
-          eq(cloud_agent_worktrees.kilo_user_id, userId)
-        )
-      )
-      .limit(1);
-    if (!workspace) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'workspace_not_found' });
-    }
-    if (workspace.deletionStartedAt !== null) {
-      throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_DELETING });
-    }
-    if (personalOnly && workspace.organizationId !== null) {
-      throw new TRPCError({ code: 'FORBIDDEN', message: 'Session access denied' });
-    }
-    if (workspace.organizationId) {
-      await assertOrganizationMembership(db, userId, workspace.organizationId);
-    }
-
-    const row = await findHostedWorkspaceSession(db, userId, input.sessionId);
-    if (!row || (input.kiloSessionId !== undefined && row.sessionId !== input.kiloSessionId)) {
-      const existing = await getOperation(db, {
-        userId,
-        domain: 'session',
-        operationKey: input.operationKey,
-      });
-      if (!existing) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'workspace_session_not_found' });
-      }
-      assertSessionOperationIdentity(existing, {
-        userId,
-        intent: 'delete_workspace_session',
-        organizationId: workspace.organizationId ?? undefined,
-        resourceKey: input.workspaceId,
-      });
-      const recorded = readDeletionProgress(existing);
-      if (
-        recorded?.cloudAgentSessionId !== input.sessionId ||
-        (input.kiloSessionId !== undefined && recorded.kiloSessionId !== input.kiloSessionId) ||
-        (recorded.generation === undefined && (personalOnly || row !== null))
-      ) {
-        if (!personalOnly && row === null && recorded?.generation === undefined) {
-          throw new TRPCError({ code: 'NOT_FOUND', message: 'workspace_session_not_found' });
-        }
-        throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
-      }
-      if (existing.status === 'completed') {
-        return {
-          success: true as const,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          cleanup: 'complete' as const,
-        };
-      }
-      if (existing.status === 'failed') throw deletionConflict(existing.outcome_code);
-
-      return resumeMissingSessionDeletion({
-        db,
-        env: ctx.env,
-        userId,
-        organizationId: workspace.organizationId,
-        operationKey: input.operationKey,
-        workspaceId: input.workspaceId,
-        sessionId: input.sessionId,
-        kiloSessionId: recorded.kiloSessionId,
-        recorded:
-          recorded.generation === undefined
-            ? undefined
-            : { rowId: existing.id, generation: recorded.generation },
-      });
-    }
-    if (row.worktreeId !== input.workspaceId || row.parentSessionId !== null) {
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'workspace_session_not_found' });
-    }
-    await requireCurrentSessionAccess({
-      env: ctx.env,
-      kiloUserId: userId,
-      cloudAgentSessionId: input.sessionId,
-      expectedKiloSessionId: row.sessionId,
-      expectedOrganizationId: workspace.organizationId,
-    });
-
-    const getStub = () => getSandboxSessionStub(ctx.env, userId, input.sessionId);
-    const target = personalOnly
-      ? await getStub().preparePersonalSessionDeletion({
-          ownerId: userId,
-          cloudAgentSessionId: input.sessionId,
-          kiloSessionId: row.sessionId,
-          workspaceId: input.workspaceId,
-        })
-      : undefined;
-    if (target === null) {
-      throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
-    }
-
-    const admission = await admitOperation(db, {
-      userId,
-      orgId: workspace.organizationId ?? undefined,
-      domain: 'session',
-      intent: 'delete_workspace_session',
-      operationKey: input.operationKey,
-      resourceKey: input.workspaceId,
-      taxonomy: 'safe-retry',
-      leaseSeconds: DELETE_LEDGER_LEASE_SECONDS,
-    });
-    if (admission.admission === 'organization_mismatch') {
-      throw new TRPCError({ code: 'CONFLICT', message: 'operation_key_reuse_mismatch' });
-    }
-    assertSessionOperationIdentity(admission.row, {
-      userId,
-      intent: 'delete_workspace_session',
-      organizationId: workspace.organizationId ?? undefined,
-      resourceKey: input.workspaceId,
-    });
-
-    const recorded = readDeletionProgress(admission.row);
-    const replacedKiloSession = recorded !== undefined && recorded.kiloSessionId !== row.sessionId;
-    if (
-      recorded &&
-      (recorded.cloudAgentSessionId !== input.sessionId ||
-        replacedKiloSession ||
-        (personalOnly && recorded.generation !== target?.receipt.generation))
-    ) {
-      if (!personalOnly && !replacedKiloSession && recorded.generation === undefined) {
-        throw new TRPCError({ code: 'NOT_FOUND', message: 'workspace_session_not_found' });
-      }
-      throw new TRPCError({ code: 'CONFLICT', message: WORKSPACE_IDENTITY_CONFLICT });
-    }
-
-    if (admission.admission === 'duplicate_settled') {
-      if (admission.row.status === 'completed') {
-        return {
-          success: true as const,
-          workspaceId: input.workspaceId,
-          sessionId: input.sessionId,
-          cleanup: 'complete' as const,
-        };
-      }
-      throw deletionConflict(admission.row.outcome_code);
-    }
-    if (
-      admission.admission === 'duplicate_in_flight' ||
-      admission.admission === 'duplicate_reconcile_in_progress'
-    ) {
-      throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_in_progress' });
-    }
-
-    const generation = recorded === undefined ? target?.receipt.generation : recorded.generation;
-    if (!recorded) {
-      const progress = await recordOperationProgress(db, admission.row.id, {
-        cloudAgentSessionId: input.sessionId,
-        kiloSessionId: row.sessionId,
-        ...(generation === undefined ? {} : { generation }),
-      });
-      if (generation !== undefined && progress === null) {
-        throw new TRPCError({ code: 'CONFLICT', message: 'session_deletion_in_progress' });
-      }
-    }
-
-    return finishHostedWorkspaceDeletion({
-      db,
-      env: ctx.env,
-      rowId: admission.row.id,
-      userId,
-      workspaceId: input.workspaceId,
-      sessionId: input.sessionId,
-      kiloSessionId: recorded?.kiloSessionId ?? row.sessionId,
-      generation,
-    });
+    return deleteHostedWorkspaceSession(
+      input,
+      ctx.env,
+      scopedUserId ?? ctx.userId,
+      scopedUserId !== undefined,
+      effectiveHostedTenant(ctx)
+    );
   });
 
 export function createHostedWorkspaceMutationHandlers(): {

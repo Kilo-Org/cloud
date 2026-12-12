@@ -1533,7 +1533,7 @@ describe('case inference capability configuration', () => {
   it('answers the marked not-configured stop when the capability secret is absent', async () => {
     const resolved = await createCaseInferenceDeps({
       ...bindings,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS: stsBinding({}),
     });
     expect(resolved.capabilitySecrets).toEqual([]);
@@ -1552,7 +1552,7 @@ describe('case inference capability configuration', () => {
   it('refuses before payer selection when the legacy signing key is blank', async () => {
     const resolved = await createCaseInferenceDeps({
       ...bindings,
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       BENCHMARK_CASE_GATEWAY_AUTH: 'legacy',
       STS: stsBinding({
         INTERNAL_API_SECRET: '   ',

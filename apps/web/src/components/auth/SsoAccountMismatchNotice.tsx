@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { signOutBrowser, useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
+import { usePinnedViewerUserId } from '@/components/auth/UtsSessionProvider';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { buildSsoAccountSwitchHref } from '@/lib/auth/sign-in-navigation';
@@ -10,6 +11,8 @@ import type { SsoAccountMismatch } from '@/lib/auth/sso-account-mismatch';
 type SsoAccountMismatchNoticeProps = {
   mismatch: SsoAccountMismatch;
   searchParams: Record<string, string>;
+  /** The account the page rendered, when its server read knows it. */
+  expectedUserId?: string;
 };
 
 /**
@@ -22,24 +25,30 @@ type SsoAccountMismatchNoticeProps = {
 export function SsoAccountMismatchNotice({
   mismatch,
   searchParams,
+  expectedUserId,
 }: SsoAccountMismatchNoticeProps) {
   const mode = useBrowserSessionMode();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
+  // An action started before the provider resolved the account would be unbound, and a newer
+  // sign-in since could then be revoked, so the action stays closed until it knows one.
+  const { pinnedUserId, identityPending } = usePinnedViewerUserId(expectedUserId);
 
   const handleSignOutAndContinue = async () => {
+    if (isSigningOut || identityPending) return;
     setIsSigningOut(true);
     setSignOutFailed(false);
 
     try {
-      // Signing out and continuing is the action that fixes the mismatch. With NextAuth sessions
-      // it runs even if revoking the web session fails; with UTS sessions an unconfirmed step
-      // keeps the session. A failure of either call (a transient network error) must not strand
-      // the visitor on a disabled "Signing out…" button, so the catch below clears the loading
-      // state and shows the retryable inline error instead.
+      // Signing out and continuing is the action that fixes the mismatch. Switching accounts ends
+      // only this browser's session: the account's other browsers and devices stay signed in. An
+      // unconfirmed step keeps the session, and a failure (a transient network error) must not
+      // strand the visitor on a disabled "Signing out…" button, so the catch below clears the
+      // loading state and shows the retryable inline error instead.
       await signOutBrowser(mode, {
         callbackUrl: buildSsoAccountSwitchHref(searchParams, mismatch.expectedEmail),
-        revokeAllBrowsers: true,
+        revokeAllBrowsers: false,
+        ...(pinnedUserId === undefined ? {} : { expectedUserId: pinnedUserId }),
       });
     } catch {
       setIsSigningOut(false);
@@ -81,7 +90,7 @@ export function SsoAccountMismatchNotice({
           size={null}
           className="relative mt-4 w-full px-3.5 py-2 text-center leading-snug whitespace-normal wrap-anywhere pointer-coarse:min-h-11"
           onClick={handleSignOutAndContinue}
-          disabled={isSigningOut}
+          disabled={isSigningOut || identityPending}
           aria-busy={isSigningOut || undefined}
         >
           <span className={isSigningOut ? 'invisible' : undefined}>

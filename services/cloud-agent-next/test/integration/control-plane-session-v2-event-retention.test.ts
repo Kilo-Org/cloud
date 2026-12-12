@@ -1,4 +1,11 @@
-import { env, evictAllDurableObjects, reset, runInDurableObject } from 'cloudflare:test';
+import {
+  env,
+  evictAllDurableObjects,
+  reset,
+  runDurableObjectAlarm,
+  runInDurableObject,
+} from 'cloudflare:test';
+import { createUtsFixture } from '@kilocode/worker-uts-auth/testing';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createSessionEventQueries } from '../../src/control-plane/session/event-queries.js';
@@ -7,13 +14,16 @@ import {
   EVENT_PRUNE_NEXT_AT_KEY,
   EVENT_PRUNE_RETRY_MS,
   EVENT_PRUNABLE_COUNT_KEY,
-  EVENT_RETENTION_BATCH,
   EVENT_RETENTION_KEEP,
 } from '../../src/control-plane/session/event-pruning.js';
 import { readNativeEventPayload } from '../../src/control-plane/session/native-events.js';
 import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import { runTransactionalWipe } from '../../src/control-plane/session/transactional-wipe.js';
 import { parseSessionMetadata } from '../../src/persistence/session-metadata.js';
+import {
+  setUtsSocketHeaders,
+  UTS_SOCKET_RECHECK_INTERVAL_MS,
+} from '../../src/uts-socket-revocation.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
 
@@ -537,6 +547,48 @@ describe('event retention', () => {
       latestEventId: EVENT_RETENTION_KEEP + 5,
     });
     expect(await readAlarm(stub)).not.toBeNull();
+  });
+
+  it('refreshes an idle UTS stream, then closes it when its feed check is stale', async () => {
+    const { stub } = await registeredSession();
+    const fixture = await createUtsFixture();
+    const headers = new Headers({ Upgrade: 'websocket' });
+    const now = Date.now();
+    setUtsSocketHeaders(headers, {
+      sub: 'retention-user',
+      sid: crypto.randomUUID(),
+      issuedAt: Math.floor(now / 1000),
+    });
+    await runInDurableObject(stub, (instance, state) => {
+      Object.assign(instance.env, { ENVIRONMENT: fixture.environment, UTS_FEED: fixture.feed });
+      return state.storage.deleteAlarm();
+    });
+    const response = await stub.fetch(
+      new Request('https://session.test/stream?replay=false', { headers })
+    );
+    const socket = response.webSocket;
+    if (!socket) throw new Error('Missing session stream');
+    let closeCode: number | undefined;
+    socket.addEventListener('close', event => {
+      closeCode = event.code;
+    });
+    socket.accept();
+    const checkedAt = now + UTS_SOCKET_RECHECK_INTERVAL_MS + 1000;
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(checkedAt);
+    try {
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      await runInDurableObject(stub, (_instance, state) => {
+        expect(state.getWebSockets('stream')[0]?.deserializeAttachment()).toMatchObject({
+          utsRevocationCheckedAt: checkedAt,
+        });
+      });
+      expect(await readAlarm(stub)).toBe(checkedAt + UTS_SOCKET_RECHECK_INTERVAL_MS);
+      clock.mockReturnValue(checkedAt + 21 * 60_000);
+      expect(await runDurableObjectAlarm(stub)).toBe(true);
+      await waitFor(() => expect(closeCode).toBe(1013));
+    } finally {
+      clock.mockRestore();
+    }
   });
 
   it('re-emits pending interactions after a disposable-row prune', async () => {

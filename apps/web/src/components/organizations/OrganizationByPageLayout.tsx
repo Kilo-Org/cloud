@@ -23,7 +23,7 @@ export async function OrganizationByPageLayout({
   render,
   fullBleed = false,
   roles,
-  supportRead = false,
+  supportRead,
 }: {
   params: Promise<{ id: string }>;
   render: ({
@@ -34,20 +34,18 @@ export async function OrganizationByPageLayout({
     role: OrganizationRole;
     organization: Organization;
     isGlobalAdmin: boolean;
+    isSupport: boolean;
   }) => JSX.Element;
   roles?: readonly OrganizationRole[];
-  /**
-   * The organization dashboard is an allowlisted support read surface; other
-   * pages require membership.
-   */
-  supportRead?: boolean;
+  /** Exact support allowlist key. Pages that omit it require membership. */
+  supportRead?: '/organizations/[id]' | '/organizations/[id]/usage-details';
   /** When true, skip the PageContainer wrapper. */
   fullBleed?: boolean;
 }) {
   const { id } = await params;
   const organizationId = decodeURIComponent(id);
   const result = supportRead
-    ? await getAuthorizedOrgContextOrSupport(organizationId, '/organizations/[id]', roles, {
+    ? await getAuthorizedOrgContextOrSupport(organizationId, supportRead, roles, {
         surface: 'server-component',
       })
     : await getAuthorizedOrgContext(organizationId, roles, {
@@ -79,7 +77,7 @@ export async function OrganizationByPageLayout({
         organizationId,
         organizationName,
         reason: denial.reason,
-        dashboardIsCurrent: supportRead,
+        dashboardIsCurrent: supportRead === '/organizations/[id]',
       });
       return (
         <SupportAccessNeeded
@@ -95,10 +93,17 @@ export async function OrganizationByPageLayout({
   const isSupport = access.kind === 'support';
   // The authorization result already carries any guarded staff grant.
   const role = user.role;
+  const content = (
+    <>
+      {access.kind === 'support' && <SupportAccessBanner access={access} />}
+      {render({ role, organization, isGlobalAdmin: user.is_admin && !isSupport, isSupport })}
+    </>
+  );
+  // A read-only support report must not prompt staff to upgrade a customer's trial.
+  if (isSupport && supportRead === '/organizations/[id]/usage-details') return content;
   return (
     <OrganizationTrialWrapper organizationId={organization.id} role={role} fullBleed={fullBleed}>
-      {access.kind === 'support' && <SupportAccessBanner access={access} />}
-      {render({ role, organization, isGlobalAdmin: user.is_admin && !isSupport })}
+      {content}
     </OrganizationTrialWrapper>
   );
 }

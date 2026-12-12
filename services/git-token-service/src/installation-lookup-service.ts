@@ -139,34 +139,35 @@ function buildAuthorizedInstallationsQuery(
               )
             )
         );
-  const exactIntegrationOwner =
-    params.expectedIntegrationId === undefined
-      ? undefined
-      : params.orgId === undefined
-        ? and(
-            eq(platform_integrations.owned_by_user_id, params.userId),
-            isNull(platform_integrations.owned_by_organization_id)
-          )
-        : and(
-            isNotNull(platform_integrations.owned_by_organization_id),
-            eq(platform_integrations.owned_by_organization_id, sql`${params.orgId}::uuid`),
-            isNull(platform_integrations.owned_by_user_id),
-            isNotNull(organization_memberships.id)
-          );
-  const legacyAuthorizedOwner =
-    params.expectedIntegrationId === undefined
-      ? or(
-          and(
-            isNotNull(platform_integrations.owned_by_organization_id),
-            eq(platform_integrations.owned_by_organization_id, sql`${params.orgId ?? null}::uuid`),
-            isNotNull(organization_memberships.id)
-          ),
-          and(
-            isNotNull(platform_integrations.owned_by_user_id),
-            eq(platform_integrations.owned_by_user_id, params.userId)
-          )
+  const requireExactOwner =
+    params.expectedIntegrationId !== undefined ||
+    (authorizationMode === 'managed' && params.orgId !== undefined);
+  const exactIntegrationOwner = !requireExactOwner
+    ? undefined
+    : params.orgId === undefined
+      ? and(
+          eq(platform_integrations.owned_by_user_id, params.userId),
+          isNull(platform_integrations.owned_by_organization_id)
         )
-      : undefined;
+      : and(
+          isNotNull(platform_integrations.owned_by_organization_id),
+          eq(platform_integrations.owned_by_organization_id, sql`${params.orgId}::uuid`),
+          isNull(platform_integrations.owned_by_user_id),
+          isNotNull(organization_memberships.id)
+        );
+  const legacyAuthorizedOwner = !requireExactOwner
+    ? or(
+        and(
+          isNotNull(platform_integrations.owned_by_organization_id),
+          eq(platform_integrations.owned_by_organization_id, sql`${params.orgId ?? null}::uuid`),
+          isNotNull(organization_memberships.id)
+        ),
+        and(
+          isNotNull(platform_integrations.owned_by_user_id),
+          eq(platform_integrations.owned_by_user_id, params.userId)
+        )
+      )
+    : undefined;
 
   return db
     .select({

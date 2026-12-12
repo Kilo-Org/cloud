@@ -12,7 +12,7 @@ export const CREDENTIAL_ISSUANCE_TYPE = 'ai.kilo.user_credential.issued';
 export const CREDENTIAL_ISSUANCE_SOURCE = 'kilo:credential-issuance:';
 export const CREDENTIAL_ISSUANCE_STREAM = 'credential-issuance:';
 
-export const CREDENTIAL_ISSUANCE_ENVIRONMENTS = ['production', 'staging', 'development'] as const;
+export const CREDENTIAL_ISSUANCE_ENVIRONMENTS = ['production', 'development'] as const;
 export type CredentialIssuanceEnvironment = (typeof CREDENTIAL_ISSUANCE_ENVIRONMENTS)[number];
 
 /** The deployment id of the serving Vercel build, the only version a Web receipt may name. */

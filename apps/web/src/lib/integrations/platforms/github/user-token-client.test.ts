@@ -51,22 +51,33 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   },
 }));
 
-jest.mock('./forge-grant', () => ({ boundGitHubForgeGrant: jest.fn(async () => 'grant-1') }));
-
-jest.mock('../git-forge-grants', () => ({
-  mintGitForgeToken: jest.fn(async () => ({ kind: 'ok', token: 'uts-git-proof' })),
+const mockResolveGrant = jest.fn();
+const mockMintGitForgeToken = jest.fn();
+const mockFallbackEnabled = { value: true };
+const mockLogFallback = jest.fn();
+jest.mock('./forge-grant', () => ({
+  GITHUB_USER_TOKEN_SCOPE: 'git-token-service:github-user-authorizations.read',
+  resolveGitHubForgeGrant: (...args: unknown[]) => mockResolveGrant(...args),
 }));
 
+jest.mock('../git-forge-grants', () => ({
+  mintGitForgeToken: (...args: unknown[]) => mockMintGitForgeToken(...args),
+  isUnenrolledGitForgeFallbackEnabled: () => mockFallbackEnabled.value,
+  logUnenrolledGitForgeFallback: (...args: unknown[]) => mockLogFallback(...args),
+}));
+
+const mockGitTokenServiceAuth = jest.fn();
 jest.mock('../git-token-service-auth', () => ({
-  gitTokenServiceAuth: jest.fn(
-    async (_path: string, userId: string, _org?: string, _body?: string, utsBearer?: string) => ({
+  gitTokenServiceAuth: (...args: unknown[]) => {
+    mockGitTokenServiceAuth(...args);
+    return Promise.resolve({
       headers: {
-        Authorization: `Bearer sts-${userId}`,
-        ...(utsBearer === undefined ? {} : { 'x-kilo-git-user-assertion': utsBearer }),
+        Authorization: `Bearer sts-${String(args[1])}`,
+        ...(args[4] === undefined ? {} : { 'x-kilo-git-user-assertion': args[4] }),
       },
       redirect: 'error',
-    })
-  ),
+    });
+  },
 }));
 
 jest.mock('@/lib/auth/kilo-token-signing', () => {
@@ -115,6 +126,12 @@ function makeDisconnectedResponse(reason: 'not_connected' | 'revoked'): Response
 beforeEach(async () => {
   await __resetGitHubUserAccessTokenClientForTests();
   mockConfig.apiUrl = 'https://git-token-service.example.com';
+  mockResolveGrant.mockReset();
+  mockResolveGrant.mockResolvedValue({ kind: 'bound', grantId: 'grant-1' });
+  mockMintGitForgeToken.mockReset();
+  mockMintGitForgeToken.mockResolvedValue({ kind: 'ok', token: 'uts-git-proof' });
+  mockFallbackEnabled.value = true;
+  mockLogFallback.mockReset();
   fetchMock = jest.fn();
   jest.spyOn(global, 'fetch').mockImplementation(fetchMock as unknown as typeof fetch);
 });
@@ -140,6 +157,87 @@ describe('getGitHubUserAccessToken', () => {
     expect(headers['x-kilo-git-user-assertion']).toBe('uts-git-proof');
     expect(headers.Authorization).toBe('Bearer sts-kilo-user-1');
     expect(init?.body).toBe(JSON.stringify({ op: 'fetch' }));
+  });
+
+  it('sends the STS and Ed25519 assertion for an unenrolled connection', async () => {
+    mockResolveGrant.mockResolvedValue({ kind: 'unenrolled', authorizationId: 'auth-live' });
+    fetchMock.mockResolvedValueOnce(makeConnectedResponse({ token: 'ghs_xyz' }));
+
+    const result = await getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' });
+
+    expect(result.status).toBe('connected');
+    expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+    expect(mockLogFallback).toHaveBeenCalledWith({ platform: 'github', resourceId: 'auth-live' });
+    expect(fetchMock.mock.calls[0]?.[0]).toBe(
+      'https://git-token-service.example.com/internal/unenrolled/github-user-authorizations/token'
+    );
+    const [, init] = fetchMock.mock.calls[0]!;
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    expect(headers['x-kilo-git-user-assertion']).toBeUndefined();
+    expect(headers.Authorization).toBe('Bearer sts-kilo-user-1');
+    expect(mockGitTokenServiceAuth).toHaveBeenCalledWith(
+      '/internal/github-user-authorizations/token',
+      'kilo-user-1',
+      undefined,
+      expect.any(String),
+      undefined,
+      { unenrolledFallback: true }
+    );
+  });
+
+  it('maps an older worker’s 404 on the fallback route to temporary unavailability', async () => {
+    mockResolveGrant.mockResolvedValue({ kind: 'unenrolled', authorizationId: 'auth-live' });
+    fetchMock.mockResolvedValueOnce(new Response(null, { status: 404 }));
+
+    await expect(getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' })).resolves.toEqual({
+      status: 'temporarily_unavailable',
+    });
+  });
+
+  it('refuses an unenrolled connection when the fallback switch is off', async () => {
+    mockResolveGrant.mockResolvedValue({ kind: 'unenrolled', authorizationId: 'auth-live' });
+    mockFallbackEnabled.value = false;
+
+    await expect(getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' })).resolves.toEqual({
+      status: 'disconnected',
+      reason: 'not_connected',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockLogFallback).not.toHaveBeenCalled();
+  });
+
+  it('answers a refused bound mint with revoked and never falls back', async () => {
+    mockMintGitForgeToken.mockResolvedValue({ kind: 'refused' });
+
+    await expect(getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' })).resolves.toEqual({
+      status: 'disconnected',
+      reason: 'revoked',
+    });
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockLogFallback).not.toHaveBeenCalled();
+  });
+
+  it('refuses a binding from another environment without falling back', async () => {
+    mockResolveGrant.mockResolvedValue({ kind: 'refused' });
+
+    await expect(getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' })).resolves.toEqual({
+      status: 'disconnected',
+      reason: 'not_connected',
+    });
+    expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mockLogFallback).not.toHaveBeenCalled();
+  });
+
+  it('answers not_connected when the user has no live standard authorization', async () => {
+    mockResolveGrant.mockResolvedValue({ kind: 'not_connected' });
+
+    await expect(getGitHubUserAccessToken('kilo-user-1', { op: 'fetch' })).resolves.toEqual({
+      status: 'disconnected',
+      reason: 'not_connected',
+    });
+    expect(mockMintGitForgeToken).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
   });
 
   it('answers revoked only for the grant-specific 403', async () => {

@@ -2,13 +2,7 @@
 
 import { useState, type ReactNode } from 'react';
 import { ArrowRight, ChevronRight, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
-import {
-  getCustomLlmClientApiKind,
-  type CustomLlmApiKind,
-  type CustomLlmProvider,
-  type ReasoningEffort,
-  type ReasoningOption,
-} from '@kilocode/db/schema-types';
+import type { CustomLlmApiKind, ReasoningEffort, ReasoningOption } from '@kilocode/db/schema-types';
 import { cn } from '@/lib/utils';
 import { API_KIND_LABELS } from '@/lib/api-kind-labels';
 import { Badge } from '@/components/ui/badge';
@@ -27,11 +21,9 @@ import { Textarea } from '@/components/ui/textarea';
 import {
   DEFAULT_REASONING_OPTIONS,
   PRIVATE_PROVIDER_API_KINDS,
-  PRIVATE_PROVIDER_CLIENT_PROVIDERS,
   PRIVATE_PROVIDER_REASONING_EFFORTS,
   getReasoningOptionEfforts,
   hasReasoningToggleOption,
-  privateProviderClientProviderLabel,
   setReasoningOptionEffort,
   setReasoningToggleOption,
   type EffortMapRow,
@@ -46,43 +38,32 @@ export function FieldWarning({ children }: { children: ReactNode }) {
   return <p className="text-status-warning text-xs">{children}</p>;
 }
 
-const INHERIT = 'inherit';
+type SelectOption<T extends string> = { value: T; label: string };
 
-export type SelectOption<T extends string> = { value: T; label: string };
-
-/**
- * A select whose empty value inherits a setting from the private provider. Without
- * `inheritLabel`, a value is required.
- */
-export function InheritableSelect<T extends string>({
+/** A select that always has one of its options chosen. */
+export function OptionSelect<T extends string>({
   id,
   value,
   options,
-  inheritLabel,
   onChange,
 }: {
   id: string;
-  value: T | null;
+  value: T;
   options: readonly SelectOption<T>[];
-  inheritLabel?: string;
-  onChange: (value: T | null) => void;
+  onChange: (value: T) => void;
 }) {
   return (
     <Select
-      value={value ?? INHERIT}
+      value={value}
       onValueChange={next => {
-        if (next === INHERIT) onChange(null);
-        else {
-          const option = options.find(candidate => candidate.value === next);
-          if (option) onChange(option.value);
-        }
+        const option = options.find(candidate => candidate.value === next);
+        if (option) onChange(option.value);
       }}
     >
       <SelectTrigger id={id} className="w-full">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>
-        {inheritLabel ? <SelectItem value={INHERIT}>{inheritLabel}</SelectItem> : null}
         {options.map(option => (
           <SelectItem key={option.value} value={option.value}>
             {option.label}
@@ -93,10 +74,11 @@ export function InheritableSelect<T extends string>({
   );
 }
 
+const INHERIT = 'inherit';
 const ON = 'on';
 const OFF = 'off';
 
-/** An on/off override of an inherited boolean setting. */
+/** An on/off override of a boolean setting, or the inherited value. */
 export function BooleanOverrideSelect({
   id,
   value,
@@ -113,25 +95,20 @@ export function BooleanOverrideSelect({
   onChange: (value: boolean | null) => void;
 }) {
   return (
-    <InheritableSelect
-      id={id}
-      value={value === null ? null : value ? ON : OFF}
-      options={[
-        { value: ON, label: onLabel },
-        { value: OFF, label: offLabel },
-      ]}
-      inheritLabel={`Inherit (${inheritedValue ? onLabel : offLabel})`}
-      onChange={next => onChange(next === null ? null : next === ON)}
-    />
+    <Select
+      value={value === null ? INHERIT : value ? ON : OFF}
+      onValueChange={next => onChange(next === INHERIT ? null : next === ON)}
+    >
+      <SelectTrigger id={id} className="w-full">
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value={INHERIT}>Inherit ({inheritedValue ? onLabel : offLabel})</SelectItem>
+        <SelectItem value={ON}>{onLabel}</SelectItem>
+        <SelectItem value={OFF}>{offLabel}</SelectItem>
+      </SelectContent>
+    </Select>
   );
-}
-
-export function clientProviderOptions(
-  apiKinds: readonly CustomLlmApiKind[]
-): SelectOption<CustomLlmProvider>[] {
-  return PRIVATE_PROVIDER_CLIENT_PROVIDERS.filter(provider =>
-    apiKinds.includes(getCustomLlmClientApiKind(provider))
-  ).map(provider => ({ value: provider, label: privateProviderClientProviderLabel(provider) }));
 }
 
 export function ApiKindCheckboxes({

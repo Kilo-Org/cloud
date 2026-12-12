@@ -1,3 +1,5 @@
+import type { ServiceTokenError } from '@kilocode/service-token-client';
+
 /**
  * Why a sender has no credential for a request: `refused` is a configuration or policy decision
  * that a retry cannot change; `unavailable` is a mint that failed or was denied now, where a later
@@ -11,6 +13,8 @@ export type ServiceSenderCredentialFailure = {
   kind: 'refused' | 'unavailable';
   /** A stable token for logs and the caller's retry decision; never a message or a token. */
   reason: string;
+  /** The token producer's failure code, so a caller can classify without the reason text. */
+  code?: ServiceTokenError['code'];
 };
 
 /** The name `ServiceSenderCredentialError` gives itself, so a reader in another bundle can match it. */

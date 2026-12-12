@@ -5,11 +5,9 @@ import {
   RuntimeDelegationDeadlineSchema,
   UTS_TOKEN_EXCHANGE_TARGET_PARAM,
   UtsProcedureTargetSchema,
-  type McpInvokeProcedure,
   type TokenExchangeResponse,
   type TokenExchangeSlowDown,
   type UtsAccessTokenClaims,
-  UTS_ACCESS_TOKEN_TYPE,
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_EXCHANGE_MIN_SUBJECT_SECONDS,
@@ -17,22 +15,22 @@ import {
   UTS_WORK_GRANT_TOKEN_TYPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UtsAccessTokenClaimsSchema,
-  UtsTokenKidSchema,
   UtsWorkGrantTargetSchema,
   audienceOfScope,
-  mcpInvokeProcedureV1,
+  isGuardedMcpTarget,
   resourceOriginOf,
   utsExchangeRules,
 } from '@kilocode/uts-contracts';
-import { decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
+
 import { z } from 'zod';
-import type { AccessTokenKeys } from '../account/bearer';
+import { BEARER, type AccessTokenKeys, verifyUtsAccessToken } from '../account/bearer';
 import type { UtsConfig } from '../env';
 import type { DelegatedExchangeInput, GrantsAccess } from '../grants/store';
 import { identifyClient } from '../oauth/clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import type { Params } from '../oauth/params';
 import { jsonResponse } from '../responses';
+import type { FeedPublish } from '../revocation/publish';
 import { type ScopeRegistry, clientScopeRefusal } from '../scopes/policy';
 import type { SignerAccess } from '../token/mint';
 import { type WorkGrantService, exchangeWorkSource } from '../workflow-grants/work-source';
@@ -70,10 +68,6 @@ import type { PepperProof, RuntimeDelegations } from './delegations';
  * `Retry-After`, and on 429 per its `limit`.
  */
 
-/** RFC 6750 section 2.1: `Bearer` and a b64token. */
-const BEARER = /^Bearer ([A-Za-z0-9\-._~+/]+=*)$/;
-const SKEW_SECONDS = 60;
-
 /** The caller's STS token as the verification port reads it. */
 export type StsCaller = { workload: string; scope: string };
 
@@ -99,6 +93,8 @@ export type ExchangeService = {
   runtime?: {
     store: RuntimeDelegations;
     pepper: (id: string) => Promise<PepperProof | null>;
+    /** Writes a revoked lease's `runtime_lease` entry to the feed objects. */
+    publish: FeedPublish;
   };
 };
 
@@ -155,47 +151,18 @@ export async function verifySubject(
   nowSeconds: number,
   kind: 'direct' | 'work_launch' = 'direct'
 ): Promise<SubjectCheck> {
-  let header;
-  try {
-    header = decodeProtectedHeader(token);
-  } catch {
-    return { status: 'invalid' };
-  }
-  const kid = UtsTokenKidSchema.safeParse(header.kid);
-  if (header.alg !== 'EdDSA' || header.typ !== UTS_ACCESS_TOKEN_TYPE || !kid.success) {
-    return { status: 'invalid' };
-  }
-  const found = await keys(kid.data);
-  if (found.status === 'unavailable') return { status: 'unavailable' };
-  if (found.status === 'unknown') return { status: 'invalid' };
-  let payload;
-  try {
-    const verified = await jwtVerify(token, await importJWK(found.key, 'EdDSA'), {
-      algorithms: ['EdDSA'],
-      typ: UTS_ACCESS_TOKEN_TYPE,
-      issuer: config.endpoints.issuer,
-      audience,
-      clockTolerance: SKEW_SECONDS,
-      currentDate: new Date(nowSeconds * 1000),
-    });
-    payload = verified.payload;
-  } catch {
-    return { status: 'invalid' };
-  }
-  const parsed = UtsAccessTokenClaimsSchema.safeParse(payload);
+  const checked = await verifyUtsAccessToken(token, config, keys, audience, nowSeconds);
+  if (checked.status !== 'ok') return checked;
+  const { claims, kid } = checked;
   if (
-    !parsed.success ||
-    parsed.data.env !== config.environment ||
-    parsed.data.iat > nowSeconds + SKEW_SECONDS ||
-    (kind === 'direct' && parsed.data.act !== undefined) ||
-    parsed.data.aud !== audience ||
-    audienceOfScope(parsed.data.scope) !== audience
+    (kind === 'direct' && claims.act !== undefined) ||
+    audienceOfScope(claims.scope) !== audience
   ) {
     return { status: 'invalid' };
   }
-  const { sid } = parsed.data;
+  const { sid } = claims;
   if (sid === undefined) return { status: 'invalid' };
-  return { status: 'ok', subject: { claims: { ...parsed.data, sid }, kid: kid.data } };
+  return { status: 'ok', subject: { claims: { ...claims, sid }, kid } };
 }
 
 export async function handleTokenExchange(
@@ -272,18 +239,16 @@ export async function handleTokenExchange(
     return oauthError('unsupported_grant_type', 400);
   }
   // Only a subject-token exchange takes the MCP call target; a work-grant source reads its own.
-  let procedure: McpInvokeProcedure | undefined;
   if (policy.source === 'access_token') {
     if (scope === KILO_API_MCP_CALL_SCOPE) {
       if (target === null || !UtsProcedureTargetSchema.safeParse(target).success) {
         return oauthError('invalid_request', 400, 'the call scope requires one procedure target');
       }
+      if (isGuardedMcpTarget(target)) {
+        return oauthError('invalid_target', 400, 'the procedure is guarded');
+      }
     } else if (targetParam.status !== 'absent') {
       return oauthError('invalid_request', 400, 'only the call scope accepts a target');
-    }
-    procedure = target === null ? undefined : mcpInvokeProcedureV1(target);
-    if (target !== null && procedure === undefined) {
-      return oauthError('invalid_target', 400, 'the procedure is not in the consented catalog');
     }
   }
 
@@ -312,6 +277,7 @@ export async function handleTokenExchange(
     return await exchangeWorkSource({
       config,
       now: nowSeconds,
+      clock: exchange.now,
       maximumLifetime: scopeEntry.maxLifetimeSeconds,
       actor,
       rule: policy,
@@ -370,12 +336,6 @@ export async function handleTokenExchange(
     ) !== null
   ) {
     return oauthError('invalid_grant', 400, 'the subject token is invalid, expired or revoked');
-  }
-  if (
-    (procedure?.tenant === 'personal' && claims.org !== undefined) ||
-    (procedure?.tenant === 'organizationId' && claims.org === undefined)
-  ) {
-    return oauthError('invalid_target', 400, 'the procedure does not act in the grant tenant');
   }
 
   // 5. The lifetime.
@@ -452,6 +412,7 @@ export async function handleTokenExchange(
     ...(policy.renewable ? {} : { req: actor }),
     ...(target === null ? {} : { target }),
     sid: claims.sid,
+    ...(delegationId === undefined ? {} : { dlg: delegationId }),
     ...(claims.auth_time === undefined ? {} : { auth_time: claims.auth_time }),
     ...(claims.amr === undefined ? {} : { amr: claims.amr }),
     env: config.environment,
@@ -459,11 +420,13 @@ export async function handleTokenExchange(
   const signed = await deps.sign(claims.sid, [issued]);
   if (signed.status === 'unavailable') return temporarilyUnavailable();
   if (signed.status === 'misconfigured') return oauthError('server_error', 500);
+  const expiresIn = Math.floor((expiresAt * 1000 - exchange.now()) / 1000);
+  if (expiresIn <= 0) return temporarilyUnavailable();
   const body: TokenExchangeResponse = {
     access_token: signed.tokens[0],
     issued_token_type: UTS_ACCESS_TOKEN_TYPE_URN,
     token_type: 'Bearer',
-    expires_in: lifetime,
+    expires_in: expiresIn,
     scope,
     ...(delegationId === undefined ? {} : { delegation_id: delegationId }),
   };

@@ -1,0 +1,13 @@
+[Unit]
+Description=Check Kilo stack proxy ownership every 15s (zero AWS calls when healthy)
+# The proxy.env condition belongs to the service: kilo-role writes it after this timer starts on
+# first boot, and a skipped timer is never retried.
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=15s
+AccuracySec=2s
+Unit=kilo-proxy-reclaim.service
+
+[Install]
+WantedBy=timers.target

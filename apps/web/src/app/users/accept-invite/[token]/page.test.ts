@@ -34,12 +34,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organizations', () => ({
 import * as React from 'react';
 import { createHash, randomUUID } from 'node:crypto';
 import { eq } from 'drizzle-orm';
-import {
-  organization_sso_domains,
-  organizations,
-  type User,
-  uts_web_authority_versions,
-} from '@kilocode/db/schema';
+import { organization_sso_domains, organizations, type User } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   acceptOrganizationInvite,
@@ -120,7 +115,7 @@ async function signInThroughUts(user: User, signIn?: FakeSignIn): Promise<string
     )
   );
   if (outcome.kind !== 'signed_in') throw new Error(`expected signed_in, got ${outcome.kind}`);
-  return outcome.setCookies[0].split(';')[0];
+  return `${setup.cookies.session}=${outcome.credential}`;
 }
 
 /** A member of a domain whose organization requires SSO, and that organization. */
@@ -134,12 +129,6 @@ async function ssoMember() {
     .set({ external_org_id: workOsOrganization })
     .where(eq(organizations.id, organization.id));
   await db.insert(organization_sso_domains).values({ organization_id: organization.id, domain });
-  await db.insert(uts_web_authority_versions).values({
-    stream: 'organization',
-    subject: organization.id,
-    source_version: 1,
-    workos_organization_id: workOsOrganization,
-  });
   const member = await insertTestUser({ google_user_email: `person@${domain}` });
   const signIn: FakeSignIn = {
     amr: ['sso'],
@@ -186,7 +175,11 @@ describe('an invite rejected after UTS sign-in', () => {
     const page = await renderPage();
     const card = page.props.children;
     const button = card.props.children[2];
-    expect(button.props).toEqual({ callbackPath: '/users/accept-invite/invite-token', requireSso });
+    expect(button.props).toEqual({
+      callbackPath: '/users/accept-invite/invite-token',
+      requireSso,
+      expectedUserId: user.id,
+    });
     expect(acceptOrganizationInvite).toHaveBeenCalledWith(user.id, TOKEN, {
       provider: undefined,
       ssoSourceOrganizationId: undefined,

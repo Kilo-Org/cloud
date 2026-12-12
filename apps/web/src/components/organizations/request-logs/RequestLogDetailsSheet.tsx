@@ -73,7 +73,8 @@ export function RequestSummary({
           { label: 'Error', value: row.has_error ? 'Yes' : 'No' },
           { label: 'API', value: request?.api_kind ? apiKindLabel(request.api_kind) : ABSENT },
           { label: 'Streamed', value: yesNo(request?.streamed ?? null) },
-          { label: 'Requested region', value: request?.inference_region ?? 'Global' },
+          { label: 'Inference region', value: request?.inference_region ?? 'Global' },
+          { label: 'Gateway region', value: details?.gateway_region ?? ABSENT },
           { label: 'Feature', value: row.feature ?? ABSENT },
           { label: 'Project', value: row.project_id ?? ABSENT },
           { label: 'Editor', value: request?.editor_name ?? ABSENT },
@@ -81,6 +82,9 @@ export function RequestSummary({
           { label: 'Mode', value: request?.mode ?? ABSENT },
           copyableItem('Session', request?.session_id),
           copyableItem('Request ID', row.id),
+          // The id the upstream gave the response, shown only for requests the user paid for with
+          // their own key or subscription.
+          ...(details?.upstream_id ? [copyableItem('Upstream ID', details.upstream_id)] : []),
         ]}
       />
     </DetailSection>
@@ -118,6 +122,9 @@ export function RoutingSections({ metadata }: { metadata: RequestLogDetails['met
         <ByokFailoverSection
           attempts={routing.byok_failover_attempts}
           partnerInferenceProvider={partnerInferenceProviderOf(routing.steps)}
+          kiloCreditsFallback={routing.byok_kilo_credits_fallback}
+          kiloCreditsFallbackSource={routing.byok_kilo_credits_fallback_source}
+          ownerType={routing.owner_type}
         />
       )}
       {routing.enkrypt && <EnkryptReportSection report={routing.enkrypt} />}
@@ -137,24 +144,32 @@ function DetailsSkeleton() {
   );
 }
 
+/** `organizationId` is null for the signed-in user's personal request logs. */
 export function RequestLogDetailsSheet({
   organizationId,
   row,
   onOpenChange,
 }: {
-  organizationId: string;
+  organizationId: string | null;
   row: RequestLogRow | null;
   onOpenChange: (open: boolean) => void;
 }) {
   const trpc = useTRPC();
-  const detailsQuery = useQuery({
+  const usageId = row?.id ?? '';
+  const organizationDetailsQuery = useQuery({
     ...trpc.organizations.requestLogs.getDetails.queryOptions({
-      organizationId,
-      usageId: row?.id ?? '',
+      organizationId: organizationId ?? '',
+      usageId,
     }),
-    enabled: row !== null,
+    enabled: row !== null && organizationId !== null,
     staleTime: Infinity,
   });
+  const personalDetailsQuery = useQuery({
+    ...trpc.requestLogs.getDetails.queryOptions({ usageId }),
+    enabled: row !== null && organizationId === null,
+    staleTime: Infinity,
+  });
+  const detailsQuery = organizationId === null ? personalDetailsQuery : organizationDetailsQuery;
 
   return (
     <RequestSheetFrame
@@ -164,7 +179,8 @@ export function RequestLogDetailsSheet({
           title: row.model ?? 'Request',
           description: (
             <>
-              {formatRequestTime(row.created_at)} · {userLabel(row.user)}
+              {formatRequestTime(row.created_at)}
+              {organizationId !== null && <> · {userLabel(row.user)}</>}
             </>
           ),
           body: (

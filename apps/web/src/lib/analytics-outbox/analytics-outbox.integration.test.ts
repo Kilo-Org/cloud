@@ -368,6 +368,55 @@ describe('analytics outbox (integration)', () => {
     ).toHaveLength(1);
   });
 
+  it('purges expired sandbox receipts unless an attempt still holds a live lease', async () => {
+    const fixture = {
+      domain: 'sandbox_v1',
+      intent: 'create_sandbox',
+      kilo_user_id: 'user-1',
+      taxonomy: 'safe-retry',
+      expires_at: sql`now() - interval '1 minute'`,
+      lease_expires_at: sql`now() - interval '1 minute'`,
+      canonical_result: { resourceId: 'resource-1', responseStatus: 201 },
+    };
+    await db.insert(operation_ledgers).values([
+      {
+        ...fixture,
+        operation_key: 'expired-completed',
+        status: 'completed',
+        lease_expires_at: sql`now() + interval '1 minute'`,
+      },
+      { ...fixture, operation_key: 'expired-in-flight', status: 'admitted' },
+      {
+        ...fixture,
+        operation_key: 'expired-retry-with-live-lease',
+        status: 'admitted',
+        lease_expires_at: sql`now() + interval '1 minute'`,
+      },
+      {
+        ...fixture,
+        operation_key: 'live-completed',
+        status: 'completed',
+        expires_at: sql`now() + interval '1 minute'`,
+      },
+    ]);
+
+    const result = await purgeExpired(db);
+    expect(result.expiredUnsettledLedgerSettled).toBe(0);
+    expect(
+      await db.select().from(operation_ledgers).orderBy(operation_ledgers.operation_key)
+    ).toEqual([
+      expect.objectContaining({
+        operation_key: 'expired-retry-with-live-lease',
+        status: 'admitted',
+        canonical_result: fixture.canonical_result,
+      }),
+      expect.objectContaining({
+        operation_key: 'live-completed',
+        canonical_result: fixture.canonical_result,
+      }),
+    ]);
+  });
+
   it('settles expired non-terminal ledger rows as failed with expired_unsettled', async () => {
     const now = new Date();
     const leaseExpiresAt = new Date(now.getTime() + HOUR_MS).toISOString();

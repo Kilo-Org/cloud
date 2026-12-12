@@ -4,6 +4,8 @@ import { captureException } from '@sentry/nextjs';
 import { headers } from 'next/headers';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type {
+  AdminStepUpDecision,
+  AdminStepUpState,
   PrivilegedActionClass,
   PrivilegedCredentialKind,
 } from '@kilocode/web-shared/lib/admin/privileged-access';
@@ -440,11 +442,31 @@ export type AdminAuditContext = {
    */
   auditRoute?: string;
   /**
+   * The static route template a REST handler declares for shared channels (for
+   * example `/admin/api/users/[id]/reset`). The feed uses it instead of the
+   * concrete request pathname, which can carry a user id.
+   */
+  auditRouteTemplate?: string;
+  /**
    * Actual request method for a REST caller. Takes precedence over the
    * `x-http-method` derivation.
    */
   auditMethod?: string;
   delegatedWorkload?: boolean;
+  /**
+   * The step-up verdict the admin guard measured for this request, and the
+   * decision it covered. Absent for a context built outside the tRPC admin
+   * guard (a REST route that named no proof), and for a `bootstrap`/`resolver`
+   * admission that ran no proof check. The Slack admin-actions feed reports
+   * the status and verification time only.
+   */
+  adminStepUpState?: AdminStepUpState;
+  adminStepUpDecision?: AdminStepUpDecision;
+  /**
+   * The network allowlist verdict that admitted the request. Set by the tRPC
+   * admin guard once every network check passed; absent elsewhere.
+   */
+  networkDecision?: 'allowed' | 'denied';
 };
 
 /** Membership observation carried by an elevation event. */
@@ -820,15 +842,16 @@ export function userAgentProductFromHeaders(headersList: Headers): string | null
 /**
  * Extract the client IP from request headers.
  *
- * `x-vercel-forwarded-for` is the address the platform observed, so it is read
- * first: `x-forwarded-for` can be rewritten by a proxy in front of the platform.
- * `x-forwarded-for` is the fallback for a request the platform did not label
- * (local development, a direct origin hit). Null when neither header carries a
- * usable hop, so the event records an explicitly unavailable address.
+ * `x-vercel-forwarded-for` is the address the platform observed. On Vercel it is the only source:
+ * the client can set `x-forwarded-for`, so an audit row must never record it there.
+ * `x-forwarded-for` is the fallback only off the platform (local development). Null when no
+ * trusted header carries a usable hop, so the event records an explicitly unavailable address.
  */
-export function clientIpFromHeaders(headersList: Headers): string | null {
-  return (
-    firstForwardedHop(headersList.get('x-vercel-forwarded-for')) ??
-    firstForwardedHop(headersList.get('x-forwarded-for'))
-  );
+export function clientIpFromHeaders(
+  headersList: Headers,
+  runtime: Readonly<Record<string, string | undefined>> = process.env
+): string | null {
+  const observed = firstForwardedHop(headersList.get('x-vercel-forwarded-for'));
+  if (observed !== null || runtime.VERCEL !== undefined) return observed;
+  return firstForwardedHop(headersList.get('x-forwarded-for'));
 }

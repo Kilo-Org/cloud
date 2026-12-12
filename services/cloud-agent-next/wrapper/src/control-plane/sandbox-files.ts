@@ -1,0 +1,1158 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import type * as BunFFI from 'bun:ffi';
+import {
+  SANDBOX_FILE_CHUNK_BYTES,
+  SANDBOX_FILE_MAX_BYTES,
+  type ControlPlaneRequestError,
+  type ControlPlaneSandboxFileDataFrame,
+  type ControlPlaneSandboxFileOperationFrame,
+  type ControlPlaneSandboxFileWriteBeginFrame,
+  type ControlPlaneSandboxFileWriteChunkFrame,
+  type ControlPlaneSandboxFileWriteEndFrame,
+  type ControlPlaneSandboxResultFrame,
+} from '../../../src/shared/control-plane-protocol.js';
+
+/** The canonical alias a workspace path may use for its root. */
+export const WORKSPACE_ROOT_ALIAS = '/workspace';
+
+export type SandboxFileEntry = {
+  name: string;
+  path: string;
+  type: 'file' | 'directory' | 'symlink' | 'other';
+  size: number | null;
+  mtimeMs: number | null;
+};
+
+type PlatformFlags = {
+  O_DIRECTORY: number;
+  O_NOFOLLOW: number;
+  O_CLOEXEC: number;
+  O_NONBLOCK: number;
+  O_CREAT: number;
+  O_EXCL: number;
+  AT_REMOVEDIR: number;
+};
+
+/**
+ * `openat`/`mkdirat`/`renameat`/`unlinkat` flag values differ between Linux and
+ * Darwin. The wrapper runs Linux in containers and its tests run on macOS, so
+ * both are defined rather than assumed.
+ */
+const LINUX_FLAGS: PlatformFlags = {
+  O_DIRECTORY: 0o200000,
+  O_NOFOLLOW: 0o400000,
+  O_CLOEXEC: 0o2000000,
+  O_NONBLOCK: 0o4000,
+  O_CREAT: 0o100,
+  O_EXCL: 0o200,
+  AT_REMOVEDIR: 0x200,
+};
+
+/**
+ * Linux AArch64 (asm-generic) uses different O_DIRECTORY/O_NOFOLLOW values than
+ * x86-64. The runtime image is built for both architectures.
+ */
+const LINUX_ARM64_FLAGS: PlatformFlags = {
+  O_DIRECTORY: 0o40000,
+  O_NOFOLLOW: 0o100000,
+  O_CLOEXEC: 0o2000000,
+  O_NONBLOCK: 0o4000,
+  O_CREAT: 0o100,
+  O_EXCL: 0o200,
+  AT_REMOVEDIR: 0x200,
+};
+
+const DARWIN_FLAGS: PlatformFlags = {
+  O_DIRECTORY: 0x100000,
+  O_NOFOLLOW: 0x100,
+  O_CLOEXEC: 0x1000000,
+  O_NONBLOCK: 0x4,
+  O_CREAT: 0x200,
+  O_EXCL: 0x800,
+  AT_REMOVEDIR: 0x80,
+};
+
+const O_RDONLY = 0;
+const O_WRONLY = 1;
+const O_RDWR = 2;
+
+type Libc = {
+  openat(dirfd: number, name: Buffer, flags: number, mode: number): number;
+  fchown(fd: number, uid: number, gid: number): number;
+  fchownat(dirfd: number, name: Buffer, uid: number, gid: number, flags: number): number;
+  fchmod(fd: number, mode: number): number;
+  mkdirat(dirfd: number, name: Buffer, mode: number): number;
+  renameat(oldDirFd: number, oldName: Buffer, newDirFd: number, newName: Buffer): number;
+  linkat(
+    oldDirFd: number,
+    oldName: Buffer,
+    newDirFd: number,
+    newName: Buffer,
+    flags: number
+  ): number;
+  unlinkat(dirfd: number, name: Buffer, flags: number): number;
+};
+
+const LIBC_NAMES = ['libc.so.6', 'libc.so', 'libSystem.B.dylib', 'libSystem.dylib'];
+
+let cachedLibc: Libc | null | undefined;
+
+/**
+ * Loads the four `*at` syscalls. Path integrity depends on them: a path-based
+ * `lstat`/`realpath` check cannot survive an intermediate-directory swap
+ * between the check and the operation.
+ */
+export function loadLibc(): Libc | null {
+  if (cachedLibc !== undefined) return cachedLibc;
+  // Node also imports preparation, but only Bun provides the native bindings.
+  const ffi = process.getBuiltinModule('bun:ffi') as typeof BunFFI | undefined;
+  if (ffi === undefined) {
+    cachedLibc = null;
+    return null;
+  }
+  const { dlopen, FFIType } = ffi;
+  for (const name of LIBC_NAMES) {
+    try {
+      const lib = dlopen(name, {
+        openat: {
+          args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.u32],
+          returns: FFIType.i32,
+        },
+        fchmod: {
+          args: [FFIType.i32, FFIType.u32],
+          returns: FFIType.i32,
+        },
+        fchown: {
+          args: [FFIType.i32, FFIType.u32, FFIType.u32],
+          returns: FFIType.i32,
+        },
+        fchownat: {
+          args: [FFIType.i32, FFIType.ptr, FFIType.u32, FFIType.u32, FFIType.i32],
+          returns: FFIType.i32,
+        },
+        mkdirat: {
+          args: [FFIType.i32, FFIType.ptr, FFIType.u32],
+          returns: FFIType.i32,
+        },
+        renameat: {
+          args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.ptr],
+          returns: FFIType.i32,
+        },
+        linkat: {
+          args: [FFIType.i32, FFIType.ptr, FFIType.i32, FFIType.ptr, FFIType.i32],
+          returns: FFIType.i32,
+        },
+        unlinkat: {
+          args: [FFIType.i32, FFIType.ptr, FFIType.i32],
+          returns: FFIType.i32,
+        },
+      });
+      cachedLibc = lib.symbols as unknown as Libc;
+      return cachedLibc;
+    } catch {
+      continue;
+    }
+  }
+  cachedLibc = null;
+  return null;
+}
+
+/** Test seam: forgets the loaded libc so a test can force the unavailable path. */
+export function resetLibcForTest(): void {
+  cachedLibc = undefined;
+}
+
+function cstring(value: string): Buffer {
+  return Buffer.concat([Buffer.from(value, 'utf8'), Buffer.from([0])]);
+}
+
+/** A refusal with one stable reason code; the wire error is derived from it. */
+export class SandboxFileError extends Error {
+  constructor(
+    readonly reason:
+      | 'ENOENT'
+      | 'EEXIST'
+      | 'EFBIG'
+      | 'EIO'
+      | 'ENOTEMPTY'
+      | 'ELOOP'
+      | 'ENOTDIR'
+      | 'EISDIR'
+      | 'ENAMETOOLONG'
+      | 'EACCES'
+      | 'ENOSPC'
+      | 'ENOSYS'
+      | 'EINVAL',
+    message: string
+  ) {
+    super(message);
+    this.name = 'SandboxFileError';
+  }
+}
+
+export function sandboxFileError(error: unknown): ControlPlaneRequestError {
+  const reason =
+    error instanceof SandboxFileError
+      ? error.reason
+      : typeof error === 'object' &&
+          error !== null &&
+          typeof Reflect.get(error, 'code') === 'string'
+        ? (Reflect.get(error, 'code') as string)
+        : 'EIO';
+  switch (reason) {
+    case 'ENOENT':
+      return {
+        code: 'not_found',
+        message: error instanceof SandboxFileError ? error.message : 'The path does not exist',
+        retryable: false,
+      };
+    case 'EEXIST':
+    case 'ENOTEMPTY':
+      return { code: 'conflict', message: 'The path already exists', retryable: false };
+    case 'ELOOP':
+    case 'ENOTDIR':
+    case 'EISDIR':
+    case 'ENAMETOOLONG':
+      return { code: 'invalid_path', message: 'The path is not allowed', retryable: false };
+    case 'EACCES':
+      return { code: 'permission_denied', message: 'The path is not allowed', retryable: false };
+    case 'EFBIG':
+      return { code: 'payload_too_large', message: 'Files are at most 10 MiB', retryable: false };
+    case 'ENOSPC':
+      return { code: 'unavailable', message: 'The workspace disk is full', retryable: true };
+    case 'ENOSYS':
+      return {
+        code: 'unavailable',
+        message: 'Pinned directory traversal is unavailable',
+        retryable: false,
+      };
+    default:
+      return {
+        code: 'unavailable',
+        message: 'The file operation failed',
+        retryable: reason !== 'EINVAL',
+      };
+  }
+}
+
+export type ResolvedWorkspacePath = { segments: string[]; relative: string };
+
+/**
+ * Normalizes a caller path to segments beneath the workspace root. It is shared
+ * by file operations and by the process cwd pin so both refuse the same inputs.
+ */
+export function resolveWorkspacePath(input: string, maxDepth = 64): ResolvedWorkspacePath {
+  if (input.length > 1024) throw new SandboxFileError('EINVAL', 'Invalid workspace path');
+  if (input.includes('\0') || input.includes('\\'))
+    throw new SandboxFileError('EINVAL', 'Invalid workspace path');
+  let value = input;
+  if (value.startsWith('/')) {
+    if (value === WORKSPACE_ROOT_ALIAS || value === '/') value = '';
+    else if (value.startsWith(`${WORKSPACE_ROOT_ALIAS}/`))
+      value = value.slice(WORKSPACE_ROOT_ALIAS.length + 1);
+    else throw new SandboxFileError('EACCES', 'The path is outside the workspace');
+  }
+  const segments = value.split('/').filter(segment => segment !== '');
+  for (const segment of segments) {
+    if (segment === '.' || segment === '..')
+      throw new SandboxFileError('EACCES', 'The path is outside the workspace');
+  }
+  if (segments.length > maxDepth) throw new SandboxFileError('EACCES', 'The path is too deep');
+  return { segments, relative: segments.join('/') };
+}
+
+export type WorkspaceDirectoryPin = { cwd: string; close: () => void };
+
+/**
+ * Opens a workspace directory through pinned descriptors and returns a path the
+ * kernel resolves to that exact directory. On Linux the path is `/proc/self/fd`
+ * and an intermediate directory swapped for a symlink after the walk cannot
+ * redirect it; on Darwin (tests only) the pinned inode is verified and the
+ * lexical path is returned because devfs has no path-through-fd.
+ */
+export function pinWorkspaceDirectory(
+  root: string,
+  input: string | undefined,
+  maxDepth = 64
+): WorkspaceDirectoryPin | null {
+  const openFlags = flagsForArch();
+  let resolved: ResolvedWorkspacePath;
+  try {
+    resolved = resolveWorkspacePath(input ?? '', maxDepth);
+  } catch {
+    return null;
+  }
+  let rootFd: number;
+  try {
+    rootFd = fs.openSync(
+      path.resolve(root),
+      O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW
+    );
+  } catch {
+    return null;
+  }
+  let current = rootFd;
+  const closeAll = () => {
+    if (current !== rootFd) {
+      try {
+        fs.closeSync(current);
+      } catch {
+        // Already closed.
+      }
+    }
+    try {
+      fs.closeSync(rootFd);
+    } catch {
+      // Already closed.
+    }
+  };
+  try {
+    const libc = loadLibc();
+    if (libc === null) {
+      closeAll();
+      return null;
+    }
+    const walk = openFlags;
+    for (const segment of resolved.segments) {
+      const next = libc.openat(
+        current,
+        cstring(segment),
+        O_RDONLY | walk.O_DIRECTORY | walk.O_NOFOLLOW | walk.O_CLOEXEC,
+        0
+      );
+      if (next < 0) {
+        closeAll();
+        return null;
+      }
+      if (current !== rootFd) fs.closeSync(current);
+      current = next;
+    }
+    if (process.platform === 'darwin') {
+      const lexical =
+        resolved.relative === ''
+          ? path.resolve(root)
+          : path.join(path.resolve(root), resolved.relative);
+      closeAll();
+      return { cwd: lexical, close: () => undefined };
+    }
+    const fd = current;
+    return {
+      cwd: `/proc/self/fd/${fd}`,
+      close: () => {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // Already closed.
+        }
+        if (fd !== rootFd) {
+          try {
+            fs.closeSync(rootFd);
+          } catch {
+            // Already closed.
+          }
+        }
+      },
+    };
+  } catch {
+    closeAll();
+    return null;
+  }
+}
+
+function flagsForArch(): PlatformFlags {
+  if (process.platform === 'darwin') return DARWIN_FLAGS;
+  if (process.arch === 'arm64') return LINUX_ARM64_FLAGS;
+  return LINUX_FLAGS;
+}
+
+export type SandboxFilesOptions = {
+  /** Absolute workspace root the service may touch. */
+  root: string;
+  /** Owner of every created file and directory, when the workload is separate. */
+  owner?: { uid: number; gid: number } | null;
+  maxBytes?: number;
+  maxDepth?: number;
+  uploadIdleMs?: number;
+  /**
+   * Test-only seam: runs after a parent directory descriptor is pinned and
+   * before the leaf operation. It lets the traversal test swap an intermediate
+   * directory to an external symlink at the exact moment a path-based check
+   * would lose the race.
+   */
+  afterParentPinned?: (relativePath: string) => void | Promise<void>;
+};
+
+type Pinned = { rootFd: number; parentFd: number };
+
+type WriteState = Pinned & {
+  tempName: string;
+  leaf: string;
+  fd: number;
+  written: number;
+  size: number;
+  fileMode: ControlPlaneSandboxFileWriteBeginFrame['fileMode'];
+  /** The mode the caller named; absent means the publish decides it. */
+  mode: number | null;
+  idleTimer: ReturnType<typeof setTimeout>;
+};
+
+const UPLOAD_IDLE_MS = 60_000;
+/** A staging file is private until the publish sets its final mode. */
+const STAGING_MODE = 0o600;
+const MAX_LIST_LIMIT = 1000;
+const MAX_TREE_ENTRIES = 10_000;
+
+/**
+ * The workspace file service. Every operation resolves its parent directory by
+ * walking from a pinned root descriptor with `openat(O_DIRECTORY|O_NOFOLLOW)`
+ * one segment at a time, then runs the leaf call relative to that pinned
+ * descriptor. An intermediate directory swapped for a symlink after the walk
+ * cannot redirect the operation: the descriptor still names the original
+ * directory. Leaf reads, writes and renames reject symlinks and special files,
+ * and a write publishes through a temp file plus `renameat` in the same pinned
+ * parent.
+ */
+export class SandboxFiles {
+  private readonly writeStates = new Map<string, WriteState>();
+
+  constructor(private readonly options: SandboxFilesOptions) {}
+
+  private get flags(): PlatformFlags {
+    // Every file operation uses the same architecture-correct table as the cwd
+    // pin; the x86-64 values are wrong on Linux arm64.
+    return flagsForArch();
+  }
+
+  private get maxBytes(): number {
+    return Math.min(this.options.maxBytes ?? SANDBOX_FILE_MAX_BYTES, SANDBOX_FILE_MAX_BYTES);
+  }
+
+  private libc(): Libc {
+    const libc = loadLibc();
+    if (libc === null)
+      throw new SandboxFileError('ENOSYS', 'Pinned directory traversal is unavailable');
+    return libc;
+  }
+
+  /** Normalizes a caller path to segments beneath the workspace root. */
+  resolve(input: string): ResolvedWorkspacePath {
+    return resolveWorkspacePath(input, this.options.maxDepth);
+  }
+
+  private openRoot(): number {
+    return fs.openSync(
+      path.resolve(this.options.root),
+      O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW
+    );
+  }
+
+  private openDirAt(dirfd: number, name: string): number {
+    const fd = this.libc().openat(
+      dirfd,
+      cstring(name),
+      O_RDONLY | this.flags.O_DIRECTORY | this.flags.O_NOFOLLOW | this.flags.O_CLOEXEC,
+      0
+    );
+    if (fd < 0) {
+      if (this.entryTypeAt(dirfd, name) === null) {
+        throw new SandboxFileError('ENOENT', 'The parent directory does not exist');
+      }
+      throw new SandboxFileError('ENOTDIR', 'The directory could not be opened');
+    }
+    return fd;
+  }
+
+  /**
+   * Opens a leaf relative to a pinned parent.
+   *
+   * Bun's FFI does not deliver `openat`'s variadic mode on every platform, so a
+   * created file is tightened with `fchmod` before it receives data. The file is
+   * empty and randomly named during that window.
+   */
+  private openLeafAt(dirfd: number, name: string, flags: number, mode = 0): number {
+    const fd = this.libc().openat(dirfd, cstring(name), flags | this.flags.O_CLOEXEC, mode);
+    if (fd < 0) throw new SandboxFileError('EACCES', 'The path could not be opened');
+    if (mode !== 0 && (flags & this.flags.O_CREAT) !== 0) {
+      if (this.libc().fchmod(fd, mode) !== 0) {
+        fs.closeSync(fd);
+        throw new SandboxFileError('EACCES', 'The file mode could not be set');
+      }
+      const owner = this.options.owner;
+      if (
+        owner !== undefined &&
+        owner !== null &&
+        this.libc().fchown(fd, owner.uid, owner.gid) !== 0
+      ) {
+        fs.closeSync(fd);
+        throw new SandboxFileError('EACCES', 'The file owner could not be set');
+      }
+    }
+    return fd;
+  }
+
+  /** Pins the parent directory of a resolved path. */
+  private pinParent(resolved: ResolvedWorkspacePath): Pinned {
+    const rootFd = this.openRoot();
+    let current = rootFd;
+    try {
+      for (const segment of resolved.segments.slice(0, -1)) {
+        const next = this.openDirAt(current, segment);
+        if (current !== rootFd) fs.closeSync(current);
+        current = next;
+      }
+      return { rootFd, parentFd: current };
+    } catch (error) {
+      if (current !== rootFd) fs.closeSync(current);
+      fs.closeSync(rootFd);
+      throw error;
+    }
+  }
+
+  private releasePin(pin: Pinned): void {
+    if (pin.parentFd !== pin.rootFd) fs.closeSync(pin.parentFd);
+    fs.closeSync(pin.rootFd);
+  }
+
+  private dirFdPath(fd: number): string {
+    return process.platform === 'darwin' ? `/dev/fd/${fd}` : `/proc/self/fd/${fd}`;
+  }
+
+  /**
+   * The entry type of one name in a pinned directory.
+   *
+   * `openat(O_NOFOLLOW)` opens everything except a symlink, so a successful open
+   * plus `fstat` classifies a file, directory or special file. A refused open
+   * whose name is present is a symlink: it is probed with `O_SYMLINK` on Darwin
+   * and `O_PATH|O_NOFOLLOW` on Linux, which open the link itself. `readdir` reads
+   * the directory the descriptor names, so an ancestor swapped for a symlink
+   * cannot redirect either call.
+   */
+  private entryTypeAt(dirfd: number, name: string): SandboxFileEntry['type'] | null {
+    return this.inspectEntryAt(dirfd, name)?.type ?? null;
+  }
+
+  /**
+   * Metadata of one entry in a pinned directory, from one nonblocking open and
+   * one `fstat`. A listing must not reopen the leaf to read its size: the second
+   * open could be redirected and would not be the inode that was classified.
+   */
+  private inspectEntryAt(
+    dirfd: number,
+    name: string,
+    listedNames?: ReadonlySet<string>
+  ): { type: SandboxFileEntry['type']; size: number | null; mtimeMs: number | null } | null {
+    const direct = this.libc().openat(
+      dirfd,
+      cstring(name),
+      O_RDONLY | this.flags.O_NOFOLLOW | this.flags.O_NONBLOCK | this.flags.O_CLOEXEC,
+      0
+    );
+    if (direct >= 0) {
+      try {
+        const stat = fs.fstatSync(direct);
+        const type = stat.isFile() ? 'file' : stat.isDirectory() ? 'directory' : 'other';
+        return {
+          type,
+          size: type === 'file' ? stat.size : null,
+          mtimeMs: type === 'file' && Number.isFinite(stat.mtimeMs) ? stat.mtimeMs : null,
+        };
+      } finally {
+        fs.closeSync(direct);
+      }
+    }
+    if (!(listedNames?.has(name) ?? fs.readdirSync(this.dirFdPath(dirfd)).includes(name)))
+      return null;
+    const probe = this.libc().openat(
+      dirfd,
+      cstring(name),
+      this.probeFlags() | this.flags.O_CLOEXEC,
+      0
+    );
+    if (probe >= 0) {
+      try {
+        if (fs.fstatSync(probe).isSymbolicLink())
+          return { type: 'symlink', size: null, mtimeMs: null };
+      } finally {
+        fs.closeSync(probe);
+      }
+    }
+    return { type: 'other', size: null, mtimeMs: null };
+  }
+
+  /** Flags that open a symlink itself rather than its target. */
+  private probeFlags(): number {
+    return process.platform === 'darwin' ? 0x200000 : 0o10000000;
+  }
+
+  /** Size of a regular file, opened relative to its pinned parent. */
+  private fileSizeAt(dirfd: number, name: string): number {
+    const fd = this.openLeafAt(
+      dirfd,
+      name,
+      O_RDONLY | this.flags.O_NOFOLLOW | this.flags.O_NONBLOCK
+    );
+    try {
+      return fs.fstatSync(fd).size;
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  private async waitHook(resolved: ResolvedWorkspacePath): Promise<void> {
+    await this.options.afterParentPinned?.(resolved.relative);
+  }
+
+  async readFile(frame: ControlPlaneSandboxFileOperationFrame): Promise<{
+    data: ControlPlaneSandboxFileDataFrame[];
+    result: ControlPlaneSandboxResultFrame;
+  }> {
+    const requestId = frame.requestId;
+    const resolved = this.resolve(frame.path);
+    if (resolved.segments.length === 0)
+      return readRefusal(requestId, {
+        code: 'invalid_path',
+        message: 'The workspace root is a directory',
+        retryable: false,
+      });
+    const pin = this.pinParent(resolved);
+    try {
+      await this.waitHook(resolved);
+      const leaf = resolved.segments.at(-1) as string;
+      const type = this.entryTypeAt(pin.parentFd, leaf);
+      if (type === null)
+        return readRefusal(requestId, {
+          code: 'not_found',
+          message: 'The path does not exist',
+          retryable: false,
+        });
+      if (type === 'symlink')
+        return readRefusal(requestId, {
+          code: 'invalid_path',
+          message: 'Symbolic links are not readable',
+          retryable: false,
+        });
+      if (type !== 'file')
+        return readRefusal(requestId, {
+          code: 'invalid_path',
+          message: 'Only regular files are readable',
+          retryable: false,
+        });
+      if (this.fileSizeAt(pin.parentFd, leaf) > this.maxBytes)
+        return readRefusal(requestId, {
+          code: 'payload_too_large',
+          message: 'Files are at most 10 MiB',
+          retryable: false,
+        });
+      const fd = this.openLeafAt(
+        pin.parentFd,
+        leaf,
+        O_RDONLY | this.flags.O_NOFOLLOW | this.flags.O_NONBLOCK
+      );
+      try {
+        const stat = fs.fstatSync(fd);
+        if (!stat.isFile())
+          return readRefusal(requestId, {
+            code: 'invalid_path',
+            message: 'Only regular files are readable',
+            retryable: false,
+          });
+        if (stat.size > this.maxBytes)
+          return readRefusal(requestId, {
+            code: 'payload_too_large',
+            message: 'Files are at most 10 MiB',
+            retryable: false,
+          });
+        const buffer = Buffer.alloc(this.maxBytes + 1);
+        let offset = 0;
+        while (offset < buffer.byteLength) {
+          const bytesRead = fs.readSync(fd, buffer, offset, buffer.byteLength - offset, offset);
+          if (bytesRead === 0) break;
+          offset += bytesRead;
+        }
+        if (offset > this.maxBytes)
+          return readRefusal(requestId, {
+            code: 'payload_too_large',
+            message: 'Files are at most 10 MiB',
+            retryable: false,
+          });
+        const content = buffer.subarray(0, offset);
+        const data: ControlPlaneSandboxFileDataFrame[] = [];
+        let seq = 0;
+        for (let start = 0; start < content.byteLength; start += SANDBOX_FILE_CHUNK_BYTES) {
+          data.push({
+            type: 'sandbox.file.data',
+            requestId,
+            seq,
+            data: content.subarray(start, start + SANDBOX_FILE_CHUNK_BYTES).toString('base64'),
+          });
+          seq += 1;
+        }
+        return { data, result: ok(requestId, { size: content.byteLength }) };
+      } finally {
+        fs.closeSync(fd);
+      }
+    } finally {
+      this.releasePin(pin);
+    }
+  }
+
+  async operate(
+    frame: ControlPlaneSandboxFileOperationFrame
+  ): Promise<
+    | { data: ControlPlaneSandboxFileDataFrame[]; result: ControlPlaneSandboxResultFrame }
+    | ControlPlaneSandboxResultFrame
+  > {
+    try {
+      switch (frame.op) {
+        case 'read':
+          return await this.readFile(frame);
+        case 'list':
+          return await this.list(frame);
+        case 'remove':
+          return await this.remove(frame);
+        case 'mkdir':
+          return await this.mkdir(frame);
+        case 'rename':
+          return await this.rename(frame);
+      }
+    } catch (error) {
+      const refusal = refuse(frame.requestId, sandboxFileError(error));
+      return frame.op === 'read' || frame.op === 'list' ? { data: [], result: refusal } : refusal;
+    }
+  }
+
+  private async list(frame: ControlPlaneSandboxFileOperationFrame): Promise<{
+    data: ControlPlaneSandboxFileDataFrame[];
+    result: ControlPlaneSandboxResultFrame;
+  }> {
+    const requestId = frame.requestId;
+    const resolved = this.resolve(frame.path);
+    let pin: Pinned;
+    let listFd: number;
+    if (resolved.segments.length === 0) {
+      const rootFd = this.openRoot();
+      pin = { rootFd, parentFd: rootFd };
+      listFd = rootFd;
+    } else {
+      pin = this.pinParent(resolved);
+      try {
+        listFd = this.openDirAt(pin.parentFd, resolved.segments.at(-1) as string);
+      } catch (error) {
+        this.releasePin(pin);
+        throw error;
+      }
+    }
+    try {
+      await this.waitHook(resolved);
+      const names = fs.readdirSync(this.dirFdPath(listFd)).sort();
+      const parsed = frame.cursor === undefined ? 0 : Number.parseInt(frame.cursor, 10);
+      const offset = Number.isSafeInteger(parsed) && parsed > 0 ? parsed : 0;
+      const limit = Math.min(Math.max(frame.limit ?? 200, 1), MAX_LIST_LIMIT);
+      const entries: SandboxFileEntry[] = [];
+      const page = new Set(names.slice(offset, offset + limit));
+      for (const name of page) {
+        const inspected = this.inspectEntryAt(listFd, name, page);
+        if (inspected === null) continue;
+        entries.push({
+          name,
+          path: [resolved.relative, name].filter(part => part !== '').join('/'),
+          type: inspected.type,
+          size: inspected.size,
+          mtimeMs: inspected.mtimeMs,
+        });
+      }
+      const next = offset + entries.length;
+      return {
+        data: [],
+        result: ok(requestId, {
+          entries,
+          nextCursor: next < names.length ? String(next) : null,
+        }),
+      };
+    } finally {
+      if (listFd !== pin.rootFd) fs.closeSync(listFd);
+      this.releasePin(pin);
+    }
+  }
+
+  private async mkdir(
+    frame: ControlPlaneSandboxFileOperationFrame
+  ): Promise<ControlPlaneSandboxResultFrame> {
+    const requestId = frame.requestId;
+    const resolved = this.resolve(frame.path);
+    if (resolved.segments.length === 0)
+      return refuse(requestId, { code: 'invalid_path', message: 'Invalid path', retryable: false });
+    const pin = this.pinParent(resolved);
+    try {
+      await this.waitHook(resolved);
+      const leaf = resolved.segments.at(-1) as string;
+      const existed = this.entryTypeAt(pin.parentFd, leaf) !== null;
+      if (this.libc().mkdirat(pin.parentFd, cstring(leaf), 0o755) !== 0)
+        throw new SandboxFileError(existed ? 'EEXIST' : 'EACCES', 'The directory was not created');
+      const owner = this.options.owner;
+      if (owner !== undefined && owner !== null) {
+        // Set ownership through the created directory's own descriptor. A
+        // path-based follow here could change an entry the workload swapped in.
+        const createdFd = this.openDirAt(pin.parentFd, leaf);
+        try {
+          if (this.libc().fchown(createdFd, owner.uid, owner.gid) !== 0)
+            throw new SandboxFileError('EACCES', 'The directory owner could not be set');
+        } finally {
+          fs.closeSync(createdFd);
+        }
+      }
+      return ok(requestId, null);
+    } catch (error) {
+      return refuse(requestId, sandboxFileError(error));
+    } finally {
+      this.releasePin(pin);
+    }
+  }
+
+  private async remove(
+    frame: ControlPlaneSandboxFileOperationFrame
+  ): Promise<ControlPlaneSandboxResultFrame> {
+    const requestId = frame.requestId;
+    const resolved = this.resolve(frame.path);
+    if (resolved.segments.length === 0)
+      return refuse(requestId, {
+        code: 'invalid_path',
+        message: 'The workspace root cannot be removed',
+        retryable: false,
+      });
+    const pin = this.pinParent(resolved);
+    try {
+      await this.waitHook(resolved);
+      const leaf = resolved.segments.at(-1) as string;
+      const type = this.entryTypeAt(pin.parentFd, leaf);
+      if (type === null) throw new SandboxFileError('ENOENT', 'The path does not exist');
+      if (type === 'directory') this.removeTree(pin.parentFd, leaf, 0);
+      else if (this.libc().unlinkat(pin.parentFd, cstring(leaf), 0) !== 0)
+        throw new SandboxFileError('EACCES', 'The path was not removed');
+      return ok(requestId, null);
+    } catch (error) {
+      return refuse(requestId, sandboxFileError(error));
+    } finally {
+      this.releasePin(pin);
+    }
+  }
+
+  /**
+   * Bounded recursive delete. Every level opens its directory with
+   * `O_DIRECTORY|O_NOFOLLOW`, so a symlink is removed as a link and never
+   * traversed.
+   */
+  private removeTree(parentFd: number, name: string, depth: number): void {
+    if (depth > (this.options.maxDepth ?? 64))
+      throw new SandboxFileError('EACCES', 'The directory tree is too deep');
+    const dirFd = this.openDirAt(parentFd, name);
+    try {
+      const children = fs.readdirSync(this.dirFdPath(dirFd));
+      if (children.length > MAX_TREE_ENTRIES)
+        throw new SandboxFileError('EACCES', 'The directory has too many entries');
+      for (const child of children) {
+        // The entry type decides; a symlink is never a directory.
+        if (this.entryTypeAt(dirFd, child) === 'directory')
+          this.removeTree(dirFd, child, depth + 1);
+        else if (this.libc().unlinkat(dirFd, cstring(child), 0) !== 0)
+          throw new SandboxFileError('EACCES', 'The path was not removed');
+      }
+    } finally {
+      fs.closeSync(dirFd);
+    }
+    if (this.libc().unlinkat(parentFd, cstring(name), this.flags.AT_REMOVEDIR) !== 0)
+      throw new SandboxFileError('ENOTEMPTY', 'The directory was not removed');
+  }
+
+  private async rename(
+    frame: ControlPlaneSandboxFileOperationFrame
+  ): Promise<ControlPlaneSandboxResultFrame> {
+    const requestId = frame.requestId;
+    if (frame.to === undefined)
+      return refuse(requestId, {
+        code: 'invalid_path',
+        message: 'Missing rename destination',
+        retryable: false,
+      });
+    const from = this.resolve(frame.path);
+    const target = this.resolve(frame.to);
+    if (from.segments.length === 0 || target.segments.length === 0)
+      return refuse(requestId, {
+        code: 'invalid_path',
+        message: 'The workspace root cannot be renamed',
+        retryable: false,
+      });
+    const sourcePin = this.pinParent(from);
+    try {
+      const targetPin = this.pinParent(target);
+      try {
+        await this.waitHook(from);
+        const oldLeaf = from.segments.at(-1) as string;
+        const newLeaf = target.segments.at(-1) as string;
+        const type = this.entryTypeAt(sourcePin.parentFd, oldLeaf);
+        if (type === null)
+          return refuse(requestId, {
+            code: 'not_found',
+            message: 'The path does not exist',
+            retryable: false,
+          });
+        if (type !== 'file' && type !== 'directory')
+          return refuse(requestId, {
+            code: 'invalid_path',
+            message: 'Only regular files and directories can be renamed',
+            retryable: false,
+          });
+        if (
+          this.libc().renameat(
+            sourcePin.parentFd,
+            cstring(oldLeaf),
+            targetPin.parentFd,
+            cstring(newLeaf)
+          ) !== 0
+        )
+          throw new SandboxFileError('EACCES', 'The path was not renamed');
+        return ok(requestId, null);
+      } finally {
+        this.releasePin(targetPin);
+      }
+    } catch (error) {
+      return refuse(requestId, sandboxFileError(error));
+    } finally {
+      this.releasePin(sourcePin);
+    }
+  }
+
+  /** Opens the temp file and pins the parent for the whole upload. */
+  beginWrite(frame: ControlPlaneSandboxFileWriteBeginFrame): ControlPlaneSandboxResultFrame {
+    const requestId = frame.requestId;
+    if (this.writeStates.has(requestId))
+      return refuse(requestId, {
+        code: 'conflict',
+        message: 'An upload already uses this request ID',
+        retryable: false,
+      });
+    if (frame.size > this.maxBytes)
+      return refuse(requestId, {
+        code: 'payload_too_large',
+        message: 'Files are at most 10 MiB',
+        retryable: false,
+      });
+    let resolved: ResolvedWorkspacePath;
+    try {
+      resolved = this.resolve(frame.path);
+    } catch (error) {
+      return refuse(requestId, sandboxFileError(error));
+    }
+    if (resolved.segments.length === 0)
+      return refuse(requestId, { code: 'invalid_path', message: 'Invalid path', retryable: false });
+    let pin: Pinned | null = null;
+    let tempName: string | null = null;
+    try {
+      pin = this.pinParent(resolved);
+      const leaf = resolved.segments.at(-1) as string;
+      if (frame.fileMode === undefined && this.entryTypeAt(pin.parentFd, leaf) === 'directory') {
+        this.releasePin(pin);
+        pin = null;
+        return refuse(requestId, {
+          code: 'invalid_path',
+          message: 'The path is a directory',
+          retryable: false,
+        });
+      }
+      tempName = `.kilo-upload-${crypto.randomUUID()}`;
+      // Staging stays private while the upload is in flight; the publish sets the final mode.
+      const fd = this.openLeafAt(
+        pin.parentFd,
+        tempName,
+        (frame.fileMode === 'append' ? O_RDWR : O_WRONLY) |
+          this.flags.O_CREAT |
+          this.flags.O_EXCL |
+          this.flags.O_NOFOLLOW,
+        STAGING_MODE
+      );
+      const idleTimer = setTimeout(
+        () => this.abortWrite(requestId),
+        this.options.uploadIdleMs ?? UPLOAD_IDLE_MS
+      );
+      idleTimer.unref?.();
+      this.writeStates.set(requestId, {
+        ...pin,
+        tempName,
+        leaf,
+        fd,
+        written: 0,
+        size: frame.size,
+        fileMode: frame.fileMode,
+        mode: frame.mode ?? null,
+        idleTimer,
+      });
+      return ok(requestId, { size: 0 });
+    } catch (error) {
+      if (pin !== null) {
+        if (tempName !== null) this.libc().unlinkat(pin.parentFd, cstring(tempName), 0);
+        this.releasePin(pin);
+      }
+      return refuse(requestId, sandboxFileError(error));
+    }
+  }
+
+  writeChunk(frame: ControlPlaneSandboxFileWriteChunkFrame): void {
+    const state = this.writeStates.get(frame.requestId);
+    if (state === undefined) throw new SandboxFileError('EINVAL', 'Unknown upload');
+    const chunk = Buffer.from(frame.data, 'base64');
+    if (state.written + chunk.byteLength > state.size)
+      throw new SandboxFileError('EINVAL', 'The upload exceeds its declared size');
+    let offset = 0;
+    while (offset < chunk.byteLength) {
+      const written = fs.writeSync(state.fd, chunk, offset, chunk.byteLength - offset);
+      if (written <= 0) throw new SandboxFileError('EACCES', 'The upload could not be written');
+      offset += written;
+    }
+    state.written += chunk.byteLength;
+    if (chunk.byteLength > 0) state.idleTimer.refresh();
+  }
+
+  /**
+   * Merges an append target into the staging file and returns the merged size with the mode of
+   * the exact descriptor the target bytes were read from, so the publish keeps the target's
+   * permissions instead of sampling them before the merge.
+   */
+  private mergeAppend(state: WriteState): { size: number; mode: number } | null {
+    const entry = this.entryTypeAt(state.parentFd, state.leaf);
+    if (entry === null) return null;
+    if (entry !== 'file') throw new SandboxFileError('ELOOP', 'The path is not a regular file');
+    const fd = this.openLeafAt(
+      state.parentFd,
+      state.leaf,
+      O_RDONLY | this.flags.O_NOFOLLOW | this.flags.O_NONBLOCK
+    );
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile()) throw new SandboxFileError('ELOOP', 'The path is not a regular file');
+      const limit = this.maxBytes - state.size;
+      if (stat.size > limit) throw new SandboxFileError('EFBIG', 'The file is too large');
+      const previous = Buffer.alloc(stat.size + 1);
+      let size = 0;
+      while (size < previous.byteLength) {
+        const read = fs.readSync(fd, previous, size, previous.byteLength - size, size);
+        if (read === 0) break;
+        size += read;
+      }
+      if (size !== stat.size) throw new SandboxFileError('EIO', 'The file changed while reading');
+      const uploaded = Buffer.alloc(state.size);
+      let offset = 0;
+      while (offset < uploaded.byteLength) {
+        const read = fs.readSync(state.fd, uploaded, offset, uploaded.byteLength - offset, offset);
+        if (read <= 0) throw new SandboxFileError('EIO', 'The upload could not be read');
+        offset += read;
+      }
+      for (const [bytes, start] of [
+        [previous.subarray(0, size), 0],
+        [uploaded, size],
+      ] as const) {
+        let written = 0;
+        while (written < bytes.byteLength) {
+          const count = fs.writeSync(
+            state.fd,
+            bytes,
+            written,
+            bytes.byteLength - written,
+            start + written
+          );
+          if (count <= 0) throw new SandboxFileError('EIO', 'The append could not be written');
+          written += count;
+        }
+      }
+      return { size: size + state.size, mode: stat.mode & 0o777 };
+    } finally {
+      fs.closeSync(fd);
+    }
+  }
+
+  /** Commits the write from its pinned parent without yielding between append read and publish. */
+  endWrite(frame: ControlPlaneSandboxFileWriteEndFrame): ControlPlaneSandboxResultFrame {
+    const requestId = frame.requestId;
+    const state = this.writeStates.get(requestId);
+    if (state === undefined)
+      return refuse(requestId, { code: 'not_found', message: 'Unknown upload', retryable: false });
+    this.writeStates.delete(requestId);
+    clearTimeout(state.idleTimer);
+    let closed = false;
+    try {
+      if (state.written !== state.size)
+        throw new SandboxFileError('EINVAL', 'The upload is incomplete');
+      if (!fs.fstatSync(state.fd).isFile())
+        throw new SandboxFileError('EINVAL', 'The upload target is not a file');
+      const appended = state.fileMode === 'append' ? this.mergeAppend(state) : null;
+      // An explicit caller mode wins. Otherwise an append keeps the permissions of the exact
+      // file it extended, and every other write publishes the upload default.
+      fs.fchmodSync(state.fd, state.mode ?? appended?.mode ?? 0o644);
+      fs.closeSync(state.fd);
+      closed = true;
+      const temp = cstring(state.tempName);
+      const leaf = cstring(state.leaf);
+      const exclusive =
+        state.fileMode === 'create' || (state.fileMode === 'append' && appended === null);
+      if (exclusive) {
+        if (this.libc().linkat(state.parentFd, temp, state.parentFd, leaf, 0) !== 0) {
+          if (this.entryTypeAt(state.parentFd, state.leaf) !== null)
+            throw new SandboxFileError('EEXIST', 'The path already exists');
+          throw new SandboxFileError('EACCES', 'The file was not published');
+        }
+        this.libc().unlinkat(state.parentFd, temp, 0);
+      } else if (this.libc().renameat(state.parentFd, temp, state.parentFd, leaf) !== 0) {
+        throw new SandboxFileError('EACCES', 'The file was not published');
+      }
+      return ok(requestId, { size: appended?.size ?? state.size });
+    } catch (error) {
+      if (!closed) {
+        try {
+          fs.closeSync(state.fd);
+        } catch {
+          // Already closed.
+        }
+      }
+      this.libc().unlinkat(state.parentFd, cstring(state.tempName), 0);
+      return refuse(requestId, sandboxFileError(error));
+    } finally {
+      this.releasePin(state);
+    }
+  }
+
+  /** Drops unfinished uploads when the connection ends. */
+  abortAll(): void {
+    for (const requestId of this.writeStates.keys()) this.abortWrite(requestId);
+  }
+
+  private abortWrite(requestId: string): void {
+    const state = this.writeStates.get(requestId);
+    if (state === undefined) return;
+    this.writeStates.delete(requestId);
+    clearTimeout(state.idleTimer);
+    try {
+      fs.closeSync(state.fd);
+    } finally {
+      this.libc().unlinkat(state.parentFd, cstring(state.tempName), 0);
+      this.releasePin(state);
+    }
+  }
+}
+
+function readRefusal(
+  requestId: string,
+  error: ControlPlaneRequestError
+): { data: ControlPlaneSandboxFileDataFrame[]; result: ControlPlaneSandboxResultFrame } {
+  return { data: [], result: refuse(requestId, error) };
+}
+
+function ok(requestId: string, result: unknown): ControlPlaneSandboxResultFrame {
+  return { type: 'sandbox.result', requestId, ok: true, result };
+}
+
+function refuse(
+  requestId: string,
+  error: ControlPlaneRequestError
+): ControlPlaneSandboxResultFrame {
+  return { type: 'sandbox.result', requestId, ok: false, error };
+}

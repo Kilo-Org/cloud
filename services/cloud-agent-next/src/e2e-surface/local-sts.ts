@@ -23,7 +23,7 @@ export function localE2eScope(method: string, pathname: string) {
 
 const verifier = createVerifier({
   audience: LOCAL_E2E_AUDIENCE,
-  environment: 'staging',
+  environment: 'development',
   resourceMetadataUrl: 'http://localhost:8794/.well-known/oauth-protected-resource',
   sts: {
     issuer: LOCAL_STS_ISSUER,

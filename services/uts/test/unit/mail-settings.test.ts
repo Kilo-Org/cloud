@@ -8,10 +8,10 @@ import { signInInput } from '../secrets-support';
 /** The recipient rule, the sender check and the sign-in email text, without any network call. */
 
 const config: UtsConfig = {
-  environment: 'staging',
-  endpoints: UTS_ENDPOINTS.staging,
-  jurisdiction: 'eu',
-  relyingParty: { rpId: 'staging-app.kilo.ai', origins: ['https://uts-staging.kiloapps.io'] },
+  environment: 'development',
+  endpoints: UTS_ENDPOINTS.development,
+  jurisdiction: 'none',
+  relyingParty: { rpId: 'localhost', origins: ['http://localhost:8800'] },
   managerBaseUrl: null,
   loginRotation: { status: 'off' },
 };
@@ -72,7 +72,7 @@ describe('sender', () => {
 });
 
 describe('sign-in email', () => {
-  const link = 'https://uts-staging.kiloapps.io/signin/email/link#t=T';
+  const link = 'https://uts.kiloapps.io/signin/email/link#t=T';
   const expiresAt = new Date('2026-11-27T09:05:00Z');
 
   it('names the link, the code and the expiry', () => {

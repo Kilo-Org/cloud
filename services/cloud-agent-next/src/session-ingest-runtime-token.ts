@@ -87,6 +87,15 @@ export class SessionIngestRuntimeDeniedError extends Error {
 
 type MintAnswer = { status: 'issued'; token: string; expiresIn: number } | { status: 'denied' };
 
+/**
+ * The STS binding itself, never a detached or re-bound copy of its method. A Workers RPC method
+ * runs only when it is called on its own stub: workerd answers "The RPC receiver does not implement
+ * the method" for a bound copy, even though the copy keeps the stub as `this`.
+ */
+function canMint(sts: SessionIngestRuntimeEnv['STS']): sts is MintBinding {
+  return typeof sts?.mintTokens === 'function';
+}
+
 async function mintFromParent(
   env: SessionIngestRuntimeEnv,
   parent: SessionIngestRuntimeTokenRequest,
@@ -94,12 +103,11 @@ async function mintFromParent(
 ): Promise<MintAnswer> {
   const environment = UtsEnvironmentSchema.safeParse(env.ENVIRONMENT);
   const sts = env.STS;
-  if (!environment.success || typeof sts?.mintTokens !== 'function') {
+  if (!environment.success || !canMint(sts)) {
     throw new Error('Session Ingest runtime token mint is not configured');
   }
-  const binding: MintBinding = { mintTokens: sts.mintTokens.bind(sts) };
   const caller = await readStsToken(
-    binding,
+    sts,
     { audience: 'uts', scope: SESSION_INGEST_RUNTIME_MINT_STS_SCOPE },
     ctx
   );

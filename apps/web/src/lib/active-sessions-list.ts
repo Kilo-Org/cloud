@@ -5,7 +5,16 @@ import { timestampToIso } from '@kilocode/app-shared/utils';
 import { SESSION_INGEST_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import { ACTIVE_SESSIONS_REFUSAL_ID_HEADER } from '@kilocode/session-ingest-contracts';
 import { ANSWER_BUDGET_ERROR_NAME } from '@kilocode/web-shared/lib/observability/answer-budget-error';
-import { ActiveSessionsReadError } from '@/lib/active-sessions-read-error';
+import {
+  ActiveSessionsReadError,
+  HostedCandidatesReadError,
+} from '@/lib/active-sessions-read-error';
+import {
+  createWorkerConnectRetryCall,
+  logWorkerConnectProcedure,
+  statusClassOf,
+  type WorkerConnectProcedureOutcome,
+} from '@kilocode/web-shared/lib/worker-connect-retry';
 import {
   ServiceFetchTimeoutError,
   fetchWithinBudget,
@@ -24,6 +33,12 @@ import { sessionAssociatedPr } from '@/lib/session-associated-pr';
 import { and, desc, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import { activeOrganizationAccessSql } from '@kilocode/worker-utils/organization-membership';
 import { associatedPrSchema, formatAssociatedPr } from '@/lib/session-associated-pr';
+import { SESSION_SYNC_LIST_MAX_LIMIT } from '@kilocode/worker-utils/session-sync-internal-contract';
+import { hostedSummariesConfigured } from '@/lib/cloud-agent/session-sync-summaries';
+import {
+  readHostedSessionCandidates,
+  type HostedSessionCandidate,
+} from '@/lib/cloud-agent/hosted-session-rows';
 
 export const activeSessionSchema = z.object({
   id: z.string(),
@@ -34,6 +49,7 @@ export const activeSessionSchema = z.object({
   scopedRosterFence: z.uuid().optional(),
   gitUrl: z.string().optional(),
   gitBranch: z.string().optional(),
+  worktreeId: z.string().optional(),
   createdOnPlatform: z.string().optional(),
   createdAt: z.string().optional(),
   updatedAt: z.string().optional(),
@@ -143,6 +159,7 @@ export const CLOUD_AGENT_CANDIDATE_LIMIT = 500;
 
 type EnrichmentRow = {
   session_id: string;
+  cloud_agent_worktree_id: string | null;
   created_on_platform: string | null;
   created_at: string;
   updated_at: string;
@@ -287,6 +304,7 @@ function mapEnrichedHeartbeatSession(
     title: row.title ?? session.title,
     organizationId: row.organization_id,
     createdOnPlatform: row.created_on_platform ?? undefined,
+    worktreeId: row.cloud_agent_worktree_id ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -322,6 +340,7 @@ function mapCloudCandidateRow(row: CloudCandidateRow): ActiveSession {
     gitUrl: row.git_url ?? undefined,
     gitBranch: row.git_branch ?? undefined,
     createdOnPlatform: row.created_on_platform ?? undefined,
+    worktreeId: row.cloud_agent_worktree_id ?? undefined,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
     // Key ALWAYS emitted, null included (D21) — mobile filter treats an
@@ -348,6 +367,66 @@ function mapCloudCandidateRow(row: CloudCandidateRow): ActiveSession {
   return mapped;
 }
 
+/**
+ * A hosted cloud session from Session Sync's summary index, in the same wire shape as a legacy
+ * cloud candidate. The run state upgrades a non-attention status to `busy`, exactly like the
+ * legacy path, and the workspace branch supplies the pull request badge.
+ */
+function mapHostedCandidate(candidate: HostedSessionCandidate): ActiveSession {
+  const summary = candidate.summary;
+  const runOpen =
+    candidate.run?.latestRunStatus === 'queued' || candidate.run?.latestRunStatus === 'accepted';
+  const status = resolveCloudCandidateStatus(summary.status, runOpen);
+  const mapped: ActiveSession = {
+    id: summary.sessionID,
+    status,
+    title: summary.title ?? '',
+    connectionId: CLOUD_AGENT_CONNECTION_ID,
+    ...(candidate.gitUrl === null ? {} : { gitUrl: candidate.gitUrl }),
+    ...(candidate.gitBranch === null ? {} : { gitBranch: candidate.gitBranch }),
+    ...(summary.createdOnPlatform === null ? {} : { createdOnPlatform: summary.createdOnPlatform }),
+    createdAt: new Date(summary.createdAt).toISOString(),
+    updatedAt: new Date(summary.updatedAt).toISOString(),
+    lastActivityAt: new Date(summary.lastActivityAt).toISOString(),
+    organizationId: summary.tenant.type === 'organization' ? summary.tenant.id : null,
+    ...(candidate.worktreeId === null ? {} : { worktreeId: candidate.worktreeId }),
+  };
+  if (summary.statusUpdatedAt !== null && status === summary.status) {
+    mapped.statusUpdatedAt = new Date(summary.statusUpdatedAt).toISOString();
+  }
+  const pr = candidate.pr;
+  if (pr !== null) {
+    const associatedPr = formatAssociatedPr(
+      {
+        platform: 'github',
+        pr_url: null,
+        pr_number: null,
+        updated_at: pr.updatedAt,
+        git_url: pr.gitUrl,
+        pr_link_verified_at: null,
+      },
+      {
+        pr_url: pr.prUrl,
+        pr_number: pr.prNumber,
+        pr_state: pr.prState,
+        pr_title: pr.prTitle,
+        pr_head_sha: pr.prHeadSha,
+        pr_observations: pr.prObservations,
+        pr_last_synced_at: pr.prLastSyncedAt,
+        pr_review_decision: pr.prReviewDecision,
+        review_decision_pending: pr.reviewDecisionPending,
+        pr_base_ref: pr.prBaseRef,
+        stack_number: pr.stackNumber,
+        stack_position: pr.stackPosition,
+        stack_size: pr.stackSize,
+        pr_from_workspace: true,
+      }
+    );
+    if (associatedPr) mapped.associatedPr = associatedPr;
+  }
+  return mapped;
+}
+
 export type ListActiveSessionsInput = {
   userId: string;
   /**
@@ -363,6 +442,11 @@ export type ListActiveSessionsInput = {
   requireCompleteSnapshot?: boolean;
   /** Caller deadline; aborts the session-ingest fetch. */
   signal?: AbortSignal;
+  /**
+   * The earlier absolute deadline the caller already has (the mobile procedure
+   * window). The read budget may not end after it.
+   */
+  deadlineAt?: number;
 };
 
 /**
@@ -494,6 +578,7 @@ export async function listActiveSessions({
   includeCloudAgentSessions,
   requireCompleteSnapshot = false,
   signal,
+  deadlineAt,
 }: ListActiveSessionsInput): Promise<{ sessions: ActiveSession[] }> {
   const mergeDeadlineAt = Date.now() + ACTIVE_SESSIONS_LIST_BUDGET_MS;
   // Normal list callers retain best-effort behavior. Background snapshots
@@ -527,10 +612,43 @@ export async function listActiveSessions({
   } else {
     // The read's budget starts before the credential read, so a cold STS mint
     // and the fetch it precedes share `SESSION_INGEST_READ_BUDGET_MS` instead
-    // of adding up, and the merge keeps its share of the answer's budget.
-    const readDeadlineAt = Date.now() + SESSION_INGEST_READ_BUDGET_MS;
+    // of adding up, and the merge keeps its share of the answer's budget. A
+    // caller that already holds an earlier deadline (the mobile procedure
+    // window) caps the whole read at it.
+    const readDeadlineAt = Math.min(
+      Date.now() + SESSION_INGEST_READ_BUDGET_MS,
+      deadlineAt ?? Number.POSITIVE_INFINITY
+    );
     let stage: 'operation' | 'fetch_headers' | 'response_body' = 'operation';
     let upstreamStatus: number | undefined;
+    // A session list is an idempotent read: one replay after a connect that
+    // delivered nothing recovers a transient stall inside the same 4.5-second
+    // budget. The handle records whether a replay was dispatched, so a
+    // procedure outcome is logged only for a retried call, and exactly once.
+    const retry = createWorkerConnectRetryCall({
+      destination: 'session-ingest',
+      procedure: 'active_sessions_list',
+    });
+    let retryOutcomeLogged = false;
+    const logRetriedProcedure = (outcome: WorkerConnectProcedureOutcome): void => {
+      if (retryOutcomeLogged || !retry.dispatched) return;
+      retryOutcomeLogged = true;
+      logWorkerConnectProcedure({
+        destination: retry.destination,
+        procedure: retry.procedure,
+        ...outcome,
+      });
+    };
+    const logRetriedFailure = (error: unknown): void => {
+      if (!retry.dispatched) return;
+      if (error instanceof ServiceFetchTimeoutError) {
+        logRetriedProcedure({ outcome: 'expiry' });
+      } else if (signal?.aborted === true) {
+        logRetriedProcedure({ outcome: 'cancellation' });
+      } else {
+        logRetriedProcedure({ outcome: 'error', errorKind: 'transport' });
+      }
+    };
     try {
       // Both phases are bounded and both failures land in the same handler: a
       // refused sender or a mint that does not settle is this read's failure,
@@ -571,11 +689,19 @@ export async function listActiveSessions({
           ...init,
           signal,
         },
-        { budgetMs: remainingBudgetMs }
+        {
+          budgetMs: remainingBudgetMs,
+          connectRetry: retry,
+        }
       );
 
       upstreamStatus = response.status;
       if (!response.ok) {
+        logRetriedProcedure({
+          outcome: 'error',
+          errorKind: 'transport',
+          statusClass: statusClassOf(response.status),
+        });
         await response.body?.cancel().catch(() => undefined);
         if (requireCompleteSnapshot) {
           const refusalId = response.redirected
@@ -598,7 +724,8 @@ export async function listActiveSessions({
         const raw = await readJsonWithinBudget(
           response,
           readDeadlineAt - Date.now(),
-          SESSION_INGEST_READ_BUDGET_MS
+          SESSION_INGEST_READ_BUDGET_MS,
+          signal
         );
         const validated = activeSessionsResponseSchema.safeParse(raw);
         if (!validated.success) {
@@ -608,8 +735,10 @@ export async function listActiveSessions({
           throw validated.error;
         }
         parsed = validated.data;
+        logRetriedProcedure({ outcome: 'completed' });
       }
     } catch (error) {
+      logRetriedFailure(error);
       if (requireCompleteSnapshot) {
         if (error instanceof ActiveSessionsReadError) throw error;
         if (error instanceof ServiceFetchTimeoutError) {
@@ -681,6 +810,7 @@ export async function listActiveSessions({
             db
               .select({
                 session_id: cli_sessions_v2.session_id,
+                cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
                 created_on_platform: cli_sessions_v2.created_on_platform,
                 created_at: cli_sessions_v2.created_at,
                 updated_at: cli_sessions_v2.updated_at,
@@ -728,6 +858,36 @@ export async function listActiveSessions({
   // here, before phase 2a is awaited, so neither read queues behind the other.
   // Own outcome; failure semantics mirror Query 1 (D16).
   let cloudRead: Promise<PhaseOutcome<CloudCandidateRow[]>> | undefined;
+  /**
+   * Phase 2c — hosted candidates from Session Sync's summary index. Only an explicit scope
+   * addresses one tenant Durable Object; an unfiltered caller keeps the legacy rows, which span
+   * every tenant the caller belongs to.
+   */
+  let hostedRead: Promise<PhaseOutcome<HostedSessionCandidate[]>> | undefined;
+  if (includeCloudAgentSessions && organizationId !== undefined && hostedSummariesConfigured()) {
+    hostedRead = startPhase(
+      async () => {
+        const result = await readHostedSessionCandidates(db, {
+          userId,
+          organizationId,
+          // Session Sync caps one summary page at 200; the reader follows nextCursor for the rest.
+          limit: SESSION_SYNC_LIST_MAX_LIMIT,
+          activeOrRecentSince: Date.now() - 15 * 60_000,
+          deadlineAt: mergeDeadlineAt,
+        });
+        if (!result.ok) {
+          throw new HostedCandidatesReadError(
+            result.failure?.reason ?? 'summaries_unavailable',
+            result.failure?.status ?? null
+          );
+        }
+        return result.candidates;
+      },
+      mergeDeadlineAt,
+      'hosted cloud-agent candidates',
+      'cloud_candidates'
+    );
+  }
   if (includeCloudAgentSessions) {
     const orgPredicate =
       organizationId === null
@@ -768,6 +928,7 @@ export async function listActiveSessions({
         db
           .select({
             session_id: cli_sessions_v2.session_id,
+            cloud_agent_worktree_id: cli_sessions_v2.cloud_agent_worktree_id,
             created_on_platform: cli_sessions_v2.created_on_platform,
             created_at: cli_sessions_v2.created_at,
             updated_at: cli_sessions_v2.updated_at,
@@ -880,6 +1041,9 @@ export async function listActiveSessions({
   // Phase 2b outcome: merge the candidates read started before phase 2a was
   // awaited. An unfiltered caller keeps its heartbeat rows when this read
   // fails; a filtered caller cannot be answered without it (D16).
+  // The rows the heartbeat phase already owns. Both later phases defer to them: a CLI row keeps
+  // its real connectionId and live status, so a cloud or hosted candidate never replaces it.
+  const heartbeatIds = new Set(sessions.map(s => s.id));
   if (cloudRead) {
     const cloud = await cloudRead;
     if (!cloud.ok) {
@@ -889,11 +1053,46 @@ export async function listActiveSessions({
       }
       // Unfiltered: skip cloud merge, return heartbeat rows as built.
     } else {
-      const heartbeatIds = new Set(sessions.map(s => s.id));
       for (const row of cloud.rows) {
         // CLI adoption wins: keep the worker row's real connectionId/status.
         if (heartbeatIds.has(row.session_id)) continue;
         sessions.push(mapCloudCandidateRow(row));
+      }
+    }
+  }
+
+  // Phase 2c outcome: hosted sessions Session Sync holds. A failure degrades to the legacy
+  // candidates above; the merged answer never claims that nothing runs because this read failed.
+  if (hostedRead) {
+    const hosted = await hostedRead;
+    if (!hosted.ok) {
+      // A structured line with a fixed reason: a database error can carry parameters, including
+      // identifiers, so the caught error never reaches the log.
+      const reason =
+        hosted.error instanceof HostedCandidatesReadError
+          ? hosted.error.reason
+          : hosted.error instanceof ActiveSessionsBudgetError
+            ? 'budget_exhausted'
+            : 'read_failed';
+      console.warn(JSON.stringify({ event: 'active_sessions_hosted_unavailable', reason }));
+      // A snapshot caller must not take a partial tray for an authoritative one.
+      if (requireCompleteSnapshot) {
+        throw new TRPCError({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Active sessions are unavailable',
+          cause: hosted.error,
+        });
+      }
+    } else {
+      // Session Sync owns a hosted chat's status and title, so its summary wins over a stale
+      // legacy row for the same chat. A heartbeat row is not stale: it keeps the real connection.
+      const hostedIds = new Set(hosted.rows.map(candidate => candidate.summary.sessionID));
+      sessions = sessions.filter(
+        session => !hostedIds.has(session.id) || heartbeatIds.has(session.id)
+      );
+      for (const candidate of hosted.rows) {
+        if (heartbeatIds.has(candidate.summary.sessionID)) continue;
+        sessions.push(mapHostedCandidate(candidate));
       }
     }
   }

@@ -7,6 +7,7 @@ import { Buffer } from 'node:buffer';
 import { z } from 'zod';
 import { base64url, sha256 } from '../../token/credentials';
 import type { SignInDeps } from '../deps';
+import { sessionCookieValue } from '../session';
 import type { BrowserSession, SignInStore, StoredPasskey } from '../store';
 
 /**
@@ -46,18 +47,36 @@ export const AuthenticationResponseSchema = z.strictObject({
 });
 export type AuthenticationResponse = z.output<typeof AuthenticationResponseSchema>;
 
+/** A response's challenge and the SHA-256 the identity store keeps of it. */
+export type ResponseChallenge = { challenge: string; hash: Uint8Array };
+
+function hashChallenge(challenge: string, domain: 'staff' | undefined) {
+  return sha256(domain === undefined ? challenge : `${domain}:${challenge}`);
+}
+
+export async function newChallenge(domain?: 'staff') {
+  const value = crypto.getRandomValues(new Uint8Array(32));
+  return { value, hash: await hashChallenge(base64url(value), domain) };
+}
+
+export async function sessionHashOf(request: Request): Promise<Uint8Array | null> {
+  const value = sessionCookieValue(request);
+  return value === null ? null : await sha256(value);
+}
+
 /** The SHA-256 of a response's challenge, or null when the client data holds no valid one. */
 export async function challengeHashOf(
-  clientDataJSON: string
-): Promise<{ challenge: string; hash: Uint8Array } | null> {
-  let challenge: string;
+  clientDataJSON: string,
+  domain?: 'staff'
+): Promise<ResponseChallenge | null> {
+  let challenge: unknown;
   try {
     challenge = (await webauthnHelpers()).decodeClientDataJSON(clientDataJSON).challenge;
   } catch {
     return null;
   }
-  if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return null;
-  return { challenge, hash: await sha256(challenge) };
+  if (typeof challenge !== 'string' || !/^[A-Za-z0-9_-]{43}$/.test(challenge)) return null;
+  return { challenge, hash: await hashChallenge(challenge, domain) };
 }
 
 /**
@@ -128,18 +147,25 @@ export type PasskeySignInResult =
  */
 export async function signInWithPasskeyAssertion(
   response: AuthenticationResponse,
+  challenge: ResponseChallenge,
   deps: SignInDeps,
   store: SignInStore,
   network: Parameters<SignInStore['completeSignIn']>[0]['network'],
   sessionTokenHash: Uint8Array,
   options: { native?: boolean } = {}
 ): Promise<PasskeySignInResult> {
+  // iOS reports the platform origin of its passkey assertion as `https://<rpId>`, the app's
+  // associated domain; a browser page never does, so only the native flow admits it.
   const expectedOrigins =
     options.native === true
-      ? [...deps.config.relyingParty.origins, ...(deps.config.relyingParty.androidOrigins ?? [])]
+      ? [
+          ...new Set([
+            ...deps.config.relyingParty.origins,
+            ...(deps.config.relyingParty.androidOrigins ?? []),
+            `https://${deps.config.relyingParty.rpId}`,
+          ]),
+        ]
       : deps.config.relyingParty.origins;
-  const challenge = await challengeHashOf(response.response.clientDataJSON);
-  if (challenge === null) return { outcome: 'unknown_challenge' };
   const assertion = {
     ceremony: 'sign_in' as const,
     challengeHash: challenge.hash,
@@ -239,7 +265,15 @@ export async function signInWithPasskeyAssertion(
 
 export type PasskeySignInOptions =
   | { outcome: 'options'; options: PublicKeyCredentialRequestOptionsJSON }
-  | { outcome: 'no_passkey' | 'limit_reached' | 'account_managed_by_web' | 'no_session' };
+  | {
+      outcome:
+        | 'no_passkey'
+        | 'limit_reached'
+        | 'account_managed_by_web'
+        | 'no_session'
+        | 'gate_required'
+        | 'session_mismatch';
+    };
 
 /**
  * The sign-in page's passkey options, for a caller that has no browser page: the server-side
@@ -249,10 +283,10 @@ export async function passkeySignInOptions(
   deps: SignInDeps,
   store: SignInStore
 ): Promise<PasskeySignInOptions> {
-  const challenge = crypto.getRandomValues(new Uint8Array(32));
+  const challenge = await newChallenge();
   const created = await store.createChallenge({
     ceremony: 'sign_in',
-    challengeHash: await sha256(base64url(challenge)),
+    challengeHash: challenge.hash,
     rpId: deps.config.relyingParty.rpId,
     sessionTokenHash: null,
     newUserHandle: null,
@@ -264,7 +298,7 @@ export async function passkeySignInOptions(
     outcome: 'options',
     options: await generateAuthenticationOptions({
       rpID: deps.config.relyingParty.rpId,
-      challenge,
+      challenge: challenge.value,
       timeout: PASSKEY_CEREMONY_TIMEOUT_MS,
       userVerification: 'required',
       allowCredentials: [],

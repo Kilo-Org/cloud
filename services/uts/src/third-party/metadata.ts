@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
+import { readBoundedBody } from '@kilocode/worker-utils';
 
 /**
  * Client ID Metadata Documents (design 5.9; MCP 2026-07-28 client registration,
@@ -12,8 +13,7 @@ import { UTS_GRANT_TYPES } from '@kilocode/uts-contracts';
  * - the URL is HTTPS on the default port, with a path, without credentials, a query or a
  *   fragment, in its canonical form, and its host is a domain name: never an IP literal, a
  *   single label, `localhost` or a name of a private name space (`.local`, `.internal`,
- *   `.localhost`, `.home.arpa`). Workers cannot open connections into private networks, so a
- *   name that resolves to a private address does not reach one either;
+ *   `.localhost`, `.home.arpa`), or a Kilo-owned zone; deployment also requires public fetches;
  * - no redirect is followed: a 3xx answer refuses the client;
  * - the answer must be `200` (or `304` for a revalidation) with a JSON content type and at most
  *   8 KiB of body, read as a stream that stops at the limit, within 5 seconds in all;
@@ -28,11 +28,73 @@ export const CLIENT_METADATA_TIMEOUT_MS = 5_000;
 export const CLIENT_METADATA_MIN_CACHE_SECONDS = 5 * 60;
 export const CLIENT_METADATA_MAX_CACHE_SECONDS = 24 * 60 * 60;
 export const CLIENT_METADATA_DEFAULT_CACHE_SECONDS = 60 * 60;
+
+/**
+ * The most CIMD fetches one isolate starts in one window, across every client id and source
+ * address. A caller that rotates addresses still reaches this ceiling, so UTS cannot be turned
+ * into an outbound HTTP beacon by a distributed set of requests. Production starts a handful of
+ * fetches a minute (each answer is cached for its document's cache time), so the ceiling is
+ * reached only by abuse.
+ */
+export const CLIENT_METADATA_FETCH_BUDGET = 120;
+/** The window the budget counts over. */
+export const CLIENT_METADATA_FETCH_BUDGET_WINDOW_MS = 60_000;
+
+/**
+ * Per isolate: the outbound fetch budget of the CIMD resolver. `peek` reports whether one fetch
+ * fits now without counting it, so a caller can order its other refusals first; `take` either
+ * starts one fetch or names the seconds until the window resets.
+ */
+type SpentBudget = { status: 'spent'; retryAfterSeconds: number };
+type BudgetAdmission = { status: 'available' } | SpentBudget;
+export type ClientMetadataFetchBudget = {
+  peek(now: number, known: boolean): BudgetAdmission;
+  take(now: number, known: boolean): { status: 'taken' } | SpentBudget;
+};
+
+/** The isolate's budget counter, over `limit` fetches in any `windowMs` milliseconds. */
+export function clientMetadataFetchBudget(
+  limit = CLIENT_METADATA_FETCH_BUDGET,
+  windowMs = CLIENT_METADATA_FETCH_BUDGET_WINDOW_MS
+): ClientMetadataFetchBudget {
+  const newClientLimit = limit - Math.floor(limit / 4);
+  let windowStart: number | null = null;
+  let used = 0;
+  let usedByNewClients = 0;
+
+  function peek(now: number, known: boolean): BudgetAdmission {
+    if (windowStart === null || now - windowStart >= windowMs) return { status: 'available' };
+    if (used < limit && (known || usedByNewClients < newClientLimit)) {
+      return { status: 'available' };
+    }
+    return {
+      status: 'spent',
+      retryAfterSeconds: Math.max(1, Math.ceil((windowStart + windowMs - now) / 1000)),
+    };
+  }
+
+  return {
+    peek,
+    take(now, known) {
+      const admission = peek(now, known);
+      if (admission.status === 'spent') return admission;
+      if (windowStart === null || now - windowStart >= windowMs) {
+        windowStart = now;
+        used = 0;
+        usedByNewClients = 0;
+      }
+      used += 1;
+      if (!known) usedByNewClients += 1;
+      return { status: 'taken' };
+    },
+  };
+}
 const MAX_CLIENT_ID_LENGTH = 2048;
 const MAX_ETAG_LENGTH = 256;
 
 /** Host names of private name spaces, which never name a public client. */
 const PRIVATE_NAME_SUFFIXES = ['.localhost', '.local', '.internal', '.home.arpa'];
+const KILO_ZONES = ['kiloapps.io', 'kilo.ai', 'kilocode.ai'];
 const IPV4_LITERAL = /^\d{1,3}(\.\d{1,3}){3}$/;
 /** A DNS name of at least two labels, each 1 to 63 letters, digits or hyphens, no edge hyphen. */
 const DOMAIN_NAME =
@@ -62,6 +124,9 @@ export function clientIdUrlProblem(clientId: string): string | null {
   if (!DOMAIN_NAME.test(host)) return 'does not name a domain';
   if (host === 'localhost' || PRIVATE_NAME_SUFFIXES.some(suffix => host.endsWith(suffix))) {
     return 'names a private host';
+  }
+  if (KILO_ZONES.some(zone => host === zone || host.endsWith(`.${zone}`))) {
+    return 'names a Kilo host';
   }
   return null;
 }
@@ -210,37 +275,26 @@ export function cacheSecondsOf(cacheControl: string | null): number {
   );
 }
 
-/** The body as text, or null once it passes `maxBytes`; the stream is cancelled at the limit. */
-async function boundedText(response: Response, maxBytes: number): Promise<string | null> {
+/**
+ * The body's bytes, or null once it passes `maxBytes`; the stream is cancelled at the limit.
+ * A failed, aborted or timed-out read throws, so the caller answers it as unavailable; only
+ * an overflow is null (a refused, too-large document).
+ */
+async function boundedBytes(
+  response: Response,
+  maxBytes: number,
+  signal: AbortSignal
+): Promise<Uint8Array | null> {
   const declared = response.headers.get('Content-Length');
   if (declared !== null && Number(declared) > maxBytes) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => undefined);
     return null;
   }
-  if (response.body === null) return '';
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for (;;) {
-    // The platform types a body chunk as `any`; a fetch body yields bytes, checked here.
-    const read: ReadableStreamReadResult<unknown> = await reader.read();
-    if (read.done) break;
-    const { value } = read;
-    if (!(value instanceof Uint8Array)) throw new TypeError('a body chunk is not bytes');
-    size += value.byteLength;
-    if (size > maxBytes) {
-      await reader.cancel();
-      return null;
-    }
-    chunks.push(value);
-  }
-  const bytes = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+  if (response.body === null) return new Uint8Array(0);
+  const result = await readBoundedBody(response.body, maxBytes, { signal });
+  if (result.ok) return result.bytes;
+  if (result.reason === 'too_large') return null;
+  throw new TypeError('a metadata body read failed');
 }
 
 function isJsonContentType(value: string | null): boolean {
@@ -273,32 +327,40 @@ export async function fetchClientMetadata(
     return { kind: 'unavailable', reason: 'fetch failed or timed out' };
   }
   const cacheSeconds = cacheSecondsOf(response.headers.get('Cache-Control'));
-  if (response.status === 304 && etag !== null) {
-    await response.body?.cancel();
-    return { kind: 'not_modified', cacheSeconds };
+  if (response.status === 304) {
+    void response.body?.cancel().catch(() => undefined);
+    return etag !== null
+      ? { kind: 'not_modified', cacheSeconds }
+      : { kind: 'refused', reason: 'unexpected 304' };
   }
   if (response.status !== 200) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => undefined);
     if (response.status >= 300 && response.status < 400) {
       return { kind: 'refused', reason: 'redirected' };
     }
-    return response.status >= 500 || response.status === 429
+    return response.status >= 500 || response.status === 429 || response.status === 408
       ? { kind: 'unavailable', reason: `status ${response.status}` }
       : { kind: 'refused', reason: `status ${response.status}` };
   }
   if (!isJsonContentType(response.headers.get('Content-Type'))) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => undefined);
     return { kind: 'refused', reason: 'not JSON' };
   }
-  let text: string | null;
+  let bytes: Uint8Array | null;
   try {
-    text = await boundedText(response, CLIENT_METADATA_MAX_BYTES);
+    bytes = await boundedBytes(response, CLIENT_METADATA_MAX_BYTES, signal);
   } catch {
-    return signal.aborted
-      ? { kind: 'unavailable', reason: 'body timed out' }
-      : { kind: 'refused', reason: 'body is not UTF-8' };
+    // A body read that fails before the timeout is a transport failure like a connect failure: a
+    // retry can succeed, so it is never cached as a refused document.
+    return { kind: 'unavailable', reason: signal.aborted ? 'body timed out' : 'body read failed' };
   }
-  if (text === null) return { kind: 'refused', reason: 'body too large' };
+  if (bytes === null) return { kind: 'refused', reason: 'body too large' };
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes);
+  } catch {
+    return { kind: 'refused', reason: 'body is not UTF-8' };
+  }
   let value: unknown;
   try {
     value = JSON.parse(text);

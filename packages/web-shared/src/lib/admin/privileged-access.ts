@@ -66,6 +66,7 @@ export type PlatformAdminPermissions = {
   canViewSessions: boolean;
   canManageCredits: boolean;
   canExportApiRequestLogs: boolean;
+  canUseInternalReadProxy: boolean;
 };
 
 export type AdminStepUpState =

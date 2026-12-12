@@ -13,15 +13,18 @@ import type { IdentityStore, UtsDb } from '../db/client';
 import {
   accounts,
   browserSessions,
-  orgMemberships,
   revocations,
   runtimeDelegationRevokedKeys,
+  workspaceSidebarGrantRevocations as sidebarRetired,
   workspaceSidebarGrants as sidebar,
   worktreeRuntimeGrants as worktrees,
   worktreeRuntimeGrantRevocations as retired,
 } from '../db/schema';
-import { lockSubject } from '../subjects/authority-locks';
-import { browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
+import type { FeedEntry } from '../revocation/entries';
+import { liveFeedEntries } from '../revocation/store';
+import type { OrgAuthorityAnswer } from '../sso-authority/ports';
+import { lockSubject, lockSubjectShared } from '../subjects/authority-locks';
+import { authorityForBoundRow, browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
 
 type WorktreeRequest = z.output<typeof WorktreeGrantRequestSchema>;
 type Destination = z.output<typeof WorktreeGrantDestinationSchema>;
@@ -34,21 +37,19 @@ async function browserDeadline(
   orgId: string | null,
   id: string,
   issuedAt: string | Date,
-  kid: string
+  kid: string,
+  authority: OrgAuthorityAnswer | null
 ) {
   const issued = sql`${issuedAt instanceof Date ? issuedAt.toISOString() : issuedAt}::timestamptz`;
   const session = browserSessions;
   const [source] = await tx
-    .select({ deadline: session.expiresAt })
+    .select({
+      deadline: session.expiresAt,
+      ssoConnectionId: session.ssoConnectionId,
+      ssoOrganizationId: session.ssoOrganizationId,
+    })
     .from(session)
     .innerJoin(accounts, eq(accounts.id, session.accountId))
-    .leftJoin(
-      orgMemberships,
-      and(
-        eq(orgMemberships.accountId, session.accountId),
-        sql`${orgMemberships.orgId} = ${orgId}::uuid`
-      )
-    )
     .where(
       and(
         eq(session.id, id),
@@ -75,22 +76,54 @@ async function browserDeadline(
             .select({ kid: runtimeDelegationRevokedKeys.kid })
             .from(runtimeDelegationRevokedKeys)
             .where(eq(runtimeDelegationRevokedKeys.kid, kid))
-        ),
-        orgId === null ? undefined : eq(orgMemberships.status, 'active')
+        )
       )
     );
   if (source === undefined) return undefined;
-  if (orgId !== null && !(await browserSessionSatisfiesOrgSso(tx, id, ownerId, orgId)))
+  if (
+    orgId !== null &&
+    !browserSessionSatisfiesOrgSso(authorityForBoundRow(orgId, authority), source)
+  )
     return undefined;
   return source.deadline;
+}
+
+/**
+ * Retires a worktree grant for good and answers the live `workflow_grant` feed entry its tombstone
+ * wrote (or wrote before, for a retry), which the caller publishes before it answers: a token the
+ * grant already issued is refused from then on, not only after the feed's next backfill.
+ */
+export function revokeWorktreeGrant(
+  store: IdentityStore,
+  binding: WorktreeRequest['binding']
+): Promise<FeedEntry[]> {
+  return store.transaction(async tx => {
+    const { grantId } = binding;
+    await tx.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended('worktree_runtime_grant:' || ${grantId}::uuid::text, 0))`
+    );
+    const [mismatch] = await tx
+      .select({ id: worktrees.id })
+      .from(worktrees)
+      .where(
+        and(
+          eq(worktrees.id, grantId),
+          sql`not (${worktrees.binding} = ${JSON.stringify(binding)}::jsonb)`
+        )
+      );
+    if (mismatch !== undefined) return [];
+    await tx.insert(retired).values({ id: grantId, binding }).onConflictDoNothing();
+    return await liveFeedEntries(tx, 'workflow_grant', grantId);
+  });
 }
 
 export function worktreeGrant(
   store: IdentityStore,
   environment: string,
-  input: WorktreeRequest,
+  input: Exclude<WorktreeRequest, { action: 'revoke' }>,
   destination: Destination,
-  source: Admission | null
+  source: Admission | null,
+  authority: OrgAuthorityAnswer | null
 ) {
   return store.transaction(async tx => {
     const { action, binding } = input;
@@ -100,16 +133,6 @@ export function worktreeGrant(
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended('worktree_runtime_grant:' || ${grantId}::uuid::text, 0))`
     );
-    if (action === 'revoke') {
-      const [mismatch] = await tx
-        .select({ id: worktrees.id })
-        .from(worktrees)
-        .where(and(key, sql`not (${match})`));
-      if (mismatch === undefined) {
-        await tx.insert(retired).values({ id: grantId, binding }).onConflictDoNothing();
-      }
-      return null;
-    }
     const [revoked] = await tx
       .select({ id: retired.id })
       .from(retired)
@@ -124,7 +147,8 @@ export function worktreeGrant(
         organizationId,
         source.id,
         source.issuedAt,
-        source.kid
+        source.kid,
+        authority
       );
       if (deadline === undefined) return null;
       const {
@@ -174,7 +198,8 @@ export function worktreeGrant(
         stored.orgId,
         stored.browser_session_id,
         stored.subjectIssuedAt,
-        stored.subjectKid
+        stored.subjectKid,
+        authority
       )) === undefined
     )
       return null;
@@ -204,11 +229,17 @@ export function worktreeGrant(
   });
 }
 
+/**
+ * One sidebar grant action. `proofKid` is the signing key of the proof a `verify` presents: a key
+ * removed since is refused here, even while an isolate's cached key set still serves it.
+ */
 export function sidebarGrant(
   store: IdentityStore,
   environment: string,
   input: SidebarRequest,
-  source: Admission | undefined
+  source: Admission | undefined,
+  authority: OrgAuthorityAnswer | null,
+  proofKid?: string
 ) {
   return store.transaction(async tx => {
     const { action, parent } = input;
@@ -217,16 +248,30 @@ export function sidebarGrant(
       eq(sidebar.id, grantId),
       sql`${sidebar.parentBinding} = ${JSON.stringify(parent)}::jsonb`
     );
-    await lockSubject(tx, ownerId);
+    // A status read only advertises tools. A shared subject lock keeps it from
+    // queueing behind authorization writes; the live predicate below is unchanged.
+    if (action === 'status') await lockSubjectShared(tx, ownerId);
+    else await lockSubject(tx, ownerId);
+    if (action === 'register' || action === 'revoke') {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended('workspace_sidebar_grant:' || ${grantId}::uuid::text, 0))`
+      );
+    }
     if (action === 'register') {
       if (source === undefined) return null;
+      const [retiredRow] = await tx
+        .select({ id: sidebarRetired.id })
+        .from(sidebarRetired)
+        .where(eq(sidebarRetired.id, grantId));
+      if (retiredRow !== undefined) return null;
       const deadline = await browserDeadline(
         tx,
         ownerId,
         organizationId,
         source.id,
         source.issuedAt,
-        source.kid
+        source.kid,
+        authority
       );
       if (deadline === undefined) return null;
       const cutoff = sql`to_timestamp(${parent.deadline}::double precision)`;
@@ -278,14 +323,48 @@ export function sidebarGrant(
       })
       .from(sidebar)
       .where(matches)
-      .for('update');
-    if (stored === undefined) return null;
+      .for(action === 'status' ? 'share' : 'update');
     if (action === 'revoke') {
-      await tx
-        .update(sidebar)
-        .set({ endedAt: sql`now()` })
-        .where(and(matches, isNull(sidebar.endedAt)));
+      if (stored !== undefined && stored.endedAt === null) {
+        await tx
+          .update(sidebar)
+          .set({ endedAt: sql`now()` })
+          .where(and(matches, isNull(sidebar.endedAt)));
+      } else {
+        await tx
+          .insert(sidebarRetired)
+          .values({ id: grantId, parentBinding: parent })
+          .onConflictDoNothing();
+      }
       return null;
+    }
+    if (action === 'status') {
+      // The same live predicate `derive` applies below, answered without minting a
+      // proof or writing an audit event.
+      return {
+        allowed:
+          stored !== undefined &&
+          stored.endedAt === null &&
+          stored.live &&
+          (await browserDeadline(
+            tx,
+            stored.accountId,
+            stored.orgId,
+            stored.browserSessionId,
+            stored.subjectIssuedAt,
+            stored.subjectKid,
+            authority
+          )) !== undefined,
+      };
+    }
+    if (stored === undefined) return null;
+    if (action === 'verify') {
+      if (proofKid === undefined) return null;
+      const [revokedKid] = await tx
+        .select({ kid: runtimeDelegationRevokedKeys.kid })
+        .from(runtimeDelegationRevokedKeys)
+        .where(eq(runtimeDelegationRevokedKeys.kid, proofKid));
+      if (revokedKid !== undefined) return null;
     }
     if (
       stored.endedAt !== null ||
@@ -297,7 +376,8 @@ export function sidebarGrant(
         stored.orgId,
         stored.browserSessionId,
         stored.subjectIssuedAt,
-        stored.subjectKid
+        stored.subjectKid,
+        authority
       )) === undefined
     )
       return null;

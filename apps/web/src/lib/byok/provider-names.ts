@@ -30,14 +30,12 @@ export const VERCEL_BYOK_PROVIDER_NAMES = {
   deepseek: 'DeepSeek',
   openai: 'OpenAI API key',
   fireworks: 'Fireworks',
-  gmicloud: 'GMI Cloud',
   google: 'Google AI Studio',
   minimax: 'MiniMax',
   mistral: 'Mistral AI',
   moonshotai: 'Moonshot AI',
   nebius: 'Nebius Token Factory',
   novita: 'Novita AI',
-  perplexity: 'Perplexity',
   vertex: 'Google Vertex AI',
   xai: 'SpaceXSI',
   xiaomi: 'Xiaomi (pay as you go)',
@@ -109,12 +107,17 @@ export const ADD_BYOK_PROVIDERS: readonly ByokProviderOption[] = BYOK_PROVIDERS.
 );
 
 /**
- * Keys the table stores that no list offers. Their own surface owns them, so
- * they never reach a picker, but a reader who is shown one must still get a
- * name instead of the row's raw id.
+ * Keys the table stores that no list offers. Their own surface owns them, or
+ * their provider was removed and they serve no request, so they never reach a
+ * picker, but a reader who is shown one must still get a name instead of the
+ * row's raw id.
  */
 const STORED_ONLY_BYOK_PROVIDER_NAMES = new Map<string, string>([
   [OPENAI_CHATGPT_PROVIDER_ID, OPENAI_CHATGPT_PROVIDER_NAME],
+  // Vercel AI Gateway no longer offers GMI Cloud, so these keys can only be deleted.
+  ['gmicloud', 'GMI Cloud (no longer supported)'],
+  // Perplexity keys went unused, so the provider was removed and these keys can only be deleted.
+  ['perplexity', 'Perplexity (no longer supported)'],
 ]);
 
 /**

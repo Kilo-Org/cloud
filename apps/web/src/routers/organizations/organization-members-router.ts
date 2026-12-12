@@ -1,7 +1,18 @@
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { AUTHORITY_HOLD_CHUNK_SIZE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { isSupportAccessEnabled } from '@kilocode/web-shared/lib/admin/support-access';
-import { removeUserFromOrganization } from '@/lib/organizations/organization-member-removal';
-import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  organizationMembershipRemoval,
+  removeUserFromOrganization,
+} from '@/lib/organizations/organization-member-removal';
+import {
+  membershipRemovedEvent,
+  withWebAuthorityWriter,
+  type UserAuthorityEvent,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  requiresWebAuthorityHold,
+  runHeldWebAuthorityMutation,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
 import { runAfterResponse } from '@/lib/after-response';
 import { cleanupRemovedClaudeProfilesForUser } from '@/lib/claude-billing/delete';
 import {
@@ -12,6 +23,7 @@ import {
   assertInviteeAddressIsAvailable,
   inviteUserToOrganization,
   getAcceptInviteUrl,
+  hashOrganizationInviteToken,
   lockOrganizationMembershipMutation,
   CHILD_ORGANIZATION_INVITE_REQUIRES_PARENT_MEMBER,
   ORGANIZATION_MISSING_MESSAGE,
@@ -25,13 +37,15 @@ import {
   organizations,
   external_side_effect_outbox,
 } from '@kilocode/db/schema';
-import { db, sql } from '@kilocode/web-shared/lib/drizzle';
+import { db, sql, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import {
   findOrganizationMembers,
   OrganizationMemberSearchQuerySchema,
 } from '@/lib/organizations/organization-member-search';
 import {
+  assertOrganizationSso,
+  assertSignedOrganizationTarget,
   observeMembershipRole,
   OrganizationIdInputSchema,
   organizationAdminMutationProcedure,
@@ -71,7 +85,8 @@ import {
   resetInviteEmailForResend,
 } from '@kilocode/db/external-side-effect-outbox';
 import { TRPCError } from '@trpc/server';
-import { and, eq, inArray, isNull } from 'drizzle-orm';
+import { and, eq, gt, inArray, isNull } from 'drizzle-orm';
+import { randomUUID } from 'node:crypto';
 import * as z from 'zod';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
@@ -205,6 +220,9 @@ async function requireOwnerAuthority(
   if (!ORGANIZATION_MANAGE_ROLES.some(role => role === organizationAccessRole(ctx, access))) {
     throw ownerRoleDenied();
   }
+  // A support grant stands in as an admin, never an owner: like a member admin, it cannot act
+  // on an owner or an owner invitation.
+  if (targetOwner && access.kind === 'support') throw ownerRoleDenied();
   return { elevated: targetOwner, staffAdmitted: true };
 }
 
@@ -414,6 +432,8 @@ export const organizationsMembersRouter = createTRPCRouter({
   search: baseProcedure
     .input(OrganizationIdInputSchema.extend({ query: OrganizationMemberSearchQuerySchema }))
     .query(async ({ ctx, input }) => {
+      assertSignedOrganizationTarget(ctx, input.organizationId);
+      await assertOrganizationSso(ctx, input.organizationId);
       const members = await findOrganizationMembers(ctx.user.id, input.organizationId, {
         query: input.query,
       });
@@ -632,16 +652,8 @@ export const organizationsMembersRouter = createTRPCRouter({
           metadata: { memberKiloUserId: memberId },
         },
         async () => {
-          const { added, removed } = await withWebAuthorityWriter(async tx => {
-            // The audit rows name the parent organization, so read its display name
-            // once here rather than repeating the parent id for every child.
-            const [parentOrganization] = await tx
-              .select({ name: organizations.name })
-              .from(organizations)
-              .where(eq(organizations.id, organizationId))
-              .limit(1);
-            const parentOrganizationName = parentOrganization?.name ?? organizationId;
-
+          // Locks the member's child-organization memberships in id order; answers which exist.
+          const lockChildMemberships = async (tx: DrizzleTransaction) => {
             for (const childId of childIds) {
               await lockOrganizationMembershipMutation(tx, childId, memberId);
             }
@@ -659,16 +671,50 @@ export const organizationsMembersRouter = createTRPCRouter({
                     )
                     .orderBy(organization_memberships.organization_id)
                 : [];
-            const existingMembershipsByOrganizationId = new Map(
-              existingMemberships.map(membership => [membership.organizationId, membership])
-            );
+            return new Set(existingMemberships.map(membership => membership.organizationId));
+          };
+          // Locks a membership this write removes. Only a plain member is removed from here.
+          const lockRemovableMembership = async (
+            tx: DrizzleTransaction,
+            childOrganizationId: string
+          ) => {
+            await lockOrganizationGroupPolicy(tx, childOrganizationId);
+            const [lockedMembership] = await tx
+              .select({ role: organization_memberships.role })
+              .from(organization_memberships)
+              .where(
+                and(
+                  eq(organization_memberships.organization_id, childOrganizationId),
+                  eq(organization_memberships.kilo_user_id, memberId)
+                )
+              )
+              .for('update');
+            if (lockedMembership && lockedMembership.role !== 'member') {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Elevated child team memberships must be managed in the child team',
+              });
+            }
+            return lockedMembership !== undefined;
+          };
+          const write = async (tx: DrizzleTransaction, held: boolean) => {
+            // The audit rows name the parent organization, so read its display name
+            // once here rather than repeating the parent id for every child.
+            const [parentOrganization] = await tx
+              .select({ name: organizations.name })
+              .from(organizations)
+              .where(eq(organizations.id, organizationId))
+              .limit(1);
+            const parentOrganizationName = parentOrganization?.name ?? organizationId;
+
+            const existingMemberships = await lockChildMemberships(tx);
 
             const added = new Set<string>();
             const removed: string[] = [];
+            const effects: UserAuthorityEvent[] = [];
 
             for (const childOrganizationId of childIds) {
-              const existingMembership =
-                existingMembershipsByOrganizationId.get(childOrganizationId);
+              const existingMembership = existingMemberships.has(childOrganizationId);
               if (selectedChildOrganizationIds.has(childOrganizationId)) {
                 if (existingMembership) continue;
 
@@ -697,33 +743,17 @@ export const organizationsMembersRouter = createTRPCRouter({
                 continue;
               }
               if (!existingMembership) continue;
-
-              await lockOrganizationGroupPolicy(tx, childOrganizationId);
-              const [lockedMembership] = await tx
-                .select({ role: organization_memberships.role })
-                .from(organization_memberships)
-                .where(
-                  and(
-                    eq(organization_memberships.organization_id, childOrganizationId),
-                    eq(organization_memberships.kilo_user_id, memberId)
-                  )
-                )
-                .for('update');
-              if (lockedMembership && lockedMembership.role !== 'member') {
-                throw new TRPCError({
-                  code: 'FORBIDDEN',
-                  message: 'Elevated child team memberships must be managed in the child team',
-                });
-              }
-              if (!lockedMembership) continue;
+              if (!(await lockRemovableMembership(tx, childOrganizationId))) continue;
 
               const result = await removeUserFromOrganization(
                 childOrganizationId,
                 memberId,
                 user.id,
-                tx
+                tx,
+                held
               );
-              if ((result.rowCount ?? 0) === 0) continue;
+              if (result.rowCount === 0) continue;
+              effects.push(...result.effects);
               await createAuditLog({
                 action: 'organization.member.remove',
                 actor_email: user.google_user_email,
@@ -741,8 +771,63 @@ export const organizationsMembersRouter = createTRPCRouter({
               removed.push(childOrganizationId);
             }
 
-            return { added: childOrganizationIds.filter(id => added.has(id)), removed };
-          });
+            return { added: childOrganizationIds.filter(id => added.has(id)), removed, effects };
+          };
+
+          // An enrolled member's removals commit under one prepared hold, one effect per
+          // removal. With nothing to remove, the ordinary writer applies the additions; its
+          // enqueue still refuses a removal that appears after the plan.
+          const heldWrite = (await requiresWebAuthorityHold(memberId))
+            ? await runHeldWebAuthorityMutation({
+                subject: memberId,
+                async plan(tx) {
+                  const existingMemberships = await lockChildMemberships(tx);
+                  const removing: string[] = [];
+                  const effects: UserAuthorityEvent[] = [];
+                  for (const childOrganizationId of childIds) {
+                    const existingMembership = existingMemberships.has(childOrganizationId);
+                    if (selectedChildOrganizationIds.has(childOrganizationId)) {
+                      if (!existingMembership) {
+                        // Lock policy in sorted childIds order for adds too so the held apply
+                        // transaction never acquires policy(removed) before policy(added).
+                        await lockOrganizationGroupPolicy(tx, childOrganizationId);
+                      }
+                      continue;
+                    }
+                    if (
+                      !existingMembership ||
+                      !(await lockRemovableMembership(tx, childOrganizationId))
+                    ) {
+                      continue;
+                    }
+                    removing.push(childOrganizationId);
+                    effects.push(
+                      await membershipRemovedEvent(
+                        tx,
+                        organizationMembershipRemoval(childOrganizationId, memberId, user.id)
+                      )
+                    );
+                  }
+                  if (effects.length === 0) return null;
+                  if (effects.length > AUTHORITY_HOLD_CHUNK_SIZE) {
+                    throw new TRPCError({
+                      code: 'PRECONDITION_FAILED',
+                      message: `Cannot remove more than ${AUTHORITY_HOLD_CHUNK_SIZE} child organization memberships in a single request`,
+                    });
+                  }
+                  return {
+                    mutation: ['set-child-memberships', organizationId, memberId, ...removing],
+                    effects,
+                  };
+                },
+                async apply(tx) {
+                  const value = await write(tx, true);
+                  return { value, effects: value.effects };
+                },
+              })
+            : null;
+          const { added, removed } =
+            heldWrite ?? (await withWebAuthorityWriter(tx => write(tx, false)));
 
           for (const childOrganizationId of removed) {
             await invalidateOrganizationSessionAccess(memberId, childOrganizationId).catch(
@@ -879,7 +964,6 @@ export const organizationsMembersRouter = createTRPCRouter({
           },
         },
         async () => {
-          // Get organization details
           const organization = await getOrganizationById(organizationId);
           if (!organization) {
             throw new TRPCError({
@@ -999,7 +1083,6 @@ export const organizationsMembersRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const { organizationId, inviteId } = input;
 
-      // Find the invitation
       const [invitation] = await db
         .select()
         .from(organization_invitations)
@@ -1075,7 +1158,6 @@ export const organizationsMembersRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       const { organizationId, inviteId } = input;
 
-      // Find the invitation
       const [invitation] = await db
         .select()
         .from(organization_invitations)
@@ -1124,17 +1206,40 @@ export const organizationsMembersRouter = createTRPCRouter({
         ownerAuthority,
         { inviteRole: invitation.role },
         async () => {
-          // Reset the existing outbox row rather than inserting a second one. The
-          // reset fences on the invitation still being valid, so a concurrent
-          // revoke (or a missing row) matches zero rows — refuse rather than
+          // A resend starts a fresh link: the stored digest changes with the
+          // URL, so the previous link stops working. One transaction rotates
+          // the token and writes the new URL into the existing outbox row,
+          // rather than inserting a second row. The reset fences on the
+          // invitation still being valid and on the row not being mid-send, so
+          // a concurrent revoke or send matches zero rows — refuse rather than
           // report a queued resend that never happened.
-          const reset = await resetInviteEmailForResend(db, inviteId);
-          if (reset === null) {
-            throw new TRPCError({
+          const conflict = () =>
+            new TRPCError({
               code: 'CONFLICT',
               message: 'This invitation can no longer be resent',
             });
-          }
+          await db.transaction(async tx => {
+            const token = randomUUID();
+            const [rotated] = await tx
+              .update(organization_invitations)
+              .set({ token, token_hash: hashOrganizationInviteToken(token) })
+              .where(
+                and(
+                  eq(organization_invitations.id, inviteId),
+                  isNull(organization_invitations.accepted_at),
+                  gt(organization_invitations.expires_at, sql`NOW()`)
+                )
+              )
+              .returning({ id: organization_invitations.id });
+            if (!rotated) throw conflict();
+            // Throw inside the transaction: a null reset must roll back the
+            // rotation so the previous invite link stays valid.
+            if (
+              (await resetInviteEmailForResend(tx, inviteId, getAcceptInviteUrl(token))) === null
+            ) {
+              throw conflict();
+            }
+          });
 
           return successResult({
             updated: inviteId,

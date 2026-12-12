@@ -6,6 +6,7 @@ import type { Env } from '../env';
 import { archiveObjectKey, readArchivedObjectBounded, type ArchivedRead } from '../relay/archive';
 import { canonicalJson } from '../relay/canonical';
 import { deliverAxiom, deliverBatch } from '../relay/direct-archive';
+import { noteAxiomAcked, noteCustodyStream } from './RegistryDO';
 import { errorName } from '../relay/error-name';
 import * as backup from './stream/dead-letter-backup';
 
@@ -21,6 +22,9 @@ export const LEGACY_DRAIN_RETRY_MS = 60 * 1000;
 const HOT_STATE_KEY = 'hot_state';
 const UNREADABLE_KEY = 'unreadable';
 const HOT_COPY_PREFIX = 'hot_copy:';
+const HOT_COPY_PARKED_PREFIX = 'hot_copy_parked:';
+/** Custody counts are capped: the delete gate only ever compares them against zero. */
+const CUSTODY_COUNT_CAP = 1000;
 const PENDING_STATE_KEY = 'pending_state';
 const PENDING_CURSOR_KEY = 'pending_cursor';
 const PENDING_COUNTERS_KEY = 'pending_counters';
@@ -63,30 +67,6 @@ export type HotStoreGap = {
   reason: 'pending' | HotCopyFailureReason;
   recordedAt: string;
 };
-
-/**
- * The fate `acceptBatch` reports to a previous-build caller: exactly the `accepted` and `retry`
- * shapes that build was written against, now meaning direct delivery to both sinks succeeded or
- * failed.
- */
-export type StreamOutcome =
-  | {
-      kind: 'accepted';
-      stream: string;
-      fromSeq: number;
-      toSeq: number;
-      hash: string;
-      archive: 'written' | 'existing';
-      hotCopy: 'delivered' | 'owed';
-    }
-  | {
-      kind: 'retry';
-      stream: string;
-      fromSeq: number;
-      reason: 'gap' | 'archive';
-      delaySeconds: number;
-      headAdvancedAt: number | null;
-    };
 
 type DrainLane = { remaining: boolean; failed: boolean };
 
@@ -136,6 +116,8 @@ export class StreamDO extends DurableObject<Env> {
   // Serialises alarm runs and stray previous-build calls inside the instance: R2 and fetch
   // awaits open the input gate, so without it two runs could deliver and delete the same row.
   private tail: Promise<unknown> = Promise.resolve();
+  /** The stream this instance already registered in the registry custody inventory. */
+  private registeredStream: string | null = null;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -143,68 +125,14 @@ export class StreamDO extends DurableObject<Env> {
     // been consumed by an unrelated run before this instance was evicted. One bounded listing
     // per lane on cold initialisation only, never trusting a counter a crash could strand.
     void ctx.blockConcurrencyWhile(async () => {
-      if (await this.hasLegacyWork()) {
+      if (
+        (await this.hasLegacyWork()) ||
+        ((await this.ctx.storage.get(LEGACY_STREAM_KEY)) !== undefined &&
+          (await this.ctx.storage.get(LEGACY_DRAINED_KEY)) === undefined)
+      ) {
         if ((await this.ctx.storage.getAlarm()) === null) {
           await this.ctx.storage.setAlarm(Date.now());
         }
-      } else {
-        // A crash between the last row's deletion and its marker heals here.
-        await this.noteDrainedIfDone();
-      }
-    });
-  }
-
-  /**
-   * Previous-build queue workers still in flight during the deploy call this RPC and must get a
-   * proper `accepted` outcome. It performs the same direct delivery as the new queue path (both
-   * sinks, no ordering, nothing stored here); `hash` is the batch's canonical content digest.
-   * A failed delivery answers `retry`, so that worker retries the message as it always did.
-   */
-  acceptBatch(batch: AuditBatch, _custody = false): Promise<StreamOutcome> {
-    return this.serialised(async () => {
-      const retry: StreamOutcome = {
-        kind: 'retry',
-        stream: batch.stream,
-        fromSeq: batch.fromSeq,
-        reason: 'archive',
-        delaySeconds: LEGACY_DRAIN_RETRY_MS / 1000,
-        headAdvancedAt: null,
-      };
-      // Only this stream's owner writes for it, as under the previous build: a misrouted call
-      // writes nothing and the caller retries the message.
-      if (!this.ownsStream(batch.stream)) {
-        console.error(
-          JSON.stringify({
-            event: 'audit_relay.legacy_accept_misrouted',
-            stream: batch.stream,
-            fromSeq: batch.fromSeq,
-            toSeq: batch.toSeq,
-          })
-        );
-        return retry;
-      }
-      try {
-        const { archive } = await deliverBatch(this.env, batch);
-        return {
-          kind: 'accepted',
-          stream: batch.stream,
-          fromSeq: batch.fromSeq,
-          toSeq: batch.toSeq,
-          hash: await sha256Hex(canonicalJson(batch)),
-          archive,
-          hotCopy: 'delivered',
-        } satisfies StreamOutcome;
-      } catch (error) {
-        console.error(
-          JSON.stringify({
-            event: 'audit_relay.legacy_accept_failed',
-            stream: batch.stream,
-            fromSeq: batch.fromSeq,
-            toSeq: batch.toSeq,
-            error: errorName(error),
-          })
-        );
-        return retry;
       }
     });
   }
@@ -226,13 +154,14 @@ export class StreamDO extends DurableObject<Env> {
         }
         await this.noteStream(stream);
       }
+      if (!(await this.registerCustodyStreams())) throw new Error('custody_registration_failed');
       if (await this.hasLegacyWork()) {
         // A retry of this wake must not replace a failed delivery's scheduled backoff.
         if ((await this.ctx.storage.getAlarm()) === null) {
           await this.ctx.storage.setAlarm(Date.now());
         }
       } else {
-        await this.noteDrainedIfDone(stream);
+        await this.noteDrainedIfDone();
       }
     });
   }
@@ -244,6 +173,7 @@ export class StreamDO extends DurableObject<Env> {
       if (await this.hasLegacyWork()) {
         await this.armAt(Date.now() + LEGACY_DRAIN_WATCHDOG_MS);
       }
+      const registered = await this.registerCustodyStreams();
 
       try {
         const deadline = Date.now() + LEGACY_DRAIN_BUDGET_MS;
@@ -302,7 +232,7 @@ export class StreamDO extends DurableObject<Env> {
         const due = await backup.drain(this.backupContext(), retained);
         if (due !== null) await this.armAt(due);
       }
-      await this.noteDrainedIfDone();
+      if (registered) await this.noteDrainedIfDone();
     });
   }
 
@@ -311,6 +241,9 @@ export class StreamDO extends DurableObject<Env> {
       storage: this.ctx.storage,
       bucket: this.env.AUDIT_ARCHIVE,
       ownsStream: name => this.ownsStream(name),
+      noteStream: async name => {
+        await this.registerCustody(name);
+      },
       backoffMs,
     };
   }
@@ -394,7 +327,7 @@ export class StreamDO extends DurableObject<Env> {
     if (batch === null) return false;
     await this.noteStream(row.stream);
     try {
-      const { archive } = await deliverBatch(this.env, batch, row.envelope);
+      const { archive } = await deliverBatch(this.env, batch);
       await this.removePendingRow(key, row);
       console.log(
         JSON.stringify({
@@ -513,7 +446,8 @@ export class StreamDO extends DurableObject<Env> {
     try {
       // Axiom only: the range is already archived in its legacy chain object, and no new R2
       // object is written for it.
-      await deliverAxiom(this.env, batch.events);
+      await deliverAxiom(this.env, batch);
+      await noteAxiomAcked(this.env, batch.stream, batch.fromSeq, batch.toSeq);
       await this.ctx.storage.delete(key);
       console.log(
         JSON.stringify({
@@ -593,6 +527,80 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /**
+   * This actor's retained-custody counts for the delete gate's sweep log: parked
+   * manual-resend records (`hot_copy_parked:`), and everything whose Axiom copy is not
+   * proven — owed hot copies, held pending batches and dead-letter backup rows. Counts
+   * are capped; only zero-vs-nonzero is consumed.
+   */
+  custodyCounts(): Promise<{ hotCopyParked: number; axiomOwed: number }> {
+    return this.serialised(async () => {
+      const [parked, hot, pending, counters] = await Promise.all([
+        this.ctx.storage.list({ prefix: HOT_COPY_PARKED_PREFIX, limit: CUSTODY_COUNT_CAP }),
+        this.ctx.storage.list({ prefix: HOT_COPY_PREFIX, limit: CUSTODY_COUNT_CAP }),
+        this.ctx.storage.list({ prefix: PENDING_PREFIX, limit: CUSTODY_COUNT_CAP }),
+        this.ctx.storage.get<backup.BackupCounters>(backup.DEAD_LETTER_BACKUP_COUNTERS_KEY),
+      ]);
+      return {
+        hotCopyParked: parked.size,
+        axiomOwed: hot.size + pending.size + (counters?.rows ?? 0),
+      };
+    });
+  }
+
+  /**
+   * Registers `stream` in the registry's custody inventory (no DO storage write), so the
+   * delete-gate sweep cannot miss a stream whose rows live only in this object. A failed
+   * registration never blocks a drain: the row stays owed here and a later wake registers again.
+   */
+  private async registerCustody(stream: string): Promise<boolean> {
+    if (this.registeredStream === stream) return true;
+    try {
+      await noteCustodyStream(this.env, stream);
+      this.registeredStream = stream;
+      return true;
+    } catch (error) {
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.custody_register_failed',
+          stream,
+          error: errorName(error),
+        })
+      );
+      await this.armAt(Date.now() + LEGACY_DRAIN_RETRY_MS);
+      return false;
+    }
+  }
+
+  private async registerCustodyStreams(): Promise<boolean> {
+    if (this.registeredStream !== null) return true;
+    const noted = await this.ctx.storage.get<string>(LEGACY_STREAM_KEY);
+    if (noted !== undefined && this.ownsStream(noted)) return this.registerCustody(noted);
+    for (const prefix of [
+      PENDING_PREFIX,
+      HOT_COPY_PREFIX,
+      HOT_COPY_PARKED_PREFIX,
+      backup.CONFLICT_PREFIX,
+    ]) {
+      let startAfter: string | undefined;
+      for (;;) {
+        const rows = await this.ctx.storage.list<{ stream?: unknown; owner?: unknown }>({
+          prefix,
+          limit: LEGACY_DRAIN_ROWS_PER_ALARM,
+          startAfter,
+        });
+        for (const [key, row] of rows) {
+          const stream = prefix === backup.CONFLICT_PREFIX ? row?.owner : row?.stream;
+          if (typeof stream === 'string' && this.ownsStream(stream))
+            return this.registerCustody(stream);
+          startAfter = key;
+        }
+        if (rows.size < LEGACY_DRAIN_ROWS_PER_ALARM) break;
+      }
+    }
+    return true;
+  }
+
+  /**
    * Remembers which stream this actor drains, from a validated row or an ownership-checked
    * resume call. The object's id cannot be reversed to a name, so without this an actor that
    * deleted its last row could no longer say whose drain finished.
@@ -604,18 +612,14 @@ export class StreamDO extends DurableObject<Env> {
   }
 
   /**
-   * The one-time drained marker. Written (durably, before the log line) only once legacy work
-   * is zero and the stream is known — from `streamHint`, a validated row recorded by
-   * `noteStream`, in that order. An actor with old R2 keys but no rows ever held is covered by
-   * the coordinator's `resumeLegacyDrain(stream)`; an actor that held only pending rows is
-   * covered by the stream its last delivered row recorded. Parked retained bytes do not block
-   * the marker and are never deleted to earn it: they bar later class removal, not this log.
+   * The one-time drained marker, written only after pending work reaches zero and the
+   * registry knows the stream. Parked rows stay in place and bar later class removal.
    */
-  private async noteDrainedIfDone(streamHint?: string): Promise<void> {
+  private async noteDrainedIfDone(): Promise<void> {
     if ((await this.ctx.storage.get<LegacyDrained>(LEGACY_DRAINED_KEY)) !== undefined) return;
     if (await this.hasLegacyWork()) return;
-    const stream = streamHint ?? (await this.ctx.storage.get<string>(LEGACY_STREAM_KEY));
-    if (stream === undefined) return;
+    const stream = this.registeredStream;
+    if (stream === null || (await this.ctx.storage.get(LEGACY_STREAM_KEY)) !== stream) return;
     await this.ctx.storage.put<LegacyDrained>(LEGACY_DRAINED_KEY, {
       stream,
       at: Date.now(),

@@ -1,3 +1,5 @@
+import type { StsFailureCode } from '@kilocode/sts-contracts';
+
 /**
  * Raise when a secret cannot be read. `retryable` tells the caller whether serving its
  * last good value (or retrying later) can help; a non-retryable read needs an identity or
@@ -26,14 +28,42 @@ function describe(reason: SecretUnavailableReason, secretName: string | undefine
   }
 }
 
+/**
+ * The code a read has when its producer named none: the other reasons imply their own, and a
+ * generic `unavailable` is the upstream's failure until a producer says otherwise.
+ */
+function codeFor(
+  reason: SecretUnavailableReason,
+  requested: StsFailureCode | undefined
+): StsFailureCode {
+  if (requested !== undefined) return requested;
+  switch (reason) {
+    case 'missing':
+    case 'not_granted':
+      return 'configuration';
+    case 'denied':
+      return 'denied';
+    case 'unavailable':
+      return 'upstream_unavailable';
+  }
+}
+
+export type SecretUnavailableOptions = {
+  secretName?: string;
+  cause?: unknown;
+  /** What kind of failure this is; `unavailable` reads name one. */
+  code?: StsFailureCode;
+  /** STS's `Retry-After`, in seconds, when it named one. */
+  retryAfterSeconds?: number;
+};
+
 export class SecretUnavailableError extends Error {
   readonly reason: SecretUnavailableReason;
   readonly retryable: boolean;
+  readonly code: StsFailureCode;
+  readonly retryAfterSeconds: number | undefined;
 
-  constructor(
-    reason: SecretUnavailableReason,
-    options: { secretName?: string; cause?: unknown } = {}
-  ) {
+  constructor(reason: SecretUnavailableReason, options: SecretUnavailableOptions = {}) {
     super(
       describe(reason, options.secretName),
       options.cause === undefined ? undefined : { cause: options.cause }
@@ -41,5 +71,7 @@ export class SecretUnavailableError extends Error {
     this.name = 'SecretUnavailableError';
     this.reason = reason;
     this.retryable = RETRYABLE[reason];
+    this.code = codeFor(reason, options.code);
+    this.retryAfterSeconds = options.retryAfterSeconds;
   }
 }

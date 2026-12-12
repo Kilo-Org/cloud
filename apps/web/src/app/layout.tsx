@@ -8,7 +8,6 @@ import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { DataLayerProvider } from '../components/DataLayerProvider';
 import { ImpactIdentify } from '@/components/ImpactIdentify';
-import { StagingEnvironmentBanner } from '@/components/shared/StagingEnvironmentBanner';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { smartAppBannerItunes } from '@/lib/smart-app-banner';
 
@@ -29,9 +28,6 @@ const jetbrainsMono = JetBrains_Mono({
   display: 'swap',
   variable: '--font-jetbrains',
 });
-
-const isStagingEnvironment = process.env.VERCEL_TARGET_ENV === 'staging';
-const stagingFavicon = '/kilo-v1-STAGING.svg';
 
 export const metadata: Metadata = {
   title: 'Kilo Code - Open source AI agent VS Code extension',
@@ -54,9 +50,8 @@ export const metadata: Metadata = {
       'Write code more efficiently by generating code, automating tasks, and providing suggestions',
   },
   icons: {
-    icon: isStagingEnvironment
-      ? [{ url: stagingFavicon, type: 'image/svg+xml' }]
-      : process.env.NODE_ENV !== 'production'
+    icon:
+      process.env.NODE_ENV !== 'production'
         ? [{ url: '/kilo-v1-DEV.svg', type: 'image/svg+xml' }]
         : [
             { url: '/favicon.ico', sizes: '48x48', type: 'image/x-icon' },
@@ -67,28 +62,24 @@ export const metadata: Metadata = {
       sizes: '180x180',
       type: 'image/png',
     },
-    shortcut: { url: isStagingEnvironment ? stagingFavicon : '/favicon.ico' },
+    shortcut: { url: '/favicon.ico' },
     other: [
       {
         rel: 'manifest',
         url: '/site.webmanifest',
       },
-      ...(isStagingEnvironment
-        ? []
-        : [
-            {
-              rel: 'icon',
-              type: 'image/png',
-              sizes: '192x192',
-              url: '/favicon/android-chrome-192x192.png',
-            },
-            {
-              rel: 'icon',
-              type: 'image/png',
-              sizes: '512x512',
-              url: '/favicon/android-chrome-512x512.png',
-            },
-          ]),
+      {
+        rel: 'icon',
+        type: 'image/png',
+        sizes: '192x192',
+        url: '/favicon/android-chrome-192x192.png',
+      },
+      {
+        rel: 'icon',
+        type: 'image/png',
+        sizes: '512x512',
+        url: '/favicon/android-chrome-512x512.png',
+      },
     ],
   },
   itunes: smartAppBannerItunes(),
@@ -121,7 +112,6 @@ export default async function RootLayout({
     >
       <head />
       <body>
-        {isStagingEnvironment ? <StagingEnvironmentBanner /> : null}
         <Providers stepUpEnabled={isAdminStepUpEnabled()} browserSessions={browserSessions}>
           <DataLayerProvider />
           <ImpactIdentify />

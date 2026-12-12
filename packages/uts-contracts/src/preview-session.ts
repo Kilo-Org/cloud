@@ -8,6 +8,14 @@ export const UTS_PREVIEW_SESSION_VERIFY_PATH = '/internal/preview-sessions/verif
 export const UTS_PREVIEW_SESSION_ISSUE_SCOPE = 'uts:preview-session.issue';
 export const UTS_PREVIEW_SESSION_VERIFY_SCOPE = 'uts:preview-session.verify';
 export const UTS_PREVIEW_SESSION_PREFIX = 'kilo_pvs_';
+export const UTS_PREVIEW_PARENT_SID_HEADER = 'x-kilo-preview-parent-sid';
+export const UTS_PREVIEW_PARENT_ISSUED_AT_HEADER = 'x-kilo-preview-parent-issued-at';
+
+export const PreviewParentSessionSchema = z.object({
+  sub: SubjectSchema,
+  sid: z.uuid(),
+  issuedAt: z.number().int().positive(),
+});
 
 const Id = z.string().min(1).max(256);
 const Host = z

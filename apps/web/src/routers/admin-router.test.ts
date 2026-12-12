@@ -1,11 +1,12 @@
 import '@/tests/setup/mock-device-session-realtime';
-import { afterEach, beforeAll, beforeEach, describe, test, expect, jest } from '@jest/globals';
+import { afterEach, beforeAll, beforeEach, describe, test, expect } from '@jest/globals';
 import { and, eq } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import {
   admin_action_audit_logs,
   kilo_pass_subscriptions,
   kilocode_users,
+  internal_read_proxy_revocations,
   organization_sso_domains,
   passkey_credentials,
   session_step_up_proofs,
@@ -28,10 +29,47 @@ import {
   insertTestUser,
 } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { createSessionCallerForUser } from '@/routers/test-utils';
+import { endUtsBrowserSessionsOf } from '@/lib/auth/uts-sign-out-everywhere';
 import { resetAdminNetworkConfigForTest } from '@kilocode/web-shared/lib/admin/admin-network';
 import { getAllUserProviders } from '@/lib/user';
 import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants';
 import { createOrganization } from '@kilocode/web-shared/lib/organizations/organizations';
+
+jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
+  endUtsBrowserSessionsOf: jest.fn(async () => true),
+  requiresUtsSignOutConfirmation: jest.fn(() => true),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session-config'),
+  utsBrowserSessionServingEnvironment: jest.fn(() => 'development'),
+}));
+
+const mockDeliverReadProxyRevocationRow = jest.fn<
+  Promise<'delivered'>,
+  [unknown, { deadlineMs?: number }?]
+>(async () => 'delivered' as const);
+const mockDrainPendingReadProxyRevocations = jest.fn<
+  Promise<{ attempted: number; delivered: number; failed: number }>,
+  [number?, { deadlineMs?: number }?]
+>(async () => ({
+  attempted: 0,
+  delivered: 0,
+  failed: 0,
+}));
+const mockAfterCallbacks: Array<() => Promise<void>> = [];
+
+jest.mock('@/lib/internal-read-proxy/revocation-outbox', () => ({
+  deliverReadProxyRevocationRow: (row: unknown, options?: { deadlineMs?: number }) =>
+    mockDeliverReadProxyRevocationRow(row, options),
+  drainPendingReadProxyRevocations: (limit?: number, options?: { deadlineMs?: number }) =>
+    mockDrainPendingReadProxyRevocations(limit, options),
+}));
+jest.mock('next/server', () => ({
+  ...jest.requireActual('next/server'),
+  after: (callback: () => Promise<void>) => {
+    mockAfterCallbacks.push(callback);
+  },
+}));
 
 async function kiloPassAuditRows(targetUserId: string, outcome: 'success' | 'failure' = 'success') {
   const rows = await db
@@ -350,6 +388,227 @@ describe('admin action audit logging', () => {
     expect(notices.some(notice => notice.userId === admin.id)).toBe(false);
     // The outbox rows reference the user; a later suite in this worker that
     // deletes every user would hit them.
+    await deleteTransactionalEmailLogForUsers([user.id]);
+  });
+
+  test('an unconfirmed UTS browser sign-out leaves the pepper and the success audit untouched', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    jest.mocked(endUtsBrowserSessionsOf).mockResolvedValueOnce(false);
+
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    const updated = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(updated?.web_session_pepper).toBe('pepper-before-sign-out');
+    // The completion row and its message are written only after the withdrawal is confirmed.
+    const audits = await getAdminActionAudits(admin.id);
+    expect(audits.filter(audit => audit.outcome === 'success')).toEqual([]);
+  });
+
+  test('keys staff sign-outs by the target primary pepper so a retry republishes the same batch', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+
+    // UTS committed the batch but its publication failed: the pepper and the success audit stay.
+    endSessions.mockResolvedValueOnce(false);
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+
+    const untouched = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(untouched?.web_session_pepper).toBe('pepper-before-sign-out');
+    expect((await getAdminActionAudits(admin.id)).filter(row => row.outcome === 'success')).toEqual(
+      []
+    );
+
+    // The retry names the exact batch the first attempt committed, so UTS republishes it.
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id });
+    const rotated = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, user.id),
+    });
+    expect(rotated?.web_session_pepper).not.toBe('pepper-before-sign-out');
+
+    // The pepper rotated, so a later staff sign-out names its own batch instead of replaying one
+    // that already ended.
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id });
+    const endedSessions = endSessions.mock.calls.map(call => call[2]);
+    expect(endedSessions).toEqual([
+      `staff:${admin.id}:pepper:pepper-before-sign-out`,
+      `staff:${admin.id}:pepper:pepper-before-sign-out`,
+      `staff:${admin.id}:pepper:${rotated?.web_session_pepper}`,
+    ]);
+    expect(
+      (await getAdminActionAudits(admin.id)).filter(row => row.outcome === 'success')
+    ).toHaveLength(2);
+  });
+
+  test('reuses one attempt id for a retry and gives a separate staff confirmation its own batch', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+
+    // Two staff confirmations fail to publish while the target's pepper stays unchanged.
+    endSessions.mockResolvedValueOnce(false);
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    endSessions.mockResolvedValueOnce(false);
+    await expect(
+      caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptB })
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    expect(
+      (await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, user.id) }))
+        ?.web_session_pepper
+    ).toBe('pepper-before-sign-out');
+
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    const endedSessions = endSessions.mock.calls.map(call => call[2]);
+    expect(endedSessions).toEqual([
+      `staff:${admin.id}:attempt:${attemptA}`,
+      `staff:${admin.id}:attempt:${attemptB}`,
+      `staff:${admin.id}:attempt:${attemptA}`,
+    ]);
+    expect(endedSessions[2]).toBe(endedSessions[0]);
+    expect(endedSessions[1]).not.toBe(endedSessions[0]);
+  });
+
+  test('replays a staff attempt id without rotating the pepper again or sending a second notice', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+    const pepper = async () =>
+      (
+        await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+          columns: { web_session_pepper: true },
+        })
+      )?.web_session_pepper;
+    const notices = async () =>
+      (
+        await db
+          .select({ id: transactional_email_log.id })
+          .from(transactional_email_log)
+          .where(
+            and(
+              eq(transactional_email_log.user_id, user.id),
+              eq(transactional_email_log.email_type, 'security_notice')
+            )
+          )
+      ).length;
+
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    const rotated = await pepper();
+    expect(rotated).not.toBe('pepper-before-sign-out');
+    expect(await notices()).toBe(1);
+
+    // The response was lost, so staff retry the same confirmation: the durable Web receipt
+    // short-circuits before calling UTS (even if UTS is unavailable), keeps the target's pepper,
+    // and sends no second notice.
+    endSessions.mockResolvedValue(false);
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    expect(endSessions).toHaveBeenCalledTimes(1);
+    expect(await pepper()).toBe(rotated);
+    expect(await notices()).toBe(1);
+
+    // A separate staff confirmation calls UTS, rotates, and notices again.
+    endSessions.mockResolvedValue(true);
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptB });
+    expect(endSessions).toHaveBeenCalledTimes(2);
+    expect(await pepper()).not.toBe(rotated);
+    expect(await notices()).toBe(2);
+    await deleteTransactionalEmailLogForUsers([user.id]);
+  });
+
+  test('leaves a session created after a later staff attempt alive when an earlier attempt retries', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const user = await insertTestUser({ web_session_pepper: 'pepper-before-sign-out' });
+    const caller = await createSessionCallerForUser(admin.id);
+    const endSessions = jest.mocked(endUtsBrowserSessionsOf);
+    endSessions.mockReset();
+    endSessions.mockResolvedValue(true);
+    const attemptA = '00000000-0000-4000-8000-00000000000a';
+    const attemptB = '00000000-0000-4000-8000-00000000000b';
+    const pepper = async () =>
+      (
+        await db.query.kilocode_users.findFirst({
+          where: eq(kilocode_users.id, user.id),
+          columns: { web_session_pepper: true },
+        })
+      )?.web_session_pepper;
+    const notices = async () =>
+      (
+        await db
+          .select({ id: transactional_email_log.id })
+          .from(transactional_email_log)
+          .where(
+            and(
+              eq(transactional_email_log.user_id, user.id),
+              eq(transactional_email_log.email_type, 'security_notice')
+            )
+          )
+      ).length;
+
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptB });
+    const pepperAfterB = await pepper();
+    expect(pepperAfterB).not.toBe('pepper-before-sign-out');
+    expect(await notices()).toBe(2);
+
+    // A fresh sign-in after B owns a new step-up proof bound to the pepper B installed.
+    const [credential] = await db
+      .insert(passkey_credentials)
+      .values({
+        kilo_user_id: user.id,
+        credential_id: `attempt-retry-${crypto.randomUUID()}`,
+        public_key: 'unused',
+      })
+      .returning({ id: passkey_credentials.id });
+    if (!credential) throw new Error('Failed to insert test passkey credential');
+    const [proof] = await db
+      .insert(session_step_up_proofs)
+      .values({
+        kilo_user_id: user.id,
+        session_id_hash: hashWebSessionId('attempt-retry-session'),
+        method: 'webauthn_uv',
+        passkey_credential_id: credential.id,
+        purpose: 'session',
+        verified_at: new Date().toISOString(),
+        expires_at: new Date(Date.now() + 15 * 60_000).toISOString(),
+      })
+      .returning({ id: session_step_up_proofs.id });
+    if (!proof) throw new Error('Failed to insert test step-up proof');
+
+    // A's response was lost; the delayed retry must not rotate B's pepper, revoke the new proof,
+    // or send the owner a third notice.
+    await caller.admin.users.signOutBrowserSessions({ userId: user.id, attemptId: attemptA });
+    expect(await pepper()).toBe(pepperAfterB);
+    const [storedProof] = await db
+      .select({ revokedAt: session_step_up_proofs.revoked_at })
+      .from(session_step_up_proofs)
+      .where(eq(session_step_up_proofs.id, proof.id));
+    expect(storedProof?.revokedAt).toBeNull();
+    expect(await notices()).toBe(2);
     await deleteTransactionalEmailLogForUsers([user.id]);
   });
 
@@ -1224,4 +1483,107 @@ test('internal bot ensure requires both an admin session and enabled admin step-
   } finally {
     env.restore();
   }
+});
+
+describe('admin.users read-proxy revocation delivery', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockDeliverReadProxyRevocationRow.mockResolvedValue('delivered');
+    mockDrainPendingReadProxyRevocations.mockResolvedValue({
+      attempted: 0,
+      delivered: 0,
+      failed: 0,
+    });
+    mockAfterCallbacks.length = 0;
+  });
+
+  async function runAfterCallbacks() {
+    const callbacks = [...mockAfterCallbacks];
+    mockAfterCallbacks.length = 0;
+    for (const callback of callbacks) {
+      await callback();
+    }
+  }
+
+  async function revocationRowsFor(userId: string) {
+    return db
+      .select()
+      .from(internal_read_proxy_revocations)
+      .where(eq(internal_read_proxy_revocations.user_id, userId));
+  }
+
+  test('demotion delivers the exact inserted revocation row via after(), not a backlog drain', async () => {
+    const superadmin = await insertTestUser({ is_admin: true, is_super_admin: true });
+    const target = await insertTestUser({
+      is_admin: true,
+      can_use_internal_read_proxy: true,
+    });
+    const caller = await createSessionCallerForUser(superadmin.id);
+
+    const before = Date.now();
+    const result = await caller.admin.users.setPlatformAdminAccess({
+      userId: target.id,
+      isAdmin: false,
+    });
+    expect(result.changed).toBe(true);
+
+    const rows = await revocationRowsFor(target.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      user_id: target.id,
+      target_generation: 2,
+      reason: 'admin_demoted',
+    });
+    expect(mockDeliverReadProxyRevocationRow).not.toHaveBeenCalled();
+
+    await runAfterCallbacks();
+
+    expect(mockDrainPendingReadProxyRevocations).not.toHaveBeenCalled();
+    expect(mockDeliverReadProxyRevocationRow).toHaveBeenCalledTimes(1);
+    const [rowArg, optionsArg] = mockDeliverReadProxyRevocationRow.mock.calls[0] ?? [];
+    expect(rowArg).toEqual({
+      id: rows[0]?.id,
+      user_id: target.id,
+      target_generation: 2,
+      reason: 'admin_demoted',
+    });
+    expect(optionsArg?.deadlineMs).toBeGreaterThanOrEqual(before + 8_000);
+    expect(optionsArg?.deadlineMs).toBeLessThanOrEqual(Date.now() + 8_000);
+  });
+
+  test('permission removal delivers the exact inserted revocation row via after(), not a backlog drain', async () => {
+    const superadmin = await insertTestUser({ is_admin: true, is_super_admin: true });
+    const target = await insertTestUser({
+      is_admin: true,
+      can_use_internal_read_proxy: true,
+    });
+    const caller = await createSessionCallerForUser(superadmin.id);
+
+    const result = await caller.admin.users.setAdminPermissions({
+      userId: target.id,
+      permissions: { canUseInternalReadProxy: false },
+    });
+    expect(result.changed).toBe(true);
+
+    const rows = await revocationRowsFor(target.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      user_id: target.id,
+      target_generation: 2,
+      reason: 'permission_revoked',
+    });
+    expect(mockDeliverReadProxyRevocationRow).not.toHaveBeenCalled();
+
+    await runAfterCallbacks();
+
+    expect(mockDrainPendingReadProxyRevocations).not.toHaveBeenCalled();
+    expect(mockDeliverReadProxyRevocationRow).toHaveBeenCalledTimes(1);
+    const [rowArg] = mockDeliverReadProxyRevocationRow.mock.calls[0] ?? [];
+    expect(rowArg).toEqual({
+      id: rows[0]?.id,
+      user_id: target.id,
+      target_generation: 2,
+      reason: 'permission_revoked',
+    });
+  });
 });

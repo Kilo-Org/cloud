@@ -8,8 +8,8 @@ import {
 } from '@kilocode/web-shared/lib/sts-service-tokens';
 
 /**
- * The STS side of `O11Y_ALERTING_SENDER_AUTH=sts`. `o11y-client.ts` imports this module only for an
- * STS request, so a `legacy` deployment never loads the token client or the Vercel OIDC exchange.
+ * The STS side of the o11y alerting client. `o11y-client.ts` imports this module only for an STS
+ * request, so a refusing deployment never loads the token client or the Vercel OIDC exchange.
  */
 
 export type O11yAlertingMethod = 'GET' | 'PUT' | 'DELETE';

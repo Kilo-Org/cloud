@@ -33,6 +33,7 @@ import {
 import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { captureException } from '@sentry/nextjs';
+import { redactUtsCanaryActor } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { advancePasskeyCounter, getWebRelyingParty } from '@/lib/auth/passkey';
 
@@ -400,6 +401,7 @@ export async function verifyStepUp(params: {
         authViaToken: false,
         credential: 'session',
         trpcPath: '/api/auth/step-up',
+        redactActor: redactUtsCanaryActor(params.binding?.route),
       },
       {
         action: 'admin.step_up.verified',

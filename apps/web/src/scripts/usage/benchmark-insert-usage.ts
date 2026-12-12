@@ -116,11 +116,6 @@ function generateRandomRecord(
   const metadata: UsageMetaData = {
     ...RoutingUsageMetadataSchema.parse({}),
     id,
-    message_id: randomString(
-      metaStats.message_id_avg_len,
-      metaStats.message_id_min_len,
-      metaStats.message_id_max_len
-    ),
     created_at,
     http_user_agent: maybeNull(
       pickRandom(uniquePools.userAgents, Math.random()),
@@ -168,6 +163,7 @@ function generateRandomRecord(
       50
     ),
     session_id: maybeNull(`session-${randomUUID().slice(0, 8)}`, 60),
+    client_request_id: null,
     mode: maybeNull(
       pickRandom(['code', 'build', 'architect', 'ask', 'debug', 'plan', 'general'], Math.random()),
       50

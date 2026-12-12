@@ -486,20 +486,127 @@ describe('cloud agent reporting store', () => {
     expect(fake.inserts.some(call => call.table === cloud_agent_sessions)).toBe(false);
   });
 
-  it('refuses an anchored report whose parent identity conflicts', async () => {
-    const fake = makeDb([
+  it('repairs a planned initial message from the first queued message and applies the run', async () => {
+    const plannedInitialMessageId = 'msg_planned_initial';
+    const fake = makeDb(
       [
-        {
-          createdAt: occurredAt,
-          kiloSessionId: 'ses_zzzzzzzzzzzzzzzzzzzzzzzzzz',
-          initialMessageId: 'msg_other_initial',
-        },
+        [
+          {
+            createdAt: occurredAt,
+            kiloSessionId: anchor.kiloSessionId,
+            initialMessageId: plannedInitialMessageId,
+          },
+        ],
+        [],
+        [],
       ],
-    ]);
+      [[{ cloudAgentSessionId }]]
+    );
     const store = createCloudAgentReportStore(fake.db as never);
 
-    expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({ outcome: 'conflict' });
-    expect(fake.inserts).toHaveLength(0);
+    expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({ outcome: 'applied' });
+    expect(fake.updates.find(call => call.table === cloud_agent_sessions)?.values).toEqual({
+      initial_message_id: anchor.initialMessageId,
+    });
+    const predicate = fake.updates.find(call => call.table === cloud_agent_sessions)?.where;
+    expect(predicate).toBeDefined();
+    if (!predicate) {
+      throw new Error('expected session parent repair update predicate');
+    }
+    const repair = getWorkerDb('postgres://unused:unused@localhost:0/unused')
+      .select()
+      .from(cloud_agent_sessions)
+      .where(predicate)
+      .toSQL();
+    expect(repair.sql).toMatch(/"cloud_agent_sessions"\."cloud_agent_session_id"\s*=\s*\$\d/i);
+    expect(repair.sql).toMatch(/"cloud_agent_sessions"\."initial_message_id"\s*=\s*\$\d/i);
+    expect(repair.params).toContain(cloudAgentSessionId);
+    expect(repair.params).toContain(plannedInitialMessageId);
+    expect(repair.params).not.toContain(anchor.initialMessageId);
+    expect(
+      fake.inserts.find(call => call.table === cloud_agent_session_runs)?.values
+    ).toMatchObject({
+      cloud_agent_session_id: cloudAgentSessionId,
+      message_id: 'msg_anchor_run',
+      status: 'queued',
+    });
+  });
+
+  it('returns expired for a stale initial message on an expired parent without repairing it', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const fake = makeDb([
+        [
+          {
+            createdAt: '2026-01-01T00:00:00.000Z',
+            kiloSessionId: anchor.kiloSessionId,
+            initialMessageId: 'msg_planned_initial',
+          },
+        ],
+      ]);
+      const store = createCloudAgentReportStore(fake.db as never);
+
+      expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({ outcome: 'expired' });
+      expect(fake.updates).toHaveLength(0);
+      expect(fake.inserts).toHaveLength(0);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      error.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it('refuses the repair when another parent already owns the anchor message', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const fake = makeDb([
+        [
+          {
+            createdAt: occurredAt,
+            kiloSessionId: anchor.kiloSessionId,
+            initialMessageId: 'msg_planned_initial',
+          },
+        ],
+        [{ cloudAgentSessionId: 'workspace_other' }],
+      ]);
+      const store = createCloudAgentReportStore(fake.db as never);
+
+      expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({ outcome: 'conflict' });
+      expect(fake.updates).toHaveLength(0);
+      expect(fake.inserts).toHaveLength(0);
+      expect(error).toHaveBeenCalledWith(
+        'Cloud Agent report anchor conflicts with existing session parent',
+        expect.objectContaining({ mismatch: 'anchor_message_owned_by_other_parent' })
+      );
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it('refuses an anchored report from a different Kilo session', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const fake = makeDb([
+        [
+          {
+            createdAt: occurredAt,
+            kiloSessionId: 'ses_zzzzzzzzzzzzzzzzzzzzzzzzzz',
+            initialMessageId: 'msg_other_initial',
+          },
+        ],
+      ]);
+      const store = createCloudAgentReportStore(fake.db as never);
+
+      expect(await store.saveReport(anchoredReport, occurredAt)).toEqual({ outcome: 'conflict' });
+      expect(fake.inserts).toHaveLength(0);
+      expect(error).toHaveBeenCalledWith(
+        'Cloud Agent report anchor conflicts with existing session parent',
+        expect.objectContaining({ mismatch: 'different_session' })
+      );
+    } finally {
+      error.mockRestore();
+    }
   });
 
   it('persists run milestones, typed failure and sanitized detail by natural composite key', async () => {

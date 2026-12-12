@@ -26,23 +26,53 @@ describe('parseRuntimeProxyOriginProof', () => {
 });
 
 describe('runtimeProxyOriginProof', () => {
-  function captureReasons() {
-    const reasons: unknown[] = [];
+  function captureFailures() {
+    const failures: Array<{ secretReason?: unknown; retryable?: unknown }> = [];
     vi.spyOn(logger, 'withFields').mockImplementation(fields => {
-      reasons.push((fields as { reason?: unknown }).reason);
+      failures.push(fields as { secretReason?: unknown; retryable?: unknown });
       return logger;
     });
     vi.spyOn(logger, 'warn').mockImplementation(() => undefined);
-    return reasons;
+    return failures;
   }
 
-  it('reports a missing secret binding distinctly from a failed secret read', async () => {
-    const reasons = captureReasons();
+  it('reports a missing secret binding distinctly from an unclassified read failure', async () => {
+    const failures = captureFailures();
     expect(await runtimeProxyOriginProof({}, 'sandbox-1')).toBeNull();
     const failing = {
       get: () => Promise.reject(new Error('secret store unavailable')),
     };
     expect(await runtimeProxyOriginProof({ NEXTAUTH_SECRET: failing }, 'sandbox-1')).toBeNull();
-    expect(reasons).toEqual(['secret_not_configured', 'secret_unavailable']);
+    expect(failures).toEqual([
+      expect.objectContaining({ secretReason: 'not_configured', retryable: false }),
+      expect.objectContaining({ secretReason: 'unclassified', retryable: false }),
+    ]);
+  });
+
+  it('names the classified reason and retryability of a bundle read', async () => {
+    const failures = captureFailures();
+    const paused = {
+      getBundle: () =>
+        Promise.resolve({
+          status: 'unavailable' as const,
+          reason: 'internal' as const,
+          retryAfterSeconds: 30,
+        }),
+    };
+    expect(
+      await runtimeProxyOriginProof({ SECRETS_SOURCE: 'sts', STS: paused }, 'sandbox-1')
+    ).toBeNull();
+    const denied = {
+      getBundle: () =>
+        Promise.resolve({ status: 'denied' as const, reason: 'identity_rejected' as const }),
+    };
+    expect(
+      await runtimeProxyOriginProof({ SECRETS_SOURCE: 'sts', STS: denied }, 'sandbox-1')
+    ).toBeNull();
+
+    expect(failures).toEqual([
+      expect.objectContaining({ secretReason: 'unavailable', retryable: true }),
+      expect.objectContaining({ secretReason: 'denied', retryable: false }),
+    ]);
   });
 });

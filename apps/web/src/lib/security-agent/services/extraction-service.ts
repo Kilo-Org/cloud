@@ -10,7 +10,7 @@
 
 import 'server-only';
 import type OpenAI from 'openai';
-import { sendProxiedChatCompletion } from '@kilocode/web-shared/lib/ai-gateway/llm-proxy-helpers';
+import { sendProxiedChatCompletion } from '@kilocode/web-shared/lib/ai-gateway/proxied-chat-completion';
 import type { SecurityFinding } from '@kilocode/db/schema';
 import type { SecurityFindingSandboxAnalysis, SandboxSuggestedAction } from '../core/types';
 import { addBreadcrumb, captureException, startSpan } from '@sentry/nextjs';

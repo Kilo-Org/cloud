@@ -5,7 +5,6 @@ import {
   findVercelOnlyModels,
   type VercelOnlyModel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/find-vercel-only-models';
-import { getRuntimeGatewayRoutingConfig } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import type { OpenRouterCatalogModel } from '@kilocode/web-shared/lib/ai-gateway/providers/openrouter/catalog-schemas';
 
 function toVercelOnlyCatalogModel(model: VercelOnlyModel): OpenRouterCatalogModel {
@@ -54,8 +53,7 @@ export async function getVercelOnlyCatalogModels({
   listedOpenRouterModels?: readonly OpenRouterCatalogModel[];
   openRouterMetadata: GatewayModelMap;
 }): Promise<OpenRouterCatalogModel[]> {
-  const [routingConfig, vercelMetadata, overrides] = await Promise.all([
-    getRuntimeGatewayRoutingConfig(),
+  const [vercelMetadata, overrides] = await Promise.all([
     getVercelModelsMetadataFromDatabase(),
     getVercelModelIdOverrides(),
   ]);
@@ -70,7 +68,6 @@ export async function getVercelOnlyCatalogModels({
     vercelMetadata,
     overrides,
   })
-    .filter(model => !routingConfig.vercelOptOutModels.has(model.id))
     .map(model => toVercelOnlyCatalogModel(model))
     .sort((a, b) => b.created - a.created);
 }

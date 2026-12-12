@@ -66,6 +66,7 @@ export const kiloTokenPayload = z.object({
   runtimeAuthorization: CloudAgentNextRuntimeAuthorizationClaimSchema.optional(),
   cloudAgentAuthority: CloudAgentAuthoritySchema.optional(),
   relayGrant: RelayGrantClaimSchema.optional(),
+  relayGrantKid: z.string().min(1).optional(),
   // Standard JWT claims
   iat: z.number().optional(),
   exp: z.number().optional(),
@@ -77,7 +78,7 @@ export type KiloTokenPayload = z.infer<typeof kiloTokenPayload>;
 // kilo-token-policy.ts), which enforces the delegated-workload binding. The strict
 // parse makes that boundary a runtime refusal, not just a TypeScript one.
 const signKiloTokenPayload = kiloTokenPayload
-  .omit({ iat: true, exp: true, cloudAgentAuthority: true, relayGrant: true })
+  .omit({ iat: true, exp: true, cloudAgentAuthority: true, relayGrant: true, relayGrantKid: true })
   .strict();
 
 /**

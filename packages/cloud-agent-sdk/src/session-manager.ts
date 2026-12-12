@@ -781,6 +781,8 @@ type SessionManager = {
   retryRemoteModels(): void;
   retryRemoteCommands(): void;
   retryBackgroundActivity(): void;
+  /** Read the wrapper inventory now, because the pushed activity state changed. */
+  refreshBackgroundActivity(): void;
   createRemoteSession(input?: CreateRemoteSessionInput): Promise<KiloSessionId>;
   exitRemoteSession(): Promise<void>;
   interrupt(): Promise<void>;
@@ -4794,6 +4796,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
     retryRemoteModels,
     retryRemoteCommands,
     retryBackgroundActivity: () => currentSession?.retryBackgroundActivity?.(),
+    refreshBackgroundActivity: () => currentSession?.refreshBackgroundActivity?.(),
     createRemoteSession,
     exitRemoteSession,
     interrupt,

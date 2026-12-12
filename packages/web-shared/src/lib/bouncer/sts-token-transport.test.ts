@@ -340,7 +340,7 @@ describe('the installed Bouncer auth with the real transport', () => {
   });
 
   it('never presents its identity to the STS of another environment', async () => {
-    mockStsUrl = STS_ISSUERS.staging;
+    mockStsUrl = 'https://sts.example.test';
     // The deployment starts with these settings: install again, as instrumentation would.
     installBouncerAuth('kilocode-ai-gateway');
     await decide({ requestId: 'r-4', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1_000 });
@@ -350,13 +350,13 @@ describe('the installed Bouncer auth with the real transport', () => {
   });
 
   it.each([
-    ['a preview', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.staging],
-    ['staging', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, STS_ISSUERS.staging],
+    ['a preview', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }],
+    ['staging', { VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }],
   ])(
-    'makes no STS or Bouncer call from %s deployment, even with its own STS_URL',
-    async (_name, runtime, issuer) => {
+    'makes no STS or Bouncer call from %s deployment, even with production STS_URL',
+    async (_name, runtime) => {
       setRuntime(runtime);
-      mockStsUrl = issuer;
+      mockStsUrl = STS_ISSUERS.production;
       installBouncerAuth('kilocode-ai-gateway');
       await expect(
         decide({ requestId: 'r-6', tier: 'anonymous', ip: '203.0.113.7' }, { timeoutMs: 1_000 })
@@ -385,10 +385,10 @@ describe('createBouncerTransportFor', () => {
   });
 
   it.each([
-    [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, STS_ISSUERS.staging],
-    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, STS_ISSUERS.staging],
+    [{ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' }, 'https://sts.example.test'],
+    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, 'https://sts.example.test'],
     [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'staging' }, STS_ISSUERS.production],
-    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.staging],
+    [{ VERCEL_ENV: 'preview', VERCEL_TARGET_ENV: 'preview' }, STS_ISSUERS.production],
   ])('refuses %j with STS_URL %s', (runtime, stsUrl) => {
     connect.mockClear();
     expect(() => createBouncerTransportFor({ runtime, stsUrl, connect })).toThrow(
@@ -401,7 +401,7 @@ describe('createBouncerTransportFor', () => {
     expect(() =>
       createBouncerTransportFor({
         runtime: { VERCEL_ENV: 'development', VERCEL_TARGET_ENV: 'development' },
-        stsUrl: STS_ISSUERS.staging,
+        stsUrl: STS_ISSUERS.production,
         connect,
       })
     ).toThrow(BouncerStsConfigError);

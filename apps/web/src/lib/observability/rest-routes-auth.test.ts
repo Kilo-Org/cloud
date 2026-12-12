@@ -35,7 +35,6 @@ jest.mock('@/lib/auth/email-signin-eligibility', () => ({
 jest.mock('@/lib/auth/device-sessions', () => ({
   rotateRefreshToken: jest.fn(),
   createDeviceSession: jest.fn(),
-  issueSessionCredentials: jest.fn(),
   createDeviceSessionWithAttestedKey: jest.fn(),
   createDeviceSessionWithCredentials: jest.fn(),
 }));

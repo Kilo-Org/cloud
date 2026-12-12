@@ -41,7 +41,13 @@ const issued = (token: string, expiresAt: number): MintResult => ({
 
 const input = { provider: 'google' as const, subject: 'provider-subject-1' };
 
-type Recorded = { url: string; authorization: string | null };
+type Recorded = {
+  url: string;
+  authorization: string | null;
+  capabilities: string | null;
+  client: string | null;
+  observedAt: string | null;
+};
 
 /** Answers `fetch` with `answer` and records the one request. */
 function standIn(answer: () => Promise<Response> | Response): Recorded[] {
@@ -51,6 +57,9 @@ function standIn(answer: () => Promise<Response> | Response): Recorded[] {
     calls.push({
       url: url instanceof Request ? url.url : String(url),
       authorization: headers.get('authorization'),
+      capabilities: headers.get('x-uts-resolve-capabilities'),
+      client: headers.get('x-uts-provider-client'),
+      observedAt: headers.get('x-uts-provider-observed-at'),
     });
     return await answer();
   });
@@ -114,6 +123,9 @@ describe('lazy import failures', () => {
       {
         url: 'http://localhost:3000/api/internal/uts/sign-in/resolve',
         authorization: 'Bearer sts-token-value',
+        capabilities: 'mailbox_unverified',
+        client: null,
+        observedAt: null,
       },
     ]);
     const [line] = logged(errors);
@@ -275,6 +287,48 @@ describe('lazy import failures', () => {
       createExecutionContext()
     );
     expect(await resolve(input)).toEqual({ outcome: 'missing' });
+    expect(errors.mock.calls).toEqual([]);
+  });
+
+  it('names the answers it understands and the client it authenticated with', async () => {
+    const fetches = standIn(() => Response.json({ outcome: 'missing' }));
+    const resolve = signInResolver(
+      sts(issued('sts-token-value', futureSeconds())),
+      config,
+      createExecutionContext()
+    );
+    const observedAt = new Date(Date.now() - 5_000).toISOString();
+    expect(await resolve(input, { providerClientId: 'client-fixture', observedAt })).toEqual({
+      outcome: 'missing',
+    });
+    expect(fetches).toEqual([
+      expect.objectContaining({
+        capabilities: 'mailbox_unverified',
+        client: 'client-fixture',
+        observedAt,
+      }),
+    ]);
+  });
+
+  it('answers the mailbox step a Web deploy can add, and every older outcome, as they are', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const answers = [
+      { outcome: 'mailbox_unverified' },
+      { outcome: 'email_in_use' },
+      { outcome: 'refused' },
+      { outcome: 'sso_required' },
+      { outcome: 'missing' },
+      { outcome: 'ready', accountId: 'account-fixture' },
+    ] as const;
+    for (const answer of answers) {
+      standIn(() => Response.json(answer));
+      const resolve = signInResolver(
+        sts(issued('sts-token-value', futureSeconds())),
+        config,
+        createExecutionContext()
+      );
+      expect(await resolve(input)).toEqual(answer);
+    }
     expect(errors.mock.calls).toEqual([]);
   });
 });

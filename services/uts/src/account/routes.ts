@@ -11,17 +11,21 @@ import {
   UTS_PATS_MANAGE_SCOPE,
   UTS_PATS_PATH,
   audienceOfScope,
+  isSandboxV1Scope,
+  sandboxV1AllowlistAdmits,
 } from '@kilocode/uts-contracts';
 import type { z } from 'zod';
 import type { WaitUntil } from '../db/client';
 import type { UtsConfig } from '../env';
 import { gateRequiredResponse } from '../gates/challenge';
+import type { CredentialNotice, CredentialNotices } from '../notices/credential';
 import { failureResponse } from '../oauth/errors';
 import { createSecret, lastFour, secretHash, type SecretKind } from '../pat/format';
-import { readBoundedText } from '../request-body';
+import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { credentialScopeCheck } from '../scopes/policy';
+
 import { type AccessTokenKeys, type AccountCaller, checkAccountBearer } from './bearer';
 import {
   accountError,
@@ -48,19 +52,6 @@ import type { AccountAccess, RevokeBotKeyResult } from './store';
  *
  * A PAT or bot key value appears once, in the create answer, and never in a log or an audit row.
  */
-
-/** What a created credential's owner hears about it by push and email (design 5.13). */
-export type CredentialNotice = {
-  kind: 'pat_created' | 'bot_key_created';
-  accountId: string;
-  credentialId: string;
-};
-
-/**
- * Sends the push and email notice of a created credential. The create statement already wrote the
- * in-app notice row, which the security page always shows; null where no notice provider is wired.
- */
-export type CredentialNotices = (notice: CredentialNotice) => Promise<void>;
 
 export type AccountDeps = {
   config: UtsConfig;
@@ -89,6 +80,11 @@ type Route =
   | { kind: 'bot_key'; orgId: string; keyId: string }
   | { kind: 'bot_key_keep'; orgId: string; keyId: string };
 
+/** Whether `pathname` names an account route, by the same matching `routeOf` answers with. */
+export function isAccountPath(pathname: string): boolean {
+  return routeOf(pathname) !== null;
+}
+
 function routeOf(pathname: string): Route | null {
   if (pathname === UTS_PATS_PATH) return { kind: 'pats' };
   const pat = PAT_ITEM.exec(pathname);
@@ -114,29 +110,24 @@ async function readJson<Schema extends z.ZodType>(
     status: 'invalid',
     response: accountError('invalid_request', 400, description),
   });
-  const contentType = request.headers.get('Content-Type') ?? '';
-  if (contentType.split(';')[0].trim().toLowerCase() !== 'application/json') {
-    return invalid('the body must be application/json');
-  }
-  if (Number(request.headers.get('Content-Length') ?? '0') > MAX_BODY_BYTES) {
-    return invalid('the body is too large');
-  }
-  const text = await readBoundedText(request.body, MAX_BODY_BYTES);
-  if (text === null) return invalid('the body is too large');
-  let json: unknown;
-  try {
-    json = JSON.parse(text);
-  } catch {
-    return invalid('the body is not JSON');
-  }
-  const parsed = schema.safeParse(json);
+  const body = await readBoundedJsonResult(request, MAX_BODY_BYTES, {
+    requireJsonContentType: true,
+  });
+  if (body.status === 'wrong_type') return invalid('the body must be application/json');
+  if (body.status === 'too_large') return invalid('the body is too large');
+  if (body.status !== 'ok') return invalid('the body is not JSON');
+  const parsed = schema.safeParse(body.value);
   return parsed.success
     ? { status: 'ok', value: parsed.data }
     : invalid('the body does not match the request schema');
 }
 
-function scopeRefusal(scope: string, orgId: string | null): Response | null {
-  const check = credentialScopeCheck(scope, orgId);
+function scopeRefusal(
+  scope: string,
+  orgId: string | null,
+  kind: 'pat' | 'bot_key'
+): Response | null {
+  const check = credentialScopeCheck(scope, orgId, kind);
   switch (check.status) {
     case 'allowed':
       return null;
@@ -148,6 +139,8 @@ function scopeRefusal(scope: string, orgId: string | null): Response | null {
         400,
         'this scope cannot be held by a long-lived credential'
       );
+    case 'not_bot_key_eligible':
+      return accountError('invalid_scope', 400, 'an organization bot key cannot hold this scope');
     case 'org_required':
       return accountError(
         'invalid_request',
@@ -162,6 +155,14 @@ const invalidSession = (config: UtsConfig) =>
 
 const notOrgAdmin = () =>
   accountError('access_denied', 403, 'only an owner or admin of the organization can do this');
+
+/** The organization's live policy requires SSO and this session carries no matching proof. */
+const orgSsoRequired = () =>
+  accountError(
+    'access_denied',
+    403,
+    'the organization requires SSO and this session does not satisfy it'
+  );
 
 function notify(deps: AccountDeps, notice: CredentialNotice): void {
   const send = deps.notices;
@@ -190,17 +191,33 @@ async function createPat(request: Request, caller: AccountCaller, deps: AccountD
   if (body.status === 'invalid') return body.response;
   const { name, scope } = body.value;
   const orgId = body.value.org ?? null;
-  if (caller.orgId !== null && orgId !== caller.orgId) {
+  if (orgId !== caller.orgId) {
     return accountError('org_mismatch', 403, 'the token is bound to another organization');
   }
-  const refusal = scopeRefusal(scope, orgId);
+  const refusal = scopeRefusal(scope, orgId, 'pat');
   if (refusal !== null) return refusal;
+  // The `/v1` sandbox credentials are handed out only to a caller the rollout names, so a direct
+  // UTS or CLI mint cannot open sandbox compute before the Worker serves it.
+  if (
+    isSandboxV1Scope(scope) &&
+    (deps.config.sandboxV1EnabledIds === undefined ||
+      !sandboxV1AllowlistAdmits(deps.config.sandboxV1EnabledIds, caller.accountId, orgId))
+  ) {
+    console.error(
+      JSON.stringify({
+        event: 'uts.account.sandbox_pat_refused',
+        reason: 'sandbox_v1_not_enabled',
+      })
+    );
+    return accountError('access_denied', 403, 'the sandbox API is not enabled for this account');
+  }
   const credential = await newCredential('pat');
   const result = await deps.account(store =>
     store.createPat({
       environment: deps.config.environment,
       accountId: caller.accountId,
       grantId: caller.grantId,
+      kid: caller.kid,
       name,
       tokenHash: credential.hash,
       lastFour: credential.lastFour,
@@ -216,6 +233,10 @@ async function createPat(request: Request, caller: AccountCaller, deps: AccountD
       return gateRequiredResponse();
     case 'org_denied':
       return accountError('access_denied', 403, 'the account cannot act in this organization');
+    case 'org_sso_required':
+      return orgSsoRequired();
+    case 'unavailable':
+      return dependencyUnavailable(2);
     case 'limit_reached':
       return accountError('limit_reached', 409, 'the account holds 100 live PATs');
     case 'rate_limited':
@@ -247,7 +268,7 @@ async function createBotKey(
   const body = await readJson(request, CreateBotKeyRequestSchema);
   if (body.status === 'invalid') return body.response;
   const { name, scope } = body.value;
-  const refusal = scopeRefusal(scope, orgId);
+  const refusal = scopeRefusal(scope, orgId, 'bot_key');
   if (refusal !== null) return refusal;
   const credential = await newCredential('bot_key');
   const result = await deps.account(store =>
@@ -255,6 +276,7 @@ async function createBotKey(
       environment: deps.config.environment,
       accountId: caller.accountId,
       grantId: caller.grantId,
+      kid: caller.kid,
       orgId,
       name,
       tokenHash: credential.hash,
@@ -270,6 +292,10 @@ async function createBotKey(
       return gateRequiredResponse();
     case 'not_org_admin':
       return notOrgAdmin();
+    case 'org_sso_required':
+      return orgSsoRequired();
+    case 'unavailable':
+      return dependencyUnavailable(2);
     case 'limit_reached':
       return accountError('limit_reached', 409, 'the organization holds 100 live bot keys');
     case 'rate_limited':
@@ -327,6 +353,10 @@ async function revokeResponse(result: RevokeBotKeyResult, deps: AccountDeps): Pr
       return invalidSession(deps.config);
     case 'not_org_admin':
       return notOrgAdmin();
+    case 'org_sso_required':
+      return orgSsoRequired();
+    case 'unavailable':
+      return dependencyUnavailable(2);
   }
 }
 
@@ -367,7 +397,10 @@ async function botKeyRoute(
       if (request.method !== 'GET') return methodNotAllowed('GET, POST');
       const result = await deps.account(store => store.listBotKeys(session));
       if (result.outcome !== 'listed') {
-        return result.outcome === 'invalid_session' ? invalidSession(deps.config) : notOrgAdmin();
+        if (result.outcome === 'invalid_session') return invalidSession(deps.config);
+        if (result.outcome === 'org_sso_required') return orgSsoRequired();
+        if (result.outcome === 'unavailable') return dependencyUnavailable(2);
+        return notOrgAdmin();
       }
       const body: BotKeyList = { bot_keys: result.botKeys };
       return jsonResponse(body, 200);
@@ -397,6 +430,10 @@ async function botKeyRoute(
           return invalidSession(deps.config);
         case 'not_org_admin':
           return notOrgAdmin();
+        case 'org_sso_required':
+          return orgSsoRequired();
+        case 'unavailable':
+          return dependencyUnavailable(2);
         case 'gate_required':
           return gateRequiredResponse();
       }
@@ -432,6 +469,12 @@ export async function handleAccountRequest(
       return accountError('access_denied', 403, 'this client may not use this route');
     case 'insufficient_scope':
       return insufficientScope(deps.config, scope);
+    case 'invalid_scope':
+      return accountError(
+        'invalid_scope',
+        403,
+        'this route acts for the organization the token names'
+      );
     case 'unavailable':
       return dependencyUnavailable(2);
     case 'ok':

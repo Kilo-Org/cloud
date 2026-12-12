@@ -35,7 +35,11 @@ export async function readNextAuthSecret(): Promise<string> {
     const { SecretUnavailableError } = await import('@kilocode/secrets-client');
     const failure =
       error instanceof SecretUnavailableError
-        ? new SecretUnavailableError(error.reason, { secretName: 'NEXTAUTH_SECRET' })
+        ? new SecretUnavailableError(error.reason, {
+            secretName: 'NEXTAUTH_SECRET',
+            code: error.code,
+            retryAfterSeconds: error.retryAfterSeconds,
+          })
         : new Error('The Web token signer is not configured');
     // This error replaces the read's own, so record the reason it failed with: a caller that
     // answers the failure reads it back, and the message above still names no secret.

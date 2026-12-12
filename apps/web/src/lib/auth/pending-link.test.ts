@@ -368,9 +368,15 @@ describe('pending auth link sign-in mapping', () => {
 
 describe('pending auth link email code eligibility', () => {
   it('allows the code for an account with a verified primary address', async () => {
-    const user = await makeUser('pending-verified@example.com');
+    const user = await makeUser('pending-verified@gmail.com');
     await addProvider(user.id, 'google', 'google-1', user.google_user_email);
     await expect(accountHasVerifiedPrimaryAddress(user.id)).resolves.toBe(true);
+  });
+
+  it('refuses the code for a consumer Google account on an address Google does not own', async () => {
+    const user = await makeUser('pending-google-corp@example.com');
+    await addProvider(user.id, 'google', 'google-corp-1', user.google_user_email);
+    await expect(accountHasVerifiedPrimaryAddress(user.id)).resolves.toBe(false);
   });
 
   it('allows the code for an account with no provider rows', async () => {

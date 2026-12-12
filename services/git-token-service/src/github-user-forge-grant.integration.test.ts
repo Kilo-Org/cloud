@@ -7,7 +7,7 @@ import {
   user_github_app_tokens,
   user_github_forge_grants,
 } from '@kilocode/db/schema';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { eq, inArray } from 'drizzle-orm';
 import { encryptKeyedEnvelope } from '@kilocode/encryption';
 import { STS_GIT_TOKEN_SERVICE_ROUTES, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
@@ -83,7 +83,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     const input = [
       { alg: 'EdDSA', typ: 'at+jwt', kid: 'fixture-sts-key' },
       {
-        iss: STS_ISSUERS.staging,
+        iss: STS_ISSUERS.development,
         aud: 'git-token-service',
         sub: 'service:web',
         client_id: 'web',
@@ -92,7 +92,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
         jti: randomUUID(),
         scope: STS_GIT_TOKEN_SERVICE_ROUTES[TOKEN_PATH].scope,
         req: 'web',
-        env: 'staging',
+        env: 'development',
       },
     ]
       .map(part => base64Url(encoder.encode(JSON.stringify(part))))
@@ -212,7 +212,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
       WORKER_ENV: uts.environment,
       UTS_FEED: uts.feed,
       INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_RESOURCE_ORIGIN: `https://${randomUUID()}.git-token-verifier.test`,
       GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
         keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
@@ -231,7 +231,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
       'fetch',
       vi.fn(async (input: RequestInfo | URL) => {
         const url = String(input instanceof Request ? input.url : input);
-        if (url === `${STS_ISSUERS.staging}/.well-known/jwks.json`) return Response.json(jwks);
+        if (url === `${STS_ISSUERS.development}/.well-known/jwks.json`) return Response.json(jwks);
         if (url === 'http://127.0.0.1:8890/login/oauth/access_token' && oauthResponse)
           return oauthResponse();
         throw new Error('Unexpected network destination');
@@ -416,7 +416,7 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     expect((await release(token)).body).toEqual({ connected: false, reason: 'revoked' });
   });
 
-  it('runs no binding SQL off the UTS arm and keeps the web assertion release', async () => {
+  it('releases to the web assertion only while the generation carries no grant', async () => {
     const key = await readGitAssertionSigningKey(
       JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
     );
@@ -424,24 +424,20 @@ describe.skipIf(!databaseUrl)('GitHub credential release to a git-forge workflow
     const assertion = await signGitUserAssertion(
       key,
       { kiloUserId: owner },
-      { route: TOKEN_PATH, environment: 'staging' },
+      { route: TOKEN_PATH, environment: 'development' },
       bytes
     );
-    // With the binding table gone, only a path that never reads it can still answer.
-    await database.db.execute(
-      sql`ALTER TABLE user_github_forge_grants RENAME TO user_github_forge_grants_hidden`
-    );
-    try {
-      expect(await release(assertion)).toMatchObject({
-        status: 200,
-        body: { connected: true, token: credential },
-      });
-      expect((await release(await workflowToken(owner, randomUUID()))).status).toBe(503);
-    } finally {
-      await database.db.execute(
-        sql`ALTER TABLE user_github_forge_grants_hidden RENAME TO user_github_forge_grants`
-      );
-    }
+    expect(await release(assertion)).toMatchObject({
+      status: 200,
+      body: { connected: true, token: credential },
+    });
+
+    // An enrollment against the same live generation closes the legacy arm at the receiver.
+    await bind(owner, randomUUID());
+    expect(await release(assertion)).toEqual({
+      status: 403,
+      body: { error: 'grant_not_bound' },
+    });
   });
 
   it('refuses an already-issued bearer once a refreshed head lists its grant', async () => {

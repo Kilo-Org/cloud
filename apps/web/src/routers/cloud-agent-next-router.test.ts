@@ -2,6 +2,9 @@ import { describe, expect, it, jest, beforeAll, beforeEach, afterAll } from '@je
 import { fetchRequestHandler } from '@trpc/server/adapters/fetch';
 import jwt from 'jsonwebtoken';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { SessionReadUnavailableError } from '@kilocode/web-shared/lib/trpc/session-read-unavailable';
+import { CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE } from '@kilocode/web-shared/lib/trpc/cloud-agent-self-target';
+import { CLOUD_AGENT_SELF_TARGET_ERROR_CODE } from '@kilocode/app-shared/cloud-agent-error';
 import {
   cli_sessions_v2,
   cloud_agent_pending_uploads,
@@ -38,8 +41,11 @@ import {
   type SelectableSandboxAllocationRequest,
 } from '@kilocode/worker-utils/sandbox-allocation';
 import type { GetSandboxSelectionOptionsInput } from '@/lib/cloud-agent-next/cloud-agent-client';
+import type { CloudAgentAuthority } from '@kilocode/worker-utils/cloud-agent-authority';
+import { ARTIFACT_PATH_REFUSED_EVENT } from '@kilocode/web-shared/lib/trpc/artifact-path-refusal';
 import { TRPCClientError } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
+import { TRPC_ERROR_CODES_BY_KEY } from '@trpc/server/rpc';
 import { getHTTPStatusCodeFromError } from '@trpc/server/http';
 import type { verifyUserOwnsSessionV2ByCloudAgentId } from '@/lib/cloud-agent/session-ownership';
 import type * as StreamTicketModule from '@/lib/cloud-agent/stream-ticket';
@@ -109,6 +115,10 @@ const mockGetMessageResult = jest.fn<CloudAgentNextClient['getMessageResult']>()
 const mockGetEgressAudit =
   jest.fn<(input: CloudAgentClientModule.GetEgressAuditInput) => Promise<unknown>>();
 const mockGetSessionMessagesPage = jest.fn<CloudAgentNextClient['getSessionMessagesPage']>();
+const mockListWorkspaceArtifacts = jest.fn<CloudAgentNextClient['listWorkspaceArtifacts']>();
+const mockGetWorkspaceArtifactDownloadUrl =
+  jest.fn<CloudAgentNextClient['getWorkspaceArtifactDownloadUrl']>();
+const mockDeleteWorkspaceArtifact = jest.fn<CloudAgentNextClient['deleteWorkspaceArtifact']>();
 const mockCreateWorktreeChat = jest.fn<typeof CreateWorktreeChat>();
 
 const mockCancelQueuedMessage =
@@ -151,6 +161,9 @@ const mockCreateCloudAgentNextClient = jest.fn((_authToken: string) => ({
   getMessageResult: mockGetMessageResult,
   getEgressAudit: mockGetEgressAudit,
   getSessionMessagesPage: mockGetSessionMessagesPage,
+  listWorkspaceArtifacts: mockListWorkspaceArtifacts,
+  getWorkspaceArtifactDownloadUrl: mockGetWorkspaceArtifactDownloadUrl,
+  deleteWorkspaceArtifact: mockDeleteWorkspaceArtifact,
   cancelQueuedMessage: mockCancelQueuedMessage,
   answerQuestion: mockAnswerQuestion,
   rejectQuestion: mockRejectQuestion,
@@ -330,20 +343,10 @@ jest.mock('@/lib/cloud-agent/uts-entry-ticket', () => {
   const actual = jest.requireActual<typeof UtsEntryTicketModule>(
     '@/lib/cloud-agent/uts-entry-ticket'
   );
-  // The router tests assert ticket plumbing, not the UTS browser mint (covered by its own
-  // suites), so the mock signs through the shared ticket helper instead of a browser session.
-  const { signStreamTicket } = jest.requireActual<typeof StreamTicketModule>(
-    '@/lib/cloud-agent/stream-ticket'
-  );
-  mockMintTerminalTicket.mockImplementation(async params =>
-    signStreamTicket({
-      purpose: 'terminal',
-      userId: params.userId,
-      cloudAgentSessionId: params.cloudAgentSessionId,
-      ...(params.organizationId === undefined ? {} : { organizationId: params.organizationId }),
-      ptyId: params.ptyId,
-    })
-  );
+  mockMintTerminalTicket.mockResolvedValue({
+    ticket: 'uts_ticket_fixture',
+    expiresAt: 2_000_000_000,
+  });
   return { ...actual, mintTerminalTicket: mockMintTerminalTicket };
 });
 
@@ -353,10 +356,21 @@ let createCaller: (ctx: {
   controlPlaneStartedAt?: number;
   credential?: 'human_bearer';
   deviceSessionId?: string;
+  cloudAgentAuthority?: CloudAgentAuthority;
 }) => {
   interruptSession: (input: { sessionId: string }) => Promise<unknown>;
   getSession: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
   getSessionMessagesPage: CloudAgentNextClient['getSessionMessagesPage'];
+  listWorkspaceArtifacts: (input: { cloudAgentSessionId: string }) => Promise<unknown>;
+  getWorkspaceArtifactDownloadUrl: (input: {
+    cloudAgentSessionId: string;
+    relativePath: string;
+  }) => Promise<unknown>;
+  deleteWorkspaceArtifact: (input: {
+    cloudAgentSessionId: string;
+    relativePath: string;
+    expectedHash: string;
+  }) => Promise<unknown>;
   getSandboxSelectionOptions: (input: {
     devcontainer?: boolean;
   }) => Promise<SandboxSelectionCapabilities>;
@@ -429,10 +443,27 @@ let createCaller: (ctx: {
   listGitLabRepositories: (input: { forceRefresh: boolean }) => Promise<unknown>;
 };
 
+let createMountedCaller: (ctx: {
+  user: User;
+  headersList?: Headers;
+  cloudAgentAuthority?: CloudAgentAuthority;
+}) => {
+  cloudAgentNext: {
+    getWorkspaceArtifactDownloadUrl: (input: {
+      cloudAgentSessionId: string;
+      relativePath: string;
+    }) => Promise<unknown>;
+  };
+};
+
 beforeAll(async () => {
-  const { createCallerFactory } = await import('@kilocode/web-shared/lib/trpc/init');
+  const { createCallerFactory, createTRPCRouter } =
+    await import('@kilocode/web-shared/lib/trpc/init');
   const mod = await import('./cloud-agent-next-router');
   createCaller = createCallerFactory(mod.cloudAgentNextRouter);
+  createMountedCaller = createCallerFactory(
+    createTRPCRouter({ cloudAgentNext: mod.cloudAgentNextRouter })
+  ) as unknown as typeof createMountedCaller;
 });
 
 describe('cloudAgentNextRouter.interruptSession', () => {
@@ -467,8 +498,6 @@ describe('cloudAgentNextRouter.interruptSession', () => {
       },
     ],
   ])('keeps %s on its current server arm with browser issuance on', async (_, auth) => {
-    const before = process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
-    process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = 'uts';
     const sessionId = 'workspace_12345678-1234-4234-9234-123456789abc';
     const reply = { success: true, message: 'Interrupted', processesFound: false };
     mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValueOnce({
@@ -476,16 +505,10 @@ describe('cloudAgentNextRouter.interruptSession', () => {
     });
     mockInterruptSession.mockResolvedValueOnce(reply);
     const count = mockInterruptSession.mock.calls.length;
-    try {
-      const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User, ...auth });
-      await expect(caller.interruptSession({ sessionId })).resolves.toEqual(reply);
-      expect(mockInterruptSession).toHaveBeenCalledTimes(count + 1);
-      expect(mockInterruptSession).toHaveBeenLastCalledWith(sessionId);
-    } finally {
-      if (before === undefined)
-        delete process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER;
-      else process.env.CLOUD_AGENT_PERSONAL_RUNTIME_CONTROL_TOKEN_ISSUER = before;
-    }
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User, ...auth });
+    await expect(caller.interruptSession({ sessionId })).resolves.toEqual(reply);
+    expect(mockInterruptSession).toHaveBeenCalledTimes(count + 1);
+    expect(mockInterruptSession).toHaveBeenLastCalledWith(sessionId);
   });
 });
 
@@ -659,6 +682,36 @@ describe('cloudAgentNextRouter session read failures', () => {
     });
   }
 
+  /** The Worker's deliberate refusal of a management target that is its own workspace. */
+  function selfTargetWorkerError() {
+    const message = 'Cloud Agent target cannot be the parent session';
+    return new TRPCClientError(message, {
+      result: {
+        error: {
+          code: TRPC_ERROR_CODES_BY_KEY.FORBIDDEN,
+          message,
+          data: {
+            code: 'FORBIDDEN',
+            httpStatus: 403,
+            error: CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
+            retryable: false,
+            clientError: {
+              code: CLOUD_AGENT_SELF_TARGET_ERROR_CODE,
+              message,
+              retryable: false,
+            },
+          },
+        },
+      },
+    });
+  }
+
+  function countedSelfTargetLines(log: jest.SpiedFunction<typeof console.log>): string[] {
+    return log.mock.calls
+      .map(([line]) => String(line))
+      .filter(line => line.includes('cloud_agent_self_target_refused'));
+  }
+
   beforeEach(() => {
     jest.clearAllMocks();
     mockVerifyUserOwnsSessionV2ByCloudAgentId
@@ -666,6 +719,8 @@ describe('cloudAgentNextRouter session read failures', () => {
       .mockResolvedValue({ kiloSessionId: 'ses_12345678901234567890123456' });
     mockGetSession.mockReset();
     mockGetSessionMessagesPage.mockReset();
+    mockListWorkspaceArtifacts.mockReset();
+    mockGetWorkspaceArtifactDownloadUrl.mockReset();
   });
 
   it.each([
@@ -718,6 +773,470 @@ describe('cloudAgentNextRouter session read failures', () => {
 
     await expect(createCaller({ user }).getSession({ cloudAgentSessionId })).rejects.toMatchObject({
       code: 'INTERNAL_SERVER_ERROR',
+    });
+  });
+
+  it('answers the deliberate self-target refusal as a client error and counts it once', async () => {
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    mockGetSession.mockRejectedValueOnce(selfTargetWorkerError());
+
+    await expect(createCaller({ user }).getSession({ cloudAgentSessionId })).rejects.toMatchObject({
+      code: 'FORBIDDEN',
+      message: CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE,
+    });
+
+    const counted = countedSelfTargetLines(log);
+    expect(counted).toHaveLength(1);
+    expect(JSON.parse(counted[0])).toEqual({
+      type: 'cloud_agent_self_target_refused',
+      path: 'getSession',
+    });
+    log.mockRestore();
+  });
+
+  it('answers the self-target refusal on the session details HTTP read as 403', async () => {
+    const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    mockGetSession.mockRejectedValueOnce(selfTargetWorkerError());
+    const url = new URL('http://localhost/api/trpc/getSession');
+    url.searchParams.set('input', JSON.stringify({ cloudAgentSessionId }));
+
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request(url),
+      router: cloudAgentNextRouter,
+      createContext: async () => ({ user }),
+    });
+    const body = (await response.json()) as { error: { message: string; data: { code: string } } };
+
+    expect(response.status).toBe(403);
+    expect(body.error.message).toBe(CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE);
+    expect(body.error.data.code).toBe('FORBIDDEN');
+    const counted = countedSelfTargetLines(log);
+    expect(counted).toHaveLength(1);
+    expect(JSON.parse(counted[0])).toEqual({
+      type: 'cloud_agent_self_target_refused',
+      path: 'getSession',
+    });
+    log.mockRestore();
+  });
+
+  it('answers the self-target refusal on the transcript HTTP read as 403', async () => {
+    const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    mockGetSessionMessagesPage.mockRejectedValueOnce(selfTargetWorkerError());
+    const url = new URL('http://localhost/api/trpc/getSessionMessagesPage');
+    url.searchParams.set('input', JSON.stringify({ sessionId: cloudAgentSessionId }));
+
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request(url),
+      router: cloudAgentNextRouter,
+      createContext: async () => ({ user }),
+    });
+    const body = (await response.json()) as { error: { message: string; data: { code: string } } };
+
+    expect(response.status).toBe(403);
+    expect(body.error.message).toBe(CLOUD_AGENT_SELF_TARGET_REFUSAL_MESSAGE);
+    expect(body.error.data.code).toBe('FORBIDDEN');
+    const counted = countedSelfTargetLines(log);
+    expect(counted).toHaveLength(1);
+    expect(JSON.parse(counted[0])).toEqual({
+      type: 'cloud_agent_self_target_refused',
+      path: 'getSessionMessagesPage',
+    });
+    log.mockRestore();
+  });
+
+  it('keeps a genuine cross-session refusal an internal error', async () => {
+    mockGetSession.mockRejectedValueOnce(workerTrpcError('FORBIDDEN', 403, false));
+
+    await expect(createCaller({ user }).getSession({ cloudAgentSessionId })).rejects.toMatchObject({
+      code: 'INTERNAL_SERVER_ERROR',
+    });
+  });
+
+  it('answers a not-yet-registered session artifacts read as the typed retryable error', async () => {
+    const message = 'Workspace artifacts are temporarily unavailable';
+    mockListWorkspaceArtifacts.mockRejectedValueOnce(
+      new TRPCClientError(message, {
+        result: {
+          error: { message, code: -32003, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+        },
+      })
+    );
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+    const thrown = await createCaller({ user })
+      .listWorkspaceArtifacts({ cloudAgentSessionId })
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      );
+
+    expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+    expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+    expect(log).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'session_read_unavailable',
+      path: 'listWorkspaceArtifacts',
+      causeClass: 'worker_unavailable',
+    });
+    log.mockRestore();
+  });
+
+  it('keeps an older Worker not-found artifacts answer retryable', async () => {
+    mockListWorkspaceArtifacts.mockRejectedValueOnce(workerTrpcError('NOT_FOUND', 404, false));
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+
+    const thrown = await createCaller({ user })
+      .listWorkspaceArtifacts({ cloudAgentSessionId })
+      .then(
+        () => undefined,
+        (error: unknown) => error
+      );
+
+    expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+    expect(thrown).toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: 'Workspace artifacts are temporarily unavailable. Try again.',
+    });
+    expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+      type: 'session_read_unavailable',
+      path: 'listWorkspaceArtifacts',
+      causeClass: 'worker_unavailable',
+    });
+    log.mockRestore();
+  });
+
+  it.each([
+    [
+      'an older Worker not-found',
+      () => workerTrpcError('NOT_FOUND', 404, false),
+      'Workspace artifacts are temporarily unavailable. Try again.',
+    ],
+    [
+      'a not-yet-registered Worker answer',
+      () =>
+        new TRPCClientError('Workspace artifacts are temporarily unavailable', {
+          result: {
+            error: {
+              message: 'Workspace artifacts are temporarily unavailable',
+              code: -32003,
+              data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
+            },
+          },
+        }),
+      'Workspace artifacts are temporarily unavailable',
+    ],
+  ])('answers %s on artifacts as an HTTP 503', async (_label, createError, message) => {
+    const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+    mockListWorkspaceArtifacts.mockRejectedValueOnce(createError());
+    const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+    const url = new URL('http://localhost/api/trpc/listWorkspaceArtifacts');
+    url.searchParams.set('input', JSON.stringify({ cloudAgentSessionId }));
+
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request(url),
+      router: cloudAgentNextRouter,
+      createContext: async () => ({ user }),
+    });
+    const body = (await response.json()) as { error: { message: string; data: { code: string } } };
+    const counted = log.mock.calls
+      .map(([line]) => String(line))
+      .filter(line => line.includes('session_read_unavailable'));
+
+    expect(response.status).toBe(503);
+    expect(body.error.data.code).toBe('SERVICE_UNAVAILABLE');
+    expect(body.error.message).toBe(message);
+    expect(counted).toHaveLength(1);
+    log.mockRestore();
+  });
+
+  describe('getWorkspaceArtifactDownloadUrl', () => {
+    function workerArtifactError(message: string, code: string, httpStatus: number) {
+      return new TRPCClientError(message, {
+        result: {
+          error: { message, code: -32603, data: { code, httpStatus } },
+        },
+      });
+    }
+
+    function countedReadLines(log: jest.SpiedFunction<typeof console.log>) {
+      return log.mock.calls
+        .map(([line]) => String(line))
+        .filter(line => line.includes('session_read_unavailable'));
+    }
+
+    it('answers a missing artifact as a permanent not-found, not an internal error', async () => {
+      mockGetWorkspaceArtifactDownloadUrl.mockRejectedValueOnce(
+        workerArtifactError('Workspace artifact not found', 'NOT_FOUND', 404)
+      );
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const thrown = await createCaller({ user })
+          .getWorkspaceArtifactDownloadUrl({
+            cloudAgentSessionId,
+            relativePath: 'missing.pdf',
+          })
+          .then(
+            () => undefined,
+            (error: unknown) => error
+          );
+
+        expect(thrown).toMatchObject({
+          code: 'NOT_FOUND',
+          message: 'Workspace artifact not found',
+        });
+        // A permanent answer is not a retryable session read.
+        expect(countedReadLines(log)).toHaveLength(0);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('preserves the Worker message for another permanent not-found', async () => {
+      mockGetWorkspaceArtifactDownloadUrl.mockRejectedValueOnce(
+        workerArtifactError('Workspace artifacts are unavailable', 'NOT_FOUND', 404)
+      );
+
+      const thrown = await createCaller({ user })
+        .getWorkspaceArtifactDownloadUrl({
+          cloudAgentSessionId,
+          relativePath: 'reports/weekly.pdf',
+        })
+        .then(
+          () => undefined,
+          (error: unknown) => error
+        );
+
+      expect(thrown).toMatchObject({
+        code: 'NOT_FOUND',
+        message: 'Workspace artifacts are unavailable',
+      });
+    });
+
+    it('keeps an older Worker session-absence answer retryable', async () => {
+      mockGetWorkspaceArtifactDownloadUrl.mockRejectedValueOnce(
+        workerArtifactError('Session not found', 'NOT_FOUND', 404)
+      );
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const thrown = await createCaller({ user })
+          .getWorkspaceArtifactDownloadUrl({
+            cloudAgentSessionId,
+            relativePath: 'reports/weekly.pdf',
+          })
+          .then(
+            () => undefined,
+            (error: unknown) => error
+          );
+
+        expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+        expect(thrown).toMatchObject({
+          code: 'SERVICE_UNAVAILABLE',
+          message: 'Workspace artifacts are temporarily unavailable. Try again.',
+        });
+        expect(JSON.parse(String(log.mock.calls[0]?.[0]))).toMatchObject({
+          type: 'session_read_unavailable',
+          path: 'getWorkspaceArtifactDownloadUrl',
+          causeClass: 'worker_unavailable',
+        });
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('answers the Worker retryable artifacts read as the typed retryable error', async () => {
+      const message = 'Workspace artifacts are temporarily unavailable';
+      mockGetWorkspaceArtifactDownloadUrl.mockRejectedValueOnce(
+        new TRPCClientError(message, {
+          result: {
+            error: {
+              message,
+              code: -32003,
+              data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 },
+            },
+          },
+        })
+      );
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        const thrown = await createCaller({ user })
+          .getWorkspaceArtifactDownloadUrl({
+            cloudAgentSessionId,
+            relativePath: 'reports/weekly.pdf',
+          })
+          .then(
+            () => undefined,
+            (error: unknown) => error
+          );
+
+        expect(thrown).toBeInstanceOf(SessionReadUnavailableError);
+        expect(thrown).toMatchObject({ code: 'SERVICE_UNAVAILABLE', message });
+        expect(countedReadLines(log)).toHaveLength(1);
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    it('answers a missing artifact as HTTP 404 instead of 500', async () => {
+      const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+      mockGetWorkspaceArtifactDownloadUrl.mockRejectedValueOnce(
+        workerArtifactError('Workspace artifact not found', 'NOT_FOUND', 404)
+      );
+      const url = new URL('http://localhost/api/trpc/getWorkspaceArtifactDownloadUrl');
+      url.searchParams.set(
+        'input',
+        JSON.stringify({ cloudAgentSessionId, relativePath: 'missing.pdf' })
+      );
+
+      const response = await fetchRequestHandler({
+        endpoint: '/api/trpc',
+        req: new Request(url),
+        router: cloudAgentNextRouter,
+        createContext: async () => ({ user }),
+      });
+
+      expect(response.status).toBe(404);
+    });
+
+    it('rejects a traversal path before the Worker call', async () => {
+      const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+      const url = new URL('http://localhost/api/trpc/getWorkspaceArtifactDownloadUrl');
+      url.searchParams.set(
+        'input',
+        JSON.stringify({ cloudAgentSessionId, relativePath: '../escape.txt' })
+      );
+
+      const response = await fetchRequestHandler({
+        endpoint: '/api/trpc',
+        req: new Request(url),
+        router: cloudAgentNextRouter,
+        createContext: async () => ({ user }),
+      });
+
+      expect(response.status).toBe(400);
+      expect(mockGetWorkspaceArtifactDownloadUrl).not.toHaveBeenCalled();
+    });
+
+    it('counts a non-string path under the empty reason', async () => {
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        await expect(
+          createCaller({ user }).getWorkspaceArtifactDownloadUrl({
+            cloudAgentSessionId,
+            relativePath: 42 as unknown as string,
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        expect(mockGetWorkspaceArtifactDownloadUrl).not.toHaveBeenCalled();
+
+        const counted = log.mock.calls
+          .map(([line]) => String(line))
+          .filter(line => line.includes(ARTIFACT_PATH_REFUSED_EVENT));
+        expect(counted).toHaveLength(1);
+        expect(JSON.parse(String(counted[0]))).toEqual({
+          type: ARTIFACT_PATH_REFUSED_EVENT,
+          reason: 'empty',
+        });
+      } finally {
+        log.mockRestore();
+      }
+    });
+
+    describe('with a scoped Cloud Agent authority', () => {
+      const scopedAuthority: CloudAgentAuthority = {
+        version: 1,
+        ownerId: user.id,
+        parentSessionId: 'workspace_aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        organizationId: null,
+        authorizationId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      };
+
+      it.each([
+        ['../x', 'invalid_segment'],
+        ['reports/../x', 'invalid_segment'],
+        ['/etc/passwd', 'invalid_segment'],
+        ['.git/config', 'excluded_segment'],
+        ['node_modules/x.js', 'excluded_segment'],
+      ])(
+        'answers the scoped invalid path %s as BAD_REQUEST and counts %s',
+        async (relativePath, reason) => {
+          const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+          try {
+            await expect(
+              createMountedCaller({ user, cloudAgentAuthority: scopedAuthority })
+                .cloudAgentNext.getWorkspaceArtifactDownloadUrl({
+                  cloudAgentSessionId,
+                  relativePath,
+                })
+                .then(
+                  () => undefined,
+                  (error: unknown) => error
+                )
+            ).resolves.toMatchObject({ code: 'BAD_REQUEST' });
+            expect(mockVerifyUserOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
+            expect(mockGetWorkspaceArtifactDownloadUrl).not.toHaveBeenCalled();
+
+            const counted = log.mock.calls
+              .map(([line]) => String(line))
+              .filter(line => line.includes(ARTIFACT_PATH_REFUSED_EVENT));
+            expect(counted).toHaveLength(1);
+            expect(JSON.parse(counted[0]!)).toEqual({
+              type: ARTIFACT_PATH_REFUSED_EVENT,
+              reason,
+            });
+            expect(counted[0]).not.toContain(relativePath);
+          } finally {
+            log.mockRestore();
+          }
+        }
+      );
+
+      it('keeps a scoped caller for another target FORBIDDEN', async () => {
+        mockVerifyUserOwnsSessionV2ByCloudAgentId.mockResolvedValueOnce(null);
+
+        await expect(
+          createMountedCaller({
+            user,
+            cloudAgentAuthority: scopedAuthority,
+          }).cloudAgentNext.getWorkspaceArtifactDownloadUrl({
+            cloudAgentSessionId,
+            relativePath: 'reports/weekly.pdf',
+          })
+        ).rejects.toMatchObject({ code: 'FORBIDDEN' });
+        expect(mockGetWorkspaceArtifactDownloadUrl).not.toHaveBeenCalled();
+      });
+    });
+  });
+
+  describe('deleteWorkspaceArtifact path refusal', () => {
+    it('refuses an invalid path with BAD_REQUEST and counts the bounded reason', async () => {
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        await expect(
+          createCaller({ user }).deleteWorkspaceArtifact({
+            cloudAgentSessionId,
+            relativePath: 'reports/../x',
+            expectedHash: 'a'.repeat(64),
+          })
+        ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+        expect(mockVerifyUserOwnsSessionV2ByCloudAgentId).not.toHaveBeenCalled();
+        expect(mockDeleteWorkspaceArtifact).not.toHaveBeenCalled();
+
+        const counted = log.mock.calls
+          .map(([line]) => String(line))
+          .filter(line => line.includes(ARTIFACT_PATH_REFUSED_EVENT));
+        expect(counted).toHaveLength(1);
+        expect(JSON.parse(String(counted[0]))).toEqual({
+          type: ARTIFACT_PATH_REFUSED_EVENT,
+          reason: 'invalid_segment',
+        });
+      } finally {
+        log.mockRestore();
+      }
     });
   });
 
@@ -1617,7 +2136,7 @@ describe('cloudAgentNextRouter prepare attachment ledger', () => {
       cloudAgentSessionId: 'agent_123',
     });
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(expect.objectContaining({ attachments }));
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(expect.objectContaining({ attachments }));
     expect(mockReleaseRefusedSend).not.toHaveBeenCalled();
     expect(await readStatus()).toBe('linked');
   });
@@ -1996,7 +2515,7 @@ describe('cloudAgentNextRouter.prepareSession', () => {
       autoInitiate: true,
     });
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ createdOnPlatform: 'cloud-agent-web', clientProvenance: 'browser' })
     );
   });
@@ -2021,7 +2540,7 @@ describe('cloudAgentNextRouter.prepareSession', () => {
       requireEnvironmentChoice: true,
     });
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ requestedEnvironment, requireEnvironmentChoice: true })
     );
   });
@@ -2045,7 +2564,7 @@ describe('cloudAgentNextRouter.prepareSession', () => {
       clientProvenance: 'browser',
     } as z.infer<typeof personalPrepareSessionNextSchema>);
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ createdOnPlatform: 'cloud-agent-web', clientProvenance: 'mobile' })
     );
   });
@@ -2066,7 +2585,7 @@ describe('cloudAgentNextRouter.prepareSession', () => {
       { type: 'user', id: 'user-repo' },
       'acme/repo'
     );
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ githubRepo: 'acme/repo', githubIntegrationId: integrationId })
     );
   });
@@ -2084,7 +2603,7 @@ describe('cloudAgentNextRouter.prepareSession', () => {
     });
 
     expect(mockResolveGitHubIntegrationIdForRepository).not.toHaveBeenCalled();
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ githubIntegrationId: supplied })
     );
   });
@@ -2099,7 +2618,7 @@ describe('cloudAgentNextRouter.prepareSession', () => {
       githubRepo: 'acme/repo',
     });
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.not.objectContaining({ githubIntegrationId: expect.anything() })
     );
   });
@@ -2188,9 +2707,37 @@ describe('cloudAgentNextRouter.prepareSession', () => {
       },
     });
     expect(mockPrepareSession).toHaveBeenCalledTimes(1);
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ autoInitiate: true })
     );
+  });
+
+  it('relays a retryable authorization-unavailable prepare failure as an HTTP 503', async () => {
+    const { cloudAgentNextRouter } = await import('./cloud-agent-next-router');
+    const message = 'Authentication unavailable';
+    mockPrepareSession.mockRejectedValueOnce(
+      new TRPCClientError(message, {
+        result: {
+          error: { code: -32003, message, data: { code: 'SERVICE_UNAVAILABLE', httpStatus: 503 } },
+        },
+      })
+    );
+
+    const response = await fetchRequestHandler({
+      endpoint: '/api/trpc',
+      req: new Request('http://localhost/api/trpc/prepareSession', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(sandboxInput),
+      }),
+      router: cloudAgentNextRouter,
+      createContext: async () => ({ user: { id: 'user-1', is_admin: false } as User }),
+    });
+
+    expect(response.status).toBe(503);
+    await expect(response.json()).resolves.toMatchObject({
+      error: { message, data: { code: 'SERVICE_UNAVAILABLE' } },
+    });
   });
 
   it('rejects an initialPayload prompt over the shared cap before constructing a Cloud Agent client', async () => {
@@ -2224,7 +2771,7 @@ describe('cloudAgentNextRouter.prepareSession', () => {
   ])('forwards personal prepare audit settings: %j', async policy => {
     const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
     await caller.prepareSession({ ...sandboxInput, ...policy });
-    expect(mockPrepareSession).toHaveBeenCalledWith(expect.objectContaining(policy));
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(expect.objectContaining(policy));
   });
 
   it.each(SELECTABLE_SANDBOX_ALLOCATIONS)(
@@ -2234,7 +2781,7 @@ describe('cloudAgentNextRouter.prepareSession', () => {
 
       await caller.prepareSession({ ...sandboxInput, sandboxAllocation });
 
-      expect(mockPrepareSession).toHaveBeenCalledWith(
+      expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
         expect.objectContaining({
           sandboxAllocation: getSandboxAllocationRequest(sandboxAllocation),
         })
@@ -2253,7 +2800,7 @@ describe('cloudAgentNextRouter.prepareSession', () => {
 
       await caller.prepareSession({ ...sandboxInput, sandboxAllocation });
 
-      expect(mockPrepareSession).toHaveBeenCalledWith(
+      expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
         expect.objectContaining({ sandboxAllocation })
       );
       expect(mockGetSandboxSelectionOptions).not.toHaveBeenCalled();
@@ -2388,7 +2935,7 @@ describe('cloudAgentNextRouter.prepareSession', () => {
     });
   });
 
-  it('forwards cloneFromKiloSessionId to the Worker', async () => {
+  it('forwards a clone-only browser workspace continuation to the Worker', async () => {
     const caller = createCaller({
       user: { id: 'user-1', is_admin: false } as User,
     });
@@ -2396,6 +2943,7 @@ describe('cloudAgentNextRouter.prepareSession', () => {
 
     await caller.prepareSession({
       cloneFromKiloSessionId,
+      workspaceContinuation: true,
       autoInitiate: true,
       operationKey: '12345678-1234-4234-9234-123456789abc',
       mode: 'code',
@@ -2404,9 +2952,15 @@ describe('cloudAgentNextRouter.prepareSession', () => {
       devcontainer: false,
     });
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(
-      expect.objectContaining({ cloneFromKiloSessionId })
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
+      expect.objectContaining({
+        cloneFromKiloSessionId,
+        workspaceContinuation: true,
+        clientProvenance: 'browser',
+        createdOnPlatform: 'cloud-agent-web',
+      })
     );
+    expect(mockPrepareSession.mock.calls[0]?.[0]).not.toHaveProperty('initialPayload');
   });
 
   it('forwards cloneUpToMessageId to the Worker', async () => {
@@ -2426,7 +2980,7 @@ describe('cloudAgentNextRouter.prepareSession', () => {
       devcontainer: false,
     });
 
-    expect(mockPrepareSession).toHaveBeenCalledWith(
+    expect(mockPrepareSession.mock.calls[0]?.[0]).toEqual(
       expect.objectContaining({ cloneUpToMessageId })
     );
   });
@@ -2501,6 +3055,20 @@ describe('cloudAgentNextRouter Worker error codes', () => {
     expect(mockInitiateFromPreparedSession).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['prepareSession', 'initiateFromPreparedSession'] as const)(
+    'passes the client retryable credential answer through %s',
+    async procedure => {
+      const error = new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'Cloud Agent is temporarily unavailable. Try again.',
+      });
+
+      const thrown = await callWithWorkerError(procedure, error).catch((e: unknown) => e);
+
+      expect(thrown).toBe(error);
+    }
+  );
+
   describe.each(procedures)('%s', procedure => {
     it.each([
       ['BAD_REQUEST', 400, 'Session sandbox cleanup is scheduled'],
@@ -2560,7 +3128,7 @@ describe('cloudAgentNextRouter.createWorktreeChat', () => {
       browser: {
         scopedUtsBrowserSession: undefined,
         webSessionId: undefined,
-        webSessionPepper: undefined,
+        utsBrowserSession: undefined,
       },
     });
   });

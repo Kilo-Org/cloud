@@ -28,7 +28,12 @@ import {
   issueCallbackCapability,
 } from '../../src/util/callback-capability';
 import type { WebhookDeliveryMessage } from '../../src/util/queue';
-import { serviceClaims, signToken, testSigner, type TestSigner } from '../unit/sts-token-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 import { observeCallbackQueue } from '../__tests__/callback-test-worker';
 import { mintFixtureServiceTokens } from '../cloud-agent-sts-fixture';
 

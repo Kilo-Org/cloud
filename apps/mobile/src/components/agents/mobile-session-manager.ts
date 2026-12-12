@@ -34,6 +34,7 @@ import { currentAuthEpoch } from '@/lib/auth/auth-epoch';
 import { readTrpcErrorField } from '@/lib/trpc-error';
 import { createNativeUserWebConnectionLifecycleHooks } from '@/lib/user-web-connection-lifecycle';
 import { answerSessionPermission } from '@/lib/glanceable/approve-ask';
+import { PermissionNotPendingError } from '@/lib/glanceable/permission-not-pending';
 import { cacheToolAttachment } from '@/components/agents/tool-card-image-cache';
 import { cacheFilePart } from '@/components/agents/file-part-cache';
 import {
@@ -48,6 +49,12 @@ import {
 import { type inferRouterOutputs, type MobileRouter } from '@kilocode/trpc/mobile';
 
 export { StreamTicketResponseSchema };
+
+function assertInteractionPending(result: { success: boolean } | undefined): void {
+  if (result?.success === false) {
+    throw new PermissionNotPendingError();
+  }
+}
 
 type SessionWithRuntimeState =
   inferRouterOutputs<MobileRouter>['cliSessionsV2']['getWithRuntimeState'];
@@ -539,14 +546,13 @@ export function createMobileAgentSessionManager({
             questionId: payload.requestId,
             answers: payload.answers,
           };
-          if (organizationId) {
-            await trpcClient.organizations.cloudAgentNext.answerQuestion.mutate(
-              { ...input, organizationId },
-              skipBatchOptions
-            );
-            return;
-          }
-          await trpcClient.cloudAgentNext.answerQuestion.mutate(input, skipBatchOptions);
+          const answered = organizationId
+            ? await trpcClient.organizations.cloudAgentNext.answerQuestion.mutate(
+                { ...input, organizationId },
+                skipBatchOptions
+              )
+            : await trpcClient.cloudAgentNext.answerQuestion.mutate(input, skipBatchOptions);
+          assertInteractionPending(answered);
         });
       },
       reject: async payload => {
@@ -555,26 +561,26 @@ export function createMobileAgentSessionManager({
             sessionId: payload.sessionId,
             questionId: payload.requestId,
           };
-          if (organizationId) {
-            await trpcClient.organizations.cloudAgentNext.rejectQuestion.mutate(
-              { ...input, organizationId },
-              skipBatchOptions
-            );
-            return;
-          }
-          await trpcClient.cloudAgentNext.rejectQuestion.mutate(input, skipBatchOptions);
+          const rejected = organizationId
+            ? await trpcClient.organizations.cloudAgentNext.rejectQuestion.mutate(
+                { ...input, organizationId },
+                skipBatchOptions
+              )
+            : await trpcClient.cloudAgentNext.rejectQuestion.mutate(input, skipBatchOptions);
+          assertInteractionPending(rejected);
         });
       },
       respondToPermission: async payload => {
         await withCloudAgentDiagnostics('permission', organizationId, async () => {
           // The one answer path: the activity action runs the same body
           // (`runGlanceableApprove` -> `answerSessionPermission`).
-          await answerSessionPermission({
+          const answered = await answerSessionPermission({
             cloudAgentSessionId: payload.sessionId,
             organizationId,
             requestId: payload.requestId,
             response: payload.response,
           });
+          assertInteractionPending(answered);
         });
       },
     },

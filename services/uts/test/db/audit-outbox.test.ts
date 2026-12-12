@@ -239,7 +239,7 @@ const CONTRACT_CASES: [string, Mutation, { database: boolean; schema: boolean }]
     withAttributes({ service: 'gateway', latencyMs: 12.5, privileged: true, scopes: ['a:b'] }),
     { database: true, schema: true },
   ],
-  ['a staging source', withField('source', 'kilo:uts:staging'), { database: true, schema: true }],
+  ['a staging source', withField('source', 'kilo:uts:staging'), { database: true, schema: false }],
   [
     'a time without fractional seconds',
     withField('time', '2026-02-28T23:59:59Z'),

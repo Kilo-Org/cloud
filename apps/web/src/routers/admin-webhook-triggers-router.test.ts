@@ -83,15 +83,21 @@ describe('admin webhook request policy', () => {
           : { scope, organizationId, triggerId };
 
       await expect(
-        createCaller({ user: admin, credential: 'session' }).listRequests(input)
+        createCaller({
+          user: admin,
+          credential: 'session',
+          webSessionId: 'webhook-session',
+        }).listRequests(input)
       ).rejects.toMatchObject({
         code: 'FORBIDDEN',
       });
       expect(mockListWorkerRequests).not.toHaveBeenCalled();
 
-      const response = await createCaller({ user: viewer, credential: 'session' }).listRequests(
-        input
-      );
+      const response = await createCaller({
+        user: viewer,
+        credential: 'session',
+        webSessionId: 'webhook-session',
+      }).listRequests(input);
 
       expect(response).toEqual([
         {

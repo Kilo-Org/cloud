@@ -1,4 +1,5 @@
 import type { ServiceTokens } from '@kilocode/service-token-client';
+import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import type { GitHubEgressInstallationDb } from '@kilocode/worker-utils/github-egress-route';
 import { createGitHubEgressWeb, GITHUB_EGRESS_ROUTE_FAILED_EVENT } from './egress';
 
@@ -195,5 +196,65 @@ describe('createGitHubEgressWeb', () => {
     expect(serialized).not.toContain(STS_TOKEN);
     expect(serialized).not.toContain(GITHUB_TOKEN);
     expect(serialized).not.toContain('/repos/o/r');
+  });
+
+  it('routes the Kilo organization without an enrollment when the origin is set', async () => {
+    const transport = jest.fn(async () => Response.json({ id: 301 }));
+    const egress = createGitHubEgressWeb({
+      env: env({ GITHUB_EGRESS_ORG_IDS: undefined }),
+      serviceTokens: fakeTokens(),
+      transport,
+    });
+
+    const githubFetch = await egress.forKiloOrganization();
+    if (githubFetch === null) throw new Error('Expected the shared route');
+
+    const response = await githubFetch('https://api.github.com/repos/Kilo-Org/kilocode/pulls', {
+      headers: { Authorization: `Bearer ${GITHUB_TOKEN}` },
+    });
+    expect(response.status).toBe(200);
+
+    const [request] = transport.mock.calls[0] as unknown as [Request, RequestInit];
+    expect(request.url).toBe(`${ORIGIN}/web/api.github.com/repos/Kilo-Org/kilocode/pulls`);
+    expect(request.headers.get('X-Kilo-Org')).toBe(KILO_ORGANIZATION_ID);
+    expect(request.headers.get('Authorization')).toBe(`Bearer ${GITHUB_TOKEN}`);
+  });
+
+  it('keeps the Kilo organization direct while the origin is unset', async () => {
+    const egress = createGitHubEgressWeb({
+      env: env({ GITHUB_EGRESS_ORIGIN: undefined }),
+      serviceTokens: fakeTokens(),
+    });
+
+    await expect(egress.forKiloOrganization()).resolves.toBeNull();
+  });
+
+  it.each(['', '   '])(
+    'fails closed for the Kilo organization when the origin is blank (%p)',
+    async origin => {
+      const transport = jest.fn();
+      const egress = createGitHubEgressWeb({
+        env: env({ GITHUB_EGRESS_ORIGIN: origin }),
+        serviceTokens: fakeTokens(),
+        transport,
+      });
+
+      await expect(egress.forKiloOrganization()).rejects.toThrow('GITHUB_EGRESS_ORIGIN is blank');
+      expect(transport).not.toHaveBeenCalled();
+      expect(loggedLines()).toContainEqual({
+        event: GITHUB_EGRESS_ROUTE_FAILED_EVENT,
+        caller: 'web',
+        code: 'egress_route_invalid_configuration',
+      });
+    }
+  );
+
+  it('fails closed for the Kilo organization when the origin is set but unusable', async () => {
+    const egress = createGitHubEgressWeb({
+      env: env({ GITHUB_EGRESS_ORIGIN: 'not-a-url' }),
+      serviceTokens: fakeTokens(),
+    });
+
+    await expect(egress.forKiloOrganization()).rejects.toThrow(TypeError);
   });
 });

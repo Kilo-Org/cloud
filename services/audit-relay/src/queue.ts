@@ -3,7 +3,11 @@ import type { Env } from './env';
 import { deadLetterKey, putImmutable, readBackExact } from './relay/archive';
 import { AxiomDeliveryError, deliverBatch } from './relay/direct-archive';
 import { errorName } from './relay/error-name';
-import { isCredentialIssuanceDelivery, streamRefusal } from './relay/stream-producer';
+import {
+  isCredentialIssuanceDelivery,
+  isInternalReadProxyDelivery,
+  streamRefusal,
+} from './relay/stream-producer';
 
 const DLQ_SUFFIX = '-dlq';
 /**
@@ -71,7 +75,7 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
       null,
       'undecodable',
       env,
-      isCredentialIssuanceDelivery(queue, decoded)
+      isCredentialIssuanceDelivery(queue, decoded) || isInternalReadProxyDelivery(queue, decoded)
     );
     return;
   }
@@ -85,13 +89,14 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
       auditBatch,
       `refused_${refusal}`,
       env,
-      isCredentialIssuanceDelivery(queue, auditBatch)
+      isCredentialIssuanceDelivery(queue, auditBatch) ||
+        isInternalReadProxyDelivery(queue, auditBatch)
     );
     return;
   }
 
   try {
-    const { archive, r2Ms, axiomMs } = await deliverBatch(env, auditBatch, bytes);
+    const { archive, r2Ms, axiomMs } = await deliverBatch(env, auditBatch);
     console.log(
       JSON.stringify({
         event: archive === 'written' ? 'audit_relay.batch_archived' : 'audit_relay.batch_duplicate',
@@ -120,6 +125,27 @@ async function handleMessage(message: Message<unknown>, queue: string, env: Env)
           fromSeq: auditBatch.fromSeq,
           toSeq: auditBatch.toSeq,
           error: error.kind,
+        })
+      );
+      message.ack();
+      return;
+    }
+    if (
+      !(error instanceof AxiomDeliveryError) &&
+      queue.endsWith(DLQ_SUFFIX) &&
+      message.attempts >= FINAL_DLQ_ATTEMPT
+    ) {
+      // Terminal: the DLQ will never offer this batch again and no sink has custody of
+      // it. Distinct from ordinary retryable failures so downstream proofs can key on
+      // unrecovered drops only.
+      console.error(
+        JSON.stringify({
+          event: 'audit_relay.batch_delivery_dropped',
+          queue,
+          stream: auditBatch.stream,
+          fromSeq: auditBatch.fromSeq,
+          toSeq: auditBatch.toSeq,
+          error: errorName(error),
         })
       );
       message.ack();

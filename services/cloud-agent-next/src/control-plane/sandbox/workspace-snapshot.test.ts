@@ -46,6 +46,7 @@ describe('retainedWorkspaceRestore', () => {
   it('does not restore from an unprepared allocation without a source', () => {
     const previous = disk('alloc-a', { idleConnectionId: 'conn-a' });
     expect(retainedWorkspaceRestore(previous, owner)).toBeUndefined();
+    expect(retainedWorkspaceRestore(previous, owner, previous.allocationId)).toBeUndefined();
   });
 
   it('does not restore from a prepared allocation that stopped while busy', () => {

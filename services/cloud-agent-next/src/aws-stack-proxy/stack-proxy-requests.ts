@@ -18,6 +18,18 @@ import type { Env } from '../types.js';
 type ProxyRequest = Extract<AwsStackProxyMessage, { type: 'audit' | 'scm' | 'secret' }>;
 type ScmDecision = Extract<AwsStackProxyWorkerMessage, { type: 'scm_result' }>['result'];
 
+/**
+ * An exception-admitted download has no repository grant, so the proxy must not forward
+ * caller credentials that `cleanEgressHeaders` preserves. The proxy deletes Authorization
+ * and Private-Token for every forwarded request; these replacements clear the rest.
+ */
+const PUBLIC_SCM_DOWNLOAD_HEADERS: [string, string][] = [
+  ['cookie', ''],
+  ['job-token', ''],
+  ['deploy-token', ''],
+  ['x-gitlab-static-object-token', ''],
+];
+
 /** The grant's owner decides; the stack proxy DO only routes. Builds own their builder's grant. */
 function owner(env: Env, grant: AwsStackProxyGrant) {
   const proof: AwsEgressProof = { instanceId: grant.instanceId, allocationId: grant.allocationId };
@@ -45,6 +57,13 @@ function owner(env: Env, grant: AwsStackProxyGrant) {
   };
 }
 
+function decodeBase64(value: string): Uint8Array {
+  const binary = atob(value);
+  const bytes = new Uint8Array(binary.length);
+  for (let index = 0; index < binary.length; index++) bytes[index] = binary.charCodeAt(index);
+  return bytes;
+}
+
 async function decideScm(
   env: Env,
   grant: AwsStackProxyGrant,
@@ -63,11 +82,27 @@ async function decideScm(
     },
   });
   if (!admission.ok) return { kind: 'deny', status: admission.status };
-  // An unmanaged request keeps the credentials the sandbox sent.
+  // An unmanaged request keeps the credentials the sandbox sent, unless only the public
+  // download exception admitted it; then no grant backs the target and credentials are cleared.
   if (admission.authority.type === 'unmanaged')
-    return { kind: 'forward', headers: message.headers };
+    return {
+      kind: 'forward',
+      headers:
+        admission.authority.exception === 'public-scm-download'
+          ? PUBLIC_SCM_DOWNLOAD_HEADERS
+          : message.headers,
+    };
   const redeemed = await redeemScmCapabilityHeaders(
-    { method: message.method, url: message.url },
+    {
+      method: message.method,
+      url: message.url,
+      ...(message.body === undefined
+        ? {}
+        : {
+            contentType: message.body.contentType,
+            body: decodeBase64(message.body.base64),
+          }),
+    },
     env.GIT_TOKEN_SERVICE,
     { provider: admission.authority.provider, capability: admission.authority.capability },
     admission.authority.outboundContainerId

@@ -173,4 +173,28 @@ describe('bot-token policies', () => {
     }
     expect(load([policy])).toEqual({ status: 'on', policies: [policy] });
   });
+
+  it('admit bundled:production only when UTS_ENVIRONMENT is production', () => {
+    for (const raw of ['bundled:production', '  bundled:production\n']) {
+      const prod = botTokenPolicies(
+        { BOT_TOKEN_POLICIES: raw, UTS_ENVIRONMENT: 'production' },
+        utsScopeEntry
+      );
+      expect(prod.status).toBe('on');
+    }
+    for (const envName of [undefined, 'staging', 'development', 'test']) {
+      expect(
+        botTokenPolicies(
+          {
+            BOT_TOKEN_POLICIES: 'bundled:production',
+            ...(envName === undefined ? {} : { UTS_ENVIRONMENT: envName }),
+          },
+          utsScopeEntry
+        )
+      ).toEqual({
+        status: 'misconfigured',
+        problems: ['bundled:production BOT_TOKEN_POLICIES requires UTS_ENVIRONMENT=production'],
+      });
+    }
+  });
 });

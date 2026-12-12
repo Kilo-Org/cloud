@@ -63,14 +63,76 @@ describe('authorization-server metadata', () => {
   it('answers 405 to other methods and 404 to other paths', async () => {
     const post = await fetchMint(request(METADATA_PATH, { method: 'POST' }));
     expect(post.status).toBe(405);
-    expect(post.headers.get('Allow')).toBe('GET');
-    expect((await fetchMint(request('/'))).status).toBe(404);
+    expect(post.headers.get('Allow')).toBe('GET, OPTIONS');
+    const unknown = await fetchMint(request('/unknown'));
+    expect(unknown.status).toBe(404);
+    expect(await unknown.json()).toEqual({ error: 'not_found' });
   });
 
   it('refuses a configuration that leaves production objects unscoped', async () => {
     await expect(
       fetchMint(request(METADATA_PATH), { ...env, UTS_ENVIRONMENT: 'production' })
     ).rejects.toThrow(/eu jurisdiction/);
+  });
+
+  it('refuses the retired staging environment', async () => {
+    const staging = {
+      ...env,
+      UTS_ENVIRONMENT: 'staging',
+      DO_JURISDICTION: 'eu',
+      PAT_LOOKUP_CONNECTIONS: '12',
+      WEBAUTHN_RP_ID: 'app.kilo.ai',
+      WEBAUTHN_ORIGINS: 'https://uts.kiloapps.io',
+    };
+    await expect(fetchMint(request(METADATA_PATH), staging)).rejects.toThrow(/UTS_ENVIRONMENT/);
+  });
+});
+
+describe('root redirect', () => {
+  it('redirects GET / to the production app origin', async () => {
+    const response = await fetchMint(request('/'), productionEnv);
+    expect(response.status).toBe(302);
+    expect(response.headers.get('Location')).toBe('https://app.kilo.ai');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.text()).toBe('');
+  });
+
+  it('redirects HEAD / to the production app origin', async () => {
+    const response = await fetchMint(request('/', { method: 'HEAD' }), productionEnv);
+    expect(response.status).toBe(302);
+    expect(response.headers.get('Location')).toBe('https://app.kilo.ai');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+    expect(await response.text()).toBe('');
+  });
+
+  it('never forwards the query or a spoofed forwarded host', async () => {
+    const response = await fetchMint(
+      request('/?foo=bar', { headers: { 'X-Forwarded-Host': 'evil.example' } }),
+      productionEnv
+    );
+    expect(response.status).toBe(302);
+    expect(response.headers.get('Location')).toBe('https://app.kilo.ai');
+  });
+
+  it('redirects GET / to the local app origin in development', async () => {
+    const response = await fetchMint(request('/'));
+    expect(response.status).toBe(302);
+    expect(response.headers.get('Location')).toBe('http://localhost:3000');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+  });
+
+  it('answers 405 to POST /', async () => {
+    const response = await fetchMint(request('/', { method: 'POST' }), productionEnv);
+    expect(response.status).toBe(405);
+    expect(response.headers.get('Allow')).toBe('GET, HEAD');
+    expect(response.headers.get('Cache-Control')).toBe('no-store');
+  });
+
+  it('does not redirect non-root routes to the app origin', async () => {
+    for (const path of [METADATA_PATH, '/authorize', '/signin/apps', '/device']) {
+      const response = await fetchMint(request(path), productionEnv);
+      expect(response.headers.get('Location')).not.toBe('https://app.kilo.ai');
+    }
   });
 });
 
@@ -96,7 +158,8 @@ describe('development signing route', () => {
     handleDevRequest(signRequest(body), target, createExecutionContext());
 
   it('signs with the signer the grant hash picks; the token verifies against the key set', async () => {
-    const response = await sign({ grantId: 'grant-e2e', claims: claims({ sid: 'grant-e2e' }) });
+    const grantId = '11111111-1111-4111-8111-111111111111';
+    const response = await sign({ grantId, claims: claims({ sid: grantId }) });
     expect(response.status).toBe(200);
     const body = z.object({ token: z.string() }).parse(await response.json());
     const { payload, protectedHeader } = await jwtVerify(
@@ -109,12 +172,12 @@ describe('development signing route', () => {
         algorithms: ['EdDSA'],
       }
     );
-    expect(payload.sid).toBe('grant-e2e');
+    expect(payload.sid).toBe(grantId);
     expect(protectedHeader.kid).toMatch(/^uts-token-\d{2}-/);
   });
 
   it('answers 400 with the refusal for a claim set the signer refuses', async () => {
-    const response = await sign({ grantId: 'grant-e2e', claims: claims({ env: 'staging' }) });
+    const response = await sign({ grantId: 'grant-e2e', claims: claims({ env: 'production' }) });
     expect(response.status).toBe(400);
     expect(await response.json()).toEqual({ error: 'environment_mismatch' });
     expect((await sign({ claims: claims() })).status).toBe(400);
@@ -150,19 +213,6 @@ describe('bot runtime lease routes', () => {
     const response = await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH));
     expect(response.status).toBe(401);
     expect(await response.json()).toEqual({ error: 'invalid_client' });
-  });
-
-  it('keeps bot lease issuance off in staging', async () => {
-    const staging = {
-      ...env,
-      UTS_ENVIRONMENT: 'staging',
-      DO_JURISDICTION: 'eu',
-      WEBAUTHN_RP_ID: 'app.kilo.ai',
-      WEBAUTHN_ORIGINS: 'https://uts-staging.kiloapps.io',
-    };
-    const response = await fetchMint(post(UTS_BOT_RUNTIME_ISSUE_PATH), staging);
-    expect(response.status).toBe(404);
-    expect(await response.json()).toEqual({ error: 'not_found' });
   });
 });
 

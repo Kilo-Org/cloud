@@ -157,9 +157,9 @@ test('both workflows run on main of the canonical repository with read-only perm
   );
 });
 
-test('watches the STS script names that services/sts/wrangler.jsonc deploys', () => {
+test('watches the live production STS script and the retired sts-staging name', () => {
   assert.match(stsConfig, /^ {2}"name": "sts",$/m);
-  assert.match(stsConfig, /"name": "sts-staging",/);
+  assert.doesNotMatch(stsConfig, /"name": "sts-staging",/);
   assert.deepEqual(STS_SCRIPTS, { production: 'sts', staging: 'sts-staging' });
 });
 
@@ -180,7 +180,7 @@ test('the runbook links name headings that services/sts/README.md has', () => {
   }
   assert.match(
     DEPLOY_OWNER,
-    /`deploy-production\.yml` \(policy `ci-deploy-cloud`\), a production `deploy-workers\.yml` dispatch/
+    /`deploy-production\.yml` \(policy `ci-deploy-sts`\), a production `deploy-workers\.yml` dispatch/
   );
   assert.match(DEPLOY_OWNER, /production pin from `worker-version-deploy\.yml`/);
 });
@@ -285,12 +285,12 @@ const pinRun = {
 const pinAttempt = `${pinRun.id}:${pinRun.run_attempt}`;
 const pinAttemptUrl = `${pinRun.html_url}/attempts/${pinRun.run_attempt}`;
 const pinDeploymentId = '01234567-89ab-4def-89ab-0123456789ab';
-const pinnedJob = readWorkflow('deploy-workers').jobs['deploy-pinned-version'];
+const pinnedJob = readWorkflow('deploy-sts').jobs.deploy;
 const pinDeployStep = pinnedJob.steps.find(step => step.id === 'pin');
 const pinStep = pinnedJob.steps.find(step => step.name.startsWith('Record STS deployment '));
 const pinJob = {
   ...job(
-    `deploy / ${pinnedJob.name.replace('${{ inputs.pinned_worker }}', 'sts')}`,
+    `deploy-sts / ${pinnedJob.name}`,
     '2026-11-27T11:50:00Z',
     '2026-11-27T11:52:00Z',
     'failure'
@@ -885,6 +885,17 @@ test('a 404 on the retired sts-staging script counts as zero deployments', async
   assert.equal(result.found, '0');
 });
 
+test('watch reads no deploy run when no deployment falls inside the window', async () => {
+  const outside = deployment('production', '2026-11-27T10:00:00Z', 'before-the-window');
+  const quiet = stubFetch({ cloudflare: deploymentsOf([outside.deployment]) });
+  assert.equal((await watch({ env: ENV, fetch: quiet.fetchImpl, now: NOW })).found, '0');
+  assert.ok(quiet.calls.every(url => !url.includes('/runs?created=')));
+  const inside = deployment('production', '2026-11-27T11:51:00Z', 'inside-the-window');
+  const busy = stubFetch({ cloudflare: deploymentsOf([inside.deployment]) });
+  assert.equal((await watch({ env: ENV, fetch: busy.fetchImpl, now: NOW })).found, '1');
+  assert.ok(busy.calls.some(url => url.includes('/runs?created=')));
+});
+
 test('a deployment on a recreated sts-staging Worker is reported and ledger-deduplicated', async () => {
   const staging = deployment('staging', '2026-11-27T11:51:00Z', 'recreated-staging');
   const answers = {
@@ -1371,6 +1382,8 @@ test('health is armed when fresh and pages once when the automatic success is ol
     notify: 'false',
     alreadyPaged: 'false',
   });
+  // An automatic success decides on its own: the workflow's creation time is not read.
+  assert.ok(fresh.calls.every(url => !url.endsWith('/workflows/sts-deployment-watch.yml')));
   const stale = stubFetch({
     scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
   });
@@ -1625,6 +1638,39 @@ test('an exhausted or unreadable scheduled read uses a verified receipt first', 
   };
   const failure = await healthFailure({ env: ENV, fetch: broken });
   assert.deepEqual(failure, { alreadyPaged: 'true' });
+});
+
+test('health fails closed when scheduled run_started_at is unparseable', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: 'not-a-timestamp' })],
+    healthRows: [],
+  });
+  const missingCreatedAt = async (url, init) => {
+    if (url.endsWith('/actions/workflows/sts-deployment-watch.yml')) {
+      return new Response(JSON.stringify({ id: 1, created_at: '2026-11-26T00:00:00Z' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return stub.fetchImpl(url, init);
+  };
+  const outputs = await health({ env: ENV, fetch: missingCreatedAt, now: NOW });
+  assert.equal(outputs.notify, 'true');
+});
+
+test('health fails closed when no scheduled success exists and workflow created_at is absent', async () => {
+  const stub = stubFetch({ scheduleRows: [], healthRows: [] });
+  const missingCreatedAt = async (url, init) => {
+    if (url.endsWith('/actions/workflows/sts-deployment-watch.yml')) {
+      return new Response(JSON.stringify({ id: 1 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return stub.fetchImpl(url, init);
+  };
+  const outputs = await health({ env: ENV, fetch: missingCreatedAt, now: NOW });
+  assert.equal(outputs.notify, 'true');
 });
 
 test('health failure pages when no verified receipt holds', async () => {

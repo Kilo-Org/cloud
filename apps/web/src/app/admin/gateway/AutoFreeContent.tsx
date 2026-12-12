@@ -89,10 +89,10 @@ export function AutoFreeContent() {
         <CardHeader>
           <CardTitle>Auto Free</CardTitle>
           <CardDescription>
-            Weighted candidate models for <code>kilo-auto/free</code>. Each must be free and use the
-            default AI SDK provider, or be a public free custom LLM. Requests skip models missing
-            from the catalog or blocked for the organization, and fall back to{' '}
-            <code>openrouter/free</code> when none remain. Changes apply within about a minute.
+            Weighted candidate models for <code>kilo-auto/free</code>. Each must be a free model or
+            a public free custom LLM. Requests skip models missing from the catalog or blocked for
+            the organization, and fall back to <code>openrouter/free</code> when none remain.
+            Changes apply within about a minute.
           </CardDescription>
         </CardHeader>
         <CardContent className="flex flex-col gap-4">

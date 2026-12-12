@@ -27,7 +27,12 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
   return {
     resolveSsoAuthorityForDomain: jest.fn(async (domain: string) =>
       domains.has(domain)
-        ? { status: 'required', domain, sourceOrganizationId: 'org-local' }
+        ? {
+            status: 'required',
+            domain,
+            sourceOrganizationId: 'org-local',
+            workosOrganizationId: null,
+          }
         : { status: 'not_required', domain }
     ),
   };

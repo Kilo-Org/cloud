@@ -59,18 +59,10 @@ export type AppCallContext = {
    * Vercel's automation bypass for the origin, sent as
    * `x-vercel-protection-bypass` when set.
    *
-   * Staging needs it and production does not: `staging-app.kilo.ai` has
-   * Deployment Protection enabled, so Vercel's edge answers every request
-   * with its own 401 — `{"error":{"message":"Protected deployment"}}` and a
-   * redirect to Vercel SSO — before Next.js runs, and no
-   * `x-internal-api-key` can clear that. `app.kilo.ai` is unprotected and
-   * answers the app's own `{"error":"Unauthorized"}`, so it needs nothing.
-   *
-   * Optional, and absent means the header is omitted rather than sent empty:
-   * production binds no such secret, and an empty value would be a rejected
-   * bypass rather than no bypass. Mirrors
-   * `packages/worker-utils/src/usage-writer-client.ts`, which reaches the
-   * same origin from `usage-ingest` for the same reason.
+   * `app.kilo.ai` is unprotected and needs nothing. Optional, and absent means
+   * the header is omitted rather than sent empty: production binds no such
+   * secret, and an empty value would be a rejected bypass rather than no
+   * bypass. Mirrors `packages/worker-utils/src/usage-writer-client.ts`.
    */
   protectionBypass?: string;
 };

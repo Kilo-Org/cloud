@@ -2,7 +2,7 @@ import type { Organization } from '@kilocode/db/schema';
 import { organization_memberships, organizations } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import type { OrganizationRole } from '@kilocode/web-shared/lib/organizations/organization-types';
-import { and, eq, isNull, type SQL } from 'drizzle-orm';
+import { and, eq, isNull, sql, type SQL } from 'drizzle-orm';
 import type { AnyPgColumn, SelectedFields } from 'drizzle-orm/pg-core';
 import {
   activeOrganizationJoinCondition,
@@ -30,7 +30,7 @@ export type CallerRoleRow = {
   role: OrganizationRole;
   organizationId: Organization['id'];
 };
-type CallerRoleRowWithOrganization = CallerRoleRow & {
+export type CallerRoleRowWithOrganization = CallerRoleRow & {
   organization: Organization;
   membershipOrganizationId: Organization['id'];
 };
@@ -72,8 +72,13 @@ export async function selectCallerRoleRows(
   fields: SelectedFields,
   fromDb: MembershipReader = db
 ): Promise<unknown[]> {
+  /*
+   * One `UNION ALL` answers both reads in one round trip. The selected sort key keeps a direct row
+   * ahead of the inherited one for the same organization; it is dropped before returning, so the
+   * caller reads exactly the projection it selected.
+   */
   const direct = fromDb
-    .select(fields)
+    .select({ ...fields, sourceOrder: sql<number>`0`.as('sourceOrder') })
     .from(organization_memberships)
     .innerJoin(
       organizations,
@@ -86,7 +91,7 @@ export async function selectCallerRoleRows(
       )
     );
   const inherited = fromDb
-    .select(fields)
+    .select({ ...fields, sourceOrder: sql<number>`1`.as('sourceOrder') })
     .from(organizations)
     .innerJoin(parentOrganizationsTable, parentOrganizationJoinCondition())
     .innerJoin(
@@ -94,10 +99,8 @@ export async function selectCallerRoleRows(
       inheritedParentMembershipJoinCondition(organization_memberships, organizations, kiloUserId)
     )
     .where(and(organizationFilter(organizations.id), isNull(organizations.deleted_at)));
-  const [directRows, inheritedRows] =
-    'rollback' in fromDb ? [await direct, await inherited] : await Promise.all([direct, inherited]);
-
-  return [...directRows, ...inheritedRows];
+  const rows = await direct.unionAll(inherited).orderBy(sql`"sourceOrder"`);
+  return rows.map(({ sourceOrder: _sourceOrder, ...rest }) => rest);
 }
 
 export async function loadEffectiveMembershipRows(
@@ -124,4 +127,19 @@ export async function loadEffectiveMembershipRowsWithOrganization(
     callerRoleWithOrganizationFields,
     fromDb
   );
+}
+
+/**
+ * Every live organization the user effectively belongs to, direct and inherited in one read: a
+ * membership row of the organization, and a role inherited from its live parent. A user can hold
+ * both in one organization, so the same organization appears once per role it confers; the caller
+ * keeps the highest-priority one.
+ */
+export async function loadEffectiveMembershipRowsForUser(
+  userId: string,
+  fromDb: MembershipReader = db
+): Promise<CallerRoleRowWithOrganization[]> {
+  // The selection takes an id filter; an unfiltered read passes the same true condition for
+  // every organization, so the direct and inherited joins stay the one shared definition.
+  return selectCallerRoleRows(userId, () => sql`true`, callerRoleWithOrganizationFields, fromDb);
 }

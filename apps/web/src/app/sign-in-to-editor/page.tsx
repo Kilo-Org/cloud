@@ -30,31 +30,10 @@ export default async function RedirectPage({
     await cookies()
   );
 
-  // Every editor target hands the client a marker and starts its own sign-in flow, so this page
-  // never creates a credential. The manual `web` target is its own source, not the default editor.
+  // The manual `web` target is its own source, not the default editor. Its static setup
+  // instructions (and JetBrains', which likewise needs no hand-off) render before the session
+  // gate, so a signed-out reader can follow them without signing in first.
   const returnSource = urlScheme === 'web' ? 'web' : editor.source;
-  const user = await getUserFromSessionForCredentialIssuanceOrRedirect(
-    `/users/sign_in?callbackPath=${encodeURIComponent(editorReturnPath(returnSource, params.path))}`
-  );
-
-  if (user.has_validation_stytch === null) {
-    // account-status does stytch verification and redirects to welcome when that's done
-    redirect(
-      `/account-verification?callbackPath=${encodeURIComponent(
-        editorReturnPath(returnSource, params.path)
-      )}`
-    );
-  }
-  // The client only handles the root and the profile path; any other suffix
-  // falls back to the root so the server never emits an unroutable marker.
-  const requestedPath = Array.isArray(params.path) ? params.path[0] : params.path;
-  const appendedPath = requestedPath ? `/${encodeURIComponent(requestedPath)}` : '';
-  const rootUrl =
-    appendedPath && extensionUrl.endsWith(appendedPath)
-      ? extensionUrl.slice(0, -appendedPath.length)
-      : extensionUrl;
-  const handoffBaseUrl = requestedPath === 'profile' ? extensionUrl : rootUrl;
-  const url = `${handoffBaseUrl}?handoff=${IDE_ENROLLMENT_HANDOFF}`;
 
   if (urlScheme === 'web') {
     return (
@@ -79,6 +58,29 @@ export default async function RedirectPage({
       </KiloCardLayout>
     );
   }
+  const user = await getUserFromSessionForCredentialIssuanceOrRedirect(
+    `/users/sign_in?callbackPath=${encodeURIComponent(editorReturnPath(returnSource, params.path))}`
+  );
+
+  if (user.has_validation_stytch === null) {
+    // account-status does stytch verification and redirects to welcome when that's done
+    redirect(
+      `/account-verification?callbackPath=${encodeURIComponent(
+        editorReturnPath(returnSource, params.path)
+      )}`
+    );
+  }
+
+  // The client only handles the root and the profile path; any other suffix
+  // falls back to the root so the server never emits an unroutable marker.
+  const requestedPath = Array.isArray(params.path) ? params.path[0] : params.path;
+  const appendedPath = requestedPath ? `/${encodeURIComponent(requestedPath)}` : '';
+  const rootUrl =
+    appendedPath && extensionUrl.endsWith(appendedPath)
+      ? extensionUrl.slice(0, -appendedPath.length)
+      : extensionUrl;
+  const handoffBaseUrl = requestedPath === 'profile' ? extensionUrl : rootUrl;
+  const url = `${handoffBaseUrl}?handoff=${IDE_ENROLLMENT_HANDOFF}`;
 
   return (
     <>

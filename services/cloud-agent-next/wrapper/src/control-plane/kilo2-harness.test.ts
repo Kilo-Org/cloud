@@ -177,6 +177,102 @@ describe('Kilo v2 model lookup before native model calls', () => {
   });
 });
 
+describe('Kilo v2 variant reconciliation', () => {
+  const input = {
+    sessionId: `ses_${'d'.repeat(26)}`,
+    directory,
+    messageId: `msg_${'e'.repeat(26)}`,
+    model: 'test-model',
+    prompt: 'hello',
+  };
+
+  function catalogWith(variants: readonly string[] | undefined) {
+    return startStub((_request, url) =>
+      url.pathname === '/api/model'
+        ? Response.json({
+            data: [
+              {
+                providerID: 'kilo',
+                id: input.model,
+                ...(variants === undefined ? {} : { variants: variants.map(id => ({ id })) }),
+              },
+            ],
+          })
+        : new Response(null, { status: 204 })
+    );
+  }
+
+  const modelPath = `/api/session/${input.sessionId}/model`;
+
+  function selectedVariant(requests: RecordedRequest[]) {
+    const request = requests.find(entry => entry.pathname === modelPath);
+    return request?.body;
+  }
+
+  it.each([
+    { variants: ['none', 'thinking'], requested: 'instant', expected: 'none' },
+    { variants: ['instant', 'none', 'thinking'], requested: 'instant', expected: 'instant' },
+    { variants: ['thinking'], requested: 'instant', expected: 'instant' },
+    { variants: ['none', 'thinking'], requested: 'thinking', expected: 'thinking' },
+    { variants: [], requested: 'thinking', expected: undefined },
+    { variants: undefined, requested: 'thinking', expected: undefined },
+    { variants: ['low', 'high'], requested: 'low', expected: 'low' },
+  ])(
+    'reconciles $requested against $variants to $expected',
+    async ({ variants, requested, expected }) => {
+      const { url, requests } = catalogWith(variants);
+      await createHarness(url).submit({ ...input, variant: requested });
+      expect(selectedVariant(requests)).toEqual({
+        model: {
+          providerID: 'kilo',
+          id: input.model,
+          ...(expected === undefined ? {} : { variant: expected }),
+        },
+      });
+      expect(requests.filter(request => request.pathname.endsWith('/prompt'))).toHaveLength(1);
+    }
+  );
+
+  it('omits a variant the user did not send', async () => {
+    const { url, requests } = catalogWith(['none', 'thinking']);
+    await createHarness(url).submit(input);
+    expect(selectedVariant(requests)).toEqual({
+      model: { providerID: 'kilo', id: input.model },
+    });
+  });
+
+  it('keeps the selection when the catalog variants are unreadable', async () => {
+    const { url, requests } = startStub((_request, url) =>
+      url.pathname === '/api/model'
+        ? Response.json({
+            data: [{ providerID: 'kilo', id: input.model, variants: 'nope' }],
+          })
+        : new Response(null, { status: 204 })
+    );
+    await createHarness(url).submit({ ...input, variant: 'thinking' });
+    expect(selectedVariant(requests)).toEqual({
+      model: { providerID: 'kilo', id: input.model, variant: 'thinking' },
+    });
+  });
+
+  it('reuses the parsed catalog to reconcile later turns without another read', async () => {
+    const { url, requests } = catalogWith(['none', 'thinking']);
+    const harness = createHarness(url);
+    await harness.submit({ ...input, variant: 'instant' });
+    await harness.submit({
+      ...input,
+      messageId: `msg_${'f'.repeat(26)}`,
+      variant: 'instant',
+    });
+    expect(requests.filter(request => request.pathname === '/api/model')).toHaveLength(1);
+    expect(
+      requests
+        .filter(request => request.pathname === modelPath)
+        .map(request => (request.body as { model: { variant?: string } }).model.variant)
+    ).toEqual(['none', 'none']);
+  });
+});
+
 function statusResponse(status: string, error?: string) {
   return Response.json({
     location: { directory },
@@ -399,12 +495,12 @@ describe('Kilo v2 harness compaction', () => {
         status === 409 ? 'replayed' : 'executed'
       );
       expect(requests.map(request => [request.method, request.pathname, request.body])).toEqual([
+        ['GET', '/api/model', undefined],
         [
           'POST',
           `/api/session/${sessionId}/model`,
           { model: { providerID: 'kilo', id: input.model } },
         ],
-        ['GET', '/api/model', undefined],
         [
           'PUT',
           `/api/experimental/session/${sessionId}/instructions/entries/cloud-agent-context`,
@@ -1021,5 +1117,252 @@ describe('Kilo v2 full-tree drain', () => {
     await entered.promise;
     controller.abort();
     expect(await drained?.catch(cause => cause)).toBeInstanceOf(Error);
+  });
+});
+
+describe('Kilo v2 agent selection', () => {
+  const input = {
+    sessionId: `ses_${'d'.repeat(26)}`,
+    directory,
+    messageId: `msg_${'e'.repeat(26)}`,
+    model: 'test-model',
+    prompt: 'hello',
+  };
+
+  function withAgentCatalog(
+    agentIds: string[],
+    handle: Parameters<typeof startStub>[0] = () => new Response(null, { status: 204 })
+  ): Parameters<typeof startStub>[0] {
+    return (request, url, requests) =>
+      url.pathname === '/api/agent'
+        ? Response.json({ data: agentIds.map(id => ({ id })) })
+        : withModelCatalog(handle)(request, url, requests);
+  }
+
+  it.each([
+    ['build', 'build'],
+    ['custom', 'code'],
+    ['ask', 'ask'],
+    ['code', 'code'],
+  ])(
+    'selects %s as the runtime agent %s without reading the catalog',
+    async (agent, runtimeAgent) => {
+      const stub = startStub(withModelCatalog(() => new Response(null, { status: 204 })));
+      await createHarness(stub.url).submit({ ...input, agent });
+      expect(
+        stub.requests.find(
+          request => request.method === 'POST' && request.pathname.endsWith('/agent')
+        )?.body
+      ).toEqual({
+        agent: runtimeAgent,
+      });
+      expect(stub.requests.filter(request => request.pathname === '/api/agent')).toHaveLength(0);
+      expect(stub.requests.filter(request => request.pathname.endsWith('/prompt'))).toHaveLength(1);
+    }
+  );
+
+  it('keeps a repository architect agent that the runtime registers', async () => {
+    const stub = startStub(withAgentCatalog(['code', 'plan', 'architect']));
+    await createHarness(stub.url).submit({ ...input, agent: 'architect' });
+    expect(stub.requests.find(request => request.pathname === '/api/agent')?.directory).toBe(
+      directory
+    );
+    expect(
+      stub.requests.find(
+        request => request.method === 'POST' && request.pathname.endsWith('/agent')
+      )?.body
+    ).toEqual({
+      agent: 'architect',
+    });
+    expect(stub.requests.filter(request => request.pathname.endsWith('/prompt'))).toHaveLength(1);
+  });
+
+  it('falls back to plan when the runtime registers no architect agent', async () => {
+    const stub = startStub(withAgentCatalog(['code', 'plan']));
+    const logs: string[] = [];
+    const harness = createKilo2Harness({
+      server: { url: stub.url, authorization: 'Basic harness-test' },
+      directory,
+      lifecycle: createKilo2Lifecycle(),
+      log: message => logs.push(message),
+      wait: async () => {},
+    });
+    await harness.submit({ ...input, agent: 'architect' });
+    expect(
+      stub.requests.find(
+        request => request.method === 'POST' && request.pathname.endsWith('/agent')
+      )?.body
+    ).toEqual({
+      agent: 'plan',
+    });
+    expect(logs).toContainEqual(expect.stringContaining('kilo2 agent_alias'));
+  });
+
+  it('retries the catalog when it has not finished starting', async () => {
+    let reads = 0;
+    const stub = startStub((_request, url, requests) => {
+      if (url.pathname === '/api/agent') {
+        reads++;
+        return Response.json({ data: reads >= 2 ? [{ id: 'code' }, { id: 'plan' }] : [] });
+      }
+      return withModelCatalog(() => new Response(null, { status: 204 }))(_request, url, requests);
+    });
+    const waits: number[] = [];
+    const harness = createKilo2Harness({
+      server: { url: stub.url, authorization: 'Basic harness-test' },
+      directory,
+      lifecycle: createKilo2Lifecycle(),
+      wait: async ms => {
+        waits.push(ms);
+      },
+    });
+    await harness.submit({ ...input, agent: 'architect' });
+    expect(reads).toBe(2);
+    expect(waits).toEqual([250]);
+    expect(
+      stub.requests.find(
+        request => request.method === 'POST' && request.pathname.endsWith('/agent')
+      )?.body
+    ).toEqual({
+      agent: 'plan',
+    });
+  });
+
+  it('re-reads an unconfirmed catalog after the model wait and falls back to plan', async () => {
+    let reads = 0;
+    const waits: number[] = [];
+    const stub = startStub((_request, url, requests) => {
+      if (url.pathname === '/api/agent') {
+        reads++;
+        // The location plugins start during the model wait, not within the
+        // catalog's own bounded retries.
+        return Response.json({
+          data: reads > 4 ? [{ id: 'code' }, { id: 'plan' }] : [],
+        });
+      }
+      return withModelCatalog(() => new Response(null, { status: 204 }))(_request, url, requests);
+    });
+    const harness = createHarness(stub.url, async ms => {
+      waits.push(ms);
+    });
+    await harness.submit({ ...input, agent: 'architect' });
+    expect(reads).toBe(5);
+    expect(waits).toEqual([250, 250, 250]);
+    expect(
+      stub.requests
+        .filter(request => request.method === 'POST' && request.pathname.endsWith('/agent'))
+        .map(request => request.body)
+    ).toEqual([{ agent: 'architect' }, { agent: 'plan' }]);
+  });
+
+  it('reads a fresh catalog for every architect turn', async () => {
+    let reads = 0;
+    const stub = startStub((_request, url, requests) => {
+      if (url.pathname === '/api/agent') {
+        reads++;
+        const ids = reads === 1 ? ['code', 'plan'] : ['code', 'plan', 'architect'];
+        return Response.json({ data: ids.map(id => ({ id })) });
+      }
+      return withModelCatalog(() => new Response(null, { status: 204 }))(_request, url, requests);
+    });
+    const harness = createHarness(stub.url);
+    await harness.submit({ ...input, agent: 'architect' });
+    await harness.submit({
+      ...input,
+      messageId: `msg_${'f'.repeat(26)}`,
+      agent: 'architect',
+    });
+    expect(
+      stub.requests
+        .filter(request => request.method === 'POST' && request.pathname.endsWith('/agent'))
+        .map(request => request.body)
+    ).toEqual([{ agent: 'plan' }, { agent: 'architect' }]);
+    expect(reads).toBe(2);
+  });
+
+  it('preserves architect when the catalog read fails', async () => {
+    const logs: string[] = [];
+    const stub = startStub((request, url, requests) =>
+      url.pathname === '/api/agent'
+        ? new Response('unavailable', { status: 500 })
+        : withModelCatalog(() => new Response(null, { status: 204 }))(request, url, requests)
+    );
+    const harness = createKilo2Harness({
+      server: { url: stub.url, authorization: 'Basic harness-test' },
+      directory,
+      lifecycle: createKilo2Lifecycle(),
+      log: message => logs.push(message),
+    });
+    await harness.submit({ ...input, agent: 'architect' });
+    expect(
+      stub.requests.find(
+        request => request.method === 'POST' && request.pathname.endsWith('/agent')
+      )?.body
+    ).toEqual({
+      agent: 'architect',
+    });
+    expect(logs).toContainEqual(expect.stringContaining('kilo2 agent_catalog_unconfirmed'));
+  });
+
+  it('bounds a hung catalog read and still submits the prompt with architect', async () => {
+    const logs: string[] = [];
+    let reads = 0;
+    const stub = startStub((request, url, requests) => {
+      if (url.pathname === '/api/agent') {
+        reads++;
+        // The first read never answers; the post-model re-read returns an
+        // incomplete catalog instead.
+        if (reads === 1) return new Promise<Response>(() => {}) as unknown as Response;
+        return Response.json({ data: [] });
+      }
+      return withModelCatalog(() => new Response(null, { status: 204 }))(request, url, requests);
+    });
+    const harness = createKilo2Harness({
+      server: { url: stub.url, authorization: 'Basic harness-test' },
+      directory,
+      lifecycle: createKilo2Lifecycle(),
+      log: message => logs.push(message),
+      wait: async () => {},
+    });
+    const started = Date.now();
+    await harness.submit({ ...input, agent: 'architect' });
+    expect(Date.now() - started).toBeGreaterThanOrEqual(2900);
+    expect(
+      stub.requests
+        .filter(request => request.method === 'POST' && request.pathname.endsWith('/agent'))
+        .map(request => request.body)
+    ).toEqual([{ agent: 'architect' }]);
+    expect(stub.requests.filter(request => request.pathname.endsWith('/prompt'))).toHaveLength(1);
+    expect(logs).toContainEqual(expect.stringContaining('kilo2 agent_catalog_unavailable'));
+    expect(logs).toContainEqual(expect.stringContaining('kilo2 agent_catalog_unconfirmed'));
+  });
+
+  it('preserves architect when the catalog never becomes ready', async () => {
+    let reads = 0;
+    const waits: number[] = [];
+    const stub = startStub((request, url, requests) => {
+      if (url.pathname === '/api/agent') {
+        reads++;
+        return Response.json({ data: [] });
+      }
+      return withModelCatalog(() => new Response(null, { status: 204 }))(request, url, requests);
+    });
+    const harness = createKilo2Harness({
+      server: { url: stub.url, authorization: 'Basic harness-test' },
+      directory,
+      lifecycle: createKilo2Lifecycle(),
+      wait: async ms => {
+        waits.push(ms);
+      },
+    });
+    await harness.submit({ ...input, agent: 'architect' });
+    // The first read and the post-model re-read each exhaust their retries.
+    expect(reads).toBe(8);
+    expect(waits).toEqual([250, 250, 250, 250, 250, 250]);
+    expect(
+      stub.requests
+        .filter(request => request.method === 'POST' && request.pathname.endsWith('/agent'))
+        .map(request => request.body)
+    ).toEqual([{ agent: 'architect' }]);
   });
 });

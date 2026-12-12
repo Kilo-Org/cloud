@@ -6,11 +6,11 @@ import type { ManagerConfig } from '../../src/manager/config';
 const CONFIG: ManagerConfig = {
   baseUrl: 'https://manager.test',
   projectId: 'project-1',
-  environmentSlug: 'staging',
+  environmentSlug: 'production',
   identityId: '49efdbc2-f186-4ae0-ba06-941d4b311b21',
   login: {
     issuer: 'https://uts.test/manager-auth',
-    subject: 'uts:staging:rotation',
+    subject: 'uts:production:rotation',
     audience: 'https://eu.infisical.com/identities/49efdbc2-f186-4ae0-ba06-941d4b311b21',
   },
 };
@@ -65,7 +65,7 @@ describe('ManagerClient', () => {
     expect(create?.authorization).toBe('Bearer access-1');
     expect(create?.body).toEqual({
       projectId: 'project-1',
-      environment: 'staging',
+      environment: 'production',
       secretPath: '/admin/identity-store',
       secretValue: VALUE,
       type: 'shared',

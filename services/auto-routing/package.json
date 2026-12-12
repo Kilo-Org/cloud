@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "deploy": "wrangler deploy",
-    "dev": "tsx ../../dev/local/auth/worker.ts",
+    "dev": "node --import tsx ../../dev/local/auth/worker.ts",
     "replay": "tsx scripts/decide-replay.ts",
     "types": "wrangler types --include-runtime=false",
     "typecheck": "tsgo --noEmit",

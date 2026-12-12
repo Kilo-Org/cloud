@@ -19,7 +19,12 @@ import {
   REVIEW_ROUTES,
   type ReviewRouteName,
 } from '../../src/backend-auth';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 function getReviewStub(name = `review-${crypto.randomUUID()}`) {
   const id = env.CODE_REVIEW_ORCHESTRATOR.idFromName(name);
@@ -104,7 +109,7 @@ async function signedReviewHeaders(route: ReviewRouteName, init?: RequestInit): 
     signer,
     serviceClaims({
       issuer: LOCAL_STS_ISSUER,
-      environment: 'staging',
+      environment: 'development',
       workload: 'web',
       audience: CODE_REVIEW_STS_AUDIENCE,
       scope: REVIEW_ROUTES[route].scope,
@@ -633,6 +638,9 @@ describe('CodeReviewOrchestrator recovery', () => {
       'line: null is outdated even when legacy position remains numeric'
     );
     expect(rawMarkdown).toContain('Every list read uses --paginate');
+    expect(rawMarkdown).toContain('gh api repos/<OWNER>/<REPO>/pulls/<PR>\n');
+    expect(rawMarkdown).toContain('`headRefOid` is `head.sha`');
+    expect(rawMarkdown).toContain('When it fails with an HTTP 502');
     expect(rawMarkdown).toContain('current HEAD');
     expect(rawMarkdown).toContain('one atomic call only');
     expect(rawMarkdown).toContain('Publish the summary next');
@@ -2851,6 +2859,102 @@ describe('CodeReviewOrchestrator recovery', () => {
     const updateBody = JSON.parse(String(updateCall?.[1]?.body));
     expect(updateBody).not.toHaveProperty('gitlabCodeReviewTokenRef');
     expect(updateBody).not.toHaveProperty('gitlabCodeReviewRepositoryUrl');
+  });
+
+  function followupFetchMock(input: { health: Record<string, unknown> }) {
+    return vi.fn(async (request: RequestInfo | URL) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        return Response.json({ success: true });
+      }
+      if (url.includes('/trpc/getSessionHealth')) {
+        return trpcSuccess({
+          cloudAgentSessionId: 'agent_previous_allocation',
+          sandboxStatus: 'healthy',
+          executionHealth: 'none',
+          ...input.health,
+        });
+      }
+      if (url.includes('/trpc/updateSession')) {
+        return trpcSuccess({ success: true });
+      }
+      if (url.includes('/trpc/sendMessageV2')) {
+        return trpcSuccess({ executionId: 'exec-followup', status: 'running' });
+      }
+      if (url.includes('/trpc/prepareSession')) {
+        return trpcSuccess({
+          cloudAgentSessionId: 'agent-fresh-allocation',
+          kiloSessionId: 'ses_fresh_allocation',
+        });
+      }
+      if (url.includes('/trpc/initiateFromKilocodeSessionV2')) {
+        return trpcSuccess({ executionId: 'exec-fresh', status: 'running' });
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+  }
+
+  async function runFollowupWith(input: SessionInput): Promise<void> {
+    const stub = getReviewStub();
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put(
+        'state',
+        codeReview({
+          previousCloudAgentSessionId: 'agent_previous_allocation',
+          sessionInput: input,
+        })
+      );
+      await state.storage.setAlarm(Date.now() + 30_000);
+    });
+    const ran = await runDurableObjectAlarm(stub);
+    expect(ran).toBe(true);
+  }
+
+  it('continues a follow-up when the stored allocation matches and is authorized', async () => {
+    const fetchMock = followupFetchMock({
+      health: { sandboxAllocation: 'vercel-small', sandboxAllocationAuthorized: true },
+    });
+    globalThis.fetch = fetchMock;
+
+    await runFollowupWith({ ...gitlabSessionInput(), sandboxAllocation: 'vercel-small' });
+
+    expect(hasFetchCall(fetchMock, '/trpc/sendMessageV2')).toBe(true);
+    expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(false);
+  });
+
+  it('starts a fresh session when the review chose a new allocation', async () => {
+    const fetchMock = followupFetchMock({ health: {} });
+    globalThis.fetch = fetchMock;
+
+    await runFollowupWith({ ...gitlabSessionInput(), sandboxAllocation: 'vercel-small' });
+
+    expect(hasFetchCall(fetchMock, '/trpc/sendMessageV2')).toBe(false);
+    expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(true);
+    expect(hasFetchCall(fetchMock, '/trpc/initiateFromKilocodeSessionV2')).toBe(true);
+  });
+
+  it('starts a fresh session when the review resets to the Kilo default', async () => {
+    const fetchMock = followupFetchMock({
+      health: { sandboxAllocation: 'vercel-small', sandboxAllocationAuthorized: true },
+    });
+    globalThis.fetch = fetchMock;
+
+    await runFollowupWith(gitlabSessionInput());
+
+    expect(hasFetchCall(fetchMock, '/trpc/sendMessageV2')).toBe(false);
+    expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(true);
+  });
+
+  it('starts a fresh session when the stored allocation is no longer authorized', async () => {
+    const fetchMock = followupFetchMock({
+      health: { sandboxAllocation: 'vercel-small', sandboxAllocationAuthorized: false },
+    });
+    globalThis.fetch = fetchMock;
+
+    await runFollowupWith({ ...gitlabSessionInput(), sandboxAllocation: 'vercel-small' });
+
+    expect(hasFetchCall(fetchMock, '/trpc/sendMessageV2')).toBe(false);
+    expect(hasFetchCall(fetchMock, '/trpc/prepareSession')).toBe(true);
   });
 
   it('skips continuation and prepares a fresh session when previous sandbox is unreachable', async () => {

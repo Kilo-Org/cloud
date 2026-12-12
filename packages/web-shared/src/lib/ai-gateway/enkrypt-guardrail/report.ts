@@ -4,7 +4,10 @@ import {
   EnkryptPiiEntitySchema,
   type EnkryptDetectorId,
 } from '@kilocode/db/schema-types';
-import type { EnkryptDetectRequestDetectors } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
+import {
+  selectedPiiEntities,
+  type EnkryptDetectRequestDetectors,
+} from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/detectors';
 import type { EnkryptGuardrailConfig } from '@kilocode/web-shared/lib/ai-gateway/enkrypt-guardrail/settings';
 
 /**
@@ -293,6 +296,9 @@ export type EnkryptOutputScanReport = z.infer<typeof EnkryptOutputScanReportSche
 /**
  * What the output guardrail did for one response. Holds settings, sizes, timings, and outcomes
  * only, never response text or Enkrypt's messages. Output scans never use the verdict cache.
+ *
+ * Output guardrail support was removed, so gateways no longer write this report; it stays so
+ * request logs archived before then still parse, and support may be re-added in the future.
  */
 export const EnkryptOutputGuardrailReportSchema = z.object({
   settings: GuardrailSettingsSchema,
@@ -337,7 +343,7 @@ function detectorSettings(
     const { pii, keyword_detector, topic_detector, policy_violation } = detectors;
     switch (detector) {
       case 'pii':
-        return [{ ...base, pii_entities: pii?.entities ?? [] }];
+        return [{ ...base, pii_entities: selectedPiiEntities(pii?.entities ?? []) }];
       case 'keyword_detector':
         return [{ ...base, banned_keyword_count: keyword_detector?.banned_keywords.length ?? 0 }];
       case 'topic_detector':

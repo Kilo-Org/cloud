@@ -68,7 +68,7 @@ export function bundleDeliveredEvent(input: {
   secrets: {
     name: SecretName;
     version: number;
-    source?: 'own' | 'shared';
+    source?: 'own' | 'shared' | 'group';
     sharedTarget?: SecretName;
   }[];
   missing: SecretName[];
@@ -494,7 +494,7 @@ export type DeployTokenAuditCaller = GithubHttpCaller;
  * One Cloudflare deploy token STS handed to its caller (design 4.4: every mint audited): the
  * permission set and its groups, the token's id, name and expiry, and the job's run. Never the
  * token value or the minting credential. `intendedScripts` repeats the policy's list for review;
- * Cloudflare does not limit the token to them.
+ * `script` names the one Worker a per-Worker scoped mint pinned the token to.
  */
 export function deployTokenMintedEvent(input: {
   environment: StsEnvironment;
@@ -507,6 +507,7 @@ export function deployTokenMintedEvent(input: {
   permissionGroups: string[];
   zones: string[];
   intendedScripts: string[];
+  script?: string;
 }): AuditEvent {
   const { caller } = input;
   return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.minted', {
@@ -528,6 +529,7 @@ export function deployTokenMintedEvent(input: {
       permissionGroups: [...input.permissionGroups],
       zones: [...input.zones],
       intendedScripts: [...input.intendedScripts],
+      ...(input.script === undefined ? {} : { script: input.script }),
       ...runAttributes(caller.run),
     },
   });
@@ -675,13 +677,10 @@ export function deployTokenMintFailedEvent(input: {
  * deploy token can change any Worker of the account, so this may be a misused token, or a change
  * by someone else in that window. `unexpectedInCheck` is the number of such scripts in this check;
  * at most `DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK` rows are written per check.
- * `scriptEnvironment` labels a staging Worker (its name ends in `-staging`) of the shared account,
- * so a production deploy's review filters it out without any row being dropped.
  */
 export function deployTokenUnexpectedScriptEvent(input: {
   environment: StsEnvironment;
   script: string;
-  scriptEnvironment: 'staging' | 'production';
   modifiedAt: number;
   tokenIds: string[];
   workloads: string[];
@@ -699,7 +698,6 @@ export function deployTokenUnexpectedScriptEvent(input: {
       environment: input.environment,
       provider: 'cloudflare',
       script: input.script.slice(0, 256),
-      scriptEnvironment: input.scriptEnvironment,
       modifiedAt: new Date(input.modifiedAt).toISOString(),
       tokenIds: input.tokenIds.slice(0, 256),
       workloads: input.workloads.slice(0, 256),
@@ -749,6 +747,46 @@ export function deployTokenUnexpectedRouteEvent(input: {
         ? {}
         : { previousScript: input.previousScript.slice(0, 256) }),
       firstListOfZone: input.firstListOfZone,
+      tokenIds: input.tokenIds.slice(0, 256),
+      workloads: input.workloads.slice(0, 256),
+      runIds: input.runIds.slice(0, 256),
+      intendedScripts: input.intendedScripts.slice(0, 256),
+      unexpectedInCheck: input.unexpectedInCheck,
+    },
+  });
+}
+
+/**
+ * A Workers Custom Domain added, repointed or removed since the previous list, while no token
+ * live since then intended its Worker. A removed domain has no `service`, only `previousService`.
+ */
+export function deployTokenUnexpectedDomainEvent(input: {
+  environment: StsEnvironment;
+  hostname: string;
+  service: string | null;
+  previousService: string | null;
+  firstListOfDomains: boolean;
+  tokenIds: string[];
+  workloads: string[];
+  runIds: string[];
+  intendedScripts: string[];
+  unexpectedInCheck: number;
+}): AuditEvent {
+  return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.unexpected_domain', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.other,
+    outcome: 'failure',
+    outcomeDetail: 'unexpected_domain',
+    actor: { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      environment: input.environment,
+      provider: 'cloudflare',
+      hostname: input.hostname.slice(0, 256),
+      ...(input.service === null ? { removed: true } : { service: input.service.slice(0, 256) }),
+      ...(input.previousService === null
+        ? {}
+        : { previousService: input.previousService.slice(0, 256) }),
+      firstListOfDomains: input.firstListOfDomains,
       tokenIds: input.tokenIds.slice(0, 256),
       workloads: input.workloads.slice(0, 256),
       runIds: input.runIds.slice(0, 256),
@@ -989,5 +1027,122 @@ export function dbMigrationLeaseDroppedEvent(input: {
       result: input.result,
       ...runAttributes(caller.run),
     },
+  });
+}
+
+/** Every secret-CRUD action the tamper-evident stream names (Step 14 / IMP-18). */
+export const SECRET_CRUD_AUDIT_ACTIONS = [
+  'request_created',
+  'approved',
+  'rejected',
+  'slot_opened',
+  'production_write_claimed',
+  'production_delete_claimed',
+  'production_delete_claim_released',
+  'executed',
+  'failed',
+  'expired',
+  'dev_read',
+  'dev_export',
+  'dev_write',
+  'dev_delete',
+  'dev_write_attempted',
+  'dev_write_failed',
+  'dev_delete_attempted',
+  'dev_delete_failed',
+  'dev_list',
+  'metadata_listed',
+  'requests_listed',
+  'denied',
+] as const;
+export type SecretCrudAuditAction = (typeof SECRET_CRUD_AUDIT_ACTIONS)[number];
+
+/**
+ * One secret-CRUD audit record, as the Worker hands it to `SecretCrudDO` (which owns the
+ * durable stream) or as the object builds it for its own ledger transitions. Plain data
+ * only, and by construction no field can carry a secret value or a slot token: subjects,
+ * request ids, folder/key names, structured reason codes and outcomes alone.
+ */
+export type SecretCrudAuditRecord = {
+  action: SecretCrudAuditAction;
+  actorSub: string;
+  actorKind?: 'user' | 'system';
+  outcome: 'success' | 'failure' | 'denied';
+  /** The route/action a denied record refused, when `action` itself is `denied`. */
+  attemptedAction?: string;
+  requestId?: string;
+  operation?: string;
+  /** The Infisical environment the operation targets (`production` or `dev`). */
+  targetEnvironment?: string;
+  folder?: string;
+  key?: string;
+  /** The change request's structured reason code, when one exists. */
+  reasonCode?: string;
+  ticketRef?: string;
+  /** The closed refusal reason of a denied record. */
+  refusalReason?: string;
+  rejectedBySub?: string;
+  /** The request's lifecycle status after the transition, when one exists. */
+  status?: string;
+};
+
+function secretCrudActivity(record: SecretCrudAuditRecord): number {
+  if (
+    record.action === 'dev_read' ||
+    record.action === 'dev_export' ||
+    record.action === 'dev_list' ||
+    record.action === 'metadata_listed' ||
+    record.action === 'requests_listed'
+  ) {
+    return OCSF_API_ACTIVITY.read;
+  }
+  if (record.action.startsWith('dev_delete') || record.operation === 'delete') {
+    return OCSF_API_ACTIVITY.delete;
+  }
+  if (record.action === 'request_created' || record.operation === 'create') {
+    return OCSF_API_ACTIVITY.create;
+  }
+  if (record.action.startsWith('dev_write') || record.operation === 'update') {
+    return OCSF_API_ACTIVITY.update;
+  }
+  return OCSF_API_ACTIVITY.other;
+}
+
+/**
+ * One tamper-evident secret-CRUD event for the `sts:<environment>:secret-crud` stream
+ * (WORM R2 + `kilo-audit` via AUDIT_QUEUE): who did what to which named secret, under
+ * which structured reason, with which outcome. Human-subject attribution lives here on
+ * the STS side, so a compromised web BFF calling STS directly cannot act unaudited.
+ */
+export function secretCrudEvent(
+  environment: StsEnvironment,
+  record: SecretCrudAuditRecord
+): AuditEvent {
+  const attributes: AuditEvent['data']['attributes'] = {
+    environment,
+    action: record.action,
+    actorSub: record.actorSub.slice(0, 256),
+  };
+  const put = (name: string, value: string | undefined) => {
+    if (value !== undefined && value.length > 0) attributes[name] = value.slice(0, 512);
+  };
+  put('attemptedAction', record.attemptedAction);
+  put('requestId', record.requestId);
+  put('operation', record.operation);
+  put('targetEnvironment', record.targetEnvironment);
+  put('folder', record.folder);
+  put('key', record.key);
+  put('reasonCode', record.reasonCode);
+  put('ticketRef', record.ticketRef);
+  put('refusalReason', record.refusalReason);
+  put('rejectedBySub', record.rejectedBySub);
+  put('status', record.status);
+  return stsEvent(environment, `ai.kilo.sts.secret_crud.${record.action}`, {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: secretCrudActivity(record),
+    outcome: record.outcome,
+    ...(record.refusalReason === undefined ? {} : { outcomeDetail: record.refusalReason }),
+    actor: { kind: record.actorKind ?? 'user', id: record.actorSub.slice(0, 256) },
+    attributes,
   });
 }

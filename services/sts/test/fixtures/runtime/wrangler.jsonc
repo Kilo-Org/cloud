@@ -27,11 +27,11 @@
     },
   ],
   "vars": {
-    "STS_ENVIRONMENT": "staging",
+    "STS_ENVIRONMENT": "development",
     "STS_ISSUER": "https://sts.sts-test.invalid",
     "MANAGER_BASE_URL": "https://manager.sts-test.invalid",
     "MANAGER_PROJECT_ID": "test-project-id",
-    "MANAGER_ENVIRONMENT_SLUG": "staging",
+    "MANAGER_ENVIRONMENT_SLUG": "development",
     "MANAGER_IDENTITY_ID": "test-identity-id",
     "MINTING_MANAGER_IDENTITY_ID": "test-minting-identity-id",
     "DO_JURISDICTION": "none",

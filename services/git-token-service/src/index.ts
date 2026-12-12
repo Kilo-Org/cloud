@@ -34,6 +34,8 @@ import {
 import {
   GIT_TOKEN_LEGACY_AUDIENCES,
   GIT_TOKEN_REQUEST_MAX_BYTES,
+  UNENROLLED_GIT_TOKEN_ROUTES,
+  UNENROLLED_GIT_TOKEN_ROUTE_PREFIX,
   type GitAssertionActor,
   type GitTokenRoute,
 } from '@kilocode/worker-utils/git-token-assertion';
@@ -110,6 +112,9 @@ import {
 import {
   GitHubUserAuthorizationService,
   type GitAuthorConfig,
+  type GitHubCommitSigningGrant,
+  type GitHubCommitSigningFailureReason,
+  type GitHubCommitSigningResult as UserCommitSigningResult,
   type ManagedGitHubFallbackReason as UserAuthorizationFallbackReason,
 } from './github-user-authorization-service.js';
 import {
@@ -132,7 +137,10 @@ import {
   BitbucketPullRequestRequestSchema,
   BitbucketWorkspaceTargetSchema,
 } from './bitbucket-code-review-service.js';
-import { isLiveBitbucketCodeReviewGrant } from './bitbucket-code-review-grant.js';
+import {
+  isLiveBitbucketCodeReviewGrant,
+  isUnenrolledBitbucketCodeReviewAllowed,
+} from './bitbucket-code-review-grant.js';
 import {
   BitbucketWorkspaceAccessTokenAuthorizationService,
   type BitbucketWorkspaceAccessTokenAuthorizationResult,
@@ -214,6 +222,8 @@ export type GetCloudAgentAuthForRepoSuccess = {
   ownedByOrganizationId: string | null;
   gitAuthor: GitAuthorConfig;
   commitCoAuthor?: GitAuthorConfig;
+  /** Present only for a personal, non-task-scoped grant with a stored signing key. */
+  gitSigning?: GitHubCommitSigningGrant;
   fallbackReason?: ManagedGitHubFallbackReason;
 };
 
@@ -264,6 +274,23 @@ export type IssueGitHubSessionCapabilityResult =
         | typeof GITHUB_INSTALLATION_TOKEN_REJECTED
         | typeof GITHUB_IP_ALLOW_LIST;
     };
+
+export type GitCommitSigningRequest = {
+  capability: string;
+  outboundContainerId: string;
+  commitBytes: Uint8Array;
+};
+export type GitCommitSigningFailureReason =
+  | GitHubSessionCapabilityFailureReason
+  | 'container_mismatch'
+  | 'task_capability_not_signable'
+  | 'not_a_personal_capability'
+  | 'signing_not_granted'
+  | 'signing_unavailable'
+  | GitHubCommitSigningFailureReason;
+export type GitCommitSigningResult =
+  | { success: true; signature: string }
+  | { success: false; reason: GitCommitSigningFailureReason };
 
 export type RedeemGitHubSessionCapabilityParams = {
   requestContentType?: string;
@@ -1101,7 +1128,10 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       return installationAuth('insufficient_user_access');
     }
 
-    const selection = await this.githubUserAuthorizationService.selectUserAuthorization(params);
+    const selection = await this.githubUserAuthorizationService.selectUserAuthorization({
+      ...params,
+      allowCommitSigning: params.taskScope === undefined,
+    });
     if (!selection.selected) return installationAuth(selection.reason);
     if (params.taskScope && selection.credentialSource === 'provided_token')
       return { success: false, reason: 'provided_token_not_supported' };
@@ -1116,6 +1146,9 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
       ownedByOrganizationId: installation.ownedByOrganizationId,
       gitAuthor: selection.gitAuthor,
       commitCoAuthor: installationAuthor,
+      ...(params.taskScope === undefined && selection.gitSigning
+        ? { gitSigning: selection.gitSigning }
+        : {}),
     };
   }
 
@@ -1209,6 +1242,9 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
               this.secretsCtx
             );
+            // The authorization service decides the rollout allowlist; a
+            // task-scoped capability still never carries signing.
+            const signing = params.taskScope === undefined ? auth.gitSigning : undefined;
             capability = new GitHubSessionCapabilityCodec(encryptionKey).issue({
               userId: params.userId,
               accessPurpose: params.accessPurpose ?? 'workflow',
@@ -1223,6 +1259,16 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
               source: auth.source,
               identity: this.getSessionIdentity(auth),
               ...(taskGrant ? { taskGrant } : {}),
+              ...(signing
+                ? {
+                    signing: {
+                      authorizationId: signing.authorizationId,
+                      githubUserId: signing.githubUserId,
+                      connectionGeneration: signing.connectionGeneration,
+                      signingKeyVersion: signing.signingKeyVersion,
+                    },
+                  }
+                : {}),
             });
           } catch {
             return { success: false, reason: 'capability_configuration_error' };
@@ -1239,6 +1285,9 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
             ownedByOrganizationId: auth.ownedByOrganizationId,
             gitAuthor: auth.gitAuthor,
             ...(auth.commitCoAuthor !== undefined ? { commitCoAuthor: auth.commitCoAuthor } : {}),
+            ...(params.taskScope === undefined && auth.gitSigning !== undefined
+              ? { gitSigning: auth.gitSigning }
+              : {}),
             ...(auth.fallbackReason !== undefined ? { fallbackReason: auth.fallbackReason } : {}),
           };
         }
@@ -1944,19 +1993,100 @@ export class GitTokenRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
   }
 }
 
+/**
+ * Signs personal GitHub commit bytes for Cloud Agent. It is a separate entrypoint
+ * so only the service binding that names it can call it; `security-sync` and
+ * `security-auto-analysis` bind `GitTokenRPCEntrypoint` and therefore cannot.
+ * The caller supplies no identity values: every one comes from the sealed
+ * capability and is re-checked against the database row before a key is used.
+ */
+export class GitCommitSigningRPCEntrypoint extends WorkerEntrypoint<CloudflareEnv> {
+  private githubUserAuthorizationService: GitHubUserAuthorizationService;
+  /** The invocation context every secret read from this entrypoint runs under. */
+  private readonly secretsCtx: ExecutionContext;
+
+  constructor(ctx: ExecutionContext, env: CloudflareEnv) {
+    super(ctx, env);
+    this.secretsCtx = ctx;
+    this.githubUserAuthorizationService = new GitHubUserAuthorizationService(env, ctx);
+  }
+
+  async signGitCommit(params: GitCommitSigningRequest): Promise<GitCommitSigningResult> {
+    const deny = (reason: GitCommitSigningFailureReason): GitCommitSigningResult => {
+      console.warn(JSON.stringify({ logTag: 'github_user_commit_sign_denied', reason }));
+      return { success: false, reason };
+    };
+
+    let claims;
+    try {
+      const encryptionKey = await readGitTokenServiceSecret(
+        this.env,
+        'SCM_SESSION_CAPABILITY_ENCRYPTION_KEY',
+        this.secretsCtx
+      );
+      claims = new GitHubSessionCapabilityCodec(encryptionKey).decode(params.capability);
+    } catch (error) {
+      return deny(
+        error instanceof GitHubSessionCapabilityError
+          ? error.reason
+          : 'capability_configuration_error'
+      );
+    }
+
+    if (claims.outboundContainerId !== params.outboundContainerId)
+      return deny('container_mismatch');
+    // Version 3 is a task-scoped capability. Its grant can act through a user's
+    // OAuth authorization, but it must never carry or obtain a signing key.
+    if (claims.version !== 2) return deny('task_capability_not_signable');
+    if (claims.source !== 'user') return deny('not_a_personal_capability');
+    const signing = claims.signing;
+    if (!signing) return deny('signing_not_granted');
+
+    let result: UserCommitSigningResult;
+    try {
+      result = await this.githubUserAuthorizationService.signCommitForUser({
+        kiloUserId: claims.userId,
+        githubUserId: signing.githubUserId,
+        authorizationId: signing.authorizationId,
+        connectionGeneration: signing.connectionGeneration,
+        signingKeyVersion: signing.signingKeyVersion,
+        commitBytes: params.commitBytes,
+      });
+    } catch {
+      // A storage or crypto failure can carry the query and its identity
+      // parameters. The caller gets a fixed reason; the log gets the same one.
+      return deny('signing_unavailable');
+    }
+    return result.ok
+      ? { success: true, signature: result.signature }
+      : { success: false, reason: result.reason };
+  }
+}
+
 export default {
   async fetch(request: Request, env: ServiceHttpEnv, ctx?: ExecutionContext): Promise<Response> {
-    const path = new URL(request.url).pathname;
+    const requestPath = new URL(request.url).pathname;
     if (
-      path === RESOURCE_METADATA_PATH &&
+      requestPath === RESOURCE_METADATA_PATH &&
       (request.method === 'GET' || request.method === 'HEAD')
     ) {
       return gitBrowserResourceMetadata(env);
     }
-    if (request.method === 'GET' && path === gitServiceReceiver.metadataPath) {
+    if (request.method === 'GET' && requestPath === gitServiceReceiver.metadataPath) {
       return gitServiceResourceMetadata(env) ?? new Response(null, { status: 404 });
     }
+    // The runtime fallback twin of a route: an old worker has no prefix handling, so it answers
+    // 404 before admission and before any database read or provider mutation.
+    const isUnenrolledFallbackRoute = requestPath.startsWith(
+      `${UNENROLLED_GIT_TOKEN_ROUTE_PREFIX}/`
+    );
+    const path = isUnenrolledFallbackRoute
+      ? `/internal/${requestPath.slice(UNENROLLED_GIT_TOKEN_ROUTE_PREFIX.length + 1)}`
+      : requestPath;
     if (!isGitTokenRoute(path)) return new Response(null, { status: 404 });
+    if (isUnenrolledFallbackRoute && UNENROLLED_GIT_TOKEN_ROUTES[path] !== true) {
+      return new Response(null, { status: 404 });
+    }
     const isGitLabCredentialBroker = path === GITLAB_CREDENTIAL_BROKER_PATH;
     // Credential-bearing endpoints must never be cached, including on their
     // shared early-return error paths (405/401/503). The GitHub user-access
@@ -1977,17 +2107,28 @@ export default {
       return new Response(null, { status: 405, headers: privateNoStoreHeaders });
     }
 
-    const admission = await admitGitAssertion(request, env, path, ctx);
+    const admission = await admitGitAssertion(request, env, path, ctx, {
+      unenrolledFallback: isUnenrolledFallbackRoute,
+    });
     if (admission.kind === 'refused') {
       if (path === BITBUCKET_WORKSPACE_ACCESS_TOKEN_PATH) {
         admission.response.headers.set('Cache-Control', 'no-store');
       }
       return admission.response;
     }
+    if (isUnenrolledFallbackRoute && admission.kind !== 'sts') {
+      return Response.json(
+        { error: 'unauthorized' },
+        { status: 403, headers: privateNoStoreHeaders }
+      );
+    }
     let authorization: GitAssertionActor;
     if (admission.kind === 'sts' || admission.kind === 'uts') {
       authorization = admission.actor;
     } else {
+      // The legacy shared-key arm: `admitGitAssertion` returns it only outside production, whose
+      // `INTERNAL_CREDENTIAL_ACCEPT` reads as `sts-only` and never re-admits the shared key. That
+      // is why services/sts/policy/git-token-service.yaml grants no NEXTAUTH_SECRET.
       const token = extractBearerToken(request.headers.get('Authorization'));
       if (!token) {
         return Response.json(
@@ -2090,9 +2231,11 @@ export default {
           await authorizationService.getAuthorization({
             userId: authorization.kiloUserId,
             orgId: authorization.organizationId,
+            // Only the HTTP token release is the unenrolled fallback; internal service callers
+            // pass no workspace workflow and must keep releasing grant-bearing workspaces.
             ...(admission.kind === 'uts'
               ? { workflow: { ...requested, grantId: admission.grantId } }
-              : {}),
+              : { requireUnenrolled: true }),
           });
         if (workspaceAuthorization.status !== 'available') {
           return Response.json(
@@ -2162,6 +2305,7 @@ export default {
           { status: 401, headers: { 'Cache-Control': 'no-store' } }
         );
       }
+      const unenrolledFallback = isUnenrolledFallbackRoute;
       try {
         const result = await handleGitLabCredentialBrokerRequest(
           env,
@@ -2172,7 +2316,10 @@ export default {
           parsed.data,
           ctx,
           admission.kind === 'uts' ? (admission.grantId ?? undefined) : undefined,
-          { includeIdentity: request.headers.get('x-kilo-include-credential-identity') === '1' }
+          {
+            includeIdentity: request.headers.get('x-kilo-include-credential-identity') === '1',
+            unenrolledFallback,
+          }
         );
         return Response.json(result, { headers: { 'Cache-Control': 'no-store' } });
       } catch {
@@ -2199,24 +2346,40 @@ export default {
       };
       const service = new BitbucketCodeReviewService(env, {}, ctx);
       // A UTS token acts only through the live Code Reviewer grant stored for the integration and
-      // workspace the request names; the check runs before any provider request.
+      // workspace the request names; the legacy STS caller is admitted only while the integration
+      // has never carried a grant (and, for a repository read, still admits the repository). The
+      // check runs before any provider request.
       const inactiveGrant = async (
         target: { integrationId: string; workspaceUuid: string; workspaceSlug: string },
         repository?: { repositoryUuid: string; repositoryFullName: string }
-      ) =>
-        admission.kind === 'uts' &&
-        (admission.grantId === null ||
-          !(await isLiveBitbucketCodeReviewGrant(env, {
-            grantId: admission.grantId,
-            organizationId: owner.orgId,
-            kiloUserId: owner.userId,
-            integrationId: target.integrationId,
-            workspaceUuid: target.workspaceUuid,
-            workspaceSlug: target.workspaceSlug,
-            ...(repository === undefined ? {} : { repository }),
-          })))
-          ? Response.json({ error: 'grant_inactive' }, { status: 403 })
-          : null;
+      ) => {
+        const inactive =
+          admission.kind === 'uts'
+            ? admission.grantId === null ||
+              !(await isLiveBitbucketCodeReviewGrant(env, {
+                grantId: admission.grantId,
+                organizationId: owner.orgId,
+                kiloUserId: owner.userId,
+                integrationId: target.integrationId,
+                workspaceUuid: target.workspaceUuid,
+                workspaceSlug: target.workspaceSlug,
+                ...(repository === undefined ? {} : { repository }),
+              }))
+            : !(await isUnenrolledBitbucketCodeReviewAllowed(env, {
+                organizationId: owner.orgId,
+                integrationId: target.integrationId,
+                workspaceUuid: target.workspaceUuid,
+                workspaceSlug: target.workspaceSlug,
+                ...(repository === undefined ? {} : { repository }),
+              }));
+        // The body read and the stored-grant lookup above can outlive a
+        // short assertion: recheck its expiry immediately before dispatch,
+        // exactly as the GitLab broker does.
+        if (admission.kind === 'uts' && admission.expiresAt <= Math.floor(Date.now() / 1000)) {
+          return Response.json({ error: 'unauthorized' }, { status: 401 });
+        }
+        return inactive ? Response.json({ error: 'grant_inactive' }, { status: 403 }) : null;
+      };
 
       try {
         switch (path) {

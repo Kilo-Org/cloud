@@ -285,6 +285,106 @@ export function childSessionTools(authority: CloudAgentAuthority) {
   ];
 }
 
+/** The tools whose procedure needs a live workspace sidebar grant. */
+const SIDEBAR_TOOL_NAMES: ReadonlySet<string> = new Set(
+  childOperations
+    .filter(tool => tool.procedure.startsWith('workspaceFolders.'))
+    .map(tool => tool.name)
+);
+
+/**
+ * The scoped tools a connection advertises. The folder tools need a live
+ * sidebar grant: without one the sidebar surface refuses every call, so
+ * advertising them only steers the agent into a guaranteed refusal. The list is
+ * advisory — `runChildSessionTool` still routes both names, and the server
+ * still refuses a call the grant no longer covers.
+ */
+export function childSessionToolsForList(
+  authority: CloudAgentAuthority,
+  folderToolsVisible: boolean
+) {
+  const tools = childSessionTools(authority);
+  return folderToolsVisible ? tools : tools.filter(tool => !SIDEBAR_TOOL_NAMES.has(tool.name));
+}
+
+/**
+ * How long the scoped tool list waits for the live sidebar grant status. A
+ * stalled read must not hold the whole MCP request: when the budget passes, the
+ * list answers with every other tool and omits only the two folder tools.
+ */
+export const WORKSPACE_FOLDER_STATUS_TIMEOUT_MS = 2_500;
+
+/** The one stable event a failed grant-status read emits. */
+const WORKSPACE_FOLDER_STATUS_EVENT = 'kilo_mcp_workspace_folder_status_unavailable';
+
+class WorkspaceFolderStatusTimeout extends Error {
+  override name = 'WorkspaceFolderStatusTimeout';
+}
+
+/**
+ * The class of a failed status read. Only this class is logged; no upstream
+ * message, response body, token or credential is.
+ */
+function workspaceFolderStatusReason(
+  error: unknown
+): 'timeout' | 'network' | 'http_status' | 'invalid_response' {
+  if (error instanceof WorkspaceFolderStatusTimeout) return 'timeout';
+  if (error instanceof JsonRpcFailure) {
+    if (typeof error.data?.['httpStatus'] === 'number') return 'http_status';
+    if (error.data?.['retryable'] === true) return 'network';
+  }
+  return 'invalid_response';
+}
+
+/**
+ * Whether this scoped connection may advertise the folder tools, from the live
+ * sidebar grant status. The read goes through the same apps/web hop as the
+ * folder tools, mints no proof and is bounded: a stalled read hides only the
+ * folder tools. Any failure hides them too — the call path keeps the
+ * server-side denial, so a hidden tool is only a lost hint, never a lost
+ * permission.
+ */
+export async function workspaceFolderToolsVisible(options: {
+  auth: ForwardedAuth;
+  catalog: Catalog;
+  webBaseUrl: string;
+  fetchImpl?: typeof fetch;
+}): Promise<boolean> {
+  const authority = options.auth.cloudAgentAuthority;
+  if (!authority) return false;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), WORKSPACE_FOLDER_STATUS_TIMEOUT_MS);
+  const deadline = new Promise<never>((_, reject) => {
+    controller.signal.addEventListener(
+      'abort',
+      () => reject(new WorkspaceFolderStatusTimeout('Sidebar grant status read timed out')),
+      { once: true }
+    );
+  });
+  try {
+    const result = await Promise.race([
+      callCatalogEndpoint({
+        ...options,
+        path: 'workspaceFolders.grantStatus',
+        input: { organizationId: authority.organizationId },
+        signal: controller.signal,
+      }),
+      deadline,
+    ]);
+    return z.strictObject({ allowed: z.boolean() }).parse(JSON.parse(result.text)).allowed;
+  } catch (error) {
+    console.warn(
+      JSON.stringify({
+        event: WORKSPACE_FOLDER_STATUS_EVENT,
+        reason: workspaceFolderStatusReason(error),
+      })
+    );
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 const repositoryListProcedures = {
   github: 'listGitHubRepositories',
   gitlab: 'listGitLabRepositories',

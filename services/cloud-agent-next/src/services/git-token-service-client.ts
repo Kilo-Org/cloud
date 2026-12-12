@@ -12,6 +12,7 @@ import type {
   BitbucketTokenFailureReason,
   GetGitLabTokenFailureReason,
   GitAuthorConfig,
+  GitHubCommitSigningGrant,
   GitTokenService,
   ManagedGitHubFallbackReason,
 } from '../types.js';
@@ -209,6 +210,8 @@ export type ResolvedCloudAgentGitHubCapability = {
   gitAuthor: GitAuthorConfig;
   commitCoAuthor?: GitAuthorConfig;
   fallbackReason?: ManagedGitHubFallbackReason;
+  /** The personal commit-signing identity the service sealed into the capability. */
+  gitSigning?: GitHubCommitSigningGrant;
 };
 
 type IssueCloudAgentGitHubSessionCapabilityParams = {
@@ -453,6 +456,7 @@ export async function issueCloudAgentGitHubSessionCapability(
         source: result.source,
         gitAuthor: result.gitAuthor,
         ...(result.commitCoAuthor ? { commitCoAuthor: result.commitCoAuthor } : {}),
+        ...(result.gitSigning ? { gitSigning: result.gitSigning } : {}),
         ...(result.fallbackReason ? { fallbackReason: result.fallbackReason } : {}),
       },
     };

@@ -4,7 +4,13 @@ import { z } from 'zod';
 import type { UtsDb } from '../../db/client';
 import { signInPendingSignups } from '../../db/schema';
 import { randomCredential, sha256 } from '../../token/credentials';
-import { bytes, col, dbInputError, signInWithMethod } from '../identity-settlement';
+import {
+  type SsoDecision,
+  bytes,
+  col,
+  dbInputError,
+  signInWithMethod,
+} from '../identity-settlement';
 import type {
   BeginSignUpInput,
   CompleteSignUpInput,
@@ -51,11 +57,11 @@ export async function beginSignUp(
     insert into ${p} (${col(p.admissionId)}, ${col(p.provider)}, ${col(p.subject)}, ${col(p.email)},
       ${col(p.emailProven)}, ${col(p.method)}, ${col(p.turnstilePassed)}, ${col(p.clientId)},
       ${col(p.hostedDomain)}, ${col(p.name)}, ${col(p.imageUrl)}, ${col(p.returnTo)},
-      ${col(p.cookieHash)}, ${col(p.expiresAt)})
+      ${col(p.cookieHash)}, ${col(p.vercelJa4)}, ${col(p.expiresAt)})
     values (${crypto.randomUUID()}, ${input.provider}, ${input.subject}, ${input.email},
       ${input.emailProven}, ${input.method}, ${input.turnstilePassed}, ${input.clientId},
       ${input.hostedDomain}, ${input.name}, ${input.imageUrl}, ${input.returnTo},
-      ${bytes(await sha256(secret))}, now() + interval '10 minutes')
+      ${bytes(await sha256(secret))}, ${input.vercelJa4 ?? null}, now() + interval '10 minutes')
     returning ${col(p.id)}
   `);
   const row = inserted.rows[0];
@@ -84,6 +90,7 @@ export async function readSignUp(
       name: p.name,
       imageUrl: p.imageUrl,
       returnTo: p.returnTo,
+      vercelJa4: p.vercelJa4,
     })
     .from(p)
     .where(
@@ -99,6 +106,13 @@ export async function readSignUp(
     : { ...row, provider: signUpProvider(row.provider), method: signUpMethod(row.method) };
 }
 
+export async function consumeSignUp(tx: UtsDb, id: string, cookieHash: Uint8Array): Promise<void> {
+  await tx
+    .update(p)
+    .set({ consumedAt: now })
+    .where(and(eq(p.id, id), eq(p.cookieHash, bytes(cookieHash)), isNull(p.consumedAt)));
+}
+
 /**
  * The card's one completion: lock the pending row, sign the proven method in, and consume the row
  * in the same transaction. The lock makes a double submit safe: the second request finds the row
@@ -107,7 +121,8 @@ export async function readSignUp(
  */
 export async function completeSignUp(
   tx: UtsDb,
-  input: CompleteSignUpInput
+  input: CompleteSignUpInput,
+  sso: SsoDecision
 ): Promise<CompleteSignUpResult> {
   const [row] = await tx
     .select({
@@ -137,9 +152,18 @@ export async function completeSignUp(
       network: input.network,
       sessionTokenHash: input.sessionTokenHash,
     },
-    { provider: row.provider, subject: row.subject, email: row.email, connectionId: null },
+    {
+      provider: row.provider,
+      subject: row.subject,
+      email: row.email,
+      connectionId: null,
+      workosOrganizationId: null,
+    },
     method,
-    input.expectedAccount
+    input.expectedAccount,
+    sso,
+    null,
+    null
   );
   if (settled.outcome !== 'signed_in') return { outcome: settled.outcome };
   await tx

@@ -21,26 +21,44 @@ function memoryStorage() {
   };
 }
 
-const sts = {
-  async mintTokens(request: MintRequest): Promise<MintResult> {
-    return {
-      status: 'ok',
-      tokens: request.tokens.map(entry => ({
-        status: 'issued' as const,
-        audience: entry.audience,
-        scope: entry.scope,
-        token: `sts-${entry.scope}`,
-        jti: crypto.randomUUID(),
-        expiresAt: Math.floor(Date.now() / 1000) + 300,
-      })),
-    };
-  },
-};
+const RPC_RECEIVER_MISSING = 'The RPC receiver does not implement the method "mintTokens"';
 
-const env = {
-  ENVIRONMENT: 'development',
-  STS: sts,
-};
+/**
+ * A strict Workers service binding. Its method runs only when the receiver is the binding itself,
+ * and the method handle cannot be re-bound: workerd answers the receiver error for a bound copy
+ * even though `Function.prototype.bind` keeps the stub as `this`. `mints` counts accepted calls.
+ */
+function strictSts() {
+  const binding = {
+    mints: 0,
+    async mintTokens(this: unknown, request: MintRequest): Promise<MintResult> {
+      if (this !== binding) throw new TypeError(RPC_RECEIVER_MISSING);
+      binding.mints += 1;
+      return {
+        status: 'ok',
+        tokens: request.tokens.map(entry => ({
+          status: 'issued' as const,
+          audience: entry.audience,
+          scope: entry.scope,
+          token: `sts-${entry.scope}`,
+          jti: crypto.randomUUID(),
+          expiresAt: Math.floor(Date.now() / 1000) + 300,
+        })),
+      };
+    },
+  };
+  Object.defineProperty(binding.mintTokens, 'bind', {
+    value: () => async () => {
+      throw new TypeError(RPC_RECEIVER_MISSING);
+    },
+  });
+  return binding;
+}
+
+function mintEnv() {
+  const sts = strictSts();
+  return { env: { ENVIRONMENT: 'development', STS: sts }, sts };
+}
 
 function answer(status: number, token = 'runtime-1', expiresIn = 300) {
   return status === 200
@@ -57,6 +75,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 describe('sessionIngestRuntimeToken', () => {
   it('keeps the existing token path when no parent is recorded', async () => {
+    const { env } = mintEnv();
     const fetch = vi.fn();
     vi.stubGlobal('fetch', fetch);
     const storage = memoryStorage();
@@ -66,6 +85,7 @@ describe('sessionIngestRuntimeToken', () => {
   });
 
   it('mints from the parent, reuses the token, and renews it a minute before it expires', async () => {
+    const { env, sts } = mintEnv();
     const fetch = vi
       .fn()
       .mockResolvedValueOnce(answer(200, 'runtime-1'))
@@ -78,6 +98,7 @@ describe('sessionIngestRuntimeToken', () => {
     const read = () => sessionIngestRuntimeToken({ env, storage, held, now: () => now });
 
     expect(await read()).toBe('runtime-1');
+    expect(sts.mints).toBe(1);
     const [url, init] = fetch.mock.calls[0];
     expect(url).toBe('http://localhost:8800/internal/session-ingest/runtime-tokens');
     expect(JSON.parse(init.body)).toEqual({
@@ -95,6 +116,7 @@ describe('sessionIngestRuntimeToken', () => {
   });
 
   it('throws the terminal denial when UTS refuses the parent or the caller declines', async () => {
+    const { env } = mintEnv();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(answer(400)));
     const storage = memoryStorage();
     await recordSessionIngestRuntimeParent(storage, PARENT);
@@ -108,6 +130,7 @@ describe('sessionIngestRuntimeToken', () => {
   });
 
   it('throws on a UTS outage so the caller retries instead of using another token', async () => {
+    const { env } = mintEnv();
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue(answer(503)));
     const storage = memoryStorage();
     await recordSessionIngestRuntimeParent(storage, PARENT);

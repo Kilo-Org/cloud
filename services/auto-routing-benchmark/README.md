@@ -79,6 +79,12 @@ falls back to the system value. Publishing reads effective values only.
   median requests per auto session from `GET /api/internal/auto-routing-benchmark/production-profile`
   on apps/web over a 6-hour window, with a 10-second timeout. An unavailable or slow endpoint
   leaves the previous computed values.
+- `accuracyShrinkK`: a fixed per-router constant (`15` for Efficient, `30` for Frontier), like
+  decider repetitions. It pools each pair's route accuracy toward that pair's case-weighted
+  accuracy over every scored route, `(route correct + k × pooled accuracy) / (route cases + k)`,
+  and applies when building routing tables and when optimizing thresholds, before ranking,
+  thresholds and sticky checks. The published `accuracy` is the pooled value. The
+  effort-by-complexity mapping and custom routers keep measured accuracy.
 - Each setting has its own value schema. `PUT /admin/config` rejects an override that does not
   fit its setting (400), and stored overrides or computed values that do not fit are ignored.
 - `frontierMinAccuracyDelta`, `switchCostFactor`, `bestAccuracySwitchThreshold`,

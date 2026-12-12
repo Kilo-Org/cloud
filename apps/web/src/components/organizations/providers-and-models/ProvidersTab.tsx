@@ -11,6 +11,7 @@ import {
   BYOK_ONLY_DESCRIPTION,
   ByokOnlyTag,
   ProviderPolicyTag,
+  RETAINS_PROMPTS_DESCRIPTION,
 } from '@/components/organizations/providers-and-models/PolicyPills';
 import type { ProviderRow } from '@/components/organizations/providers-and-models/providersAndModels.types';
 import type { ProviderPolicyFilter } from '@/components/organizations/providers-and-models/useProvidersAndModelsAllowListsState';
@@ -120,7 +121,12 @@ export function ProvidersTab({
                     />
                   </div>
                   <div className="space-y-2">
-                    <div className="text-muted-foreground text-xs">Retains prompts</div>
+                    <div
+                      className="text-muted-foreground text-xs"
+                      title={RETAINS_PROMPTS_DESCRIPTION}
+                    >
+                      Retains prompts
+                    </div>
                     <RadioButtonGroup
                       options={providerPolicyFilterOptions}
                       value={providerRetainsPromptsFilter}

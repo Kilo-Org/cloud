@@ -30,6 +30,12 @@ export type RunStepUpGuardParams = {
   userId: string;
   credential: PrivilegedCredentialKind;
   webSessionId?: string | null;
+  /**
+   * When a UTS browser session carries `amr` including `'passkey'`, its `auth_time` (verified
+   * directly by UTS). Satisfies session-class step-up within `policy.maxAgeMs`; never satisfies
+   * operation-class single-use step-up.
+   */
+  utsPasskeyVerifiedAt?: Date | null;
   actionClass: PrivilegedActionClass;
   /** The target account or organization this request acts on, when known. */
   target: PrivilegedTarget;
@@ -38,6 +44,33 @@ export type RunStepUpGuardParams = {
   method: string | null;
   surface: StepUpSurface;
 };
+
+const UTS_PASSKEY_CLOCK_SKEW_MS = 60_000;
+
+/**
+ * Projects a UTS browser session's own passkey verification into a fresh session-class
+ * `AdminStepUpState`, or `null` when absent, stale, or for an operation-class action.
+ */
+export function freshUtsSessionStepUpState(
+  utsPasskeyVerifiedAt: Date | null | undefined,
+  actionClass: PrivilegedActionClass,
+  now: Date = new Date()
+): Extract<AdminStepUpState, { status: 'fresh' }> | null {
+  if (isOperationStepUpClass(actionClass)) return null;
+  if (!(utsPasskeyVerifiedAt instanceof Date)) return null;
+  const verifiedMs = utsPasskeyVerifiedAt.getTime();
+  if (!Number.isFinite(verifiedMs)) return null;
+  const policy = stepUpPolicyFor(actionClass);
+  const nowMs = now.getTime();
+  if (verifiedMs > nowMs + UTS_PASSKEY_CLOCK_SKEW_MS) return null;
+  if (nowMs - verifiedMs > policy.maxAgeMs) return null;
+  return {
+    status: 'fresh',
+    method: 'webauthn_uv',
+    verifiedAt: utsPasskeyVerifiedAt.toISOString(),
+    expiresAt: new Date(verifiedMs + policy.maxAgeMs).toISOString(),
+  };
+}
 
 export function stepUpErrorCodeForState(state: AdminStepUpState): StepUpErrorCode {
   switch (state.status) {
@@ -213,6 +246,11 @@ export async function runStepUpGuard(params: RunStepUpGuardParams): Promise<Admi
     surface: params.surface,
     target: params.target,
   });
+
+  if (params.credential === 'uts_session' && params.webSessionId) {
+    const utsFresh = freshUtsSessionStepUpState(params.utsPasskeyVerifiedAt, params.actionClass);
+    if (utsFresh !== null) return utsFresh;
+  }
 
   let state: AdminStepUpState;
   try {

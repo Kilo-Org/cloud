@@ -1,9 +1,8 @@
-import { UTS_FEED_COUNT } from '@kilocode/uts-contracts';
+import { UTS_FEED_COUNT, plainRpcResult } from '@kilocode/uts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import type { WaitUntil } from '../db/client';
 import { getFeedStub } from '../dos/stubs';
 import type { Env, UtsConfig } from '../env';
-import type { FeedPublishResult } from '../feed/UtsFeedDO';
 import type { FeedEntry } from './entries';
 
 /**
@@ -37,16 +36,9 @@ export function feedPublisher(env: Env, config: UtsConfig, context: WaitUntil): 
     const deadlineAt = Date.now() + FEED_PUBLISH_DEADLINE_MS;
     const retry = stubRetryForDeadline(deadlineAt);
     const writes = Array.from({ length: UTS_FEED_COUNT }, async (_, feed) => {
-      const result = await withCallScope({ deadlineAt }, async (): Promise<FeedPublishResult> => {
-        const stub = getFeedStub(env, config, feed, { retry });
-        // Partial: only a workerd RPC result carries a disposer.
-        const answered: FeedPublishResult & Partial<Disposable> = await stub.publish(entries);
-        try {
-          return { ...answered };
-        } finally {
-          answered[Symbol.dispose]?.();
-        }
-      });
+      const result = await withCallScope({ deadlineAt }, () =>
+        plainRpcResult(getFeedStub(env, config, feed, { retry }).publish(entries))
+      );
       if (result.status !== 'stored') {
         throw new Error(`feed ${feed} answered ${result.status}: ${result.reason}`);
       }

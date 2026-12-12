@@ -8,6 +8,10 @@ import {
   identityStoreRuntimeTokens,
 } from '../../src/session-ingest-runtime/store';
 import { TestDatabase, sqlStateOf, waitForLockWaiters } from './harness';
+import { AuthorityFixture } from './sso-stub';
+
+/** The in-memory organization authority each store in this file reads. */
+const authorityFixture = new AuthorityFixture();
 
 /**
  * The owner registers and ends runtime parent leases. The app login independently authorizes
@@ -23,7 +27,7 @@ beforeAll(async () => {
   db = await TestDatabase.create();
   owner = await db.connectAsOwner();
   app = await db.connect('uts_app_a');
-  mint = identityStoreRuntimeTokens(new IdentityStore(app));
+  mint = identityStoreRuntimeTokens(new IdentityStore(app), authorityFixture.ports);
 });
 afterAll(() => db.drop());
 
@@ -40,11 +44,7 @@ async function insertAccount(memberOf: string | null = null): Promise<string> {
     `${randomBytes(4).toString('hex')}@example.com`,
   ]);
   if (memberOf !== null) {
-    await owner.query(
-      `INSERT INTO uts.org_memberships (org_id, account_id, role, event_version)
-       VALUES ($1, $2, 'member', 1)`,
-      [memberOf, id]
-    );
+    authorityFixture.member(id, memberOf, 'member');
   }
   return id;
 }
@@ -108,6 +108,39 @@ describe('uts.mint_session_ingest_runtime_token', () => {
     expect(result.accountId).toBe(parent.accountId);
     expect(result.expiresAt).toBeGreaterThanOrEqual(before + 299);
     expect(result.expiresAt).toBeLessThanOrEqual(Math.floor(Date.now() / 1000) + 300);
+  });
+
+  it('audits each issued token by id, and each refusal, in the mint transaction', async () => {
+    const parent = await livePersonalParent();
+    const result = await mint(input(parent));
+    if (result.outcome !== 'issued') throw new Error(`expected issued, got ${result.outcome}`);
+    expect(await mint(input(parent, { rootSessionId: rootSession() }))).toEqual({
+      outcome: 'binding_mismatch',
+    });
+    const { rows } = await owner.query<{ event_type: string; event: unknown }>(
+      'SELECT event_type, event FROM uts.audit_events WHERE account_id = $1 ORDER BY id',
+      [parent.accountId]
+    );
+    expect(rows).toMatchObject([
+      {
+        event_type: 'ai.kilo.uts.token.issued',
+        event: {
+          data: {
+            outcome: 'success',
+            actor: { kind: 'workload', id: 'cloud-agent-next' },
+            attributes: {
+              grantType: 'session_ingest_runtime',
+              parentId: parent.id,
+              tokenRefs: [result.tokenId],
+            },
+          },
+        },
+      },
+      {
+        event_type: 'ai.kilo.uts.token.denied',
+        event: { data: { outcome: 'denied', outcomeDetail: 'binding_mismatch' } },
+      },
+    ]);
   });
 
   it('answers an absolute expiry that never passes the parent expiry', async () => {
@@ -194,15 +227,11 @@ describe('uts.mint_session_ingest_runtime_token', () => {
     await insertParent(parent);
     expect((await mint(input(parent))).outcome).toBe('issued');
     expect(await mint(input(parent, { orgId: null }))).toEqual({ outcome: 'binding_mismatch' });
-    await owner.query(
-      `UPDATE uts.org_memberships SET status = 'removed', removed_at = now()
-       WHERE org_id = $1 AND account_id = $2`,
-      [ORG, parent.accountId]
-    );
+    authorityFixture.removeMember(parent.accountId, ORG);
     expect(await mint(input(parent))).toEqual({ outcome: 'membership_denied' });
   });
 
-  it.each(['parent', 'membership', 'account'] as const)(
+  it.each(['parent', 'account'] as const)(
     'answers %s authority that changes under a queued mint',
     async authority => {
       const parent = {
@@ -231,12 +260,6 @@ describe('uts.mint_session_ingest_runtime_token', () => {
              WHERE id = $1 AND ended_at IS NULL`,
             [parent.id]
           );
-        } else if (authority === 'membership') {
-          await owner.query(
-            `UPDATE uts.org_memberships SET status = 'removed', removed_at = now()
-            WHERE org_id = $1 AND account_id = $2`,
-            [ORG, parent.accountId]
-          );
         } else {
           await owner.query(
             `UPDATE uts.accounts SET status = 'blocked', blocked_at = now()
@@ -251,7 +274,6 @@ describe('uts.mint_session_ingest_runtime_token', () => {
         await owner.query('COMMIT');
         const expected = {
           parent: 'parent_ended',
-          membership: 'membership_denied',
           account: 'account_inactive',
         }[authority];
         expect(await current).toEqual({ outcome: expected });

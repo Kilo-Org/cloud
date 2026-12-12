@@ -18,6 +18,8 @@ import {
   verifyKiloTokenForPolicy,
 } from '@kilocode/worker-utils/kilo-token-policy';
 import { organizationAccessQuery } from '@kilocode/worker-utils/organization-membership';
+import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
+import { isInteractiveUserUtsGrant } from '@kilocode/uts-contracts';
 import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { decodeJwt, jwtVerify, SignJWT } from 'jose';
 import { z } from 'zod';
@@ -41,7 +43,7 @@ import { rateLimit } from './rate-limit';
 import { jsonResponse, requestMetrics, timed } from './metrics';
 import { clientGeoHashKey, readSessionSyncSecret, type SessionSyncSecretsEnv } from './secrets';
 import { exchangeCloudAgentUpload, type CloudAgentUploadEnv } from './cloud-agent-upload';
-import type { UtsTicketRedeemer } from './live/uts-ticket';
+import type { UtsTicketRedeemerBinding } from '@kilocode/worker-uts-auth/ticket';
 
 export type { Principal };
 
@@ -57,7 +59,7 @@ export type AuthEnv = CloudAgentUploadEnv &
     /** The UTS feed Worker's `FeedReader` entrypoint, bound with this Worker's deployed name. */
     UTS_FEED?: UtsFeedBinding;
     /** The UTS mint Worker's `TicketRedeemer` entrypoint, which consumes one-use live tickets. */
-    UTS_TICKETS?: UtsTicketRedeemer;
+    UTS_TICKETS?: UtsTicketRedeemerBinding;
   };
 
 /**
@@ -156,7 +158,14 @@ type AccountCredential =
       pepper: string | null;
       deviceSessionID: string | undefined;
     }
-  | { kind: 'uts'; userID: string };
+  | {
+      kind: 'uts';
+      userID: string;
+      amr: readonly string[] | undefined;
+      interactive: boolean;
+      ssoOrganizationId?: string;
+      tokenOrganizationId?: string;
+    };
 type Credential = AccountCredential & { expiresAt: number };
 
 /** Refuses a secret that is missing or shorter than the minimum this Worker requires. */
@@ -371,18 +380,48 @@ async function checkAccount(
     if (denial !== undefined) denial.code = 'organization_access_denied';
     return failure(403, 'organization_access_denied', 'Organization access is required');
   }
+
+  // An interactive user token acting for an organization answers to that organization's live SSO
+  // policy. A workload or delegated token keeps its grant-based admission.
+  if (
+    credential.kind === 'uts' &&
+    organizationID !== undefined &&
+    credential.interactive &&
+    !(await admitsInteractiveOrganizationCredential(db, {
+      organizationId: organizationID,
+      amr: credential.amr,
+      ...(credential.tokenOrganizationId !== undefined && {
+        tokenOrganizationId: credential.tokenOrganizationId,
+      }),
+      ...(credential.ssoOrganizationId !== undefined && {
+        ssoOrganizationId: credential.ssoOrganizationId,
+      }),
+    }))
+  ) {
+    if (denial !== undefined) denial.code = 'sso_required';
+    return failure(403, 'sso_required', 'Single sign-on is required');
+  }
   return undefined;
 }
 
 /** Recheck the account and organization on every directly admitted UTS request. */
 export async function authorizeUtsAccount(
   env: Pick<AuthEnv, 'HYPERDRIVE'>,
-  principal: Principal
+  principal: Principal,
+  identity: {
+    amr: readonly string[] | undefined;
+    interactive: boolean;
+    ssoOrganizationId?: string;
+    tokenOrganizationId?: string;
+  } = {
+    amr: undefined,
+    interactive: false,
+  }
 ): Promise<Response | undefined> {
   try {
     return await checkAccount(
       getWorkerDb(env.HYPERDRIVE.connectionString),
-      { kind: 'uts', userID: principal.userID },
+      { kind: 'uts', userID: principal.userID, ...identity },
       principal.tenant.type === 'organization' ? principal.tenant.id : undefined
     );
   } catch (error) {
@@ -496,7 +535,17 @@ async function exchangeRequest(
       // against the live revocation feed by the gate above, names the exact device session, and
       // is signed by the issuer rather than this Worker. The exchange confirms the same account
       // and tenant and returns it unchanged; there is no Worker-local signing secret.
-      credential = { kind: 'uts', userID: decision.caller.userId, expiresAt: decision.claims.exp };
+      credential = {
+        kind: 'uts',
+        userID: decision.caller.userId,
+        expiresAt: decision.claims.exp,
+        amr: decision.claims.amr,
+        interactive: isInteractiveUserUtsGrant(decision.claims),
+        ...(decision.claims.org !== undefined && { tokenOrganizationId: decision.claims.org }),
+        ...(decision.claims.sso_org !== undefined && {
+          ssoOrganizationId: decision.claims.sso_org,
+        }),
+      };
     } else {
       const nextAuthSecret = requireSecret(
         await readSessionSyncSecret(env, 'NEXTAUTH_SECRET', ctx, MIN_GRANT_SECRET_BYTES),
@@ -655,7 +704,12 @@ export async function verifyUtsCredential(
         : { type: 'organization' as const, id: decision.caller.org };
     const principal = principalSchema.safeParse({ userID: decision.caller.userId, tenant });
     if (!principal.success) return undefined;
-    const denied = await authorizeUtsAccount(env, principal.data);
+    const denied = await authorizeUtsAccount(env, principal.data, {
+      amr: decision.claims.amr,
+      interactive: isInteractiveUserUtsGrant(decision.claims),
+      ...(decision.claims.org !== undefined && { tokenOrganizationId: decision.claims.org }),
+      ...(decision.claims.sso_org !== undefined && { ssoOrganizationId: decision.claims.sso_org }),
+    });
     if (denied) return denied;
     return { principal: principal.data, expiresAt: decision.claims.exp };
   } catch (error) {

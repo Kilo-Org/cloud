@@ -35,11 +35,11 @@ const KeySetShardSchema = z
   .min(0)
   .max(KEY_SET_SHARD_COUNT - 1);
 
-const SIGNER_NAME_PATTERN = /^(production|staging|development):signer:(\d{2})$/;
-const KEY_SET_SHARD_NAME_PATTERN = /^(production|staging|development):keyset:(\d)$/;
-const FEED_NAME_PATTERN = /^(production|staging|development):feed:(\d)$/;
+const SIGNER_NAME_PATTERN = /^(production|development):signer:(\d{2})$/;
+const KEY_SET_SHARD_NAME_PATTERN = /^(production|development):keyset:(\d)$/;
+const FEED_NAME_PATTERN = /^(production|development):feed:(\d)$/;
 
-/** Object names carry the environment, so a staging object can never serve production. */
+/** Object names carry the environment, so a development object can never serve production. */
 export function signerObjectName(environment: UtsEnvironment, signer: number): string {
   return `${environment}:signer:${String(UtsSignerIndexSchema.parse(signer)).padStart(2, '0')}`;
 }

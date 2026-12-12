@@ -7,6 +7,9 @@ import {
   UTS_SIGN_IN_CREATE_SCOPE,
   UtsSignInCreateRequestSchema,
   UtsSignInCreateResponseSchema,
+  UtsSignInResolveRequestSchema,
+  UtsSignInResolveResponseSchema,
+  googleEmailIsAuthoritative,
 } from './signin-methods';
 
 const oauth = {
@@ -99,5 +102,53 @@ describe('the sign-up contract', () => {
         methods: Array.from({ length: 17 }, () => 'google'),
       }).success
     ).toBe(false);
+  });
+});
+
+describe('the sign-in resolve contract', () => {
+  it('accepts only the fields its branch names, so a request field cannot ship ahead of Web', () => {
+    // services/uts deploys before apps/web promotes, so a new request field would reach an old Web
+    // and become a 400. Every branch stays strict.
+    expect(
+      UtsSignInResolveRequestSchema.safeParse({
+        provider: 'github',
+        subject: 'subject-1',
+        emailHint: 'person@example.com',
+        clientId: 'github-client-id',
+      }).success
+    ).toBe(false);
+    expect(
+      UtsSignInResolveRequestSchema.safeParse({
+        provider: 'github',
+        subject: 'subject-1',
+        emailHint: 'person@example.com',
+      }).success
+    ).toBe(true);
+  });
+
+  it('accepts the mailbox step Web answers, and every outcome it answered before', () => {
+    for (const answer of [
+      { outcome: 'missing' },
+      { outcome: 'email_in_use' },
+      { outcome: 'refused' },
+      { outcome: 'mailbox_unverified' },
+      { outcome: 'sso_required' },
+      { outcome: 'retry' },
+      { outcome: 'ready', accountId: 'account-fixture' },
+    ])
+      expect(UtsSignInResolveResponseSchema.parse(answer)).toEqual(answer);
+  });
+});
+
+describe('googleEmailIsAuthoritative', () => {
+  it.each([
+    ['consumer Gmail', 'person@gmail.com', false, true],
+    ['consumer Googlemail', 'person@googlemail.com', false, true],
+    ['Google Workspace hosted domain', 'person@corp.example', true, true],
+    ['non-Google personal domain', 'person@example.com', false, false],
+    ['spoofed gmail suffix', 'person@mygmail.com', false, false],
+    ['spoofed googlemail suffix', 'person@notgooglemail.com', false, false],
+  ])('evaluates %s', (_label, email, hasHostedDomain, expected) => {
+    expect(googleEmailIsAuthoritative(email, hasHostedDomain)).toBe(expected);
   });
 });

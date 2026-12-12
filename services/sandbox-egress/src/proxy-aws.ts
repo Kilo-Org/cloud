@@ -9,10 +9,17 @@ import {
   type AwsFetch,
 } from '@kilocode/worker-utils/aws-client';
 import { awsBucketSchema, awsRegionSchema } from '@kilocode/worker-utils/aws-byoc';
-import { awsEc2AccountIdSchema, awsEc2InstanceIdSchema } from '@kilocode/worker-utils/aws-ec2';
+import {
+  awsEc2AccountIdSchema,
+  awsEc2EgressAllocationIdSchema,
+  awsEc2InstanceIdSchema,
+  awsEc2NetworkInterfaceIdSchema,
+  awsEc2SubnetIdSchema,
+} from '@kilocode/worker-utils/aws-ec2';
+import { createAwsEc2Client, type AwsEc2Address } from '@kilocode/worker-utils/aws-ec2-client';
+import { createAwsQueryXmlReader } from '@kilocode/worker-utils/aws-query-xml';
 import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy';
 import type { AwsNetworkSecretRef } from '@kilocode/worker-utils/network-secrets';
-
 const METADATA_ORIGIN = 'http://169.254.169.254';
 const LAUNCH_DOCUMENT_LIMIT = 262_144;
 const CREDENTIAL_REFRESH_MS = 5 * 60_000;
@@ -42,6 +49,17 @@ const identitySchema = z.object({
   instanceId: awsEc2InstanceIdSchema,
 });
 export type InstanceIdentity = z.infer<typeof identitySchema>;
+export interface InstanceNetworkState {
+  interfaceId: string;
+  primaryPrivateIp: string;
+  localIpv4s: string[];
+  publicIp?: string;
+}
+export interface InstanceRole {
+  identity(): Promise<InstanceIdentity>;
+  credentials(): Promise<AwsCredentials>;
+  networkState(): Promise<InstanceNetworkState>;
+}
 const roleCredentialsSchema = z.object({
   Code: z.literal('Success'),
   AccessKeyId: z.string(),
@@ -51,11 +69,11 @@ const roleCredentialsSchema = z.object({
 });
 
 /** The proxy instance role from IMDSv2. Credentials refresh well before AWS rotates them. */
-export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now) {
+export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now): InstanceRole {
   let cached: { credentials: AwsCredentials; refreshAt: number } | undefined;
   let loading: Promise<AwsCredentials> | undefined;
 
-  async function metadata(path: string, token?: string) {
+  async function metadataOptional(path: string, token?: string): Promise<string | undefined> {
     const response = await fetcher(
       new Request(METADATA_ORIGIN + path, {
         method: token ? 'GET' : 'PUT',
@@ -66,11 +84,20 @@ export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now) {
         signal: AbortSignal.timeout(2_000),
       })
     );
+    if (response.status === 404) {
+      await response.body?.cancel();
+      return undefined;
+    }
     if (!response.ok) {
       await response.body?.cancel();
       throw new Error('EC2 metadata unavailable');
     }
     return readAwsResponse(response, 32_768);
+  }
+  async function metadata(path: string, token?: string) {
+    const value = await metadataOptional(path, token);
+    if (value === undefined) throw new Error('EC2 metadata unavailable');
+    return value;
   }
   async function token() {
     const value = await metadata('/latest/api/token');
@@ -110,17 +137,67 @@ export function createInstanceRole(fetcher: AwsFetch = fetch, now = Date.now) {
       loading ??= load().finally(() => (loading = undefined));
       return loading;
     },
+    async networkState(): Promise<InstanceNetworkState> {
+      const session = await token();
+      const mac = z
+        .string()
+        .regex(/^[0-9a-f:]{11,32}$/i)
+        .parse((await metadata('/latest/meta-data/mac', session)).split('\n')[0]?.trim());
+      const prefix = `/latest/meta-data/network/interfaces/macs/${mac}`;
+      const [interfaceIdText, localIpv4sText, publicIpv4sText] = await Promise.all([
+        metadata(`${prefix}/interface-id`, session),
+        metadata(`${prefix}/local-ipv4s`, session),
+        metadataOptional(`${prefix}/public-ipv4s`, session),
+      ]);
+      const interfaceId = awsEc2NetworkInterfaceIdSchema.parse(interfaceIdText.trim());
+      const localIpv4s = localIpv4sText
+        .split(/\r?\n/)
+        .map(line => line.trim())
+        .filter(Boolean)
+        .map(ip => z.ipv4().parse(ip));
+      if (localIpv4s.length === 0) throw new Error('EC2 metadata local-ipv4s empty');
+      const firstPublic = publicIpv4sText
+        ?.split(/\r?\n/)
+        .map(line => line.trim())
+        .find(Boolean);
+      const publicIp = firstPublic ? z.ipv4().parse(firstPublic) : undefined;
+      return {
+        interfaceId,
+        primaryPrivateIp: localIpv4s[0],
+        localIpv4s,
+        ...(publicIp ? { publicIp } : {}),
+      };
+    },
   };
 }
-
-type InstanceRole = ReturnType<typeof createInstanceRole>;
-
 /** SSM returns its error type in the JSON body, sometimes with a namespace prefix. */
 async function ssmErrorCode(response: Response) {
   const body = z
     .object({ __type: z.string() })
     .safeParse(JSON.parse(await readAwsResponse(response, 8_192)));
   return body.success ? body.data.__type.split('#').pop() : undefined;
+}
+
+function invalidCloudFormationError(): never {
+  throw new AwsRequestError(422, 'InvalidCloudFormationError');
+}
+const cloudFormationErrorXml = createAwsQueryXmlReader(
+  'http://cloudformation.amazonaws.com/doc/2010-05-15/',
+  invalidCloudFormationError
+);
+
+/** CloudFormation reports the error code in the XML body, not in a header. */
+async function cloudFormationErrorCode(response: Response) {
+  try {
+    const root = cloudFormationErrorXml.parse(
+      await readAwsResponse(response, 8_192),
+      'ErrorResponse'
+    );
+    const error = cloudFormationErrorXml.child(root, 'Error');
+    return error ? cloudFormationErrorXml.scalar(error, 'Code') : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** The AWS calls of the stack proxy, all made with its own instance role. */
@@ -246,6 +323,212 @@ export function createProxyAws(input: {
       } catch (error) {
         if (error instanceof AwsRequestError && error.code === 'ParameterAlreadyExists')
           return false;
+        throw error;
+      }
+    },
+  };
+}
+
+export interface ProxyNetworkInterfaceSummary {
+  networkInterfaceId: string;
+  status?: string;
+  attachmentInstanceId?: string;
+  privateIps: string[];
+}
+
+export interface ProxyControlAws {
+  describeAddress(allocationId: string, signal?: AbortSignal): Promise<AwsEc2Address | undefined>;
+  describeNetworkInterfacesByPrivateIp(
+    subnetId: string,
+    privateIp: string,
+    signal?: AbortSignal
+  ): Promise<ProxyNetworkInterfaceSummary[]>;
+  assignPrivateIpAddress(
+    networkInterfaceId: string,
+    privateIp: string,
+    allowReassignment: boolean,
+    signal?: AbortSignal
+  ): Promise<void>;
+  unassignPrivateIpAddress(
+    networkInterfaceId: string,
+    privateIp: string,
+    signal?: AbortSignal
+  ): Promise<void>;
+  associateAddress(
+    allocationId: string,
+    networkInterfaceId: string,
+    privateIp: string,
+    allowReassociation: boolean,
+    signal?: AbortSignal
+  ): Promise<void>;
+  signalResource(
+    stackName: string,
+    logicalResourceId: string,
+    uniqueId: string,
+    status: 'SUCCESS' | 'FAILURE',
+    signal?: AbortSignal
+  ): Promise<void>;
+  readParameter(name: string, signal?: AbortSignal): Promise<string | undefined>;
+}
+
+const ec2Xml = createAwsQueryXmlReader('http://ec2.amazonaws.com/doc/2016-11-15/', () => {
+  throw new AwsRequestError(422, 'InvalidEc2Response');
+});
+
+/** Least-privilege EC2, CloudFormation, and SSM calls for Option B proxy boot/claim/reclaim. */
+export function createProxyControlAws(input: {
+  role: InstanceRole;
+  identity: InstanceIdentity;
+  fetch?: AwsFetch;
+}): ProxyControlAws {
+  const { region } = input.identity;
+  async function ec2Query(
+    action: string,
+    parameters: Record<string, string>,
+    signal?: AbortSignal
+  ) {
+    const client = createAwsClient({
+      region,
+      service: 'ec2',
+      credentials: await input.role.credentials(),
+      fetch: input.fetch,
+    });
+    const body = new URLSearchParams({ Action: action, Version: '2016-11-15', ...parameters });
+    const response = await client.request(`https://ec2.${region}.amazonaws.com/`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded; charset=utf-8' },
+      body: body.toString(),
+      signal,
+    });
+    return ec2Xml.parse(await readAwsResponse(response, 512 * 1024), `${action}Response`);
+  }
+  return {
+    async describeAddress(allocationId, signal) {
+      const client = createAwsEc2Client({
+        credentials: await input.role.credentials(),
+        region,
+        fetch: input.fetch,
+      });
+      return client.describeAddressDetails(allocationId, signal);
+    },
+    async describeNetworkInterfacesByPrivateIp(subnetId, privateIp, signal) {
+      const root = await ec2Query(
+        'DescribeNetworkInterfaces',
+        {
+          'Filter.1.Name': 'subnet-id',
+          'Filter.1.Value.1': awsEc2SubnetIdSchema.parse(subnetId),
+          'Filter.2.Name': 'addresses.private-ip-address',
+          'Filter.2.Value.1': z.ipv4().parse(privateIp),
+        },
+        signal
+      );
+      return ec2Xml.items(root, 'networkInterfaceSet', 'item').map(row => {
+        const attachment = ec2Xml.child(row, 'attachment');
+        const privateIps = ec2Xml
+          .items(row, 'privateIpAddressesSet', 'item')
+          .map(item => ec2Xml.optionalScalar(item, 'privateIpAddress'))
+          .filter((ip): ip is string => Boolean(ip));
+        return {
+          networkInterfaceId: awsEc2NetworkInterfaceIdSchema.parse(
+            ec2Xml.scalar(row, 'networkInterfaceId')
+          ),
+          status: ec2Xml.optionalScalar(row, 'status'),
+          attachmentInstanceId: attachment
+            ? ec2Xml.optionalScalar(attachment, 'instanceId')
+            : undefined,
+          privateIps,
+        };
+      });
+    },
+    async assignPrivateIpAddress(networkInterfaceId, privateIp, allowReassignment, signal) {
+      await ec2Query(
+        'AssignPrivateIpAddresses',
+        {
+          NetworkInterfaceId: awsEc2NetworkInterfaceIdSchema.parse(networkInterfaceId),
+          'PrivateIpAddress.1': z.ipv4().parse(privateIp),
+          AllowReassignment: allowReassignment ? 'true' : 'false',
+        },
+        signal
+      );
+    },
+    async unassignPrivateIpAddress(networkInterfaceId, privateIp, signal) {
+      await ec2Query(
+        'UnassignPrivateIpAddresses',
+        {
+          NetworkInterfaceId: awsEc2NetworkInterfaceIdSchema.parse(networkInterfaceId),
+          'PrivateIpAddress.1': z.ipv4().parse(privateIp),
+        },
+        signal
+      );
+    },
+    async associateAddress(
+      allocationId,
+      networkInterfaceId,
+      privateIp,
+      allowReassociation,
+      signal
+    ) {
+      await ec2Query(
+        'AssociateAddress',
+        {
+          AllocationId: awsEc2EgressAllocationIdSchema.parse(allocationId),
+          NetworkInterfaceId: awsEc2NetworkInterfaceIdSchema.parse(networkInterfaceId),
+          PrivateIpAddress: z.ipv4().parse(privateIp),
+          AllowReassociation: allowReassociation ? 'true' : 'false',
+        },
+        signal
+      );
+    },
+    async signalResource(stackName, logicalResourceId, uniqueId, status, signal) {
+      const client = createAwsClient({
+        region,
+        service: 'cloudformation',
+        credentials: await input.role.credentials(),
+        fetch: input.fetch,
+        // A completed stack rejects every signal with a ValidationError the caller must recognize.
+        readErrorCode: cloudFormationErrorCode,
+      });
+      const body = new URLSearchParams({
+        Action: 'SignalResource',
+        Version: '2010-05-15',
+        StackName: stackName,
+        LogicalResourceId: logicalResourceId,
+        UniqueId: uniqueId,
+        Status: status,
+      });
+      const response = await client.request(`https://cloudformation.${region}.amazonaws.com/`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded; charset=utf-8' },
+        body: body.toString(),
+        signal,
+      });
+      await response.body?.cancel();
+    },
+    async readParameter(name, signal) {
+      const client = createAwsClient({
+        region,
+        service: 'ssm',
+        credentials: await input.role.credentials(),
+        fetch: input.fetch,
+        readErrorCode: ssmErrorCode,
+      });
+      try {
+        const response = await client.request(`https://ssm.${region}.amazonaws.com/`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/x-amz-json-1.1',
+            'x-amz-target': 'AmazonSSM.GetParameter',
+          },
+          body: JSON.stringify({ Name: name, WithDecryption: true }),
+          signal,
+        });
+        const parsed = z
+          .object({ Parameter: z.object({ Value: z.string() }) })
+          .parse(JSON.parse(await readAwsResponse(response, 65_536)));
+        return parsed.Parameter.Value;
+      } catch (error) {
+        if (error instanceof AwsRequestError && error.code === 'ParameterNotFound')
+          return undefined;
         throw error;
       }
     },

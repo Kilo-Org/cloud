@@ -46,7 +46,6 @@ function latestMessagesCreateMock(): jest.Mock {
 const originalAutomatedTest = process.env.IS_IN_AUTOMATED_TEST;
 const originalNodeEnvironment = process.env.NODE_ENV;
 const originalTargetEnvironment = process.env.VERCEL_TARGET_ENV;
-const originalStagingSink = process.env.STAGING_EMAIL_REDIRECT_TO;
 const originalVercelEnvironment = process.env.VERCEL_ENV;
 const originalAutomatedTestOutbox = process.env.LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST;
 const originalMailgunKey = process.env.MAILGUN_API_KEY;
@@ -68,7 +67,6 @@ afterEach(() => {
   restoreEnvironmentVariable('IS_IN_AUTOMATED_TEST', originalAutomatedTest);
   restoreEnvironmentVariable('NODE_ENV', originalNodeEnvironment);
   restoreEnvironmentVariable('VERCEL_TARGET_ENV', originalTargetEnvironment);
-  restoreEnvironmentVariable('STAGING_EMAIL_REDIRECT_TO', originalStagingSink);
   restoreEnvironmentVariable('VERCEL_ENV', originalVercelEnvironment);
   restoreEnvironmentVariable('LOCAL_EMAIL_OUTBOX_IN_AUTOMATED_TEST', originalAutomatedTestOutbox);
   restoreEnvironmentVariable('MAILGUN_API_KEY', originalMailgunKey);
@@ -236,56 +234,6 @@ describe('Mailgun email boundary', () => {
     });
   });
 
-  it('never gives Mailgun the external staging recipient or Reply-To', async () => {
-    restoreEnvironmentVariable('NODE_ENV', 'production');
-    process.env.VERCEL_TARGET_ENV = 'staging';
-    process.env.STAGING_EMAIL_REDIRECT_TO = 'staging-email@kilocode.ai';
-
-    await expect(sendViaMailgun(message)).resolves.toBe(true);
-
-    expect(latestMessagesCreateMock()).toHaveBeenCalledWith('mail.example.test', {
-      from: 'Kilo Code <hi@app.kilocode.ai>',
-      'h:Reply-To': 'staging-email@kilocode.ai',
-      to: 'staging-email@kilocode.ai',
-      subject: '[STAGING to: customer@example.com] Transactional message',
-      html: '<p>Hello</p>',
-    });
-  });
-
-  it.each([
-    undefined,
-    '',
-    'staging@example.com',
-    'staging@subdomain.kilocode.ai',
-    'staging@kilocode.ai.example.com',
-    'first@kilocode.ai,second@kilocode.ai',
-  ])('fails closed before Mailgun when the staging sink is unsafe: %s', async sink => {
-    restoreEnvironmentVariable('NODE_ENV', 'production');
-    process.env.VERCEL_TARGET_ENV = 'staging';
-    restoreEnvironmentVariable('STAGING_EMAIL_REDIRECT_TO', sink);
-
-    await expect(sendViaMailgun(message)).rejects.toThrow('STAGING_EMAIL_REDIRECT_TO');
-    expect(mailgunClientMock).not.toHaveBeenCalled();
-  });
-
-  it('removes line breaks from the intended recipient in the staging subject', async () => {
-    restoreEnvironmentVariable('NODE_ENV', 'production');
-    process.env.VERCEL_TARGET_ENV = 'staging';
-    process.env.STAGING_EMAIL_REDIRECT_TO = 'staging-email@kilocode.ai';
-
-    await sendViaMailgun({
-      ...message,
-      to: 'customer@example.com\r\nBcc: victim@example.com',
-    });
-
-    expect(latestMessagesCreateMock()).toHaveBeenCalledWith(
-      'mail.example.test',
-      expect.objectContaining({
-        subject: '[STAGING to: customer@example.com Bcc: victim@example.com] Transactional message',
-      })
-    );
-  });
-
   it('captures local messages without constructing a Mailgun client', async () => {
     delete process.env.VERCEL_TARGET_ENV;
     restoreEnvironmentVariable('NODE_ENV', 'development');
@@ -352,7 +300,7 @@ describe('Mailgun email boundary', () => {
     );
   });
 
-  it.each(['preview', 'development', 'qa'])(
+  it.each(['preview', 'staging', 'development', 'qa'])(
     'suppresses %s without calling Mailgun',
     async target => {
       restoreEnvironmentVariable('NODE_ENV', 'production');

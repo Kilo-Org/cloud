@@ -19,9 +19,6 @@ type SecurityCallbackEnv = {
 export function securityCallbackAcceptMode(env: CloudflareEnv & SecurityCallbackEnv) {
   const mode = env.SECURITY_CALLBACK_CREDENTIAL_ACCEPT;
   if (mode === 'disabled') return 'disabled';
-  if (mode === 'legacy-binding-and-sts') {
-    return env.ENVIRONMENT === 'production' ? 'binding-only' : mode;
-  }
   const acceptance = bindingCallerAcceptance(mode);
   if (env.ENVIRONMENT !== 'production') return acceptance;
   return acceptance === null || acceptance === 'binding-only' ? acceptance : 'binding-only';
@@ -31,7 +28,6 @@ export function legacyCallbackRefusal(env: CloudflareEnv): Response | null {
   switch (securityCallbackAcceptMode(env)) {
     case 'legacy-only':
     case 'legacy-and-binding':
-    case 'legacy-binding-and-sts':
       return null;
     case 'disabled':
     case 'binding-only':

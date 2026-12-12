@@ -15,6 +15,7 @@ import {
   authorizationUrl,
   normalizeEmail,
   providerIdentity,
+  verifyIdToken,
   workosIdentity,
 } from '../../src/signin/providers/exchange';
 import { PROVIDER_SPECS, type OidcSpec, type ProviderSpec } from '../../src/signin/providers/specs';
@@ -110,6 +111,13 @@ describe('flow values', () => {
       expect(returnPathOf(value)).toBe('/device');
     }
     expect(returnPathOf('/signin/done?x=1')).toBe('/signin/done');
+    // The secret-CRUD confirmation page is NOT a sign-in return destination: recovery
+    // goes through Web (which mints the BFF handle), so it falls back like any other path.
+    const requestId = '11111111-1111-4111-8111-111111111111';
+    const nonce = 'n'.repeat(43);
+    expect(returnPathOf(`/confirm/secret-crud?request_id=${requestId}&nonce=${nonce}`)).toBe(
+      '/signin/done'
+    );
     for (const value of [
       null,
       'https://evil.example.com/authorize',
@@ -271,16 +279,16 @@ describe('configuration', () => {
     // Outside development, or with a remote endpoint, every provider and SSO is misconfigured;
     // the rest of the Worker keeps working.
     const misconfigured = { status: 'misconfigured', missing: ['SIGNIN_DEV_ENDPOINTS'] };
-    const staging = readSignInConfig(
+    const production = readSignInConfig(
       signInInput({
         ...env,
         SIGNIN_WORKOS_CLIENT_ID: 'client_1',
         SIGNIN_WORKOS_API_KEY: 'sk_test',
       }),
-      { ...config, environment: 'staging' }
+      { ...config, environment: 'production' }
     );
-    expect(staging.providers.github).toEqual(misconfigured);
-    expect(staging.sso).toEqual(misconfigured);
+    expect(production.providers.github).toEqual(misconfigured);
+    expect(production.sso).toEqual(misconfigured);
     const remote = JSON.stringify({
       github: {
         authorization: 'https://github.example/a',
@@ -342,7 +350,7 @@ function testSpec(overrides: Partial<OidcSpec> = {}): OidcSpec {
   };
 }
 
-async function idToken(claims: Record<string, unknown>, audience = 'client-1') {
+async function idToken(claims: Record<string, unknown>, audience: string | string[] = 'client-1') {
   return await new SignJWT(claims)
     .setProtectedHeader({ alg: 'RS256', kid: 'idp-key' })
     .setIssuer(ISSUER)
@@ -369,6 +377,7 @@ describe('OpenID Connect identity', () => {
     const spec = testSpec();
     const cases: [Record<string, unknown>, string, boolean][] = [
       [{ email: 'Person@Gmail.com', email_verified: true }, 'person@gmail.com', true],
+      [{ email: 'Person@Googlemail.com', email_verified: true }, 'person@googlemail.com', true],
       [
         { email: 'person@corp.example', email_verified: true, hd: 'corp.example' },
         'person@corp.example',
@@ -381,6 +390,7 @@ describe('OpenID Connect identity', () => {
         false,
       ],
       [{ email: 'person@gmail.com', email_verified: false }, 'person@gmail.com', false],
+      [{ email: 'person@googlemail.com', email_verified: false }, 'person@googlemail.com', false],
     ];
     for (const [claims, email, proven] of cases) {
       oidcStandIn(spec, await idToken({ sub: 'user-1', nonce: 'n-1', ...claims }));
@@ -419,6 +429,79 @@ describe('OpenID Connect identity', () => {
     expect(await providerIdentity(spec, secret, callback)).toMatchObject({
       status: 'ok',
       identity: { profile: { clientId: 'client-1', name: 'New Person' } },
+    });
+  });
+
+  it.each([
+    [{ name: '  New Person ' }, 'New Person'],
+    [{ name: '', given_name: 'New', family_name: 'Person' }, 'New Person'],
+    [{ name: '   ', given_name: ' New ' }, 'New'],
+    [{ family_name: 'Person' }, 'Person'],
+    [{ name: 'New Person', given_name: 'Other', family_name: 'Name' }, 'New Person'],
+  ])('reads the display name from %o', async (claims, name) => {
+    const spec = testSpec();
+    oidcStandIn(
+      spec,
+      await idToken({
+        sub: 'user-1',
+        nonce: 'n-1',
+        email: 'person@gmail.com',
+        email_verified: true,
+        ...claims,
+      })
+    );
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({
+      status: 'ok',
+      identity: { profile: { clientId: 'client-1', name } },
+    });
+  });
+
+  it.each([[{}], [{ name: '  ', given_name: '', family_name: ' ' }], [{ given_name: 7 }]])(
+    'sends no display name for %o',
+    async claims => {
+      const spec = testSpec();
+      oidcStandIn(
+        spec,
+        await idToken({
+          sub: 'user-1',
+          nonce: 'n-1',
+          email: 'person@gmail.com',
+          email_verified: true,
+          ...claims,
+        })
+      );
+      const result = await providerIdentity(spec, secret, callback);
+      expect(result.status === 'ok' && result.identity.profile).toEqual({ clientId: 'client-1' });
+    }
+  );
+
+  it('refuses an ID token that names an untrusted extra audience', async () => {
+    const spec = testSpec();
+    oidcStandIn(spec, await idToken({ sub: 'u', nonce: 'n-1' }, ['client-1', 'another-client']));
+    expect(await providerIdentity(spec, secret, callback)).toMatchObject({
+      status: 'failed',
+      failure: { kind: 'refused', reason: 'id_token_audience' },
+    });
+  });
+
+  it('accepts a native audience list only when the token names none outside it', async () => {
+    const spec = testSpec();
+    const named = await idToken({ sub: 'u', nonce: 'n-1' }, [
+      'com.kilocode.kiloapp',
+      'com.kilocode.kiloapp.dev',
+    ]);
+    oidcStandIn(spec, named);
+    expect(
+      await verifyIdToken(spec, ['com.kilocode.kiloapp', 'com.kilocode.kiloapp.dev'], named)
+    ).toMatchObject({ sub: 'u' });
+    vi.restoreAllMocks();
+    const extra = await idToken({ sub: 'u', nonce: 'n-1' }, [
+      'com.kilocode.kiloapp',
+      'com.example.hostile',
+    ]);
+    oidcStandIn(spec, extra);
+    await expect(verifyIdToken(spec, ['com.kilocode.kiloapp'], extra)).rejects.toMatchObject({
+      failure: { kind: 'refused', reason: 'id_token_audience' },
     });
   });
 
@@ -930,6 +1013,77 @@ describe('WorkOS profile', () => {
       client_secret: 'sk_test',
       grant_type: 'authorization_code',
       code: 'c',
+    });
+  });
+
+  it('extracts first_name, last_name, and picture fail-soft without leaking email names', async () => {
+    standIn({
+      'https://workos.test/sso/token': () =>
+        Response.json({
+          access_token: 'w',
+          profile: {
+            id: 'prof_2',
+            connection_id: 'conn_1',
+            organization_id: 'org_1',
+            email: 'wcoyote@example.com',
+            first_name: 'Wile E.',
+            last_name: 'Coyote',
+            raw_attributes: {
+              name: 'wcoyote@example.com',
+              picture: '  https://cdn.example.com/coyote.png  ',
+            },
+          },
+        }),
+    });
+    expect(
+      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c')
+    ).toEqual({
+      status: 'ok',
+      identity: {
+        subject: 'prof_2',
+        email: 'wcoyote@example.com',
+        emailProven: false,
+        workosConnectionId: 'conn_1',
+        workosOrganizationId: 'org_1',
+        profile: {
+          clientId: 'client_1',
+          name: 'Wile E. Coyote',
+          imageUrl: 'https://cdn.example.com/coyote.png',
+        },
+      },
+    });
+  });
+
+  it('drops email-shaped names, whitespace pictures, and malformed display fields without refusing sign-in', async () => {
+    standIn({
+      'https://workos.test/sso/token': () =>
+        Response.json({
+          access_token: 'w',
+          profile: {
+            id: 'prof_3',
+            connection_id: 'conn_1',
+            organization_id: 'org_1',
+            email: 'wcoyote@example.com',
+            first_name: 42,
+            last_name: null,
+            raw_attributes: {
+              name: 'wcoyote@example.com',
+              picture: '   ',
+            },
+          },
+        }),
+    });
+    expect(
+      await workosIdentity('https://workos.test/sso/token', 'client_1', 'sk_test', 'c')
+    ).toEqual({
+      status: 'ok',
+      identity: {
+        subject: 'prof_3',
+        email: 'wcoyote@example.com',
+        emailProven: false,
+        workosConnectionId: 'conn_1',
+        workosOrganizationId: 'org_1',
+      },
     });
   });
 });

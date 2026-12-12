@@ -4,12 +4,19 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState, type FormEven
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { formatDistanceToNow } from 'date-fns';
 import { AlertTriangle, Check, Clock, Copy, KeyRound, Plus, Trash2 } from 'lucide-react';
-import { KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
+import { KILO_GATEWAY_INFERENCE_SCOPE, SANDBOX_V1_SCOPES } from '@kilocode/uts-contracts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import {
   AlertDialog,
   AlertDialogAction,
@@ -21,6 +28,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
+import { utsStartHref } from '@/lib/auth/uts-start-path';
 import {
   CREDENTIAL_SESSION_HEADER,
   CreateCredentialSchema,
@@ -28,7 +36,28 @@ import {
   CredentialListSchema,
   CredentialSecretSchema,
   type CredentialRow,
+  type CredentialScope,
+  type SandboxCredentialAccess,
 } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
+
+/**
+ * The user-facing name of a token scope. One token carries exactly one scope, so the card shows
+ * which capability each row holds rather than a raw scope string.
+ */
+function scopeLabel(scope: string): string {
+  switch (scope) {
+    case KILO_GATEWAY_INFERENCE_SCOPE:
+      return 'Inference';
+    case SANDBOX_V1_SCOPES.read:
+      return 'Sandboxes: read-only';
+    case SANDBOX_V1_SCOPES.use:
+      return 'Sandboxes: full workflow';
+    case SANDBOX_V1_SCOPES.config:
+      return 'Sandboxes: environments and profiles';
+    default:
+      return scope;
+  }
+}
 
 type Load =
   | { status: 'loading' }
@@ -45,51 +74,86 @@ const DAY_MS = 86_400_000;
 const EXPIRY_SOON_DAYS = 14;
 const EXPIRY_PRESETS = [30, 90, 180, 365] as const;
 
-async function credentialRefusal(response: Response) {
+/** The refusal code of a 401 from a UTS session-bound account route, if it names one. */
+export async function readCredentialRefusal(response: Response): Promise<string | undefined> {
   if (response.status !== 401) return undefined;
   return CredentialErrorSchema.safeParse(await response.json().catch(() => null)).data?.error;
 }
 
 /**
- * Where a card sign-in goes: reauth keeps its independent start route, while a fresh setup goes
- * through the server-bound selector so only an assigned browser is launched.
+ * The lifetime of a card bound to the UTS session that rendered it. `retire` ends it: it aborts
+ * every request of the card, drops its cached list, runs the card's own `reset`, and marks it
+ * retired, so it never acts for a session that a peer tab signed out or that a back-forward cache
+ * restored. `reset` must be stable (a `useCallback`), or the listeners would re-subscribe and
+ * abort the card's requests on every render.
+ */
+export function useUtsCardLifecycle(queryKey: readonly unknown[], reset: () => void) {
+  const queryClient = useQueryClient();
+  const [retired, setRetired] = useState(false);
+  const lifetime = useRef<AbortController | null>(null);
+  const retire = useCallback(() => {
+    lifetime.current?.abort();
+    queryClient.removeQueries({ queryKey, exact: true });
+    reset();
+    setRetired(true);
+  }, [queryClient, queryKey, reset]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    const peerSignOut = (event: StorageEvent) => {
+      if (isPeerSignOutNotice(event.key, event.newValue)) retire();
+    };
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) retire();
+    };
+    window.addEventListener('storage', peerSignOut);
+    window.addEventListener('pageshow', restore);
+    return () => {
+      controller.abort();
+      window.removeEventListener('storage', peerSignOut);
+      window.removeEventListener('pageshow', restore);
+    };
+  }, [retire]);
+
+  return { retired, retire, lifetime };
+}
+
+/**
+ * Where a card sign-in goes: the UTS start, returning to `pathname`. A reauth names the session
+ * reference it must re-authenticate.
  */
 export function credentialSignInPath(
   reauth: boolean,
   sessionRef: string | null,
-  pathname: string,
-  freshSetupPath = '/api/auth/uts/start'
+  pathname: string
 ): string {
-  const params = new URLSearchParams({ callbackPath: pathname });
-  if (reauth && sessionRef !== null) {
-    params.set('reauth', sessionRef);
-    return `/api/auth/uts/start?${params}`;
-  }
-  return `${freshSetupPath}?${params}`;
+  return utsStartHref({
+    callbackPath: pathname,
+    ...(reauth && sessionRef !== null ? { reauth: sessionRef } : {}),
+  });
 }
 
 export function AccountCredentialsCard({
   orgId,
   sessionRef,
   canSignIn,
-  utsSetupAllowed = true,
-  freshSetupPath = '/api/auth/uts/start',
+  sandboxAccess,
 }: {
   orgId?: string;
   sessionRef: string | null;
   canSignIn: boolean;
-  /** False when the cohort has not selected this browser for a fresh UTS setup. */
-  utsSetupAllowed?: boolean;
-  /** The fresh setup link: the original direct start while no cohort stage is on. */
-  freshSetupPath?: string;
+  sandboxAccess?: SandboxCredentialAccess;
 }) {
   const organization = orgId !== undefined;
+  const showSandboxScopes =
+    !organization &&
+    !!sandboxAccess &&
+    (sandboxAccess.personal || sandboxAccess.organizations.length > 0);
   const fieldId = useId();
   const endpoint = organization ? `/api/organizations/${orgId}/bot-keys` : '/api/account/pats';
   const title = organization ? 'Organization bot keys' : 'Personal access tokens';
   const credential = organization ? 'bot key' : 'token';
-  const queryClient = useQueryClient();
-  const [retired, setRetired] = useState(false);
   const [changeState, setChangeState] = useState<ChangeState>({ status: 'idle' });
   const [secret, setSecret] = useState<string>();
   const [copied, setCopied] = useState(false);
@@ -97,7 +161,19 @@ export function AccountCredentialsCard({
   const [createOpen, setCreateOpen] = useState<boolean | null>(null);
   const [days, setDays] = useState('90');
   const [name, setName] = useState('');
-  const lifetime = useRef<AbortController | null>(null);
+  const [scope, setScope] = useState<CredentialScope>(KILO_GATEWAY_INFERENCE_SCOPE);
+  const [sandboxAccount, setSandboxAccount] = useState(
+    sandboxAccess?.personal
+      ? 'personal'
+      : sandboxAccess?.organizations.length === 1
+        ? sandboxAccess.organizations[0].id
+        : ''
+  );
+  const sandboxScope = scope !== KILO_GATEWAY_INFERENCE_SCOPE;
+  const sandboxAccountAllowed =
+    sandboxAccount === 'personal'
+      ? sandboxAccess?.personal === true
+      : (sandboxAccess?.organizations.some(org => org.id === sandboxAccount) ?? false);
   const busy = useRef(false);
   const restoreCreateFocus = useRef(false);
   const restoreDoneFocus = useRef(false);
@@ -119,17 +195,15 @@ export function AccountCredentialsCard({
     () => ['uts-account-credentials', endpoint, sessionRef, fieldId],
     [endpoint, sessionRef, fieldId]
   );
-  const retire = useCallback(() => {
-    lifetime.current?.abort();
-    queryClient.removeQueries({ queryKey, exact: true });
+  const reset = useCallback(() => {
     restoreCreateFocus.current = false;
     restoreDoneFocus.current = false;
     setSecret(undefined);
     setCopied(false);
     setRevoke(undefined);
     setChangeState({ status: 'idle' });
-    setRetired(true);
-  }, [queryClient, queryKey]);
+  }, []);
+  const { retired, retire, lifetime } = useUtsCardLifecycle(queryKey, reset);
   const keys = useQuery({
     queryKey,
     enabled: !retired && sessionRef !== null,
@@ -144,7 +218,7 @@ export function AccountCredentialsCard({
         cache: 'no-store',
         signal,
       });
-      if ((await credentialRefusal(response)) === 'uts_session_stale') {
+      if ((await readCredentialRefusal(response)) === 'uts_session_stale') {
         signal.throwIfAborted();
         retire();
         return { status: 'stale' };
@@ -174,24 +248,6 @@ export function AccountCredentialsCard({
     createAvailable && (createOpen ?? (load.status === 'ready' && load.keys.length === 0));
 
   useEffect(() => {
-    const controller = new AbortController();
-    lifetime.current = controller;
-    const peerSignOut = (event: StorageEvent) => {
-      if (isPeerSignOutNotice(event.key, event.newValue)) retire();
-    };
-    const restore = (event: PageTransitionEvent) => {
-      if (event.persisted) retire();
-    };
-    window.addEventListener('storage', peerSignOut);
-    window.addEventListener('pageshow', restore);
-    return () => {
-      controller.abort();
-      window.removeEventListener('storage', peerSignOut);
-      window.removeEventListener('pageshow', restore);
-    };
-  }, [retire]);
-
-  useEffect(() => {
     if (!restoreDoneFocus.current) return undefined;
     const target = headerCreate.current ?? refreshButton.current;
     if (pending || target === null || target.disabled) {
@@ -218,7 +274,7 @@ export function AccountCredentialsCard({
 
   async function changeKey(
     change:
-      | { action: 'create'; name: string; days: number | undefined }
+      | { action: 'create'; name: string; days: number | undefined; scope: CredentialScope }
       | { action: 'revoke' | 'keep'; id: string }
   ) {
     const signal = lifetime.current?.signal;
@@ -234,6 +290,10 @@ export function AccountCredentialsCard({
         const result = CreateCredentialSchema.safeParse({
           name: change.name,
           ...(change.days === undefined ? {} : { expires_in_days: change.days }),
+          scope: showSandboxScopes ? change.scope : KILO_GATEWAY_INFERENCE_SCOPE,
+          ...(sandboxScope && sandboxAccountAllowed && sandboxAccount !== 'personal'
+            ? { org: sandboxAccount }
+            : {}),
         });
         if (!result.success) {
           setChangeState({
@@ -254,7 +314,7 @@ export function AccountCredentialsCard({
         cache: 'no-store',
         signal,
       });
-      const refusal = await credentialRefusal(response);
+      const refusal = await readCredentialRefusal(response);
       signal.throwIfAborted();
       if (refusal === 'uts_session_stale') {
         retire();
@@ -293,16 +353,18 @@ export function AccountCredentialsCard({
 
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (sandboxScope && (!showSandboxScopes || !sandboxAccountAllowed)) return;
     void changeKey({
       action: 'create',
       name,
       days: days === '' ? undefined : Number(days),
+      scope,
     });
   }
 
   function startSignIn(reauth: boolean) {
     restoreDoneFocus.current = false;
-    location.assign(credentialSignInPath(reauth, sessionRef, location.pathname, freshSetupPath));
+    location.assign(credentialSignInPath(reauth, sessionRef, location.pathname));
   }
 
   return (
@@ -316,7 +378,7 @@ export function AccountCredentialsCard({
           <CardDescription>
             {organization
               ? 'Use bot keys for inference billed to this organization.'
-              : 'Use personal access tokens for inference billed to your personal account.'}
+              : 'Use personal access tokens for inference or enabled sandbox access.'}
           </CardDescription>
         </div>
         {createAvailable && load.status === 'ready' && (
@@ -340,6 +402,11 @@ export function AccountCredentialsCard({
         )}
       </CardHeader>
       <CardContent className="space-y-4">
+        {!organization && sandboxAccess?.organizationsUnavailable && (
+          <p role="status" className="text-muted-foreground text-sm">
+            Organization sandbox access is unavailable. Reload the page to try again.
+          </p>
+        )}
         {load.status === 'loading' && <p role="status">Loading keys…</p>}
         {load.status === 'failed' && <p role="alert">{load.message}</p>}
         {load.status === 'stale' && (
@@ -356,13 +423,13 @@ export function AccountCredentialsCard({
           (load.status === 'ready' && changeState.status === 'reauth')) && (
           <div className="space-y-2">
             <p role="status">
-              {canSignIn && (changeState.status === 'reauth' || utsSetupAllowed)
+              {canSignIn
                 ? changeState.status === 'reauth'
                   ? 'Sign in again before continuing.'
                   : 'Sign in with Kilo to manage these keys.'
                 : 'A new sign-in is unavailable. Your current session has not ended.'}
             </p>
-            {canSignIn && (changeState.status === 'reauth' || utsSetupAllowed) && (
+            {canSignIn && (
               <Button
                 className="min-h-11"
                 variant="outline"
@@ -505,11 +572,75 @@ export function AccountCredentialsCard({
                       />
                     </div>
                     <p className="text-muted-foreground text-xs">
-                      Scope: <code className="font-mono">{KILO_GATEWAY_INFERENCE_SCOPE}</code> · Max
-                      365 days
+                      Scope: <code className="font-mono">{scope}</code> · Max 365 days
                     </p>
                   </div>
                 </div>
+                {(showSandboxScopes || sandboxScope) && (
+                  <div className="space-y-1.5">
+                    <Label id={`${fieldId}-scope-label`}>Scope</Label>
+                    <Select
+                      value={scope}
+                      onValueChange={value => setScope(value as CredentialScope)}
+                    >
+                      <SelectTrigger
+                        aria-labelledby={`${fieldId}-scope-label`}
+                        className="min-h-11 w-full"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={KILO_GATEWAY_INFERENCE_SCOPE}>Inference</SelectItem>
+                        <SelectItem value={SANDBOX_V1_SCOPES.read} disabled={!showSandboxScopes}>
+                          Sandboxes: read-only
+                        </SelectItem>
+                        <SelectItem value={SANDBOX_V1_SCOPES.use} disabled={!showSandboxScopes}>
+                          Sandboxes: full workflow
+                        </SelectItem>
+                        <SelectItem value={SANDBOX_V1_SCOPES.config} disabled={!showSandboxScopes}>
+                          Sandboxes: environments and profiles
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                    <p className="text-muted-foreground text-xs">
+                      {showSandboxScopes
+                        ? 'One scope per token. Sandbox scopes are available only for enabled accounts and organizations.'
+                        : 'Sandbox access is unavailable. Choose Inference to create a token.'}
+                    </p>
+                  </div>
+                )}
+                {sandboxScope &&
+                  showSandboxScopes &&
+                  sandboxAccess &&
+                  (sandboxAccess.organizations.length > 0 || !sandboxAccountAllowed) && (
+                    <div className="space-y-1.5">
+                      <Label id={`${fieldId}-account-label`}>Account or organization</Label>
+                      <Select
+                        value={sandboxAccountAllowed ? sandboxAccount : ''}
+                        onValueChange={setSandboxAccount}
+                      >
+                        <SelectTrigger
+                          aria-labelledby={`${fieldId}-account-label`}
+                          className="min-h-11 w-full"
+                        >
+                          <SelectValue placeholder="Select an account or organization" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {sandboxAccess.personal && (
+                            <SelectItem value="personal">Personal account</SelectItem>
+                          )}
+                          {sandboxAccess.organizations.map(org => (
+                            <SelectItem key={org.id} value={org.id}>
+                              {org.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <p className="text-muted-foreground text-xs">
+                        The token is bound to the selected account or organization.
+                      </p>
+                    </div>
+                  )}
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <Button
                     type="button"
@@ -524,7 +655,13 @@ export function AccountCredentialsCard({
                   >
                     Cancel
                   </Button>
-                  <Button className="min-h-11" type="submit" disabled={pending}>
+                  <Button
+                    className="min-h-11"
+                    type="submit"
+                    disabled={
+                      pending || (sandboxScope && (!showSandboxScopes || !sandboxAccountAllowed))
+                    }
+                  >
                     Create {credential}
                   </Button>
                 </div>
@@ -570,7 +707,7 @@ export function AccountCredentialsCard({
                             className="border-border bg-card text-muted-foreground font-normal"
                             title={key.scope}
                           >
-                            {key.scope === KILO_GATEWAY_INFERENCE_SCOPE ? 'Inference' : key.scope}
+                            {scopeLabel(key.scope)}
                           </Badge>
                           {(expiresAt <= now || daysLeft <= EXPIRY_SOON_DAYS) && (
                             <Badge variant={expiresAt <= now ? 'destructive' : 'warning'}>
@@ -612,6 +749,13 @@ export function AccountCredentialsCard({
                           </span>
                           {key.stops_at && (
                             <span>Stops {DATE.format(new Date(key.stops_at))} unless kept</span>
+                          )}
+                          {!organization && key.org && (
+                            <span>
+                              Organization:{' '}
+                              {sandboxAccess?.organizations.find(org => org.id === key.org)?.name ??
+                                key.org}
+                            </span>
                           )}
                         </div>
                       </div>

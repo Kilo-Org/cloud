@@ -18,10 +18,12 @@ const NOT_ELIGIBLE_CODE = 'subscription_sharing_user_not_eligible';
 
 /**
  * Shown on the connection card after OpenAI refused the connected account. The
- * refused row is disabled, so later requests take the ordinary Kilo route.
+ * refused row stays enabled and errored, so later requests it would serve follow
+ * the owner's Kilo-credits fallback setting: refused while it is off, Kilo credits
+ * while it is on.
  */
 export const OPENAI_CHATGPT_NOT_ELIGIBLE_MESSAGE =
-  "OpenAI doesn't allow this ChatGPT account or workspace to share its plan. Connect a different ChatGPT account; until then, requests use Kilo credits.";
+  "OpenAI doesn't allow this ChatGPT account or workspace to share its plan. Connect a different ChatGPT account. Until then, requests it would serve fail, unless Fall back to Kilo credits is on.";
 
 /** Whether an upstream failure says the connected account is not eligible. */
 export function isChatGptUserNotEligible(status: number, body: unknown): boolean {

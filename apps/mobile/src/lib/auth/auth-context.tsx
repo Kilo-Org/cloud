@@ -41,6 +41,7 @@ import {
 } from '@/lib/auth/token-owner';
 import { deleteStoredValueWithRetry } from '@/lib/auth/secure-store-value';
 import { MobileUtsError } from '@/lib/auth/uts-error';
+import { type MobileBrowserSignInHint } from '@/lib/auth/uts-login';
 import { type MobileUtsSession } from '@/lib/auth/uts-session';
 import { type AuthSignOutCause, reportAuthBranch } from '@/lib/auth/sign-out-telemetry';
 import { chainSave } from '@/lib/hooks/save-chain';
@@ -112,8 +113,8 @@ type AuthContextValue = {
   /** Re-runs the startup credential read, holding the restore-error surface
    *  until the fresh reads resolve. */
   retryRestore: () => void;
-  /** Completes the browser sign-in. */
-  signInWithUts: (signal: AbortSignal) => Promise<void>;
+  /** Completes the browser sign-in, optionally starting a named provider or SSO hint. */
+  signInWithUts: (signal: AbortSignal, hint?: MobileBrowserSignInHint) => Promise<void>;
   /** Adopts a session a native sign-in already settled. */
   signInWithUtsSession: (session: MobileUtsSession, signal: AbortSignal) => Promise<void>;
   signOut: (ended?: boolean, cause?: AuthSignOutCause) => Promise<void>;
@@ -331,11 +332,11 @@ export function AuthProvider({ children }: { readonly children: ReactNode }) {
   }, []);
 
   const signInWithUts = useCallback(
-    async (signal: AbortSignal) => {
+    async (signal: AbortSignal, hint?: MobileBrowserSignInHint) => {
       const epoch = currentAuthEpoch();
       // Only the native browser arm loads the Expo attestation and crypto modules.
       const { authorizeMobile } = await import('@/lib/auth/uts-login');
-      const session = await authorizeMobile(signal);
+      const session = await authorizeMobile(signal, hint);
       if (!session) {
         return;
       }

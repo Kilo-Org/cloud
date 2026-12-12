@@ -280,3 +280,17 @@ export function readGitLabForgeGrantBinding(metadata: unknown): GitLabForgeGrant
   const parsed = GitLabForgeGrantMetadataSchema.safeParse(metadata);
   return parsed.success ? parsed.data[GITLAB_FORGE_GRANT_METADATA_KEY] : null;
 }
+
+/**
+ * Whether the metadata carries the binding key in any form: a live binding, the null tombstone
+ * written when a credential is replaced, or a malformed value. A present key means the integration
+ * once enrolled, so it never returns to the unenrolled fallback.
+ */
+export function hasGitLabForgeGrantKey(metadata: unknown): boolean {
+  return (
+    typeof metadata === 'object' &&
+    metadata !== null &&
+    !Array.isArray(metadata) &&
+    Object.hasOwn(metadata, GITLAB_FORGE_GRANT_METADATA_KEY)
+  );
+}

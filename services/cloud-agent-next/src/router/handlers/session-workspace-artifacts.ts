@@ -1,5 +1,9 @@
 import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
+import {
+  SESSION_READ_UNAVAILABLE_MESSAGES,
+  WORKER_SESSION_NOT_FOUND_MESSAGE,
+} from '@kilocode/app-shared/cloud-agent-error';
 import { createR2Client } from '@kilocode/worker-utils/r2-client';
 import {
   deleteWorkspaceArtifactOutputSchema,
@@ -19,6 +23,7 @@ import { classifySandboxId, generateSandboxId } from '../../sandbox-id.js';
 import { getSandboxControlStub } from '../../sandbox-control/stub.js';
 import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import { requireCurrentSessionAccess } from '../../session-access.js';
+import { expectedSessionOrganizationId } from '../../hosted-tenant.js';
 import type { Env } from '../../types.js';
 import {
   readCloudAgentNextAttachmentsR2Credentials,
@@ -50,6 +55,13 @@ const DeleteWorkspaceArtifactInput = workspaceArtifactDeleteInputSchema.extend({
 /** Stable searchable tag for one artifacts read on a retired shared sandbox. */
 export const WORKSPACE_ARTIFACTS_RETIRED_SHARED_LOG_TAG = 'workspace_artifacts_retired_shared';
 
+/**
+ * Stable searchable tag for a download that answers retryably because the
+ * session's Durable Object has not registered it yet. It carries no identity.
+ */
+export const WORKSPACE_ARTIFACT_DOWNLOAD_UNREGISTERED_LOG_TAG =
+  'workspace_artifact_download_unregistered';
+
 /** Which stored marker named a retired shared sandbox. */
 export type RetiredSharedArtifactReason =
   | 'legacy-workspace'
@@ -58,7 +70,8 @@ export type RetiredSharedArtifactReason =
 
 type WorkspaceArtifactSandbox =
   | { kind: 'ready'; sandboxId: string }
-  | { kind: 'retired-shared'; sandboxId: string; reason: RetiredSharedArtifactReason };
+  | { kind: 'retired-shared'; sandboxId: string; reason: RetiredSharedArtifactReason }
+  | { kind: 'unregistered' };
 
 async function resolveWorkspaceArtifactSandbox(
   env: Env,
@@ -85,7 +98,11 @@ async function resolveWorkspaceArtifactSandbox(
       )
     : await getSandboxSessionStub(env, userId, cloudAgentSessionId).getMetadata();
   if (!metadata) {
-    throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+    // Access came from the database, so this session exists. Its Durable
+    // Object has no metadata until preparation registers it, which a later
+    // read settles. Answering "not found" would make a temporary state look
+    // permanent.
+    return { kind: 'unregistered' };
   }
   if (
     metadata.identity.userId !== userId ||
@@ -116,10 +133,23 @@ async function resolveWorkspaceArtifactSandbox(
 }
 
 function requireWorkspaceArtifactSandboxId(sandbox: WorkspaceArtifactSandbox): string {
+  if (sandbox.kind === 'unregistered') {
+    // A delete is user-initiated after a successful list, so this keeps the
+    // existing not-found refusal. The download read answers retryably instead.
+    throw new TRPCError({ code: 'NOT_FOUND', message: WORKER_SESSION_NOT_FOUND_MESSAGE });
+  }
   if (sandbox.kind === 'retired-shared') {
     throw new TRPCError({ code: 'NOT_FOUND', message: 'Workspace artifacts are unavailable' });
   }
   return sandbox.sandboxId;
+}
+
+/** The retryable answer both artifact reads share for a not-yet-registered session. */
+function workspaceArtifactsUnavailableError(): TRPCError {
+  return new TRPCError({
+    code: 'SERVICE_UNAVAILABLE',
+    message: SESSION_READ_UNAVAILABLE_MESSAGES.workspaceArtifacts,
+  });
 }
 
 function workspaceArtifactsFor<T>(
@@ -192,9 +222,14 @@ export function createSessionWorkspaceArtifactsHandlers() {
             ctx.env,
             ctx.userId,
             input.cloudAgentSessionId,
-            ctx.cloudAgentAuthority?.organizationId,
+            expectedSessionOrganizationId(ctx),
             createDOReplayBudget(signal)
           );
+          if (sandbox.kind === 'unregistered') {
+            // The database granted access, so preparation is still registering
+            // the session in its Durable Object. The panel retries this read.
+            throw workspaceArtifactsUnavailableError();
+          }
           if (sandbox.kind === 'retired-shared') {
             // A retired shared key can carry identifying data, and the caller's
             // identity and session are not this event's to keep. Report only
@@ -223,14 +258,22 @@ export function createSessionWorkspaceArtifactsHandlers() {
       .output(getWorkspaceArtifactDownloadUrlOutputSchema)
       .query(({ input, ctx }) =>
         withLogTags({ source: 'getWorkspaceArtifactDownloadUrl' }, async () => {
-          const sandboxId = requireWorkspaceArtifactSandboxId(
-            await resolveWorkspaceArtifactSandbox(
-              ctx.env,
-              ctx.userId,
-              input.cloudAgentSessionId,
-              ctx.cloudAgentAuthority?.organizationId
-            )
+          const sandbox = await resolveWorkspaceArtifactSandbox(
+            ctx.env,
+            ctx.userId,
+            input.cloudAgentSessionId,
+            expectedSessionOrganizationId(ctx)
           );
+          if (sandbox.kind === 'unregistered') {
+            // A download follows a successful list, but the session may still be
+            // registering in its Durable Object after a web-first deploy or a
+            // recently created chat. Answer the same retryable copy as the list.
+            logger
+              .withFields({ logTag: WORKSPACE_ARTIFACT_DOWNLOAD_UNREGISTERED_LOG_TAG })
+              .info('Workspace artifact download awaits session registration');
+            throw workspaceArtifactsUnavailableError();
+          }
+          const sandboxId = requireWorkspaceArtifactSandboxId(sandbox);
           logger.setTags({
             userId: ctx.userId,
             sessionId: input.cloudAgentSessionId,
@@ -286,7 +329,12 @@ export function createSessionWorkspaceArtifactsHandlers() {
       .mutation(({ input, ctx }) =>
         withLogTags({ source: 'deleteWorkspaceArtifact' }, async () => {
           const sandboxId = requireWorkspaceArtifactSandboxId(
-            await resolveWorkspaceArtifactSandbox(ctx.env, ctx.userId, input.cloudAgentSessionId)
+            await resolveWorkspaceArtifactSandbox(
+              ctx.env,
+              ctx.userId,
+              input.cloudAgentSessionId,
+              expectedSessionOrganizationId(ctx)
+            )
           );
           logger.setTags({
             userId: ctx.userId,

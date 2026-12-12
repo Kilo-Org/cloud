@@ -810,10 +810,9 @@ describe('checkOpenAiChatGptByok', () => {
     global.fetch = mockFetch;
 
     const outcome = await upstreamRequest({
-      chatApi: 'responses',
       search: '',
       method: 'POST',
-      body,
+      request: { kind: 'responses', body },
       extraHeaders,
       provider,
       reasoningEffort: null,
@@ -849,25 +848,48 @@ describe('checkOpenAiChatGptByok', () => {
     expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
   });
 
-  it('requires a reconnect instead of another billing path when the credential is terminal', async () => {
+  it('reports a credential this request proved terminal as unservable, needing a reconnect', async () => {
     jest.mocked(resolveOpenAiChatGptAccessToken).mockResolvedValue({ kind: 'terminal' });
 
     await expect(checkOpenAiChatGptByok(routingInput())).resolves.toEqual({
-      kind: 'reconnect',
-      message: 'Your ChatGPT connection has expired. Reconnect to continue.',
+      kind: 'unservable',
+      reason: 'reconnect',
     });
   });
 
-  it('returns no provider on a transient refresh failure', async () => {
+  it('reports a transient refresh failure as unservable', async () => {
     jest.mocked(resolveOpenAiChatGptAccessToken).mockResolvedValue({ kind: 'failed' });
 
-    await expect(checkOpenAiChatGptByok(routingInput())).resolves.toBeNull();
+    await expect(checkOpenAiChatGptByok(routingInput())).resolves.toEqual({
+      kind: 'unservable',
+      reason: 'refresh-failed',
+    });
   });
 
-  it('returns no provider when the resolved token cannot build a provider', async () => {
+  it('reports a connection that vanished before the token refresh as not connected', async () => {
     jest.mocked(resolveOpenAiChatGptAccessToken).mockResolvedValue({ kind: 'no_connection' });
 
-    await expect(checkOpenAiChatGptByok(routingInput())).resolves.toBeNull();
+    await expect(checkOpenAiChatGptByok(routingInput())).resolves.toEqual({
+      kind: 'unservable',
+      reason: 'not-connected',
+    });
+  });
+
+  it('lets the caller own connection serve after a transient refresh failure of the shared one', async () => {
+    jest
+      .mocked(resolveOpenAiChatGptAccessToken)
+      .mockImplementation(async owner =>
+        owner.scope === 'shared_services'
+          ? { kind: 'failed' }
+          : { kind: 'access_token', accessToken: DELEGATED_TOKEN, credentialKeyId: 'key-id' }
+      );
+
+    const result = await checkOpenAiChatGptByok(
+      routingInput({ organizationId: ORG_ID, botId: 'reviewer' })
+    );
+
+    expect(result?.kind).toBe('provider');
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
   });
 
   it('returns no provider without the deployment partner key, without touching the stored connection', async () => {
@@ -971,14 +993,88 @@ describe('checkOpenAiChatGptByok', () => {
     await expect(checkOpenAiChatGptByok(routingInput())).resolves.toBeNull();
   });
 
-  it('is not eligible when the payload is in the error state', async () => {
+  it('reports an enabled payload in the error state as needing a reconnect', async () => {
     jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(
       storedConnection({
         connection: { ...connectedConnection(), status: 'error', error_message: 'expired' },
       })
     );
 
-    await expect(checkOpenAiChatGptByok(routingInput())).resolves.toBeNull();
+    await expect(checkOpenAiChatGptByok(routingInput())).resolves.toEqual({
+      kind: 'unservable',
+      reason: 'reconnect',
+    });
+    expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
+  });
+
+  it('keeps reporting a reconnect on every request after the terminal failure', async () => {
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(
+      storedConnection({
+        connection: { ...connectedConnection(), status: 'error', error_message: 'expired' },
+      })
+    );
+
+    for (let request = 0; request < 3; request += 1) {
+      await expect(checkOpenAiChatGptByok(routingInput())).resolves.toEqual({
+        kind: 'unservable',
+        reason: 'reconnect',
+      });
+    }
+  });
+
+  describe('when the enabled row has no usable payload', () => {
+    beforeEach(() => {
+      jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue({ kind: 'invalid' });
+    });
+
+    it('reports it as not connected instead of as no connection, without refreshing', async () => {
+      await expect(checkOpenAiChatGptByok(routingInput())).resolves.toEqual({
+        kind: 'unservable',
+        reason: 'not-connected',
+      });
+      expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
+    });
+
+    it('reports nothing for a request the connection could not have served', async () => {
+      await expect(
+        checkOpenAiChatGptByok(
+          routingInput({ request: chatCompletionsRequest('openai/gpt-5-nano') })
+        )
+      ).resolves.toBeNull();
+      await expect(checkOpenAiChatGptByok(routingInput({ userId: null }))).resolves.toBeNull();
+    });
+
+    it('tags no models, like a connection that is not connected', async () => {
+      await expect(getOpenAiChatGptByokModelIds(USER_OWNER, [REQUESTED_MODEL])).resolves.toBeNull();
+    });
+
+    it('lets the caller own connection serve after an invalid shared one', async () => {
+      jest
+        .mocked(readOpenAiChatGptStoredConnection)
+        .mockImplementation(async owner =>
+          owner.scope === 'shared_services' ? { kind: 'invalid' } : storedConnection()
+        );
+
+      const result = await checkOpenAiChatGptByok(
+        routingInput({ organizationId: ORG_ID, botId: 'reviewer' })
+      );
+
+      expect(result?.kind).toBe('provider');
+      expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+    });
+
+    it('reports the shared row as not connected when the caller has no connection', async () => {
+      jest
+        .mocked(readOpenAiChatGptStoredConnection)
+        .mockImplementation(async owner =>
+          owner.scope === 'shared_services' ? { kind: 'invalid' } : null
+        );
+
+      await expect(
+        checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
+      ).resolves.toEqual({ kind: 'unservable', reason: 'not-connected' });
+      expect(openAiChatGptConnectorGone).not.toHaveBeenCalled();
+    });
   });
 
   describe('when the connection is turned off', () => {
@@ -987,7 +1083,10 @@ describe('checkOpenAiChatGptByok', () => {
     });
 
     it('reports the disabled connection without refreshing it', async () => {
-      await expect(checkOpenAiChatGptByok(routingInput())).resolves.toEqual({ kind: 'disabled' });
+      await expect(checkOpenAiChatGptByok(routingInput())).resolves.toEqual({
+        kind: 'unservable',
+        reason: 'disabled',
+      });
       expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
     });
 
@@ -1520,31 +1619,175 @@ describe('shared-services routing', () => {
     ['both connections are disabled', { kind: 'disabled' }, { kind: 'disabled' }],
     ['the shared connection is disabled and the caller has none', { kind: 'disabled' }, null],
     ['the shared connection is missing and the caller own is disabled', null, { kind: 'disabled' }],
-  ] as const)('reports a disabled connection when %s', async (_name, shared, own) => {
+  ] as const)('reports an unservable disabled connection when %s', async (_name, shared, own) => {
     jest
       .mocked(readOpenAiChatGptStoredConnection)
       .mockImplementation(async owner => (owner.scope === 'shared_services' ? shared : own));
 
     await expect(
       checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
-    ).resolves.toEqual({ kind: 'disabled' });
+    ).resolves.toEqual({ kind: 'unservable', reason: 'disabled' });
     expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalled();
   });
 
-  it('fails readably when the shared connection credential is terminally dead', async () => {
-    jest
-      .mocked(resolveOpenAiChatGptAccessToken)
-      .mockResolvedValue({ kind: 'terminal' } as Awaited<
-        ReturnType<typeof resolveOpenAiChatGptAccessToken>
-      >);
+  describe('ranking the reasons of the shared and the caller own connection', () => {
+    type State =
+      | 'disabled'
+      | 'reconnect'
+      | 'not-connected'
+      | 'connector-gone'
+      | 'refresh-failed'
+      | 'vanished';
+
+    /** Makes the owner's connection fail in the given way, in the stored read or the refresh. */
+    function arrange(shared: State, own: State) {
+      const erroredPayload = storedConnection({
+        connection: { ...connectedConnection(), status: 'error', error_message: 'expired' },
+      });
+      const read = (state: State, scope: 'shared' | 'own') => {
+        if (state === 'disabled') return { kind: 'disabled' } as const;
+        if (state === 'reconnect') return erroredPayload;
+        if (state === 'not-connected') return { kind: 'invalid' } as const;
+        return storedConnection({ createdBy: scope === 'shared' ? 'gone-connector' : USER_ID });
+      };
+      jest
+        .mocked(readOpenAiChatGptStoredConnection)
+        .mockImplementation(async owner =>
+          owner.scope === 'shared_services' ? read(shared, 'shared') : read(own, 'own')
+        );
+      jest.mocked(openAiChatGptConnectorGone).mockResolvedValue(shared === 'connector-gone');
+      jest.mocked(resolveOpenAiChatGptAccessToken).mockImplementation(async owner => {
+        const state = owner.scope === 'shared_services' ? shared : own;
+        if (state === 'refresh-failed') return { kind: 'failed' };
+        if (state === 'vanished') return { kind: 'no_connection' };
+        return { kind: 'access_token', accessToken: DELEGATED_TOKEN, credentialKeyId: 'key-id' };
+      });
+    }
+
+    it.each([
+      ['disabled', 'refresh-failed', 'refresh-failed'],
+      ['connector-gone', 'refresh-failed', 'refresh-failed'],
+      ['not-connected', 'refresh-failed', 'refresh-failed'],
+      ['refresh-failed', 'not-connected', 'refresh-failed'],
+      ['refresh-failed', 'disabled', 'refresh-failed'],
+      ['refresh-failed', 'vanished', 'refresh-failed'],
+      ['disabled', 'not-connected', 'not-connected'],
+      ['disabled', 'vanished', 'not-connected'],
+      ['not-connected', 'disabled', 'not-connected'],
+      ['connector-gone', 'disabled', 'connector-gone'],
+      ['reconnect', 'refresh-failed', 'refresh-failed'],
+      ['disabled', 'reconnect', 'reconnect'],
+      ['reconnect', 'disabled', 'reconnect'],
+      ['disabled', 'disabled', 'disabled'],
+    ] as const)(
+      'reports %s of the shared connection against %s of the caller own as %s',
+      async (shared, own, expected) => {
+        arrange(shared, own);
+
+        await expect(
+          checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
+        ).resolves.toEqual({ kind: 'unservable', reason: expected });
+      }
+    );
+
+    it.each([
+      ['connector-gone', 'not-connected', 'connector-gone'],
+      ['not-connected', 'vanished', 'not-connected'],
+      ['connector-gone', 'vanished', 'connector-gone'],
+      ['reconnect', 'not-connected', 'reconnect'],
+      ['not-connected', 'reconnect', 'not-connected'],
+    ] as const)(
+      'keeps the first of equally ranked reasons: %s then %s is %s',
+      async (shared, own, expected) => {
+        arrange(shared, own);
+
+        await expect(
+          checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
+        ).resolves.toEqual({ kind: 'unservable', reason: expected });
+      }
+    );
+
+    it('tries the caller own connection after every kind of shared failure', async () => {
+      for (const shared of [
+        'disabled',
+        'not-connected',
+        'connector-gone',
+        'refresh-failed',
+      ] as const) {
+        jest.mocked(resolveOpenAiChatGptAccessToken).mockClear();
+        jest.mocked(openAiChatGptConnectorGone).mockResolvedValue(shared === 'connector-gone');
+        jest.mocked(readOpenAiChatGptStoredConnection).mockImplementation(async owner =>
+          owner.scope === 'shared_services'
+            ? shared === 'disabled'
+              ? { kind: 'disabled' }
+              : shared === 'not-connected'
+                ? storedConnection({
+                    connection: { ...connectedConnection(), status: 'error' },
+                  })
+                : storedConnection({ createdBy: 'gone-connector' })
+            : storedConnection({ createdBy: USER_ID })
+        );
+        jest
+          .mocked(resolveOpenAiChatGptAccessToken)
+          .mockImplementation(async owner =>
+            owner.scope === 'shared_services'
+              ? { kind: 'failed' }
+              : { kind: 'access_token', accessToken: DELEGATED_TOKEN, credentialKeyId: 'key-id' }
+          );
+
+        const result = await checkOpenAiChatGptByok(
+          routingInput({ organizationId: ORG_ID, botId: 'reviewer' })
+        );
+
+        expect(result?.kind).toBe('provider');
+        expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+      }
+    });
+  });
+
+  it('reports an own connection that must be reconnected after a missing shared connection', async () => {
+    jest.mocked(readOpenAiChatGptStoredConnection).mockImplementation(async owner =>
+      owner.scope === 'shared_services'
+        ? null
+        : storedConnection({
+            connection: { ...connectedConnection(), status: 'error', error_message: 'expired' },
+          })
+    );
 
     await expect(
       checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
-    ).resolves.toEqual({
-      kind: 'reconnect',
-      message: 'Your ChatGPT connection has expired. Reconnect to continue.',
-    });
+    ).resolves.toEqual({ kind: 'unservable', reason: 'reconnect' });
+  });
+
+  it('lets the caller own connection serve when the shared connection credential is terminally dead', async () => {
+    jest
+      .mocked(resolveOpenAiChatGptAccessToken)
+      .mockImplementation(async owner =>
+        owner.scope === 'shared_services'
+          ? { kind: 'terminal' }
+          : { kind: 'access_token', accessToken: DELEGATED_TOKEN, credentialKeyId: 'key-id' }
+      );
+
+    const result = await checkOpenAiChatGptByok(
+      routingInput({ organizationId: ORG_ID, botId: 'reviewer' })
+    );
+
+    expect(result?.kind).toBe('provider');
     expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(SHARED_OWNER);
+    expect(resolveOpenAiChatGptAccessToken).toHaveBeenCalledWith(ORG_OWNER);
+  });
+
+  it('reports a reconnect when the shared connection is terminally dead and the caller has none', async () => {
+    jest
+      .mocked(readOpenAiChatGptStoredConnection)
+      .mockImplementation(async owner =>
+        owner.scope === 'shared_services' ? storedConnection({ createdBy: CONNECTOR_ID }) : null
+      );
+    jest.mocked(resolveOpenAiChatGptAccessToken).mockResolvedValue({ kind: 'terminal' });
+
+    await expect(
+      checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
+    ).resolves.toEqual({ kind: 'unservable', reason: 'reconnect' });
   });
 
   it('fails as unreadable without trying the member connection when the shared connection is unreadable', async () => {
@@ -1622,7 +1865,7 @@ describe('shared-services routing', () => {
     expect(resolveOpenAiChatGptAccessToken).not.toHaveBeenCalledWith(SHARED_OWNER);
   });
 
-  it('does not serve the organization when the shared connector is gone and the caller has no own connection', async () => {
+  it('reports the connector as gone when the caller has no own connection to serve instead', async () => {
     jest
       .mocked(readOpenAiChatGptStoredConnection)
       .mockImplementation(async owner =>
@@ -1632,7 +1875,7 @@ describe('shared-services routing', () => {
 
     await expect(
       checkOpenAiChatGptByok(routingInput({ organizationId: ORG_ID, botId: 'reviewer' }))
-    ).resolves.toBeNull();
+    ).resolves.toEqual({ kind: 'unservable', reason: 'connector-gone' });
   });
 
   it('serves the organization shared connection while its connector resolves', async () => {
@@ -1683,8 +1926,9 @@ describe('shared-services routing', () => {
     });
 
     sharedConnectorGone('gone-connector');
-    await expect(checkOpenAiChatGptByok(input)).resolves.toBeNull();
-    await expect(checkOpenAiChatGptByok(input)).resolves.toBeNull();
+    const gone = { kind: 'unservable', reason: 'connector-gone' };
+    await expect(checkOpenAiChatGptByok(input)).resolves.toEqual(gone);
+    await expect(checkOpenAiChatGptByok(input)).resolves.toEqual(gone);
     expect(goneLines()).toEqual([expectedLine]);
 
     // A different connector on the same organization is a separate report.

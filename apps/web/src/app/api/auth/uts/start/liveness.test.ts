@@ -7,9 +7,25 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => {
   );
   return {
     ...actual,
-    createBrowserBinding: jest.fn(
-      async () => 'kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax'
-    ),
+    createBrowserBindingWithAuthority: jest.fn(async () => ({
+      authority: {
+        id: 'synthetic-initial-mode-authority',
+        user_id: null,
+        family: null,
+        state: 'initial',
+        generation: '00000000-0000-4000-8000-000000000001',
+        binding_hash: 'a'.repeat(64),
+        credential_hash: null,
+        reservation_hash: null,
+        reservation_action: null,
+        reservation_expires_at: null,
+        reservation_rotated: false,
+        expires_at: new Date(Date.now() + 60_000).toISOString(),
+        binding_expires_at: new Date(Date.now() + 86_400_000).toISOString(),
+        last_end_hash: null,
+      },
+      cookie: 'kilo-web-binding-test=binding; Path=/; HttpOnly; SameSite=Lax',
+    })),
     readBrowserAuthority: jest.fn(),
     staleBrowserAuthorityCookies: jest.fn(() => []),
     storeBrowserContinuation: jest.fn(),
@@ -23,7 +39,7 @@ import {
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type * as AuthorityModule from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { GET } from './route';
+import { GET, POST } from './route';
 
 const state = jest.mocked(getBrowserSessionState);
 const store = jest.mocked(storeBrowserContinuation);
@@ -105,17 +121,96 @@ describe('start liveness', () => {
     expect(store).not.toHaveBeenCalled();
   });
 
-  test('an unavailable read answers the retry page without writes', async () => {
-    state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: null });
+  test('an unavailable read answers the styled retry page with Retry-After and no writes', async () => {
+    state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 9 });
     const response = await GET(start(undefined, 'kilo-web-session=handle'));
     expect(response.status).toBe(503);
-    expect(await response.text()).toContain('Could not check your sign-in');
+    expect(response.headers.get('retry-after')).toBe('9');
+    expect(response.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(response.headers.get('content-security-policy')).toContain("default-src 'none'");
+    expect(response.headers.get('x-frame-options')).toBe('DENY');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(response.headers.get('referrer-policy')).toBe('no-referrer');
+    const html = await response.text();
+    expect(html).toContain('Could not check your sign-in');
+    expect(html).toContain('Wait 9 seconds, then try again.');
+    expect(html).toContain('href="/api/auth/uts/start?callbackPath=%2Fprofile"');
+    expect(html).toContain('href="/"');
     expect(response.headers.getSetCookie()).toEqual([]);
   });
 
-  test('a signed-out browser starts a flow', async () => {
+  test('a POST liveness failure retries by POST, not by GET link', async () => {
+    state.mockResolvedValue({ status: 'unavailable', retryAfterSeconds: 9 });
+    const response = await POST(
+      new NextRequest(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, {
+        method: 'POST',
+        headers: {
+          host: 'localhost:3000',
+          origin: APP,
+          'sec-fetch-site': 'same-origin',
+          cookie: 'kilo-web-session=handle',
+        },
+      })
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('retry-after')).toBe('9');
+    expect(response.headers.get('referrer-policy')).toBe('same-origin');
+    expect(response.headers.get('content-security-policy')).toContain(`form-action 'self' ${APP};`);
+    const html = await response.text();
+    expect(html).toContain('Could not check your sign-in');
+    expect(html).toContain(
+      `<form method="post" action="${APP}/api/auth/uts/start?callbackPath=%2Fprofile">`
+    );
+    expect(html).toContain('>Try again</button>');
+  });
+
+  test('a signed-out browser starts a flow with its binding in the same request', async () => {
     const response = await GET(start(undefined, 'kilo-web-session=handle'));
     expect(response.status).toBe(303);
-    expect(response.headers.getSetCookie()).toHaveLength(1);
+    const cookies = response.headers.getSetCookie();
+    expect(cookies).toHaveLength(2);
+    expect(cookies[0]).toContain('kilo-web-tx-');
+    expect(cookies[1]).toContain('kilo-web-binding-test=binding');
+  });
+
+  function trustedStart(cookie?: string) {
+    return new NextRequest(`${APP}/api/auth/uts/start?callbackPath=%2Fprofile`, {
+      headers: {
+        host: 'localhost:3000',
+        'sec-fetch-site': 'same-site',
+        'sec-fetch-mode': 'navigate',
+        'sec-fetch-dest': 'document',
+        'sec-fetch-user': '?1',
+        referer: 'https://kilo.ai/pricing',
+        ...(cookie === undefined ? {} : { cookie }),
+      },
+    });
+  }
+
+  test('a recoverable authority on a trusted GET continues through the same-origin form', async () => {
+    authority.mockResolvedValue({
+      kind: 'recoverable',
+      authority: {} as never,
+      retirement: 'expired',
+    } as never);
+    const response = await GET(trustedStart('kilo-web-authority-old=handle'));
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('Finish signing in from this page.');
+    expect(html).toContain('method="post"');
+  });
+
+  test('a trusted GET mints the binding and starts the flow in one request', async () => {
+    authority.mockResolvedValue({ kind: 'unbound' });
+    const response = await GET(trustedStart());
+    expect(response.status).toBe(303);
+    const location = new URL(response.headers.get('location') ?? '');
+    expect(location.pathname).toBe('/authorize');
+    const setCookies = response.headers.getSetCookie();
+    expect(setCookies).toHaveLength(2);
+    expect(setCookies[0]).toMatch(/^kilo-web-tx-/);
+    expect(setCookies[1]).toContain('kilo-web-binding-test=binding');
+    expect(store).toHaveBeenCalledTimes(1);
+    expect(store.mock.calls[0]?.[0]).toBe(location.searchParams.get('state'));
   });
 });

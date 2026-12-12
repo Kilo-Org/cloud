@@ -1,28 +1,28 @@
 import 'server-only';
 import { createTRPCUntypedClient, httpLink } from '@trpc/client';
 import { TRPCError } from '@trpc/server';
-import { decodeJwt } from 'jose';
-import {
-  KILO_WEB_CLIENT_ID,
-  resourceOriginOf,
-  UtsAccessTokenClaimsSchema,
-} from '@kilocode/uts-contracts';
+import { resourceOriginOf } from '@kilocode/uts-contracts';
 import { CLOUD_AGENT_NEXT_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
-  browserSessionSetup,
   decodeBrowserSessionCookie,
+  existingBrowserSessionSetup,
+  mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
-import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import {
+  browserReservationIsLive,
+  readBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { deleteWorktreeOutputSchema } from './cloud-agent-client';
 
 const scope = 'cloud-agent-next:worktrees.delete-sole-session';
+const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
 type BrowserContext = Pick<
   TRPCContext,
-  'user' | 'headersList' | 'webSessionId' | 'webSessionPepper'
+  'user' | 'headersList' | 'webSessionId' | 'webSessionPepper' | 'utsBrowserSession'
 >;
 
 export async function deleteScopedSoleWorktree(
@@ -43,57 +43,50 @@ export async function deleteScopedSoleWorktree(
   ) {
     throw new TRPCError(stale);
   }
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   const origin = setup && resourceOriginOf(setup.environment, CLOUD_AGENT_NEXT_AUDIENCE);
   if (setup === null || origin === null) throw new TRPCError(unavailable);
 
-  const authority = await readBrowserAuthority(
-    headersList.get('cookie'),
-    NEXTAUTH_URL.startsWith('https://')
-  );
+  const session = ctx.utsBrowserSession;
+  if (session === undefined) throw new TRPCError(stale);
+  // The auth boundary resolved this session, but a sign-out or a reissued binding that landed
+  // since then must still block a destructive mint: the primary authority has to name this very
+  // generation, handle and binding now.
+  const authority = await readBrowserAuthority(headersList.get('cookie'), SECURE_BROWSER);
   if (authority.kind === 'unavailable') throw new TRPCError(unavailable);
   if (
     authority.kind !== 'current' ||
     authority.authority.family !== 'uts' ||
-    authority.authority.user_id !== ctx.user.id
+    authority.authority.user_id !== ctx.user.id ||
+    authority.authority.generation !== session.generation ||
+    browserReservationIsLive(authority.authority)
   ) {
     throw new TRPCError(stale);
   }
   const credential = decodeBrowserSessionCookie(authority.credential);
-  if (!credential || !isBrowserSessionBindingCurrent(credential.binding, webSessionPepper)) {
+  if (
+    !credential ||
+    credential.handle !== session.handle ||
+    !isBrowserSessionBindingCurrent(credential.binding, webSessionPepper)
+  ) {
     throw new TRPCError(stale);
   }
 
-  const minted = await setup.client.mintAccountToken(credential.handle, { scope });
+  const minted = await mintFromRequestSession({
+    session,
+    userId: ctx.user.id,
+    webSessionId,
+    target: { scope },
+    setup,
+  });
   if (minted.kind === 'invalid_session') throw new TRPCError(stale);
-  if (minted.kind !== 'ok') throw new TRPCError(unavailable);
-  let claims;
-  try {
-    claims = UtsAccessTokenClaimsSchema.safeParse(decodeJwt(minted.value)).data;
-  } catch {
-    throw new TRPCError(unavailable);
-  }
-  if (
-    claims?.iss !== setup.issuer ||
-    claims.env !== setup.environment ||
-    claims.client_id !== KILO_WEB_CLIENT_ID ||
-    claims.aud !== CLOUD_AGENT_NEXT_AUDIENCE ||
-    claims.scope !== scope ||
-    claims.sid !== webSessionId ||
-    claims.sub !== ctx.user.id ||
-    claims.org !== undefined ||
-    claims.act !== undefined ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined
-  ) {
-    throw new TRPCError(unavailable);
-  }
+  if (minted.kind !== 'issued') throw new TRPCError(unavailable);
 
   const client = createTRPCUntypedClient({
     links: [
       httpLink({
         url: `${origin}/trpc`,
-        headers: { authorization: `Bearer ${minted.value}` },
+        headers: { authorization: `Bearer ${minted.token}` },
         fetch: (url, init) => fetch(url, { ...init, redirect: 'error', cache: 'no-store' }),
       }),
     ],

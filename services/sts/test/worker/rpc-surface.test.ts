@@ -42,7 +42,7 @@ type Surface = {
 const surfaces: Record<string, Surface> = {
   BundleDO: {
     prototype: BundleDO.prototype,
-    rpc: ['alarm', 'getBundle', 'putBundleV2'],
+    rpc: ['alarm', 'getBundle', 'putBundleV2', 'secretCrudDeliveryTail'],
     stub: () => getBundleStub(env, config, 'o11y'),
     internal: [['bundleKeys', []]],
   },
@@ -52,6 +52,7 @@ const surfaces: Record<string, Surface> = {
       'alarm',
       'buildBundleV2',
       'ensureStarted',
+      'knownWorkloads',
       'refreshAll',
       'requestWebhookRefresh',
       'webhookSecret',
@@ -115,7 +116,7 @@ const surfaces: Record<string, Surface> = {
   // No binding to it in this pool; test/runtime calls its former `mintAuthority` over one.
   SecretsBroker: {
     prototype: SecretsBroker.prototype,
-    rpc: ['getBundle', 'mintTokens'],
+    rpc: ['getBundle', 'mintTokens', 'secretCrudChallenge'],
     stub: null,
     internal: [],
   },

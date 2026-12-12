@@ -65,7 +65,7 @@ it('logs the final retry in workerd only for the last allowed failed delivery', 
         vars: {
           ...service.vars,
           // A loopback writer is a local destination: the production environment refuses it.
-          STS_ENVIRONMENT: 'staging',
+          STS_ENVIRONMENT: 'development',
           USAGE_WRITER_URL: `http://127.0.0.1:${address.port}/api/internal/usage/record`,
         },
         services: [stsService(stsName)],

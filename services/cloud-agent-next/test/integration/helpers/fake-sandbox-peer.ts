@@ -26,6 +26,13 @@ import type {
  * `prepare`/`deliver` results deterministically.
  */
 export class FakeSandboxPeer implements ControlPlaneSandboxPeer {
+  /** No Session Sync in the synthetic peer unless a test binds a lease in the Session DO. */
+  async ensureHostedLease() {
+    return { kind: 'unavailable' as const, code: 'not_configured' };
+  }
+  async ensureSessionSyncLeaseForSession() {
+    return { kind: 'unavailable' as const };
+  }
   async getWorktreeChanges() {
     return { snapshot: null };
   }

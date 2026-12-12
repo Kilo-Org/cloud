@@ -29,7 +29,7 @@ Each policy (`services/sts/policy/`) pins its one workflow file at `refs/heads/m
 environment and events it runs on; values live in Infisical production under `/ci/<workload>`
 or `/shared`. The two Expo release policies split the token readers by GitHub environment:
 `ci-kilo-app-release-preflight` binds `release-expo-preflight` to the `preflight` job, and
-`ci-kilo-app-release` binds `release` to the `build-and-submit` job. Both accept `push`, `schedule`
+`ci-kilo-app-release` binds `release` to the `build-and-submit` job. Both accept `schedule`
 and `workflow_dispatch`. Both jobs read `EXPO_TOKEN` from their own bundle and keep no stored GitHub
 secret as a fallback. Release tag and pull-request tokens are minted directly by
 `.github/actions/sts-github-app-token` (`POST /v1/ci/github-app-token`) rather than reading an App

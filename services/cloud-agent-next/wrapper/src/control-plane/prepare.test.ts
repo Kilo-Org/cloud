@@ -14,6 +14,7 @@ import type {
   ControlPlaneRouteSpec,
   ControlPlaneSessionCredentialsPayload,
   ControlPlaneWrapperFrame,
+  SandboxPrepareSpec,
 } from '../../../src/shared/control-plane-protocol.js';
 import { controlPlaneWrapperFrameSchema } from '../../../src/shared/control-plane-protocol.js';
 import type { ControlDiagnosticFields } from '../../../src/shared/control-diagnostics.js';
@@ -28,11 +29,12 @@ import { createKiloHarness } from './kilo-harness.js';
 import * as processUtils from '../utils.js';
 import {
   createPreparationManager,
+  SandboxPrepareError,
   stackedBaseMismatchError,
   type PrepareRuntimePort,
   type PrepareDeps,
 } from './prepare.js';
-import type { WorkspaceStamp } from './workspace-stamp.js';
+import { readWorkspaceStamp, workspaceStampPath, type WorkspaceStamp } from './workspace-stamp.js';
 import { directoryHome } from './workspace-home.js';
 
 const NOW = 1_800_000_000_000;
@@ -816,6 +818,9 @@ function createHarness(
     hasGit?: boolean;
     beforeEnsure?: () => Promise<void>;
     homeRoot?: string;
+    allocationId?: string;
+    realWorkspaceStamps?: boolean;
+    sandboxWorkload?: PrepareDeps['sandboxWorkload'];
     beforeInstall?: () => Promise<void>;
     recoverWorktree?: typeof restoreWorktreeRecovery;
     beforeWorkspace?: () => Promise<void>;
@@ -827,6 +832,8 @@ function createHarness(
     readRecentHistory?: PrepareDeps['readRecentHistory'];
     readHistoryPage?: PrepareDeps['readHistoryPage'];
     supportsHistoryPreload?: boolean;
+    /** False models a Worker that did not echo the git failure evidence capability. */
+    supportsGitFailureEvidence?: boolean;
     /** The trusted startup env the manager reads the launch gate from. */
     inheritedEnv?: NodeJS.ProcessEnv;
   } = {}
@@ -1007,15 +1014,17 @@ function createHarness(
   const manager = createPreparationManager({
     timers: activeTimers,
     emit: frame => frames.push(frame),
+    supportsGitFailureEvidence: () => options.supportsGitFailureEvidence !== false,
     log: message => logs.push(message),
     onNativeDiagnostic: (event, fields) => nativeDiagnostics.push({ event, fields }),
     onPreparedRoute: spec => preparedRoutes.push(spec),
     runtimes,
     runSkillInstall: options.runSkillInstall,
     spawnSetup: options.spawnSetup,
+    sandboxWorkload: options.sandboxWorkload,
     inheritedEnv: options.inheritedEnv ?? {},
     homeRoots: homeRootsFor(options.homeRoot ?? '/tmp/prepare-test-homes'),
-    allocationId: 'alloc-current',
+    allocationId: options.allocationId ?? 'alloc-current',
     readRecentHistory: options.readRecentHistory,
     readHistoryPage: options.readHistoryPage,
     ...(options.releaseCleanupDeadlineMs === undefined
@@ -1035,6 +1044,9 @@ function createHarness(
       stamp = value;
     },
     mkdir: async () => undefined,
+    ...(options.realWorkspaceStamps
+      ? { mkdir: undefined, readStamp: undefined, writeStamp: undefined }
+      : {}),
     configureGitAuthor: async (_directory, _runGit, author) => {
       authorCalls.push(author);
     },
@@ -1722,6 +1734,42 @@ describe('createPreparationManager', () => {
       }
     );
 
+    it('retries a remote 5xx review-ref fetch before checkout', async () => {
+      const harness = createHarness();
+      let fetches = 0;
+      harness.setGit(args => {
+        if (args[0] === 'fetch') {
+          fetches += 1;
+          return fetches === 1
+            ? result(
+                128,
+                "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 503"
+              )
+            : result(0);
+        }
+        return result(0);
+      });
+
+      await harness.manager.prepare(
+        routeSpec({
+          createdOnPlatform: 'code-review',
+          git: { url: 'https://github.com/acme/repo.git', platform: 'github' },
+          branch: 'refs/pull/12/head',
+        })
+      );
+
+      expect(fetches).toBe(2);
+      expect(harness.gitCalls.filter(args => args[0] === 'checkout')).toEqual([
+        ['checkout', '--progress', '-B', 'refs/pull/12/head', 'FETCH_HEAD'],
+      ]);
+      expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+      expect(
+        harness.logs.some(line =>
+          line.includes('operation=fetch attempt=2 of=3 subtype=git_remote_server_error')
+        )
+      ).toBe(true);
+    });
+
     it('adds review checkout diagnostics to a ready review preparation', async () => {
       const harness = createHarness();
 
@@ -2174,6 +2222,156 @@ describe('createPreparationManager', () => {
     });
   });
 
+  it('retries a remote 5xx clone refusal within the existing budget and completes', async () => {
+    const harness = createHarness();
+    let clones = 0;
+    harness.setGit(args => {
+      if (args[0] !== 'clone') return result(0);
+      clones += 1;
+      return clones < 3
+        ? result(
+            128,
+            "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 503"
+          )
+        : result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(clones).toBe(3);
+    expect(lastFrame(harness.frames)?.type).toBe('session.ready');
+    expect(harness.logs.some(line => line.includes('attempts=3'))).toBe(true);
+    expect(
+      harness.logs.some(line =>
+        line.includes('operation=clone attempt=2 of=3 subtype=git_remote_server_error')
+      )
+    ).toBe(true);
+  });
+
+  it('names a persistent remote 5xx clone refusal instead of an unknown setup failure', async () => {
+    const harness = createHarness();
+    harness.setClone(
+      result(
+        128,
+        "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 503"
+      )
+    );
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(harness.gitCalls.filter(args => args[0] === 'clone')).toHaveLength(3);
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.failed',
+      sessionId: spec.sessionId,
+      reason: 'workspace_setup_failed',
+      step: 'clone',
+      subtype: 'git_remote_server_error',
+    });
+    expect(lastFrame(harness.frames)).not.toHaveProperty('gitFailure');
+    const failureLog = harness.logs.find(line => line.includes('control-plane prepare failed'));
+    expect(failureLog).toContain(
+      'matcher=git_remote_server_error http=503 operation=clone route=managed termination=nonzero_exit'
+    );
+  });
+
+  it('reports the closed classifier evidence for an unmatched clone refusal', async () => {
+    const harness = createHarness();
+    harness.setClone(
+      result(
+        128,
+        "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 404"
+      )
+    );
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.failed',
+      sessionId: spec.sessionId,
+      reason: 'workspace_setup_failed',
+      step: 'clone',
+      subtype: 'workspace_setup_unknown',
+      gitFailure: {
+        matcher: 'unmatched',
+        operation: 'clone',
+        route: 'managed',
+        termination: 'nonzero_exit',
+        httpStatus: 404,
+      },
+    });
+    // A 4xx stays outside the retry budget: exactly one clone attempt.
+    expect(harness.gitCalls.filter(args => args[0] === 'clone')).toHaveLength(1);
+    // The frame must pass the strict wire schema the Sandbox DO parses.
+    for (const frame of harness.frames) controlPlaneWrapperFrameSchema.parse(frame);
+  });
+
+  it('omits the classifier evidence when the Worker did not echo the capability', async () => {
+    const harness = createHarness(FAST_TIMERS, { supportsGitFailureEvidence: false });
+    harness.setClone(
+      result(
+        128,
+        "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 404"
+      )
+    );
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    // Exactly the frame the worker received before the evidence existed: the
+    // strict schema of a rolled-back Worker would otherwise drop the failure.
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.failed',
+      sessionId: spec.sessionId,
+      reason: 'workspace_setup_failed',
+      step: 'clone',
+      subtype: 'workspace_setup_unknown',
+    });
+    expect(
+      harness.logs.some(line => line.includes('matcher=unmatched http=404 operation=clone'))
+    ).toBe(true);
+  });
+
+  it('reports the closed classifier evidence for an unmatched checkout lookup', async () => {
+    const harness = createHarness();
+    harness.setGit(args =>
+      args[0] === 'show-ref'
+        ? result(128, 'fatal: not a git repository (or any of the parent directories): .git')
+        : result(0)
+    );
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git', token: 'managed-alias', platform: 'github' },
+    });
+
+    await harness.manager.prepare(spec);
+
+    // The lookup rewrap copies the evidence; a dropped copy would omit the field.
+    expect(lastFrame(harness.frames)).toEqual({
+      type: 'session.failed',
+      sessionId: spec.sessionId,
+      reason: 'workspace_setup_failed',
+      step: 'checkout',
+      subtype: 'workspace_setup_unknown',
+      gitFailure: {
+        matcher: 'unmatched',
+        operation: 'checkout',
+        route: 'managed',
+        termination: 'nonzero_exit',
+      },
+    });
+    for (const frame of harness.frames) controlPlaneWrapperFrameSchema.parse(frame);
+  });
+
   it('names the inactivity timeout class on the failure line for a silent review-ref fetch', async () => {
     const harness = createHarness();
     const fetchOptions: ProcessOptions[] = [];
@@ -2281,6 +2479,91 @@ describe('createPreparationManager', () => {
       '--track',
       'origin/feature',
     ]);
+  });
+
+  it('reports a requested branch the fresh clone does not advertise', async () => {
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'show-ref' && args[3] === 'refs/remotes/origin/feature/one') return result(1);
+      // One dot per advertised branch: the clone has three of them.
+      if (args[0] === 'for-each-ref') return { stdout: '.\n.\n.\n', stderr: '', exitCode: 0 };
+      if (args[0] === 'checkout') {
+        return result(
+          128,
+          "fatal: 'origin/feature/one' is not a commit and a branch 'feature/one' cannot be created from it"
+        );
+      }
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://gitlab.com/acme/repo.git', platform: 'gitlab' },
+      branch: 'feature/one',
+    });
+
+    await harness.manager.prepare(spec);
+
+    // The missing ref is named at the choice that needs it; the unmatched
+    // checkout message never becomes the subtype. The clone's own ref count
+    // travels with the failure and no ref name is read.
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      step: 'checkout',
+      subtype: 'git_branch_missing',
+      remoteBranchRefCount: 3,
+    });
+    expect(harness.gitCalls).toContainEqual([
+      'for-each-ref',
+      '--format=.',
+      '--exclude=refs/remotes/origin/HEAD',
+      'refs/remotes/origin',
+    ]);
+    expect(harness.gitCalls.some(args => args[0] === 'checkout')).toBe(false);
+  });
+
+  it('keeps the missing-branch subtype when the clone ref count cannot be read', async () => {
+    const harness = createHarness();
+    harness.setGit(args => {
+      if (args[0] === 'show-ref' && args[3] === 'refs/remotes/origin/feature/one') return result(1);
+      if (args[0] === 'for-each-ref') return result(128, 'fatal: not a git repository');
+      return result(0);
+    });
+    const spec = routeSpec({
+      git: { url: 'https://gitlab.com/acme/repo.git', platform: 'gitlab' },
+      branch: 'feature/one',
+    });
+
+    await harness.manager.prepare(spec);
+
+    const frame = lastFrame(harness.frames);
+    expect(frame).toMatchObject({
+      type: 'session.failed',
+      step: 'checkout',
+      subtype: 'git_branch_missing',
+    });
+    expect(frame).not.toHaveProperty('remoteBranchRefCount');
+  });
+
+  it('checks out a requested branch the fresh clone advertises', async () => {
+    const harness = createHarness();
+    const spec = routeSpec({
+      git: { url: 'https://gitlab.com/acme/repo.git', platform: 'gitlab' },
+      branch: 'feature/one',
+    });
+
+    await harness.manager.prepare(spec);
+
+    expect(harness.gitCalls).toContainEqual([
+      'show-ref',
+      '--verify',
+      '--quiet',
+      'refs/remotes/origin/feature/one',
+    ]);
+    expect(harness.gitCalls.filter(args => args[0] === 'checkout')).toEqual([
+      ['checkout', '--progress', '-B', 'feature/one', 'origin/feature/one'],
+    ]);
+    // The ref count belongs to the failure path only.
+    expect(harness.gitCalls.some(args => args[0] === 'for-each-ref')).toBe(false);
+    expect(lastFrame(harness.frames)).toMatchObject({ type: 'session.ready' });
   });
 
   it('creates a stacked branch from the exact base SHA with --no-track', async () => {
@@ -4358,6 +4641,55 @@ describe('adopting an environment snapshot', () => {
     expect(harness.stamp()).toEqual(FOREIGN_STAMP);
   });
 
+  it('retries a remote 5xx fetch before adopting', async () => {
+    const harness = adoptHarness();
+    let fetches = 0;
+    harness.setGit(args => {
+      if (args[0] === 'fetch') {
+        fetches += 1;
+        return fetches < 3
+          ? result(
+              128,
+              "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 503"
+            )
+          : result(0);
+      }
+      if (args[0] === 'show-ref') return result(1);
+      return result(0);
+    });
+
+    await harness.manager.prepare(routeSpec({ git: { url: REPO } }));
+
+    expect(fetches).toBe(3);
+    expect(lastFrame(harness.frames)).toMatchObject({ workspace: 'adopted' });
+    expect(
+      harness.logs.filter(line => line.includes('control-plane remote git retry')).length
+    ).toBe(2);
+  });
+
+  it('names a persistent remote 5xx fetch instead of an unknown setup failure', async () => {
+    const harness = adoptHarness();
+    harness.setGit(args =>
+      args[0] === 'fetch'
+        ? result(
+            128,
+            "fatal: unable to access 'https://github.com/acme/repo.git/': The requested URL returned error: 502"
+          )
+        : result(0)
+    );
+
+    await harness.manager.prepare(routeSpec({ git: { url: REPO } }));
+
+    expect(harness.gitCalls.filter(args => args[0] === 'fetch')).toHaveLength(3);
+    expect(harness.gitCalls.some(args => args[0] === 'clone')).toBe(false);
+    expect(lastFrame(harness.frames)).toMatchObject({
+      type: 'session.failed',
+      step: 'restore',
+      subtype: 'git_remote_server_error',
+    });
+    expect(harness.stamp()).toEqual(FOREIGN_STAMP);
+  });
+
   it('reports a checkout conflict without cloning or replacing the snapshot stamp', async () => {
     const harness = adoptHarness();
     let checkouts = 0;
@@ -4624,6 +4956,7 @@ describe('control-plane runtime profiles', () => {
       expect(env.KILO_GITHUB_REVIEW_API_BASE).toBeUndefined();
       const config = JSON.parse(env.KILO_CONFIG_CONTENT);
       expect(config.mcp.code_review.command).toEqual(['github-review-publish-mcp']);
+      expect(config.mcp.code_review.codemode).toBe(false);
       expect(config.permission.code_review_publish_review_summary).toBe('allow');
       expect(config.permission.bash['gh api repos/*/issues/*/comments* --input*']).toBe('deny');
       expect(config.permission.bash['gh pr comment']).toBe('deny');
@@ -5764,5 +6097,143 @@ describe('release cleanup with no live runtime client', () => {
     expect(() => manager.release('ses_a')).not.toThrow();
     await new Promise(resolve => setTimeout(resolve, 10));
     expect(abortCalls).toHaveLength(0);
+  });
+});
+
+describe('workspace-first preparation reuse', () => {
+  function testWorkload(root: string) {
+    return {
+      uid: process.getuid?.() ?? 0,
+      gid: process.getgid?.() ?? 0,
+      user: 'test-workload',
+      home: path.join(root, 'workload-home'),
+    };
+  }
+
+  it.each(['unstamped after failure', 'stamped after a lost reply'] as const)(
+    'prepares the same retained root when it is %s',
+    async mode => {
+      const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-retained-root-'));
+      const directory = path.join(root, 'workspace');
+      const file = path.join(directory, 'workspace-output');
+      const stampPath = workspaceStampPath(directory, false);
+      const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111' as const;
+      const spec: SandboxPrepareSpec = {
+        workspaceId,
+        sessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        directory,
+        rootAlias: '/workspace',
+        mode: 'blank',
+        specRevision: 1,
+        attemptId: 'prepare-initial',
+        setupCommands: ['fixture-setup'],
+      };
+      try {
+        await fs.mkdir(directory);
+        const disk = await fs.stat(directory);
+        const first = createHarness(FAST_TIMERS, {
+          homeRoot: root,
+          allocationId: 'alloc-initial',
+          realWorkspaceStamps: true,
+          sandboxWorkload: testWorkload(root),
+          runSetup: async () => {
+            await fs.writeFile(file, 'workspace data');
+            return result(0);
+          },
+        });
+        const unstamped = mode === 'unstamped after failure';
+        if (unstamped) {
+          // Simulate a prepare failure during the atomic stamp write.
+          await fs.mkdir(stampPath);
+          const failed = await first.manager.prepareSandbox(spec, undefined).catch(error => error);
+          expect(failed).toBeInstanceOf(SandboxPrepareError);
+          await fs.rmdir(stampPath);
+          expect(await readWorkspaceStamp(directory)).toBeNull();
+        } else {
+          // The prepare handler finished but the control plane lost its reply.
+          await first.manager.prepareSandbox(spec, undefined);
+          expect(await readWorkspaceStamp(directory)).toMatchObject({
+            allocationId: 'alloc-initial',
+          });
+        }
+        expect(first.setupCalls).toEqual(['fixture-setup']);
+        const resumed = createHarness(FAST_TIMERS, {
+          homeRoot: root,
+          allocationId: 'alloc-wake',
+          realWorkspaceStamps: true,
+          sandboxWorkload: testWorkload(root),
+        });
+        const provenance = { sourceAllocationId: 'alloc-initial', workspaceId, directory };
+        const rejected = await resumed.manager
+          .prepareSandbox(
+            unstamped
+              ? { ...spec, workspaceSnapshot: provenance }
+              : { ...spec, retainedAllocationId: 'unrelated-allocation' },
+            undefined
+          )
+          .catch(error => error);
+        expect(rejected).toBeInstanceOf(SandboxPrepareError);
+        expect(rejected).toMatchObject({
+          message: 'Workspace snapshot provenance does not match the prepared workspace',
+        });
+        expect(resumed.setupCalls).toEqual([]);
+        const prepared = await resumed.manager.prepareSandbox(
+          { ...spec, attemptId: 'prepare-wake', retainedAllocationId: 'alloc-initial' },
+          undefined
+        );
+        expect(prepared).toMatchObject({ outcome: 'blank', setupExecuted: unstamped });
+        expect(resumed.setupCalls).toEqual(unstamped ? ['fixture-setup'] : []);
+        expect(await fs.stat(directory)).toMatchObject({ dev: disk.dev, ino: disk.ino });
+        expect(await fs.readFile(file, 'utf8')).toBe('workspace data');
+        expect(await readWorkspaceStamp(directory)).toMatchObject({
+          allocationId: 'alloc-wake',
+          workspaceId,
+          directory,
+        });
+      } finally {
+        await fs.rm(root, { recursive: true, force: true });
+      }
+    }
+  );
+
+  it('prepares a blank workspace and skips duplicate setup for the first chat', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'prepare-first-chat-'));
+    try {
+      const harness = createHarness(FAST_TIMERS, {
+        homeRoot: root,
+        realWorkspaceStamps: true,
+        sandboxWorkload: testWorkload(root),
+      });
+      const workspaceId = 'worktree_11111111-1111-4111-8111-111111111111';
+      const sessionId =
+        `workspace_${workspaceId.slice('worktree_'.length)}` as `workspace_${string}`;
+      const directory = path.join(root, 'workspace');
+      const prepared = await harness.manager.prepareSandbox({
+        workspaceId,
+        sessionId,
+        directory,
+        rootAlias: '/workspace',
+        mode: 'blank',
+        specRevision: 1,
+        attemptId: 'sandbox-attempt-1',
+        setupCommands: ['echo first-setup'],
+      });
+      expect(prepared.outcome).toBe('blank');
+      expect(prepared.setupExecuted).toBe(true);
+      expect(harness.setupCalls).toEqual(['echo first-setup']);
+
+      await harness.manager.prepare(
+        routeSpec({
+          sessionId,
+          directory,
+          setupCommands: ['echo first-setup'],
+        })
+      );
+      // The workspace stamp proves this allocation already ran setup, so the
+      // first chat prepare reuses it instead of running the command again.
+      expect(harness.setupCalls).toEqual(['echo first-setup']);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
   });
 });

@@ -8,7 +8,6 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/custom-llm-catalog';
 import { getCustomLlmApiKinds } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/api-kinds';
 import type { AutoFreeModel } from '@kilocode/web-shared/lib/ai-gateway/models';
-import { getAiSdkProvider } from '@kilocode/web-shared/lib/ai-gateway/providers/model-settings';
 import { ai_gateway_config } from '@kilocode/db/schema';
 import { AutoFreeConfigSchema, type AutoFreeConfig } from '@kilocode/db/schema-types';
 import { eq } from 'drizzle-orm';
@@ -22,11 +21,9 @@ export const AUTO_FREE_FALLBACK_MODEL: AutoFreeModel = {
 export const AUTO_FREE_FALLBACK_CONFIG: AutoFreeConfig = { models: [AUTO_FREE_FALLBACK_MODEL] };
 
 /**
- * `kilo-auto/free` has no OpenCode settings, so clients talk to it with the
- * default AI SDK provider. Candidates must be free, concrete models that use
- * that same provider. It serves anonymous callers, so a custom LLM is a
- * candidate only when it is public, free, open to anonymous callers,
- * unrestricted by country, and serves Chat Completions.
+ * Candidates must be free, concrete models. `kilo-auto/free` serves anonymous
+ * callers, so a custom LLM is a candidate only when it is public, free, open to
+ * anonymous callers, unrestricted by country, and serves Chat Completions.
  */
 export async function isAutoFreeEligibleModelId(
   model: string,
@@ -43,7 +40,7 @@ export async function isAutoFreeEligibleModelId(
       (await isFreeModel(customLlm.public_id))
     );
   }
-  return getAiSdkProvider(model) === undefined && (await isFreeModel(model));
+  return await isFreeModel(model);
 }
 
 export async function getIneligibleAutoFreeModelIds(

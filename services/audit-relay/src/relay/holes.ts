@@ -21,6 +21,12 @@ export type HoleScanState = {
   highSeq: number;
   holes: SequenceHole[];
   forwardCursor?: string;
+  /**
+   * A forward scan paused before its final page (the hole cap breaks mid-page and clears the
+   * cursor), so no cursor remains to prove it unfinished. Cleared only after a forward page
+   * is processed whole and untruncated.
+   */
+  forwardScanUnfinished?: boolean;
   recheck?: HoleRecheck;
   next: 'forward' | 'recheck';
 };
@@ -230,6 +236,7 @@ export async function scanHoles(
         if (toSeq > progress.highSeq) progress.highSeq = toSeq;
       }
       progress.forwardCursor = !paused && page.truncated ? page.cursor : undefined;
+      progress.forwardScanUnfinished = paused || page.truncated ? true : undefined;
       tailDone = paused || !page.truncated;
       progress.next = 'recheck';
     } else {

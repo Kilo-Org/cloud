@@ -4,11 +4,6 @@ import type {
   ServiceTokensExecutionContext,
 } from '@kilocode/service-token-client';
 import {
-  STS_WEB_BYOC_CREDENTIALS_READ,
-  STS_WEB_BYOC_CREDENTIALS_WRITE,
-  STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH,
-} from '@kilocode/sts-contracts';
-import {
   isWebProductionOrigin,
   productionWebInternalAuth,
   webInternalCredential as sharedWebInternalCredential,
@@ -20,21 +15,6 @@ import {
   type StsTokenUnavailableReason,
 } from '@kilocode/worker-utils/sts-sender';
 import type { Env } from './types.js';
-
-/**
- * The scopes this Worker presents to the web app's private routes. Audience `web`; STS grants
- * each only to the `cloud-agent-next` workload. Until a scope is in `STS_SCOPE_REGISTRY` and the
- * grant is in `services/sts/policy/cloud-agent-next.yaml`, STS refuses it and nothing is sent.
- *
- * - `GET /api/internal/byoc/connections` and the `GET` routes under
- *   `/api/internal/byoc/vercel-credentials/` read a BYOC connection or enrollment;
- * - `PATCH /api/internal/byoc/vercel-credentials/{credentialId}` projects a Vercel build status;
- * - `POST /api/internal/cloud-agent-next/hosted-workspace-pull-request/refresh` refreshes the
- *   pull request summary of a hosted workspace.
- */
-export const WEB_BYOC_CREDENTIALS_READ = STS_WEB_BYOC_CREDENTIALS_READ;
-export const WEB_BYOC_CREDENTIALS_WRITE = STS_WEB_BYOC_CREDENTIALS_WRITE;
-export const WEB_HOSTED_WORKSPACE_PR_REFRESH = STS_WEB_HOSTED_WORKSPACE_PULL_REQUESTS_REFRESH;
 
 export type WebInternalUnavailableReason =
   | 'invalid_auth'

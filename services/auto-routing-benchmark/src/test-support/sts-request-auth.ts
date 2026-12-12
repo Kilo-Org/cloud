@@ -9,7 +9,12 @@ import {
   authMiddleware,
   routeFamily,
 } from '../auth';
-import { serviceClaims, signToken, testSigner, type TestSigner } from './sts-token-fixture';
+import {
+  serviceClaims,
+  signToken,
+  testSigner,
+  type TestSigner,
+} from '@kilocode/sts-contracts/testing';
 
 export const STS_ISSUER = STS_ISSUERS.production;
 export const STS_JWKS_URL = `${STS_ISSUER}/.well-known/jwks.json`;

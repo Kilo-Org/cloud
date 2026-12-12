@@ -1,7 +1,6 @@
 import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
-  UTS_GRANT_TYPES,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
@@ -13,22 +12,15 @@ import {
   type UtsNativeTokenRequest,
   UtsNativeTokenResponseSchema,
 } from '@kilocode/uts-contracts';
-import { Platform } from 'react-native';
 import { z } from 'zod';
 
-import { addUtsAttestation } from './uts-attestation';
+import { buildEmailStartAttestation } from './uts-attestation';
+import { exchangeMobileCode } from './uts-code-exchange';
 import { MOBILE_UTS_REDIRECT, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { createWidgetSigner } from './uts-login';
 import { deleteUtsWidgetKey } from './uts-widget-key';
 import { createDpopKey, dpopThumbprint, randomOAuthValue, sha256Base64url } from './uts-dpop';
 import { MobileUtsError } from './uts-error';
-import {
-  readScopedTokens,
-  refreshGrantSchema,
-  requestUtsTokens,
-  revokeMobileGrant,
-  tokenSelection,
-} from './uts-protocol';
 import { type MobileUtsSession } from './uts-session';
 
 /** The proof a completed platform ceremony hands back, keyed by its sign-in method. */
@@ -72,41 +64,65 @@ async function postJson<T>(path: string, body: unknown, parse: (value: unknown) 
 }
 
 /**
- * `POST /signin/native/email/start`: send the six-digit sign-in code to an address. `withCode`
- * false means codes are stopped for the address and only the emailed link carries the sign-in, so
- * the caller must not open the code form.
+ * `POST /signin/native/email/start`: send the six-digit sign-in code to an address. The start
+ * consumes a single-use `email` challenge and, where the issuer verifies devices, carries the
+ * device proof over it; an unknown App Attest key answers `attestation_required`, so one fresh
+ * challenge and a new key are the retry. `withCode` false means codes are stopped for the address
+ * and only the emailed link carries the sign-in, so the caller must not open the code form.
  */
 export async function startNativeEmailSignIn(email: string): Promise<{ withCode: boolean }> {
-  const started = await postJson(
-    UTS_NATIVE_EMAIL_START_PATH,
-    { client_id: KILO_MOBILE_CLIENT_ID, email },
-    value => UtsNativeEmailStartResponseSchema.parse(value)
-  );
-  return { withCode: started.with_code };
+  const state = { asserted: false };
+  const start = async (replaceAppleKey: boolean) => {
+    const challenge = await requestNativeChallenge('email');
+    if (challenge.method !== 'email') {
+      throw new MobileUtsError('invalid_request');
+    }
+    const attestation = await buildEmailStartAttestation(challenge.challenge, replaceAppleKey);
+    state.asserted = attestation?.kind === 'assertion';
+    const started = await postJson(
+      UTS_NATIVE_EMAIL_START_PATH,
+      {
+        client_id: KILO_MOBILE_CLIENT_ID,
+        email,
+        challenge_id: challenge.challenge_id,
+        challenge: challenge.challenge,
+        ...(attestation === null ? {} : { attestation: attestation.attestation }),
+      },
+      value => UtsNativeEmailStartResponseSchema.parse(value)
+    );
+    return started;
+  };
+  try {
+    const first = await start(false);
+    return { withCode: first.with_code };
+  } catch (error) {
+    if (
+      !(error instanceof MobileUtsError) ||
+      error.code !== 'attestation_required' ||
+      !state.asserted
+    ) {
+      throw error;
+    }
+    // The issuer consumed the first challenge before it refused the stored key, exactly as the
+    // code exchange's retry: a fresh challenge and a newly attested key, once.
+    const retried = await start(true);
+    return { withCode: retried.with_code };
+  }
 }
 
 /**
- * `POST /signin/native/challenge`: the nonce Apple or Google embeds in its ID token, or the
- * WebAuthn options the passkey authenticator answers.
+ * `POST /signin/native/challenge`: the nonce Apple or Google embeds in its ID token, the WebAuthn
+ * options the passkey authenticator answers, or the single-use challenge the email start proves
+ * the device over.
  */
 export function requestNativeChallenge(
-  method: 'apple' | 'google' | 'passkey'
+  method: 'apple' | 'google' | 'passkey' | 'email'
 ): Promise<UtsNativeChallengeResponse> {
   return postJson(
     UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
     { client_id: KILO_MOBILE_CLIENT_ID, method },
     value => UtsNativeChallengeResponseSchema.parse(value)
   );
-}
-
-function initialScopes(scopes: readonly string[]): string[] {
-  // One token response carries at most `UTS_MAX_TOKENS_PER_CALL` tokens. The code is exchanged
-  // for the profile token the restore reads plus as many others as fit; the grant holds every
-  // consented scope and the rest are minted lazily by refresh (`mobileAccessToken`).
-  return [
-    PROFILE_SCOPE,
-    ...scopes.filter(scope => scope !== PROFILE_SCOPE).slice(0, UTS_MAX_TOKENS_PER_CALL - 1),
-  ];
 }
 
 type NativeAuthorizationBody = {
@@ -195,7 +211,21 @@ export async function completeNativeSignIn(
     if (signal.aborted) {
       return null;
     }
-    session = await exchangeNativeCode({ key, verifier, code, scopes: requestedScopes, signal });
+    session = await exchangeMobileCode({
+      key,
+      verifier,
+      code,
+      // One token response carries at most `UTS_MAX_TOKENS_PER_CALL` tokens. The code is
+      // exchanged for the profile token the restore reads plus as many others as fit; the grant
+      // holds every consented scope and the rest are minted lazily by refresh.
+      initialScopes: [
+        PROFILE_SCOPE,
+        ...requestedScopes
+          .filter(scope => scope !== PROFILE_SCOPE)
+          .slice(0, UTS_MAX_TOKENS_PER_CALL - 1),
+      ],
+      isSignInActive: () => !signal.aborted,
+    });
     return session;
   } finally {
     // A sign-in the caller never persists, or the issuer refused, must not leave its signing key.
@@ -247,77 +277,4 @@ function nativeTokenRequest(
 
 function missingChallenge(): never {
   throw new MobileUtsError('invalid_request');
-}
-
-/**
- * Exchange one attested code, re-attesting once when the issuer names the stored Apple key
- * unusable. A signal that aborts during the second attestation ends the exchange.
- */
-async function requestTokensAfterAttestation(input: {
-  key: string;
-  form: URLSearchParams;
-  code: string;
-  attestation: 'assertion' | 'other';
-  signal: AbortSignal;
-}) {
-  const { key, form, code, attestation, signal } = input;
-  try {
-    const response = await requestUtsTokens(key, form);
-    return response;
-  } catch (error) {
-    if (
-      !(error instanceof MobileUtsError) ||
-      error.code !== 'attestation_required' ||
-      attestation !== 'assertion'
-    ) {
-      throw error;
-    }
-    await addUtsAttestation(form, code, true);
-    // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts during the awaited attestation
-    if (signal.aborted) {
-      return null;
-    }
-    const retried = await requestUtsTokens(key, form);
-    return retried;
-  }
-}
-
-/** Exchange one native authorization code at `POST /token`, attested and DPoP-bound. */
-async function exchangeNativeCode(input: {
-  key: string;
-  verifier: string;
-  code: string;
-  scopes: readonly string[];
-  signal: AbortSignal;
-}): Promise<MobileUtsSession | null> {
-  const exchanged = initialScopes(input.scopes);
-  const form = tokenSelection(exchanged);
-  form.set('grant_type', UTS_GRANT_TYPES.authorizationCode);
-  form.set('redirect_uri', MOBILE_UTS_REDIRECT);
-  form.set('code', input.code);
-  form.set('code_verifier', input.verifier);
-  form.set('device_platform', Platform.OS);
-  const attestation = await addUtsAttestation(form, input.code);
-  // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts during the awaited attestation
-  if (input.signal.aborted) {
-    return null;
-  }
-  const response = await requestTokensAfterAttestation({
-    key: input.key,
-    form,
-    code: input.code,
-    attestation,
-    signal: input.signal,
-  });
-  if (response === null) {
-    return null;
-  }
-  const refreshToken = refreshGrantSchema.parse(response.refresh_token);
-  try {
-    const { subject, tokens } = readScopedTokens(response, exchanged);
-    return { key: input.key, refreshToken, subject, tokens };
-  } catch (error) {
-    await revokeMobileGrant(refreshToken).catch(() => undefined);
-    throw error;
-  }
 }

@@ -6,6 +6,7 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import { getBalanceAndOrgSettings } from '@kilocode/web-shared/lib/organizations/organization-usage';
 import { requireActiveSubscriptionOrTrial } from '@kilocode/web-shared/lib/organizations/trial-middleware';
 import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
+import { assertOrganizationSso } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { utsSignedOrganizationId } from '@/lib/trpc/uts-signed-organization';
 import { computeCloudAgentNextBalanceCheckEligibility } from '@/lib/cloud-agent-next/balance-check-eligibility';
@@ -43,6 +44,19 @@ export async function POST(request: Request): Promise<Response> {
   });
   if (!access || access.organizationId !== input.organizationId) {
     return new Response(null, { status: 403 });
+  }
+
+  // A session that belongs to an organization answers to that organization's live SSO policy: an
+  // interactive personal token owns neither the payer nor the sign-in requirement it names, and
+  // resolving the organization from the session is the only place this route sees it. A policy
+  // that cannot be read is retryable, never open.
+  if (access.organizationId !== null) {
+    try {
+      await assertOrganizationSso(auth, access.organizationId);
+    } catch (error) {
+      if (!(error instanceof TRPCError)) throw error;
+      return new Response(null, { status: error.code === 'FORBIDDEN' ? 403 : 503 });
+    }
   }
 
   try {

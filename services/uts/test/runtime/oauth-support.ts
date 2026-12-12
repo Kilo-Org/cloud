@@ -9,6 +9,7 @@ import type { FeedEntry } from '../../src/revocation/entries';
 import type { FeedPublish, PublishOutcome } from '../../src/revocation/publish';
 import type { ScopeRegistry } from '../../src/scopes/policy';
 import { signerAccess } from '../../src/token/mint';
+import { unavailableAuthorityPorts } from '../db/sso-stub';
 import { config, env, noSignInMethods } from './test-env';
 
 /** Helpers for the OAuth runtime tests: DPoP keys and proofs, a recording grant store, requests. */
@@ -174,7 +175,22 @@ export const exemptOnlyStore: AttestationAccess = work =>
     settle: async () => {
       throw new Error('unexpected attestation settle');
     },
+    reservePlayDecode: async () => {
+      throw new Error('unexpected reservePlayDecode');
+    },
     exempt: async () => undefined,
+    appAttestKey: async () => {
+      throw new Error('unexpected appAttestKey');
+    },
+    registerAppAttestKey: async () => {
+      throw new Error('unexpected registerAppAttestKey');
+    },
+    advanceAppAttestKey: async () => {
+      throw new Error('unexpected advanceAppAttestKey');
+    },
+    countEmailStartPlayDecode: async () => {
+      throw new Error('unexpected countEmailStartPlayDecode');
+    },
   });
 
 /**
@@ -202,6 +218,9 @@ export function oauthDeps(
   return {
     config,
     grants,
+    // A runtime test names no organization: its ports cannot tell, so a path that gates on one
+    // refuses instead of reading a mirror the deployed worker does not have.
+    ports: unavailableAuthorityPorts,
     // A refusal's denied row is written by the store; the runtime tests record none by default.
     refusals: {
       write: async () => undefined,

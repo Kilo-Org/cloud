@@ -7,6 +7,9 @@
   "vars": {
     "R2_ACCOUNT_ID": "test-account",
     "R2_BUCKET_NAME": "test-user-data-exports",
+    "WORKER_ENV": "development",
+    "STS_ENVIRONMENT": "production",
+    "STS_RESOURCE_ORIGIN": "https://worker.local",
   },
   "r2_buckets": [{ "binding": "EXPORT_BUCKET", "bucket_name": "user-data-export-test" }],
   "queues": {

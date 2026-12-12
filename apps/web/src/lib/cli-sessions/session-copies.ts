@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { and, count, eq, isNotNull, sql } from 'drizzle-orm';
+import { and, count, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import { TRPCError } from '@trpc/server';
 import { cliSessions, sharedCliSessions } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
@@ -95,6 +95,7 @@ export type PublishSharedSessionCopyParams = {
   kiloUserId: string;
   sessionId: string;
   sharedState: string;
+  expectedOrganizationId?: string | null;
 };
 
 /** Blob urls one copy wrote, one entry per blob type the source had. */
@@ -274,6 +275,7 @@ export async function publishSharedSessionCopy({
   kiloUserId,
   sessionId,
   sharedState,
+  expectedOrganizationId,
 }: PublishSharedSessionCopyParams): Promise<{ share_id: string; session_id: string }> {
   const [admitted] = await db
     .select(sharedSessionCopyColumns)
@@ -299,7 +301,25 @@ export async function publishSharedSessionCopy({
 
       published = await db.transaction(async tx => {
         await lockOwnerCopies(tx, kiloUserId);
-
+        if (expectedOrganizationId !== undefined) {
+          const [session] = await tx
+            .select({ organizationId: cliSessions.organization_id })
+            .from(cliSessions)
+            .where(
+              and(
+                eq(cliSessions.session_id, sessionId),
+                eq(cliSessions.kilo_user_id, kiloUserId),
+                expectedOrganizationId === null
+                  ? isNull(cliSessions.organization_id)
+                  : eq(cliSessions.organization_id, expectedOrganizationId)
+              )
+            )
+            .limit(1)
+            .for('update');
+          if (!session) {
+            throw new TRPCError({ code: 'NOT_FOUND', message: 'Session not found' });
+          }
+        }
         const [stored] = await tx
           .select(sharedSessionCopyColumns)
           .from(sharedCliSessions)
@@ -400,7 +420,7 @@ export async function deleteSharedSessionCopies(copyIds: string[]): Promise<void
 /** Attempts at deleting a link's objects before the deletion reports failure. */
 const SHARE_BLOB_DELETE_ATTEMPTS = 3;
 
-async function deleteShareBlobsWithRetry(copyIds: string[]): Promise<void> {
+export async function deleteShareBlobsWithRetry(copyIds: string[]): Promise<void> {
   let lastError: unknown;
 
   for (let attempt = 0; attempt < SHARE_BLOB_DELETE_ATTEMPTS; attempt += 1) {

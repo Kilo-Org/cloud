@@ -41,14 +41,15 @@ const verify = (input: Request, url = TOKEN_URL) => verifyDpopProof(input, 'POST
 
 describe('DPoP proof verification', () => {
   it.each(['EdDSA', 'ES256'] as const)(
-    'accepts a %s proof and returns its key thumbprint and jti',
+    'accepts a %s proof and returns its key thumbprint, jti and issued time',
     async alg => {
       const jti = crypto.randomUUID();
-      const { token, thumbprint } = await proof({ alg, jti });
+      const iat = NOW + 60;
+      const { token, thumbprint } = await proof({ alg, jti, iat });
       const check = await verify(request(token));
       if (check.status !== 'valid') throw new Error(JSON.stringify(check));
       expect(Buffer.from(check.proof.jkt).toString('base64url')).toBe(thumbprint);
-      expect(check.proof.jti).toBe(jti);
+      expect(check.proof).toMatchObject({ jti, iat });
     }
   );
 

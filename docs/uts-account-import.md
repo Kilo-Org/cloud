@@ -55,14 +55,13 @@ lease.
 ## Authority readiness responses
 
 `GET /api/cron/uts-web-authority` answers `200` with `{ "enabled": false }` when neither the mirror
-nor the legacy sender is configured, or no production or staging UTS environment resolves, before
+nor the legacy sender is configured, or no production UTS environment resolves, before
 it reads `CRON_SECRET`. A configured run answers `401` without the cron secret. A run that does not
 publish (`UTS_WEB_AUTHORITY_HEARTBEAT` not `on`) answers `200` with `ready: false` whatever the
 drain counts, and an accepted renewal answers `200` with `ready: true`. With publishing on and
-readiness not established, the run answers `503` with `ready: false`: without both
-`UTS_WEB_AUTHORITY_HOLD=on` and `UTS_WEB_ORGANIZATION_AUTHORITY_HOLD=on` it returns before
-attempting a renewal, and with both on it also fails on a disabled drain, a dead, retry or expired
-row.
+readiness not established, the run answers `503` with `ready: false`: without
+`UTS_WEB_AUTHORITY_HOLD=on` it returns before attempting a renewal, and with it on it also fails on
+a disabled drain, a dead, retry or expired row.
 
 With scrub enabled (`UTS_ACCOUNT_IMPORT_SCRUB=on`), confirmed deletion erases the raw queue ID if a
 row exists and leaves a keyed fence, even after producers are paused. Only a genuinely absent

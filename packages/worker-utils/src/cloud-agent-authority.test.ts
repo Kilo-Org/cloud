@@ -8,7 +8,9 @@ import {
   cloudAgentAuthorityProcedures,
   cloudAgentAuthorityProcedureKind,
   isCloudAgentAuthorityHttpPathAllowed,
+  isWorkspaceAnchorSessionId,
   validateCloudAgentAuthorityRequest,
+  workspaceAnchorSessionId,
   type CloudAgentAuthority,
 } from './cloud-agent-authority';
 import {
@@ -1235,5 +1237,25 @@ describe('environment setup advertised input', () => {
     const schema = cloudAgentAuthorityInputSchema(authority, environmentSetupProcedure('getDraft'));
     expect(schema.required).toEqual([]);
     expect(schema.properties).not.toHaveProperty('runId');
+  });
+});
+
+describe('workspace anchor session id', () => {
+  const worktreeId = 'worktree_12345678-1234-4234-8234-123456789abc';
+  const anchorSessionId = 'workspace_12345678-1234-4234-8234-123456789abc';
+
+  it('reserves the workspace id from the worktree uuid', () => {
+    expect(workspaceAnchorSessionId(worktreeId)).toBe(anchorSessionId);
+    expect(isWorkspaceAnchorSessionId(worktreeId, anchorSessionId)).toBe(true);
+    expect(isWorkspaceAnchorSessionId(worktreeId, `${anchorSessionId}0`)).toBe(false);
+  });
+
+  it.each([
+    'workspace_12345678-1234-4234-8234-123456789abc',
+    'worktree_invalid',
+    'worktree_12345678-1234-1234-1234-123456789abc',
+    'worktree_12345678-1234-4234-8234-123456789ab',
+  ])('refuses a worktree id that has no anchor: %s', worktreeId => {
+    expect(workspaceAnchorSessionId(worktreeId)).toBeUndefined();
   });
 });

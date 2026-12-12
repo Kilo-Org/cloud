@@ -32,6 +32,8 @@
     // A run on another port names its origin with `--var WEBAUTHN_ORIGINS:<origin>`.
     "WEBAUTHN_RP_ID": "localhost",
     "WEBAUTHN_ORIGINS": "http://localhost:8800",
+    // The app's email sign-in, with the same device proof and per-network start cap as production.
+    "UTS_NATIVE_EMAIL_SIGNIN": "on",
     // The local benchmark Worker mints its catalog and debug-CLI tokens here; the policy names
     // the same bot account, organization and scopes as production's benchmark entry.
     "BOT_TOKEN_POLICIES": "[{\"workload\":\"auto-routing-benchmark\",\"account\":\"bot-internal-benchmark\",\"org\":\"9d278969-5453-4ae3-a51f-a8d2274a7b56\",\"scopes\":[\"kilo-gateway:inference\",\"kilo-gateway:benchmark-catalog.read\",\"kilo-api:benchmark-catalog.read\",\"kilo-api:auto-routing.read\"],\"lifetimeSeconds\":600}]",

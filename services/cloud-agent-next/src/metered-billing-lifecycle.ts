@@ -904,6 +904,7 @@ export class MeteredBillingLifecycle {
       actor: input.actor,
       ...(input.onBehalfOf ? { onBehalfOf: input.onBehalfOf } : {}),
       ...(input.sessionId ? { sessionId: input.sessionId } : {}),
+      ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
       service: usageServiceForSandboxClass(identity.sandboxClassName),
       instanceId: input.sandboxId,
       sku: SANDBOX_USAGE_SKUS[identity.sandboxClassName],
@@ -927,6 +928,7 @@ export class MeteredBillingLifecycle {
         startEpochMs,
         trigger,
         sessionId: input.sessionId,
+        workspaceId: input.workspaceId,
         durableObjectId: this.host.durableObjectId,
       })
       .info('Container billing generation created');

@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
-  FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS,
+  FEED_MAX_HEAD_AGE_MS,
   FEED_RETRY_MS,
   FEED_WAIT_AFTER_MS,
   createVerifier,
@@ -374,7 +374,7 @@ describe.each([browser, utsToken])('$name fails closed', method => {
     h = await harness();
     expect(await method.check(h, method.record(h))).toEqual({ ok: true });
     h.feed.mode = 'fail';
-    vi.setSystemTime(Date.now() + FEED_LONG_CREDENTIAL_MAX_HEAD_AGE_MS);
+    vi.setSystemTime(Date.now() + FEED_MAX_HEAD_AGE_MS);
     expect(await method.check(h, method.record(h))).toEqual({ ok: true });
     vi.setSystemTime(Date.now() + 1);
     expect(await method.check(h, method.record(h))).toEqual(UNAVAILABLE);

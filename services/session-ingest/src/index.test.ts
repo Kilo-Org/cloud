@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { inspect } from 'node:util';
 import { SignJWT } from 'jose';
 import { SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
@@ -38,7 +39,7 @@ vi.mock('./dos/UserConnectionDO', () => ({
   getUserConnectionDO: vi.fn(),
 }));
 
-import { app } from './index';
+import worker, { app } from './index';
 import { STS_ENV, invalidateBearer, stsOnlyFetch } from './test-support/sts-request-auth';
 import { getWorkerDb } from '@kilocode/db/client';
 import { getSessionIngestDO } from './dos/SessionIngestDO';
@@ -60,7 +61,23 @@ type TestBindings = {
   STS: ReturnType<typeof testSts>;
   SESSION_SHARE_TOKEN_MIN_IAT: string;
   SESSION_INGEST_LIVE_ROSTER?: 'on' | 'off';
+  SESSION_SYNC?: Fetcher;
 };
+
+/** One cli_sessions_v2 row as the legacy share query selects it. */
+function legacyShareRow() {
+  return {
+    sessionId: 'ses_12345678901234567890123456',
+    kiloUserId: 'usr_123',
+    organizationId: null,
+    cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+    title: 'Legacy share',
+    ownerName: 'Shared owner',
+    gitUrl: null,
+    gitBranch: null,
+    createdAt: '2026-08-19T09:00:00.000Z',
+  };
+}
 
 function makeDbFakes() {
   const selectResult = vi.fn<() => Promise<unknown[]>>(async () => []);
@@ -682,5 +699,437 @@ describe('public session route', () => {
       created_at: '2026-08-19T10:00:00.000Z',
     });
     expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+
+  it('serves a frozen hosted share up to its publication after a rename', async () => {
+    const sessionId = 'ses_12345678901234567890123456';
+    const publicId = '11111111-1111-4111-8111-111111111111';
+    const cloudAgentSessionId = 'workspace_11111111-1111-4111-8111-111111111111';
+    // Session Sync answers the live state and the entities. The session entity is committed after
+    // publication by a rename, so a revision filter drops it and the transcript needs the frozen
+    // header from the share itself.
+    const binding = {
+      fetch: async (input: RequestInfo | URL) => {
+        const url = new URL(String(input instanceof Request ? input.url : input));
+        if (url.pathname === `/v1/sessions/${sessionId}`) {
+          return Response.json({
+            version: 1,
+            sessionID: sessionId,
+            deleted: false,
+            position: 2,
+            revision: 6,
+          });
+        }
+        if (url.pathname === `/v1/sessions/${sessionId}/entities`) {
+          return Response.json({
+            version: 1,
+            sessionID: sessionId,
+            revision: 6,
+            position: 2,
+            next: null,
+            entities: [
+              {
+                kind: 'session',
+                id: sessionId,
+                revision: 6,
+                value: {
+                  id: sessionId,
+                  origin: { directory: '/workspace' },
+                  title: 'Renamed after publish',
+                  time: { created: 1, updated: 2 },
+                },
+              },
+              {
+                kind: 'message',
+                id: 'msg_published',
+                revision: 4,
+                value: {
+                  seq: 0,
+                  message: {
+                    id: 'msg_published',
+                    type: 'user',
+                    time: { created: 10 },
+                    text: 'published',
+                  },
+                },
+              },
+              {
+                kind: 'message-part',
+                id: 'msg_published/0',
+                revision: 4,
+                value: {
+                  messageID: 'msg_published',
+                  ordinal: 0,
+                  position: 1,
+                  part: { type: 'text', text: 'published' },
+                },
+              },
+            ],
+          });
+        }
+        return Response.json({ error: { code: 'not_found' } }, { status: 404 });
+      },
+    } as unknown as Fetcher;
+    const env = { ...defaultEnv, SESSION_SYNC: binding };
+    const sharedRow = {
+      sessionId,
+      kiloUserId: 'usr_123',
+      organizationId: null,
+      cloudAgentSessionId,
+      ownerName: 'Shared owner',
+      createdAt: '2026-08-19T09:00:00.000Z',
+    };
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId,
+      publicId,
+      include_new_messages: false,
+      syncRevision: 4,
+      nativePublication: true,
+      frozenTitle: 'Published title',
+    });
+    const path = `/session/${encodeURIComponent(token)}`;
+
+    const contentDb = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(contentDb.db as never);
+    contentDb.selectResult
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([sharedRow])
+      .mockResolvedValueOnce([]);
+    const content = await app.request(path, {}, env);
+    expect(content.status).toBe(200);
+    const body = (await content.json()) as {
+      info: Record<string, unknown>;
+      messages: { info: { id: string } }[];
+    };
+    expect(body.info).toEqual({ id: sessionId });
+    expect(body.messages.map(message => message.info.id)).toEqual(['msg_published']);
+    expect(JSON.stringify(body)).not.toContain('Renamed after publish');
+
+    const metadataDb = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(metadataDb.db as never);
+    metadataDb.selectResult
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([sharedRow])
+      .mockResolvedValueOnce([]);
+    const metadata = await app.request(`${path}/metadata`, {}, env);
+    expect(metadata.status).toBe(200);
+    expect(await metadata.json()).toMatchObject({
+      success: true,
+      title: 'Published title',
+      owner_name: 'Shared owner',
+    });
+  });
+
+  it('serves a pre-cutover frozen hosted share from its captured ingest snapshot', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const publicId = '11111111-1111-4111-8111-111111111111';
+    selectResult.mockResolvedValueOnce([legacyShareRow()]);
+    const stub = {
+      getSharedSessionStream: vi.fn(async () => new Response('{"mode":"legacy-snapshot"}').body!),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(stub as never);
+    // A frozen token without a publication revision predates the Session Sync cutover.
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId,
+      include_new_messages: false,
+    });
+
+    const response = await app.request(
+      `/session/${encodeURIComponent(token)}`,
+      {},
+      {
+        ...defaultEnv,
+        SESSION_SYNC: { fetch: async () => Response.json({}) } as unknown as Fetcher,
+      }
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ mode: 'legacy-snapshot' });
+    expect(stub.getSharedSessionStream).toHaveBeenCalledWith({
+      publicId,
+      ingestedBeforeMs: expect.any(Number),
+    });
+  });
+
+  it('serves a pre-cutover live hosted share from the ingest live stream', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const publicId = '11111111-1111-4111-8111-111111111111';
+    selectResult.mockResolvedValueOnce([legacyShareRow()]);
+    const stub = {
+      getLiveSharedSessionStream: vi.fn(async () => new Response('{"mode":"legacy-live"}').body!),
+    };
+    vi.mocked(getSessionIngestDO).mockReturnValue(stub as never);
+    const binding = {
+      fetch: vi.fn(async () => Response.json({}, { status: 500 })),
+    } as unknown as Fetcher;
+    // A live link minted before the cutover carries no native marker.
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId,
+      include_new_messages: true,
+    });
+
+    const response = await app.request(
+      `/session/${encodeURIComponent(token)}`,
+      {},
+      { ...defaultEnv, SESSION_SYNC: binding }
+    );
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ mode: 'legacy-live' });
+    expect(binding.fetch).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 for a backfilled share row without the native marker on both endpoints', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    // The legacy query finds nothing; a share row would exist for this public id.
+    selectResult.mockResolvedValue([]);
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId: '11111111-1111-4111-8111-111111111111',
+      include_new_messages: false,
+    });
+    const path = `/session/${encodeURIComponent(token)}`;
+
+    expect((await app.request(path, {}, defaultEnv)).status).toBe(404);
+    expect((await app.request(`${path}/metadata`, {}, defaultEnv)).status).toBe(404);
+  });
+
+  it('serves no public metadata or content once a native share row is revoked', async () => {
+    const { db, selectResult, selectCondition } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    // Both the legacy resolver and the share table return no live row: the generation was revoked.
+    selectResult.mockResolvedValue([]);
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId: '11111111-1111-4111-8111-111111111111',
+      include_new_messages: true,
+      nativePublication: true,
+    });
+    const path = `/session/${encodeURIComponent(token)}`;
+
+    const metadata = await app.request(`${path}/metadata`, {}, defaultEnv);
+    expect(metadata.status).toBe(404);
+    expect(await metadata.json()).toEqual({ success: false, error: 'session_not_found' });
+    expect((await app.request(path, {}, defaultEnv)).status).toBe(404);
+    // The mounted public route resolves a native token through the share table, where a revoked
+    // generation has no live row.
+    const condition = selectCondition();
+    if (!(condition instanceof SQL)) throw new Error('Expected a share-row predicate');
+    expect(new PgDialect().sqlToQuery(condition).sql).toContain('revoked_at');
+  });
+
+  it('answers a share-table database failure as an unavailable lookup without logging it', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const leaked = new Error('password=share-secret user=usr_123 session=ses_123');
+    selectResult.mockResolvedValueOnce([]).mockRejectedValueOnce(leaked);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const token = await signSessionShareToken(defaultEnv, {
+        sessionId: 'ses_12345678901234567890123456',
+        publicId: '11111111-1111-4111-8111-111111111111',
+        include_new_messages: false,
+        nativePublication: true,
+      });
+
+      const response = await app.request(`/session/${encodeURIComponent(token)}`, {}, defaultEnv);
+
+      expect(response.status).toBe(503);
+      expect(await response.json()).toEqual({
+        success: false,
+        error: 'share_lookup_unavailable',
+      });
+      const logged = warn.mock.calls.map(call => String(call[0])).join('\n');
+      expect(logged).toContain('share_lookup_unavailable');
+      expect(logged).not.toContain('password=');
+      expect(logged).not.toContain('usr_123');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('fails closed when Session Sync cannot serve a native hosted share', async () => {
+    const { db, selectResult } = makeDbFakes();
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+    const publicId = '11111111-1111-4111-8111-111111111111';
+    selectResult.mockResolvedValueOnce([]).mockResolvedValueOnce([
+      {
+        sessionId: 'ses_12345678901234567890123456',
+        kiloUserId: 'usr_123',
+        organizationId: null,
+        cloudAgentSessionId: 'workspace_11111111-1111-4111-8111-111111111111',
+        ownerName: 'Shared owner',
+        createdAt: '2026-08-19T09:00:00.000Z',
+      },
+    ]);
+    const binding = {
+      fetch: async () => Response.json({ error: { code: 'unavailable' } }, { status: 500 }),
+    } as unknown as Fetcher;
+    const token = await signSessionShareToken(defaultEnv, {
+      sessionId: 'ses_12345678901234567890123456',
+      publicId,
+      include_new_messages: false,
+      syncRevision: 4,
+      nativePublication: true,
+    });
+
+    const response = await app.request(
+      `/session/${encodeURIComponent(token)}`,
+      {},
+      { ...defaultEnv, SESSION_SYNC: binding }
+    );
+
+    expect(response.status).toBe(503);
+    expect(await response.json()).toEqual({
+      success: false,
+      error: 'transcript_unavailable',
+      reason: 'read_failed',
+    });
+    expect(getSessionIngestDO).not.toHaveBeenCalled();
+  });
+});
+
+describe('scheduled session erase sweep', () => {
+  const ownerId = 'usr_sweep_owner';
+  const sessionId = 'ses_sweep_session';
+
+  function eraseError(): Error {
+    return Object.assign(new Error(`erase failed for ${ownerId} / ${sessionId}`), {
+      kiloUserId: ownerId,
+      sessionId,
+    });
+  }
+
+  beforeEach(() => {
+    vi.resetAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('resolves and logs only the safe event when the pending query fails', async () => {
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select: vi.fn(() => {
+        throw eraseError();
+      }),
+    } as unknown as ReturnType<typeof getWorkerDb>);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
+    ).resolves.toBeUndefined();
+
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledWith('session_erase_pending', {
+      route: 'scheduled_sweep',
+      reason: 'pending_query_failed',
+    });
+    // The hosted-delete sweep runs after the erase sweep and logs its own safe event.
+    expect(log).toHaveBeenCalledWith(
+      'hosted_delete_tombstone_pending',
+      expect.objectContaining({ route: 'scheduled_replay_hosted_deletes' })
+    );
+    const logged = inspect(log.mock.calls, { depth: Infinity });
+    expect(logged).not.toContain(ownerId);
+    expect(logged).not.toContain(sessionId);
+    expect(logged).not.toContain('erase failed for');
+  });
+
+  it('resolves, retries the row later and logs only the safe event when one erase fails', async () => {
+    const rows = [{ kiloUserId: ownerId, sessionId }];
+    const select = {
+      from: vi.fn(() => select),
+      where: vi.fn(() => select),
+      orderBy: vi.fn(() => select),
+      limit: vi.fn(() => select),
+      for: vi.fn(async () => rows),
+    };
+    const update = { set: vi.fn(() => update), where: vi.fn(async () => undefined) };
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select: vi.fn(() => select),
+      update: vi.fn(() => update),
+    } as unknown as ReturnType<typeof getWorkerDb>);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      remove: vi.fn(async () => {
+        throw eraseError();
+      }),
+    } as unknown as ReturnType<typeof getSessionAccessCacheDO>);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
+    ).resolves.toBeUndefined();
+
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledWith('session_erase_pending', {
+      route: 'scheduled_sweep',
+      reason: 'local_state_failed',
+    });
+    // The hosted-delete sweep runs after the erase sweep and logs its own safe event.
+    expect(log).toHaveBeenCalledWith(
+      'hosted_delete_tombstone_pending',
+      expect.objectContaining({ route: 'scheduled_replay_hosted_deletes' })
+    );
+    const logged = inspect(log.mock.calls, { depth: Infinity });
+    expect(logged).not.toContain(ownerId);
+    expect(logged).not.toContain(sessionId);
+    expect(logged).not.toContain('erase failed for');
+    expect(update.set).toHaveBeenCalledWith({ erase_after: expect.any(String) });
+  });
+
+  it('resolves and logs only the safe event when the retry update fails', async () => {
+    const rows = [{ kiloUserId: ownerId, sessionId }];
+    const select = {
+      from: vi.fn(() => select),
+      where: vi.fn(() => select),
+      orderBy: vi.fn(() => select),
+      limit: vi.fn(() => select),
+      for: vi.fn(async () => rows),
+    };
+    const update = {
+      set: vi.fn(() => update),
+      where: vi.fn(async () => {
+        throw eraseError();
+      }),
+    };
+    vi.mocked(getWorkerDb).mockReturnValue({
+      select: vi.fn(() => select),
+      update: vi.fn(() => update),
+    } as unknown as ReturnType<typeof getWorkerDb>);
+    vi.mocked(getSessionAccessCacheDO).mockReturnValue({
+      remove: vi.fn(async () => undefined),
+    } as unknown as ReturnType<typeof getSessionAccessCacheDO>);
+    vi.mocked(getSessionIngestDO).mockReturnValue({
+      clear: vi.fn(async () => undefined),
+    } as unknown as ReturnType<typeof getSessionIngestDO>);
+    vi.mocked(getUserConnectionDO).mockReturnValue({
+      clearSession: vi.fn(async () => undefined),
+    } as unknown as ReturnType<typeof getUserConnectionDO>);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    await expect(
+      worker.scheduled({} as ScheduledController, defaultEnv as unknown as Env)
+    ).resolves.toBeUndefined();
+
+    expect(log).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledWith('session_erase_pending', {
+      route: 'scheduled_sweep',
+      reason: 'sweep_failed',
+    });
+    // The hosted-delete sweep runs after the erase sweep and logs its own safe event.
+    expect(log).toHaveBeenCalledWith(
+      'hosted_delete_tombstone_pending',
+      expect.objectContaining({ route: 'scheduled_replay_hosted_deletes' })
+    );
+    const logged = inspect(log.mock.calls, { depth: Infinity });
+    expect(logged).not.toContain(ownerId);
+    expect(logged).not.toContain(sessionId);
+    expect(logged).not.toContain('erase failed for');
   });
 });

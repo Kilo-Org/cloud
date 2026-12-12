@@ -488,10 +488,7 @@ export const RemoteMcpSettings = (): JSX.Element => {
 
   const handleSave = async (form: FormState): Promise<string | null> => {
     const existing = editingServer;
-    /* The atom can be stale (a connect or OAuth write may have landed since it
-       was set), so the upsert runs on the store the serialized update loads and
-       takes the saved auth from that store rather than from the atom. */
-    const saved = await updateRemoteMcpStore<SaveOutcome>(storage, freshStore => {
+    const outcome = await updateRemoteMcpStore<SaveOutcome>(storage, freshStore => {
       const existingServer = freshStore.servers.find(server => server.id === form.id);
       const draft = buildDraftFromForm(form, existingServer?.auth, existingServer?.url);
       const previousIds = new Set(freshStore.servers.map(server => server.id));
@@ -499,23 +496,22 @@ export const RemoteMcpSettings = (): JSX.Element => {
       if (upserted.error !== null) {
         return { result: { error: upserted.error }, store: freshStore };
       }
-
       return {
         result: { error: null, previousIds, store: upserted.store },
         store: upserted.store,
       };
     });
-
+    if (outcome.status === 'superseded') {
+      return 'The account changed while saving. Try again.';
+    }
+    const saved = outcome.result;
     if (saved.error !== null) {
       return saved.error;
     }
-
     const { previousIds, store: nextStore } = saved;
     setStore(nextStore);
     setShowAddForm(false);
     setEditingServer(null);
-
-    // Connect (test) on save so tools are cached and usable immediately; the row surfaces any failure.
     const savedServer =
       existing === null
         ? nextStore.servers.find(candidate => !previousIds.has(candidate.id))
@@ -527,12 +523,14 @@ export const RemoteMcpSettings = (): JSX.Element => {
   };
 
   const handleRemove = async (serverId: string): Promise<void> => {
-    const nextStore = await updateRemoteMcpStore(storage, freshStore => {
+    const outcome = await updateRemoteMcpStore(storage, freshStore => {
       const removedStore = removeServer(freshStore, serverId);
       return { result: removedStore, store: removedStore };
     });
-
-    setStore(nextStore);
+    if (outcome.status === 'superseded') {
+      return;
+    }
+    setStore(outcome.result);
   };
 
   const handleEdit = (server: RemoteMcpServer): void => {

@@ -13,6 +13,7 @@ export function createTrpcContext(_opts: unknown, c: Context<HonoContext>) {
     legacyTokenOrganizationId: c.get('legacyTokenOrganizationId'),
     cloudAgentAuthority: c.get('cloudAgentAuthority'),
     utsSessionReaderUserId: c.get('utsSessionReaderUserId'),
+    utsPersonalSessionReader: c.get('utsPersonalSessionReader'),
     utsSessionReaderOrganizationId: c.get('utsSessionReaderOrganizationId'),
     utsOrgPendingInteractionsOrganizationId: c.get('utsOrgPendingInteractionsOrganizationId'),
     utsWriteBearer: c.get('utsWriteBearer'),

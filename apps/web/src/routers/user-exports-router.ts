@@ -1,6 +1,6 @@
 import 'server-only';
 
-import { KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
+import { KILO_API_MCP_CALL_SCOPE, KILO_API_UTS_SCOPES } from '@kilocode/uts-contracts';
 import { captureException } from '@sentry/nextjs';
 import { TRPCError } from '@trpc/server';
 import { sql } from 'drizzle-orm';
@@ -33,6 +33,10 @@ import {
   dispatchUserDataExport,
   requestUserDataExportDownload,
 } from '@/lib/user-data-export-worker-client';
+import {
+  assertOrganizationSso,
+  assertSignedOrganizationTarget,
+} from '@kilocode/web-shared/routers/organizations/utils';
 
 const ExportIdSchema = z.object({ exportId: z.string().uuid() });
 const OrganizationExportSchema = z.object({ organizationId: z.string().uuid() });
@@ -185,6 +189,8 @@ async function requireExportableOrganization(
   ctx: TRPCContext,
   organizationId: string
 ): Promise<void> {
+  assertSignedOrganizationTarget(ctx, organizationId);
+  await assertOrganizationSso(ctx, organizationId);
   const { rows } = await db.execute<{ allowed: number }>(sql`
     SELECT 1 AS allowed
     WHERE ${organizationExportAccess({
@@ -212,11 +218,16 @@ function requireSignedInSession(
   ctx: Pick<TRPCContext, 'authViaToken' | 'deviceSessionId'> & {
     userBearerFamily?: 'uts';
     utsGrant?: { sid: string };
+    utsVerifiedScope?: string;
+    utsPersonalScopeOnly?: true;
   }
 ): void {
-  // A verified UTS user bearer is a live signed-in grant (`requiresSession`), the mobile app's own
-  // session on the phone. It carries no legacy device-session id, so admit it here; a bare legacy
-  // API token still has neither a device session nor a UTS grant and stays refused.
+  if (ctx.utsVerifiedScope === KILO_API_MCP_CALL_SCOPE || ctx.utsPersonalScopeOnly === true) {
+    throw new TRPCError({
+      code: 'FORBIDDEN',
+      message: 'A signed-in session is required for data exports',
+    });
+  }
   if (
     ctx.authViaToken &&
     !ctx.deviceSessionId &&

@@ -16,7 +16,7 @@ import {
   fenceInstallationWorkGrants,
   removedWorkGrantRepositories,
 } from '@kilocode/db/unattended-work-grants';
-import { and, eq, exists, isNull } from 'drizzle-orm';
+import { and, eq, exists, isNull, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import {
   db,
@@ -24,7 +24,11 @@ import {
   type DrizzleTransaction,
 } from '@kilocode/web-shared/lib/drizzle';
 import { INTEGRATION_STATUS } from '@/lib/integrations/core/constants';
-import { BitbucketWorkspaceAccessTokenMetadataSchema } from './metadata';
+import {
+  BITBUCKET_WORKSPACE_DISCONNECTING_KEY,
+  BitbucketWorkspaceAccessTokenMetadataSchema,
+  hasBitbucketWorkspaceDisconnectingMetadata,
+} from './metadata';
 import {
   BitbucketRepositorySchema,
   fetchBitbucketWorkspaceAccessTokenRepositoriesOutcome,
@@ -214,6 +218,7 @@ function toIsoTimestamp(value: string | null): string | null {
 }
 
 function parseIntegration(row: LoadedIntegration) {
+  const disconnecting = hasBitbucketWorkspaceDisconnectingMetadata(row.metadata);
   const metadata = BitbucketWorkspaceAccessTokenMetadataSchema.safeParse(row.metadata);
   const workspaceUuid = z.uuid().safeParse(row.workspaceUuid);
   const workspaceSlug = WorkspaceSlugSchema.safeParse(row.workspaceSlug);
@@ -243,12 +248,14 @@ function parseIntegration(row: LoadedIntegration) {
     credentialProfile !== null &&
     hasRequiredBitbucketWorkspaceAccessTokenScopes(credentialProfile.provider_scopes);
   const usable =
+    !disconnecting &&
     workspace !== null &&
     row.installationId === null &&
     hasValidCredentialEvidence &&
     row.integrationStatus === INTEGRATION_STATUS.ACTIVE &&
     row.authInvalidAt === null;
   const rotatable =
+    !disconnecting &&
     row.integrationStatus === INTEGRATION_STATUS.ACTIVE &&
     row.installationId === null &&
     workspaceIdentity !== null &&
@@ -443,7 +450,8 @@ async function isObservedCredentialGenerationCurrent(
         eq(
           platform_integrations.integration_type,
           BITBUCKET_WORKSPACE_ACCESS_TOKEN_INTEGRATION_TYPE
-        )
+        ),
+        sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`
       )
     );
   return (
@@ -590,7 +598,6 @@ async function refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
   let updated: boolean;
   try {
     updated = await db.transaction(async tx => {
-      await lockBitbucketWorkspaceAccessTokenOrganization(tx, organizationId);
       if (organizationManagerAuthority) {
         await requireBitbucketWorkspaceAccessTokenOrganizationManager(
           tx,
@@ -599,6 +606,7 @@ async function refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
           organizationManagerAuthority
         );
       }
+      await lockBitbucketWorkspaceAccessTokenOrganization(tx, organizationId);
       const currentCredential = tx
         .select({ id: platform_access_token_credentials.id })
         .from(platform_access_token_credentials)
@@ -631,6 +639,7 @@ async function refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
             ),
             eq(platform_integrations.integration_status, INTEGRATION_STATUS.ACTIVE),
             isNull(platform_integrations.auth_invalid_at),
+            sql`NOT (COALESCE(${platform_integrations.metadata}, '{}'::jsonb) ? ${BITBUCKET_WORKSPACE_DISCONNECTING_KEY})`,
             isNull(platform_integrations.platform_installation_id),
             eq(platform_integrations.platform_account_id, workspaceIdentity.uuid),
             eq(platform_integrations.platform_account_login, workspaceIdentity.slug),
@@ -650,6 +659,7 @@ async function refreshLoadedBitbucketWorkspaceAccessTokenRepositories({
     });
   } catch (error) {
     if (error instanceof BitbucketWorkspaceAccessTokenOrganizationAuthorizationError) {
+      if (error.code === 'credential_conflict') return { status: 'temporarily_unavailable' };
       throw new BitbucketWorkspaceAccessTokenRepositoryCacheAuthorizationError();
     }
     throw error;

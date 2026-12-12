@@ -146,7 +146,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     const input = [
       { alg: 'EdDSA', typ: 'at+jwt', kid: 'fixture-sts-key' },
       {
-        iss: STS_ISSUERS.staging,
+        iss: STS_ISSUERS.development,
         aud: 'git-token-service',
         sub: 'service:web',
         client_id: 'web',
@@ -155,7 +155,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
         jti: randomUUID(),
         scope: STS_GIT_TOKEN_SERVICE_ROUTES[path].scope,
         req: 'web',
-        env: 'staging',
+        env: 'development',
       },
     ]
       .map(part => base64Url(encoder.encode(JSON.stringify(part))))
@@ -385,7 +385,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       WORKER_ENV: uts.environment,
       UTS_FEED: uts.feed,
       INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_RESOURCE_ORIGIN: `https://${randomUUID()}.git-token-verifier.test`,
       GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
         keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
@@ -403,7 +403,8 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input instanceof Request ? input.url : input));
-        if (url.href === `${STS_ISSUERS.staging}/.well-known/jwks.json`) return Response.json(jwks);
+        if (url.href === `${STS_ISSUERS.development}/.well-known/jwks.json`)
+          return Response.json(jwks);
         if (url.origin === 'https://api.bitbucket.org') return bitbucketStandIn(url, init);
         throw new Error('Unexpected network destination');
       })
@@ -600,7 +601,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     expect(provider.filter(call => call.method === 'DELETE')).toEqual([]);
   });
 
-  it('keeps the web assertion path without the grant table, beside the UTS grant', async () => {
+  it('keeps the web assertion path only for a never-enrolled integration', async () => {
     const key = await readGitAssertionSigningKey(
       JSON.stringify({ ...webKey.privateJwk, kid: 'fixture-web-key' })
     );
@@ -609,33 +610,38 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       return signGitUserAssertion(
         key,
         { kiloUserId: manager, organizationId },
-        { route: DELETE, environment: 'staging' },
+        { route: DELETE, environment: 'development' },
         Uint8Array.from(encoder.encode(body))
       );
     };
+
+    // Never enrolled: the legacy assertion still deletes the webhook.
+    expect(await send(DELETE, await assertion())).toEqual({
+      status: 200,
+      body: { success: true },
+    });
+
+    // A concurrent enrollment closes the receiver's fallback before Web can learn of it.
+    const grant = randomUUID();
+    await bind(grant);
+    expect(await send(DELETE, await assertion())).toEqual({
+      status: 403,
+      body: { error: 'grant_inactive' },
+    });
+    expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(200);
+  });
+
+  it('releases provider tokens for a grant-bearing workspace through internal callers', async () => {
+    await database.db
+      .update(platform_integrations)
+      .set({ metadata: { displayName: 'Acme', workflowGrantId: randomUUID() } })
+      .where(eq(platform_integrations.id, integrationId));
     const grant = randomUUID();
     await bind(grant);
 
-    // Both paths answer while the grant table exists.
-    expect((await send(DELETE, await workflowToken(DELETE, grant))).status).toBe(200);
-    // Only a path that never reads the grant table can answer while it is gone.
-    await database.db.execute(
-      sql`ALTER TABLE bitbucket_code_review_grants RENAME TO bitbucket_code_review_grants_hidden`
-    );
-    try {
-      expect(await send(DELETE, await assertion())).toEqual({
-        status: 200,
-        body: { success: true },
-      });
-      expect((await send(DELETE, await workflowToken(DELETE, grant))).body).toEqual({
-        success: false,
-        reason: 'temporarily_unavailable',
-      });
-    } finally {
-      await database.db.execute(
-        sql`ALTER TABLE bitbucket_code_review_grants_hidden RENAME TO bitbucket_code_review_grants`
-      );
-    }
+    // Code Reviewer calls the workspace authorization without a workspace workflow; the HTTP
+    // release fence must not reach that internal caller.
+    expect((await send(PULL_REQUEST, await workflowToken(PULL_REQUEST, grant))).status).toBe(200);
   });
 
   it.each([PULL_REQUEST, PULL_REQUEST_SUMMARY, ENSURE, DELETE] as const)(

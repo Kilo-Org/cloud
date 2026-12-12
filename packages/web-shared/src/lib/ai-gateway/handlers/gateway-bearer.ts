@@ -156,7 +156,7 @@ export function resolveGatewayBearer(
       // The per-job CI bot grant serves chat, messages and responses.
       allowCiBot: route !== 'system-one',
       allowBenchmarkBot: route !== 'system-one',
-      allowInternalBot: true,
+      allowInternalBot: route !== 'system-one',
       proof: headers.get(RUNTIME_PROXY_ATTESTATION_HEADER),
       bearer: token,
       watch: route === 'ci-chat' || route === 'responses',

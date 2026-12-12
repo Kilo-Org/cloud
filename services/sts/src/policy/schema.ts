@@ -1012,8 +1012,8 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
  * on `main`: the token can write where the App is installed, so the same main-only gate as every
  * deploy grant applies in every STS environment. A production ref exception that pins this grant
  * exactly (its workload, repository and ids, environment, ref, workflow file, events, secrets and
- * permissions) is the one way a policy off `main` holds it. A Vercel deployment holds the grant
- * read-only, in its production target alone (an installation token can write where the App is
+ * permissions) is the one way a policy off `main` holds it. A Vercel deployment or GCP workload
+ * holds the grant read-only, in production alone (an installation token can write where the App is
  * installed, and a preview deployment runs any pull request's code), and names no run. No grant may
  * hold a permission whose write level can mint or grant a credential that outlives the one-hour
  * token, and every list is explicit (the schema refuses a wildcard).

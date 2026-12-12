@@ -2473,8 +2473,32 @@
         "grant": "github-app-token",
         "installation": "kilo-maintainer",
         "repositories": [
-          "Kilo-Org/cloud",
-          "Kilo-Org/bouncer",
+          "Kilo-Org/cloud"
+        ],
+        "permissions": {
+          "contents": "read",
+          "pull_requests": "read",
+          "checks": "read"
+        },
+        "maxPerHour": 30
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kilo-maintainer",
+        "repositories": [
+          "Kilo-Org/bouncer"
+        ],
+        "permissions": {
+          "contents": "read",
+          "pull_requests": "read",
+          "checks": "read"
+        },
+        "maxPerHour": 30
+      },
+      {
+        "grant": "github-app-token",
+        "installation": "kilo-maintainer",
+        "repositories": [
           "Kilo-Org/kilocode"
         ],
         "permissions": {

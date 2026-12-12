@@ -185,13 +185,13 @@ export function identityStoreWebSessions(
     },
 
     async read(input) {
-      // One autocommit statement decides all outcomes from one snapshot: an ended, expired or
-      // revoked session is `invalid_session` whatever the account says; a live session whose
-      // active account a prepared hold masks is a retryable 503, answered before the assertion
-      // spend so the retrying client's proof still works. The role bounds already cap the
-      // statement, so no explicit transaction wraps it.
-      const { state, proofAccepted } = await store.drizzle(db =>
-        readWebSessionWithAssertion(db, input.handleHash, input.assertion)
+      // One statement inside a bounded transaction decides all outcomes from one snapshot while
+      // keeping `BEGIN_BOUNDED`'s 1 s `lock_timeout` on the `uts.dpop_proofs` insert: an ended,
+      // expired or revoked session is `invalid_session` whatever the account says; a live
+      // session whose active account a prepared hold masks is a retryable 503, answered before
+      // the assertion spend so the retrying client's proof still works.
+      const { state, proofAccepted } = await store.transaction(tx =>
+        readWebSessionWithAssertion(tx, input.handleHash, input.assertion)
       );
       if (state?.sessionLive && !state.accountActive && state.accountHeld) {
         return { outcome: 'temporarily_unavailable' };
@@ -231,6 +231,6 @@ export function identityStoreWebSessions(
     endAll: input => store.transaction(tx => endAllWebSessions(tx, input)),
 
     revokeDevice: input => store.transaction(tx => revokeWebDevice(tx, input)),
-    listDevices: input => store.drizzle(db => listWebDevices(db, input)),
+    listDevices: input => store.transaction(tx => listWebDevices(tx, input)),
   };
 }

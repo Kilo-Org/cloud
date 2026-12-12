@@ -210,13 +210,14 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
       };
     },
     async advance(shard: number, fromSeq: bigint, to: ShardWatermark): Promise<boolean> {
-      // One autocommit statement replaces the locked read plus update: `cur` snapshots the
+      // One statement inside a bounded transaction replaces the locked read plus update while
+      // keeping `BEGIN_BOUNDED`'s 1 s `lock_timeout` on the watermark row: `cur` snapshots the
       // watermark and horizon for classification, and the conditional `UPDATE` rechecks
       // `last_seq` on the locked row version itself, so a concurrent move still loses the
       // compare-and-set. The guard trigger also checks the horizon, exact row count and
       // forward tuple against the row, even for direct SQL and older callers.
-      const { rows } = await store.drizzle(db =>
-        db.execute<AdvanceRow>(sql`
+      const { rows } = await store.transaction(tx =>
+        tx.execute<AdvanceRow>(sql`
         WITH cur AS (
           SELECT last_seq, pg_snapshot_xmin(pg_current_snapshot()) AS horizon
           FROM ${auditRelayWatermarks}

@@ -138,6 +138,21 @@ describe('memoizeSsoAuthority', () => {
     expect(inner).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps coalesced waiters attached through a 6-second delayed upstream success', async () => {
+    const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(() => deferred.promise);
+    const sso = memoizeSsoAuthority(inner);
+    const first = sso(request);
+    const second = sso(request);
+    expect(inner).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(6_000);
+    deferred.resolve(ok);
+    expect(await first).toEqual(ok);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await second).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
   it('does not let a slower older read overwrite a newer policy answer after takeover', async () => {
     const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
     const inner = vi.fn(() => {
@@ -147,8 +162,8 @@ describe('memoizeSsoAuthority', () => {
     });
     const sso = memoizeSsoAuthority(inner);
     const older = sso(request);
-    // Advance past the 5 s in-flight slot TTL so a second caller takes over with a fresh read.
-    vi.setSystemTime(Date.now() + 5_500);
+    // Advance past the 10 s in-flight slot TTL so a second caller takes over with a fresh read.
+    vi.setSystemTime(Date.now() + 10_500);
     const newer = sso(request);
     expect(inner).toHaveBeenCalledTimes(2);
     const updated: UtsSsoResolveResponse = { ...ok, enforcement: 'optional' };

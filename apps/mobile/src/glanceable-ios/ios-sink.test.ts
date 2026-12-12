@@ -73,9 +73,25 @@ import {
 // The credential clear is the module that deletes the widget's stored timeline.
 // It stays pending by default, so no case that ends in a terminal frame also
 // schedules a late write into another case's recorded surfaces.
+const mockClearListeners = vi.hoisted(() => new Set<() => void>());
 const mockClearWidgetCredential = vi.hoisted(() => vi.fn(() => new Promise<void>(() => undefined)));
+function notifyMockClearListeners(): void {
+  const listeners = [...mockClearListeners];
+  for (const listener of listeners) {
+    listener();
+  }
+}
 vi.mock('@/lib/glanceable/home-widget-refresh', () => ({
-  clearHomeWidgetRefresh: mockClearWidgetCredential,
+  clearHomeWidgetRefresh: async () => {
+    await mockClearWidgetCredential();
+    notifyMockClearListeners();
+  },
+  subscribeHomeWidgetRefreshCleared: (listener: () => void) => {
+    mockClearListeners.add(listener);
+    return () => {
+      mockClearListeners.delete(listener);
+    };
+  },
 }));
 vi.mock('@expo/ui/swift-ui', () => ({
   Text: () => null,
@@ -1113,6 +1129,23 @@ describe('iosSink widget publish', () => {
     await Promise.resolve();
     await Promise.resolve();
     expect(mockState.snapshots).toHaveLength(2);
+    expect(mockState.snapshots.at(-1)).toMatchObject({ home: { status: 'signed_out' } });
+    expect(mockState.timeline).toHaveLength(1);
+    expect(mockState.timeline[0]?.props).toMatchObject({ home: { status: 'signed_out' } });
+  });
+
+  it('restores the signed-out frame again when a second sign-out clear deletes the timeline later', async () => {
+    mockClearWidgetCredential.mockResolvedValueOnce(undefined);
+    iosSink.publish(snapshotFor([], 0, 'signed_out'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockState.snapshots).toHaveLength(2);
+
+    // Later in sign-out, the mount's `!signedIn` effect runs a second native
+    // clear after the token flips, deleting the timeline again.
+    mockState.timeline = [];
+    notifyMockClearListeners();
+    expect(mockState.snapshots).toHaveLength(3);
     expect(mockState.snapshots.at(-1)).toMatchObject({ home: { status: 'signed_out' } });
     expect(mockState.timeline).toHaveLength(1);
     expect(mockState.timeline[0]?.props).toMatchObject({ home: { status: 'signed_out' } });

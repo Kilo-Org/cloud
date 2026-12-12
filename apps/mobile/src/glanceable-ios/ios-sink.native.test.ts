@@ -117,7 +117,9 @@ vi.mock('expo-widgets', async () => {
 // may reach these records.
 vi.mock('@/lib/glanceable/home-widget-refresh', () => ({
   clearHomeWidgetRefresh: () => new Promise<void>(() => undefined),
+  subscribeHomeWidgetRefreshCleared: () => () => undefined,
 }));
+
 vi.mock('expo-widgets/src/ExpoWidgets', () => ({
   default: {
     LiveActivityFactory: function LiveActivityFactory() {

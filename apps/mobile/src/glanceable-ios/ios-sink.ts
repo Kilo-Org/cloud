@@ -23,7 +23,10 @@ import {
   getSnapshotRows,
 } from '@/lib/glanceable/followed-sessions';
 import { getHomeWidgetDataForSnapshot } from '@/lib/glanceable/home-widget-data';
-import { clearHomeWidgetRefresh } from '@/lib/glanceable/home-widget-refresh';
+import {
+  clearHomeWidgetRefresh,
+  subscribeHomeWidgetRefreshCleared,
+} from '@/lib/glanceable/home-widget-refresh';
 import {
   getGlanceableSnapshotForSignedInScope,
   isGlanceableRestoreSettled,
@@ -669,6 +672,7 @@ export function _resetIosSinkForTests(): void {
   noticeAskKey = null;
   approving = false;
   lastSinkContext = null;
+  activeTerminalWidgetFrame = null;
   widgetPublishEpoch += 1;
 }
 
@@ -699,31 +703,43 @@ export function republishAggregateCard(): void {
 let widgetPublishEpoch = 0;
 
 /**
- * The credential clear deletes the widget's stored timeline, and it does that
- * after an await (the push-token unregister), so it can land behind the
- * terminal frame `publish` just wrote and leave the widget on its placeholder.
- * Write the frame again once that clear finishes, and only while this publish
- * still owns the surface: any later content publish, sign-in, or blank wins.
+ * The active terminal widget frame owned by the latest publish, if any.
+ * Native credential clears delete the widget's stored timeline — both during
+ * the initial sign-out clear and when the mount's `!signedIn` effect clears
+ * again after the token flips. Re-writing this frame after every clear while
+ * the same publish and blank epoch still own the surface keeps the terminal
+ * frame visible without overwriting any newer content publish or sign-in.
  */
-async function keepTerminalWidgetFrame(
-  props: Partial<GlanceableViewProps>,
-  publishEpoch: number
-): Promise<void> {
-  const blankEpoch = getTerminalBlankEpoch();
+let activeTerminalWidgetFrame: {
+  props: Partial<GlanceableViewProps>;
+  publishEpoch: number;
+  blankEpoch: number;
+} | null = null;
+
+function restoreActiveTerminalWidgetFrame(): void {
+  const frame = activeTerminalWidgetFrame;
+  if (
+    frame === null ||
+    widgetPublishEpoch !== frame.publishEpoch ||
+    getTerminalBlankEpoch() !== frame.blankEpoch
+  ) {
+    return;
+  }
+  guardSink('terminal_widget_restore', () => {
+    ActiveAgentsWidget.updateSnapshot(frame.props);
+  });
+}
+
+subscribeHomeWidgetRefreshCleared(restoreActiveTerminalWidgetFrame);
+
+async function triggerTerminalWidgetClear(): Promise<void> {
   try {
     await clearHomeWidgetRefresh();
   } catch (error) {
     guardSink('terminal_widget_clear', () => {
       throw error;
     });
-    return;
   }
-  if (widgetPublishEpoch !== publishEpoch || getTerminalBlankEpoch() !== blankEpoch) {
-    return;
-  }
-  guardSink('terminal_widget_restore', () => {
-    ActiveAgentsWidget.updateSnapshot(props);
-  });
 }
 
 export const iosSink: GlanceableSink = {
@@ -761,9 +777,15 @@ export const iosSink: GlanceableSink = {
     // that clear finishes.
     const frames = widgetTimelineFrames(snapshot, props, translate, homeData);
     if (frames !== null) {
+      activeTerminalWidgetFrame = null;
       ActiveAgentsWidget.updateTimeline(frames);
     } else {
-      void keepTerminalWidgetFrame(props, publishEpoch);
+      activeTerminalWidgetFrame = {
+        props,
+        publishEpoch,
+        blankEpoch: getTerminalBlankEpoch(),
+      };
+      void triggerTerminalWidgetClear();
     }
     // The Live Activity counts only the sessions this device does not follow.
     const card = withoutFollowedSessions(snapshot);

@@ -58,6 +58,7 @@ vi.mock('expo-widgets', () => ({
 // terminal frame into these assertions.
 vi.mock('@/lib/glanceable/home-widget-refresh', () => ({
   clearHomeWidgetRefresh: () => new Promise<void>(() => undefined),
+  subscribeHomeWidgetRefreshCleared: () => () => undefined,
 }));
 
 vi.mock('@/glanceable-ios/active-agents-live-activity', () => ({

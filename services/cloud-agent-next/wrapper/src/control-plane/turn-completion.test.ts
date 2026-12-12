@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'bun:test';
-import type {
-  BackgroundActivityInventory,
-  BackgroundJob,
+import {
+  BACKGROUND_ACTIVITY_INVENTORY_LIMIT,
+  type BackgroundActivityInventory,
+  type BackgroundJob,
 } from '../../../src/shared/background-activity.js';
 import { DrainSessionError } from '../kilo-api.js';
 import type { Harness } from './harness.js';
@@ -220,12 +221,13 @@ describe('completed assistant turn drain', () => {
       messageId: 'm1',
       attemptId: 'attempt-1',
       status: 'ok',
+      observation: 'best_effort',
       runningJobs: 2,
       shellJobs: 1,
       subagentJobs: 1,
       sessionsInTree: 2,
       waits: 1,
-      truncated: false,
+      atLimit: false,
     });
     const line = h.diagnostics.find(message => message.startsWith(INVENTORY_PREFIX));
     expect(line).not.toContain('private command');
@@ -246,12 +248,13 @@ describe('completed assistant turn drain', () => {
     await settle();
     expect(h.inventoryLine()).toMatchObject({
       status: 'ok',
+      observation: 'best_effort',
       runningJobs: 0,
       shellJobs: 0,
       subagentJobs: 0,
       sessionsInTree: 1,
       waits: 0,
-      truncated: false,
+      atLimit: false,
     });
     expect(h.interrupts).toHaveLength(1);
     expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_quiet_drain' }]);
@@ -270,11 +273,12 @@ describe('completed assistant turn drain', () => {
     h.completion.dispose();
   });
 
-  it('fails open when the inventory read rejects', async () => {
+  it('fails open without copying exception text when the inventory read rejects', async () => {
+    const sensitive = 'Unexpected token in JSON at position 3: "user-1 secret prompt text"';
     const h = fixture(
       () => new Promise(() => undefined),
       async () => {
-        throw new Error('inventory read failed at https://example.com/private?token=1');
+        throw new Error(sensitive);
       }
     );
     h.completion.request('runtime');
@@ -282,11 +286,51 @@ describe('completed assistant turn drain', () => {
     h.fire(QUIET_DRAIN_MS);
     await settle();
     const line = h.inventoryLine();
-    expect(line).toMatchObject({ status: 'error' });
-    expect(String(line.error)).toContain('[URL]');
-    expect(String(line.error)).not.toContain('example.com');
+    expect(line).toMatchObject({ status: 'error', errorKind: 'rejected' });
+    const text = JSON.stringify(line);
+    expect(text).not.toContain('Unexpected token');
+    expect(text).not.toContain('secret prompt text');
+    expect(text).not.toContain('user-1');
     expect(h.interrupts).toHaveLength(1);
     expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_quiet_drain' }]);
+    h.completion.dispose();
+  });
+
+  it('settles before a pending observation resolves and labels a capped inventory', async () => {
+    const h = fixture(
+      () => new Promise(() => undefined),
+      async () =>
+        new Promise<BackgroundActivityInventory>(resolve => {
+          // Resolve only after the settlement assertions below.
+          setTimeout(
+            () =>
+              resolve(
+                inventory({
+                  sessions: Array.from(
+                    { length: BACKGROUND_ACTIVITY_INVENTORY_LIMIT },
+                    (_, index) => ({ id: `ses_child_${index}` })
+                  ),
+                })
+              ),
+            0
+          );
+        })
+    );
+    h.completion.request('runtime');
+    await settle();
+    h.fire(QUIET_DRAIN_MS);
+    await settle();
+    expect(h.interrupts).toHaveLength(1);
+    expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_quiet_drain' }]);
+    expect(h.diagnostics.some(message => message.startsWith(INVENTORY_PREFIX))).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await settle();
+    expect(h.inventoryLine()).toMatchObject({
+      status: 'ok',
+      observation: 'best_effort',
+      sessionsInTree: BACKGROUND_ACTIVITY_INVENTORY_LIMIT,
+      atLimit: true,
+    });
     h.completion.dispose();
   });
 
@@ -299,6 +343,8 @@ describe('completed assistant turn drain', () => {
     await settle();
     h.fire(QUIET_DRAIN_MS);
     await settle();
+    expect(h.interrupts).toHaveLength(1);
+    expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_quiet_drain' }]);
     expect(h.diagnostics.some(message => message.startsWith(INVENTORY_PREFIX))).toBe(false);
     h.fire(QUIET_DRAIN_INVENTORY_TIMEOUT_MS);
     await settle();

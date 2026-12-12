@@ -4,7 +4,6 @@ import {
   BACKGROUND_ACTIVITY_INVENTORY_LIMIT,
   type BackgroundActivityInventory,
 } from '../../../src/shared/background-activity.js';
-import { redactSecrets } from '../redact-output.js';
 import type { Harness } from './harness.js';
 import { createDrainWaiter, type DrainWaiter, type DrainWaitResult } from '../drain-wait.js';
 import { isAssistantInterrupt } from '../../../src/shared/assistant-failure.js';
@@ -39,11 +38,13 @@ type OptionalOperation = {
  * read-only observability and never changes the outcome.
  */
 export const QUIET_DRAIN_INVENTORY_TIMEOUT_MS = 2_000;
-const QUIET_DRAIN_INVENTORY_ERROR_LIMIT = 256;
 
 /**
- * Counts and kinds for one bounded inventory. `sessionsInTree` includes the root
- * session, so it is never zero; the job and wait counts are the background work.
+ * Observations from one possibly partial inventory. The shared reader drops
+ * shell jobs when shell verification fails, so these counts are best-effort:
+ * zero observed jobs does not prove that no work was running. `sessionsInTree`
+ * includes the root session, so it is never zero. `atLimit` is true when a
+ * collection reached the reader's cap and may have more entries.
  */
 function summarizeBackgroundInventory(inventory: BackgroundActivityInventory) {
   let shellJobs = 0;
@@ -53,27 +54,17 @@ function summarizeBackgroundInventory(inventory: BackgroundActivityInventory) {
     else subagentJobs += 1;
   }
   return {
+    observation: 'best_effort' as const,
     runningJobs: inventory.jobs.length,
     shellJobs,
     subagentJobs,
     sessionsInTree: inventory.sessions.length,
     waits: inventory.waits.length,
-    truncated:
+    atLimit:
       inventory.jobs.length >= BACKGROUND_ACTIVITY_INVENTORY_LIMIT ||
       inventory.sessions.length >= BACKGROUND_ACTIVITY_INVENTORY_LIMIT ||
       inventory.waits.length >= BACKGROUND_ACTIVITY_INVENTORY_LIMIT,
   };
-}
-
-/** A bounded read error that keeps URLs and paths out of the log line. */
-function boundedInventoryError(error: unknown): string {
-  const message = redactSecrets(error instanceof Error ? error.message : String(error))
-    .replace(/https?:\/\/\S+/gi, '[URL]')
-    // An absolute path could name a workspace file.
-    .replace(/(?:[A-Za-z]:)?(?:\/[\w.@+-]+){2,}/g, '[path]')
-    .replace(/[\r\n\t]/g, ' ')
-    .slice(0, QUIET_DRAIN_INVENTORY_ERROR_LIMIT);
-  return message === '' ? 'unknown' : message;
 }
 
 /** What the supervisor showed for the route's tree when an established feed ended. */
@@ -400,9 +391,11 @@ export function createTurnCompletion(input: CompletionInput) {
   }
 
   /**
-   * Starts the bounded, read-only background inventory read for a quiet-drain
-   * expiry. It runs beside settlement, never touches a process, and records an
-   * unavailable, failed or timed-out read instead of changing the outcome.
+   * Starts a best-effort background observation when a quiet drain expires. The
+   * shared reader can return a partial inventory, so the counts describe what was
+   * observed, not proof of the tree's work. The observation runs during
+   * settlement: the interrupt and the failure outcome do not wait for it, and an
+   * unavailable, failed or timed-out read changes only the diagnostic.
    */
   function reportQuietDrainInventory(
     turn: CompletionState,
@@ -434,7 +427,7 @@ export function createTurnCompletion(input: CompletionInput) {
       let diagnostic:
         | ({ status: 'ok' } & ReturnType<typeof summarizeBackgroundInventory>)
         | { status: 'timeout' }
-        | { status: 'error'; error: string };
+        | { status: 'error'; errorKind: 'rejected' };
       try {
         const result = await Promise.race([
           read.call(reads, turn.route.kiloSessionId, turn.route.directory, abort.signal),
@@ -444,8 +437,10 @@ export function createTurnCompletion(input: CompletionInput) {
           result === 'timeout'
             ? { status: 'timeout' }
             : { status: 'ok', ...summarizeBackgroundInventory(result) };
-      } catch (error) {
-        diagnostic = { status: 'error', error: boundedInventoryError(error) };
+      } catch {
+        // Never copy exception text into the archive: it can quote native
+        // responses. The fixed category is all a reader needs to count failures.
+        diagnostic = { status: 'error', errorKind: 'rejected' };
       } finally {
         if (timer !== undefined) scheduler.clearTimeout(timer);
         abort.abort();
@@ -472,8 +467,9 @@ export function createTurnCompletion(input: CompletionInput) {
           if (drained.state === 'failed') {
             input.warn(`Session completion was not confirmed: ${drained.reason}`);
             if (drained.kind === 'quiet_drain') {
-              // Start the read before the interrupt, so the inventory describes the
-              // tree the expired drain left. It is read-only and cannot change the outcome.
+              // Start a best-effort observation during settlement. The interrupt
+              // and the outcome do not wait for it, and the shared reader can
+              // return a partial inventory.
               const report = reportQuietDrainInventory(turn, request);
               input.interruptAndFinalize(request.client, request.nativeRuntimeId);
               input.outcome('failed', 'completion_quiet_drain');

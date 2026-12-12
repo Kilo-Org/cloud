@@ -79,7 +79,14 @@ export const ACCESS_TOKEN_KEYS_FRESH_MS = 10 * 1000;
 export const ACCESS_TOKEN_KEYS_RECHECK_MS = 2 * 1000;
 /** Matches `KEY_SET_SHARD_DEADLINE_MS` so an abandoned Workers request cannot leak a read slot. */
 export const ACCESS_TOKEN_KEYS_LEASE_MS = 8 * 1000;
+/**
+ * Hard ceiling for serving a warm copy while a healthy default-policy refresh is in flight: well
+ * inside the 24-hour key-set hold and emergency `kid` revocation floor.
+ */
+export const ACCESS_TOKEN_KEYS_MAX_GRACE_MS = 60 * 60 * 1000;
 const MAX_IN_FLIGHT_READS = 2;
+const STALE_CONTENDER_POLL_MS = 10;
+const STALE_CONTENDER_MAX_POLLS = 20;
 
 /**
  * The isolate's copy of the signer keys of one environment, as plain data: no promise is shared
@@ -180,13 +187,33 @@ export function cachedAccessTokenKeys(
       held.attemptedAt = startedAt;
     } else {
       // Default policy (`failureHoldMs = 0`): while a healthy refresh is in flight (and no prior
-      // refresh has failed since the last good copy), serve a known key from the held copy instead
-      // of returning 503 or stampeding the shard. After any failed refresh, disable this grace
-      // until a successful read installs a fresh copy.
-      if (leases.size > 0 && held.failedAt === undefined && found?.status === 'found') {
+      // refresh has failed since the last good copy), serve a known key from the held copy only
+      // inside the hard grace ceiling. Past that ceiling, never serve the stale copy; let up to
+      // MAX_IN_FLIGHT_READS read directly, and let extra contenders wait briefly for a fresh copy
+      // without sharing the refreshing request's RPC promise.
+      if (
+        leases.size > 0 &&
+        held.failedAt === undefined &&
+        found?.status === 'found' &&
+        age < ACCESS_TOKEN_KEYS_MAX_GRACE_MS
+      ) {
         return found;
       }
-      if (leases.size >= MAX_IN_FLIGHT_READS) return { status: 'unavailable' };
+      if (leases.size >= MAX_IN_FLIGHT_READS) {
+        if (held.failedAt === undefined && found?.status === 'found') {
+          for (let step = 0; step < STALE_CONTENDER_MAX_POLLS; step++) {
+            const delay = Promise.withResolvers<void>();
+            setTimeout(delay.resolve, STALE_CONTENDER_POLL_MS);
+            await delay.promise;
+            const current = held.copy;
+            if (current !== null && current.readAt >= startedAt) {
+              return find(current.keys, current.unavailableSigners, kid);
+            }
+            if (leases.size === 0) break;
+          }
+        }
+        return { status: 'unavailable' };
+      }
     }
     const readOrder = ++nextReadOrder;
     leases.set(readOrder, startedAt + leaseMs);

@@ -82,4 +82,19 @@ describe('the staff session read', () => {
     });
     await expect(readStaffSession(store, sessionId, KID)).resolves.toBeNull();
   });
+
+  it('refuses a staff session whose signing key has a permanent tombstone after feed expiry', async () => {
+    const accountId = await insertAccount(owner);
+    const sessionId = await session(accountId, {
+      amr: 'passkey',
+      signedInAgo: '2 minutes',
+      purpose: 'staff',
+    });
+    const revokedKid = tokenKid(7, 'B'.repeat(43));
+    await owner.query(
+      `INSERT INTO uts.runtime_delegation_revoked_keys (kid, revoked_at) VALUES ($1, now())`,
+      [revokedKid]
+    );
+    await expect(readStaffSession(store, sessionId, revokedKid)).resolves.toBeNull();
+  });
 });

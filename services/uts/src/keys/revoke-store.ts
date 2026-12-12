@@ -1,8 +1,9 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
-import { and, eq, notExists, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
+import { tokenKidLive } from '../account/credential-reads';
 import { subjectNotRevoked } from '../bff/session-queries';
 import type { IdentityStore, UtsDb } from '../db/client';
-import { accounts, browserSessions, revocations } from '../db/schema';
+import { accounts, browserSessions } from '../db/schema';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
 import { KID_REMOVAL_RECEIPT_MS, type KidRemoval } from './lifecycle';
 
@@ -43,12 +44,7 @@ export async function readStaffSession(
           sql`${browserSessions.expiresAt} > now()`,
           eq(accounts.status, 'active'),
           subjectNotRevoked(db, browserSessions.accountId, browserSessions.handleIssuedAt),
-          notExists(
-            db
-              .select({ id: revocations.id })
-              .from(revocations)
-              .where(and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, kid)))
-          )
+          ...tokenKidLive(db, kid)
         )
       )
       .limit(1)

@@ -51,7 +51,7 @@ export async function lockAccountSession(db: UtsDb, { accountId, grantId }: Acco
  * an emergency removal stands even after its 24-hour key-set hold, so the tombstone row (kept for
  * good) and the feed's `kid` entry both refuse the token here, whatever the session's own state.
  */
-function tokenKidLive(db: UtsDb, kid: string) {
+export function tokenKidLive(db: UtsDb, kid: string) {
   return [
     notExists(
       db

@@ -19,6 +19,7 @@ import { z } from 'zod';
 import {
   ACCESS_TOKEN_KEYS_FRESH_MS,
   ACCESS_TOKEN_KEYS_LEASE_MS,
+  ACCESS_TOKEN_KEYS_MAX_GRACE_MS,
   ACCESS_TOKEN_KEYS_RECHECK_MS,
   type AccessTokenKeyCopy,
   type AccessTokenKeys,
@@ -653,6 +654,41 @@ describe('account API authentication', () => {
       healthyRefresh.resolve({ status: 'misconfigured' });
       retryRefresh1.resolve({ status: 'misconfigured' });
       retryRefresh2.resolve({ status: 'misconfigured' });
+      clock.mockRestore();
+    }
+  });
+
+  it('never serves a copy past the hard grace ceiling and waits briefly for a fresh refresh', async () => {
+    const answer = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (answer.status !== 'answered') throw new Error('expected a signer key set');
+    const kid = tokenKidOf(await accessToken());
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const refresh1 = Promise.withResolvers<SignerKeysRead>();
+    const refresh2 = Promise.withResolvers<SignerKeysRead>();
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
+      .mockResolvedValueOnce(answer)
+      .mockImplementationOnce(() => refresh1.promise)
+      .mockImplementationOnce(() => refresh2.promise);
+    const lookup = cachedAccessTokenKeys({ copy: null }, read);
+    try {
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      // Past the 1-hour hard grace ceiling: contenders never immediately receive the stale copy.
+      clock.mockReturnValue(now + ACCESS_TOKEN_KEYS_MAX_GRACE_MS);
+      const first = lookup(kid);
+      const second = lookup(kid);
+      const third = lookup(kid);
+      expect(read).toHaveBeenCalledTimes(3);
+      // Resolving a refresh publishes fresh keys that the waiting third contender reads.
+      refresh1.resolve(answer);
+      await expect(first).resolves.toMatchObject({ status: 'found' });
+      await expect(third).resolves.toMatchObject({ status: 'found' });
+      refresh2.resolve(answer);
+      await expect(second).resolves.toMatchObject({ status: 'found' });
+    } finally {
+      refresh1.resolve({ status: 'misconfigured' });
+      refresh2.resolve({ status: 'misconfigured' });
       clock.mockRestore();
     }
   });

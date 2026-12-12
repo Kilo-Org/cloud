@@ -19,6 +19,7 @@ import {
 } from './fake-credentials.js';
 import { installFakeRuntimeProxyPeer } from './fake-session-peer.js';
 import { FakeWrapper } from './fake-wrapper.js';
+import { installFakeProvider } from './sandbox-control.js';
 
 const sandboxes = (env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> })
   .SANDBOX_CONTROL;
@@ -78,10 +79,7 @@ export async function startTunnelSandbox(options: {
       KILO_SESSION_INGEST_URL: 'https://control.test',
     });
     installFakeRuntimeProxyPeer(instance);
-    Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
-    });
+    installFakeProvider(instance, provider.adapter);
   });
   await stub.ensureAllocation({ provider: 'cloudflare-containers', allocationName: sandboxId });
   await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));

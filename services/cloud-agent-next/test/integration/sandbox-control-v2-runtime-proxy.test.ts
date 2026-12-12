@@ -63,6 +63,7 @@ import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy'
 import { awsEgressFixture } from '../fixtures/aws-egress.js';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { installFakeProvider } from './helpers/sandbox-control.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -239,10 +240,7 @@ async function installSandbox(
       KILO_SESSION_INGEST_URL: WORKER_URL,
       AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
     });
-    Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
-    });
+    installFakeProvider(instance, provider.adapter);
   });
   return sandboxStub;
 }

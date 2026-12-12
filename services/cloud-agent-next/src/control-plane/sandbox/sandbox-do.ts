@@ -1429,6 +1429,36 @@ export class SandboxControlV2 extends DurableObject<Env> {
     this.env
   );
 
+  /**
+   * Builds the adapter for a provider pin. Tests install a fake through
+   * `installFakeProvider`, which also replaces the adapter the constructor built.
+   */
+  providerFor: (pin: StoredProviderPin) => ProviderAdapter = pin =>
+    createProviderAdapter(pin, {
+      env: this.env,
+      ctx: this.ctx,
+      sandboxId: this.sandboxId,
+      operationStorage: this.ctx.storage,
+      persistRuntimeLocator: (allocationName, locator) =>
+        this.enqueue(async () => {
+          if (
+            this.providerPin?.allocationName !== allocationName ||
+            JSON.stringify(this.providerPin.byoc) !== JSON.stringify(pin.byoc)
+          ) {
+            throw new Error('Vercel allocation changed during runtime resolution');
+          }
+          const resolved = { ...this.providerPin, locator };
+          await writeProviderPin(this.db, resolved);
+          this.providerPin = resolved;
+        }),
+      // Authoritative live grants: read at create and on every credential
+      // refresh, never frozen into the adapter at construction.
+      readContainedGrants: () => this.activeGrants(Date.now()),
+      readAcceptedRuntimeProxyHandles: () =>
+        listAcceptedHandleStringsByScopeId(this.ctx.storage, Date.now()),
+      getSandboxContainer: id => this.env.SANDBOX_CONTAINERS.getByName(id),
+    });
+
   private readonly notifications = createSandboxNotificationDispatcher({
     budgetMs: () => CONTROL_PLANE_TIMERS.sandbox.sessionNotifyDeadlineMs,
     send: async (sessionId, notification, deadlineAt, signal) => {
@@ -1462,7 +1492,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.ctx.waitUntil(this.notifyWorkspaceArtifactsChanged(revision));
       },
     });
-    this.provider = this.createProviderAdapter(defaultPin(this.sandboxId, 'cloudflare-containers'));
+    this.provider = this.providerFor(defaultPin(this.sandboxId, 'cloudflare-containers'));
     this.initialized = ctx.blockConcurrencyWhile(() => this.initializeStorage());
     ctx.waitUntil(this.initialized.then(() => this.reconcileProviderLaunch()));
   }
@@ -1548,7 +1578,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           workspaceOwned ? safeGitRepositoryUrl(workspace?.prepareSpecJson) : undefined,
           workspaceOwned ? (this.workspaceNetworkSecretAuthority()?.grants ?? []) : []
         );
-        const provider = this.createProviderAdapter(pin);
+        const provider = this.providerFor(pin);
         // The native meter can reuse this admitted start when the provider creates the container.
         if (workspaceOwned && provider.admitStart !== undefined) {
           try {
@@ -1625,7 +1655,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         });
       });
       this.providerPin = adopted.pin;
-      this.provider = this.createProviderAdapter(adopted.pin);
+      this.provider = this.providerFor(adopted.pin);
       await this.armAlarm(adopted.state);
     });
   }
@@ -4405,7 +4435,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // Build the adapter before erasing anything. A construction failure must
       // leave the persisted IDs, provider ref and pin available for a retry.
       const pin = cutoverPin(this.sandboxId, cutover);
-      const provider = this.createProviderAdapter(pin);
+      const provider = this.providerFor(pin);
       await this.ctx.storage.deleteAll();
       await this.ctx.storage.put(GENERATION_KEY, GENERATION);
       await migrate(this.db, migrations);
@@ -4437,7 +4467,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const pin =
       (await readProviderPin(this.db, this.sandboxId)) ?? defaultPin(this.sandboxId, 'cloudflare');
     this.providerPin = pin;
-    this.provider = this.createProviderAdapter(pin);
+    this.provider = this.providerFor(pin);
     let state = rowToState(row);
     const routes = this.db.select().from(routesTable).all();
     if (
@@ -4667,7 +4697,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       };
       await writeProviderPin(this.db, pin);
       this.providerPin = pin;
-      this.provider = this.createProviderAdapter(pin);
+      this.provider = this.providerFor(pin);
     }
     await this.writeAllocation(state, previous);
     if (
@@ -5076,7 +5106,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const pin = selectedPin;
       await writeProviderPin(this.db, pin);
       this.providerPin = pin;
-      this.provider = this.createProviderAdapter(pin);
+      this.provider = this.providerFor(pin);
     }
     const { route, started } = await ensureRoute(
       this.routeContext(state),
@@ -6285,7 +6315,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const upgraded = { ...pin, containment: getWorktreeCredentialContainment() };
       await writeProviderPin(this.db, upgraded);
       this.providerPin = upgraded;
-      this.provider = this.createProviderAdapter(upgraded);
+      this.provider = this.providerFor(upgraded);
     }
     const ctx = this.routeContext(next);
     this.db.transaction(tx => retireScopeGrants(tx, this.ctx.storage.kv));
@@ -10515,33 +10545,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       allocationId,
       nextAllocationId: crypto.randomUUID(),
       retryAllowed: retryable && (await this.retryAllowed()),
-    });
-  }
-
-  private createProviderAdapter(pin: StoredProviderPin): ProviderAdapter {
-    return createProviderAdapter(pin, {
-      env: this.env,
-      ctx: this.ctx,
-      sandboxId: this.sandboxId,
-      operationStorage: this.ctx.storage,
-      persistRuntimeLocator: (allocationName, locator) =>
-        this.enqueue(async () => {
-          if (
-            this.providerPin?.allocationName !== allocationName ||
-            JSON.stringify(this.providerPin.byoc) !== JSON.stringify(pin.byoc)
-          ) {
-            throw new Error('Vercel allocation changed during runtime resolution');
-          }
-          const resolved = { ...this.providerPin, locator };
-          await writeProviderPin(this.db, resolved);
-          this.providerPin = resolved;
-        }),
-      // Authoritative live grants: read at create and on every credential
-      // refresh, never frozen into the adapter at construction.
-      readContainedGrants: () => this.activeGrants(Date.now()),
-      readAcceptedRuntimeProxyHandles: () =>
-        listAcceptedHandleStringsByScopeId(this.ctx.storage, Date.now()),
-      getSandboxContainer: id => this.env.SANDBOX_CONTAINERS.getByName(id),
     });
   }
 

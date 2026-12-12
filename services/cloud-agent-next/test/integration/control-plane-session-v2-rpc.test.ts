@@ -56,6 +56,7 @@ import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { waitFor } from './wait-for.js';
 import { router } from '../../src/router/auth.js';
 import { createSessionManagementHandlers } from '../../src/router/handlers/session-management.js';
+import { installFakeProvider } from './helpers/sandbox-control.js';
 
 const stopTestAccess = vi.hoisted(() => new Map<string, string>());
 vi.mock(import('../../src/session-access.js'), async importOriginal => {
@@ -230,7 +231,7 @@ async function installSandbox(
       KILO_SESSION_INGEST_URL: 'https://control.test',
     });
     installFakeRuntimeProxyPeer(instance);
-    Object.assign(instance, { createProviderAdapter: () => provider, provider });
+    installFakeProvider(instance, provider);
   });
   return sandboxStub;
 }

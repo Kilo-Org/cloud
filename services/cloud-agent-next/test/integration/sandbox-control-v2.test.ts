@@ -57,6 +57,7 @@ import {
   writeWorkspaceSnapshotAllocation,
 } from '../../src/control-plane/sandbox/workspace-snapshot.js';
 import { initialAllocationState } from '../../src/control-plane/sandbox/allocation.js';
+import { installFakeProvider } from './helpers/sandbox-control.js';
 
 const SANDBOX_ID = 'sbx__control_v2_smoke';
 const CUTOVER_SANDBOX_ID = 'sbx__control_v2_cutover';
@@ -241,9 +242,8 @@ async function startAllocation(
       });
     }
     if (options.meter !== undefined) await state.storage.put('control_plane_owner', 'owner-1');
+    installFakeProvider(instance, provider.adapter);
     Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
       ...(options.environmentSnapshotId === undefined
         ? {}
         : {
@@ -2655,10 +2655,7 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     const provider = createFakeProvider();
     await runInDurableObject(stub, async instance => {
       await instance.getAllocationState();
-      Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(instance, provider.adapter);
       await instance.ensureAllocation({
         provider: 'cloudflare',
         allocationName: LEGACY_ALLOCATION_NAME,
@@ -2915,10 +2912,7 @@ describe('SandboxControlV2 cold-start alarm', () => {
     // The eviction drops the injected adapter; restore it to observe the create.
     await runInDurableObject(stub, async instance => {
       await instance.getAllocationState();
-      Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(instance, provider.adapter);
     });
     const creates = provider.createCalls;
     await runAlarm(stub);
@@ -3108,9 +3102,8 @@ describe('SandboxControlV2 allocation egress policy', () => {
         KILO_SESSION_INGEST_URL: 'https://ingest.example.com',
         ...extraEnv,
       });
+      installFakeProvider(instance, provider.adapter);
       Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
         sessionPeerFor: (_ownerId: string, sessionId: string) => {
           const recording = peer.forSession(sessionId);
           const minting = mintsRuntimeProxy(sessionId);
@@ -3790,9 +3783,8 @@ describe('SandboxControlV2 prepare frame secrets', () => {
       installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
         AGENT_ENV_VARS_PRIVATE_KEY: privateKey,
       });
+      installFakeProvider(instance, provider.adapter);
       Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
         sessionPeerFor: (_ownerId: string, sessionId: string) => ({
           ...peer.forSession(sessionId),
           issueRuntimeCredentialProxyGrant: fence =>

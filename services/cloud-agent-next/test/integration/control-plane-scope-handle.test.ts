@@ -55,6 +55,7 @@ import {
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { createTestStsDouble } from './helpers/session-sync-double.js';
 import { waitFor } from './wait-for.js';
+import { installFakeProvider } from './helpers/sandbox-control.js';
 
 const { issueFaults } = vi.hoisted(() => ({
   issueFaults: new Map<string, { status: 'denied' | 'unavailable'; attempts: number }>(),
@@ -268,10 +269,7 @@ async function installSandbox(
       KILO_OPENROUTER_BASE: WORKER_URL,
       KILO_SESSION_INGEST_URL: WORKER_URL,
     });
-    Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
-    });
+    installFakeProvider(instance, provider.adapter);
   });
   return sandboxStub;
 }
@@ -510,10 +508,7 @@ describe('rolling runtime compatibility', () => {
     expect(jwt.decode(second!.handle)).toMatchObject({ sessionId: second!.sessionId });
     await runInDurableObject(sandbox, async (instance, state) => {
       const restored = new SandboxControlV2(state, instance.env);
-      Object.assign(restored, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(restored, provider.adapter);
       expect((await restored.getAllocationState()).kind).toBe('connected');
       for (const member of members) {
         expect((await restored.status({ sessionId: member.sessionId })).view.state).toBe('ready');

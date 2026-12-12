@@ -41,6 +41,7 @@ import {
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
 import { waitFor } from './wait-for.js';
+import { installFakeProvider } from './helpers/sandbox-control.js';
 
 const namespace = (env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> })
   .SANDBOX_CONTROL;
@@ -188,9 +189,8 @@ function configureHarness(
     userId: 'user_123',
     kiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
   }));
+  installFakeProvider(instance, provider.adapter);
   Object.assign(instance, {
-    provider: provider.adapter,
-    createProviderAdapter: () => provider.adapter,
     sessionPeerFor: (_owner: string, sessionId: string) => peer.forSession(sessionId),
   });
 }

@@ -61,6 +61,7 @@ import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
+import { installFakeProvider } from './helpers/sandbox-control.js';
 
 const NATIVE_KILO_TOKEN =
   'eyJhbGciOiJub25lIn0.eyJydW50aW1lQXV0aG9yaXphdGlvbiI6eyJpZCI6InJhXzEifX0.c2ln';
@@ -2576,9 +2577,8 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
           const kiloId = registeredKiloSessions.get(id);
           return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
         });
+        installFakeProvider(instance, provider.adapter);
         Object.assign(instance, {
-          createProviderAdapter: () => provider.adapter,
-          provider: provider.adapter,
           env: {
             ...instance['env'],
             SANDBOX_CONTAINERS: {
@@ -2709,9 +2709,8 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
           const kiloId = registeredKiloSessions.get(id);
           return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
         });
+        installFakeProvider(instance, provider.adapter);
         Object.assign(instance, {
-          createProviderAdapter: () => provider.adapter,
-          provider: provider.adapter,
           env: {
             ...instance['env'],
             SANDBOX_CONTAINERS: {
@@ -2838,9 +2837,8 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         const kiloId = registeredKiloSessions.get(id);
         return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
       });
+      installFakeProvider(instance, provider.adapter);
       Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
         env: {
           ...instance['env'],
           CONTROL_PLANE_TIMER_DIVISOR: '10',
@@ -2917,10 +2915,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
           const kiloId = stored?.auth.kiloSessionId ?? registeredKiloSessions.get(sessionId);
           return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
         });
-        Object.assign(instance, {
-          createProviderAdapter: () => provider.adapter,
-          provider: provider.adapter,
-        });
+        installFakeProvider(instance, provider.adapter);
       });
       const sessionStub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
       expect(
@@ -3025,9 +3020,8 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         const restore = () => {
           if (reconstructed !== undefined) return reconstructed;
           reconstructed = new SandboxControlV2(state, instance.env);
+          installFakeProvider(reconstructed, provider.adapter);
           Object.assign(reconstructed, {
-            createProviderAdapter: () => provider.adapter,
-            provider: provider.adapter,
             organizationMembershipFor: async () => true,
             sessionPeerFor: (ownerId: string, id: string) => {
               const peer = originalPeerFor(ownerId, id);
@@ -3203,10 +3197,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
           const kiloId = stored?.auth.kiloSessionId ?? registeredKiloSessions.get(sessionId);
           return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
         });
-        Object.assign(instance, {
-          createProviderAdapter: () => provider.adapter,
-          provider: provider.adapter,
-        });
+        installFakeProvider(instance, provider.adapter);
       });
       const sessionName = sessionDoName(SESSION_OWNER_ID, sessionId);
       const sessionStub = sessions.getByName(sessionName);
@@ -3421,10 +3412,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
           const kiloId = stored?.auth.kiloSessionId ?? registeredKiloSessions.get(sessionId);
           return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
         });
-        Object.assign(instance, {
-          createProviderAdapter: () => provider.adapter,
-          provider: provider.adapter,
-        });
+        installFakeProvider(instance, provider.adapter);
       });
       const sessionName = sessionDoName(SESSION_OWNER_ID, sessionId);
       const sessionStub = sessions.getByName(sessionName);
@@ -3563,10 +3551,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         const kiloId = stored?.auth.kiloSessionId ?? registeredKiloSessions.get(sessionId);
         return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
       });
-      Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(instance, provider.adapter);
     });
     const sessionStub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
     await seedRegistration(sessionStub, registration(sandboxId, sessionId));
@@ -3661,9 +3646,8 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         const kiloId = stored?.auth.kiloSessionId ?? registeredKiloSessions.get(sessionId);
         return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
       });
+      installFakeProvider(instance, provider.adapter);
       Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
         ...(stage === 'caller launch deadline'
           ? { sandboxTimers: () => ({ ...CONTROL_PLANE_TIMERS.sandbox, providerCreateMs: 2_000 }) }
           : {}),
@@ -3792,10 +3776,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         const kiloId = stored?.auth.kiloSessionId ?? registeredKiloSessions.get(sessionId);
         return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
       });
-      Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(instance, provider.adapter);
     });
 
     // The Worker and the Sandbox DO both address the Session DO by
@@ -3869,10 +3850,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
             ? { userId: ownerId, kiloSessionId: stored.auth.kiloSessionId }
             : null;
         });
-        Object.assign(instance, {
-          createProviderAdapter: () => provider.adapter,
-          provider: provider.adapter,
-        });
+        installFakeProvider(instance, provider.adapter);
       });
       const sessionStub = sessions.getByName(sessionDoName(SESSION_OWNER_ID, sessionId));
       await sessionStub.registerSessionFromMetadata({
@@ -3982,10 +3960,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         const kiloId = stored?.auth.kiloSessionId ?? registeredKiloSessions.get(sessionId);
         return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
       });
-      Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(instance, provider.adapter);
     });
     const roots = ['widgets', 'gadgets'].map(leaf => ({
       directory: `/workspace/${leaf}`,
@@ -4048,11 +4023,8 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         const kiloId = stored?.auth.kiloSessionId ?? registeredKiloSessions.get(sessionId);
         return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
       });
-      Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-        refreshVercelNetworkPolicy: async () => policyOk,
-      });
+      installFakeProvider(instance, provider.adapter);
+      Object.assign(instance, { refreshVercelNetworkPolicy: async () => policyOk });
     });
 
     const sessionName = sessionDoName(SESSION_OWNER_ID, sessionId);
@@ -4126,11 +4098,8 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         const kiloId = stored?.auth.kiloSessionId ?? registeredKiloSessions.get(sessionId);
         return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
       });
-      Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-        refreshVercelNetworkPolicy: async () => policyOk,
-      });
+      installFakeProvider(instance, provider.adapter);
+      Object.assign(instance, { refreshVercelNetworkPolicy: async () => policyOk });
     });
 
     const sessionName = sessionDoName(SESSION_OWNER_ID, sessionId);
@@ -4179,10 +4148,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         const kiloId = stored?.auth.kiloSessionId ?? registeredKiloSessions.get(sessionId);
         return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
       });
-      Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(instance, provider.adapter);
     });
 
     const sessionName = sessionDoName(SESSION_OWNER_ID, sessionId);

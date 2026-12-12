@@ -54,6 +54,7 @@ import type { LegacyOutcomeSessionProbe } from './helpers/legacy-outcome-session
 import { pendingNativeStart } from './helpers/pending-native-start.js';
 import { supervisorStartup } from '../fixtures/supervisor-startup.js';
 import { waitFor } from './wait-for.js';
+import { installFakeProvider } from './helpers/sandbox-control.js';
 
 const SANDBOX_ID = 'sbx__control_v2_routes';
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
@@ -353,9 +354,8 @@ async function setup(
   await runInDurableObject(stub, async instance => {
     await instance.getAllocationState();
     installFakeSandboxEnv(instance, broker, extraEnv);
+    installFakeProvider(instance, provider.adapter);
     Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
       sessionPeerFor: (_ownerId: string, sessionId: string) => peer.forSession(sessionId),
     });
   });
@@ -1081,9 +1081,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
     await runInDurableObject(stub, async instance => {
       await instance.getAllocationState();
       installFakeSandboxEnv(instance, broker, { AGENT_ENV_VARS_PRIVATE_KEY: privateKey });
+      installFakeProvider(instance, provider.adapter);
       Object.assign(instance, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
         sessionPeerFor: (_ownerId: string, sessionId: string) => peer.forSession(sessionId),
       });
     });
@@ -2895,9 +2894,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
     await runInDurableObject(otherStub, async instance => {
       await instance.getAllocationState();
       installFakeSandboxEnv(instance, createFakeCredentialBroker());
+      installFakeProvider(instance, otherProvider.adapter);
       Object.assign(instance, {
-        createProviderAdapter: () => otherProvider.adapter,
-        provider: otherProvider.adapter,
         sessionPeerFor: (_ownerId: string, sessionId: string) => otherPeer.forSession(sessionId),
       });
     });

@@ -21,6 +21,7 @@ import {
   createRuntimeProxyMintingPeer,
   FakeSessionPeer,
 } from '../integration/helpers/fake-session-peer.js';
+import { installFakeProvider } from '../integration/helpers/sandbox-control.js';
 
 type QaLaunchEnv = Record<string, string>;
 
@@ -78,9 +79,8 @@ export class QaSandboxControl extends SandboxControlV2 {
       userId: 'user_qa',
       kiloSessionId: 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa',
     }));
+    installFakeProvider(this, this.qaProvider.adapter);
     Object.assign(this, {
-      createProviderAdapter: () => this.qaProvider.adapter,
-      provider: this.qaProvider.adapter,
       sessionPeerFor: (_ownerId: string, sessionId: string) => this.qaPeer.forSession(sessionId),
       organizationMembershipFor: async () => true,
     });

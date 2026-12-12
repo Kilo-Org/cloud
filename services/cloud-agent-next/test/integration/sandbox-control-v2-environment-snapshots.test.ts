@@ -40,6 +40,7 @@ import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
 import { pendingNativeStart } from './helpers/pending-native-start.js';
 import { supervisorStartup } from '../fixtures/supervisor-startup.js';
+import { installFakeProvider } from './helpers/sandbox-control.js';
 
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
 const KILO_SESSION = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -393,10 +394,10 @@ async function setup(
       if (!identity) throw new Error('Missing session fixture identity');
       return identity;
     });
+    installFakeProvider(instance, provider.adapter, pin =>
+      provider.adapterFor(pin.allocationName ?? '')
+    );
     Object.assign(instance, {
-      createProviderAdapter: (pin: { allocationName?: string }) =>
-        provider.adapterFor(pin.allocationName ?? ''),
-      provider: provider.adapter,
       sessionPeerFor: (_ownerId: string, id: string) => peer.forSession(id),
     });
   });

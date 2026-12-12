@@ -65,6 +65,7 @@ import {
   SandboxStatusSnapshotSchema,
   type SandboxStatusSnapshot,
 } from '../../src/shared/sandbox-status.js';
+import { installFakeProvider } from './helpers/sandbox-control.js';
 
 const sandboxes = (env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> })
   .SANDBOX_CONTROL;
@@ -258,7 +259,7 @@ async function setup(
         userId: owner,
         kiloSessionId: nativeIdentities.get(id) ?? KILO,
       }));
-      Object.assign(instance, { provider: adapter, createProviderAdapter: () => adapter });
+      installFakeProvider(instance, adapter);
     });
   }
   await installAdapter();

@@ -66,6 +66,7 @@ import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { waitFor } from './wait-for.js';
 import { DEADLINE_MS } from '../../src/sandbox-control/deadlines.js';
+import { installFakeProvider } from './helpers/sandbox-control.js';
 
 const SANDBOX_ID = 'sbx__sandbox_v1_spec';
 const WORKSPACE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
@@ -248,11 +249,8 @@ async function installTestDoubles(
       RUNTIME_RELEASE_DESCRIPTOR_KILO2: kilo2ReleaseDescriptor(),
       ...testEnv,
     });
-    Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
-      ...fakeComputeAdmission,
-    });
+    installFakeProvider(instance, provider.adapter);
+    Object.assign(instance, { ...fakeComputeAdmission });
   });
 }
 
@@ -2448,9 +2446,8 @@ describe('sandbox v1 lifecycle and eviction', () => {
         RUNTIME_RELEASE_DESCRIPTOR_KILO2: kilo2ReleaseDescriptor(),
       });
       const timers = instance['sandboxTimers']();
+      installFakeProvider(instance, provider.adapter);
       Object.assign(instance, {
-        provider: provider.adapter,
-        createProviderAdapter: () => provider.adapter,
         ...fakeComputeAdmission,
         sandboxTimers: () => ({
           ...timers,

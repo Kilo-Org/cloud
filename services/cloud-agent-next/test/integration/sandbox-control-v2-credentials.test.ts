@@ -65,6 +65,7 @@ import {
 import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
+import { installFakeProvider } from './helpers/sandbox-control.js';
 
 const SANDBOX_ID = 'sbx__control_v2_credentials';
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
@@ -347,9 +348,8 @@ async function setup(
       KILO_SESSION_INGEST_URL: 'https://ingest.kilosessions.ai',
       ...extraEnv,
     });
+    installFakeProvider(instance, provider.adapter);
     Object.assign(instance, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
       sessionPeerFor: (_ownerId: string, sessionId: string) => sessionPeer(sessionId),
     });
   });
@@ -559,9 +559,8 @@ async function reconstructPreB(
     }
     const updates: Array<{ sessionId: string; update: ControlPlaneRouteUpdate }> = [];
     const reconstructed = new SandboxControlV2(state, instance.env);
+    installFakeProvider(reconstructed, provider.adapter);
     Object.assign(reconstructed, {
-      createProviderAdapter: () => provider.adapter,
-      provider: provider.adapter,
       // A reconstructed instance keeps the fixture membership reader, so these
       // route tests run against a current member.
       organizationMembershipFor: async () => true,
@@ -1109,9 +1108,8 @@ describe('SandboxControlV2 credentials (B3)', () => {
         .where(eq(allocationTable.id, 'current'))
         .run();
       const reconstructed = new SandboxControlV2(state, instance.env);
+      installFakeProvider(reconstructed, provider.adapter);
       Object.assign(reconstructed, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
         organizationMembershipFor: async () => true,
         sessionPeerFor: () => ({
           onRoute: async () => {},
@@ -1193,10 +1191,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
           .every(route => route.grant === null && route.state === 'failed')
       ).toBe(true);
       const resumed = new SandboxControlV2(reconstructed.ctx, reconstructed.env);
-      Object.assign(resumed, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(resumed, provider.adapter);
       expect(await resumed.getAllocationState()).toEqual(retiredState);
       await waitFor(() =>
         expect(updates.map(entry => [entry.sessionId, entry.update.state])).toEqual([
@@ -1306,10 +1301,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       if (row?.grant == null) throw new Error('missing route reference');
       db.delete(scopeGrants).where(eq(scopeGrants.id, row.grant)).run();
       const reconstructed = new SandboxControlV2(state, instance.env);
-      Object.assign(reconstructed, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(reconstructed, provider.adapter);
       expect((await reconstructed.status({ sessionId: SESSION })).view.state).toBe('failed');
       expect(
         await reconstructed.deliver({
@@ -1340,10 +1332,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
         })
         .run();
       const reconstructed = new SandboxControlV2(state, instance.env);
-      Object.assign(reconstructed, {
-        createProviderAdapter: () => provider.adapter,
-        provider: provider.adapter,
-      });
+      installFakeProvider(reconstructed, provider.adapter);
       expect((await reconstructed.status({ sessionId: SESSION })).view.state).toBe('ready');
       expect((await reconstructed.getAllocationState()).kind).toBe('connected');
       expect(db.select().from(scopeGrants).all()).toHaveLength(1);

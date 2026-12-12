@@ -431,7 +431,6 @@
       "testIncomplete": "Provayder sinovni yakunlanishidan oldin to'xtatdi. Qayta urinib ko'ring.",
       "testUnsupportedProvider": "Bu provayder endi qo'llab-quvvatlanmaydi. Kalitni olib tashlang.",
       "testUnreadableKey": "Saqlangan kalitni o'qib bo'lmadi. Keyinroq qayta urinib ko'ring.",
-      "testDeprecatedProvider": "Bu provayder eskirgan, shuning uchun uning kalitini sinab bo'lmaydi.",
       "keyManagedByCodingPlan": "Kodlash tarifi ushbu provayderning kalitini boshqaradi va kalit faqat o'qish uchun. O'z kalitingizni qo'shish uchun kodlash tarifini bekor qiling.",
       "providerUnavailable": "Bu provayder hali mavjud emas, shuning uchun unga kalit qoʻshib boʻlmaydi.",
       "testFailed": "Kalit sinovi muvaffaqiyatsiz tugadi. Qayta urinib ko'ring.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Butun kalit blokini BEGIN qatoridan END qatorigacha joylang.",
       "privateKeyEncrypted": "Bu kalit bloki parol iborasi bilan himoyalangan. Parol iborasi bo'lmagan xizmat hisobi kalitini joylang.",
       "names": {
-        "codestral": "Faqat eski Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (ChatGPT bilan kirish)",
         "xiaomi": "Xiaomi (foydalanishga qarab to'lov)",

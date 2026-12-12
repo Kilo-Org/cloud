@@ -435,7 +435,6 @@
       "testIncomplete": "أنهى المزوّد الاختبار قبل اكتماله. حاول مرة أخرى.",
       "testUnsupportedProvider": "لم يعد هذا المزوّد مدعومًا. أزل المفتاح.",
       "testUnreadableKey": "تعذّرت قراءة المفتاح المخزَّن. حاول مرة أخرى لاحقًا.",
-      "testDeprecatedProvider": "هذا المزوّد مهجور، لذا لا يمكن اختبار مفتاحه.",
       "keyManagedByCodingPlan": "تتم إدارة مفتاح هذا المزوّد عبر خطة البرمجة، والمفتاح للقراءة فقط. ألغِ خطة البرمجة لإضافة مفتاحك الخاص.",
       "providerUnavailable": "لم يتوفّر هذا المزوّد بعد، لذا لا يمكنك إضافة مفتاح له.",
       "testFailed": "فشل اختبار المفتاح. حاول مرة أخرى.",
@@ -452,7 +451,6 @@
       "privateKeyBlockRequired": "الصق كتلة المفتاح بأكملها، من سطر BEGIN إلى سطر END.",
       "privateKeyEncrypted": "كتلة المفتاح هذه محمية بعبارة مرور. الصق مفتاح حساب خدمة بدون عبارة مرور.",
       "names": {
-        "codestral": "Codestral القديم فقط",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (تسجيل الدخول عبر ChatGPT)",
         "xiaomi": "Xiaomi (الدفع حسب الاستخدام)",

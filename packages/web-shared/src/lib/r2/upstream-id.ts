@@ -73,7 +73,7 @@ export function kiloRequestFacts(
 
 /**
  * A `<usage_id>.json` object in the AI provider metadata bucket for a request that has no routing
- * decision to archive (embeddings, transcriptions, FIM and System One). Requests with a routing
+ * decision to archive (embeddings, transcriptions and System One). Requests with a routing
  * decision keep the same `kilo` facts in that record instead.
  */
 export const UpstreamIdRecordSchema = z.object({

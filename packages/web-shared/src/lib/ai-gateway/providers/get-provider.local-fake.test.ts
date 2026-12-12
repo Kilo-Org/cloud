@@ -17,7 +17,6 @@ import {
   shouldRouteToVercel,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import {
-  getByokCredentials,
   getModelGatewayUserByokProviders,
   getModelInferenceUserByokProviders,
   getStoredByokKeys,
@@ -76,7 +75,6 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/byok', () => ({
     jest
       .requireActual<typeof byokModule>('@kilocode/web-shared/lib/ai-gateway/byok')
       .isGatewayUserByokEligibleModel(modelId),
-  getByokCredentials: jest.fn().mockResolvedValue({ kind: 'credentials', credentials: [] }),
   getStoredByokKeys: jest.fn(async () => ({
     keys: [],
     decrypt: async () => {
@@ -862,10 +860,6 @@ describe('getProvider direct BYOK routing', () => {
     jest.mocked(getDirectByokModel).mockReset().mockResolvedValue(null);
     jest.mocked(findDirectByokCatalogModels).mockReset().mockResolvedValue([]);
     jest.mocked(getDirectByokCatalogModelId).mockReset().mockResolvedValue(null);
-    jest
-      .mocked(getByokCredentials)
-      .mockReset()
-      .mockResolvedValue({ kind: 'credentials', credentials: [] });
     storeKeys();
   });
 
@@ -926,7 +920,6 @@ describe('getProvider direct BYOK routing', () => {
         type: 'user',
         id: user.id,
       });
-      expect(getByokCredentials).not.toHaveBeenCalled();
       expect(decrypt.mock.calls).toEqual([[providerId]]);
       expect(route.provider.type).toBe('direct-byok');
       expect(route.provider.responseTransforms).toBe(ReasoningDetailsTransform.ReasoningContent);
@@ -1094,7 +1087,6 @@ describe('getProvider direct BYOK routing', () => {
         { decryptedAPIKey: 'synthetic-key', providerId: 'synthetic' },
       ]);
       expect(getStoredByokKeys).toHaveBeenCalledTimes(1);
-      expect(getByokCredentials).not.toHaveBeenCalled();
       expect(decrypt.mock.calls).toEqual([['synthetic']]);
     });
 
@@ -1115,7 +1107,6 @@ describe('getProvider direct BYOK routing', () => {
       ]);
       expect(loadStoredByokKeys).toHaveBeenCalledTimes(1);
       expect(getStoredByokKeys).not.toHaveBeenCalled();
-      expect(getByokCredentials).not.toHaveBeenCalled();
       expect(decrypt).toHaveBeenCalledTimes(1);
     });
 
@@ -1135,7 +1126,6 @@ describe('getProvider direct BYOK routing', () => {
         catalogModelId: 'moonshotai/kimi-k2.6',
       });
       expect(decrypt).not.toHaveBeenCalled();
-      expect(getByokCredentials).not.toHaveBeenCalled();
     });
 
     test('does not use a disabled key, and takes Kilo’s route when falling back is allowed', async () => {
@@ -1187,7 +1177,6 @@ describe('getProvider direct BYOK routing', () => {
       );
 
       expect(getStoredByokKeys).not.toHaveBeenCalled();
-      expect(getByokCredentials).not.toHaveBeenCalled();
       expect(decrypt).not.toHaveBeenCalled();
       expect(result).not.toMatchObject({ kind: 'direct-byok-catalog-only' });
     });

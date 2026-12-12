@@ -39,7 +39,7 @@ describe('removeUnsupportedByokKeys', () => {
       [
         { kilo_user_id: userId, provider_id: 'anthropic' },
         { kilo_user_id: userId, provider_id: 'zai-coding' },
-        { kilo_user_id: userId, provider_id: 'codestral' },
+        { kilo_user_id: userId, provider_id: 'deepseek' },
         { kilo_user_id: userId, provider_id: 'openrouter' },
         { kilo_user_id: userId, provider_id: 'removed-provider' },
         {
@@ -65,7 +65,7 @@ describe('removeUnsupportedByokKeys', () => {
 
     expect(await remainingProviderIds({ kilo_user_id: userId })).toEqual([
       'anthropic',
-      'codestral',
+      'deepseek',
       'openrouter',
       'recent-removed-provider',
       'removed-plan-provider',

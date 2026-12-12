@@ -431,7 +431,6 @@
       "testIncomplete": "A szolgáltató a teszt befejeződése előtt megszakította azt. Próbáld újra.",
       "testUnsupportedProvider": "Ez a szolgáltató már nem támogatott. Távolítsd el a kulcsot.",
       "testUnreadableKey": "A tárolt kulcsot nem sikerült beolvasni. Próbáld újra később.",
-      "testDeprecatedProvider": "Ez a szolgáltató elavult, ezért a kulcsa nem tesztelhető.",
       "keyManagedByCodingPlan": "A kódolási csomagod kezeli ennek a szolgáltatónak a kulcsát, és a kulcs csak olvasható. Saját kulcs hozzáadásához mondd le a kódolási csomagot.",
       "providerUnavailable": "Ez a szolgáltató még nem érhető el, ezért nem adhatsz hozzá kulcsot.",
       "testFailed": "A kulcs tesztelése nem sikerült. Próbáld újra.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Illeszd be a teljes kulcsblokkot, a BEGIN sortól az END sorig.",
       "privateKeyEncrypted": "Ez a kulcsblokk jelmondattal védett. Illessz be egy jelmondat nélküli szolgáltatásfiók-kulcsot.",
       "names": {
-        "codestral": "Csak a régi Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Bejelentkezés ChatGPT-fiókkal)",
         "xiaomi": "Xiaomi (használat alapú fizetés)",

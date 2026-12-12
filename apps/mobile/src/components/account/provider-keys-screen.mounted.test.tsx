@@ -301,7 +301,6 @@ describe('ProviderKeysScreen', () => {
     ['incomplete', 'The provider ended the test before it finished. Try again.'],
     ['unsupported-provider', 'This provider is no longer supported. Remove the key.'],
     ['unreadable-key', 'The stored key could not be read. Try again later.'],
-    ['deprecated-provider', 'This provider is deprecated, so its key cannot be tested.'],
   ])('names the %s verdict in its own words', async (outcome, copy) => {
     await mount();
 

@@ -19,7 +19,6 @@ export { ReasoningDetailsTransform };
 export const ProviderTypeSchema = z.enum([
   'openrouter',
   'direct-byok',
-  'mistral',
   'vercel',
   'openai-chatgpt',
   'claude-billing',

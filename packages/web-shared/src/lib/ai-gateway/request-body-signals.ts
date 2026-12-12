@@ -3,13 +3,6 @@ import type { GatewayRequest } from '@kilocode/web-shared/lib/ai-gateway/provide
 import type { PromptInfo } from '@kilocode/web-shared/lib/ai-gateway/processUsage.types';
 import type { GatewayChatApiKind } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 
-export function extractFimPromptInfo(body: { prompt: string; suffix?: string | null }): PromptInfo {
-  return {
-    system_prompt_length: (body.suffix || '').length + body.prompt.length,
-    system_prompt_kind: null,
-  };
-}
-
 /** An input item with a role, as both the chat and the responses APIs use. */
 function isRoleMessage(value: unknown): value is { role?: unknown; content?: unknown } {
   return typeof value === 'object' && value !== null && 'role' in value;
@@ -53,26 +46,22 @@ function lastUserTurnText(input: unknown): string | null {
 
 /**
  * The request shapes that carry a user prompt. The body is typed structurally
- * because only the three gateway kinds pass through here, and FIM's `prompt`
- * body is not part of `GatewayRequest`.
+ * because only the gateway kinds pass through here.
  */
 type PromptBearingRequest = {
-  kind: GatewayChatApiKind | 'fim_completions';
-  body: { messages?: unknown; input?: unknown; prompt?: unknown; contents?: unknown };
+  kind: GatewayChatApiKind;
+  body: { messages?: unknown; input?: unknown; contents?: unknown };
 };
 
 /**
  * The last user turn's text, which bouncer hashes into a prompt SimHash.
  * Chat Completions and Messages carry it in `messages`, Responses in `input`
- * (a prompt string or an input-item list), `generateContent` in `contents`, FIM in
- * `prompt`. Null when the request carries no user text.
+ * (a prompt string or an input-item list), `generateContent` in `contents`.
+ * Null when the request carries no user text.
  */
 export function lastUserPromptText(request: PromptBearingRequest): string | null {
   if (request.kind === 'responses') return lastUserTurnText(request.body.input);
   if (request.kind === 'generate_content') return lastUserTurnText(request.body.contents);
-  if (request.kind === 'fim_completions') {
-    return typeof request.body.prompt === 'string' ? request.body.prompt : null;
-  }
   return lastUserTurnText(request.body.messages);
 }
 

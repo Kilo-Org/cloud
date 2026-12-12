@@ -430,7 +430,6 @@
       "testIncomplete": "제공업체가 테스트를 완료하기 전에 종료했습니다. 다시 시도하세요.",
       "testUnsupportedProvider": "이 제공업체는 이제 지원되지 않습니다. 키를 삭제하세요.",
       "testUnreadableKey": "저장된 키를 읽을 수 없습니다. 나중에 다시 시도하세요.",
-      "testDeprecatedProvider": "이 제공업체는 사용 중단되었으므로 해당 키를 테스트할 수 없습니다.",
       "keyManagedByCodingPlan": "코딩 플랜에서 이 제공업체의 키를 관리하며, 키는 읽기 전용입니다. 직접 키를 추가하려면 코딩 플랜을 해지하세요.",
       "providerUnavailable": "이 제공업체는 아직 사용할 수 없으므로 키를 추가할 수 없습니다.",
       "testFailed": "키 테스트에 실패했습니다. 다시 시도하세요.",
@@ -447,7 +446,6 @@
       "privateKeyBlockRequired": "BEGIN 줄부터 END 줄까지 전체 키 블록을 붙여넣으세요.",
       "privateKeyEncrypted": "이 키 블록은 패스프레이즈로 보호되어 있습니다. 패스프레이즈가 없는 서비스 계정 키를 붙여넣으세요.",
       "names": {
-        "codestral": "이전 버전 Codestral 전용",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI(ChatGPT로 로그인)",
         "xiaomi": "Xiaomi(종량제)",

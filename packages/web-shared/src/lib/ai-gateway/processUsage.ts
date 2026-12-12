@@ -1931,8 +1931,8 @@ export async function processTokenData(
 
 /**
  * Records or queues usage and reports the same request to bouncer's usage ledger, after the billing
- * cost is final. Chat and transcription reach it through `processTokenData`; FIM,
- * embeddings, and SystemOne call it directly.
+ * cost is final. Chat and transcription reach it through `processTokenData`;
+ * embeddings and SystemOne call it directly.
  *
  * When the request's decide verdict said `spendWatch`, the writer enqueues the usage event in its
  * transaction and attempts delivery right after commit; the cron drainer retries a failure.

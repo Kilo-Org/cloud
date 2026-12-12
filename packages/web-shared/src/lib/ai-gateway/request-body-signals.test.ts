@@ -277,12 +277,6 @@ describe('lastUserPromptText', () => {
     expect(lastUserPromptText({ kind: 'generate_content', body: {} })).toBeNull();
   });
 
-  it('reads a FIM prompt', () => {
-    expect(lastUserPromptText({ kind: 'fim_completions', body: { prompt: 'fn main() {' } })).toBe(
-      'fn main() {'
-    );
-  });
-
   it('returns null when the request has no user turn', () => {
     expect(lastUserPromptText({ kind: 'chat_completions', body: { messages: [] } })).toBeNull();
     expect(lastUserPromptText({ kind: 'messages', body: {} })).toBeNull();

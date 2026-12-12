@@ -257,11 +257,6 @@ export const BYOKKeyTestResultSchema = z.discriminatedUnion('outcome', [
   }),
   z.object({ outcome: z.literal('unreadable-key'), success: z.boolean(), message: z.string() }),
   z.object({
-    outcome: z.literal('deprecated-provider'),
-    success: z.boolean(),
-    message: z.string(),
-  }),
-  z.object({
     outcome: z.literal('rejected'),
     success: z.boolean(),
     message: z.string(),

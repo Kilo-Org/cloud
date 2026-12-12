@@ -20,8 +20,6 @@ export const proxyErrorTypeSchema = z.enum([
   'account_restricted',
   'paid_model_auth_required',
   'model_data_consent_required',
-  'unsupported_fim_model',
-  'unsupported_edit_model',
   'insufficient_credits',
   'provider_not_allowed',
   'byok_key_required',

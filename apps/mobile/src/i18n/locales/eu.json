@@ -431,7 +431,6 @@
       "testIncomplete": "Hornitzaileak proba amaitu aurretik eten zuen. Saiatu berriro.",
       "testUnsupportedProvider": "Hornitzaile hau jada ez da onartzen. Kendu gakoa.",
       "testUnreadableKey": "Ezin izan da gordetako gakoa irakurri. Saiatu geroago.",
-      "testDeprecatedProvider": "Hornitzaile hau zaharkituta dago, beraz ezin da haren gakoa probatu.",
       "keyManagedByCodingPlan": "Kodetze-plan batek hornitzaile honen gakoa kudeatzen du, eta gakoa irakurtzeko soilik da. Zure gakoa gehitzeko, kodetze-plana bertan behera utzi behar duzu.",
       "providerUnavailable": "Hornitzaile hau oraindik ez dago erabilgarri, beraz, ezin duzu gako bat gehitu.",
       "testFailed": "Gakoaren proba huts egin du. Saiatu berriro.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Itsatsi gako-bloke osoa, BEGIN lerrotik END lerroa arte.",
       "privateKeyEncrypted": "Gako-bloke hau pasahitz batekin babestuta dago. Itsatsi pasahitzik ez duen zerbitzu-kontuaren gako bat.",
       "names": {
-        "codestral": "Codestral zaharra soilik",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Hasi saioa ChatGPT-rekin)",
         "xiaomi": "Xiaomi (erabileraren araberako fakturazioa)",

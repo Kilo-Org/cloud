@@ -430,7 +430,6 @@
       "testIncomplete": "Pembekal menamatkan ujian sebelum ia selesai. Cuba lagi.",
       "testUnsupportedProvider": "Pembekal ini tidak lagi disokong. Alih keluar kunci.",
       "testUnreadableKey": "Kunci yang disimpan tidak dapat dibaca. Cuba lagi nanti.",
-      "testDeprecatedProvider": "Pembekal ini usang, jadi kuncinya tidak boleh diuji.",
       "keyManagedByCodingPlan": "Pelan pengekodan mengurus kunci pembekal ini, dan kunci ini baca sahaja. Batalkan pelan pengekodan untuk menambah kunci anda sendiri.",
       "providerUnavailable": "Pembekal ini belum tersedia lagi, jadi anda tidak boleh menambah kunci untuknya.",
       "testFailed": "Ujian kunci gagal. Cuba lagi.",
@@ -447,7 +446,6 @@
       "privateKeyBlockRequired": "Tampal seluruh blok kunci, dari baris BEGIN hingga baris END.",
       "privateKeyEncrypted": "Blok kunci ini dilindungi frasa laluan. Tampal kunci akaun perkhidmatan yang tiada frasa laluan.",
       "names": {
-        "codestral": "Codestral legasi sahaja",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Log masuk dengan ChatGPT)",
         "xiaomi": "Xiaomi (bayar mengikut penggunaan)",

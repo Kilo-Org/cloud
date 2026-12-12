@@ -431,7 +431,6 @@
       "testIncomplete": "Bixiyaha wuxuu joojiyay tijaabada ka hor inta aanay dhammaan. Isku day mar kale.",
       "testUnsupportedProvider": "Bixiyahan mar dambe lama taageero. Saar furaha.",
       "testUnreadableKey": "Furaha la kaydiyay lama akhrin karin. Mar dambe isku day.",
-      "testDeprecatedProvider": "Bixiyahan waa duugoobay, markaa furahiisa lama tijaabin karo.",
       "keyManagedByCodingPlan": "Qorshaha koodhka ayaa maamula furaha bixiyahan, furahana waa wax-akhris kaliya. Jooji qorshaha koodhka si aad u darto furahaaga.",
       "providerUnavailable": "Bixiyahan wali lama heli karo, sidaas darteed furaha lama dari karo.",
       "testFailed": "Tijaabada furaha waa guuldareysatay. Isku day mar kale.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Ku dheji block-ka furaha oo dhan, laga bilaabo safka BEGIN ilaa safka END.",
       "privateKeyEncrypted": "Block-kan furaha ah waxaa lagu ilaaliyaa weedh sirta ah. Ku dheji furaha service account oo aan lahayn weedh sirta ah.",
       "names": {
-        "codestral": "Codestral duugoobay kaliya",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Ku soo gal ChatGPT)",
         "xiaomi": "Xiaomi (bixi inta aad isticmaalayso)",

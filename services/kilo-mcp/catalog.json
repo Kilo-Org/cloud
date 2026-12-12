@@ -4098,8 +4098,7 @@
                         "synthetic",
                         "xiaomi-token-plan-ams",
                         "xiaomi-token-plan-sgp",
-                        "zai-coding",
-                        "codestral"
+                        "zai-coding"
                       ]
                     }
                   ]
@@ -43909,52 +43908,6 @@
       "getautotopuppaymentmethod"
     ],
     "searchBlob": "user.getAutoTopUpPaymentMethod Get the user's auto top-up settings, including whether it's enabled, the top-up amount, and the saved payment method details. user getautotopuppaymentmethod"
-  },
-  "user.getAutocompleteMetrics": {
-    "path": "user.getAutocompleteMetrics",
-    "kind": "query",
-    "summary": "Get aggregated usage metrics (cost, request count, tokens) for the autocomplete model over a time period, scoped to personal or organization view.",
-    "inputSchema": {
-      "$schema": "https://json-schema.org/draft/2020-12/schema",
-      "type": "object",
-      "properties": {
-        "viewType": {
-          "default": "personal",
-          "anyOf": [
-            {
-              "type": "string",
-              "const": "personal"
-            },
-            {
-              "type": "string",
-              "const": "all"
-            },
-            {
-              "type": "string",
-              "format": "uuid",
-              "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-            }
-          ]
-        },
-        "period": {
-          "default": "week",
-          "type": "string",
-          "enum": [
-            "week",
-            "month",
-            "year",
-            "all"
-          ]
-        }
-      }
-    },
-    "tags": [
-      "user",
-      "getautocompletemetrics",
-      "viewtype",
-      "period"
-    ],
-    "searchBlob": "user.getAutocompleteMetrics Get aggregated usage metrics (cost, request count, tokens) for the autocomplete model over a time period, scoped to personal or organization view. user getautocompletemetrics viewtype period viewType period"
   },
   "user.getBalance": {
     "path": "user.getBalance",

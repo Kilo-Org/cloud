@@ -380,7 +380,6 @@ const NON_BYOK_REJECTED_CREDENTIAL: Record<
   partner: { payer: 'provider', error: MODEL_CREDENTIAL_REJECTED },
   openrouter: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
   vercel: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
-  mistral: { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
   'dev-tools': { payer: 'provider', error: KILO_CREDENTIAL_REJECTED },
 };
 

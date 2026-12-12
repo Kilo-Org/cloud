@@ -164,7 +164,7 @@ describe('getStructuredCredentialKind', () => {
     expect(getStructuredCredentialKind(providerId)).toBe(kind);
   });
 
-  it.each(['anthropic', 'cohere', 'openai', 'codestral', ''])(
+  it.each(['anthropic', 'cohere', 'openai', 'mistral', ''])(
     'uses a single API key for %j',
     providerId => {
       expect(getStructuredCredentialKind(providerId)).toBeNull();
@@ -382,21 +382,6 @@ describe('BYOK stored-key test toasts', () => {
 
     expect(toast.error).toHaveBeenCalledWith(
       'API key test failed: the provider rejected this API key. Check that the key is correct and has not been revoked.'
-    );
-  });
-
-  it('names the stored provider of a deprecated key', async () => {
-    const onSuccess = await mount('codestral');
-
-    await act(async () => {
-      onSuccess(
-        { outcome: 'deprecated-provider', success: false, message: 'legacy sentence' },
-        { id: 'anthropic-key' }
-      );
-    });
-
-    expect(toast.error).toHaveBeenCalledWith(
-      'Legacy Codestral-only key is deprecated and its API key can no longer be tested.'
     );
   });
 

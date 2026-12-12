@@ -118,7 +118,7 @@ truth for which function regions actually run those deployments.
 `disable_openrouter` and `data_region` (`providers/organization-gateway-settings.ts`)
 apply only to enterprise organizations in the `gateway_settings` feature, and only to
 Kilo-paid routes. A region pins Kilo's Vercel route, refuses other routes, and implies
-OpenRouter off. BYOK, ChatGPT and Claude billing routes and FIM are exempt.
+OpenRouter off. BYOK, ChatGPT and Claude billing routes are exempt.
 OpenRouter off also lifts the Vercel opt-out list.
 
 With OpenRouter off, directly or through a region, the classifier tiers and custom routers
@@ -167,12 +167,6 @@ refusal (organization model or provider policy, gateway settings, inference regi
 400. `makeErrorReadable` never forwards an upstream provider's 401 or 403 as is, nor its error
 codes: a rejected credential the caller can fix (BYOK key, ChatGPT or Claude connection) answers
 422, one the caller cannot fix (Kilo's, a partner's, a custom LLM's) 502, and a 403 422.
-
-## Autocomplete routes
-
-The FIM (autocomplete) handler intentionally skips the account rate
-limit and Enkrypt guardrails: its small models are not attack targets in
-practice, and the added latency makes no sense for autocomplete.
 
 ## Data collection versus ZDR
 

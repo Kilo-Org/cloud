@@ -490,12 +490,13 @@ describe('installStsSecretRead', () => {
     );
 
     await expect(readInternalApiSecret()).resolves.toBe('env-only-secret');
-    await expect(readServerSecret('MISTRAL_API_KEY', 'env-mistral')).resolves.toBe(
-      'delivered-MISTRAL_API_KEY'
+    await expect(readServerSecret('ENKRYPT_API_KEY', 'env-enkrypt')).resolves.toBe(
+      'delivered-ENKRYPT_API_KEY'
     );
-    // G5-2F step 1 removed the usage, o11y and BYOK KMS enrollments; this change removes
-    // INTERNAL_API_SECRET from the Gateway's list. Each keeps its environment value, and none is
-    // part of the bundle this deployment must receive in full.
+    // G5-2F step 1 removed the usage, o11y and BYOK KMS enrollments; INTERNAL_API_SECRET and
+    // MISTRAL_API_KEY (read only by the removed FIM route) left the Gateway's list later. Each keeps
+    // its environment value, and none is part of the bundle this deployment must receive in full.
+    await expect(readServerSecret('MISTRAL_API_KEY', 'env-mistral')).resolves.toBe('env-mistral');
     await expect(readServerSecret('USAGE_INGEST_PUBLISH_SECRET', 'env-usage')).resolves.toBe(
       'env-usage'
     );
@@ -512,14 +513,14 @@ describe('installStsSecretRead', () => {
     setRuntime({ VERCEL_ENV: 'production', VERCEL_TARGET_ENV: 'production' });
     installStsSecretRead(GATEWAY_PRODUCTION_SECRET_NAMES, { requireCompleteBundle: true });
     const delivered = Object.fromEntries(
-      GATEWAY_PRODUCTION_SECRET_NAMES.filter(name => name !== 'MISTRAL_API_KEY').map(name => [
+      GATEWAY_PRODUCTION_SECRET_NAMES.filter(name => name !== 'ENKRYPT_API_KEY').map(name => [
         name,
         `delivered-${name}`,
       ])
     );
-    answer(okBundle(delivered, ['MISTRAL_API_KEY']), 200);
+    answer(okBundle(delivered, ['ENKRYPT_API_KEY']), 200);
 
-    await expect(readServerSecret('MISTRAL_API_KEY', 'env-mistral')).rejects.toMatchObject({
+    await expect(readServerSecret('ENKRYPT_API_KEY', 'env-enkrypt')).rejects.toMatchObject({
       reason: 'missing',
     });
   });

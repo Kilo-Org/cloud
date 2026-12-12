@@ -11,8 +11,7 @@ export type ManagedGatewayId = 'openrouter';
 /**
  * The organization's advanced gateway policies, as they apply to requests Kilo pays for. A user's
  * own BYOK key (a provider key, or an OpenRouter or Vercel AI Gateway key) is exempt from both, as
- * are a linked ChatGPT subscription or Claude billing connection, and autocomplete (FIM)
- * completions, which go straight to their providers without this policy.
+ * are a linked ChatGPT subscription or Claude billing connection.
  *
  * Organization model lists leave out the models they refuse; see `packages/web-shared/AGENTS.md`.
  */

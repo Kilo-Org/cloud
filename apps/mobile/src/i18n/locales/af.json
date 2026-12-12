@@ -431,7 +431,6 @@
       "testIncomplete": "Die verskaffer het die toets beëindig voordat dit klaar was. Probeer weer.",
       "testUnsupportedProvider": "Hierdie verskaffer word nie meer ondersteun nie. Verwyder die sleutel.",
       "testUnreadableKey": "Die gestoorde sleutel kon nie gelees word nie. Probeer later weer.",
-      "testDeprecatedProvider": "Hierdie verskaffer is verouderd, dus kan die sleutel daarvan nie getoets word nie.",
       "keyManagedByCodingPlan": "'n Koderingsplan bestuur hierdie verskaffer se sleutel, en die sleutel is alleenlees. Kanselleer die koderingsplan om jou eie sleutel by te voeg.",
       "providerUnavailable": "Hierdie verskaffer is nog nie beskikbaar nie, so jy kan nie 'n sleutel daarvoor byvoeg nie.",
       "testFailed": "Die sleuteltoets het misluk. Probeer weer.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Plak die hele sleutelblok, vanaf die BEGIN-lyn tot die END-lyn.",
       "privateKeyEncrypted": "Hierdie sleutelblok is met 'n wagfrase beskerm. Plak 'n diensrekening-sleutel wat geen wagfrase het nie.",
       "names": {
-        "codestral": "Slegs verouderde Codestral",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Meld aan met ChatGPT)",
         "xiaomi": "Xiaomi (betaal soos jy gebruik)",

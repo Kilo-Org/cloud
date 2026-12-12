@@ -431,7 +431,6 @@
       "testIncomplete": "O provedor rematou a proba antes de que esta finalizase. Téntao de novo.",
       "testUnsupportedProvider": "Este provedor xa non é compatible. Elimina a clave.",
       "testUnreadableKey": "A clave gardada non se puido ler. Téntao de novo máis tarde.",
-      "testDeprecatedProvider": "Este provedor está obsoleto, polo que a súa clave non se pode probar.",
       "keyManagedByCodingPlan": "O plan de programación xestiona a clave deste provedor, que é de só lectura. Cancela o plan de programación para engadir a túa propia clave.",
       "providerUnavailable": "Este provedor aínda non está dispoñible, polo que non podes engadir unha clave para el.",
       "testFailed": "A proba da clave fallou. Téntao de novo.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Pega o bloque de clave completo, desde a liña BEGIN ata a liña END.",
       "privateKeyEncrypted": "Este bloque de clave está protexido cunha frase de contrasinal. Pega unha clave de conta de servizo que non teña frase de contrasinal.",
       "names": {
-        "codestral": "Só Codestral antigo",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Iniciar sesión con ChatGPT)",
         "xiaomi": "Xiaomi (pago por uso)",

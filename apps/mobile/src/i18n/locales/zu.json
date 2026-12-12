@@ -431,7 +431,6 @@
       "testIncomplete": "Umhlinzeki uqede ukuhlola ngaphambi kokuba kuphele. Zama futhi.",
       "testUnsupportedProvider": "Lo mhlinzeki akasasekelwa. Susa ukhiye.",
       "testUnreadableKey": "Ukhiye ogciniwe awukwazanga ukufundwa. Zama futhi kamuva.",
-      "testDeprecatedProvider": "Lo mhlinzeki usuphelelwe yisikhathi, ngakho ukhiye wakhe awukwazi ukuhlolwa.",
       "keyManagedByCodingPlan": "Uhlelo lokukhoda luphethe ukhiye walo mhlinzeki, futhi ukhiye ufundeka kuphela. Hoxisa uhlelo lokukhoda ukuze wengeze ukhiye wakho.",
       "providerUnavailable": "Lo mhlinzeki akakatholakali okwamanje, ngakho awukwazi ukwengeza ukhiye walo.",
       "testFailed": "Ukuhlolwa kukhiye kwehlulekile. Zama futhi.",
@@ -448,7 +447,6 @@
       "privateKeyBlockRequired": "Namathisela ukhiye wonke, kusukela emugqeni othi BEGIN kuya emugqeni othi END.",
       "privateKeyEncrypted": "Le ngxenye yokhiye ivikelwe nge-passphrase. Namathisela ukhiye we-service account ongenayo i-passphrase.",
       "names": {
-        "codestral": "Codestral yakudala kuphela",
         "openai": "OpenAI API",
         "openaiChatgpt": "OpenAI (Ngena nge-ChatGPT)",
         "xiaomi": "Xiaomi (khokha njengoba usebenzisa)",

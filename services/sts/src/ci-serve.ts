@@ -33,8 +33,8 @@ export function appTokenAuditCaller(caller: CiCaller): GithubAppTokenCaller | nu
   if (caller.run !== null) {
     return { workload: caller.workload, identity: 'github', channel: 'http', run: caller.run };
   }
-  return caller.identity === 'vercel'
-    ? { workload: caller.workload, identity: 'vercel', channel: 'http', run: null }
+  return caller.identity === 'vercel' || caller.identity === 'gcp'
+    ? { workload: caller.workload, identity: caller.identity, channel: 'http', run: null }
     : null;
 }
 

@@ -46,13 +46,13 @@ export async function ensureSchemaVersion(
 
 /**
  * The verified caller a GitHub App installation-token mint may belong to: a GitHub job, with the
- * run its limits count, or a Vercel deployment, which names no run and holds read-only grants
+ * run its limits count, or a Vercel or GCP workload, which names no run and holds read-only grants
  * counted against its hourly limit alone.
  */
 export const GithubAppTokenCallerSchema = z
   .strictObject({
     workload: WorkloadNameSchema,
-    identity: z.enum(['github', 'vercel']),
+    identity: z.enum(['github', 'vercel', 'gcp']),
     channel: z.literal('http'),
     run: GithubRunSchema.nullable(),
   })

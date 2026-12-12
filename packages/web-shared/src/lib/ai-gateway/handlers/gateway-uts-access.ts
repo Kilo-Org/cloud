@@ -14,6 +14,7 @@ import {
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_GATEWAY_PROFILE_READ_SCOPE,
   KILO_WEB_CLIENT_ID,
+  KWF_INFERENCE_GRANTS,
   matchesInternalBotGrant,
   UTS_BOT_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_RUNTIME_DELEGATION_ACTOR,
@@ -132,6 +133,12 @@ const gatewayInternalBotPolicies = new Map<string, GatewayInternalBotPolicy>(
         kind: 'uts-ci-bot',
         orgMismatch: 'ci_payer',
         admits: route => route.allowCi === true || route.allowCiBot === true,
+      })),
+      ...KWF_INFERENCE_GRANTS.map((grant): GatewayInternalBotPolicy => ({
+        grant,
+        kind: 'uts-internal-bot',
+        orgMismatch: 'internal_bot_payer',
+        admits: route => route.allowInternalBot !== false,
       })),
     ] satisfies GatewayInternalBotPolicy[]
   ).map(policy => [policy.grant.workload, policy])

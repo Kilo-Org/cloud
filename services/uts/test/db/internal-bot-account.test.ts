@@ -34,6 +34,12 @@ const BENCHMARK = {
   email: 'benchmark-internal-bot@kilocode.internal',
   organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
 } as const;
+const KWF_SCANNER = {
+  bot: 'kwf-scanner',
+  userId: 'bot-internal-kwf-scanner',
+  email: 'kwf-scanner-internal-bot@kilocode.internal',
+  organizationId: '9d278969-5453-4ae3-a51f-a8d2274a7b56',
+} as const;
 const BOTS: ReadonlyArray<{
   bot: EnsurableInternalBot;
   userId: string;
@@ -41,6 +47,7 @@ const BOTS: ReadonlyArray<{
 }> = [
   WATCH,
   BENCHMARK,
+  KWF_SCANNER,
   ...Object.values(GATEWAY_CI_BOTS).map(bot => ({
     bot: bot.slug,
     userId: bot.accountId,

@@ -464,7 +464,7 @@ describe('admin internal bot users: provisionCiBots', () => {
   });
 
   it('admits only fixed bots to the independent ensure action', () => {
-    for (const bot of ['bouncer-watch', 'benchmark']) {
+    for (const bot of ['bouncer-watch', 'benchmark', 'kwf-scanner']) {
       expect(FixedInternalBotInputSchema.safeParse({ bot }).success).toBe(true);
     }
     for (const bot of [

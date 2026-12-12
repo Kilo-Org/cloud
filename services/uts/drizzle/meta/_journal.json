@@ -526,6 +526,13 @@
       "when": 1797079957743,
       "tag": "0074_preregistered_third_party_clients",
       "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1797116829006,
+      "tag": "0075_kwf_scanner_internal_bot_account",
+      "breakpoints": true
     }
   ]
 }

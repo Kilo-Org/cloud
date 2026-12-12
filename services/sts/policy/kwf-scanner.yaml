@@ -1,0 +1,26 @@
+# Autonomous KWF security scanner Cloud Run Job (`kwf-security-scan` in GCP project `kilocode`).
+# Authenticates via GCP OIDC workload identity to:
+# 1. Mint short-lived UTS inference tokens for `bot-internal-kwf-scanner`.
+# 2. Mint strictly read-only 1h GitHub App installation tokens narrowed to a single target repo.
+workload: kwf-scanner
+environments:
+  - production
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-scanner@kilocode.iam.gserviceaccount.com
+  subject: '106644449633204944029'
+secrets: []
+scopes:
+  - uts:bot-token.mint
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories:
+      - Kilo-Org/cloud
+      - Kilo-Org/bouncer
+      - Kilo-Org/kilocode
+    permissions:
+      contents: read
+      pull_requests: read
+      checks: read
+    maxPerHour: 30

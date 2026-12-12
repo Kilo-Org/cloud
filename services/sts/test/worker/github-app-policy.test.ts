@@ -344,7 +344,41 @@ dynamic:
     maxPerHour: 4
 `;
     expect(problems(worker)).toContain(
-      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc or vercel-oidc policy`
+      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc, vercel-oidc, or gcp-oidc policy`
+    );
+  });
+
+  it('allows read-only production github-app-token grants on gcp-oidc and refuses write, maxPerRun, or non-production', () => {
+    const gcpPolicy = (environments: string, grantExtra: string, permissions: string) => `
+workload: kwf-scanner
+environments: ${environments}
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-scanner@kilocode.iam.gserviceaccount.com
+  subject: '106644449633204944029'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud, Kilo-Org/bouncer]
+    permissions:
+${permissions}
+    maxPerHour: 30
+${grantExtra}`;
+
+    expect(
+      problems(gcpPolicy('[production]', '', '      contents: read\n      pull_requests: read'))
+    ).toEqual([]);
+    expect(problems(gcpPolicy('[production]', '', '      contents: write'))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy holds contents at read only`
+    );
+    expect(
+      problems(gcpPolicy('[production]', '    maxPerRun: 4', '      contents: read'))
+    ).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy names no run, so it cannot set maxPerRun`
+    );
+    expect(problems(gcpPolicy('[development, production]', '', '      contents: read'))).toContain(
+      `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy is served in production only`
     );
   });
 });

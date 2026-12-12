@@ -1021,22 +1021,30 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
 function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
   const problems: string[] = [];
   const { identity } = policy;
-  if (identity.kind === 'vercel-oidc') {
+  if (identity.kind === 'vercel-oidc' || identity.kind === 'gcp-oidc') {
+    if (
+      identity.kind === 'gcp-oidc' &&
+      (policy.environments.length !== 1 || policy.environments[0] !== 'production')
+    ) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy is served in production only`
+      );
+    }
     if (entry.maxPerRun !== undefined) {
       problems.push(
-        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a vercel-oidc policy names no run, so it cannot set maxPerRun`
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy names no run, so it cannot set maxPerRun`
       );
     }
     for (const [name, level] of Object.entries(entry.permissions)) {
       if (level === 'write') {
         problems.push(
-          `dynamic ${GITHUB_APP_TOKEN_GRANT}: a vercel-oidc policy holds ${name} at read only`
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy holds ${name} at read only`
         );
       }
     }
   } else if (identity.kind !== 'github-oidc') {
     problems.push(
-      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc or vercel-oidc policy`
+      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc, vercel-oidc, or gcp-oidc policy`
     );
   } else {
     if (identity.environment === undefined) {
@@ -1083,7 +1091,7 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
       `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
     );
   }
-  if (identity.kind !== 'vercel-oidc') {
+  if (identity.kind !== 'vercel-oidc' && identity.kind !== 'gcp-oidc') {
     const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
     for (const [name, level] of Object.entries(permissions)) {
       if (level === 'write' && FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS.includes(name)) {

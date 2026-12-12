@@ -379,7 +379,7 @@ describe('failure codes', () => {
       try {
         await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
         // Only report an error that settled without waiting for cancellation or the deadline.
-        expect(await Promise.race([reading, undefined])).toMatchObject({
+        expect(await Promise.race([reading, Promise.resolve(undefined)])).toMatchObject({
           reason: 'unavailable',
           code: 'malformed_response',
           cause: {

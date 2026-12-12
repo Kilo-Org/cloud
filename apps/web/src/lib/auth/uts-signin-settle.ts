@@ -287,6 +287,7 @@ export async function deliverSnapshot(
     // without asking Web. Serialize on the user row with cancelPendingDeletionRequest and re-check
     // the deletion fence before enqueuing the block, so a concurrent cancellation cannot be
     // overtaken by a late block.
+    const compensationHmac = await precomputeDeletionEmailHmac(snapshot.primary_email);
     await withWebAuthorityWriter(async tx => {
       await tx.select({ id: users.id }).from(users).where(eq(users.id, subject)).for('update');
       const stillActive =
@@ -294,7 +295,7 @@ export async function deliverSnapshot(
           email: snapshot.primary_email,
           userId: subject,
           executor: tx,
-          precomputed: postDeliveryHmac,
+          precomputed: compensationHmac,
         })) === 'active';
       if (stillActive && !(await holdsWebAuthority(tx, subject))) {
         await enqueueUserAuthority(tx, subject, {

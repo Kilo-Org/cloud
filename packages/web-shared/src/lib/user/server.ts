@@ -2372,9 +2372,16 @@ async function resolveUserFromAuth(
     }
     const prior = perRequest.get(cacheKey);
     if (prior !== undefined && prior.epoch === epoch) {
-      const priorResult = await prior.promise;
-      if (priorResult.user === null) return cloneFailedAuthResponse(priorResult);
-      if (browserSessionReadEpoch() === epoch) return priorResult;
+      let priorResult: GetAuthResponse | null = null;
+      try {
+        priorResult = await prior.promise;
+      } catch {
+        // Fall through to this caller's own resolve if the prior read threw a transient error.
+      }
+      if (priorResult !== null) {
+        if (priorResult.user === null) return cloneFailedAuthResponse(priorResult);
+        if (browserSessionReadEpoch() === epoch) return priorResult;
+      }
     }
     // Coalesce concurrent in-flight sibling `DANGEROUS_allowBlockedUsers` reads sharing the same
     // request `Headers` (e.g. tRPC batch or concurrent RSC Suspense boundaries) when the sibling

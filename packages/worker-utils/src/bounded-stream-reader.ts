@@ -88,11 +88,14 @@ async function readBounded(
       interrupt('timeout');
       return;
     }
-    handle = setTimeout(() => {
-      handle = undefined;
-      if (performance.now() >= deadlineAt) interrupt('timeout');
-      else armDeadlineTimer();
-    }, Math.min(remaining, MAX_TIMER_DELAY_MS));
+    handle = setTimeout(
+      () => {
+        handle = undefined;
+        if (performance.now() >= deadlineAt) interrupt('timeout');
+        else armDeadlineTimer();
+      },
+      Math.min(remaining, MAX_TIMER_DELAY_MS)
+    );
   };
   armDeadlineTimer();
 

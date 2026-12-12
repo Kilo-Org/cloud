@@ -7,6 +7,7 @@ import {
   GATEWAY_CI_BOT_SLUGS,
   type GatewayCiBot,
   InternalBotAccountResponseSchema,
+  isEnsurableInternalBotAccount,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_ENDPOINTS,
@@ -30,7 +31,10 @@ import {
   CI_BOT_DEFAULT_DAILY_LIMIT_USD,
   CI_BOTS,
   INTERNAL_BOT_SLUG_PATTERN,
+  INTERNAL_BOT_USER_ID_PREFIX,
 } from '@/lib/bot-users/types';
+import { blockUser } from '@/lib/user/block';
+import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   addAdminAuditMetadata,
   setAdminAuditTarget,
@@ -47,6 +51,16 @@ export const CreateInternalBotUserInputSchema = z.object({
     ),
   displayName: z.string().trim().min(1).max(100),
   organizationId: z.string().uuid(),
+});
+
+export const RemoveInternalBotUserInputSchema = z.strictObject({
+  userId: z
+    .string()
+    .regex(
+      new RegExp(`^${INTERNAL_BOT_USER_ID_PREFIX}[a-z0-9][a-z0-9-]{0,40}$`),
+      'User id must be an internal bot id (bot-internal-<slug>)'
+    ),
+  reason: z.string().trim().min(1).max(200).optional(),
 });
 
 export const ProvisionCiBotsInputSchema = z.strictObject({
@@ -300,5 +314,61 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
         }
         throw error;
       }
+    }),
+
+  remove: adminProcedure
+    .meta({ adminAudit: { kind: 'declarative', action: 'internal_bot_user.remove' } })
+    .input(RemoveInternalBotUserInputSchema)
+    .mutation(async ({ input, ctx }) => {
+      setAdminAuditTarget(userActionTarget(input.userId));
+      if (isEnsurableInternalBotAccount(input.userId)) {
+        throw new TRPCError({
+          code: 'BAD_REQUEST',
+          message: 'Active fixed and CI internal bots cannot be removed while configured in code',
+        });
+      }
+      const reason = input.reason ?? 'Removed internal bot user';
+      const outcome = await withWebAuthorityWriter(async tx => {
+        const [user] = await tx
+          .select({
+            id: kilocode_users.id,
+            isBot: kilocode_users.is_bot,
+            isAdmin: kilocode_users.is_admin,
+            isSuperAdmin: kilocode_users.is_super_admin,
+          })
+          .from(kilocode_users)
+          .where(eq(kilocode_users.id, input.userId))
+          .for('update')
+          .limit(1);
+        if (!user) {
+          throw new TRPCError({ code: 'NOT_FOUND', message: 'Internal bot user not found' });
+        }
+        if (!user.isBot || user.isAdmin || user.isSuperAdmin) {
+          throw new TRPCError({
+            code: 'CONFLICT',
+            message: 'Target account is not a removable internal bot user',
+          });
+        }
+        const blocked = await blockUser({
+          kiloUserId: input.userId,
+          reason,
+          blockedByKiloUserId: ctx.user.id,
+          dbOrTx: tx,
+        });
+        const removedMemberships = await tx
+          .delete(organization_memberships)
+          .where(eq(organization_memberships.kilo_user_id, input.userId))
+          .returning({ organizationId: organization_memberships.organization_id });
+        return { blocked, membershipsRemoved: removedMemberships.length };
+      });
+      addAdminAuditMetadata({
+        blocked: outcome.blocked,
+        membershipsRemoved: outcome.membershipsRemoved,
+      });
+      return {
+        id: input.userId,
+        blocked: outcome.blocked,
+        membershipsRemoved: outcome.membershipsRemoved,
+      };
     }),
 });

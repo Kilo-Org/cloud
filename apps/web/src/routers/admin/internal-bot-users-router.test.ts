@@ -3,7 +3,6 @@ import {
   FixedInternalBotInputSchema,
   GATEWAY_CI_BOTS,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-  KWF_INTERNAL_BOT_SLUGS,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
 } from '@kilocode/uts-contracts';
@@ -43,6 +42,39 @@ jest.doMock('@kilocode/web-shared/lib/admin/admin-action-audit', () => ({
   userActionTarget: jest.fn((id: string) => ({ kind: 'user', id })),
 }));
 
+const mockBlockUser = jest.fn<(params: unknown) => Promise<boolean>>(async () => true);
+const mockTxSelectLimit = jest.fn(async () => [
+  { id: 'bot-internal-kwf-security-janitors', isBot: true, isAdmin: false, isSuperAdmin: false },
+]);
+const mockTxDeleteReturning = jest.fn(async () => [
+  { organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID },
+]);
+
+jest.doMock('@/lib/user/block', () => ({
+  blockUser: mockBlockUser,
+}));
+
+jest.doMock('@kilocode/web-shared/lib/uts-bff/web-authority-outbox', () => ({
+  withWebAuthorityWriter: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
+    callback({
+      select: () => ({
+        from: () => ({
+          where: () => ({
+            for: () => ({
+              limit: mockTxSelectLimit,
+            }),
+          }),
+        }),
+      }),
+      delete: () => ({
+        where: () => ({
+          returning: mockTxDeleteReturning,
+        }),
+      }),
+    })
+  ),
+}));
+
 jest.doMock('@/lib/bot-users/bot-user-service', () => ({
   ensureInternalBotUser: jest.fn(async () => ({ user: { id: 'bot-user-id' }, created: true })),
   listInternalBotUsers: jest.fn(),
@@ -76,8 +108,13 @@ const provisionCiBots = adminInternalBotUsersRouter.provisionCiBots as unknown a
 }) => Promise<ProvisionResult>;
 
 const ensureFixedBot = adminInternalBotUsersRouter.ensureInternalBot as unknown as (args: {
-  input: { bot: 'kwf-factory-control' };
+  input: { bot: 'benchmark' };
 }) => Promise<unknown>;
+
+const removeInternalBot = adminInternalBotUsersRouter.remove as unknown as (args: {
+  input: { userId: string; reason?: string };
+  ctx: { user: { id: string } };
+}) => Promise<{ id: string; blocked: boolean; membershipsRemoved: number }>;
 
 const select = jest.requireMock<{ db: { select: jest.Mock } }>('@kilocode/web-shared/lib/drizzle')
   .db.select;
@@ -351,10 +388,14 @@ describe('admin internal bot users: provisionCiBots', () => {
   });
 
   it('admits only fixed bots to the independent ensure action', () => {
-    for (const bot of ['bouncer-watch', 'benchmark', ...KWF_INTERNAL_BOT_SLUGS]) {
+    for (const bot of ['bouncer-watch', 'benchmark']) {
       expect(FixedInternalBotInputSchema.safeParse({ bot }).success).toBe(true);
     }
-    for (const bot of ['kwf-unlisted', ...Object.values(GATEWAY_CI_BOTS).map(bot => bot.slug)]) {
+    for (const bot of [
+      'kwf-factory-control',
+      'kwf-unlisted',
+      ...Object.values(GATEWAY_CI_BOTS).map(bot => bot.slug),
+    ]) {
       expect(FixedInternalBotInputSchema.safeParse({ bot }).success).toBe(false);
     }
   });
@@ -376,9 +417,9 @@ describe('admin internal bot users: provisionCiBots', () => {
 });
 
 describe('admin internal bot users: ensureInternalBot', () => {
-  const input = { bot: 'kwf-factory-control' } as const;
+  const input = { bot: 'benchmark' } as const;
 
-  it('ensures an eligible KWF bot in UTS without creating a Web account or changing its limit', async () => {
+  it('ensures an eligible fixed bot in UTS without creating a Web account or changing its limit', async () => {
     jest
       .mocked(fetch)
       .mockResolvedValue(
@@ -417,5 +458,79 @@ describe('admin internal bot users: ensureInternalBot', () => {
     await expect(ensureFixedBot({ input })).rejects.toMatchObject({ code: 'FORBIDDEN' });
     expect(select).not.toHaveBeenCalled();
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('admin internal bot users: remove', () => {
+  beforeEach(() => {
+    mockBlockUser.mockReset().mockResolvedValue(true);
+    mockTxSelectLimit.mockReset().mockResolvedValue([
+      {
+        id: 'bot-internal-kwf-security-janitors',
+        isBot: true,
+        isAdmin: false,
+        isSuperAdmin: false,
+      },
+    ]);
+    mockTxDeleteReturning
+      .mockReset()
+      .mockResolvedValue([{ organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID }]);
+  });
+
+  it('blocks a retired internal bot and removes its organization memberships', async () => {
+    await expect(
+      removeInternalBot({
+        input: { userId: 'bot-internal-kwf-security-janitors', reason: 'Retired legacy KWF bot' },
+        ctx: { user: { id: 'admin-user-1' } },
+      })
+    ).resolves.toEqual({
+      id: 'bot-internal-kwf-security-janitors',
+      blocked: true,
+      membershipsRemoved: 1,
+    });
+    expect(mockBlockUser).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kiloUserId: 'bot-internal-kwf-security-janitors',
+        reason: 'Retired legacy KWF bot',
+        blockedByKiloUserId: 'admin-user-1',
+      })
+    );
+  });
+
+  it('refuses to remove active fixed or CI internal bots configured in code', async () => {
+    await expect(
+      removeInternalBot({
+        input: { userId: 'bot-internal-bouncer-watch' },
+        ctx: { user: { id: 'admin-user-1' } },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    await expect(
+      removeInternalBot({
+        input: { userId: GATEWAY_CI_BOTS['ci-kilocode-docs-sync'].accountId },
+        ctx: { user: { id: 'admin-user-1' } },
+      })
+    ).rejects.toMatchObject({ code: 'BAD_REQUEST' });
+    expect(mockBlockUser).not.toHaveBeenCalled();
+  });
+
+  it('refuses missing or non-bot accounts', async () => {
+    mockTxSelectLimit.mockResolvedValueOnce([]);
+    await expect(
+      removeInternalBot({
+        input: { userId: 'bot-internal-missing' },
+        ctx: { user: { id: 'admin-user-1' } },
+      })
+    ).rejects.toMatchObject({ code: 'NOT_FOUND' });
+
+    mockTxSelectLimit.mockResolvedValueOnce([
+      { id: 'bot-internal-not-a-bot', isBot: false, isAdmin: false, isSuperAdmin: false },
+    ]);
+    await expect(
+      removeInternalBot({
+        input: { userId: 'bot-internal-not-a-bot' },
+        ctx: { user: { id: 'admin-user-1' } },
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+    expect(mockBlockUser).not.toHaveBeenCalled();
   });
 });

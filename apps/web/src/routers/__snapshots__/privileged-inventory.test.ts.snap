@@ -205,6 +205,7 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.internalBotUsers.ensureInternalBot mutation [admin] -> trpc.admin.internalBotUsers",
   "admin.internalBotUsers.list query [admin] -> trpc.admin.internalBotUsers",
   "admin.internalBotUsers.provisionCiBots mutation [admin] -> trpc.admin.internalBotUsers",
+  "admin.internalBotUsers.remove mutation [admin] -> trpc.admin.internalBotUsers",
   "admin.kiloPass.cancelAndRefundKiloPassBulk mutation [admin,superadmin] -> trpc.admin.kiloPass",
   "admin.kiloclawCreditRenewals.preview query [admin,superadmin] -> trpc.admin.kiloclawCreditRenewals",
   "admin.kiloclawCreditRenewals.stop mutation [admin,superadmin] -> trpc.admin.kiloclawCreditRenewals",

@@ -8,8 +8,7 @@ import { TypeSafeClient, choice, noul, score } from '@typesafe-ai/sdk';
 import type { User } from '@kilocode/db/schema';
 import type { GatewayModelWithEndpoints } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-model-metadata';
 import { KILO_GATEWAY_AUDIENCE } from '@kilocode/worker-utils/internal-service-token-audiences';
-import { KWF_FACTORY_CONTROL_ACCOUNT_ID, KWF_INFERENCE_GRANTS } from '@kilocode/uts-contracts';
-import { hasEffectiveOrganizationAccess } from '@kilocode/worker-utils/organization-membership';
+import { BOUNCER_WATCH_BOT } from '@kilocode/uts-contracts';
 import { after, NextRequest, NextResponse } from 'next/server';
 import type * as NextServer from 'next/server';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
@@ -986,38 +985,24 @@ describe('handleSystemOneRequest', () => {
     expect(uts.status).toBe(200);
     expect(await uts.json()).toEqual(billedBody);
 
-    const drainGrant = KWF_INFERENCE_GRANTS.find(grant => grant.workload === 'kwf-drain');
-    if (!drainGrant) throw new Error('expected kwf-drain inference grant');
-    const payer = drainGrant.organizationId;
-    const subject = KWF_FACTORY_CONTROL_ACCOUNT_ID;
-    const bot = await fixture.token({
-      sub: subject,
-      org: payer,
+    // Retired legacy KWF bot grants are refused on System One without calling upstream.
+    const retiredKwfBot = await fixture.token({
+      sub: 'bot-internal-kwf-factory-control',
+      org: BOUNCER_WATCH_BOT.organizationId,
       aud: KILO_GATEWAY_AUDIENCE,
       scope: 'kilo-gateway:inference',
       env: 'development',
-      client_id: drainGrant.workload,
-      req: drainGrant.workload,
+      client_id: 'kwf-drain',
+      req: 'kwf-drain',
       bot_user: true,
     });
-    jest.mocked(findUserById).mockResolvedValue({ ...user, id: subject, is_bot: true });
-    jest.mocked(hasEffectiveOrganizationAccess).mockResolvedValue(true);
-    const botRequest = makeRequest(requestBody, { Authorization: `Bearer ${bot}` });
-    const botResponse = await handleSystemOneRequest(botRequest);
-    expect(botResponse.status).toBe(200);
-    expect(jest.mocked(isGatewayAccountRateLimited).mock.lastCall?.[1]).toBe(subject);
-    const [billedOrg, billedUser, , source, useOrgPayer] =
-      jest.mocked(getBalanceAndOrgSettings).mock.lastCall ?? [];
-    expect(billedOrg).toBe(payer);
-    expect(billedUser?.id).toBe(subject);
-    expect(source).toBe('usage');
-    expect(useOrgPayer).toBe(false);
-
-    jest.mocked(hasEffectiveOrganizationAccess).mockResolvedValue(false);
     mockedFetch.mockClear();
     expect(
-      (await handleSystemOneRequest(makeRequest(requestBody, { Authorization: `Bearer ${bot}` })))
-        .status
+      (
+        await handleSystemOneRequest(
+          makeRequest(requestBody, { Authorization: `Bearer ${retiredKwfBot}` })
+        )
+      ).status
     ).toBe(403);
     expect(mockedFetch).not.toHaveBeenCalled();
   });

@@ -72,15 +72,17 @@ function pendingConfirmationKey(requestId: string): string {
 function readPendingConfirmation(
   requestId: string
 ): z.infer<typeof PendingConfirmationSchema> | null {
-  const stored = sessionStorage.getItem(pendingConfirmationKey(requestId));
-  if (stored === null) return null;
   try {
+    const stored = sessionStorage.getItem(pendingConfirmationKey(requestId));
+    if (stored === null) return null;
     const parsed = PendingConfirmationSchema.safeParse(JSON.parse(stored));
     return parsed.success ? parsed.data : null;
   } catch {
     return null;
   }
 }
+
+const LIST_REQUESTS_INFINITE_QUERY_KEY = ['admin', 'secrets', 'listRequests', 'infinite'] as const;
 
 /**
  * Refusals a forged or foreign confirmation code also produces: UTS refuses the code before
@@ -111,9 +113,8 @@ export default function AdminSecretsPage() {
   const [reauthRequired, setReauthRequired] = useState(false);
   const [reauthFromReturn, setReauthFromReturn] = useState(false);
   const invalidateRequests = () => {
-    void queryClient.invalidateQueries({
-      queryKey: trpc.admin.secrets.listRequests.infiniteQueryKey({}),
-    });
+    void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.listRequests.queryKey() });
+    void queryClient.invalidateQueries({ queryKey: LIST_REQUESTS_INFINITE_QUERY_KEY });
   };
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.devList.queryKey() });
@@ -165,46 +166,69 @@ export default function AdminSecretsPage() {
     if (returningRef.current) return;
     returningRef.current = true;
     let resolvedTab = tabFromSearch(window.location.search);
-    const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
-    const confirmCode = params.get('confirm_code');
-    const requestId = params.get('request_id');
-    const decision = params.get('decision');
-    if (confirmCode !== null && requestId !== null && decision !== null) {
-      resolvedTab = 'production';
-      const pending = readPendingConfirmation(requestId);
-      window.history.replaceState(null, '', window.location.pathname);
-      if (pending === null) {
-        toast.error('Approval nonce missing in this browser tab; start the approval again');
-      } else if (pending.decision !== decision) {
-        // A return for a decision this tab did not start never spends or discards its nonce.
-        toast.error('This confirmation does not match the decision started in this tab');
-      } else {
-        const input = { requestId, approvalNonce: pending.nonce, confirmationCode: confirmCode };
-        // The nonce is removed once it is spent: on success, or on a refusal that ends it.
-        const settle = {
-          onSuccess: () => sessionStorage.removeItem(pendingConfirmationKey(requestId)),
-          onError: (error: unknown) => {
-            if (NONCE_KEEPING_ERRORS.has(errorMessage(error))) return;
-            sessionStorage.removeItem(pendingConfirmationKey(requestId));
-          },
-        };
-        if (pending.decision === 'approve') approve.mutate(input, settle);
-        else reject.mutate(input, settle);
+    try {
+      const params = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+      const confirmCode = params.get('confirm_code');
+      const requestId = params.get('request_id');
+      const decision = params.get('decision');
+      if (confirmCode !== null && requestId !== null && decision !== null) {
+        resolvedTab = 'production';
+        const pending = readPendingConfirmation(requestId);
+        try {
+          window.history.replaceState(null, '', window.location.pathname);
+        } catch {
+          // History is unavailable in this DOM; keep resolving the tab and redemption.
+        }
+        if (pending === null) {
+          toast.error('Approval nonce missing in this browser tab; start the approval again');
+        } else if (pending.decision !== decision) {
+          // A return for a decision this tab did not start never spends or discards its nonce.
+          toast.error('This confirmation does not match the decision started in this tab');
+        } else {
+          const input = { requestId, approvalNonce: pending.nonce, confirmationCode: confirmCode };
+          // The nonce is removed once it is spent: on success, or on a refusal that ends it.
+          const settle = {
+            onSuccess: () => {
+              try {
+                sessionStorage.removeItem(pendingConfirmationKey(requestId));
+              } catch {
+                // Storage unavailable.
+              }
+            },
+            onError: (error: unknown) => {
+              if (NONCE_KEEPING_ERRORS.has(errorMessage(error))) return;
+              try {
+                sessionStorage.removeItem(pendingConfirmationKey(requestId));
+              } catch {
+                // Storage unavailable.
+              }
+            },
+          };
+          if (pending.decision === 'approve') approve.mutate(input, settle);
+          else reject.mutate(input, settle);
+        }
+      } else if (reauthRequiredFromSearch(window.location.search)) {
+        // No handle-backed UTS session to confirm with: scrub the flag, land on
+        // PRODUCTION, and surface the sign-in-again control at once.
+        try {
+          window.history.replaceState(
+            null,
+            '',
+            scrubbedReauthUrl(window.location.pathname, window.location.search, window.location.hash)
+          );
+        } catch {
+          // History is unavailable in this DOM.
+        }
+        resolvedTab = 'production';
+        setReauthRequired(true);
+        setReauthFromReturn(true);
       }
-    } else if (reauthRequiredFromSearch(window.location.search)) {
-      // No handle-backed UTS session to confirm with: scrub the flag, land on
-      // PRODUCTION, and surface the sign-in-again control at once.
-      window.history.replaceState(
-        null,
-        '',
-        scrubbedReauthUrl(window.location.pathname, window.location.search, window.location.hash)
-      );
-      resolvedTab = 'production';
-      setReauthRequired(true);
-      setReauthFromReturn(true);
+    } catch {
+      // Storage or URL state unavailable in this DOM: land on the resolved tab anyway.
+    } finally {
+      setTab(resolvedTab);
+      setInitialTabResolved(true);
     }
-    setTab(resolvedTab);
-    setInitialTabResolved(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -399,6 +423,20 @@ function DevTab({
     null
   );
   const revealAttemptRef = useRef(0);
+  const pendingRevealRef = useRef<{ folder: string; key: string } | null>(null);
+  const clearRevealFor = (folderName: string, keyName: string) => {
+    if (
+      pendingRevealRef.current !== null &&
+      pendingRevealRef.current.folder === folderName &&
+      pendingRevealRef.current.key === keyName
+    ) {
+      revealAttemptRef.current += 1;
+      pendingRevealRef.current = null;
+    }
+    setRevealed(current =>
+      current !== null && current.folder === folderName && current.key === keyName ? null : current
+    );
+  };
   const [exportNotice, setExportNotice] = useState<{
     kind: 'empty' | 'warning';
     text: string;
@@ -414,11 +452,7 @@ function DevTab({
         toast.success('Dev secret written');
         setValue('');
         setKeepExactWhitespace(false);
-        setRevealed(current =>
-          current !== null && current.folder === variables.folder && current.key === variables.key
-            ? null
-            : current
-        );
+        clearRevealFor(variables.folder, variables.key);
         onChanged();
       },
       onError: (error, variables) => {
@@ -434,11 +468,7 @@ function DevTab({
     trpc.admin.secrets.devDelete.mutationOptions({
       onSuccess: (_data, variables) => {
         toast.success('Dev secret deleted');
-        setRevealed(current =>
-          current !== null && current.folder === variables.folder && current.key === variables.key
-            ? null
-            : current
-        );
+        clearRevealFor(variables.folder, variables.key);
         onChanged();
       },
       onError: (error, variables) => {
@@ -458,15 +488,20 @@ function DevTab({
   const revealSecret = (folderName: string, keyName: string) => {
     const attempt = revealAttemptRef.current + 1;
     revealAttemptRef.current = attempt;
+    pendingRevealRef.current = { folder: folderName, key: keyName };
     setRevealed(null);
     read.mutate(
       { folder: folderName, key: keyName },
       {
         onSuccess: data => {
-          // Only the current attempt lands: a stale read for an older selection
-          // must never overwrite the value revealed for the row now selected.
+          // Only the current attempt lands: a stale read for an older selection or
+          // a secret replaced/deleted mid-read must never overwrite the display.
           if (revealAttemptRef.current !== attempt) return;
+          pendingRevealRef.current = null;
           setRevealed({ folder: folderName, key: keyName, value: data.value });
+        },
+        onError: () => {
+          if (revealAttemptRef.current === attempt) pendingRevealRef.current = null;
         },
       }
     );
@@ -764,18 +799,22 @@ function ProdTab({
     }
   }, [blindValue]);
 
+  const queryClient = useQueryClient();
   const list = useQuery(trpc.admin.secrets.prodList.queryOptions());
-  // One typed infinite query owns every page: invalidation refetches and replaces
-  // all pages, so an executed request can never linger actionable from a stale copy.
-  const requests = useInfiniteQuery(
-    trpc.admin.secrets.listRequests.infiniteQueryOptions(
-      {},
-      {
-        getNextPageParam: lastPage =>
-          lastPage.activeHasMore ? (lastPage.activeCursor ?? undefined) : undefined,
-      }
-    )
-  );
+  // One typed infinite query owns every page while keeping the exact `{ activeCursor? }`
+  // wire contract (no `direction` key that an older strict BFF would reject during rollout).
+  const requests = useInfiniteQuery({
+    queryKey: LIST_REQUESTS_INFINITE_QUERY_KEY,
+    initialPageParam: undefined as string | undefined,
+    queryFn: ({ pageParam }) =>
+      queryClient.fetchQuery(
+        trpc.admin.secrets.listRequests.queryOptions(
+          pageParam === undefined ? {} : { activeCursor: pageParam }
+        )
+      ),
+    getNextPageParam: lastPage =>
+      lastPage.activeHasMore ? (lastPage.activeCursor ?? undefined) : undefined,
+  });
   useEffect(() => {
     if (list.isError && isStepUpRequired(list.error)) onReauthRequired();
   }, [list.isError, list.error, onReauthRequired]);
@@ -1212,8 +1251,8 @@ function ProdTab({
           <Button
             type="button"
             variant="outline"
-            disabled={requests.isFetchingNextPage}
-            onClick={() => void requests.fetchNextPage()}
+            disabled={requests.isFetching}
+            onClick={() => void requests.fetchNextPage({ cancelRefetch: false })}
           >
             {requests.isFetchingNextPage ? 'Loading…' : 'Load more active requests'}
           </Button>

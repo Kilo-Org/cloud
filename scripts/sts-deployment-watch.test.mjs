@@ -1640,6 +1640,21 @@ test('an exhausted or unreadable scheduled read uses a verified receipt first', 
   assert.deepEqual(failure, { alreadyPaged: 'true' });
 });
 
+test('health fails closed when no scheduled success exists and workflow created_at is absent', async () => {
+  const stub = stubFetch({ scheduleRows: [], healthRows: [] });
+  const missingCreatedAt = async (url, init) => {
+    if (url.endsWith(`/actions/workflows/${WATCH_WORKFLOW}`)) {
+      return new Response(JSON.stringify({ id: 1 }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return stub.fetchImpl(url, init);
+  };
+  const outputs = await health({ env: ENV, fetch: missingCreatedAt, now: NOW });
+  assert.equal(outputs.notify, 'true');
+});
+
 test('health failure pages when no verified receipt holds', async () => {
   const stub = stubFetch({
     scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],

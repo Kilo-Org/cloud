@@ -195,7 +195,7 @@ export async function stsServiceTokenIfHeldFrom(
   issuer: string,
   request: ServiceTokenRequest
 ): Promise<HeldTokenRead> {
-  const held = clientFor(issuer).getHeld(request.scope, lifetime);
+  const held = clientFor(issuer).getHeld(request, lifetime);
   switch (held.status) {
     case 'token':
       return { kind: 'token', token: held.token };

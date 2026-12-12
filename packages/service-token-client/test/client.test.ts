@@ -588,20 +588,20 @@ describe('getHeld', () => {
     const { transport } = scripted(issueAll());
     const tokens = client(transport);
     expect(await settle(tokens.get(WEB))).toBe('web:sts.canary#1');
-    expect(tokens.getHeld(WEB.scope)).toEqual({ status: 'token', token: 'web:sts.canary#1' });
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#1' });
     expect(transport).toHaveBeenCalledTimes(1);
 
     // Past the renewal point: the held token still answers, and the renewal runs on `waitUntil`.
     await vi.advanceTimersByTimeAsync(241_000);
     const waitUntil = vi.fn();
-    expect(tokens.getHeld(WEB.scope, { waitUntil })).toEqual({
+    expect(tokens.getHeld(WEB, { waitUntil })).toEqual({
       status: 'token',
       token: 'web:sts.canary#1',
     });
     expect(waitUntil).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
     expect(transport).toHaveBeenCalledTimes(2);
-    expect(tokens.getHeld(WEB.scope)).toEqual({ status: 'token', token: 'web:sts.canary#2' });
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#2' });
   });
 
   it('answers not_held while a mint runs, joins it, and answers the token once it lands', async () => {
@@ -611,35 +611,35 @@ describe('getHeld', () => {
     const tokens = client(transport);
     const waitUntil = vi.fn();
 
-    expect(tokens.getHeld(WEB.scope, { waitUntil })).toEqual({ status: 'not_held' });
-    expect(tokens.getHeld(WEB.scope, { waitUntil })).toEqual({ status: 'not_held' });
+    expect(tokens.getHeld(WEB, { waitUntil })).toEqual({ status: 'not_held' });
+    expect(tokens.getHeld(WEB, { waitUntil })).toEqual({ status: 'not_held' });
     await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 1);
-    expect(tokens.getHeld(WEB.scope)).toEqual({ status: 'not_held' });
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'not_held' });
     // One mint, handed to `waitUntil` once: the later reads joined it.
     expect(transport).toHaveBeenCalledTimes(1);
     expect(waitUntil).toHaveBeenCalledTimes(1);
 
     answered.resolve(answer({ tokens: [WEB] }));
     await vi.advanceTimersByTimeAsync(0);
-    expect(tokens.getHeld(WEB.scope)).toEqual({ status: 'token', token: 'web:sts.canary#1' });
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#1' });
   });
 
   it('answers a backoff as unavailable without calling STS, then mints once it ends', async () => {
     const { transport } = scripted(unavailable, issueAll());
     const tokens = client(transport);
 
-    expect(tokens.getHeld(WEB.scope)).toEqual({ status: 'not_held' });
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'not_held' });
     await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
-    expect(tokens.getHeld(WEB.scope)).toMatchObject({
+    expect(tokens.getHeld(WEB)).toMatchObject({
       status: 'unavailable',
       error: { reason: 'unavailable', code: 'upstream_unavailable' },
     });
     expect(transport).toHaveBeenCalledTimes(1);
 
     await vi.advanceTimersByTimeAsync(10_000);
-    expect(tokens.getHeld(WEB.scope)).toEqual({ status: 'not_held' });
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'not_held' });
     await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
-    expect(tokens.getHeld(WEB.scope)).toEqual({ status: 'token', token: 'web:sts.canary#1' });
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#1' });
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
@@ -661,9 +661,9 @@ describe('getHeld', () => {
     );
     const tokens = client(transport);
 
-    expect(tokens.getHeld(WEB.scope)).toEqual({ status: 'not_held' });
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'not_held' });
     await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
-    expect(tokens.getHeld(WEB.scope)).toMatchObject({
+    expect(tokens.getHeld(WEB)).toMatchObject({
       status: 'unavailable',
       error: { reason: 'denied', deniedReason: 'scope_not_allowed' },
     });
@@ -671,15 +671,23 @@ describe('getHeld', () => {
 
     allow = true;
     await vi.advanceTimersByTimeAsync(DENIED_RECHECK_MS);
-    expect(tokens.getHeld(WEB.scope)).toEqual({ status: 'not_held' });
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'not_held' });
     await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
-    expect(tokens.getHeld(WEB.scope)).toEqual({ status: 'token', token: 'web:sts.canary#1' });
+    expect(tokens.getHeld(WEB)).toEqual({ status: 'token', token: 'web:sts.canary#1' });
     expect(transport).toHaveBeenCalledTimes(2);
   });
 
-  it('refuses an invalid scope without calling STS', () => {
+  it('refuses an invalid scope or mismatched audience without calling STS', () => {
     const { transport } = scripted(issueAll());
-    expect(client(transport).getHeld('Not a scope')).toMatchObject({
+    expect(
+      client(transport).getHeld({ audience: 'web', scope: 'Not a scope' })
+    ).toMatchObject({
+      status: 'unavailable',
+      error: { reason: 'denied', deniedReason: 'invalid_request', code: 'configuration' },
+    });
+    expect(
+      client(transport).getHeld({ audience: 'wrong-audience', scope: WEB.scope })
+    ).toMatchObject({
       status: 'unavailable',
       error: { reason: 'denied', deniedReason: 'invalid_request', code: 'configuration' },
     });

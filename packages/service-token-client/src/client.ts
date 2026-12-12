@@ -540,8 +540,8 @@ export function createServiceTokens(
       }
     },
 
-    getHeld(scope: string, ctx?: ServiceTokensExecutionContext): HeldServiceToken {
-      const target = { audience: scopeAudience(scope), scope };
+    getHeld(request: ServiceTokenRequest, ctx?: ServiceTokensExecutionContext): HeldServiceToken {
+      const target = { audience: request.audience, scope: request.scope };
       if (!validTarget(target)) {
         const error = new ServiceTokenError(
           { reason: 'denied', deniedReason: 'invalid_request' },

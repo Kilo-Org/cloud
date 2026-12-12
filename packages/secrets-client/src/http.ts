@@ -115,7 +115,9 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
         return await retryWith(fresh);
       } catch (cause) {
         if (cause instanceof PendingIdentityDenialError) throw cause;
-        throw new PendingIdentityDenialError();
+        throw new PendingIdentityDenialError(
+          cause instanceof StsTransportError ? cause.retryAfterSeconds : undefined
+        );
       }
     }
     return first;

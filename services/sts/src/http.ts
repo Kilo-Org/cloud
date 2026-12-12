@@ -219,10 +219,11 @@ const ANY_JSON = z.unknown();
  */
 function parseBody<Body>(
   text: string,
-  emptyBodyIsObject: boolean,
+  emptyBody: 'blank' | 'empty' | false,
   schema: z.ZodType<Body>
 ): { status: 'ok'; body: Body } | { status: 'invalid_request' } {
-  const source = text.trim() === '' ? (emptyBodyIsObject ? '{}' : null) : text;
+  const isEmpty = emptyBody === 'blank' ? text.trim() === '' : text === '';
+  const source = isEmpty ? (emptyBody === false ? null : '{}') : text;
   if (source === null) return { status: 'invalid_request' };
   let document: unknown;
   try {
@@ -476,7 +477,7 @@ async function bundleRequest(
     route: 'bundle',
     maxBodyBytes: BUNDLE_REQUEST_MAX_BODY_BYTES,
     tooLargeResponse: () => jsonResponse({ error: 'too_large' }, 413, 'no-store'),
-    emptyBodyIsObject: true,
+    emptyBody: 'blank',
     schema: BundleRequestSchema,
     denyIdentity: (subject, reason, waitUntil) =>
       recordDenial(env, config, waitUntil, {
@@ -557,8 +558,8 @@ async function oidcRoute<Body, Result>(
     maxBodyBytes: number;
     /** A body above `maxBodyBytes`; the default is the CI routes' 413 shape. */
     tooLargeResponse?: () => Response;
-    /** Whether a blank body reads as `{}`; otherwise it is `invalid_request`. */
-    emptyBodyIsObject?: boolean;
+    /** `'blank'` treats whitespace-only as `{}`, `'empty'` treats only `''` as `{}`; default rejects empty. */
+    emptyBody?: 'blank' | 'empty';
     schema: z.ZodType<Body>;
     denyIdentity: (
       subject: { workload: string; claims: Record<string, string> },
@@ -650,7 +651,7 @@ async function oidcRoute<Body, Result>(
     );
     return respond({ status: 'denied', reason: 'identity_rejected' });
   }
-  const parsed = parseBody(body.text, route.emptyBodyIsObject ?? false, route.schema);
+  const parsed = parseBody(body.text, route.emptyBody ?? false, route.schema);
   if (parsed.status !== 'ok') return respond(parsed);
   return respond(await route.serve(caller, parsed.body, waitUntil));
 }
@@ -755,7 +756,7 @@ export async function handleRequest(
     return await oidcRoute<unknown, CloudflareDeployTokenResult>(request, ctx, config, policies, {
       route: 'deploy token',
       maxBodyBytes: DEPLOY_TOKEN_REQUEST_MAX_BODY_BYTES,
-      emptyBodyIsObject: true,
+      emptyBody: 'empty',
       schema: ANY_JSON,
       denyIdentity: (subject, reason, waitUntil) =>
         recordDeployTokenDenial(env, config, subject, waitUntil, reason, 'create'),
@@ -792,7 +793,7 @@ export async function handleRequest(
     return await oidcRoute<unknown, GithubAppTokenResult>(request, ctx, config, policies, {
       route: 'github app token',
       maxBodyBytes: GITHUB_APP_TOKEN_REQUEST_MAX_BODY_BYTES,
-      emptyBodyIsObject: true,
+      emptyBody: 'empty',
       schema: ANY_JSON,
       denyIdentity: (subject, reason, waitUntil) =>
         recordGithubAppTokenDenial(env, config, subject, waitUntil, reason),
@@ -811,7 +812,7 @@ export async function handleRequest(
     return await oidcRoute<unknown, DbMigrationLeaseResult>(request, ctx, config, policies, {
       route: 'db migration lease',
       maxBodyBytes: DB_MIGRATION_LEASE_REQUEST_MAX_BODY_BYTES,
-      emptyBodyIsObject: true,
+      emptyBody: 'empty',
       schema: ANY_JSON,
       denyIdentity: (subject, reason, waitUntil) =>
         recordDbMigrationLeaseDenial(env, config, subject, waitUntil, reason, 'create'),

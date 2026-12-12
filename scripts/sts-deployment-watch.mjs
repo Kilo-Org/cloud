@@ -965,7 +965,9 @@ export async function health({ env, fetch: fetchImpl, now }) {
         `${gh.api}/actions/workflows/${WATCH_WORKFLOW}`,
         gh.headers
       );
-      workflowCreatedAt = Date.parse(workflow.created_at);
+      const parsedCreatedAt =
+        typeof workflow?.created_at === 'string' ? Date.parse(workflow.created_at) : Number.NaN;
+      workflowCreatedAt = Number.isFinite(parsedCreatedAt) ? parsedCreatedAt : null;
     }
     stale = isStale(now, lastSuccessStartedAt, workflowCreatedAt);
   }

@@ -33,7 +33,10 @@ import {
   secretCrudResultHttpStatus,
   type SecretCrudPath,
 } from '@kilocode/sts-contracts';
-import { recordAdminAction } from '@kilocode/web-shared/lib/admin/admin-action-audit';
+import {
+  recordAdminAction,
+  recordAdminActions,
+} from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { superadminProcedure } from '@/lib/trpc/admin-procedures';
@@ -148,11 +151,8 @@ const RequestIdInput = SecretCrudExecuteDeleteRequestSchema;
 const DecisionInput = SecretCrudApproveRequestSchema.extend({
   confirmationCode: z.string().min(20).max(255),
 });
-const ListRequestsInput = SecretCrudListRequestsRequestSchema.extend({
-  // tRPC's `useInfiniteQuery` injects `cursor`/`direction`; page state uses the cursor.
-  cursor: z.string().min(1).max(200).optional(),
-  direction: z.enum(['forward', 'backward']).optional(),
-});
+// Keep listRequests strictly on `{ activeCursor? }` so rolling deploys never break older BFFs.
+const DEV_EXPORT_CREDENTIAL_REFRESH_MS = 25_000;
 
 export const adminSecretsRouter = createTRPCRouter({
   prodList: adminProcedure.query(async ({ ctx }) => {
@@ -196,15 +196,16 @@ export const adminSecretsRouter = createTRPCRouter({
       return request;
     }),
 
-  listRequests: adminProcedure.input(ListRequestsInput).query(async ({ input, ctx }) => {
-    // The viewer is the staff subject STS files a request under: this row's id is the UTS
-    // subject (`request-actors.ts` resolves the same subs), so the page can tell the requester
-    // of a request from everyone else before offering the blind-write form.
-    const viewerSub = ctx.user.id;
-    const activeCursor = input.cursor ?? input.activeCursor;
-    const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_LIST_REQUESTS_PATH, {
-      ...(activeCursor === undefined ? {} : { activeCursor }),
-    });
+  listRequests: adminProcedure
+    .input(SecretCrudListRequestsRequestSchema)
+    .query(async ({ input, ctx }) => {
+      // The viewer is the staff subject STS files a request under: this row's id is the UTS
+      // subject (`request-actors.ts` resolves the same subs), so the page can tell the requester
+      // of a request from everyone else before offering the blind-write form.
+      const viewerSub = ctx.user.id;
+      const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_LIST_REQUESTS_PATH, {
+        ...(input.activeCursor === undefined ? {} : { activeCursor: input.activeCursor }),
+      });
     const requests = required(result.requests);
     const uniqueSubs = collectRequestActorSubs(requests);
     let actors: SecretRequestActors = {};
@@ -310,11 +311,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.executed'] } })
     .input(SecretCrudExecuteWriteRequestSchema.extend({ value: NonBlankSecretValueSchema }))
     .mutation(async ({ input, ctx }) => {
-      const { slotToken, ...writeInput } = input;
-      const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_EXECUTE_WRITE_PATH, {
-        ...writeInput,
-        ...(slotToken === undefined ? {} : { slotToken }),
-      });
+      const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_EXECUTE_WRITE_PATH, input);
       const request = required(result.request);
       await recordAdminAction(ctx, {
         action: 'secret_change.executed',
@@ -391,15 +388,21 @@ export const adminSecretsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      // One staff token + one workload token serve every folder of this export.
-      let credentials: SecretCrudCredentials;
-      try {
-        credentials = await resolveSecretCrudCredentials(ctx.utsBrowserSession);
-      } catch (error) {
-        throw toTrpcError(error);
-      }
+      // Reuse one credential pair across fast exports, refreshing before a cached workload
+      // token (minimum 30s remaining) or 5-minute staff token can expire on a slow 200-folder run.
+      let credentials: SecretCrudCredentials | null = null;
+      let resolvedAt = 0;
       const results: SecretCrudOkResult[] = [];
       for (let i = 0; i < input.folders.length; i += 4) {
+        if (credentials === null || Date.now() - resolvedAt >= DEV_EXPORT_CREDENTIAL_REFRESH_MS) {
+          try {
+            credentials = await resolveSecretCrudCredentials(ctx.utsBrowserSession);
+          } catch (error) {
+            throw toTrpcError(error);
+          }
+          resolvedAt = Date.now();
+        }
+        const chunkCredentials = credentials;
         const chunk = input.folders.slice(i, i + 4);
         results.push(
           ...(await Promise.all(
@@ -411,7 +414,7 @@ export const adminSecretsRouter = createTRPCRouter({
                   environment: 'dev',
                   folder,
                 },
-                { credentials }
+                { credentials: chunkCredentials }
               )
             )
           ))
@@ -424,15 +427,14 @@ export const adminSecretsRouter = createTRPCRouter({
         }
         return { folder, entries: required(result.entries) };
       });
-      await Promise.all(
-        folders.map(({ folder, entries }) =>
-          recordAdminAction(ctx, {
-            action: 'secret_crud.dev_reveal',
-            target: { type: 'other', id: folder },
-            message: 'Exported dev secrets for one folder',
-            metadata: { folder, count: entries.length },
-          })
-        )
+      await recordAdminActions(
+        ctx,
+        folders.map(({ folder, entries }) => ({
+          action: 'secret_crud.dev_reveal',
+          target: { type: 'other', id: folder },
+          message: 'Exported dev secrets for one folder',
+          metadata: { folder, count: entries.length },
+        }))
       );
       return { folders };
     }),

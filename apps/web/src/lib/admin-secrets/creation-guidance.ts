@@ -258,7 +258,7 @@ export function formatSecretCrudRefusal(
     code === 'incomplete_visibility' && operation === 'delete'
       ? 'STS could not confirm full visibility of this secret and released the delete claim, so this approval stays active. Resolve the visibility issue and retry deleting.'
       : code === 'incomplete_visibility' && operation === 'export'
-        ? 'STS refused this dev export because it could not confirm full visibility of every dev secret in these folders. Resolve the /shared visibility issue, then download again; no folders were exported.'
+        ? 'STS refused this dev export: a secret in one of the exported dev folders is not visible to the dev CRUD identity. Grant it read access, then download again; no folders were exported.'
         : REFUSAL_GUIDANCE[code];
   if (guidance === undefined) return reason;
   const folderNote = folder.trim() === '' ? '' : ` Folder: ${folder.trim()}.`;

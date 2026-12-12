@@ -56,7 +56,23 @@ let mockPendingDevReadVariables: unknown = null;
 let mockApprovalChallengePending = false;
 let mockRequestsActiveHasMore = false;
 let mockRequestsActiveCursor: string | null = null;
-const mockFetchNextPage = jest.fn(() => Promise.resolve());
+const mockFetchNextPage = jest.fn((_options?: unknown) => Promise.resolve());
+const mockFetchQuery = jest.fn(async (_options?: unknown) => ({
+  requests: mockRequests,
+  actors: mockActors,
+  activeHasMore: mockRequestsActiveHasMore,
+  activeCursor: mockRequestsActiveCursor,
+  viewerSub: mockViewerSub,
+}));
+let mockRequestsFetching = false;
+let mockLastInfiniteOptions: {
+  queryKey?: readonly unknown[];
+  queryFn?: (ctx: { pageParam: string | undefined }) => Promise<unknown>;
+  getNextPageParam?: (lastPage: {
+    activeHasMore: boolean;
+    activeCursor: string | null;
+  }) => string | undefined;
+} | null = null;
 let mockDevListLoading = false;
 let mockProdListLoading = false;
 let mockDevListCalls = 0;
@@ -79,12 +95,6 @@ function procedure(kind: string) {
   return {
     queryOptions: (input?: unknown) => ({ __mockKind: kind, input }),
     mutationOptions: (options?: object) => ({ __mockKind: kind, ...(options ?? {}) }),
-    infiniteQueryOptions: (input?: unknown, options?: object) => ({
-      __mockKind: `${kind}Infinite`,
-      input,
-      infiniteOptions: options,
-    }),
-    infiniteQueryKey: () => [kind, 'infinite'],
     queryKey: () => [kind],
   };
 }
@@ -160,52 +170,35 @@ jest.mock('@tanstack/react-query', () => ({
         error: null,
       };
     }
-    if (kind === 'listRequests') {
-      return {
-        data: {
-          requests: mockRequests,
-          actors: mockActors,
-          activeHasMore: false,
-          activeCursor: null,
-          viewerSub: mockViewerSub,
-        },
-        isLoading: mockRequestsLoading,
-        isError: mockRequestsError !== null,
-        error: mockRequestsError === null ? null : new Error(mockRequestsError),
-      };
-    }
     return { data: undefined, isLoading: false, isError: false, error: null };
   },
-  useInfiniteQuery: (options: { __mockKind?: string }) => {
-    if (options.__mockKind === 'listRequestsInfinite') {
-      return {
-        data: {
-          pages: [
-            {
-              requests: mockRequests,
-              actors: mockActors,
-              activeHasMore: mockRequestsActiveHasMore,
-              activeCursor: mockRequestsActiveCursor,
-              viewerSub: mockViewerSub,
-            },
-          ],
-          pageParams: [undefined],
-        },
-        isLoading: mockRequestsLoading,
-        isError: mockRequestsError !== null,
-        error: mockRequestsError === null ? null : new Error(mockRequestsError),
-        hasNextPage: mockRequestsActiveHasMore,
-        isFetchingNextPage: false,
-        fetchNextPage: mockFetchNextPage,
-        refetch: mockRefetch,
-      };
-    }
+  useInfiniteQuery: (options: {
+    queryKey?: readonly unknown[];
+    queryFn?: (ctx: { pageParam: string | undefined }) => Promise<unknown>;
+    getNextPageParam?: (lastPage: {
+      activeHasMore: boolean;
+      activeCursor: string | null;
+    }) => string | undefined;
+  }) => {
+    mockLastInfiniteOptions = options;
     return {
-      data: undefined,
-      isLoading: false,
-      isError: false,
-      error: null,
-      hasNextPage: false,
+      data: {
+        pages: [
+          {
+            requests: mockRequests,
+            actors: mockActors,
+            activeHasMore: mockRequestsActiveHasMore,
+            activeCursor: mockRequestsActiveCursor,
+            viewerSub: mockViewerSub,
+          },
+        ],
+        pageParams: [undefined],
+      },
+      isLoading: mockRequestsLoading,
+      isFetching: mockRequestsFetching,
+      isError: mockRequestsError !== null,
+      error: mockRequestsError === null ? null : new Error(mockRequestsError),
+      hasNextPage: mockRequestsActiveHasMore,
       isFetchingNextPage: false,
       fetchNextPage: mockFetchNextPage,
       refetch: mockRefetch,
@@ -213,12 +206,7 @@ jest.mock('@tanstack/react-query', () => ({
   },
   useQueryClient: () => ({
     invalidateQueries: mockInvalidateQueries,
-    fetchQuery: jest.fn(async () => ({
-      requests: [],
-      actors: {},
-      activeHasMore: false,
-      activeCursor: null,
-    })),
+    fetchQuery: mockFetchQuery,
   }),
   useMutation: (options: { __mockKind?: string; onSuccess?: unknown; onError?: unknown }) => ({
     isPending:
@@ -2210,9 +2198,10 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(mockDevListCalls).toBe(0);
   });
 
-  it('loads more active requests through the infinite query and keeps executed rows out of Pending', () => {
+  it('loads more active requests without sending direction, disables while refreshing, and uses cancelRefetch:false', async () => {
     mockRequestsActiveHasMore = true;
     mockRequestsActiveCursor = 'cursor-1';
+    mockRequestsFetching = false;
     mockRequests = [
       pendingRequest({
         id: '77777777-7777-4777-8777-777777777777',
@@ -2225,8 +2214,58 @@ describe('AdminSecretsPage production creation guidance', () => {
     goProduction();
     expect(sectionByHeading('Pending approvals').textContent).not.toContain('EXECUTED_KEY');
     expect(sectionByHeading('Audit history').textContent).toContain('EXECUTED_KEY');
+
+    // Verify wire compatibility: page 1 sends {} and page 2 sends { activeCursor } only.
+    await mockLastInfiniteOptions?.queryFn?.({ pageParam: undefined });
+    await mockLastInfiniteOptions?.queryFn?.({ pageParam: 'cursor-1' });
+    expect(mockFetchQuery.mock.calls.map(([arg]) => arg)).toEqual([
+      { __mockKind: 'listRequests', input: {} },
+      { __mockKind: 'listRequests', input: { activeCursor: 'cursor-1' } },
+    ]);
+
     act(() => buttonByText('Load more active requests').click());
-    expect(mockFetchNextPage).toHaveBeenCalledTimes(1);
+    expect(mockFetchNextPage).toHaveBeenCalledWith({ cancelRefetch: false });
+
+    // While a post-mutation refresh is in flight, Load more stays disabled.
+    mockRequestsFetching = true;
+    renderPage();
+    goProduction();
+    expect(buttonByText('Load more active requests').disabled).toBe(true);
+    mockRequestsFetching = false;
+  });
+
+  it('invalidates an in-flight dev reveal when a matching write succeeds first', () => {
+    mockDevSecrets = [{ folder: '/workloads/web', key: 'RACE_KEY', version: 1, updatedAt: null }];
+    renderPage();
+    mockDeferDevRead = true;
+    act(() => buttonByText('Reveal').click());
+    const staleReveal = mockPendingDevReadOnSuccess;
+    expect(staleReveal).not.toBeNull();
+
+    act(() => buttonByText('Edit').click());
+    typeIntoTextarea(textareaByLabel('Value'), 'fresh-value');
+    submitFormContaining('Create / update');
+
+    act(() => staleReveal?.({ value: 'stale-old-value', version: 1 }, mockPendingDevReadVariables));
+    expect(container.textContent).not.toContain('stale-old-value');
+  });
+
+  it('still resolves and renders a tab when history.replaceState throws on mount', () => {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { hash: '', search: '?tab=production', pathname: '/admin/secrets' },
+    });
+    const replaceSpy = jest.spyOn(window.history, 'replaceState').mockImplementation(() => {
+      throw new Error('SecurityError');
+    });
+    mockReauthFromSearch = true;
+    try {
+      renderPage();
+      expect(container.textContent).toContain('Request a production change');
+    } finally {
+      mockReauthFromSearch = false;
+      replaceSpy.mockRestore();
+    }
   });
 
   it('disables approval challenge buttons while a challenge is pending', () => {

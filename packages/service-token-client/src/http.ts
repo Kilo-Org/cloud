@@ -156,7 +156,9 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
         return { result: second.result, httpStatus: second.httpStatus };
       } catch (cause) {
         if (cause instanceof PendingIdentityDenialError) throw cause;
-        throw new PendingIdentityDenialError();
+        throw new PendingIdentityDenialError(
+          cause instanceof StsTransportError ? cause.retryAfterSeconds : undefined
+        );
       }
     },
     { attemptTimeoutMs: HTTP_ATTEMPT_TIMEOUT_MS }

@@ -50,11 +50,12 @@ export type HeldServiceToken =
 export type HeldServiceTokens = ServiceTokens & {
   /**
    * For a best-effort sender that never waits on STS: answers synchronously, with no timer or
-   * I/O, from what the client holds for `scope` (its audience is the scope's prefix). A usable
-   * token is answered, and a renewal it is due for starts in the background; when there is no
-   * usable token and no refusal to answer, a mint starts or is joined and the answer is
-   * `not_held`. A mint or renewal it starts goes to `ctx.waitUntil` when `ctx` is given, so a
-   * later read finds the token; its failure never surfaces as an unhandled rejection.
+   * I/O, from what the client holds for `request` (validating both `audience` and `scope`
+   * identically to `get`). A usable token is answered, and a renewal it is due for starts in the
+   * background; when there is no usable token and no refusal to answer, a mint starts or is joined
+   * and the answer is `not_held`. A mint or renewal it starts goes to `ctx.waitUntil` when `ctx`
+   * is given, so a later read finds the token; its failure never surfaces as an unhandled
+   * rejection.
    */
-  getHeld(scope: string, ctx?: ServiceTokensExecutionContext): HeldServiceToken;
+  getHeld(request: ServiceTokenRequest, ctx?: ServiceTokensExecutionContext): HeldServiceToken;
 };

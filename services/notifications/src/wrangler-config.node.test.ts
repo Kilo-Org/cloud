@@ -8,12 +8,11 @@ const config = fileURLToPath(new URL('../wrangler.jsonc', import.meta.url).href)
 
 const PRODUCTION_HYPERDRIVE = '624ec80650dd414199349f4e217ddb10';
 
-// Both channels are bound in both rollout stages: the routed name stays on the
-// KV class until the backend var flips, so a gradual deploy never sends a
-// request to a class an old isolate does not implement.
+// Stage 3a routes the channel name at the SQLite class and keeps the SQL name as
+// a zero-cost alias for a Stage 2 isolate waking in the deferred cutover window.
 const CHANNEL_DO = {
   bindings: [
-    { name: 'NOTIFICATION_CHANNEL_DO', class_name: 'NotificationChannelDO' },
+    { name: 'NOTIFICATION_CHANNEL_DO', class_name: 'NotificationChannelSqlDO' },
     { name: 'NOTIFICATION_CHANNEL_SQL_DO', class_name: 'NotificationChannelSqlDO' },
     { name: 'LEGACY_NOTIFICATION_CHANNEL_DO', class_name: 'NotificationChannelDO' },
   ],
@@ -100,9 +99,10 @@ describe('notifications wrangler.jsonc', () => {
     expect(production.observability).toEqual({ enabled: true, traces: { enabled: false } });
     expect(production.vars).not.toHaveProperty('SECRETS_SOURCE');
     expect(production.vars).not.toHaveProperty('GLANCEABLE_SNAPSHOT_SENDER_AUTH');
+    // Stage 3a removed the rollout flag; the routed binding alone selects SQLite.
+    expect(production.vars).not.toHaveProperty('NOTIFICATION_CHANNEL_BACKEND');
     expect(production.vars).toMatchObject({
       WORKER_ENV: 'production',
-      NOTIFICATION_CHANNEL_BACKEND: 'sqlite',
       KILO_WEB_API_BASE_URL: 'https://app.kilo.ai',
       INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
       STS_ENVIRONMENT: 'production',

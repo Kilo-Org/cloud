@@ -526,6 +526,7 @@ describe('idle workspace disk checkpoint', () => {
         target: async () => ({
           generation: 'synthetic-generation',
           allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+          retained: true,
         }),
         destroy: async () => 'terminal',
       },
@@ -574,6 +575,7 @@ describe('idle workspace disk checkpoint', () => {
         target: async () => ({
           generation: 'synthetic-generation',
           allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+          retained: true,
         }),
         destroy: async () => 'terminal',
       },
@@ -648,6 +650,7 @@ describe('idle workspace disk checkpoint', () => {
             ? {
                 generation: 'synthetic-generation',
                 allocationId: 'eeeeeeee-ffff-4000-8111-222222222222',
+                retained: true,
               }
             : undefined,
         destroy: async disk => {

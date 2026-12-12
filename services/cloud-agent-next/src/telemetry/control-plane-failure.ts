@@ -119,6 +119,7 @@ export function classifyControlPlaneFailure(
     case 'invalid_configuration':
     case 'network_secret_configuration_invalid':
     case 'sandbox_create_failed':
+    case 'disk_recovery_pending':
     case 'sandbox_unreachable':
       return PRE_DISPATCH_SANDBOX_CONNECT;
     case 'agent_unavailable':

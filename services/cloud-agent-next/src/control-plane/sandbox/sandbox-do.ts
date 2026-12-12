@@ -939,6 +939,17 @@ class SandboxLaunchDeadlineError extends Error {
   }
 }
 
+/**
+ * A started retained-disk release owns the disk, so the create cannot run yet.
+ * It is not a provider failure: the route reports the retryable pending state.
+ */
+class RetainedWorkspaceReleasePendingError extends Error {
+  constructor() {
+    super('The workspace disk is being released');
+    this.name = 'RetainedWorkspaceReleasePendingError';
+  }
+}
+
 /** A provider snapshot start failed; permanent reasons are not retried. */
 class SnapshotStartFailureError extends Error {
   constructor(
@@ -2576,9 +2587,29 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (!provider) throw new Error('Retained workspace provider is unavailable');
     const claim = await this.enqueue(async () => {
       const current = this.retainedWorkspaceRelease();
-      if (current?.generation !== release.generation) return 'lost';
+      // The record must still be the one read outside. A replacement for another
+      // allocation is a different release, not this attempt.
+      if (
+        current?.generation !== release.generation ||
+        current.allocationId !== release.allocationId
+      )
+        return 'lost';
       // A concurrent pass may have claimed this attempt after the outer read.
       if (current.retryAt > Date.now()) return 'not_due';
+      const attempts = (current.attempts ?? 0) + 1;
+      // Persist the backoff before any provider read. A throw then leaves a
+      // future retryAt, so the alarm never re-arms at the past deadline.
+      const paced = {
+        ...current,
+        attempts,
+        retryAt:
+          Date.now() +
+          Math.min(
+            RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS * 2 ** (attempts - 1),
+            RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS
+          ),
+      } satisfies RetainedWorkspaceRelease;
+      this.ctx.storage.kv.put(RETAINED_WORKSPACE_RELEASE_KEY, paced);
       if (current.startedAt === undefined) {
         const blocker = await this.retainedWorkspaceReleaseBlocker(await this.readAllocation());
         if (blocker !== undefined) {
@@ -2617,28 +2648,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
       // A started release does not re-read the target: the provider's teardown
       // fence decides, so a record can never be cancelled after it committed.
-      const attempts = (current.attempts ?? 0) + 1;
-      this.ctx.storage.kv.put(RETAINED_WORKSPACE_RELEASE_KEY, {
-        ...current,
+      const claimed = {
+        ...paced,
         startedAt: current.startedAt ?? Date.now(),
-        attempts,
-        retryAt:
-          Date.now() +
-          Math.min(
-            RETAINED_WORKSPACE_RELEASE_RETRY_BASE_MS * 2 ** (attempts - 1),
-            RETAINED_WORKSPACE_RELEASE_RETRY_MAX_MS
-          ),
-      } satisfies RetainedWorkspaceRelease);
-      return 'claimed';
+      } satisfies RetainedWorkspaceRelease;
+      this.ctx.storage.kv.put(RETAINED_WORKSPACE_RELEASE_KEY, claimed);
+      return { claimed };
     });
-    if (claim !== 'claimed') return;
+    if (claim === 'lost' || claim === 'not_due' || claim === 'cancelled') return;
+    const claimed = claim.claimed;
     try {
       const destroyed = await provider.destroy({
-        generation: release.generation,
-        allocationId: release.allocationId,
+        generation: claimed.generation,
+        allocationId: claimed.allocationId,
       });
       if (destroyed === 'terminal') {
-        await this.enqueue(() => this.finishRetainedWorkspaceRelease(release));
+        await this.enqueue(() => this.finishRetainedWorkspaceRelease(claimed));
         return;
       }
     } catch (error) {
@@ -2646,7 +2671,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         'retained_workspace_release_failed',
         {
           sandboxId: this.sandboxId,
-          idleMs: Math.max(0, Date.now() - release.scheduledAt),
+          idleMs: Math.max(0, Date.now() - claimed.scheduledAt),
           diskSizeGiB: provider.diskSizeGiB,
           errorName: error instanceof Error ? error.name : 'unknown',
         },
@@ -2654,13 +2679,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
       );
       return;
     }
-    if (release.attempts === undefined) {
+    if (claimed.attempts === 1) {
       // A retryable attempt is normal progress; report only the first one.
       logControlDiagnostic(
         'retained_workspace_release_failed',
         {
           sandboxId: this.sandboxId,
-          idleMs: Math.max(0, Date.now() - release.scheduledAt),
+          idleMs: Math.max(0, Date.now() - claimed.scheduledAt),
           diskSizeGiB: provider.diskSizeGiB,
           reason: 'retryable',
         },
@@ -5354,6 +5379,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // Sandbox owner admission (B3 review 5): the first prepare names the owner;
     // a later prepare for a different owner is rejected, not silently accepted.
     await this.initializeOwner(source.userId);
+    // A started release owns the retained disk. Fail before a route or a create
+    // attempt exists, so the caller gets the retryable pending-disk reason
+    // instead of a create failure that spends its attempt budget.
+    if (this.retainedWorkspaceRelease()?.startedAt !== undefined) {
+      logControlDiagnostic('route_prepare_refused', {
+        sessionId: spec.sessionId,
+        attemptId: spec.attemptId,
+        reason: 'disk_recovery_pending',
+      });
+      return { state: 'failed', attemptId: spec.attemptId, reason: 'disk_recovery_pending' };
+    }
     let state = await this.readAllocation();
     if (state.kind === 'connected' || state.kind === 'disconnected')
       this.fenceWorkspaceSnapshot('preparation', spec.sessionId);
@@ -8293,7 +8329,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         // A release that started owns the disk. Refuse before the provider
         // lookup, which would advance the teardown outside the alarm's backoff.
         if (retainedWorkspace && this.retainedWorkspaceRelease()?.startedAt !== undefined) {
-          throw new ProviderCreationError('stopping');
+          throw new RetainedWorkspaceReleasePendingError();
         }
         const verifiedDisk =
           retainedWorkspace && this.requiresSandboxV1()
@@ -8363,7 +8399,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
           if (retainedWorkspace) {
             const cancelled = await this.cancelRetainedWorkspaceRelease('workspace_resumed');
             if (!cancelled && this.retainedWorkspaceRelease()?.startedAt !== undefined)
-              throw new ProviderCreationError('stopping');
+              throw new RetainedWorkspaceReleasePendingError();
           }
           if (providerSupports(pin.provider, 'meteredBilling')) {
             billingAdmissionDeadlineAt = await nativeBillingAdmissionDeadlineAt(
@@ -8605,6 +8641,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
         }
         if (error instanceof V1Failure && error.code === 'compute_not_entitled') {
           await this.failCreationRoutes(allocationId, false, 'billing_blocked');
+          return;
+        }
+        if (error instanceof RetainedWorkspaceReleasePendingError) {
+          // The disk is being released. Fail the route with the retryable
+          // pending-disk reason instead of spending the create-attempt budget
+          // on a create that cannot run until the teardown finishes.
+          await this.failCreationRoutes(allocationId, false, 'disk_recovery_pending');
           return;
         }
         if (error instanceof ProviderSnapshotCreationError) {
@@ -12126,12 +12169,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
       (this.requiresSandboxV1() && allocation.unconfirmedProviderRef !== null)
     )
       throw new Error('The workspace is stopping');
-    if (
-      allocation.kind === 'stopped' &&
-      !workspaceCloneCredentialsAvailable(spec, credentials) &&
-      !(await this.workspaceDiskCanRestore(workspace))
-    )
-      throw new Error('The workspace needs a fresh Git credential to start');
+    if (allocation.kind === 'stopped' && !workspaceCloneCredentialsAvailable(spec, credentials)) {
+      let restorable: boolean;
+      try {
+        restorable = await this.workspaceDiskCanRestore(workspace);
+      } catch (error) {
+        // The release started after the wake's early check: report the retryable
+        // pending disk, not a fresh-credential error.
+        if (error instanceof ProviderCreationError && error.code === 'stopping')
+          throw this.diskRecoveryPendingFailure();
+        throw error;
+      }
+      if (!restorable) throw new Error('The workspace needs a fresh Git credential to start');
+    }
     const ensure = this.mergeWorkspaceEnsure(input.ensure);
     const secretError = networkSecretProviderError(
       ensure.provider ?? this.currentProvider(),
@@ -12171,12 +12221,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       // admission. Report the retryable disk state instead of recording an
       // attempt that the create gate is about to refuse.
       if (this.retainedWorkspaceRelease()?.startedAt !== undefined)
-        throw new V1Failure(
-          503,
-          'disk_recovery_pending',
-          'The current workspace disk is being released',
-          { retryable: true }
-        );
+        throw this.diskRecoveryPendingFailure();
       this.fenceWorkspaceSnapshot('preparation');
       if (credentials !== undefined) {
         const now = Date.now();
@@ -13746,6 +13791,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
     };
   }
 
+  /** The retryable V1 refusal while a release owns the workspace disk. */
+  private diskRecoveryPendingFailure(): V1Failure {
+    return new V1Failure(
+      503,
+      'disk_recovery_pending',
+      'The current workspace disk is being released',
+      { retryable: true }
+    );
+  }
+
   async prepareV1WorkspaceSandbox(input: {
     spec: SandboxPrepareSpec;
     credentials?: SandboxPrepareCredentials;
@@ -13767,8 +13822,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private async workspaceDiskCanRestore(workspace: WorkspaceSpecRecord): Promise<boolean> {
     // A started release owns the disk. Do not ask the provider: its answer can
-    // advance the teardown outside the alarm's retry backoff.
-    if (this.retainedWorkspaceRelease()?.startedAt !== undefined) return false;
+    // advance the teardown outside the alarm's retry backoff. The retryable
+    // pending state is not "no disk": callers translate `stopping`.
+    if (this.retainedWorkspaceRelease()?.startedAt !== undefined)
+      throw new ProviderCreationError('stopping');
     const stop = this.requiresSandboxV1() ? await this.readWorkspaceStop() : undefined;
     const snapshot = readWorkspaceSnapshot(this.db, workspace.workspaceId);
     if (

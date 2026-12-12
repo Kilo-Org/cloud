@@ -39,8 +39,10 @@ stopped workspace starts the same grace period. The release waits while any of t
 - the workspace has an explicit `idle_timeout_ms`, whose owner asked for that lifetime;
 - the stop was never confirmed, so the VM may still run.
 
-The Worker calls the same `retainedWorkspace.destroy(generation)` path as Start fresh and
-permanent deletion, and it verifies the allocation state and generation first. A resumed workspace
+The Worker calls `retainedWorkspace.destroy({ generation, allocationId })` for a release, and
+`destroy({ generation })` for Start fresh and permanent deletion. The provider checks the
+generation and allocation id, and the retained-or-destroying phase, inside its workspace lock, so
+a newer allocation that reserved the same generation keeps its disk. A resumed workspace
 cancels a pending release and keeps its disk; a workspace that resumes after the release cold-starts
 on a new disk. Deleting the whole workspace keeps its immediate path and destroys the disk at
 once. Each release is logged as `retained_workspace_release_scheduled`, `_cancelled`, `_succeeded`

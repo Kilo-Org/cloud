@@ -58,8 +58,10 @@ export type ProviderAdapterDeps = {
   /**
    * Serializes AWS EC2 workspace storage operations for this sandbox. Every
    * adapter the object builds shares the storage, so it must share the lock.
+   * Required: a caller that omits it would fall back to per-adapter locks and
+   * reintroduce the reserve/teardown interleaving.
    */
-  serializeWorkspaceStorage?: <T>(run: () => Promise<T>) => Promise<T>;
+  serializeWorkspaceStorage: <T>(run: () => Promise<T>) => Promise<T>;
 };
 
 export function createProviderAdapter(
@@ -79,9 +81,7 @@ export function createProviderAdapter(
           ? { instanceType: pin.configuration.instanceType }
           : {}),
         storage: awsEc2WorkspaceStorage(deps.operationStorage),
-        ...(deps.serializeWorkspaceStorage === undefined
-          ? {}
-          : { serialize: deps.serializeWorkspaceStorage }),
+        serialize: deps.serializeWorkspaceStorage,
         egress: {
           ...(pin.egressAllowlist === undefined ? {} : { allowlist: pin.egressAllowlist }),
           audit: pin.egressAudit === true,

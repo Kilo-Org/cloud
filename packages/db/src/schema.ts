@@ -3987,6 +3987,28 @@ export const organizations = pgTable(
 export type Organization = typeof organizations.$inferSelect;
 
 /**
+ * The session-sync reader must never have access to the full organization settings document.
+ * Migration 0472 grants `session_sync_reader` SELECT on this view. A migration that drops and
+ * recreates the view must grant it again in the same migration.
+ */
+export const organization_local_session_sync_policy = pgView(
+  'organization_local_session_sync_policy',
+  {
+    organization_id: uuid().notNull(),
+    policy: text(),
+  }
+).as(sql`
+  SELECT id AS organization_id,
+         CASE
+           WHEN jsonb_typeof(settings) <> 'object' THEN NULL
+           WHEN NOT (settings ? 'localSessionSync') THEN 'allow'
+           WHEN settings->>'localSessionSync' IN ('allow', 'deny') THEN settings->>'localSessionSync'
+         END AS policy
+  FROM public.organizations
+  WHERE deleted_at IS NULL
+`);
+
+/**
  * The mail domains whose users must authenticate through the owning
  * organization's SSO. `organizations.sso_domain` is deprecated: it holds the
  * single pre-migration value and is no longer read or written.

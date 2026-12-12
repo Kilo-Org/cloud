@@ -24,6 +24,7 @@ import { useRoleTesting } from '@/contexts/RoleTestingContext';
 import { useOrganizationWithMembers } from '@/app/api/organizations/hooks';
 import { OrganizationProvidersAndModelsConfigurationCard } from '@/components/organizations/OrganizationProvidersAndModelsConfigurationCard';
 import { OrganizationBrowserControlCard } from '@/components/organizations/OrganizationBrowserControlCard';
+import { OrganizationLocalSessionSyncCard } from '@/components/organizations/OrganizationLocalSessionSyncCard';
 import { OrganizationChildOrganizationsCard } from '@/components/organizations/OrganizationChildOrganizationsCard';
 import { OrganizationEmailPreferencesCard } from '@/components/organizations/OrganizationEmailPreferencesCard';
 import { OrgActiveKiloclawsCard } from '@/components/organizations/OrgActiveKiloclawsCard';
@@ -60,6 +61,7 @@ type Props = {
   topupAmount: number;
   isAutoTopUpEnabled: boolean;
   isGuardrailsEnabled: boolean;
+  showLocalSessionSync: boolean;
 };
 
 export function OrganizationDashboard({
@@ -68,6 +70,7 @@ export function OrganizationDashboard({
   topupAmount,
   isAutoTopUpEnabled,
   isGuardrailsEnabled,
+  showLocalSessionSync,
 }: Props) {
   const [showWelcomeMessage, setShowWelcomeMessage] = useState(false);
   const [showNewOrgWelcome, setShowNewOrgWelcome] = useState(false);
@@ -187,6 +190,15 @@ export function OrganizationDashboard({
                 organizationId={organizationId}
                 readonly={!(canManageOrganization(currentRole) || isKiloAdmin)}
               />
+            )}
+            {organizationData && showLocalSessionSync && (
+              <LockableContainer>
+                <OrganizationLocalSessionSyncCard
+                  organizationId={organizationId}
+                  localSessionSync={organizationData.settings.localSessionSync}
+                  readonly={!(canManageOrganization(currentRole) || isKiloAdmin)}
+                />
+              </LockableContainer>
             )}
           </div>
           <div className="space-y-8 lg:col-span-2">

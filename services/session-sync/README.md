@@ -62,6 +62,7 @@ An unavailable authentication dependency produces a retryable service error, not
 | `service_overloaded` | 503 | Honor `Retry-After: 3` and epoch-ms `error.retryAt`, then add jitter before retrying. |
 | `tenant_unavailable` | 503 | Honor the tenant retry deadline; admission remains fail-closed. |
 | `rate_limited` | 429 | Honor the rate-limit retry deadline before another request. |
+| `organization_session_sync_policy_unavailable` | 503 | Honor `Retry-After: 3`; nothing was stored. |
 
 The Worker classifies the platform's `overloaded` flag and documented object-queue
 or account-stub-lookup overload messages at the RPC boundary. Overloaded calls
@@ -115,6 +116,51 @@ back into each other.
 
 The local Worker binds `FeedReader` on `uts-feed-local` as `session-sync-local`; production binds
 `uts-feed` as `session-sync`.
+
+### Organization local sync policy
+
+An organization owner or admin can set `organizations.settings.localSessionSync` to `deny`.
+Absent or `allow` keeps the current behavior and never forces a member's client to upload.
+The policy is scoped strictly per organization (matching `browserControl` and `data_collection`):
+turning sync off on a parent organization does not disable sync for child organizations; each
+organization manages its own setting.
+The policy applies only to local producers writing to that organization tenant:
+
+| Request | Gated |
+|---|---|
+| `PUT /v1/sessions/:id`, `POST .../batches`, `PUT .../status`, `PUT .../blobs/:hash` with a Worker grant or a direct UTS token for an organization tenant | Yes |
+| Personal tenants, other organizations, verified Cloud Agent uploads | No |
+| Exchange, state, entity and blob reads, deletion, live relay, notifications | No |
+
+The check runs after authentication and before the body is read, so a refused request reaches no
+Durable Object and no R2 object. The tenant comes from the verified grant or token, never from a
+body or header. Both credential paths read `organization_local_session_sync_policy` in the same
+SQL statement as their existing account and membership check, so neither adds a database round
+trip:
+
+- **Worker grants (`POST /v1/auth/exchange`):** exchange reads the policy once and stamps
+  `localSessionSync` (`allow`, `deny`, or `unavailable`) into the five-minute signed grant.
+  Exchange still succeeds when the policy is `deny` or `unavailable`, so reads and deletion keep
+  working. Normal `allow` and `deny` grants are verified in memory on write routes with zero
+  Postgres queries per upload packet. Only an `unavailable` grant re-checks the view live on write
+  retries, so repairing a malformed policy recovers on the next retry instead of waiting up to five
+  minutes.
+- **Direct UTS tokens:** each data request already runs the account query; write routes read and
+  enforce the live policy in that same statement.
+
+Hyperdrive caching must stay disabled so exchanges and direct UTS reads see committed changes.
+
+| Outcome | HTTP | `error.code` | Client action |
+|---|---|---|---|
+| Policy is `deny` | 403 | `organization_session_sync_disabled` | Stop syncing this session for the organization. Do not retry until the policy changes; keep local data. |
+| Policy cannot be read or is not a known value | 503 | `organization_session_sync_policy_unavailable` | Retry after `Retry-After`. Nothing was stored. |
+
+Responses use the usual `{"error": {"code", "message"}}` body. A write admitted before the policy
+change commits can finish, including a blob upload already streaming to R2. A Worker grant minted
+before an admin turns sync off (or back on) keeps its stamped claim until it expires and the client
+re-exchanges (at most five minutes, the same bound used for blocked accounts and removed
+memberships). Turning the policy off keeps existing cloud copies, which stay readable and
+deletable. Turning it back on admits future writes only from clients that still choose to sync.
 
 Registration supplies `{version, sourceID}`.
 The creator identity comes from the grant, not the registration body.
@@ -1391,6 +1437,25 @@ the shared engineering vault.
 source never falls back to the legacy bindings.
 The Hyperdrive configuration connects as `session_sync_reader`, a read-only role with
 column grants on only the account, device-session, and membership columns that exchange reads.
+It also reads `public.organization_local_session_sync_policy`, which exposes only
+`organization_id` and the effective `policy`, never `organizations.settings`. Migration 0472
+creates the view and grants `session_sync_reader` SELECT on it in the same transaction, so the
+Worker never sees the view without access. A database whose reader role has another name needs that
+grant applied by hand; without it, organization credential exchanges and direct UTS organization
+writes answer 503.
+
+Roll out the organization local sync policy in this order, so the dashboard never offers a
+protection the Worker does not enforce:
+
+1. Merge. The production deploy runs the migrations before it deploys this Worker.
+2. Confirm that an organization local write still succeeds (the view answers `allow`) and that no
+   `organization_session_sync_policy_unavailable` responses appear.
+3. Set `ORG_LOCAL_SESSION_SYNC_POLICY_ENABLED=true` on the web app to show the setting.
+
+Rolling back the Worker to a version without this check stops enforcing every stored `deny`
+while the dashboard still shows it as off. Do that only together with turning the web flag off.
+Turning the web flag off hides the setting and refuses edits; it does not lift a stored `deny`.
+
 Set `ENVIRONMENT=production` explicitly; exchange fails closed if it is absent or
 empty and never accepts a credential from a different environment.
 Do not copy production credentials into local examples or test fixtures.

@@ -204,50 +204,61 @@ app.post('/v1/auth/exchange', c => exchange(c.req.raw, c.env, honoExecutionCtx(c
 app.route('/v1', live);
 app.route('/v1', notifications);
 
-app.use('/v1/sessions/*', async (c, next) => {
-  const transcript = await authorizeTranscript(c.req.raw, c.env, honoExecutionCtx(c));
-  if (transcript instanceof Response) return transcript;
-  let principal: Principal | undefined = transcript;
-  let hostedProducer: HostedProducer | undefined;
-  if (principal === undefined) {
-    // The Cloud Agent upload credential carries the authenticated runtime allocation; a human or
-    // local CLI credential never does, so a hosted session can never be written by one.
-    const upload = await authorizeCloudAgentUpload(c.req.raw, c.env);
-    if (upload instanceof Response) return upload;
-    if (upload !== undefined) {
-      principal = upload.principal;
-      hostedProducer = upload.hostedProducer;
+function sessionAccess(localWrite: boolean) {
+  return async (c: C, next: Next) => {
+    const transcript = await authorizeTranscript(c.req.raw, c.env, honoExecutionCtx(c));
+    if (transcript instanceof Response) return transcript;
+    let principal: Principal | undefined = transcript;
+    let hostedProducer: HostedProducer | undefined;
+    if (principal === undefined) {
+      // The Cloud Agent upload credential carries the authenticated runtime allocation; a human or
+      // local CLI credential never does, so a hosted session can never be written by one.
+      const upload = await authorizeCloudAgentUpload(c.req.raw, c.env);
+      if (upload instanceof Response) return upload;
+      if (upload !== undefined) {
+        principal = upload.principal;
+        hostedProducer = upload.hostedProducer;
+      }
     }
-  }
-  if (principal === undefined) {
-    const human = await authorize(c.req.raw, c.env, honoExecutionCtx(c));
-    if (human instanceof Response) return human;
-    principal = human;
-  }
-  c.set('principal', principal);
-  c.set('hostedProducer', hostedProducer);
-  const metrics = requestMetrics(c.req.raw);
-  if (metrics) metrics.tenant = principal.tenant.type;
-  // Reads and batches buy request credits in their session object.
-  if (c.req.method === 'PUT' || c.req.method === 'DELETE') {
-    const denied = await rateLimit(c.env.USER_REQUEST_LIMITER, principal.userID);
-    if (denied) return denied;
-  }
-  if (c.req.method === 'PUT' && /^\/v1\/sessions\/[^/]+\/blobs\/[^/]+$/.test(c.req.path)) {
-    const blobDenied = await rateLimit(c.env.USER_BLOB_LIMITER, principal.userID);
-    if (blobDenied) return blobDenied;
-  }
-  await next();
-});
+    if (principal === undefined) {
+      const human = await authorize(
+        c.req.raw,
+        c.env,
+        honoExecutionCtx(c),
+        sessionSyncUserGate,
+        localWrite
+      );
+      if (human instanceof Response) return human;
+      principal = human;
+    }
+    c.set('principal', principal);
+    c.set('hostedProducer', hostedProducer);
+    const metrics = requestMetrics(c.req.raw);
+    if (metrics) metrics.tenant = principal.tenant.type;
+    // Reads and batches buy request credits in their session object.
+    if (c.req.method === 'PUT' || c.req.method === 'DELETE') {
+      const denied = await rateLimit(c.env.USER_REQUEST_LIMITER, principal.userID);
+      if (denied) return denied;
+    }
+    if (c.req.method === 'PUT' && /^\/v1\/sessions\/[^/]+\/blobs\/[^/]+$/.test(c.req.path)) {
+      const blobDenied = await rateLimit(c.env.USER_BLOB_LIMITER, principal.userID);
+      if (blobDenied) return blobDenied;
+    }
+    await next();
+  };
+}
 
-app.get('/v1/sessions/:id', async c => {
+const sessionRead = sessionAccess(false);
+const sessionWrite = sessionAccess(true);
+
+app.get('/v1/sessions/:id', sessionRead, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   const input = { principal: c.get('principal'), sessionID: sessionID.value };
   return respond(await call(c, input.sessionID, async s => await s.getState(input), 'getState'));
 });
 
-app.put('/v1/sessions/:id', async c => {
+app.put('/v1/sessions/:id', sessionWrite, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   const body = await readJson(c.req.raw, LIMITS.controlBytes);
@@ -269,7 +280,7 @@ app.put('/v1/sessions/:id', async c => {
   return json(result.value.state, result.value.created ? 201 : 200);
 });
 
-app.delete('/v1/sessions/:id', async c => {
+app.delete('/v1/sessions/:id', sessionRead, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   const input = { principal: c.get('principal'), sessionID: sessionID.value };
@@ -278,7 +289,7 @@ app.delete('/v1/sessions/:id', async c => {
   );
 });
 
-app.post('/v1/sessions/:id/batches', async c => {
+app.post('/v1/sessions/:id/batches', sessionWrite, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   // The DO validates and hashes the exact body, so a retry must repeat it verbatim.
@@ -295,7 +306,7 @@ app.post('/v1/sessions/:id/batches', async c => {
   );
 });
 
-app.put('/v1/sessions/:id/status', async c => {
+app.put('/v1/sessions/:id/status', sessionWrite, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   const body = await readJson(c.req.raw, 2048);
@@ -317,7 +328,7 @@ app.put('/v1/sessions/:id/status', async c => {
   );
 });
 
-app.get('/v1/sessions/:id/entities', async c => {
+app.get('/v1/sessions/:id/entities', sessionRead, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   const query = pageQuerySchema.safeParse(c.req.query());
@@ -345,7 +356,7 @@ app.get('/v1/sessions/:id/entities', async c => {
   });
 });
 
-app.put('/v1/sessions/:id/blobs/:hash', async c => {
+app.put('/v1/sessions/:id/blobs/:hash', sessionWrite, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   const hash = hashSchema.safeParse(c.req.param('hash'));
@@ -416,7 +427,7 @@ app.put('/v1/sessions/:id/blobs/:hash', async c => {
   return json(committed.value, committed.value.created ? 201 : 200);
 });
 
-app.get('/v1/sessions/:id/blobs/:hash', async c => {
+app.get('/v1/sessions/:id/blobs/:hash', sessionRead, async c => {
   const sessionID = sessionParam(c);
   if (!sessionID.ok) return failure(sessionID.error);
   const hash = hashSchema.safeParse(c.req.param('hash'));
@@ -443,6 +454,7 @@ app.get('/v1/sessions/:id/blobs/:hash', async c => {
   });
 });
 
+app.use('/v1/sessions/*', sessionRead);
 app.notFound(() => failure({ code: 'not_found', message: 'Route not found' }));
 
 app.onError((error, c) => {

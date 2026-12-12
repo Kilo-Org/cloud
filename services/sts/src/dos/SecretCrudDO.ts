@@ -24,7 +24,7 @@ import {
   checkProductionWriteTarget,
   checkZeroPolicyRefs,
 } from '../secret-crud/gates';
-import { ensureSchemaVersion, errorName } from './common';
+import { errorName } from './common';
 import {
   applyApproval,
   applyClaimDelete,
@@ -240,26 +240,6 @@ const SECRET_CRUD_ALTER_COLUMNS = [
   },
 ] as const;
 
-/** FNV-1a hash of the schema DDL and column alterations, computed synchronously at module load. */
-function secretCrudSchemaFingerprint(parts: readonly string[]): string {
-  const text = parts.join('\n');
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193) >>> 0;
-  }
-  return `secret-crud-schema:${text.length}:${hash.toString(16).padStart(8, '0')}`;
-}
-
-/**
- * Content-derived version of the inline schema: adding any table or column changes the
- * fingerprint, so an object already at a version re-runs the schema on cold start.
- */
-const SECRET_CRUD_SCHEMA_FINGERPRINT = secretCrudSchemaFingerprint([
-  SECRET_CRUD_SCHEMA_DDL,
-  ...SECRET_CRUD_ALTER_COLUMNS.map(({ table, column, ddl }) => `${table}.${column}:${ddl}`),
-]);
-
 export class SecretCrudDO extends DurableObject<Env> {
   /** Test-only policy index for synthetic workloads; production reads the compiled index. */
   static policyIndexOverride: PolicyIndex | null = null;
@@ -271,15 +251,13 @@ export class SecretCrudDO extends DurableObject<Env> {
     this.#config = readConfig(env);
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     void ctx.blockConcurrencyWhile(async () => {
-      await ensureSchemaVersion(ctx.storage, SECRET_CRUD_SCHEMA_FINGERPRINT, () => {
-        ctx.storage.sql.exec(SECRET_CRUD_SCHEMA_DDL);
-        for (const { table, column, ddl } of SECRET_CRUD_ALTER_COLUMNS) {
-          const columns = ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`);
-          if (![...columns].some(existing => existing.name === column)) {
-            ctx.storage.sql.exec(ddl);
-          }
+      ctx.storage.sql.exec(SECRET_CRUD_SCHEMA_DDL);
+      for (const { table, column, ddl } of SECRET_CRUD_ALTER_COLUMNS) {
+        const columns = ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(${table})`);
+        if (![...columns].some(existing => existing.name === column)) {
+          ctx.storage.sql.exec(ddl);
         }
-      });
+      }
     });
   }
 

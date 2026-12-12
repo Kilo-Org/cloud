@@ -35,19 +35,11 @@ export type GithubHttpCaller = z.infer<typeof GithubHttpCallerSchema>;
 
 export async function ensureSchemaVersion(
   storage: DurableObjectStorage,
-  version: number | string,
+  version: number,
   runMigrate: () => Promise<void> | void
 ): Promise<void> {
-  const stored: unknown = await storage.kv.get<unknown>('schema-version');
-  if (
-    typeof version === 'number' &&
-    typeof stored === 'number' &&
-    Number.isInteger(stored) &&
-    stored >= version
-  ) {
-    return;
-  }
-  if (typeof version === 'string' && stored === version) return;
+  const stored: unknown = storage.kv.get<unknown>('schema-version');
+  if (typeof stored === 'number' && Number.isInteger(stored) && stored >= version) return;
   await runMigrate();
   storage.kv.put('schema-version', version);
 }

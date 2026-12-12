@@ -512,17 +512,20 @@ export class AuditLog {
   async relay(stream: string): Promise<number> {
     try {
       return await relayAudit<string>({
+        store: {
+          nextRows: (afterSeq, limit) =>
+            this.storage.sql
+              .exec<{ seq: number; event: string }>(
+                'SELECT seq, event FROM audit_event WHERE seq > ? ORDER BY seq ASC LIMIT ?',
+                afterSeq,
+                limit
+              )
+              .toArray(),
+          watermark: () => this.watermark(),
+          advanceWatermark: toSeq => this.#advanceWatermark(toSeq),
+        },
         stream,
-        watermark: () => this.watermark(),
-        readBatch: (afterSeq, limit) =>
-          this.storage.sql
-            .exec<{ seq: number; event: string }>(
-              'SELECT seq, event FROM audit_event WHERE seq > ? ORDER BY seq ASC LIMIT ?',
-              afterSeq,
-              limit
-            )
-            .toArray(),
-        encodeBatch: ({ stream: batchStream, fromSeq, toSeq, rows }) =>
+        encode: ({ stream: batchStream, fromSeq, toSeq, rows }) =>
           encodePrevalidatedAuditBatchJson({
             stream: batchStream,
             fromSeq,
@@ -532,7 +535,6 @@ export class AuditLog {
         send: async bytes => {
           await this.queue.send(bytes, { contentType: 'bytes' });
         },
-        advanceWatermark: toSeq => this.#advanceWatermark(toSeq),
       });
     } catch (error) {
       this.#invalidateCaches();

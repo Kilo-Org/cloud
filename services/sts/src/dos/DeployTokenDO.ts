@@ -149,8 +149,6 @@ type ZoneRouteDiff = {
   zone: string;
   since: number | undefined;
   existing: Map<string, typeof schema.deployTokenRoute.$inferSelect>;
-  listed: ListedRoute[];
-  added: ListedRoute[];
   /** Added or changed routes, in listed order: what persistence upserts and the audit reports. */
   changed: ListedRoute[];
   removed: string[];
@@ -1692,7 +1690,6 @@ export class DeployTokenDO extends DurableObject<Env> {
             .all()
             .map(route => [route.routeId, route])
         );
-        const added = listed.filter(route => !existing.has(route.id));
         const changed = listed.filter(route => {
           const before = existing.get(route.id);
           return (
@@ -1703,7 +1700,7 @@ export class DeployTokenDO extends DurableObject<Env> {
         });
         const incoming = new Set(listed.map(route => route.id));
         const removed = [...existing.keys()].filter(routeId => !incoming.has(routeId));
-        routeDiffs.set(zone, { zone, since, existing, listed, added, changed, removed });
+        routeDiffs.set(zone, { zone, since, existing, changed, removed });
       }
       await this.#auditUnexpectedRoutes(routeDiffs, windows);
       // Custom Domains never fail the check: a credential without Custom Domains Read (or an

@@ -1211,6 +1211,73 @@ describe('empty bundle objects', () => {
       retryAfterSeconds: 60,
     });
   });
+
+  it('refreshes an aged-out zero-secret bundle on demand so skipped background pushes never freeze freshness', async () => {
+    const emptyPolicies = loadPolicies({
+      'o11y.yaml': `
+workload: o11y
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: []
+`,
+    });
+    const policyHash = await emptyPolicies.workloadHash('development', 'o11y');
+    const twentyFiveHoursAgo = new Date(Date.now() - 25 * 60 * 60 * 1000).toISOString();
+    const freshFetchedAt = new Date().toISOString();
+    let fillCalls = 0;
+
+    await runInDurableObject(getBundleStub(env, config, 'o11y'), async (_instance, state) => {
+      class EmptyBundleDO extends BundleDO {
+        static override readonly policies = emptyPolicies;
+      }
+      const namespace = new Proxy(env.STS_REFRESHER_DO, {
+        get(target, property) {
+          if (property !== 'getByName') return Reflect.get(target, property);
+          return () => ({
+            ensureStarted: async () => {},
+            async buildBundleV2(): Promise<VersionedFillResult> {
+              fillCalls += 1;
+              return {
+                status: 'built',
+                bundle: {
+                  workload: 'o11y',
+                  policyHash,
+                  fetchedAt: freshFetchedAt,
+                  stale: false,
+                  generation: fillCalls + 1,
+                  secrets: {},
+                  missing: [],
+                },
+              };
+            },
+          });
+        },
+      });
+      const bundle = new EmptyBundleDO(state, { ...env, STS_REFRESHER_DO: namespace });
+      expect(
+        await bundle.putBundleV2({
+          workload: 'o11y',
+          policyHash,
+          fetchedAt: twentyFiveHoursAgo,
+          stale: false,
+          generation: 1,
+          secrets: {},
+          missing: [],
+        })
+      ).toMatchObject({ status: 'stored' });
+
+      const refreshed = await bundle.getBundle('o11y', 'development', {});
+      expect(refreshed).toMatchObject({
+        status: 'ok',
+        stale: false,
+        fetchedAt: freshFetchedAt,
+        secrets: {},
+        missing: [],
+      });
+      expect(fillCalls).toBe(1);
+    });
+  });
 });
 
 describe('bundle audit relay', () => {
@@ -1298,20 +1365,25 @@ describe('bundle audit relay', () => {
     if (first.status !== 'stored') throw new Error('expected stored bundle');
     expect((await read(stub, first.etag)).status).toBe('not_modified');
     const second = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 2 } });
-    // Fail the marker retirement inside #writeBundle's transaction, after the new row
-    // was written: the rollback must leave the cached row on the committed bundle.
+    // Fail after #writeBundle's transaction callback finishes, rolling back the whole SQLite
+    // transaction: any in-callback cache mutation would poison `#cachedRow`, whereas post-commit
+    // publication keeps serving the previously committed row.
     await runInDurableObject(stub, async (instance, state) => {
-      const originalDelete = state.storage.kv.delete.bind(state.storage.kv);
-      const deleteSpy = vi.spyOn(state.storage.kv, 'delete').mockImplementation(key => {
-        if (key === `revalidation-audit:${first.etag}`) throw new Error('kv unavailable');
-        return originalDelete(key);
-      });
+      const originalTx = state.storage.transactionSync.bind(state.storage);
+      const txSpy = vi
+        .spyOn(state.storage, 'transactionSync')
+        .mockImplementation(<T>(callback: () => T): T =>
+          originalTx(() => {
+            callback();
+            throw new Error('commit failed');
+          })
+        );
       try {
         await expect(
           instance.putBundleV2({ ...second, generation: Date.now() + 10_000 })
-        ).rejects.toThrow('kv unavailable');
+        ).rejects.toThrow('commit failed');
       } finally {
-        deleteSpy.mockRestore();
+        txSpy.mockRestore();
       }
     });
     const served = await read(stub);

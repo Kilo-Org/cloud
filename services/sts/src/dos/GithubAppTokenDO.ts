@@ -491,7 +491,9 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       // installation than the one cached here: drop the cached installation so the next mint
       // re-resolves it through the current relay. A relay refusal (401 with the relay's error
       // header) says nothing about the App key: the relay's own token is evicted by the client.
-      if (created.httpStatus === 403) this.#invalidateInstallation(grant.installation);
+      if (created.httpStatus === 403 && created.cause === 'relay_refused') {
+        this.#invalidateInstallation(grant.installation);
+      }
       console.error('sts: github app installation token creation unavailable', {
         workload: caller.workload,
         status: created.httpStatus,
@@ -693,10 +695,10 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   }
 
   /**
-   * The installation id behind a policy's installation name. Memory serves a fresh record
-   * resolved under the same `(owner, slug, clientId, keyThumbprint)`; KV storage serves one
-   * up to a day old under the same tuple (and refills memory); concurrent cold lookups for
-   * one name coalesce onto a single GitHub call, fenced by the invalidation generation.
+   * The installation id behind a policy's installation name. Memory and KV storage each serve a
+   * record up to a day old resolved under the same `(owner, slug, clientId, keyThumbprint,
+   * relayUrl)` tuple; concurrent cold lookups for one name coalesce onto a single GitHub call,
+   * fenced by the invalidation generation, key thumbprint, and a 10 s staleness cap.
    */
   async #installationFor(
     jwt: string,

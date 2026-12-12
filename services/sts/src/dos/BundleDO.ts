@@ -357,8 +357,14 @@ export class BundleDO extends DurableObject<Env> {
 
     // Capture the row before yielding. A copy with no source folder or a different folder
     // cannot be projected onto this policy, even when its secret names are unchanged.
+    // A zero-secret policy skips routine background pushes once its empty bundle is stored,
+    // so an active reader refreshes its copy on demand once it ages past STALE_AFTER_MS.
     let row = this.#readBundle();
-    if (row === null || !hasBundlePolicyPrefix(policy, row.policyHash)) {
+    if (
+      row === null ||
+      !hasBundlePolicyPrefix(policy, row.policyHash) ||
+      (policy.secrets.length === 0 && Date.now() - Date.parse(row.fetchedAt) > STALE_AFTER_MS)
+    ) {
       const filled = await this.#fill(target.workload, policy);
       row = this.#readBundle() ?? (filled === 'retry_soon' ? null : filled);
       if (row === null || !hasBundlePolicyPrefix(policy, row.policyHash)) {

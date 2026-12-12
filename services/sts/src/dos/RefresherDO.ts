@@ -719,7 +719,7 @@ export class RefresherDO extends DurableObject<Env> {
             );
             return status;
           });
-          if (policy.secrets.length === 0 && (status === 'stored' || status === 'superseded')) {
+          if (policy.secrets.length === 0 && status === 'stored') {
             this.ctx.storage.kv.put(emptyPushedKey, bundle.policyHash);
           }
           if (status === 'mismatch') {

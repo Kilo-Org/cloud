@@ -241,16 +241,15 @@ export function createBouncerTransport(hooks: BouncerTransportHooks): BouncerTra
     connect: stsIssuer => {
       // The keys are SHA-256 already; the default 32-bit key hash could let two share an entry.
       const cache = getCache({ namespace: 'sts-exchange', keyHashFunction: key => key });
-      const readiness = new SharedExchangedToken(cache);
+      const readiness = new SharedExchangedToken(cache, {
+        settings: { jitterMs: 0, claim: false },
+      });
       return connectBouncerSts({
         stsIssuer,
         hooks,
         identity: vercelIdentity({ stsAudience: stsIssuer, cache }),
         exchangeHeld: async () => {
-          const found = await readiness.get(await getVercelOidcToken(), stsIssuer, NO_EXCHANGE, {
-            jitterMs: 0,
-            claim: false,
-          });
+          const found = await readiness.get(await getVercelOidcToken(), stsIssuer, NO_EXCHANGE);
           return found.status === 'ok';
         },
       });

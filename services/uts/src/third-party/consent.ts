@@ -3,6 +3,7 @@ import {
   UTS_APPS_PAGE_PATH,
   UTS_AUTHORIZE_PATH,
   UTS_SIGNIN_CHOICE_PARAM,
+  isPreregisteredThirdPartyClientId,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { UtsConfig } from '../env';
@@ -39,9 +40,9 @@ import type { ConsentCursor, ThirdPartyAccess, ThirdPartyStore } from './store';
 /**
  * The consent screen of third-party clients (design 5.9, 5.11). It runs inside the sign-in pages'
  * hand-off once the user has a browser session. Consent is per client, organization and scope
- * set: an active consent that covers the requested scopes approves the request at once; otherwise
- * the user sees the client's name, its metadata URL, one consent line per scope and the
- * organization, and ticks each line to allow. Allowing is a tier B action, decided inside the
+ * set. A discovered client can reuse an active consent at once. A pre-registered client always
+ * asks the user to review the scopes and choose the organization or Personal account. The store
+ * reuses consent for that choice when it can. Allowing is a tier B action, decided inside the
  * consent statement: a sign-in of this session within 10 minutes, or a passkey step-up of it. The
  * form posts the same authorization URL back from this origin, so a page of another site cannot
  * allow anything for the user.
@@ -130,6 +131,8 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       return { status: 'denied' };
     }
     const client = pending.client;
+    const preregistered = isPreregisteredThirdPartyClientId(client.clientId);
+    const pickerEnabled = preregistered || deps.organizationPickerEnabled === true;
     // Every consent and confirm page is bound to the browser session that rendered it, so a form
     // from another account's tab cannot approve this request under the signed-in account.
     const formBinding = await authorizationFormBinding(session.sessionId, request);
@@ -143,7 +146,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       checkedScopes?: ReadonlySet<string>
     ): Promise<HandoffResult> => {
       try {
-        const showPicker = deps.organizationPickerEnabled === true && selected === undefined;
+        const showPicker = pickerEnabled && selected === undefined;
         const stale = state === 'gate' || needsPasskeyStepUp(session.authTime, now());
         const { picker, sessionNeedsStepUp, hasPasskey, consentedOrgs } =
           showPicker || stale
@@ -293,6 +296,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
      * account that is signed in now reviews it under its own session.
      */
     const fresh = async (): Promise<HandoffResult> => {
+      if (preregistered) return await view('ask');
       let consentId: string | null;
       try {
         consentId = await existing();
@@ -314,6 +318,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
               : z.uuid().safeParse(retryOrgRaw).data;
         return await view('ask', retrySubmitted);
       }
+      if (preregistered) return await view('ask');
       let consentId: string | null;
       try {
         consentId = await existing();
@@ -356,6 +361,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     const decision = form.params.one('decision');
     if (decision.status === 'present' && decision.value === 'deny') return { status: 'denied' };
     if (decision.status === 'absent') {
+      if (preregistered) return await view('ask');
       // The confirm page's POST: it approves only under a consent the account already holds.
       let consentId: string | null;
       try {
@@ -366,6 +372,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       return consentId === null ? await view('ask') : approved(session, pending, consentId);
     }
     const orgField = form.params.one('organization');
+    if (preregistered && orgField.status === 'absent') return await view('ask');
     const submittedOrg =
       orgField.status !== 'present'
         ? null
@@ -375,15 +382,14 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
     if (
       orgField.status === 'repeated' ||
       submittedOrg === undefined ||
-      (orgField.status !== 'absent' &&
-        (selected !== undefined || deps.organizationPickerEnabled !== true))
+      (orgField.status !== 'absent' && (selected !== undefined || !pickerEnabled))
     ) {
       return { status: 'denied' };
     }
     const orgId =
       selected?.organizationId ?? (orgField.status === 'present' ? submittedOrg : pending.orgHint);
     if (
-      deps.organizationPickerEnabled === true &&
+      pickerEnabled &&
       (accountOnlyRefusal(pending.scopes, orgId, deps.scopes) !== null ||
         (orgId === null && orgScopeRefusal(pending.scopes, null, null, deps.scopes) !== null))
     ) {

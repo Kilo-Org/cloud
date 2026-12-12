@@ -12,7 +12,9 @@ import {
   TokenResponseSchema,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   UtsAccessTokenClaimsSchema,
+  UTS_GRANT_TYPES,
   UTS_MAX_TOKENS_PER_CALL,
+  UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
   UTS_SCOPE_REGISTRY,
   type UtsOrgRole,
   gatewayEndpointResource,
@@ -71,6 +73,7 @@ import { deviceDeps, fakeSignIn } from './signin-support';
 import { config, env, noSignInMethods } from './test-env';
 
 const THIRD_PARTY = 'https://client.example.com/oauth/metadata.json';
+const [PREREGISTERED] = UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS;
 const VERIFIER = randomCredential();
 
 async function call(request: Request, deps: OAuthDeps) {
@@ -779,6 +782,43 @@ describe('token endpoint: refresh_token', () => {
     expect(refused.status).toBe(400);
     expect(await errorOf(refused)).toBe('invalid_grant');
   });
+});
+
+it('refuses DPoP headers on all pre-registered token grants and on introspection', async () => {
+  const grants = fakeGrants();
+  const signIn = fakeSignIn();
+  const deps = oauthDeps(grants.access);
+  const grant = deviceCodeGrant(deps, signIn.deps.signIn, deps.clients);
+  const served = oauthDeps(grants.access, {
+    device: { status: 'served', grant, pages: deviceDeps(signIn.deps) },
+  });
+  const key = await dpopKey();
+  const requests = [
+    [
+      '/token',
+      {
+        grant_type: 'authorization_code',
+        code: randomCredential(),
+        code_verifier: VERIFIER,
+        redirect_uri: 'http://127.0.0.1:49153/callback',
+      },
+    ],
+    ['/token', { grant_type: 'refresh_token', refresh_token: randomCredential() }],
+    ['/token', { grant_type: UTS_GRANT_TYPES.deviceCode, device_code: randomCredential() }],
+    ['/introspect', { token: randomCredential() }],
+  ] as const;
+  for (const [path, fields] of requests) {
+    const response = await call(
+      formRequest(path, { ...fields, client_id: PREREGISTERED }, {
+        DPoP: await dpopProof(key, `${config.endpoints.issuer}${path}`),
+      }),
+      served
+    );
+    expect(response.status).toBe(400);
+    expect(await errorOf(response)).toBe('invalid_request');
+  }
+  expect(grants.calls).toEqual([]);
+  expect(signIn.calls).toEqual([]);
 });
 
 describe('token endpoint: request shape', () => {
@@ -1829,6 +1869,23 @@ describe('anonymous token endpoint limits', () => {
 });
 
 describe('revocation endpoint', () => {
+  it('revokes a pre-registered client refresh token and publishes the family revocation', async () => {
+    const entry = { ...grantEntry(), kind: 'third_party_family' as const };
+    const grants = fakeGrants({
+      revoke: async () => ({ outcome: 'revoked', feedEntries: [entry] }),
+    });
+    const feed = recordingPublisher();
+    const response = await call(
+      formRequest('/revoke', { client_id: PREREGISTERED, token: randomCredential() }),
+      oauthDeps(grants.access, { publish: feed.publish })
+    );
+    expect(response.status).toBe(200);
+    expect(grants.calls).toEqual([
+      { method: 'revoke', input: expect.objectContaining({ clientId: PREREGISTERED }) },
+    ]);
+    expect(feed.batches).toEqual([[entry]]);
+  });
+
   it('revokes a refresh token, publishes its feed entry, and answers 200 for unknown and malformed tokens', async () => {
     const entry = grantEntry();
     const grants = fakeGrants({

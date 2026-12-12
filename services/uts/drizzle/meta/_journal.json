@@ -519,6 +519,13 @@
       "when": 1797009543196,
       "tag": "0073_apple_device_code_revocation_guard",
       "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797079957743,
+      "tag": "0074_preregistered_third_party_clients",
+      "breakpoints": true
     }
   ]
 }

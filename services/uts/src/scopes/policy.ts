@@ -1,8 +1,10 @@
 import {
   THIRD_PARTY_CLIENTS,
+  UTS_PREREGISTERED_THIRD_PARTY_SCOPES,
   type UtsOrgRole,
   type UtsScopeEntry,
   isPersonalRuntimeControlScope,
+  isPreregisteredThirdPartyClientId,
   utsScopeEntry,
   workflowScopeEligible,
 } from '@kilocode/uts-contracts';
@@ -34,9 +36,14 @@ export function clientScopeRefusal(
   client: MintClient,
   registry: ScopeRegistry
 ): string | null {
+  const preregistered =
+    client.kind === 'third_party' && isPreregisteredThirdPartyClientId(client.clientId);
   for (const scope of scopes) {
     const entry = registry(scope);
     if (entry === null || entry.issuance !== 'grant') return scope;
+    if (preregistered && !UTS_PREREGISTERED_THIRD_PARTY_SCOPES.some(allowed => allowed === scope)) {
+      return scope;
+    }
     const allowed =
       client.kind === 'third_party'
         ? entry.thirdPartySafe && entry.allowedClients.includes(THIRD_PARTY_CLIENTS)

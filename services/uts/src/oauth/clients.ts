@@ -13,8 +13,8 @@ import type { Params } from './params';
 /**
  * OAuth clients (design 5.9). A first-party client is pre-registered here with a fixed client id,
  * a client class (which sets its refresh lifetimes, design 5.3) and its redirect rule. A
- * third-party client id is the HTTPS URL of its Client ID Metadata Document; the identity store
- * caches the document (`uts.third_party_clients`) with its redirect URIs.
+ * third-party client uses either a pre-registered ID or the HTTPS URL of its Client ID Metadata
+ * Document. The identity store holds both in `uts.third_party_clients`.
  */
 
 /**
@@ -153,6 +153,12 @@ export function requestFirstPartyClient(params: Params): FirstPartyClient | Resp
     return oauthError('unauthorized_client', 400, 'this endpoint serves first-party clients only');
   }
   return identity.client;
+}
+
+/** Match the raw URI so an explicit port 80 works without allowing normalized spellings. */
+export function isPreregisteredThirdPartyRedirect(redirectUri: string): boolean {
+  const match = /^http:\/\/127\.0\.0\.1:([1-9][0-9]{0,4})\/callback$/u.exec(redirectUri);
+  return match !== null && Number(match[1]) <= 65535;
 }
 
 const LOOPBACK_HOSTS = new Set(['127.0.0.1']);

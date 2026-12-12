@@ -6,6 +6,8 @@ import {
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   type SelectedOrganizationMcpCurrentRequest,
   UTS_GRANT_TYPES,
+  UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
+  UTS_PREREGISTERED_THIRD_PARTY_SCOPES,
   UTS_RUNTIME_DELEGATION_ACTOR,
   UTS_SCOPE_REGISTRY,
   utsScopeEntry,
@@ -128,7 +130,11 @@ async function client(
   return clientId;
 }
 
-async function thirdPartyDevice(clientId: string, sessionTokenHash: Uint8Array) {
+async function thirdPartyDevice(
+  clientId: string,
+  sessionTokenHash: Uint8Array,
+  scopes: readonly string[] = [SCOPE]
+) {
   const userCodeHash = randomBytes(32);
   const deviceCodeHash = randomBytes(32);
   expect(
@@ -136,7 +142,7 @@ async function thirdPartyDevice(clientId: string, sessionTokenHash: Uint8Array) 
       deviceCodeHash,
       userCodeHash,
       clientId,
-      scopes: [SCOPE],
+      scopes,
       orgId: null,
       network: { clientIp: null, userAgent: null, asn: null, city: null, country: null },
     })
@@ -157,7 +163,7 @@ async function thirdPartyDevice(clientId: string, sessionTokenHash: Uint8Array) 
       clientIp: null,
       approve: true,
       deviceCodeId: pending.deviceCodeId,
-      thirdParty: { orgId: null, consent: [SCOPE], scopes: utsScopeEntry },
+      thirdParty: { orgId: null, consent: scopes, scopes: utsScopeEntry },
     },
     exchange: {
       environment,
@@ -203,6 +209,91 @@ class ApprovalAfterPrefetch extends IdentityStore {
     return result;
   }
 }
+
+describe('pre-registered third-party clients', () => {
+  it('migrates all four registrations and binds a bearer device family to the consent organization', async () => {
+    const names = ['oh-my-pi', 'OpenCode', 'OpenClaw', 'Hermes Agent'];
+    const registeredIds = [
+      'https://uts.kiloapps.io/oauth/clients/omp',
+      'https://uts.kiloapps.io/oauth/clients/opencode',
+      'https://uts.kiloapps.io/oauth/clients/openclaw',
+      'https://uts.kiloapps.io/oauth/clients/hermes',
+    ] as const;
+    expect(UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS).toEqual(registeredIds);
+    for (const [index, clientId] of registeredIds.entries()) {
+      expect(await thirdParty.readClient(clientId)).toMatchObject({
+        status: 'active',
+        fresh: true,
+        record: {
+          clientId,
+          name: names[index],
+          redirectUris: ['http://127.0.0.1:49152/callback'],
+          authorizationCode: true,
+          deviceGrant: true,
+        },
+      });
+    }
+
+    const [clientId] = registeredIds;
+    const scopes = UTS_PREREGISTERED_THIRD_PARTY_SCOPES;
+    const accountId = await insertAccount(owner);
+    const sessionTokenHash = await browserSession(accountId);
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'member');
+    const consent = await thirdParty.grantConsent({
+      environment,
+      sessionTokenHash,
+      clientId,
+      orgId,
+      scopes,
+    });
+    if (consent.outcome !== 'granted') throw new Error(`expected consent, got ${consent.outcome}`);
+    const { approval, exchange } = await thirdPartyDevice(clientId, sessionTokenHash, scopes);
+    expect(
+      await signIn.decideDeviceCode({ ...approval, thirdParty: { ...approval.thirdParty, orgId } })
+    ).toBe('approved');
+    const familyId = approval.deviceCodeId;
+    expect(await signIn.exchangeDeviceCode(exchange)).toMatchObject({
+      outcome: 'issued',
+      grantId: familyId,
+      orgId,
+      orgRole: 'member',
+      scopes,
+      refreshExpiresAt: expect.any(Date),
+    });
+    const { rows } = await app.query(
+      `SELECT code.org_id AS code_org_id, family.org_id, family.consent_id
+       FROM uts.device_codes code JOIN uts.third_party_grant_families family ON family.id = code.id
+       WHERE code.id = $1`,
+      [familyId]
+    );
+    expect(rows).toEqual([{ code_org_id: null, org_id: orgId, consent_id: consent.consentId }]);
+    expect(
+      await grants.introspect({ tokenHash: exchange.refreshTokenHash, clientId, proof: null })
+    ).toMatchObject({ outcome: 'active', grantId: familyId, scopes });
+
+    const refreshedTokenHash = sha256(token());
+    const refresh = (tokenHash: Uint8Array, newTokenHash: Uint8Array) =>
+      grants.refreshThirdParty({ environment, clientId, tokenHash, newTokenHash, scopes: null, resources: null });
+    expect(await refresh(exchange.refreshTokenHash, refreshedTokenHash)).toMatchObject({
+      outcome: 'issued',
+      familyId,
+      orgId,
+    });
+    const introspect = () =>
+      grants.introspect({ tokenHash: refreshedTokenHash, clientId, proof: null });
+    expect(await introspect()).toMatchObject({ outcome: 'active', grantId: familyId });
+    expect(
+      await thirdParty.withdrawConsent({ environment, sessionTokenHash, consentId: consent.consentId })
+    ).toMatchObject({
+      outcome: 'withdrawn',
+      endedFamilies: 1,
+      feedEntries: [expect.objectContaining({ kind: 'third_party_family', id: familyId })],
+    });
+    expect(await introspect()).toEqual({ outcome: 'inactive' });
+    expect(await refresh(refreshedTokenHash, sha256(token()))).toMatchObject({ outcome: 'invalid_grant' });
+  });
+});
 
 describe('third-party device approval and redemption', () => {
   it('releases an expired approval slot and retires the family when cleaning up its code', async () => {

@@ -1025,7 +1025,11 @@ async function handleRpcMessage(
           // Point failed tools/call responses at `send_feedback` when the
           // connection exposes it (and the failure was not in `send_feedback`
           // itself). Connections without `send_feedback` get no feedback field.
-          if (error instanceof JsonRpcFailure && feedbackAvailable && toolName !== 'send_feedback') {
+          if (
+            error instanceof JsonRpcFailure &&
+            feedbackAvailable &&
+            toolName !== 'send_feedback'
+          ) {
             throw new JsonRpcFailure(error.code, error.message, {
               ...error.data,
               feedback: FEEDBACK_TOOL_POINTER,
@@ -1090,7 +1094,6 @@ export function createMcpHandler(deps: McpHandlerDeps) {
     try {
       return await handleRpcMessage(parsed.data, auth, deps, sessionHash);
     } catch (error) {
-
       if (auth.credential === 'uts' && error instanceof DelegationRefused) {
         return withCorsHeaders(
           delegationRefusalResponse(request, error.refusal, auth.catalogScope)

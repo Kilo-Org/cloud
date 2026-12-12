@@ -753,4 +753,3 @@ describe('diagnostic helpers: hashSessionId and extractSchemaLocationsFromError'
     expect(rejectedPayload.properties['schemaLocations']).toBeUndefined();
   });
 });
-

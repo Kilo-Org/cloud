@@ -217,7 +217,6 @@ export const FeedbackSource = {
   Unknown: 'unknown',
 } as const;
 
-
 export type FeedbackSource = (typeof FeedbackSource)[keyof typeof FeedbackSource];
 
 // --- CliSessionSharedState ---

@@ -3045,4 +3045,3 @@ describe('send_feedback tool and feedback pointer gating', () => {
     );
   });
 });
-

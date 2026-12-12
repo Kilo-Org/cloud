@@ -271,5 +271,4 @@ export async function searchCatalogDetailed(
     hiddenGuardedMatches,
     usedSemantic,
   };
-
 }

@@ -741,16 +741,16 @@ describe('UTS /mcp handler wiring', () => {
   it('publishes send_feedback for invoke grants and hides/refuses it for read-only grants', async () => {
     const invokeExchange = vi.fn(async () => 'Bearer delegated');
     vi.mocked(readUtsRequest).mockResolvedValue(caller(invokeExchange, true));
-    const invokeList = (await (
-      await worker.fetch(rpc('tools/list'), utsEnv({}), ctx)
-    ).json()) as { result: { tools: Array<{ name: string }> } };
+    const invokeList = (await (await worker.fetch(rpc('tools/list'), utsEnv({}), ctx)).json()) as {
+      result: { tools: Array<{ name: string }> };
+    };
     expect(invokeList.result.tools.map(t => t.name)).toEqual(['search', 'call', 'send_feedback']);
 
     const readExchange = vi.fn(async () => 'Bearer delegated');
     vi.mocked(readUtsRequest).mockResolvedValue(caller(readExchange, false));
-    const readList = (await (
-      await worker.fetch(rpc('tools/list'), utsEnv({}), ctx)
-    ).json()) as { result: { tools: Array<{ name: string }> } };
+    const readList = (await (await worker.fetch(rpc('tools/list'), utsEnv({}), ctx)).json()) as {
+      result: { tools: Array<{ name: string }> };
+    };
     expect(readList.result.tools.map(t => t.name)).toEqual(['search', 'call']);
 
     const readRefused = await worker.fetch(

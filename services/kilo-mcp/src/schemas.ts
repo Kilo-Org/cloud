@@ -163,4 +163,3 @@ export type SearchArgs = z.infer<typeof searchArgsSchema>;
 export type CallArgs = z.infer<typeof callArgsSchema>;
 export type SubmitOtpArgs = z.infer<typeof submitOtpArgsSchema>;
 export type SendFeedbackArgs = z.infer<typeof sendFeedbackArgsSchema>;
-

@@ -258,7 +258,6 @@ export function callRejectedEvent(input: CallRejectedInput): McpAnalyticsEvent {
   return { event: 'kilo_mcp_call_rejected', identity: input.identity, properties };
 }
 
-
 const OAUTH_EVENT_BY_PHASE: Record<OAuthSignInPhase, string> = {
   started: 'kilo_mcp_oauth_sign_in_started',
   succeeded: 'kilo_mcp_oauth_sign_in_succeeded',

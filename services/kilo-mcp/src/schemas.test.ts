@@ -216,9 +216,9 @@ describe('submitOtpArgsSchema', () => {
 
 describe('sendFeedbackArgsSchema', () => {
   it('accepts feedback_text alone or with optional category, tool, and path', () => {
-    expect(sendFeedbackArgsSchema.safeParse({ feedback_text: 'Search missed credits' }).success).toBe(
-      true
-    );
+    expect(
+      sendFeedbackArgsSchema.safeParse({ feedback_text: 'Search missed credits' }).success
+    ).toBe(true);
     expect(
       sendFeedbackArgsSchema.safeParse({
         feedback_text: 'Schema rejects valid input',
@@ -254,4 +254,3 @@ describe('sendFeedbackArgsSchema', () => {
     expect(sendFeedbackArgsSchema.safeParse({ feedback_text: 'hi', path: '' }).success).toBe(false);
   });
 });
-

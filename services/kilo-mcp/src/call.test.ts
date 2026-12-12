@@ -379,7 +379,6 @@ describe('callCatalogEndpoint', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-
   it('validates input without code generation, so calls work on Cloudflare Workers', async () => {
     // Workerd forbids `new Function` (code generation from strings), which is
     // exactly what AJV needs to compile a schema. The fresh schema object

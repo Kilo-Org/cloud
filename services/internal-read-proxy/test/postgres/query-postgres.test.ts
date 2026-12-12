@@ -390,6 +390,19 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         expect(escapePrefix.truncated).toBe(true);
       }
 
+      // An oversized middle row after >= 341 KiB of prefix stops the result cleanly (returning
+      // only the contiguous preceding prefix with `truncated: true`) and never omits the middle
+      // row to return later rows as complete.
+      const oversizedMiddle = await executeReadOnlyQuery(connStr, {
+        sql: "SELECT g, CASE WHEN g = 3 THEN repeat('z', 300000) ELSE repeat('a', 200000) END AS s FROM generate_series(1, 5) AS g",
+      });
+      expect(oversizedMiddle.status).toBe('ok');
+      if (oversizedMiddle.status === 'ok') {
+        expect(oversizedMiddle.rows.map(r => r[0])).toEqual([1, 2]);
+        expect(oversizedMiddle.rowCount).toBe(2);
+        expect(oversizedMiddle.truncated).toBe(true);
+      }
+
       // Very wide >256-column projection aborts on the first streamed row with `TOO_MANY_COLUMNS`
       // instead of buffering up to the socket ceiling and returning `response_too_large`.
       const wide400 = Array.from({ length: 400 }, (_, idx) => `g + ${idx} AS c${idx}`).join(', ');

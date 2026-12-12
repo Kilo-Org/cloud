@@ -343,10 +343,14 @@ async function executeReadOnlyQueryInternal(
       const cumCol = `_irp_cm_${randHex}`;
       const moreCol = `_irp_mr_${randHex}`;
 
+      // `cumCol` tracks preceding wire bytes (`ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING`);
+      // any oversized row contributes `MAX_QUERY_WIRE_BUDGET_BYTES + 1` so every subsequent row
+      // exceeds the budget and stops immediately (guaranteeing a contiguous prefix with zero
+      // omitted middle rows).
       const boundedSql =
         `SELECT ${outer}.* FROM (` +
         `SELECT ${sized}.*, ` +
-        `SUM(${sized}.${lenCol}) OVER (ROWS UNBOUNDED PRECEDING) AS ${cumCol}, ` +
+        `COALESCE(SUM(CASE WHEN ${sized}.${lenCol} > ${MAX_SINGLE_ROW_WIRE_BYTES} THEN ${MAX_QUERY_WIRE_BUDGET_BYTES + 1} ELSE ${sized}.${lenCol} END) OVER (ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING), 0) AS ${cumCol}, ` +
         `(LEAD(1) OVER () IS NOT NULL) AS ${moreCol} ` +
         `FROM (` +
         `SELECT ${inner}.*, ` +
@@ -356,9 +360,9 @@ async function executeReadOnlyQueryInternal(
         `) AS ${sized}` +
         `) AS ${outer} ` +
         `WHERE ${outer}.${rnCol} <= ${maxRows} ` +
-        `AND (${outer}.${cumCol} - ${outer}.${lenCol}) <= ${MAX_QUERY_WIRE_BUDGET_BYTES} ` +
+        `AND ${outer}.${cumCol} <= ${MAX_QUERY_WIRE_BUDGET_BYTES} ` +
         `AND CAST((CASE WHEN ${outer}.${lenCol} > ${MAX_SINGLE_ROW_WIRE_BYTES} ` +
-        `AND (${outer}.${rnCol} = 1 OR (${outer}.${cumCol} - ${outer}.${lenCol}) < ${MAX_WIRE_BEFORE_OVERSIZE_ABORT}) ` +
+        `AND (${outer}.${rnCol} = 1 OR ${outer}.${cumCol} < ${MAX_WIRE_BEFORE_OVERSIZE_ABORT}) ` +
         `THEN 'IRP_ROW_TOO_LARGE' WHEN ${outer}.${lenCol} > ${MAX_SINGLE_ROW_WIRE_BYTES} THEN '0' ELSE '1' END) AS integer) = 1`;
 
       // Stream rows via a `pg.Query` `'row'` listener so `pg` never accumulates an intermediate
@@ -451,6 +455,12 @@ async function executeReadOnlyQueryInternal(
         if (result && !initColumns(result.fields)) {
           destroySocket();
           finishOk();
+          return;
+        }
+        // Defense-in-depth contiguity guard: never silently skip a missing middle row.
+        if (Number(rawRow[userFieldCount]) !== rows.length + 1) {
+          truncated = true;
+          hitCap = true;
           return;
         }
         const hasMore = Boolean(rawRow[userFieldCount + 3]);

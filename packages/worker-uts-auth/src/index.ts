@@ -543,12 +543,11 @@ export async function readWidgetGrantRevocations(
   if (feed?.widgetRevocations === undefined || sids.length === 0) {
     return WIDGET_REVOCATIONS_UNAVAILABLE;
   }
-  const read = feed.widgetRevocations;
   const controller = new AbortController();
   const handle = setTimeout(() => controller.abort(), WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS);
   try {
     return await rpcCall(
-      () => read.call(feed, sids, options),
+      () => feed.widgetRevocations?.(sids, options) ?? Promise.resolve(undefined),
       WidgetGrantRevocationsSchema,
       controller.signal
     );

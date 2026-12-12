@@ -302,7 +302,7 @@ describe('dispatch pending code review owners', () => {
     );
   });
 
-  it('drains a pending review that is 90 minutes old for an owner with a free slot', async () => {
+  it('selects the owner of a 90-minute-old pending review for the scheduled drain', async () => {
     await db.insert(cloud_agent_code_reviews).values([
       reviewValues({
         owner: { type: 'user', id: firstUser.id },

@@ -9,9 +9,14 @@
  * dispatches.
  *
  * The check is best effort by contract: a missing integration, an unsupported
- * platform, or a failed provider read answers `unknown`, and the caller
- * dispatches. A check that cannot answer must never become a new way for a
- * review to stay pending.
+ * platform, an inconclusive provider response or a failed read answers
+ * `unknown`, and the caller dispatches. A check that cannot answer must never
+ * become a new way for a review to stay pending.
+ *
+ * Only a row this run reserved from `pending` is checked. A row recovered from
+ * `queued` may already have reached the worker after a dispatch timeout; that
+ * path re-dispatches the same attempt and must not become a provider-side
+ * cancellation.
  */
 
 import type { CloudAgentCodeReview, PlatformIntegration } from '@kilocode/db/schema';
@@ -21,7 +26,8 @@ import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-sele
 import { fetchGitLabMergeRequest } from '@/lib/integrations/platforms/gitlab/adapter';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
-import { cancelActiveCodeReviewsById } from '../db/code-reviews';
+import { cancelReservedQueuedReview, releaseQueuedReviewClaim } from '../db/code-reviews';
+import { closeReviewProviderGate, type ReviewGateClosure } from '../provider-gate';
 import { resolveReviewProviderIntegration } from '../provider-integration';
 import { ensureGitLabReviewInstance, resolveGitLabAccessToken } from '../platform/gitlab-access';
 import type { Owner } from '../core';
@@ -31,11 +37,46 @@ export type LateReviewHeadStatus =
   | { status: 'unknown' }
   | { status: 'stale'; reason: 'head-moved' | 'pull-request-closed' };
 
+type LateReviewReservation = {
+  review: CloudAgentCodeReview;
+  dispatchReservationId: string;
+  /** False for a row recovered from `queued`; that path keeps its old behavior. */
+  reservedFromPending: boolean;
+};
+
+type StaleHeadReason = Extract<LateReviewHeadStatus, { status: 'stale' }>['reason'];
+
+const STALE_LATE_REVIEW_MESSAGES: Record<StaleHeadReason, string> = {
+  'head-moved': 'Superseded by new push',
+  'pull-request-closed': 'Pull request is no longer open',
+};
+
+const STALE_LATE_REVIEW_GATE_CLOSURES: Record<StaleHeadReason, ReviewGateClosure> = {
+  'head-moved': {
+    checkConclusion: 'cancelled',
+    checkTitle: 'Kilo Code Review superseded',
+    summary: 'A newer commit was pushed; this review was cancelled.',
+  },
+  'pull-request-closed': {
+    checkConclusion: 'cancelled',
+    checkTitle: 'Kilo Code Review cancelled',
+    summary: 'The pull request was merged or closed; this review was cancelled.',
+  },
+};
+
+function normalizeHeadSha(headSha: string | null | undefined): string | null {
+  if (typeof headSha !== 'string') return null;
+  const trimmed = headSha.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 function classifyReviewHead(params: {
   expectedHeadSha: string;
-  currentHeadSha: string;
-  pullRequestClosed: boolean;
+  currentHeadSha: string | null;
+  pullRequestClosed: boolean | null;
 }): LateReviewHeadStatus {
+  if (params.pullRequestClosed === null) return { status: 'unknown' };
+  if (params.currentHeadSha === null) return { status: 'unknown' };
   if (params.expectedHeadSha !== params.currentHeadSha) {
     return { status: 'stale', reason: 'head-moved' };
   }
@@ -68,8 +109,13 @@ async function readGitHubHeadStatus(
 
   return classifyReviewHead({
     expectedHeadSha: review.head_sha,
-    currentHeadSha: pullRequest.headSha,
-    pullRequestClosed: pullRequest.state === 'closed' || pullRequest.state === 'merged',
+    currentHeadSha: normalizeHeadSha(pullRequest.headSha),
+    pullRequestClosed:
+      pullRequest.state === 'closed' || pullRequest.state === 'merged'
+        ? true
+        : pullRequest.state === 'open' || pullRequest.state === 'draft'
+          ? false
+          : null,
   });
 }
 
@@ -92,10 +138,19 @@ async function readGitLabHeadStatus(
     instanceUrl,
   });
 
+  // `locked` means GitLab is merging the request, not that it finished, and an
+  // unknown state cannot prove either outcome. Both stay inconclusive.
+  const pullRequestClosed =
+    mergeRequest.state === 'closed' || mergeRequest.state === 'merged'
+      ? true
+      : mergeRequest.state === 'opened'
+        ? false
+        : null;
+
   return classifyReviewHead({
     expectedHeadSha: review.head_sha,
-    currentHeadSha: mergeRequest.sha,
-    pullRequestClosed: mergeRequest.state !== 'opened',
+    currentHeadSha: normalizeHeadSha(mergeRequest.sha),
+    pullRequestClosed,
   });
 }
 
@@ -124,27 +179,97 @@ export async function readLateReviewHeadStatus(
   }
 }
 
-const STALE_LATE_REVIEW_MESSAGES = {
-  'head-moved': 'Superseded by new push',
-  'pull-request-closed': 'Pull request is no longer open',
-} as const;
+/**
+ * Cancel one row that was found stale, but only while it still holds this
+ * run's reservation at the checked head. A merge-head webhook can move the row
+ * to a new head while the provider read is in flight; the moved row is the one
+ * that covers the current head.
+ *
+ * When the guarded write does not match, the claim is released back to
+ * `pending` so the next run reads the row's new head. The same release runs
+ * after a failed write: a row left `queued` with a spent claim would be
+ * recovered by the stale-queued path, which skips this check on purpose.
+ */
+async function cancelStaleLateReservation(
+  reservation: LateReviewReservation,
+  reason: StaleHeadReason
+): Promise<boolean> {
+  const { review, dispatchReservationId } = reservation;
+  try {
+    const cancelled = await cancelReservedQueuedReview({
+      reviewId: review.id,
+      dispatchReservationId,
+      headSha: review.head_sha,
+      errorMessage: STALE_LATE_REVIEW_MESSAGES[reason],
+    });
+    if (cancelled) return true;
+  } catch (error) {
+    errorExceptInTest('[lateReviewHeadStatus] Failed to cancel a stale late review', {
+      reviewId: review.id,
+      platform: review.platform,
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+    captureException(error, {
+      tags: { operation: 'cancel-stale-late-review' },
+      extra: { reviewId: review.id, platform: review.platform },
+    });
+  }
+
+  try {
+    await releaseQueuedReviewClaim(review.id, dispatchReservationId);
+  } catch (error) {
+    errorExceptInTest('[lateReviewHeadStatus] Failed to release a stale late reservation', {
+      reviewId: review.id,
+      platform: review.platform,
+      errorName: error instanceof Error ? error.name : typeof error,
+    });
+    captureException(error, {
+      tags: { operation: 'release-stale-late-review' },
+      extra: { reviewId: review.id, platform: review.platform },
+    });
+  }
+  return false;
+}
+
+async function closeStaleLateReviewGate(
+  review: CloudAgentCodeReview,
+  reason: StaleHeadReason
+): Promise<void> {
+  try {
+    await closeReviewProviderGate(review, STALE_LATE_REVIEW_GATE_CLOSURES[reason]);
+  } catch {
+    // The review is already terminal, so a provider update failure has no
+    // retry path. Log one stable event without the provider's error text.
+    logExceptInTest(
+      JSON.stringify({
+        event: 'code_review.late_review_gate_close_failed',
+        reviewId: review.id,
+        platform: review.platform,
+      })
+    );
+  }
+}
 
 /**
  * Cancel reserved reviews whose pull request moved on, and return the rest.
  *
  * Only the scheduled drain calls this: it can dispatch a review long after its
  * pull request changed, while an inline dispatch follows an event for the same
- * head. The rows are already reserved, so a row cancelled here gets no worker
- * call and no dispatch outcome. A failed cancellation keeps the row out of this
- * run and leaves it queued for stale-queued recovery, which runs this check
- * again.
+ * head. A row recovered from `queued` is passed through untouched. A cancelled
+ * row gets no worker call and no dispatch outcome, and its provider gate is
+ * closed so a pull request does not keep a spinning check.
  */
-export async function dropStaleLateReservations<T extends { review: CloudAgentCodeReview }>(
+export async function dropStaleLateReservations<T extends LateReviewReservation>(
   reservations: T[],
   owner: Owner
 ): Promise<T[]> {
+  const checked = reservations.filter(reservation => reservation.reservedFromPending);
+  if (checked.length === 0) {
+    return reservations;
+  }
+
   const checks = await Promise.all(
-    reservations.map(async reservation => ({
+    checked.map(async reservation => ({
       reservation,
       headStatus: await readLateReviewHeadStatus(reservation.review, owner),
     }))
@@ -159,33 +284,25 @@ export async function dropStaleLateReservations<T extends { review: CloudAgentCo
     return reservations;
   }
 
-  for (const reason of new Set(stale.map(entry => entry.reason))) {
-    const reviewIds = stale
-      .filter(entry => entry.reason === reason)
-      .map(entry => entry.reservation.review.id);
-    try {
-      await cancelActiveCodeReviewsById(reviewIds, STALE_LATE_REVIEW_MESSAGES[reason]);
-    } catch (error) {
-      errorExceptInTest('[lateReviewHeadStatus] Failed to cancel a stale late review', {
-        owner,
-        reviewIds,
-        errorName: error instanceof Error ? error.name : typeof error,
-      });
-      captureException(error, {
-        tags: { operation: 'cancel-stale-late-review' },
-        extra: { owner, reviewIds },
-      });
+  const cancelled: Array<{ review: CloudAgentCodeReview; reason: StaleHeadReason }> = [];
+  for (const entry of stale) {
+    if (await cancelStaleLateReservation(entry.reservation, entry.reason)) {
+      cancelled.push({ review: entry.reservation.review, reason: entry.reason });
     }
+  }
+
+  for (const entry of cancelled) {
+    await closeStaleLateReviewGate(entry.review, entry.reason);
   }
 
   logExceptInTest('[lateReviewHeadStatus] Skipped stale late reviews', {
     owner,
     count: stale.length,
+    cancelled: cancelled.length,
     headMoved: stale.filter(entry => entry.reason === 'head-moved').length,
     pullRequestClosed: stale.filter(entry => entry.reason === 'pull-request-closed').length,
   });
 
-  return checks
-    .filter(check => check.headStatus.status !== 'stale')
-    .map(check => check.reservation);
+  const staleReviewIds = new Set(stale.map(entry => entry.reservation.review.id));
+  return reservations.filter(reservation => !staleReviewIds.has(reservation.review.id));
 }

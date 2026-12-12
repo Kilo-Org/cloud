@@ -7,20 +7,9 @@ import { and, asc, count, eq, inArray, sql } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
 
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { settleCodeReviewLedgerRowOn } from '@/lib/code-reviews/code-review-ledger';
-import { CodeReviewPlatformSchema } from '@/lib/code-reviews/core/schemas';
 import { NON_TERMINAL_CODE_REVIEW_STATUSES } from '@/lib/code-reviews/dispatch/dispatch-constants';
-import { shouldPublishCodeReviewToProvider } from '@/lib/code-reviews/manual-config';
-import {
-  ensureGitLabReviewInstance,
-  resolveGitLabAccessToken,
-} from '@/lib/code-reviews/platform/gitlab-access';
-import { getIntegrationById } from '@/lib/integrations/db/platform-integrations';
-import { PLATFORM } from '@/lib/integrations/core/constants';
-import { updateCheckRun } from '@/lib/integrations/platforms/github/adapter';
-import { setCommitStatus } from '@/lib/integrations/platforms/gitlab/adapter';
-import { resolveGitLabCommitStatusRef } from '@/lib/integrations/platforms/gitlab/commit-status-ref';
+import { closeReviewProviderGate } from '@/lib/code-reviews/provider-gate';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
 /**
@@ -65,8 +54,11 @@ const REAP_ROW_PROVIDER_WORST_CASE_MS = 90_000;
 
 const REAP_TERMINAL_REASON = 'abandoned';
 const REAP_ERROR_MESSAGE = 'Stopped by Kilo after the review never reached a terminal state';
-const REAP_CHECK_TITLE = 'Kilo Code Review stopped';
-const REAP_CHECK_SUMMARY = 'This review did not finish and was closed by Kilo.';
+const REAP_GATE_CLOSURE = {
+  checkConclusion: 'timed_out',
+  checkTitle: 'Kilo Code Review stopped',
+  summary: 'This review did not finish and was closed by Kilo.',
+} as const;
 
 export type ReapStaleReviewsSummary = {
   selected: number;
@@ -202,71 +194,6 @@ async function terminalizeReview(review: CloudAgentCodeReview): Promise<boolean>
 }
 
 /**
- * Close the provider-side gate so the pull request stops showing a check that
- * will never finish. Runs regardless of whether the pull request is still open:
- * a spinning check on a closed pull request is still wrong.
- */
-async function closeProviderGate(review: CloudAgentCodeReview): Promise<boolean> {
-  // A manual review configured as dashboard-only never published anything to the
-  // pull request, so there is nothing to close and nothing may be created now.
-  // Every other provider-publish site gates on this; the reaper is no exception.
-  if (!shouldPublishCodeReviewToProvider(review)) return false;
-
-  const platform = CodeReviewPlatformSchema.parse(review.platform);
-  if (platform === PLATFORM.BITBUCKET) return false;
-
-  if (!review.platform_integration_id) return false;
-  const integration = await getIntegrationById(review.platform_integration_id);
-  if (!integration) return false;
-
-  const detailsUrl = `${APP_URL}/code-reviews/${review.id}`;
-
-  if (platform === PLATFORM.GITHUB) {
-    if (!review.check_run_id || !integration.platform_installation_id) return false;
-    const [repoOwner, repoName] = review.repo_full_name.split('/');
-    await updateCheckRun(
-      integration.platform_installation_id,
-      repoOwner,
-      repoName,
-      review.check_run_id,
-      {
-        status: 'completed',
-        conclusion: 'timed_out',
-        detailsUrl,
-        output: { title: REAP_CHECK_TITLE, summary: REAP_CHECK_SUMMARY },
-      },
-      integration.github_app_type ?? 'standard'
-    );
-    return true;
-  }
-
-  const instanceUrl = await ensureGitLabReviewInstance(integration, review);
-  if (!instanceUrl) return false;
-  const accessToken = await resolveGitLabAccessToken(
-    integration,
-    review.platform_project_id,
-    instanceUrl
-  );
-  const ref = await resolveGitLabCommitStatusRef({
-    accessToken,
-    projectId: review.platform_project_id ?? review.repo_full_name,
-    mergeRequestIid: review.pr_number,
-    sha: review.head_sha,
-    instanceUrl,
-    fallbackRef: review.head_ref,
-  });
-  await setCommitStatus(
-    accessToken,
-    review.platform_project_id ?? review.repo_full_name,
-    review.head_sha,
-    'canceled',
-    { targetUrl: detailsUrl, description: REAP_CHECK_SUMMARY, ref },
-    instanceUrl
-  );
-  return true;
-}
-
-/**
  * Close out reviews that have sat in a non-terminal state past the threshold.
  *
  * Deliberately janitorial: it does not diagnose why a review stranded, only
@@ -301,7 +228,7 @@ export async function reapStaleCodeReviews(
     summary.terminalized += 1;
 
     try {
-      if (await closeProviderGate(review)) summary.checksClosed += 1;
+      if (await closeReviewProviderGate(review, REAP_GATE_CLOSURE)) summary.checksClosed += 1;
     } catch (error) {
       summary.providerFailures += 1;
       logExceptInTest('[reap-stale-reviews] Failed to close provider gate', {

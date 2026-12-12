@@ -1411,6 +1411,7 @@ describe('tryDispatchPendingReviews', () => {
           status: 'pending',
           createdAt: oldTimestamp,
           updatedAt: minutesAgo(5),
+          checkRunId: 42,
         })
       )
       .returning({ id: cloud_agent_code_reviews.id });
@@ -1436,6 +1437,18 @@ describe('tryDispatchPendingReviews', () => {
     expect(result).toEqual({ dispatched: 0, notDispatched: 0, activeCount: 0 });
     expect(mockPrepareReviewPayload).not.toHaveBeenCalled();
     expect(mockDispatchReview).not.toHaveBeenCalled();
+    expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+      '12345',
+      'test-org',
+      expect.any(String),
+      42,
+      expect.objectContaining({
+        status: 'completed',
+        conclusion: 'cancelled',
+        output: expect.objectContaining({ title: 'Kilo Code Review superseded' }),
+      }),
+      'standard'
+    );
     expect(await getStoredReview(review.id)).toEqual(
       expect.objectContaining({
         status: 'cancelled',
@@ -1466,6 +1479,7 @@ describe('tryDispatchPendingReviews', () => {
           status: 'pending',
           createdAt: oldTimestamp,
           updatedAt: minutesAgo(5),
+          checkRunId: 43,
         })
       )
       .returning({ id: cloud_agent_code_reviews.id });
@@ -1497,6 +1511,18 @@ describe('tryDispatchPendingReviews', () => {
 
     expect(result).toEqual({ dispatched: 0, notDispatched: 0, activeCount: 0 });
     expect(mockDispatchReview).not.toHaveBeenCalled();
+    expect(mockUpdateCheckRun).toHaveBeenCalledWith(
+      '12345',
+      'test-org',
+      expect.any(String),
+      43,
+      expect.objectContaining({
+        status: 'completed',
+        conclusion: 'cancelled',
+        output: expect.objectContaining({ title: 'Kilo Code Review cancelled' }),
+      }),
+      'standard'
+    );
     expect(await getStoredReview(review.id)).toEqual(
       expect.objectContaining({
         status: 'cancelled',
@@ -1504,6 +1530,69 @@ describe('tryDispatchPendingReviews', () => {
         errorMessage: 'Pull request is no longer open',
       })
     );
+  });
+
+  it('does not cancel a late review that moves to a new head while the check runs', async () => {
+    const oldTimestamp = minutesAgo(90);
+    const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
+    await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockGetIntegrationById.mockResolvedValue({
+      id: userIntegrationId,
+      platform: 'github',
+      owned_by_user_id: testUser.id,
+      owned_by_organization_id: null,
+      platform_installation_id: '12345',
+      github_app_type: 'standard',
+    });
+
+    const [review] = await db
+      .insert(cloud_agent_code_reviews)
+      .values(
+        reviewValues({
+          owner,
+          status: 'pending',
+          createdAt: oldTimestamp,
+          updatedAt: minutesAgo(5),
+          checkRunId: 44,
+        })
+      )
+      .returning({ id: cloud_agent_code_reviews.id });
+
+    if (!review) {
+      throw new Error('Expected a pending review to be inserted');
+    }
+
+    mockFetchPullRequestByNumber.mockImplementation(async () => {
+      // A merge-head webhook moves the reserved row to the new head while the
+      // provider read of the old head is in flight.
+      await db
+        .update(cloud_agent_code_reviews)
+        .set({ head_sha: 'merge-head-sha' })
+        .where(eq(cloud_agent_code_reviews.id, review.id));
+      return { state: 'open', headSha: 'other-head-sha' };
+    });
+
+    const result = await tryDispatchPendingReviews(
+      {
+        type: 'user',
+        id: testUser.id,
+        userId: testUser.id,
+      },
+      { pendingCreatedAtWindow: cronPendingCodeReviewCreatedAtWindowSql() }
+    );
+
+    const storedReview = await db.query.cloud_agent_code_reviews.findFirst({
+      where: eq(cloud_agent_code_reviews.id, review.id),
+    });
+
+    expect(result).toEqual({ dispatched: 0, notDispatched: 0, activeCount: 0 });
+    expect(mockDispatchReview).not.toHaveBeenCalled();
+    expect(mockUpdateCheckRun).not.toHaveBeenCalled();
+    expect(storedReview?.head_sha).toBe('merge-head-sha');
+    // The guarded cancellation did not match, so the claim went back to pending
+    // for the next run to check the row's new head.
+    expect(storedReview?.status).toBe('pending');
+    expect(storedReview?.dispatch_reservation_id).toBeNull();
   });
 
   it('dispatches a late pending review when the pull request check cannot answer', async () => {
@@ -1552,11 +1641,22 @@ describe('tryDispatchPendingReviews', () => {
     expect(await getStoredReview(review.id)).toEqual(expect.objectContaining({ status: 'queued' }));
   });
 
-  it('recovers stale queued reviews regardless of age under the cron window', async () => {
+  it('recovers stale queued reviews regardless of age without a provider head check', async () => {
     const oldQueuedCreatedAt = minutesAgo(180);
     const staleQueuedUpdatedAt = minutesAgo(10);
     const owner = { type: 'user', id: testUser.id } satisfies ReviewOwner;
     await setTestUserBalance(DEFAULT_TIER_BALANCE_MICRODOLLARS);
+    mockGetIntegrationById.mockResolvedValue({
+      id: userIntegrationId,
+      platform: 'github',
+      owned_by_user_id: testUser.id,
+      owned_by_organization_id: null,
+      platform_installation_id: '12345',
+      github_app_type: 'standard',
+    });
+    // A stale queued row may already have reached the worker after a dispatch
+    // timeout. Recovery re-dispatches that attempt and must not cancel it.
+    mockFetchPullRequestByNumber.mockResolvedValue({ state: 'merged', headSha: 'other-head-sha' });
 
     const [review] = await db
       .insert(cloud_agent_code_reviews)
@@ -1589,6 +1689,8 @@ describe('tryDispatchPendingReviews', () => {
 
     expect(result).toEqual({ dispatched: 1, notDispatched: 0, activeCount: 1 });
     expect(storedReview?.status).toBe('queued');
+    expect(mockFetchPullRequestByNumber).not.toHaveBeenCalled();
+    expect(mockUpdateCheckRun).not.toHaveBeenCalled();
     expect(mockPrepareReviewPayload).toHaveBeenCalledWith({
       reviewId: review.id,
       owner: { type: 'user', id: testUser.id, userId: testUser.id },

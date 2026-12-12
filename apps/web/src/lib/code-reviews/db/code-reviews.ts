@@ -2922,6 +2922,46 @@ export async function cancelActiveCodeReviewsById(
   }
 }
 
+/**
+ * Cancels one queued review that a dispatch reserved, only while the row still
+ * holds that reservation and the head commit the caller checked.
+ *
+ * A merge-head webhook can move a queued review to a new head while a provider
+ * read of the old head is in flight. The moved row is the review that covers the
+ * current head, so a cancellation keyed on the row alone would cancel valid
+ * work. The reservation and head guards make this a compare-and-set on the row
+ * the caller observed; no match means the row changed and the caller decides
+ * what happens to its claim.
+ */
+export async function cancelReservedQueuedReview(params: {
+  reviewId: string;
+  dispatchReservationId: string;
+  headSha: string;
+  errorMessage: string;
+}): Promise<CancelledReviewRow | null> {
+  try {
+    const cancelled = await cancelCodeReviewsWithDatabase(db, {
+      targetPredicate: sql`${and(
+        eq(cloud_agent_code_reviews.id, params.reviewId),
+        eq(cloud_agent_code_reviews.status, 'queued'),
+        eq(cloud_agent_code_reviews.dispatch_reservation_id, params.dispatchReservationId),
+        eq(cloud_agent_code_reviews.head_sha, params.headSha)
+      )}`,
+      terminalReason: 'superseded',
+      errorMessage: params.errorMessage,
+      clearDispatchReservation: false,
+    });
+    await settleCancelledReviews(cancelled, 'superseded');
+    return cancelled[0] ?? null;
+  } catch (error) {
+    captureException(error, {
+      tags: { operation: 'cancelReservedQueuedReview' },
+      extra: { reviewId: params.reviewId },
+    });
+    throw error;
+  }
+}
+
 export async function disableBitbucketCodeReviewerForIntegration(input: {
   organizationId: string;
   integrationId: string;

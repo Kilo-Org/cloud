@@ -110,6 +110,8 @@ export type TryDispatchPendingReviewsOptions = {
 type ReservedReview = {
   review: CloudAgentCodeReview;
   dispatchReservationId: string;
+  /** False for a row recovered from `queued` rather than reserved from `pending`. */
+  reservedFromPending: boolean;
 };
 
 type ReviewReservationBatch = {
@@ -465,7 +467,15 @@ async function reservePendingReviewsForDispatch(
     const reservedReviewsById = new Map(reservedReviews.map(review => [review.id, review]));
     const reservations = candidates.flatMap(candidate => {
       const review = reservedReviewsById.get(candidate.id);
-      return review ? [{ review, dispatchReservationId }] : [];
+      return review
+        ? [
+            {
+              review,
+              dispatchReservationId,
+              reservedFromPending: candidate.status === 'pending',
+            },
+          ]
+        : [];
     });
 
     return { activeCount, reservations };

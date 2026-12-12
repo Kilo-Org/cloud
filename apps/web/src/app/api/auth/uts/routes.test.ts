@@ -131,6 +131,44 @@ afterEach(() => {
 
 const firstPair = (setCookie: string) => setCookie.split(';')[0];
 
+/** A plain-HTTP cookie jar: name-keyed replacement, Max-Age winning over Expires, deletion on expiry. */
+type TestCookieJar = Map<string, { pair: string; expiresAt: number }>;
+const JAR_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+function cookieJar(...pairs: readonly string[]): TestCookieJar {
+  const jar: TestCookieJar = new Map();
+  for (const pair of pairs) {
+    jar.set(pair.slice(0, pair.indexOf('=')), { pair, expiresAt: Date.now() + JAR_MAX_AGE_MS });
+  }
+  return jar;
+}
+
+function applySetCookies(
+  jar: TestCookieJar,
+  setCookies: readonly string[],
+  now = Date.now()
+): void {
+  for (const header of setCookies) {
+    const [pair, ...attributes] = header.split('; ');
+    if (pair === undefined) continue;
+    const name = pair.slice(0, pair.indexOf('='));
+    const maxAge = attributes.find(attribute => attribute.startsWith('Max-Age='))?.slice(8);
+    const expires = attributes.find(attribute => attribute.startsWith('Expires='))?.slice(8);
+    const expiresAt =
+      maxAge !== undefined
+        ? now + Number(maxAge) * 1000
+        : expires === undefined
+          ? now + JAR_MAX_AGE_MS
+          : Date.parse(expires);
+    if (expiresAt <= now) jar.delete(name);
+    else jar.set(name, { pair, expiresAt });
+  }
+}
+
+function jarCookieHeader(jar: TestCookieJar): string {
+  return [...jar.values()].map(cookie => cookie.pair).join('; ');
+}
+
 function navigation(url: string, headers: Record<string, string> = {}) {
   return new NextRequest(url, {
     headers: { 'sec-fetch-site': 'same-origin', host: new URL(url).host, ...headers },
@@ -365,10 +403,11 @@ describe('UTS browser session routes', () => {
     const user = await insertTestUser();
     const first = firstPair(await createBrowserBinding(false));
     const second = firstPair(await createBrowserBinding(false));
+    const browser = cookieJar(first, second);
     const destination = '/device-auth?code=ABCD-EFGH';
     const response = await start(
       navigation(`${APP}/api/auth/uts/start?callbackPath=${encodeURIComponent(destination)}`, {
-        cookie: `${first}; ${second}`,
+        cookie: jarCookieHeader(browser),
       })
     );
     expect(response.status).toBe(303);
@@ -376,11 +415,18 @@ describe('UTS browser session routes', () => {
     const expire = (pair: string) =>
       `${pair.slice(0, pair.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
     expect(setCookies).toEqual(expect.arrayContaining([expire(first), expire(second)]));
-    const issued = setCookies.map(firstPair).filter(pair => !pair.endsWith('='));
-    const binding = issued.find(pair => pair.startsWith('kilo-web-binding-')) ?? '';
-    const transaction = issued.find(pair => pair.startsWith('kilo-web-tx-')) ?? '';
-    expect(binding).toMatch(/^kilo-web-binding-/);
-    expect(transaction).toMatch(/^kilo-web-tx-/);
+    applySetCookies(browser, setCookies);
+
+    // The replacement leaves exactly one binding, new and distinct from both expired bindings.
+    const bindings = [...browser].filter(([name]) => name.startsWith('kilo-web-binding-'));
+    expect(bindings).toHaveLength(1);
+    const [bindingName, binding] = bindings[0] ?? [];
+    expect(bindingName).not.toBe(first.slice(0, first.indexOf('=')));
+    expect(bindingName).not.toBe(second.slice(0, second.indexOf('=')));
+    expect(binding?.pair).toBeDefined();
+    const transactionName = [...browser.keys()].find(name => name.startsWith('kilo-web-tx-')) ?? '';
+    expect(transactionName).toMatch(/^kilo-web-tx-/);
+    const transaction = browser.get(transactionName)?.pair ?? '';
 
     const { verifier } = JSON.parse(
       Buffer.from(transaction.slice(transaction.indexOf('=') + 1), 'base64url').toString('utf8')
@@ -393,17 +439,16 @@ describe('UTS browser session routes', () => {
     );
     const completed = await callback(
       new NextRequest(`${REDIRECT_URI}?${new URLSearchParams({ code, state, iss: uts.issuer })}`, {
-        headers: { cookie: `${binding}; ${transaction}`, 'sec-fetch-site': 'cross-site' },
+        headers: { cookie: jarCookieHeader(browser), 'sec-fetch-site': 'cross-site' },
       })
     );
+    applySetCookies(browser, completed.headers.getSetCookie());
     expect(completed.status).toBe(303);
     expect(completed.headers.get('location')).toBe(`${APP}${destination}`);
-    const published = completed.headers.getSetCookie().map(firstPair);
-    const authority = published.find(pair => pair.startsWith('kilo-web-authority-'));
-    const publishedBinding = published.find(pair => pair.startsWith('kilo-web-binding-'));
-    expect(authority).toBeDefined();
-    expect(publishedBinding).toBeDefined();
-    browserSends(`${publishedBinding}; ${authority}`);
+    const published = [...browser];
+    expect(published.filter(([name]) => name.startsWith('kilo-web-authority-'))).toHaveLength(1);
+    expect(published.filter(([name]) => name.startsWith('kilo-web-binding-'))).toHaveLength(1);
+    browserSends(jarCookieHeader(browser));
     await expect(getBrowserSessionState()).resolves.toMatchObject({
       status: 'signed_in',
       family: 'uts',

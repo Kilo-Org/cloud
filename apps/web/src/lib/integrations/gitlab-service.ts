@@ -63,7 +63,10 @@ import {
   GitLabInstanceUrlError,
   normalizeGitLabInstanceUrl,
 } from '@/lib/integrations/platforms/gitlab/instance-url';
-import { GITLAB_RECONNECT_REQUIRED_MESSAGE } from '@/lib/integrations/platforms/gitlab/credential-errors';
+import {
+  GITLAB_RECONNECT_REQUIRED_MESSAGE,
+  GitLabCredentialResolutionError,
+} from '@/lib/integrations/platforms/gitlab/credential-errors';
 import {
   mutateGitLabMetadata,
   mutateGitLabMetadataInTransaction,
@@ -270,16 +273,22 @@ function requireAvailableGitLabCredential(
 
   switch (result.status) {
     case 'invalid_request':
-      throw new TRPCError({ code: 'BAD_REQUEST', message: 'Invalid GitLab credential request' });
+      throw new GitLabCredentialResolutionError('invalid_request', {
+        code: 'BAD_REQUEST',
+        message: 'Invalid GitLab credential request',
+      });
     case 'not_connected':
-      throw new TRPCError({ code: 'NOT_FOUND', message: 'GitLab integration not found' });
+      throw new GitLabCredentialResolutionError('not_connected', {
+        code: 'NOT_FOUND',
+        message: 'GitLab integration not found',
+      });
     case 'reconnect_required':
-      throw new TRPCError({
+      throw new GitLabCredentialResolutionError('reconnect_required', {
         code: 'UNAUTHORIZED',
         message: GITLAB_RECONNECT_REQUIRED_MESSAGE,
       });
     case 'temporarily_unavailable':
-      throw new TRPCError({
+      throw new GitLabCredentialResolutionError('temporarily_unavailable', {
         code: 'SERVICE_UNAVAILABLE',
         message: 'GitLab credentials are temporarily unavailable',
       });

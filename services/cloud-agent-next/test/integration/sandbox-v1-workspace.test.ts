@@ -2674,7 +2674,14 @@ describe('sandbox v1 lifecycle and eviction', () => {
               seedAllocation(
                 state,
                 reconnected
-                  ? { ...current, kind: 'connected', connectionId: 'connection-fixture' }
+                  ? {
+                      ...current,
+                      kind: 'connected',
+                      connectionId: 'connection-fixture',
+                      // A connection that just said hello. An old frame time would let the
+                      // runtime's next alarm close it as silent and verify the disk again.
+                      lastFrameAt: Date.now(),
+                    }
                   : {
                       ...current,
                       allocationId: 'new-allocation-fixture',
@@ -2735,6 +2742,12 @@ describe('sandbox v1 lifecycle and eviction', () => {
         error: { code: 'disk_recovery_pending', retryable: true },
       });
     expect(provider.launchEnvs).toHaveLength(1);
+    // The fixture connection has no socket to close, so end it as a close would.
+    if (reconnected) {
+      await runInDurableObject(stub, async (instance, state) =>
+        seedAllocation(state, { ...(await instance.getAllocationState()), kind: 'disconnected' })
+      );
+    }
   });
 
   it.each([true, false])(

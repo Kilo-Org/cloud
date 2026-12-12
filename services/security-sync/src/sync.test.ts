@@ -460,6 +460,42 @@ describe('Worker GitHub auth-invalid sync', () => {
     );
   });
 
+  it('does not prune a missing selected repository when GitHub reports the installation gone', async () => {
+    const { db, sets } = createFakeDb({
+      repositories: ['acme/widgets'],
+      config: { repository_selection_mode: 'selected', selected_repository_ids: [1, 2] },
+    });
+    const gone = Object.assign(new Error('Failed to generate GitHub installation token'), {
+      name: 'GitHubTokenGenerationError',
+      status: 404,
+      reason: 'no_installation_found',
+    });
+    const gitTokenService = {
+      getToken: vi.fn(async () => {
+        throw gone;
+      }),
+    };
+    const fetchStub = stubFetch(new Response('unexpected'));
+
+    await expect(
+      syncOwner({
+        db: db as never,
+        gitTokenService: gitTokenService as never,
+        owner: { userId: 'user-1' },
+        runId: 'run-1',
+      })
+    ).resolves.toMatchObject({
+      authInvalid: 1,
+      reauthRequired: true,
+      commandResultCode: 'GITHUB_AUTH_INVALID',
+    });
+
+    expect(gitTokenService.getToken).toHaveBeenCalledTimes(1);
+    expect(fetchStub).not.toHaveBeenCalled();
+    // The run never checked repository access, so the saved selection survives until reconnect.
+    expect(sets.some(entry => 'config' in entry)).toBe(false);
+  });
+
   it('still fails the queue message for a transient token mint failure', async () => {
     const { db, sets } = createFakeDb({ repositories: ['acme/widgets'] });
     const failure = Object.assign(new Error('Failed to generate GitHub installation token'), {

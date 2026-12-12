@@ -1024,7 +1024,8 @@ async function markIntegrationAuthInvalid(
     });
   } catch (error) {
     console.error('Failed to mark GitHub integration auth invalid', {
-      error: error instanceof Error ? error.message : String(error),
+      error_code: 'AUTH_INVALID_MARK_FAILED',
+      ...errorClass(error),
       platformIntegrationId,
     });
   }
@@ -2519,6 +2520,9 @@ export async function syncOwner(params: {
       }
 
       if (repoResult.reauthRequired) {
+        if (repoResult.commandResultCode !== undefined) {
+          totalResult.commandResultCode = repoResult.commandResultCode;
+        }
         break;
       }
       if (repoResult.commandResultCode !== undefined) {
@@ -2675,10 +2679,12 @@ export async function syncOwner(params: {
 
   // Prune stale configured repositories regardless of trigger so manual and scheduled
   // sync do not disagree about owner configuration after GitHub reports permanent loss.
-  // A denied token mint never reached GitHub, so a saved selection that is missing from the
-  // installation snapshot cannot be classified as inaccessible by this run.
+  // A denied token mint, and a mint GitHub rejected as a gone installation, never reached a
+  // repository access check, so a saved selection that is missing from the installation snapshot
+  // cannot be classified as inaccessible by this run.
   if (
     totalResult.commandResultCode !== 'GITHUB_TOKEN_DENIED' &&
+    totalResult.commandResultCode !== 'GITHUB_AUTH_INVALID' &&
     (totalResult.staleRepos.length > 0 || config.missingSelectedRepoCount > 0)
   ) {
     try {
@@ -2864,7 +2870,10 @@ async function syncRepo(params: {
         platformIntegrationId,
         'github_installation_not_found'
       );
-      return createAuthInvalidSyncResult([repoFullName]);
+      return {
+        ...createAuthInvalidSyncResult([repoFullName]),
+        commandResultCode: 'GITHUB_AUTH_INVALID',
+      };
     }
     // The token service has no usable association for this installation. Minting again for the
     // other repositories would only repeat the denial, so record it once and stop the run.

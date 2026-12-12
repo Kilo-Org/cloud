@@ -519,14 +519,18 @@ function classifyAssistantFailureText(message: string): CloudAgentAssistantFailu
     return 'provider_unavailable';
   }
   // Kilo v2 replaces a missing selected model with the catalog load failure that
-  // caused it: one fixed sentence and a bounded detail (`network`, `schema`,
-  // `unauthorized`, `http` or `HTTP <status>`). Every earlier rule keeps a more
-  // specific cause it already owns, so a 401/403 authentication failure, a 429
-  // rate limit, a 400 invalid request and a 502/503/504 provider failure keep
-  // their attribution. This last rule covers the remaining details, such as
-  // `schema` and HTTP 500, which would otherwise settle as an unknown assistant
-  // failure even though the runtime names the catalog as the cause.
-  if (/\bfailed to load the kilo model catalog \(/.test(message)) {
+  // caused it: one fixed sentence, a bounded detail (`network`, `schema`,
+  // `unauthorized`, `http` or `HTTP <status>`) and one fixed tail. It may carry
+  // the runtime's error-class prefix. Every earlier rule keeps a more specific
+  // cause it already owns, so a 401/403 authentication failure, a 429 rate
+  // limit, a 400 invalid request and a 502/503/504 provider failure keep their
+  // attribution. The whole sentence is matched, not a fragment, so a model
+  // construction error that merely quotes it keeps its own unknown cause.
+  if (
+    /^(?:sessionrunnermodel\.(?:modelunavailableerror|modelnotselectederror): )?failed to load the kilo model catalog \((?:network|schema|unauthorized|http(?: \d{3})?)\)\. check your connection and credentials\.\s*$/.test(
+      canonicalMessage
+    )
+  ) {
     return 'model_catalog_unavailable';
   }
   return 'unknown';

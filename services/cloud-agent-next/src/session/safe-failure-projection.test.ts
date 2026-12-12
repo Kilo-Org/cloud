@@ -156,6 +156,17 @@ describe('native v2 failure attribution', () => {
       'managed_provider_authentication',
     ],
     [
+      // A construction error that quotes the catalog sentence keeps its own
+      // unknown cause; only the whole runtime sentence is a catalog load.
+      {
+        type: 'provider.no-route',
+        message: `Cannot initialize kilo/example: ${catalogFailure('schema')}`,
+      },
+      'unknown',
+      'unknown',
+      'assistant_unknown',
+    ],
+    [
       { type: 'provider.rate-limit', message: 'timeout', status: 503 },
       'provider_unavailable',
       'provider',

@@ -170,6 +170,15 @@ function dispatchOutcomeEvents(): Array<Record<string, unknown>> {
     .map(line => JSON.parse(line) as Record<string, unknown>);
 }
 
+/** The structured lines for a late row dispatched without a confirmed head. */
+function lateReviewUnknownEvents(): Array<Record<string, unknown>> {
+  return jest
+    .mocked(logExceptInTest)
+    .mock.calls.map(([line]) => String(line))
+    .filter(line => line.includes('"event":"code_review.late_review_head_unknown"'))
+    .map(line => JSON.parse(line) as Record<string, unknown>);
+}
+
 function createDeferred<T>() {
   let resolve: (value: T | PromiseLike<T>) => void = () => undefined;
   let reject: (reason?: unknown) => void = () => undefined;
@@ -1779,6 +1788,13 @@ describe('tryDispatchPendingReviews', () => {
     expect(mockDispatchReview).toHaveBeenCalledWith(
       expect.objectContaining({ reviewId: review.id })
     );
+    expect(lateReviewUnknownEvents()).toEqual([
+      {
+        event: 'code_review.late_review_head_unknown',
+        reviewId: review.id,
+        platform: 'github',
+      },
+    ]);
     expect(await getStoredReview(review.id)).toEqual(expect.objectContaining({ status: 'queued' }));
   });
 

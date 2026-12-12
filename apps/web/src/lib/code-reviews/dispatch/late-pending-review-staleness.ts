@@ -302,6 +302,18 @@ export async function dropStaleLateReservations<T extends LateReviewReservation>
     }))
   );
 
+  for (const check of checks) {
+    if (check.headStatus.status !== 'unknown') continue;
+    // Countable per review: this row is dispatched without a confirmed head.
+    logExceptInTest(
+      JSON.stringify({
+        event: 'code_review.late_review_head_unknown',
+        reviewId: check.reservation.review.id,
+        platform: check.reservation.review.platform,
+      })
+    );
+  }
+
   const stale = checks.flatMap(check =>
     check.headStatus.status === 'stale'
       ? [{ reservation: check.reservation, reason: check.headStatus.reason }]

@@ -47,6 +47,11 @@ export class InternalReadProxyClientError extends Error {
   }
 }
 
+function isLoopbackHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return lower === '127.0.0.1' || lower === 'localhost' || lower === '[::1]';
+}
+
 function proxyOrigin(): string {
   const configured = process.env.INTERNAL_READ_PROXY_URL?.trim();
   if (!configured) {
@@ -55,7 +60,7 @@ function proxyOrigin(): string {
   const url = URL.parse(configured);
   if (
     url === null ||
-    (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+    (url.protocol !== 'https:' && !(url.protocol === 'http:' && isLoopbackHost(url.hostname))) ||
     url.username ||
     url.password ||
     url.search ||
@@ -110,6 +115,7 @@ async function postProxy(args: {
     );
   }
   if (response.status >= 300 && response.status < 400) {
+    void response.body?.cancel().catch(() => undefined);
     throw new InternalReadProxyClientError(502, 'unexpected_redirect', 'upstream');
   }
   const json: unknown = await response.json().catch(() => null);

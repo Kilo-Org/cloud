@@ -263,7 +263,7 @@ function redactUrlUserinfo(text: string): string {
   return out + text.slice(cursor);
 }
 const EMAIL_RE =
-  /(?<![\p{L}\p{N}\p{M}._%+-])[\p{L}\p{N}\p{M}._%+-]+(?:@|%40)[\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*/gu;
+  /([\p{L}\p{N}\p{M}._%+-]+)(@|%40)([\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*)/gu;
 
 const UNICODE_TLD_RE = /^(?:\p{L}\p{M}*){2,}$/u;
 const UNICODE_TLD_LEADING_RE = /^((?:\p{L}\p{M}*){2,})/u;
@@ -280,13 +280,19 @@ function trimTrailingHyphens(value: string): string {
 /**
  * Returns the length of the valid email domain prefix in `domain`, or `null` when `domain` is not
  * an email domain (e.g. SHA-256 releases like `cloud-agent-wrapper@<hex>` or SemVer identifiers
- * like `web@2.0.0-beta.1`, `web@2.0.0-beta.rc-canary`, and `web@2.0.0-beta.rc-`). Accepts
- * `localhost`, Unicode letter+combining-mark TLDs (`.भारत`), ASCII IDN punycode TLDs (`xn--…`),
- * and valid addresses followed immediately by hyphen, dot, or digit suffixes
- * (`person@example.com-note`, `person@example.com-retry.2`, `person@example.com123`).
+ * like `web@2.0.0-beta.1`, `web@2.0.0-beta.rc-canary`, and `web@2.0.0-beta.rc-`). Full valid DNS
+ * domains (including `person@1.2.3-beta.example.com`) are checked before the SemVer exemption so
+ * real addresses are never bypassed; non-SemVer candidates also trim trailing hyphen/dot/digit
+ * suffixes (`person@example.com-note`, `person@example.com-retry.2`, `person@example.com123`).
  */
 function matchedEmailDomainLength(domain: string, encodedAt: boolean): number | null {
   if (encodedAt) return /\p{L}/u.test(domain) ? domain.length : null;
+  if (domain.toLowerCase() === 'localhost') return domain.length;
+  const rawLastDot = domain.lastIndexOf('.');
+  if (rawLastDot > 0) {
+    const rawTld = domain.slice(rawLastDot + 1);
+    if (UNICODE_TLD_RE.test(rawTld) || PUNYCODE_TLD_RE.test(rawTld)) return domain.length;
+  }
   if (SEMVER_VERSION_RE.test(domain)) return null;
   const trimmed = trimTrailingHyphens(domain);
   if (trimmed.toLowerCase() === 'localhost') return trimmed.length;
@@ -318,28 +324,42 @@ function matchedEmailDomainLength(domain: string, encodedAt: boolean): number | 
  * SemVer and SHA release identifiers containing `@` keep their shape.
  */
 export function redactEmailAddresses(value: string): string {
+  const re = new RegExp(EMAIL_RE.source, EMAIL_RE.flags);
   let out = '';
   let cursor = 0;
-  EMAIL_RE.lastIndex = 0;
   let match: RegExpExecArray | null;
-  while ((match = EMAIL_RE.exec(value)) !== null) {
-    const address = match[0];
-    const at = address.indexOf('@');
-    const encodedAt = at === -1;
-    const separatorIndex = encodedAt ? address.indexOf('%40') : at;
-    const separatorLength = encodedAt ? 3 : 1;
-    const domain = address.slice(separatorIndex + separatorLength);
+  while ((match = re.exec(value)) !== null) {
+    const local = match[1];
+    const separator = match[2];
+    const domain = match[3];
+    const encodedAt = separator === '%40';
+    const domainStart = match.index + local.length + separator.length;
     const domainLength = matchedEmailDomainLength(domain, encodedAt);
     if (domainLength !== null) {
-      const end = match.index + separatorIndex + separatorLength + domainLength;
+      const end = domainStart + domainLength;
       out += value.slice(cursor, match.index) + '[email]';
-      cursor = end;
-      EMAIL_RE.lastIndex = end;
+      // When a partial domain stopped right before a hyphen or dot delimiter (e.g.
+      // `bob@example.com-secret@evil.com`), emit that delimiter and resume after it so an
+      // overlapping email in the suffix is still matched cleanly.
+      const nextChar = domainLength < domain.length ? value.charCodeAt(end) : -1;
+      if (nextChar === 45 || nextChar === 46) {
+        out += value[end];
+        cursor = end + 1;
+        re.lastIndex = end + 1;
+      } else {
+        cursor = end;
+        re.lastIndex = end;
+      }
     } else {
-      const resume = match.index + separatorIndex + separatorLength;
-      out += value.slice(cursor, resume);
-      cursor = resume;
-      EMAIL_RE.lastIndex = resume;
+      // If the rejected candidate's greedy local part contains an earlier `%40` (e.g.
+      // `alice%40example.com@host`), redact that local prefix before resuming past the outer
+      // separator so embedded encoded emails are never skipped.
+      out +=
+        value.slice(cursor, match.index) +
+        (local.includes('%40') ? redactEmailAddresses(local) : local) +
+        separator;
+      cursor = domainStart;
+      re.lastIndex = domainStart;
     }
   }
   return out + value.slice(cursor);

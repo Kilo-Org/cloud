@@ -46,13 +46,20 @@ export async function readBoundedBody(
   return result.ok || result.reason !== 'failed' ? result : { ok: false, reason: 'failed' };
 }
 
+const MAX_TIMER_DELAY_MS = 2_147_483_647;
+
 async function readBounded(
   stream: ReadableStream<unknown>,
   maxBytes: number,
   options: BoundedBodyReadOptions | undefined
 ): Promise<InternalReadResult> {
+  const deadlineMs = options?.deadlineMs;
   const deadlineAt =
-    options?.deadlineMs !== undefined ? performance.now() + options.deadlineMs : undefined;
+    deadlineMs === undefined || deadlineMs === Number.POSITIVE_INFINITY
+      ? undefined
+      : Number.isFinite(deadlineMs)
+        ? performance.now() + deadlineMs
+        : performance.now();
   let reader: ReadableStreamDefaultReader<unknown>;
   try {
     reader = stream.getReader();
@@ -73,18 +80,30 @@ async function readBounded(
   const onAbort = () => interrupt('aborted');
   const signal = options?.signal;
   signal?.addEventListener('abort', onAbort, { once: true });
-  const handle =
-    deadlineAt === undefined
-      ? undefined
-      : setTimeout(() => interrupt('timeout'), Math.max(0, deadlineAt - performance.now()));
+  let handle: ReturnType<typeof setTimeout> | undefined;
+  const armDeadlineTimer = () => {
+    if (deadlineAt === undefined || interruptedReason !== null) return;
+    const remaining = deadlineAt - performance.now();
+    if (remaining <= 0) {
+      interrupt('timeout');
+      return;
+    }
+    handle = setTimeout(() => {
+      handle = undefined;
+      if (performance.now() >= deadlineAt) interrupt('timeout');
+      else armDeadlineTimer();
+    }, Math.min(remaining, MAX_TIMER_DELAY_MS));
+  };
+  armDeadlineTimer();
 
   try {
     if (signal?.aborted === true) {
       onAbort();
       return { ok: false, reason: 'aborted' };
     }
+    if (interruptedReason !== null) return { ok: false, reason: interruptedReason };
     if (deadlineAt !== undefined && performance.now() >= deadlineAt) {
-      void cancelReader(reader, 'stream read timed out');
+      interrupt('timeout');
       return { ok: false, reason: 'timeout' };
     }
     const chunks: Uint8Array[] = [];
@@ -96,7 +115,7 @@ async function readBounded(
         return { ok: false, reason: 'aborted' };
       }
       if (deadlineAt !== undefined && performance.now() >= deadlineAt) {
-        void cancelReader(reader, 'stream read timed out');
+        interrupt('timeout');
         return { ok: false, reason: 'timeout' };
       }
       const { done, value } = await reader.read();
@@ -106,7 +125,7 @@ async function readBounded(
         return { ok: false, reason: 'aborted' };
       }
       if (deadlineAt !== undefined && performance.now() >= deadlineAt) {
-        void cancelReader(reader, 'stream read timed out');
+        interrupt('timeout');
         return { ok: false, reason: 'timeout' };
       }
       if (done) {

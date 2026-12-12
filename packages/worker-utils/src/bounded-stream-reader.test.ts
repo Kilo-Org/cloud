@@ -233,6 +233,14 @@ describe('readBoundedBody', () => {
     expect(stream.locked).toBe(false);
   });
 
+  it('does not overflow setTimeout when deadlineMs exceeds 32-bit timer max', async () => {
+    const stream = fromChunks([[1, 2, 3]]);
+    await expect(readBoundedBody(stream, 5, { deadlineMs: 3_000_000_000 })).resolves.toEqual({
+      ok: true,
+      bytes: new Uint8Array([1, 2, 3]),
+    });
+  });
+
   it('answers aborted for a pre-aborted and a mid-read aborting signal', async () => {
     const controller = new AbortController();
     controller.abort();

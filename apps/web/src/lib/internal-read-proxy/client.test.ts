@@ -156,4 +156,30 @@ describe('internal-read-proxy web client', () => {
     });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
+
+  it('refuses cleartext http:// for non-loopback proxy hosts before sending credentials', async () => {
+    process.env.INTERNAL_READ_PROXY_URL = 'http://internal-read-proxy.example.com';
+    await expect(mintInternalReadProxyToken(ctx, input)).rejects.toMatchObject({
+      status: 503,
+      code: 'not_configured',
+      reason: 'not_configured',
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('cancels a redirect response body without waiting before reporting unexpected_redirect', async () => {
+    const stalled = Promise.withResolvers<void>();
+    const cancel = jest.fn(() => stalled.promise);
+    const response = new Response(null, { status: 302, headers: { location: 'https://other' } });
+    Object.defineProperty(response, 'body', { value: { cancel } });
+    jest.mocked(fetch).mockResolvedValue(response);
+
+    await expect(mintInternalReadProxyToken(ctx, input)).rejects.toMatchObject({
+      status: 502,
+      code: 'unexpected_redirect',
+      reason: 'upstream',
+    });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    stalled.resolve();
+  });
 });

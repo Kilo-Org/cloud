@@ -144,6 +144,11 @@ describe('redactSensitive', () => {
     ['release web@2.0.0-beta.rc-canary stays', 'release web@2.0.0-beta.rc-canary stays'],
     ['release web@1.2.3-beta.rc-final stays', 'release web@1.2.3-beta.rc-final stays'],
     ['release web@2.0.0-beta.rc- stays', 'release web@2.0.0-beta.rc- stays'],
+    ['person@1.2.3-beta.example.com', '[email]'],
+    ['person@v1.2.3-prod.example.com', '[email]'],
+    ['bob@example.com-secret@evil.com', '[email]-[email]'],
+    ['alice%40example.com@host', '[email]@host'],
+    ['ops%40alerts%40123', '[email]%40123'],
     ['user@host@example.com', 'user@[email]'],
     ['a@b@c@example.com', 'a@b@[email]'],
   ])('redacts %s', (input, expected) => {

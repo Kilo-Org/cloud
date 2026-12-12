@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import {
   AWS_EC2_INSTANCE_TYPE,
+  AWS_EC2_ROOT_VOLUME_GIB,
   AWS_EC2_TAGS,
   awsEc2ImageIdSchema,
   type AwsEc2ByocConfiguration,
@@ -54,6 +55,11 @@ export function createByocAwsEc2ProviderAdapter(input: {
   instanceType?: AwsEc2InstanceType;
   storage: AwsEc2WorkspaceStorage;
   egress: Omit<AwsStackProxyEgressPolicy, 'build'>;
+  /**
+   * Serializes storage operations across every adapter of one workspace. The
+   * adapters are created per allocation and their own locks are not shared.
+   */
+  serialize?: <T>(run: () => Promise<T>) => Promise<T>;
 }): ProviderAdapter {
   const configuration = () => resolveAwsEc2ByocConfiguration(input.env, input.source, input.ctx);
   const runtime = createAwsEc2RuntimeAccess(input.env, input.ctx);
@@ -65,6 +71,7 @@ export function createByocAwsEc2ProviderAdapter(input: {
     runtime,
     instanceType,
     egress: awsStackProxyEgress(input.env, input.egress),
+    ...(input.serialize === undefined ? {} : { serialize: input.serialize }),
   });
   async function restoreId(snapshot: SnapshotRestoreRequest, config: AwsEc2ByocConfiguration) {
     if (snapshot.provider !== 'aws-ec2') throw new ProviderSnapshotCreationError('provenance');
@@ -146,6 +153,7 @@ export function createByocAwsEc2ProviderAdapter(input: {
       return '';
     },
     retainedWorkspace: {
+      diskSizeGiB: AWS_EC2_ROOT_VOLUME_GIB,
       async available(verifiedRef) {
         if (verifiedRef === undefined) return controller.hasRetainedWorkspace();
         const parsed = parseRef(verifiedRef);
@@ -155,9 +163,9 @@ export function createByocAwsEc2ProviderAdapter(input: {
       verifyCurrentDisk: ref => controller.verifyCurrentDisk(ref),
       stopVerified: async ref =>
         (await controller.stopVerified(ref)) === 'ready' ? 'terminal' : 'retryable',
-      generation: async () => (await controller.read())?.generation,
-      destroy: async generation =>
-        (await controller.destroy(generation)) === 'ready' ? 'terminal' : 'retryable',
+      target: () => controller.retainedDisk(),
+      destroy: async disk =>
+        (await controller.destroy(disk)) === 'ready' ? 'terminal' : 'retryable',
     },
     environmentSnapshots: { provider: 'aws-ec2', phase: 'create' },
     workspaceSnapshots: {

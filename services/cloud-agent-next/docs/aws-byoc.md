@@ -27,6 +27,27 @@ New workspaces of that environment boot from the image. Start fresh and permanen
 the exact workspace generation. Images can contain private files, so keep them in the enrolled
 AWS account.
 
+A retained disk is the fast resume point, not a permanent allocation. The Worker releases it when a
+chat workspace has been stopped with no interactive session for the grace period
+`BYOC_RETAINED_DISK_IDLE_MS` (default 24 hours, in milliseconds). Deleting the last session of a
+stopped workspace starts the same grace period. The release waits while any of these is true:
+
+- the workspace is a `sandbox_v1` workspace, whose preserved disk is part of its resume contract;
+- a route belongs to an interactive client (`cloud-agent-web`, `desktop`, `agent-manager`);
+- a route or the workspace is preparing, so a create, prepare, restore or wake is in flight;
+- a restore from the retained disk has not reported success, or its failure still offers recovery;
+- the workspace has an explicit `idle_timeout_ms`, whose owner asked for that lifetime;
+- the stop was never confirmed, so the VM may still run.
+
+The Worker calls `retainedWorkspace.destroy({ generation, allocationId })` for a release, and
+`destroy({ generation })` for Start fresh and permanent deletion. The provider checks the
+generation and allocation id, and the retained-or-destroying phase, inside its workspace lock, so
+a newer allocation that reserved the same generation keeps its disk. A resumed workspace
+cancels a pending release and keeps its disk; a workspace that resumes after the release cold-starts
+on a new disk. Deleting the whole workspace keeps its immediate path and destroys the disk at
+once. Each release is logged as `retained_workspace_release_scheduled`, `_cancelled`, `_succeeded`
+or `_failed` with the idle age and the 32 GiB disk size.
+
 ## Stack proxy
 
 One proxy VM per stack applies the egress policy of every sandbox in the stack. It proves its

@@ -44,7 +44,12 @@ const startup = { command: { argv: ['start'] }, env: { GRANT: 'synthetic' } };
 
 function fixture(
   assertLaunchActive?: () => void,
-  options: { instanceType?: AwsEc2InstanceType; tierSupported?: boolean } = {}
+  options: {
+    instanceType?: AwsEc2InstanceType;
+    tierSupported?: boolean;
+    serialize?: <T>(run: () => Promise<T>) => Promise<T>;
+    beforeGet?: () => Promise<void> | undefined;
+  } = {}
 ) {
   const events: string[] = [];
   const documents = new Map<string, string>();
@@ -151,7 +156,10 @@ function fixture(
     sandboxId: 'sbx_test',
     assertLaunchActive,
     storage: {
-      get: async () => workspace,
+      get: async () => {
+        if (options.beforeGet) await options.beforeGet();
+        return workspace;
+      },
       put: async (value: AwsEc2Workspace) => {
         workspace = structuredClone(value);
       },
@@ -162,6 +170,7 @@ function fixture(
     configuration: async () => currentConfig,
     runtime: async () => ({ ec2, objects, assertTierSupport }),
     ...(options.instanceType === undefined ? {} : { instanceType: options.instanceType }),
+    ...(options.serialize === undefined ? {} : { serialize: options.serialize }),
     egress,
     now: () => now,
   };
@@ -202,6 +211,19 @@ function fixture(
   }
 }
 
+/** A queue shared by every adapter that touches one workspace storage. */
+function sharedSerializer() {
+  let pending: Promise<unknown> = Promise.resolve();
+  return <T>(run: () => Promise<T>): Promise<T> => {
+    const result = pending.then(run);
+    pending = result.then(
+      () => {},
+      () => {}
+    );
+    return result;
+  };
+}
+
 describe('EC2 retained workspace lifecycle', () => {
   it('does not submit a builder VM after cancellation during an AWS read', async () => {
     let active = true;
@@ -215,7 +237,7 @@ describe('EC2 retained workspace lifecycle', () => {
     });
     await expect(f.controller.launch(ref, startup, 5000)).rejects.toThrow('Build cancelled');
     expect(f.ec2.runInstance).not.toHaveBeenCalled();
-    expect(await f.controller.destroy(f.workspace().generation)).toBe('ready');
+    expect(await f.controller.destroy({ generation: f.workspace().generation })).toBe('ready');
   });
 
   it('launches a pinned size and checks tier support before RunInstances', async () => {
@@ -478,16 +500,116 @@ describe('EC2 retained workspace lifecycle', () => {
     const ref = await f.controller.reserve(firstAllocation);
     await f.controller.launch(ref, startup, 5000);
     const generation = f.workspace().generation;
-    expect(await f.controller.destroy(generation)).toBe('pending');
+    expect(await f.controller.destroy({ generation })).toBe('pending');
     f.state('terminated');
-    expect(await f.controller.destroy(generation)).toBe('pending');
+    expect(await f.controller.destroy({ generation })).toBe('pending');
     await expect(f.controller.reserve(nextAllocation)).rejects.toMatchObject({ code: 'stopping' });
     f.deleteTestVolumes();
-    expect(await f.controller.destroy(generation)).toBe('ready');
+    expect(await f.controller.destroy({ generation })).toBe('ready');
     await f.controller.reserve(nextAllocation);
     expect(f.workspace().generation).not.toBe(generation);
-    expect(await f.controller.destroy(generation)).toBe('ready');
+    expect(await f.controller.destroy({ generation })).toBe('ready');
     expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not destroy a disk a newer allocation holds in the same generation', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const workspace = f.workspace();
+    await expect(f.controller.retainedDisk()).resolves.toEqual({
+      generation: workspace.generation,
+      allocationId: workspace.allocation.id,
+      retained: true,
+    });
+
+    // A newer allocation reserved the same generation: the old fence must not
+    // terminate it. The provider verifies both ids under its own lock.
+    expect(
+      await f.controller.destroy({
+        generation: workspace.generation,
+        allocationId: nextAllocation,
+      })
+    ).toBe('ready');
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+
+    expect(
+      await f.controller.destroy({
+        generation: workspace.generation,
+        allocationId: workspace.allocation.id,
+      })
+    ).toBe('pending');
+    expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not tear down a live allocation that holds the retained disk', async () => {
+    const f = fixture();
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const generation = f.workspace().generation;
+
+    // A create retry reserved the retained disk under the same allocation id.
+    await f.controller.reserve(firstAllocation);
+    expect(f.workspace()).toMatchObject({
+      phase: 'reserved',
+      allocation: { id: firstAllocation },
+    });
+    expect(await f.controller.retainedDisk()).toMatchObject({ retained: false });
+
+    // A first release may only target a retained disk.
+    expect(await f.controller.destroy({ generation, allocationId: firstAllocation })).toBe('ready');
+    expect(f.ec2.terminate).not.toHaveBeenCalled();
+    expect(f.workspace().phase).toBe('reserved');
+  });
+
+  it('serializes a teardown with a reserve from another adapter', async () => {
+    let releaseRead: (() => void) | undefined;
+    let signalRead: () => void = () => {};
+    const readStarted = new Promise<void>(resolve => {
+      signalRead = resolve;
+    });
+    let holdReads = false;
+    let reads = 0;
+    const f = fixture(undefined, {
+      serialize: sharedSerializer(),
+      beforeGet: () => {
+        if (!holdReads) return undefined;
+        if (++reads !== 1) return undefined;
+        signalRead();
+        return new Promise<void>(resolve => {
+          releaseRead = resolve;
+        });
+      },
+    });
+    const ref = await f.controller.reserve(firstAllocation);
+    await f.controller.launch(ref, startup, 5000);
+    await f.controller.confirmAdmission(ref);
+    f.state('stopped');
+    expect(await f.controller.stopVerified(ref)).toBe('ready');
+    const generation = f.workspace().generation;
+    holdReads = true;
+
+    // The teardown reads first. A late create on its own adapter reserves the
+    // same storage while that read is in flight; the shared queue holds it
+    // until the teardown write commits.
+    const teardown = f.controller.destroy({ generation, allocationId: firstAllocation });
+    await readStarted;
+    const reserve = f.restartController().reserve(nextAllocation);
+    releaseRead!();
+
+    await expect(teardown).resolves.toBe('pending');
+    await expect(reserve).rejects.toMatchObject({ code: 'stopping' });
+    expect(f.ec2.terminate).toHaveBeenCalledTimes(1);
+    expect(f.workspace()).toMatchObject({
+      phase: 'destroying',
+      allocation: { id: firstAllocation },
+    });
   });
 
   it('deletes only detached volumes tagged for the generation being destroyed', async () => {
@@ -501,10 +623,10 @@ describe('EC2 retained workspace lifecycle', () => {
     f.ec2.generationVolumes.mockResolvedValueOnce([
       { ...volume, state: 'available', attachments: [] },
     ]);
-    expect(await f.controller.destroy(generation)).toBe('pending');
+    expect(await f.controller.destroy({ generation })).toBe('pending');
     expect(f.ec2.deleteVolume).toHaveBeenCalledExactlyOnceWith(root.id);
     f.deleteTestVolumes();
-    expect(await f.controller.destroy(generation)).toBe('ready');
+    expect(await f.controller.destroy({ generation })).toBe('ready');
   });
 
   it('keeps the grant private when a volume fails validation', async () => {

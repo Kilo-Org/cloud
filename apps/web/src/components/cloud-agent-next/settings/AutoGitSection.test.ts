@@ -4,19 +4,20 @@ import * as React from 'react';
 import type { Root } from 'react-dom/client';
 import type { CloudAgentSettingsData } from '@/hooks/useCloudAgentSettings';
 
-type AutoGitInput = { autoCommit: boolean; autoBranch: boolean };
+type AutoGitInput = { autoCommit?: boolean; autoBranch?: boolean };
 
 const mockMutate = jest.fn<(input: AutoGitInput) => void>();
 let mockMutationState: { isPending: boolean; isError: boolean } = {
   isPending: false,
   isError: false,
 };
+let mockVariables: AutoGitInput | undefined;
 
 jest.mock('@/hooks/useCloudAgentSettings', () => ({
   useSetAutoGitMutation: () => ({
     isPending: mockMutationState.isPending,
     isError: mockMutationState.isError,
-    variables: undefined,
+    variables: mockVariables,
     mutate: mockMutate,
   }),
 }));
@@ -63,6 +64,7 @@ describe('AutoGitSection', () => {
   beforeEach(async () => {
     jest.clearAllMocks();
     mockMutationState = { isPending: false, isError: false };
+    mockVariables = undefined;
     const { window, document } = parseHTML('<!doctype html><html><body></body></html>');
     const globals = {
       React,
@@ -114,22 +116,16 @@ describe('AutoGitSection', () => {
     );
   });
 
-  it('writes the commit setting when the switch changes', async () => {
+  it('writes only the commit setting when the commit switch changes', async () => {
     await render();
     React.act(() => switchFor('Automatic commit and push').click());
-    expect(mockMutate).toHaveBeenCalledWith({
-      autoCommit: false,
-      autoBranch: true,
-    });
+    expect(mockMutate).toHaveBeenCalledWith({ autoCommit: false });
   });
 
   it('writes only the branch setting when the branch switch changes', async () => {
     await render();
     React.act(() => switchFor('Automatic branch creation').click());
-    expect(mockMutate).toHaveBeenCalledWith({
-      autoCommit: true,
-      autoBranch: false,
-    });
+    expect(mockMutate).toHaveBeenCalledWith({ autoBranch: false });
   });
 
   it('shows the switch state from settings', async () => {
@@ -144,9 +140,22 @@ describe('AutoGitSection', () => {
 
   it('reports a failed save', async () => {
     mockMutationState = { isPending: false, isError: true };
+    mockVariables = { autoBranch: false };
     await render();
     expect(container.querySelector('[role="alert"]')?.textContent).toContain(
       'Could not save the Git settings. Try again.'
     );
+  });
+
+  it('retries with the settings of the failed save', async () => {
+    mockMutationState = { isPending: false, isError: true };
+    mockVariables = { autoBranch: false };
+    await render();
+    const retry = Array.from(container.querySelectorAll('button')).find(
+      element => element.textContent === 'Retry'
+    );
+    if (!retry) throw new Error('Missing Retry button');
+    React.act(() => retry.click());
+    expect(mockMutate).toHaveBeenCalledWith({ autoBranch: false });
   });
 });

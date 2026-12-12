@@ -290,9 +290,11 @@ export {
 export {
   DEFAULT_AUTO_GIT_SETTINGS,
   autoGitSettingsSchema,
+  autoGitSettingsUpdateSchema,
   getAutoGitSettings,
   setAutoGitSettings,
   type AutoGitSettings,
+  type AutoGitSettingsUpdate,
 } from './auto-git-settings-service';
 
 // Local config import (preview diff + selective upsert)

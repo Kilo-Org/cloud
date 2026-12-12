@@ -122,6 +122,29 @@ describe('cloud-agent-settings router', () => {
     });
   });
 
+  test('saves one automatic git setting without changing the other', async () => {
+    const owner = await createCallerForUser(ownerUser.id);
+
+    await expect(owner.cloudAgentSettings.setAutoGit({ autoCommit: false })).resolves.toEqual({
+      autoCommit: false,
+      autoBranch: true,
+    });
+    await expect(owner.cloudAgentSettings.setAutoGit({ autoBranch: false })).resolves.toEqual({
+      autoCommit: false,
+      autoBranch: false,
+    });
+    await expect(owner.cloudAgentSettings.get({})).resolves.toMatchObject({
+      autoGit: { autoCommit: false, autoBranch: false },
+    });
+  });
+
+  test('rejects an automatic git save that names no setting', async () => {
+    const owner = await createCallerForUser(ownerUser.id);
+    await expect(owner.cloudAgentSettings.setAutoGit({})).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+  });
+
   test('keeps automatic git settings personal in an organization context', async () => {
     const member = await createCallerForUser(memberUser.id);
     const saved = { autoCommit: true, autoBranch: false };

@@ -19,6 +19,7 @@ import {
   BuiltinAgentSettingsInputSchema,
   ModelContextLimitsSchema,
   autoGitSettingsSchema,
+  autoGitSettingsUpdateSchema,
   canonicalRepoFullName,
   clearContextSandboxAllocation,
   getAutoGitSettings,
@@ -332,11 +333,11 @@ export const cloudAgentSettingsRouter = createTRPCRouter({
     }),
 
   setAutoGit: baseProcedure
-    .input(autoGitSettingsSchema)
+    .input(autoGitSettingsUpdateSchema)
     .output(autoGitSettingsSchema)
     .mutation(async ({ ctx, input }) => {
       await setAutoGitSettings(db, ctx.user.id, input);
-      return input;
+      return getAutoGitSettings(db, ctx.user.id);
     }),
 
   setWorkspaceOrder: baseProcedure

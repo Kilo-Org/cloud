@@ -14120,11 +14120,7 @@
         "autoBranch": {
           "type": "boolean"
         }
-      },
-      "required": [
-        "autoCommit",
-        "autoBranch"
-      ]
+      }
     },
     "tags": [
       "cloudagentsettings",

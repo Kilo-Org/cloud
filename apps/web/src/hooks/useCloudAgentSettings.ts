@@ -173,7 +173,12 @@ export function useSetAutoGitMutation(organizationId?: string) {
           key => [key, queryClient.getQueryData<CloudAgentSettingsData>(key)] as const
         );
         for (const [key, data] of previous) {
-          if (data) queryClient.setQueryData(key, { ...data, autoGit: settings });
+          if (data) {
+            queryClient.setQueryData(key, {
+              ...data,
+              autoGit: { ...data.autoGit, ...settings },
+            });
+          }
         }
         return { previous };
       },

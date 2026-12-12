@@ -33,9 +33,9 @@ import {
 } from '@/lib/glanceable/persist';
 import {
   getGlanceableDelivery,
-  guardSink,
   type GlanceableSink,
   type GlanceableSinkContext,
+  guardSink,
 } from '@/lib/glanceable/sink-registry';
 import {
   getLiveActivityEnabled,
@@ -669,7 +669,9 @@ export const iosSink: GlanceableSink = {
    * press must never raise a new card.
    */
   publish(snapshot, ctx) {
-    const publishEpoch = ++widgetPublishEpoch;
+    widgetPublishEpoch += 1;
+    const publishEpoch = widgetPublishEpoch;
+
     const homeData = getHomeWidgetDataForSnapshot(snapshot);
     const props = toWidgetProps(buildGlanceableViewProps(snapshot, {}, translate, homeData));
     ActiveAgentsWidget.updateSnapshot(props);

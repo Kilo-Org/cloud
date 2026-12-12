@@ -1005,14 +1005,19 @@ describe('iosSink widget publish', () => {
   });
 
   it('does not overwrite a newer content publish when the credential clear finishes later', async () => {
-    const clear = Promise.withResolvers<void>();
-    mockClearWidgetCredential.mockImplementationOnce(() => clear.promise);
+    let releaseClear: () => void = () => undefined;
+    mockClearWidgetCredential.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseClear = resolve;
+        })
+    );
     // Org switch: publishes a privacy blank, then the new scope publishes live
     // counts before the native credential clear finishes awaiting unregister.
     iosSink.publish(snapshotFor([], 0, 'privacy'));
     iosSink.publish(snapshotFor([{ status: 'busy' }], 0));
     expect(mockState.snapshots).toHaveLength(2);
-    clear.resolve();
+    releaseClear();
     await Promise.resolve();
     await Promise.resolve();
     expect(mockState.snapshots).toHaveLength(2);
@@ -1027,14 +1032,19 @@ describe('iosSink widget publish', () => {
     await Promise.resolve();
     expect(mockState.snapshots).toHaveLength(1);
 
-    const clear = Promise.withResolvers<void>();
-    mockClearWidgetCredential.mockImplementationOnce(() => clear.promise);
+    let releaseClear: () => void = () => undefined;
+    mockClearWidgetCredential.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseClear = resolve;
+        })
+    );
     iosSink.publish(snapshotFor([], 0, 'signed_out'));
     const updateSpy = vi.spyOn(ActiveAgentsWidget, 'updateSnapshot').mockImplementationOnce(() => {
       throw new Error('UpdatedTimelineWithoutLayout');
     });
     try {
-      clear.resolve();
+      releaseClear();
       await Promise.resolve();
       await Promise.resolve();
       expect(updateSpy).toHaveBeenCalledTimes(1);

@@ -396,6 +396,39 @@ describe('hosted lease advance', () => {
     ]);
   });
 
+  it('probes for a backfilled row without re-running the refused precreate', async () => {
+    const { env, requests } = envWith(() => ({
+      status: 404,
+      body: { error: { code: 'session_not_found', message: 'missing' } },
+    }));
+    await expect(
+      advanceHostedLease(env, undefined, {
+        ...identity,
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        expectedEpoch: null,
+        recoverMissing: false,
+        transitionId: '33333333-3333-5333-8333-333333333333',
+      })
+    ).resolves.toEqual({ ok: false, kind: 'not_hosted', code: '404:session_not_found' });
+    expect(requests.map(request => request.url.split('/').at(-1))).toEqual(['advance-lease']);
+  });
+
+  it('binds a confirmed hosted row during a refusal probe', async () => {
+    const { env, requests } = envWith(() => ({ producerEpoch: 1, allocationID: 'alloc-a' }));
+    await expect(
+      advanceHostedLease(env, undefined, {
+        ...identity,
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        expectedEpoch: null,
+        recoverMissing: false,
+        transitionId: '33333333-3333-5333-8333-333333333333',
+      })
+    ).resolves.toEqual({ ok: true, producerEpoch: 1 });
+    expect(requests.map(request => request.url.split('/').at(-1))).toEqual(['advance-lease']);
+  });
+
   it('fails closed when the deployment binds no Session Sync service', async () => {
     await expect(
       advanceHostedLease({}, undefined, {

@@ -1,7 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('./sandbox-control/diagnostics.js', () => ({ logControlDiagnostic: vi.fn() }));
+
+import { logControlDiagnostic } from './sandbox-control/diagnostics.js';
 import {
   bindWithinDeadline,
+  clearHostedRefusal,
   createHostedLeaseCoordinator,
+  readHostedRefusal,
+  recordHostedRefusal,
   SESSION_SYNC_HOSTED_REFUSAL_KEY,
   uploadLeaseAction,
   uploadLeaseFromBind,
@@ -13,6 +20,26 @@ import {
 const KEY = 'session_sync_hosted_lease';
 const W1 = { allocationID: 'alloc-a', wrapperInstanceID: 'wrapper-1' };
 const W2 = { allocationID: 'alloc-a', wrapperInstanceID: 'wrapper-2' };
+
+beforeEach(() => {
+  vi.mocked(logControlDiagnostic).mockClear();
+});
+
+function refusalStorage() {
+  const values = new Map<string, unknown>();
+  return {
+    values,
+    storage: {
+      get: <T>(key: string) => values.get(key) as T | undefined,
+      put: (key: string, value: unknown) => {
+        values.set(key, value);
+      },
+      delete: (key: string) => {
+        values.delete(key);
+      },
+    },
+  };
+}
 
 function fixture(input?: {
   answer?: (call: {
@@ -159,31 +186,24 @@ describe('hosted lease coordinator', () => {
     expect(advances).toHaveLength(2);
   });
 
-  it('records one terminal refusal and never advances the session again', async () => {
-    const { coordinator, advances, values } = fixture({
-      answer: () => ({ ok: false, kind: 'refused', code: 'tenant_budget_exceeded' }),
-    });
-    await expect(coordinator.bind({ ...W1, incarnationSeq: 1 })).resolves.toEqual({
-      kind: 'refused',
-      code: 'tenant_budget_exceeded',
-    });
-    expect(values.get(SESSION_SYNC_HOSTED_REFUSAL_KEY)).toBe('tenant_budget_exceeded');
-    expect(coordinator.readVerified(W1)).toEqual({
-      kind: 'refused',
-      code: 'tenant_budget_exceeded',
-    });
+  it('records one terminal refusal with one identifier-free warning, and clears it on confirmation', () => {
+    const { values, storage } = refusalStorage();
+    recordHostedRefusal(storage, 'tenant_budget_exceeded');
+    recordHostedRefusal(storage, 'tenant_budget_exceeded');
 
-    // A restarted wrapper and a repeated upload answer the recorded refusal with no Session Sync
-    // call, so one refused precreate never repeats for the session.
-    await expect(coordinator.bind({ ...W2, incarnationSeq: 2 })).resolves.toEqual({
-      kind: 'refused',
-      code: 'tenant_budget_exceeded',
-    });
-    await expect(coordinator.bind({ ...W1, incarnationSeq: 1 })).resolves.toEqual({
-      kind: 'refused',
-      code: 'tenant_budget_exceeded',
-    });
-    expect(advances).toHaveLength(1);
+    expect(readHostedRefusal(storage)).toBe('tenant_budget_exceeded');
+    expect(logControlDiagnostic).toHaveBeenCalledOnce();
+    // The warning names the stable code only: no session, user, tenant or sandbox identifier.
+    expect(vi.mocked(logControlDiagnostic).mock.calls[0]).toEqual([
+      'session_hosted_storage_limit',
+      { reason: 'tenant_budget_exceeded' },
+      'warn',
+    ]);
+
+    // A confirmed hosted row drops the record, so later uploads attach its producer.
+    clearHostedRefusal(storage);
+    expect(values.has(SESSION_SYNC_HOSTED_REFUSAL_KEY)).toBe(false);
+    expect(readHostedRefusal(storage)).toBeUndefined();
   });
 
   it('discards an unreadable stored binding instead of trusting it', async () => {
@@ -240,11 +260,6 @@ describe('upload lease ownership', () => {
       producerEpoch: 4,
     });
     expect(uploadLeaseAction({ kind: 'not_hosted' })).toEqual({ kind: 'omit' });
-    // A terminal hosted refusal uploads without a producer, so Session Sync answers its own
-    // non-retryable limit once instead of the upload retrying a 503.
-    expect(uploadLeaseAction({ kind: 'refused', code: 'tenant_budget_exceeded' })).toEqual({
-      kind: 'omit',
-    });
     // A pair from another incarnation is resolved against the Sandbox DO's current incarnation:
     // a restart may have skipped or failed its bind, so the cache alone cannot deny the upload.
     expect(uploadLeaseAction({ kind: 'stale' })).toEqual({ kind: 'ensure' });

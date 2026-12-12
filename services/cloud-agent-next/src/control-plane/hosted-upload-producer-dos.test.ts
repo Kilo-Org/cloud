@@ -211,29 +211,4 @@ describe('hosted upload producer ownership', () => {
     ).rejects.toMatchObject({ name: HostedLeaseUnavailableError.name, reason: 'lease_unbound' });
     expect(ensureSessionSyncLeaseForSession).toHaveBeenCalledOnce();
   });
-
-  it('omits the producer once the tenant budget refused hosting instead of retrying a 503', async () => {
-    // The session recorded Session Sync's terminal decision, so no bind can change it and the
-    // upload must not be fenced behind a retryable failure.
-    const instance = session({
-      parent: undefined,
-      lease: { kind: 'refused', code: 'tenant_budget_exceeded' },
-    });
-    const { ensureSessionSyncLeaseForSession, peer } = sandboxPeer(async () => ({
-      kind: 'unavailable',
-    }));
-
-    await expect(
-      instance.hostedProducerForUpload({
-        uploadSessionID: CHILD_KILO_ID,
-        verified: VERIFIED,
-        scopeView: scopeView([
-          { kiloSessionId: CHILD_KILO_ID, cloudAgentSessionId: CHILD_SESSION_ID },
-        ]),
-        userId: 'user_1',
-        peer,
-      })
-    ).resolves.toBeUndefined();
-    expect(ensureSessionSyncLeaseForSession).not.toHaveBeenCalled();
-  });
 });

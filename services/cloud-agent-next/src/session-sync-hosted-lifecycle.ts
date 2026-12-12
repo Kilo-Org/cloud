@@ -176,12 +176,12 @@ export async function precreateHostedSession(
   };
   const result = await sync.client.precreateHostedSession(input.kiloSessionId, request);
   if (result.ok) return result.value.created ? 'created' : 'already_hosted';
+  // The tenant's admission budget is exhausted. A retry re-runs the same refusal, so the caller
+  // records the reason once and stops, and logs its own identifier-free warning for this code.
+  if (result.code === HOSTED_STORAGE_LIMIT_CODE) return 'hosted_storage_limit';
   logFailure('precreate', failureCode(result), input);
   // The tombstone proves that no hosted row exists, so retrying it forever cannot help.
   if (result.code === 'session_deleted') return 'session_deleted';
-  // The tenant's admission budget is exhausted. A retry re-runs the same refusal, so the caller
-  // records the reason once and stops.
-  if (result.code === HOSTED_STORAGE_LIMIT_CODE) return 'hosted_storage_limit';
   // A local row, another hosted binding or another creator is permanent too: end the recovery.
   if (NOT_HOSTED_CODES.has(result.code)) return 'not_hosted';
   return 'failed';
@@ -252,6 +252,10 @@ export type LeaseAdvanceOutcome =
  * A `refused` outcome is Session Sync's terminal tenant admission decision: the session has no row,
  * and no later call can create one until capacity is released, so the caller records the reason and
  * stops instead of retrying.
+ *
+ * `recoverMissing: false` turns the call into a probe for a row a backfill created: the first
+ * committed epoch is 0, and a missing row is reported instead of being created. A refused session
+ * uses it so later uploads can bind a confirmed hosted row without re-running the refused precreate.
  */
 export async function advanceHostedLease(
   env: HostedLifecycleEnv,
@@ -261,6 +265,7 @@ export async function advanceHostedLease(
     wrapperInstanceID: string;
     expectedEpoch: number | null;
     transitionId: string;
+    recoverMissing?: boolean;
   }
 ): Promise<LeaseAdvanceOutcome> {
   const sync = await lifecycleClient(env, 'advance_lease', ctx, input);
@@ -281,13 +286,23 @@ export async function advanceHostedLease(
     });
   let expectedEpoch = input.expectedEpoch;
   if (expectedEpoch === null) {
-    const read = await readHostedBinding(env, ctx, input);
-    if (read.kind !== 'bound') return { ok: false, kind: read.kind, code: read.code };
-    expectedEpoch = read.value.session.producerEpoch;
+    if (input.recoverMissing === false) {
+      // A refused session only probes for a backfilled row. A present row either accepts this
+      // incarnation's deterministic transition at epoch 0 or reports its committed epoch as a
+      // conflict, so no precreate is needed; a missing row is reported as not hosted.
+      expectedEpoch = 0;
+    } else {
+      const read = await readHostedBinding(env, ctx, input);
+      if (read.kind !== 'bound') return { ok: false, kind: read.kind, code: read.code };
+      expectedEpoch = read.value.session.producerEpoch;
+    }
   }
   const first = await advance(expectedEpoch);
   if (first.ok) return { ok: true, producerEpoch: first.value.producerEpoch };
   if (first.code === 'session_not_found') {
+    // A refused session probes only: creating the row is what its tenant admission refused.
+    if (input.recoverMissing === false)
+      return { ok: false, kind: 'not_hosted', code: failureCode(first) };
     // The create-time precreate did not reach Session Sync. Create the identity at epoch 0 and
     // then commit this incarnation's deterministic transition, so a replay returns epoch 1
     // instead of advancing a live wrapper a second time.

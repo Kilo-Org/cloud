@@ -1608,7 +1608,7 @@ describe('hosted precreate recovery', () => {
     }
   });
 
-  it('stops after one tenant budget refusal, keeps its reason, and never repeats the bind', async () => {
+  async function hostedRootFixture() {
     const scope = await createSharedScope(1);
     const sessionId = newSessionId();
     const kiloId = kiloSessionId();
@@ -1628,65 +1628,168 @@ describe('hosted precreate recovery', () => {
         byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
       },
     };
+    return { kiloId, stub, input };
+  }
+
+  it('stops after one budget refusal, then probes without precreate and binds a backfilled row', async () => {
+    const { kiloId, stub, input } = await hostedRootFixture();
     const calls: string[] = [];
+    let hostedRow: { producerEpoch: number } | null = null;
 
     const outcome = await runInDurableObject(stub, async (instance, state) => {
       instance.env.WORKER_URL = WORKER_URL;
-      // A 413 from the tenant admission. Every other Session Sync route is outside this path.
       instance.env.SESSION_SYNC = {
         fetch: async (request: RequestInfo | URL) => {
           const url = new URL(request instanceof Request ? request.url : String(request));
           calls.push(url.pathname);
-          if (!url.pathname.endsWith('/precreate')) {
-            return new Response('route not modeled', { status: 501 });
-          }
-          return Response.json(
-            {
-              error: {
-                code: 'tenant_budget_exceeded',
-                message: 'The tenant storage budget is exhausted',
+          if (url.pathname.endsWith('/precreate')) {
+            return Response.json(
+              {
+                error: {
+                  code: 'tenant_budget_exceeded',
+                  message: 'The tenant storage budget is exhausted',
+                },
               },
-            },
-            { status: 413 }
-          );
+              { status: 413 }
+            );
+          }
+          if (url.pathname.endsWith('/advance-lease')) {
+            return hostedRow === null
+              ? Response.json(
+                  { error: { code: 'session_not_found', message: 'missing' } },
+                  { status: 404 }
+                )
+              : Response.json({ producerEpoch: hostedRow.producerEpoch, allocationID: 'alloc-a' });
+          }
+          return new Response('route not modeled', { status: 501 });
         },
       } as unknown as Fetcher;
       instance.env.STS = createTestStsDouble();
 
-      // The registration's own announcement must not race the alarm: hold its retry so the alarm
-      // below is the single attempt this test observes.
       state.storage.kv.put('hosted_precreate_retry_at', Date.now() + 3_600_000);
       const registered = await instance.registerSessionFromMetadata(input);
       state.storage.kv.put('hosted_precreate_retry_at', 0);
       await instance.alarm();
-      const afterAlarm = {
+      const afterRefusal = {
         registered,
         pending: state.storage.kv.get('hosted_precreate_pending'),
         refusal: state.storage.kv.get('session_sync_hosted_refusal'),
+        precreates: calls.filter(path => path.endsWith('/precreate')).length,
       };
 
+      // The upload path probes an absent row and omits the producer; it never re-runs precreate.
       const first = await instance.ensureHostedLease({
         allocationID: 'alloc-a',
         wrapperInstanceID: 'wrapper-1',
         incarnationSeq: 1,
       });
+      const afterProbe = {
+        first,
+        refusal: state.storage.kv.get('session_sync_hosted_refusal'),
+        precreates: calls.filter(path => path.endsWith('/precreate')).length,
+      };
+
+      // A backfill creates the hosted row: the next upload binds it without another precreate.
+      hostedRow = { producerEpoch: 1 };
       const second = await instance.ensureHostedLease({
         allocationID: 'alloc-a',
         wrapperInstanceID: 'wrapper-1',
         incarnationSeq: 1,
       });
-      return { afterAlarm, first, second };
+      const read = await instance.readHostedProducer({
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+      });
+      return {
+        afterRefusal,
+        afterProbe,
+        second,
+        read,
+        refusal: state.storage.kv.get('session_sync_hosted_refusal'),
+        precreates: calls.filter(path => path.endsWith('/precreate')).length,
+      };
     });
 
-    expect(outcome.afterAlarm.registered).toEqual({ success: true });
-    // One 413 attempt ends the recovery and its pending flag; the reason stays for the session.
-    expect(outcome.afterAlarm.pending).toBeUndefined();
-    expect(outcome.afterAlarm.refusal).toBe('tenant_budget_exceeded');
-    expect(calls).toHaveLength(1);
+    expect(outcome.afterRefusal.registered).toEqual({ success: true });
+    expect(outcome.afterRefusal.pending).toBeUndefined();
+    expect(outcome.afterRefusal.refusal).toBe('tenant_budget_exceeded');
+    expect(outcome.afterRefusal.precreates).toBe(1);
     expect(calls[0]).toContain(`/internal/sessions/${kiloId}/precreate`);
-    // The upload path answers the recorded refusal instead of binding again and retrying a 503.
-    expect(outcome.first).toEqual({ kind: 'refused', code: 'tenant_budget_exceeded' });
-    expect(outcome.second).toEqual({ kind: 'refused', code: 'tenant_budget_exceeded' });
-    expect(calls).toHaveLength(1);
+    expect(outcome.afterProbe.first).toEqual({ kind: 'not_hosted' });
+    expect(outcome.afterProbe.refusal).toBe('tenant_budget_exceeded');
+    expect(outcome.afterProbe.precreates).toBe(1);
+    expect(outcome.second).toEqual({ kind: 'bound', producerEpoch: 1 });
+    expect(outcome.read).toEqual({ kind: 'bound', producerEpoch: 1 });
+    expect(outcome.refusal).toBeUndefined();
+    expect(outcome.precreates).toBe(1);
+  });
+
+  it('makes one attempt when a lease bind overlaps the registration precreate', async () => {
+    const { stub, input } = await hostedRootFixture();
+    let releasePrecreate!: () => void;
+    const heldPrecreate = new Promise<void>(resolve => {
+      releasePrecreate = resolve;
+    });
+    let signalPrecreate!: () => void;
+    const precreateStarted = new Promise<void>(resolve => {
+      signalPrecreate = resolve;
+    });
+    let precreates = 0;
+
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      instance.env.WORKER_URL = WORKER_URL;
+      instance.env.SESSION_SYNC = {
+        fetch: async (request: RequestInfo | URL) => {
+          const url = new URL(request instanceof Request ? request.url : String(request));
+          if (url.pathname.endsWith('/precreate')) {
+            precreates += 1;
+            signalPrecreate();
+            await heldPrecreate;
+            return Response.json(
+              {
+                error: {
+                  code: 'tenant_budget_exceeded',
+                  message: 'The tenant storage budget is exhausted',
+                },
+              },
+              { status: 413 }
+            );
+          }
+          if (url.pathname.endsWith('/advance-lease')) {
+            return Response.json(
+              { error: { code: 'session_not_found', message: 'missing' } },
+              { status: 404 }
+            );
+          }
+          return new Response('route not modeled', { status: 501 });
+        },
+      } as unknown as Fetcher;
+      instance.env.STS = createTestStsDouble();
+
+      state.storage.kv.put('hosted_precreate_retry_at', 0);
+      const registered = await instance.registerSessionFromMetadata(input);
+      await precreateStarted;
+      // The sandbox hello starts a bind while the registration's precreate is still in flight.
+      const binding = instance.ensureHostedLease({
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        incarnationSeq: 1,
+      });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      releasePrecreate();
+      const bind = await binding;
+      return {
+        registered,
+        bind,
+        pending: state.storage.kv.get('hosted_precreate_pending'),
+        refusal: state.storage.kv.get('session_sync_hosted_refusal'),
+      };
+    });
+
+    expect(outcome.registered).toEqual({ success: true });
+    expect(outcome.bind).toEqual({ kind: 'not_hosted' });
+    expect(outcome.pending).toBeUndefined();
+    expect(outcome.refusal).toBe('tenant_budget_exceeded');
+    expect(precreates).toBe(1);
   });
 });

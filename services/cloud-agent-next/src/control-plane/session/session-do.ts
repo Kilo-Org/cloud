@@ -126,6 +126,7 @@ import {
   updateHostedSessionMetadata,
 } from '../../session-sync-hosted-lifecycle.js';
 import {
+  clearHostedRefusal,
   createHostedLeaseCoordinator,
   HOSTED_LEASE_BIND_MS,
   HostedLeaseUnavailableError,
@@ -1214,10 +1215,43 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     advance: async call => {
       const identity = this.hostedSessionIdentity();
       if (identity === null) return { ok: false, kind: 'unavailable', code: 'unregistered' };
-      const outcome = await advanceHostedLease(this.env, this.ctx, { ...identity, ...call });
-      return outcome.ok ? outcome : { ok: false, kind: outcome.kind, code: outcome.code };
+      return await this.runHostedCreation(async () => {
+        // A refusal recorded by either path makes this a probe instead of a create: a backfilled
+        // row is bound, and a missing one is reported without another refused precreate.
+        const refused = readHostedRefusal(this.ctx.storage.kv) !== undefined;
+        const outcome = await advanceHostedLease(this.env, this.ctx, {
+          ...identity,
+          ...call,
+          recoverMissing: !refused,
+        });
+        if (outcome.ok) {
+          if (refused) clearHostedRefusal(this.ctx.storage.kv);
+          return outcome;
+        }
+        if (outcome.kind === 'refused') {
+          recordHostedRefusal(this.ctx.storage.kv, outcome.code);
+          return { ok: false, kind: 'not_hosted', code: outcome.code };
+        }
+        return { ok: false, kind: outcome.kind, code: outcome.code };
+      });
     },
   });
+
+  /**
+   * Serializes the two hosted creation paths. The registration's background precreate and a lease
+   * bind started by the same sandbox hello would otherwise both pass the refusal check before
+   * either receives the tenant's decision and make two refused attempts.
+   */
+  private hostedCreationTail: Promise<unknown> = Promise.resolve();
+
+  private runHostedCreation<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.hostedCreationTail.then(work, work);
+    this.hostedCreationTail = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -2991,8 +3025,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
    * flag and backs off; success, an existing hosted row, a tombstone, an exhausted tenant budget,
    * or an unconfigured deployment clears it.
    *
-   * A tenant budget refusal is a decision, not a transient failure: the session records the one
-   * clear reason and keeps it, and no later precreate for this session is attempted.
+   * The attempt shares {@link runHostedCreation} with the lease bind, so a sandbox hello that starts
+   * this recovery and then binds cannot make two refused attempts: whichever runs second re-reads
+   * the decision and stops.
    */
   private async retryHostedPrecreate(): Promise<void> {
     if (!this.hostedPrecreatePending()) return;
@@ -3007,32 +3042,39 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     }
     const retryAt = this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY);
     if (typeof retryAt === 'number' && retryAt > Date.now()) return;
-    const result = await this.hostedPrecreate(this.env, this.ctx, {
-      ...identity,
-      createdOnPlatform: this.metadata?.identity.createdOnPlatform ?? null,
-    });
-    if (result === 'hosted_storage_limit') {
-      recordHostedRefusal(this.ctx.storage.kv, HOSTED_STORAGE_LIMIT_CODE);
+    await this.runHostedCreation(async () => {
+      // An overlapping attempt may have finished while this one waited for its turn.
+      if (!this.hostedPrecreatePending()) return;
+      if (readHostedRefusal(this.ctx.storage.kv) !== undefined) {
+        this.clearHostedPrecreatePending();
+        return;
+      }
+      const queuedRetryAt = this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_RETRY_AT_KEY);
+      if (typeof queuedRetryAt === 'number' && queuedRetryAt > Date.now()) return;
+      const result = await this.hostedPrecreate(this.env, this.ctx, {
+        ...identity,
+        createdOnPlatform: this.metadata?.identity.createdOnPlatform ?? null,
+      });
+      if (result === 'hosted_storage_limit') {
+        // The one identifier-free warning is written where the refusal is first recorded, so the
+        // registration and bind paths cannot both log it.
+        recordHostedRefusal(this.ctx.storage.kv, HOSTED_STORAGE_LIMIT_CODE);
+        this.clearHostedPrecreatePending();
+        return;
+      }
+      if (result === 'failed') {
+        const failures = (this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_FAILURES_KEY) ?? 0) + 1;
+        const delay = Math.min(
+          HOSTED_PRECREATE_INITIAL_RETRY_MS * 2 ** (failures - 1),
+          HOSTED_PRECREATE_MAX_RETRY_MS
+        );
+        this.ctx.storage.kv.put(HOSTED_PRECREATE_FAILURES_KEY, failures);
+        this.ctx.storage.kv.put(HOSTED_PRECREATE_RETRY_AT_KEY, Date.now() + delay);
+        await this.armHostedPrecreateRecovery(Date.now() + delay);
+        return;
+      }
       this.clearHostedPrecreatePending();
-      logControlDiagnostic(
-        'session_hosted_storage_limit',
-        { sessionId: this.sessionId, reason: HOSTED_STORAGE_LIMIT_CODE },
-        'warn'
-      );
-      return;
-    }
-    if (result === 'failed') {
-      const failures = (this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_FAILURES_KEY) ?? 0) + 1;
-      const delay = Math.min(
-        HOSTED_PRECREATE_INITIAL_RETRY_MS * 2 ** (failures - 1),
-        HOSTED_PRECREATE_MAX_RETRY_MS
-      );
-      this.ctx.storage.kv.put(HOSTED_PRECREATE_FAILURES_KEY, failures);
-      this.ctx.storage.kv.put(HOSTED_PRECREATE_RETRY_AT_KEY, Date.now() + delay);
-      await this.armHostedPrecreateRecovery(Date.now() + delay);
-      return;
-    }
-    this.clearHostedPrecreatePending();
+    });
   }
 
   private announceHostedSession(): void {

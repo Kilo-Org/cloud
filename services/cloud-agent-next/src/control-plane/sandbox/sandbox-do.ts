@@ -7858,9 +7858,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const decision = await this.bindSessionLease(ownerId, sessionId, incarnation);
     if (decision.kind === 'unavailable') return { kind: 'unavailable' };
     if (decision.kind === 'stale_incarnation') return { kind: 'stale_incarnation' };
-    // A terminal refusal (an exhausted tenant budget) is not hosted for this upload either:
-    // Session Sync has no row to bind, and its own admission answers the same limit once.
-    if (decision.kind === 'not_hosted' || decision.kind === 'refused') {
+    if (decision.kind === 'not_hosted') {
       return {
         kind: 'not_hosted',
         allocationID: incarnation.allocationID,

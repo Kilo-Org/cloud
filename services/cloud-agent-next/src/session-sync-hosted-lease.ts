@@ -8,29 +8,45 @@
  * without any Session Sync call, so a paused old wrapper can never fence the live one.
  */
 
+import { logControlDiagnostic } from './sandbox-control/diagnostics.js';
+
 /** The Session DO KV key holding this session's committed lease. */
 export const SESSION_SYNC_LEASE_KEY = 'session_sync_hosted_lease';
 
 /**
- * The Session DO KV key holding this session's one terminal hosted refusal. Session Sync has no
- * row for the session, and its refusal is a decision, so retrying cannot host it.
+ * The Session DO KV key holding this session's terminal hosted creation refusal. Session Sync's
+ * tenant admission answered a decision, not a dependency failure, so the pending-precreate recovery
+ * stops and later uploads probe for a hosted row instead of re-running precreate.
  */
 export const SESSION_SYNC_HOSTED_REFUSAL_KEY = 'session_sync_hosted_refusal';
 
 type RefusalStorage = {
   get<T>(key: string): T | undefined;
   put(key: string, value: unknown): void;
+  delete(key: string): void;
 };
 
-/** The recorded refusal, or undefined while the session may still be hosted. */
+/** The recorded refusal, or undefined while the session may still create a hosted row. */
 export function readHostedRefusal(storage: RefusalStorage): string | undefined {
   const stored = storage.get<unknown>(SESSION_SYNC_HOSTED_REFUSAL_KEY);
   return typeof stored === 'string' && stored !== '' ? stored : undefined;
 }
 
-/** Records the refusal once; the value is a stable code, never a message with customer content. */
+/**
+ * Records the terminal refusal once. The first record writes the stable code and the session's one
+ * structured warning; that line carries the code only, because a refusal log never names a session,
+ * user or tenant. A later record is a no-op, so registration-first and bind-first discoveries of
+ * the same refusal cannot log twice.
+ */
 export function recordHostedRefusal(storage: RefusalStorage, code: string): void {
+  if (readHostedRefusal(storage) !== undefined) return;
   storage.put(SESSION_SYNC_HOSTED_REFUSAL_KEY, code);
+  logControlDiagnostic('session_hosted_storage_limit', { reason: code }, 'warn');
+}
+
+/** Drops the record once Session Sync confirms a hosted row, so uploads attach its producer. */
+export function clearHostedRefusal(storage: RefusalStorage): void {
+  storage.delete(SESSION_SYNC_HOSTED_REFUSAL_KEY);
 }
 
 export type HostedLeaseBinding = {
@@ -54,20 +70,18 @@ export type HostedLeaseIncoming = {
 export type HostedLeaseRead =
   | { kind: 'bound'; producerEpoch: number }
   | { kind: 'not_hosted' }
-  | { kind: 'refused'; code: string }
   | { kind: 'stale' }
   | { kind: 'none' };
 
 export type HostedLeaseDecision =
   | { kind: 'bound'; producerEpoch: number }
   | { kind: 'not_hosted' }
-  | { kind: 'refused'; code: string }
   | { kind: 'stale_incarnation' }
   | { kind: 'unavailable'; code: string };
 
 export type HostedLeaseAdvanceOutcome =
   | { ok: true; producerEpoch: number }
-  | { ok: false; kind: 'not_hosted' | 'refused' | 'unavailable'; code: string };
+  | { ok: false; kind: 'not_hosted' | 'unavailable'; code: string };
 
 type Storage = {
   get<T>(key: string): T | undefined;
@@ -117,15 +131,11 @@ export function createHostedLeaseCoordinator(input: {
     return run;
   };
   const read = (): HostedLeaseBinding | null => parseBinding(input.storage.get<unknown>(input.key));
-  const refused = (): string | undefined => readHostedRefusal(input.storage);
 
   const readVerified = (verified: {
     allocationID: string;
     wrapperInstanceID: string;
   }): HostedLeaseRead => {
-    // A recorded refusal is the session's decision: no read or upload can change it by retrying.
-    const refusal = refused();
-    if (refusal !== undefined) return { kind: 'refused', code: refusal };
     const stored = read();
     if (stored === null) return { kind: 'none' };
     if (
@@ -143,14 +153,10 @@ export function createHostedLeaseCoordinator(input: {
   const bind = (incoming: HostedLeaseIncoming): Promise<HostedLeaseDecision> =>
     serialize(async () => {
       const stored = read();
-      if (stored !== null && incoming.incarnationSeq < stored.incarnationSeq) {
-        return { kind: 'stale_incarnation' };
-      }
-      // A terminal refusal answers every later bind without another Session Sync call, so one
-      // refused precreate never repeats for the session's next incarnation or upload.
-      const refusal = refused();
-      if (refusal !== undefined) return { kind: 'refused', code: refusal };
       if (stored !== null) {
+        if (incoming.incarnationSeq < stored.incarnationSeq) {
+          return { kind: 'stale_incarnation' };
+        }
         const samePair =
           stored.allocationID === incoming.allocationID &&
           stored.wrapperInstanceID === incoming.wrapperInstanceID;
@@ -183,10 +189,6 @@ export function createHostedLeaseCoordinator(input: {
           };
           input.storage.put(input.key, next);
           return { kind: 'not_hosted' };
-        }
-        if (outcome.kind === 'refused') {
-          recordHostedRefusal(input.storage, outcome.code);
-          return { kind: 'refused', code: outcome.code };
         }
         return { kind: 'unavailable', code: outcome.code };
       }
@@ -249,10 +251,7 @@ export type UploadLeaseAction =
 
 export function uploadLeaseAction(read: HostedLeaseRead): UploadLeaseAction {
   if (read.kind === 'bound') return { kind: 'attach', producerEpoch: read.producerEpoch };
-  // A confirmed non-hosted session, or a terminal hosted refusal such as an exhausted tenant
-  // budget, uploads without a producer: Session Sync has no row to bind, and the upload's own
-  // admission answers the same non-retryable limit instead of a retried 503.
-  if (read.kind === 'not_hosted' || read.kind === 'refused') return { kind: 'omit' };
+  if (read.kind === 'not_hosted') return { kind: 'omit' };
   // A cached pair from another incarnation is not a decision: the restart bind may have been
   // skipped or failed. The Sandbox DO resolves its current incarnation, and only a matching
   // answer attaches; an answer for a different pair denies the stale caller there.

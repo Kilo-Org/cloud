@@ -33,8 +33,10 @@ import { verifyUtsStaffToken } from './staff-token';
 
 type CrudPrincipal = 'crud' | 'dev-crud';
 
-const crudClients: Record<CrudPrincipal, { identityId: string; client: InfisicalClient } | null> =
-  { crud: null, 'dev-crud': null };
+const crudClients: Record<CrudPrincipal, { identityId: string; client: InfisicalClient } | null> = {
+  crud: null,
+  'dev-crud': null,
+};
 
 function crudClientFor(
   env: Env,

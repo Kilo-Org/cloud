@@ -196,46 +196,44 @@ export const adminSecretsRouter = createTRPCRouter({
       return request;
     }),
 
-  listRequests: adminProcedure
-    .input(ListRequestsInput)
-    .query(async ({ input, ctx }) => {
-      // The viewer is the staff subject STS files a request under: this row's id is the UTS
-      // subject (`request-actors.ts` resolves the same subs), so the page can tell the requester
-      // of a request from everyone else before offering the blind-write form.
-      const viewerSub = ctx.user.id;
-      const activeCursor = input.cursor ?? input.activeCursor;
-      const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_LIST_REQUESTS_PATH, {
-        ...(activeCursor === undefined ? {} : { activeCursor }),
-      });
-      const requests = required(result.requests);
-      const uniqueSubs = collectRequestActorSubs(requests);
-      let actors: SecretRequestActors = {};
-      if (uniqueSubs.length > 0) {
-        try {
-          const rows = await db
-            .select({
-              id: kilocode_users.id,
-              email: kilocode_users.google_user_email,
-              name: kilocode_users.google_user_name,
-            })
-            .from(kilocode_users)
-            .where(inArray(kilocode_users.id, uniqueSubs));
-          actors = actorsFromRows(rows);
-        } catch {
-          console.warn(
-            'admin.secrets.listRequests: actor lookup failed; falling back to raw subjects'
-          );
-          actors = {};
-        }
+  listRequests: adminProcedure.input(ListRequestsInput).query(async ({ input, ctx }) => {
+    // The viewer is the staff subject STS files a request under: this row's id is the UTS
+    // subject (`request-actors.ts` resolves the same subs), so the page can tell the requester
+    // of a request from everyone else before offering the blind-write form.
+    const viewerSub = ctx.user.id;
+    const activeCursor = input.cursor ?? input.activeCursor;
+    const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_LIST_REQUESTS_PATH, {
+      ...(activeCursor === undefined ? {} : { activeCursor }),
+    });
+    const requests = required(result.requests);
+    const uniqueSubs = collectRequestActorSubs(requests);
+    let actors: SecretRequestActors = {};
+    if (uniqueSubs.length > 0) {
+      try {
+        const rows = await db
+          .select({
+            id: kilocode_users.id,
+            email: kilocode_users.google_user_email,
+            name: kilocode_users.google_user_name,
+          })
+          .from(kilocode_users)
+          .where(inArray(kilocode_users.id, uniqueSubs));
+        actors = actorsFromRows(rows);
+      } catch {
+        console.warn(
+          'admin.secrets.listRequests: actor lookup failed; falling back to raw subjects'
+        );
+        actors = {};
       }
-      return {
-        requests,
-        actors,
-        activeHasMore: required(result.activeHasMore),
-        activeCursor: required(result.activeCursor),
-        viewerSub,
-      };
-    }),
+    }
+    return {
+      requests,
+      actors,
+      activeHasMore: required(result.activeHasMore),
+      activeCursor: required(result.activeCursor),
+      viewerSub,
+    };
+  }),
 
   approvalChallenge: superadminProcedure
     .meta({

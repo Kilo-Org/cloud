@@ -233,15 +233,17 @@ jest.mock('@tanstack/react-query', () => ({
     ) => {
       mockMutateCalls.push({ kind: options.__mockKind ?? 'unknown', variables });
       const invokeSuccess = (data: unknown) => {
-        (
-          options.onSuccess as ((data: unknown, variables: unknown) => void) | undefined
-        )?.(data, variables);
+        (options.onSuccess as ((data: unknown, variables: unknown) => void) | undefined)?.(
+          data,
+          variables
+        );
         callbacks?.onSuccess?.(data, variables);
       };
       const invokeError = (error: Error) => {
-        (
-          options.onError as ((error: Error, variables: unknown) => void) | undefined
-        )?.(error, variables);
+        (options.onError as ((error: Error, variables: unknown) => void) | undefined)?.(
+          error,
+          variables
+        );
         callbacks?.onError?.(error, variables);
       };
       if (options.__mockKind === 'executeDelete') {
@@ -2111,9 +2113,7 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockMutationErrors.devExport = 'incomplete_visibility';
     renderPage();
     act(() => buttonByText('Download .env.local').click());
-    expect(mockToastError).toHaveBeenCalledWith(
-      expect.stringContaining('refused this dev export')
-    );
+    expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('refused this dev export'));
     expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('download again'));
     expect(mockToastError).not.toHaveBeenCalledWith(
       expect.stringContaining('submit a new production change request')

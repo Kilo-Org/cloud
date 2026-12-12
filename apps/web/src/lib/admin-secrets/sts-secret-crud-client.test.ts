@@ -167,9 +167,13 @@ describe('callStsSecretCrud rejectedBySub opt-in', () => {
     mockMintAccountToken.mockClear();
     mockWorkloadToken.mockClear();
 
-    await callStsSecretCrud('/v1/internal/secret-crud/dev-export', { folder: '/shared' }, {
-      credentials,
-    });
+    await callStsSecretCrud(
+      '/v1/internal/secret-crud/dev-export',
+      { folder: '/shared' },
+      {
+        credentials,
+      }
+    );
     await callStsSecretCrud(
       '/v1/internal/secret-crud/dev-export',
       { folder: '/workloads/web' },

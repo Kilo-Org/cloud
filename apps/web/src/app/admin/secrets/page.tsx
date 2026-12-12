@@ -1102,7 +1102,12 @@ function ProdTab({
         {requests.isError ? (
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-red-700">Failed to load requests: {errorMessage(requests.error)}</p>
-            <Button type="button" size="sm" variant="outline" onClick={() => void requests.refetch()}>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => void requests.refetch()}
+            >
               Retry
             </Button>
           </div>

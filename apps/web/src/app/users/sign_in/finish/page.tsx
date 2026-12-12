@@ -2,14 +2,24 @@
 
 import { useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
+import { z } from 'zod';
 import { Button } from '@/components/ui/button';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
-import { useBrowserSignOut } from '@/lib/auth/browser-sign-out';
+import { retryAfterSeconds, useBrowserSignOut } from '@/lib/auth/browser-sign-out';
 
 type State =
   | { phase: 'ready' | 'pending' | 'fresh_sign_in_required' | 'different_browser_account' }
-  | { phase: 'unavailable'; retryAfterSeconds?: number }
+  | { phase: 'unavailable'; retryAfterSeconds: number | null }
   | { phase: 'chatgpt_signed_in'; returnUrl: string };
+
+/** The legacy completion answer; any other shape names no destination and no refusal. */
+const LegacyCompleteResponseSchema = z.object({
+  status: z.string().optional(),
+  outcome: z.string().optional(),
+  error: z.string().optional(),
+  location: z.string().optional(),
+  offerChatGptConnection: z.boolean().optional(),
+});
 
 export default function FinishLegacySignInPage() {
   const [state, setState] = useState<State>({ phase: 'ready' });
@@ -38,17 +48,12 @@ export default function FinishLegacySignInPage() {
         redirect: 'error',
         cache: 'no-store',
       });
-      const result = (await response.json().catch(() => null)) as {
-        status?: unknown;
-        outcome?: unknown;
-        error?: unknown;
-        location?: unknown;
-        offerChatGptConnection?: unknown;
-      } | null;
+      const parsed = LegacyCompleteResponseSchema.safeParse(
+        await response.json().catch(() => null)
+      );
+      const result = parsed.success ? parsed.data : null;
       const destination =
-        typeof result?.location === 'string'
-          ? URL.parse(result.location, window.location.origin)
-          : null;
+        result?.location === undefined ? null : URL.parse(result.location, window.location.origin);
       const signedIn =
         result?.outcome === 'browser_session_signed_in' || result?.status === 'current';
       if (
@@ -62,20 +67,15 @@ export default function FinishLegacySignInPage() {
         window.location.assign(destination);
         return;
       }
-      const retryAfterHeader = response.headers.get('retry-after');
-      const retryAfterSeconds =
-        retryAfterHeader !== null && /^\d+$/.test(retryAfterHeader)
-          ? Number(retryAfterHeader)
-          : undefined;
       if (result?.error === 'different_browser_account') {
         setState({ phase: 'different_browser_account' });
       } else if (response.status === 503) {
-        setState({ phase: 'unavailable', retryAfterSeconds });
+        setState({ phase: 'unavailable', retryAfterSeconds: retryAfterSeconds(response) });
       } else {
         setState({ phase: 'fresh_sign_in_required' });
       }
     } catch {
-      setState({ phase: 'unavailable' });
+      setState({ phase: 'unavailable', retryAfterSeconds: null });
     } finally {
       inFlight.current = false;
     }
@@ -135,7 +135,7 @@ export default function FinishLegacySignInPage() {
             >
               Sign-in could not be confirmed. No new session was delivered to this page.
             </div>
-            {state.retryAfterSeconds !== undefined && (
+            {state.retryAfterSeconds !== null && (
               <p className="text-muted-foreground text-sm">
                 {state.retryAfterSeconds === 1
                   ? 'Wait 1 second, then try again.'
@@ -157,9 +157,6 @@ export default function FinishLegacySignInPage() {
             </div>
             <Button asChild>
               <Link href="/users/sign_in">Start a new sign-in</Link>
-            </Button>
-            <Button asChild variant="outline">
-              <Link href="/users/sign_in">Back to sign-in</Link>
             </Button>
           </>
         )}

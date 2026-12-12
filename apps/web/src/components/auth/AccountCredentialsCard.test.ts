@@ -221,18 +221,18 @@ async function flush() {
 }
 
 describe('credentialSignInPath', () => {
-  test('a fresh setup uses the server-provided path, reauth keeps its own start', () => {
+  test('a fresh setup starts a plain UTS sign-in, and only a reauth names the session', () => {
     expect(credentialSignInPath(false, null, '/profile')).toBe(
       '/api/auth/uts/start?callbackPath=%2Fprofile'
     );
-    expect(
-      credentialSignInPath(false, 'session-reference', '/profile', '/api/auth/uts/cohort-start')
-    ).toBe('/api/auth/uts/cohort-start?callbackPath=%2Fprofile');
+    expect(credentialSignInPath(false, 'session-reference', '/profile')).toBe(
+      '/api/auth/uts/start?callbackPath=%2Fprofile'
+    );
     expect(credentialSignInPath(true, 'session-reference', '/profile')).toBe(
       '/api/auth/uts/start?callbackPath=%2Fprofile&reauth=session-reference'
     );
-    expect(credentialSignInPath(true, null, '/profile', '/api/auth/uts/cohort-start')).toBe(
-      '/api/auth/uts/cohort-start?callbackPath=%2Fprofile'
+    expect(credentialSignInPath(true, null, '/profile')).toBe(
+      '/api/auth/uts/start?callbackPath=%2Fprofile'
     );
   });
 });

@@ -176,3 +176,17 @@ export function credentialIssuanceRecorder(
     }
   };
 }
+
+/**
+ * Records the receipt for a prepared successful response, then returns that response. Every
+ * caller commits and signs the returned credential before the response exists, so the receipt can
+ * only describe a completed issuance.
+ */
+export async function withCredentialIssuanceReceipt<R extends Response>(
+  response: R,
+  observation: WebCredentialIssuanceObservation
+): Promise<R> {
+  const record = credentialIssuanceRecorder();
+  if (record) await record(observation);
+  return response;
+}

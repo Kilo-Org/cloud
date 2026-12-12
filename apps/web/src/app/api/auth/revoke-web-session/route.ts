@@ -14,14 +14,12 @@ import {
   hasScopedBrowserAuthority,
   readBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
 import {
-  endUtsBrowserSessionsOf,
-  requiresUtsSignOutConfirmation,
-  utsSignOutEnvironment,
+  endUtsBrowserSessionsFor,
+  signOutEndedSession,
 } from '@/lib/auth/uts-sign-out-everywhere';
 import {
   auditAuthRoute,
@@ -63,21 +61,6 @@ async function readExpectedUserId(
     : { ok: false };
 }
 
-/**
- * Ends the account's UTS browser sessions before the legacy pepper rotates. A deployment with no
- * UTS copy and no registered deployment to reach holds nothing to end, so its pepper rotation is
- * the whole revocation. A copy, an authority or a registered deployment cannot be skipped and
- * cannot be confirmed without a connection, and answers retryable.
- */
-async function endUtsBrowserSessionsFor(
-  environment: UtsEnvironment | undefined,
-  userId: string,
-  endedSession: string
-): Promise<boolean> {
-  if (!requiresUtsSignOutConfirmation()) return true;
-  const target = environment ?? utsSignOutEnvironment();
-  return target !== null && (await endUtsBrowserSessionsOf(target, userId, endedSession));
-}
 
 /**
  * The confirmed revocation's answer also expires this request's NextAuth session cookies, so the
@@ -175,7 +158,7 @@ export async function POST(request: Request) {
             attempt.userId = auth.user.id;
             return revokedBrowserSessionResponse(cookie);
           }
-          const endedSession = auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
+          const endedSession = signOutEndedSession(auth);
           if (!(await endUtsBrowserSessionsFor(setup.environment, auth.user.id, endedSession))) {
             // UTS must end the account's sessions before the legacy pepper rotates, so the
             // browser's cookie stays valid for an account-bound retry.
@@ -192,8 +175,7 @@ export async function POST(request: Request) {
               selected.authority,
               auth.user.id,
               auth.webSessionPepper,
-              true,
-              false
+              true
             ))
           ) {
             return refused();
@@ -239,7 +221,7 @@ export async function POST(request: Request) {
           return revokedBrowserSessionResponse(cookie);
         }
         attempt.userId = user.id;
-        const endedSession = auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
+        const endedSession = signOutEndedSession(auth);
         if (!(await endUtsBrowserSessionsFor(setup?.environment, user.id, endedSession))) {
           // UTS must end the account's sessions before the legacy pepper rotates, so the
           // browser's cookie stays valid for an account-bound retry.

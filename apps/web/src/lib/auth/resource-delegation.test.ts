@@ -34,8 +34,9 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
   getUserFromAuth: jest.fn(),
 }));
 jest.mock('@/lib/organizations/organization-auth', () => ({ getAuthorizedOrgContext: jest.fn() }));
-jest.mock('@/lib/auth/browser-resource-token', () => ({
-  mintBrowserResourceToken: jest.fn(),
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
+  mintFromRequestSession: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-audit-logs', () => ({
   createAuditLog: jest.fn(),
@@ -56,7 +57,7 @@ import {
   getResourceDelegationAuthority,
 } from './resource-delegation';
 import * as kiloTokenSigning from '@/lib/auth/kilo-token-signing';
-import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
+import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   getUserFromAuth,
@@ -94,7 +95,7 @@ test.each(['owner', 'member', 'admin', 'billing_manager'] as const)(
         membershipSso: { status: 'not_required' },
       },
     });
-    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
       token: 'uts-token',
       expiresAt: 'expiry',
@@ -125,7 +126,7 @@ test.each(['owner', 'member', 'admin', 'billing_manager'] as const)(
     if (role === 'admin' || role === 'billing_manager') {
       expect(response.status).toBe(403);
       expect(await response.json()).not.toHaveProperty('token');
-      expect(mintBrowserResourceToken).not.toHaveBeenCalled();
+      expect(mintFromRequestSession).not.toHaveBeenCalled();
       return;
     }
     expect(response.status).toBe(200);
@@ -135,18 +136,19 @@ test.each(['owner', 'member', 'admin', 'billing_manager'] as const)(
       organizationId: organization.id,
       scope: 'ai-attribution:identity.read',
     });
-    expect(mintBrowserResourceToken).toHaveBeenCalledWith(
+    expect(mintFromRequestSession).toHaveBeenCalledWith(
       expect.objectContaining({
         webSessionId: 'session-1',
-        scope: 'ai-attribution:identity.read',
-        org: organization.id,
+        target: expect.objectContaining({
+          scope: 'ai-attribution:identity.read',
+          org: organization.id,
+        }),
       })
     );
-    jest.mocked(mintBrowserResourceToken).mockResolvedValue({
+    jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'refused',
       reason: 'unavailable',
       error: 'resource_token_unavailable',
-      retryAfterSeconds: null,
     });
     expect(
       (

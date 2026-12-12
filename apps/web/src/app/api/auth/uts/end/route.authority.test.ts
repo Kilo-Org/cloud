@@ -89,6 +89,7 @@ jest.mock('@/lib/auth/auth-audit', () => ({
   recordAuthEvent: jest.fn(),
 }));
 jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
+  ...jest.requireActual('@/lib/auth/uts-sign-out-everywhere'),
   endUtsBrowserSessionsOf: jest.fn(),
   requiresUtsSignOutConfirmation: jest.fn(() => true),
 }));
@@ -517,16 +518,7 @@ test('an unconfirmed initial-binding rollback keeps the pepper and every cookie 
   expect(confirmed.status).toBe(200);
   expect(await confirmed.json()).toEqual({ status: 'ended' });
   expect(confirmed.headers.getSetCookie()).toEqual(expectedCookies);
-  // UTS already ended the account's sessions, so the local end never queues a second outbox row.
-  expect(endInitialBrowserSession).toHaveBeenCalledWith(
-    cookie,
-    true,
-    initial,
-    oldUser.id,
-    null,
-    true,
-    false
-  );
+  expect(endInitialBrowserSession).toHaveBeenCalledWith(cookie, true, initial, oldUser.id, null, true);
 });
 
 test('a rollback initial binding always confirms UTS, even with the account copy off', async () => {

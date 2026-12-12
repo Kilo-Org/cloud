@@ -1,3 +1,4 @@
+import { NextResponse } from 'next/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import type * as FindUserById from '@kilocode/web-shared/lib/user/find-user-by-id';
 
@@ -91,6 +92,18 @@ function postComplete(body?: unknown): Promise<Response> {
 
 const codeProof = { code: '123456', challengeId: CHALLENGE_ID };
 
+/** The read `getUserFromSessionForCredentialIssuance` answers when the session check is down. */
+function sessionCheckUnavailable() {
+  return {
+    user: null,
+    authFailedResponse: NextResponse.json(
+      { success: false, error: 'Session check unavailable' },
+      { status: 503, headers: { 'Retry-After': '7' } }
+    ),
+    sessionCheckUnavailable: { retryAfterSeconds: 7 },
+  } as never;
+}
+
 describe('/api/auth/pending-link/complete', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -118,6 +131,24 @@ describe('/api/auth/pending-link/complete', () => {
     expect(response.headers.get('location')).toContain('error=SESSION_REQUIRED');
     expect(mockComplete).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ['GET', () => GET(new Request(completeUrl))],
+    ['POST', () => postComplete(codeProof)],
+  ])(
+    '%s answers a retryable 503 when the session cannot be checked, keeping the link',
+    async (_method, send) => {
+      mockSession.mockResolvedValue(sessionCheckUnavailable());
+
+      const response = await send();
+
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('7');
+      expect(mockClearCookie).not.toHaveBeenCalled();
+      expect(mockConsumeCode).not.toHaveBeenCalled();
+      expect(mockComplete).not.toHaveBeenCalled();
+    }
+  );
 
   it('GET with another account signed in redirects with WRONG_ACCOUNT', async () => {
     mockSession.mockResolvedValue({ user: { id: 'someone-else' } } as never);

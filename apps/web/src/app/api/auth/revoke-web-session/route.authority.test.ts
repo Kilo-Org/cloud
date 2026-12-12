@@ -7,7 +7,10 @@ import {
   endInitialBrowserSession,
   readBrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { endUtsBrowserSessionsOf, utsSignOutEnvironment } from '@/lib/auth/uts-sign-out-everywhere';
+import {
+  endUtsBrowserSessionsFor,
+  endUtsBrowserSessionsOf,
+} from '@/lib/auth/uts-sign-out-everywhere';
 import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({ getUserFromAuth: jest.fn() }));
@@ -31,8 +34,8 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
 }));
 jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
   ...jest.requireActual('@/lib/auth/uts-sign-out-everywhere'),
+  endUtsBrowserSessionsFor: jest.fn(),
   endUtsBrowserSessionsOf: jest.fn(),
-  utsSignOutEnvironment: jest.fn(() => 'development'),
 }));
 jest.mock('@/lib/auth/auth-audit', () => ({
   auditAuthRoute: (_request: unknown, _attempt: unknown, run: () => Promise<Response>) => run(),
@@ -64,7 +67,11 @@ beforeEach(() => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
   // No UTS app origin by default: the legacy flow is the one under test.
   jest.mocked(browserSessionSetup).mockReturnValue(null);
-  jest.mocked(utsSignOutEnvironment).mockReturnValue('development');
+  jest
+    .mocked(endUtsBrowserSessionsFor)
+    .mockImplementation(async (environment, userId, endedSession) =>
+      endUtsBrowserSessionsOf(environment ?? 'development', userId, endedSession)
+    );
   jest.mocked(endUtsBrowserSessionsOf).mockResolvedValue(true);
   jest.mocked(revokeWebSessions).mockResolvedValue({ user, rotationId: 'synthetic-rotation' });
 });
@@ -423,8 +430,7 @@ describe('initial browser binding', () => {
       { binding_hash: 'synthetic-binding', generation: 'synthetic-generation' },
       user.id,
       'synthetic-pepper',
-      true,
-      false
+      true
     );
   });
 

@@ -1,4 +1,3 @@
-import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import {
   createSignInCode,
@@ -42,10 +41,7 @@ export const POST = withRestTiming(
       return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
     }
 
-    const eligibility = await checkEmailSignInEligibility(
-      user.google_user_email,
-      request as NextRequest
-    );
+    const eligibility = await checkEmailSignInEligibility(user.google_user_email, request);
     if (!eligibility.ok) {
       if (eligibility.errorCode === 'SIGNUP-RATE-LIMITED') {
         return NextResponse.json(

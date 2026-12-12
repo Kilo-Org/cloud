@@ -1,8 +1,8 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useState } from 'react';
 import { signOutBrowser, useBrowserSessionMode } from '@/lib/auth/browser-sign-out';
-import { useBrowserViewer } from '@/components/auth/UtsSessionProvider';
+import { usePinnedViewerUserId } from '@/components/auth/UtsSessionProvider';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { buildSsoAccountSwitchHref } from '@/lib/auth/sign-in-navigation';
@@ -28,21 +28,11 @@ export function SsoAccountMismatchNotice({
   expectedUserId,
 }: SsoAccountMismatchNoticeProps) {
   const mode = useBrowserSessionMode();
-  const viewer = useBrowserViewer();
   const [isSigningOut, setIsSigningOut] = useState(false);
   const [signOutFailed, setSignOutFailed] = useState(false);
-  // The account this card rendered, pinned at its first identity: an explicit prop wins, otherwise
-  // the canonical Kilo account the provider resolved for this page. A later sign-in as another
-  // account never rebinds it, so the revocation refuses the newer one instead of ending it.
-  const pinnedUserId = useRef<string | undefined>(expectedUserId);
-  useEffect(() => {
-    if (pinnedUserId.current === undefined) pinnedUserId.current = viewer.kiloUserId;
-  }, [viewer.kiloUserId]);
   // An action started before the provider resolved the account would be unbound, and a newer
-  // sign-in since could then be revoked. Keep the action closed until it knows one: `status`
-  // loading is the session check, `identityPending` the viewer read that follows it.
-  const identityPending =
-    pinnedUserId.current === undefined && (viewer.status === 'loading' || viewer.identityPending);
+  // sign-in since could then be revoked, so the action stays closed until it knows one.
+  const { pinnedUserId, identityPending } = usePinnedViewerUserId(expectedUserId);
 
   const handleSignOutAndContinue = async () => {
     if (isSigningOut || identityPending) return;
@@ -50,16 +40,15 @@ export function SsoAccountMismatchNotice({
     setSignOutFailed(false);
 
     try {
-      // Signing out and continuing is the action that fixes the mismatch. With NextAuth sessions
-      // it runs even if revoking the web session fails; with UTS sessions an unconfirmed step
-      // keeps the session. A failure of either call (a transient network error) must not strand
-      // the visitor on a disabled "Signing out…" button, so the catch below clears the loading
-      // state and shows the retryable inline error instead.
-      const renderedUserId = pinnedUserId.current;
+      // Signing out and continuing is the action that fixes the mismatch. Switching accounts ends
+      // only this browser's session: the account's other browsers and devices stay signed in. An
+      // unconfirmed step keeps the session, and a failure (a transient network error) must not
+      // strand the visitor on a disabled "Signing out…" button, so the catch below clears the
+      // loading state and shows the retryable inline error instead.
       await signOutBrowser(mode, {
         callbackUrl: buildSsoAccountSwitchHref(searchParams, mismatch.expectedEmail),
-        revokeAllBrowsers: mode === 'nextauth',
-        ...(renderedUserId === undefined ? {} : { expectedUserId: renderedUserId }),
+        revokeAllBrowsers: false,
+        ...(pinnedUserId === undefined ? {} : { expectedUserId: pinnedUserId }),
       });
     } catch {
       setIsSigningOut(false);

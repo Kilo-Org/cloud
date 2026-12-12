@@ -1,10 +1,12 @@
 import { createHash } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import {
+  browserProblemResponse,
   browserSessionResponse,
   browserSessionSetup,
   clearedCookie,
   completeBrowserSignIn,
+  signInNotConfirmedResponse,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { runAfterResponse } from '@/lib/after-response';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
@@ -35,14 +37,12 @@ const ROUTE = '/api/auth/uts/callback';
 export async function GET(request: NextRequest): Promise<Response> {
   const setup = browserSessionSetup();
   if (setup === null)
-    return browserSessionResponse({
+    return browserProblemResponse({
       status: 404,
-      html: {
-        title: 'Sign-in is not available',
-        message: 'Sign-in is not available on this deployment.',
-        tone: 'error',
-        primaryAction: { kind: 'link', label: 'Return to Kilo', href: '/' },
-      },
+      title: 'Sign-in is not available',
+      message: 'Sign-in is not available on this deployment.',
+      tone: 'error',
+      primaryAction: { kind: 'link', label: 'Return to Kilo', href: '/' },
     });
   const secure = setup.appOrigin.startsWith('https://');
   const retryHref = `${ROUTE}${request.nextUrl.search}`;
@@ -163,16 +163,11 @@ export async function GET(request: NextRequest): Promise<Response> {
             await releaseBrowserAuthority(claim.authority, claim.operation).catch(() => undefined);
           }
         }
-        return browserSessionResponse({
-          status: 503,
-          html: {
-            title: 'Sign-in could not be confirmed',
-            message: 'This browser could not confirm its sign-in.',
-            tone: 'warning',
-            primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
-            secondaryAction: { label: 'Start sign-in again', href: '/users/sign_in' },
-            appOrigin: setup.appOrigin,
-          },
+        return signInNotConfirmedResponse({
+          appOrigin: setup.appOrigin,
+          href: retryHref,
+          message: 'This browser could not confirm its sign-in.',
+          secondaryLabel: 'Start sign-in again',
         });
       }
       if (priorHandles.length > 0) {
@@ -208,18 +203,16 @@ export async function GET(request: NextRequest): Promise<Response> {
       if (claim !== undefined && claim.continuation !== undefined) {
         await restoreBrowserContinuation(claim.continuation).catch(() => undefined);
       }
-      return browserSessionResponse({
+      return browserProblemResponse({
         status: 503,
         retryAfterSeconds: outcome.retryAfterSeconds,
         setCookies: [...outcome.setCookies],
-        html: {
-          title: 'Sign-in could not finish yet',
-          message: 'The sign-in could not finish yet. Reload this page to try again.',
-          tone: 'warning',
-          primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
-          secondaryAction: { label: 'Start sign-in again', href: '/users/sign_in' },
-          appOrigin: setup.appOrigin,
-        },
+        title: 'Sign-in could not finish yet',
+        message: 'The sign-in could not finish yet. Reload this page to try again.',
+        tone: 'warning',
+        primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
+        secondaryAction: { label: 'Start sign-in again', href: '/users/sign_in' },
+        appOrigin: setup.appOrigin,
       });
     case 'restart':
       await recordAuthEvent(audit, {
@@ -228,33 +221,26 @@ export async function GET(request: NextRequest): Promise<Response> {
         method: 'uts',
         failureReason: outcome.reason,
       }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
-      return browserSessionResponse({
+      return browserProblemResponse({
         status: 400,
         setCookies: [...outcome.setCookies],
-        html: {
-          title: 'This sign-in can no longer finish',
-          message: 'This sign-in can no longer finish. Start the sign-in again.',
-          tone: 'error',
-          primaryAction: { kind: 'link', label: 'Start sign-in again', href: '/users/sign_in' },
-          secondaryAction: { label: 'Return to Kilo', href: '/' },
-          appOrigin: setup.appOrigin,
-        },
+        title: 'This sign-in can no longer finish',
+        message: 'This sign-in can no longer finish. Start the sign-in again.',
+        tone: 'error',
+        primaryAction: { kind: 'link', label: 'Start sign-in again', href: '/users/sign_in' },
+        secondaryAction: { label: 'Return to Kilo', href: '/' },
+        appOrigin: setup.appOrigin,
       });
     case 'failed':
       if (claim !== undefined) {
         try {
           await releaseBrowserAuthority(claim.authority, claim.operation);
         } catch {
-          return browserSessionResponse({
-            status: 503,
-            html: {
-              title: 'Sign-in could not be confirmed',
-              message: 'This browser could not confirm its sign-in.',
-              tone: 'warning',
-              primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
-              secondaryAction: { label: 'Start sign-in again', href: '/users/sign_in' },
-              appOrigin: setup.appOrigin,
-            },
+          return signInNotConfirmedResponse({
+            appOrigin: setup.appOrigin,
+            href: retryHref,
+            message: 'This browser could not confirm its sign-in.',
+            secondaryLabel: 'Start sign-in again',
           });
         }
       }
@@ -265,36 +251,34 @@ export async function GET(request: NextRequest): Promise<Response> {
         failureReason: outcome.code ?? outcome.reason,
         ...(outcome.userId === undefined ? {} : { userId: outcome.userId }),
       }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
-      return browserSessionResponse({
+      return browserProblemResponse({
         status: outcome.reason === 'account_refused' ? 403 : 400,
         setCookies: [...outcome.setCookies],
-        html: {
-          title:
-            outcome.reason === 'account_refused'
-              ? outcome.code === 'reauth_not_confirmed'
-                ? 'Verify your current account'
-                : 'Account cannot sign in here'
-              : 'The sign-in did not complete',
-          message:
-            outcome.reason === 'account_refused'
-              ? outcome.code === 'reauth_not_confirmed'
-                ? 'You must verify the currently signed-in account. This sign-in did not confirm that account: sign in again with the account already signed in on this browser, from the page that started the reauthentication.'
-                : 'This account cannot sign in here.'
-              : 'The sign-in did not complete. Start the sign-in again.',
-          tone: 'error',
-          primaryAction:
-            outcome.reason === 'account_refused' && outcome.code === 'reauth_not_confirmed'
-              ? {
-                  kind: 'link' as const,
-                  label: 'Return to account page',
-                  href: outcome.returnPath ?? '/profile',
-                }
-              : outcome.reason === 'account_refused'
-                ? { kind: 'link' as const, label: 'Use another account', href: '/users/sign_in' }
-                : { kind: 'link' as const, label: 'Start sign-in again', href: '/users/sign_in' },
-          secondaryAction: { label: 'Return to Kilo', href: '/' },
-          appOrigin: setup.appOrigin,
-        },
+        title:
+          outcome.reason === 'account_refused'
+            ? outcome.code === 'reauth_not_confirmed'
+              ? 'Verify your current account'
+              : 'Account cannot sign in here'
+            : 'The sign-in did not complete',
+        message:
+          outcome.reason === 'account_refused'
+            ? outcome.code === 'reauth_not_confirmed'
+              ? 'You must verify the currently signed-in account. This sign-in did not confirm that account: sign in again with the account already signed in on this browser, from the page that started the reauthentication.'
+              : 'This account cannot sign in here.'
+            : 'The sign-in did not complete. Start the sign-in again.',
+        tone: 'error',
+        primaryAction:
+          outcome.reason === 'account_refused' && outcome.code === 'reauth_not_confirmed'
+            ? {
+                kind: 'link' as const,
+                label: 'Return to account page',
+                href: outcome.returnPath ?? '/profile',
+              }
+            : outcome.reason === 'account_refused'
+              ? { kind: 'link' as const, label: 'Use another account', href: '/users/sign_in' }
+              : { kind: 'link' as const, label: 'Start sign-in again', href: '/users/sign_in' },
+        secondaryAction: { label: 'Return to Kilo', href: '/' },
+        appOrigin: setup.appOrigin,
       });
   }
 }

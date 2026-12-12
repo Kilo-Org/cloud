@@ -10,6 +10,8 @@ import {
 import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
 import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
+import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { recordAuthEvent, type AuthAuditRequest } from './auth-audit';
 import { utsInternalConnection } from './uts-internal-connection';
 
 const OPERATION = 'end-browser-sessions';
@@ -27,13 +29,6 @@ export type EndUtsBrowserSessionsOptions = {
   reason?: EndBrowserSessionsReason;
 };
 
-/**
- * The UTS deployment a standalone sign-out reaches, even where this deployment does not serve the
- * UTS browser sign-in itself (`UTS_WEB_ACCOUNT_COPY`). Null where no deployment is registered.
- */
-export function utsSignOutEnvironment(): UtsEnvironment | null {
-  return utsBrowserSessionServingEnvironment();
-}
 
 /**
  * Whether a sign-out must have UTS end the account's browser sessions before it rotates the local
@@ -44,12 +39,54 @@ export function utsSignOutEnvironment(): UtsEnvironment | null {
  * where the local pepper rotation is the whole sign-out.
  */
 export function requiresUtsSignOutConfirmation(): boolean {
-  const environment = utsSignOutEnvironment();
+  const environment = utsBrowserSessionServingEnvironment();
   return (
     webAccountCopyEnabled() ||
     webAuthorityEnabled() ||
     (environment !== null && utsInternalConnection(environment) !== null)
   );
+}
+
+/**
+ * The Web session a sign-out ends, as its operation id keys it: the session id the auth read
+ * resolved, else the pepper it rotated.
+ */
+export function signOutEndedSession(auth: {
+  webSessionId?: string;
+  webSessionPepper?: string | null;
+}): string {
+  return auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
+}
+
+/**
+ * Records one sign-out audit event. Scheduling never throws into the sign-out: a failed audit
+ * write is warned about once here, always caught.
+ */
+export async function recordSignOut(
+  audit: AuthAuditRequest,
+  entry:
+    | { outcome: 'success'; method: string; userId?: string | null }
+    | { outcome: 'failure'; method: string; userId?: string | null; failureReason: string }
+): Promise<void> {
+  await recordAuthEvent(audit, { action: 'auth.sign_out', ...entry }).catch(() =>
+    warnExceptInTest('Could not schedule the Web sign-out audit')
+  );
+}
+
+/**
+ * Ends the account's UTS browser sessions before the legacy pepper rotates. A deployment with no
+ * UTS copy and no registered deployment to reach holds nothing to end, so its pepper rotation is
+ * the whole revocation. A copy, an authority or a registered deployment cannot be skipped and
+ * cannot be confirmed without a connection, and answers retryable.
+ */
+export async function endUtsBrowserSessionsFor(
+  environment: UtsEnvironment | undefined,
+  userId: string,
+  endedSession: string
+): Promise<boolean> {
+  if (!requiresUtsSignOutConfirmation()) return true;
+  const target = environment ?? utsBrowserSessionServingEnvironment();
+  return target !== null && (await endUtsBrowserSessionsOf(target, userId, endedSession));
 }
 
 /**

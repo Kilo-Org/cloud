@@ -119,7 +119,13 @@ export const GET = withRestTiming('/api/auth/pending-link/complete', async () =>
     return redirectTo(`${pendingLinkPageUrl}?error=EXPIRED`);
   }
 
-  const sessionUser = (await getUserFromSessionForCredentialIssuance()).user;
+  const session = await getUserFromSessionForCredentialIssuance();
+  // A session that could not be checked is not a missing one: the retryable 503 keeps the
+  // pending link and its cookie for the retry.
+  if (session.sessionCheckUnavailable) {
+    return session.authFailedResponse;
+  }
+  const sessionUser = session.user;
   if (!sessionUser) {
     return redirectTo(`${pendingLinkPageUrl}?error=SESSION_REQUIRED`);
   }
@@ -167,6 +173,10 @@ async function attachPendingLink(request: Request, attempt: AuthAuditAttempt): P
     } catch (error) {
       captureException(error, { tags: { operation: 'pending_link_audit_email' } });
     }
+  }
+  if (session.sessionCheckUnavailable) {
+    attempt.failureReason = 'session_check_unavailable';
+    return session.authFailedResponse;
   }
   if (!sessionUser) {
     return NextResponse.json({ error: 'SESSION_REQUIRED' }, { status: 401 });

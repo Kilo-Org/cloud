@@ -1,8 +1,12 @@
 import { createRequire } from 'node:module';
 import * as React from 'react';
 import type { Root } from 'react-dom/client';
+import type * as BrowserSignOut from '@/lib/auth/browser-sign-out';
 
-jest.mock('@/lib/auth/browser-sign-out', () => ({ useBrowserSignOut: () => jest.fn() }));
+jest.mock('@/lib/auth/browser-sign-out', () => ({
+  ...jest.requireActual<typeof BrowserSignOut>('@/lib/auth/browser-sign-out'),
+  useBrowserSignOut: () => jest.fn(),
+}));
 jest.mock('@/components/auth/AuthPageLayout', () => ({
   AuthPageLayout: ({ children }: { children: React.ReactNode }) =>
     React.createElement('main', null, children),
@@ -173,9 +177,9 @@ test('an unavailable result shows Retry-After guidance, and Try again retries ex
 test('a fresh sign-in result stops with a styled primary action', async () => {
   await mount(Response.json({}, { status: 400 }), container => {
     expect(container.textContent).toContain('This sign-in cannot continue.');
-    expect(container.querySelector('a[href="/users/sign_in"]')?.textContent).toContain(
-      'Start a new sign-in'
-    );
+    expect(
+      [...container.querySelectorAll('a[href="/users/sign_in"]')].map(link => link.textContent)
+    ).toEqual(['Start a new sign-in']);
   });
 });
 

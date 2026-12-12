@@ -341,15 +341,6 @@ async function reauthAdmits(selected: BrowserAuthorityRead): Promise<boolean> {
   );
 }
 
-/**
- * A pre-deploy sign-up attempt whose stored `mode` no longer parses: its browser restarts at the
- * create entry instead of receiving an unavailable JSON response.
- */
-function retiredSignupAttempt(facts: unknown, provider: string): boolean {
-  if (typeof facts !== 'object' || facts === null) return false;
-  const saved = facts as { mode?: unknown; provider?: unknown };
-  return saved.mode === 'signup' && saved.provider === provider;
-}
 
 export async function withLegacyBrowserAttempt(
   request: NextRequest,
@@ -605,11 +596,7 @@ async function runLegacyBrowserAttempt(
       const row = await readBrowserContinuation(correlation, 'oauth_start');
       if (row === undefined) return unavailable();
       const facts = oauthStartSchema.safeParse(row.facts);
-      if (!facts.success) {
-        return retiredSignupAttempt(row.facts, oauth.data)
-          ? browserSessionResponse({ status: 303, location: '/users/sign_up' })
-          : unavailable();
-      }
+      if (!facts.success) return unavailable();
       if (facts.data.provider !== oauth.data) return unavailable();
       const savedAppleReauth = oauth.data === 'apple' && facts.data.mode === 'reauth';
       if (facts.data.mode !== mode && !(mode === 'link' && savedAppleReauth)) return unavailable();

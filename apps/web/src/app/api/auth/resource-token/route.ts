@@ -3,16 +3,12 @@ import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { PERSONAL_RESOURCE_SCOPES, isPersonalResourceScope } from '@/lib/auth/resource-delegation';
-import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
+import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { isSameOrigin } from '@/lib/auth/same-origin';
 import {
   resourceTokenRefusal as refusal,
   withResourceTokenRetryAfter,
 } from '@/lib/auth/browser-resource-token-response';
-
-function isSameOriginRequest(request: NextRequest): boolean {
-  const origin = request.headers.get('origin');
-  return origin !== null && origin === request.nextUrl.origin;
-}
 
 const UtsPersonalResourceTokenBodySchema = z.strictObject({
   scope: z.string().min(1).max(128),
@@ -59,13 +55,14 @@ async function issueUtsPersonalResourceToken(request: NextRequest, body: unknown
   if (request.headers.has('authorization')) {
     return NextResponse.json({ error: 'bearer_not_supported' }, { status: 403 });
   }
-  if (!isSameOriginRequest(request)) {
+  if (!isSameOrigin(request)) {
     return NextResponse.json({ error: 'Invalid request origin' }, { status: 403 });
   }
 
-  const { user, authFailedResponse, organizationId, webSessionId } = await getUserFromAuth({
-    adminOnly: false,
-  });
+  const { user, authFailedResponse, organizationId, webSessionId, utsBrowserSession } =
+    await getUserFromAuth({
+      adminOnly: false,
+    });
   if (authFailedResponse) {
     if (authFailedResponse.status === 401) return refusal('uts_session_stale', 401);
     return withResourceTokenRetryAfter(authFailedResponse);
@@ -77,19 +74,28 @@ async function issueUtsPersonalResourceToken(request: NextRequest, body: unknown
       { status: 403 }
     );
   }
+  if (webSessionId === undefined) return refusal('uts_session_stale', 401);
 
-  const minted = await mintBrowserResourceToken({
-    user,
+  const minted = await mintFromRequestSession({
+    session: utsBrowserSession,
+    userId: user.id,
     webSessionId,
-    scope,
-    cookieHeader: request.headers.get('cookie'),
+    target: { scope },
+    requireSessionDeadline: true,
   });
+  if (minted.kind === 'invalid_session') return refusal('uts_session_stale', 401);
+  if (minted.kind === 'retryable') {
+    return refusal('resource_token_unavailable', 503, minted.retryAfterSeconds);
+  }
   if (minted.kind === 'refused') {
-    if (minted.reason === 'no_session') return refusal('uts_session_stale', 401);
+    if (minted.rejectedClaim === 'sid') return refusal('uts_session_stale', 401);
     if (minted.reason === 'unavailable') {
-      return refusal(minted.error, 503, minted.retryAfterSeconds);
+      return refusal(minted.error ?? 'resource_token_unavailable', 503);
     }
-    return refusal(minted.error, minted.reason === 'denied' ? 403 : 400);
+    if (minted.reason === 'denied') {
+      return refusal(minted.error ?? 'resource_token_denied', 403);
+    }
+    return refusal(minted.error ?? 'invalid_scope', 400);
   }
 
   return NextResponse.json({ token: minted.token, expiresAt: minted.expiresAt, scope });

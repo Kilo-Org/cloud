@@ -36,6 +36,7 @@ import {
   readBrowserAuthority,
   readBrowserContinuation,
   releaseBrowserAuthority,
+  staleBrowserAuthorityCookies,
   storeBrowserContinuation,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import {
@@ -151,7 +152,13 @@ async function scopedPasskeyRequest(
           kind: 'passkey_start',
           facts: 'passkey_reauth',
         });
-        return bff.browserSessionResponse({ status: 200, json: { challengeId, options } });
+        // The ceremony starts on the selected authority, so the answer also expires the
+        // predecessor generations this browser still sends; no binding preflight is needed.
+        return bff.browserSessionResponse({
+          status: 200,
+          json: { challengeId, options },
+          setCookies: staleBrowserAuthorityCookies(selected, cookieHeader, secure),
+        });
       }
       if (body.action === 'verify') {
         const claimed = await consumeBrowserContinuation(
@@ -238,7 +245,11 @@ async function scopedPasskeyRequest(
         kind: 'passkey_start',
         user_id: subject,
       });
-      return bff.browserSessionResponse({ status: 200, json: { challengeId, options } });
+      return bff.browserSessionResponse({
+        status: 200,
+        json: { challengeId, options },
+        setCookies: staleBrowserAuthorityCookies(selected, cookieHeader, secure),
+      });
     }
     let verifiedOwner: string | null = null;
     if (body.action === 'verify') {

@@ -9,6 +9,7 @@ import {
 } from '@kilocode/db/schema';
 import { and, eq, inArray, isNull } from 'drizzle-orm';
 import { captureException } from '@sentry/nextjs';
+import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { APPLE_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { AppleJwtClientError, verifyAppleJwtWithJwks } from '@/lib/auth/apple-jwks';
@@ -201,7 +202,7 @@ function isFormContentType(contentType: string): boolean {
 
 class NotificationBodyTooLargeError extends Error {}
 
-async function readBoundedBody(request: NextRequest): Promise<ArrayBuffer> {
+async function readBoundedBody(request: NextRequest): Promise<Uint8Array> {
   const contentLength = request.headers.get('content-length');
   if (
     contentLength !== null &&
@@ -209,38 +210,10 @@ async function readBoundedBody(request: NextRequest): Promise<ArrayBuffer> {
   ) {
     throw new NotificationBodyTooLargeError();
   }
-  if (!request.body) return new ArrayBuffer(0);
-
-  const reader = request.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let totalBytes = 0;
-  try {
-    while (true) {
-      const chunk = await reader.read();
-      if (chunk.done) break;
-      totalBytes += chunk.value.byteLength;
-      if (totalBytes > MAX_NOTIFICATION_BODY_BYTES) {
-        try {
-          await reader.cancel();
-        } catch {
-          // The request remains rejected when stream cancellation fails.
-        }
-        throw new NotificationBodyTooLargeError();
-      }
-      chunks.push(chunk.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-
-  const body = new ArrayBuffer(totalBytes);
-  const view = new Uint8Array(body);
-  let offset = 0;
-  for (const chunk of chunks) {
-    view.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return body;
+  if (!request.body) return new Uint8Array(0);
+  const read = await readBoundedStream(request.body, MAX_NOTIFICATION_BODY_BYTES);
+  if (!read.ok) throw new NotificationBodyTooLargeError();
+  return read.bytes;
 }
 
 /**

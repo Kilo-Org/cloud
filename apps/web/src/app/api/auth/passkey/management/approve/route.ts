@@ -48,6 +48,11 @@ export const POST = withRestTiming(APPROVE_PATH, async (request: Request) => {
   const requestId = parsed.data.request;
 
   const auth = await getUserFromSessionForCredentialIssuance();
+  // A browser session that could not be checked is neither signed in nor signed out: the 503
+  // (with `Retry-After` when known) asks for a retry and leaves the request pending.
+  if (auth.sessionCheckUnavailable) {
+    return auth.authFailedResponse;
+  }
   if (!auth.user) {
     return NextResponse.redirect(approvalPageUrl(requestId, { error: 'sign_in' }), 303);
   }

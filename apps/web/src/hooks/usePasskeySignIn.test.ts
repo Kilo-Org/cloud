@@ -83,14 +83,33 @@ describe('runPasskeySignIn', () => {
 
   it.each([
     [409, 'browser_session_ended'],
+    [403, 'browser_session_refused'],
     [503, 'browser_session_unavailable'],
-  ])('stops before a passkey ceremony when binding returns %s', async (status, failure) => {
-    mockFetch.mockResolvedValueOnce(new Response(null, { status: Number(status) }));
-    await expect(runPasskeySignIn('/next', true)).rejects.toMatchObject({ failure });
-    expect(mockFetch).toHaveBeenCalledTimes(1);
-    expect(mockStartAuthentication).not.toHaveBeenCalled();
-    expect(mockSignIn).not.toHaveBeenCalled();
-  });
+  ] as const)(
+    'stops before a passkey ceremony when the options request refuses with %s',
+    async (status, failure) => {
+      mockFetch.mockResolvedValueOnce(Response.json({ error: failure }, { status }));
+      await expect(runPasskeySignIn('/next', true)).rejects.toMatchObject({ failure });
+      expect(mockFetch).toHaveBeenCalledTimes(1);
+      expect(mockFetch.mock.calls[0][0]).toBe('/api/auth/passkey/authenticate');
+      expect(mockStartAuthentication).not.toHaveBeenCalled();
+      expect(mockSignIn).not.toHaveBeenCalled();
+    }
+  );
+
+  it.each([
+    [true, 500, 'browser_session_ended'],
+    [false, 409, 'browser_session_ended'],
+  ] as const)(
+    'keeps an options refusal retryable unless an opted-in code and status agree (%s, %s)',
+    async (optedIn, status, error) => {
+      mockFetch.mockResolvedValueOnce(Response.json({ error }, { status }));
+      await expect(runPasskeySignIn('/next', optedIn)).rejects.toMatchObject({
+        failure: 'cancelled',
+      });
+      expect(mockStartAuthentication).not.toHaveBeenCalled();
+    }
+  );
 
   it.each([
     [true, 409, 'different_browser_account', 'different_browser_account'],
@@ -105,15 +124,14 @@ describe('runPasskeySignIn', () => {
   ] as const)(
     'requires an opted-in ceremony and matching status and code (%s, %s, %s)',
     async (optedIn, status, error, failure) => {
-      if (optedIn) mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
       mockFetch
-        .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+        .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: { challenge: 'c' } }))
         .mockResolvedValueOnce(Response.json({ error }, { status }));
       mockStartAuthentication.mockResolvedValue(ASSERTION);
 
       await expect(runPasskeySignIn('/next', optedIn)).rejects.toMatchObject({ failure });
       expect(mockSignIn).not.toHaveBeenCalled();
-      expect(mockFetch.mock.calls[optedIn ? 2 : 1][1]).toMatchObject(
+      expect(mockFetch.mock.calls[1][1]).toMatchObject(
         optedIn
           ? {
               headers: { 'x-kilo-web-passkey-sign-in': '1' },
@@ -130,8 +148,7 @@ describe('runPasskeySignIn', () => {
 
   it('keeps an already-current browser session without calling NextAuth', async () => {
     mockFetch
-      .mockResolvedValueOnce(new Response(null, { status: 204 }))
-      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: { challenge: 'c' } }))
       .mockResolvedValueOnce(Response.json({ outcome: 'browser_session_current', receipt }));
     mockStartAuthentication.mockResolvedValue(ASSERTION);
 
@@ -146,15 +163,15 @@ describe('runPasskeySignIn', () => {
     });
     try {
       mockFetch
-        .mockResolvedValueOnce(new Response(null, { status: 204 }))
-        .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+        .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: { challenge: 'c' } }))
         .mockResolvedValueOnce(Response.json({ outcome: 'browser_session_ready', receipt }))
         .mockResolvedValueOnce(Response.json({ outcome: 'browser_session_signed_in' }));
       mockStartAuthentication.mockResolvedValue(ASSERTION);
 
       await runPasskeySignIn('https://foreign.example.test', true);
 
-      expect(callBody(3)).toEqual({ action: 'continue', receipt });
+      expect(mockFetch).toHaveBeenCalledTimes(3);
+      expect(callBody(2)).toEqual({ action: 'continue', receipt });
       expect(assign).toHaveBeenCalledWith('/users/after-sign-in');
       expect(mockSignIn).not.toHaveBeenCalled();
     } finally {
@@ -169,9 +186,8 @@ describe('runPasskeySignIn', () => {
   ] as const)(
     'does not accept or redeem an inconsistent already-current outcome',
     async (optedIn, status, payload) => {
-      if (optedIn) mockFetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
       mockFetch
-        .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+        .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: { challenge: 'c' } }))
         .mockResolvedValueOnce(
           Response.json({ outcome: 'browser_session_current', ...payload }, { status })
         );
@@ -211,7 +227,9 @@ describe('runPasskeySignIn', () => {
   });
 
   it('reports a retryable refusal when the user dismisses the passkey sheet', async () => {
-    mockFetch.mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }));
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({ challengeId: 'c', options: { challenge: 'c' } })
+    );
     mockStartAuthentication.mockRejectedValue(
       Object.assign(new Error('cancelled'), { name: 'NotAllowedError' })
     );
@@ -221,7 +239,9 @@ describe('runPasskeySignIn', () => {
   });
 
   it('reports a retryable refusal when the browser aborts the ceremony', async () => {
-    mockFetch.mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }));
+    mockFetch.mockResolvedValueOnce(
+      jsonResponse({ challengeId: 'c', options: { challenge: 'c' } })
+    );
     mockStartAuthentication.mockRejectedValue(
       Object.assign(new Error('aborted'), { name: 'AbortError' })
     );
@@ -231,7 +251,7 @@ describe('runPasskeySignIn', () => {
 
   it('reports a non-retryable refusal when no passkey exists for this device', async () => {
     mockFetch
-      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: { challenge: 'c' } }))
       .mockResolvedValueOnce(jsonResponse({ error: 'UNKNOWN_CREDENTIAL' }, false));
     mockStartAuthentication.mockResolvedValue(ASSERTION);
 
@@ -241,7 +261,7 @@ describe('runPasskeySignIn', () => {
 
   it('reports a non-retryable refusal when the server refuses the assertion', async () => {
     mockFetch
-      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: { challenge: 'c' } }))
       .mockResolvedValueOnce(jsonResponse({ error: 'VERIFICATION_FAILED' }, false));
     mockStartAuthentication.mockResolvedValue(ASSERTION);
 
@@ -254,7 +274,7 @@ describe('runPasskeySignIn', () => {
     'reports a retryable refusal when the server refuses the challenge with %s',
     async error => {
       mockFetch
-        .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+        .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: { challenge: 'c' } }))
         .mockResolvedValueOnce(jsonResponse({ error }, false));
       mockStartAuthentication.mockResolvedValue(ASSERTION);
 
@@ -265,7 +285,7 @@ describe('runPasskeySignIn', () => {
 
   it('reports a retryable refusal when the verify response carries an unknown error code', async () => {
     mockFetch
-      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: { challenge: 'c' } }))
       .mockResolvedValueOnce(jsonResponse({ error: 'SOMETHING_NEW' }, false));
     mockStartAuthentication.mockResolvedValue(ASSERTION);
 
@@ -274,7 +294,7 @@ describe('runPasskeySignIn', () => {
 
   it('reports a retryable refusal when a non-2xx verify response carries no body', async () => {
     mockFetch
-      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: { challenge: 'c' } }))
       .mockResolvedValueOnce({ ok: false, json: async () => Promise.reject(new Error('no body')) });
     mockStartAuthentication.mockResolvedValue(ASSERTION);
 
@@ -283,7 +303,7 @@ describe('runPasskeySignIn', () => {
 
   it('reports a retryable refusal when the verify request cannot be sent', async () => {
     mockFetch
-      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: { challenge: 'c' } }))
       .mockRejectedValueOnce(new TypeError('network down'));
     mockStartAuthentication.mockResolvedValue(ASSERTION);
 
@@ -292,7 +312,7 @@ describe('runPasskeySignIn', () => {
 
   it('reports a retryable refusal when the verify response is not the expected shape', async () => {
     mockFetch
-      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: {} }))
+      .mockResolvedValueOnce(jsonResponse({ challengeId: 'c', options: { challenge: 'c' } }))
       .mockResolvedValueOnce(jsonResponse({}));
     mockStartAuthentication.mockResolvedValue(ASSERTION);
 

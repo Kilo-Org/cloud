@@ -53,8 +53,8 @@ jest.mock('@/lib/auth/native-admission', () => ({
 jest.mock('@/lib/auth/device-sessions');
 jest.mock('@/lib/auth/pending-link', () => ({
   createPendingLinkForDifferentOAuth: jest.fn(),
+  getPendingLinkMethods: jest.fn(),
   resolvePendingLinkForUser: jest.fn(),
-  summarizePendingLink: jest.fn(),
 }));
 jest.mock('@/lib/auth/native-token-rate-limit', () => ({
   isNativeTokenAddressRateLimited: jest.fn(),
@@ -122,8 +122,8 @@ import {
 import { captureMessage } from '@sentry/nextjs';
 import {
   createPendingLinkForDifferentOAuth,
+  getPendingLinkMethods,
   resolvePendingLinkForUser,
-  summarizePendingLink,
 } from '@/lib/auth/pending-link';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 
@@ -200,7 +200,7 @@ const mockRevokeDeviceSession = jest.mocked(revokeDeviceSession);
 const mockCaptureMessage = jest.mocked(captureMessage);
 const mockCreatePendingLink = jest.mocked(createPendingLinkForDifferentOAuth);
 const mockResolvePendingLink = jest.mocked(resolvePendingLinkForUser);
-const mockSummarizePendingLink = jest.mocked(summarizePendingLink);
+const mockGetPendingLinkMethods = jest.mocked(getPendingLinkMethods);
 
 const fakeUser = { id: 'user-1', api_token_pepper: 'pepper' } as User;
 
@@ -990,18 +990,16 @@ describe('POST /api/auth/native/token', () => {
       } as never);
       mockCreatePendingLink.mockResolvedValue({
         secret: 'pending-secret',
-        pendingLink: { id: 'pending-1' },
+        pendingLink: {
+          id: 'pending-1',
+          kilo_user_id: 'user-1',
+          provider: 'email',
+          email: 'pending@example.com',
+          email_code_allowed: true,
+          expires_at: '2026-01-01T00:15:00.000Z',
+        },
       } as never);
-      mockSummarizePendingLink.mockResolvedValue({
-        provider: 'email',
-        email: 'pending@example.com',
-        methods: ['google'],
-        emailCode: true,
-        expiresAt: '2026-01-01T00:15:00.000Z',
-        kind: 'existing_account',
-        callbackPath: null,
-        kiloUserId: 'user-1',
-      } as never);
+      mockGetPendingLinkMethods.mockResolvedValue(['google']);
 
       const response = await POST(
         createRequest({ provider: 'email', email: 'pending@example.com', code: '123456' })
@@ -1019,6 +1017,7 @@ describe('POST /api/auth/native/token', () => {
           expiresAt: '2026-01-01T00:15:00.000Z',
         },
       });
+      expect(mockGetPendingLinkMethods).toHaveBeenCalledWith('user-1', 'email');
     });
 
     it('adds the pending link result to a successful sign-in that carried a token', async () => {

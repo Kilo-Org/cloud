@@ -1,13 +1,17 @@
 import 'server-only';
 
 import { createHash, randomBytes } from 'node:crypto';
+import { NextResponse } from 'next/server';
 import { and, eq, isNull, lt, ne, sql, type SQL } from 'drizzle-orm';
 import {
   device_sessions,
   kilocode_users,
   passkey_management_authorizations,
+  type User,
 } from '@kilocode/db/schema';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
+import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { KILO_API_UTS_SCOPES } from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { liveDeviceSessionCondition } from '@kilocode/db/device-session-condition';
 
 /** The one passkey-management action a grant authorizes. */
@@ -499,6 +503,53 @@ export async function hasActiveNativeDeviceSession(params: {
 }): Promise<boolean> {
   const [row] = await liveDeviceSessionRow(db, params);
   return row !== undefined;
+}
+
+export type PasskeyManagementCallerAdmission =
+  | { ok: true; user: User; binding: PasskeyManagementBinding }
+  | { ok: false; response: NextResponse };
+
+/**
+ * Authenticate a native app session that asks to manage the account's
+ * passkeys, and name the session its grants bind to.
+ *
+ * A cookie session is the browser's own path and a bearer without a device
+ * session (legacy or UTS) is an ordinary API key: neither may manage passkeys.
+ * A legacy session is read on the primary: a revocation written elsewhere must
+ * refuse this request, and a CLI device-auth session may not manage passkeys.
+ * A UTS bearer's grant was verified live for this request already.
+ */
+export async function admitPasskeyManagementCaller(
+  request: Request,
+  requestPathname: string
+): Promise<PasskeyManagementCallerAdmission> {
+  const auth = await getUserFromAuth({
+    adminOnly: false,
+    requestHeaders: request.headers,
+    requestPathname,
+    uts: { scope: KILO_API_UTS_SCOPES.accountSecurityWrite, requiresSession: true },
+  });
+  if (auth.authFailedResponse) {
+    return { ok: false, response: auth.authFailedResponse };
+  }
+  const binding = passkeyManagementBindingOf(auth);
+  if (
+    binding === null ||
+    (binding.kind === 'device-session' &&
+      !(await hasActiveNativeDeviceSession({
+        deviceSessionId: binding.deviceSessionId,
+        userId: auth.user.id,
+      })))
+  ) {
+    return {
+      ok: false,
+      response: NextResponse.json(
+        { error: 'PASSKEY_MANAGEMENT_DEVICE_UNSUPPORTED' },
+        { status: 403 }
+      ),
+    };
+  }
+  return { ok: true, user: auth.user, binding };
 }
 
 /**

@@ -7,10 +7,7 @@ const DELETE_SCOPE = 'session-ingest:sessions.delete-personal';
 const COOKIE = 'kilocode-session-cookie';
 
 const mockBrowserSessionSetup = jest.fn();
-const mockReadBrowserAuthority = jest.fn();
-const mockDecodeBrowserSessionCookie = jest.fn();
-const mockIsBrowserSessionBindingCurrent = jest.fn();
-const mockMintAccountToken = jest.fn();
+const mockMintFromRequestSession = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   NEXTAUTH_URL: 'http://localhost:3000',
@@ -19,17 +16,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   existingBrowserSessionSetup: () => mockBrowserSessionSetup(),
-  decodeBrowserSessionCookie: (value: string) => mockDecodeBrowserSessionCookie(value),
-}));
-
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
-  isBrowserSessionBindingCurrent: (binding: string, pepper: string | null) =>
-    mockIsBrowserSessionBindingCurrent(binding, pepper),
-}));
-
-jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
-  readBrowserAuthority: (cookieHeader: string | null, secure: boolean) =>
-    mockReadBrowserAuthority(cookieHeader, secure),
+  mintFromRequestSession: (input: unknown) => mockMintFromRequestSession(input),
 }));
 
 import { TRPCError } from '@trpc/server';
@@ -45,32 +32,11 @@ function setup(overrides: Record<string, unknown> = {}) {
   return {
     environment: 'development',
     issuer: ISSUER,
-    client: { mintAccountToken: (...args: unknown[]) => mockMintAccountToken(...args) },
     ...overrides,
   };
 }
 
-function accessToken(overrides: Record<string, unknown> = {}): string {
-  const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
-  const now = Math.floor(Date.now() / 1000);
-  return [
-    encode({ alg: 'none', typ: 'JWT' }),
-    encode({
-      iss: ISSUER,
-      env: 'development',
-      client_id: 'kilo-web',
-      aud: 'session-ingest',
-      scope: DELETE_SCOPE,
-      sid: WEB_SESSION_ID,
-      sub: USER_ID,
-      iat: now,
-      exp: now + 600,
-      jti: randomUUID(),
-      ...overrides,
-    }),
-    'signature',
-  ].join('.');
-}
+const MINTED = 'minted-token';
 
 function browserContext() {
   return {
@@ -78,7 +44,13 @@ function browserContext() {
     interactiveUtsBrowser: true as const,
     headersList: new Headers({ cookie: COOKIE }),
     webSessionId: WEB_SESSION_ID,
-    webSessionPepper: 'pepper-1',
+    utsBrowserSession: {
+      handle: 'handle',
+      expiresAt: Math.floor(Date.now() / 1000) + 3600,
+      generation: randomUUID(),
+      reservationLive: false,
+      sso: null,
+    },
   };
 }
 
@@ -104,33 +76,28 @@ beforeEach(() => {
   jest.restoreAllMocks();
   jest.spyOn(console, 'log').mockImplementation(() => undefined);
   mockBrowserSessionSetup.mockReset().mockReturnValue(setup());
-  mockReadBrowserAuthority.mockReset().mockResolvedValue({
-    kind: 'current',
-    authority: { family: 'uts', user_id: USER_ID },
-    credential: 'handle.binding',
-  });
-  mockDecodeBrowserSessionCookie.mockReset().mockReturnValue({
-    handle: 'handle',
-    binding: 'binding',
-  });
-  mockIsBrowserSessionBindingCurrent.mockReset().mockReturnValue(true);
-  mockMintAccountToken.mockReset().mockResolvedValue({ kind: 'ok', value: accessToken() });
+  mockMintFromRequestSession
+    .mockReset()
+    .mockResolvedValue({ kind: 'issued', token: MINTED, expiresAt: 'expiry' });
 });
 
 describe('sessionIngestUserCredential', () => {
-  test('returns the minted bearer for a current browser authority', async () => {
-    const minted = accessToken();
-    mockMintAccountToken.mockResolvedValue({ kind: 'ok', value: minted });
-
+  test('returns the minted bearer for the resolved browser session', async () => {
     await expect(sessionIngestUserCredential(browserContext(), null, 'delete')).resolves.toEqual({
-      token: minted,
+      token: MINTED,
     });
-    expect(mockMintAccountToken).toHaveBeenCalledWith('handle', { scope: DELETE_SCOPE });
+    expect(mockMintFromRequestSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: USER_ID,
+        webSessionId: WEB_SESSION_ID,
+        target: { scope: DELETE_SCOPE },
+      })
+    );
     expect(countedLines()).toHaveLength(0);
   });
 
   test('answers a rate-limited mint as the typed retryable class with the issuer Retry-After', async () => {
-    mockMintAccountToken.mockResolvedValue({
+    mockMintFromRequestSession.mockResolvedValue({
       kind: 'retryable',
       reason: 'rate_limited',
       retryAfterSeconds: 34,
@@ -157,7 +124,7 @@ describe('sessionIngestUserCredential', () => {
   test('keeps an unexplained issuer 503 reportable while preserving its Retry-After', async () => {
     // The issuer answers 503 both for an outage and for a deployment whose `kilo-web`
     // client is missing or invalid, so the retry hint is kept but the failure reports.
-    mockMintAccountToken.mockResolvedValue({
+    mockMintFromRequestSession.mockResolvedValue({
       kind: 'retryable',
       reason: 'unavailable',
       retryAfterSeconds: 60,
@@ -178,24 +145,21 @@ describe('sessionIngestUserCredential', () => {
     });
   });
 
-  test('answers an unreadable browser authority as the typed retryable class', async () => {
-    mockReadBrowserAuthority.mockResolvedValue({ kind: 'unavailable' });
+  test('answers a missing browser session as stale', async () => {
+    const { utsBrowserSession: _omitted, ...withoutSession } = browserContext();
+    const error = await sessionIngestUserCredential(withoutSession, null, 'delete').catch(
+      (cause: unknown) => cause
+    );
 
-    const error = await failure();
-
-    expect(isSessionIngestCredentialUnavailableError(error)).toBe(true);
-    expect((error as SessionIngestCredentialUnavailableError).stage).toBe('browser_authority');
-    expect(onlyCountedLine()).toMatchObject({
-      operation: 'delete',
-      stage: 'browser_authority',
-      reason: 'authority_unavailable',
-    });
+    expect(error).toBeInstanceOf(TRPCError);
+    expect((error as TRPCError).code).toBe('UNAUTHORIZED');
+    expect(mockMintFromRequestSession).not.toHaveBeenCalled();
   });
 
   test('keeps a refused authorization typed as FORBIDDEN and out of the dropped class', async () => {
-    mockMintAccountToken.mockResolvedValue({
-      kind: 'failed',
-      reason: 'refused',
+    mockMintFromRequestSession.mockResolvedValue({
+      kind: 'refused',
+      reason: 'denied',
       error: 'access_denied',
       httpStatus: 403,
     });
@@ -226,13 +190,14 @@ describe('sessionIngestUserCredential', () => {
       stage: 'configuration',
       reason: 'worker_url_mismatch',
     });
-    expect(mockMintAccountToken).not.toHaveBeenCalled();
+    expect(mockMintFromRequestSession).not.toHaveBeenCalled();
   });
 
   test('names the claim that failed and keeps it out of the dropped class', async () => {
-    mockMintAccountToken.mockResolvedValue({
-      kind: 'ok',
-      value: accessToken({ env: 'production' }),
+    mockMintFromRequestSession.mockResolvedValue({
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: 'env',
     });
 
     const error = await failure();
@@ -248,7 +213,7 @@ describe('sessionIngestUserCredential', () => {
   });
 
   test('never reads a user, session or cookie value into the counted line', async () => {
-    mockMintAccountToken.mockResolvedValue({
+    mockMintFromRequestSession.mockResolvedValue({
       kind: 'retryable',
       reason: 'rate_limited',
       retryAfterSeconds: 34,

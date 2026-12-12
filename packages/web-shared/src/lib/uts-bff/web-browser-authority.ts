@@ -22,12 +22,10 @@ import {
   storeBrowserSessionRetirement,
   type BrowserSessionRetirement,
 } from './web-browser-retirement';
-import { webAccountCopyEnabled } from './account-import-config';
 import {
   hasScopedBrowserAuthorityCookie,
   SCOPED_AUTHORITY_COOKIE_PREFIX,
 } from './browser-session-config';
-import { enqueueUserAuthority, withWebAuthorityWriter } from './web-authority-outbox';
 
 const COOKIE_LIFETIME_SECONDS = 30 * 24 * 60 * 60;
 const PROOF_LIFETIME_SECONDS = 120;
@@ -424,10 +422,8 @@ export async function endInitialBrowserSession(
   expected: BrowserAuthority,
   userId: string,
   pepper: string | null,
-  revokeAll: boolean,
-  enqueueUtsEnd = true
+  revokeAll: boolean
 ): Promise<boolean> {
-  const copy = revokeAll && enqueueUtsEnd && webAccountCopyEnabled();
   const end = async (tx: DrizzleTransaction) => {
     // Publication takes the account lock before the authority lock. Recheck both
     // snapshots under those locks before rotating the account pepper.
@@ -464,16 +460,10 @@ export async function endInitialBrowserSession(
     }
     if (revokeAll) {
       await revokeWebSessions(userId, tx);
-      if (copy) {
-        await enqueueUserAuthority(tx, userId, {
-          kind: 'end-browser-sessions',
-          body: { actor: `user:${userId}`, reason: 'sign_out' },
-        });
-      }
     }
     return true;
   };
-  return copy ? withWebAuthorityWriter(end) : db.transaction(end);
+  return db.transaction(end);
 }
 
 /** Answers false when the generation already holds its limit of live sign-out receipts. */

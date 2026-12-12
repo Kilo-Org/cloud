@@ -5,7 +5,6 @@ import { db } from '@kilocode/web-shared/lib/drizzle';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { native_admission_challenges, native_attested_keys } from '@kilocode/db/schema';
 import { eq, and, lt, isNull, gt } from 'drizzle-orm';
-import type { NextRequest } from 'next/server';
 import {
   appAttestClientDataHash,
   verifyAppleAttestation,
@@ -82,7 +81,7 @@ const CHALLENGE_RATE_LIMIT_ID = 'native-admission-challenge';
  * evaluated through one throttled reporter.
  */
 export async function issueAdmissionChallenge(
-  request: NextRequest,
+  request: Request,
   ipAddress: string
 ): Promise<{ challenge: string; expiresIn: number }> {
   const limit = await checkFirewallRateLimit(CHALLENGE_RATE_LIMIT_ID, {
@@ -148,8 +147,8 @@ export type AdmissionClassification =
 
 /**
  * Classify the admission payload received from the client against the wire
- * contract. This is the single shape rule `validateAdmissionPayload` and
- * `requireAdmissionPayload` apply; it additionally names the rule that failed.
+ * contract. This is the single shape rule `requireAdmissionPayload` applies;
+ * it additionally names the rule that failed.
  */
 export function classifyAdmissionPayload(raw: unknown): AdmissionClassification {
   if (raw === undefined) return { ok: false, reason: 'absent' };
@@ -199,15 +198,6 @@ export function classifyAdmissionPayload(raw: unknown): AdmissionClassification 
       keyId: typeof keyId === 'string' ? keyId : undefined,
     },
   };
-}
-
-/**
- * Validate the shape of the admission payload received from the client.
- * Returns a sanitized AdmissionPayload on success, undefined on failure.
- */
-export function validateAdmissionPayload(raw: unknown): AdmissionPayload | undefined {
-  const result = classifyAdmissionPayload(raw);
-  return result.ok ? result.payload : undefined;
 }
 
 // ── Admission gate ─────────────────────────────────────────────────────────

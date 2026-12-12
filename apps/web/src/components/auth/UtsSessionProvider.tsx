@@ -1,6 +1,13 @@
 'use client';
 
-import { createContext, useContext, useEffect, useState, type PropsWithChildren } from 'react';
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+  type PropsWithChildren,
+} from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { SessionContext, type SessionContextValue } from 'next-auth/react';
 import { useUser } from '@/hooks/useUser';
@@ -43,8 +50,19 @@ type UtsBrowserStatus = {
   viewerAttempt: string | null;
 };
 
+/**
+ * The viewer read that follows a signed-in session check: `waiting` until it answers (or while no
+ * signed-in check has settled), `resolved` with the account, and `unavailable` when the read
+ * failed or named no account. Only `resolved` names an identity; the provider offers a retry for
+ * `unavailable` instead of leaving every identity-bound control waiting forever.
+ */
+type BrowserViewerState =
+  | { kind: 'waiting' }
+  | { kind: 'resolved'; user: ClientUser }
+  | { kind: 'unavailable' };
+
 const UtsBrowserStatusContext = createContext<UtsBrowserStatus | null>(null);
-const UtsBrowserViewerContext = createContext<ClientUser | null>(null);
+const UtsBrowserViewerContext = createContext<BrowserViewerState>({ kind: 'waiting' });
 /**
  * NextAuth publishes its client context through an optional `React.createContext` call, so a test
  * that replaces `next-auth/react` with a bare `signOut` leaves `SessionContext` undefined, and
@@ -68,16 +86,17 @@ export function useBrowserViewer() {
   const viewer = useContext(UtsBrowserViewerContext);
   const legacy = useContext(SessionContext ?? FALLBACK_SESSION_CONTEXT);
   if (uts !== null) {
+    const user = viewer.kind === 'resolved' ? viewer.user : undefined;
     return {
       status: uts.status,
-      identityPending: viewer === null,
-      id: viewer?.id,
-      kiloUserId: viewer?.id,
-      name: viewer?.google_user_name,
-      email: viewer?.google_user_email,
+      identityPending: user === undefined,
+      id: user?.id,
+      kiloUserId: user?.id,
+      name: user?.google_user_name,
+      email: user?.google_user_email,
       // Staff admission is the server's, for either session family: the role is the account's
       // own, and the server still checks network, session and step-up on every staff request.
-      isAdmin: viewer?.is_admin === true,
+      isAdmin: user?.is_admin === true,
       isNewUser: uts.isNewUser,
     };
   }
@@ -90,6 +109,30 @@ export function useBrowserViewer() {
     email: legacy?.data?.user?.email,
     isAdmin: legacy?.data?.isAdmin === true,
     isNewUser: legacy?.data?.isNewUser === true,
+  };
+}
+
+/**
+ * The account an identity-bound control rendered for, pinned at its first identity: an explicit
+ * `expectedUserId` wins, otherwise the canonical Kilo account the provider resolved for this page
+ * (`kiloUserId`; in NextAuth `id` is the OAuth provider's `sub`, which names no account). A later
+ * sign-in as another account never rebinds it, so a sign-out is refused instead of ending the
+ * newer session. `identityPending` keeps the control closed until it knows the account: `status`
+ * loading is the session check, `identityPending` the viewer read that follows it.
+ */
+export function usePinnedViewerUserId(expectedUserId: string | undefined): {
+  pinnedUserId: string | undefined;
+  identityPending: boolean;
+} {
+  const viewer = useBrowserViewer();
+  const [pinnedUserId, setPinnedUserId] = useState(expectedUserId);
+  if (pinnedUserId === undefined && viewer.kiloUserId !== undefined) {
+    setPinnedUserId(viewer.kiloUserId);
+  }
+  return {
+    pinnedUserId,
+    identityPending:
+      pinnedUserId === undefined && (viewer.status === 'loading' || viewer.identityPending),
   };
 }
 
@@ -208,6 +251,22 @@ export function UtsSessionProvider({
       check?.kind === 'signed_in' && fetchStatus === 'idle' ? (data?.attempt ?? null) : null,
   };
   const viewer = useUser(enabled ? value.viewerAttempt : null);
+  const viewerUser = enabled && value.viewerAttempt !== null ? viewer.data : undefined;
+  const viewerSettled =
+    enabled &&
+    value.viewerAttempt !== null &&
+    !viewer.isPending &&
+    viewer.fetchStatus !== 'fetching';
+  // One stable value per outcome, so identity consumers re-render only when it changes.
+  const viewerState = useMemo<BrowserViewerState>(
+    () =>
+      viewerUser
+        ? { kind: 'resolved', user: viewerUser }
+        : viewerSettled
+          ? { kind: 'unavailable' }
+          : { kind: 'waiting' },
+    [viewerUser, viewerSettled]
+  );
 
   return (
     <BrowserSessionModeContext.Provider value={mode}>
@@ -224,9 +283,18 @@ export function UtsSessionProvider({
               </button>
             </div>
           )}
-          <UtsBrowserViewerContext.Provider
-            value={!enabled || value.viewerAttempt === null ? null : (viewer.data ?? null)}
-          >
+          {viewerState.kind === 'unavailable' && (
+            <div
+              role="status"
+              className="bg-muted text-foreground flex items-center justify-center gap-3 px-4 py-2 text-sm"
+            >
+              <span>We couldn&apos;t load your account. Nothing was signed out.</span>
+              <button type="button" className="underline" onClick={() => void viewer.refetch()}>
+                Try again
+              </button>
+            </div>
+          )}
+          <UtsBrowserViewerContext.Provider value={viewerState}>
             {children}
           </UtsBrowserViewerContext.Provider>
         </UtsBrowserStatusContext.Provider>

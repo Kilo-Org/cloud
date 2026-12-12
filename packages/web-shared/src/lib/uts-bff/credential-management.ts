@@ -6,21 +6,17 @@ import {
   CreatedPatSchema,
   CreatePatRequestSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
-  KILO_WEB_CLIENT_ID,
   PatListSchema,
   SANDBOX_V1_SCOPES,
   readSandboxV1Allowlist,
   sandboxV1AllowlistAdmits,
-  UTS_ACCOUNT_AUDIENCE,
   UTS_BOT_KEYS_MANAGE_SCOPE,
   UTS_ORGS_PATH,
   UTS_PATS_MANAGE_SCOPE,
   UTS_PATS_PATH,
-  UtsAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
 import { parseBotKey, parsePat } from '@kilocode/verify';
 import { readBoundedStream } from '@kilocode/worker-utils/bounded-stream-reader';
-import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import { NEXTAUTH_URL, SANDBOX_V1_ENABLED_IDS } from '@kilocode/web-shared/lib/config.server';
 import { loadEffectiveMembershipRowsWithOrganization } from '@kilocode/web-shared/lib/organizations/effective-membership';
@@ -32,8 +28,10 @@ import {
   existingBrowserSessionSetup,
   isAppOriginRequest,
   isAppOriginSubmission,
+  mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import type { AccountTokenTarget } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { credentialSessionRef } from '@kilocode/web-shared/lib/uts-bff/credential-issuer';
 import {
   CREDENTIAL_SESSION_HEADER,
@@ -107,14 +105,6 @@ export async function getCredentialCardReference(
     : null;
 }
 
-function claimsOf(token: string) {
-  try {
-    // UTS returned this over its pinned transport. UTS verifies the signature on the account call.
-    return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
-  } catch {
-    return undefined;
-  }
-}
 
 async function boundedJson(
   body: ReadableStream<Uint8Array> | null,
@@ -209,7 +199,8 @@ async function accountAnswer(
 
 type VerifiedCardSession = {
   setup: BrowserSessionSetup;
-  handle: string;
+  /** The resolved scoped session: handle, generation, reservation state and hard expiry. */
+  session: RequestSessionMintSession;
   userId: string;
   webSessionId: string;
   cookieHeader: string | null;
@@ -258,7 +249,7 @@ async function verifiedCardSession(
   }
   const verified: VerifiedCardSession = {
     setup,
-    handle: session.handle,
+    session,
     userId: auth.user.id,
     webSessionId: auth.webSessionId,
     cookieHeader: request.headers.get('cookie'),
@@ -349,32 +340,23 @@ export async function manageAccountCredential(
     body = JSON.stringify(parsed.data);
   }
 
-  const tokenTarget: Parameters<typeof session.setup.client.mintAccountToken>[1] =
+  const tokenTarget: AccountTokenTarget =
     target.kind === 'pat'
       ? { scope: UTS_PATS_MANAGE_SCOPE }
       : { scope: UTS_BOT_KEYS_MANAGE_SCOPE, org: target.orgId };
-  const mint = await session.setup.client.mintAccountToken(session.handle, tokenTarget);
+  const mint = await mintFromRequestSession({
+    session: session.session,
+    userId: session.userId,
+    webSessionId: session.webSessionId,
+    target: tokenTarget,
+    setup: session.setup,
+  });
   if (mint.kind === 'invalid_session') return staleSession();
   if (mint.kind === 'retryable') return unavailable(mint.retryAfterSeconds);
-  if (mint.kind !== 'ok')
-    return mint.httpStatus === 403
+  if (mint.kind !== 'issued')
+    return mint.reason === 'denied'
       ? credentialError(403, 'credential_access_denied')
       : unavailable();
-  const claims = claimsOf(mint.value);
-  if (
-    claims?.iss !== session.setup.issuer ||
-    claims.env !== session.setup.environment ||
-    claims.client_id !== KILO_WEB_CLIENT_ID ||
-    claims.aud !== UTS_ACCOUNT_AUDIENCE ||
-    claims.scope !== tokenTarget.scope ||
-    claims.org !== tokenTarget.org ||
-    claims.sid !== session.webSessionId ||
-    claims.sub !== session.userId ||
-    claims.act !== undefined ||
-    claims.bot_user !== undefined ||
-    claims.req !== undefined
-  )
-    return unavailable();
 
   const endpoint =
     target.kind === 'pat' ? UTS_PATS_PATH : `${UTS_ORGS_PATH}/${target.orgId}/bot-keys`;
@@ -385,7 +367,7 @@ export async function manageAccountCredential(
       method:
         operation.action === 'list' ? 'GET' : operation.action === 'revoke' ? 'DELETE' : 'POST',
       headers: {
-        authorization: `Bearer ${mint.value}`,
+        authorization: `Bearer ${mint.token}`,
         accept: 'application/json',
         ...(body === undefined ? {} : { 'content-type': 'application/json' }),
       },
@@ -422,7 +404,7 @@ export async function manageDeviceGrants(
   const { session } = verified;
 
   if (operation.action === 'list') {
-    const listed = await session.setup.client.listDevices(session.handle);
+    const listed = await session.setup.client.listDevices(session.session.handle);
     if (listed.kind === 'invalid_session') return staleSession();
     if (listed.kind === 'retryable') return unavailable(listed.retryAfterSeconds);
     if (listed.kind !== 'ok') {
@@ -436,7 +418,7 @@ export async function manageDeviceGrants(
     return browserSessionResponse({ status: 200, json: { devices: listed.value } });
   }
 
-  const revoked = await session.setup.client.revokeDevice(session.handle, operation.id);
+  const revoked = await session.setup.client.revokeDevice(session.session.handle, operation.id);
   if (revoked.kind === 'invalid_session') return staleSession();
   if (revoked.kind === 'retryable') return unavailable(revoked.retryAfterSeconds);
   if (revoked.kind !== 'ok') {

@@ -185,6 +185,13 @@ export type MintFromRequestSessionInput = {
   setup?: BrowserSessionSetup | null;
   /** Bounds the UTS mint; defaults to the client call budget when absent. */
   signal?: AbortSignal;
+  /**
+   * Enforces the rolled-back-issuer deadline guard: a mint whose issuer omitted
+   * `session_deadline` is refused instead of being bounded by the session's own
+   * expiry alone. Resource-token routes set this; the other mint callers keep
+   * serving a rolled-back issuer.
+   */
+  requireSessionDeadline?: boolean;
 };
 
 /**
@@ -196,8 +203,16 @@ export type MintFromRequestSessionInput = {
 export type MintFromRequestSessionOutcome =
   | { kind: 'issued'; token: string; expiresAt: string }
   | { kind: 'invalid_session' }
-  | { kind: 'retryable'; retryAfterSeconds: number | null }
-  | { kind: 'refused'; reason: 'denied' | 'unavailable' };
+  | { kind: 'retryable'; retryAfterSeconds: number | null; reason?: string }
+  | {
+      kind: 'refused';
+      reason: 'denied' | 'unavailable' | 'invalid_request';
+      /** UTS's stable error code when it named one. */
+      error?: string;
+      httpStatus?: number;
+      /** The first mint claim that did not carry as expected. */
+      rejectedClaim?: string;
+    };
 
 function claimsOf(token: string) {
   try {
@@ -230,33 +245,71 @@ export async function mintFromRequestSession(
   );
   if (minted.kind === 'invalid_session') return { kind: 'invalid_session' };
   if (minted.kind === 'retryable') {
-    return { kind: 'retryable', retryAfterSeconds: minted.retryAfterSeconds };
+    return {
+      kind: 'retryable',
+      retryAfterSeconds: minted.retryAfterSeconds,
+      reason: minted.reason,
+    };
   }
   if (minted.kind !== 'ok') {
-    return { kind: 'refused', reason: minted.httpStatus === 403 ? 'denied' : 'unavailable' };
+    const refusal: Extract<MintFromRequestSessionOutcome, { kind: 'refused' }> = {
+      kind: 'refused',
+      reason:
+        minted.httpStatus === 403
+          ? 'denied'
+          : minted.httpStatus === 400
+            ? 'invalid_request'
+            : 'unavailable',
+      ...(minted.error === null ? {} : { error: minted.error }),
+      ...(minted.httpStatus === null ? {} : { httpStatus: minted.httpStatus }),
+    };
+    return refusal;
   }
   const claims = claimsOf(minted.value.token);
   const now = Math.floor(Date.now() / 1000);
-  if (
-    claims === undefined ||
-    claims.iss !== setup.issuer ||
-    claims.env !== setup.environment ||
-    claims.client_id !== KILO_WEB_CLIENT_ID ||
-    claims.aud !== audienceOfScope(input.target.scope) ||
-    claims.scope !== input.target.scope ||
-    claims.org !== input.target.org ||
-    claims.sid !== input.webSessionId ||
-    claims.sub !== input.userId ||
-    claims.act !== undefined ||
-    claims.req !== undefined ||
-    claims.bot_user !== undefined ||
-    claims.exp <= now ||
-    // An issuer rolled back before it sent `session_deadline` omits it; the BFF then bounds the
-    // token by the session's own hard expiry alone.
-    (minted.value.sessionDeadline !== null && claims.exp > minted.value.sessionDeadline) ||
-    claims.exp > session.expiresAt
-  ) {
-    return { kind: 'refused', reason: 'unavailable' };
+  const rejectedClaim =
+    claims === undefined
+      ? 'unreadable'
+      : claims.iss !== setup.issuer
+        ? 'iss'
+        : claims.env !== setup.environment
+          ? 'env'
+          : claims.client_id !== KILO_WEB_CLIENT_ID
+            ? 'client_id'
+            : claims.aud !== audienceOfScope(input.target.scope)
+              ? 'aud'
+              : claims.scope !== input.target.scope
+                ? 'scope'
+                : claims.org !== input.target.org
+                  ? 'org'
+                  : claims.sid !== input.webSessionId
+                    ? 'sid'
+                    : claims.sub !== input.userId
+                      ? 'sub'
+                      : claims.act !== undefined
+                        ? 'act'
+                        : claims.req !== undefined
+                          ? 'req'
+                          : claims.bot_user !== undefined
+                            ? 'bot_user'
+                            : claims.exp <= now || claims.exp > session.expiresAt
+                              ? 'exp'
+                              : // An issuer rolled back before it sent `session_deadline` omits
+                                // it; the BFF then bounds the token by the session's own hard
+                                // expiry alone, unless the caller requires the deadline.
+                                minted.value.sessionDeadline === null &&
+                                  input.requireSessionDeadline === true
+                                ? 'session_deadline'
+                                : minted.value.sessionDeadline !== null &&
+                                    claims.exp > minted.value.sessionDeadline
+                                  ? 'session_deadline'
+                                  : undefined;
+  if (rejectedClaim !== undefined || claims === undefined) {
+    return {
+      kind: 'refused',
+      reason: 'unavailable',
+      rejectedClaim: rejectedClaim ?? 'unreadable',
+    };
   }
   return {
     kind: 'issued',
@@ -1401,4 +1454,64 @@ export function browserSessionResponse(init: {
     body = init.text;
   }
   return new Response(body, { status: init.status, headers });
+}
+
+/**
+ * One styled HTML problem page for the browser-session routes: the caller's exact copy,
+ * status, app origin, retry delay and cookies, through `browserSessionResponse`.
+ */
+export function browserProblemResponse(init: {
+  status: number;
+  title: string;
+  message: string;
+  tone?: UtsHtmlPageSpec['tone'];
+  primaryAction?: UtsHtmlPageSpec['primaryAction'];
+  secondaryAction?: UtsHtmlPageSpec['secondaryAction'];
+  appOrigin?: string | null;
+  retryAfterSeconds?: number | null;
+  setCookies?: readonly string[];
+  formActionOrigins?: readonly string[];
+  referrerPolicy?: UtsHtmlPageSpec['referrerPolicy'];
+}): Response {
+  return browserSessionResponse({
+    status: init.status,
+    retryAfterSeconds: init.retryAfterSeconds,
+    setCookies: init.setCookies,
+    html: {
+      title: init.title,
+      message: init.message,
+      tone: init.tone,
+      primaryAction: init.primaryAction,
+      secondaryAction: init.secondaryAction,
+      appOrigin: init.appOrigin,
+      formActionOrigins: init.formActionOrigins,
+      referrerPolicy: init.referrerPolicy,
+    },
+  });
+}
+
+/**
+ * The sign-in that could not be confirmed: a 503 warning page whose Try again link goes to
+ * the sign-in entry (or the caller's retry href), with the app origin named when the caller
+ * has a setup. The callback route overrides the message, retry href and secondary label.
+ */
+export function signInNotConfirmedResponse(init: {
+  appOrigin?: string | null;
+  retryAfterSeconds?: number | null;
+  setCookies?: readonly string[];
+  href?: string;
+  message?: string;
+  secondaryLabel?: string;
+} = {}): Response {
+  return browserProblemResponse({
+    status: 503,
+    title: 'Sign-in could not be confirmed',
+    message: init.message ?? 'The sign-in could not be confirmed. Try again in a moment.',
+    tone: 'warning',
+    primaryAction: { kind: 'link', label: 'Try again', href: init.href ?? '/users/sign_in' },
+    secondaryAction: { label: init.secondaryLabel ?? 'Return to Kilo', href: '/' },
+    appOrigin: init.appOrigin,
+    retryAfterSeconds: init.retryAfterSeconds,
+    setCookies: init.setCookies,
+  });
 }

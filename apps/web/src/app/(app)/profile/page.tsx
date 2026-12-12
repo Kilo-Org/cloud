@@ -9,7 +9,7 @@ import { DevConsumeCreditsButton } from '@/components/dev/DevConsumeCreditsButto
 import { DevAddCreditsButton } from '@/components/dev/DevAddCreditsButton';
 import {
   getUserFromSessionForCredentialIssuance,
-  getUserFromSessionForCredentialIssuanceOrRedirect,
+  userOrRedirect,
 } from '@kilocode/web-shared/lib/user/server';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import { getOAuthDisplayNames } from '@/lib/user';
@@ -46,14 +46,13 @@ import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser
 export const metadata = { itunes: smartAppBannerItunes('/profile') };
 
 export default async function ProfilePage({ searchParams }: AppPageProps) {
-  // One read answers both the account and the credential card's session facts. A request without
-  // a session keeps the redirect that helper owns (bearer, retired cookie, blocked or absent).
-  const auth = await getUserFromSessionForCredentialIssuance();
-  const user =
-    auth.user ?? (await getUserFromSessionForCredentialIssuanceOrRedirect('/users/sign_in'));
-  // A failed auth read must not answer for the session: only a resolved user's own auth does, so
-  // a fallback-recovered user gets a fresh reference instead of a null one.
-  const sessionRef = await getCredentialCardReference(user.id, auth.user ? auth : undefined);
+  // One read answers the account, its redirect (bearer, retired cookie, blocked, absent or
+  // unchecked session) and the credential card's session facts.
+  const auth = await getUserFromSessionForCredentialIssuance({
+    DANGEROUS_allowBlockedUsers: true,
+  });
+  const user = await userOrRedirect(auth, '/users/sign_in');
+  const sessionRef = await getCredentialCardReference(user.id, auth);
   // D54: released clients still read the legacy profile key, and a user needs self-service reset
   // to invalidate one that leaked. It stays available beside the UTS credential card.
   const legacyKiloToken = await generateApiToken(user, undefined, {
@@ -166,16 +165,13 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         key={sessionRef ?? 'sign-in'}
         sessionRef={sessionRef}
         canSignIn={servesUtsBrowserSignIn()}
-        utsSetupAllowed
         sandboxScopesAllowed={sandboxV1Enabled(user.id)}
-        freshSetupPath="/api/auth/uts/start"
       />
 
       <SignedInDevicesCard
         key={`devices-${sessionRef ?? 'sign-in'}`}
         sessionRef={sessionRef}
         canSignIn={servesUtsBrowserSignIn()}
-        freshSetupPath="/api/auth/uts/start"
         organizations={orgs.map(org => ({
           id: org.organizationId,
           name: org.organizationName,

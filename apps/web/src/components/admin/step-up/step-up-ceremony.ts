@@ -1,4 +1,45 @@
 import type { PublicKeyCredentialRequestOptionsJSON } from '@simplewebauthn/browser';
+import { z } from 'zod';
+
+/** The WebAuthn request options a passkey route mints, as `@simplewebauthn/browser` reads them. */
+const PasskeyRequestOptionsSchema = z.object({
+  challenge: z.string().min(1),
+  timeout: z.number().optional(),
+  rpId: z.string().optional(),
+  allowCredentials: z
+    .array(
+      z.object({
+        id: z.string().min(1),
+        type: z.string(),
+        transports: z.array(z.string()).optional(),
+      })
+    )
+    .optional(),
+  userVerification: z.enum(['discouraged', 'preferred', 'required']).optional(),
+  hints: z.array(z.enum(['hybrid', 'security-key', 'client-device'])).optional(),
+  extensions: z
+    .object({
+      appid: z.string().optional(),
+      credProps: z.boolean().optional(),
+      hmacCreateSecret: z.boolean().optional(),
+      minPinLength: z.boolean().optional(),
+    })
+    .optional(),
+});
+
+/** A passkey route's `{ action: 'options' }` answer: the challenge and the options it binds. */
+export const PasskeyOptionsResponseSchema = z.object({
+  challengeId: z.string().min(1),
+  options: PasskeyRequestOptionsSchema,
+});
+
+/** A step-up route refusal: `{ error: <code> }`. */
+export const StepUpRefusalSchema = z.object({ error: z.string() });
+
+/** A step-up verification the server recorded. */
+export const StepUpVerifiedSchema = z.object({ verified: z.literal(true) });
+
+export type StepUpCeremonyResult = { ok: true } | { ok: false; code?: string };
 
 export type StepUpOptions =
   | { ok: true; challengeId: string; options: PublicKeyCredentialRequestOptionsJSON }
@@ -7,16 +48,15 @@ export type StepUpOptions =
 export type StepUpCeremonyDeps = {
   requestOptions: () => Promise<StepUpOptions>;
   startAuthentication: (options: PublicKeyCredentialRequestOptionsJSON) => Promise<unknown>;
-  submitAssertion: (challengeId: string, response: unknown) => Promise<boolean>;
+  submitAssertion: (challengeId: string, response: unknown) => Promise<StepUpCeremonyResult>;
 };
-
-export type StepUpCeremonyResult = { ok: true } | { ok: false; code?: string };
 
 /**
  * One step-up attempt: mint options, run the browser's passkey sheet, submit the
  * assertion. An account with no passkey answers `NOT_ENROLLED`; the caller
  * enrolls one, which needs a code from the person's email. Cancelling the sheet
- * is a terminal result, not a retry.
+ * is a terminal result, not a retry. A refused verification carries the server's
+ * code, so the caller can tell a session that must sign in again from a retry.
  */
 export async function runStepUpCeremony(deps: StepUpCeremonyDeps): Promise<StepUpCeremonyResult> {
   const options = await deps.requestOptions();
@@ -36,7 +76,5 @@ export async function runStepUpCeremony(deps: StepUpCeremonyDeps): Promise<StepU
     return { ok: false, code: 'VERIFICATION_FAILED' };
   }
 
-  return (await deps.submitAssertion(options.challengeId, assertion))
-    ? { ok: true }
-    : { ok: false };
+  return deps.submitAssertion(options.challengeId, assertion);
 }

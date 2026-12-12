@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 
 // @swc/jest compiles JSX with the classic runtime, and the page imports no
 // React default, so its `React.createElement` calls need React on the global.
@@ -29,14 +30,15 @@ jest.mock('@/components/auth/AuthPageLayout', () => ({
 import { redirect } from 'next/navigation';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { SignInForm } from '@/components/auth/SignInForm';
+import { GetStartedPage } from '@/components/auth/GetStartedPage';
 import { SlackGetStartedFlow } from './_components/SlackGetStartedFlow';
 import GetStartedSlackPage from './page';
 
 const mockedRedirect = jest.mocked(redirect);
 const mockedGetUserFromAuth = jest.mocked(getUserFromAuth);
 
-function renderPage() {
-  return GetStartedSlackPage({ searchParams: Promise.resolve({}) });
+function renderPage(searchParams: Record<string, string> = {}) {
+  return GetStartedSlackPage({ searchParams: Promise.resolve(searchParams) });
 }
 
 type TestElementProps = { children?: React.ReactNode; [key: string]: unknown };
@@ -71,7 +73,15 @@ function signInUser(overrides: Record<string, unknown>) {
 describe('GetStartedSlackPage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      UTS_BROWSER_SESSIONS: undefined,
+      VERCEL: undefined,
+      VERCEL_ENV: undefined,
+      VERCEL_TARGET_ENV: undefined,
+    });
   });
+  afterEach(() => jest.restoreAllMocks());
 
   test('sends a restricted account to the restricted-account page', async () => {
     signInUser({ blocked_reason: 'policy violation' });
@@ -124,11 +134,26 @@ describe('GetStartedSlackPage', () => {
     );
   });
 
-  test('keeps the sign-up form for a signed-out visitor', async () => {
+  test('links a signed-out visitor to the UTS sign-up with one auth read', async () => {
+    Object.assign(process.env, { UTS_BROWSER_SESSIONS: 'on' });
+    mockedGetUserFromAuth.mockResolvedValue({ user: null } as never);
+
+    const html = renderToStaticMarkup(await renderPage({ utm_source: 'blog' }));
+
+    expect(html).toContain('Get Started with Kilo for Slack');
+    expect(html).toContain(
+      'href="/api/auth/uts/start?callbackPath=%2Fusers%2Fafter-sign-in%3Futm_source%3Dblog%26callbackPath%3D%252Fget-started%252Fslack%26signup%3Dtrue&amp;mode=signup"'
+    );
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
+    expect(mockedRedirect).not.toHaveBeenCalled();
+  });
+
+  test('keeps the sign-up form for a signed-out visitor on the NextAuth fallback', async () => {
     mockedGetUserFromAuth.mockResolvedValue({ user: null } as never);
 
     const element = await renderPage();
-    const signInForm = findElement(element, SignInForm);
+    expect(element.type).toBe(GetStartedPage);
+    const signInForm = findElement(GetStartedPage(element.props), SignInForm);
 
     expect(signInForm).toBeDefined();
     expect(signInForm?.props).toMatchObject({

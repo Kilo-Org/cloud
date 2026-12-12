@@ -9,10 +9,16 @@ import {
 } from '@/lib/auth/legacy-browser-attempt';
 import { getBrowserSessionState } from '@kilocode/web-shared/lib/user/server';
 import {
+  browserProblemResponse,
   browserSessionResponse,
+  browserSessionSetup,
+  clearedCookie,
+  endBrowserSession,
   nextAuthSessionCookieWrite,
+  signInNotConfirmedResponse,
   type BrowserSessionSetup,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { utsStartHref } from '@/lib/auth/uts-start-path';
 import {
   hasBrowserBinding,
   hasScopedBrowserAuthority,
@@ -79,28 +85,18 @@ async function replacingStaleUtsSession(
   request: NextRequest,
   response: Response
 ): Promise<Response> {
-  const bff = await import('@kilocode/web-shared/lib/uts-bff/browser-session');
   const setCookies = response.headers.getSetCookie();
-  if (!setCookies.some(value => bff.nextAuthSessionCookieWrite(value) === 'issue')) {
+  if (!setCookies.some(value => nextAuthSessionCookieWrite(value) === 'issue')) {
     return response;
   }
   let setup: BrowserSessionSetup | null;
   try {
-    setup = bff.browserSessionSetup();
+    setup = browserSessionSetup();
   } catch {
     setup = null;
   }
   if (setup === null) {
-    return bff.browserSessionResponse({
-      status: 503,
-      html: {
-        title: 'Sign-in could not be confirmed',
-        message: 'The sign-in could not be confirmed. Try again in a moment.',
-        tone: 'warning',
-        primaryAction: { kind: 'link', label: 'Try again', href: '/users/sign_in' },
-        secondaryAction: { label: 'Return to Kilo', href: '/' },
-      },
-    });
+    return signInNotConfirmedResponse();
   }
   const state = await getBrowserSessionState();
   if (state.status === 'signed_in' || state.status === 'signed_out') return response;
@@ -112,7 +108,7 @@ async function replacingStaleUtsSession(
     const nothingToEnd = state.status === 'ended' && state.retirement === 'none';
     const ended = nothingToEnd
       ? null
-      : await bff.endBrowserSession(setup, request.headers.get('cookie'));
+      : await endBrowserSession(setup, request.headers.get('cookie'));
     if (ended === null || ended.kind === 'ended') {
       if (ended !== null) {
         await recordAuthEvent(audit, {
@@ -122,7 +118,7 @@ async function replacingStaleUtsSession(
         });
       }
       const headers = new Headers(response.headers);
-      headers.append('set-cookie', bff.clearedCookie(setup, setup.cookies.session));
+      headers.append('set-cookie', clearedCookie(setup, setup.cookies.session));
       return new Response(response.body, {
         status: response.status,
         statusText: response.statusText,
@@ -139,21 +135,13 @@ async function replacingStaleUtsSession(
     failureReason,
   });
   if (response.headers.has('location')) {
-    return bff.browserSessionResponse({
-      status: 503,
+    return signInNotConfirmedResponse({
+      appOrigin: setup.appOrigin,
       retryAfterSeconds,
-      html: {
-        title: 'Sign-in could not be confirmed',
-        message: 'The sign-in could not be confirmed. Try again in a moment.',
-        tone: 'warning',
-        primaryAction: { kind: 'link', label: 'Try again', href: '/users/sign_in' },
-        secondaryAction: { label: 'Return to Kilo', href: '/' },
-        appOrigin: setup.appOrigin,
-      },
     });
   }
   // NextAuth's client reads `url` from a JSON sign-in answer and takes its `error` as the outcome.
-  return bff.browserSessionResponse({
+  return browserSessionResponse({
     status: 503,
     json: { url: `${setup.appOrigin}/users/sign_in?error=SIGN-IN-UNFINISHED` },
     retryAfterSeconds,
@@ -172,13 +160,10 @@ const issuesNextAuthSession = (response: Response) =>
 async function nextAuthHandler(
   request: NextRequest,
   context: { params: Promise<{ nextauth: string[] }> },
+  scoped: boolean,
   resumeApple = false
 ) {
   const cookie = request.headers.get('cookie');
-  const scoped =
-    hasScopedBrowserAuthority(cookie) ||
-    (hasBrowserBinding(cookie) &&
-      (await readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://'))).kind !== 'initial');
   const { nextauth } = await context.params;
   const [action, provider] = nextauth;
   if (nextauth.length === 1 && action === 'session' && scoped) {
@@ -191,15 +176,6 @@ async function nextAuthHandler(
     provider !== 'openai' &&
     ((scoped && (action === 'signin' || action === 'callback')) ||
       (action === 'callback' && hasScopedOAuthAttempt(cookie)));
-  if (scoped && action === 'signout') {
-    return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
-  }
-  if (request.method === 'GET') {
-    // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
-    if (action === 'callback' && (provider === 'email' || provider === 'passkey')) {
-      return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
-    }
-  }
   // A sign-in completed by this request sets the browser device cookie on
   // the response NextAuth builds.
   const authRequest = stripGitHubIssParam(request);
@@ -260,7 +236,8 @@ async function retiredSignupEmailLink(request: NextRequest): Promise<string | nu
 
 async function handlerInner(
   request: NextRequest,
-  context: { params: Promise<{ nextauth: string[] }> }
+  context: { params: Promise<{ nextauth: string[] }> },
+  scoped: boolean
 ) {
   const cookie = request.headers.get('cookie');
   const { nextauth } = await context.params;
@@ -272,24 +249,15 @@ async function handlerInner(
     request.method === 'POST' &&
     hasScopedOAuthAttempt(cookie)
   ) {
-    return nextAuthHandler(request, context, true);
+    return nextAuthHandler(request, context, scoped, true);
   }
-  if (!servesUtsBrowserSignIn()) return nextAuthHandler(request, context);
+  if (!servesUtsBrowserSignIn()) return nextAuthHandler(request, context, scoped);
   const scopedOpenAi = provider === 'openai';
   // The provider only registers /auth/openai/callback. There is no raw NextAuth
   // completion path when the ChatGPT browser handoff is enabled.
   if (scopedOpenAi && action !== 'signin')
     return request.method === 'GET' && action === 'callback'
-      ? browserSessionResponse({
-          status: 503,
-          html: {
-            title: 'Sign-in could not be confirmed',
-            message: 'The sign-in could not be confirmed. Try again in a moment.',
-            tone: 'warning',
-            primaryAction: { kind: 'link', label: 'Try again', href: '/users/sign_in' },
-            secondaryAction: { label: 'Return to Kilo', href: '/' },
-          },
-        })
+      ? signInNotConfirmedResponse()
       : browserSessionResponse({ status: 503 });
   if (nextauth.length === 1 && action === 'session') return nonRenewingSession();
   // The provider-link client needs metadata and CSRF even when an app session already exists.
@@ -301,42 +269,6 @@ async function handlerInner(
     if (action === 'providers') return nextAuthHttpHandler(request, context);
     return withLegacyBrowserAttempt(request, nextauth, () => nextAuthHttpHandler(request, context));
   }
-  let authorityRead: Promise<BrowserAuthorityRead> | undefined;
-  const browserAuthority = () =>
-    (authorityRead ??= readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://')));
-  const scoped =
-    hasScopedBrowserAuthority(cookie) ||
-    (hasBrowserBinding(cookie) && (await browserAuthority()).kind !== 'initial');
-  // A sign-up magic link sent before this deployment cannot finish on the retired bridge: restart
-  // at the create entry without settling anything. The client that exchanges it expects JSON `url`.
-  // The old signup bridge admitted an `ended` authority, and an orphan authority cookie reads as
-  // `unbound`; both are signed out, like no authority at all.
-  if (provider === 'email' && (action === 'signin' || action === 'callback')) {
-    const retired = await retiredSignupEmailLink(request);
-    if (retired !== null) {
-      const held = hasScopedBrowserAuthority(cookie) || hasBrowserBinding(cookie);
-      const selected = held ? await browserAuthority() : null;
-      if (
-        selected === null ||
-        selected.kind === 'initial' ||
-        selected.kind === 'ended' ||
-        selected.kind === 'unbound'
-      ) {
-        return request.method === 'GET'
-          ? browserSessionResponse({ status: 303, location: retired })
-          : browserSessionResponse({ status: 200, json: { url: retired } });
-      }
-    }
-  }
-  if (scoped && action === 'signout') {
-    return NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
-  }
-  if (request.method === 'GET') {
-    // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
-    if (action === 'callback' && (provider === 'email' || provider === 'passkey')) {
-      return new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
-    }
-  }
   // Browser sign-in starts at UTS, independent of any older session still on the request.
   if (action === 'signin' && (request.method === 'GET' || provider === undefined)) {
     const callbackUrl = request.nextUrl.searchParams.get('callbackUrl');
@@ -344,24 +276,20 @@ async function handlerInner(
       callbackUrl === null ? null : new URL(callbackUrl, 'http://localhost').pathname;
     return browserSessionResponse({
       status: 303,
-      location: `${request.nextUrl.origin}/api/auth/uts/start${
-        callbackPath === null ? '' : `?${new URLSearchParams({ callbackPath })}`
-      }`,
+      location: `${request.nextUrl.origin}${utsStartHref({ callbackPath })}`,
     });
   }
   const link =
     provider !== undefined &&
     (action === 'signin' || (action === 'callback' && hasScopedOAuthAttempt(cookie)));
   if (!scoped && !link && action === 'callback') {
-    return browserSessionResponse({
+    return browserProblemResponse({
       status: 400,
-      html: {
-        title: 'The sign-in moved',
-        message: 'The sign-in moved. Start the sign-in again.',
-        tone: 'error',
-        primaryAction: { kind: 'link', label: 'Start sign-in again', href: '/users/sign_in' },
-        secondaryAction: { label: 'Return to Kilo', href: '/' },
-      },
+      title: 'The sign-in moved',
+      message: 'The sign-in moved. Start the sign-in again.',
+      tone: 'error',
+      primaryAction: { kind: 'link', label: 'Start sign-in again', href: '/users/sign_in' },
+      secondaryAction: { label: 'Return to Kilo', href: '/' },
     });
   }
 
@@ -384,20 +312,7 @@ async function handlerInner(
           if (attempt === undefined) {
             return scopedOpenAi
               ? request.method === 'GET'
-                ? browserSessionResponse({
-                    status: 503,
-                    html: {
-                      title: 'Sign-in could not be confirmed',
-                      message: 'The sign-in could not be confirmed. Try again in a moment.',
-                      tone: 'warning',
-                      primaryAction: {
-                        kind: 'link',
-                        label: 'Try again',
-                        href: '/users/sign_in',
-                      },
-                      secondaryAction: { label: 'Return to Kilo', href: '/' },
-                    },
-                  })
+                ? signInNotConfirmedResponse()
                 : browserSessionResponse({ status: 503 })
               : nextAuthHttpHandler(authRequest, context);
           }
@@ -424,23 +339,71 @@ async function handlerInner(
  * these itself whenever the response did not already; body and status never change.
  */
 async function handler(request: NextRequest, context: { params: Promise<{ nextauth: string[] }> }) {
-  const response = await handlerInner(request, context);
+  const cookie = request.headers.get('cookie');
   const { nextauth } = await context.params;
+  const [action, provider] = nextauth;
+  let authorityRead: Promise<BrowserAuthorityRead> | undefined;
+  const browserAuthority = () =>
+    (authorityRead ??= readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://')));
+  const scoped =
+    hasScopedBrowserAuthority(cookie) ||
+    (hasBrowserBinding(cookie) && (await browserAuthority()).kind !== 'initial');
+  // A sign-up magic link sent before this deployment cannot finish on the retired bridge: restart
+  // at the create entry without settling anything, ahead of the credentials-callback refusal it
+  // would otherwise meet. The client that exchanges it expects JSON `url`. The old signup bridge
+  // admitted an `ended` authority, and an orphan authority cookie reads as `unbound`; both are
+  // signed out, like no authority at all.
+  let response: Response | undefined;
+  if (
+    provider === 'email' &&
+    (action === 'signin' || action === 'callback') &&
+    servesUtsBrowserSignIn()
+  ) {
+    const retired = await retiredSignupEmailLink(request);
+    if (retired !== null) {
+      const held = hasScopedBrowserAuthority(cookie) || hasBrowserBinding(cookie);
+      const selected = held ? await browserAuthority() : null;
+      if (
+        selected === null ||
+        selected.kind === 'initial' ||
+        selected.kind === 'ended' ||
+        selected.kind === 'unbound'
+      ) {
+        response =
+          request.method === 'GET'
+            ? browserSessionResponse({ status: 303, location: retired })
+            : browserSessionResponse({ status: 200, json: { url: retired } });
+      }
+    }
+  }
+  if (response === undefined && scoped && action === 'signout') {
+    response = NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
+  }
+  if (
+    response === undefined &&
+    request.method === 'GET' &&
+    action === 'callback' &&
+    (provider === 'email' || provider === 'passkey')
+  ) {
+    // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
+    response = new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
+  }
+  const answer = response ?? (await handlerInner(request, context, scoped));
   if (nextauth[0] === 'callback') {
-    const needsXfo = !response.headers.has('x-frame-options');
-    const needsRp = !response.headers.has('referrer-policy');
+    const needsXfo = !answer.headers.has('x-frame-options');
+    const needsRp = !answer.headers.has('referrer-policy');
     if (needsXfo || needsRp) {
-      const headers = new Headers(response.headers);
+      const headers = new Headers(answer.headers);
       if (needsXfo) headers.set('X-Frame-Options', 'DENY');
       if (needsRp) headers.set('Referrer-Policy', 'no-referrer');
-      return new Response(response.body, {
-        status: response.status,
-        statusText: response.statusText,
+      return new Response(answer.body, {
+        status: answer.status,
+        statusText: answer.statusText,
         headers,
       });
     }
   }
-  return response;
+  return answer;
 }
 
 export { handler as GET, handler as POST };

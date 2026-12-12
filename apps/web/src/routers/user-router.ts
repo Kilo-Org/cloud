@@ -137,8 +137,8 @@ import {
 import {
   endUtsBrowserSessionsOf,
   requiresUtsSignOutConfirmation,
-  utsSignOutEnvironment,
 } from '@/lib/auth/uts-sign-out-everywhere';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { createAutoTopUpSetupCheckoutSession, getStripeInvoicesPage } from '@/lib/stripe';
 import {
   reportChargeAttempted,
@@ -1570,7 +1570,7 @@ export const userRouter = createTRPCRouter({
           if (requiresUtsSignOutConfirmation()) {
             const endedSession =
               attemptKey ?? `mobile:pepper:${(await readWebSessionPepper(ctx.user.id)) ?? 'none'}`;
-            const environment = utsSignOutEnvironment();
+            const environment = utsBrowserSessionServingEnvironment();
             if (
               environment === null ||
               !(await endUtsBrowserSessionsOf(environment, ctx.user.id, endedSession))

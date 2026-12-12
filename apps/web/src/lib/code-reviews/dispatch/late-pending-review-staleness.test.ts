@@ -94,6 +94,14 @@ describe('readLateReviewHeadStatus', () => {
     }
   );
 
+  it('compares commits without regard to case or surrounding whitespace', async () => {
+    mockFetchGitLabMergeRequest.mockResolvedValue({ state: 'opened', sha: '  SHA-1 ' });
+
+    await expect(
+      readLateReviewHeadStatus(gitLabReview({ head_sha: 'sha-1' }), OWNER)
+    ).resolves.toEqual({ status: 'current' });
+  });
+
   it('treats a locked merge request as inconclusive', async () => {
     mockFetchGitLabMergeRequest.mockResolvedValue({ state: 'locked', sha: 'sha-1' });
 

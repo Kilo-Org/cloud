@@ -99,10 +99,10 @@ export type DispatchResult = {
 
 export type TryDispatchPendingReviewsOptions = {
   /**
-   * When provided, restricts pending work selection to reviews at least as old
-   * as the window's minimum age. The cron drain passes the minimum age only, so
-   * a review that missed its inline dispatch stays eligible; direct dispatch
-   * paths leave this unset, and stale queued recovery remains unaffected.
+   * When provided, restricts pending work selection to reviews inside the cron
+   * window. The cron drain passes its own window; direct dispatch paths leave
+   * this unset. The late-review head check depends on row age, not on this
+   * option, so an aged row woken by any caller is checked too.
    */
   pendingCreatedAtWindow?: PendingCodeReviewCreatedAtWindow;
 };
@@ -420,6 +420,9 @@ async function reservePendingReviewsForDispatch(
       return { activeCount, reservations: [] };
     }
 
+    // Lock the candidate rows so the status this snapshot records cannot be
+    // changed by a concurrent claim release before the reservation update. The
+    // release then waits, and its old-reservation condition no longer matches.
     const candidates = await tx
       .select()
       .from(cloud_agent_code_reviews)
@@ -433,7 +436,8 @@ async function reservePendingReviewsForDispatch(
         sql`CASE WHEN ${cloud_agent_code_reviews.status} = 'pending' THEN 0 ELSE 1 END`,
         cloud_agent_code_reviews.created_at
       )
-      .limit(availableSlots);
+      .limit(availableSlots)
+      .for('update');
 
     logExceptInTest('[tryDispatchPendingReviews] Found dispatchable reviews', {
       owner,
@@ -488,9 +492,10 @@ async function reservePendingReviewsForDispatch(
  *
  * The default unbounded behavior is intended for direct dispatch paths
  * (webhook, status callbacks, manual retrigger). The cron drain passes
- * `pendingCreatedAtWindow` so it only scans pending rows that are past their
- * inline-dispatch window, and it cancels rows whose pull request moved on
- * before dispatching them; stale queued recovery still runs independently.
+ * `pendingCreatedAtWindow` to restrict selection to its window. Any caller that
+ * wakes a pending row older than the inline window runs the late-review head
+ * check before dispatch; stale queued recovery still runs independently and
+ * keeps its re-dispatch behavior.
  */
 export async function tryDispatchPendingReviews(
   owner: Owner,
@@ -506,10 +511,7 @@ export async function tryDispatchPendingReviews(
       return { dispatched: 0, notDispatched: 0, activeCount };
     }
 
-    const dispatchableReservations =
-      options.pendingCreatedAtWindow === undefined
-        ? reservations
-        : await dropStaleLateReservations(reservations, owner);
+    const dispatchableReservations = await dropStaleLateReservations(reservations, owner);
 
     const results = await Promise.allSettled(
       dispatchableReservations.map(reservation => dispatchReservedReview(reservation, owner))

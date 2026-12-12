@@ -24,7 +24,10 @@ import {
 } from '@kilocode/db/schema';
 import { eq } from 'drizzle-orm';
 import { listDispatchableCodeReviewOwnerCandidates } from '../db/code-reviews';
-import { cronPendingCodeReviewCreatedAtWindowSql } from './dispatch-constants';
+import {
+  CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS,
+  cronPendingCodeReviewCreatedAtWindowSql,
+} from './dispatch-constants';
 import { dispatchPendingCodeReviewOwners } from './dispatch-pending-code-review-owners';
 
 const REPO = `test-org/dispatch-owner-drain-${Date.now()}`;
@@ -300,6 +303,40 @@ describe('dispatch pending code review owners', () => {
       },
       expect.objectContaining({ pendingCreatedAtWindow: expect.anything() })
     );
+  });
+
+  it('stops selecting pending work at the reaper boundary', async () => {
+    const pastReaperTimestamp = new Date(
+      Date.now() - (CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS + 1) * 60 * 60 * 1000
+    ).toISOString();
+    const insideReaperTimestamp = new Date(
+      Date.now() - (CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS - 1) * 60 * 60 * 1000
+    ).toISOString();
+
+    await db.insert(cloud_agent_code_reviews).values([
+      reviewValues({
+        owner: { type: 'user', id: firstUser.id },
+        status: 'pending',
+        createdAt: pastReaperTimestamp,
+        updatedAt: minutesAgo(5),
+      }),
+      reviewValues({
+        owner: { type: 'user', id: secondUser.id },
+        status: 'pending',
+        createdAt: insideReaperTimestamp,
+        updatedAt: minutesAgo(5),
+      }),
+    ]);
+
+    const result = await listDispatchableCodeReviewOwnerCandidates({
+      limit: 10,
+      pendingCreatedAtWindow: cronPendingCodeReviewCreatedAtWindowSql(),
+    });
+
+    expect(result).toEqual({
+      owners: [{ type: 'user', id: secondUser.id }],
+      hasMore: false,
+    });
   });
 
   it('selects the owner of a 90-minute-old pending review for the scheduled drain', async () => {

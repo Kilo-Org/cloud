@@ -9,6 +9,7 @@ import { captureException } from '@sentry/nextjs';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { settleCodeReviewLedgerRowOn } from '@/lib/code-reviews/code-review-ledger';
 import { NON_TERMINAL_CODE_REVIEW_STATUSES } from '@/lib/code-reviews/dispatch/dispatch-constants';
+import { CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS } from '@/lib/code-reviews/dispatch/dispatch-constants';
 import { closeReviewProviderGate } from '@/lib/code-reviews/provider-gate';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 
@@ -16,11 +17,10 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
  * How long a review may sit in a non-terminal state before the reaper closes it.
  *
  * Far past anything legitimate: capacity waits resolve in minutes to hours, and
- * the cron drain reconsiders pending work at any age once it is past the
- * inline-dispatch window. The reaper is the final backstop for work nothing
- * else can finish.
+ * the cron drain stops reconsidering pending work at this age so the row can
+ * reach this backstop. The reaper closes work nothing else can finish.
  */
-export const REAP_STALE_REVIEW_HOURS = 48;
+export const REAP_STALE_REVIEW_HOURS = CRON_PENDING_CODE_REVIEW_MAX_AGE_HOURS;
 
 /**
  * Upper bound on rows closed per invocation.

@@ -2674,16 +2674,24 @@ function mapCancelledReviewRow(row: CancelledReviewDatabaseRow): CancelledReview
  * caller and is explicit here: a new push or a duplicate continuation is
  * `superseded` and keeps any dispatch reservation, while an integration
  * disconnect is `user_cancelled` and clears the dangling reservation.
+ *
+ * `outerPredicate` repeats caller guards on the outer UPDATE. The `targets` CTE
+ * reads one snapshot, and under READ COMMITTED a concurrent write can commit
+ * before the outer UPDATE rechecks the row; repeating the guards makes the
+ * cancellation a compare-and-set on the row the caller observed. Attempts are
+ * cancelled from the rows the outer UPDATE actually claimed.
  */
 async function cancelCodeReviewsWithDatabase(
   database: CodeReviewDatabase,
   {
     targetPredicate,
+    outerPredicate,
     terminalReason,
     errorMessage,
     clearDispatchReservation,
   }: {
     targetPredicate: SQL;
+    outerPredicate?: SQL;
     terminalReason: 'superseded' | 'user_cancelled';
     errorMessage: string;
     clearDispatchReservation: boolean;
@@ -2714,6 +2722,31 @@ async function cancelCodeReviewsWithDatabase(
       FROM ${cloud_agent_code_reviews}
       WHERE ${targetPredicate}
         AND ${cloud_agent_code_reviews.status} IN (${nonTerminalCodeReviewStatusListSql()})
+    ), cancelled_review AS (
+      UPDATE ${cloud_agent_code_reviews} AS reviews
+      SET
+        status = 'cancelled',
+        terminal_reason = ${terminalReason},
+        error_message = ${errorMessage},
+        ${clearDispatchReservation ? sql`dispatch_reservation_id = NULL,` : sql``}
+        completed_at = now(),
+        updated_at = now()
+      FROM targets
+      WHERE reviews.id = targets.id
+        ${outerPredicate ? sql`AND ${outerPredicate}` : sql``}
+      RETURNING
+        reviews.id,
+        targets.prev_status,
+        targets.session_id,
+        targets.latest_active_attempt_id,
+        targets.check_run_id,
+        targets.head_sha,
+        targets.head_ref,
+        targets.pr_number,
+        targets.platform,
+        targets.platform_project_id,
+        targets.platform_integration_id,
+        targets.trigger_source
     ), cancelled_attempts AS (
       UPDATE ${cloud_agent_code_review_attempts} AS attempts
       SET
@@ -2722,33 +2755,11 @@ async function cancelCodeReviewsWithDatabase(
         error_message = ${errorMessage},
         completed_at = now(),
         updated_at = now()
-      FROM targets
-      WHERE attempts.code_review_id = targets.id
+      FROM cancelled_review
+      WHERE attempts.code_review_id = cancelled_review.id
         AND attempts.status IN (${nonTerminalCodeReviewStatusListSql()})
     )
-    UPDATE ${cloud_agent_code_reviews} AS reviews
-    SET
-      status = 'cancelled',
-      terminal_reason = ${terminalReason},
-      error_message = ${errorMessage},
-      ${clearDispatchReservation ? sql`dispatch_reservation_id = NULL,` : sql``}
-      completed_at = now(),
-      updated_at = now()
-    FROM targets
-    WHERE reviews.id = targets.id
-    RETURNING
-      reviews.id,
-      targets.prev_status,
-      targets.session_id,
-      targets.latest_active_attempt_id,
-      targets.check_run_id,
-      targets.head_sha,
-      targets.head_ref,
-      targets.pr_number,
-      targets.platform,
-      targets.platform_project_id,
-      targets.platform_integration_id,
-      targets.trigger_source
+    SELECT * FROM cancelled_review
   `);
 
   return result.rows.map(mapCancelledReviewRow);
@@ -2947,6 +2958,11 @@ export async function cancelReservedQueuedReview(params: {
         eq(cloud_agent_code_reviews.dispatch_reservation_id, params.dispatchReservationId),
         eq(cloud_agent_code_reviews.head_sha, params.headSha)
       )}`,
+      // The outer UPDATE re-checks the same guards on the current row version,
+      // so a head repoint that commits after the snapshot cannot be cancelled.
+      outerPredicate: sql`reviews.status = 'queued'
+        AND reviews.dispatch_reservation_id = ${params.dispatchReservationId}
+        AND reviews.head_sha = ${params.headSha}`,
       terminalReason: 'superseded',
       errorMessage: params.errorMessage,
       clearDispatchReservation: false,

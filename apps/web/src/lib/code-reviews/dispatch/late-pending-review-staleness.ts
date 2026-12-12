@@ -25,11 +25,12 @@ import { fetchPullRequestByNumber } from '@/lib/integrations/platforms/github/ad
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
 import { fetchGitLabMergeRequest } from '@/lib/integrations/platforms/gitlab/adapter';
 import { PLATFORM } from '@/lib/integrations/core/constants';
-import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { cancelReservedQueuedReview, releaseQueuedReviewClaim } from '../db/code-reviews';
 import { closeReviewProviderGate, type ReviewGateClosure } from '../provider-gate';
 import { resolveReviewProviderIntegration } from '../provider-integration';
 import { ensureGitLabReviewInstance, resolveGitLabAccessToken } from '../platform/gitlab-access';
+import { CRON_PENDING_CODE_REVIEW_MIN_AGE_MINUTES } from './dispatch-constants';
 import type { Owner } from '../core';
 
 export type LateReviewHeadStatus =
@@ -66,18 +67,27 @@ const STALE_LATE_REVIEW_GATE_CLOSURES: Record<StaleHeadReason, ReviewGateClosure
 
 function normalizeHeadSha(headSha: string | null | undefined): string | null {
   if (typeof headSha !== 'string') return null;
-  const trimmed = headSha.trim();
+  const trimmed = headSha.trim().toLowerCase();
   return trimmed.length > 0 ? trimmed : null;
+}
+
+/** Rows younger than the inline-dispatch window still belong to their event. */
+function isPastInlineDispatchWindow(review: CloudAgentCodeReview): boolean {
+  const createdAtMs = Date.parse(review.created_at);
+  if (!Number.isFinite(createdAtMs)) return false;
+  return Date.now() - createdAtMs >= CRON_PENDING_CODE_REVIEW_MIN_AGE_MINUTES * 60_000;
 }
 
 function classifyReviewHead(params: {
   expectedHeadSha: string;
-  currentHeadSha: string | null;
+  currentHeadSha: string | null | undefined;
   pullRequestClosed: boolean | null;
 }): LateReviewHeadStatus {
   if (params.pullRequestClosed === null) return { status: 'unknown' };
-  if (params.currentHeadSha === null) return { status: 'unknown' };
-  if (params.expectedHeadSha !== params.currentHeadSha) {
+  const expectedHeadSha = normalizeHeadSha(params.expectedHeadSha);
+  const currentHeadSha = normalizeHeadSha(params.currentHeadSha);
+  if (expectedHeadSha === null || currentHeadSha === null) return { status: 'unknown' };
+  if (expectedHeadSha !== currentHeadSha) {
     return { status: 'stale', reason: 'head-moved' };
   }
   if (params.pullRequestClosed) {
@@ -104,12 +114,14 @@ async function readGitHubHeadStatus(
     repo: repoName,
     number: review.pr_number,
     appType: (integration.github_app_type ?? 'standard') as GitHubAppType,
+    // A hung read must not stall the owner's batch; a timeout answers unknown.
+    signal: AbortSignal.timeout(10_000),
   });
   if (!pullRequest) return { status: 'unknown' };
 
   return classifyReviewHead({
     expectedHeadSha: review.head_sha,
-    currentHeadSha: normalizeHeadSha(pullRequest.headSha),
+    currentHeadSha: pullRequest.headSha,
     pullRequestClosed:
       pullRequest.state === 'closed' || pullRequest.state === 'merged'
         ? true
@@ -149,7 +161,7 @@ async function readGitLabHeadStatus(
 
   return classifyReviewHead({
     expectedHeadSha: review.head_sha,
-    currentHeadSha: normalizeHeadSha(mergeRequest.sha),
+    currentHeadSha: mergeRequest.sha,
     pullRequestClosed,
   });
 }
@@ -204,11 +216,7 @@ async function cancelStaleLateReservation(
     });
     if (cancelled) return true;
   } catch (error) {
-    errorExceptInTest('[lateReviewHeadStatus] Failed to cancel a stale late review', {
-      reviewId: review.id,
-      platform: review.platform,
-      errorName: error instanceof Error ? error.name : typeof error,
-    });
+    logStaleLateReviewFailure(review, 'cancel_write', error);
     captureException(error, {
       tags: { operation: 'cancel-stale-late-review' },
       extra: { reviewId: review.id, platform: review.platform },
@@ -218,17 +226,33 @@ async function cancelStaleLateReservation(
   try {
     await releaseQueuedReviewClaim(review.id, dispatchReservationId);
   } catch (error) {
-    errorExceptInTest('[lateReviewHeadStatus] Failed to release a stale late reservation', {
-      reviewId: review.id,
-      platform: review.platform,
-      errorName: error instanceof Error ? error.name : typeof error,
-    });
+    logStaleLateReviewFailure(review, 'release_claim', error);
     captureException(error, {
       tags: { operation: 'release-stale-late-review' },
       extra: { reviewId: review.id, platform: review.platform },
     });
   }
   return false;
+}
+
+/**
+ * One structured line per failure after a stale verdict, so the write that did
+ * not land is countable without reading provider or database error text.
+ */
+function logStaleLateReviewFailure(
+  review: CloudAgentCodeReview,
+  failure: 'cancel_write' | 'release_claim',
+  error: unknown
+): void {
+  logExceptInTest(
+    JSON.stringify({
+      event: 'code_review.late_review_cancel_failed',
+      reviewId: review.id,
+      platform: review.platform,
+      failure,
+      errorName: error instanceof Error ? error.name : typeof error,
+    })
+  );
 }
 
 async function closeStaleLateReviewGate(
@@ -263,7 +287,9 @@ export async function dropStaleLateReservations<T extends LateReviewReservation>
   reservations: T[],
   owner: Owner
 ): Promise<T[]> {
-  const checked = reservations.filter(reservation => reservation.reservedFromPending);
+  const checked = reservations.filter(
+    reservation => reservation.reservedFromPending && isPastInlineDispatchWindow(reservation.review)
+  );
   if (checked.length === 0) {
     return reservations;
   }

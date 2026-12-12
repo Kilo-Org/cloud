@@ -77,6 +77,12 @@ export const AuditBatchSchema = z
   });
 export type AuditBatch = z.infer<typeof AuditBatchSchema>;
 
+const utf8Encoder = new TextEncoder();
+const utf8Decoder = new TextDecoder();
+
+/** The stream name a batch carries; validated for prevalidated batches built from stored rows. */
+export const AuditStreamSchema = z.string().regex(/^[a-z0-9][a-z0-9:._-]{0,190}$/);
+
 /** The producer splits a batch that throws this: it is above the compressed or the decompressed limit. */
 export class AuditBatchTooLargeError extends Error {
   constructor(
@@ -103,6 +109,13 @@ export class AuditBatchDecompressionLimitError extends Error {
  * buffer parameter, and `ReadableStream` here needs the non-shared form.
  */
 function arrayBufferView(bytes: Uint8Array<ArrayBufferLike>): Uint8Array<ArrayBuffer> {
+  if (
+    bytes.buffer instanceof ArrayBuffer &&
+    bytes.byteOffset === 0 &&
+    bytes.byteLength === bytes.buffer.byteLength
+  ) {
+    return bytes as Uint8Array<ArrayBuffer>;
+  }
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return copy;
@@ -149,10 +162,7 @@ async function readAtMost(stream: ReadableStream<Uint8Array>, limit: number): Pr
  * Gzips a validated batch for a queue message. Throws `AuditBatchTooLargeError` when the batch is
  * above either size limit; the producer then splits it. A batch this accepts always decodes.
  */
-export async function encodeAuditBatch(batch: AuditBatch): Promise<Uint8Array> {
-  const json = arrayBufferView(
-    new TextEncoder().encode(JSON.stringify(AuditBatchSchema.parse(batch)))
-  );
+async function gzipJson(json: Uint8Array<ArrayBuffer>): Promise<Uint8Array> {
   if (json.byteLength > AUDIT_BATCH_MAX_DECOMPRESSED_BYTES) {
     throw new AuditBatchTooLargeError(0, json.byteLength);
   }
@@ -165,6 +175,42 @@ export async function encodeAuditBatch(batch: AuditBatch): Promise<Uint8Array> {
   return compressed;
 }
 
+export async function encodeAuditBatch(batch: AuditBatch): Promise<Uint8Array> {
+  const json = arrayBufferView(utf8Encoder.encode(JSON.stringify(AuditBatchSchema.parse(batch))));
+  return gzipJson(json);
+}
+
+/**
+ * Gzips a batch whose event rows are already validated JSON text (stored audit rows). The
+ * envelope and bounds are validated here; the events are spliced in without parsing or
+ * re-serializing them. Throws `AuditBatchTooLargeError` exactly as `encodeAuditBatch`.
+ */
+export async function encodePrevalidatedAuditBatchJson(input: {
+  stream: string;
+  fromSeq: number;
+  toSeq: number;
+  rawEventJsons: readonly string[];
+}): Promise<Uint8Array> {
+  const stream = AuditStreamSchema.parse(input.stream);
+  const { fromSeq, toSeq, rawEventJsons } = input;
+  if (!Number.isInteger(fromSeq) || !Number.isInteger(toSeq) || fromSeq < 1 || toSeq < fromSeq) {
+    throw new Error('audit batch sequence bounds are invalid');
+  }
+  if (
+    rawEventJsons.length < 1 ||
+    rawEventJsons.length > AUDIT_BATCH_MAX_EVENTS ||
+    toSeq - fromSeq + 1 !== rawEventJsons.length
+  ) {
+    throw new Error('audit batch event count does not match its sequence bounds');
+  }
+  const json = arrayBufferView(
+    utf8Encoder.encode(
+      `{"schemaVersion":1,"stream":${JSON.stringify(stream)},"fromSeq":${fromSeq},"toSeq":${toSeq},"events":[${rawEventJsons.join(',')}]}`
+    )
+  );
+  return gzipJson(json);
+}
+
 /** Inflates and parses bounded queue JSON without accepting it as an audit batch. */
 export async function decodeAuditBatchJson(body: ArrayBuffer | Uint8Array): Promise<unknown> {
   const bytes = arrayBufferView(body instanceof Uint8Array ? body : new Uint8Array(body));
@@ -175,7 +221,7 @@ export async function decodeAuditBatchJson(body: ArrayBuffer | Uint8Array): Prom
     transformed(bytes, new DecompressionStream('gzip')),
     AUDIT_BATCH_MAX_DECOMPRESSED_BYTES
   );
-  return JSON.parse(new TextDecoder().decode(json));
+  return JSON.parse(utf8Decoder.decode(json));
 }
 
 /** Decodes the bounded JSON and validates it as a queue audit batch. */

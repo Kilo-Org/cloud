@@ -211,6 +211,19 @@ function bindingKeys(policy: Policy): string[] {
  * Cloudflare permission groups and zones deploy grants are checked against (default
  * `CLOUDFLARE_DEPLOY_PINS`); tests pass their own.
  */
+export function parsePolicySources(sources: Record<string, string>): Record<string, unknown> {
+  const documents: Record<string, unknown> = {};
+  for (const [file, source] of Object.entries(sources)) {
+    try {
+      documents[file] = parse(source) as unknown;
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : 'unknown parse error';
+      throw new Error(`${file} is not valid YAML: ${detail}`);
+    }
+  }
+  return documents;
+}
+
 export function loadPolicies(
   sources: Record<string, string>,
   options: {
@@ -218,15 +231,18 @@ export function loadPolicies(
     cloudflareDeployPins?: CloudflareDeployPins;
   } = {}
 ): PolicyIndex {
+  return loadPolicyDocuments(parsePolicySources(sources), options);
+}
+
+export function loadPolicyDocuments(
+  documentsByFile: Record<string, unknown>,
+  options: {
+    scopeRegistry?: StsScopeRegistry;
+    cloudflareDeployPins?: CloudflareDeployPins;
+  } = {}
+): PolicyIndex {
   const policies: Policy[] = [];
-  for (const [file, source] of Object.entries(sources)) {
-    let document: unknown;
-    try {
-      document = parse(source);
-    } catch (error) {
-      const detail = error instanceof Error ? error.message : 'unknown parse error';
-      throw new Error(`${file} is not valid YAML: ${detail}`);
-    }
+  for (const [file, document] of Object.entries(documentsByFile)) {
     const parsed = PolicySchema.safeParse(document);
     if (!parsed.success) {
       throw new Error(`${file} does not match the policy schema: ${parsed.error.message}`);
@@ -338,7 +354,7 @@ export function loadPolicies(
   type EnvironmentView = {
     served: Policy[];
     servedByWorkload: Map<string, Policy>;
-    entries: PolicySnapshotEntry[];
+    entries?: PolicySnapshotEntry[];
     aliases?: string[];
   };
   const views = new Map<StsEnvironment, EnvironmentView>();
@@ -347,14 +363,19 @@ export function loadPolicies(
     if (cached !== undefined) return cached;
     const applied = policies.map(policy => effectivePolicy(policy, environment));
     const served = applied.filter(policy => policy.environments.includes(environment));
-    const view = {
+    const view: EnvironmentView = {
       served,
       servedByWorkload: new Map(served.map(policy => [policy.workload, policy])),
-      // Keep the stored snapshot shape readable across STS versions.
-      entries: applied.map(snapshotEntry),
     };
     views.set(environment, view);
     return view;
+  };
+  const entriesOf = (environment: StsEnvironment): PolicySnapshotEntry[] => {
+    const view = viewOf(environment);
+    if (view.entries === undefined) {
+      view.entries = policies.map(policy => snapshotEntry(effectivePolicy(policy, environment)));
+    }
+    return view.entries;
   };
 
   const aliasApprovals = (environment: StsEnvironment): readonly string[] => {
@@ -379,12 +400,13 @@ export function loadPolicies(
     forEnvironment: environment => viewOf(environment).served,
     has: workload => byWorkload.has(workload),
     get: (environment, workload) => viewOf(environment).servedByWorkload.get(workload) ?? null,
-    snapshot: environment => viewOf(environment).entries,
+    snapshot: environment => entriesOf(environment),
     aliasApprovals,
     hash: async environment => {
       const cached = policyHashes.get(environment);
       if (cached !== undefined) return cached;
-      const { entries, served } = viewOf(environment);
+      const entries = entriesOf(environment);
+      const { served } = viewOf(environment);
       // Hash source constraints without changing the persisted audit snapshot format.
       const aliases = aliasApprovals(environment);
       const localOnly = served.flatMap(policy =>

@@ -412,7 +412,7 @@ environmentGrants:
     });
   });
 
-  it('returns 304 for a matching ETag, writes no audit row, and counts the revalidation', async () => {
+  it('returns 304 for a matching ETag and writes no audit row', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
     const first = await read(stub);
@@ -427,14 +427,6 @@ environmentGrants:
     await read(stub, first.etag);
 
     expect((await auditRows(stub)).count).toBe(1);
-    const counted = await runInDurableObject(
-      stub,
-      (_instance, state) =>
-        state.storage.sql
-          .exec<{ count: number }>('SELECT sum(count) AS count FROM delivery_counter')
-          .one().count
-    );
-    expect(counted).toBe(2);
   });
 
   it('serves a stale copy with stale:true and clears the flag on the next fresh push', async () => {
@@ -1369,8 +1361,9 @@ describe('bundle audit relay', () => {
         .map(row => row.minute),
     }));
     expect(afterFirst.seqs).toEqual([2]);
-    expect(afterFirst.minutes).toHaveLength(1);
-    expect(afterFirst.minutes[0]).not.toBe('2020-01-01T00:00');
+    // 304 revalidations no longer write to `delivery_counter`, while the alarm still drains any
+    // historical rows left over from earlier builds during a rolling deploy.
+    expect(afterFirst.minutes).toEqual([]);
 
     await runInDurableObject(stub, async (_instance, state) => {
       state.storage.sql.exec('UPDATE audit_event SET created_at = ?', eightDaysAgo);

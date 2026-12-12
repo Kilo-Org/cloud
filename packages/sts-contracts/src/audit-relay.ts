@@ -45,14 +45,28 @@ const MAX_BATCHES_PER_RUN = 20;
  */
 const ALWAYS_FITS_BYTES = 50_000;
 
+const utf8Encoder = new TextEncoder();
+
 /**
  * Throws `AuditEventInvalidError` when the batch schema would refuse `event`, and
  * `AuditEventTooLargeError` when it could not be relayed even as a batch of one. Called before
  * every append, so the relay never meets an event it would have to skip.
  */
 export async function assertRelayable(stream: string, event: AuditEvent): Promise<void> {
-  if (!AuditEventSchema.safeParse(event).success) throw new AuditEventInvalidError();
-  if (new TextEncoder().encode(JSON.stringify(event)).byteLength < ALWAYS_FITS_BYTES) return;
+  await assertRelayableSerialized(stream, event);
+}
+
+export async function assertRelayableSerialized(
+  stream: string,
+  event: AuditEvent,
+  options?: { prevalidated?: boolean }
+): Promise<string> {
+  if (options?.prevalidated !== true && !AuditEventSchema.safeParse(event).success) {
+    throw new AuditEventInvalidError();
+  }
+  const json = JSON.stringify(event);
+  if (json.length * 3 < ALWAYS_FITS_BYTES) return json;
+  if (utf8Encoder.encode(json).byteLength < ALWAYS_FITS_BYTES) return json;
   try {
     await encodeAuditBatch({
       schemaVersion: 1,
@@ -65,6 +79,7 @@ export async function assertRelayable(stream: string, event: AuditEvent): Promis
     if (error instanceof AuditBatchTooLargeError) throw new AuditEventTooLargeError();
     throw error;
   }
+  return json;
 }
 
 async function sendRows(

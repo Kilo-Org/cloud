@@ -77,6 +77,8 @@ import type { TokenJwk } from './tokens/key-ring';
 import { handleSecretCrudRequest, isSecretCrudPath } from './secret-crud/http';
 import type { BodyReadResult } from './types';
 
+const decoder = new TextDecoder();
+
 /** Infisical posts `secrets.modified` for this environment here (README). */
 export const MANAGER_WEBHOOK_PATH = '/manager-webhook';
 
@@ -181,7 +183,7 @@ export async function readCappedText(
   }
   if (request.body === null) return { status: 'ok', text: '' };
   const read = await readBoundedBody(request.body, limit, { deadlineMs: timeoutMs });
-  if (read.ok) return { status: 'ok', text: new TextDecoder().decode(read.bytes) };
+  if (read.ok) return { status: 'ok', text: decoder.decode(read.bytes) };
   if (read.reason === 'too_large') return { status: 'too_large' };
   if (read.reason === 'timeout') return { status: 'timed_out' };
   throw new TypeError('request body read failed');

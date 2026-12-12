@@ -123,15 +123,14 @@ export async function stsServiceTokenWithin(
       ? STS_ISSUERS[issuerOrEnvironment]
       : issuerOrEnvironment;
   const { timeoutMs, signal } = options;
+  // Without a deadline the caller's own signal is the only abort: the client takes it as is.
+  if (timeoutMs === undefined) return clientFor(issuer).get(request, lifetime, options);
   const controller = new AbortController();
   let timedOut = false;
-  const timer =
-    timeoutMs === undefined
-      ? undefined
-      : setTimeout(() => {
-          timedOut = true;
-          controller.abort(new StsTokenTimeoutError());
-        }, timeoutMs);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new StsTokenTimeoutError());
+  }, timeoutMs);
   const onAbort = signal === undefined ? null : () => controller.abort(signal.reason);
   if (signal !== undefined) {
     if (signal.aborted) controller.abort(signal.reason);

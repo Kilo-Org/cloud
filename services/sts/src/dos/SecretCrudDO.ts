@@ -24,7 +24,7 @@ import {
   checkProductionWriteTarget,
   checkZeroPolicyRefs,
 } from '../secret-crud/gates';
-import { errorName } from './common';
+import { ensureSchemaVersion, errorName } from './common';
 import {
   applyApproval,
   applyClaimDelete,
@@ -155,6 +155,12 @@ function parseCursor(cursor: string | undefined): { createdAt: number; id: strin
   return Number.isFinite(createdAt) && id.length > 0 ? { createdAt, id } : null;
 }
 
+/**
+ * Version of the inline schema block in the constructor. Bump it whenever that block's tables or
+ * alterations change, so an object already at a version skips re-running it on cold start.
+ */
+const SECRET_CRUD_SCHEMA_VERSION = 1;
+
 export class SecretCrudDO extends DurableObject<Env> {
   /** Test-only policy index for synthetic workloads; production reads the compiled index. */
   static policyIndexOverride: PolicyIndex | null = null;
@@ -166,7 +172,8 @@ export class SecretCrudDO extends DurableObject<Env> {
     this.#config = readConfig(env);
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     void ctx.blockConcurrencyWhile(async () => {
-      ctx.storage.sql.exec(`
+      await ensureSchemaVersion(ctx.storage, SECRET_CRUD_SCHEMA_VERSION, () => {
+        ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS secret_change_requests (
           id TEXT PRIMARY KEY,
           operation TEXT NOT NULL,
@@ -222,33 +229,38 @@ export class SecretCrudDO extends DurableObject<Env> {
         );
 
       `);
-      // Any object created before the decision was recorded with the challenge gains it
-      // here; SQLite has no ADD COLUMN IF NOT EXISTS, so a duplicate add is expected once.
-      try {
-        ctx.storage.sql.exec(
-          `ALTER TABLE approval_challenges ADD COLUMN decision TEXT NOT NULL DEFAULT 'approve'`
+        // Any object created before the decision was recorded with the challenge gains it
+        // here; SQLite has no ADD COLUMN IF NOT EXISTS, so a duplicate add is expected once.
+        try {
+          ctx.storage.sql.exec(
+            `ALTER TABLE approval_challenges ADD COLUMN decision TEXT NOT NULL DEFAULT 'approve'`
+          );
+        } catch {
+          // The column already exists.
+        }
+        try {
+          ctx.storage.sql.exec(
+            `ALTER TABLE secret_change_requests ADD COLUMN claim_attempt_id TEXT`
+          );
+        } catch {
+          // The column already exists.
+        }
+        try {
+          ctx.storage.sql.exec(
+            `ALTER TABLE secret_change_requests ADD COLUMN rejected_by_sub TEXT`
+          );
+        } catch {
+          // The column already exists.
+        }
+        const columns = ctx.storage.sql.exec<{ name: string }>(
+          'PRAGMA table_info(secret_change_requests)'
         );
-      } catch {
-        // The column already exists.
-      }
-      try {
-        ctx.storage.sql.exec(`ALTER TABLE secret_change_requests ADD COLUMN claim_attempt_id TEXT`);
-      } catch {
-        // The column already exists.
-      }
-      try {
-        ctx.storage.sql.exec(`ALTER TABLE secret_change_requests ADD COLUMN rejected_by_sub TEXT`);
-      } catch {
-        // The column already exists.
-      }
-      const columns = ctx.storage.sql.exec<{ name: string }>(
-        'PRAGMA table_info(secret_change_requests)'
-      );
-      if (![...columns].some(column => column.name === 'settlement_auth_attempt_id')) {
-        ctx.storage.sql.exec(
-          'ALTER TABLE secret_change_requests ADD COLUMN settlement_auth_attempt_id TEXT'
-        );
-      }
+        if (![...columns].some(column => column.name === 'settlement_auth_attempt_id')) {
+          ctx.storage.sql.exec(
+            'ALTER TABLE secret_change_requests ADD COLUMN settlement_auth_attempt_id TEXT'
+          );
+        }
+      });
     });
   }
 

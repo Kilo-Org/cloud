@@ -3,8 +3,9 @@ import { join } from 'node:path';
 import { STS_DENIED_PROBE_APL_EXCLUSION } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
-import { POLICY_FILES } from '../../src/policy';
-import { loadPolicies } from '../../src/policy/load';
+import { POLICY_FILES, policyIndex } from '../../src/policy';
+import compiledPolicies from '../../src/policy/compiled.generated.json';
+import { loadPolicies, parsePolicySources } from '../../src/policy/load';
 import { PolicySchema, PolicySnapshotSchema, policyFileProblems } from '../../src/policy/schema';
 import {
   policyFileNames,
@@ -65,6 +66,23 @@ scopes:
 describe('policy files', () => {
   it('lists every file in the policy directory and no other', () => {
     expect(policyFileNames()).toEqual([...POLICY_FILES].sort());
+  });
+
+  it('matches the compiled policies to the shipped YAML sources', () => {
+    expect(compiledPolicies).toEqual(parsePolicySources(shippedPolicySources()));
+  });
+
+  it('hashes the compiled policies exactly as the YAML sources hash', async () => {
+    const fromSources = loadPolicies(shippedPolicySources());
+    const workloads = fromSources.all().map(policy => policy.workload);
+    for (const environment of ['development', 'production'] as const) {
+      expect(await policyIndex.hash(environment)).toBe(await fromSources.hash(environment));
+      for (const workload of workloads) {
+        expect(await policyIndex.workloadHash(environment, workload)).toBe(
+          await fromSources.workloadHash(environment, workload)
+        );
+      }
+    }
   });
 
   it('names each file after its workload and passes the strict schema and cross-field checks', () => {

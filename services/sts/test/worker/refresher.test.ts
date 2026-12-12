@@ -542,8 +542,13 @@ describe('manager reads', () => {
     const manager = installManager({ secrets: MANAGER });
     const refresher = getRefresherStub(env, config);
     await refresher.refreshAll();
+    // Restart the DO so the in-memory decrypted folder cache is cold and `buildBundleV2`
+    // genuinely enters snapshot decryption while a concurrent refresh commits.
+    await runInDurableObject(getRefresherStub(env, config), (_instance, state) =>
+      state.abort('restart')
+    ).catch(() => undefined);
 
-    await runInDurableObject(refresher, async (instance, state) => {
+    await runInDurableObject(getRefresherStub(env, config), async (instance, state) => {
       const before = state.storage.kv.get<number>('manager-generation');
       const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
       vi.spyOn(crypto.subtle, 'decrypt').mockImplementationOnce(async (...args) => {

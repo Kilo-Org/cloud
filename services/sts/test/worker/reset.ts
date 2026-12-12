@@ -88,6 +88,11 @@ export async function resetTokenKeySetObject(stub: DurableObjectStub): Promise<v
 
 /** The aborted instance also forgets its app key and installation, and its manager access token. */
 export async function resetGithubAppTokenObject(stub: DurableObjectStub): Promise<void> {
+  await runInDurableObject(stub, (_instance, state) => {
+    for (const [key] of state.storage.kv.list({ prefix: 'github-app-installation-v1:' })) {
+      state.storage.kv.delete(key);
+    }
+  });
   await resetObject(stub, ['github_app_token']);
 }
 

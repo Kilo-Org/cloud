@@ -33,6 +33,17 @@ export const GithubHttpCallerSchema = z.strictObject({
 
 export type GithubHttpCaller = z.infer<typeof GithubHttpCallerSchema>;
 
+export async function ensureSchemaVersion(
+  storage: DurableObjectStorage,
+  version: number,
+  runMigrate: () => Promise<void> | void
+): Promise<void> {
+  const stored: unknown = await storage.kv.get<unknown>('schema-version');
+  if (typeof stored === 'number' && Number.isInteger(stored) && stored >= version) return;
+  await runMigrate();
+  storage.kv.put('schema-version', version);
+}
+
 /**
  * The verified caller a GitHub App installation-token mint may belong to: a GitHub job, with the
  * run its limits count, or a Vercel deployment, which names no run and holds read-only grants

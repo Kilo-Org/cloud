@@ -140,14 +140,23 @@ export function createStsSecretReader(options: {
     try {
       const { requiredNames } = options;
       if (requiredNames === undefined) return await secrets.get(name, ctx);
-      // One `getMany` names the required names and the requested one, so every value this read
-      // validates and returns comes from the same bundle version. A separate snapshot could name
-      // one bundle and a later call serve another, unchecked one.
-      const read = await secrets.getMany(
-        requiredNames.has(name) ? requiredNames : [...requiredNames, name],
-        ctx
-      );
-      verifyRequired(read);
+      let read: SecretsValues | null = null;
+      if (checkedEtag !== null) {
+        // The bundle version this reader already verified answers a one-name read: the etag names
+        // the whole version, so its required names are as complete as when they were checked.
+        const single = await secrets.getMany([name], ctx);
+        if (single.etag === checkedEtag) read = single;
+      }
+      if (read === null) {
+        // One `getMany` names the required names and the requested one, so every value this read
+        // validates and returns comes from the same bundle version. A separate snapshot could
+        // name one bundle and a later call serve another, unchecked one.
+        read = await secrets.getMany(
+          requiredNames.has(name) ? requiredNames : [...requiredNames, name],
+          ctx
+        );
+        verifyRequired(read);
+      }
       const value = read.values[name];
       if (Object.hasOwn(read.values, name) && value !== undefined) return value;
       // The checked bundle omits this name. Only the bundle's own `missing` mark lets the caller

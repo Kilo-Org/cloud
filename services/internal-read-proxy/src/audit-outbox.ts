@@ -6,7 +6,7 @@ import {
   type AuditEvent,
   type AuditRelayStore,
 } from '@kilocode/sts-contracts';
-import { and, asc, eq, gt, lt } from 'drizzle-orm';
+import { asc, eq, gt } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { auditEvent, auditPrune, auditWatermark } from './audit/sqlite-schema';
 
@@ -17,6 +17,10 @@ export const AUDIT_RELAY_RETRY_MS = 30_000;
 
 const PRUNE_BATCH_ROWS = 5_000;
 const PRUNE_MAX_BATCHES = 10;
+const MAX_SYNC_EVENT_BYTES = 50_000;
+// A JS string of < 12,500 UTF-16 code units encodes to at most 37,500 UTF-8 bytes (< 50,000).
+const FAST_SAFE_JSON_CHARS = 12_500;
+const ENCODER = new TextEncoder();
 
 export async function scheduleAlarmAt(storage: DurableObjectStorage, atMs: number): Promise<void> {
   const existing = await storage.getAlarm();
@@ -26,12 +30,42 @@ export async function scheduleAlarmAt(storage: DurableObjectStorage, atMs: numbe
 }
 
 export class AuditOutbox {
+  readonly #storage: DurableObjectStorage;
   readonly #db: DrizzleSqliteDODatabase;
   readonly #queue: Queue;
+  #scheduledAlarmAt: number | null = null;
 
   constructor(storage: DurableObjectStorage, queue: Queue) {
+    this.#storage = storage;
     this.#db = drizzle(storage);
     this.#queue = queue;
+  }
+
+  /** Clears the in-memory alarm watermark when `alarm()` fires so the next schedule re-arms. */
+  clearScheduledAlarm(): void {
+    this.#scheduledAlarmAt = null;
+  }
+
+  /**
+   * Arms an alarm at or before `atMs`, skipping `storage.getAlarm()` when this isolate already
+   * holds a live alarm watermark `<= atMs`. Hibernation clears the field, safely falling back to
+   * `storage.getAlarm()`.
+   */
+  async scheduleAlarm(atMs: number, nowMs = Date.now()): Promise<void> {
+    if (
+      this.#scheduledAlarmAt !== null &&
+      this.#scheduledAlarmAt > nowMs &&
+      this.#scheduledAlarmAt <= atMs
+    ) {
+      return;
+    }
+    const existing = await this.#storage.getAlarm();
+    if (existing === null || atMs < existing) {
+      await this.#storage.setAlarm(atMs);
+      this.#scheduledAlarmAt = atMs;
+    } else {
+      this.#scheduledAlarmAt = existing;
+    }
   }
 
   /**
@@ -43,7 +77,11 @@ export class AuditOutbox {
     if (!AuditEventSchema.safeParse(event).success || !isInternalReadProxyAuditEvent(event)) {
       throw new Error('audit event failed internal-read-proxy stream schema validation');
     }
-    if (new TextEncoder().encode(JSON.stringify(event)).byteLength >= 50_000) {
+    const json = JSON.stringify(event);
+    if (
+      json.length >= FAST_SAFE_JSON_CHARS &&
+      ENCODER.encode(json).byteLength >= MAX_SYNC_EVENT_BYTES
+    ) {
       throw new Error('audit event exceeds synchronous append size bound');
     }
     this.#db.insert(auditEvent).values({ event, createdAt: Date.now() }).run();
@@ -85,23 +123,27 @@ export class AuditOutbox {
     }
     const wm = this.#watermark();
     const cutoff = nowMs - AUDIT_RETENTION_MS;
+    // O(1) primary-key short-circuit: `seq` increases monotonically with `created_at`, so when the
+    // oldest row is still within retention or unrelayed, no scan is needed.
+    const oldest = this.#db
+      .select({ seq: auditEvent.seq, createdAt: auditEvent.createdAt })
+      .from(auditEvent)
+      .orderBy(asc(auditEvent.seq))
+      .limit(1)
+      .get();
     let hitBatchCap = false;
-    for (let i = 0; i < PRUNE_MAX_BATCHES; i += 1) {
-      const candidates = this.#db
-        .select({ seq: auditEvent.seq })
-        .from(auditEvent)
-        .where(and(lt(auditEvent.seq, wm + 1), lt(auditEvent.createdAt, cutoff)))
-        .orderBy(asc(auditEvent.seq))
-        .limit(PRUNE_BATCH_ROWS)
-        .all();
-      if (candidates.length === 0) break;
-      const maxSeq = candidates[candidates.length - 1].seq;
-      this.#db
-        .delete(auditEvent)
-        .where(and(lt(auditEvent.seq, maxSeq + 1), lt(auditEvent.createdAt, cutoff)))
-        .run();
-      if (candidates.length < PRUNE_BATCH_ROWS) break;
-      if (i === PRUNE_MAX_BATCHES - 1) hitBatchCap = true;
+    if (oldest !== undefined && oldest.seq <= wm && oldest.createdAt < cutoff) {
+      for (let i = 0; i < PRUNE_MAX_BATCHES; i += 1) {
+        const cursor = this.#storage.sql.exec(
+          'DELETE FROM audit_event WHERE seq IN (SELECT seq FROM audit_event WHERE seq <= ? AND created_at < ? ORDER BY seq ASC LIMIT ?)',
+          wm,
+          cutoff,
+          PRUNE_BATCH_ROWS
+        );
+        const deleted = cursor.rowsWritten;
+        if (deleted < PRUNE_BATCH_ROWS) break;
+        if (i === PRUNE_MAX_BATCHES - 1) hitBatchCap = true;
+      }
     }
     if (!hitBatchCap) {
       this.#db

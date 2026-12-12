@@ -123,28 +123,56 @@ export async function readBoundedResponse(
 const SECRET = '[secret]';
 const IP = '[ip]';
 
-const SENSITIVE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
-  [/kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+/g, SECRET],
-  [/xaat-[A-Za-z0-9_-]+/g, SECRET],
-  [/xapt-[A-Za-z0-9_-]+/g, SECRET],
-  [/sntry[su]_[A-Za-z0-9_=-]+/g, SECRET],
-  [/sk-[A-Za-z0-9_-]{16,}/g, SECRET],
-  [/ghp_[A-Za-z0-9]{20,}/g, SECRET],
-  [/github_pat_[A-Za-z0-9_]{20,}/g, SECRET],
-  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, `$1 ${SECRET}`],
-  [/postgres(?:ql)?:\/\/[^\s'"]+/gi, SECRET],
-  // Sentry DSN: `https://<public key>@<host>/<project id>`.
-  [/https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/gi, SECRET],
-  // quoted values included.
-  [
-    /(?:([?&#])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'"]*)|(^|[;\s])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'";]*))/gi,
-    `$1$2$3$4${SECRET}`,
-  ],
-  [/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, IP],
-  [
-    /(?<![0-9A-Za-z:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?![0-9A-Za-z:])/gi,
-    IP,
-  ],
+type PatternTier = { guard: (text: string) => boolean; pattern: RegExp; replacement: string };
+const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
+  {
+    guard: text =>
+      text.indexOf('kilo_irp_') !== -1 ||
+      text.indexOf('xaat-') !== -1 ||
+      text.indexOf('xapt-') !== -1 ||
+      text.indexOf('sntry') !== -1,
+    pattern:
+      /kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+|xaat-[A-Za-z0-9_-]+|xapt-[A-Za-z0-9_-]+|sntry[su]_[A-Za-z0-9_=-]+/g,
+    replacement: SECRET,
+  },
+  {
+    guard: text => text.indexOf('sk-') !== -1,
+    pattern: /sk-[A-Za-z0-9_-]{16,}/g,
+    replacement: SECRET,
+  },
+  {
+    guard: text => text.indexOf('ghp_') !== -1 || text.indexOf('github_pat_') !== -1,
+    pattern: /ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}/g,
+    replacement: SECRET,
+  },
+  {
+    guard: text => /\s/.test(text),
+    pattern: /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi,
+    replacement: `$1 ${SECRET}`,
+  },
+  {
+    guard: text => /(?:postgres(?:ql)?:\/\/|https?:\/\/)/i.test(text),
+    // Connection strings and Sentry DSNs (`https://<public key>@<host>/<project id>`).
+    pattern: /postgres(?:ql)?:\/\/[^\s'"]+|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/gi,
+    replacement: SECRET,
+  },
+  {
+    guard: text => text.indexOf('=') !== -1,
+    pattern:
+      /(?:([?&#])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'"]*)|(^|[;\s])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'";]*))/gi,
+    replacement: `$1$2$3$4${SECRET}`,
+  },
+  {
+    guard: text => text.indexOf('.') !== -1,
+    pattern: /\b(?:\d{1,3}\.){3}\d{1,3}\b/g,
+    replacement: IP,
+  },
+  {
+    guard: text => text.indexOf(':') !== -1,
+    pattern:
+      /(?<![0-9A-Za-z:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?![0-9A-Za-z:])/gi,
+    replacement: IP,
+  },
 ];
 
 // Linear-time JWT redactor: scans each `eyJ…` run once (no backtracking on adversarial input,
@@ -431,18 +459,48 @@ export function assignRedactedProperty(
   });
 }
 
+/**
+ * Exact UTF-8 byte length of `text`, matching `new TextEncoder().encode(text).byteLength`
+ * (lone surrogates encode as U+FFFD, 3 bytes), without allocating a `Uint8Array`.
+ */
+export function utf8ByteLength(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x80) {
+      bytes += 1;
+    } else if (code < 0x800) {
+      bytes += 2;
+    } else if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < text.length ? text.charCodeAt(i + 1) : 0;
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i += 1;
+      } else {
+        bytes += 3;
+      }
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 /** Replaces credentials, connection strings, DSNs, secret query values, and IP addresses. */
 export function redactCredentials(text: string): string {
-  let out = redactJwts(text);
-  for (const [pattern, replacement] of SENSITIVE_PATTERNS) {
-    out = out.replace(pattern, replacement);
+  let out = text.indexOf('eyJ') === -1 ? text : redactJwts(text);
+  for (const tier of SENSITIVE_TIERS) {
+    if (tier.guard(out)) out = out.replace(tier.pattern, tier.replacement);
   }
-  return redactUrlUserinfo(out);
+  return out.indexOf('://') !== -1 && out.indexOf('@') !== -1 ? redactUrlUserinfo(out) : out;
 }
 
 /** Replaces credentials, connection strings, DSNs, secret query values, emails, and IP addresses. */
 export function redactSensitive(text: string): string {
-  return redactEmailAddresses(redactCredentials(text));
+  const credentials = redactCredentials(text);
+  return credentials.indexOf('@') === -1 && credentials.indexOf('%40') === -1
+    ? credentials
+    : redactEmailAddresses(credentials);
 }
 
 const MAX_REDACT_DEPTH = 32;

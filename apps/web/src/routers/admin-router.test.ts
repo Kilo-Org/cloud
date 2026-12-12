@@ -6,6 +6,7 @@ import {
   admin_action_audit_logs,
   kilo_pass_subscriptions,
   kilocode_users,
+  internal_read_proxy_revocations,
   organization_sso_domains,
   passkey_credentials,
   session_step_up_proofs,
@@ -41,6 +42,33 @@ jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session-config'),
   utsBrowserSessionServingEnvironment: jest.fn(() => 'development'),
+}));
+
+const mockDeliverReadProxyRevocationRow = jest.fn<
+  Promise<'delivered'>,
+  [unknown, { deadlineMs?: number }?]
+>(async () => 'delivered' as const);
+const mockDrainPendingReadProxyRevocations = jest.fn<
+  Promise<{ attempted: number; delivered: number; failed: number }>,
+  [number?, { deadlineMs?: number }?]
+>(async () => ({
+  attempted: 0,
+  delivered: 0,
+  failed: 0,
+}));
+const mockAfterCallbacks: Array<() => Promise<void>> = [];
+
+jest.mock('@/lib/internal-read-proxy/revocation-outbox', () => ({
+  deliverReadProxyRevocationRow: (row: unknown, options?: { deadlineMs?: number }) =>
+    mockDeliverReadProxyRevocationRow(row, options),
+  drainPendingReadProxyRevocations: (limit?: number, options?: { deadlineMs?: number }) =>
+    mockDrainPendingReadProxyRevocations(limit, options),
+}));
+jest.mock('next/server', () => ({
+  ...jest.requireActual('next/server'),
+  after: (callback: () => Promise<void>) => {
+    mockAfterCallbacks.push(callback);
+  },
 }));
 
 async function kiloPassAuditRows(targetUserId: string, outcome: 'success' | 'failure' = 'success') {
@@ -1455,4 +1483,107 @@ test('internal bot ensure requires both an admin session and enabled admin step-
   } finally {
     env.restore();
   }
+});
+
+describe('admin.users read-proxy revocation delivery', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockDeliverReadProxyRevocationRow.mockResolvedValue('delivered');
+    mockDrainPendingReadProxyRevocations.mockResolvedValue({
+      attempted: 0,
+      delivered: 0,
+      failed: 0,
+    });
+    mockAfterCallbacks.length = 0;
+  });
+
+  async function runAfterCallbacks() {
+    const callbacks = [...mockAfterCallbacks];
+    mockAfterCallbacks.length = 0;
+    for (const callback of callbacks) {
+      await callback();
+    }
+  }
+
+  async function revocationRowsFor(userId: string) {
+    return db
+      .select()
+      .from(internal_read_proxy_revocations)
+      .where(eq(internal_read_proxy_revocations.user_id, userId));
+  }
+
+  test('demotion delivers the exact inserted revocation row via after(), not a backlog drain', async () => {
+    const superadmin = await insertTestUser({ is_admin: true, is_super_admin: true });
+    const target = await insertTestUser({
+      is_admin: true,
+      can_use_internal_read_proxy: true,
+    });
+    const caller = await createSessionCallerForUser(superadmin.id);
+
+    const before = Date.now();
+    const result = await caller.admin.users.setPlatformAdminAccess({
+      userId: target.id,
+      isAdmin: false,
+    });
+    expect(result.changed).toBe(true);
+
+    const rows = await revocationRowsFor(target.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      user_id: target.id,
+      target_generation: 2,
+      reason: 'admin_demoted',
+    });
+    expect(mockDeliverReadProxyRevocationRow).not.toHaveBeenCalled();
+
+    await runAfterCallbacks();
+
+    expect(mockDrainPendingReadProxyRevocations).not.toHaveBeenCalled();
+    expect(mockDeliverReadProxyRevocationRow).toHaveBeenCalledTimes(1);
+    const [rowArg, optionsArg] = mockDeliverReadProxyRevocationRow.mock.calls[0] ?? [];
+    expect(rowArg).toEqual({
+      id: rows[0]?.id,
+      user_id: target.id,
+      target_generation: 2,
+      reason: 'admin_demoted',
+    });
+    expect(optionsArg?.deadlineMs).toBeGreaterThanOrEqual(before + 8_000);
+    expect(optionsArg?.deadlineMs).toBeLessThanOrEqual(Date.now() + 8_000);
+  });
+
+  test('permission removal delivers the exact inserted revocation row via after(), not a backlog drain', async () => {
+    const superadmin = await insertTestUser({ is_admin: true, is_super_admin: true });
+    const target = await insertTestUser({
+      is_admin: true,
+      can_use_internal_read_proxy: true,
+    });
+    const caller = await createSessionCallerForUser(superadmin.id);
+
+    const result = await caller.admin.users.setAdminPermissions({
+      userId: target.id,
+      permissions: { canUseInternalReadProxy: false },
+    });
+    expect(result.changed).toBe(true);
+
+    const rows = await revocationRowsFor(target.id);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      user_id: target.id,
+      target_generation: 2,
+      reason: 'permission_revoked',
+    });
+    expect(mockDeliverReadProxyRevocationRow).not.toHaveBeenCalled();
+
+    await runAfterCallbacks();
+
+    expect(mockDrainPendingReadProxyRevocations).not.toHaveBeenCalled();
+    expect(mockDeliverReadProxyRevocationRow).toHaveBeenCalledTimes(1);
+    const [rowArg] = mockDeliverReadProxyRevocationRow.mock.calls[0] ?? [];
+    expect(rowArg).toEqual({
+      id: rows[0]?.id,
+      user_id: target.id,
+      target_generation: 2,
+      reason: 'permission_revoked',
+    });
+  });
 });

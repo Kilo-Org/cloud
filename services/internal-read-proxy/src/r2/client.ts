@@ -37,6 +37,25 @@ const RANGE_NOT_SATISFIABLE = {
 } as const;
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
 
+let cachedSigner: { accessKeyId: string; secretAccessKey: string; client: AwsClient } | undefined;
+
+export function awsClientForCredentials(accessKeyId: string, secretAccessKey: string): AwsClient {
+  if (
+    cachedSigner?.accessKeyId === accessKeyId &&
+    cachedSigner?.secretAccessKey === secretAccessKey
+  ) {
+    return cachedSigner.client;
+  }
+  const client = new AwsClient({
+    accessKeyId,
+    secretAccessKey,
+    service: 's3',
+    region: 'auto',
+  });
+  cachedSigner = { accessKeyId, secretAccessKey, client };
+  return client;
+}
+
 function objectPath(key: string): string {
   return (
     '/' +
@@ -82,12 +101,7 @@ export async function connectR2(
     if (!accessKey.ok) return accessKey.refusal;
     if (!secretKey.ok) return secretKey.refusal;
     return new R2Client(
-      new AwsClient({
-        accessKeyId: accessKey.value,
-        secretAccessKey: secretKey.value,
-        service: 's3',
-        region: 'auto',
-      }),
+      awsClientForCredentials(accessKey.value, secretKey.value),
       fetchImpl,
       `${ORIGINS[INTERNAL_READ_PROXY_R2_BUCKETS[bucket].jurisdiction]}/${bucket}`
     );
@@ -124,7 +138,7 @@ export class R2Client {
       const { fetchImpl } = this;
       const response = await fetchImpl(signed);
       if (!response.ok) {
-        await response.body?.cancel().catch(() => undefined);
+        void response.body?.cancel().catch(() => undefined);
         if (response.status !== 416 || range === undefined) {
           return mapUpstreamStatus(response.status, response.headers.get('retry-after'));
         }

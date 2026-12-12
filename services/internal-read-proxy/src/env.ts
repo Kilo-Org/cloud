@@ -44,7 +44,25 @@ export type ProxyConfig = {
   webOrigin: string;
 };
 
+type CachedConfig = {
+  environment: string;
+  doJurisdiction: string | undefined;
+  stsIssuer: string;
+  webOrigin: string;
+  config: ProxyConfig;
+};
+let cachedConfig: CachedConfig | null = null;
+
 export function readConfig(env: Env): ProxyConfig {
+  if (
+    cachedConfig !== null &&
+    cachedConfig.environment === env.ENVIRONMENT &&
+    cachedConfig.doJurisdiction === env.DO_JURISDICTION &&
+    cachedConfig.stsIssuer === env.STS_ISSUER &&
+    cachedConfig.webOrigin === env.WEB_ORIGIN
+  ) {
+    return cachedConfig.config;
+  }
   const environment = EnvironmentSchema.parse(env.ENVIRONMENT);
   const doJurisdiction = JurisdictionSchema.parse(env.DO_JURISDICTION ?? 'eu');
   if (environment === 'production' && doJurisdiction !== 'eu') {
@@ -58,7 +76,15 @@ export function readConfig(env: Env): ProxyConfig {
   ) {
     throw new Error('production origins must use https');
   }
-  return { environment, doJurisdiction, stsIssuer, webOrigin };
+  const config: ProxyConfig = { environment, doJurisdiction, stsIssuer, webOrigin };
+  cachedConfig = {
+    environment: env.ENVIRONMENT,
+    doJurisdiction: env.DO_JURISDICTION,
+    stsIssuer: env.STS_ISSUER,
+    webOrigin: env.WEB_ORIGIN,
+    config,
+  };
+  return config;
 }
 
 export function tokenLedgerStub(

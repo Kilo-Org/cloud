@@ -6,6 +6,7 @@ import {
   attachWireByteLimit,
   executeReadOnlyExplain,
   executeReadOnlyQuery,
+  executeReadOnlyQueryEncoded,
 } from '../../src/db/query';
 import { normalizeSingleStatementSql, redactSqlPreview } from '../../src/db/sql-sanitize';
 
@@ -294,6 +295,61 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         sql: 'EXPLAIN ANALYZE SELECT 1',
       });
       expect(nestedAnalyze.status).toBe('invalid_request');
+
+      // Duplicate column names (`SELECT 1, 1`), bytea hex serialization, and bimodal row widths
+      // work cleanly through the single-shot WindowAgg wrapper.
+      const dupCols = await executeReadOnlyQuery(connStr, {
+        sql: "SELECT 1, 1, decode('deadbeef', 'hex') AS raw_bytes",
+      });
+      expect(dupCols.status).toBe('ok');
+      if (dupCols.status === 'ok') {
+        expect(dupCols.columns).toHaveLength(3);
+        expect(dupCols.rows).toEqual([[1, 1, '\\xdeadbeef']]);
+        expect(dupCols.truncated).toBe(false);
+      }
+
+      // Bimodal row widths: small leading rows followed by 200 KiB rows truncate cleanly at 2 MB.
+      const bimodal = await executeReadOnlyQuery(connStr, {
+        sql: "SELECT g, CASE WHEN g <= 5 THEN 'tiny' ELSE repeat('b', 200000) END AS payload FROM generate_series(1, 20) AS g",
+        maxRows: 20,
+      });
+      expect(bimodal.status).toBe('ok');
+      if (bimodal.status === 'ok') {
+        expect(bimodal.rowCount).toBeGreaterThan(5);
+        expect(bimodal.rowCount).toBeLessThan(20);
+        expect(bimodal.truncated).toBe(true);
+      }
+
+      // Single-pass `executeReadOnlyQueryEncoded` produces byte-identical JSON to `JSON.stringify(result)`.
+      const encoded = await executeReadOnlyQueryEncoded(connStr, {
+        sql: 'SELECT id, label || \' "quoted" é 🚀\' AS txt FROM items WHERE id <= 10 ORDER BY id',
+        maxRows: 10,
+      });
+      expect(encoded.result.status).toBe('ok');
+      expect(encoded.preEncodedBody).toBeDefined();
+      expect(new TextDecoder().decode(encoded.preEncodedBody)).toBe(JSON.stringify(encoded.result));
+
+      // Round-trip proof: a 1,000-row query uses exactly 3 client.query exchanges (preamble,
+      // single WindowAgg SELECT, ROLLBACK) instead of 254 cursor FETCH exchanges.
+      const origQuery = pg.Client.prototype.query;
+      let queryCallCount = 0;
+      pg.Client.prototype.query = function wrappedQuery(this: pg.Client, ...args: unknown[]) {
+        queryCallCount += 1;
+        return (origQuery as (this: pg.Client, ...a: unknown[]) => unknown).apply(this, args);
+      } as typeof pg.Client.prototype.query;
+      try {
+        const full1000 = await executeReadOnlyQuery(connStr, {
+          sql: 'SELECT id, label FROM items ORDER BY id',
+        });
+        expect(full1000.status).toBe('ok');
+        if (full1000.status === 'ok') {
+          expect(full1000.rowCount).toBe(1000);
+          expect(full1000.truncated).toBe(true);
+        }
+        expect(queryCallCount).toBe(3);
+      } finally {
+        pg.Client.prototype.query = origQuery;
+      }
     } finally {
       if (createdDb) {
         const cleanup = new pg.Client({ connectionString: PG_SUPER_URL });

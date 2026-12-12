@@ -155,28 +155,30 @@ export async function verifyManageRequest(
   waitUntil: WaitUntil,
   nowSeconds = Math.floor(Date.now() / 1000)
 ): Promise<ManageAuthResult> {
-  const workload = await verifyStsWorkload(
+  const staffHeader = request.headers.get(UTS_STAFF_AUTHORIZATION_HEADER);
+  const workloadPromise = verifyStsWorkload(
     request,
     STS_INTERNAL_READ_PROXY_TOKENS_MANAGE.scope,
     'web',
     verifier,
     waitUntil
   );
+  const staffPromise =
+    staffHeader === null
+      ? Promise.resolve(null)
+      : verifier.verify(
+          staffHeader,
+          {
+            issuer: 'uts',
+            scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
+            requiresSession: true,
+            feed: 'refresh',
+          },
+          { waitUntil }
+        );
+  const [workload, staffResult] = await Promise.all([workloadPromise, staffPromise]);
   if (!workload.ok) return workload;
-
-  const staffHeader = request.headers.get(UTS_STAFF_AUTHORIZATION_HEADER);
-  if (staffHeader === null) return { ok: false, kind: 'identity_rejected' };
-
-  const staffResult = await verifier.verify(
-    staffHeader,
-    {
-      issuer: 'uts',
-      scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
-      requiresSession: true,
-      feed: 'refresh',
-    },
-    { waitUntil }
-  );
+  if (staffResult === null) return { ok: false, kind: 'identity_rejected' };
   if (!staffResult.ok) {
     return staffResult.status === 503
       ? { ok: false, kind: 'unavailable', retryAfterSeconds: 15 }

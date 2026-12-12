@@ -900,7 +900,7 @@ const SCRIPT = `'use strict';
         // goes to account settings, a signed-out operator to Web sign-in (never the admin
         // page's access-denied screen), another account's approval to re-authentication,
         // and an expired or spent confirmation to the ordinary admin page, with no forced
-        // sign-out. Any other error keeps the retry path the `on` helper gives it.
+        // sign-out. Any other error keeps the retry path the on helper gives it.
         const recoveries = {
           no_passkey: [
             'secret-crud-account-settings',

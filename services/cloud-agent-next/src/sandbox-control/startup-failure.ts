@@ -23,10 +23,107 @@ export const STARTUP_FAILURES = {
 
 export type StartupFailureCode = keyof typeof STARTUP_FAILURES;
 
+/**
+ * The only process labels a startup-failure report may name as the setup lock's
+ * holder. `/proc/<pid>/comm` is customer-controlled text, so only an exact match
+ * against the platform's own process names becomes a label; anything else
+ * travels as `unknown`. `MainThread` is the thread name Node and Bun give their
+ * main process on Linux.
+ */
+export const STARTUP_FAILURE_LOCK_HOLDERS = [
+  'sh',
+  'bun',
+  'node',
+  'sleep',
+  'flock',
+  'MainThread',
+] as const;
+
+/** Platform process names that may be named as the lock holder, and their label. */
+export const STARTUP_FAILURE_LOCK_PROCESS_NAMES: Readonly<
+  Record<string, (typeof STARTUP_FAILURE_LOCK_HOLDERS)[number]>
+> = {
+  sh: 'sh',
+  dash: 'sh',
+  bash: 'sh',
+  node: 'node',
+  bun: 'bun',
+  flock: 'flock',
+  sleep: 'sleep',
+  MainThread: 'MainThread',
+};
+
+/** The bounded installer and shell steps a failure can name. */
+export const STARTUP_FAILURE_STAGES = [
+  'prepare',
+  'compatible',
+  'collect',
+  'archive',
+  'extract',
+  'release',
+  'link',
+  'preflight',
+  'lock',
+  'install',
+  'supervisor',
+  'probe',
+] as const;
+
+/** The filesystem and process errors the installer can report. */
+export const STARTUP_FAILURE_CAUSE_CODES = [
+  'EACCES',
+  'EBUSY',
+  'EEXIST',
+  'EIO',
+  'EISDIR',
+  'ELOOP',
+  'EMFILE',
+  'ENAMETOOLONG',
+  'ENFILE',
+  'ENOENT',
+  'ENOMEM',
+  'ENOSPC',
+  'ENOTDIR',
+  'EPERM',
+  'EROFS',
+  'EXDEV',
+] as const;
+
+const UNKNOWN = 'unknown';
+
+/**
+ * Bounded facts the bootstrap observed about the failure. `lock` is the setup
+ * lock's state at the moment the bootstrap needed it; the holder is named only
+ * by pid and one known platform label, never by raw process text, arguments or
+ * environment. Values outside the fixed vocabularies become `unknown` so a
+ * report is never rejected for the diagnostic it carries.
+ */
+export const startupFailureDiagnosticSchema = z
+  .object({
+    lock: z.enum(['acquired', 'held', 'free', 'probe_failed']).optional(),
+    lockHolderPid: z.number().int().positive().max(4_194_304).optional(),
+    lockHolderCommand: z
+      .enum([...STARTUP_FAILURE_LOCK_HOLDERS, UNKNOWN])
+      .catch(UNKNOWN)
+      .optional(),
+    stage: z
+      .enum([...STARTUP_FAILURE_STAGES, UNKNOWN])
+      .catch(UNKNOWN)
+      .optional(),
+    causeCode: z
+      .enum([...STARTUP_FAILURE_CAUSE_CODES, UNKNOWN])
+      .catch(UNKNOWN)
+      .optional(),
+  })
+  .strict();
+
+export type StartupFailureDiagnostic = z.infer<typeof startupFailureDiagnosticSchema>;
+
 export const startupFailureReportSchema = z
   .object({
     allocationId: z.uuid(),
     code: z.enum(Object.keys(STARTUP_FAILURES) as [StartupFailureCode, ...StartupFailureCode[]]),
+    ...startupFailureDiagnosticSchema.shape,
   })
   .strict();
 

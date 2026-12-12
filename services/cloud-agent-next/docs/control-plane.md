@@ -395,10 +395,12 @@ New allocations download their runtime (Kilo and the supervisor) onto a runtime-
   holds that host, so restricted egress needs no new rule. There is no separate artifact origin.
 
 **Startup failure report.** The bootstrap sends `{ allocationId, code }` with the wrapper launch
-credential. Admission is the same as `hello`: the Worker checks the signed launch binding before DO
-lookup, then the Sandbox DO checks the credential hash and the current allocation. The DO applies
-`startup-failed` only in `creating` or `starting`. The first accepted report leaves those states,
-so a later report changes nothing.
+credential, plus the bounded diagnostic it observed: the setup lock's state (`acquired`, `held`,
+`free` or `probe_failed`), the holder's pid and one known platform process label when the lock was
+held, the failing stage and, for an unclassified crash, the error code. Admission is the same as
+`hello`: the Worker checks the signed launch binding before DO lookup, then the Sandbox DO checks the
+credential hash and the current allocation. The DO applies `startup-failed` only in `creating` or
+`starting`. The first accepted report leaves those states, so a later report changes nothing.
 
 | Code (exit) | Kind |
 |---|---|
@@ -407,6 +409,19 @@ so a later report changes nothing.
 
 - A permanent code fails the preparing routes at once with `runtime_<code>`. A retryable code keeps
   them `preparing` for a new allocation within the route deadline, like a transient create error.
+- A retryable code spends one budget across allocations: three failures inside a ten-minute window
+  fail the routes with `runtime_startup_failed` instead of starting another container. The window is
+  anchored at its first failure and a closed window starts a fresh one, so isolated failures never
+  accumulate. The budget is held in the allocation state and survives a confirmed stop; a wrapper
+  `hello` clears it.
+- `install_interrupted` also covers a bootstrap exit the installer did not classify, so the report's
+  `stage` and `causeCode` name where it stopped. The installer prints them on stdout and the shell
+  captures that line, so the failing filesystem is never asked to store its own error. Stage, error
+  code and holder label are fixed vocabularies; text outside them becomes `unknown`, never raw
+  process text. The setup lock is probed only when `flock` refuses it: the probe names the process
+  that holds an `flock` on it by pid and one of the platform's process labels (`sh`, `bun`, `node`,
+  `sleep`, `flock`, `MainThread`), is bounded by one second and 4096 processes, and runs only on the
+  failure path.
 - After a repository start the wrapper never connected, so the existing first-start rule starts
   the next allocation from the image. `runCreate` never overlaps, so `recordLaunch` writes the
   source before the next start reads it, also for a report in `creating`. `base_incompatible` on a
@@ -430,7 +445,7 @@ so a later report changes nothing.
 |---|---|---|---|
 | `stopped` | `creating` | `prepare` for a session or pending retry work after reconstruction | Existing route retry interval when work remains |
 | `creating` | `starting` | Provider created the sandbox and launched the startup command | Provider call 2 min |
-| `creating` or `starting` | `stopping` | Accepted `startup-failed` report: a permanent code fails preparing routes at once; a retryable code keeps them `preparing` | Existing ladder |
+| `creating` or `starting` | `stopping` | Accepted `startup-failed` report: a permanent code fails preparing routes at once; a retryable code keeps them `preparing` until its budget is spent, then fails them with `runtime_startup_failed` | Existing ladder |
 | `creating` | `creating` or `stopped` | Transient create error: one create retry after a 10 s pause while a route deadline remains, else stop. A runtime-release storage read failure uses the bounded storage-retry window below | — |
 | `creating` | `stopping` or `stopped` | Classified permanent create/launch error: fail preparing routes immediately; an owned physical ref uses the existing stop ladder | Existing ladder when a ref exists |
 | `starting` | `connected` | Wrapper `hello` accepted | 5 min without `hello` → `stopping` |

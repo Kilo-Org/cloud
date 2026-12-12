@@ -593,15 +593,18 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           // and the tRPC Sentry middleware captures that answer. An inner
           // capture here would file the same request twice. The helper already
           // wrote the one structured line that names the failure class.
-          const retryable =
-            error instanceof GitLabRepositoriesFetchError &&
-            isRetryableGitLabRepositoriesFailure(error.failure);
+          //
+          // Only the classified error travels as the linked exception; a raw
+          // error here could carry transport details such as a self-managed
+          // instance hostname or certificate name into the Sentry report.
+          const classified = error instanceof GitLabRepositoriesFetchError;
+          const retryable = classified && isRetryableGitLabRepositoriesFailure(error.failure);
           throw new TRPCError({
             code: 'SERVICE_UNAVAILABLE',
             message: retryable
               ? GITLAB_PROJECT_VALIDATION_UNAVAILABLE_MESSAGE
               : GITLAB_PROJECT_VALIDATION_FAILED_MESSAGE,
-            cause: error,
+            ...(classified ? { cause: error } : {}),
           });
         }
         if (!projectAvailable) {

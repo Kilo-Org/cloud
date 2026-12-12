@@ -766,6 +766,38 @@ describe('gitlab-integration-helpers', () => {
       });
     });
 
+    it('gives an invalid project listing a stable reason', async () => {
+      mockGetIntegrationForOrganization.mockResolvedValue(buildIntegration());
+      mockGetValidGitLabToken.mockResolvedValue('valid-token');
+      const { GitLabProjectsResponseError } =
+        await import('@/lib/integrations/platforms/gitlab/adapter');
+      mockFetchGitLabProjects.mockRejectedValue(
+        new GitLabProjectsResponseError('GitLab projects fetch returned an invalid response')
+      );
+
+      const { fetchGitLabRepositoriesForOrganization } =
+        await import('./gitlab-integration-helpers');
+
+      await expect(
+        fetchGitLabRepositoriesForOrganization('org-123', 'actor-123', true)
+      ).rejects.toMatchObject({
+        failure: {
+          kind: 'other',
+          errorName: 'GitLabProjectsResponseError',
+          reason: 'invalid_response',
+        },
+      });
+
+      expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+      expect(loggedFailureLine()).toEqual({
+        event: 'gitlab.repositories_fetch_failed',
+        kind: 'other',
+        errorName: 'GitLabProjectsResponseError',
+        reason: 'invalid_response',
+        retryable: false,
+      });
+    });
+
     it('reports an unexpected failure as other and still rethrows it', async () => {
       mockGetIntegrationForOrganization.mockResolvedValue(buildIntegration());
       mockGetValidGitLabToken.mockResolvedValue('valid-token');

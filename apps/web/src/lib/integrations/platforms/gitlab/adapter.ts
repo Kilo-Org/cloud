@@ -639,6 +639,17 @@ export class GitLabProjectsFetchError extends Error {
   }
 }
 
+/**
+ * The GitLab projects API answered without a project list. The response body is
+ * never included, so a message built from this error cannot leak project data.
+ */
+export class GitLabProjectsResponseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GitLabProjectsResponseError';
+  }
+}
+
 export async function fetchGitLabProjects(
   accessToken: string,
   instanceUrl: string = DEFAULT_GITLAB_URL
@@ -675,7 +686,12 @@ export async function fetchGitLabProjects(
         );
       }
 
-      const data = await readGitLabList<GitLabProject>(response, 'projects fetch');
+      let data: GitLabProject[];
+      try {
+        data = await readGitLabList<GitLabProject>(response, 'projects fetch');
+      } catch {
+        throw new GitLabProjectsResponseError('GitLab projects fetch returned an invalid response');
+      }
 
       projects.push(
         ...data.filter(isActiveGitLabProject).map(project => ({

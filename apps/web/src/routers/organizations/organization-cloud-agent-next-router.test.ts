@@ -3258,10 +3258,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
 
     it('answers a retry message for a rate-limited project lookup', async () => {
       mockValidateGitLabRepoAccessForOrganization.mockRejectedValue(
-        new GitLabRepositoriesFetchError(
-          { kind: 'gitlab_status', gitlabStatus: 429 },
-          new Error('rate limited')
-        )
+        new GitLabRepositoriesFetchError({ kind: 'gitlab_status', gitlabStatus: 429 })
       );
       const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
 
@@ -3277,16 +3274,20 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
       expect(mockPrepareSession).not.toHaveBeenCalled();
     });
 
-    it('keeps the connection guidance for an unexpected project lookup failure', async () => {
-      mockValidateGitLabRepoAccessForOrganization.mockRejectedValue(new Error('cache offline'));
+    it('keeps the connection guidance and no raw cause for an unexpected failure', async () => {
+      mockValidateGitLabRepoAccessForOrganization.mockRejectedValue(
+        new Error('unable to verify the first certificate: CN=private-ca.example.test')
+      );
       const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
 
-      await expect(caller.prepareSession(gitlabInput)).rejects.toMatchObject({
+      const error = await caller.prepareSession(gitlabInput).catch((caught: unknown) => caught);
+
+      expect(error).toMatchObject({
         code: 'SERVICE_UNAVAILABLE',
         message: expect.stringContaining('Check this organization'),
-        cause: expect.objectContaining({ message: 'cache offline' }),
       });
-
+      expect((error as Error).cause).toBeUndefined();
+      expect(JSON.stringify(error)).not.toContain('private-ca.example.test');
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(mockBuildGitLabCloneUrl).not.toHaveBeenCalled();
       expect(mockPrepareSession).not.toHaveBeenCalled();

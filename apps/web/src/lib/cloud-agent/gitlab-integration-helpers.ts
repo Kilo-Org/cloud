@@ -14,6 +14,7 @@ import {
 import { getGitLabIntegration, getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import {
   GitLabProjectsFetchError,
+  GitLabProjectsResponseError,
   fetchGitLabProjects,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import type { GitLabCredentialActor } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
@@ -151,6 +152,9 @@ const classifyGitLabRepositoriesFailure = (error: unknown): GitLabRepositoriesFa
   if (error instanceof GitLabCredentialResolutionError) {
     return { kind: 'credential_broker', brokerStatus: error.brokerStatus };
   }
+  if (error instanceof GitLabProjectsResponseError) {
+    return { kind: 'other', errorName: error.name, reason: 'invalid_response' };
+  }
   return { kind: 'other', errorName: error instanceof Error ? error.name : 'unknown' };
 };
 
@@ -168,7 +172,7 @@ const reportGitLabRepositoriesFailure = (error: unknown): GitLabRepositoriesFetc
       retryable: isRetryableGitLabRepositoriesFailure(failure),
     })
   );
-  return new GitLabRepositoriesFetchError(failure, error);
+  return new GitLabRepositoriesFetchError(failure);
 };
 
 /**

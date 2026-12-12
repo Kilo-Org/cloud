@@ -130,6 +130,7 @@ function setup(createdOnPlatform: string | undefined = 'slack', id = sessionId) 
           totalCostMicrodollars: 123456,
         },
         currentMessage: null,
+        hostedStorageLimit: false,
       }),
     getCurrentMessageWork: vi.fn().mockResolvedValue(null),
     getLatestEventId: vi.fn().mockResolvedValue(null),
@@ -683,6 +684,23 @@ describe('getSession runtime agents', () => {
   });
 });
 
+describe('getSession hosted storage limit', () => {
+  it('exposes the durable reason when Session Sync refused the hosted row', async () => {
+    const harness = setup();
+    const summary = await harness.stub.getSessionMetadataSummary();
+    harness.stub.getSessionMetadataSummary.mockResolvedValueOnce({
+      ...summary,
+      hostedStorageLimit: true,
+    });
+
+    const result = await harness.caller.getSession({ cloudAgentSessionId: sessionId });
+
+    expect(result.hostedStorageLimit).toBe(true);
+    const plain = await setup().caller.getSession({ cloudAgentSessionId: sessionId });
+    expect(plain).not.toHaveProperty('hostedStorageLimit');
+  });
+});
+
 describe('getSession environment facts', () => {
   it.each([false, true])('reports verification facts with setup failure: %s', async setupFailed => {
     const harness = setup();
@@ -966,6 +984,7 @@ describe('getSession read concurrency', () => {
       metadata: null,
       snapshot: { type: 'session-not-found' },
       currentMessage: null,
+      hostedStorageLimit: false,
     });
     const pg = database();
     pg.limit.mockReturnValueOnce(new Promise(() => {}));

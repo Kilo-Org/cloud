@@ -797,6 +797,11 @@ export type ControlPlaneSessionMetadataSummary = {
   metadata: SessionMetadata | null;
   snapshot: { type: 'session-not-found' } | FoundSessionSummary;
   currentMessage: { messageId: string; state: 'accepted' | 'queued' } | null;
+  /**
+   * Session Sync refused this session's hosted creation because its tenant storage budget is
+   * exhausted. The reading surface shows the user why this chat's history is not being saved.
+   */
+  hostedStorageLimit: boolean;
 };
 
 /** One session-level personal commit-signing decision for the facade route. */
@@ -5307,6 +5312,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         message && (message.state === 'accepted' || message.state === 'queued')
           ? { messageId: message.messageId, state: message.state }
           : null,
+      hostedStorageLimit: readHostedRefusal(this.ctx.storage.kv) !== undefined,
     };
   }
 

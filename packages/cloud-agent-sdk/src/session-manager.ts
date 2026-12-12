@@ -3504,6 +3504,7 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
           isInitiated: Boolean(metadata.initiatedAt),
           isPreparingAsync: !metadata.preparedAt,
           ...(metadata.routeReady === undefined ? {} : { routeReady: metadata.routeReady }),
+          ...(metadata.hostedStorageLimit === true ? { hostedStorageLimit: true } : {}),
           prompt: metadata.prompt ?? null,
           initialMessageId: metadata.initialMessageId ?? null,
           ...(metadata.runtimeAgents ? { runtimeAgents: metadata.runtimeAgents } : {}),

@@ -1014,6 +1014,22 @@ describe('CloudChatPage route-aware transcript phase', () => {
     ).toEqual(['View details']);
   });
 
+  it('shows the durable hosted storage limit notice from the session read', () => {
+    mockAtomValues.fetchedSessionData = {
+      kiloSessionId: 'ses_b',
+      organizationId: null,
+      hostedStorageLimit: true,
+    };
+    mockAtomValues.staticMessages = [anchorMessage('msg_1')];
+    mockAtomValues.isLoading = false;
+
+    render();
+
+    const notice = alert();
+    expect(notice?.textContent).toContain('Hosted session storage limit reached.');
+    expect(notice?.textContent).toContain('not listed with your hosted sessions');
+  });
+
   it('shows the Stop retry prompt and enables retry in a ready chat when a sibling is preparing', () => {
     const message = 'Could not stop workspace preparation. Try Stop again.';
     mockAtomValues.fetchedSessionData = { kiloSessionId: 'ses_b', organizationId: null };

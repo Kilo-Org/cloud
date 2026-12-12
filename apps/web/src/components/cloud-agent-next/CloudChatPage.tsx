@@ -1617,6 +1617,12 @@ export default function CloudChatPage({
     !(modelError && statusIndicator.code === 'selected-model-unavailable')
       ? readableSessionError(statusIndicator.message)
       : null;
+  // A durable limit reason from the session read, independent of the current turn: the chat still
+  // runs, but Session Sync refused its hosted row, so it is missing from the hosted session list.
+  const hostedStorageLimitMessage =
+    transcriptPhase !== 'opening' && fetchedSessionData?.hostedStorageLimit === true
+      ? 'Hosted session storage limit reached.'
+      : null;
   const failedMessageRetry =
     sessionErrorMessage !== null && !isReadOnly && canSend && !modelBlocksSend
       ? failedMessageRetryTarget(shownMessages, shownTranscript.pendingMessages)
@@ -2187,6 +2193,16 @@ export default function CloudChatPage({
                                     />
                                   </div>
                                 )}
+                                {hostedStorageLimitMessage !== null &&
+                                  streamAuthRequiredMessage === null && (
+                                    <div className="px-[max(1rem,calc(50%_-_27rem))] pb-2">
+                                      <SessionErrorNotice
+                                        attached={false}
+                                        message={hostedStorageLimitMessage}
+                                        hint="This chat is not listed with your hosted sessions."
+                                      />
+                                    </div>
+                                  )}
                                 {sessionErrorMessage !== null &&
                                   streamAuthRequiredMessage === null && (
                                     <div className="-mb-2 px-[max(1rem,calc(50%_-_27rem))]">

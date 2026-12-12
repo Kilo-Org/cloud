@@ -2176,6 +2176,7 @@
       "errorPreparationTimeout": "Zeitüberschreitung bei der Umgebungsvorbereitung",
       "errorWorkspaceSetupFailed": "Workspace-Einrichtung fehlgeschlagen",
       "errorCredentialUpgradeRequired": "Für diese Sitzung fehlt ein erforderliches Credential-Upgrade. Starte eine neue Sitzung, um fortzufahren.",
+      "errorGithubInstallationTokenRejected": "GitHub hat keine Repository-Anmeldedaten ausgegeben. Versuche es später erneut.",
       "errorAgentUnavailable": "Der Agent ist nicht mehr verfügbar",
       "errorBillingBlocked": "Für die Sandbox-Abrechnung sind zusätzliche Credits erforderlich",
       "errorBillingUnavailable": "Sandbox-Abrechnung oder Kapazitätsprüfung ist derzeit nicht verfügbar. Versuche es später erneut.",

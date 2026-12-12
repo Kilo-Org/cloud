@@ -2738,6 +2738,7 @@
       "errorPreparationTimeout": "சூழல் தயாரிப்பு காலாவதியானது",
       "errorWorkspaceSetupFailed": "பணியிட அமைப்பு தோல்வியடைந்தது",
       "errorCredentialUpgradeRequired": "இந்த அமர்வில் தேவையான சான்று மேம்பாடு இல்லை. தொடர புதிய அமர்வைத் தொடங்கவும்.",
+      "errorGithubInstallationTokenRejected": "GitHub களஞ்சியத்திற்கான சான்றை வழங்கவில்லை. விரைவில் மீண்டும் முயற்சிக்கவும்.",
       "errorAgentUnavailable": "ஏஜென்ட் கிடைக்கவில்லை",
       "errorBillingBlocked": "சாண்ட்பாக்ஸ் பில்லிங்கிற்கு கூடுதல் கிரெடிட்கள் தேவைப்படுகின்றன",
       "errorBillingUnavailable": "சாண்ட்பாக்ஸ் பில்லிங் அல்லது கொள்ளளவு சரிபார்ப்பு கிடைக்கவில்லை. விரைவில் மீண்டும் முயற்சிக்கவும்.",

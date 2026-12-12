@@ -2859,6 +2859,7 @@
       "errorPreparationTimeout": "Environment preparation timed out",
       "errorWorkspaceSetupFailed": "Workspace setup failed",
       "errorCredentialUpgradeRequired": "This session is missing a required credential upgrade. Start a new session to continue.",
+      "errorGithubInstallationTokenRejected": "GitHub did not issue a repository credential. Try again shortly.",
       "errorAgentUnavailable": "The agent became unavailable",
       "errorBillingBlocked": "Sandbox billing requires additional credits",
       "errorBillingUnavailable": "Sandbox billing or capacity verification is unavailable. Try again shortly.",

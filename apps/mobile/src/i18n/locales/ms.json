@@ -2690,6 +2690,7 @@
       "errorPreparationTimeout": "Penyediaan persekitaran tamat masa",
       "errorWorkspaceSetupFailed": "Penyediaan ruang kerja gagal",
       "errorCredentialUpgradeRequired": "Sesi ini tidak mempunyai peningkatan kelayakan yang diperlukan. Mulakan sesi baharu untuk meneruskan.",
+      "errorGithubInstallationTokenRejected": "GitHub tidak mengeluarkan bukti kelayakan untuk repositori. Cuba lagi sebentar lagi.",
       "errorAgentUnavailable": "Ejen menjadi tidak tersedia",
       "errorBillingBlocked": "Pengebilan kotak pasir memerlukan kredit tambahan",
       "errorBillingUnavailable": "Pengesahan pengebilan atau kapasiti kotak pasir tidak tersedia. Cuba lagi sebentar lagi.",

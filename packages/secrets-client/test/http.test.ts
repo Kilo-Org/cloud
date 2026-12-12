@@ -1,4 +1,5 @@
 import {
+  PendingIdentityDenialError,
   STS_FETCHED_AT_HEADER,
   STS_STALE_HEADER,
   StsTransportError,
@@ -276,6 +277,40 @@ describe('createHttpSecrets', () => {
     expect(error).toBeInstanceOf(SecretUnavailableError);
     expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry the POST when the replacement token arrives after the request deadline', async () => {
+    const replacementRequested = Promise.withResolvers<void>();
+    const replacement = Promise.withResolvers<string>();
+    const getIdentityToken = Object.assign(
+      vi.fn<IdentityTokenSource>()
+        .mockReturnValueOnce('identity-token')
+        .mockImplementationOnce(() => {
+          replacementRequested.resolve();
+          return replacement.promise;
+        }),
+      { invalidate: vi.fn(async () => true) }
+    );
+    const { fetchFn, secrets } = setup(
+      [
+        json({ status: 'denied', reason: 'identity_rejected' }, 401),
+        json(ok('issued after the deadline')),
+      ],
+      getIdentityToken
+    );
+
+    const read = secrets.get(SECRET).catch((err: unknown) => err);
+    await replacementRequested.promise;
+    vi.setSystemTime(NOW + FIRST_LOAD_DEADLINE_MS + 1);
+    replacement.resolve('replacement-token');
+
+    expect(await read).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+      cause: expect.any(PendingIdentityDenialError),
+    });
+    expect(fetchFn).toHaveBeenCalledOnce();
   });
 
   it('treats an invalidation that times out on its own timer as retryable, not a cached denial', async () => {

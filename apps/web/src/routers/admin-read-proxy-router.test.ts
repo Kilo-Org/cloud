@@ -120,15 +120,36 @@ describe('admin.readProxy router', () => {
     });
   });
 
-  it('reports an unavailable proxy as safe to retry', async () => {
+  it('reports an unavailable list or revoke as safe to retry', async () => {
     const user = await createUser({ is_admin: true, can_use_internal_read_proxy: true });
     const caller = await createSessionCallerForUser(user.id);
     const cause = new InternalReadProxyClientError(503, 'unavailable');
     mockList.mockRejectedValueOnce(cause);
-
-    await expect(caller.admin.readProxy.listTokens()).rejects.toMatchObject({
+    mockRevoke.mockRejectedValueOnce(cause);
+    const expected = {
       code: 'SERVICE_UNAVAILABLE',
       message: 'internal-read-proxy is temporarily unavailable; retrying is safe.',
+      cause,
+    };
+
+    await expect(caller.admin.readProxy.listTokens()).rejects.toMatchObject(expected);
+    await expect(
+      caller.admin.readProxy.revokeToken({ tokenId: '22222222-2222-4222-8222-222222222222' })
+    ).rejects.toMatchObject(expected);
+  });
+
+  it('tells the operator to check for an unclaimed token before retrying an unconfirmed mint', async () => {
+    const user = await createUser({ is_admin: true, can_use_internal_read_proxy: true });
+    const caller = await createSessionCallerForUser(user.id);
+    const cause = new InternalReadProxyClientError(503, 'unavailable');
+    mockMint.mockRejectedValueOnce(cause);
+
+    await expect(
+      caller.admin.readProxy.mintToken({ service: 'db', name: 'CLI debug', ttlDays: 7 })
+    ).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message:
+        'internal-read-proxy did not confirm whether the token was minted. Refresh the token list and revoke any unclaimed token before retrying.',
       cause,
     });
   });

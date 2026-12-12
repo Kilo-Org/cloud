@@ -51,38 +51,40 @@ async function readBounded(
   maxBytes: number,
   options: BoundedBodyReadOptions | undefined
 ): Promise<InternalReadResult> {
-  let reader: ReadableStreamDefaultReader<unknown> | undefined;
-  const interrupted = Promise.withResolvers<'timeout' | 'aborted'>();
-  const onAbort = () => interrupted.resolve('aborted');
-  options?.signal?.addEventListener('abort', onAbort, { once: true });
+  let reader: ReadableStreamDefaultReader<unknown>;
+  try {
+    reader = stream.getReader();
+  } catch (error) {
+    return { ok: false, reason: 'failed', error };
+  }
+
+  let interruptedReason: 'timeout' | 'aborted' | null = null;
+  const interrupt = (reason: 'timeout' | 'aborted') => {
+    if (interruptedReason !== null) return;
+    interruptedReason = reason;
+    // Cancelling settles any pending read independently of the stream's cleanup promise.
+    void cancelReader(reader, reason === 'timeout' ? 'stream read timed out' : 'stream read aborted');
+  };
+  const onAbort = () => interrupt('aborted');
+  const signal = options?.signal;
+  signal?.addEventListener('abort', onAbort, { once: true });
   const handle =
     options?.deadlineMs === undefined
       ? undefined
-      : setTimeout(() => interrupted.resolve('timeout'), options.deadlineMs);
+      : setTimeout(() => interrupt('timeout'), options.deadlineMs);
 
   try {
-    reader = stream.getReader();
-    if (options?.signal?.aborted === true) {
-      void cancelReader(reader);
+    if (signal?.aborted === true) {
+      onAbort();
       return { ok: false, reason: 'aborted' };
     }
     const chunks: Uint8Array[] = [];
     let totalBytes = 0;
 
     while (true) {
-      const outcome = await Promise.race([
-        reader.read().then(
-          value => ({ kind: 'read' as const, value }),
-          (error: unknown) => ({ kind: 'error' as const, error })
-        ),
-        interrupted.promise.then(reason => ({ kind: 'interrupted' as const, reason })),
-      ]);
-      if (outcome.kind === 'interrupted') {
-        void cancelReader(reader);
-        return { ok: false, reason: outcome.reason };
-      }
-      if (outcome.kind === 'error') return { ok: false, reason: 'failed', error: outcome.error };
-      if (outcome.value.done) {
+      const { done, value } = await reader.read();
+      if (interruptedReason !== null) return { ok: false, reason: interruptedReason };
+      if (done) {
         const bytes = new Uint8Array(totalBytes);
         let offset = 0;
         for (const chunk of chunks) {
@@ -91,33 +93,33 @@ async function readBounded(
         }
         return { ok: true, bytes };
       }
-      if (!(outcome.value.value instanceof Uint8Array)) {
-        return {
-          ok: false,
-          reason: 'failed',
-          error: new TypeError('Expected a byte stream'),
-        };
+      if (!(value instanceof Uint8Array)) {
+        void cancelReader(reader, 'stream yielded non-byte chunk');
+        return { ok: false, reason: 'failed', error: new TypeError('Expected a byte stream') };
       }
 
-      totalBytes += outcome.value.value.byteLength;
+      totalBytes += value.byteLength;
       if (totalBytes > maxBytes) {
-        void cancelReader(reader);
+        void cancelReader(reader, 'stream exceeded ingest byte limit');
         return { ok: false, reason: 'too_large' };
       }
-      chunks.push(outcome.value.value);
+      chunks.push(value);
     }
   } catch (error) {
     return { ok: false, reason: 'failed', error };
   } finally {
     clearTimeout(handle);
-    options?.signal?.removeEventListener('abort', onAbort);
-    reader?.releaseLock();
+    signal?.removeEventListener('abort', onAbort);
+    reader.releaseLock();
   }
 }
 
-async function cancelReader(reader: ReadableStreamDefaultReader<unknown>): Promise<void> {
+async function cancelReader(
+  reader: ReadableStreamDefaultReader<unknown>,
+  reason: string
+): Promise<void> {
   try {
-    await reader.cancel('stream exceeded ingest byte limit');
+    await reader.cancel(reason);
   } catch (error) {
     // Do not log arbitrary error names or messages from the stream source.
     console.warn('bounded stream cancellation failed', {

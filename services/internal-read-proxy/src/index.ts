@@ -11,16 +11,13 @@ import {
   InternalReadProxyTokenIdSchema,
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+  UTS_STAFF_AUTHORIZATION_HEADER,
   isInternalReadProxyServiceEnabled,
   type InternalReadProxyKnownService,
   type InternalReadProxyManageResult,
   type InternalReadProxyTokenSummary,
 } from '@kilocode/sts-contracts';
-import {
-  UTS_STAFF_AUTHORIZATION_HEADER,
-  disposeRpcResult,
-  withRpcResult,
-} from '@kilocode/uts-contracts';
+import { disposeRpcResult, plainRpcResult } from '@kilocode/uts-contracts';
 import {
   createProxyVerifier,
   extractBearer,
@@ -70,15 +67,6 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
 /** The retryable 503 every ledger-admission failure answers; admission is never retried here. */
 function unavailable503(): Response {
   return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
-}
-
-/**
- * One DO call with its workerd RPC result disposed: the returned copy is plain data, so no
- * caller keeps the callee's RPC context open. A rejection disposes nothing (no result arrived).
- */
-async function plainRpc<P extends PromiseLike<object | null>>(pending: P): Promise<Awaited<P>> {
-  const result = await pending;
-  return withRpcResult(result, () => (result === null ? result : { ...result }));
 }
 
 function manageResponse(result: InternalReadProxyManageResult): Response {
@@ -281,7 +269,7 @@ export async function handleRequest(
             : null;
       if (denyReason !== null) {
         try {
-          const denied = await plainRpc(
+          const denied = await plainRpcResult(
             tokenLedgerStub(env, config, parsed.data.service).denyMint({
               subject,
               service: parsed.data.service,
@@ -294,7 +282,7 @@ export async function handleRequest(
         }
       }
       try {
-        const res = await plainRpc(
+        const res = await plainRpcResult(
           tokenLedgerStub(env, config, parsed.data.service).mint({
             subject,
 
@@ -320,7 +308,7 @@ export async function handleRequest(
       const results = await fanOutLedgers(
         targetServices(parsed.data.service),
         async (service): Promise<InternalReadProxyManageResult> =>
-          await plainRpc(tokenLedgerStub(env, config, service).list({ subject, service }))
+          await plainRpcResult(tokenLedgerStub(env, config, service).list({ subject, service }))
       );
       if (results === null) return manageResponse(LEDGER_UNAVAILABLE);
       const tokens: InternalReadProxyTokenSummary[] = [];
@@ -343,7 +331,7 @@ export async function handleRequest(
         targetServices(parsed.data.service).map(
           async (service): Promise<InternalReadProxyManageResult | null> => {
             try {
-              return await plainRpc(
+              return await plainRpcResult(
                 tokenLedgerStub(env, config, service).revoke({
                   subject,
                   tokenId,
@@ -401,7 +389,7 @@ export async function handleRequest(
     const results = await fanOutLedgers(
       INTERNAL_READ_PROXY_KNOWN_SERVICES,
       async (service): Promise<InternalReadProxyManageResult> =>
-        await plainRpc(tokenLedgerStub(env, config, service).revokeSubject(service, parsed.data))
+        await plainRpcResult(tokenLedgerStub(env, config, service).revokeSubject(service, parsed.data))
     );
     return manageResponse(sumRevoked(results));
   }
@@ -451,7 +439,7 @@ export async function handleRequest(
       const workloadNowMs = deps.nowMs?.();
       let workloadAdmission: AdmitWorkloadExecutionOutcome;
       try {
-        workloadAdmission = await plainRpc(
+        workloadAdmission = await plainRpcResult(
           workloadLedger.admitWorkloadExecution({
             workload: workloadAuth.workload,
             service: 'sentry',
@@ -516,7 +504,7 @@ export async function handleRequest(
     const nowMs = deps.nowMs?.();
     let authToken: AuthenticateTokenOutcome;
     try {
-      authToken = await plainRpc(
+      authToken = await plainRpcResult(
         ledger.authenticateAndConsumeRate({
           tokenHash,
           service,
@@ -559,7 +547,7 @@ export async function handleRequest(
         // Persist permanent token revocation in TokenLedgerDO before the 70-minute UTS feed entry ages out.
         // Never permanently revoke on `account_blocked` here because a stale isolate snapshot could
         // race a freshly minted post-unblock token; Web's block path owns durable generation revocation.
-        await plainRpc(
+        await plainRpcResult(
           ledger.revokeTokenFromFeed({
             tokenId: authToken.tokenId,
             service,
@@ -568,7 +556,7 @@ export async function handleRequest(
           })
         ).catch(() => undefined);
       }
-      await plainRpc(
+      await plainRpcResult(
         auditDo.record(
           shard,
           buildQueryAuditEvent(
@@ -595,7 +583,7 @@ export async function handleRequest(
     // resolve STS secrets or touch Hyperdrive, and feed watermarks advance on every verified call.
     let admission: AdmitExecutionOutcome;
     try {
-      admission = await plainRpc(
+      admission = await plainRpcResult(
         ledger.admitExecution({
           tokenId: authToken.tokenId,
           subject: authToken.subject,
@@ -636,7 +624,7 @@ export async function handleRequest(
       principal: { kind: 'admin-token', token: authToken },
       lease,
       confirmDispatch: async admittedEvent => {
-        const dispatchCheck = await plainRpc(
+        const dispatchCheck = await plainRpcResult(
           ledger.confirmDispatch({ ...confirmInput, admittedEvent })
         );
         return dispatchCheck.status === 'ok'
@@ -649,7 +637,7 @@ export async function handleRequest(
           : { status: 'revoked' as const };
       },
       reconfirmDispatch: async () => {
-        const dispatchCheck = await plainRpc(ledger.confirmDispatch(confirmInput));
+        const dispatchCheck = await plainRpcResult(ledger.confirmDispatch(confirmInput));
         return dispatchCheck.status === 'ok'
           ? { status: 'ok' as const }
           : { status: 'revoked' as const };
@@ -709,7 +697,7 @@ export async function sweepActiveTokensAgainstUtsFeed(
                 );
                 checked += 1;
                 if (feed.ok) {
-                  const coverage = await plainRpc(
+                  const coverage = await plainRpcResult(
                     ledger.recordTokenFeedCheck({
                       tokenId: token.tokenId,
                       service,
@@ -719,7 +707,7 @@ export async function sweepActiveTokensAgainstUtsFeed(
                   );
                   if (coverage.status === 'revoked_coverage_gap') revoked += 1;
                 } else if (feed.reason === 'revoked_session') {
-                  const res = await plainRpc(
+                  const res = await plainRpcResult(
                     ledger.revokeTokenFromFeed({
                       tokenId: token.tokenId,
                       service,

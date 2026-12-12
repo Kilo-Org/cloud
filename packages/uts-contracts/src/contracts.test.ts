@@ -73,6 +73,7 @@ import {
   feedListHash,
   feedReaderSources,
   httpsFeedSources,
+  plainRpcResult,
   RevocationListWireSchema,
   UTS_BOOTSTRAP_PATH,
   UTS_FEED_AUDIENCE,
@@ -1512,6 +1513,25 @@ describe('client vs server UTS access-token claim schemas', () => {
         }
       );
     }
+
+    it('copies RPC data before disposing the original result', async () => {
+      let disposed = false;
+      const dispose = vi.fn(() => {
+        disposed = true;
+      });
+      const result = {
+        get value() {
+          if (disposed) throw new Error('RPC result was already disposed');
+          return 'answer';
+        },
+      };
+      Object.defineProperty(result, Symbol.dispose, { value: dispose });
+
+      const copy = await plainRpcResult(Promise.resolve(result));
+      expect(copy).toEqual({ value: 'answer' });
+      expect(Object.getOwnPropertySymbols(copy)).not.toContain(Symbol.dispose);
+      expect(dispose).toHaveBeenCalledOnce();
+    });
 
     it('never throws from disposeRpcResult when the dispose getter throws', () => {
       expect(() => disposeRpcResult(throwingDisposeResult())).not.toThrow();

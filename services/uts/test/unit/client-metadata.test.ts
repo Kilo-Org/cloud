@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   CLIENT_METADATA_MAX_BYTES,
   type MetadataFetcher,
@@ -171,16 +171,6 @@ describe('metadata fetch', () => {
       'not JSON',
     ],
     [
-      'a declared body over the limit',
-      new Response('{}', {
-        headers: {
-          'Content-Type': 'application/json',
-          'Content-Length': String(CLIENT_METADATA_MAX_BYTES + 1),
-        },
-      }),
-      'body too large',
-    ],
-    [
       'a streamed body over the limit',
       json(document({ padding: 'x'.repeat(CLIENT_METADATA_MAX_BYTES) })),
       'body too large',
@@ -231,6 +221,28 @@ describe('metadata fetch', () => {
       kind: 'refused',
       reason,
     });
+  });
+
+  it('refuses an oversized declared body without waiting for cancellation', async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cleanup.promise);
+    const response = new Response(new ReadableStream({ cancel }), {
+      headers: {
+        'Content-Type': 'application/json',
+        'Content-Length': String(CLIENT_METADATA_MAX_BYTES + 1),
+      },
+    });
+    const settled = vi.fn();
+    const read = fetchClientMetadata(CLIENT_ID, null, answering(response).fetcher).then(settled);
+    try {
+      await vi.waitFor(() =>
+        expect(settled).toHaveBeenCalledWith({ kind: 'refused', reason: 'body too large' })
+      );
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally {
+      cleanup.resolve();
+      await read;
+    }
   });
 
   it.each<[string, MetadataFetcher, string]>([

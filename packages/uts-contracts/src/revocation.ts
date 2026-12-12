@@ -332,6 +332,16 @@ export function withRpcResult<T>(result: unknown, use: (raw: unknown) => T): T {
   }
 }
 
+/** Shallow-copies and disposes an RPC object result. No-value methods return `void`. */
+export async function plainRpcResult<P extends PromiseLike<object | null | void>>(
+  pending: P
+): Promise<Awaited<P>> {
+  const result = await pending;
+  return result === null || result === undefined
+    ? result
+    : withRpcResult(result, () => ({ ...result }));
+}
+
 /**
  * The structural shape of a schema `rpcCall` can validate an RPC answer with: a Zod schema
  * satisfies it, and so does any hand-written `safeParse`, which lets a consumer with no `zod`

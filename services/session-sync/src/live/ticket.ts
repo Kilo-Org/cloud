@@ -286,18 +286,16 @@ export async function redeemLiveTicket(
           : undefined;
   if (resource === undefined) return { ok: false, retryable: false };
   // A deployment without the binding refuses every ticket: no ticket is ever accepted without
-  // a redemption, and the legacy path is unchanged. `includeSourceExpiry: false` keeps the
-  // exact four-argument wire call this Worker's redeemer has always made.
+  // a redemption, and the legacy path is unchanged.
   const binding = env.UTS_TICKETS;
   if (binding === undefined) return { ok: false, retryable: false };
   const check = await redeemUtsTicket(binding, token, {
     audience: SESSION_SYNC_LIVE_AUDIENCE,
     purpose: SESSION_SYNC_LIVE_PURPOSE,
     resource,
-    includeSourceExpiry: false,
   });
   if (check.kind === 'invalid') return { ok: false, retryable: false };
-  if (check.kind === 'unavailable') return { ok: false, retryable: true };
+  if (check.kind === 'unavailable') return { ok: false, retryable: check.reason !== 'refused' };
   if (check.accountId.length > 255) return { ok: false, retryable: false };
   const tenant = tenantSchema.safeParse(
     check.organizationId === null

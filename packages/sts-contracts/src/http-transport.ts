@@ -252,6 +252,9 @@ export async function postStsWithIdentityRetry<Answer>(options: {
       throw new StsTransportError('timeout', options.retryDeadlineMessage);
     }
     const fresh = await freshToken();
+    if (Date.now() >= deadline) {
+      throw new StsTransportError('timeout', options.retryDeadlineMessage);
+    }
     const second = await attempt(fresh);
     const secondKind = classify(second);
     if (secondKind.kind === 'unavailable') {

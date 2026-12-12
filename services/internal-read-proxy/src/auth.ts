@@ -141,13 +141,11 @@ export async function verifyStsWorkload(
   ) {
     return { ok: false, kind: 'identity_rejected' };
   }
-  const jtiClaim: unknown = result.claims.jti;
-  const expClaim: unknown = result.claims.exp;
   return {
     ok: true,
     workload: result.caller.workload,
-    jti: typeof jtiClaim === 'string' ? jtiClaim : '',
-    expiresAtMs: typeof expClaim === 'number' ? expClaim * 1000 : 0,
+    jti: result.claims.jti,
+    expiresAtMs: result.claims.exp * 1000,
   };
 }
 

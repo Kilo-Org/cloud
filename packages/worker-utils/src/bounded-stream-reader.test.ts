@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { readBoundedBody, readBoundedStream } from './bounded-stream-reader';
+import {
+  readBoundedBody,
+  readBoundedStream,
+  type BoundedBodyReadResult,
+} from './bounded-stream-reader';
 
 function fromChunks(chunks: number[][], cancel = vi.fn()) {
   return new ReadableStream<Uint8Array>({
@@ -88,14 +92,16 @@ describe('readBoundedStream', () => {
     expect(stream.locked).toBe(false);
   });
 
-  it('rejects chunks that cannot participate in the byte limit', async () => {
+  it('rejects a non-byte chunk and cancels the rest of the stream', async () => {
+    const cancel = vi.fn();
     const stream = new ReadableStream({
       start(controller) {
         controller.enqueue('not a byte buffer');
-        controller.close();
       },
+      cancel,
     });
     await expect(readBoundedStream(stream, 2)).rejects.toThrow('Expected a byte stream');
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('stream yielded non-byte chunk');
     expect(stream.locked).toBe(false);
   });
 });
@@ -146,13 +152,22 @@ describe('readBoundedBody', () => {
   it('answers timeout when the deadline passes and cancels the stream', async () => {
     vi.useFakeTimers();
     try {
-      const cancel = vi.fn();
+      const cleanup = Promise.withResolvers<void>();
+      const cancel = vi.fn(() => cleanup.promise);
       const stalled = new ReadableStream<Uint8Array>({ start() {}, cancel });
-      const reading = readBoundedBody(stalled, 5, { deadlineMs: 1_000 });
-      await vi.advanceTimersByTimeAsync(1_000);
-      await expect(reading).resolves.toEqual({ ok: false, reason: 'timeout' });
-      expect(cancel).toHaveBeenCalled();
-      expect(stalled.locked).toBe(false);
+      let result: BoundedBodyReadResult | undefined;
+      const reading = readBoundedBody(stalled, 5, { deadlineMs: 1_000 }).then(value => {
+        result = value;
+      });
+      try {
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(result).toEqual({ ok: false, reason: 'timeout' });
+        expect(cancel).toHaveBeenCalledExactlyOnceWith('stream read timed out');
+        expect(stalled.locked).toBe(false);
+      } finally {
+        cleanup.resolve();
+        await reading;
+      }
     } finally {
       vi.useRealTimers();
     }
@@ -161,18 +176,22 @@ describe('readBoundedBody', () => {
   it('answers aborted for a pre-aborted and a mid-read aborting signal', async () => {
     const controller = new AbortController();
     controller.abort();
-    const preAborted = fromChunks([[1]]);
+    const preAbortedCancel = vi.fn();
+    const preAborted = fromChunks([[1]], preAbortedCancel);
     await expect(readBoundedBody(preAborted, 5, { signal: controller.signal })).resolves.toEqual({
       ok: false,
       reason: 'aborted',
     });
+    expect(preAbortedCancel).toHaveBeenCalledExactlyOnceWith('stream read aborted');
     expect(preAborted.locked).toBe(false);
 
     const midRead = new AbortController();
-    const stalled = new ReadableStream<Uint8Array>({ start() {} });
+    const cancel = vi.fn();
+    const stalled = new ReadableStream<Uint8Array>({ start() {}, cancel });
     const reading = readBoundedBody(stalled, 5, { signal: midRead.signal });
     midRead.abort();
     await expect(reading).resolves.toEqual({ ok: false, reason: 'aborted' });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('stream read aborted');
     expect(stalled.locked).toBe(false);
   });
 });

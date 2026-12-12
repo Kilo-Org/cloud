@@ -9,6 +9,9 @@ jest.mock('@/lib/trpc/utils', () => ({
 }));
 jest.mock('next-auth/react', () => ({ signOut: jest.fn() }));
 jest.mock('next/navigation', () => ({ usePathname: () => '/admin' }));
+jest.mock('@/lib/auth/browser-sign-out', () => ({
+  useBrowserSignOut: () => mockBrowserSignOut,
+}));
 
 import { describe, expect, it } from '@jest/globals';
 import { createRequire } from 'node:module';
@@ -17,6 +20,7 @@ import type { AdminStepUpInterstitial as InterstitialComponent } from './AdminSt
 import type { StepUpRequirement } from './step-up-error';
 
 let AdminStepUpInterstitial!: typeof InterstitialComponent;
+const mockBrowserSignOut = jest.fn(async () => true);
 
 beforeAll(async () => {
   ({ AdminStepUpInterstitial } = await import('./AdminStepUpInterstitial'));
@@ -44,14 +48,35 @@ const {
   parseHTML: (html: string) => { window: typeof globalThis; document: Document };
 } = requireFromNext('linkedom');
 
-async function render(requirement: StepUpRequirement, variant?: 'page'): Promise<string> {
+async function render(
+  requirement: StepUpRequirement,
+  {
+    variant,
+    expectedUserId,
+    location = new URL('http://localhost:3000/admin'),
+    afterRender,
+  }: {
+    variant?: 'page';
+    expectedUserId?: string;
+    location?: URL;
+    afterRender?: (container: HTMLElement) => Promise<void>;
+  } = {}
+): Promise<string> {
   const { window, document } = parseHTML('<html><body><div id="root"></div></body></html>');
   const container = document.getElementById('root');
   if (!container) throw new Error('Missing test root');
   document.oninput = null;
-  Object.defineProperty(window, 'location', {
-    value: new URL('http://localhost:3000/admin'),
-    configurable: true,
+  Object.defineProperties(window, {
+    location: { value: location, configurable: true },
+    history: {
+      value: {
+        state: null,
+        replaceState(_state: unknown, _unused: string, url: string) {
+          location.href = new URL(url, location).href;
+        },
+      },
+      configurable: true,
+    },
   });
   const globals = {
     window,
@@ -72,8 +97,11 @@ async function render(requirement: StepUpRequirement, variant?: 'page'): Promise
     const root = createRoot(container);
     try {
       await act(async () => {
-        root.render(React.createElement(AdminStepUpInterstitial, { requirement, variant }));
+        root.render(
+          React.createElement(AdminStepUpInterstitial, { requirement, variant, expectedUserId })
+        );
       });
+      await afterRender?.(container);
       return container.innerHTML;
     } finally {
       await act(async () => root.unmount());
@@ -124,6 +152,38 @@ describe('AdminStepUpInterstitial', () => {
     expect(await render({ code: 'SESSION_UNBOUND' })).toContain('Sign out and sign in again');
   });
 
+  it('scrubs the issuer recovery flag and returns to the production secrets tab after re-auth', async () => {
+    const location = new URL(
+      'http://localhost:3000/admin/secrets?tab=production&reauth_required=1'
+    );
+    mockBrowserSignOut.mockClear();
+
+    await render(
+      { code: 'MFA_REQUIRED' },
+      {
+        location,
+        expectedUserId: 'original-operator',
+        afterRender: async container => {
+          expect(`${location.pathname}${location.search}`).toBe('/admin/secrets?tab=production');
+          expect(mockBrowserSignOut).not.toHaveBeenCalled();
+
+          const button = container.querySelector('button');
+          if (!button) throw new Error('Missing recovery button');
+          expect(button.textContent).toBe('Sign out and sign in again');
+          await act(async () => button.click());
+        },
+      }
+    );
+
+    expect(mockBrowserSignOut).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callbackUrl: '/api/auth/uts/start?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction',
+        expectedUserId: 'original-operator',
+        revokeAllBrowsers: false,
+      })
+    );
+  });
+
   it('uses an h1 and page landmark variant when replacing the shell', async () => {
     mockQueryState = {
       isSuccess: true,
@@ -131,7 +191,7 @@ describe('AdminStepUpInterstitial', () => {
       isError: false,
       data: { enrolled: true, sessionBound: true },
     };
-    const html = await render({ code: 'MFA_REQUIRED' }, 'page');
+    const html = await render({ code: 'MFA_REQUIRED' }, { variant: 'page' });
     expect(html).toContain('<h1');
   });
 

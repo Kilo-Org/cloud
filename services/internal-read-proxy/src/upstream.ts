@@ -85,13 +85,13 @@ export async function readBoundedBody(
 ): Promise<BoundedRead> {
   const contentLength = message.headers.get('content-length');
   if (contentLength !== null && Number(contentLength) > maxBytes) {
-    await message.body?.cancel().catch(() => undefined);
+    void message.body?.cancel().catch(() => undefined);
     return { ok: false, kind: 'too_large' };
   }
   if (message.body === null) return { ok: true, bytes: new Uint8Array() };
   const remainingMs = deadlineMs - Date.now();
   if (remainingMs <= 0) {
-    await message.body.cancel().catch(() => undefined);
+    void message.body.cancel().catch(() => undefined);
     return { ok: false, kind: 'timeout' };
   }
   const read = await readSharedBoundedBody(message.body, maxBytes, { deadlineMs: remainingMs });

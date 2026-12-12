@@ -24,7 +24,7 @@ import {
 import { deliverReadProxyRevocationRow } from '@/lib/internal-read-proxy/revocation-outbox';
 import { internalReadProxyProcedure, superadminProcedure } from '@/lib/trpc/admin-procedures';
 
-function toTrpcError(error: unknown): never {
+function toTrpcError(error: unknown, operation: 'list' | 'mint' | 'revoke'): never {
   if (error instanceof InternalReadProxyStepUpRequiredError) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
   }
@@ -41,7 +41,10 @@ function toTrpcError(error: unknown): never {
     if (error.status >= 500) {
       throw new TRPCError({
         code: 'SERVICE_UNAVAILABLE',
-        message: 'internal-read-proxy is temporarily unavailable; retrying is safe.',
+        message:
+          operation === 'mint'
+            ? 'internal-read-proxy did not confirm whether the token was minted. Refresh the token list and revoke any unclaimed token before retrying.'
+            : 'internal-read-proxy is temporarily unavailable; retrying is safe.',
         cause: error,
       });
     }
@@ -67,7 +70,7 @@ export const adminReadProxyRouter = createTRPCRouter({
         return { tokens: result.tokens };
       } catch (error) {
         if (error instanceof TRPCError) throw error;
-        toTrpcError(error);
+        toTrpcError(error, 'list');
       }
     }),
 
@@ -94,7 +97,7 @@ export const adminReadProxyRouter = createTRPCRouter({
           permissionGeneration: ctx.user.internal_read_proxy_generation,
         });
       } catch (error) {
-        toTrpcError(error);
+        toTrpcError(error, 'mint');
       }
 
       if (minted.status === 'limit_reached') {
@@ -149,7 +152,7 @@ export const adminReadProxyRouter = createTRPCRouter({
             : { tokenId: input.tokenId, service: input.service }
         );
       } catch (error) {
-        toTrpcError(error);
+        toTrpcError(error, 'revoke');
       }
       if (revoked.status === 'not_found') {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'token_not_found' });

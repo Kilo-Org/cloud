@@ -1,5 +1,4 @@
 import { z } from 'zod';
-import { UTS_STAFF_AUTHORIZATION_HEADER } from './staff';
 import { SourceVersionSchema, SubjectSchema } from './subjects';
 
 /**
@@ -22,13 +21,6 @@ export const UTS_RECOVERY_CLEAR_PATH = '/internal/recovery/clear';
 
 /** The one STS scope of the route; its audience is `uts` (`UTS_INTERNAL_AUDIENCE`). */
 export const UTS_RECOVERY_CLEAR_SCOPE = 'uts:recovery.clear';
-
-/**
- * The header carrying the approving operator's own UTS access token for the route's scope. It is
- * the same header the emergency signing-key removal reads: one operator credential serves both
- * staff routes.
- */
-export const UTS_RECOVERY_STAFF_TOKEN_HEADER = UTS_STAFF_AUTHORIZATION_HEADER;
 
 /**
  * The clear request: the account whose quarantine the operator lifts, and the app's authority

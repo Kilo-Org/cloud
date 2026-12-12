@@ -9,7 +9,7 @@ import {
   withRpcResult,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
-import { classifyFailure } from '../oauth/errors';
+import { classifyFailure, failureResponse } from '../oauth/errors';
 import { jsonResponse } from '../responses';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
@@ -67,6 +67,7 @@ export function secretCrudChallengeLookup(
 
 const MAX_BODY_BYTES = 16 * 1024;
 const PRODUCTION_SECRETS_PATH = '/admin/secrets?tab=production';
+const PRODUCTION_SECRETS_REAUTH_PATH = `${PRODUCTION_SECRETS_PATH}&reauth_required=1`;
 const WEB_SIGN_IN_PATH = `/users/sign_in?callbackPath=${encodeURIComponent(PRODUCTION_SECRETS_PATH)}`;
 
 const ChallengeRefSchema = z.strictObject({
@@ -105,16 +106,6 @@ async function canonicalOf(
   } catch {
     return { status: 'unavailable' };
   }
-}
-
-/**
- * A store failure on a JSON ceremony route: a retryable one answers 503 with `Retry-After`
- * (the bounded shape the STS-lookup branch already uses), any other answers a bounded 500.
- */
-function storeFailureResponse(error: unknown, endpoint: string): Response {
-  return classifyFailure(error, endpoint) === 'retryable'
-    ? jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': '2' })
-    : jsonResponse({ error: 'server_error' }, 500);
 }
 
 /** The Web (`kilo-api`) origin plus `path`, or the bare `path` when the environment names no origin. */
@@ -169,7 +160,7 @@ function invalidLinkPage(deps: SignInDeps): Response {
  * second link goes straight to Web sign-in with the same return path.
  */
 function webRecoveryPage(deps: SignInDeps): Response {
-  const href = kiloApiHref(deps, '/admin/secrets?reauth_required=1');
+  const href = kiloApiHref(deps, PRODUCTION_SECRETS_REAUTH_PATH);
   const signInHref = kiloApiHref(deps, WEB_SIGN_IN_PATH);
   return page(
     'Confirm secret change',
@@ -194,10 +185,16 @@ export async function handleSecretCrudConfirmPage(
   try {
     session = await requestSession(request, deps);
   } catch (error) {
-    const retry = new URLSearchParams({ request_id: ref.requestId, nonce: ref.nonce });
+    if (classifyFailure(error, 'secret_crud_confirm_page') === 'retryable') {
+      const retry = new URLSearchParams({ request_id: ref.requestId, nonce: ref.nonce });
+      return unavailablePage(true, `${UTS_SECRET_CRUD_CONFIRM_PATH}?${retry.toString()}`);
+    }
     return unavailablePage(
-      classifyFailure(error, 'secret_crud_confirm_page') === 'retryable',
-      `${UTS_SECRET_CRUD_CONFIRM_PATH}?${retry.toString()}`
+      false,
+      null,
+      null,
+      kiloApiHref(deps, PRODUCTION_SECRETS_PATH),
+      'Return to the admin secrets page'
     );
   }
   if (session === null || session.hasHandle !== true) {
@@ -230,7 +227,7 @@ export async function handleSecretCrudConfirmPage(
 <button type="button" id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>
 <a class="button" id="secret-crud-account-settings" href="${escapeHtml(appProfileHref(deps.config.environment) ?? '/profile')}" hidden>Open account settings</a>
 <a class="button" id="secret-crud-sign-in" href="${escapeHtml(kiloApiHref(deps, WEB_SIGN_IN_PATH))}" hidden>Sign in to Kilo</a>
-<a class="button" id="secret-crud-admin-recovery" href="${escapeHtml(kiloApiHref(deps, '/admin/secrets?reauth_required=1'))}" hidden>Return to the admin secrets page and sign in again</a>
+<a class="button" id="secret-crud-admin-recovery" href="${escapeHtml(kiloApiHref(deps, PRODUCTION_SECRETS_REAUTH_PATH))}" hidden>Return to the admin secrets page and sign in again</a>
 <a class="button" id="secret-crud-admin-secrets" href="${escapeHtml(kiloApiHref(deps, PRODUCTION_SECRETS_PATH))}" hidden>Return to the admin secrets page</a>`;
   return secretCrudConfirmPage(body, deps.config.relyingParty.rpId);
 }
@@ -245,7 +242,7 @@ export async function handleSecretCrudConfirmStart(
   try {
     session = await requestSession(request, deps);
   } catch (error) {
-    return storeFailureResponse(error, 'secret_crud_start');
+    return failureResponse(error, 'secret_crud_start');
   }
   const sessionTokenHash = await sessionHashOf(request);
   if (session === null || sessionTokenHash === null) {
@@ -304,7 +301,7 @@ export async function handleSecretCrudConfirmStart(
     });
     return jsonResponse({ options }, 200);
   } catch (error) {
-    return storeFailureResponse(error, 'secret_crud_start');
+    return failureResponse(error, 'secret_crud_start');
   }
 }
 
@@ -378,6 +375,6 @@ export async function handleSecretCrudConfirmFinish(
       200
     );
   } catch (error) {
-    return storeFailureResponse(error, 'secret_crud_finish');
+    return failureResponse(error, 'secret_crud_finish');
   }
 }

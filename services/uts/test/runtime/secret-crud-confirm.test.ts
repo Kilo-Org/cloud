@@ -95,7 +95,7 @@ describe('secret-crud confirmation', () => {
     const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api') ?? '';
     expect(html).toContain(`id="secret-crud-account-settings" href="${webOrigin}/profile" hidden`);
     expect(html).toContain(
-      `id="secret-crud-admin-recovery" href="${webOrigin}/admin/secrets?reauth_required=1" hidden`
+      `id="secret-crud-admin-recovery" href="${webOrigin}/admin/secrets?tab=production&amp;reauth_required=1" hidden`
     );
     expect(html).toContain(
       `id="secret-crud-sign-in" href="${webOrigin}/users/sign_in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction" hidden`
@@ -133,7 +133,7 @@ describe('secret-crud confirmation', () => {
     // the BFF handle), never to a UTS-only sign-in that would strand the operator.
     const anonymous = fakeSignIn({});
     const webOrigin = resourceOriginOf(anonymous.deps.config.environment, 'kilo-api');
-    const reauthUrl = `${webOrigin ?? ''}/admin/secrets?reauth_required=1`;
+    const reauthUrl = `${webOrigin ?? ''}/admin/secrets?tab=production&amp;reauth_required=1`;
     const signInUrl = `${webOrigin ?? ''}/users/sign_in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction`;
     const anonymousResponse = await handleSecretCrudConfirmPage(
       new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}&target=%2Fevil%2FPWN`),
@@ -165,7 +165,7 @@ describe('secret-crud confirmation', () => {
     );
     expect(handleLessResponse.status).toBe(200);
     const handleLessHtml = await handleLessResponse.text();
-    expect(handleLessHtml).toContain('/admin/secrets?reauth_required=1');
+    expect(handleLessHtml).toContain(`href="${reauthUrl}"`);
     expect(handleLessHtml).toContain(`href="${signInUrl}"`);
     expect(handleLessHtml).not.toContain('secret-crud-confirm-button');
     expect(lookedUp).toBe(false);
@@ -392,7 +392,7 @@ describe('secret-crud confirmation', () => {
     );
   });
 
-  it('page answers a permanent session-store failure with a bounded 500', async () => {
+  it('exits to production secrets after a permanent session-store failure', async () => {
     const { deps } = fakeSignIn({
       readSession: async () => {
         throw storeFailure('permanent');
@@ -407,10 +407,10 @@ describe('secret-crud confirmation', () => {
     expect(response.status).toBe(500);
     expect(response.headers.get('Retry-After')).toBeNull();
     const html = await response.text();
+    const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api') ?? '';
     expect(html).toContain('could not complete');
-    expect(html).toContain(
-      `href="${UTS_SECRET_CRUD_CONFIRM_PATH}?request_id=${REQUEST_ID}&amp;nonce=${NONCE}"`
-    );
+    expect(html).toContain(`href="${webOrigin}/admin/secrets?tab=production"`);
+    expect(html).not.toContain(NONCE);
   });
 
   it('start answers a retryable session-store failure with a bounded 503', async () => {

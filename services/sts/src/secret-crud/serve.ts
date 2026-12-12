@@ -37,6 +37,7 @@ import {
   type SecretCrudRefusalReason,
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
+import { plainRpcResult } from '@kilocode/uts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import type { z } from 'zod';
 import type { SecretCrudDO } from '../dos/SecretCrudDO';
@@ -54,7 +55,6 @@ import {
   sha256Hex,
   valueReferencesSecret,
 } from './gates';
-import { plainCopy } from '../rpc';
 import { approverRefusal, type StaffIdentity } from './staff-token';
 import { toView } from './state';
 import type { SecretCrudAuditRecord } from '../audit/events';
@@ -154,43 +154,25 @@ export type SecretCrudDeps = {
   now?: () => number;
 };
 
-/**
- * One ledger call with its workerd RPC result disposed: the returned copy is plain data, so no
- * caller keeps the callee's RPC context open. A `void` answer carries no disposer.
- */
-async function plainObjectCall<P extends PromiseLike<object | null>>(
-  pending: P
-): Promise<Awaited<P>> {
-  return plainCopy(await pending);
-}
-
-async function plainOptionalCall<P extends PromiseLike<object | void>>(
-  pending: P
-): Promise<Awaited<P>> {
-  const result = await pending;
-  return result === undefined ? result : plainCopy(result);
-}
-
 /** Every ledger method with its RPC result disposed exactly once, at settlement. */
 function disposingLedger(ledger: SecretCrudLedger): SecretCrudLedger {
   return {
-    submit: params => plainObjectCall(ledger.submit(params)),
-    list: params => plainObjectCall(ledger.list(params)),
-    issueChallenge: params => plainObjectCall(ledger.issueChallenge(params)),
-    approve: params => plainObjectCall(ledger.approve(params)),
-    reject: params => plainObjectCall(ledger.reject(params)),
-    openSlot: params => plainObjectCall(ledger.openSlot(params)),
-    consumeSlot: params => plainObjectCall(ledger.consumeSlot(params)),
-    claimDelete: params => plainObjectCall(ledger.claimDelete(params)),
-    stillEntitled: params => plainObjectCall(ledger.stillEntitled(params)),
-    releaseDeleteClaim: params => plainOptionalCall(ledger.releaseDeleteClaim(params)),
-    releaseExecution: params => plainObjectCall(ledger.releaseExecution(params)),
-    target: params => plainObjectCall(ledger.target(params)),
-    markExecuted: params => plainObjectCall(ledger.markExecuted(params)),
-    markFailed: params => plainObjectCall(ledger.markFailed(params)),
-    recordAudit: (record, reportRefusal) =>
-      plainOptionalCall(ledger.recordAudit(record, reportRefusal)),
-    authorizeDev: params => plainObjectCall(ledger.authorizeDev(params)),
+    submit: params => plainRpcResult(ledger.submit(params)),
+    list: params => plainRpcResult(ledger.list(params)),
+    issueChallenge: params => plainRpcResult(ledger.issueChallenge(params)),
+    approve: params => plainRpcResult(ledger.approve(params)),
+    reject: params => plainRpcResult(ledger.reject(params)),
+    openSlot: params => plainRpcResult(ledger.openSlot(params)),
+    consumeSlot: params => plainRpcResult(ledger.consumeSlot(params)),
+    claimDelete: params => plainRpcResult(ledger.claimDelete(params)),
+    stillEntitled: params => plainRpcResult(ledger.stillEntitled(params)),
+    releaseDeleteClaim: params => plainRpcResult(ledger.releaseDeleteClaim(params)),
+    releaseExecution: params => plainRpcResult(ledger.releaseExecution(params)),
+    target: params => plainRpcResult(ledger.target(params)),
+    markExecuted: params => plainRpcResult(ledger.markExecuted(params)),
+    markFailed: params => plainRpcResult(ledger.markFailed(params)),
+    recordAudit: (record, reportRefusal) => plainRpcResult(ledger.recordAudit(record, reportRefusal)),
+    authorizeDev: params => plainRpcResult(ledger.authorizeDev(params)),
   };
 }
 

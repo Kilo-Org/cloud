@@ -167,7 +167,7 @@ const CRUD_MUTATION_MAX_BYTES = 256 * 1024;
 async function readCappedJson(response: Response, limit: number): Promise<unknown> {
   const declared = Number(response.headers.get('content-length'));
   if (Number.isFinite(declared) && declared > limit) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => undefined);
     return null;
   }
   if (response.body === null) return null;

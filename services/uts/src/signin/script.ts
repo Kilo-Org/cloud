@@ -921,6 +921,10 @@ const SCRIPT = `'use strict';
             'secret-crud-admin-secrets',
             'This confirmation was already used. Return to the admin secrets page and start this approval again.',
           ],
+          server_error: [
+            'secret-crud-admin-secrets',
+            'Something went wrong while confirming this change. Return to the admin secrets page and start the approval again.',
+          ],
         };
         const [primary, message, alternate] = Object.hasOwn(recoveries, error.message)
           ? recoveries[error.message]

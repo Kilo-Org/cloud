@@ -32,10 +32,9 @@ describe('passkey step-up page', () => {
     const live = session();
     const { deps } = fakeSignIn({ readSession: async () => live });
     const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api');
+    const returnTo = '/admin/signing-keys?view=revoked';
     const response = await handlePasskeyStepUpPage(
-      pageRequest(
-        `?return_to=${encodeURIComponent('/admin/signing-keys')}&session_id=${live.sessionId}`
-      ),
+      pageRequest(`?return_to=${encodeURIComponent(returnTo)}&session_id=${live.sessionId}`),
       deps
     );
     expect(response.status).toBe(200);
@@ -44,12 +43,12 @@ describe('passkey step-up page', () => {
     );
     const html = await response.text();
     expect(html).toContain('id="passkey-step-up-button"');
-    expect(html).toContain(`data-return-to="${webOrigin}/admin/signing-keys"`);
+    expect(html).toContain(`data-return-to="${webOrigin}${returnTo}"`);
     expect(html).toContain(`data-session-id="${live.sessionId}"`);
     expect(html).toContain(`data-rp-id="${deps.config.relyingParty.rpId}"`);
     expect(html).toContain('id="passkey-unavailable"');
     expect(html).toContain('id="passkey-step-up-failed"');
-    expect(html).toContain(`href="${webOrigin}/admin/secrets?reauth_required=1"`);
+    expect(html).toContain(`href="${webOrigin}${returnTo}&amp;reauth_required=1"`);
   });
 
   it('recovers when the Web session id is not the issuer session', async () => {
@@ -64,7 +63,7 @@ describe('passkey step-up page', () => {
       expect(response.status).toBe(200);
       const html = await response.text();
       expect(html).not.toContain('passkey-step-up-button');
-      expect(html).toContain(`href="${webOrigin}/admin/secrets?reauth_required=1"`);
+      expect(html).toContain(`href="${webOrigin}/admin?reauth_required=1"`);
     }
   });
 
@@ -113,10 +112,8 @@ describe('passkey step-up page', () => {
     );
     expect(anonymousResponse.status).toBe(200);
     const anonymousHtml = await anonymousResponse.text();
-    expect(anonymousHtml).toContain(`href="${webOrigin}/admin/secrets?reauth_required=1"`);
-    expect(anonymousHtml).toContain(
-      `href="${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}"`
-    );
+    expect(anonymousHtml).toContain(`href="${webOrigin}/admin?reauth_required=1"`);
+    expect(anonymousHtml).toContain(`href="${webOrigin}/users/sign_in?callbackPath=%2Fadmin"`);
     expect(anonymousHtml).not.toContain('passkey-step-up-button');
 
     const handleLess = fakeSignIn({
@@ -127,22 +124,25 @@ describe('passkey step-up page', () => {
       handleLess.deps
     );
     expect(handleLessResponse.status).toBe(200);
-    expect(await handleLessResponse.text()).toContain('/admin/secrets?reauth_required=1');
+    expect(await handleLessResponse.text()).toContain('/admin?reauth_required=1');
   });
 
-  it('preserves /admin/read-proxy on recovery links when return_to targets the read-proxy page', async () => {
+  it('preserves the read-proxy query and replaces an existing re-auth flag', async () => {
     const webOrigin = resourceOriginOf('development', 'kilo-api');
     const live = session();
     const { deps } = fakeSignIn({ readSession: async () => ({ ...live, hasHandle: false }) });
+    const returnTo = '/admin/read-proxy?service=sentry&reauth_required=0#tokens';
     const response = await handlePasskeyStepUpPage(
-      pageRequest(`?return_to=${encodeURIComponent('/admin/read-proxy')}`),
+      pageRequest(`?return_to=${encodeURIComponent(returnTo)}`),
       deps
     );
     expect(response.status).toBe(200);
     const html = await response.text();
-    expect(html).toContain(`href="${webOrigin}/admin/read-proxy?reauth_required=1"`);
     expect(html).toContain(
-      `href="${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent('/admin/read-proxy')}"`
+      `href="${webOrigin}/admin/read-proxy?service=sentry&amp;reauth_required=1#tokens"`
+    );
+    expect(html).toContain(
+      `href="${webOrigin}/users/sign_in?callbackPath=${encodeURIComponent('/admin/read-proxy?service=sentry&reauth_required=0')}"`
     );
     expect(html).toContain('Return to the admin read-proxy page');
   });
@@ -154,7 +154,9 @@ describe('passkey step-up page', () => {
       pageRequest(`?return_to=${encodeURIComponent('/admin/secrets?tab=production')}`),
       deps
     );
-    expect(await secretsResponse.text()).toContain('Return to the admin secrets page');
+    const secretsHtml = await secretsResponse.text();
+    expect(secretsHtml).toContain('Return to the admin secrets page');
+    expect(secretsHtml).toContain('/admin/secrets?tab=production&amp;reauth_required=1');
 
     const genericResponse = await handlePasskeyStepUpPage(
       pageRequest(`?return_to=${encodeURIComponent('/admin')}`),

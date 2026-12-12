@@ -417,7 +417,8 @@ describe('UTS one-use live tickets', () => {
       OPAQUE,
       SESSION_SYNC_LIVE_AUDIENCE,
       'stream',
-      resource
+      resource,
+      true
     );
   });
 
@@ -441,7 +442,8 @@ describe('UTS one-use live tickets', () => {
       OPAQUE,
       SESSION_SYNC_LIVE_AUDIENCE,
       'stream',
-      'presence:viewer'
+      'presence:viewer',
+      true
     );
   });
 
@@ -488,7 +490,8 @@ describe('UTS one-use live tickets', () => {
         OPAQUE,
         SESSION_SYNC_LIVE_AUDIENCE,
         'stream',
-        target === 'relay' ? await sessionSyncRelayResource('viewer', SESSION) : target
+        target === 'relay' ? await sessionSyncRelayResource('viewer', SESSION) : target,
+        true
       );
     }
   );
@@ -517,7 +520,8 @@ describe('UTS one-use live tickets', () => {
       OPAQUE,
       SESSION_SYNC_LIVE_AUDIENCE,
       'stream',
-      resource
+      resource,
+      true
     );
   });
 
@@ -544,25 +548,21 @@ describe('UTS one-use live tickets', () => {
     expect(getBundle).not.toHaveBeenCalled();
   });
 
-  it('maps an unavailable store to a retryable refusal and a used ticket to a final one', async () => {
+  it.each([
+    { status: 'unavailable', retryable: true },
+    { status: 'invalid_ticket', retryable: false },
+    { status: 'failed', retryable: false },
+    { status: 'refused', retryable: false },
+  ])('classifies $status with retryable=$retryable', async ({ status, retryable }) => {
     expect(
       await redeemLiveTicket(
-        { ...utsEnv, UTS_TICKETS: redeemer('unavailable') },
+        { ...utsEnv, UTS_TICKETS: redeemer(status) },
         OPAQUE,
         'session-relay',
         'viewer',
         SESSION
       )
-    ).toEqual({ ok: false, retryable: true });
-    expect(
-      await redeemLiveTicket(
-        { ...utsEnv, UTS_TICKETS: redeemer('invalid_ticket') },
-        OPAQUE,
-        'session-relay',
-        'viewer',
-        SESSION
-      )
-    ).toEqual({ ok: false, retryable: false });
+    ).toEqual({ ok: false, retryable });
   });
 
   it('never accepts a signed socket handoff on the public upgrade or on renewal', async () => {

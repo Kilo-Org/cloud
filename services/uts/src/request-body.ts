@@ -16,10 +16,7 @@ export async function readBoundedText(
   const result = await readBoundedBody(body, max, { signal });
   if (result.ok) return new TextDecoder().decode(result.bytes);
   if (result.reason === 'too_large') return null;
-  if (result.reason === 'aborted' || result.reason === 'timeout') {
-    signal?.throwIfAborted();
-    throw new DOMException('The body read was aborted.', 'AbortError');
-  }
+  if (result.reason === 'aborted') signal?.throwIfAborted();
   throw new Error('failed to read body');
 }
 

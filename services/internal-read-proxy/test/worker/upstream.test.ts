@@ -31,12 +31,24 @@ describe('readBoundedResponse', () => {
     expect(read.ok && new TextDecoder().decode(read.bytes)).toBe('{"ok":true}');
   });
 
-  it('refuses a declared content-length over the cap without reading the body', async () => {
-    const res = new Response('x'.repeat(10), { headers: { 'content-length': '1000000' } });
-    expect(await readBoundedResponse(res, 100, Date.now() + 5_000)).toEqual({
-      ok: false,
-      kind: 'response_too_large',
+  it.each([
+    { length: '1000000', remainingMs: 5_000, kind: 'response_too_large' },
+    { length: '10', remainingMs: -1, kind: 'timeout' },
+  ])('returns $kind without waiting for cancellation', async ({ length, remainingMs, kind }) => {
+    const cleanup = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cleanup.promise);
+    const res = new Response(new ReadableStream({ cancel }), {
+      headers: { 'content-length': length },
     });
+    const settled = vi.fn();
+    const read = readBoundedResponse(res, 100, Date.now() + remainingMs).then(settled);
+    try {
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith({ ok: false, kind }));
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally {
+      cleanup.resolve();
+      await read;
+    }
   });
 
   it('stops an undeclared stream as soon as it crosses the cap', async () => {

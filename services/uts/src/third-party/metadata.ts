@@ -287,7 +287,7 @@ async function boundedBytes(
 ): Promise<Uint8Array | null> {
   const declared = response.headers.get('Content-Length');
   if (declared !== null && Number(declared) > maxBytes) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => undefined);
     return null;
   }
   if (response.body === null) return new Uint8Array(0);

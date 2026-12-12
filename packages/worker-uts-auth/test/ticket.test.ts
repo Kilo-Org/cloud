@@ -46,7 +46,7 @@ describe('isUtsTicket', () => {
 });
 
 describe('redeemUtsTicket', () => {
-  it('redeems, maps the redemption, asks for source expiry by default, and disposes once', async () => {
+  it('redeems, maps the redemption, asks for source expiry, and disposes once', async () => {
     const dispose = vi.fn();
     const redeem = vi.fn(async () => ({
       status: 'redeemed',
@@ -72,52 +72,28 @@ describe('redeemUtsTicket', () => {
     expect(dispose).toHaveBeenCalledTimes(1);
   });
 
-  it('makes the exact four-argument wire call when includeSourceExpiry is false', async () => {
-    const dispose = vi.fn();
-    const redeem = vi.fn(async () => ({
-      status: 'redeemed',
-      redemption: redemption(),
-      [Symbol.dispose]: dispose,
-    }));
-    const result = await redeemUtsTicket(binding(redeem), TICKET, {
-      ...EXPECTED,
-      includeSourceExpiry: false,
-    });
+  it('accepts a redemption without a reported source expiry', async () => {
+    const redeem = vi.fn(async () => ({ status: 'redeemed', redemption: redemption() }));
 
-    expect(result).toEqual({
+    expect(await redeemUtsTicket(binding(redeem), TICKET, EXPECTED)).toEqual({
       kind: 'redeemed',
       accountId: 'user-1',
       organizationId: null,
       sid: SID,
     });
-    expect(redeem.mock.calls[0]).toHaveLength(4);
-    expect(redeem).toHaveBeenCalledExactlyOnceWith(
-      TICKET,
-      EXPECTED.audience,
-      EXPECTED.purpose,
-      EXPECTED.resource
-    );
-    expect(dispose).toHaveBeenCalledTimes(1);
   });
 
-  it('maps invalid_ticket to invalid and disposes the answer', async () => {
+  it.each([
+    ['invalid_ticket', { kind: 'invalid' }],
+    ['failed', { kind: 'invalid' }],
+    ['refused', { kind: 'unavailable', reason: 'refused' }],
+    ['unavailable', { kind: 'unavailable' }],
+  ])('classifies a %s answer and disposes it', async (status, outcome) => {
     const dispose = vi.fn();
-    const redeem = vi.fn(async () => ({ status: 'invalid_ticket', [Symbol.dispose]: dispose }));
-    expect(await redeemUtsTicket(binding(redeem), TICKET, EXPECTED)).toEqual({ kind: 'invalid' });
+    const redeem = vi.fn(async () => ({ status, [Symbol.dispose]: dispose }));
+    expect(await redeemUtsTicket(binding(redeem), TICKET, EXPECTED)).toEqual(outcome);
     expect(dispose).toHaveBeenCalledTimes(1);
   });
-
-  it.each(['refused', 'unavailable', 'failed'])(
-    'maps a %s answer to unavailable and disposes it',
-    async status => {
-      const dispose = vi.fn();
-      const redeem = vi.fn(async () => ({ status, [Symbol.dispose]: dispose }));
-      expect(await redeemUtsTicket(binding(redeem), TICKET, EXPECTED)).toEqual({
-        kind: 'unavailable',
-      });
-      expect(dispose).toHaveBeenCalledTimes(1);
-    }
-  );
 
   it.each([
     ['a null answer', null],

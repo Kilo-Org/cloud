@@ -6,8 +6,8 @@
 /**
  * The header carrying the approving operator's own UTS access token on a staff route (the
  * signing-key removal, credential-recovery clear, and internal-read-proxy management routes read
- * the same header). One name, one value: `UTS_KEYS_STAFF_TOKEN_HEADER` and
- * `UTS_RECOVERY_STAFF_TOKEN_HEADER` alias it.
+ * the same header). `@kilocode/sts-contracts` keeps its own lowercase spelling to avoid a
+ * dependency between the contract packages.
  */
 export const UTS_STAFF_AUTHORIZATION_HEADER = 'X-Uts-Staff-Authorization';
 

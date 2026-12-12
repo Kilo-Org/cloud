@@ -3594,6 +3594,46 @@ describe('createPreparationManager', () => {
     expect(harness.preparedRoutes).toEqual([incoming]);
   });
 
+  it('keeps the fast path when an observed launch root re-prepares', async () => {
+    const harness = createHarness();
+    const spec = routeSpec({
+      git: { url: 'https://github.com/acme/repo.git' },
+      setupCommands: ['npm install'],
+    });
+    const roots: NonNullable<ControlPlaneRouteSpec['roots']> = [
+      {
+        directory: path.join(spec.directory, 'app'),
+        repoFullName: 'acme/app',
+        git: { url: 'https://github.com/acme/app.git', platform: 'github' },
+        branch: 'feature/switched',
+        branchMode: 'observed',
+        requestedBranch: 'main',
+      },
+      {
+        directory: path.join(spec.directory, 'lib'),
+        repoFullName: 'acme/lib',
+        git: { url: 'https://github.com/acme/lib.git', platform: 'github' },
+        branch: 'kilo/generated',
+        branchMode: 'working',
+      },
+    ];
+    await harness.manager.prepare({ ...spec, roots });
+    expect(harness.ensureCalls()).toBe(1);
+    expect(harness.setupCalls).toEqual(['npm install']);
+    harness.frames.length = 0;
+    harness.preparedRoutes.length = 0;
+
+    await harness.manager.prepare({ ...spec, roots: roots.map(root => ({ ...root })) });
+
+    // The observed root keeps the requested branch it was prepared with, so the
+    // re-prepare is a fast path and the workspace commands do not run again.
+    expect(harness.ensureCalls()).toBe(1);
+    expect(harness.setupCalls).toEqual(['npm install']);
+    expect(harness.frames.filter(frame => frame.type === 'session.ready')).toEqual([
+      { type: 'session.ready', sessionId: spec.sessionId, workspace: 'same' },
+    ]);
+  });
+
   it('keeps the fast path and registers the incoming spec when only the attempt changes', async () => {
     const harness = createHarness();
     const spec = routeSpec();

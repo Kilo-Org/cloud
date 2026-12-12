@@ -434,6 +434,7 @@ import { createMessageCallbacks, lastSeenBranch, type MessageCallbacks } from '.
 import {
   isLaunchObservation,
   nextRegistrationSpecForConfiguredBranch,
+  nextRegistrationSpecForDefaultBranch,
   nextRegistrationSpecForObservedBranch,
   shouldAdoptObservedBranch,
   type ObservedBranch,
@@ -1147,6 +1148,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private transcriptActivityAt: number | undefined;
   /** A Kilo v2 rename of the root not yet handed to the list status outbox. */
   private pendingRootRename: string | undefined;
+  /** Serializes observed-branch row mirrors so an older adoption cannot land last. */
+  private branchMirrorChain: Promise<void> = Promise.resolve();
   private readonly historyHydrations = new Map<string, Promise<void>>();
   /** The runtime Session Ingest token minted last (session-ingest-runtime-token.ts). */
   private readonly sessionIngestRuntimeHeld: { current: HeldRuntimeToken } = { current: null };
@@ -4753,20 +4756,41 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (metadata === null || !shouldAdoptObservedBranch(metadata)) return undefined;
     const launch = isLaunchObservation(metadata, observation);
     if (!launch) {
-      await this.updateRegistrationBranch(observation, false, false);
+      await this.updateRegistrationBranch(observation, false, undefined);
       return undefined;
     }
     const configured = metadata.workspace?.branchName ?? metadata.workspace?.generatedBranchName;
     const prior = metadata.workspace?.observedBranchName;
-    // A switch back to the configured branch clears the previous observation.
+    const defaultBranch = metadata.workspace?.defaultBranchName;
+    // A switch back to the configured branch, or to the default branch that a
+    // session with no configured branch started on, clears the observation.
     // With no previous observation, an observation equal to the configured
     // branch is not a switch, so the generated/requested checkout rule stays.
-    const clearing = prior !== undefined && observation.branch === configured;
-    if (!clearing && (observation.branch === configured || prior === observation.branch))
+    const clearing =
+      prior === undefined
+        ? undefined
+        : configured !== undefined
+          ? observation.branch === configured
+            ? ('configured' as const)
+            : undefined
+          : observation.branch === defaultBranch
+            ? ('default' as const)
+            : undefined;
+    if (
+      clearing === undefined &&
+      (observation.branch === configured || prior === observation.branch)
+    )
       return undefined;
     const workspace = { ...metadata.workspace };
-    if (clearing) delete workspace.observedBranchName;
-    else workspace.observedBranchName = observation.branch;
+    if (clearing !== undefined) delete workspace.observedBranchName;
+    else {
+      workspace.observedBranchName = observation.branch;
+      // The first branch a no-config session reports is the repository default
+      // it started on. Remember it, so a later switch back restores default
+      // mode instead of pinning the checkout to that branch.
+      if (configured === undefined && workspace.defaultBranchName === undefined)
+        workspace.defaultBranchName = observation.branch;
+    }
     const validated = CurrentSessionMetadataSchema.safeParse({ ...metadata, workspace });
     if (!validated.success) {
       logger
@@ -4789,20 +4813,45 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async updateRegistrationBranch(
     observation: ObservedBranch,
     launch: boolean,
-    clearing: boolean
+    clearing: 'configured' | 'default' | undefined
   ): Promise<void> {
     const registration = this.registration;
     if (registration === null) return;
     const metadata = this.metadata;
-    const spec = clearing
-      ? metadata === null
-        ? registration.spec
-        : nextRegistrationSpecForConfiguredBranch(registration.spec, metadata)
-      : nextRegistrationSpecForObservedBranch(registration.spec, observation, launch);
+    let spec = registration.spec;
+    if (clearing === undefined) {
+      spec = nextRegistrationSpecForObservedBranch(registration.spec, observation, launch);
+    } else if (metadata !== null) {
+      spec =
+        clearing === 'default'
+          ? nextRegistrationSpecForDefaultBranch(registration.spec, metadata)
+          : nextRegistrationSpecForConfiguredBranch(registration.spec, metadata);
+    }
     if (spec === registration.spec) return;
     const updated = { ...registration, spec };
     await this.ctx.storage.put(REGISTRATION_KEY, updated);
     this.registration = updated;
+  }
+
+  /**
+   * Runs branch mirrors one at a time in adoption order. Two outcomes can adopt
+   * different branches before the first mirror finishes; without the chain the
+   * older mirror can write its branch into the rows after the newer one, and
+   * nothing re-mirrors the newer branch until it changes again.
+   */
+  private enqueueBranchMirror(branch: string): void {
+    const mirror = this.branchMirrorChain.then(() => this.mirrorObservedBranch(branch));
+    this.branchMirrorChain = mirror.catch(error => {
+      logger
+        .withFields({
+          event: 'cloud_agent_observed_branch_mirror_failed',
+          sessionId: this.sessionId,
+          phase: 'publication',
+          errorClass: error instanceof Error ? error.name : typeof error,
+        })
+        .warn('Could not publish the observed branch');
+    });
+    this.ctx.waitUntil(this.branchMirrorChain);
   }
 
   /**
@@ -4941,11 +4990,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       );
       // The turn ended: the route is ready for the next one (spec §10).
       if (reduction.changed.length > 0) this.emitCloudStatus({ type: 'ready' });
-      // The row mirror and its browser notification run after settlement, so
-      // the forced snapshot carries the settled status and the branch instead
-      // of racing the completion's own idle publication.
-      if (mirroredBranch !== undefined)
-        this.ctx.waitUntil(this.mirrorObservedBranch(mirroredBranch));
+      // The row mirror and its browser notification run after settlement, in
+      // adoption order, so the forced snapshot carries the settled status and
+      // the newest branch instead of racing the completion's own idle
+      // publication or an older adoption's mirror.
+      if (mirroredBranch !== undefined) this.enqueueBranchMirror(mirroredBranch);
       // An outcome is a terminal event: capture on it. Interruption is set only
       // by an explicit user cancel (`stop`).
       this.worktreeChanges.onOutcome({ ...parsed });

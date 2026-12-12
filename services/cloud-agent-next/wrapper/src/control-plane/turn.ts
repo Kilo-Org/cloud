@@ -1191,20 +1191,25 @@ export function createTurnManager(deps: TurnManagerDeps) {
         turn.phase = 'busy';
         return;
       }
-      turn.observedBranch = await observeBranch(turn);
+      const observed = await observeBranch(turn);
       // The branch read yields. A follow-up accepted in that window starts a
       // newer turn state, so a settlement now would reset it and abort its
       // prompts. Recheck ownership and pending work before sending the outcome.
       if (turns.get(sessionId) !== turn) return;
       if (hasUndispatchedPrompt(turn)) {
+        // The read belongs to a turn that no longer owns the settlement: never
+        // attach it to a later failed or cancelled outcome.
+        turn.observedBranch = undefined;
         turn.phase = 'busy';
         return;
       }
       if (turn.submittedSinceIdle) {
+        turn.observedBranch = undefined;
         if (turn.idleWhileFinalizing) continue;
         turn.phase = 'busy';
         return;
       }
+      turn.observedBranch = observed;
       sendOutcome(turn, 'completed');
       return;
     }

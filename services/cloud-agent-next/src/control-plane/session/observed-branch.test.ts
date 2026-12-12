@@ -5,6 +5,7 @@ import {
   isLaunchObservation,
   launchRepoFullName,
   nextRegistrationSpecForConfiguredBranch,
+  nextRegistrationSpecForDefaultBranch,
   nextRegistrationSpecForObservedBranch,
   shouldAdoptObservedBranch,
 } from './observed-branch.js';
@@ -242,6 +243,49 @@ describe('nextRegistrationSpecForConfiguredBranch', () => {
       kiloSessionId: input.kiloSessionId,
       directory: input.directory,
       attemptId: input.attemptId,
+    });
+  });
+});
+
+describe('nextRegistrationSpecForDefaultBranch', () => {
+  it('returns the route-level checkout to the repository default', () => {
+    const input = spec({ branch: 'master', branchMode: 'observed' });
+    expect(nextRegistrationSpecForDefaultBranch(input, metadata({}))).toEqual({
+      sessionId: input.sessionId,
+      kiloSessionId: input.kiloSessionId,
+      directory: input.directory,
+      attemptId: input.attemptId,
+      branchMode: 'default',
+    });
+  });
+
+  it('returns the launch root to default and leaves another root alone', () => {
+    const value = metadata({
+      repositories: [
+        { repoFullName: 'acme/other', branch: 'master' },
+        { repoFullName: 'acme/launch', branch: 'master' },
+      ],
+    });
+    const other = {
+      directory: '/workspace/other',
+      repoFullName: 'acme/other',
+      git: { url: 'https://github.com/acme/other.git', platform: 'github' as const },
+      branchMode: 'working' as const,
+    };
+    const launch = {
+      directory: '/workspace/launch',
+      repoFullName: 'acme/launch',
+      git: { url: 'https://github.com/acme/launch.git', platform: 'github' as const },
+      branch: 'master',
+      branchMode: 'observed' as const,
+    };
+    const next = nextRegistrationSpecForDefaultBranch(spec({ roots: [other, launch] }), value);
+    expect(next.roots?.[0]).toEqual(other);
+    expect(next.roots?.[1]).toEqual({
+      directory: '/workspace/launch',
+      repoFullName: 'acme/launch',
+      git: { url: 'https://github.com/acme/launch.git', platform: 'github' },
+      branchMode: 'default',
     });
   });
 });

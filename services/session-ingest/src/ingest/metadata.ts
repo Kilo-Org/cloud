@@ -312,6 +312,10 @@ export async function applyMetadataChanges(
       delete updates.status;
       delete updates.status_updated_at;
       delete updates.status_transition_id;
+      // The branch travels with the status snapshot that observed it. A stale
+      // or duplicate publication must not overwrite the newer branch or notify
+      // the browser for it; the newer snapshot carries the branch it observed.
+      delete updates.git_branch;
     }
     const statusChange =
       status === undefined || staleStatus
@@ -598,12 +602,13 @@ export async function applyMetadataChanges(
     }
 
     // Refused org/parent/title claims must not emit phantom session.updated events.
+    // A branch dropped by the stale-status guard is not a change either.
     const changedNonStatus =
       titleWriteApplied ||
       updates.created_on_platform !== undefined ||
       organizationIdWriteApplied ||
       gitUrlWriteApplied ||
-      mergedChanges.has('gitBranch') ||
+      updates.git_branch !== undefined ||
       prLinkWriteApplied ||
       parentSessionIdWriteApplied;
 

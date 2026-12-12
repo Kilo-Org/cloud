@@ -1,6 +1,7 @@
 import { env, evictAllDurableObjects, reset, runInDurableObject, SELF } from 'cloudflare:test';
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { drizzle as drizzleProxy } from 'drizzle-orm/pg-proxy';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
@@ -62,6 +63,9 @@ import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
+
+const { getPgDb } = vi.hoisted(() => ({ getPgDb: vi.fn() }));
+vi.mock('../../src/db/pg.js', () => ({ getPgDb }));
 
 const NATIVE_KILO_TOKEN =
   'eyJhbGciOiJub25lIn0.eyJydW50aW1lQXV0aG9yaXphdGlvbiI6eyJpZCI6InJhXzEifX0.c2ln';
@@ -575,7 +579,8 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
   async function seedMetadata(
     stub: DurableObjectStub<SandboxSessionV2>,
     sessionId: string,
-    repository: { baseBranch?: string } = {}
+    repository: { baseBranch?: string } = {},
+    workspace: { branchName?: string } = { branchName: 'kilo/generated' }
   ): Promise<void> {
     const metadata = CurrentSessionMetadataSchema.parse({
       metadataSchemaVersion: 2,
@@ -589,7 +594,9 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
           ? {}
           : { baseBranch: repository.baseBranch, baseSha: 'a'.repeat(40) }),
       },
-      workspace: { branchName: 'kilo/generated' },
+      workspace: {
+        ...(workspace.branchName === undefined ? {} : { branchName: workspace.branchName }),
+      },
       lifecycle: { version: 1, timestamp: 1 },
     });
     await runInDurableObject(stub, async (instance, state) => {
@@ -750,6 +757,81 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
     // so the restored checkout must use working mode or a cold resume would
     // require a pushed branch.
     expect(spec.branchMode).toBe('working');
+  });
+
+  it('returns to default mode when the agent switches back to the default branch', async () => {
+    const { sessionId, stub } = await setup();
+    await seedMetadata(stub, sessionId, {}, {});
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'master', branchRepoFullName: 'acme/widgets' }
+    );
+    expect((await stub.getMetadata())?.workspace?.defaultBranchName).toBe('master');
+    expect((await stub.getMetadata())?.workspace?.observedBranchName).toBe('master');
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/switched', branchRepoFullName: 'acme/widgets' }
+    );
+    expect((await stub.getMetadata())?.workspace?.observedBranchName).toBe('feature/switched');
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'master', branchRepoFullName: 'acme/widgets' }
+    );
+
+    const metadata = await stub.getMetadata();
+    expect(metadata?.workspace?.observedBranchName).toBeUndefined();
+    expect(metadata?.workspace?.defaultBranchName).toBe('master');
+    const spec = await runInDurableObject(
+      stub,
+      instance =>
+        (
+          instance as unknown as {
+            registration: { spec: { branch?: string; branchMode?: string } };
+          }
+        ).registration.spec
+    );
+    expect(spec.branch).toBeUndefined();
+    expect(spec.branchMode).toBe('default');
+  });
+
+  it('keeps the newer branch in the rows when two adoptions race', async () => {
+    const { sessionId, stub } = await setup();
+    await seedMetadata(stub, sessionId);
+    const writes: string[] = [];
+    const firstStarted = Promise.withResolvers<void>();
+    const firstGate = Promise.withResolvers<void>();
+    getPgDb.mockReturnValue(
+      drizzleProxy(async (sql, params) => {
+        if (/update\s+"?cli_sessions_v2"?/i.test(sql)) {
+          const branch = params[0] as string;
+          if (branch === 'feature/first') {
+            firstStarted.resolve();
+            await firstGate.promise;
+          }
+          writes.push(branch);
+        }
+        return { rows: [] };
+      })
+    );
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/first', branchRepoFullName: 'acme/widgets' }
+    );
+    await firstStarted.promise;
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/second', branchRepoFullName: 'acme/widgets' }
+    );
+    await new Promise(resolve => setTimeout(resolve, 100));
+    // The second adoption is queued behind the first mirror, so the older
+    // branch cannot land after the newer one.
+    expect(writes).toEqual([]);
+    firstGate.resolve();
+    await waitFor(async () => expect(writes).toEqual(['feature/first', 'feature/second']));
   });
 
   it('publishes the observed branch to the browser after the turn settles', async () => {

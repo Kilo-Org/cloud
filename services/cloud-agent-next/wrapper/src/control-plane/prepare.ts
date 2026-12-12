@@ -1438,8 +1438,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       const index = roots.findIndex(root => root.directory === stored.directory);
       const incoming = index < 0 ? undefined : roots[index];
       if (incoming === undefined) return false;
-      const requestedBranch =
-        incoming.spec.branchMode === 'working' ? undefined : incoming.spec.branch;
+      // Derive the requested branch exactly as `routeRoots` does for the stored
+      // route: an observed root keeps the branch the user asked for, and
+      // recomputing it from `branch` alone would never match.
+      const requestedBranch = routeRoots(incoming.spec)[0]?.requestedBranch;
       return reconciled.inspections[index] === 'same' && requestedBranch === stored.requestedBranch;
     });
     const preparedDirectories = new Set(preparedRoots.map(root => root.directory));

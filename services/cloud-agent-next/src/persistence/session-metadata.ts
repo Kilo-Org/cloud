@@ -365,6 +365,13 @@ const MetadataWorkspaceSchema = egressPolicySchema
      */
     observedBranchName: branchNameSchema.optional(),
     /**
+     * The repository default branch, recorded the first time the wrapper
+     * observes it on a session that configures no branch (automatic branch
+     * creation off, no upstream). A switch back to it clears the observation
+     * and restores `branchMode: 'default'`.
+     */
+    defaultBranchName: branchNameSchema.optional(),
+    /**
      * The generated `kilo/<slug>` branch for repositories without an explicit
      * branch in a multi-repository workspace. The primary may run on `branchName` instead.
      */

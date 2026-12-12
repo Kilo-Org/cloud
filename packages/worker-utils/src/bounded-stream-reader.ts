@@ -52,7 +52,7 @@ async function readBounded(
   options: BoundedBodyReadOptions | undefined
 ): Promise<InternalReadResult> {
   const deadlineAt =
-    options?.deadlineMs !== undefined ? Date.now() + options.deadlineMs : undefined;
+    options?.deadlineMs !== undefined ? performance.now() + options.deadlineMs : undefined;
   let reader: ReadableStreamDefaultReader<unknown>;
   try {
     reader = stream.getReader();
@@ -76,14 +76,14 @@ async function readBounded(
   const handle =
     deadlineAt === undefined
       ? undefined
-      : setTimeout(() => interrupt('timeout'), Math.max(0, deadlineAt - Date.now()));
+      : setTimeout(() => interrupt('timeout'), Math.max(0, deadlineAt - performance.now()));
 
   try {
     if (signal?.aborted === true) {
       onAbort();
       return { ok: false, reason: 'aborted' };
     }
-    if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+    if (deadlineAt !== undefined && performance.now() >= deadlineAt) {
       void cancelReader(reader, 'stream read timed out');
       return { ok: false, reason: 'timeout' };
     }
@@ -95,7 +95,7 @@ async function readBounded(
         onAbort();
         return { ok: false, reason: 'aborted' };
       }
-      if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+      if (deadlineAt !== undefined && performance.now() >= deadlineAt) {
         void cancelReader(reader, 'stream read timed out');
         return { ok: false, reason: 'timeout' };
       }
@@ -105,7 +105,7 @@ async function readBounded(
         onAbort();
         return { ok: false, reason: 'aborted' };
       }
-      if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+      if (deadlineAt !== undefined && performance.now() >= deadlineAt) {
         void cancelReader(reader, 'stream read timed out');
         return { ok: false, reason: 'timeout' };
       }

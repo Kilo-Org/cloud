@@ -212,9 +212,9 @@ describe('readBoundedBody', () => {
   });
 
   it('answers timeout during a flood of empty chunks once the deadline passes', async () => {
-    const startedAt = 1_700_000_000_000;
+    const startedAt = 1_000;
     let offsetMs = 0;
-    vi.spyOn(Date, 'now').mockImplementation(() => startedAt + offsetMs);
+    vi.spyOn(performance, 'now').mockImplementation(() => startedAt + offsetMs);
     const cancel = vi.fn();
     let pulls = 0;
     const stream = new ReadableStream<Uint8Array>({

@@ -72,7 +72,7 @@ describe('createWorkerServiceTokens', () => {
   it.each([null, undefined, 'garbage'])(
     'classifies a %s binding answer as malformed, never a raw TypeError',
     async answer => {
-      const mintTokens = vi.fn(async () => answer as MintResult);
+      const mintTokens = vi.fn(async () => answer as unknown as MintResult);
       const tokens = createWorkerServiceTokens({ mintTokens });
 
       const error = await settle(tokens.get(WEB).catch((caught: unknown) => caught));

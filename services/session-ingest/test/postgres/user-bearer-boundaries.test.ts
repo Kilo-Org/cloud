@@ -2158,6 +2158,8 @@ describe('Session Ingest personal browser deletion', () => {
     const projectionName = `projection-${child}`;
     const adoptionName = `adoption-${child}`;
     const projectionPid = Promise.withResolvers<number>();
+    // A failed test can stop at childLocked before it awaits this promise.
+    void projectionPid.promise.catch(() => undefined);
     const childLocked = Promise.withResolvers<void>();
     const updateNow = Promise.withResolvers<void>();
     const projection = client.db.transaction(async tx => {
@@ -2184,7 +2186,10 @@ describe('Session Ingest personal browser deletion', () => {
           and(eq(cli_sessions_v2.session_id, child), eq(cli_sessions_v2.kilo_user_id, userId))
         );
     });
-    void projection.catch(() => undefined);
+    void projection.catch(error => {
+      projectionPid.reject(error);
+      childLocked.reject(error);
+    });
     await childLocked.promise;
 
     const adoption = request(

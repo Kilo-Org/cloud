@@ -290,6 +290,51 @@ describe('confirmed account quota', () => {
     });
   });
 
+  it('accepts the gateway marker without a known status when the body shape matches', () => {
+    expect(
+      classifyAssistantFailure({
+        name: 'APIError',
+        data: {
+          responseBody: JSON.stringify({
+            account_quota: true,
+            error_type: 'rate_limit_exceeded',
+          }),
+        },
+      })
+    ).toMatchObject({ reason: 'account_quota_exceeded' });
+  });
+
+  it.each([
+    [
+      'a known 500 status',
+      { statusCode: 500 },
+      { account_quota: true, error_type: 'rate_limit_exceeded' },
+      'provider_unavailable',
+    ],
+    [
+      'a body status of 500',
+      {},
+      { account_quota: true, error_type: 'rate_limit_exceeded', status: 500 },
+      'rate_limited',
+    ],
+    [
+      'another error_type',
+      { statusCode: 400 },
+      { account_quota: true, error_type: 'context_length_exceeded' },
+      'invalid_request',
+    ],
+  ] as const)(
+    'does not read the gateway marker with %s as quota evidence',
+    (_label, data, body, expected) => {
+      expect(
+        classifyAssistantFailure({
+          name: 'APIError',
+          data: { ...data, responseBody: JSON.stringify(body) },
+        })
+      ).toMatchObject({ reason: expected });
+    }
+  );
+
   it.each([
     ['a bare 429', { name: 'APIError', data: { statusCode: 429 } }],
     [

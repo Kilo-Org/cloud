@@ -76,7 +76,7 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
   // body names the spent allowance, and a shared provider can return an explicit
   // insufficient_quota code. Keep the canonical quota message so the later
   // classification recovers the reason the type alone cannot name.
-  if (hasAccountQuotaBodyEvidence(error.response?.body)) {
+  if (hasAccountQuotaBodyEvidence(error.response?.body, status)) {
     return {
       name,
       data: {

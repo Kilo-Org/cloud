@@ -51,6 +51,30 @@ it('classifies a shared-provider quota code carried in the native response body'
   });
 });
 
+it('does not read the gateway marker from a non-429 failure', () => {
+  const translated = nativeTurnError({
+    type: 'provider.transport',
+    message: 'Upstream failed',
+    status: 500,
+    response: { body: GATEWAY_REFUSAL_BODY },
+  });
+
+  expect(classifyAssistantFailure(translated, 'managed').reason).toBe('provider_unavailable');
+});
+
+it('does not read the gateway marker with another error_type', () => {
+  const translated = nativeTurnError({
+    type: 'provider.rate-limit',
+    message: 'Rate limit exceeded',
+    status: 429,
+    response: {
+      body: JSON.stringify({ account_quota: true, error_type: 'context_length_exceeded' }),
+    },
+  });
+
+  expect(classifyAssistantFailure(translated, 'managed').reason).toBe('rate_limited');
+});
+
 it('leaves a plain 429 without quota evidence unattributed', () => {
   const translated = nativeTurnError({
     type: 'provider.rate-limit',

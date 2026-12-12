@@ -51,6 +51,8 @@ async function readBounded(
   maxBytes: number,
   options: BoundedBodyReadOptions | undefined
 ): Promise<InternalReadResult> {
+  const deadlineAt =
+    options?.deadlineMs !== undefined ? Date.now() + options.deadlineMs : undefined;
   let reader: ReadableStreamDefaultReader<unknown>;
   try {
     reader = stream.getReader();
@@ -72,21 +74,41 @@ async function readBounded(
   const signal = options?.signal;
   signal?.addEventListener('abort', onAbort, { once: true });
   const handle =
-    options?.deadlineMs === undefined
+    deadlineAt === undefined
       ? undefined
-      : setTimeout(() => interrupt('timeout'), options.deadlineMs);
+      : setTimeout(() => interrupt('timeout'), Math.max(0, deadlineAt - Date.now()));
 
   try {
     if (signal?.aborted === true) {
       onAbort();
       return { ok: false, reason: 'aborted' };
     }
+    if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+      void cancelReader(reader, 'stream read timed out');
+      return { ok: false, reason: 'timeout' };
+    }
     const chunks: Uint8Array[] = [];
     let totalBytes = 0;
 
     while (true) {
+      if (signal?.aborted) {
+        onAbort();
+        return { ok: false, reason: 'aborted' };
+      }
+      if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+        void cancelReader(reader, 'stream read timed out');
+        return { ok: false, reason: 'timeout' };
+      }
       const { done, value } = await reader.read();
       if (interruptedReason !== null) return { ok: false, reason: interruptedReason };
+      if (signal?.aborted) {
+        onAbort();
+        return { ok: false, reason: 'aborted' };
+      }
+      if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
+        void cancelReader(reader, 'stream read timed out');
+        return { ok: false, reason: 'timeout' };
+      }
       if (done) {
         const bytes = new Uint8Array(totalBytes);
         let offset = 0;

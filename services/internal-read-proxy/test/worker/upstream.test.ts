@@ -133,6 +133,9 @@ describe('redactSensitive', () => {
       '[email] [email] [email] [email]',
     ],
     ['release app@1.2.3 and web@2.0.0-beta.1 stay', 'release app@1.2.3 and web@2.0.0-beta.1 stay'],
+    ['person@example.xn--p1ai', '[email]'],
+    ['user@host@example.com', 'user@[email]'],
+    ['a@b@c@example.com', 'a@b@[email]'],
   ])('redacts %s', (input, expected) => {
     expect(redactSensitive(input)).toBe(expected);
   });
@@ -172,6 +175,13 @@ describe('redactSensitive', () => {
     expect(Object.getPrototypeOf(result)).toBe(Object.prototype);
     expect(Object.getOwnPropertyDescriptor(result, '__proto__')?.value).toEqual({
       note: 'from [ip]',
+    });
+  });
+
+  it('preserves both values when two distinct email keys redact to the same key', () => {
+    expect(redactSensitiveDeep({ 'a@example.com': 1, 'b@example.com': 2 })).toEqual({
+      '[email]': 1,
+      '[email]#2': 2,
     });
   });
 

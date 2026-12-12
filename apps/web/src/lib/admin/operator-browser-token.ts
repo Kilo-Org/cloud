@@ -1,9 +1,17 @@
 import { TRPCError } from '@trpc/server';
+import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import {
+  decodeBrowserSessionCookie,
   existingBrowserSessionSetup,
   mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import {
+  browserReservationIsLive,
+  readBrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import type { StaffBrowserContext } from './staff-credentials';
+
+const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
 /** The tRPC code a UTS refusal answers with, from the HTTP status UTS refused it with. */
 export function utsRefusalCode(httpStatus: number) {
@@ -33,11 +41,39 @@ export async function mintOperatorBrowserToken(
   const setup = existingBrowserSessionSetup();
   // The STS grant and the staff token both exist only for the production issuer.
   if (setup === null || setup.environment !== 'production') throw params.unavailable();
-  if (ctx.webSessionId === undefined || ctx.headersList?.has('authorization')) {
+  const session = ctx.utsBrowserSession;
+  if (
+    ctx.webSessionId === undefined ||
+    !ctx.headersList ||
+    ctx.headersList.has('authorization') ||
+    !session ||
+    session.generation === null ||
+    session.reservationLive
+  ) {
     throw staleBrowserSession();
   }
+
+  // A sign-out can reserve the authority after the request authenticates.
+  const selected = await readBrowserAuthority(ctx.headersList.get('cookie'), SECURE_BROWSER).catch(
+    () => {
+      throw params.unavailable();
+    }
+  );
+  if (selected.kind === 'unavailable') throw params.unavailable();
+  if (
+    selected.kind !== 'current' ||
+    selected.authority.family !== 'uts' ||
+    selected.authority.user_id !== ctx.user.id ||
+    selected.authority.generation !== session.generation ||
+    browserReservationIsLive(selected.authority) ||
+    decodeBrowserSessionCookie(selected.credential)?.handle !== session.handle ||
+    session.expiresAt <= Math.floor(Date.now() / 1000)
+  ) {
+    throw staleBrowserSession();
+  }
+
   const mint = await mintFromRequestSession({
-    session: ctx.utsBrowserSession,
+    session,
     userId: ctx.user.id,
     webSessionId: ctx.webSessionId,
     target: { scope: params.scope },

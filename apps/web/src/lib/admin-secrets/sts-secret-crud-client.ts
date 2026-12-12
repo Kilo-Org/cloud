@@ -159,7 +159,10 @@ export async function callStsSecretCrud(
   } catch {
     throw unavailable();
   }
-  if (response.status >= 300 && response.status < 400) throw unavailable();
+  if (response.status >= 300 && response.status < 400) {
+    void response.body?.cancel().catch(() => undefined);
+    throw unavailable();
+  }
   const parsed = SecretCrudResultSchema.safeParse(await response.json().catch(() => null));
   if (!parsed.success) throw unavailable();
   if (parsed.data.status !== 'ok') throw new StsSecretCrudError(parsed.data);

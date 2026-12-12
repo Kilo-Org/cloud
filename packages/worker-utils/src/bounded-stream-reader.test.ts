@@ -200,6 +200,39 @@ describe('readBoundedBody', () => {
     }
   );
 
+  it('answers timeout before the first chunk when deadlineMs is 0 on a buffered stream', async () => {
+    const cancel = vi.fn();
+    const stream = fromChunks([[1, 2]], cancel);
+    await expect(readBoundedBody(stream, 5, { deadlineMs: 0 })).resolves.toEqual({
+      ok: false,
+      reason: 'timeout',
+    });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('stream read timed out');
+    expect(stream.locked).toBe(false);
+  });
+
+  it('answers timeout during a flood of empty chunks once the deadline passes', async () => {
+    const startedAt = 1_700_000_000_000;
+    let offsetMs = 0;
+    vi.spyOn(Date, 'now').mockImplementation(() => startedAt + offsetMs);
+    const cancel = vi.fn();
+    let pulls = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        pulls += 1;
+        if (pulls >= 3) offsetMs = 1_000;
+        controller.enqueue(new Uint8Array(0));
+      },
+      cancel,
+    });
+    await expect(readBoundedBody(stream, 5, { deadlineMs: 1_000 })).resolves.toEqual({
+      ok: false,
+      reason: 'timeout',
+    });
+    expect(cancel).toHaveBeenCalledExactlyOnceWith('stream read timed out');
+    expect(stream.locked).toBe(false);
+  });
+
   it('answers aborted for a pre-aborted and a mid-read aborting signal', async () => {
     const controller = new AbortController();
     controller.abort();

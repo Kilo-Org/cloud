@@ -601,6 +601,18 @@ describe('Sentry internal read proxy', () => {
     );
   });
 
+  it('scrubs punycode and overlapping email addresses in Sentry messages', () => {
+    expect(
+      Event.parse({
+        eventID: EVENT_ID,
+        message:
+          'person@example.xn--p1ai user@host@example.com a@b@c@example.com web@2.0.0-beta.1',
+      })
+    ).toMatchObject({
+      message: '[email] user@[email] a@b@[email] web@2.0.0-beta.1',
+    });
+  });
+
   it('scans a 50 KB unterminated quoted array within the CPU budget', async () => {
     const message = `"cookie":[${'"a'.repeat(25_000)}`;
     const started = performance.now();

@@ -34,8 +34,14 @@ export class InternalReadProxyStepUpRequiredError extends Error {
 export class InternalReadProxyClientError extends Error {
   readonly status: number;
   readonly code: string;
-  constructor(status: number, code: string, message?: string) {
-    super(message ?? `internal-read-proxy answered ${code} (${status})`);
+  constructor(
+    status: number,
+    code: string,
+    readonly reason: 'not_configured' | 'preflight' | 'upstream',
+    message?: string,
+    options?: ErrorOptions
+  ) {
+    super(message ?? `internal-read-proxy answered ${code} (${status})`, options);
     this.status = status;
     this.code = code;
   }
@@ -43,8 +49,21 @@ export class InternalReadProxyClientError extends Error {
 
 function proxyOrigin(): string {
   const configured = process.env.INTERNAL_READ_PROXY_URL?.trim();
-  if (configured) return configured.replace(/\/+$/, '');
-  return localStsIssuer() === null ? DEFAULT_PRODUCTION_ORIGIN : DEFAULT_LOCAL_ORIGIN;
+  if (!configured) {
+    return localStsIssuer() === null ? DEFAULT_PRODUCTION_ORIGIN : DEFAULT_LOCAL_ORIGIN;
+  }
+  const url = URL.parse(configured);
+  if (
+    url === null ||
+    (url.protocol !== 'https:' && url.protocol !== 'http:') ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash
+  ) {
+    throw new InternalReadProxyClientError(503, 'not_configured', 'not_configured');
+  }
+  return `${url.origin}${url.pathname.replace(/\/+$/, '')}`;
 }
 
 async function mintStsToken(
@@ -58,11 +77,12 @@ async function mintStsToken(
     : stsServiceTokenFrom(localIssuer, grant);
 }
 
-function unavailable(): InternalReadProxyClientError {
-  return new InternalReadProxyClientError(503, 'unavailable');
+function preflightUnavailable(): InternalReadProxyClientError {
+  return new InternalReadProxyClientError(503, 'unavailable', 'preflight');
 }
 
 async function postProxy(args: {
+  origin: string;
   path: string;
   body: unknown;
   headers: Record<string, string>;
@@ -71,7 +91,7 @@ async function postProxy(args: {
 }): Promise<InternalReadProxyManageResult> {
   let response: Response;
   try {
-    response = await fetch(`${proxyOrigin()}${args.path}`, {
+    response = await fetch(`${args.origin}${args.path}`, {
       method: 'POST',
       headers: { ...args.headers, 'content-type': 'application/json' },
       body: JSON.stringify(args.body),
@@ -85,18 +105,25 @@ async function postProxy(args: {
     throw new InternalReadProxyClientError(
       503,
       'unavailable',
+      'upstream',
       'Failed to reach internal-read-proxy'
     );
   }
   if (response.status >= 300 && response.status < 400) {
-    throw new InternalReadProxyClientError(502, 'unexpected_redirect');
+    throw new InternalReadProxyClientError(502, 'unexpected_redirect', 'upstream');
   }
   const json: unknown = await response.json().catch(() => null);
   const parsed = InternalReadProxyManageResultSchema.safeParse(json);
-  if (!parsed.success) {
+  if (
+    !parsed.success ||
+    (response.status >= 500 &&
+      parsed.data.status !== 'unavailable' &&
+      parsed.data.status !== 'not_configured')
+  ) {
     throw new InternalReadProxyClientError(
-      response.ok ? 502 : response.status,
-      response.status === 503 ? 'unavailable' : 'unexpected_response'
+      response.status < 400 ? 502 : response.status,
+      response.status === 503 ? 'unavailable' : 'unexpected_response',
+      'upstream'
     );
   }
   return parsed.data;
@@ -107,6 +134,7 @@ async function postManage(
   path: string,
   body: Record<string, unknown>
 ): Promise<InternalReadProxyManageResult> {
+  const origin = proxyOrigin();
   const { workloadToken, staffToken } = await mintStaffCredentials(
     ctx,
     { scope: INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE },
@@ -116,9 +144,10 @@ async function postManage(
         new InternalReadProxyClientError(
           503,
           'not_configured',
+          'not_configured',
           'UTS browser session not configured'
         ),
-      unavailable,
+      unavailable: preflightUnavailable,
       mapFailure: failure => {
         if (
           failure.kind === 'invalid_session' ||
@@ -127,12 +156,27 @@ async function postManage(
           return new InternalReadProxyStepUpRequiredError();
         }
         return failure.kind === 'retryable' || failure.reason === 'unavailable'
-          ? unavailable()
-          : new InternalReadProxyClientError(403, 'identity_rejected');
+          ? preflightUnavailable()
+          : new InternalReadProxyClientError(403, 'identity_rejected', 'preflight');
       },
     }
-  );
+  ).catch((error: unknown) => {
+    if (
+      error instanceof InternalReadProxyClientError ||
+      error instanceof InternalReadProxyStepUpRequiredError
+    ) {
+      throw error;
+    }
+    throw new InternalReadProxyClientError(
+      503,
+      'unavailable',
+      'preflight',
+      'Failed to prepare proxy credentials',
+      { cause: error }
+    );
+  });
   const parsed = await postProxy({
+    origin,
     path,
     body,
     headers: {
@@ -142,8 +186,11 @@ async function postManage(
     timeoutMs: REQUEST_TIMEOUT_MS,
   });
   if (parsed.status === 'step_up_required') throw new InternalReadProxyStepUpRequiredError();
-  if (parsed.status === 'unavailable' || parsed.status === 'not_configured') {
-    throw new InternalReadProxyClientError(503, parsed.status);
+  if (parsed.status === 'not_configured') {
+    throw new InternalReadProxyClientError(503, parsed.status, 'not_configured');
+  }
+  if (parsed.status === 'unavailable') {
+    throw new InternalReadProxyClientError(503, parsed.status, 'upstream');
   }
   return parsed;
 }
@@ -208,6 +255,7 @@ export async function revokeInternalReadProxySubject(
       : REQUEST_TIMEOUT_MS;
   if (remainingMs <= 0) throw new InternalReadProxyDeadlineExceededError();
   return postProxy({
+    origin: proxyOrigin(),
     path: INTERNAL_READ_PROXY_PATHS.subjectsRevoke,
     body: input,
     headers: { authorization: `Bearer ${workloadToken}` },

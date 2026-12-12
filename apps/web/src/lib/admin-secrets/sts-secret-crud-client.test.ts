@@ -1,3 +1,4 @@
+import { setImmediate } from 'node:timers/promises';
 import { STS_SECRET_CRUD_APPROVE_PATH } from '@kilocode/sts-contracts';
 
 const mockMintAccountToken = jest.fn();
@@ -111,6 +112,25 @@ describe('callStsSecretCrud staff token mint failures', () => {
         expect.objectContaining({ redirect: 'manual' })
       );
     } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  test('refuses a redirect without waiting for its body cancellation', async () => {
+    mockMintAccountToken.mockResolvedValue({ kind: 'issued', token: 'staff-token' });
+    const cancellation = Promise.withResolvers<void>();
+    const cancel = jest.fn(() => cancellation.promise);
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(new ReadableStream({ cancel }), { status: 307 }));
+    try {
+      const result = approve(true, session).catch((error: unknown) => error);
+      await expect(Promise.race([result, setImmediate()])).resolves.toMatchObject({
+        result: { status: 'unavailable' },
+      });
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      cancellation.resolve();
       fetch.mockRestore();
     }
   });

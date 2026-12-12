@@ -3,6 +3,7 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 import { inArray } from 'drizzle-orm';
 import { createSessionCallerForUser } from '@/routers/test-utils';
+import * as readProxyClient from '@/lib/internal-read-proxy/client';
 
 const mockList = jest.fn();
 const mockMint = jest.fn();
@@ -10,20 +11,8 @@ const mockRevoke = jest.fn();
 const mockDeliver = jest.fn();
 
 jest.mock('@/lib/internal-read-proxy/client', () => {
-  class InternalReadProxyStepUpRequiredError extends Error {
-    constructor() {
-      super('uts_step_up_required');
-    }
-  }
-  class InternalReadProxyClientError extends Error {
-    readonly status: number;
-    readonly code: string;
-    constructor(status: number, code: string) {
-      super(code);
-      this.status = status;
-      this.code = code;
-    }
-  }
+  const { InternalReadProxyClientError, InternalReadProxyStepUpRequiredError } =
+    jest.requireActual<typeof readProxyClient>('@/lib/internal-read-proxy/client');
   return {
     InternalReadProxyStepUpRequiredError,
     InternalReadProxyClientError,
@@ -37,10 +26,7 @@ jest.mock('@/lib/internal-read-proxy/revocation-outbox', () => ({
   deliverReadProxyRevocationRow: (...args: unknown[]) => mockDeliver(...args),
 }));
 
-import {
-  InternalReadProxyClientError,
-  InternalReadProxyStepUpRequiredError,
-} from '@/lib/internal-read-proxy/client';
+const { InternalReadProxyClientError, InternalReadProxyStepUpRequiredError } = readProxyClient;
 
 describe('admin.readProxy router', () => {
   const createdUserIds: string[] = [];
@@ -123,7 +109,7 @@ describe('admin.readProxy router', () => {
   it('reports an unavailable list or revoke as safe to retry', async () => {
     const user = await createUser({ is_admin: true, can_use_internal_read_proxy: true });
     const caller = await createSessionCallerForUser(user.id);
-    const cause = new InternalReadProxyClientError(503, 'unavailable');
+    const cause = new InternalReadProxyClientError(503, 'unavailable', 'upstream');
     mockList.mockRejectedValueOnce(cause);
     mockRevoke.mockRejectedValueOnce(cause);
     const expected = {
@@ -138,20 +124,28 @@ describe('admin.readProxy router', () => {
     ).rejects.toMatchObject(expected);
   });
 
-  it('tells the operator to check for an unclaimed token before retrying an unconfirmed mint', async () => {
+  it.each([
+    {
+      cause: new InternalReadProxyClientError(503, 'not_configured', 'not_configured'),
+      message: 'internal-read-proxy is not configured.',
+    },
+    {
+      cause: new InternalReadProxyClientError(503, 'unavailable', 'preflight'),
+      message: 'Could not authenticate the mint request; no token was minted. Retrying is safe.',
+    },
+    {
+      cause: new InternalReadProxyClientError(503, 'unavailable', 'upstream'),
+      message:
+        'internal-read-proxy did not confirm whether the token was minted. Refresh the token list and revoke any unclaimed token before retrying.',
+    },
+  ])('reports mint failures as: $message', async ({ cause, message }) => {
     const user = await createUser({ is_admin: true, can_use_internal_read_proxy: true });
     const caller = await createSessionCallerForUser(user.id);
-    const cause = new InternalReadProxyClientError(503, 'unavailable');
     mockMint.mockRejectedValueOnce(cause);
 
     await expect(
       caller.admin.readProxy.mintToken({ service: 'db', name: 'CLI debug', ttlDays: 7 })
-    ).rejects.toMatchObject({
-      code: 'SERVICE_UNAVAILABLE',
-      message:
-        'internal-read-proxy did not confirm whether the token was minted. Refresh the token list and revoke any unclaimed token before retrying.',
-      cause,
-    });
+    ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE', message, cause });
   });
 
   it('lists every service by default, refuses unknown services, and revokes in any service', async () => {

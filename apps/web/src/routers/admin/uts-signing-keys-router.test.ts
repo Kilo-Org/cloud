@@ -15,9 +15,16 @@ import { hashStepUpBinding, hashWebSessionId } from '@kilocode/web-shared/lib/ad
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { createCallerFactory } from '@kilocode/web-shared/lib/trpc/init';
 import { existingBrowserSessionSetup } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { browserSessionCookieNames } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  browserSessionCookieNames,
+  browserSessionPepperBinding,
+} from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { createKiloWebClient } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
 import { utsSigningKeyOperator } from '@kilocode/web-shared/lib/uts-bff/signing-key-operator';
+import {
+  readBrowserAuthority,
+  type BrowserAuthority,
+} from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { insertTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/signing-key-operator', () => ({
@@ -27,6 +34,10 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   existingBrowserSessionSetup: jest.fn(),
 }));
+jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/web-browser-authority'),
+  readBrowserAuthority: jest.fn(),
+}));
 
 const KID = `uts-token-03-${'A'.repeat(43)}`;
 const HANDLE = 'A'.repeat(43);
@@ -35,11 +46,13 @@ const APP_ORIGIN = 'https://app.kilo.example.test';
 const REVOKE_UNTIL = 4_102_444_800_000;
 
 const revokeKid = jest.mocked(utsSigningKeyOperator.revokeKid);
+const mockReadBrowserAuthority = jest.mocked(readBrowserAuthority);
 const mockReadSession = jest.fn();
 const mockMintAccountToken = jest.fn();
 
 beforeEach(() => {
   revokeKid.mockReset();
+  mockReadBrowserAuthority.mockReset();
   mockReadSession.mockReset();
   mockMintAccountToken.mockReset();
   jest
@@ -89,6 +102,27 @@ async function givenStaffTokenMint(operatorId: string, sessionId: string): Promi
 
 async function superadminCaller(sessionId: string | undefined, { reservationLive = false } = {}) {
   const operator = await insertTestUser({ is_admin: true, is_super_admin: true });
+  const generation = crypto.randomUUID();
+  const expiresAt = Math.floor(Date.now() / 1000) + 3600;
+  const expiry = new Date(expiresAt * 1000).toISOString();
+  const authority: BrowserAuthority = {
+    binding_hash: 'binding-hash',
+    credential_hash: 'credential-hash',
+    user_id: operator.id,
+    generation,
+    state: 'live',
+    family: 'uts',
+    expires_at: expiry,
+    binding_expires_at: expiry,
+    reservation_hash: null,
+    reservation_action: null,
+    reservation_rotated: false,
+    reservation_expires_at: null,
+    last_end_hash: null,
+  };
+  const credential = `${HANDLE}.${browserSessionPepperBinding(operator.web_session_pepper)}`;
+  mockReadBrowserAuthority.mockResolvedValue({ kind: 'current', authority, credential });
+
   const caller = createCallerFactory(rootRouter)({
     user: operator,
     credential: 'session',
@@ -98,13 +132,7 @@ async function superadminCaller(sessionId: string | undefined, { reservationLive
     utsBrowserSession:
       sessionId === undefined
         ? undefined
-        : {
-            handle: HANDLE,
-            expiresAt: Math.floor(Date.now() / 1000) + 3600,
-            generation: crypto.randomUUID(),
-            reservationLive,
-            sso: null,
-          },
+        : { handle: HANDLE, expiresAt, generation, reservationLive, sso: null },
     headersList: new Headers({
       ...ALLOWED_ADMIN_ADDRESS,
       cookie: 'kilo-web-binding=x',
@@ -112,7 +140,7 @@ async function superadminCaller(sessionId: string | undefined, { reservationLive
     }),
     ip: ALLOWED_ADMIN_ADDRESS['x-vercel-forwarded-for'],
   });
-  return { operator, caller };
+  return { operator, caller, authority, credential };
 }
 
 /** One operation proof for exactly this `kid`, as the step-up dialog would mint. */
@@ -225,6 +253,48 @@ describe('admin.signingKeys.revoke', () => {
       });
     });
     expect(mockReadSession).not.toHaveBeenCalled();
+    expect(mockMintAccountToken).not.toHaveBeenCalled();
+    expect(revokeKid).not.toHaveBeenCalled();
+  });
+
+  it('refuses a reservation acquired after request authentication without minting', async () => {
+    await withEnforcedAdminNetwork(async () => {
+      const sessionId = crypto.randomUUID();
+      const { operator, caller, authority, credential } = await superadminCaller(sessionId);
+      await givenStaffTokenMint(operator.id, sessionId);
+      mockReadBrowserAuthority.mockResolvedValueOnce({
+        kind: 'current',
+        authority: {
+          ...authority,
+          reservation_hash: 'reservation-hash',
+          reservation_action: 'end',
+          reservation_expires_at: new Date(Date.now() + 60_000).toISOString(),
+        },
+        credential,
+      });
+
+      await expect(
+        caller.admin.signingKeys.revoke({ kid: KID, reason: 'key material exposed' })
+      ).rejects.toMatchObject({
+        code: 'UNAUTHORIZED',
+        message: 'Browser session is no longer current',
+      });
+    });
+    expect(mockMintAccountToken).not.toHaveBeenCalled();
+    expect(revokeKid).not.toHaveBeenCalled();
+  });
+
+  it('maps a failed primary authority read to SERVICE_UNAVAILABLE without minting', async () => {
+    await withEnforcedAdminNetwork(async () => {
+      const sessionId = crypto.randomUUID();
+      const { operator, caller } = await superadminCaller(sessionId);
+      await givenStaffTokenMint(operator.id, sessionId);
+      mockReadBrowserAuthority.mockRejectedValueOnce(new Error('Primary unavailable'));
+
+      await expect(
+        caller.admin.signingKeys.revoke({ kid: KID, reason: 'key material exposed' })
+      ).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    });
     expect(mockMintAccountToken).not.toHaveBeenCalled();
     expect(revokeKid).not.toHaveBeenCalled();
   });

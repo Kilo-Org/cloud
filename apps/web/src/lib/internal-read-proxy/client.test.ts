@@ -36,9 +36,18 @@ const input = { service: 'db', name: 'test', ttlDays: 7, permissionGeneration: 1
 describe('internal-read-proxy web client', () => {
   beforeEach(() => {
     jest.resetAllMocks();
+    jest.replaceProperty(process, 'env', {
+      ...process.env,
+      INTERNAL_READ_PROXY_URL: 'http://localhost:8828',
+    });
+    jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('Unexpected proxy call'));
     mockExistingBrowserSessionSetup.mockReturnValue({ environment: 'development' });
     mockMintAccountToken.mockResolvedValue({ kind: 'issued', token: 'staff-token' });
     mockWorkloadToken.mockResolvedValue('sts-token');
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
   });
 
   it.each([undefined, { ...session, generation: null }, { ...session, reservationLive: true }])(
@@ -52,36 +61,99 @@ describe('internal-read-proxy web client', () => {
     }
   );
 
+  it('refuses an invalid proxy URL before minting credentials or dispatching', async () => {
+    process.env.INTERNAL_READ_PROXY_URL = 'invalid-proxy-url';
+    await expect(mintInternalReadProxyToken(ctx, input)).rejects.toMatchObject({
+      status: 503,
+      reason: 'not_configured',
+    });
+    expect(mockWorkloadToken).not.toHaveBeenCalled();
+    expect(mockMintAccountToken).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('refuses an unconfigured browser setup without starting a workload mint', async () => {
     mockExistingBrowserSessionSetup.mockReturnValue(null);
     await expect(mintInternalReadProxyToken(ctx, input)).rejects.toMatchObject({
       status: 503,
-      code: 'not_configured',
+      reason: 'not_configured',
     });
     expect(mockWorkloadToken).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('classifies a workload mint rejection as service unavailable', async () => {
-    mockWorkloadToken.mockRejectedValue(new Error('STS is down'));
-    await expect(mintInternalReadProxyToken(ctx, input)).rejects.toMatchObject({
-      status: 503,
-      code: 'unavailable',
-    });
-  });
-
-  it('classifies a structured upstream outage as service unavailable', async () => {
-    const fetch = jest
-      .spyOn(globalThis, 'fetch')
-      .mockResolvedValue(
-        Response.json({ status: 'unavailable', retryAfterSeconds: 30 }, { status: 503 })
-      );
-    try {
+  it.each([
+    { issuer: 'workload', mint: mockWorkloadToken },
+    { issuer: 'staff', mint: mockMintAccountToken },
+  ])(
+    'classifies a $issuer credential failure as preflight and does not dispatch',
+    async ({ mint }) => {
+      mint.mockRejectedValue(new Error('Issuer is down'));
       await expect(mintInternalReadProxyToken(ctx, input)).rejects.toMatchObject({
         status: 503,
         code: 'unavailable',
+        reason: 'preflight',
       });
-    } finally {
-      fetch.mockRestore();
+      expect(fetch).not.toHaveBeenCalled();
     }
+  );
+
+  it('treats a thrown browser setup error as preflight without dispatching', async () => {
+    const cause = new TypeError('Invalid URL');
+    mockExistingBrowserSessionSetup.mockImplementationOnce(() => {
+      throw cause;
+    });
+    await expect(mintInternalReadProxyToken(ctx, input)).rejects.toMatchObject({
+      status: 503,
+      reason: 'preflight',
+      cause,
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('preserves a proxy response that explicitly reports missing configuration', async () => {
+    jest
+      .mocked(fetch)
+      .mockResolvedValue(Response.json({ status: 'not_configured' }, { status: 503 }));
+    await expect(mintInternalReadProxyToken(ctx, input)).rejects.toMatchObject({
+      status: 503,
+      reason: 'not_configured',
+    });
+  });
+
+  it.each([
+    {
+      label: 'a structured outage',
+      response: () =>
+        Response.json({ status: 'unavailable', retryAfterSeconds: 30 }, { status: 503 }),
+      status: 503,
+    },
+    { label: 'a bare 5xx', response: () => new Response(null, { status: 500 }), status: 500 },
+    {
+      label: 'a success payload with a 5xx status',
+      response: () => Response.json({ status: 'listed', tokens: [] }, { status: 500 }),
+      status: 500,
+    },
+    { label: 'invalid JSON', response: () => new Response('<html>'), status: 502 },
+  ])('classifies $label as a dispatched failure', async ({ response, status }) => {
+    jest.mocked(fetch).mockResolvedValue(response());
+    await expect(mintInternalReadProxyToken(ctx, input)).rejects.toMatchObject({
+      status,
+      reason: 'upstream',
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    new TypeError('fetch failed'),
+    new DOMException('The operation timed out', 'TimeoutError'),
+  ])('classifies a fetch %p as a dispatched failure', async error => {
+    jest.mocked(fetch).mockRejectedValue(error);
+    await expect(mintInternalReadProxyToken(ctx, input)).rejects.toMatchObject({
+      status: 503,
+      code: 'unavailable',
+      reason: 'upstream',
+    });
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 });

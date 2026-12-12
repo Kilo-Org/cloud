@@ -150,10 +150,23 @@ function unavailableAnswer(
   };
 }
 
+/** A transport failure or a timeout; the detail never holds a request or response body. */
+class GithubTransportError extends Error {
+  constructor(readonly detail: string) {
+    super(detail);
+    this.name = 'GithubTransportError';
+  }
+}
+
 async function readErrorMessage(response: Response): Promise<string | undefined> {
   if (response.body === null) return undefined;
   const read = await readBoundedBody(response.body, ERROR_BODY_MAX_BYTES);
-  if (!read.ok) return undefined;
+  if (!read.ok) {
+    if (read.reason !== 'too_large') {
+      throw new GithubTransportError('github error body read failed');
+    }
+    return undefined;
+  }
   let parsed: unknown;
   try {
     parsed = JSON.parse(new TextDecoder().decode(read.bytes));
@@ -163,14 +176,6 @@ async function readErrorMessage(response: Response): Promise<string | undefined>
   if (typeof parsed !== 'object' || parsed === null) return undefined;
   const message: unknown = Reflect.get(parsed, 'message');
   return typeof message === 'string' ? message : undefined;
-}
-
-/** A transport failure or a timeout; the detail never holds a request or response body. */
-class GithubTransportError extends Error {
-  constructor(readonly detail: string) {
-    super(detail);
-    this.name = 'GithubTransportError';
-  }
 }
 
 /** STS could not mint a service token for the GitHub relay before making the outbound call. */
@@ -240,7 +245,14 @@ export class GithubAppTokens {
       return unavailableAnswer(response, 'relay_refused');
     }
     if (response.status !== 403 && response.status !== 429) return null;
-    const cause = classifyGithubFailure(response.status, await readErrorMessage(response));
+    let message: string | undefined;
+    try {
+      message = await readErrorMessage(response);
+    } catch (error) {
+      if (!(error instanceof GithubTransportError)) throw error;
+      return unavailableAnswer(response, 'transport');
+    }
+    const cause = classifyGithubFailure(response.status, message);
     if (response.status === 429 || cause === 'rate_limit' || cause === 'secondary_rate_limit') {
       return unavailableAnswer(response, cause);
     }

@@ -39,14 +39,16 @@ function toTrpcError(error: unknown, operation: 'list' | 'mint' | 'revoke'): nev
       throw new TRPCError({ code: 'BAD_REQUEST', message: error.code });
     }
     if (error.status >= 500) {
-      throw new TRPCError({
-        code: 'SERVICE_UNAVAILABLE',
-        message:
-          operation === 'mint'
+      let message = 'internal-read-proxy is temporarily unavailable; retrying is safe.';
+      if (error.reason === 'not_configured') {
+        message = 'internal-read-proxy is not configured.';
+      } else if (operation === 'mint') {
+        message =
+          error.reason === 'upstream'
             ? 'internal-read-proxy did not confirm whether the token was minted. Refresh the token list and revoke any unclaimed token before retrying.'
-            : 'internal-read-proxy is temporarily unavailable; retrying is safe.',
-        cause: error,
-      });
+            : 'Could not authenticate the mint request; no token was minted. Retrying is safe.';
+      }
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message, cause: error });
     }
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: error.code });
   }

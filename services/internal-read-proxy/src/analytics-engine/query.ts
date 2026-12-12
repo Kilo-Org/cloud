@@ -9,6 +9,7 @@ import { encodeRouteOutput, type ProxyRouteDefinition, type RouteExecutionOutput
 import { sha256Hex } from '../token-ledger';
 import {
   UPSTREAM_UNAVAILABLE,
+  assignRedactedProperty,
   mapUpstreamStatus,
   readBoundedResponse,
   readRequiredProxySecret,
@@ -70,12 +71,7 @@ function redactAeValue(value: unknown, depth = 0): unknown {
   if (Array.isArray(value)) return value.map(item => redactAeValue(item, depth + 1));
   const out: Record<string, unknown> = {};
   for (const [key, item] of Object.entries(value)) {
-    Object.defineProperty(out, redactAeText(key), {
-      value: redactAeField(key, item, depth + 1),
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
+    assignRedactedProperty(out, redactAeText(key), redactAeField(key, item, depth + 1));
   }
   return out;
 }

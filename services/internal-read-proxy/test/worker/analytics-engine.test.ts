@@ -280,6 +280,37 @@ describe('Analytics Engine data plane', () => {
     });
   });
 
+  it('scrubs punycode and overlapping emails and preserves colliding email keys in Analytics Engine output', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [{ name: 'blob1', type: 'String' }],
+        data: [
+          {
+            blob1: {
+              'a@example.com': 1,
+              'b@example.com': 2,
+              note: 'person@example.xn--p1ai user@host@example.com a@b@c@example.com',
+            },
+          },
+        ],
+      })
+    );
+    const result = await query({ sql: VALID_SQL }, fetchImpl);
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      rows: [
+        [
+          {
+            '[email]': 1,
+            '[email]#2': 2,
+            note: '[email] user@[email] a@b@[email]',
+          },
+        ],
+      ],
+    });
+  });
+
   it('preserves session token metrics while masking credential fields', async () => {
     const sql = `
       SELECT double6 AS total_tokens, double6 AS access_token_count,

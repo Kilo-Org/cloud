@@ -1130,9 +1130,11 @@ export function resetBrowserSessionReadCacheForTest(): void {
   bumpBrowserSessionReadEpoch();
 }
 
-/** Drops only the cached and in-flight reads so the next request refreshes from the issuer. */
+/**
+ * Drops only this handle's cached and in-flight reads without advancing the global authority epoch,
+ * so a cache-only touch refresh never cascades evictions onto unrelated sessions' in-flight touches.
+ */
 function dropSessionReadCache(key: string): void {
-  bumpBrowserSessionReadEpoch();
   sessionReadCache.delete(key);
   const pending = sessionReadLoads.get(key);
   if (pending !== undefined) {
@@ -1142,11 +1144,12 @@ function dropSessionReadCache(key: string): void {
 }
 
 /**
- * Authoritatively invalidates a session handle (ended, account_held, or sign-out): drops the
- * cached and in-flight reads and marks every in-flight touch on this handle invalidated so no
- * concurrent touch can admit the session on a pre-hold success or indeterminate timeout.
+ * Authoritatively invalidates a session handle (ended, account_held, or sign-out): advances the
+ * global read epoch, drops the cached and in-flight reads, and marks every in-flight touch on this
+ * handle invalidated so no concurrent touch can admit the session on a pre-hold success or timeout.
  */
 function invalidateSessionRead(key: string): void {
+  bumpBrowserSessionReadEpoch();
   dropSessionReadCache(key);
   const touches = activeTouchMarkers.get(key);
   if (touches !== undefined) {

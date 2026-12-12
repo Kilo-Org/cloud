@@ -31,6 +31,8 @@ import {
   readWorkspaceSpec,
   type WorkspaceSpecPayload,
 } from '../../src/control-plane/sandbox/workspace-spec.js';
+import { mergeWorkspaceEnsure } from '../../src/control-plane/sandbox/workspace-placement.js';
+import type { EnsureAllocationInput } from '../../src/control-plane/sandbox/provider-pin.js';
 import {
   readWorkspaceSnapshot,
   readWorkspaceSnapshotAllocation,
@@ -905,16 +907,12 @@ describe('sandbox v1 workspace spec', () => {
 
   it('refuses a chat selection that would re-place the workspace', async () => {
     const { stub } = await adoptedStub();
-    const placement = await runInDurableObject(stub, async instance => {
-      const doInstance = instance as unknown as {
-        mergeWorkspaceEnsure(input: unknown): {
-          provider?: string;
-          allocationName?: string;
-          configuration?: { provider: string; instance?: string };
-          egressMode?: string;
-        };
-      };
-      const stored = doInstance.mergeWorkspaceEnsure(undefined);
+    const placement = await runInDurableObject(stub, async (_instance, state) => {
+      const workspace = readWorkspaceSpec(drizzle(state.storage, { logger: false }));
+      const sandboxId = state.id.name ?? state.id.toString();
+      const merge = (input: unknown) =>
+        mergeWorkspaceEnsure(workspace, sandboxId, input as EnsureAllocationInput);
+      const stored = merge(undefined);
       expect(stored.provider).toBe('cloudflare-containers');
       expect(stored.allocationName).toBeUndefined();
       expect(stored.configuration).toEqual({
@@ -927,7 +925,7 @@ describe('sandbox v1 workspace spec', () => {
         { provider: 'cloudflare-containers', egressMode: 'allowlist', egressAllowlist: ['a'] },
       ];
       for (const selection of conflicts) {
-        expect(() => doInstance.mergeWorkspaceEnsure(selection)).toThrow(
+        expect(() => merge(selection)).toThrow(
           'The sandbox placement conflicts with the workspace record'
         );
       }

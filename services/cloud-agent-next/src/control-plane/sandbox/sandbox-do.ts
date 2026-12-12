@@ -155,12 +155,7 @@ import { CloudAgentRunContainerSchema } from '@kilocode/worker-utils/cloud-agent
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
-import {
-  buildWorkspaceSandboxBillingInput,
-  parseSandboxBillingInput,
-  SANDBOX_USAGE_SKUS,
-  type SandboxBillingInput,
-} from '../../container-usage-context.js';
+import { parseSandboxBillingInput, SANDBOX_USAGE_SKUS } from '../../container-usage-context.js';
 import { readCloudAgentNextSecret } from '../../secrets.js';
 import { decryptWithPrivateKey } from '@kilocode/encryption';
 import {
@@ -194,15 +189,6 @@ import {
   verifySandboxLaunchCredential,
 } from '../../sandbox-control/credential.js';
 import { rejectSandboxWrapperUpgrade } from '../../sandbox-control/socket-admission.js';
-import { SandboxProviderBindingSchema } from '../../sandbox-provider-binding.js';
-import {
-  getAwsEc2AllocationInstanceType,
-  getSandboxAllocationInstance,
-  getSandboxAllocationProvider,
-  getSandboxAllocationResources,
-  normalizeSandboxAllocation,
-  sandboxAllocationSchema,
-} from '@kilocode/worker-utils/sandbox-allocation';
 import { DEADLINE_MS, leaseAtLeastMs } from '../../sandbox-control/deadlines.js';
 import { RetiredSandboxProviderError } from '../../sandbox-control/retired-cloudflare-provider.js';
 import {
@@ -220,10 +206,7 @@ import {
   type ProviderStartupCommand,
   type SandboxProviderConfiguration,
 } from '../../sandbox-control/provider.js';
-import {
-  vercelProviderLocatorSchema,
-  type VercelProviderLocator,
-} from '../../sandbox-control/vercel-provider.js';
+import { vercelProviderLocatorSchema } from '../../sandbox-control/vercel-provider.js';
 import { buildControlWrapperLaunchEnv } from '../../sandbox-control/wrapper-launch-env.js';
 import { downloadedStartup } from '../../sandbox-control/downloaded-startup.js';
 import {
@@ -523,6 +506,7 @@ import {
   type EnsureAllocationInput,
   type LegacyCutover,
 } from './provider-pin.js';
+import { mergeWorkspaceEnsure, workspaceCwd, workspaceDirectory } from './workspace-placement.js';
 import { networkSecretSnapshots, routes as routesTable } from './sqlite-schema.js';
 import {
   credentialRenewalDueAt,
@@ -564,10 +548,6 @@ import {
   environmentReferenceSchema,
   type SessionEnvironmentReference,
 } from '../../environment-build/reference.js';
-import {
-  environmentWorkspaceDirectory,
-  ISOLATED_CONTAINER_WORKSPACE_PATH,
-} from '../../shared/environment-workspace.js';
 import {
   beginWorktreeDeletion,
   controlPlaneWorktreeDeletionInputSchema,
@@ -692,7 +672,7 @@ import type { WorktreeChangeStates } from '../session/worktree-changes.js';
 import type { WorktreeChangesReady } from '../worktree-changes-ready.js';
 import type { WorktreeChangesContext } from '../../sandbox-session/worktree-changes.js';
 import { matchesActiveEgressPolicy } from '../../sandbox-control/egress-policy.js';
-import { ByocVercelProviderError, type ByocVercelSource } from '../../byoc/vercel-provider.js';
+import { ByocVercelProviderError } from '../../byoc/vercel-provider.js';
 import { createProviderAdapter, type StoredProviderPin } from './provider-adapters.js';
 import {
   providerDeadline,
@@ -770,13 +750,6 @@ type WorkspaceStop = z.infer<typeof workspaceStopSchema>;
 const COMMAND_FAILURE_NOTE_KEY_PREFIX = 'command_failure_note:';
 
 type PendingCommandFailureNote = { attemptId: string; note: string };
-
-/** The internal provider a required public provider maps to. */
-function internalWorkspaceProvider(
-  provider: 'aws-ec2' | 'vercel' | 'kilo-managed'
-): AgentSandboxProvider {
-  return provider === 'kilo-managed' ? 'cloudflare-containers' : provider;
-}
 
 const wrapperSocketAttachmentSchema = z.object({
   credential: z.string().nullable(),
@@ -1652,7 +1625,9 @@ export class SandboxControlV2 extends DurableObject<Env> {
         const workspaceOwned = isSandboxV1Workspace(workspace);
         const pin = pinFromInput(
           { sandboxId: this.sandboxId, env: this.env },
-          workspaceOwned ? this.mergeWorkspaceEnsure(input) : input,
+          workspaceOwned
+            ? mergeWorkspaceEnsure(this.workspaceSpec(), this.sandboxId, input)
+            : input,
           workspaceOwned ? safeGitRepositoryUrl(workspace?.prepareSpecJson) : undefined,
           workspaceOwned ? (this.workspaceNetworkSecretAuthority()?.grants ?? []) : []
         );
@@ -5079,7 +5054,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       environment = workspace.spec.environment ?? undefined;
     }
     const selection: EnsureAllocationInput | undefined = workspaceOwned
-      ? this.mergeWorkspaceEnsure(sandboxSelection)
+      ? mergeWorkspaceEnsure(this.workspaceSpec(), this.sandboxId, sandboxSelection)
       : sandboxSelection;
     if (
       PROVIDER_DESCRIPTORS[selection?.provider ?? this.currentProvider()]
@@ -11338,8 +11313,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return this.enqueue(async () => {
       if (!this.workspaceMutable()) throw new Error('The workspace is deleted');
       if (
-        parsed.directory !==
-        this.workspaceDirectory(input.workspaceId, parsed.owner, parsed.environment)
+        parsed.directory !== workspaceDirectory(input.workspaceId, parsed.owner, parsed.environment)
       ) {
         logControlDiagnostic('sandbox_v1_adopt_refused', {
           sandboxId: this.sandboxId,
@@ -11378,56 +11352,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
         throw error;
       }
     });
-  }
-
-  /**
-   * The directory a workspace owns. A workspace created from an environment uses
-   * the layout that environment's build and snapshot use; every other workspace
-   * keeps the worktree path derived from its identity.
-   */
-  private workspaceDirectory(
-    workspaceId: string,
-    owner: { userId: string; orgId: string | null },
-    environment: SessionEnvironmentReference | null
-  ): string {
-    if (environment !== null) {
-      return environmentWorkspaceDirectory({
-        sessionDirectory: ISOLATED_CONTAINER_WORKSPACE_PATH,
-        environment,
-      });
-    }
-    return getWorktreeWorkspacePath(
-      owner.orgId ?? undefined,
-      owner.userId,
-      workspaceId as Parameters<typeof getWorktreeWorkspacePath>[2]
-    );
-  }
-
-  /**
-   * Points a process at the workspace root. The wrapper confines `cwd` to the
-   * workspace; the DO rejects an explicit path that leaves it before the frame.
-   */
-  private workspaceCwd(input: string | undefined, directory: string): string | undefined {
-    if (input === undefined) return undefined;
-    const root = directory.replace(/\/+$/, '');
-    if (input === root || input === '/workspace' || input === '/') return undefined;
-    const relative =
-      input.startsWith(`${root}/`) && root !== ''
-        ? input.slice(root.length + 1)
-        : input.startsWith('/workspace/')
-          ? input.slice('/workspace/'.length)
-          : input;
-    const segments = relative.split('/').filter(Boolean);
-    if (
-      relative.startsWith('/') ||
-      relative.includes('\0') ||
-      relative.includes('\\') ||
-      relative.length > 1024 ||
-      segments.length > 64 ||
-      segments.some(segment => segment === '.' || segment === '..')
-    )
-      throw new Error('The working directory is outside the workspace');
-    return segments.length === 0 ? undefined : segments.join('/');
   }
 
   private async boundSandboxSocket(): Promise<WebSocket | null> {
@@ -11523,128 +11447,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     return result;
   }
 
-  /**
-   * The placement the workspace owns. Every launch path (adopt, prepare, wake,
-   * status) resolves it from this record, so waking a BYOC workspace cannot
-   * replace its stored provider with the default pool.
-   */
-  private workspacePlacementInput(): EnsureAllocationInput {
-    const workspace = this.workspaceSpec();
-    if (workspace === null || !isSandboxV1Workspace(workspace)) return {};
-    const placement = workspace.spec.placement;
-    const payer = workspace.spec.payer;
-    const owner = workspace.spec.owner;
-    const binding =
-      workspace.spec.providerBinding === null
-        ? null
-        : SandboxProviderBindingSchema.safeParse(workspace.spec.providerBinding);
-    if (binding !== null && !binding.success)
-      throw new Error('The workspace provider binding is invalid');
-    const bound = binding?.success === true ? binding.data : null;
-    const requiredProvider = internalWorkspaceProvider(workspace.spec.provider);
-    if (bound?.kind === 'cloudflare') throw new Error('The workspace provider binding is retired');
-    if (bound?.kind === 'vercel' && bound.source.kind !== 'byoc')
-      throw new Error('The workspace provider binding is retired');
-    if (bound !== null && bound.kind !== requiredProvider)
-      throw new Error('The workspace provider binding conflicts with its provider');
-    const placementProvider =
-      placement.provider === undefined ? undefined : internalWorkspaceProvider(placement.provider);
-    if (placementProvider !== undefined && placementProvider !== requiredProvider)
-      throw new Error('The workspace placement conflicts with its provider');
-    const provider = requiredProvider;
-    const sandboxKind = placement.sandboxKind;
-    const allocationName = placement.allocationName;
-    const source = bound !== null && 'source' in bound ? bound.source : undefined;
-    if (source !== undefined && source.kind !== 'byoc')
-      throw new Error('The workspace provider binding is retired');
-    const allocation = sandboxAllocationSchema.parse(workspace.spec.allocation);
-    const normalized = normalizeSandboxAllocation(allocation);
-    if (getSandboxAllocationProvider(normalized) !== provider)
-      throw new Error('The workspace allocation conflicts with its provider');
-    const derivedConfiguration = sandboxProviderConfigurationSchema.parse(
-      provider === 'cloudflare-containers'
-        ? { provider, instance: getSandboxAllocationInstance(normalized) }
-        : provider === 'aws-ec2'
-          ? { provider, instanceType: getAwsEc2AllocationInstanceType(normalized) }
-          : { provider, resources: getSandboxAllocationResources(normalized) }
-    );
-    if (
-      placement.configuration !== undefined &&
-      JSON.stringify(sandboxProviderConfigurationSchema.parse(placement.configuration)) !==
-        JSON.stringify(derivedConfiguration)
-    )
-      throw new Error('The workspace placement configuration conflicts with its allocation');
-    const byoc = source ?? placement.byoc;
-    const locator = placement.locator;
-    return {
-      provider,
-      ...(allocationName === undefined ? {} : { allocationName }),
-      ...(sandboxKind === undefined ? {} : { sandboxKind }),
-      ...(byoc === undefined ? {} : { byoc: byoc as ByocVercelSource }),
-      configuration: derivedConfiguration,
-      ...(locator === undefined ? {} : { locator: locator as VercelProviderLocator }),
-      ...(placement.egressMode === undefined ? {} : { egressMode: placement.egressMode }),
-      ...(placement.egressAllowlist === undefined
-        ? {}
-        : { egressAllowlist: placement.egressAllowlist }),
-      ...(placement.egressAudit === undefined ? {} : { egressAudit: placement.egressAudit }),
-      billing: buildWorkspaceSandboxBillingInput({
-        sandboxId: this.sandboxId as SandboxBillingInput['sandboxId'],
-        workspaceId: workspace.workspaceId,
-        subject: { type: payer.type, id: payer.id },
-        actor: { type: 'user', id: owner.userId },
-        origin: 'sandbox-v1',
-        ...(sandboxKind === undefined ? {} : { sandboxKind }),
-      }),
-    };
-  }
-
-  /**
-   * Checks a caller's ensure input against the workspace placement. The stored
-   * record owns every launch decision: a caller field that differs, or that the
-   * record does not carry, is refused instead of merged.
-   */
-  private mergeWorkspaceEnsure(input: EnsureAllocationInput | undefined): EnsureAllocationInput {
-    const base = this.workspacePlacementInput();
-    if (input === undefined) return base;
-    const conflict = (field: string): never => {
-      logControlDiagnostic(
-        'sandbox_v1_placement_conflict',
-        { sandboxId: this.sandboxId, workspaceId: this.workspaceSpec()?.workspaceId, field },
-        'warn'
-      );
-      throw new Error('The sandbox placement conflicts with the workspace record');
-    };
-    const differs = (left: unknown, right: unknown): boolean =>
-      left !== undefined && right !== undefined && JSON.stringify(left) !== JSON.stringify(right);
-    if (differs(base.provider, input.provider)) conflict('provider');
-    if (differs(base.sandboxKind, input.sandboxKind)) conflict('sandboxKind');
-    if (differs(base.allocationName, input.allocationName)) conflict('allocationName');
-    if (differs(base.configuration, input.configuration)) conflict('configuration');
-    if (differs(base.byoc, input.byoc)) conflict('byoc');
-    if (differs(base.locator, input.locator)) conflict('locator');
-    if (differs(base.egressMode, input.egressMode)) conflict('egressMode');
-    if (differs(base.egressAllowlist, input.egressAllowlist)) conflict('egressAllowlist');
-    if (differs(base.egressAudit, input.egressAudit)) conflict('egressAudit');
-    // The stored placement owns every launch decision. A caller field the
-    // record does not carry is still a new decision, so it is refused rather
-    // than merged: a chat may attach, not re-place.
-    for (const field of [
-      'provider',
-      'sandboxKind',
-      'allocationName',
-      'configuration',
-      'byoc',
-      'locator',
-      'egressMode',
-      'egressAllowlist',
-      'egressAudit',
-    ] as const) {
-      if (input[field] !== undefined && base[field] === undefined) conflict(field);
-    }
-    return base;
-  }
-
   private workspaceMutable(): boolean {
     return this.workspaceSpec()?.desiredState !== 'deleted';
   }
@@ -11732,7 +11534,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         'The workspace needs a fresh Git credential to start',
         true
       );
-    const ensure = this.mergeWorkspaceEnsure(input.ensure);
+    const ensure = mergeWorkspaceEnsure(this.workspaceSpec(), this.sandboxId, input.ensure);
     const secretError = networkSecretProviderError(
       ensure.provider ?? this.currentProvider(),
       credentials?.networkSecrets
@@ -12600,7 +12402,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // phantom starting row that counts against the process budget.
     let cwd: string | undefined;
     try {
-      cwd = this.workspaceCwd(input.cwd, workspace?.spec.directory ?? '');
+      cwd = workspaceCwd(input.cwd, workspace?.spec.directory ?? '');
     } catch {
       logControlDiagnostic('sandbox_v1_process_refused', {
         sandboxId: this.sandboxId,

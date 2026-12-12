@@ -179,17 +179,20 @@ export async function hashSessionId(raw: string | null | undefined): Promise<str
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   if (trimmed.length === 0) return undefined;
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(`${SESSION_HASH_DOMAIN}${trimmed}`)
-  );
-  const bytes = new Uint8Array(digest);
-  let hex = '';
-  for (let i = 0; i < SESSION_HASH_HEX_LENGTH / 2; i += 1) {
-    hex += bytes[i].toString(16).padStart(2, '0');
+  try {
+    const digest = await crypto.subtle.digest(
+      'SHA-256',
+      new TextEncoder().encode(`${SESSION_HASH_DOMAIN}${trimmed}`)
+    );
+    const bytes = new Uint8Array(digest);
+    let hex = '';
+    for (let i = 0; i < SESSION_HASH_HEX_LENGTH / 2; i += 1) {
+      hex += bytes[i].toString(16).padStart(2, '0');
+    }
+    return hex;
+  } catch {
+    return undefined;
   }
-
-  return hex;
 }
 
 /**

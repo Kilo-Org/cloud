@@ -269,7 +269,6 @@ export function createKiloMcpUts<ReaderEnv>(
         clientId: props.clientId,
         catalogScope: props.catalogScope,
         ...(props.organizationId !== null && { organizationId: props.organizationId }),
-
         kiloApiAuthorization: target =>
           authorizer.authorization(
             props,

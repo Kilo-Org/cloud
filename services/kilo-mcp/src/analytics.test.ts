@@ -700,6 +700,17 @@ describe('diagnostic helpers: hashSessionId and extractSchemaLocationsFromError'
     expect(first).not.toContain(raw);
   });
 
+  it('degrades to undefined instead of throwing when SubtleCrypto digest fails', async () => {
+    const digestSpy = vi
+      .spyOn(crypto.subtle, 'digest')
+      .mockRejectedValueOnce(new Error('subtle unavailable'));
+    try {
+      expect(await hashSessionId('mcp-session-1')).toBeUndefined();
+    } finally {
+      digestSpy.mockRestore();
+    }
+  });
+
   it('extracts only allowlisted static schema pointers and caps at five unique entries', () => {
     const error = new JsonRpcFailure(-32602, 'invalid', {
       schemaLocations: [

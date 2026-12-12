@@ -452,6 +452,23 @@ describe('scoped browser binding selection', () => {
     ).toEqual({ kind: 'stale' });
   });
 
+  test('an expired binding with a live reservation keeps the retry answer and clears nothing', async () => {
+    const initial = await bootstrap();
+    now += INITIAL_TTL + 1000;
+    const header = responsePair(initial.result);
+    mockLimit.mockResolvedValueOnce([
+      {
+        ...initial.row,
+        reservation_hash: 'synthetic-reservation',
+        reservation_action: 'issue',
+        reservation_expires_at: new Date(now + 60_000).toISOString(),
+      },
+    ]);
+    const selected = await readBrowserAuthority(header, true);
+    expect(selected).toEqual({ kind: 'unavailable' });
+    expect(staleBrowserAuthorityCookies(selected, header, true)).toEqual([]);
+  });
+
   test('a bounded diagnostic names the reason and no cookie, user or session value', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const initial = await bootstrap();

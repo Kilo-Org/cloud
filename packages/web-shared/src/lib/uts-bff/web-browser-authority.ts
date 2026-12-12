@@ -93,6 +93,7 @@ type BrowserAuthorityRejectionReason =
   | 'cookie_parse'
   | 'absent_row'
   | 'expired_binding'
+  | 'expired_binding_reserved'
   | 'unused_candidates'
   | 'unused_credential'
   | 'partial_row'
@@ -538,10 +539,13 @@ function classifySelectedAuthority<T extends { authority: BrowserAuthority }>(
     }
   }
   if (established === undefined && initialCount === 0) {
-    // No live row, no credential and no flow: every presented binding is past its deadline.
-    return expired
-      ? { kind: 'stale', reason: 'expired_binding' }
-      : { kind: 'unavailable', reason: 'no_candidate' };
+    // No live row, no credential and no flow: every presented binding is past its deadline. A
+    // publication can still commit just after the deadline it was admitted before, so a live
+    // reservation keeps the retry answer instead of expiring the cookie that publish is issuing.
+    if (!expired) return { kind: 'unavailable', reason: 'no_candidate' };
+    return liveReservation
+      ? { kind: 'unavailable', reason: 'expired_binding_reserved' }
+      : { kind: 'stale', reason: 'expired_binding' };
   }
   if (established === undefined && initialCount > 1) {
     // Several unused bindings name no session. With no credential and no publication in flight the

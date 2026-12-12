@@ -230,7 +230,7 @@ export async function POST(request: Request): Promise<Response> {
               userId: handleSession.session.subject,
             });
           }
-          return ended(finished);
+          return ended([...finished, ...expiryCookies]);
         }
         if (auth.browserSessionFamily !== 'uts') return refused();
         if (body.data.expectedUserId !== undefined && auth.user.id !== body.data.expectedUserId)
@@ -261,7 +261,7 @@ export async function POST(request: Request): Promise<Response> {
           method: 'uts',
           userId: auth.user.id,
         });
-        return ended(finished);
+        return ended([...finished, ...expiryCookies]);
       }
       const setCookies = retiredNextAuthSessionCookies(cookieHeader);
       if (setCookies.length === 0) return refused();
@@ -316,7 +316,7 @@ export async function POST(request: Request): Promise<Response> {
         method: 'web',
         userId: auth.user.id,
       });
-      return ended(setCookies);
+      return ended([...setCookies, ...expiryCookies]);
     }
     const { authority } = selected;
     originalBinding = authority.binding_hash;

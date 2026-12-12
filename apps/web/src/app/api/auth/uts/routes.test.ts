@@ -1314,6 +1314,35 @@ describe('UTS browser session routes', () => {
     expect(after.headers.getSetCookie()).toEqual([]);
   });
 
+  test('a successful stale sign-out also clears the unused bindings', async () => {
+    const user = await insertTestUser();
+    const signedIn = await signIn(user.id);
+    const credential = signedIn.authority.slice(signedIn.authority.indexOf('=') + 1);
+    const first = firstPair(await createBrowserBinding(false));
+    const second = firstPair(await createBrowserBinding(false));
+    // The session cookie carries the handle and its pepper binding, as the callback issued them.
+    const cookie = `kilo-web-session=${credential}; ${first}; ${second}`;
+    const response = await end(
+      new Request(`${APP}/api/auth/uts/end`, {
+        method: 'POST',
+        headers: {
+          cookie,
+          host: 'localhost:3000',
+          origin: APP,
+          'content-type': 'application/json',
+        },
+        body: JSON.stringify({ action: 'prepare', revokeAllBrowsers: true }),
+      })
+    );
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: 'ended' });
+    const expire = (pair: string) =>
+      `${pair.slice(0, pair.indexOf('='))}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax`;
+    expect(response.headers.getSetCookie()).toEqual(
+      expect.arrayContaining([expire(first), expire(second)])
+    );
+  });
+
   test('a fake-issuer sign-in through the callback writes a durable audit row', async () => {
     const user = await insertTestUser();
     await signIn(user.id);

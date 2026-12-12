@@ -152,6 +152,11 @@ function extractSchemaLocations(
 ): string[] {
   const valid: string[] = [];
   for (const error of errors) {
+    // `@cfworker/json-schema` sets `keywordLocation = instanceLocation` on
+    // `false` boolean subschemas (e.g. `additionalProperties: false`), which
+    // would either leak a caller key or collide with an existing root keyword
+    // such as `#/type`. The real parent keyword error stays in `errors`.
+    if (error.keyword === 'false') continue;
     const location = error.keywordLocation;
     if (!location || valid.includes(location)) continue;
     if (!pointerExistsInSchema(inputSchema, location)) continue;

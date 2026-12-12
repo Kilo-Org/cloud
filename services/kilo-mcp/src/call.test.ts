@@ -335,7 +335,11 @@ describe('callCatalogEndpoint', () => {
     const error = await callCatalogEndpoint({
       catalog: strictCatalog,
       path: 'teams.create',
-      input: { name: 'ok', 'alice@secret.example': 'leak-value' },
+      input: {
+        name: 'ok',
+        type: 'collides-with-root-keyword',
+        'alice@secret.example': 'leak-value',
+      },
       auth,
       webBaseUrl: WEB_BASE_URL,
       fetchImpl,

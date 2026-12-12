@@ -809,9 +809,13 @@ it('refuses DPoP headers on all pre-registered token grants and on introspection
   ] as const;
   for (const [path, fields] of requests) {
     const response = await call(
-      formRequest(path, { ...fields, client_id: PREREGISTERED }, {
-        DPoP: await dpopProof(key, `${config.endpoints.issuer}${path}`),
-      }),
+      formRequest(
+        path,
+        { ...fields, client_id: PREREGISTERED },
+        {
+          DPoP: await dpopProof(key, `${config.endpoints.issuer}${path}`),
+        }
+      ),
       served
     );
     expect(response.status).toBe(400);
@@ -1870,7 +1874,7 @@ describe('anonymous token endpoint limits', () => {
 
 describe('revocation endpoint', () => {
   it('revokes a pre-registered client refresh token and publishes the family revocation', async () => {
-    const entry = { ...grantEntry(), kind: 'third_party_family' as const };
+    const entry = { ...grantEntry(), kind: 'third_party_family' as const, revokedBefore: null };
     const grants = fakeGrants({
       revoke: async () => ({ outcome: 'revoked', feedEntries: [entry] }),
     });

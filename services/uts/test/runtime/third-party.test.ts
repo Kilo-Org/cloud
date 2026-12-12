@@ -39,7 +39,13 @@ import {
 import type { CachedClient, ThirdPartyAccess, ThirdPartyStore } from '../../src/third-party/store';
 import { signerAccess } from '../../src/token/mint';
 import { signInInput } from '../secrets-support';
-import { fakeGrants, oauthDeps, recordingPublisher, storeFailure, testScopes } from './oauth-support';
+import {
+  fakeGrants,
+  oauthDeps,
+  recordingPublisher,
+  storeFailure,
+  testScopes,
+} from './oauth-support';
 import {
   ORIGIN,
   deviceDeps,
@@ -1085,7 +1091,7 @@ describe('pre-registered browser consent', () => {
       code_challenge_method: 'S256',
       ...parameters,
     });
-    const path = `/authorize?${query}`;
+    const path = `/authorize?${query.toString()}`;
     return fields === undefined
       ? new Request(`${ORIGIN}${path}`)
       : pageForm(path, fields, { cookie: COOKIE });
@@ -1100,7 +1106,10 @@ describe('pre-registered browser consent', () => {
       grantConsent: async () => ({ outcome: 'granted', consentId: CONSENT_ID }),
     });
     const grants = fakeGrants({ issueCode: async () => ({ outcome: 'issued', orgRole: null }) });
-    const step = consentStep({ config, thirdParty: store.access, scopes: testScopes }, noSignInMethods);
+    const step = consentStep(
+      { config, thirdParty: store.access, scopes: testScopes },
+      noSignInMethods
+    );
     const handoff = vi.fn((request: Request, pending: PendingAuthorization) =>
       step(request, pending, session)
     );
@@ -1109,11 +1118,12 @@ describe('pre-registered browser consent', () => {
       clients: thirdPartyClients(resolverDeps(store.access, unexpectedMetadataFetch)),
     });
     return {
-      authorize: (request: Request) => handleAuthorize(request, {
-        ...deps,
-        handoff,
-        attestation: { kind: 'refused', problems: [] },
-      }),
+      authorize: (request: Request) =>
+        handleAuthorize(request, {
+          ...deps,
+          handoff,
+          attestation: { kind: 'refused', problems: [] },
+        }),
       handoff,
       store,
       grants,
@@ -1124,57 +1134,65 @@ describe('pre-registered browser consent', () => {
     [REGISTERED_REDIRECT, true],
     ['http://127.0.0.1:54321/callback', true],
     ['http://127.0.0.1:80/callback', false],
-  ] as const)('reviews remembered consent and binds the code to %s', async (redirectUri, membership) => {
-    const { authorize, handoff, store, grants } = fixture(membership);
-    const page = await authorize(request(redirectUri));
-    expect(page.status).toBe(200);
-    expect(page.headers.get('Location')).toBeNull();
-    expect(page.headers.get('Content-Security-Policy')).toContain(
-      `form-action 'self' ${new URL(redirectUri).origin};`
-    );
-    const html = await page.text();
-    expect(html).toContain(`<dt>Client ID</dt><dd><code>${REGISTERED_ID}</code></dd>`);
-    expect(html).toContain(membership
-      ? `<option value="${orgId}" selected>Test Org</option>`
-      : '<input type="hidden" name="organization" value="personal">');
-    expect(html).toContain('id="consent-form"');
-    expect(html).not.toContain('id="confirm-app"');
-    expect(handoff.mock.calls[0]?.[1].client).toMatchObject({ redirectKind: 'loopback' });
-    const confirmation = confirmationOf(html);
-    const approval = { confirmation, decision: 'allow', consent: scope };
-    // Neither an old confirmation-only form nor a consent POST missing the org can issue a code.
-    for (const fields of [{ confirmation }, approval]) {
-      const incomplete = await authorize(request(redirectUri, {}, fields));
-      expect(incomplete.status).toBe(200);
-      expect(incomplete.headers.get('Location')).toBeNull();
-    }
-    expect(grants.calls).toEqual([]);
-    expect(store.calls.some(call => call.method === 'grantConsent')).toBe(false);
+  ] as const)(
+    'reviews remembered consent and binds the code to %s',
+    async (redirectUri, membership) => {
+      const { authorize, handoff, store, grants } = fixture(membership);
+      const page = await authorize(request(redirectUri));
+      expect(page.status).toBe(200);
+      expect(page.headers.get('Location')).toBeNull();
+      expect(page.headers.get('Content-Security-Policy')).toContain(
+        `form-action 'self' ${new URL(redirectUri).origin};`
+      );
+      const html = await page.text();
+      expect(html).toContain(`<dt>Client ID</dt><dd><code>${REGISTERED_ID}</code></dd>`);
+      expect(html).toContain(
+        membership
+          ? `<option value="${orgId}" selected>Test Org</option>`
+          : '<input type="hidden" name="organization" value="personal">'
+      );
+      expect(html).toContain('id="consent-form"');
+      expect(html).not.toContain('id="confirm-app"');
+      expect(handoff.mock.calls[0]?.[1].client).toMatchObject({ redirectKind: 'loopback' });
+      const confirmation = confirmationOf(html);
+      const approval = { confirmation, decision: 'allow', consent: scope };
+      // Neither an old confirmation-only form nor a consent POST missing the org can issue a code.
+      for (const fields of [{ confirmation }, approval]) {
+        const incomplete = await authorize(request(redirectUri, {}, fields));
+        expect(incomplete.status).toBe(200);
+        expect(incomplete.headers.get('Location')).toBeNull();
+      }
+      expect(grants.calls).toEqual([]);
+      expect(store.calls.some(call => call.method === 'grantConsent')).toBe(false);
 
-    const organization = membership ? orgId : PERSONAL_ORG_VALUE;
-    const finished = await authorize(request(redirectUri, {}, { ...approval, organization }));
-    expect(finished.status).toBe(302);
-    const location = new URL(finished.headers.get('Location') ?? 'about:blank');
-    expect(`${location.origin}${location.pathname}`).toBe(new URL(redirectUri).href);
-    expect(location.searchParams.get('state')).toBe(state);
-    expect(location.searchParams.get('iss')).toBe(config.endpoints.issuer);
-    expect(location.searchParams.get('code')).toMatch(/^[A-Za-z0-9_-]{43}$/);
-    const boundOrg = membership ? orgId : null;
-    expect(store.calls.filter(call => call.method === 'grantConsent')).toEqual([
-      { method: 'grantConsent', input: expect.objectContaining({ clientId: REGISTERED_ID, orgId: boundOrg }) },
-    ]);
-    expect(grants.calls).toEqual([
-      {
-        method: 'issueCode',
-        input: expect.objectContaining({
-          redirectUri,
-          codeChallenge: challenge,
-          orgId: boundOrg,
-          client: { kind: 'third_party', clientId: REGISTERED_ID, consentId: CONSENT_ID },
-        }),
-      },
-    ]);
-  });
+      const organization = membership ? orgId : PERSONAL_ORG_VALUE;
+      const finished = await authorize(request(redirectUri, {}, { ...approval, organization }));
+      expect(finished.status).toBe(302);
+      const location = new URL(finished.headers.get('Location') ?? 'about:blank');
+      expect(`${location.origin}${location.pathname}`).toBe(new URL(redirectUri).href);
+      expect(location.searchParams.get('state')).toBe(state);
+      expect(location.searchParams.get('iss')).toBe(config.endpoints.issuer);
+      expect(location.searchParams.get('code')).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      const boundOrg = membership ? orgId : null;
+      expect(store.calls.filter(call => call.method === 'grantConsent')).toEqual([
+        {
+          method: 'grantConsent',
+          input: expect.objectContaining({ clientId: REGISTERED_ID, orgId: boundOrg }),
+        },
+      ]);
+      expect(grants.calls).toEqual([
+        {
+          method: 'issueCode',
+          input: expect.objectContaining({
+            redirectUri,
+            codeChallenge: challenge,
+            orgId: boundOrg,
+            client: { kind: 'third_party', clientId: REGISTERED_ID, consentId: CONSENT_ID },
+          }),
+        },
+      ]);
+    }
+  );
 
   it.each([
     'http://localhost:49152/callback',
@@ -1203,14 +1221,17 @@ describe('pre-registered browser consent', () => {
     [{ scope: KILO_MCP_CATALOG_READ_SCOPE }, 'invalid_scope'],
     [{ dpop_jkt: challenge }, 'invalid_request'],
     [{ code_challenge_method: 'plain' }, 'invalid_request'],
-  ] as const)('refuses invalid pre-consent parameters %j without a redirect', async (params, error) => {
-    const { authorize, handoff } = fixture();
-    const response = await authorize(request(REGISTERED_REDIRECT, params));
-    expect(response.status).toBe(400);
-    expect(response.headers.get('Location')).toBeNull();
-    expect(await response.json()).toMatchObject({ error });
-    expect(handoff).not.toHaveBeenCalled();
-  });
+  ] as const)(
+    'refuses invalid pre-consent parameters %j without a redirect',
+    async (params, error) => {
+      const { authorize, handoff } = fixture();
+      const response = await authorize(request(REGISTERED_REDIRECT, params));
+      expect(response.status).toBe(400);
+      expect(response.headers.get('Location')).toBeNull();
+      expect(await response.json()).toMatchObject({ error });
+      expect(handoff).not.toHaveBeenCalled();
+    }
+  );
 });
 
 describe('the consent screen', () => {
@@ -2197,7 +2218,12 @@ describe('the apps page', () => {
       listConsents: async () => accountConsents(consents),
       withdrawConsent: async ({ consentId }) => {
         consents = consents.filter(consent => consent.consentId !== consentId);
-        return { outcome: 'withdrawn', remainingForClient: 0, endedFamilies: 1, feedEntries: [entry()] };
+        return {
+          outcome: 'withdrawn',
+          remainingForClient: 0,
+          endedFamilies: 1,
+          feedEntries: [entry()],
+        };
       },
     });
     const before = await handleAppsPage(getApps(APPS_URL), deps(store.access));

@@ -274,7 +274,14 @@ describe('pre-registered third-party clients', () => {
 
     const refreshedTokenHash = sha256(token());
     const refresh = (tokenHash: Uint8Array, newTokenHash: Uint8Array) =>
-      grants.refreshThirdParty({ environment, clientId, tokenHash, newTokenHash, scopes: null, resources: null });
+      grants.refreshThirdParty({
+        environment,
+        clientId,
+        tokenHash,
+        newTokenHash,
+        scopes: null,
+        resources: null,
+      });
     expect(await refresh(exchange.refreshTokenHash, refreshedTokenHash)).toMatchObject({
       outcome: 'issued',
       familyId,
@@ -284,14 +291,20 @@ describe('pre-registered third-party clients', () => {
       grants.introspect({ tokenHash: refreshedTokenHash, clientId, proof: null });
     expect(await introspect()).toMatchObject({ outcome: 'active', grantId: familyId });
     expect(
-      await thirdParty.withdrawConsent({ environment, sessionTokenHash, consentId: consent.consentId })
+      await thirdParty.withdrawConsent({
+        environment,
+        sessionTokenHash,
+        consentId: consent.consentId,
+      })
     ).toMatchObject({
       outcome: 'withdrawn',
       endedFamilies: 1,
       feedEntries: [expect.objectContaining({ kind: 'third_party_family', id: familyId })],
     });
     expect(await introspect()).toEqual({ outcome: 'inactive' });
-    expect(await refresh(refreshedTokenHash, sha256(token()))).toMatchObject({ outcome: 'invalid_grant' });
+    expect(await refresh(refreshedTokenHash, sha256(token()))).toMatchObject({
+      outcome: 'invalid_grant',
+    });
   });
 });
 

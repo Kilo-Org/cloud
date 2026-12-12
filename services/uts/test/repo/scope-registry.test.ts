@@ -809,7 +809,9 @@ describe('the UTS scope registry', () => {
       for (const scope of Object.keys(UTS_SCOPE_REGISTRY)) {
         const gatewayScope =
           scope === KILO_GATEWAY_INFERENCE_SCOPE || scope === KILO_GATEWAY_PROFILE_READ_SCOPE;
-        expect(clientScopeRefusal([scope], client, utsScopeEntry)).toBe(gatewayScope ? null : scope);
+        expect(clientScopeRefusal([scope], client, utsScopeEntry)).toBe(
+          gatewayScope ? null : scope
+        );
       }
       expect(clientScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], client, () => null)).toBe(
         KILO_GATEWAY_INFERENCE_SCOPE

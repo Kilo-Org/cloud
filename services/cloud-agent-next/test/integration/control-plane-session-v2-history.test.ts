@@ -181,6 +181,11 @@ describe('workspace DO history and mutation cursors', () => {
     expect(await stub.hasSessionSyncDescendant(kiloSessionId, unrelated)).toBe(false);
     expect(await stub.hasSessionSyncDescendant(nativeId(), child)).toBe(false);
     expect(await stub.hasSessionSyncDescendant(kiloSessionId, nativeId())).toBe(false);
+    // A non-finite budget is no wait: its timer deadline would never be reached.
+    expect(await stub.hasSessionSyncDescendant(kiloSessionId, nativeId(), Number.NaN)).toBe(false);
+    expect(
+      await stub.hasSessionSyncDescendant(kiloSessionId, nativeId(), Number.POSITIVE_INFINITY)
+    ).toBe(false);
   });
   it('sanitizes native turn-close errors in durable storage and the public stream', async () => {
     const { stub, sessionId, kiloSessionId } = await fixture();

@@ -629,12 +629,13 @@ describe('Session Sync bulk descendant authorization', () => {
   async function publish(
     stub: DurableObjectStub<SandboxSessionV2>,
     id: string,
-    parentID: string | undefined
+    parentID: string | undefined,
+    type: 'session.created' | 'session.updated' = 'session.created'
   ) {
     await stub.onEvents({
       events: [
         {
-          type: 'session.created',
+          type,
           properties: { info: { id, ...(parentID === undefined ? {} : { parentID }) } },
         },
       ],
@@ -673,6 +674,23 @@ describe('Session Sync bulk descendant authorization', () => {
     await new Promise(resolve => setTimeout(resolve, 150));
     await publish(f.stub, child, f.kiloSessionId);
     expect(await pending).toEqual({ userID: f.userId, expiresAt: expect.any(Number) });
+  });
+
+  it('settles a deep descendant whose late parent link arrives as a session update', async () => {
+    const f = await registeredFixture();
+    postgres({});
+    const child = nativeId();
+    const grandchild = nativeId();
+    const pending = f.service.authorizeUpload({ handle: f.handle, sessionID: grandchild });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    await publish(f.stub, grandchild, child);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    // The late parent link arrives as an update, not a creation.
+    const updatedAt = Date.now();
+    await publish(f.stub, child, f.kiloSessionId, 'session.updated');
+    expect(await pending).toEqual({ userID: f.userId, expiresAt: expect.any(Number) });
+    // The update woke the waiter: the upload settles well before its one-second deadline.
+    expect(Date.now() - updatedAt).toBeLessThan(500);
   });
 
   it('keeps the retryable rejection when the lineage never arrives, after a bounded wait', async () => {

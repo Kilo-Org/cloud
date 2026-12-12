@@ -3272,14 +3272,17 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   ): Promise<boolean> {
     await this.initialized;
     if (this.registration?.spec.kiloSessionId !== rootKiloSessionId) return false;
+    // A non-finite budget would give the waiter a non-finite deadline, which a timer clamps to a
+    // few milliseconds and then re-arms forever; treat it as no wait at this boundary.
+    const budgetMs = Number.isFinite(settleMs) ? Math.max(0, settleMs) : 0;
     const stored = readStoredHistoryLineageState(this.db, rootKiloSessionId, kiloSessionId);
-    if (stored.state !== 'missing' || settleMs <= 0) return stored.state === 'owned';
+    if (stored.state !== 'missing' || budgetMs <= 0) return stored.state === 'owned';
     // The runtime forwards a session's creation to this object, and an upload can read before that
     // delivery lands. Each wait follows the one session whose row is missing: a chain that is
     // stored but ends elsewhere is settled and never changes, so only an absent row waits. The
     // wait is memory only and bounded by the caller's budget; it is not a retry of an answered read.
     const startedAt = Date.now();
-    const deadline = startedAt + settleMs;
+    const deadline = startedAt + budgetMs;
     const answer = (settled: boolean) => {
       logger
         .withFields({
@@ -3295,12 +3298,14 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     let waitingFor: string | undefined;
     try {
       for (;;) {
-        if (this.lineageWaiterCount >= LINEAGE_WAITER_MAX) return answer(false);
         const state = readStoredHistoryLineageState(this.db, rootKiloSessionId, kiloSessionId);
         if (state.state === 'owned') return answer(true);
         if (state.state === 'settled') return answer(false);
         if (waiter === null || waitingFor !== state.kiloSessionId) {
           waiter?.cancel();
+          // The cap blocks only a new registration, after the read above answered what is stored
+          // now; a woken caller always re-reads before it can answer on the cap.
+          if (this.lineageWaiterCount >= LINEAGE_WAITER_MAX) return answer(false);
           waiter = this.waitForLineageRow(state.kiloSessionId, deadline);
           if (waiter === null) return answer(false);
           waitingFor = state.kiloSessionId;
@@ -3317,7 +3322,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   /**
    * Registers one in-memory waiter for the next stored `session/<id>` row. Returns `null` when the
-   * budget is spent or the cap is reached, so a caller never waits without a deadline.
+   * budget is spent, so a caller never waits without a deadline. The caller checks the waiter cap
+   * before it registers.
    */
   private waitForLineageRow(
     kiloSessionId: string,

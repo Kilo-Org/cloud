@@ -14,7 +14,6 @@ import { closeWebSocketQuietly } from '../../shared/websocket-close.js';
 import type { AwsEgressProof } from '../../egress/aws-egress-identity.js';
 import {
   awsStackProxyGitSignUrl,
-  awsStackProxyGrantSchema,
   awsStackProxySupportsGitSigning,
 } from '@kilocode/worker-utils/aws-stack-proxy';
 import type {
@@ -152,7 +151,6 @@ import {
   storedNativeBillingAdmissionDeadlineAt,
   nativeBillingAdmissionDeadlineAt,
 } from './native-billing-admission.js';
-import { egressPolicySchema, type EgressMode } from '@kilocode/worker-utils/egress-allowlist';
 import { CloudAgentRunContainerSchema } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -280,11 +278,7 @@ import {
   providerUsesOutboundCredentialProxy,
 } from '../../shared/sandbox-provider.js';
 import { classifySandboxId, getManagedOutboundContainerId } from '../../sandbox-id.js';
-import {
-  resolveSandboxIdClass,
-  sandboxKindMatchesKey,
-  type SandboxKind,
-} from '../../sandbox-placement.js';
+import { resolveSandboxIdClass } from '../../sandbox-placement.js';
 import { sessionDoName } from '../../session-identity.js';
 import {
   bindWithinDeadline,
@@ -514,10 +508,22 @@ import {
   type RouteRecord,
 } from './routes.js';
 import {
-  allocation as allocationTable,
-  networkSecretSnapshots,
-  routes as routesTable,
-} from './sqlite-schema.js';
+  readAllocationRow,
+  readAllocationState,
+  rowToState,
+  updateAllocationState,
+  upsertAllocationState,
+  writeProviderPin,
+} from './allocation-store.js';
+import {
+  cutoverPin,
+  defaultPin,
+  pinFromInput,
+  readProviderPin,
+  type EnsureAllocationInput,
+  type LegacyCutover,
+} from './provider-pin.js';
+import { networkSecretSnapshots, routes as routesTable } from './sqlite-schema.js';
 import {
   credentialRenewalDueAt,
   nextCredentialRenewalAt,
@@ -685,11 +691,7 @@ import type { WorktreeRecovery } from '../../shared/worktree-changes-wire.js';
 import type { WorktreeChangeStates } from '../session/worktree-changes.js';
 import type { WorktreeChangesReady } from '../worktree-changes-ready.js';
 import type { WorktreeChangesContext } from '../../sandbox-session/worktree-changes.js';
-import {
-  buildNativeEgressAllowlist,
-  matchesActiveEgressPolicy,
-} from '../../sandbox-control/egress-policy.js';
-import { nativeEgressAllowlistSchema } from '../../sandbox-control/egress-policy.js';
+import { matchesActiveEgressPolicy } from '../../sandbox-control/egress-policy.js';
 import { ByocVercelProviderError, type ByocVercelSource } from '../../byoc/vercel-provider.js';
 import { createProviderAdapter, type StoredProviderPin } from './provider-adapters.js';
 import {
@@ -702,11 +704,7 @@ import {
 import { providerFailureReason } from '../../sandbox-control/provider-failure.js';
 import { RuntimeReleaseStorageError } from '../../sandbox-control/runtime-release-loader.js';
 import { NativeStartupProbeTimeoutError } from '../../sandbox-control/cloudflare-containers-provider.js';
-import {
-  egressRequestSupported,
-  providerSupports,
-  type EgressRequest,
-} from '@kilocode/worker-utils/sandbox-provider-capabilities';
+import { providerSupports } from '@kilocode/worker-utils/sandbox-provider-capabilities';
 import {
   SNAPSHOT_VALIDATOR_REF_KEY,
   snapshotValidatorAllocation,
@@ -772,22 +770,6 @@ type WorkspaceStop = z.infer<typeof workspaceStopSchema>;
 const COMMAND_FAILURE_NOTE_KEY_PREFIX = 'command_failure_note:';
 
 type PendingCommandFailureNote = { attemptId: string; note: string };
-
-const ALLOCATION_ROW_ID = 'current';
-
-export type EnsureAllocationInput = {
-  byoc?: ByocVercelSource;
-  provider?: AgentSandboxProvider;
-  allocationName?: string;
-  configuration?: SandboxProviderConfiguration;
-  locator?: VercelProviderLocator;
-  billing?: SandboxBillingInput;
-  containment?: CredentialContainmentRequirements;
-  sandboxKind?: SandboxKind;
-  egressMode?: EgressMode;
-  egressAllowlist?: string[];
-  egressAudit?: boolean;
-};
 
 /** The internal provider a required public provider maps to. */
 function internalWorkspaceProvider(
@@ -1193,15 +1175,6 @@ type ScopeHandleClaim =
   | { kind: 'per-session' }
   | { kind: 'fail' };
 
-type LegacyCutover = {
-  provider: AgentSandboxProvider;
-  providerRef: string | null;
-  allocationName: string | null;
-  configuration: SandboxProviderConfiguration | null;
-  vercelLocator: VercelProviderLocator | null;
-  billing: SandboxBillingInput | null;
-};
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
 }
@@ -1213,67 +1186,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function isLegacyWrapperFrame(value: unknown): boolean {
   if (!isRecord(value)) return false;
   return value.type === 'request' || value.type === 'response' || value.type === 'event';
-}
-
-type AllocationRow = typeof allocationTable.$inferSelect;
-
-function stateToRow(state: AllocationState): typeof allocationTable.$inferInsert {
-  return {
-    id: ALLOCATION_ROW_ID,
-    state: state.kind,
-    allocation_id: state.allocationId,
-    connection_id: state.connectionId,
-    provider_ref: state.providerRef,
-    wrapper_id: state.wrapperId,
-    last_frame_at: state.lastFrameAt,
-    last_activity_at: state.lastActivityAt,
-    create_deadline_at: state.createDeadlineAt,
-    first_connect_deadline_at: state.firstConnectDeadlineAt,
-    create_attempt: state.createAttempt,
-    create_storage_retry_until: state.createStorageRetry?.until ?? null,
-    create_storage_retry_count: state.createStorageRetry?.retries ?? 0,
-    create_storage_retry_paused: state.createStorageRetry?.paused ?? false,
-    startup_failure_retry_until: state.startupFailureRetry?.until ?? null,
-    startup_failure_retry_attempts: state.startupFailureRetry?.attempts ?? 0,
-    stop_attempt: state.stopAttempt,
-    stop_pending: state.stopPending,
-    stop_at: state.stopAt,
-    unconfirmed_provider_ref: state.unconfirmedProviderRef,
-  };
-}
-
-function rowToState(row: AllocationRow): AllocationState {
-  return {
-    kind: row.state,
-    allocationId: row.allocation_id,
-    connectionId: row.connection_id,
-    providerRef: row.provider_ref,
-    wrapperId: row.wrapper_id,
-    lastFrameAt: row.last_frame_at,
-    lastActivityAt: row.last_activity_at,
-    createDeadlineAt: row.create_deadline_at,
-    firstConnectDeadlineAt: row.first_connect_deadline_at,
-    createAttempt: row.create_attempt,
-    createStorageRetry:
-      row.create_storage_retry_until === null
-        ? null
-        : {
-            until: row.create_storage_retry_until,
-            retries: row.create_storage_retry_count,
-            paused: row.create_storage_retry_paused,
-          },
-    startupFailureRetry:
-      row.startup_failure_retry_until === null
-        ? null
-        : {
-            until: row.startup_failure_retry_until,
-            attempts: row.startup_failure_retry_attempts,
-          },
-    stopAttempt: row.stop_attempt,
-    stopPending: row.stop_pending,
-    stopAt: row.stop_at,
-    unconfirmedProviderRef: row.unconfirmed_provider_ref,
-  };
 }
 
 function remainingMs(deadline: number): number {
@@ -1660,7 +1572,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         this.ctx.waitUntil(this.notifyWorkspaceArtifactsChanged(revision));
       },
     });
-    this.provider = this.createProviderAdapter(this.defaultPin('cloudflare-containers'));
+    this.provider = this.createProviderAdapter(defaultPin(this.sandboxId, 'cloudflare-containers'));
     this.initialized = ctx.blockConcurrencyWhile(() => this.initializeStorage());
     ctx.waitUntil(this.initialized.then(() => this.reconcileProviderLaunch()));
   }
@@ -1738,7 +1650,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       if (state.kind === 'stopped') {
         const workspace = this.workspaceSpec();
         const workspaceOwned = isSandboxV1Workspace(workspace);
-        const pin = this.pinFromInput(
+        const pin = pinFromInput(
+          { sandboxId: this.sandboxId, env: this.env },
           workspaceOwned ? this.mergeWorkspaceEnsure(input) : input,
           workspaceOwned ? safeGitRepositoryUrl(workspace?.prepareSpecJson) : undefined,
           workspaceOwned ? (this.workspaceNetworkSecretAuthority()?.grants ?? []) : []
@@ -1770,7 +1683,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             );
           }
         }
-        await this.writeProviderPin(pin);
+        await writeProviderPin(this.db, pin);
         this.providerPin = pin;
         this.provider = provider;
       }
@@ -1812,7 +1725,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         throw new Error('Snapshot validator control is unavailable');
       }
       await this.ctx.storage.transaction(async () => {
-        await this.writeProviderPin(adopted.pin);
+        await writeProviderPin(this.db, adopted.pin);
         await this.writeAllocation(adopted.state);
         await this.ctx.storage.put({
           [SNAPSHOT_VALIDATOR_REF_KEY]: parsed.allocation.providerRef,
@@ -4611,7 +4524,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       }
       // Build the adapter before erasing anything. A construction failure must
       // leave the persisted IDs, provider ref and pin available for a retry.
-      const pin = this.cutoverPin(cutover);
+      const pin = cutoverPin(this.sandboxId, cutover);
       const provider = this.createProviderAdapter(pin);
       await this.ctx.storage.deleteAll();
       await this.ctx.storage.put(GENERATION_KEY, GENERATION);
@@ -4632,16 +4545,17 @@ export class SandboxControlV2 extends DurableObject<Env> {
             }),
       };
       await this.writeAllocation(state);
-      await this.writeProviderPin(pin);
+      await writeProviderPin(this.db, pin);
       await this.armAlarmOnColdStart(state);
       return;
     }
     await migrate(this.db, migrations);
     this.ctx.storage.kv.delete('session_disk_snapshot:v1');
     this.ctx.storage.kv.delete('session_disk_allocation:v1');
-    const row = await this.readAllocationRow();
+    const row = await readAllocationRow(this.db);
     if (row === null) return;
-    const pin = (await this.readProviderPin()) ?? this.defaultPin('cloudflare');
+    const pin =
+      (await readProviderPin(this.db, this.sandboxId)) ?? defaultPin(this.sandboxId, 'cloudflare');
     this.providerPin = pin;
     this.provider = this.createProviderAdapter(pin);
     let state = rowToState(row);
@@ -4680,10 +4594,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             .where(eq(routesTable.session_id, route.session_id))
             .run();
         }
-        tx.update(allocationTable)
-          .set(stateToRow(state))
-          .where(eq(allocationTable.id, ALLOCATION_ROW_ID))
-          .run();
+        updateAllocationState(tx, state);
       });
       for (const route of routes) {
         if (route.state === 'failed') continue;
@@ -4734,99 +4645,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private currentProvider(): AgentSandboxProvider {
     return this.providerPin?.provider ?? 'cloudflare-containers';
-  }
-
-  private cutoverPin(cutover: LegacyCutover): StoredProviderPin {
-    return {
-      provider: cutover.provider,
-      allocationName: cutover.allocationName ?? this.sandboxId,
-      configuration: cutover.configuration ?? { provider: cutover.provider },
-      locator: cutover.vercelLocator,
-      billing: cutover.billing,
-      containment: null,
-    };
-  }
-
-  private defaultPin(provider: AgentSandboxProvider): StoredProviderPin {
-    return {
-      provider,
-      allocationName: this.sandboxId,
-      configuration: { provider },
-      locator: null,
-      billing: null,
-      containment: null,
-    };
-  }
-
-  /** An egress request needs a provider that enforces it and an isolated sandbox. */
-  private egressRequestAllowed(
-    provider: AgentSandboxProvider,
-    sandboxKind: SandboxKind | undefined,
-    request: EgressRequest
-  ): boolean {
-    if (request.egressMode !== 'allowlist' && request.egressAudit !== true) return true;
-    return (
-      egressRequestSupported(provider, request) &&
-      (sandboxKind === undefined ? this.sandboxId.startsWith('ses-') : sandboxKind === 'isolated')
-    );
-  }
-
-  private pinFromInput(
-    input: EnsureAllocationInput,
-    repositoryUrl?: string,
-    networkSecrets: readonly NetworkSecretGrant[] = [],
-    cloudAgentMcp?: boolean
-  ): StoredProviderPin {
-    const policy = egressPolicySchema.safeParse(input);
-    if (!policy.success) throw new ProviderCreationError('invalid_configuration');
-    if (!sandboxKindMatchesKey(this.sandboxId, input.sandboxKind)) {
-      throw new Error('Sandbox selection kind does not match the sandbox key');
-    }
-    // `ensureAllocation` forwards its input unparsed, so an unknown id must
-    // fail as a creation error rather than a descriptor lookup `TypeError`.
-    const parsedProvider = agentSandboxProviderSchema.safeParse(
-      input.provider ?? 'cloudflare-containers'
-    );
-    if (!parsedProvider.success) throw new ProviderCreationError('invalid_configuration');
-    const provider = parsedProvider.data;
-    if (!this.egressRequestAllowed(provider, input.sandboxKind, policy.data)) {
-      throw new ProviderCreationError('invalid_configuration');
-    }
-    const { requiresCustomerCredential } = PROVIDER_DESCRIPTORS[provider];
-    if (input.byoc && !requiresCustomerCredential)
-      throw new Error('This provider does not accept customer credentials');
-    if (requiresCustomerCredential && !input.byoc)
-      throw new ByocVercelProviderError('byoc_credential_missing');
-    return {
-      provider,
-      allocationName: input.allocationName ?? this.sandboxId,
-      configuration: input.configuration ?? { provider },
-      locator: input.locator ?? null,
-      billing: input.byoc ? null : (input.billing ?? null),
-      containment: getWorktreeCredentialContainment(),
-      ...(input.sandboxKind ? { sandboxKind: input.sandboxKind } : {}),
-      ...(policy.data.egressMode !== 'allowlist'
-        ? {}
-        : {
-            egressAllowlist: buildNativeEgressAllowlist({
-              allowlist: policy.data.egressAllowlist ?? [],
-              networkSecretHosts: networkSecrets.flatMap(secret => secret.allowedHosts),
-              env: this.env,
-              repositoryUrl,
-              cloudAgentMcp,
-            }),
-          }),
-      ...(input.byoc ? { byoc: input.byoc } : {}),
-      ...(policy.data.egressAudit === true ? { egressAudit: true } : {}),
-      // Only an EC2 stack proxy needs the list: it terminates TLS for these hosts in open mode too.
-      ...(provider === 'aws-ec2' && networkSecrets.length > 0
-        ? {
-            networkSecretHosts: [
-              ...new Set(networkSecrets.flatMap(secret => secret.allowedHosts)),
-            ].sort(),
-          }
-        : {}),
-    };
   }
 
   private async readLegacyCutover(): Promise<LegacyCutover> {
@@ -4967,7 +4785,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         ...this.providerPin,
         allocationName: `sbx-${state.allocationId.replaceAll('-', '')}`,
       };
-      await this.writeProviderPin(pin);
+      await writeProviderPin(this.db, pin);
       this.providerPin = pin;
       this.provider = this.createProviderAdapter(pin);
     }
@@ -5312,7 +5130,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
           ? [...(this.workspaceNetworkSecretAuthority()?.grants ?? []), ...routeSecrets]
           : routeSecrets;
         networkSecretHosts = networkSecrets.flatMap(secret => secret.allowedHosts);
-        selectedPin = this.pinFromInput(
+        selectedPin = pinFromInput(
+          { sandboxId: this.sandboxId, env: this.env },
           selection,
           repository && repository.type !== 'github' ? repository.url : undefined,
           networkSecrets,
@@ -5375,7 +5194,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     // is fixed and a repeated prepare must not re-decide it.
     if (selectedPin !== undefined && state.kind === 'stopped') {
       const pin = selectedPin;
-      await this.writeProviderPin(pin);
+      await writeProviderPin(this.db, pin);
       this.providerPin = pin;
       this.provider = this.createProviderAdapter(pin);
     }
@@ -6584,7 +6403,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const pin = this.providerPin;
     if (pin?.containment && (!pin.containment.kilocode || !pin.containment.github)) {
       const upgraded = { ...pin, containment: getWorktreeCredentialContainment() };
-      await this.writeProviderPin(upgraded);
+      await writeProviderPin(this.db, upgraded);
       this.providerPin = upgraded;
       this.provider = this.createProviderAdapter(upgraded);
     }
@@ -10840,7 +10659,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
             throw new Error('Vercel allocation changed during runtime resolution');
           }
           const resolved = { ...this.providerPin, locator };
-          await this.writeProviderPin(resolved);
+          await writeProviderPin(this.db, resolved);
           this.providerPin = resolved;
         }),
       // Authoritative live grants: read at create and on every credential
@@ -10938,25 +10757,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private async readAllocation(): Promise<AllocationState> {
-    const row = await this.readAllocationRow();
-    return row === null ? initialAllocationState() : rowToState(row);
-  }
-
-  private async readAllocationRow(): Promise<AllocationRow | null> {
-    const rows = await this.db
-      .select()
-      .from(allocationTable)
-      .where(eq(allocationTable.id, ALLOCATION_ROW_ID));
-    return rows[0] ?? null;
+    return readAllocationState(this.db);
   }
 
   private async writeAllocation(state: AllocationState, previous?: AllocationState): Promise<void> {
-    const row = stateToRow(state);
     this.db.transaction(tx => {
-      tx.insert(allocationTable)
-        .values(row)
-        .onConflictDoUpdate({ target: allocationTable.id, set: row })
-        .run();
+      upsertAllocationState(tx, state);
       if (previous !== undefined && previous.allocationId !== state.allocationId) {
         resetRuntimeContract(this.ctx.storage.kv, state.allocationId);
         resetRuntimeIdentity(this.ctx.storage.kv);
@@ -11130,45 +10936,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
       'kind' in attachment &&
       attachment.kind === 'sandbox-status'
     );
-  }
-
-  private async readProviderPin(): Promise<StoredProviderPin | null> {
-    const rows = await this.db
-      .select({ pin: allocationTable.provider_pin })
-      .from(allocationTable)
-      .where(eq(allocationTable.id, ALLOCATION_ROW_ID));
-    const raw = rows[0]?.pin;
-    if (typeof raw !== 'string') return null;
-    let pin: StoredProviderPin;
-    try {
-      pin = JSON.parse(raw) as StoredProviderPin;
-    } catch {
-      return null;
-    }
-    if (!z.boolean().optional().safeParse(pin.egressAudit).success) {
-      throw new ProviderCreationError('invalid_configuration');
-    }
-    if (pin.egressAllowlist !== undefined) {
-      pin.egressAllowlist = nativeEgressAllowlistSchema.parse(pin.egressAllowlist);
-    }
-    pin.networkSecretHosts = awsStackProxyGrantSchema.shape.networkSecretHosts.parse(
-      pin.networkSecretHosts
-    );
-    const request: EgressRequest = {
-      egressMode: pin.egressAllowlist === undefined ? undefined : 'allowlist',
-      egressAudit: pin.egressAudit,
-    };
-    if (!this.egressRequestAllowed(pin.provider, pin.sandboxKind, request)) {
-      throw new ProviderCreationError('invalid_configuration');
-    }
-    return pin;
-  }
-
-  private async writeProviderPin(pin: StoredProviderPin): Promise<void> {
-    await this.db
-      .update(allocationTable)
-      .set({ provider_pin: JSON.stringify(pin) })
-      .where(eq(allocationTable.id, ALLOCATION_ROW_ID));
   }
 
   private workspaceArtifactFence(

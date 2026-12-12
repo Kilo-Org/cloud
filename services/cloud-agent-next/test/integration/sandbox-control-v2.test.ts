@@ -22,6 +22,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type ContainerUsageRpcMethods } from '@kilocode/container-usage';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
 import type { StoredProviderPin } from '../../src/control-plane/sandbox/provider-adapters.js';
+import { readProviderPin as readStoredProviderPin } from '../../src/control-plane/sandbox/provider-pin.js';
 import {
   allocation as allocationTable,
   routes as routesTable,
@@ -3720,16 +3721,13 @@ describe('SandboxControlV2 allocation egress policy', () => {
     await stub.prepare(prepareInput(firstSessionId, { egressAudit: true }));
     await awaitStarting(provider, stub);
     const pin = JSON.parse((await readProviderPin(stub)) ?? '{}') as StoredProviderPin;
-    await runInDurableObject(stub, async (instance, state) => {
+    await runInDurableObject(stub, async (_instance, state) => {
       const db = drizzle(state.storage, { logger: false });
       await db
         .update(allocationTable)
         .set({ provider_pin: JSON.stringify({ ...pin, ...placement }) })
         .where(eq(allocationTable.id, 'current'));
-      const persisted = instance as unknown as {
-        readProviderPin(): Promise<StoredProviderPin | null>;
-      };
-      await expect(persisted.readProviderPin()).rejects.toThrow(
+      await expect(readStoredProviderPin(db, state.id.name ?? state.id.toString())).rejects.toThrow(
         'Sandbox configuration is invalid or unsupported'
       );
     });

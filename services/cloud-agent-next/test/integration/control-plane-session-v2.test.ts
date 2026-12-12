@@ -759,31 +759,27 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
     expect(spec.branchMode).toBe('working');
   });
 
-  it('returns to default mode when the agent switches back to the default branch', async () => {
+  it('keeps a switched-back branch observed when no configured branch exists', async () => {
     const { sessionId, stub } = await setup();
     await seedMetadata(stub, sessionId, {}, {});
 
+    // A first-turn switch to X is the first observation, not a known default.
     await stub.onOutcome(
       { sessionId, status: 'completed', lastMessageId: 'm1' },
-      { branch: 'master', branchRepoFullName: 'acme/widgets' }
+      { branch: 'feature/first', branchRepoFullName: 'acme/widgets' }
     );
-    expect((await stub.getMetadata())?.workspace?.defaultBranchName).toBe('master');
-    expect((await stub.getMetadata())?.workspace?.observedBranchName).toBe('master');
-
     await stub.onOutcome(
       { sessionId, status: 'completed', lastMessageId: 'm1' },
-      { branch: 'feature/switched', branchRepoFullName: 'acme/widgets' }
+      { branch: 'feature/second', branchRepoFullName: 'acme/widgets' }
     );
-    expect((await stub.getMetadata())?.workspace?.observedBranchName).toBe('feature/switched');
-
     await stub.onOutcome(
       { sessionId, status: 'completed', lastMessageId: 'm1' },
-      { branch: 'master', branchRepoFullName: 'acme/widgets' }
+      { branch: 'feature/first', branchRepoFullName: 'acme/widgets' }
     );
 
     const metadata = await stub.getMetadata();
-    expect(metadata?.workspace?.observedBranchName).toBeUndefined();
-    expect(metadata?.workspace?.defaultBranchName).toBe('master');
+    expect(metadata?.workspace?.observedBranchName).toBe('feature/first');
+    expect(metadata?.workspace).not.toHaveProperty('defaultBranchName');
     const spec = await runInDurableObject(
       stub,
       instance =>
@@ -793,8 +789,8 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
           }
         ).registration.spec
     );
-    expect(spec.branch).toBeUndefined();
-    expect(spec.branchMode).toBe('default');
+    expect(spec.branch).toBe('feature/first');
+    expect(spec.branchMode).toBe('observed');
   });
 
   it('keeps the newer branch in the rows when two adoptions race', async () => {

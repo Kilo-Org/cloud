@@ -434,7 +434,6 @@ import { createMessageCallbacks, lastSeenBranch, type MessageCallbacks } from '.
 import {
   isLaunchObservation,
   nextRegistrationSpecForConfiguredBranch,
-  nextRegistrationSpecForDefaultBranch,
   nextRegistrationSpecForObservedBranch,
   shouldAdoptObservedBranch,
   type ObservedBranch,
@@ -4756,41 +4755,21 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     if (metadata === null || !shouldAdoptObservedBranch(metadata)) return undefined;
     const launch = isLaunchObservation(metadata, observation);
     if (!launch) {
-      await this.updateRegistrationBranch(observation, false, undefined);
+      await this.updateRegistrationBranch(observation, false, false);
       return undefined;
     }
     const configured = metadata.workspace?.branchName ?? metadata.workspace?.generatedBranchName;
     const prior = metadata.workspace?.observedBranchName;
-    const defaultBranch = metadata.workspace?.defaultBranchName;
-    // A switch back to the configured branch, or to the default branch that a
-    // session with no configured branch started on, clears the observation.
+    // A switch back to the configured branch clears the previous observation.
     // With no previous observation, an observation equal to the configured
     // branch is not a switch, so the generated/requested checkout rule stays.
-    const clearing =
-      prior === undefined
-        ? undefined
-        : configured !== undefined
-          ? observation.branch === configured
-            ? ('configured' as const)
-            : undefined
-          : observation.branch === defaultBranch
-            ? ('default' as const)
-            : undefined;
-    if (
-      clearing === undefined &&
-      (observation.branch === configured || prior === observation.branch)
-    )
+    // Without a configured branch every observed branch stays observed.
+    const clearing = prior !== undefined && observation.branch === configured;
+    if (!clearing && (observation.branch === configured || prior === observation.branch))
       return undefined;
     const workspace = { ...metadata.workspace };
-    if (clearing !== undefined) delete workspace.observedBranchName;
-    else {
-      workspace.observedBranchName = observation.branch;
-      // The first branch a no-config session reports is the repository default
-      // it started on. Remember it, so a later switch back restores default
-      // mode instead of pinning the checkout to that branch.
-      if (configured === undefined && workspace.defaultBranchName === undefined)
-        workspace.defaultBranchName = observation.branch;
-    }
+    if (clearing) delete workspace.observedBranchName;
+    else workspace.observedBranchName = observation.branch;
     const validated = CurrentSessionMetadataSchema.safeParse({ ...metadata, workspace });
     if (!validated.success) {
       logger
@@ -4813,20 +4792,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private async updateRegistrationBranch(
     observation: ObservedBranch,
     launch: boolean,
-    clearing: 'configured' | 'default' | undefined
+    clearing: boolean
   ): Promise<void> {
     const registration = this.registration;
     if (registration === null) return;
     const metadata = this.metadata;
-    let spec = registration.spec;
-    if (clearing === undefined) {
-      spec = nextRegistrationSpecForObservedBranch(registration.spec, observation, launch);
-    } else if (metadata !== null) {
-      spec =
-        clearing === 'default'
-          ? nextRegistrationSpecForDefaultBranch(registration.spec, metadata)
-          : nextRegistrationSpecForConfiguredBranch(registration.spec, metadata);
-    }
+    const spec = clearing
+      ? metadata === null
+        ? registration.spec
+        : nextRegistrationSpecForConfiguredBranch(registration.spec, metadata)
+      : nextRegistrationSpecForObservedBranch(registration.spec, observation, launch);
     if (spec === registration.spec) return;
     const updated = { ...registration, spec };
     await this.ctx.storage.put(REGISTRATION_KEY, updated);

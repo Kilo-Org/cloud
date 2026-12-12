@@ -54,7 +54,15 @@ export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) 
   const [dirtyLimits, setDirtyLimits] = useState<ReadonlySet<string>>(new Set());
   const [overwriteLimits, setOverwriteLimits] = useState(false);
   const [showBlocked, setShowBlocked] = useState(false);
-  const blockedCount = bots?.filter(bot => Boolean(bot.blockedAt || bot.blockedReason)).length ?? 0;
+  const blockedCount = new Set(
+    (bots ?? []).filter(bot => Boolean(bot.blockedAt || bot.blockedReason)).map(bot => bot.id)
+  ).size;
+  const membershipCountByBotId = new Map<string, number>();
+  for (const row of bots ?? []) {
+    if (row.organizationId !== null) {
+      membershipCountByBotId.set(row.id, (membershipCountByBotId.get(row.id) ?? 0) + 1);
+    }
+  }
   const visibleBots = showBlocked
     ? (bots ?? [])
     : (bots?.filter(bot => !bot.blockedAt && !bot.blockedReason) ?? []);
@@ -351,7 +359,15 @@ export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) 
                               variant="destructive"
                               size="sm"
                               disabled={removeMutation.isPending}
-                              onClick={() => removeMutation.mutate({ userId: bot.id })}
+                              onClick={() => {
+                                const membershipCount = membershipCountByBotId.get(bot.id) ?? 0;
+                                const confirmed = window.confirm(
+                                  `Permanently retire ${bot.id} globally? This blocks the bot across all organizations and removes ${membershipCount} organization membership${membershipCount === 1 ? '' : 's'}.`
+                                );
+                                if (confirmed) {
+                                  removeMutation.mutate({ userId: bot.id });
+                                }
+                              }}
                             >
                               Remove
                             </Button>

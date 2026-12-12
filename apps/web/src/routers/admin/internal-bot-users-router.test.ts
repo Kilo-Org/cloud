@@ -66,7 +66,11 @@ const mockTxSelectLimit = jest.fn(async () => [
     blockedByKiloUserId: null as string | null,
   },
 ]);
-const mockTxLockedMemberships = jest.fn(async () => [
+const mockTxForUpdate = jest.fn((mode: string) => ({
+  limit: mockTxSelectLimit,
+  mode,
+}));
+const mockTxLockedMemberships = jest.fn(async (_mode: string) => [
   { organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID },
 ]);
 const mockTxDeleteReturning = jest.fn(async () => {
@@ -76,6 +80,28 @@ const mockTxDeleteReturning = jest.fn(async () => {
 const mockTxUpdateWhere = jest.fn(async () => {
   callOrder.push('updateRetiredMarker');
 });
+const mockTx = {
+  select: () => ({
+    from: () => ({
+      where: () => ({
+        for: mockTxForUpdate,
+        orderBy: () => ({
+          for: mockTxLockedMemberships,
+        }),
+      }),
+    }),
+  }),
+  delete: () => ({
+    where: () => ({
+      returning: mockTxDeleteReturning,
+    }),
+  }),
+  update: () => ({
+    set: () => ({
+      where: mockTxUpdateWhere,
+    }),
+  }),
+};
 
 jest.doMock('@/lib/user/block', () => ({
   blockUser: mockBlockUser,
@@ -90,30 +116,7 @@ jest.doMock('@kilocode/web-shared/lib/uts-bff/web-authority-outbox', () => ({
   userAuthorityActor: (id: string | null | undefined, fallback: string) =>
     id ? `user:${id}` : `system:${fallback}`,
   withWebAuthorityWriter: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
-    callback({
-      select: () => ({
-        from: () => ({
-          where: () => ({
-            for: () => ({
-              limit: mockTxSelectLimit,
-            }),
-            orderBy: () => ({
-              for: mockTxLockedMemberships,
-            }),
-          }),
-        }),
-      }),
-      delete: () => ({
-        where: () => ({
-          returning: mockTxDeleteReturning,
-        }),
-      }),
-      update: () => ({
-        set: () => ({
-          where: mockTxUpdateWhere,
-        }),
-      }),
-    })
+    callback(mockTx)
   ),
 }));
 
@@ -519,6 +522,7 @@ describe('admin internal bot users: remove', () => {
     mockTxUpdateWhere.mockReset().mockImplementation(async () => {
       callOrder.push('updateRetiredMarker');
     });
+    mockTxForUpdate.mockClear();
     mockTxSelectLimit.mockReset().mockResolvedValue([
       {
         id: 'bot-internal-kwf-security-janitors',
@@ -550,13 +554,14 @@ describe('admin internal bot users: remove', () => {
       blocked: true,
       membershipsRemoved: 1,
     });
-    expect(mockBlockUser).toHaveBeenCalledWith(
-      expect.objectContaining({
-        kiloUserId: 'bot-internal-kwf-security-janitors',
-        reason: expect.stringMatching(/^retired-internal-bot at .*: Retired legacy KWF bot$/),
-        blockedByKiloUserId: 'admin-user-1',
-      })
-    );
+    expect(mockTxForUpdate).toHaveBeenCalledWith('update');
+    expect(mockTxLockedMemberships).toHaveBeenCalledWith('update');
+    expect(mockBlockUser).toHaveBeenCalledWith({
+      kiloUserId: 'bot-internal-kwf-security-janitors',
+      reason: expect.stringMatching(/^retired-internal-bot at .*: Retired legacy KWF bot$/),
+      blockedByKiloUserId: 'admin-user-1',
+      dbOrTx: mockTx,
+    });
     expect(mockScheduleRealtimeClose).toHaveBeenCalledWith({
       kiloUserId: 'bot-internal-kwf-security-janitors',
     });
@@ -659,15 +664,21 @@ describe('admin internal bot users: remove', () => {
       })
     ).rejects.toMatchObject({ code: 'NOT_FOUND' });
 
-    mockTxSelectLimit.mockResolvedValueOnce([
+    for (const candidate of [
       { id: 'bot-internal-not-a-bot', isBot: false, isAdmin: false, isSuperAdmin: false },
-    ]);
-    await expect(
-      removeInternalBot({
-        input: { userId: 'bot-internal-not-a-bot' },
-        ctx: { user: { id: 'admin-user-1' } },
-      })
-    ).rejects.toMatchObject({ code: 'CONFLICT' });
+      { id: 'bot-internal-admin', isBot: true, isAdmin: true, isSuperAdmin: false },
+      { id: 'bot-internal-super-admin', isBot: true, isAdmin: false, isSuperAdmin: true },
+    ]) {
+      mockTxSelectLimit.mockResolvedValueOnce([
+        { ...candidate, blockedAt: null, blockedReason: null, blockedByKiloUserId: null },
+      ]);
+      await expect(
+        removeInternalBot({
+          input: { userId: candidate.id },
+          ctx: { user: { id: 'admin-user-1' } },
+        })
+      ).rejects.toMatchObject({ code: 'CONFLICT' });
+    }
     expect(mockBlockUser).not.toHaveBeenCalled();
   });
 });

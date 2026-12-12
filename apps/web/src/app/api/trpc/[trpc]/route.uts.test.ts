@@ -428,12 +428,14 @@ test('retired legacy KWF internal bot tRPC bearers are refused before account lo
     client_id: 'kwf-dashboard',
     req: 'kwf-dashboard',
   });
+  mockVerifierState.mockClear();
   const usageUrl = new URL('http://localhost:3000/api/trpc/usageAnalytics.getTable');
   usageUrl.searchParams.set('input', JSON.stringify({ organizationId: payer, viewAs: 'self' }));
   const usageResponse = await trpcGet(
     new Request(usageUrl, { headers: { authorization: `Bearer ${usageToken}` } })
   );
   expect(usageResponse.status).toBe(401);
+  expect(mockVerifierState).not.toHaveBeenCalled();
 
   const dispatchToken = await policyFixture.token({
     sub: subject,

@@ -2727,13 +2727,11 @@ describe('getSessionUsageFromBilling', () => {
     await db.insert(microdollar_usage_metadata).values([
       {
         id: firstUsageId,
-        message_id: `msg_${firstUsageId}`,
         session_id: sessionId,
         created_at: '2026-06-18T10:00:00.000Z',
       },
       {
         id: laterUsageId,
-        message_id: `msg_${laterUsageId}`,
         session_id: sessionId,
         created_at: '2026-06-18T12:00:00.000Z',
       },
@@ -2782,7 +2780,6 @@ describe('getSessionUsageFromBilling', () => {
     await db.insert(microdollar_usage_metadata).values(
       rows.map((row, index) => ({
         id: ids[index]!,
-        message_id: `msg_${ids[index]}`,
         session_id: sessionId,
         created_at: row.createdAt,
       }))

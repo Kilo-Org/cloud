@@ -19,6 +19,12 @@ import { isDelegatedBillingProvider } from '@kilocode/web-shared/lib/ai-gateway/
 import { errorExceptInTest, logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { withRequestId } from '@kilocode/web-shared/lib/ai-gateway/request-id';
 import { isModelRewriteExempt } from '@kilocode/web-shared/lib/ai-gateway/model-rewrite-exempt';
+import { isRecord } from '@kilocode/web-shared/lib/ai-gateway/providers/json-schema-traversal';
+import {
+  getOutputHeaders,
+  wrapInSafeNextResponse,
+} from '@kilocode/web-shared/lib/ai-gateway/upstream-response-headers';
+import { createUpstreamIdArchive } from '@kilocode/web-shared/lib/r2/upstream-id';
 import type { createParser } from 'eventsource-parser';
 import { NextResponse } from 'next/server';
 
@@ -35,9 +41,81 @@ export type RequestLogCapture = {
   setReadError(error: unknown, partialBody?: string): void;
 };
 
+/**
+ * Clients see the request's usage id, the `microdollar_usage.id` it is recorded under, as the
+ * response id instead of the upstream provider's id. `onUpstreamId` receives every upstream id the
+ * rewrite replaces, so it can be archived; see `UpstreamIdCapture`.
+ */
+export type ResponseIdRewrite = {
+  usageId: string;
+  onUpstreamId: (upstreamId: string) => void;
+};
+
+/**
+ * Replaces the upstream response id in `value.id` with the usage id. A value without an id gets
+ * none. Only response ids go through here, never tool call, content block or output item ids.
+ */
+export function rewriteResponseId(value: { id?: unknown }, ids: ResponseIdRewrite) {
+  if (typeof value.id !== 'string' || value.id === '') return;
+  ids.onUpstreamId(value.id);
+  value.id = ids.usageId;
+}
+
+/**
+ * A `ResponseIdRewrite` that archives the upstream ids it replaces under `usageId`. Call it in the
+ * request scope, since the archive upload is scheduled with `after()` when this runs.
+ * `upstreamIdFallback` is the id usage accounting read from the upstream response, which the
+ * archive uses when the rewrite never saw one, such as after the client disconnected.
+ */
+export function archivedResponseIds(
+  usageId: string,
+  vercelRequestId: string | null,
+  upstreamIdFallback?: Promise<string | null | undefined>
+): ResponseIdRewrite {
+  const archive = createUpstreamIdArchive(usageId, vercelRequestId);
+  if (upstreamIdFallback) archive?.captureUpstreamIdFallback(upstreamIdFallback);
+  return { usageId, onUpstreamId: id => archive?.captureUpstreamId(id) };
+}
+
+export type ErrorBodyIds = {
+  id?: unknown;
+  generationId?: unknown;
+  provider_metadata?: unknown;
+  providerMetadata?: unknown;
+};
+
+function vercelGenerationId(metadata: unknown): string | undefined {
+  if (!isRecord(metadata) || !isRecord(metadata.gateway)) return undefined;
+  const { generationId } = metadata.gateway;
+  return typeof generationId === 'string' && generationId !== '' ? generationId : undefined;
+}
+
+/**
+ * Removes the upstream response id from an upstream error body that is forwarded: the top-level
+ * `id` becomes the usage id, and Vercel's other copies, `generationId` and the provider metadata
+ * that can hold `gateway.generationId`, are dropped. A body without a top-level id keeps none, but
+ * the Vercel id it carried still goes to `onUpstreamId`. Mutates `body`.
+ */
+export function rewriteErrorBodyIds(body: ErrorBodyIds, ids: ResponseIdRewrite) {
+  if (typeof body.id !== 'string' || body.id === '') {
+    const vercelId =
+      vercelGenerationId(body.provider_metadata) ??
+      vercelGenerationId(body.providerMetadata) ??
+      (typeof body.generationId === 'string' && body.generationId !== ''
+        ? body.generationId
+        : undefined);
+    if (vercelId) ids.onUpstreamId(vercelId);
+  }
+  rewriteResponseId(body, ids);
+  delete body.generationId;
+  delete body.provider_metadata;
+  delete body.providerMetadata;
+}
+
 export type RewriteResponseParams = {
   response: Response;
   usageContext: ResponseUsageContext;
+  responseIds: ResponseIdRewrite;
   capture: RequestLogCapture | null;
   vercelRequestId: string | null;
   reasoningEffort: string | null;
@@ -76,6 +154,8 @@ export type ResponseMetadata = {
   model?: string;
   provider_metadata?: VercelProviderMetaData;
   providerMetadata?: VercelProviderMetaData;
+  /** Vercel's generation id, a second copy of the upstream response id. */
+  generationId?: string;
 };
 
 export function rewriteResponseMetadata(value: ResponseMetadata, context: ResponseUsageContext) {
@@ -87,6 +167,7 @@ export function rewriteResponseMetadata(value: ResponseMetadata, context: Respon
     delete value.provider_metadata;
     delete value.providerMetadata;
   }
+  delete value.generationId;
 }
 
 export type ResponseReadError = {
@@ -285,6 +366,28 @@ export async function rewriteJsonResponse<Body extends object>({
     { status: response.status, statusText: response.statusText, headers },
     mutate
   );
+}
+
+/**
+ * Forwards an upstream error response with its status and headers, replacing only the top-level
+ * response id of a JSON object body, and the Vercel copies of it (see `rewriteErrorBodyIds`). A body
+ * that is not JSON, or not an object, passes through.
+ */
+export async function forwardErrorResponse(
+  response: Response,
+  responseIds: ResponseIdRewrite
+): Promise<NextResponse> {
+  if (!response.headers.get('content-type')?.includes('application/json')) {
+    return wrapInSafeNextResponse(response);
+  }
+  return rewriteJsonResponse({
+    response,
+    headers: getOutputHeaders(response),
+    vercelRequestId: null,
+    capture: null,
+    reasoningEffort: null,
+    mutate: body => rewriteErrorBodyIds(body, responseIds),
+  });
 }
 
 export function partialCapturedBody(capturedChunks: string[] | null): string | undefined {

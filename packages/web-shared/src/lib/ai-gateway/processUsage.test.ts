@@ -113,6 +113,16 @@ jest.mock('./providers/upstream-request', () => ({
 const mockedReportUsageEvent = jest.mocked(reportUsageEvent);
 const mockedDeliverUsageEventWireBody = jest.mocked(deliverUsageEventWireBody);
 
+async function findMetadataByUser(kiloUserId: string) {
+  const rows = await db
+    .select(getTableColumns(microdollar_usage_metadata))
+    .from(microdollar_usage_metadata)
+    .innerJoin(microdollar_usage, eq(microdollar_usage_metadata.id, microdollar_usage.id))
+    .where(eq(microdollar_usage.kilo_user_id, kiloUserId));
+  expect(rows).toHaveLength(1);
+  return rows[0];
+}
+
 async function readRoutingMetadata(id: string) {
   const pickedModel = alias(routing_model, 'picked_routing_model');
   const freshModel = alias(routing_model, 'fresh_routing_model');
@@ -1388,7 +1398,6 @@ describe('logMicrodollarUsage', () => {
             where: eq(microdollar_usage_metadata.id, usageId),
           });
           expect(metadata).toMatchObject({
-            message_id: messageId,
             status_code: 202,
           });
           expect((await findUserById(user.id))?.microdollars_used).toBe(1000);
@@ -1475,7 +1484,6 @@ describe('logMicrodollarUsage', () => {
             where: eq(microdollar_usage_metadata.id, result.usageId),
           });
           expect(metadata).toMatchObject({
-            message_id: generation.data.id,
             status_code: 202,
           });
           expect((await findUserById(user.id))?.microdollars_used).toBe(129158);
@@ -1585,6 +1593,66 @@ describe('logMicrodollarUsage', () => {
     });
   });
 
+  test('keeps the upstream response id in memory for the generation lookup', async () => {
+    const user = await insertTestUser();
+    const messageId = `gen-in-memory-${crypto.randomUUID()}`;
+    jest.mocked(fetchGeneration).mockReset();
+    jest.mocked(fetchGeneration).mockResolvedValueOnce(undefined);
+
+    const result = await countAndStoreUsage(
+      new Response(
+        JSON.stringify({
+          id: messageId,
+          model: 'test-model',
+          choices: [{ message: { content: 'Test response' }, finish_reason: 'stop' }],
+          usage: {
+            cost: 0,
+            is_byok: false,
+            prompt_tokens: 10,
+            completion_tokens: 2,
+            total_tokens: 12,
+          },
+        }),
+        { headers: { 'content-type': 'application/json' } }
+      ),
+      { ...createBaseUsageContext(user), isStreaming: false },
+      undefined
+    ).usagePromise;
+
+    assert(result);
+    expect(fetchGeneration).toHaveBeenCalledWith(messageId, OPENROUTER);
+    const metadata = await db.query.microdollar_usage_metadata.findFirst({
+      where: eq(microdollar_usage_metadata.id, result.usageId),
+    });
+    expect(metadata).toBeTruthy();
+  });
+
+  test('stores a record from an older sender that still carries message_id', async () => {
+    const user = await insertTestUser({ microdollars_used: 0 });
+    const fixture = await defineMicrodollarUsage();
+    const body = UsageRecordRequestSchema.parse(
+      JSON.parse(
+        JSON.stringify({
+          ...toUsageRecordWireBody({
+            core: { ...fixture.core, kilo_user_id: user.id, cost: 70 },
+            metadata: fixture.metadata,
+            prior_microdollar_usage: 0,
+            posthog_distinct_id: null,
+          }),
+          metadata: { ...fixture.metadata, message_id: 'gen-from-older-sender' },
+        })
+      )
+    );
+    expect(body.metadata).not.toHaveProperty('message_id');
+
+    expect(await insertUsageRecord(body.core, body.metadata)).not.toBeNull();
+
+    const metadata = await db.query.microdollar_usage_metadata.findFirst({
+      where: eq(microdollar_usage_metadata.id, body.core.id),
+    });
+    expect(metadata).toBeTruthy();
+  });
+
   async function waitForExpectation(expectation: () => Promise<void>): Promise<void> {
     const deadline = Date.now() + 2000;
     let lastError: unknown;
@@ -1630,9 +1698,7 @@ describe('logMicrodollarUsage', () => {
       const updatedUser = await findUserById(user.id);
       expect(updatedUser?.microdollars_used).toBe(1500); // 1000 + 500
 
-      const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
-        where: eq(microdollar_usage_metadata.message_id, usageStats.messageId),
-      });
+      const metadataRecord = await findMetadataByUser(user.id);
       expect(metadataRecord).toBeTruthy();
 
       const usageRecord = await db.query.microdollar_usage.findFirst({
@@ -1681,9 +1747,7 @@ describe('logMicrodollarUsage', () => {
 
     await logMicrodollarUsage(usageStats, usageContext);
 
-    const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
-      where: eq(microdollar_usage_metadata.message_id, usageStats.messageId),
-    });
+    const metadataRecord = await findMetadataByUser(user.id);
     const [usageViewRecord] = await db
       .select({ system_prompt_kind: microdollar_usage_view.system_prompt_kind })
       .from(microdollar_usage_view)
@@ -1708,9 +1772,7 @@ describe('logMicrodollarUsage', () => {
       inference_region: region,
     });
 
-    const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
-      where: eq(microdollar_usage_metadata.message_id, usageStats.messageId),
-    });
+    const metadataRecord = await findMetadataByUser(user.id);
     if (!stored) {
       expect(metadataRecord?.inference_region_id).toBeNull();
       return;
@@ -1741,9 +1803,7 @@ describe('logMicrodollarUsage', () => {
 
     await logMicrodollarUsage(usageStats, usageContext);
 
-    const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
-      where: eq(microdollar_usage_metadata.message_id, 'test-msg-session'),
-    });
+    const metadataRecord = await findMetadataByUser(user.id);
     expect(metadataRecord).toBeTruthy();
     expect(metadataRecord?.session_id).toBe('task-abc123');
   });
@@ -1974,9 +2034,7 @@ describe('logMicrodollarUsage', () => {
 
     await logMicrodollarUsage(usageStats, usageContext);
 
-    const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
-      where: eq(microdollar_usage_metadata.message_id, 'test-msg-client-request'),
-    });
+    const metadataRecord = await findMetadataByUser(user.id);
     expect(metadataRecord).toBeTruthy();
     expect(metadataRecord?.client_request_id).toBe('req-abc-123');
   });
@@ -1995,9 +2053,7 @@ describe('logMicrodollarUsage', () => {
 
     await logMicrodollarUsage(usageStats, createBaseUsageContext(user));
 
-    const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
-      where: eq(microdollar_usage_metadata.message_id, 'test-msg-no-client-request'),
-    });
+    const metadataRecord = await findMetadataByUser(user.id);
     expect(metadataRecord).toBeTruthy();
     expect(metadataRecord?.client_request_id).toBeNull();
   });
@@ -2019,7 +2075,7 @@ describe('logMicrodollarUsage', () => {
       where: eq(microdollar_usage_metadata.id, usageId),
     });
     expect(usageRecord?.kilo_user_id).toBe(user.id);
-    expect(metadataRecord?.message_id).toBe(`test-msg-${usageId}`);
+    expect(metadataRecord?.id).toBe(usageId);
   });
 
   test('stores usage data without incrementing user microdollars for zero cost', async () => {
@@ -2051,9 +2107,7 @@ describe('logMicrodollarUsage', () => {
     const updatedUser = await findUserById('test-log-user-2');
     expect(updatedUser?.microdollars_used).toBe(2000); // unchanged
 
-    const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
-      where: eq(microdollar_usage_metadata.message_id, 'test-msg-456'),
-    });
+    const metadataRecord = await findMetadataByUser(user.id);
     expect(metadataRecord).toBeTruthy();
 
     const usageRecord = await db.query.microdollar_usage.findFirst({
@@ -2145,9 +2199,9 @@ describe('logMicrodollarUsage', () => {
       promptInfo: { system_prompt_length: 'You are an assistant'.length, system_prompt_kind: null },
     };
 
-    await logMicrodollarUsage(usageStats1, usageContext1);
-    await logMicrodollarUsage(usageStats2, usageContext2);
-    await logMicrodollarUsage(usageStats3, usageContext3);
+    const id1 = (await logMicrodollarUsage(usageStats1, usageContext1))?.usageId;
+    const id2 = (await logMicrodollarUsage(usageStats2, usageContext2))?.usageId;
+    const id3 = (await logMicrodollarUsage(usageStats3, usageContext3))?.usageId;
 
     const updatedUser = await findUserById('test-dedup-user');
     expect(updatedUser?.microdollars_used).toBe(4200); // 3000 + 300 + 400 + 500
@@ -2162,16 +2216,15 @@ describe('logMicrodollarUsage', () => {
       .select(getTableColumns(microdollar_usage_metadata))
       .from(microdollar_usage_metadata)
       .innerJoin(microdollar_usage, eq(microdollar_usage_metadata.id, microdollar_usage.id))
-      .where(eq(microdollar_usage.kilo_user_id, 'test-dedup-user'))
-      .orderBy(microdollar_usage_metadata.message_id);
+      .where(eq(microdollar_usage.kilo_user_id, 'test-dedup-user'));
 
     // If we get here, the tables exist and we can test deduplication
     expect(relevantMetadata).toHaveLength(3);
 
     // Test deduplication by checking that shared values have the same IDs
-    const metadata1 = relevantMetadata.find(r => r.message_id === 'dedup-msg-1')!;
-    const metadata2 = relevantMetadata.find(r => r.message_id === 'dedup-msg-2')!;
-    const metadata3 = relevantMetadata.find(r => r.message_id === 'dedup-msg-3')!;
+    const metadata1 = relevantMetadata.find(r => r.id === id1)!;
+    const metadata2 = relevantMetadata.find(r => r.id === id2)!;
+    const metadata3 = relevantMetadata.find(r => r.id === id3)!;
 
     // Records 1 and 3 should share the same user-agent ID (both use 'test-agent-1')
     expect(metadata1.http_user_agent_id).toBe(metadata3.http_user_agent_id);
@@ -2219,9 +2272,7 @@ describe('logMicrodollarUsage', () => {
 
     await logMicrodollarUsage(usageStats, usageContext);
 
-    const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
-      where: eq(microdollar_usage_metadata.message_id, 'test-org-msg-123'),
-    });
+    const metadataRecord = await findMetadataByUser(user.id);
 
     expect(metadataRecord).toBeTruthy();
 
@@ -3115,9 +3166,7 @@ describe('logMicrodollarUsage', () => {
     }
 
     expect((await findUserById('test-custom-llm-free-user'))?.microdollars_used).toBe(1000);
-    const metadataRecord = await db.query.microdollar_usage_metadata.findFirst({
-      where: eq(microdollar_usage_metadata.message_id, 'test-custom-llm-free'),
-    });
+    const metadataRecord = await findMetadataByUser(user.id);
     expect(metadataRecord?.is_free).toBe(true);
   });
 
@@ -3865,8 +3914,7 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
   // `machine_id`, `session_id`, `editor_name`, and `project_id` cannot
   // realistically carry NULs in production. The realistic vector is fields
   // sourced from the JSON request body or upstream LLM responses:
-  // `model`, `requested_model`, `inference_provider`, `finish_reason`,
-  // `message_id`.
+  // `model`, `requested_model`, `inference_provider`, `finish_reason`.
   // The sanitizer still covers every string field defensively.
   const makeUsageContext = (overrides: Partial<MicrodollarUsageContext> = {}) =>
     ({
@@ -3933,7 +3981,6 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
     // see KILOCODE-WEB-1G3Z.
     const usageStats: MicrodollarUsageStats = {
       ...baseUsageStats,
-      messageId: 'msg\u0000id',
       model: 'provider/model\u0000evil',
       inference_provider: 'prov\u0000',
       finish_reason: 'stop\u0000',
@@ -3955,7 +4002,6 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
 
     // metadata fields (from the upstream response)
     expect(metadata.finish_reason).toBe('stop');
-    expect(metadata.message_id).toBe('msgid');
 
     // No stray NUL bytes anywhere in the returned record.
     for (const value of Object.values(core)) {
@@ -4041,7 +4087,6 @@ describe('toInsertableDbUsageRecord NUL-byte sanitization', () => {
     expect(metadata.session_id).toBe('session');
     expect(metadata.editor_name).toBe('vscode');
     expect(metadata.finish_reason).toBe('stop');
-    expect(metadata.message_id).toBe('msg-id');
   });
 
   test('stores audio transcription api kind metadata', async () => {

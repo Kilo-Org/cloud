@@ -4,6 +4,7 @@ import {
   type UtsEnvironment,
   audienceOfResource,
   audienceOfScope,
+  endpointScopesOfResource,
 } from '@kilocode/uts-contracts';
 import { readBoundedText } from '../request-body';
 
@@ -92,5 +93,26 @@ export function targetMismatch(scopes: readonly string[], audiences: readonly st
   return (
     scopes.some(scope => !audiences.includes(audienceOfScope(scope))) ||
     audiences.some(audience => !scopeAudiences.has(audience))
+  );
+}
+
+/**
+ * Checks exact RFC 8707 `resource` indicators against `scopes` in `environment`. Path-specific
+ * gateway endpoint resources (such as `/api/v1/profile` or `/api/v1/chat/completions`) admit only
+ * their advertised scopes; origin and URN resources admit any scope of their audience.
+ */
+export function resourceTargetMismatch(
+  scopes: readonly string[],
+  resources: readonly string[],
+  environment: UtsEnvironment
+): boolean {
+  const allowsScope = (resource: string, scope: string): boolean => {
+    const endpointScopes = endpointScopesOfResource(resource, environment);
+    if (endpointScopes !== null) return endpointScopes.includes(scope);
+    return audienceOfResource(resource, environment) === audienceOfScope(scope);
+  };
+  return (
+    scopes.some(scope => !resources.some(resource => allowsScope(resource, scope))) ||
+    resources.some(resource => !scopes.some(scope => allowsScope(resource, scope)))
   );
 }

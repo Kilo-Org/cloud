@@ -34,7 +34,7 @@ import { resolveStsCanaryDiscovery } from './sts-canary-metadata';
  * has no STS environment and answers `null` too.
  *
  * The resolved STS publish environment travels with the URL: the route must refuse a discovery
- * whose environment disagrees (a production deployment configured with the staging `STS_URL`).
+ * whose environment disagrees (for example, production configured with a foreign `STS_URL`).
  */
 export type StsCanaryVerifyTarget = {
   url: string;
@@ -73,9 +73,8 @@ export type StsCanaryConfiguration = {
 
 /**
  * The canary's discovery document, metadata URL and verify destination together, or `null` when
- * this deployment must not run it. Both sides must name the same STS environment: a production
- * deployment configured with the staging `STS_URL` would otherwise verify staging tokens and probe
- * production, and the reverse likewise.
+ * this deployment must not run it. The STS issuer must belong to the same environment as the
+ * verify destination.
  */
 export function stsCanaryConfiguration(
   runtime: VercelRuntime,

@@ -29,8 +29,16 @@ async function resetObject(
 export async function resetBundleObject(stub: DurableObjectStub): Promise<void> {
   await resetObject(
     stub,
-    ['bundle', 'delivery_counter'],
-    ['bundle-keys', 'bundle-fill-id', 'bundle-generation', 'producer_last_event_at']
+    ['bundle', 'delivery_counter', 'bundle_delivered_key'],
+    [
+      'bundle-keys',
+      'bundle-fill-id',
+      'bundle-generation',
+      'producer_last_event_at',
+      'bundle-delivered-key-index-v1-through-seq',
+      'audit-relay-next-at',
+      'delivered-key-backfill-pending',
+    ]
   );
 }
 
@@ -90,6 +98,13 @@ export async function resetDbMigrationLeaseObject(stub: DurableObjectStub): Prom
 
 /** The aborted instance also forgets its minting credential and manager access token. */
 export async function resetDeployTokenObject(stub: DurableObjectStub): Promise<void> {
+  await runInDurableObject(stub, (_instance, state) => {
+    for (const [key] of state.storage.kv.list({ prefix: 'slot_routes_by_script:' })) {
+      state.storage.kv.delete(key);
+    }
+    state.storage.kv.delete('window_check_script_baseline');
+    state.storage.kv.delete('window_check_custom_domains');
+  });
   await resetObject(stub, [
     'deploy_token',
     'deploy_token_sweep',

@@ -12,6 +12,7 @@ import {
   ProviderTypeSchema,
   type ProviderType,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
+import { KiloRequestFactsSchema } from '@kilocode/web-shared/lib/r2/upstream-id';
 import { getByokKeyDefaultRank } from '@kilocode/web-shared/lib/ai-gateway/byok/route-order';
 import type { KeyPlanStep } from '@kilocode/web-shared/lib/ai-gateway/providers/route-plan';
 
@@ -188,20 +189,25 @@ const RoutingDecisionStepSchema = z.union([
   z.object({
     step: z.literal('chatgpt'),
     outcome: z.literal('rejected'),
-    /** `unreadable-credential`: the KMS service did not open the stored connection. */
+    /**
+     * `unreadable-credential`: the KMS service did not open the stored connection. `reconnect` is
+     * only in older records; a terminally dead credential is now a skipped step.
+     */
     reason: z.enum(['reconnect', 'unreadable-credential']),
   }),
   z.object({
     step: z.literal('chatgpt'),
     outcome: z.literal('skipped'),
     /**
-     * `disabled`: the connection exists but is disabled, either turned off by a person or
-     * after OpenAI rejected its tokens. The row is not decrypted, so the two are not told apart.
+     * `disabled`: the connection exists but its owner turned it off. Records written before
+     * terminal failures stopped turning the row off also use it for those.
+     * `reconnect`: the enabled connection's credential was terminally rejected.
      * The other reasons are those of `ByokUnservableReasonSchema`.
      */
     reason: z.enum([
       'unavailable',
       'disabled',
+      'reconnect',
       'not-connected',
       'refresh-failed',
       'connector-gone',
@@ -313,6 +319,7 @@ const RoutingDecisionResultSchema = z.discriminatedUnion('kind', [
   }),
   z.object({
     kind: z.enum([
+      /** Only in older records: a terminally dead ChatGPT credential is now unservable. */
       'chatgpt-reconnect',
       'chatgpt-connection-unreadable',
       'byok-key-unreadable',
@@ -399,6 +406,8 @@ export const KiloRoutingDecisionRecordSchema = ProviderRoutingDecisionSchema.ext
   enkrypt_output: EnkryptOutputGuardrailReportSchema.optional(),
   /** Every upstream attempt, in order, when a failing BYOK key failed over to the owner's next key. */
   byok_failover_attempts: z.array(ByokFailoverAttemptSchema).optional(),
+  /** Kilo's own facts about the request, such as the upstream response id. Absent on older records. */
+  kilo: KiloRequestFactsSchema.optional(),
 });
 
 export type KiloRoutingDecisionRecord = z.infer<typeof KiloRoutingDecisionRecordSchema>;

@@ -3,6 +3,7 @@ import {
   classifyAssistantFailure,
   NATIVE_CHATGPT_USAGE_LIMIT_TYPE,
 } from '../../../src/shared/assistant-failure.js';
+import { assistantUnknownSubtype } from '../../../src/shared/assistant-unknown-subtype.js';
 
 export const nativeErrorSchema = z.object({
   type: z.string(),
@@ -72,12 +73,17 @@ export function nativeTurnError(error: z.infer<typeof nativeErrorSchema>) {
   });
   // V1 lets specific message text override structured errors. Canonicalize only
   // the v2 adapter's stronger signal, keeping BYOK ownership and honest fallback.
+  // An unclassified native type keeps its bounded subtype beside the raw message,
+  // so the settlement path can name the runtime event that produced it.
+  const nativeType =
+    structured.reason === 'unknown' ? assistantUnknownSubtype(error.type) : undefined;
   return {
     name,
     data: {
       ...data,
       message:
         structured.reason === 'unknown' ? error.message : `${byokPrefix}${structured.safeMessage}`,
+      ...(nativeType === undefined ? {} : { nativeType }),
     },
   };
 }

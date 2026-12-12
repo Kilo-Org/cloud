@@ -14,7 +14,7 @@ export const dynamic = 'force-dynamic';
 
 export function GET(): Response {
   // The document exists only when the canary route itself would run: a production deployment
-  // configured with the staging STS_URL must not advertise a resource that answers 503.
+  // configured with a foreign STS_URL must not advertise a resource that answers 503.
   const config = stsCanaryConfiguration(process.env, APP_URL, STS_URL, USAGE_INGEST_URL);
   if (config === null) {
     return NextResponse.json(

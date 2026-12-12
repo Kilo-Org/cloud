@@ -19,6 +19,8 @@ type GuardrailError = {
   openAiType: string;
   openAiCode: string;
   anthropicType: string;
+  /** Google's canonical error status, such as `INVALID_ARGUMENT`. */
+  googleStatus: string;
   errorType: ProxyErrorType;
 };
 
@@ -51,6 +53,7 @@ function guardrailRejection(verdict: EnkryptRejectingVerdict): GuardrailRejectio
         openAiType: 'invalid_request_error',
         openAiCode: ProxyErrorType.guardrail_blocked,
         anthropicType: 'invalid_request_error',
+        googleStatus: 'INVALID_ARGUMENT',
         errorType: ProxyErrorType.guardrail_blocked,
       },
       status: 400,
@@ -63,6 +66,7 @@ function guardrailRejection(verdict: EnkryptRejectingVerdict): GuardrailRejectio
       openAiType: 'server_error',
       openAiCode: ProxyErrorType.guardrail_unavailable,
       anthropicType: 'api_error',
+      googleStatus: 'UNAVAILABLE',
       errorType: ProxyErrorType.guardrail_unavailable,
     },
     status: 503,
@@ -72,10 +76,16 @@ function guardrailRejection(verdict: EnkryptRejectingVerdict): GuardrailRejectio
 }
 
 /**
- * Error bodies in each API's native shape, so the OpenAI, OpenRouter, and Anthropic SDKs used by
- * Kilo clients read `error.message` as the displayed reason.
+ * Error bodies in each API's native shape, so the OpenAI, OpenRouter, Anthropic, and Google SDKs
+ * read `error.message` as the displayed reason.
  */
-function apiErrorBody(kind: GatewayChatApiKind, error: GuardrailError) {
+function apiErrorBody(kind: GatewayChatApiKind, error: GuardrailError, status: number) {
+  if (kind === 'generate_content') {
+    return {
+      error: { code: status, message: error.message, status: error.googleStatus },
+      error_type: error.errorType,
+    };
+  }
   if (kind === 'messages') {
     return {
       type: 'error',
@@ -95,7 +105,7 @@ function apiErrorBody(kind: GatewayChatApiKind, error: GuardrailError) {
 }
 
 function rejectionJson(kind: GatewayChatApiKind, rejection: GuardrailRejection): NextResponse {
-  return NextResponse.json(apiErrorBody(kind, rejection.error), {
+  return NextResponse.json(apiErrorBody(kind, rejection.error, rejection.status), {
     status: rejection.status,
     headers: rejection.headers,
   });

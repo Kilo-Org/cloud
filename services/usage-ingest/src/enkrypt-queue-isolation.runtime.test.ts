@@ -32,11 +32,6 @@ const queues = {
     hedge: 'usage-ingest-processing',
     tagged: 'usage-ingest-enkrypt-eu',
   },
-  staging: {
-    shared: 'usage-ingest-processing-staging-eu',
-    hedge: 'usage-ingest-processing-staging',
-    tagged: 'usage-ingest-enkrypt-staging-eu',
-  },
 } as const;
 
 /**
@@ -49,7 +44,7 @@ const queues = {
  * the hedge queue, whatever the timing.
  */
 async function withRuntime(
-  environment: 'production' | 'staging',
+  environment: 'production',
   handleWrite: RequestListener,
   run: (runtime: {
     publish: (path: string, body: unknown) => Promise<Response>;
@@ -70,14 +65,13 @@ async function withRuntime(
       workers: [
         {
           configPath: new URL('../wrangler.jsonc', import.meta.url),
-          ...(environment === 'staging' ? { env: 'staging' } : {}),
           vars: {
             USAGE_WRITER_URL: `http://127.0.0.1:${address.port}${LLM_PATH}`,
-            STS_ENVIRONMENT: 'staging',
+            STS_ENVIRONMENT: 'development',
           },
           secrets: { USAGE_INGEST_PUBLISH_SECRET: publishSecret },
         },
-        stsStandIn(environment === 'staging' ? 'staging' : undefined),
+        stsStandIn(),
       ],
     });
     harness = server;
@@ -169,7 +163,7 @@ function bodiesAt(calls: WriterCall[], path: string) {
   return calls.filter(call => call.path === path).map(call => call.body);
 }
 
-describe.each(['production', 'staging'] as const)('%s queue routing', environment => {
+describe.each(['production'] as const)('%s queue routing', environment => {
   it('publishes Enkrypt and Exa only to the tagged queue, never hedged, while LLM keeps the shared queue', async () => {
     const calls: WriterCall[] = [];
     await withRuntime(environment, recordingWriter(calls, dedupingReply()), async runtime => {

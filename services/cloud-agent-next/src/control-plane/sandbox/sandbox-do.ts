@@ -137,6 +137,7 @@ import {
   codeReviewPublicationResultSchema,
   gitLabReviewRecoveryWarningSchema,
   nativeBillingStopRequestSchema,
+  reviewPublicationRecoveryProviderSchema,
   type NativeBillingStopRequest,
 } from '../../shared/control-plane-protocol.js';
 import { stubRetryForDeadline, withCallScope, withTimeout } from '@kilocode/worker-utils';
@@ -242,6 +243,7 @@ import {
 } from './network-secret-snapshot.js';
 import {
   networkSecretEnvironment,
+  networkSecretGrantsSchema,
   networkSecretInfrastructureUrls,
   type NetworkSecretGrant,
 } from '../../network-secrets/grants.js';
@@ -419,6 +421,7 @@ import {
   type ControlPlaneFailureReason,
   type ControlPlaneKiloRequestInput,
   type ControlPlaneOutcome,
+  type ControlPlaneOutcomeDiagnostic,
   type ControlPlaneRequestError,
   type ControlPlaneRouteSpec,
   type ControlPlaneSandboxRequestFrame,
@@ -505,7 +508,11 @@ import {
   type RoutePreparationProgress,
   type RouteRecord,
 } from './routes.js';
-import { allocation as allocationTable, routes as routesTable } from './sqlite-schema.js';
+import {
+  allocation as allocationTable,
+  networkSecretSnapshots,
+  routes as routesTable,
+} from './sqlite-schema.js';
 import {
   credentialRenewalDueAt,
   nextCredentialRenewalAt,
@@ -546,6 +553,10 @@ import {
   environmentReferenceSchema,
   type SessionEnvironmentReference,
 } from '../../environment-build/reference.js';
+import {
+  environmentWorkspaceDirectory,
+  ISOLATED_CONTAINER_WORKSPACE_PATH,
+} from '../../shared/environment-workspace.js';
 import {
   beginWorktreeDeletion,
   controlPlaneWorktreeDeletionInputSchema,
@@ -609,6 +620,7 @@ import {
   beginWorkspacePrepare,
   completeWorkspacePrepare,
   failWorkspacePrepare,
+  hasWorkspaceLayers,
   isSandboxV1Workspace,
   markWorkspaceDeleted,
   markWorkspacePrepareFailed,
@@ -1000,7 +1012,15 @@ export type ControlPlaneSessionPeer = HistoryPageSession & {
     stopEpoch: number;
   }): Promise<void>;
   onEvents(notification: ControlPlaneEventsNotification): Promise<void>;
-  onOutcome(outcome: ControlPlaneOutcome): Promise<void>;
+  /**
+   * Settles one outcome. The first argument is the merge-base outcome shape,
+   * byte-for-byte; the optional second argument carries the bounded native
+   * subtype and is ignored by a Session DO from the merge base.
+   */
+  onOutcome(
+    outcome: ControlPlaneOutcome,
+    diagnostic?: ControlPlaneOutcomeDiagnostic
+  ): Promise<void>;
   /** False when the session no longer reads the worktree, so it is not notified again. */
   onWorktreeChangesReady(notification: WorktreeChangesReady): Promise<boolean>;
   onWorkspaceArtifactsChanged(notification: WorkspaceArtifactsChanged): Promise<void>;
@@ -1433,7 +1453,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       this.prototype.listWorkspaceArtifacts,
       this.prototype.getWorkspaceArtifact,
       this.prototype.previewTarget,
-      this.prototype.getAcceptedHandleIssuerLocator
+      this.prototype.getAcceptedHandleIssuerLocator,
+      this.prototype.workspaceNetworkSecretPins
     );
     /* oxlint-enable typescript/unbound-method */
   }
@@ -2902,6 +2923,34 @@ export class SandboxControlV2 extends DurableObject<Env> {
   async getWorkspaceArtifact(relativePath: string): Promise<WorkspaceArtifactEntryLookup | null> {
     await this.initialized;
     return this.enqueue(async () => this.workspaceArtifacts.get(relativePath));
+  }
+
+  /**
+   * The SSM parameters this workspace's stored network-secret grants pin, and the
+   * environment its spec names. Environment cleanup reads this before it deletes a
+   * parameter, so a live workspace keeps its AWS secrets resolvable.
+   */
+  async workspaceNetworkSecretPins(): Promise<{
+    environmentId: string | null;
+    parameters: string[];
+  }> {
+    await this.initialized;
+    const workspace = this.workspaceSpec();
+    const environmentId = workspace?.spec.environmentId ?? null;
+    const parameters = new Set<string>();
+    for (const row of this.db
+      .select({ secrets: networkSecretSnapshots.secrets })
+      .from(networkSecretSnapshots)
+      .all()) {
+      try {
+        for (const grant of networkSecretGrantsSchema.parse(JSON.parse(row.secrets))) {
+          if ('aws' in grant) parameters.add(grant.aws.parameter);
+        }
+      } catch {
+        // A malformed snapshot cannot name a parameter; it keeps no value resolvable.
+      }
+    }
+    return { environmentId, parameters: [...parameters] };
   }
 
   /**
@@ -6488,12 +6537,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
         event.properties.gitLabReviewRecoveryWarning
       );
       if (reason.success) {
+        const provider = reviewPublicationRecoveryProviderSchema.safeParse(
+          event.properties.reviewPublicationRecoveryProvider
+        );
         logger
           .withFields({
-            event: 'code_review_gitlab_publication_recovery_warning',
+            event: `code_review_${provider.success ? provider.data : 'gitlab'}_publication_recovery_warning`,
             reason: reason.data,
           })
-          .warn('GitLab review publication recovery warning');
+          .warn('Review publication recovery warning');
       }
     }
     const events = frame.events.filter(event => {
@@ -7803,7 +7855,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
     if (peer === null) throw new Error('Notification peer unavailable');
     // A transcript batch carries the delivery identity its dispatcher pinned on
     // the first send, so a retry is deduplicated by the Session DO receipt.
-    await withCallScope({ deadlineAt, signal }, () => {
+    await withCallScope({ deadlineAt, signal }, async () => {
       const target =
         this.sessionPeerFor(ownerId, sessionId, {
           retry: stubRetryForDeadline(deadlineAt),
@@ -7813,8 +7865,15 @@ export class SandboxControlV2 extends DurableObject<Env> {
           return target.onEvents(notification.payload);
         case 'route':
           return target.onRoute(notification.payload);
-        case 'outcome':
-          return target.onOutcome(notification.payload);
+        case 'outcome': {
+          // The first RPC argument is the merge-base outcome, byte-for-byte.
+          // The bounded subtype travels as the optional second argument, which
+          // a Session DO from the merge base ignores.
+          const { assistantUnknownSubtype, ...outcome } = notification.payload;
+          return assistantUnknownSubtype === undefined
+            ? target.onOutcome(outcome)
+            : target.onOutcome(outcome, { assistantUnknownSubtype });
+        }
         case 'workspace_stopped':
           return target.onWorkspaceStopped(notification.payload);
         case 'worktree_changes':
@@ -9871,6 +9930,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
       ...(frame.heartbeatAck ? { heartbeatAck: true } : {}),
       ...(frame.workspaceSnapshots ? { workspaceSnapshots: true } : {}),
       ...(frame.sandboxV1 ? { sandboxV1: true } : {}),
+      ...(frame.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
+      ...(frame.gitFailureEvidence ? { gitFailureEvidence: true } : {}),
     });
     if (frame.processes !== undefined) {
       const reconciliation = reconcileSandboxProcesses(
@@ -10302,7 +10363,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
                 ? 'commit_read_timeout'
                 : 'workspace_snapshot_start_failed',
               current,
-              frame.reviewCheckout
+              frame.reviewCheckout,
+              undefined,
+              {
+                ...(frame.step === undefined ? {} : { step: frame.step }),
+                ...(frame.gitFailure === undefined ? {} : { gitFailure: frame.gitFailure }),
+              }
             );
             return;
           }
@@ -10314,7 +10380,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
           frame.subtype,
           current,
           frame.reviewCheckout,
-          frame.remoteBranchRefCount
+          frame.remoteBranchRefCount,
+          {
+            ...(frame.step === undefined ? {} : { step: frame.step }),
+            ...(frame.gitFailure === undefined ? {} : { gitFailure: frame.gitFailure }),
+          }
         );
         return;
       case 'session.events':
@@ -11374,7 +11444,10 @@ export class SandboxControlV2 extends DurableObject<Env> {
     await this.initializeOwner(parsed.owner.userId);
     return this.enqueue(async () => {
       if (!this.workspaceMutable()) throw new Error('The workspace is deleted');
-      if (parsed.directory !== this.workspaceDirectory(input.workspaceId, parsed.owner)) {
+      if (
+        parsed.directory !==
+        this.workspaceDirectory(input.workspaceId, parsed.owner, parsed.environment)
+      ) {
         logControlDiagnostic('sandbox_v1_adopt_refused', {
           sandboxId: this.sandboxId,
           workspaceId: input.workspaceId,
@@ -11414,10 +11487,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
+  /**
+   * The directory a workspace owns. A workspace created from an environment uses
+   * the layout that environment's build and snapshot use; every other workspace
+   * keeps the worktree path derived from its identity.
+   */
   private workspaceDirectory(
     workspaceId: string,
-    owner: { userId: string; orgId: string | null }
+    owner: { userId: string; orgId: string | null },
+    environment: SessionEnvironmentReference | null
   ): string {
+    if (environment !== null) {
+      return environmentWorkspaceDirectory({
+        sessionDirectory: ISOLATED_CONTAINER_WORKSPACE_PATH,
+        environment,
+      });
+    }
     return getWorktreeWorkspacePath(
       owner.orgId ?? undefined,
       owner.userId,
@@ -13215,10 +13300,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * workspace preparation. A fresh wrapper refuses exec and files until it
    * receives `sandbox.prepare`, so a wake without it leaves a running sandbox
    * that cannot serve the workspace.
+   *
+   * A caller that holds configuration the persisted preparation deliberately
+   * omits (environment and profile variables, decrypted secrets, every root's
+   * credential) passes the rebuilt `spec`; it is validated against the stored
+   * record exactly like a first preparation. A layered workspace that must
+   * prepare a fresh disk and names no rebuilt `spec` is refused with
+   * `layers_required` before compute starts, so its setup commands never run
+   * without those values.
    */
   async wakeWorkspaceSandbox(input: {
     ensure?: EnsureAllocationInput;
     credentials?: SandboxPrepareCredentials;
+    spec?: SandboxPrepareSpec;
   }): Promise<{ generation: string; preparing: boolean; error?: ControlPlaneRequestError }> {
     await this.initialized;
     const workspace = this.requireLiveWorkspace();
@@ -13229,19 +13323,12 @@ export class SandboxControlV2 extends DurableObject<Env> {
         allocation.kind === 'stopping' ||
         allocation.unconfirmedProviderRef !== null)
     )
-      return {
-        generation: '',
-        preparing: false,
-        error: {
-          code: 'disk_recovery_pending',
-          message: 'The current workspace disk needs a confirmed stop or wrapper reconnect',
-          retryable: true,
-        },
-      };
+      return this.diskRecoveryPending();
     const parsed =
-      workspace.prepareSpecJson === null
+      input.spec ??
+      (workspace.prepareSpecJson === null
         ? null
-        : parsePersistedPrepareSpec(workspace.prepareSpecJson);
+        : parsePersistedPrepareSpec(workspace.prepareSpecJson));
     if (parsed === null) {
       return {
         generation: '',
@@ -13253,11 +13340,49 @@ export class SandboxControlV2 extends DurableObject<Env> {
         },
       };
     }
-    if (
-      (await this.readAllocation()).kind === 'stopped' &&
-      !workspaceCloneCredentialsAvailable(parsed, input.credentials) &&
-      !(await this.workspaceDiskCanRestore(workspace))
-    ) {
+    // The disk source changes this wake only when its answer can change the
+    // outcome: a layered workspace that did not rebuild its preparation, or a
+    // wake without the Git credentials a fresh clone needs. A plain sandbox with
+    // sufficient credentials takes the base path, and its background launch
+    // keeps the provider's own disk check and retry.
+    const allocationStopped = (await this.readAllocation()).kind === 'stopped';
+    const needsRebuiltLayers = hasWorkspaceLayers(workspace.spec) && input.spec === undefined;
+    const cloneCredentialsAvailable = workspaceCloneCredentialsAvailable(parsed, input.credentials);
+    let prepareFreshDisk = false;
+    if (allocationStopped && (needsRebuiltLayers || !cloneCredentialsAvailable)) {
+      try {
+        prepareFreshDisk = !(await this.workspaceDiskCanRestore(workspace));
+      } catch (error) {
+        // An inconclusive provider disk check is a retryable disk state, not a
+        // wake failure: do not rebuild the layers and do not start compute.
+        if (error instanceof ProviderCreationError && error.code === 'stopping')
+          return this.diskRecoveryPending();
+        throw error;
+      }
+    }
+    // A persisted preparation omits the environment and profile layers (their
+    // variables, decrypted secrets and every root's credential). A fresh disk
+    // cannot restore them, so a layered workspace refuses a caller that did not
+    // rebuild the preparation. This is the disk decision, not a credential
+    // check: a blank workspace needs no Git credential and would otherwise
+    // start commands without its profile values.
+    if (prepareFreshDisk && needsRebuiltLayers) {
+      logControlDiagnostic('sandbox_v1_layers_required', {
+        sandboxId: this.sandboxId,
+        workspaceId: workspace.workspaceId,
+        reason: 'fresh_disk_requires_rebuilt_preparation',
+      });
+      return {
+        generation: '',
+        preparing: false,
+        error: {
+          code: 'layers_required',
+          message: 'The workspace needs its environment and profile layers to prepare a fresh disk',
+          retryable: true,
+        },
+      };
+    }
+    if (prepareFreshDisk && !cloneCredentialsAvailable) {
       logControlDiagnostic('workspace_credential_expired', {
         sandboxId: this.sandboxId,
         workspaceId: workspace.workspaceId,
@@ -13288,6 +13413,27 @@ export class SandboxControlV2 extends DurableObject<Env> {
         },
       };
     }
+  }
+
+  /**
+   * The retryable refusal while the allocation's disk cannot be confirmed as
+   * recovered. A durable allocation that is still stopping and a provider whose
+   * retained-disk check answers `stopping` get the same answer.
+   */
+  private diskRecoveryPending(): {
+    generation: string;
+    preparing: false;
+    error: ControlPlaneRequestError;
+  } {
+    return {
+      generation: '',
+      preparing: false,
+      error: {
+        code: 'disk_recovery_pending',
+        message: 'The current workspace disk needs a confirmed stop or wrapper reconnect',
+        retryable: true,
+      },
+    };
   }
 
   async prepareV1WorkspaceSandbox(input: {

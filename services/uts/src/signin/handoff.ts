@@ -46,11 +46,8 @@ export async function requestSession(
   const value = sessionCookieValue(request);
   if (value === null) return null;
   const tokenHash = await sha256(value);
-  return await deps.signIn(store =>
-    selectedOrganization === undefined
-      ? store.readSession(tokenHash)
-      : store.readSession(tokenHash, selectedOrganization)
-  );
+  const renew = request.method !== 'GET' && request.method !== 'HEAD';
+  return await deps.signIn(store => store.readSession(tokenHash, selectedOrganization, { renew }));
 }
 
 /** The confirmation a browser must post back for an IdP-initiated sign-in's connection. */
@@ -237,12 +234,22 @@ async function cliOrgHandoff(
         status: 'interaction',
         response:
           preflight.kind === 'needs_sso'
-            ? cliOrgSsoPage(orgId, binding, pending.redirectUri)
-            : confirmAppPage(pending.client.name, pending.redirectUri, pending.scopes, {
-                organizationId: orgId,
-                binding,
-                allowDenial: true,
-              }),
+            ? cliOrgSsoPage(orgId, binding, pending.redirectUri, preflight.organizationName)
+            : confirmAppPage(
+                pending.client.name,
+                pending.redirectUri,
+                pending.scopes,
+                {
+                  organizationId: orgId,
+                  binding,
+                  allowDenial: true,
+                  organizationName: preflight.organizationName,
+                },
+                undefined,
+                undefined,
+                undefined,
+                preflight.organizationName
+              ),
       };
     }
     const body = await readBoundedText(request.body, 256);
@@ -258,7 +265,12 @@ async function cliOrgHandoff(
       return preflight.kind === 'needs_sso'
         ? {
             status: 'interaction',
-            response: cliOrgSsoPage(orgId, binding, pending.redirectUri),
+            response: cliOrgSsoPage(
+              orgId,
+              binding,
+              pending.redirectUri,
+              preflight.organizationName
+            ),
           }
         : refused;
     }
@@ -582,11 +594,14 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           pending.scopes,
           selected,
           confirmation,
-          approval.orgId ?? undefined
+          approval.orgId ?? undefined,
+          session.primaryEmail ?? null,
+          null,
+          true
         ),
       };
     }
-    const body = await readBoundedText(request.body, 128);
+    const body = await readBoundedText(request.body, 256);
     const values = body === null ? [] : new URLSearchParams(body).getAll('confirmation');
     if (values.length !== 1 || values[0] !== confirmation) {
       if (selected !== undefined) return { status: 'denied' };
@@ -601,10 +616,16 @@ export function signInHandoff(deps: SignInDeps, consent: ConsentStep | null): Au
           pending.scopes,
           undefined,
           confirmation,
-          approval.orgId ?? undefined
+          approval.orgId ?? undefined,
+          session.primaryEmail ?? null,
+          null,
+          true
         ),
       };
     }
+    const decisions = body === null ? [] : new URLSearchParams(body).getAll('decision');
+    if (decisions.length === 1 && decisions[0] === 'deny') return { status: 'denied' };
+    if (decisions.length !== 0) return { status: 'denied' };
     return { status: 'approved', approval };
   };
 }

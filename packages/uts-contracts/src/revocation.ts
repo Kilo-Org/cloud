@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { UTS_JWKS_INCOMPLETE_SIGNERS_HEADER, type UtsEnvironment } from './environment';
 import { UtsSignerIndexSchema } from './jwks';
+import { readCapped } from './read-capped';
 
 /**
  * The UTS revocation feed (design 5.6, 7): a signed head and the list it covers, served by the
@@ -67,7 +68,6 @@ export const UTS_FEED_READ_SCOPE = 'uts-feed:revocation.read';
  */
 export const UTS_FEED_HTTPS_WORKLOADS: Readonly<Record<UtsEnvironment, readonly string[]>> = {
   production: ['web', 'ai-gateway'],
-  staging: ['web', 'ai-gateway'],
   development: ['web', 'ai-gateway'],
 };
 
@@ -309,8 +309,10 @@ function disposeResult(result: unknown): void {
 }
 
 /**
- * The validated result of one RPC call, or a rejection when `signal` aborts first. The result is
- * copied by the parse and then disposed; one that lands after the abort is only disposed.
+ * The validated result of one RPC call, or a rejection when `signal` aborts first. The parse
+ * copies the result, which is then disposed exactly once: an arrived result in the `finally`
+ * below, a result the abort left behind when it lands. Only the abort outcome attaches that late
+ * disposer, so a result the schema refuses is never disposed twice.
  */
 async function rpcCall<Schema extends z.ZodType>(
   call: () => Promise<unknown>,
@@ -323,15 +325,17 @@ async function rpcCall<Schema extends z.ZodType>(
   const aborted = Promise.withResolvers<never>();
   const onAbort = () => aborted.reject(signal.reason);
   signal.addEventListener('abort', onAbort, { once: true });
+  let held = false;
   try {
     const result = await Promise.race([pending, aborted.promise]);
+    held = true;
     try {
       return schema.parse(result);
     } finally {
       disposeResult(result);
     }
   } catch (error) {
-    void pending.then(disposeResult, () => undefined);
+    if (!held) void pending.then(disposeResult, () => undefined);
     throw error;
   } finally {
     signal.removeEventListener('abort', onAbort);
@@ -343,13 +347,23 @@ function copyBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
 }
 
 /**
+ * One port set per binding object in this isolate. Every verifier and gate a Worker builds from
+ * the same `env.UTS_FEED` then receives the same `{ jwks, feed, bootstrap }` objects, so
+ * `createVerifier` shares one UTS trust cache instead of one per call site. A binding is a
+ * Worker's own service binding, stable for the isolate's lifetime.
+ */
+const readerSources = new WeakMap<FeedReaderBinding, UtsFeedSources & { jwks: JwksSourcePort }>();
+
+/**
  * The feed, bootstrap and key-set ports over a `FeedReader` service binding, for Worker
  * verifiers.
  */
 export function feedReaderSources(
   binding: FeedReaderBinding
 ): UtsFeedSources & { jwks: JwksSourcePort } {
-  return {
+  const cached = readerSources.get(binding);
+  if (cached !== undefined) return cached;
+  const sources: UtsFeedSources & { jwks: JwksSourcePort } = {
     feed: {
       async head(signal) {
         const read = await rpcCall(() => binding.head(), FeedReaderHeadSchema, signal);
@@ -396,6 +410,8 @@ export function feedReaderSources(
       };
     },
   };
+  readerSources.set(binding, sources);
+  return sources;
 }
 
 /**
@@ -447,6 +463,14 @@ async function okResponse(
 }
 
 /**
+ * Byte bounds of the HTTPS feed bodies, checked while they stream in: a signed head is a short
+ * JWS, and a list at the 50,000-entry feed cap is a few megabytes (a bootstrap carries it as
+ * base64url beside the key set), so these leave headroom and still bound an isolate's memory.
+ */
+const HEAD_BODY_LIMIT = 16 * 1024;
+const LIST_BODY_LIMIT = 16 * 1024 * 1024;
+
+/**
  * The feed and bootstrap ports over HTTPS on the feed Worker's origin, for Vercel and Fly
  * verifiers. A non-200 answer or a body of the wrong shape is a failed fetch. The head is asked
  * for with the `ETag` of the last head this source read (`If-None-Match`); a 304 answers that
@@ -478,7 +502,7 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
         const head = z
           .string()
           .min(1)
-          .parse(await response.text());
+          .parse(new TextDecoder().decode(await readCapped(response, HEAD_BODY_LIMIT)));
         const etag = response.headers.get('etag');
         if (etag !== null && (held === null || held.request < request)) {
           held = { etag, head, request };
@@ -493,7 +517,7 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
           'application/json',
           signal
         );
-        return new Uint8Array(await response.arrayBuffer());
+        return await readCapped(response, LIST_BODY_LIMIT);
       },
     },
     async bootstrap(signal) {
@@ -503,7 +527,9 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
         'application/json',
         signal
       );
-      const body = UtsBootstrapWireSchema.parse(await response.json());
+      const body = UtsBootstrapWireSchema.parse(
+        JSON.parse(new TextDecoder().decode(await readCapped(response, LIST_BODY_LIMIT)))
+      );
       // The body keeps the shape every reader release accepts; only the header names the
       // signers this set carries no fresh answer for.
       const incompleteSigners = incompleteSignersHeader(response.headers);

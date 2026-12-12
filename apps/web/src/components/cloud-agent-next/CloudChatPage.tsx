@@ -11,6 +11,7 @@ import {
 } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { usePathname, useSearchParams } from 'next/navigation';
+import Link from 'next/link';
 import dynamic from 'next/dynamic';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
@@ -75,6 +76,7 @@ import { ChildSessionDrawer } from './ChildSessionDrawer';
 import type { ChildSessionDrawerEntry } from './ChildSessionSection';
 import { SessionErrorNotice } from './SessionErrorNotice';
 import { readableSessionError } from './session-error-copy';
+import { useStreamTicketAuthRequired } from './chat-stream-ticket';
 import { isNoOpCompletedPreparationAttempt } from './preparation-summary';
 import { PreparationDrawer } from './PreparationDrawer';
 import { WorkspaceSnapshotRecovery } from './WorkspaceSnapshotRecovery';
@@ -132,6 +134,7 @@ import {
 } from './workspace-tabs';
 import { getWorkspaceTabsStorageKey } from './workspace-tabs-storage';
 import { usePersistedWorkspaceTabs } from './hooks/usePersistedWorkspaceTabs';
+import { useLiveSessionPush } from './hooks/useLiveSessionPush';
 import { PreviewLinksContext } from './use-preview';
 import { ToolDetailScopeProvider } from './ToolPartDetail';
 import { usePreviewController } from './use-preview-controller';
@@ -198,6 +201,7 @@ function TerminalPaneSlot({
   sessionId,
   ptyId,
   organizationId,
+  sandboxScopeId,
   onStatusChange,
   onPtyIdChange,
 }: {
@@ -206,6 +210,7 @@ function TerminalPaneSlot({
   sessionId: string | null | undefined;
   ptyId: string | undefined;
   organizationId?: string;
+  sandboxScopeId?: string | null;
   onStatusChange: (terminalId: string, status: TerminalStatusSummary) => void;
   onPtyIdChange: (terminalId: string, ptyId: string | null) => void;
 }) {
@@ -223,6 +228,7 @@ function TerminalPaneSlot({
       {sessionId && (
         <CloudAgentTerminalPane
           cloudAgentSessionId={sessionId}
+          sandboxScopeId={sandboxScopeId}
           organizationId={organizationId}
           active={active}
           restoredPtyId={ptyId}
@@ -345,6 +351,8 @@ export default function CloudChatPage({
   const billingFailure = useAtomValue(manager.atoms.billingFailure);
   const sessionConfig = useAtomValue(manager.atoms.sessionConfig);
   const sessionId = useAtomValue(manager.atoms.sessionId);
+  // The notice is this chat's own ticket refusal, never another chat's.
+  const streamTicketAuthRequired = useStreamTicketAuthRequired(sessionId);
   const setupRunQuery = useEnvironmentSetupRunBySession(sessionId, { organizationId });
   const activity = useAtomValue(manager.atoms.activity);
   const cloudStatus = useAtomValue(manager.atoms.cloudStatus);
@@ -494,6 +502,17 @@ export default function CloudChatPage({
     deletingSessionIds,
   });
   const workspaceCloudSessionId = workspaceControlSession?.cloudAgentSessionId ?? sessionId;
+  // Chats of one worktree share its sandbox; the page scope is the worktree when
+  // known (the URL's, the tab's, or the loaded session's), else the workspace
+  // control session, else the open chat.
+  const sandboxScopeId =
+    selectedWorktreeId ?? fetchedSessionData?.worktreeId ?? workspaceCloudSessionId ?? null;
+  useLiveSessionPush({
+    cloudAgentSessionId: sessionId,
+    sandboxSessionId: workspaceCloudSessionId ?? null,
+    sandboxScopeId,
+    organizationId,
+  });
   const workspaceSnapshotRecovery = useQuery({
     ...(organizationId
       ? trpc.organizations.cloudAgentNext.getWorkspaceSnapshotRecovery.queryOptions({
@@ -1253,6 +1272,7 @@ export default function CloudChatPage({
         sessionId={tab.cloudAgentSessionId}
         ptyId={tab.ptyId}
         organizationId={organizationId}
+        sandboxScopeId={sandboxScopeId}
         onStatusChange={handleTerminalStatusChange}
         onPtyIdChange={handleTerminalPtyIdChange}
       />
@@ -1586,6 +1606,10 @@ export default function CloudChatPage({
       ? { sessionId: sessionIdFromParams, message: statusIndicator.message }
       : null;
 
+  const streamAuthRequiredMessage =
+    streamTicketAuthRequired && transcriptPhase !== 'opening'
+      ? 'Your sign-in ended. Sign in again to keep this chat live.'
+      : null;
   const sessionErrorMessage =
     transcriptPhase !== 'opening' &&
     !billingFailure &&
@@ -1669,7 +1693,7 @@ export default function CloudChatPage({
       cloudAgentSessionId={workspaceCloudSessionId ?? 'Starting session…'}
       changesCloudAgentSessionId={changesCloudSessionId ?? undefined}
       worktreeId={selectedWorktreeId ?? undefined}
-      sandboxScopeId={selectedWorktreeId ?? workspaceCloudSessionId ?? 'Starting session…'}
+      sandboxScopeId={sandboxScopeId ?? 'Starting session…'}
       kiloSessionId={
         sessionIdFromParams
           ? fetchedSessionData?.kiloSessionId === sessionIdFromParams
@@ -2046,6 +2070,7 @@ export default function CloudChatPage({
                               fetchedSessionData?.cloudAgentSessionId && (
                                 <ChatWakeup
                                   sessionId={fetchedSessionData.cloudAgentSessionId}
+                                  sandboxScopeId={sandboxScopeId}
                                   organizationId={organizationId}
                                   readOnly={isReadOnly}
                                 />
@@ -2084,6 +2109,23 @@ export default function CloudChatPage({
                                   cloudSettings={readOnlyCloudSettings}
                                 />
                               ) : null)}
+                            {streamAuthRequiredMessage !== null && (
+                              <div className="border-t px-[max(1rem,calc(50%_-_27rem))] py-3">
+                                <SessionErrorNotice
+                                  message={streamAuthRequiredMessage}
+                                  attached={false}
+                                  actions={
+                                    <Button asChild size="sm" variant="secondary">
+                                      <Link
+                                        href={`/users/sign_in?callbackPath=${encodeURIComponent(signInCallbackPath)}`}
+                                      >
+                                        Sign in again
+                                      </Link>
+                                    </Button>
+                                  }
+                                />
+                              </div>
+                            )}
                             <div hidden={isReadOnly}>
                               {setupRunQuery.data && (
                                 <div className="px-[max(1rem,calc(50%_-_27rem))] py-2">
@@ -2145,78 +2187,81 @@ export default function CloudChatPage({
                                     />
                                   </div>
                                 )}
-                                {sessionErrorMessage !== null && (
-                                  <div className="-mb-2 px-[max(1rem,calc(50%_-_27rem))]">
-                                    <SessionErrorNotice
-                                      message={sessionErrorMessage}
-                                      hint={
-                                        workspaceSnapshotRecoveryState !== null
-                                          ? workspaceSnapshotRecoveryHint(
-                                              workspaceSnapshotRecoveryState,
-                                              failedMessageRetry !== null
-                                            )
-                                          : environmentBuildRecoveryId !== null
-                                            ? 'Send your message again once the environment snapshot is ready.'
-                                            : undefined
-                                      }
-                                      actions={
-                                        failedMessageRetry !== null ||
-                                        environmentBuildRecoveryId !== null ||
-                                        workspaceSnapshotRecoveryState !== null ||
-                                        failedPreparationAttemptId !== null ? (
-                                          <>
-                                            {failedMessageRetry !== null && (
-                                              <Button
-                                                type="button"
-                                                size="sm"
-                                                onClick={() =>
-                                                  void handleRetryFailedMessage(failedMessageRetry)
-                                                }
-                                              >
-                                                <RotateCw className="size-4" />
-                                                Retry
-                                              </Button>
-                                            )}
-                                            {environmentBuildRecoveryId !== null && (
-                                              <EnvironmentBuildRecovery
-                                                environmentId={environmentBuildRecoveryId}
-                                                organizationId={organizationId}
-                                              />
-                                            )}
-                                            {workspaceSnapshotRecoveryState !== null && (
-                                              <WorkspaceSnapshotRecovery
-                                                capturedAt={
-                                                  workspaceSnapshotRecoveryState.capturedAt
-                                                }
-                                                isRemoving={removeWorkspaceSnapshot.isPending}
-                                                onRemove={async () => {
-                                                  await removeWorkspaceSnapshot.mutateAsync();
-                                                  toast.success(
-                                                    'Workspace snapshot removed. Your next start will use the environment snapshot or base image.'
-                                                  );
-                                                }}
-                                              />
-                                            )}
-                                            {failedPreparationAttemptId !== null && (
-                                              <Button
-                                                type="button"
-                                                variant="ghost"
-                                                size="sm"
-                                                onClick={() =>
-                                                  handleOpenPreparationDetails(
-                                                    failedPreparationAttemptId
-                                                  )
-                                                }
-                                              >
-                                                View details
-                                              </Button>
-                                            )}
-                                          </>
-                                        ) : undefined
-                                      }
-                                    />
-                                  </div>
-                                )}
+                                {sessionErrorMessage !== null &&
+                                  streamAuthRequiredMessage === null && (
+                                    <div className="-mb-2 px-[max(1rem,calc(50%_-_27rem))]">
+                                      <SessionErrorNotice
+                                        message={sessionErrorMessage}
+                                        hint={
+                                          workspaceSnapshotRecoveryState !== null
+                                            ? workspaceSnapshotRecoveryHint(
+                                                workspaceSnapshotRecoveryState,
+                                                failedMessageRetry !== null
+                                              )
+                                            : environmentBuildRecoveryId !== null
+                                              ? 'Send your message again once the environment snapshot is ready.'
+                                              : undefined
+                                        }
+                                        actions={
+                                          failedMessageRetry !== null ||
+                                          environmentBuildRecoveryId !== null ||
+                                          workspaceSnapshotRecoveryState !== null ||
+                                          failedPreparationAttemptId !== null ? (
+                                            <>
+                                              {failedMessageRetry !== null && (
+                                                <Button
+                                                  type="button"
+                                                  size="sm"
+                                                  onClick={() =>
+                                                    void handleRetryFailedMessage(
+                                                      failedMessageRetry
+                                                    )
+                                                  }
+                                                >
+                                                  <RotateCw className="size-4" />
+                                                  Retry
+                                                </Button>
+                                              )}
+                                              {environmentBuildRecoveryId !== null && (
+                                                <EnvironmentBuildRecovery
+                                                  environmentId={environmentBuildRecoveryId}
+                                                  organizationId={organizationId}
+                                                />
+                                              )}
+                                              {workspaceSnapshotRecoveryState !== null && (
+                                                <WorkspaceSnapshotRecovery
+                                                  capturedAt={
+                                                    workspaceSnapshotRecoveryState.capturedAt
+                                                  }
+                                                  isRemoving={removeWorkspaceSnapshot.isPending}
+                                                  onRemove={async () => {
+                                                    await removeWorkspaceSnapshot.mutateAsync();
+                                                    toast.success(
+                                                      'Workspace snapshot removed. Your next start will use the environment snapshot or base image.'
+                                                    );
+                                                  }}
+                                                />
+                                              )}
+                                              {failedPreparationAttemptId !== null && (
+                                                <Button
+                                                  type="button"
+                                                  variant="ghost"
+                                                  size="sm"
+                                                  onClick={() =>
+                                                    handleOpenPreparationDetails(
+                                                      failedPreparationAttemptId
+                                                    )
+                                                  }
+                                                >
+                                                  View details
+                                                </Button>
+                                              )}
+                                            </>
+                                          ) : undefined
+                                        }
+                                      />
+                                    </div>
+                                  )}
                                 {modelError && !isReadOnly && transcriptPhase !== 'opening' && (
                                   <div className="-mb-2 px-[max(1rem,calc(50%_-_27rem))]">
                                     <SessionErrorNotice
@@ -2410,6 +2455,7 @@ export default function CloudChatPage({
                   key={`workspace-artifacts:${fileScope}`}
                   userId={currentUserId}
                   cloudAgentSessionId={changesCloudSessionId}
+                  sandboxScopeId={sandboxScopeId}
                   organizationId={organizationId}
                   open={artifactsViewOpen}
                   readOnly={isReadOnly}

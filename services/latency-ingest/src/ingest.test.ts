@@ -668,8 +668,7 @@ describe('handleLatencyIngest bearer admission', () => {
 
   it('answers 503 while the revocation feed is unavailable', async () => {
     // A production fixture: no other test in this file builds that environment's verifier, so
-    // this request is the cold one that must observe the unavailable feed. Staging has no
-    // latency-ingest resource origin, so the gate would refuse the configuration instead.
+    // this request is the cold one that must observe the unavailable feed.
     const unavailable = await createUtsFixture('production');
     const { deps } = makeDeps({ environment: 'production', feed: unavailable.feed });
     const token = await unavailable.mint({ aud: 'latency-ingest', scope: SCOPE, sub: 'user-uts' });

@@ -72,7 +72,7 @@ export function ModelContextLimitsSection({
           isFree: model.isFree,
           mayTrainOnYourPrompts: model.mayTrainOnYourPrompts,
           hasUserByokAvailable: model.hasUserByokAvailable,
-          variants: findModelVariantKeys(model.opencode),
+          variants: findModelVariantKeys(model.opencode, model.id),
         })),
     [catalog, limits]
   );

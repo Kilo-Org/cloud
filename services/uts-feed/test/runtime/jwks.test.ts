@@ -223,7 +223,8 @@ describe('key set endpoint', () => {
     expect(other.status).toBe(404);
     const post = await handleRequest(jwksRequest({ method: 'POST' }), envWith(mint), ctx);
     expect(post.status).toBe(405);
-    expect(post.headers.get('Allow')).toBe('GET');
+    expect(post.headers.get('Allow')).toBe('GET, OPTIONS');
+    expect(post.headers.get('Access-Control-Allow-Origin')).toBe('*');
     expect(mint.calls).toBe(0);
   });
 });
@@ -329,7 +330,7 @@ describe('reads', () => {
 
   it('never serves one environment the key set read for another', async () => {
     const mint = mintBinding(async () => okAnswer());
-    await get(mint, T0, 'staging');
+    await get(mint, T0, 'development');
     await get(mint, T0 + 1, 'production');
     expect(mint.calls).toBe(2);
   });
@@ -774,5 +775,36 @@ describe('incomplete signers and missing feed keys', () => {
     }));
     const deployError = await get(allFeedsMisconfigured, T0);
     expect(deployError.status).toBe(500);
+    expect(deployError.headers.get('Access-Control-Allow-Origin')).toBe('*');
+  });
+
+  it('serves wildcard CORS and OPTIONS preflight on JWKS, and never on internal feed routes', async () => {
+    const mint = mintBinding(async () => okAnswer(0, T0));
+    const ok = await get(mint, T0);
+    expect(ok.status).toBe(200);
+    expect(ok.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    const exposed = ok.headers.get('Access-Control-Expose-Headers') ?? '';
+    expect(exposed).toContain('Age');
+    expect(exposed).toContain('Kilo-Key-Set-Oldest-Age');
+    expect(exposed).toContain('Kilo-Key-Set-Oldest-Read-At');
+    expect(exposed).toContain('Kilo-Key-Set-Incomplete-Signers');
+    expect(exposed).toContain('Retry-After');
+
+    const preflight = await handleRequest(
+      jwksRequest({ method: 'OPTIONS' }),
+      envWith(mint),
+      createExecutionContext()
+    );
+    expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(preflight.headers.get('Access-Control-Allow-Methods')).toBe('GET, OPTIONS');
+
+    const feedPreflight = await handleRequest(
+      new Request('http://localhost:8801/revocation/head', { method: 'OPTIONS' }),
+      envWith(mint),
+      createExecutionContext()
+    );
+    expect(feedPreflight.status).toBe(405);
+    expect(feedPreflight.headers.get('Access-Control-Allow-Origin')).toBeNull();
   });
 });

@@ -46,7 +46,7 @@ const ENVIRONMENT_SUFFIX = /_(PROD|PRODUCTION|STAGING|DEV|DEVELOPMENT)$/;
  * `test/repo/worker-configs.ts` `NON_PRODUCTION_SECRET` spells it. The broad suffix above would
  * also accept `_PROD`, which is exactly what this row must reject.
  */
-const NON_PRODUCTION_SECRET = /_(DEV|DEVELOPMENT|LOCAL|STAGING|TEST)$/;
+const NON_PRODUCTION_SECRET = /_(DEV|DEVELOPMENT|LOCAL|TEST)$/;
 
 /** The reader's own name unions: a name outside them is a type error here, not a runtime failure. */
 const NAMES: readonly CloudAgentNextSecretName[] = [

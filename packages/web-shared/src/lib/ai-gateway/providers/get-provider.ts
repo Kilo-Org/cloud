@@ -37,6 +37,7 @@ import {
   type VercelByokPlanStep,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/route-plan';
 import { InvalidByokPrivateProviderCredentialsError } from '@kilocode/web-shared/lib/ai-gateway/byok-private-provider/direct-provider';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import { shouldRouteToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel';
 import { withIgnoredProviders } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
 import { OPENAI_CHATGPT_PROVIDER_ID } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/provider-id';
@@ -58,6 +59,7 @@ import {
   createUserVercelAiGatewayProvider,
   VERCEL_AI_GATEWAY,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/vercel';
+import { KILO_GATEWAY_CHAT_APIS } from '@kilocode/web-shared/lib/ai-gateway/providers/definitions/gateway-provider';
 import {
   createDirectByokGatewayProvider,
   getDirectByokCatalogModelId,
@@ -190,7 +192,6 @@ export type GetProviderResult =
    * private provider's credentials are unusable. Answered like an unknown model.
    */
   | { kind: 'byok-private-provider-unavailable' }
-  | { kind: 'chatgpt-reconnect'; message: string }
   /**
    * The KMS service did not open the caller's enabled ChatGPT connection, such as during an
    * outage. Serving the request another way would bill Kilo credits instead of the plan.
@@ -1082,8 +1083,9 @@ async function selectProvider(
   };
 
   /**
-   * A connection whose credential is terminally dead or unreadable fails readably instead of
-   * resolving to another billing path, unless the owner's setting allows Kilo credits.
+   * A connection whose credential is unreadable fails readably instead of resolving to another
+   * billing path, unless the owner's setting allows Kilo credits. A terminally dead credential is
+   * unservable: the owner's serving keys go first, then the setting decides at Kilo's route.
    */
   const checkChatGpt = async (planIndex: number): Promise<GetProviderResult | null> => {
     const openAiChatGptByok = await checkOpenAiChatGptByok({
@@ -1098,12 +1100,6 @@ async function selectProvider(
       return null;
     }
     switch (openAiChatGptByok.kind) {
-      case 'reconnect': {
-        decision.step({ step: 'chatgpt', outcome: 'rejected', reason: 'reconnect' });
-        fallback.note({ route: 'chatgpt', reason: 'reconnect' });
-        if (fallback.enabled) return null;
-        return fallback.refuse({ kind: 'chatgpt-reconnect', message: openAiChatGptByok.message });
-      }
       case 'unreadable': {
         decision.step({ step: 'chatgpt', outcome: 'rejected', reason: 'unreadable-credential' });
         fallback.note({ route: 'chatgpt', reason: 'unreadable-credential' });
@@ -1147,34 +1143,46 @@ async function selectProvider(
     const refusal = fallback.atKiloRoute();
     if (refusal) return refusal;
     const { kiloIgnoredProviders = [], boundedSpending = false } = input;
-    const kiloRoute = await kiloGatewayRoute();
-    const kiloStep = {
-      step: 'kilo',
-      outcome: 'selected',
-      gateway: await kiloGatewayOf(),
-      bounded_spending: boundedSpending,
-      kilo_ignored_providers: kiloIgnoredProviders,
-    } as const;
     // A `~` latest alias reaches the partner of the catalog model it currently points at.
     const partner = await findPartnerCustomLlm(served.id);
-    if (!partner) {
-      decision.step(kiloStep);
-      return servedBy(kiloRoute);
-    }
-    const inferenceProvider = partner.definition.partner.inference_provider;
-    const partnerRoute = await resolvePartnerRoute(partner, input, isFree);
-    if (typeof partnerRoute === 'string') {
+    if (partner) {
+      const inferenceProvider = partner.definition.partner.inference_provider;
+      const partnerRoute = await resolvePartnerRoute(partner, input, isFree);
+      if (typeof partnerRoute !== 'string') {
+        let gateway: 'vercel' | 'openrouter' = 'openrouter';
+        try {
+          gateway = await kiloGatewayOf();
+        } catch (error) {
+          if (!(error instanceof GatewayRoutingConfigUnavailableError)) throw error;
+        }
+        decision.step({
+          step: 'kilo',
+          outcome: 'selected',
+          gateway,
+          bounded_spending: boundedSpending,
+          kilo_ignored_providers: kiloIgnoredProviders,
+          partner_inference_provider: inferenceProvider,
+        });
+        // Defer Kilo's gateway route to failover so a partner route still serves when gateway
+        // routing metadata has not yet loaded on a cold server.
+        return { kind: 'provider', routes: [async () => partnerRoute, () => kiloGatewayRoute()] };
+      }
       decision.step({
         step: 'partner',
         outcome: 'skipped',
         partner_inference_provider: inferenceProvider,
         reason: partnerRoute,
       });
-      decision.step(kiloStep);
-      return servedBy(kiloRoute);
     }
-    decision.step({ ...kiloStep, partner_inference_provider: inferenceProvider });
-    return { kind: 'provider', routes: [async () => partnerRoute, async () => kiloRoute] };
+    const kiloRoute = await kiloGatewayRoute();
+    decision.step({
+      step: 'kilo',
+      outcome: 'selected',
+      gateway: await kiloGatewayOf(),
+      bounded_spending: boundedSpending,
+      kilo_ignored_providers: kiloIgnoredProviders,
+    });
+    return servedBy(kiloRoute);
   };
 
   for (const [planIndex, step] of plan.entries()) {
@@ -1203,8 +1211,9 @@ async function selectProvider(
         );
         return (await takeKey(step.step, planIndex)) ?? (await takeKiloRoute());
       case 'unsupported-api-kind': {
-        // With the setting on, the key's API mismatch is one more reason to take Kilo's route.
-        if (fallback.enabled) break;
+        // With the setting on, the key's API mismatch is one more reason to take Kilo's route, when
+        // Kilo's gateways serve the API; otherwise the key's refusal names the APIs it serves.
+        if (fallback.enabled && KILO_GATEWAY_CHAT_APIS.includes(request.kind)) break;
         recordNoKeyServed();
         const { providerId } = step.step.key;
         const supportedApiKinds = [
@@ -1275,6 +1284,8 @@ export const ByokRoutePreviewStepSchema = z.discriminatedUnion('route', [
     outcome: ByokRoutePreviewOutcomeSchema,
     providerId: UserByokProviderIdSchema,
     supportedApiKinds: z.array(GatewayChatApiKindSchema),
+    /** False when Kilo's gateways do not serve the request's API either, so no fallback applies. */
+    kiloServesApiKind: z.boolean(),
   }),
   z.object({
     route: z.literal('kilo'),
@@ -1287,6 +1298,8 @@ export const ByokRoutePreviewStepSchema = z.discriminatedUnion('route', [
      * the request fails instead.
      */
     byokFallback: z.enum(['none', 'allowed', 'refused']),
+    /** False when Kilo's gateways do not serve the request's API, so this route never serves. */
+    servesApiKind: z.boolean(),
   }),
 ]);
 
@@ -1319,9 +1332,11 @@ function isConfiguredKeyStep(step: KeyPlanStep): boolean {
 async function previewStep(
   step: RoutePlanStep,
   requestedModel: string,
+  apiKind: GatewayChatApiKind,
   byokFallback: 'none' | 'allowed' | 'refused',
   keysConfigured: boolean
 ): Promise<ByokRoutePreviewStep[]> {
+  const kiloServesApiKind = KILO_GATEWAY_CHAT_APIS.includes(apiKind);
   switch (step.route) {
     case 'direct-byok':
       return [
@@ -1360,28 +1375,43 @@ async function previewStep(
       return [
         {
           route: 'unsupported-api-kind',
-          // With the fallback allowed, Kilo's route takes the request instead of the API error.
-          outcome: byokFallback === 'allowed' ? 'skipped' : 'used',
+          // With the fallback allowed, Kilo's route takes the request instead of the API error, when
+          // Kilo's gateways serve the API.
+          outcome: byokFallback === 'allowed' && kiloServesApiKind ? 'skipped' : 'used',
           providerId: step.step.key.providerId,
           supportedApiKinds: [...getDirectByokModelChatApis(step.step.provider, step.step.model)],
+          kiloServesApiKind,
         },
       ];
-    case 'kilo':
+    case 'kilo': {
+      // The preview explains the unrestricted route, so no request can carry a spend ceiling here.
+      // Degrade to 'openrouter' if gateway routing metadata failed cold so the settings preview
+      // does not throw INTERNAL_SERVER_ERROR.
+      let gateway: 'vercel' | 'openrouter' = 'openrouter';
+      try {
+        gateway = (await shouldRouteToVercel(
+          { requestedModel, boundedSpending: false },
+          async () => undefined
+        ))
+          ? 'vercel'
+          : 'openrouter';
+      } catch (error) {
+        if (!(error instanceof GatewayRoutingConfigUnavailableError)) throw error;
+      }
       return [
         {
           route: 'kilo',
           // A configured key either serves or fails the request, so Kilo's route never serves.
-          outcome: byokFallback === 'refused' && keysConfigured ? 'skipped' : 'used',
+          outcome:
+            (byokFallback === 'refused' && keysConfigured) || !kiloServesApiKind
+              ? 'skipped'
+              : 'used',
           byokFallback,
-          // The preview explains the unrestricted route, so no request can carry a spend ceiling here.
-          gateway: (await shouldRouteToVercel(
-            { requestedModel, boundedSpending: false },
-            async () => undefined
-          ))
-            ? 'vercel'
-            : 'openrouter',
+          servesApiKind: kiloServesApiKind,
+          gateway,
         },
       ];
+    }
   }
 }
 
@@ -1433,7 +1463,7 @@ export async function previewByokRouting({
         ? 'allowed'
         : 'refused';
   const steps = await Promise.all(
-    plan.map(step => previewStep(step, requestedModel, byokFallback, keysConfigured))
+    plan.map(step => previewStep(step, requestedModel, apiKind, byokFallback, keysConfigured))
   );
   return { kind: 'routes', steps: markUnreachedSteps(steps.flat()) };
 }

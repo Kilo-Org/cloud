@@ -130,7 +130,7 @@ describe('sign-out', () => {
     ]);
   });
 
-  it('records a revoke that named another account session as a failure, answering as before', async () => {
+  it('records a revoke that named another account session as an inactive session', async () => {
     const owner = await insertUser();
     const other = await insertUser();
     const sessionId = await insertDeviceSession(owner.id);
@@ -138,6 +138,7 @@ describe('sign-out', () => {
 
     await expect(caller.user.revokeDeviceSessionById({ sessionId })).resolves.toEqual({
       success: true,
+      revoked: false,
     });
 
     expect(await authRowsFor(other.id)).toEqual([

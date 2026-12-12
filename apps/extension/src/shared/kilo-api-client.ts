@@ -189,7 +189,7 @@ export const parseKiloGatewayModelsResponse = (value: unknown): KiloGatewayModel
         id: model.data.id,
         isPreferred: model.data.preferredIndex !== undefined,
         name: formatShortModelName(model.data.name),
-        variants: getModelVariantKeys(model.data.opencode),
+        variants: getModelVariantKeys(model.data.opencode, model.data.id),
         ...(model.data.retires_on === undefined ? {} : { retires_on: model.data.retires_on }),
         ...(model.data.context_length !== undefined &&
         model.data.context_length !== null &&

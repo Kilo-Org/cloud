@@ -19,13 +19,18 @@ import { TokenSignerDO as StsTokenSignerDO, type TokenJwks } from '../../../src/
 import { MANAGER_JWKS_PATH, readConfig, type Env } from '../../../src/env';
 import { handleRequest, MANAGER_WEBHOOK_PATH } from '../../../src/http';
 import { IdentityVerifier } from '../../../src/identity/verify';
-import { policyIndex } from '../../../src/policy';
+import { BundleDO as StsBundleDO } from '../../../src/dos/BundleDO';
+import { servedMintAuthority, servedPolicies } from '../served-policies';
 import { loadPolicies } from '../../../src/policy/load';
 import type { MintAuthority } from '../../../src/tokens/mint';
 import type { BuildBundleRequest, VersionedFillResult } from '../../../src/types';
 import { createProvider, providerFetch, signToken } from '../../worker/support';
 
-export { BundleDO, DenialDO, DeployTokenDO } from '../../../src/index';
+export { DenialDO, DeployTokenDO } from '../../../src/index';
+
+export class BundleDO extends StsBundleDO {
+  static override readonly policies = servedPolicies;
+}
 
 /** Calls into the key-set object and into the token signer shards' `getJwks`, in this runtime. */
 const keySetCalls = { keySetRead: 0, shardGetJwks: 0 };
@@ -40,12 +45,24 @@ export class TokenKeySetDO extends StsTokenKeySetDO {
 export class TokenSignerDO extends StsTokenSignerDO {
   override async mint(...args: Parameters<StsTokenSignerDO['mint']>) {
     if (vercelMintProbe !== null) {
+      StsTokenSignerDO.policyIndexOverride = vercelMintProbe.authority.policies;
+      StsTokenSignerDO.scopeRegistryOverride = vercelMintProbe.authority.scopes;
       vercelMintProbe.signerCalls += 1;
       if (vercelMintProbe.signerDelayMs > 0) await scheduler.wait(vercelMintProbe.signerDelayMs);
+    } else if (args[0]?.workload === 'sts-runtime-probe') {
+      StsTokenSignerDO.policyIndexOverride = RUNTIME_AUTHORITY.policies;
+      StsTokenSignerDO.scopeRegistryOverride = RUNTIME_AUTHORITY.scopes;
+    } else {
+      StsTokenSignerDO.policyIndexOverride = null;
+      StsTokenSignerDO.scopeRegistryOverride = null;
     }
-    return await super.mint(...args);
+    try {
+      return await super.mint(...args);
+    } finally {
+      StsTokenSignerDO.policyIndexOverride = null;
+      StsTokenSignerDO.scopeRegistryOverride = null;
+    }
   }
-
   override async getJwks(): Promise<TokenJwks> {
     keySetCalls.shardGetJwks += 1;
     return await super.getJwks();
@@ -83,7 +100,7 @@ const RUNTIME_AUTHORITY: MintAuthority = {
     {
       'sts-runtime-probe.yaml': `
 workload: sts-runtime-probe
-environments: [staging]
+environments: [development]
 identity:
   kind: worker-binding
 secrets: []
@@ -114,7 +131,7 @@ const FLY_ISSUER = 'https://oidc.fly.io/acme';
 
 const FLY_POLICY = `
 workload: fly-app
-environments: [staging]
+environments: [development]
 identity:
   kind: fly-oidc
   org: acme
@@ -163,6 +180,8 @@ let stranded: PromiseWithResolvers<void> | null = null;
 let brokerOpenAfterReturn = 0;
 
 export class ProbeBroker extends SecretsBroker {
+  static override readonly mintAuthority = servedMintAuthority;
+
   override async getBundle(request: BundleRequest): Promise<BundleResult> {
     const result = await super.getBundle(request);
     // workerd cancels this timer when the call's context ends, so it fires only while a caller
@@ -186,6 +205,8 @@ export class SignerDO extends StsSignerDO {
  * audit-relay bundle slowly without the manager, so a fill can outlive the broker's deadline.
  */
 export class RefresherDO extends StsRefresherDO {
+  static override readonly policies = servedPolicies;
+
   override async webhookSecret(): Promise<string> {
     return await slowCall(calls.webhook, () => super.webhookSecret());
   }
@@ -201,7 +222,7 @@ export class RefresherDO extends StsRefresherDO {
         missing: ['AUDIT_RELAY_SLACK_WEBHOOK_PAGE'],
         fetchedAt: new Date().toISOString(),
         generation: 0,
-        policyHash: await policyIndex.workloadHash('staging', workload),
+        policyHash: await servedPolicies.workloadHash('development', workload),
         stale: false,
       },
     };
@@ -215,7 +236,7 @@ async function readBundle(env: ProbeEnv): Promise<Response> {
     secrets: { O11Y_CF_AE_API_TOKEN: { value: 'ae-token', version: 7, id: 'id-ae' } },
     missing: [],
     fetchedAt: new Date().toISOString(),
-    policyHash: await policyIndex.workloadHash('staging', 'o11y'),
+    policyHash: await servedPolicies.workloadHash('development', 'o11y'),
     stale: false,
     generation: 1,
   });
@@ -272,7 +293,7 @@ async function buildIdentity(issuer: string, issuedAt: number): Promise<void> {
   identity = {
     verifier: new IdentityVerifier({
       policies: loadPolicies({ 'fly-app.yaml': FLY_POLICY }).all(),
-      environment: 'staging',
+      environment: 'development',
       audience: issuer,
       fetch: async (input: RequestInfo | URL, init?: RequestInit) =>
         await slowCall(calls.identity, () => local.fetch(input, init)),
@@ -377,12 +398,12 @@ async function probeVercelMint(env: ProbeEnv, fault: string | null): Promise<Res
   const issuer = readConfig(env).issuer;
   const provider = await createProvider(VERCEL_ISSUER, issuer);
   const claims = {
-    sub: 'owner:runtime-team:project:probe-web:environment:preview',
+    sub: 'owner:runtime-team:project:probe-web:environment:production',
     owner: 'runtime-team',
     owner_id: 'team_Runtime1',
     project: 'probe-web',
     project_id: 'prj_Runtime1',
-    environment: 'preview',
+    environment: 'production',
     act: { aud: 'https://vercel.com/runtime-team' },
   };
   const signer = fault === 'bad-signature' ? await createProvider(VERCEL_ISSUER, issuer) : provider;
@@ -398,17 +419,17 @@ async function probeVercelMint(env: ProbeEnv, fault: string | null): Promise<Res
         {
           'probe-web.yaml': `
 workload: probe-web
-environments: [staging]
+environments: [production]
 identity:
   kind: vercel-oidc
   teamSlug: runtime-team
   teamId: team_Runtime1
   projectId: prj_Runtime1
   projectName: probe-web
-  environments: [preview]
+  environments: [production]
 secrets: []
 environmentGrants:
-  preview:
+  production:
     scopes: ['runtime-target:probe.read']
 `,
         },
@@ -502,11 +523,11 @@ async function probeGcpMint(env: ProbeEnv, ctx: ExecutionContext): Promise<Respo
   const config = readConfig(env);
   const provider = await createProvider('https://accounts.google.com', config.issuer);
   const otherKey = await createProvider(provider.issuer, config.issuer);
-  const subject = '110554538817887462695';
+  const subject = '113771608034185910046';
   const claims = {
     sub: subject,
     azp: subject,
-    email: 'kwf-bot-token-refresh@kilocode.iam.gserviceaccount.com',
+    email: 'kwf-drain@kilocode.iam.gserviceaccount.com',
     email_verified: true,
   };
   const requested = { audience: 'uts', scope: 'uts:bot-token.mint' };

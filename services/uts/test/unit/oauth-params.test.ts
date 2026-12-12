@@ -2,9 +2,12 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_ENDPOINT_PATHS,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_PATH,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
   KILO_EXTENSION_RELEASE_REDIRECT_URIS,
   UTS_RESOURCE_ORIGINS,
   UTS_SCOPE_REGISTRY,
+  UTS_THIRD_PARTY_OAUTH_DOCS_URL,
   audienceOfResource,
   gatewayEndpointResource,
   isKiloExtensionRedirect,
@@ -19,6 +22,7 @@ import {
   paramsOf,
   parseScopes,
   readForm,
+  resourceTargetMismatch,
   targetMismatch,
 } from '../../src/oauth/params';
 import { s256Challenge } from '../../src/oauth/pkce';
@@ -131,7 +135,6 @@ describe('request parameters', () => {
 
   it.each([
     ['production', 'https://app.kilo.ai', 'https://uts.kiloapps.io'],
-    ['staging', 'https://staging-app.kilo.ai', 'https://uts-staging.kiloapps.io'],
     ['development', 'http://localhost:3000', 'http://localhost:8800'],
   ] as const)(
     'accept in %s only its own Kilo API origin and issuer, exactly',
@@ -174,7 +177,6 @@ describe('request parameters', () => {
     ['https://cloud-agent-next.kilosessions.ai', 'cloud-agent-next'],
   ] as const)('map the production origin %s to %s and refuse it elsewhere', (origin, audience) => {
     expect(audienceOfResource(origin, 'production')).toBe(audience);
-    expect(audienceOfResource(origin, 'staging')).toBeNull();
     expect(audienceOfResource(origin, 'development')).toBeNull();
   });
 
@@ -193,13 +195,11 @@ describe('request parameters', () => {
     ['http://localhost:8794', 'cloud-agent-next'],
   ] as const)('map the loopback origin %s to %s in development only', (origin, audience) => {
     expect(audienceOfResource(origin, 'development')).toBe(audience);
-    expect(audienceOfResource(origin, 'staging')).toBeNull();
     expect(audienceOfResource(origin, 'production')).toBeNull();
   });
 
   it.each([
     ['production', 'https://ai-gateway.kilo.ai'],
-    ['staging', 'https://staging-ai-gateway.kilo.ai'],
     ['development', 'http://localhost:3010'],
   ] as const)(
     'map the one AI gateway origin of %s to kilo-gateway, and refuse every other gateway host',
@@ -232,7 +232,6 @@ describe('request parameters', () => {
   it('accept an AI gateway endpoint URL as the resource of its inference scope, exactly', () => {
     for (const [environment, origin] of [
       ['production', 'https://ai-gateway.kilo.ai'],
-      ['staging', 'https://staging-ai-gateway.kilo.ai'],
       ['development', 'http://localhost:3010'],
     ] as const) {
       for (const path of KILO_GATEWAY_ENDPOINT_PATHS) {
@@ -273,12 +272,6 @@ describe('request parameters', () => {
         'https://sts.kiloapps.io': 'sts',
         'https://internal-read-proxy.kiloapps.io': 'internal-read-proxy',
       },
-      staging: {
-        'https://staging-app.kilo.ai': 'kilo-api',
-        'https://staging-ai-gateway.kilo.ai': 'kilo-gateway',
-        'https://uts-staging.kiloapps.io': 'uts',
-        'https://sts-staging.kiloapps.io': 'sts',
-      },
       development: {
         'http://localhost:3000': 'kilo-api',
         'http://localhost:3010': 'kilo-gateway',
@@ -300,10 +293,8 @@ describe('request parameters', () => {
       },
     });
     // Kilo MCP's resource is the one entry with a path: its MCP endpoint, matched exactly.
-    for (const environment of ['production', 'staging'] as const) {
-      for (const origin of Object.keys(UTS_RESOURCE_ORIGINS[environment])) {
-        expect(origin).toMatch(/^https:\/\/[a-z0-9.-]+(\/mcp)?$/);
-      }
+    for (const origin of Object.keys(UTS_RESOURCE_ORIGINS.production)) {
+      expect(origin).toMatch(/^https:\/\/[a-z0-9.-]+(\/mcp)?$/);
     }
     for (const origin of Object.keys(UTS_RESOURCE_ORIGINS.development)) {
       expect(origin).toMatch(/^http:\/\/localhost:\d+(\/mcp)?$/);
@@ -311,7 +302,7 @@ describe('request parameters', () => {
   });
 
   it('refuse prototype keys and other loopback forms', () => {
-    for (const environment of ['production', 'staging', 'development'] as const) {
+    for (const environment of ['production', 'development'] as const) {
       for (const key of ['constructor', 'toString', '__proto__', 'hasOwnProperty']) {
         expect(audienceOfResource(key, environment)).toBeNull();
       }
@@ -327,9 +318,9 @@ describe('request parameters', () => {
   });
 
   it('name the resource origin in its RFC 9728 metadata, from the origin table only', () => {
-    expect(protectedResourceMetadataFor('staging', 'kilo-api', 'Kilo API')).toEqual({
-      resource: 'https://staging-app.kilo.ai',
-      authorization_servers: ['https://uts-staging.kiloapps.io'],
+    expect(protectedResourceMetadataFor('development', 'kilo-api', 'Kilo API')).toEqual({
+      resource: 'http://localhost:3000',
+      authorization_servers: ['http://localhost:8800'],
       scopes_supported: Object.entries(UTS_SCOPE_REGISTRY)
         .filter(([scope, entry]) => scope.startsWith('kilo-api:') && entry.issuance === 'grant')
         .map(([scope]) => scope),
@@ -346,15 +337,50 @@ describe('request parameters', () => {
       bearer_methods_supported: ['header'],
       resource_name: 'Kilo events',
     });
-    expect(protectedResourceMetadataFor('staging', 'event-service', 'Kilo events')).toBeNull();
     expect(protectedResourceMetadataFor('production', 'gateway', 'Kilo gateway')).toBeNull();
-    expect(protectedResourceMetadataFor('staging', 'kilo-gateway', 'Kilo AI gateway')).toEqual({
-      resource: 'https://staging-ai-gateway.kilo.ai',
-      authorization_servers: ['https://uts-staging.kiloapps.io'],
-      scopes_supported: ['kilo-gateway:inference'],
+    expect(protectedResourceMetadataFor('development', 'kilo-gateway', 'Kilo AI gateway')).toEqual({
+      resource: 'http://localhost:3010',
+      authorization_servers: ['http://localhost:8800'],
+      scopes_supported: [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE],
       bearer_methods_supported: ['header'],
       resource_name: 'Kilo AI gateway',
+      resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
     });
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_INFERENCE_SCOPE],
+        [`https://ai-gateway.kilo.ai${KILO_GATEWAY_PROFILE_PATH}`],
+        'production'
+      )
+    ).toBe(true);
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_PROFILE_READ_SCOPE],
+        ['https://ai-gateway.kilo.ai/api/v1/chat/completions'],
+        'production'
+      )
+    ).toBe(true);
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_PROFILE_READ_SCOPE],
+        [`https://ai-gateway.kilo.ai${KILO_GATEWAY_PROFILE_PATH}`],
+        'production'
+      )
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE],
+        ['https://ai-gateway.kilo.ai'],
+        'production'
+      )
+    ).toBe(false);
+    expect(
+      resourceTargetMismatch(
+        [KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE],
+        ['urn:kilo:service:kilo-gateway'],
+        'production'
+      )
+    ).toBe(false);
     expect(protectedResourceMetadataFor('production', 'kilo-mcp', 'Kilo MCP')).toEqual({
       resource: 'https://mcp.kiloapps.io/mcp',
       authorization_servers: ['https://uts.kiloapps.io'],
@@ -374,7 +400,6 @@ describe('request parameters', () => {
     ]) {
       expect(audienceOfResource(near, 'production')).toBeNull();
     }
-    expect(audienceOfResource('https://mcp.kiloapps.io/mcp', 'staging')).toBeNull();
   });
 });
 
@@ -454,9 +479,6 @@ describe('clients', () => {
       expect(isRegisteredRedirect(identity.client, redirect, config)).toBe(true);
       expect(isRegisteredRedirect(identity.client, redirect)).toBe(false);
       expect(
-        isRegisteredRedirect(identity.client, redirect, { ...config, environment: 'staging' })
-      ).toBe(false);
-      expect(
         isRegisteredRedirect(identity.client, redirect, { ...config, environment: 'production' })
       ).toBe(false);
       expect(isRegisteredRedirect(identity.client, `${redirect}/`, config)).toBe(false);
@@ -475,7 +497,7 @@ describe('clients', () => {
       expect(isKiloExtensionRedirect(redirect)).toBe(true);
       expect(isKiloExtensionReleaseRedirect(redirect)).toBe(true);
       expect(isRegisteredRedirect(identity.client, redirect)).toBe(false);
-      for (const environment of ['production', 'staging', 'development'] as const) {
+      for (const environment of ['production', 'development'] as const) {
         expect(
           isRegisteredRedirect(identity.client, redirect, {
             environment,

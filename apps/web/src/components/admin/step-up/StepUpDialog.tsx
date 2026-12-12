@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useRef, useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { KeyRound, Loader2, ShieldCheck } from 'lucide-react';
 import {
   startAuthentication,
@@ -21,6 +21,11 @@ import {
 } from './step-up-error';
 import { runStepUpCeremony, type StepUpOptions } from './step-up-ceremony';
 import { StepUpSignInAgainButton } from './StepUpSignInAgainButton';
+import {
+  buildUtsPasskeyStepUpUrl,
+  currentAdminReturnPath,
+  navigateToUtsStepUp,
+} from './UtsStepUpButton';
 import {
   ADMIN_NETWORK_DENIED_CODE,
   ADMIN_NETWORK_DENIED_MESSAGE,
@@ -128,23 +133,27 @@ export function StepUpCeremonyContent({
   onRunningChange?: (running: boolean) => void;
 }) {
   const trpc = useTRPC();
+  const queryClient = useQueryClient();
   const [isRunning, setIsRunning] = useState(false);
   const [isRetrying, setIsRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const errorRef = useRef<HTMLParagraphElement | null>(null);
+  const statusQueryOptions = trpc.stepUp.getStatus.queryOptions();
   const statusQuery = useQuery({
-    ...trpc.stepUp.getStatus.queryOptions(),
+    ...statusQueryOptions,
     staleTime: 0,
   });
   const current = requirement ?? { code: 'MFA_REQUIRED' as const };
   const statusKnown = statusQuery.isSuccess;
   const statusFailed = statusQuery.isError;
   const unavailable = statusQuery.data?.unavailable === true;
+  const sessionUnbound =
+    current.code === 'SESSION_UNBOUND' || (statusKnown && statusQuery.data?.sessionBound === false);
   const needsSignIn =
-    current.code === 'SESSION_UNBOUND' ||
-    current.code === 'BEARER_NOT_ALLOWED' ||
-    current.code === 'REAUTH_REQUIRED' ||
-    (statusKnown && statusQuery.data?.sessionBound === false);
+    sessionUnbound || current.code === 'BEARER_NOT_ALLOWED' || current.code === 'REAUTH_REQUIRED';
+  const description = sessionUnbound
+    ? stepUpDialogDescription({ code: 'SESSION_UNBOUND' })
+    : stepUpDialogDescription(current);
 
   // An account without a passkey adds one first, with a code from its email,
   // then verifies with it. The dialog stays busy from the enrollment through
@@ -153,7 +162,16 @@ export function StepUpCeremonyContent({
     setIsRunning(true);
     setError(null);
     try {
-      await statusQuery.refetch();
+      // Registration just confirmed a passkey: publish that fact to the status cache so the
+      // verification below runs against the enrolled state without a status round-trip.
+      // Cancel any in-flight status fetch first, so a delayed pre-enrollment response cannot
+      // overwrite the enrolled fact this publish records.
+      await queryClient.cancelQueries({ queryKey: statusQueryOptions.queryKey });
+      queryClient.setQueryData(statusQueryOptions.queryKey, prev =>
+        prev !== undefined
+          ? { ...prev, enrolled: true, passkeyCount: Math.max(1, prev.passkeyCount ?? 1) }
+          : prev
+      );
       await verifyWithPasskey();
     } finally {
       setIsRunning(false);
@@ -161,8 +179,31 @@ export function StepUpCeremonyContent({
   });
   const enrolling = enrollment.phase.step !== 'idle';
 
+  const utsStepUp = requirement?.binding == null ? (statusQuery.data?.utsStepUp ?? null) : null;
+
+  useEffect(() => {
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) setIsRunning(false);
+    };
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
+  }, []);
+
   async function runCeremony() {
     if (isRunning) return;
+    if (utsStepUp !== null) {
+      setIsRunning(true);
+      setError(null);
+      try {
+        navigateToUtsStepUp(
+          buildUtsPasskeyStepUpUrl(utsStepUp.issuer, currentAdminReturnPath(), utsStepUp.sessionId)
+        );
+      } catch {
+        setIsRunning(false);
+        setError('Could not open passkey verification. Try again.');
+      }
+      return;
+    }
     setIsRunning(true);
     setError(null);
     try {
@@ -251,9 +292,9 @@ export function StepUpCeremonyContent({
         )}
       </div>
       {headings === 'dialog' ? (
-        <DialogDescription>{stepUpDialogDescription(current)}</DialogDescription>
+        <DialogDescription>{description}</DialogDescription>
       ) : (
-        <p className="text-sm text-muted-foreground">{stepUpDialogDescription(current)}</p>
+        <p className="text-sm text-muted-foreground">{description}</p>
       )}
 
       {!statusKnown && !statusFailed ? (
@@ -279,27 +320,38 @@ export function StepUpCeremonyContent({
       ) : (
         <div className="mt-6 flex flex-wrap justify-end gap-2">
           {needsSignIn ? (
-            <StepUpSignInAgainButton size="default" />
+            <StepUpSignInAgainButton size="default" revokeAllBrowsers={sessionUnbound} />
           ) : (
-            <Button
-              onClick={() =>
-                statusFailed || unavailable
-                  ? void retryStatus()
-                  : enrolled
-                    ? void runCeremony()
-                    : enrollment.start()
-              }
-              disabled={actionDisabled}
-            >
-              {isRunning || retrying ? (
-                <>
-                  <Loader2 className="mr-2 size-4 animate-spin" />
-                  {retrying ? 'Checking...' : 'Waiting for your passkey...'}
-                </>
-              ) : (
-                actionLabel
-              )}
-            </Button>
+            <>
+              {utsStepUp !== null && !enrolled && statusKnown && !unavailable ? (
+                <Button
+                  variant="outline"
+                  onClick={() => void runCeremony()}
+                  disabled={actionDisabled}
+                >
+                  Verify with existing passkey
+                </Button>
+              ) : null}
+              <Button
+                onClick={() =>
+                  statusFailed || unavailable
+                    ? void retryStatus()
+                    : enrolled
+                      ? void runCeremony()
+                      : enrollment.start()
+                }
+                disabled={actionDisabled}
+              >
+                {isRunning || retrying ? (
+                  <>
+                    <Loader2 className="mr-2 size-4 animate-spin" />
+                    {retrying ? 'Checking...' : 'Waiting for your passkey...'}
+                  </>
+                ) : (
+                  actionLabel
+                )}
+              </Button>
+            </>
           )}
           {dismissible ? (
             <Button variant="outline" onClick={onCancel} disabled={isRunning}>

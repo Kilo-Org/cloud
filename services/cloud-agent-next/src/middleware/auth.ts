@@ -91,11 +91,6 @@ const cloudAgentOperationRoutes = {
   'sessions.delete.org': operationRoute('cloud-agent-next:sessions.delete', 'required'),
 } as const satisfies Record<string, UtsUserRoute>;
 
-const cloudAgentOperationGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: cloudAgentOperationRoutes,
-});
-
 /**
  * The Web receivers forward the caller's `kilo-api` grant, not a Worker token. These are the only
  * two `kilo-api` scopes the Worker admits, and only on the Cloud Agent procedures they name; every
@@ -117,24 +112,16 @@ const kiloApiOperationRoutes = {
   ),
 } as const satisfies Record<string, UtsUserRoute>;
 
-const kiloApiOperationGate = createUtsUserGate({
-  audience: 'kilo-api',
-  routes: kiloApiOperationRoutes,
-});
-
-const orgPendingInteractionsGate = createUtsUserGate({
-  audience: 'kilo-api',
-  routes: {
-    mobile: {
-      ...operationRoute(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
-      authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
-    },
-    mcp: {
-      ...operationRoute(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
-      authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
-    },
+const orgPendingInteractionsRoutes = {
+  mobile: {
+    ...operationRoute(KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
+    authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
   },
-});
+  mcp: {
+    ...operationRoute(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE, 'required'),
+    authorizeCaller: claims => orgPendingInteractionsGrant(claims) !== null,
+  },
+} as const satisfies Record<string, UtsUserRoute>;
 
 const routingClaims = z.object({
   aud: z.union([z.string(), z.array(z.string())]).optional(),
@@ -209,11 +196,6 @@ const personalDeleteRoutes = {
   },
 } as const satisfies Record<string, UtsUserRoute>;
 
-const personalDeleteGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: personalDeleteRoutes,
-});
-
 /**
  * Mobile holds a `kilo-api` Cloud Agent write grant, so the two personal delete procedures accept
  * it beside the browser grant. Each handler still requires the caller to own the target, and the
@@ -223,11 +205,6 @@ const kiloApiPersonalDeleteRoutes = {
   deleteSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
   deleteHostedWorkspaceSession: operationRoute('kilo-api:cloud-agent.sessions.write', 'forbidden'),
 } as const satisfies Record<string, UtsUserRoute>;
-
-const kiloApiPersonalDeleteGate = createUtsUserGate({
-  audience: 'kilo-api',
-  routes: kiloApiPersonalDeleteRoutes,
-});
 
 function personalDeleteRouteEnabled(env: HonoContext['Bindings']) {
   return env.USER_BEARER_ACCEPT === 'legacy-and-uts';
@@ -242,10 +219,6 @@ const environmentBuildReaderRoutes = {
   getEnvironmentBuildStatus: personalEnvironmentBuildRead,
   getEnvironmentBuildLogs: personalEnvironmentBuildRead,
 };
-const environmentBuildReaderGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: environmentBuildReaderRoutes,
-});
 
 /**
  * The read route a verified UTS identity may take today, and the organization the request names.
@@ -275,38 +248,6 @@ function canonicalOrganizationId(value: string): string | null {
   const parsed = z.uuid().safeParse(value.toLowerCase());
   return parsed.success ? parsed.data : null;
 }
-const pendingInteractionsReaderGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: { getPendingInteractions: pendingInteractionsRead },
-});
-
-const previewOptionsReaderGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: { getPreviewOptions: previewOptionsRead },
-});
-
-const orgMessageResultReaderGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: { getMessageResult: orgMessageResultRead },
-});
-
-const allocationOffersReaderGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: { getSandboxSelectionOptions: allocationOffersRead },
-});
-
-const personalMessageResultReaderGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: {
-    getMessageResult: personalMessageResultRead,
-    getSessionMessagesPage: personalSessionHistoryHydrate,
-  },
-});
-
-const soleWorktreeDeleteReaderGate = createUtsUserGate({
-  audience: 'cloud-agent-next',
-  routes: { deleteWorktree: soleWorktreeDelete },
-});
 
 /**
  * A worktree chat create is a browser launch: the Web BFF mints this one exact scope for the
@@ -326,9 +267,38 @@ const worktreeChatCreateRoutes = {
     org: 'required',
   },
 } as const satisfies Record<string, UtsUserRoute>;
-const worktreeChatCreateGate = createUtsUserGate({
+
+/**
+ * One gate per audience, built at module scope so its verifier and trust caches serve every
+ * request of the isolate. Each route key names one exact capability and tenant shape; a duplicate
+ * procedure that accepts two different scopes carries two keys (for example `getMessageResult`
+ * for the personal read and `getMessageResult.org` for the organization-bound one).
+ */
+const cloudAgentGate = createUtsUserGate({
   audience: 'cloud-agent-next',
-  routes: worktreeChatCreateRoutes,
+  routes: {
+    ...cloudAgentOperationRoutes,
+    ...personalDeleteRoutes,
+    ...environmentBuildReaderRoutes,
+    getPendingInteractions: pendingInteractionsRead,
+    getPreviewOptions: previewOptionsRead,
+    getMessageResult: personalMessageResultRead,
+    'getMessageResult.org': orgMessageResultRead,
+    getSandboxSelectionOptions: allocationOffersRead,
+    getSessionMessagesPage: personalSessionHistoryHydrate,
+    deleteWorktree: soleWorktreeDelete,
+    'worktreeChatCreate.personal': worktreeChatCreateRoutes.personal,
+    'worktreeChatCreate.organization': worktreeChatCreateRoutes.organization,
+  },
+});
+
+const kiloApiGate = createUtsUserGate({
+  audience: 'kilo-api',
+  routes: {
+    ...kiloApiOperationRoutes,
+    ...orgPendingInteractionsRoutes,
+    ...kiloApiPersonalDeleteRoutes,
+  },
 });
 
 function acceptsSoleWorktreeDelete(env: HonoContext['Bindings']): boolean {
@@ -550,20 +520,16 @@ export const authMiddleware = createMiddleware<HonoContext>(
         c.set('hostedTenant', hosted.tenant);
         return next();
       }
-      // UTS admission is unconditional: the receiver-level acceptance switch is gone.
-      const utsEnabled = true;
-      if (utsEnabled && authHeader !== undefined && authHeader.length > MAX_AUTHORIZATION_LENGTH) {
+      if (authHeader !== undefined && authHeader.length > MAX_AUTHORIZATION_LENGTH) {
         return buildTrpcErrorResponse(401, 'Invalid or expired token', procedureName ?? undefined);
       }
       const token = extractBearerToken(authHeader ?? null);
-      // A deployment that does not accept UTS keeps the legacy path untouched: it never classifies
-      // the bearer family nor validates the organization header.
-      const family = utsEnabled && token !== null ? userBearerFamily(token) : null;
+      const family = token !== null ? userBearerFamily(token) : null;
       // Only these exact, single GET paths may carry a scoped user identity into tRPC.
-      const rawRequestOrg = utsEnabled ? c.req.header(ORGANIZATION_ID_HEADER) : undefined;
+      const rawRequestOrg = c.req.header(ORGANIZATION_ID_HEADER);
       const requestOrg =
         rawRequestOrg === undefined ? undefined : canonicalOrganizationId(rawRequestOrg);
-      if (utsEnabled && rawRequestOrg !== undefined && requestOrg === null && family === 'uts') {
+      if (rawRequestOrg !== undefined && requestOrg === null && family === 'uts') {
         return buildTrpcErrorResponse(400, 'Invalid organization id', procedureName ?? undefined);
       }
       if (
@@ -586,10 +552,14 @@ export const authMiddleware = createMiddleware<HonoContext>(
         pathname === '/trpc/createWorktreeChat' &&
         url.search === '';
       if (worktreeChatCreate) {
-        const decision = await worktreeChatCreateGate.decide(
+        const worktreeChatRoute =
+          requestOrg === undefined
+            ? 'worktreeChatCreate.personal'
+            : 'worktreeChatCreate.organization';
+        const decision = await cloudAgentGate.decide(
           token,
           sessionReaderEnv(c.env),
-          requestOrg === undefined ? 'personal' : 'organization',
+          worktreeChatRoute,
           promise => executionCtx?.waitUntil(promise),
           requestOrg ?? undefined
         );
@@ -665,7 +635,7 @@ export const authMiddleware = createMiddleware<HonoContext>(
           if (route === null || requestOrg === undefined || requestOrg === null) {
             return buildTrpcErrorResponse(403, 'Session access denied', 'getPendingInteractions');
           }
-          const decision = await orgPendingInteractionsGate.decide(
+          const decision = await kiloApiGate.decide(
             token,
             sessionReaderEnv(c.env),
             route,
@@ -854,48 +824,32 @@ export const authMiddleware = createMiddleware<HonoContext>(
         // A forwarded mobile grant and a browser grant are separate audiences, so the token's
         // audience picks its gate; neither gate widens to the other's scope. Only a delete
         // request reads the claim.
-        const personalDeleteAdmissionGate =
-          personalDelete === null || token === null
-            ? personalDeleteGate
-            : readRoutingClaims(token)?.audienceHint === 'kilo-api'
-              ? kiloApiPersonalDeleteGate
-              : personalDeleteGate;
+        const personalDeleteForKiloApi =
+          personalDelete !== null &&
+          token !== null &&
+          readRoutingClaims(token)?.audienceHint === 'kilo-api';
         const decision =
           personalDelete !== null
-            ? await personalDeleteAdmissionGate.decide(token, env, personalDelete, waitUntil)
+            ? personalDeleteForKiloApi
+              ? await kiloApiGate.decide(token, env, personalDelete, waitUntil)
+              : await cloudAgentGate.decide(token, env, personalDelete, waitUntil)
             : kiloApiRoute !== null
-              ? await kiloApiOperationGate.decide(
-                  token,
-                  env,
-                  kiloApiRoute,
-                  waitUntil,
-                  kiloApiRequestOrg
-                )
+              ? await kiloApiGate.decide(token, env, kiloApiRoute, waitUntil, kiloApiRequestOrg)
               : scopedDelete
-                ? await soleWorktreeDeleteReaderGate.decide(token, env, 'deleteWorktree', waitUntil)
+                ? await cloudAgentGate.decide(token, env, 'deleteWorktree', waitUntil)
                 : messageResultRead
-                  ? await orgMessageResultReaderGate.decide(
-                      token,
-                      env,
-                      'getMessageResult',
-                      waitUntil
-                    )
+                  ? await cloudAgentGate.decide(token, env, 'getMessageResult.org', waitUntil)
                   : personalRoute !== null
-                    ? await personalMessageResultReaderGate.decide(
-                        token,
-                        env,
-                        personalRoute,
-                        waitUntil
-                      )
+                    ? await cloudAgentGate.decide(token, env, personalRoute, waitUntil)
                     : offersRead
-                      ? await allocationOffersReaderGate.decide(
+                      ? await cloudAgentGate.decide(
                           token,
                           env,
                           'getSandboxSelectionOptions',
                           waitUntil
                         )
                       : readRoute !== null
-                        ? await cloudAgentOperationGate.decide(
+                        ? await cloudAgentGate.decide(
                             token,
                             env,
                             readRoute.route,
@@ -903,20 +857,15 @@ export const authMiddleware = createMiddleware<HonoContext>(
                             readRoute.requestOrg
                           )
                         : previewOptionsReadRoute
-                          ? await previewOptionsReaderGate.decide(
-                              token,
-                              env,
-                              'getPreviewOptions',
-                              waitUntil
-                            )
+                          ? await cloudAgentGate.decide(token, env, 'getPreviewOptions', waitUntil)
                           : environmentBuildRead !== undefined
-                            ? await environmentBuildReaderGate.decide(
+                            ? await cloudAgentGate.decide(
                                 token,
                                 env,
                                 environmentBuildRead,
                                 waitUntil
                               )
-                            : await pendingInteractionsReaderGate.decide(
+                            : await cloudAgentGate.decide(
                                 token,
                                 env,
                                 'getPendingInteractions',
@@ -1025,9 +974,8 @@ export const authMiddleware = createMiddleware<HonoContext>(
         }
       }
 
-      // Once this deployment accepts UTS, a UTS credential is accepted only by a route in the gate:
-      // never read the legacy secret or run the legacy verifier for one. `uts-only` refuses every
-      // other bearer the same way. `legacy-only` keeps its byte-identical legacy path.
+      // A UTS credential is accepted only by a route the gates above name: never read the legacy
+      // secret or run the legacy verifier for one.
       if (family === 'uts') {
         logger.withFields({ reason: 'not_admitted' }).warn('Scoped token refused');
         return buildTrpcErrorResponse(401, 'Invalid or expired token', procedureName ?? undefined);

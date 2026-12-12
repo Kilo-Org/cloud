@@ -9,7 +9,7 @@ import {
   UTS_GRANT_TYPES,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
-import type { PendingAuthorization } from '../../src/oauth/authorize';
+import { handleAuthorize, type PendingAuthorization } from '../../src/oauth/authorize';
 import { paramsOf } from '../../src/oauth/params';
 import type { FeedEntry } from '../../src/revocation/entries';
 import { handleDeviceAuthorization } from '../../src/signin/device/authorization';
@@ -26,6 +26,7 @@ import {
   type ClientResolution,
   FAILED_FETCH_PAUSE_MS,
   type ThirdPartyClientsDeps,
+  publicClientRefusalDescription,
   thirdPartyClients,
 } from '../../src/third-party/clients';
 import { consentStep, handleAppsPage } from '../../src/third-party/consent';
@@ -60,6 +61,7 @@ const CONSENT_ID = '7d0a4c2e-5b6f-4e1a-9c3d-2f8e1b7a6c50';
 const session: BrowserSession = {
   sessionId: '0b8e6f2a-3c4d-4e5f-8a9b-1c2d3e4f5a6b',
   accountId: 'third-party/runtime-user',
+  primaryEmail: 'person@example.test',
   authTime: new Date(Date.now() - 60_000),
   amr: ['passkey'],
 };
@@ -98,6 +100,9 @@ function fakeStore(implementation: Partial<ThirdPartyStore> = {}) {
       implementation.exactConsentedOrganizations
     ),
     hasFreshGateStepUp: recorded('hasFreshGateStepUp', calls, implementation.hasFreshGateStepUp),
+    // A stale page reads whether a step-up can run at all; default to a passkey existing, as
+    // the pre-existing stale tests assume, and let the no-passkey test override it.
+    hasPasskey: recorded('hasPasskey', calls, implementation.hasPasskey ?? (async () => true)),
     grantConsent: recorded('grantConsent', calls, implementation.grantConsent),
     listConsents: recorded('listConsents', calls, implementation.listConsents),
     withdrawConsent: recorded('withdrawConsent', calls, implementation.withdrawConsent),
@@ -141,7 +146,6 @@ function resolverDeps(
     fetcher,
     now,
     failures: new Map(),
-    inFlight: new Map(),
     fetchRetryAfter,
     budget,
   };
@@ -296,6 +300,67 @@ describe('the third-party client resolver', () => {
     expect(fetches).toBe(3);
   });
 
+  it('records one consecutive failure for concurrent fetches from the same retry window', async () => {
+    let now = 1_000_000;
+    let failing = true;
+    let fetches = 0;
+    const store = fakeStore({
+      readClient: async () => null,
+      saveClient: async () => activeClient(true),
+    });
+    const deps = resolverDeps(
+      store.access,
+      async () => {
+        fetches += 1;
+        return failing
+          ? new Response('', { status: 503 })
+          : Response.json(metadataDocument, { headers: { 'Cache-Control': 'max-age=600' } });
+      },
+      () => now
+    );
+    const resolve = thirdPartyClients(deps);
+    const results = await Promise.all(Array.from({ length: 7 }, () => resolve(CLIENT_ID, ADDRESS)));
+    expect(results.every(result => result.kind === 'unavailable')).toBe(true);
+    // Seven overlapping failures are one failure window, not seven compounding pauses.
+    expect(deps.failures.get(CLIENT_ID)?.consecutive).toBe(1);
+    expect(deps.failures.get(CLIENT_ID)?.until).toBe(now + FAILED_FETCH_PAUSE_MS);
+    failing = false;
+    now += FAILED_FETCH_PAUSE_MS;
+    expect((await resolve(CLIENT_ID, ADDRESS)).kind).toBe('client');
+    expect(deps.failures.get(CLIENT_ID)).toBeUndefined();
+    expect(fetches).toBe(8);
+  });
+
+  it('keeps each concurrent caller’s own outcome while sharing the retry cooldown', async () => {
+    const now = 1_000_000;
+    const first = Promise.withResolvers<Response>();
+    const second = Promise.withResolvers<Response>();
+    let calls = 0;
+    const store = fakeStore({
+      readClient: async () => null,
+      saveClient: async () => activeClient(true),
+    });
+    const deps = resolverDeps(
+      store.access,
+      async () => {
+        calls += 1;
+        return calls === 1 ? first.promise : second.promise;
+      },
+      () => now
+    );
+    const resolve = thirdPartyClients(deps);
+    const p1 = resolve(CLIENT_ID, ADDRESS);
+    const p2 = resolve(CLIENT_ID, ADDRESS);
+    first.resolve(new Response('', { status: 404 }));
+    expect(await p1).toMatchObject({ kind: 'refused' });
+    second.resolve(new Response('', { status: 503 }));
+    expect(await p2).toEqual({
+      kind: 'unavailable',
+      retryAfterSeconds: Math.ceil(FAILED_FETCH_PAUSE_MS / 1000),
+    });
+    expect(deps.failures.get(CLIENT_ID)?.consecutive).toBe(1);
+  });
+
   it("stops every fetch once the isolate's outbound budget is spent, whatever the address", async () => {
     let fetches = 0;
     const store = fakeStore({
@@ -411,7 +476,7 @@ describe('the third-party client resolver', () => {
     });
   });
 
-  it('runs one fetch for concurrent requests of one client id', async () => {
+  it('starts one fetch per concurrent request, sharing no promise across requests', async () => {
     let fetches = 0;
     const { promise: gate, resolve: release } = Promise.withResolvers<void>();
     const store = fakeStore({
@@ -430,7 +495,8 @@ describe('the third-party client resolver', () => {
     release();
     const outcomes: ClientResolution[] = await results;
     expect(outcomes.map(outcome => outcome.kind)).toEqual(['client', 'client']);
-    expect(fetches).toBe(1);
+    // The resolver holds no request's promise: each request fetches for itself.
+    expect(fetches).toBe(2);
   });
 
   it('answers unavailable when the store fails', async () => {
@@ -1053,10 +1119,34 @@ describe('the consent screen', () => {
     );
     // The step-up is pre-armed, but the user still ticks the box before the one click.
     expect(html).toContain(`name="consent" value="${KILO_MCP_CATALOG_READ_SCOPE}" required`);
-    expect(store.calls.at(-1)).toEqual({
+    expect(store.calls.slice(-2).map(call => call.method)).toEqual([
+      'hasFreshGateStepUp',
+      'hasPasskey',
+    ]);
+    expect(store.calls.at(-2)).toEqual({
       method: 'hasFreshGateStepUp',
       input: [session.accountId, session.sessionId],
     });
+  });
+
+  it('offers a same-tab fresh sign-in instead of Allow with passkey when the account has none', async () => {
+    const store = fakeStore({
+      findConsent: async () => null,
+      hasFreshGateStepUp: async () => false,
+      hasPasskey: async () => false,
+    });
+    const stale = { ...session, authTime: new Date(NOW - 11 * 60_000) };
+    const result = await step(store.access, NOW)(new Request(authorizeUrl), pending, stale);
+    if (result.status !== 'interaction') throw new Error('expected the consent page');
+    const html = await result.response.text();
+    expect(html).toContain('Signed in as <strong>person@example.test</strong>');
+    expect(html).toContain('id="consent-sign-in-again"');
+    expect(html).toContain('>Sign in again to allow</a>');
+    expect(html).toContain('choose_method=1');
+    expect(html).toContain('id="consent-allow" hidden>');
+    expect(html).not.toContain('Allow with passkey');
+    expect(html).not.toContain('private window');
+    expect(store.calls.map(call => call.method)).toContain('hasPasskey');
   });
 
   it('leaves a stale sign-in alone when its session already passed a gate step-up', async () => {
@@ -1182,6 +1272,7 @@ describe('the consent screen', () => {
       'findConsent',
       'consentOrganizations',
       'hasFreshGateStepUp',
+      'hasPasskey',
       'exactConsentedOrganizations',
     ]);
     expect(store.calls.at(-1)).toEqual({
@@ -2247,5 +2338,181 @@ describe('prompt=consent review-only retries', () => {
     const personalParamHtml = await personalParamRetry.response.text();
     expect(personalParamHtml).not.toContain('The requested organization is not available');
     expect(personalParamHtml).toContain('id="consent-allow"');
+  });
+});
+
+describe('publicClientRefusalDescription and surfaced CIMD refusal details', () => {
+  it('maps safe CIMD validation failures to actionable messages and hides blocked clients', () => {
+    expect(publicClientRefusalDescription('redirected')).toContain('redirected');
+    expect(publicClientRefusalDescription('not JSON')).toContain('application/json');
+    expect(publicClientRefusalDescription('document names another client id')).toContain(
+      'does not match'
+    );
+    expect(publicClientRefusalDescription('status 404')).toBe(
+      'client_id metadata document returned HTTP 404'
+    );
+    expect(publicClientRefusalDescription('status 204')).toBe(
+      'client_id metadata document returned HTTP 204'
+    );
+    expect(publicClientRefusalDescription('unexpected 304')).toContain('304');
+    expect(publicClientRefusalDescription('client id has no path')).toContain('non-root path');
+    expect(publicClientRefusalDescription('blocked')).toBe('unknown client');
+    expect(publicClientRefusalDescription('toString')).toBe('unknown client');
+    expect(publicClientRefusalDescription('__proto__')).toBe('unknown client');
+    expect(publicClientRefusalDescription('some unexpected internal failure')).toBe(
+      'unknown client'
+    );
+  });
+
+  it('surfaces safe CIMD reasons on /authorize (JSON and HTML) and /device_authorization, while hiding blocked clients', async () => {
+    const authUrl = (clientId: string) =>
+      `${ORIGIN}/authorize?response_type=code&client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent(REDIRECT)}&scope=${encodeURIComponent(KILO_GATEWAY_INFERENCE_SCOPE)}&code_challenge=${'A'.repeat(43)}&code_challenge_method=S256`;
+
+    const refusedDeps = (reason: string) => ({
+      config,
+      grants: (async () => {
+        throw new Error('unexpected grant call');
+      }) as never,
+      scopes: testScopes,
+      handoff: async () => {
+        throw new Error('unexpected handoff');
+      },
+      clients: async () => ({ kind: 'refused', reason }) as ClientResolution,
+      web: { keys: async () => ({ status: 'unconfigured' as const }) },
+      attestation: { kind: 'refused' as const, problems: [] },
+    });
+
+    const redirectedJson = await handleAuthorize(
+      new Request(authUrl(CLIENT_ID), { headers: { Accept: 'application/json' } }),
+      refusedDeps('redirected')
+    );
+    expect(redirectedJson.status).toBe(401);
+    await expect(redirectedJson.json()).resolves.toEqual({
+      error: 'invalid_client',
+      error_description: 'client_id metadata document redirected; redirects are not followed',
+    });
+
+    const redirectedHtml = await handleAuthorize(
+      new Request(authUrl(CLIENT_ID), { headers: { Accept: 'text/html' } }),
+      refusedDeps('redirected')
+    );
+    expect(redirectedHtml.status).toBe(401);
+    expect(await redirectedHtml.text()).toContain(
+      'client_id metadata document redirected; redirects are not followed'
+    );
+
+    const rootPathJson = await handleAuthorize(
+      new Request(authUrl('https://client.example.com/'), {
+        headers: { Accept: 'application/json' },
+      }),
+      refusedDeps('blocked')
+    );
+    expect(rootPathJson.status).toBe(401);
+    await expect(rootPathJson.json()).resolves.toEqual({
+      error: 'invalid_client',
+      error_description: 'client_id URL must include a non-root path',
+    });
+
+    const blockedJson = await handleAuthorize(
+      new Request(authUrl(CLIENT_ID), { headers: { Accept: 'application/json' } }),
+      refusedDeps('blocked')
+    );
+    expect(blockedJson.status).toBe(401);
+    await expect(blockedJson.json()).resolves.toEqual({
+      error: 'invalid_client',
+      error_description: 'unknown client',
+    });
+
+    const blockedHtml = await handleAuthorize(
+      new Request(authUrl(CLIENT_ID), { headers: { Accept: 'text/html' } }),
+      refusedDeps('blocked')
+    );
+    expect(blockedHtml.status).toBe(401);
+    expect(await blockedHtml.text()).not.toContain('blocked');
+
+    const deviceRedirected = await handleDeviceAuthorization(
+      new Request(`${ORIGIN}/device_authorization`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: CLIENT_ID,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        }),
+      }),
+      {
+        ...deviceDeps(fakeSignIn().deps),
+        thirdParty: {
+          clients: async () => ({ kind: 'refused', reason: 'not JSON' }),
+          store: fakeStore().access,
+        },
+      }
+    );
+    expect(deviceRedirected.status).toBe(401);
+    await expect(deviceRedirected.json()).resolves.toEqual({
+      error: 'invalid_client',
+      error_description: 'client_id metadata document must have an application/json Content-Type',
+    });
+
+    const deviceRootPath = await handleDeviceAuthorization(
+      new Request(`${ORIGIN}/device_authorization`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: 'https://client.example.com/',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        }),
+      }),
+      {
+        ...deviceDeps(fakeSignIn().deps),
+        thirdParty: {
+          clients: async () => ({ kind: 'refused', reason: 'blocked' }),
+          store: fakeStore().access,
+        },
+      }
+    );
+    expect(deviceRootPath.status).toBe(401);
+    await expect(deviceRootPath.json()).resolves.toEqual({
+      error: 'invalid_client',
+      error_description: 'client_id URL must include a non-root path',
+    });
+
+    const deviceBlocked = await handleDeviceAuthorization(
+      new Request(`${ORIGIN}/device_authorization`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body: new URLSearchParams({
+          client_id: CLIENT_ID,
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        }),
+      }),
+      {
+        ...deviceDeps(fakeSignIn().deps),
+        thirdParty: {
+          clients: async () => ({ kind: 'refused', reason: 'blocked' }),
+          store: fakeStore().access,
+        },
+      }
+    );
+    expect(deviceBlocked.status).toBe(401);
+    await expect(deviceBlocked.json()).resolves.toEqual({
+      error: 'invalid_client',
+      error_description: 'unknown client',
+    });
+  });
+
+  it('classifies unsolicited 304 without an ETag as unexpected 304 instead of redirected', async () => {
+    const store = fakeStore({ readClient: async () => null });
+    const resolve = thirdPartyClients({
+      store: store.access,
+      fetcher: async () => new Response(null, { status: 304 }),
+      now: () => 1_000,
+      failures: new Map(),
+      fetchRetryAfter: () => null,
+      budget: clientMetadataFetchBudget(),
+    });
+    expect(await resolve(CLIENT_ID, '203.0.113.10')).toEqual({
+      kind: 'refused',
+      reason: 'unexpected 304',
+    });
   });
 });

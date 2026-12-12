@@ -5,9 +5,19 @@ import type {
   OrganizationSeatsPurchase,
 } from '@kilocode/db/schema';
 import {
+  enqueueMembershipRemoved,
+  membershipRemovedEvent,
+  userAuthorityActor,
   webAuthorityEnabled,
   withWebAuthorityWriter,
+  type MembershipRemoval,
+  type UserAuthorityEvent,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  requiresWebAuthorityHold,
+  runHeldWebAuthorityMutation,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-hold';
+import { canManageOrganization } from '@kilocode/app-shared/organizations';
 import {
   type OrganizationRole,
   type UserOrganizationWithSeats,
@@ -611,6 +621,14 @@ export async function updateUserRoleInOrganization(
     eq(organization_memberships.organization_id, organizationId),
     eq(organization_memberships.kilo_user_id, userId)
   );
+  const actor = userAuthorityActor(options?.authorization?.actorId, 'organization-membership');
+  /** Losing the owner or admin role, read from the locked previous role, never a promotion. */
+  const demotion = (
+    member: { role: OrganizationRole; orgId: string } | undefined
+  ): MembershipRemoval | undefined =>
+    member && canManageOrganization(member.role) && !canManageOrganization(role)
+      ? { subject: userId, organizationId: member.orgId, change: 'demoted', actor }
+      : undefined;
   const readLockedMember = async (tx: DrizzleTransaction) => {
     const authorization = options?.authorization;
     if (authorization) {
@@ -660,19 +678,28 @@ export async function updateUserRoleInOrganization(
     }
     await lockOrganizationMembershipMutation(tx, organizationId, userId);
     const [member] = await tx
-      .select({ role: organization_memberships.role })
+      .select({
+        role: organization_memberships.role,
+        orgId: organization_memberships.organization_id,
+      })
       .from(organization_memberships)
       .where(memberWhere)
       .for('update');
     return member;
   };
+  /**
+   * `held` collects the demotion event for a prepared hold to commit; without it the event is
+   * enqueued, which an enrolled subject refuses.
+   */
   const run = async (
-    tx: DrizzleTransaction
+    tx: DrizzleTransaction,
+    held?: UserAuthorityEvent[]
   ): Promise<{
     success: boolean;
     updated: 'membership' | 'invitation' | 'none';
   }> => {
-    if (options?.authorization && !(await readLockedMember(tx))) {
+    const member = await readLockedMember(tx);
+    if (options?.authorization && !member) {
       return { success: false, updated: 'none' };
     }
     const membershipUpdateResult = await tx
@@ -681,6 +708,9 @@ export async function updateUserRoleInOrganization(
       .where(memberWhere);
 
     if (membershipUpdateResult.rowCount && membershipUpdateResult.rowCount > 0) {
+      const removal = demotion(member);
+      if (removal && held) held.push(await membershipRemovedEvent(tx, removal));
+      else if (removal) await enqueueMembershipRemoved(tx, removal);
       await options?.afterUpdate?.(tx);
       return successResult({ updated: 'membership' as const });
     }
@@ -732,7 +762,29 @@ export async function updateUserRoleInOrganization(
   };
 
   if (options?.tx) return run(options.tx);
-  return withWebAuthorityWriter(run);
+  if (await requiresWebAuthorityHold(userId)) {
+    // Only a demotion owes the enrolled subject an event; a plan without one falls through to the
+    // ordinary writer, whose enqueue still refuses a demotion that appears after this read.
+    const demoted = await runHeldWebAuthorityMutation({
+      subject: userId,
+      async plan(tx) {
+        const member = await readLockedMember(tx);
+        const removal = demotion(member);
+        if (!member || !removal) return null;
+        return {
+          mutation: ['membership-demoted', member.orgId, member.role, role],
+          effects: [await membershipRemovedEvent(tx, removal)],
+        };
+      },
+      async apply(tx) {
+        const effects: UserAuthorityEvent[] = [];
+        const value = await run(tx, effects);
+        return { value, effects };
+      },
+    });
+    if (demoted) return demoted;
+  }
+  return withWebAuthorityWriter(tx => run(tx));
 }
 
 /**

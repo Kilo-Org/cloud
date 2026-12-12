@@ -86,9 +86,11 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
     // nested option objects (e.g. `timestamp({ withTimezone: true })`) are never skipped.
     const tableHeader = /pgTable\(\s*'([^']+)'\s*,\s*\{/g;
     const unexcluded: string[] = [];
+    const schemaTables = new Set<string>();
     let sawKilocodeUsersPepper = false;
     for (const match of schemaText.matchAll(tableHeader)) {
       const table = match[1];
+      schemaTables.add(table);
       let pos = (match.index ?? 0) + match[0].length;
       let depth = 1;
       while (pos < schemaText.length && depth > 0) {
@@ -140,8 +142,37 @@ describe('setup-internal-read-proxy.sql schema-sync guard', () => {
       'auto_top_up_configs.stripe_payment_method_id',
       'cli_sessions_v2.public_id',
       'anthropic_user_profile_deletions.user_profile_id',
+      'security_advisor_scans.public_ip',
+      'security_remediation_attempts.claim_token',
+      'security_remediation_attempts.callback_attempt_token_hash',
+      'security_remediation_attempts.final_assistant_message',
+      'security_remediation_attempts.structured_result',
+      'security_remediation_attempts.validation_evidence',
+      'security_remediation_attempts.risk_notes',
+      'agent_briefing_snapshots.facts',
+      'agent_briefing_snapshots.summary',
     ]) {
       expect(excludedColumns.has(pinned)).toBe(true);
+    }
+    // Pin customer-content, deletion-intake, and revocation-operation tables so removing any
+    // from `kilo_irp_excluded_tables` fails CI (grant-by-default would expose them).
+    for (const pinnedTable of [
+      'cloud_agent_environment_setup_runs',
+      'work_grant_root_retirements',
+      'kiloclaw_cli_runs',
+      'slack_bot_requests',
+      'bot_requests',
+      'bot_request_cloud_agent_sessions',
+      'user_deletion_requests',
+      'user_deletion_steps',
+      'user_deletion_audit_events',
+      'user_deletion_activity',
+      'internal_read_proxy_revocations',
+    ]) {
+      expect(schemaTables.has(pinnedTable), `schema.ts missing pinned table ${pinnedTable}`).toBe(
+        true
+      );
+      expect(excludedTables.has(pinnedTable)).toBe(true);
     }
   });
 });

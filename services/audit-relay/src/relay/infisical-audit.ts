@@ -147,7 +147,7 @@ export function sanitizeInfisicalAuditLog(raw: unknown): SanitizeResult {
  */
 export function infisicalAuditEvent(
   log: SanitizedInfisicalAuditLog,
-  environment: 'development' | 'staging' | 'production'
+  environment: 'development' | 'production'
 ): AuditEvent {
   const outcome = log.eventType.includes('failed') ? 'failure' : 'success';
   const attributes: Record<string, string | number> = {};
@@ -244,10 +244,22 @@ export type InfisicalWindow = {
   bytes: number;
 };
 
+/**
+ * `rejected`: Axiom refused the events themselves (400, 413 or 422), so a retry of the same part
+ * can never succeed.
+ */
 export class InfisicalAuditFetchError extends Error {
-  readonly stage: 'request' | 'status' | 'body' | 'validation' | 'size' | 'split' | 'budget';
+  readonly stage:
+    | 'request'
+    | 'status'
+    | 'body'
+    | 'validation'
+    | 'size'
+    | 'split'
+    | 'budget'
+    | 'rejected';
 
-  constructor(stage: 'request' | 'status' | 'body' | 'validation' | 'size' | 'split' | 'budget') {
+  constructor(stage: InfisicalAuditFetchError['stage']) {
     super(`Infisical audit export failed at ${stage}`);
     this.name = 'InfisicalAuditFetchError';
     this.stage = stage;
@@ -605,9 +617,13 @@ const SanitizedLogSchema = z.object({
   secretVersion: z.number().int().min(0).nullable(),
 });
 
-/** Parses one of our own JSONL archives; a bad line fails the window visibly. */
+/**
+ * Parses one of our own JSONL archives; a bad line, or a second row with an id already read,
+ * fails the window visibly.
+ */
 export function parseInfisicalJsonl(text: string): SanitizedInfisicalAuditLog[] {
   const logs: SanitizedInfisicalAuditLog[] = [];
+  const ids = new Set<string>();
   for (const line of text.split('\n')) {
     if (line === '') continue;
     let raw: unknown;
@@ -617,7 +633,10 @@ export function parseInfisicalJsonl(text: string): SanitizedInfisicalAuditLog[] 
       throw new InfisicalAuditFetchError('validation');
     }
     const parsed = SanitizedLogSchema.safeParse(raw);
-    if (!parsed.success) throw new InfisicalAuditFetchError('validation');
+    if (!parsed.success || ids.has(parsed.data.id)) {
+      throw new InfisicalAuditFetchError('validation');
+    }
+    ids.add(parsed.data.id);
     logs.push(parsed.data);
   }
   return logs;

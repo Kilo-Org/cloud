@@ -34,12 +34,8 @@ export const AuditEventSchema = z.strictObject({
   specversion: z.literal('1.0'),
   /** Unique event id; sinks dedupe on it because queues deliver at least once. */
   id: z.uuid(),
-  /**
-   * Producer and its deployment environment, for example `kilo:sts:production`. STS mints only
-   * staging and production, but UTS keeps its own `development` deployment for the local run, so
-   * its sources (`kilo:uts:development`) stay valid here.
-   */
-  source: z.string().regex(/^kilo:[a-z0-9-]+:(development|staging|production)$/),
+  /** Producer and its deployment environment, for example `kilo:sts:production`. */
+  source: z.string().regex(/^kilo:[a-z0-9-]+:(development|production)$/),
   /** Reverse-DNS event type, for example `ai.kilo.sts.bundle.delivered`. */
   type: z.string().regex(/^ai\.kilo\.[a-z0-9_]+(\.[a-z0-9_]+)+$/),
   time: z.iso.datetime(),
@@ -157,13 +153,13 @@ export async function encodeAuditBatch(batch: AuditBatch): Promise<Uint8Array> {
   const json = arrayBufferView(
     new TextEncoder().encode(JSON.stringify(AuditBatchSchema.parse(batch)))
   );
+  if (json.byteLength > AUDIT_BATCH_MAX_DECOMPRESSED_BYTES) {
+    throw new AuditBatchTooLargeError(0, json.byteLength);
+  }
   const compressed = new Uint8Array(
     await new Response(transformed(json, new CompressionStream('gzip'))).arrayBuffer()
   );
-  if (
-    compressed.byteLength > AUDIT_BATCH_MAX_COMPRESSED_BYTES ||
-    json.byteLength > AUDIT_BATCH_MAX_DECOMPRESSED_BYTES
-  ) {
+  if (compressed.byteLength > AUDIT_BATCH_MAX_COMPRESSED_BYTES) {
     throw new AuditBatchTooLargeError(compressed.byteLength, json.byteLength);
   }
   return compressed;
@@ -172,6 +168,9 @@ export async function encodeAuditBatch(batch: AuditBatch): Promise<Uint8Array> {
 /** Inflates and parses bounded queue JSON without accepting it as an audit batch. */
 export async function decodeAuditBatchJson(body: ArrayBuffer | Uint8Array): Promise<unknown> {
   const bytes = arrayBufferView(body instanceof Uint8Array ? body : new Uint8Array(body));
+  if (bytes.byteLength > AUDIT_BATCH_MAX_COMPRESSED_BYTES) {
+    throw new AuditBatchTooLargeError(bytes.byteLength, 0);
+  }
   const json = await readAtMost(
     transformed(bytes, new DecompressionStream('gzip')),
     AUDIT_BATCH_MAX_DECOMPRESSED_BYTES

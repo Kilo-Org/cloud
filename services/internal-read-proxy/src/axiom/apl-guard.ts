@@ -1,0 +1,233 @@
+import {
+  INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS,
+  type InternalReadProxyServiceError,
+} from '@kilocode/sts-contracts';
+
+type Dataset = (typeof INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS)[number];
+type Token = { kind: 'string' | 'syntax'; text: string };
+type GuardedApl = {
+  status: 'ok';
+  apl: string;
+  target: Dataset;
+  datasets: Dataset[];
+  preview: string;
+};
+
+const CREDENTIAL_PREFIX = /kilo_irp_|xaat-|xapt-|sntry[su]_|postgres(?:ql)?:\/\//i;
+const BLOCKED_OPERATOR = /(?:^|-)(?:externaldata|toscalar|make-series|mv-expand)(?:-|$)/i;
+const SOURCE_FUNCTIONS = {
+  table: true,
+  database: true,
+  cluster: true,
+  materialize: true,
+};
+const SCALAR_STAGES = {
+  count: true,
+  distinct: true,
+  extend: true,
+  'extend-valid': true,
+  getschema: true,
+  limit: true,
+  order: true,
+  parse: true,
+  'parse-kv': true,
+  'parse-where': true,
+  project: true,
+  'project-away': true,
+  'project-keep': true,
+  'project-rename': true,
+  'project-reorder': true,
+  redact: true,
+  sample: true,
+  search: true,
+  serialize: true,
+  sort: true,
+  summarize: true,
+  take: true,
+  top: true,
+  where: true,
+};
+const MAX_NESTING = 64;
+const NUMBER = /^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i;
+
+function lex(apl: string): { tokens: Token[]; source: string; preview: string } | null {
+  const lexer =
+    /([ \t\r\n]+)|(\/\/[^\r\n]*|\/\*[\s\S]*?\*\/)|([hH]?@(?:'(?:[^']|'')*'|"(?:[^"]|"")*")|[hH]?(?:'(?:[^'\\\r\n]|\\[^\r\n])*'|"(?:[^"\\\r\n]|\\[^\r\n])*"))|([a-zA-Z_$][a-zA-Z0-9_$-]*|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?|[-+*/%<>=!~:.,|(){}]|\[|\])/y;
+  const tokens: Token[] = [];
+  const source: string[] = [];
+  const preview: string[] = [];
+  while (lexer.lastIndex < apl.length) {
+    const offset = lexer.lastIndex;
+    const match = lexer.exec(apl);
+    if (!match) return null;
+    const [text, whitespace, comment, string] = match;
+    if (comment !== undefined) {
+      if (comment.startsWith('/*') && comment.includes('/*', 2)) return null;
+      source.push(' ');
+      preview.push(' ');
+      continue;
+    }
+    if (text === '/' && apl[offset + 1] === '*') return null;
+    source.push(text);
+    preview.push(string === undefined ? text : '?');
+    if (whitespace === undefined) {
+      tokens.push({ kind: string === undefined ? 'syntax' : 'string', text });
+    }
+  }
+  return { tokens, source: source.join(''), preview: preview.join('') };
+}
+
+// A source is either a literal allowed dataset or a nested pipeline that starts from one.
+// Only these operator positions can introduce a source. Other stages accept scalar arguments,
+// not tabular expressions, stored invocations, or additional statements.
+function parsePipeline(tokens: Token[]): { target: Dataset; datasets: Dataset[] } | null {
+  const datasets = new Set<Dataset>();
+  let i = 0;
+  const peek = (offset = 0) => tokens[i + offset]?.text;
+  const take = (token: string) => {
+    if (peek() !== token) return false;
+    i += 1;
+    return true;
+  };
+
+  function dataset(): Dataset | null {
+    let name = peek();
+    if (take('[')) {
+      const token = tokens[i++];
+      if (token?.kind !== 'string' || !take(']')) return null;
+      if (!token.text.startsWith("'") && !token.text.startsWith('"')) return null;
+      name = token.text.slice(1, -1);
+    } else {
+      i += 1;
+    }
+    const allowed = INTERNAL_READ_PROXY_AXIOM_ALLOWED_DATASETS.find(
+      candidate => candidate === name
+    );
+    if (allowed === undefined) return null;
+    datasets.add(allowed);
+    return allowed;
+  }
+
+  function membership(): boolean {
+    take('~');
+    if (!take('(')) return false;
+    do {
+      if (tokens[i]?.kind === 'string') {
+        i += 1;
+        continue;
+      }
+      const signed = take('-') || take('+');
+      const value = peek();
+      if (
+        value === undefined ||
+        (!NUMBER.test(value) && (signed || !['true', 'false', 'null'].includes(value)))
+      ) {
+        return false;
+      }
+      i += 1;
+    } while (take(','));
+    return take(')');
+  }
+
+  function scalarArgs(stage: string): boolean {
+    const closers: string[] = [];
+    while (i < tokens.length) {
+      const token = peek();
+      if (token === '|') return closers.length === 0;
+      if (token === ')' && closers.length === 0) return true;
+      if (token === '(') closers.push(')');
+      else if (token === '[') closers.push(']');
+      else if (token === '{') closers.push('}');
+      else if (token === ')' || token === ']' || token === '}') {
+        if (closers.pop() !== token) return false;
+      } else {
+        const name = token?.toLowerCase();
+        if (name === 'in') {
+          if (stage === 'search') return false;
+          i += 1;
+          if (!membership()) return false;
+          continue;
+        }
+        if (name !== undefined && Object.hasOwn(SOURCE_FUNCTIONS, name) && peek(1) === '(') {
+          return false;
+        }
+      }
+      i += 1;
+    }
+    return closers.length === 0;
+  }
+
+  function source(depth: number): boolean {
+    if (!take('(')) return dataset() !== null;
+    return depth < MAX_NESTING && pipeline(depth + 1) !== null && take(')');
+  }
+
+  function pipeline(depth: number): Dataset | null {
+    const primary = dataset();
+    if (primary === null) return null;
+    while (take('|')) {
+      const stage = peek()?.toLowerCase();
+      i += 1;
+      if (stage === 'union' || stage === 'join') {
+        while (
+          peek(1) === '=' &&
+          (peek() === 'kind' || (stage === 'union' && peek() === 'withsource'))
+        ) {
+          if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(peek(2) ?? '')) return null;
+          i += 3;
+        }
+        if (!source(depth)) return null;
+        if (stage === 'union') {
+          while (take(',')) {
+            if (!source(depth)) return null;
+          }
+        } else if (peek()?.toLowerCase() !== 'on' || !scalarArgs(stage)) {
+          return null;
+        }
+      } else if (
+        stage === undefined ||
+        !Object.hasOwn(SCALAR_STAGES, stage) ||
+        !scalarArgs(stage)
+      ) {
+        return null;
+      }
+    }
+    return primary;
+  }
+
+  const target = pipeline(0);
+  return target !== null && i === tokens.length ? { target, datasets: [...datasets].sort() } : null;
+}
+
+export function guardApl(apl: string, maxRows: number): GuardedApl | InternalReadProxyServiceError {
+  if (CREDENTIAL_PREFIX.test(apl)) {
+    return { status: 'invalid_request', message: 'APL must not contain credentials' };
+  }
+  const lexed = lex(apl);
+  if (lexed?.tokens.some(token => token.kind === 'syntax' && BLOCKED_OPERATOR.test(token.text))) {
+    return { status: 'invalid_request', message: 'APL contains an unsupported operator' };
+  }
+  if (
+    lexed?.tokens.some(
+      ({ text }, i, tokens) =>
+        (text === "'*'" || text === '"*"') &&
+        tokens[i - 1]?.text === '[' &&
+        tokens[i + 1]?.text === ']'
+    )
+  ) {
+    return { status: 'invalid_request', message: 'dataset wildcards are not allowed' };
+  }
+  const sources = lexed && parsePipeline(lexed.tokens);
+  if (lexed === null || sources === null) {
+    return {
+      status: 'invalid_request',
+      message: 'APL must be one pipeline over explicitly allowed datasets and supported operators',
+    };
+  }
+  return {
+    status: 'ok',
+    apl: `${lexed.source}\n| take ${maxRows + 1}`,
+    ...sources,
+    preview: lexed.preview,
+  };
+}

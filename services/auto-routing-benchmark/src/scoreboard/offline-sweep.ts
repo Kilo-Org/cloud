@@ -1,7 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFile, rename, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
-import { getModelVariants } from '@kilocode/app-shared/model-variants';
 import * as z from 'zod';
 import { BenchmarkPairSchema, benchmarkPairKey } from '@kilocode/auto-routing-contracts';
 import type { DeciderCase } from '../datasets/decider-cases';
@@ -144,7 +143,7 @@ export async function runOfflineSweep(
     const model = catalogModels.get(pair.model);
     if (!model) throw new Error(`Model missing from catalog: ${pair.model}`);
     if (pair.variant === null) return {};
-    const fragment = getModelVariants(model.opencode)?.[pair.variant];
+    const fragment = model.opencode?.variants?.[pair.variant];
     if (!fragment) throw new Error(`Variant missing from catalog: ${benchmarkPairKey(pair)}`);
     return fragment;
   });

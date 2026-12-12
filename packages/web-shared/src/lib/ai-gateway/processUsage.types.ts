@@ -243,8 +243,8 @@ export type BouncerUsageContext = {
   spendWatch?: boolean;
 };
 
-/** A `microdollar_usage` row as usage accounting records it. */
-export type CoreUsage = MicrodollarUsage;
+/** A `microdollar_usage` row as usage accounting records it, without the obsolete `cache_discount`. */
+export type CoreUsage = Omit<MicrodollarUsage, 'cache_discount'>;
 
 export type CoreUsageWithMetaData = {
   core: CoreUsage;
@@ -291,7 +291,6 @@ export type UsageAccountingResult = {
 export type UsageMetaData = SharedUsageRecordFields &
   RoutingUsageMetadata & {
     id: string;
-    message_id: string;
     created_at: string;
     http_x_forwarded_for: string | null;
     http_x_vercel_ip_city: string | null;

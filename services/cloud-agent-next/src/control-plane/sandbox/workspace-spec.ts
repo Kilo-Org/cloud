@@ -97,6 +97,18 @@ export const workspaceSpecPayloadSchema = z
   .strict();
 export type WorkspaceSpecPayload = z.infer<typeof workspaceSpecPayloadSchema>;
 
+/**
+ * A workspace whose preparation needs environment or profile layers. Those
+ * layers supply variables, decrypted secrets and the credential of every root,
+ * which the persisted preparation deliberately omits; a layered workspace
+ * therefore cannot prepare a fresh disk from the persisted preparation alone.
+ */
+export function hasWorkspaceLayers(
+  spec: Pick<WorkspaceSpecPayload, 'environmentId' | 'profileId'>
+): boolean {
+  return spec.environmentId !== null || spec.profileId !== null;
+}
+
 export type WorkspaceSpecRecord = {
   workspaceId: string;
   contract: WorkspaceContract;

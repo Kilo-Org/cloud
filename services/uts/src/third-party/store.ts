@@ -14,10 +14,12 @@ import {
 import {
   accounts,
   browserSessions,
+  passkeyCredentials,
   stepUps,
   thirdPartyClients,
   thirdPartyConsents,
 } from '../db/schema';
+import { subjectNotRevoked } from '../bff/session-queries';
 import type { FeedEntry } from '../revocation/entries';
 import { requiresSelectedOrgProof } from '../sso-authority/prefetch';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
@@ -175,6 +177,8 @@ export type ThirdPartyStore = {
    * check the tier B gate accepts beside a recent sign-in.
    */
   hasFreshGateStepUp(accountId: string, browserSessionId: string): Promise<boolean>;
+  /** Whether the account has a passkey for the relying party: a step-up needs one to run. */
+  hasPasskey(accountId: string, rpId: string): Promise<boolean>;
   grantConsent(input: GrantConsentInput): Promise<GrantConsentResult>;
   /** The active consents of the account the session cookie names; null without a live session. */
   listConsents(
@@ -462,6 +466,17 @@ export function identityStoreThirdParty(
           .limit(1);
         return row !== undefined;
       }),
+    hasPasskey: (accountId, rpId) =>
+      store.drizzle(async db => {
+        const [row] = await db
+          .select({ credentialId: passkeyCredentials.credentialId })
+          .from(passkeyCredentials)
+          .where(
+            and(eq(passkeyCredentials.accountId, accountId), eq(passkeyCredentials.rpId, rpId))
+          )
+          .limit(1);
+        return row !== undefined;
+      }),
 
     async consentOrganizations(accountId, clientId) {
       const unavailable = () =>
@@ -565,7 +580,8 @@ export function identityStoreThirdParty(
               eq(browserSessions.status, 'active'),
               gt(browserSessions.idleExpiresAt, sql`now()`),
               gt(browserSessions.expiresAt, sql`now()`),
-              eq(accounts.status, 'active')
+              eq(accounts.status, 'active'),
+              subjectNotRevoked(db, browserSessions.accountId, browserSessions.createdAt)
             )
           )
           .orderBy(sql`${consents.grantedAt} DESC NULLS LAST`, consents.consentId)

@@ -1,4 +1,4 @@
-import { StsEnvironmentSchema, type StsEnvironment } from '@kilocode/sts-contracts';
+import type { StsEnvironment } from '@kilocode/sts-contracts';
 import type { LimitConfig } from './limits';
 import {
   DEFAULT_CONNECT_TIMEOUT_MS,
@@ -89,17 +89,16 @@ function environments(env: NodeJS.ProcessEnv): StsEnvironment[] {
   if (values.length === 0) {
     throw new ConfigurationError('GITHUB_EGRESS_STS_ENVIRONMENTS', 'must name an environment');
   }
-  const parsed = values.map(value => {
-    const result = StsEnvironmentSchema.safeParse(value);
-    if (!result.success) {
+  for (const value of values) {
+    // Production only: `development` resolves to a loopback issuer, never valid on a deployed host.
+    if (value !== 'production') {
       throw new ConfigurationError(
         'GITHUB_EGRESS_STS_ENVIRONMENTS',
-        'must be a comma-separated list of sts environments'
+        'must be a comma-separated list of sts environments (production only)'
       );
     }
-    return result.data;
-  });
-  return [...new Set(parsed)];
+  }
+  return ['production'];
 }
 
 export function readConfig(env: NodeJS.ProcessEnv): EgressConfig {

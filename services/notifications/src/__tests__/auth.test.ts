@@ -393,7 +393,7 @@ describe('UTS bearer on the badge routes', () => {
   it('keeps the legacy refusal for a missing bearer with no signer, before any database read', async () => {
     const { response, downstreamCalls } = await utsRequest(null, {
       env: {
-        WORKER_ENV: 'staging',
+        WORKER_ENV: 'development',
         NEXTAUTH_SECRET: undefined,
         UTS_FEED: undefined,
       },
@@ -432,7 +432,7 @@ describe('UTS bearer on the badge routes', () => {
   it('answers 500 for a UTS bearer while the deployment has no UTS configuration', async () => {
     const { response, downstreamCalls } = await utsRequest(await mint(), {
       env: {
-        WORKER_ENV: 'staging',
+        WORKER_ENV: 'development',
         NEXTAUTH_SECRET: undefined,
         UTS_FEED: undefined,
       },

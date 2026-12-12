@@ -98,7 +98,7 @@ const COUNTER_ROUTE = 'review';
  * This Worker's origin in each STS environment: the RFC 9728 `resource` and the base of the
  * challenge's metadata URL. Fixed here, never read from the request. Production is the script's
  * `workers.dev` address, the one the web sender calls (`wrangler.jsonc` also serves
- * `code-review.kiloapps.io`); there is no staging deployment.
+ * `code-review.kiloapps.io`); `development` is the local Worker on loopback.
  */
 function createReceiver() {
   return createInternalServiceReceiver({

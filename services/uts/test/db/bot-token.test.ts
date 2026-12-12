@@ -5,6 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
+  ensurableInternalBotAccount,
   gatewayCiBotAccountId,
   KILO_API_AUDIENCE,
   KILO_API_BENCHMARK_CATALOG_SCOPE,
@@ -248,6 +249,23 @@ describe('uts.mint_bot_token', () => {
       'blocked_account',
       accountId,
     ]);
+    expect(await store.mint(input(accountId))).toEqual({ outcome: 'account_inactive' });
+  });
+
+  it('refuses an ensurable internal bot whose subject revocation leaves its status active', async () => {
+    const accountId = await insertBot(ensurableInternalBotAccount('kwf-experiment-a').userId);
+    authorityFixture.member(accountId, ORG);
+    expect((await store.mint(input(accountId))).outcome).toBe('issued');
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+       VALUES ('subject', $1, now(), now() + interval '10 minutes')`,
+      [accountId]
+    );
+    const { rows } = await owner.query<{ status: string }>(
+      'SELECT status::text FROM uts.accounts WHERE id = $1',
+      [accountId]
+    );
+    expect(rows).toEqual([{ status: 'active' }]);
     expect(await store.mint(input(accountId))).toEqual({ outcome: 'account_inactive' });
   });
 });

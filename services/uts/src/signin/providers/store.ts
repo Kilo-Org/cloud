@@ -11,8 +11,8 @@ import {
   startEmail,
   verifyEmailCode,
 } from '../email/store';
-import type { NetworkContext } from '../store';
-import { beginSignUp, completeSignUp, readSignUp } from '../signup/store';
+import type { AuthMethod, NetworkContext } from '../store';
+import { beginSignUp, completeSignUp, consumeSignUp, readSignUp } from '../signup/store';
 import {
   type OrgAuthority,
   type OrgsDirectory,
@@ -33,7 +33,9 @@ import {
 import {
   type SsoConnectionCard,
   completeFlow,
+  consumeFlow,
   readFlow,
+  reserveExchangeAttempt,
   ssoConnectionCard,
   ssoDispatchOf,
   startFlow,
@@ -141,8 +143,8 @@ export type CompleteFlowInput = {
    */
   authority?: OrgAuthority | null;
   /**
-   * The SSO admission of the account a non-WorkOS sign-in would open a session for, resolved
-   * before the transaction; the settlement re-reads the account's domain under its lock.
+   * The SSO admission of the account the sign-in would open a session for (WorkOS included),
+   * resolved before the transaction; the settlement re-reads the account's domain under its lock.
    */
   sso?: SsoDecision;
   /**
@@ -158,6 +160,10 @@ export type SignedIn = {
   accountId: string;
   accountCreated: boolean;
   methodLinked: boolean;
+  /** The session's insertion time, for an authorization code's `auth_time`. */
+  authTime: Date;
+  /** The method that opened the session, for the code's `amr`. */
+  amr: readonly AuthMethod[];
 };
 
 /** Refusals of sign-in by an exact stored method. */
@@ -190,6 +196,11 @@ export type StartEmailInput = {
   environment: UtsEnvironment;
   email: string;
   emailHash: Uint8Array;
+  /**
+   * The hash of the address's mailbox with any `+tag` dropped (`sendLimitAddress`): the key of
+   * the per-mailbox send caps and code stop, so tagged spellings never get limits of their own.
+   */
+  sendLimitHash: Uint8Array;
   linkHash: Uint8Array;
   codeHash: Uint8Array;
   /** The SHA-256 of the starting browser's binder cookie, which the link checks. */
@@ -233,16 +244,29 @@ export type ResolvedEmailSignIn = Pick<
 export type VerifyCodeInput = {
   environment: UtsEnvironment;
   emailHash: Uint8Array;
+  /** The send-limit hash of the address (`StartEmailInput.sendLimitHash`). */
+  sendLimitHash: Uint8Array;
   codeHash: Uint8Array;
   sessionTokenHash: Uint8Array;
   network: NetworkContext;
+  /** The SHA-256 of every email binder cookie the request carries: the starts this browser made. */
+  binderHashes: readonly Uint8Array[];
+  /**
+   * Where a code entered without its start's binder returns instead of the start's stored path,
+   * which another browser may have chosen.
+   */
+  unboundReturnTo: string;
   redeemOnly?: boolean;
 };
 
 export type VerifyCodeResult =
   | RedeemedEmail
   | { outcome: 'signed_in'; returnTo: string; signedIn: SignedIn }
-  | { outcome: 'invalid_code'; entriesLeft: number; returnTo: string | null }
+  /**
+   * `bound`: the request holds the binder of the start whose code it was compared with, so it may
+   * learn the entries left; false for every other browser and when no code was waiting.
+   */
+  | { outcome: 'invalid_code'; entriesLeft: number; returnTo: string | null; bound: boolean }
   | { outcome: 'codes_stopped' }
   /** The client network entered 30 wrong codes this hour (design 5.3); nothing was counted. */
   | { outcome: 'network_limited' }
@@ -369,6 +393,20 @@ export type ProviderSignInStore = {
     appOrganizationId: string | null;
   } | null>;
   /**
+   * Counts one provider code exchange of the live flow, before its callback spends the provider's
+   * code; false once the flow counted two or is no longer live. `readFlow` itself never writes.
+   */
+  reserveExchangeAttempt(
+    stateHash: Uint8Array,
+    binderHash: Uint8Array,
+    provider: FlowProvider
+  ): Promise<boolean>;
+  /**
+   * Ends a live flow without a sign-in: a resolver refusal that no retry of the same challenge can
+   * change spends it, so one challenge cannot drive more lookups.
+   */
+  consumeFlow(stateHash: Uint8Array, binderHash: Uint8Array, provider: FlowProvider): Promise<void>;
+  /**
    * The live issuer session a token hash names, when one may still act: the callback compares it
    * with a renewal's bound session before it offers a form bound to that session. Reads only.
    */
@@ -384,6 +422,7 @@ export type ProviderSignInStore = {
    */
   settleEmailStart?(input: {
     emailHash: Uint8Array;
+    sendLimitHash: Uint8Array;
     id: string;
     delivered: boolean;
   }): Promise<void>;
@@ -396,6 +435,8 @@ export type ProviderSignInStore = {
   readEmailLink(linkHash: Uint8Array): Promise<EmailLinkRead>;
   beginSignUp(input: BeginSignUpInput): Promise<{ id: string; secret: string }>;
   readSignUp(id: string, cookieHash: Uint8Array): Promise<PendingSignUp | null>;
+  /** Ends a pending sign-up after a terminal create refusal, so its binder cannot replay it. */
+  consumeSignUp(id: string, cookieHash: Uint8Array): Promise<void>;
   completeSignUp(input: CompleteSignUpInput): Promise<CompleteSignUpResult>;
 };
 
@@ -479,6 +520,12 @@ async function importedMembership(
   return membership.kind === 'ok' ? { kind: 'member' } : { kind: 'not_member' };
 }
 
+/**
+ * A redeem-only email statement consumes the proof and never settles a sign-in, so it reads no
+ * live SSO policy: the resolved settlement that follows reads its own.
+ */
+const REDEEM_ONLY: SsoDecision = { checkedAccountId: null, checkedDomain: '', required: false };
+
 export function identityStoreProviderSignIn(
   store: IdentityStore,
   sso: SsoAuthority | null,
@@ -515,6 +562,10 @@ export function identityStoreProviderSignIn(
       freshSso === null ? null : await ssoAuthorityForConnection(freshSso, connectionId),
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
+    reserveExchangeAttempt: (state, binder, provider) =>
+      store.drizzle(db => reserveExchangeAttempt(db, state, binder, provider)),
+    consumeFlow: (state, binder, provider) =>
+      store.transaction(tx => consumeFlow(tx, state, binder, provider)),
     readRenewalSession: async tokenHash =>
       await store.transaction(async tx => {
         const live = await liveBrowserSession(tx, tokenHash);
@@ -527,16 +578,13 @@ export function identityStoreProviderSignIn(
         freshSso !== null
           ? await ssoAuthorityForConnection(freshSso, input.identity.workosConnectionId)
           : null;
-      const ssoDecision =
-        input.provider === 'workos'
-          ? undefined
-          : await store.drizzle(db =>
-              ssoRequiredForSignIn(db, freshSso, {
-                kind: 'method',
-                provider: input.provider,
-                subject: input.identity.subject,
-              })
-            );
+      const ssoDecision = await store.drizzle(db =>
+        ssoRequiredForSignIn(db, freshSso, {
+          kind: 'method',
+          provider: input.provider,
+          subject: input.identity.subject,
+        })
+      );
       const membership =
         input.provider === 'workos' && authority?.kind === 'ok'
           ? await importedMembership(store, orgs, input, authority)
@@ -562,15 +610,21 @@ export function identityStoreProviderSignIn(
     },
     settleEmailStart: input => store.transaction(tx => settleEmailStart(tx, input)),
     verifyEmailCode: async input => {
-      const decision = await store.drizzle(db =>
-        ssoRequiredForSignIn(db, freshSso, { kind: 'email_code', emailHash: input.emailHash })
-      );
+      const decision =
+        input.redeemOnly === true
+          ? REDEEM_ONLY
+          : await store.drizzle(db =>
+              ssoRequiredForSignIn(db, freshSso, { kind: 'email_code', emailHash: input.emailHash })
+            );
       return await store.transaction(tx => verifyEmailCode(tx, input, decision));
     },
     completeEmailLink: async input => {
-      const decision = await store.drizzle(db =>
-        ssoRequiredForSignIn(db, freshSso, { kind: 'email_link', linkHash: input.linkHash })
-      );
+      const decision =
+        input.redeemOnly === true
+          ? REDEEM_ONLY
+          : await store.drizzle(db =>
+              ssoRequiredForSignIn(db, freshSso, { kind: 'email_link', linkHash: input.linkHash })
+            );
       return await store.transaction(tx => completeEmailLink(tx, input, decision));
     },
     finishResolvedEmail: async input => {
@@ -588,6 +642,7 @@ export function identityStoreProviderSignIn(
     readEmailLink: linkHash => store.drizzle(db => readEmailLink(db, linkHash)),
     beginSignUp: input => store.transaction(tx => beginSignUp(tx, input)),
     readSignUp: (id, cookieHash) => store.drizzle(db => readSignUp(db, id, cookieHash)),
+    consumeSignUp: (id, cookieHash) => store.transaction(tx => consumeSignUp(tx, id, cookieHash)),
     completeSignUp: async input => {
       const decision = await store.drizzle(db =>
         ssoRequiredForSignIn(db, freshSso, { kind: 'signup', id: input.id })

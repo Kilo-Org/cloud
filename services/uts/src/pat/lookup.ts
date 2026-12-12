@@ -140,13 +140,20 @@ async function lookupHash<Row>(
   limiter.nextLease += 1;
   limiter.leases.set(lease, now);
   let row: Row | null;
+  // A timed-out lookup's database work keeps running, so its slot stays taken until that work
+  // settles; the lease lapse above still bounds a lookup whose promises never settle.
+  let held = false;
   const deadline = Promise.withResolvers<typeof TIMED_OUT>();
   const timer = setTimeout(() => deadline.resolve(TIMED_OUT), PAT_LOOKUP_DEADLINE_MS);
   try {
     const pending = store(hashOfHex(hash));
     const answer = await Promise.race([pending, deadline.promise]);
     if (answer === TIMED_OUT) {
-      void pending.catch(() => undefined);
+      held = true;
+      void pending.then(
+        () => limiter.leases.delete(lease),
+        () => limiter.leases.delete(lease)
+      );
       console.error(JSON.stringify({ event: `uts.${event}.timed_out` }));
       return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
     }
@@ -163,7 +170,7 @@ async function lookupHash<Row>(
     return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
   } finally {
     clearTimeout(timer);
-    limiter.leases.delete(lease);
+    if (!held) limiter.leases.delete(lease);
   }
   return row === null ? { status: 'not_found' } : { status: 'row', row };
 }

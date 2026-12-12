@@ -428,6 +428,7 @@ async function exchangeThirdPartyDeviceCode(
       browserSessionId: familyTable.selectedSsoBrowserSessionId,
       connection: familyTable.selectedSsoConnection,
       organization: familyTable.selectedSsoOrganization,
+      ssoOrganizationId: familyTable.ssoOrganizationId,
       activation: thirdPartyConsents.selectedSsoActivation,
     })
     .from(familyTable)
@@ -450,6 +451,10 @@ async function exchangeThirdPartyDeviceCode(
     .for('update', { of: familyTable });
   if (!family) return { outcome: 'invalid_grant', feedEntries: [] };
   const { orgId, authTime, amr } = family;
+  // A family approved from a session older than the subject's revocation never mints, exactly as
+  // the first-party device exchange and the authorization-code exchange refuse it.
+  if (!(await subjectIsUnrevoked(tx, accountId, sql`${authTime}::timestamptz`)))
+    return { outcome: 'invalid_grant', feedEntries: [] };
   // An approval that committed after the pre-read leaves no authority for its organization. The
   // caller must roll back and resolve it: treating that as a personal grant would skip the
   // organization's live authority entirely.
@@ -550,8 +555,9 @@ async function exchangeThirdPartyDeviceCode(
     subjectId: accountId,
     orgId,
     orgRole: role,
-    // The organization the approving browser session proved, which the family carries.
-    ssoOrganizationId: family.organization,
+    // The organization the approving browser session proved, as the family stored it at approval;
+    // every rotation reads the same column back.
+    ssoOrganizationId: family.ssoOrganizationId,
     authTime: new Date(authTime),
     amr,
     tokenIds,

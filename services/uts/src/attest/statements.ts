@@ -1,7 +1,12 @@
 import { and, eq, gt, lt, sql } from 'drizzle-orm';
 import { auditClientId } from '../audit/write';
 import type { UtsDb } from '../db/client';
-import { appAttestKeys, authorizationCodes, codeAttestations } from '../db/schema';
+import {
+  appAttestKeys,
+  authorizationCodes,
+  codeAttestations,
+  playDecodeBudget,
+} from '../db/schema';
 import { bytes, col, dbInputError, requireInputs } from '../signin/identity-settlement';
 import { writeSignInAudit } from '../signin/store-effects';
 import type { AppAttestKey, ClaimInput, ClaimResult, SettleInput, SettleOutcome } from './store';
@@ -11,6 +16,16 @@ const expiredLease = sql<string>`now() - interval '15 seconds'`;
 const claim = codeAttestations;
 const code = authorizationCodes;
 const key = appAttestKeys;
+const budget = playDecodeBudget;
+/** The Play Integrity decodes one account's code exchanges may spend on one Pacific day. */
+const ACCOUNT_PLAY_DECODES_PER_DAY = 50;
+/**
+ * The Play Integrity decodes every code exchange together may spend on one Pacific day: half of
+ * Google's default 10,000, beside the email start's own 5,000 (`email_start_play_decode_budget`).
+ */
+const EXCHANGE_PLAY_DECODES_PER_DAY = 5000;
+/** The day Google's Play Integrity quota resets on, as the `play_decode_budget_guard` trigger reads it. */
+const pacificDay = sql<string>`(now() at time zone 'America/Los_Angeles')::date`;
 
 export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promise<ClaimResult> {
   requireInputs(
@@ -28,6 +43,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
   const [storedCode] = await tx
     .select({
       status: code.status,
+      accountId: code.accountId,
       matches: sql<boolean>`
     (${code.expiresAt} > now() and ${code.clientKind} = 'first_party' and ${code.clientId} = ${input.clientId}
       and ${code.redirectUri} = ${input.redirectUri} and ${code.codeChallenge} = ${input.codeChallenge}
@@ -69,7 +85,7 @@ export async function claimCodeAttestation(tx: UtsDb, input: ClaimInput): Promis
     set ${col(claim.attestationType)} = excluded.attestation_type, ${col(claim.keyId)} = excluded.key_id,
     ${col(claim.claimId)} = excluded.claim_id, ${col(claim.claimedAt)} = now()
   `);
-  return { outcome: 'claimed', storedKey };
+  return { outcome: 'claimed', accountId: storedCode.accountId, storedKey };
 }
 
 export async function settleCodeAttestation(tx: UtsDb, input: SettleInput): Promise<SettleOutcome> {
@@ -161,6 +177,42 @@ async function releaseClaim(tx: UtsDb, hash: Buffer, claimId: string) {
     .where(and(eq(claim.codeHash, hash), eq(claim.claimId, claimId)));
 }
 
+/** Counts one decode against one budget row of today's Pacific day; false once it holds `cap`. */
+async function countPlayDecode(
+  tx: UtsDb,
+  scope: 'account' | 'project',
+  budgetKey: string,
+  cap: number
+): Promise<boolean> {
+  const rows = await tx
+    .insert(budget)
+    .values({ scope, key: budgetKey, day: pacificDay, decodes: 1 })
+    .onConflictDoUpdate({
+      target: [budget.scope, budget.key, budget.day],
+      set: { decodes: sql`${budget.decodes} + 1` },
+      setWhere: sql`${budget.decodes} < ${cap}`,
+    })
+    .returning({ decodes: budget.decodes });
+  return rows.length !== 0;
+}
+
+/**
+ * Reserves one Play Integrity decode for a claimed code exchange before Google is asked: one of
+ * its account's 50 and one of the exchange's 5,000 on today's Pacific day, both or neither. False
+ * when either is spent. A reservation is never refunded, so a decode that fails still counts.
+ */
+export async function reservePlayDecode(tx: UtsDb, accountId: string): Promise<boolean> {
+  requireInputs(accountId);
+  await tx.execute(sql`SAVEPOINT play_decode_budget`);
+  const reserved =
+    (await countPlayDecode(tx, 'account', accountId, ACCOUNT_PLAY_DECODES_PER_DAY)) &&
+    (await countPlayDecode(tx, 'project', 'exchange', EXCHANGE_PLAY_DECODES_PER_DAY));
+  // The project refused after the account counted: the account's decode goes back with it.
+  if (!reserved) await tx.execute(sql`ROLLBACK TO SAVEPOINT play_decode_budget`);
+  await tx.execute(sql`RELEASE SAVEPOINT play_decode_budget`);
+  return reserved;
+}
+
 /**
  * The App Attest key an assertion names, as the native email start reads it. Null when UTS holds
  * no key with that id, which the start answers as `attestation_required`.
@@ -209,12 +261,15 @@ export async function advanceAppAttestKey(
 }
 
 export async function maintainAttestationRows(tx: UtsDb) {
+  const unused = lt(key.lastUsedAt, sql`now() - interval '400 days'`);
   const stale = tx
     .select({ keyId: key.keyId })
     .from(key)
-    .where(lt(key.lastUsedAt, sql`now() - interval '400 days'`))
+    .where(unused)
     .orderBy(key.lastUsedAt)
     .limit(5000);
-  const { rowCount } = await tx.delete(key).where(sql`${key.keyId} in (${stale})`);
+  // Rechecked on the row itself: a key used between the subquery and the lock must survive, and
+  // deleting it would make the retention trigger roll back the whole batch.
+  const { rowCount } = await tx.delete(key).where(and(unused, sql`${key.keyId} in (${stale})`));
   return [{ kind: 'app_attest_keys', deleted: rowCount ?? 0 }];
 }

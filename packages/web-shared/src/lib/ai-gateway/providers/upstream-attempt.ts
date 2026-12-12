@@ -37,6 +37,8 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
 import { isClaudeModel } from '@kilocode/web-shared/lib/ai-gateway/providers/anthropic/claude-model';
 import { applyProviderSpecificLogic } from '@kilocode/web-shared/lib/ai-gateway/providers/apply-provider-specific-logic';
+import { temporarilyUnavailableResponse } from '@kilocode/web-shared/lib/ai-gateway/proxy-error-responses';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import type { ProviderRoute } from '@kilocode/web-shared/lib/ai-gateway/providers/get-provider';
 import type { Provider } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
 import { isValidOpenRouterModelId } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -125,20 +127,31 @@ export async function sendUpstreamAttempt({
   }
 
   const extraHeaders: Record<string, string> = {};
-  await applyProviderSpecificLogic({
-    provider: providerContext.provider,
-    requestedModel,
-    requestToMutate: request,
-    extraHeaders,
-    userByok: providerContext.userByok,
-    originalHeaders: fraudHeaders,
-    userId,
-    organizationId,
-    sessionId,
-    taskId,
-    isNonTrialEnterprise,
-    dataRegion,
-  });
+  try {
+    await applyProviderSpecificLogic({
+      provider: providerContext.provider,
+      requestedModel,
+      requestToMutate: request,
+      extraHeaders,
+      userByok: providerContext.userByok,
+      originalHeaders: fraudHeaders,
+      userId,
+      organizationId,
+      sessionId,
+      taskId,
+      isNonTrialEnterprise,
+      dataRegion,
+    });
+  } catch (error) {
+    if (error instanceof GatewayRoutingConfigUnavailableError) {
+      return {
+        type: 'error',
+        response: temporarilyUnavailableResponse(),
+        notInvoked: true,
+      };
+    }
+    throw error;
+  }
   if (
     anthropicUserProfileId &&
     isAnthropicUserProfileRoute(providerContext) &&
@@ -174,10 +187,9 @@ export async function sendUpstreamAttempt({
   }
 
   const result = await upstreamRequest({
-    chatApi: request.kind,
+    request,
     search,
     method,
-    body: request.body,
     extraHeaders,
     provider: providerContext.provider,
     signal,

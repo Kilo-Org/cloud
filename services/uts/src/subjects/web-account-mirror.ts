@@ -33,6 +33,7 @@ import {
   mailboxDomain,
   passkeyRef,
   type RequiredSso,
+  type SsoRequirement,
   type UnmirroredWorkos,
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
@@ -245,6 +246,8 @@ export async function reconcileWebAccount(
 
   const required = authority.required.kind === 'required' ? authority.required.orgId : undefined;
   const ssoRequired = required !== undefined;
+  const requirement: SsoRequirement =
+    authority.required.kind === 'required' ? authority.required : { kind: 'not_required' };
   const orgId = sso?.app_organization_id.toLowerCase();
   const workos = identities.filter(identity => identity.provider === 'workos');
   if (
@@ -580,19 +583,29 @@ export async function reconcileWebAccount(
     }
     wantedMethods.delete(key);
   }
+  const retainedKeys: { id: string; name: string; signCount: string }[] = [];
   for (const row of keys) {
     const key = row.credentialId.toString('hex');
     const desired = wantedKeys.get(key);
     if (!desired) continue;
-    await tx
-      .update(k)
-      .set({
-        name: desired.name,
-        signCount: sql`greatest(${k.signCount}, ${desired.signCount}::bigint)`,
-      })
-      .where(eq(k.id, row.id));
+    retainedKeys.push({ id: row.id, name: desired.name, signCount: desired.signCount });
     wantedKeys.delete(key);
   }
+  // One statement carries every retained passkey: the row, its subject and its RP stay the
+  // guards, and the live counter never moves backwards.
+  if (retainedKeys.length !== 0)
+    await tx.execute(sql`
+    UPDATE ${k} AS passkey
+    SET name = incoming.name,
+      sign_count = greatest(passkey.sign_count, incoming.sign_count)
+    FROM unnest(${sql.param(retainedKeys.map(row => row.id))}::uuid[],
+      ${sql.param(retainedKeys.map(row => row.name))}::text[],
+      ${sql.param(retainedKeys.map(row => row.signCount))}::bigint[])
+      AS incoming (id, name, sign_count)
+    WHERE passkey.id = incoming.id
+      AND passkey.account_id = ${subject}
+      AND passkey.rp_id = ${rpId}
+  `);
   if (wantedMethods.size !== 0)
     await tx.execute(sql`
     INSERT INTO ${m} (account_id, provider, provider_subject, verified_email, workos_connection_id,
@@ -648,7 +661,7 @@ export async function reconcileWebAccount(
         },
       },
       row.legacyCredentialRef ?? undefined,
-      ssoRequired,
+      requirement,
       authority.unmirrored,
       mirrorFeedMode
     );
@@ -670,7 +683,7 @@ export async function reconcileWebAccount(
         },
       },
       undefined,
-      ssoRequired,
+      requirement,
       authority.unmirrored,
       mirrorFeedMode
     );

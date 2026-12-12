@@ -31,8 +31,7 @@ import type { authorizeUsageRecordRequest as AuthorizeUsageRecordRequest } from 
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   ...jest.requireActual<Record<string, unknown>>('@kilocode/web-shared/lib/config.server'),
-  // STS_ISSUERS.staging: outside Vercel this process's STS environment is staging.
-  STS_URL: 'https://sts-staging.kiloapps.io',
+  STS_URL: 'http://localhost:8825',
 }));
 
 // Counts every read of the internal API secret, so `sts` can show it never compares the secret.
@@ -123,11 +122,11 @@ async function stsToken(options: TokenOptions = {}): Promise<string> {
   return await new SignJWT({
     client_id: workload,
     req: workload,
-    env: options.env ?? 'staging',
+    env: options.env ?? 'development',
     scope: options.scope ?? STS_USAGE_RECORD.scope,
   })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: KID })
-    .setIssuer(options.issuer ?? STS_ISSUERS.staging)
+    .setIssuer(options.issuer ?? STS_ISSUERS.development)
     .setSubject(`service:${workload}`)
     .setAudience(options.audience ?? STS_USAGE_RECORD.audience)
     .setJti(crypto.randomUUID())
@@ -185,8 +184,8 @@ async function expectLegacyRefusal(result: Sent) {
   expect(result.response.headers.get('www-authenticate')).toBeNull();
 }
 
-it('pins the test deployment to the staging issuer and a loopback origin', () => {
-  expect(STS_URL).toBe(STS_ISSUERS.staging);
+it('pins the test deployment to the development issuer and a loopback origin', () => {
+  expect(STS_URL).toBe(STS_ISSUERS.development);
   expect(['localhost', '127.0.0.1']).toContain(new URL(ORIGIN).hostname);
 });
 
@@ -376,7 +375,7 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=dual', (path, post) => {
   });
 
   it('in production ignores the switch: without a production STS deployment nothing is accepted', async () => {
-    // Production labels select the production issuer and app origin; this process's staging
+    // Production labels select the production issuer and app origin; this process's development
     // STS_URL and loopback origin are not that deployment, so no credential family is accepted.
     process.env.VERCEL_ENV = 'production';
     process.env.VERCEL_TARGET_ENV = 'production';
@@ -387,7 +386,7 @@ describe.each(ROUTES)('%s with USAGE_RECORD_AUTH=dual', (path, post) => {
     }
     expect(mockSecretChecks).toEqual([]);
 
-    // The switch governs non-production: a staging/dev deployment keeps the dual legacy path.
+    // The local deployment keeps the dual legacy path.
     delete process.env.VERCEL_ENV;
     delete process.env.VERCEL_TARGET_ENV;
     await expectAdmitted(await send(path, post, { ...secret, ...queue }));
@@ -713,7 +712,7 @@ describe('protected-resource metadata', () => {
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(await response.json()).toEqual({
       resource: `${ORIGIN}${path}`,
-      authorization_servers: [STS_ISSUERS.staging],
+      authorization_servers: [STS_ISSUERS.development],
       scopes_supported: SCOPES_SUPPORTED[path],
       bearer_methods_supported: ['header'],
     });

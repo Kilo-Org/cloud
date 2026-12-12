@@ -1,5 +1,5 @@
-# The cloudflare-security-sync Worker (services/security-sync/wrangler.jsonc). Production only: the
-# config has no staging block, and its `dev` block binds no STS. Its dispatch credential is a
+# The cloudflare-security-sync Worker (services/security-sync/wrangler.jsonc). Production only: its
+# `dev` block binds no STS. Its dispatch credential is a
 # web:security-notifications.dispatch token over `STS`; it reads no runtime secret.
 #
 # Over the same binding it mints the two GitHub egress service tokens. The Dependabot alert reads

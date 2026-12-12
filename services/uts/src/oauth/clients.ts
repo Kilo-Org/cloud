@@ -193,7 +193,7 @@ export function isRegisteredRedirect(
     case 'https':
       if (client.clientId !== KILO_EXTENSION_CLIENT_ID || config === undefined) return false;
       // A development run proves the local opt-in build's own identity; production registers the
-      // two released builds' pinned callbacks (design 5.5). Staging has no extension identity.
+      // two released builds' pinned callbacks (design 5.5).
       if (config.environment === 'development') {
         return (
           config.extensionRedirectUris?.includes(redirectUri) === true &&

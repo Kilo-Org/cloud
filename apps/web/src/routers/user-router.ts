@@ -9,6 +9,8 @@ import { getPaidCreditPolicyPresentation } from '@kilocode/web-shared/lib/paidCr
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import {
   enqueueUserAuthority,
+  revokeInternalReadProxyForSubjects,
+  webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
@@ -271,10 +273,7 @@ async function revokeOwnedDeviceSession(
 }
 
 /**
- * Revokes a device session as one audited attempt. The caller is answered
- * the same whether or not a session changed, but the audit row records a
- * session that was missing, foreign, or already revoked as a failure. Returns
- * what {@link revokeOwnedDeviceSession} returns.
+ * Audit missing, foreign, and already revoked sessions as the same failure.
  */
 async function auditedRevokeOwnedDeviceSession(
   ctx: TRPCContext & { user: { id: string } },
@@ -295,6 +294,14 @@ async function auditedRevokeOwnedDeviceSession(
 }
 
 const ViewTypeSchema = z.union([z.literal('personal'), z.literal('all'), z.uuid()]);
+
+const ExpectedDeviceSessionAccountSchema = z.string().min(1).max(255).optional();
+
+function assertDeviceSessionAccount(ctx: TRPCContext, expectedUserId?: string) {
+  if (expectedUserId !== undefined && expectedUserId !== ctx.user.id) {
+    throw new TRPCError({ code: 'CONFLICT', message: 'The signed-in account changed' });
+  }
+}
 
 export const PeriodSchema = z.enum(['week', 'month', 'year', 'all']);
 export type Period = z.infer<typeof PeriodSchema>;
@@ -1501,10 +1508,14 @@ export const userRouter = createTRPCRouter({
           stepUp: 'api_key_reset',
           deviceSession: 'api_key_reset',
         });
-        await enqueueUserAuthority(tx, ctx.user.id, {
-          kind: 'revoke',
-          body: { actor: `user:${ctx.user.id}`, reason: 'account_reset' },
-        });
+        if (webAuthorityEnabled()) {
+          await enqueueUserAuthority(tx, ctx.user.id, {
+            kind: 'revoke',
+            body: { actor: `user:${ctx.user.id}`, reason: 'account_reset' },
+          });
+        } else {
+          await revokeInternalReadProxyForSubjects(tx, [ctx.user.id], 'permission_revoked');
+        }
         return revoked;
       });
 
@@ -1592,8 +1603,10 @@ export const userRouter = createTRPCRouter({
 
   listDeviceSessions: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityRead })
-    .query(async ({ ctx }) => {
+    .input(z.object({ expectedUserId: ExpectedDeviceSessionAccountSchema }).optional())
+    .query(async ({ ctx, input }) => {
       assertSignedOrganizationScope(ctx, undefined);
+      assertDeviceSessionAccount(ctx, input?.expectedUserId);
       const rows = await db
         .select({
           id: device_sessions.id,
@@ -1646,9 +1659,15 @@ export const userRouter = createTRPCRouter({
 
   revokeDeviceSessionById: baseProcedure
     .meta({ uts: KILO_API_UTS_SCOPES.accountSecurityWrite })
-    .input(z.object({ sessionId: DeviceSessionIdSchema }))
+    .input(
+      z.object({
+        sessionId: DeviceSessionIdSchema,
+        expectedUserId: ExpectedDeviceSessionAccountSchema,
+      })
+    )
     .mutation(async ({ ctx, input }) => {
       assertSignedOrganizationScope(ctx, undefined);
+      assertDeviceSessionAccount(ctx, input.expectedUserId);
       const revoked = await auditedRevokeOwnedDeviceSession(ctx, input.sessionId, 'user_revoked');
       // Only the call that revoked a live session reports it.
       if (revoked) {
@@ -1662,7 +1681,7 @@ export const userRouter = createTRPCRouter({
           await currentSecurityNoticeRequest()
         );
       }
-      return successResult();
+      return successResult({ revoked: revoked !== null });
     }),
 
   revokeCurrentDeviceSession: baseProcedure

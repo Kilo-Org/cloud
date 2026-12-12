@@ -72,6 +72,8 @@ import { StepUpRequiredError } from '@kilocode/web-shared/lib/admin/privileged-a
 
 export type AdminActionContext = Omit<AdminAuditContext, 'user'> & {
   user: Pick<User, 'id' | 'google_user_email' | 'google_user_name' | 'is_super_admin'>;
+  /** Redacts actor email and IP in audit logs and the Slack feed (e.g. UTS canary step-up). */
+  redactActor?: boolean;
 };
 
 export type AdminActionTarget = {
@@ -192,13 +194,97 @@ export async function recordAdminActions(
   return writeAdminActions(ctx, entries, undefined, targetIdsResolved);
 }
 
+/**
+ * PostgreSQL refuses U+0000 in `jsonb` and `text`, so one NUL in a staff-typed reason would
+ * fail the insert and leave the action without its durable row. Every stored string drops it.
+ */
+function withoutNul(text: string): string {
+  return text.replaceAll('\u0000', '');
+}
+
+/** Metadata nested deeper than this is not a value a handler meant to store; it is cut off. */
+const MAX_METADATA_DEPTH = 32;
+
+/**
+ * The JSON-safe form of one metadata value, with NUL dropped from every string. A `bigint` and a
+ * `Date` become strings, bytes become base64, and any other class instance is read through its
+ * own `toJSON` (or its own fields), as `JSON.stringify` would, except that a value that throws
+ * while being read becomes a marker. A cycle or nesting past {@link MAX_METADATA_DEPTH} becomes a
+ * marker too, so the walk always ends.
+ */
+function defineMetadataProperty(target: Record<string, unknown>, key: string, value: unknown) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function stripNulDeep(value: unknown, ancestors = new WeakSet<object>(), depth = 0): unknown {
+  if (typeof value === 'string') return withoutNul(value);
+  if (typeof value === 'bigint') return value.toString();
+  if (typeof value === 'function' || typeof value === 'symbol') return undefined;
+  if (value === null || typeof value !== 'object') return value;
+  if (ancestors.has(value)) return '[circular]';
+  if (depth >= MAX_METADATA_DEPTH) return '[truncated]';
+  ancestors.add(value);
+  try {
+    if (value instanceof Date) return withoutNul(value.toISOString());
+    if (value instanceof Uint8Array) return Buffer.from(value).toString('base64');
+    if (Array.isArray(value)) {
+      return value.map((item: unknown) => {
+        const normalized = stripNulDeep(item, ancestors, depth + 1);
+        return normalized === undefined ? null : normalized;
+      });
+    }
+    const prototype: unknown = Object.getPrototypeOf(value);
+    if (prototype !== Object.prototype && prototype !== null && 'toJSON' in value) {
+      const { toJSON } = value;
+      if (typeof toJSON === 'function') {
+        const json: unknown = toJSON.call(value);
+        return stripNulDeep(json, ancestors, depth + 1);
+      }
+    }
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(value)) {
+      const normalized = stripNulDeep(v, ancestors, depth + 1);
+      if (normalized !== undefined) defineMetadataProperty(out, withoutNul(k), normalized);
+    }
+    return out;
+  } catch {
+    return '[unserializable]';
+  } finally {
+    ancestors.delete(value);
+  }
+}
+
+/**
+ * The metadata one entry stores and emits. It never throws: an entry whose metadata cannot be
+ * read (a throwing getter, say) still records the action, with a marker in place of its metadata.
+ */
 function storedMetadata(entry: AdminActionEntry): Record<string, unknown> | null {
-  if (entry.outcome === 'failure') return { ...entry.metadata, errorCode: entry.errorCode };
-  return entry.metadata ?? null;
+  try {
+    const metadata =
+      entry.outcome === 'failure'
+        ? { ...entry.metadata, errorCode: entry.errorCode }
+        : (entry.metadata ?? null);
+    if (metadata === null) return null;
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(metadata)) {
+      if (v === undefined) continue;
+      const normalized = stripNulDeep(v);
+      if (normalized !== undefined) defineMetadataProperty(out, withoutNul(k), normalized);
+    }
+    JSON.stringify(out);
+    return out;
+  } catch {
+    return { metadataUnreadable: true };
+  }
 }
 
 function eventAttribution(ctx: AdminActionContext): AdminActionEventAttribution {
-  const redactEmailAndIp = redactUtsCanaryActor(ctx.trpcPath);
+  const redactEmailAndIp = Boolean(ctx.redactActor) || redactUtsCanaryActor(ctx.trpcPath);
   return {
     kiloUserId: ctx.user.id,
     email: redactEmailAndIp ? '[redacted]' : ctx.user.google_user_email,
@@ -234,7 +320,7 @@ async function writeAdminActions(
             actor_name: ctx.user.google_user_name,
             target_type: entry.target?.type ?? null,
             target_id: entry.target?.id ?? null,
-            message: entry.message,
+            message: withoutNul(entry.message),
             metadata: storedMetadata(entry),
           }))
         )
@@ -355,6 +441,7 @@ function emitAdminActionsFeed(
   const input: AdminActionsFeedInput = {
     actor: {
       id: attribution.kiloUserId,
+      email: attribution.email,
       tier: attribution.adminTier,
       authVia: attribution.authVia,
       tokenSource: attribution.tokenSource,

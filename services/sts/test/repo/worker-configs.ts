@@ -15,17 +15,12 @@ import { localWorkloads } from '../../../../dev/local/auth/local-workloads';
 export const STS_DEPLOYMENTS: ReadonlyMap<string, StsEnvironment> = new Map<string, StsEnvironment>(
   [
     ['sts', 'production'],
-    ['sts-staging', 'staging'],
-    ['sts-local', 'staging'],
+    ['sts-local', 'development'],
   ]
 );
 
 /** Every deployed name of the audit relay. No other Worker binds it. */
-export const AUDIT_RELAY_DEPLOYMENTS: readonly string[] = [
-  'audit-relay',
-  'audit-relay-staging',
-  'audit-relay-local',
-];
+export const AUDIT_RELAY_DEPLOYMENTS: readonly string[] = ['audit-relay', 'audit-relay-local'];
 
 /** [deployed Worker name, resource]: one right on an audit queue or archive bucket. */
 type Grant = readonly [worker: string, resource: string];
@@ -37,12 +32,10 @@ type Grant = readonly [worker: string, resource: string];
  */
 export const AUDIT_QUEUE_PRODUCERS: readonly Grant[] = [
   ['sts', 'kilo-audit'],
-  ['sts-staging', 'kilo-audit-staging'],
   ['sts-local', 'kilo-audit-local'],
   // services/sts/wrangler.test.jsonc, which only the Workers test pool runs.
   ['sts-test', 'kilo-audit-local'],
   ['uts', 'kilo-audit-uts'],
-  ['uts-staging', 'kilo-audit-uts-staging'],
   ['uts-local', 'kilo-audit-uts-local'],
   // services/uts/wrangler.test.jsonc, which only the Workers test pool runs.
   ['uts-test', 'kilo-audit-uts-local'],
@@ -62,10 +55,6 @@ export const AUDIT_QUEUE_CONSUMERS: readonly Grant[] = [
   ['audit-relay', 'kilo-audit-uts-dlq'],
   ['audit-relay', 'kilo-audit-internal-read-proxy'],
   ['audit-relay', 'kilo-audit-internal-read-proxy-dlq'],
-  ['audit-relay-staging', 'kilo-audit-staging'],
-  ['audit-relay-staging', 'kilo-audit-staging-dlq'],
-  ['audit-relay-staging', 'kilo-audit-uts-staging'],
-  ['audit-relay-staging', 'kilo-audit-uts-staging-dlq'],
   ['audit-relay-local', 'kilo-audit-local'],
   ['audit-relay-local', 'kilo-audit-local-dlq'],
   ['audit-relay-local', 'kilo-audit-uts-local'],
@@ -78,8 +67,6 @@ export const AUDIT_QUEUE_DEAD_LETTERS: readonly Grant[] = [
   ['audit-relay', 'kilo-audit-dlq'],
   ['audit-relay', 'kilo-audit-uts-dlq'],
   ['audit-relay', 'kilo-audit-internal-read-proxy-dlq'],
-  ['audit-relay-staging', 'kilo-audit-staging-dlq'],
-  ['audit-relay-staging', 'kilo-audit-uts-staging-dlq'],
   ['audit-relay-local', 'kilo-audit-local-dlq'],
   ['audit-relay-local', 'kilo-audit-uts-local-dlq'],
   ['audit-relay-local', 'kilo-audit-internal-read-proxy-local-dlq'],
@@ -109,7 +96,6 @@ const C4_CONSUMERS = [...C4_PRIMARY_CONSUMERS, ...C4_DEAD_LETTERS];
  */
 export const AUDIT_ARCHIVE_BUCKETS: readonly Grant[] = [
   ['audit-relay', 'kilo-audit-archive'],
-  ['audit-relay-staging', 'kilo-audit-archive-staging'],
   ['audit-relay-local', 'kilo-audit-archive-local'],
   // services/audit-relay/wrangler.test.jsonc, which only the Workers test pool runs.
   ['audit-relay-test', 'kilo-audit-archive-test'],
@@ -120,17 +106,12 @@ export const AUDIT_ARCHIVE_BUCKETS: readonly Grant[] = [
  * different, default-jurisdiction bucket that has none of the lock rules. The local and test
  * buckets are simulated and have no jurisdiction.
  */
-export const EU_ARCHIVE_BUCKETS: readonly string[] = [
-  'kilo-audit-archive',
-  'kilo-audit-archive-staging',
-];
+export const EU_ARCHIVE_BUCKETS: readonly string[] = ['kilo-audit-archive'];
 
 /** Hostnames the STS and relay configs serve, with the config (by top-level name) that owns each. */
 const INTERNAL_HOSTS: ReadonlyMap<string, string> = new Map([
   ['sts.kiloapps.io', 'sts'],
-  ['sts-staging.kiloapps.io', 'sts'],
   ['audit-relay.kiloapps.io', 'audit-relay'],
-  ['audit-relay-staging.kiloapps.io', 'audit-relay'],
 ]);
 
 /**
@@ -146,7 +127,6 @@ const DEPLOYMENT_OWNERS: ReadonlyMap<string, string> = new Map<string, string>([
   // configs may deploy as them (services/uts/test/repo pins the rest of the UTS names):
   // services/uts/wrangler.dev.jsonc is the `uts-local` config.
   ['uts', 'uts'],
-  ['uts-staging', 'uts'],
   ['uts-local', 'uts-local'],
   ['uts-test', 'uts-test'],
   ['internal-read-proxy', 'internal-read-proxy'],
@@ -198,9 +178,15 @@ export const STS_CLASS_NAMES: readonly string[] = [
 // like STS or the relay fails here instead of slipping past an exact-name list.
 const isStsName = (name: string) => name === 'sts' || name.startsWith('sts-');
 const isUtsName = (name: string) => name === 'uts' || name.startsWith('uts-');
+const isInternalReadProxyName = (name: string) =>
+  name === 'internal-read-proxy' || name.startsWith('internal-read-proxy-');
 const isAuditRelayName = (name: string) =>
   name === 'audit-relay' || name.startsWith('audit-relay-');
-const isInternalName = (name: string) => isStsName(name) || isAuditRelayName(name);
+const isInternalName = (name: string) =>
+  isStsName(name) || isAuditRelayName(name) || isInternalReadProxyName(name);
+const RESERVED_HYPERDRIVE_IDS: Readonly<Record<string, string>> = {
+  '001d353b5f8241fa888b66056e674db1': 'internal-read-proxy',
+};
 const isAuditQueue = (queue: string) => queue === 'kilo-audit' || queue.startsWith('kilo-audit-');
 const isArchiveBucket = (bucket: string) =>
   bucket === 'kilo-audit-archive' || bucket.startsWith('kilo-audit-archive-');
@@ -608,6 +594,10 @@ export const LOGPUSH_EXCEPTIONS: ReadonlyMap<string, string> = new Map([
     'services/pages/wrangler.jsonc',
     '2026-11-28, M309: Pages Kilo handoff code/state POST-body hold',
   ],
+  [
+    'services/uts/wrangler.jsonc',
+    '2026-12-11, B4-43: Workers Trace Events Logpush ignores redact_query_string and exports raw OAuth callback codes',
+  ],
 ]);
 
 /**
@@ -901,7 +891,11 @@ function stsBindingProblems(
     }
   } else if (policy === undefined) {
     problems.push(`${block.where}: caller ${caller} has no worker-binding policy`);
-  } else if (served !== undefined && !policy.environments.includes(served)) {
+  } else if (
+    served !== undefined &&
+    served !== 'development' &&
+    !policy.environments.includes(served)
+  ) {
     problems.push(
       `${block.where}: policy ${caller} does not list ${served}, which ${binding.service} serves`
     );
@@ -911,7 +905,7 @@ function stsBindingProblems(
 
 /** The account's one Secrets Store; production and non-production secrets share it by suffix. */
 const PRODUCTION_SECRETS_STORE = '342a86d9e3a94da698e82d0c6e2a36f0';
-const NON_PRODUCTION_SECRET = /_(DEV|DEVELOPMENT|LOCAL|STAGING|TEST)$/;
+const NON_PRODUCTION_SECRET = /_(DEV|DEVELOPMENT|LOCAL|TEST)$/;
 
 /**
  * Settings that keep a secret-holding Worker's material out of places STS does not control: the
@@ -941,7 +935,7 @@ function secretHolderProblems(
         !NON_PRODUCTION_SECRET.test(secret.secret_name)
       ) {
         problems.push(
-          `${block.where}: ${secret.binding} reads ${secret.secret_name} from the production Secrets Store; a non-production block reads only a _DEV, _DEVELOPMENT, _LOCAL, _STAGING or _TEST secret there`
+          `${block.where}: ${secret.binding} reads ${secret.secret_name} from the production Secrets Store; a non-production block reads only a _DEV, _DEVELOPMENT, _LOCAL or _TEST secret there`
         );
       }
     }
@@ -951,9 +945,9 @@ function secretHolderProblems(
       problems.push(
         `${block.where} inherits the production crons ${JSON.stringify(productionCrons)}; set triggers.crons to []`
       );
-    } else if (block.env !== 'staging' && crons.length > 0) {
+    } else if (crons.length > 0) {
       problems.push(
-        `${block.where} sets triggers.crons ${JSON.stringify(crons)}; only staging may run schedules outside production, so set []`
+        `${block.where} sets triggers.crons ${JSON.stringify(crons)}; only production may run schedules, so set []`
       );
     }
   }
@@ -1112,6 +1106,18 @@ function internalReferenceProblems(block: Block): string[] {
     ) {
       problems.push(
         `${block.where}: ${object.name} binds Durable Object class ${object.class_name} of ${script}; its Durable Objects are internal`
+      );
+    }
+  }
+  for (const hd of bindings.hyperdrive ?? []) {
+    const normalizedId = hd.id.toLowerCase();
+    if (
+      Object.hasOwn(RESERVED_HYPERDRIVE_IDS, normalizedId) &&
+      (block.deployedName === undefined ||
+        DEPLOYMENT_OWNERS.get(block.deployedName) !== RESERVED_HYPERDRIVE_IDS[normalizedId])
+    ) {
+      problems.push(
+        `${block.where}: hyperdrive ${hd.binding} binds reserved id ${hd.id}, which only ${RESERVED_HYPERDRIVE_IDS[normalizedId]} may use`
       );
     }
   }

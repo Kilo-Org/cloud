@@ -15,6 +15,7 @@ import {
   SESSION_SCOPE,
   STS_ISSUER,
   UTS_ISSUER,
+  UTS_REGISTRY,
   bearer,
   createIssuer,
   harness,
@@ -404,12 +405,12 @@ describe('environment: the env claim equals the environment the verifier runs in
   table([
     {
       name: 'an STS token of another environment is refused',
-      token: h => sign(h.sts, stsClaims({ env: 'staging' })),
+      token: h => sign(h.sts, stsClaims({ env: 'development' })),
       expected: invalid('environment'),
     },
     {
       name: 'a UTS token of another environment is refused',
-      token: h => sign(h.uts, utsClaims({ env: 'staging' })),
+      token: h => sign(h.uts, utsClaims({ env: 'development' })),
       route: uts,
       expected: invalid('environment'),
     },
@@ -650,6 +651,12 @@ describe('row 10: revocation for UTS tokens; STS tokens skip the feed', () => {
       token: h => sign(h.uts, utsClaims()),
       route: uts,
       expected: invalid('revoked_session'),
+    },
+    {
+      name: 'a token carrying dlg outside the personal Cloud Agent gateway shape is refused',
+      token: h => sign(h.uts, utsClaims({ dlg: '5f0c9a52-8a9e-4c4b-9d0e-2f6f3b1a7c11' })),
+      route: uts,
+      expected: invalid('claims'),
     },
     {
       name: 'a revoked kid is refused even with a cached key',
@@ -922,5 +929,90 @@ describe('error responses', () => {
       threw = true;
     }
     expect(threw).toBe(refused);
+  });
+});
+
+describe('UTS trust shared per source triple', () => {
+  it('reads the key set and the feed once for two verifiers built from one triple', async () => {
+    const config = {
+      audience: AUDIENCE,
+      environment: 'production' as const,
+      resourceMetadataUrl: RESOURCE_METADATA,
+      uts: {
+        issuer: UTS_ISSUER,
+        jwks: h.utsJwks.source,
+        scopeRegistry: UTS_REGISTRY,
+        revocation: h.feed.source,
+      },
+    };
+    const first = createVerifier(config);
+    const second = createVerifier(config);
+    const route: Route = { issuer: 'uts', scope: SCOPE };
+    const token = bearer(await sign(h.uts, utsClaims()));
+    expect(await first.verify(token, route, h.ctx)).toMatchObject({ ok: true });
+    expect(await second.verify(token, route, h.ctx)).toMatchObject({ ok: true });
+    expect(h.utsJwks.calls).toBe(1);
+    expect(h.feed.calls).toBe(1);
+  });
+});
+
+describe('runtime delegation (dlg) verification and revocation', () => {
+  const gatewayConfig = () => ({
+    audience: 'kilo-gateway',
+    environment: 'production' as const,
+    resourceMetadataUrl: RESOURCE_METADATA,
+    uts: {
+      issuer: UTS_ISSUER,
+      jwks: h.utsJwks.source,
+      scopeRegistry: (audience: string, scope: string) =>
+        audience === 'kilo-gateway' && scope === 'kilo-gateway:inference'
+          ? { requiresSession: true, patEligible: false }
+          : null,
+      revocation: h.feed.source,
+    },
+  });
+  const gatewayRoute: Route = { issuer: 'uts', scope: 'kilo-gateway:inference' };
+  const dlgId = '5f0c9a52-8a9e-4c4b-9d0e-2f6f3b1a7c11';
+
+  it('accepts a live personal Cloud Agent gateway token carrying dlg', async () => {
+    const verifier = createVerifier(gatewayConfig());
+    const claims = utsClaims({
+      aud: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      act: { sub: 'cloud-agent-next' },
+      dlg: dlgId,
+    });
+    h.feed.list.revokedSids = new Set(['0b8d7f6e-1c2a-4e3b-8f9a-6d5c4b3a2f10']);
+    check(await verifier.verify(bearer(await sign(h.uts, claims)), gatewayRoute, h.ctx), OK);
+  });
+
+  it('refuses a personal Cloud Agent gateway token once its dlg is revoked', async () => {
+    const verifier = createVerifier(gatewayConfig());
+    const claims = utsClaims({
+      aud: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      act: { sub: 'cloud-agent-next' },
+      dlg: dlgId,
+    });
+    h.feed.list.revokedSids = new Set([dlgId]);
+    check(
+      await verifier.verify(bearer(await sign(h.uts, claims)), gatewayRoute, h.ctx),
+      invalid('revoked_session')
+    );
+  });
+
+  it('refuses a gateway token carrying dlg alongside req or workflow_root', async () => {
+    const verifier = createVerifier(gatewayConfig());
+    const withReq = utsClaims({
+      aud: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      act: { sub: 'cloud-agent-next' },
+      req: 'cloud-agent-next',
+      dlg: dlgId,
+    });
+    check(
+      await verifier.verify(bearer(await sign(h.uts, withReq)), gatewayRoute, h.ctx),
+      invalid('claims')
+    );
   });
 });

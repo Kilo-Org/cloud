@@ -92,8 +92,7 @@ Web calls the review routes with an STS service token in `Authorization: Bearer`
 unmatched paths answer 404.
 
 The STS token must carry audience `code-review`, the scope of its route and the `web` workload,
-from the issuer of `STS_ENVIRONMENT` (`production`, or `development` for `wrangler dev`; there is
-no staging deployment):
+from the issuer of `STS_ENVIRONMENT` (`production`, or `development` for `wrangler dev`):
 
 | Route | Scope |
 |---|---|

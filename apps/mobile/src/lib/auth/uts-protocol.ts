@@ -14,7 +14,7 @@ import {
   UTS_REFRESH_TOKEN_TYPE_URN,
   UTS_REVOKE_PATH,
   UTS_TOKEN_PATH,
-  UtsAccessTokenClaimsSchema,
+  UtsClientAccessTokenClaimsSchema,
 } from '@kilocode/uts-contracts';
 import { fetch } from 'expo/fetch';
 import { z } from 'zod';
@@ -30,7 +30,7 @@ export const refreshGrantSchema = z
 export const nativeWidgetKeySchema = z
   .string()
   .regex(
-    /^native:(development|staging|production):[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
+    /^native:(development|production):[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/
   );
 
 async function requestUtsToken<T>(
@@ -213,7 +213,7 @@ function accessTokenClaims(token: string) {
   }
   const base64 = middle.replaceAll('-', '+').replaceAll('_', '/');
   const body: unknown = JSON.parse(atob(base64.padEnd(Math.ceil(base64.length / 4) * 4, '=')));
-  return UtsAccessTokenClaimsSchema.parse(body);
+  return UtsClientAccessTokenClaimsSchema.parse(body);
 }
 
 export function readScopedTokens(response: TokenResponse, expectedScopes: readonly string[]) {

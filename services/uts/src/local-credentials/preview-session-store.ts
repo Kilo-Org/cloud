@@ -14,6 +14,7 @@ import { accounts, browserSessions, previewSessions, tickets } from '../db/schem
 import { roleAllowsScopes } from '../grants/refresh-queries';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityForBoundRow,
   browserSessionSatisfiesOrgSsoById,
   lockSelectedOrgAuthority,
   orgAuthorityIsMember,
@@ -44,6 +45,7 @@ async function canPreview(
   row: { organizationId: string | null; accountId: string; sessionId: string },
   authority: OrgAuthorityAnswer | null
 ) {
+  authorityForBoundRow(row.organizationId, authority);
   return (
     roleAllowsScopes(['cloud-agent-next:sessions.preview'], orgAuthorityRole(authority)) &&
     (row.organizationId === null ||
@@ -165,15 +167,11 @@ export async function verifyPreviewSession(
   db: UtsDb,
   hash: Buffer,
   host: string,
-  authority: OrgAuthorityAnswer | null
+  authority: OrgAuthorityAnswer | null,
+  binding: { accountId: string; orgId: string | null } | null
 ) {
-  const [bound] = await db
-    .select({ accountId: tickets.accountId, orgId: tickets.orgId })
-    .from(previewSessions)
-    .innerJoin(tickets, eq(tickets.ticketHash, previewSessions.ticketHash))
-    .where(eq(previewSessions.credentialHash, hash));
-  if (!bound) return null;
-  if (bound.orgId !== null) await lockSelectedOrgAuthority(db, bound.accountId, bound.orgId);
+  if (binding === null) return null;
+  if (binding.orgId !== null) await lockSelectedOrgAuthority(db, binding.accountId, binding.orgId);
   const [row] = await db
     .select({
       binding: previewSessions.binding,
@@ -196,7 +194,14 @@ export async function verifyPreviewSession(
         allowedParent(db)
       )
     );
-  if (!row || !(await canPreview(db, row, authority))) return null;
+  if (
+    !row ||
+    row.accountId !== binding.accountId ||
+    row.organizationId !== binding.orgId ||
+    !(await canPreview(db, row, authority))
+  ) {
+    return null;
+  }
   return {
     ...PreviewSessionClaimsSchema.parse({
       ...PreviewSessionBindingSchema.parse(row.binding),

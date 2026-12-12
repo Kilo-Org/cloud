@@ -17,7 +17,7 @@ import {
 } from '@kilocode/web-shared/lib/trpc/init';
 import {
   userCanExportApiRequestLogs,
-  userCanExportOrgUsage,
+  userCanUseInternalReadProxy,
   userCanViewSessions,
   userIsSuperadmin,
 } from '@/lib/admin/admin-permissions';
@@ -29,7 +29,7 @@ export type PrivilegedPermission =
   | 'credit_manager'
   | 'session_viewer'
   | 'api_request_log_exporter'
-  | 'org_usage_exporter';
+  | 'internal_read_proxy_user';
 
 type GuardContext = StaffAuthorityContext & { tokenSource?: string | null };
 
@@ -54,9 +54,9 @@ const permissionRules: Record<
     allowed: user => userCanExportApiRequestLogs(user),
     message: 'API request log export access required',
   },
-  org_usage_exporter: {
-    allowed: user => userCanExportOrgUsage(user),
-    message: 'Organization usage export permission required',
+  internal_read_proxy_user: {
+    allowed: user => userCanUseInternalReadProxy(user),
+    message: 'Internal read proxy permission required',
   },
 };
 
@@ -109,8 +109,9 @@ export async function requirePrivilegedActor(
     // measures it for its own action and target.
     stepUp = await runStepUpGuard({
       userId: currentUser.id,
-      credential: 'session',
+      credential: ctx.browserSessionFamily === 'uts' ? 'uts_session' : 'session',
       webSessionId: ctx.webSessionId,
+      utsPasskeyVerifiedAt: ctx.utsPasskeyVerifiedAt,
       actionClass: params.actionClass,
       target,
       enabled: isAdminStepUpEnabled(),
@@ -129,7 +130,7 @@ export async function requirePrivilegedActor(
         canViewSessions: userCanViewSessions(currentUser),
         canManageCredits: userCanManageCredits(currentUser),
         canExportApiRequestLogs: userCanExportApiRequestLogs(currentUser),
-        canExportOrgUsage: userCanExportOrgUsage(currentUser),
+        canUseInternalReadProxy: userCanUseInternalReadProxy(currentUser),
       },
       stepUp,
     }),

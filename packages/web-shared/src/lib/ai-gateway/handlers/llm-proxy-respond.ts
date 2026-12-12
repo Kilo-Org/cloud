@@ -113,6 +113,10 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     provider
   );
   emitApiMetricsForResponse(metricsParams, accounting.statsPromise, input.requestStartedAt);
+  // The rewrite sees the upstream id only if it reaches the client; accounting reads the whole body.
+  usageContext.providerMetadataCapture?.captureUpstreamIdFallback(
+    accounting.statsPromise.then(stats => stats.messageId)
+  );
   // This answer is now accounted, so a decline that replaces it may already be
   // charged. `x-should-retry` describes the replacement's own condition, not the
   // charge: the marker is what tells a client that a repeat can pay for the same
@@ -156,6 +160,10 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
     request,
     response,
     userByokProviderIds,
+    responseIds: {
+      usageId: input.logging.usage_id,
+      onUpstreamId: id => usageContext.providerMetadataCapture?.captureUpstreamId(id),
+    },
   });
   if (errorResponse) {
     await logUnrewrittenResponse({
@@ -179,6 +187,7 @@ export async function respondToUpstream(input: RespondInput): Promise<NextRespon
         customLlmPricing: usageContext.custom_llm_pricing,
         logging: input.logging,
         responseTransforms: provider.responseTransforms,
+        upstreamIdCapture: usageContext.providerMetadataCapture,
         keepAliveUntilFirstByte: input.keepAliveUntilFirstByte,
       }),
       model,

@@ -65,6 +65,22 @@ describe('SignableClaimsSchema', () => {
     expect(accepts({ ...claims(), bot_purpose: 'slack-bot', bot_provider: 'slack' })).toBe(false);
   });
 
+  it('admits a delegation id only on a personal Cloud Agent gateway inference lease', () => {
+    const lease = claims({
+      aud: 'kilo-gateway',
+      scope: 'kilo-gateway:inference',
+      exp: 1_800_000_300,
+      act: { sub: 'cloud-agent-next' },
+      sid: '60223b50-29a9-491c-aa4e-22e9921874bf',
+      dlg: '96e54677-4ce1-448f-9bdd-d6fed6443364',
+    });
+    expect(accepts(lease)).toBe(true);
+    expect(accepts({ ...lease, dlg: 'lease-1' })).toBe(false);
+    expect(accepts({ ...lease, act: { sub: 'kilo-mcp' } })).toBe(false);
+    expect(accepts({ ...lease, req: 'cloud-agent-next' })).toBe(false);
+    expect(accepts(claims({ dlg: '96e54677-4ce1-448f-9bdd-d6fed6443364' }))).toBe(false);
+  });
+
   it('refuses a lifetime over 1 hour and an exp not after iat', () => {
     expect(accepts(claims({ exp: 1_800_003_600 }))).toBe(true);
     expect(accepts(claims({ exp: 1_800_003_601 }))).toBe(false);

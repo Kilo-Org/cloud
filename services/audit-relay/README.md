@@ -12,9 +12,9 @@ There is no Durable Object call on the delivery path. Cloudflare scales queue co
 
 On the last DLQ delivery, if the R2 write still fails the relay leaves the message unacked and writes no fallback copy. Queues drops it at its retry limit. If R2 retention is confirmed and only Axiom fails, the relay logs `audit_relay.dead_letter_axiom_owed` and acks: R2 is the source of record for any later, separately approved Axiom re-ingest.
 
-**R2 is authoritative.** The EU archive bucket's lock prevents writes from replacing or deleting existing evidence during the retention period. Production retains archive objects for 400 days; staging uses its own bucket and shorter retention. Archive identity is per batch, not per sequence: batches that overlap but contain different ranges or content can each have an object. Hourly signed checkpoints and chain verification are retired. Existing archive objects and checkpoints stay untouched. The historical public-key endpoint only reads an already-published key for old checkpoints; it never signs or generates a key.
+**R2 is authoritative.** The EU archive bucket's lock prevents writes from replacing or deleting existing evidence during the retention period. Production retains archive objects for 400 days. Archive identity is per batch, not per sequence: batches that overlap but contain different ranges or content can each have an object. Hourly signed checkpoints and chain verification are retired. Existing archive objects and checkpoints stay untouched. The historical public-key endpoint only reads an already-published key for old checkpoints; it never signs or generates a key.
 
-Audit stream environments are `production` and `staging`. Queues with the `-local` suffix carry `staging`, the environment used for local development.
+Audit stream environments are `production` and `development`. Queues with the `-local` suffix carry `development`, the environment used for local development.
 
 **Axiom is at-least-once.** An R2 match does not prove Axiom accepted a previous attempt, and the Axiom ingest API does not enforce event-ID uniqueness. A timeout or partial receipt can lead to another ingest of the same event. Use its `id` to deduplicate before computing counts, sums, or percentiles. For counts of distinct events, `dcount(id)` gives a distinct estimate; for replay-sensitive latencies, select the earliest ingestion of each `id` before aggregating. Use R2 when exact evidence is required.
 
@@ -79,7 +79,6 @@ The relay accepts `ai.kilo.user_credential.issued` only from its dedicated C4 qu
 | Relay deployment | Queue name stem (append `-web` or `-uts` before the suffix) | Suffix | Receipt environment |
 |---|---|---|---|
 | Production | `kilo-audit-credential-issuance` | — | `production` |
-| Staging | `kilo-audit-credential-issuance` | `-staging` | `staging` |
 | Local | `kilo-audit-credential-issuance` | `-local` | `development` |
 
 Each queue has its own `-dlq`. The stream is `credential-issuance:<environment>:<producer>`; the event source is `kilo:credential-issuance:<environment>`. Neither the STS nor the existing UTS audit queue carries these receipts. The relay alone binds `CREDENTIAL_ISSUANCE_WEB_QUEUE`; no UTS sender is enrolled here.
@@ -93,7 +92,7 @@ Reconcile the outbox high-water mark and exact sequence coverage in R2, and the 
 Use the [pinned Worker deployment workflow](../../.github/workflows/worker-version-deploy.yml)
 with `audit-relay` version `20965d66-3279-4c01-82a0-4883ead86290`. It uses `SECRETS_SOURCE=sts`
 and reads the canonical paging name. Current releases do not use a selector. Do not deploy an
-older version that reads the staging-only paging name. This does not replace the archive and
+older version that reads the non-production paging name. This does not replace the archive and
 custody constraints above.
 
 ## Infisical EU audit export (IMP-04)
@@ -105,7 +104,9 @@ the `kilo-audit` dataset. It is off until the read-only token exists:
    **Audit Logs** only. Do not grant secret or config reads.
 2. Store it as `INFISICAL_EU_AUDIT_READ_TOKEN` in the environment's `/workloads/audit-relay`
    path. The policy `services/sts/policy/audit-relay.yaml` grants the name; while the value is
-   absent the scheduled run logs `infisical_audit.export_skipped` and writes nothing.
+   absent the scheduled run logs `infisical_audit.export_skipped` and writes nothing. Once a run
+   has exported, a missing or empty value fails every run (`token_missing`, `token_empty`), so the
+   cron alert fires instead of the export stopping silently.
 3. Confirm the bucket-lock rule covers the `infisical-audit/` prefix before enabling the
    exporter. The production bucket lock is bucket-wide today; if it is ever narrowed to
    `streams/` and `dead-letter/`, add `infisical-audit/` to the rule in the same change.
@@ -122,6 +123,11 @@ can never rewrite an object. The checkpoint lives in the `AUDIT_REGISTRY` Durabl
 each part's exact key/digest and the last Axiom-delivered digest, and advances only after both the
 R2 write and the Axiom receipt; a failed post retries the same part on the next run and an
 unchanged part is never re-ingested.
+
+A window that can never export (a row that fails validation, events Axiom rejects with 400, 413
+or 422, a slice too large at the one-minute floor) or that stays out of budget after two
+deferrals becomes a durable gap: later windows keep exporting, the delivered boundary stays
+pinned before the gap, and every run reports `incomplete` until an operator replays it.
 
 The archives strip the raw user agent, actor email, username and permission blocks, expiry
 fields, and every event-metadata field except `environment`, `secretPath`, `secretKey` and
@@ -153,7 +159,7 @@ The exported events are in `kilo-audit` as `ai.kilo.infisical.audit_log`. In R2 
 
 ## Configuration and local checks
 
-Production and staging bind separate queues, DLQs, log datasets and R2 buckets. STS supplies the ingest credential and the one on-call webhook; keep Worker traces disabled because tracing an outgoing webhook would record its secret URL. Do not send a test message to the live paging hook.
+Production and local development bind separate queues, DLQs, log datasets and R2 buckets. STS supplies the ingest credential and the one on-call webhook; keep Worker traces disabled because tracing an outgoing webhook would record its secret URL. Do not send a test message to the live paging hook.
 
 `wrangler.jsonc` is authoritative for queue names and settings. Queue and archive ownership are checked by the STS worker-config tests. Preserve the EU bucket binding, its locks for both stream and dead-letter objects, and the queue retention during rollout. Local checks use isolated R2 and a synthetic Axiom response.
 

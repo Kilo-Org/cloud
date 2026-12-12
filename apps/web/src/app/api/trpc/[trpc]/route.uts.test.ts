@@ -50,6 +50,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
     '@kilocode/web-shared/lib/uts-bff/browser-session'
   ),
   browserSessionSetup: () => mockBrowserSessionSetup(),
+  existingBrowserSessionSetup: () => mockBrowserSessionSetup(),
   readBrowserSession: (...args: unknown[]) => mockReadBrowserSession(...args),
   readBrowserSessionForRequest: (...args: unknown[]) => mockReadBrowserSession(...args),
   browserSessionSsoDecision: (...args: unknown[]) => mockSsoDecision(...args),
@@ -148,8 +149,9 @@ import {
   KILO_API_MCP_READ_SCOPE,
   KILO_API_MOBILE_ORG_PENDING_INTERACTIONS_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KWF_DISPATCH_GRANT,
   KWF_FACTORY_CONTROL_ACCOUNT_ID,
-  KWF_INTERNAL_BOT_GRANT,
+  KWF_USAGE_GRANT,
   UTS_TOKEN_EXCHANGE_ACTOR,
 } from '@kilocode/uts-contracts';
 import { ORGANIZATION_ID_HEADER } from '@kilocode/web-shared/lib/constants';
@@ -419,7 +421,7 @@ test('an undeclared procedure refuses a signed UTS bearer without running it', a
 });
 
 describe('purpose-bound internal bot tRPC bearers', () => {
-  const payer = KWF_INTERNAL_BOT_GRANT.organizationId;
+  const payer = KWF_USAGE_GRANT.organizationId;
   const otherOrg = '10000000-0000-4000-8000-000000000033';
   const factory = KWF_FACTORY_CONTROL_ACCOUNT_ID;
   const otherBot = 'bot-internal-kwf-experiment-a';
@@ -435,13 +437,14 @@ describe('purpose-bound internal bot tRPC bearers', () => {
   const prUrl = 'https://github.com/example/repo/pull/1';
 
   function botToken(scope: KiloApiUtsScope, overrides: Record<string, unknown> = {}) {
+    const workload = scope === dispatch ? KWF_DISPATCH_GRANT.workload : KWF_USAGE_GRANT.workload;
     return policyFixture.token({
       sub: factory,
       org: payer,
       scope,
       bot_user: true,
-      client_id: KWF_INTERNAL_BOT_GRANT.workload,
-      req: KWF_INTERNAL_BOT_GRANT.workload,
+      client_id: workload,
+      req: workload,
       ...overrides,
     });
   }
@@ -554,6 +557,10 @@ describe('purpose-bound internal bot tRPC bearers', () => {
       await getSingle(config, await botToken(dispatch, { sub: otherBot }), input),
       await getSingle(config, await botToken(dispatch, { org: otherOrg }), input),
       await getSingle(config, await botToken(dispatch, { req: 'other-workload' }), input),
+      await getSingle(table, await botToken(usage, { client_id: 'kwf-drain', req: 'kwf-drain' }), {
+        organizationId: payer,
+        userId: factory,
+      }),
       await getSingle(config, await botToken(KILO_API_UTS_SCOPES.codeReviewsRead), input),
       await getSingle(
         config,

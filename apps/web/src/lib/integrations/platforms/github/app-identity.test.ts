@@ -30,7 +30,7 @@ afterEach(() => {
 describe('getGitHubAppBotUserId', () => {
   it.each([
     ['standard production app', '2193792', '240665456'],
-    ['standard development app', '2245043', '242397087'],
+    ['standard development app', '6166630', '367816113'],
   ])('returns the verified bot user id for the %s', (_label, appId, botUserId) => {
     process.env.GITHUB_APP_ID = appId;
     expect(getGitHubAppBotUserId('standard')).toBe(botUserId);
@@ -43,6 +43,11 @@ describe('getGitHubAppBotUserId', () => {
 
   it('fails closed for an app id that is not a verified pair', () => {
     process.env.GITHUB_APP_ID = '9999999';
+    expect(failureReason(() => getGitHubAppBotUserId('standard'))).toBe('app_id_unknown');
+  });
+
+  it('fails closed for the retired kiloconnect-development app id', () => {
+    process.env.GITHUB_APP_ID = '2245043';
     expect(failureReason(() => getGitHubAppBotUserId('standard'))).toBe('app_id_unknown');
   });
 

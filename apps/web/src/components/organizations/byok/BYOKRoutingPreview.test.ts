@@ -102,10 +102,36 @@ describe('describeRouteStep', () => {
     );
   });
 
+  it('explains a Kilo route that cannot serve the API', () => {
+    expect(
+      describeRouteStep(
+        {
+          route: 'kilo',
+          outcome: 'skipped',
+          gateway: 'openrouter',
+          byokFallback: 'none',
+          servesApiKind: false,
+        },
+        getProviderName,
+        true
+      )
+    ).toEqual({
+      title: 'Kilo credits not used',
+      detail:
+        'OpenRouter does not serve this API, so the request fails if the routes above cannot serve it.',
+    });
+  });
+
   it('names the gateway of the Kilo route', () => {
     expect(
       describeRouteStep(
-        { route: 'kilo', outcome: 'used', gateway: 'vercel', byokFallback: 'none' },
+        {
+          route: 'kilo',
+          outcome: 'used',
+          gateway: 'vercel',
+          byokFallback: 'none',
+          servesApiKind: true,
+        },
         getProviderName,
         true
       )
@@ -118,7 +144,13 @@ describe('describeRouteStep', () => {
     for (const outcome of ['used', 'unreached'] as const) {
       expect(
         describeRouteStep(
-          { route: 'kilo', outcome, gateway: 'openrouter', byokFallback: 'allowed' },
+          {
+            route: 'kilo',
+            outcome,
+            gateway: 'openrouter',
+            byokFallback: 'allowed',
+            servesApiKind: true,
+          },
           getProviderName,
           false
         )
@@ -129,7 +161,13 @@ describe('describeRouteStep', () => {
   it('says a refused fallback fails the request instead of using Kilo credits', () => {
     expect(
       describeRouteStep(
-        { route: 'kilo', outcome: 'skipped', gateway: 'openrouter', byokFallback: 'refused' },
+        {
+          route: 'kilo',
+          outcome: 'skipped',
+          gateway: 'openrouter',
+          byokFallback: 'refused',
+          servesApiKind: true,
+        },
         getProviderName,
         false
       )
@@ -143,7 +181,13 @@ describe('describeRouteStep', () => {
   it('says Kilo serves a refused-fallback request only when there is no ChatGPT connection', () => {
     expect(
       describeRouteStep(
-        { route: 'kilo', outcome: 'used', gateway: 'vercel', byokFallback: 'refused' },
+        {
+          route: 'kilo',
+          outcome: 'used',
+          gateway: 'vercel',
+          byokFallback: 'refused',
+          servesApiKind: true,
+        },
         getProviderName,
         false
       )
@@ -159,6 +203,7 @@ describe('describeRouteStep', () => {
       route: 'unsupported-api-kind',
       providerId: 'zai-coding',
       supportedApiKinds: ['chat_completions'],
+      kiloServesApiKind: true,
     } satisfies Omit<Extract<ByokRoutePreviewStep, { route: 'unsupported-api-kind' }>, 'outcome'>;
     expect(describeRouteStep({ ...base, outcome: 'used' }, getProviderName, false)).toEqual({
       title: 'Request fails',
@@ -170,6 +215,24 @@ describe('describeRouteStep', () => {
       detail:
         "The Z.ai Coding Plan key serves this model over Chat Completions only. Falling back to Kilo credits is on, so the request continues on Kilo's route instead of failing.",
     });
+  });
+
+  it('blames the API, not the setting, when Kilo cannot serve it either', () => {
+    expect(
+      describeRouteStep(
+        {
+          route: 'unsupported-api-kind',
+          outcome: 'used',
+          providerId: 'zai-coding',
+          supportedApiKinds: ['chat_completions'],
+          kiloServesApiKind: false,
+        },
+        getProviderName,
+        false
+      ).detail
+    ).toBe(
+      "The Z.ai Coding Plan key serves this model over Chat Completions only. Kilo's gateways do not serve this API either, so the request fails."
+    );
   });
 
   it('keeps one "key" for display names that already name the credential', () => {
@@ -201,6 +264,7 @@ describe('failsAtStep', () => {
     outcome: 'skipped',
     gateway: 'vercel',
     byokFallback: 'refused',
+    servesApiKind: true,
   };
   const key = (outcome: 'used' | 'skipped'): ByokRoutePreviewStep => ({
     route: 'gateway-byok',
@@ -212,6 +276,16 @@ describe('failsAtStep', () => {
   it('fails at a refused Kilo route when no earlier route serves', () => {
     expect(failsAtStep([key('skipped'), refusedKilo], 1)).toBe(true);
     expect(failsAtStep([{ route: 'chatgpt', outcome: 'conditional' }, refusedKilo], 1)).toBe(true);
+  });
+
+  it('fails at a Kilo route that cannot serve the API when no earlier route serves', () => {
+    const unservedKilo: ByokRoutePreviewStep = {
+      ...refusedKilo,
+      byokFallback: 'none',
+      servesApiKind: false,
+    };
+    expect(failsAtStep([unservedKilo], 0)).toBe(true);
+    expect(failsAtStep([key('used'), unservedKilo], 1)).toBe(false);
   });
 
   it('does not fail at a refused Kilo route below a route that serves', () => {

@@ -545,6 +545,8 @@ export const kilocode_users = pgTable(
     can_manage_credits: boolean().default(false).notNull(),
     can_export_api_request_logs: boolean().default(false).notNull(),
     can_export_org_usage: boolean().default(false).notNull(),
+    can_use_internal_read_proxy: boolean().default(false).notNull(),
+    internal_read_proxy_generation: integer().default(1).notNull(),
     total_microdollars_acquired: bigint({ mode: 'number' })
       .default(sql`'0'`)
       .notNull(),
@@ -701,6 +703,34 @@ export const web_session_signout_attempts = pgTable(
       .notNull(),
   },
   table => [primaryKey({ columns: [table.kilo_user_id, table.attempt_key] })]
+);
+
+/**
+ * Outbox of internal read proxy revocations. Revoking platform admin access or the read proxy
+ * permission bumps `kilocode_users.internal_read_proxy_generation` and inserts a row here in the
+ * same transaction; a worker delivers `target_generation` to the proxy and sets `delivered_at`.
+ *
+ * No foreign key to `kilocode_users`: a pending revocation must outlive a deleted user row.
+ */
+export const internal_read_proxy_revocations = pgTable(
+  'internal_read_proxy_revocations',
+  {
+    id: uuid().defaultRandom().primaryKey().notNull(),
+    user_id: text().notNull(),
+    target_generation: integer().notNull(),
+    reason: text().notNull(),
+    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
+    delivered_at: timestamp({ withTimezone: true, mode: 'string' }),
+    attempt_count: integer().default(0).notNull(),
+    last_error: text(),
+  },
+  table => [
+    index('IDX_internal_read_proxy_revocations_delivered_at_created_at').on(
+      table.delivered_at,
+      table.created_at
+    ),
+    index('IDX_internal_read_proxy_revocations_user_id').on(table.user_id),
+  ]
 );
 
 export const web_uts_authority_schema = pgSchema('web_uts_authority');
@@ -2947,6 +2977,12 @@ export const microdollar_usage = pgTable(
     provider: text(),
     model: text(),
     requested_model: text(),
+    /**
+     * OBSOLETE: OpenRouter's cache discount, only ever known from its generation lookup. Nothing
+     * writes it anymore, so it stays null on new rows. It is kept rather than dropped because
+     * database objects outside these migrations depend on it.
+     */
+    cache_discount: bigint({ mode: 'number' }),
     has_error: boolean().default(false).notNull(),
     organization_id: uuid(),
     inference_provider: text(),
@@ -3067,7 +3103,6 @@ const hourlyUsageColumns = () => ({
   generation_time_ms_sum: bigint({ mode: 'number' }).notNull(),
   // NULL is usage without an account: anonymous `anon:` usage, or a user missing from
   // `kilocode_users`. User- and organization-scoped reads never match it; global reads count it.
-  // `auto_routing_usage_hourly` also nulls it when the user is erased.
   user_numeric_id: integer(),
   // NULL is personal usage.
   organization_numeric_id: integer(),
@@ -3256,7 +3291,6 @@ export const microdollar_usage_metadata = pgTable(
 
     id: uuid().notNull().primaryKey(),
     created_at: timestamp({ withTimezone: true, mode: 'string' }),
-    message_id: text().notNull(),
     http_user_agent_id: integer().references(() => http_user_agent.http_user_agent_id),
     http_ip_id: integer().references(() => http_ip.http_ip_id),
     vercel_ip_city_id: integer().references(() => vercel_ip_city.vercel_ip_city_id),
@@ -3537,7 +3571,6 @@ export const inference_region = pgTable(
 export const microdollar_usage_view = pgView('microdollar_usage_view', {
   id: uuid().notNull(),
   kilo_user_id: text().notNull(),
-  message_id: text(),
   cost: bigint({ mode: 'number' }).notNull(),
   input_tokens: bigint({ mode: 'number' }).notNull(),
   output_tokens: bigint({ mode: 'number' }).notNull(),
@@ -3553,6 +3586,8 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   requested_model: text(),
   system_prompt_length: integer(),
   http_user_agent: text(),
+  /** OBSOLETE: null on new rows; see `microdollar_usage.cache_discount`. */
+  cache_discount: bigint({ mode: 'number' }),
   max_tokens: bigint({ mode: 'number' }),
   has_error: boolean().notNull(),
   organization_id: uuid(),
@@ -3583,7 +3618,6 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
   SELECT
     mu.id,
     mu.kilo_user_id,
-    meta.message_id,
     mu.cost,
     mu.input_tokens,
     mu.output_tokens,
@@ -3599,6 +3633,7 @@ export const microdollar_usage_view = pgView('microdollar_usage_view', {
     mu.requested_model,
     meta.system_prompt_length,
     ua.http_user_agent,
+    mu.cache_discount,
     meta.max_tokens,
     mu.has_error,
     mu.organization_id,
@@ -6105,60 +6140,6 @@ export const organization_recommendation_dismissals = pgTable(
 export type OrganizationRecommendationDismissal =
   typeof organization_recommendation_dismissals.$inferSelect;
 
-export const webhook_events = pgTable(
-  'webhook_events',
-  {
-    id: idPrimaryKeyColumn,
-    owned_by_organization_id: uuid().references(() => organizations.id, {
-      onDelete: 'cascade',
-    }),
-    owned_by_user_id: text().references(() => kilocode_users.id, {
-      onDelete: 'cascade',
-    }),
-
-    // Platform (examples: 'github', 'gitlab', 'bitbucket')
-    platform: text().notNull(),
-
-    // Event type (examples: 'pull_request', 'push', 'installation', 'merge_request')
-    event_type: text().notNull(),
-
-    // Event action (examples: 'opened', 'synchronize', 'created', 'merged')
-    event_action: text(),
-
-    // Event data
-    payload: jsonb().notNull(),
-    headers: jsonb().notNull(),
-
-    // Processing status
-    processed: boolean().notNull().default(false),
-    processed_at: timestamp({ withTimezone: true, mode: 'string' }),
-    handlers_triggered: text().array().default([]).notNull(),
-    errors: jsonb(),
-
-    // Deduplication
-    event_signature: text().notNull(),
-
-    // Timestamp
-    created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
-  },
-  table => [
-    unique('UQ_webhook_events_signature').on(table.event_signature),
-    index('IDX_webhook_events_owned_by_org_id').on(table.owned_by_organization_id),
-    index('IDX_webhook_events_owned_by_user_id').on(table.owned_by_user_id),
-    index('IDX_webhook_events_platform').on(table.platform),
-    index('IDX_webhook_events_event_type').on(table.event_type),
-    index('IDX_webhook_events_created_at').on(table.created_at),
-    check(
-      'webhook_events_owner_check',
-      sql`(
-        (${table.owned_by_user_id} IS NOT NULL AND ${table.owned_by_organization_id} IS NULL) OR
-        (${table.owned_by_user_id} IS NULL AND ${table.owned_by_organization_id} IS NOT NULL)
-      )`
-    ),
-  ]
-);
-
-// Replaces `webhook_events`, which keeps serving reads until its rows age out.
 // Partitioned daily on created_at in the migration; Drizzle cannot express it.
 // `apps/web/src/lib/integrations/db/webhook-event-partitions.ts` creates future
 // partitions and drops ones past retention.
@@ -6616,7 +6597,6 @@ export const session_step_up_proofs = pgTable(
 export type SessionStepUpProof = typeof session_step_up_proofs.$inferSelect;
 export type NewSessionStepUpProof = typeof session_step_up_proofs.$inferInsert;
 
-export type WebhookEvent = typeof webhook_events.$inferSelect;
 export type WebhookEventV2 = typeof webhook_events_v2.$inferSelect;
 
 // ============ MODEL STATS ============

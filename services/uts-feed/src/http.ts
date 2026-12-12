@@ -55,6 +55,8 @@ function keySetHeaders(
   const staleIfError = Math.min(UTS_JWKS_STALE_IF_ERROR_SECONDS, holdLeft - (maxAge - age));
   return {
     'Content-Type': 'application/json',
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Expose-Headers': `Age, Retry-After, ${UTS_JWKS_OLDEST_AGE_HEADER}, ${UTS_JWKS_OLDEST_READ_AT_HEADER}, ${UTS_JWKS_INCOMPLETE_SIGNERS_HEADER}`,
     'Cache-Control': `max-age=${maxAge}, stale-if-error=${staleIfError}`,
     Age: String(age),
     [UTS_JWKS_OLDEST_AGE_HEADER]: String(Math.floor(oldestAgeMs / 1000)),
@@ -87,10 +89,12 @@ async function keySet(env: Env, ctx: ExecutionContext): Promise<Response> {
     case 'unavailable':
       // Reached only when the isolate holds no usable set; the next read may start this late.
       return errorResponse('temporarily_unavailable', 503, {
+        'Access-Control-Allow-Origin': '*',
+        'Access-Control-Expose-Headers': 'Retry-After',
         'Retry-After': String(KEY_SET_READ_GUARD_MS / 1000),
       });
     case 'misconfigured':
-      return errorResponse('server_error', 500);
+      return errorResponse('server_error', 500, { 'Access-Control-Allow-Origin': '*' });
   }
 }
 
@@ -153,9 +157,10 @@ async function revocationFeed(
   request: Request,
   env: Env,
   config: FeedConfig,
-  ctx: ExecutionContext
+  ctx: ExecutionContext,
+  workload: string
 ): Promise<Response> {
-  const https = { limiter: env.HTTPS_FEED_UPSTREAM_LIMITER };
+  const https = { limiter: env.HTTPS_FEED_UPSTREAM_LIMITER, workload, route: route.kind };
   switch (route.kind) {
     case 'head': {
       const read = await serveHead(env.UTS_FEED_READS, config, ctx, https);
@@ -227,8 +232,28 @@ export async function handleRequest(
   const { pathname } = new URL(request.url);
   const route = feedRoute(pathname);
   if (pathname !== UTS_JWKS_PATH && route === null) return errorResponse('not_found', 404);
+  if (route === null) {
+    if (request.method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: {
+          'Access-Control-Allow-Origin': '*',
+          'Access-Control-Allow-Methods': 'GET, OPTIONS',
+          'Access-Control-Allow-Headers': 'Accept',
+          'Access-Control-Max-Age': '86400',
+          'Cache-Control': 'no-store',
+        },
+      });
+    }
+    if (request.method !== 'GET') {
+      return errorResponse('method_not_allowed', 405, {
+        Allow: 'GET, OPTIONS',
+        'Access-Control-Allow-Origin': '*',
+      });
+    }
+    return await keySet(env, ctx);
+  }
   if (request.method !== 'GET') return errorResponse('method_not_allowed', 405, { Allow: 'GET' });
-  if (route === null) return await keySet(env, ctx);
   const config = readConfig(env);
   const admission = await admitFeedRequest(request, config, ctx);
   if (admission.status !== 'admitted') return admission.response;
@@ -244,5 +269,5 @@ export async function handleRequest(
       return errorResponse('temporarily_unavailable', 503, HTTPS_FEED_RETRY_HEADERS);
     }
   }
-  return await revocationFeed(route, request, env, config, ctx);
+  return await revocationFeed(route, request, env, config, ctx, admission.workload);
 }

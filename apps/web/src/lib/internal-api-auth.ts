@@ -28,11 +28,13 @@ import {
   STS_WEB_SECURITY_NOTIFICATIONS_LIFECYCLE,
   STS_WEB_USAGE_RECEIPTS_READ,
   STS_WEB_USER_DATA_EXPORT_READY,
+  STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
   type StsEnvironment,
 } from '@kilocode/sts-contracts';
 import {
   createVerifier,
   httpJwksSource,
+  inspectBearerScope,
   type Verifier,
   type VerifyFailure,
 } from '@kilocode/verify';
@@ -114,7 +116,7 @@ export type WebStsDeployment = { environment: StsEnvironment; issuer: string; or
 /**
  * This deployment's STS environment (`stsEnvironmentOfRuntime`), its issuer, which `STS_URL` must
  * name (its environment's, or the loopback `sts-local` issuer a local run serves), and the app's
- * canonical origin from `APP_URL`: the production or staging app origin, or an `http:` or `https:`
+ * canonical origin from `APP_URL`: the production app origin, or an `http:` or `https:`
  * loopback origin outside Vercel. Never the request's Host. Null: no STS token can be accepted
  * (503).
  */
@@ -127,16 +129,12 @@ export async function webStsDeployment(): Promise<WebStsDeployment | null> {
   if (!URL.canParse(APP_URL)) return null;
   const app = new URL(APP_URL);
   // Outside Vercel is the local deployment: it accepts a loopback origin. A Vercel deployment must
-  // serve the canonical app origin of its STS environment, staging included, so a preview's own
-  // origin never accepts a token.
+  // serve the canonical production app origin, so a preview's own origin never accepts a token.
   const local = isOutsideVercel(process.env);
   const canonical = local
     ? (app.protocol === 'http:' || app.protocol === 'https:') &&
       LOOPBACK_HOSTNAMES[app.hostname] === true
-    : app.origin ===
-      resolveAppUrl(
-        environment === 'production' ? { nodeEnv: 'production' } : { vercelTargetEnv: 'staging' }
-      );
+    : environment === 'production' && app.origin === resolveAppUrl({ nodeEnv: 'production' });
   return canonical ? { environment, issuer, origin: app.origin } : null;
 }
 
@@ -209,12 +207,13 @@ export type ServiceTokenCheck<G extends ServiceGrant = ServiceGrant> =
   | { ok: false; response: Response; status: number; error: string; reason: string };
 
 /**
- * Verifies the request's STS bearer for one of `grants`, tried in order: audience `web`, the
- * deployment's issuer and `env`, a registered scope equal to the grant's, then the grant's
- * workload. Each distinct scope is checked once, even if several workloads may use it. Only a
- * scope mismatch moves to the next scope; every other refusal is final, and nothing here ever
- * falls back to another credential. `resourceMetadataUrl` is the document the
- * refusal's challenge names.
+ * Verifies the request's STS bearer for one of `grants`: audience `web`, the deployment's issuer
+ * and `env`, a registered scope equal to the grant's, then the grant's workload. The bearer's own
+ * `scope` claim selects the grant to check, so one verification answers the request; several
+ * workloads may share that scope. An absent or unknown hint keeps the first grant's verification
+ * and refusal, the answer a bearer that cannot name one of these scopes receives. Nothing here
+ * ever falls back to another credential. `resourceMetadataUrl` is the document the refusal's
+ * challenge names.
  */
 export async function verifyServiceToken<G extends ServiceGrant>(
   request: Request,
@@ -223,46 +222,71 @@ export async function verifyServiceToken<G extends ServiceGrant>(
   resourceMetadataUrl: string
 ): Promise<ServiceTokenCheck<G>> {
   const instance = verifierFor(deployment);
-  // The refusal reported when every grant names another scope is the first grant's.
-  let failure: VerifyFailure | null = null;
-  for (let index = 0; index < grants.length; index++) {
-    const grant = grants[index];
-    if (grants.findIndex(candidate => candidate.scope === grant.scope) !== index) continue;
-    const result = await instance.verify(
-      request,
-      { issuer: 'sts', scope: grant.scope },
-      { waitUntil }
-    );
-    if (result.ok) {
-      const caller = result.caller;
-      const matched =
-        caller.kind === 'service' &&
-        grants.find(
-          candidate => candidate.scope === grant.scope && candidate.workload === caller.workload
-        );
-      if (matched) return { ok: true, grant: matched };
-      return {
-        ok: false,
-        response: insufficientScope(grant.scope, resourceMetadataUrl),
-        status: 403,
-        error: 'insufficient_scope',
-        reason: 'workload',
-      };
-    }
-    if (result.reason !== 'scope_mismatch') {
-      failure = result;
-      break;
-    }
-    failure ??= result;
+  const [firstGrant] = grants;
+  if (firstGrant === undefined) throw new Error('verifyServiceToken needs at least one grant');
+  const inspection = inspectBearerScope(request.headers.get('authorization'));
+  const scopeHint = inspection?.scopeHint ?? null;
+  const grant =
+    (scopeHint !== null && grants.find(candidate => candidate.scope === scopeHint)) || firstGrant;
+  const result = await instance.verify(
+    request,
+    { issuer: 'sts', scope: grant.scope },
+    { waitUntil },
+    inspection ?? undefined
+  );
+  if (!result.ok) {
+    return {
+      ok: false,
+      response: failureResponseFor(result, deployment.origin, resourceMetadataUrl),
+      status: result.status,
+      error: result.error ?? 'missing_credential',
+      reason: result.reason,
+    };
   }
-  if (failure === null) throw new Error('verifyServiceToken needs at least one grant');
+  const caller = result.caller;
+  const matched =
+    caller.kind === 'service' &&
+    grants.find(
+      candidate => candidate.scope === grant.scope && candidate.workload === caller.workload
+    );
+  if (matched) return { ok: true, grant: matched };
   return {
     ok: false,
-    response: failureResponseFor(failure, deployment.origin, resourceMetadataUrl),
-    status: failure.status,
-    error: failure.error ?? 'missing_credential',
-    reason: failure.reason,
+    response: insufficientScope(grant.scope, resourceMetadataUrl),
+    status: 403,
+    error: 'insufficient_scope',
+    reason: 'workload',
   };
+}
+
+export type InternalServiceAdmission =
+  | { ok: true; deployment: WebStsDeployment }
+  | { ok: false; response: Response };
+
+/**
+ * One internal route's whole admission: this deployment's STS, then the request's service token for
+ * one of `grants`, whose challenge names the `/api/internal` resource. A deployment without STS
+ * answers 503 with the route's own `unavailableBody`, never a legacy credential check.
+ */
+export async function verifyInternalServiceCall<G extends ServiceGrant>(
+  request: Request,
+  grants: readonly G[],
+  unavailableBody: Record<string, unknown>
+): Promise<InternalServiceAdmission> {
+  const deployment = await webStsDeployment();
+  if (!deployment) {
+    return {
+      ok: false,
+      response: Response.json(unavailableBody, { status: 503, headers: NO_STORE }),
+    };
+  }
+  const auth = await verifyServiceToken(
+    request,
+    deployment,
+    grants,
+    internalMetadataUrl(deployment.origin)
+  );
+  return auth.ok ? { ok: true, deployment } : { ok: false, response: auth.response };
 }
 
 type ReceiverMode = 'legacy' | 'dual' | 'sts';
@@ -429,6 +453,15 @@ const RECEIVER_EDGES = {
         scope: STS_WEB_USER_DATA_EXPORT_READY.scope,
         workload: 'user-data-export',
         caller: 'user-data-export',
+      },
+    ],
+  },
+  internal_read_proxy_eligibility: {
+    grants: [
+      {
+        scope: STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope,
+        workload: 'internal-read-proxy',
+        caller: 'internal-read-proxy',
       },
     ],
   },

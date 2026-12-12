@@ -8,7 +8,6 @@
  */
 import 'server-only';
 
-import { Octokit } from '@octokit/rest';
 import { z } from 'zod';
 import {
   fetchGitHubInstallationDetails,
@@ -16,6 +15,8 @@ import {
 } from '@/lib/integrations/platforms/github/adapter';
 import { getGitHubAppBotUserId } from '@/lib/integrations/platforms/github/app-identity';
 import type { GitHubAppType } from '@/lib/integrations/platforms/github/app-selector';
+import { gitHubEgressFetchForInstallation } from '@/lib/integrations/platforms/github/egress';
+import { createGitHubOctokit } from '@/lib/integrations/platforms/github/octokit';
 import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import type { CodeReviewThreadResolutionCandidate } from '@kilocode/db/schema-types';
 
@@ -162,10 +163,18 @@ export type GitHubThreadResolutionState = {
   truncated: boolean;
 };
 
-type GitHubOctokit = InstanceType<typeof Octokit>;
+type GitHubOctokit = ReturnType<typeof createGitHubOctokit>;
 
-function makeOctokit(token: string): GitHubOctokit {
-  return new Octokit({ auth: token });
+/**
+ * The client for one installation. Every call it makes takes the organization's GitHub egress
+ * route, so an IP allow list admits it; an installation with no egress route stays direct.
+ */
+async function createInstallationOctokit(
+  installationId: string,
+  token: string
+): Promise<GitHubOctokit> {
+  const egress = await gitHubEgressFetchForInstallation(installationId);
+  return createGitHubOctokit({ auth: token, egress });
 }
 
 async function readThreads(
@@ -316,7 +325,7 @@ export async function readGitHubThreadResolutionState(params: {
     ),
     fetchGitHubInstallationDetails(params.installationId, params.appType),
   ]);
-  const octokit = makeOctokit(token.token);
+  const octokit = await createInstallationOctokit(params.installationId, token.token);
 
   const [pr, threadRead, commentRead, reviewRead] = await Promise.all([
     readPullRequest(octokit, params.owner, params.repo, params.prNumber),
@@ -419,7 +428,7 @@ export async function readGitHubChangedPaths(params: {
       params.repositoryId,
       params.appType
     );
-    const octokit = makeOctokit(token.token);
+    const octokit = await createInstallationOctokit(params.installationId, token.token);
     const files = new Set<string>();
 
     for (let page = 1; page <= 3; page += 1) {
@@ -479,7 +488,7 @@ export async function recheckGitHubCandidate(params: {
     params.repositoryId,
     params.appType
   );
-  const octokit = makeOctokit(token.token);
+  const octokit = await createInstallationOctokit(params.installationId, token.token);
 
   const pr = await readPullRequest(octokit, params.owner, params.repo, params.prNumber);
   if (pr.state !== 'open' || pr.merged === true) return { ok: false, reason: 'pr_not_open' };
@@ -534,7 +543,7 @@ export async function resolveGitHubThread(params: {
     params.repositoryId,
     params.appType
   );
-  const octokit = makeOctokit(token.token);
+  const octokit = await createInstallationOctokit(params.installationId, token.token);
   const response = (await octokit.request('POST /graphql', {
     query: RESOLVE_THREAD_MUTATION,
     variables: { input: { threadId: params.threadId } },

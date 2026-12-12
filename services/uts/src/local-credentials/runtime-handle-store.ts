@@ -14,7 +14,7 @@ import {
   type AuthorityPorts,
   type OrgAuthorityAnswer,
 } from '../sso-authority/ports';
-import { orgAuthorityIsMember } from '../subjects/selected-sso';
+import { authorityForBoundRow, orgAuthorityIsMember } from '../subjects/selected-sso';
 
 /** The account and its revocation cut-off still admit the handle's grant. */
 function liveSubject(db: UtsDb) {
@@ -75,7 +75,9 @@ export async function issueRuntimeHandle(
     .from(sandboxGrants)
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
     .where(and(eq(sandboxGrants.id, grant.id), liveSubject(tx)));
-  if (!live || !orgAuthorityIsMember(authority)) return null;
+  if (!live) return null;
+  authorityForBoundRow(grant.orgId, authority);
+  if (!orgAuthorityIsMember(authority)) return null;
 
   const json = sql`${JSON.stringify(binding)}::jsonb`;
   const newExpiry = sql`least(${runtimeHandles.expiresAt}, ${grant.expiry}::timestamptz)`;
@@ -134,31 +136,36 @@ export async function verifyRuntimeHandle(
   expiryOnly: boolean
 ) {
   // The handle names its organization; that is all the pre-read may depend on, so the authority
-  // is resolved before the liveness check. The check itself runs after the Web answer, so a
-  // handle, grant or account revoked while the read was in flight is observed, never cached.
+  // is resolved before the liveness recheck. A personal handle needs no Web answer, so its
+  // liveness predicates ride the pre-read and it returns directly. An organization handle
+  // rechecks liveness after the Web answer, so a handle, grant or account revoked while the
+  // read was in flight is observed, never cached.
+  const livePredicates = and(
+    gt(runtimeHandles.expiresAt, sql`statement_timestamp()`),
+    gt(sandboxGrants.expiresAt, sql`statement_timestamp()`),
+    eq(sandboxGrants.status, 'active'),
+    liveSubject(db)
+  );
   const [row] = await db
     .select({ binding: runtimeHandles.binding, accountId: accounts.id, orgId: sandboxGrants.orgId })
     .from(runtimeHandles)
     .innerJoin(sandboxGrants, eq(sandboxGrants.id, runtimeHandles.sandboxGrantId))
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
-    .where(eq(runtimeHandles.credentialHash, hash));
+    .where(
+      expiryOnly
+        ? eq(runtimeHandles.credentialHash, hash)
+        : and(eq(runtimeHandles.credentialHash, hash), livePredicates)
+    );
   if (row === undefined) return null;
   if (expiryOnly) return claims(row.binding, row.accountId, row.orgId);
+  if (row.orgId === null) return claims(row.binding, row.accountId, row.orgId);
   const authority = await resolveOrgAuthorityOrNull(ports, row.accountId, row.orgId);
   const [live] = await db
     .select({ binding: runtimeHandles.binding })
     .from(runtimeHandles)
     .innerJoin(sandboxGrants, eq(sandboxGrants.id, runtimeHandles.sandboxGrantId))
     .innerJoin(accounts, eq(accounts.id, sandboxGrants.accountId))
-    .where(
-      and(
-        eq(runtimeHandles.credentialHash, hash),
-        gt(runtimeHandles.expiresAt, sql`statement_timestamp()`),
-        gt(sandboxGrants.expiresAt, sql`statement_timestamp()`),
-        eq(sandboxGrants.status, 'active'),
-        liveSubject(db)
-      )
-    );
+    .where(and(eq(runtimeHandles.credentialHash, hash), livePredicates));
   if (live === undefined) return null;
   return orgAuthorityIsMember(authority) ? claims(live.binding, row.accountId, row.orgId) : null;
 }

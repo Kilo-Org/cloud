@@ -1,4 +1,4 @@
-import { runInDurableObject } from 'cloudflare:test';
+import { runDurableObjectAlarm, runInDurableObject } from 'cloudflare:test';
 import {
   SECRET_CRUD_PATHS,
   STS_SECRET_CRUD,
@@ -29,12 +29,13 @@ import {
   type RevocationFeedSource,
 } from '@kilocode/verify';
 import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
-import { SignJWT, base64url, exportJWK, generateKeyPair, type JWK } from 'jose';
+import { SignJWT, base64url, decodeJwt, exportJWK, generateKeyPair, type JWK } from 'jose';
 import { SecretsBroker } from '../../src/broker';
 import { FolderCopySchema } from '../../src/bundle/resolve';
 import { SecretCrudDO, type CrudDoResult } from '../../src/dos/SecretCrudDO';
-import { getSecretCrudStub } from '../../src/dos/stubs';
+import { getBundleStub, getSecretCrudStub } from '../../src/dos/stubs';
 import type { CrudEntry, ManagerEntry } from '../../src/infisical/client';
+import { signManagerAssertion } from '../../src/infisical/sign-manager-assertion';
 import { loadPolicies } from '../../src/policy/load';
 import type { TokenJwk } from '../../src/tokens/key-ring';
 import { handleSecretCrudRequest } from '../../src/secret-crud/http';
@@ -80,7 +81,7 @@ import {
   applyReleaseExecution,
   type SecretChangeRow,
 } from '../../src/secret-crud/state';
-import { resetSecretCrudObject } from './reset';
+import { resetBundleObject, resetSecretCrudObject } from './reset';
 import { config, env } from './test-env';
 
 const policiesIndex = loadPolicies({
@@ -225,7 +226,7 @@ describe('secret-crud production gates', () => {
     expect(referencedByInfisicalValue(dotCi, '/ci/ci-release', 'CI_KEY', 'production')).toBe(true);
     // Another environment's grammar names a different environment's secret, not this one.
     expect(
-      referencedByInfisicalValue(dotWorkloads, '/workloads/fly-app', 'APP_SECRET', 'staging')
+      referencedByInfisicalValue(dotWorkloads, '/workloads/fly-app', 'APP_SECRET', 'development')
     ).toBe(false);
   });
 
@@ -821,24 +822,26 @@ describe('axiom delete gate', () => {
     expect(prod).toContain(`tostring(named) == 'ref:/shared/SHARED_KEY'`);
     expect(prod).not.toContain(`contains '"SHARED_KEY:'`);
 
-    const staging = deleteGateApl('/shared', 'SHARED_KEY', 'staging');
-    expect(staging).toContain(`['kilo-audit-staging']`);
-    expect(staging).toContain(`source == 'kilo:sts:staging'`);
-    expect(relaySignalsApl('staging')).toContain(`ScriptName == 'audit-relay-staging'`);
+    const development = deleteGateApl('/shared', 'SHARED_KEY', 'development');
+    expect(development).toContain(`['kilo-audit-development']`);
+    expect(development).toContain(`source == 'kilo:sts:development'`);
+    expect(relaySignalsApl('development')).toContain(`ScriptName == 'audit-relay-development'`);
     expect(relaySignalsApl('production')).toContain(`ScriptName == 'audit-relay'`);
-    expect(relaySweepApl('staging')).toContain(`ScriptName == 'audit-relay-staging'`);
-    expect(watermarkApl('staging')).toContain(`['kilo-audit-staging']`);
-    expect(axiomMaxSeqApl('staging')).toContain(`['kilo-audit-staging']`);
+    expect(relaySweepApl('development')).toContain(`ScriptName == 'audit-relay-development'`);
+    expect(watermarkApl('development')).toContain(`['kilo-audit-development']`);
+    expect(axiomMaxSeqApl('development')).toContain(`['kilo-audit-development']`);
 
     // An explicit override (local/test deployments) wins over the derived names, so a
-    // local staging-named run never queries the hosted staging dataset or script.
-    expect(deleteGateApl('/shared', 'SHARED_KEY', 'staging', 'kilo-audit-local')).toContain(
+    // local run never queries a derived dataset or script.
+    expect(deleteGateApl('/shared', 'SHARED_KEY', 'development', 'kilo-audit-local')).toContain(
       `['kilo-audit-local']`
     );
-    expect(relaySignalsApl('staging', 'audit-relay-local')).toContain(
+    expect(relaySignalsApl('development', 'audit-relay-local')).toContain(
       `ScriptName == 'audit-relay-local'`
     );
-    expect(relaySweepApl('staging', 'audit-relay-local')).not.toContain('audit-relay-staging');
+    expect(relaySweepApl('development', 'audit-relay-local')).not.toContain(
+      'audit-relay-development'
+    );
   });
 
   it('scopes an own-folder delete gate to the owning workload, never for /shared', () => {
@@ -1236,8 +1239,10 @@ describe('secret-crud serve flow', () => {
       imported?: boolean;
       knownWorkloads?: string[] | null;
       indexedSinceMs?: number;
+      production?: CrudEntry[];
     } = {}
   ): SecretCrudDeps {
+    const prodEntries = opts.production ?? entries;
     const folderRead = async (folder: string) =>
       ({
         status: 'fresh',
@@ -1277,6 +1282,31 @@ describe('secret-crud serve flow', () => {
           return { status: 'ok', version: 9 } as const;
         },
         deleteSecretForCrud: async () => ({ status: 'ok', version: 1 }) as const,
+        hasSecretForCrud: async (_env: string, folder: string, key: string) =>
+          ({
+            status: 'fresh',
+            exists: prodEntries.some(e => e.path === folder && e.name === key),
+          }) as const,
+      },
+      devClient: {
+        readFolderForCrud: async (_env: string, folder: string) => folderRead(folder),
+        listMetadataForCrud: async () =>
+          ({
+            status: 'fresh',
+            secrets: entries.map(e => ({
+              folder: e.path,
+              key: e.name,
+              version: e.version,
+              updatedAt: e.updatedAt,
+            })),
+            hidden: 0,
+          }) as const,
+        writeSecretForCrud: async params => {
+          entries.push(entry(params.folder, params.key, params.value));
+          return { status: 'ok', version: 9 } as const;
+        },
+        deleteSecretForCrud: async () => ({ status: 'ok', version: 1 }) as const,
+        ensureFolderForCrud: async () => ({ status: 'ok' }) as const,
       },
       deliveryTail: async () => ({
         deliveriesNamingKey: 0,
@@ -1350,6 +1380,7 @@ describe('secret-crud serve flow', () => {
       target?: SecretCrudDO['target'];
       releaseExecution?: SecretCrudDO['releaseExecution'];
       recordAudit?: SecretCrudDO['recordAudit'];
+      stillEntitled?: SecretCrudDO['stillEntitled'];
     }
   ): SecretCrudDeps['ledger'] {
     return {
@@ -1365,6 +1396,8 @@ describe('secret-crud serve flow', () => {
         real.consumeSlot(params),
       claimDelete: (params: Parameters<SecretCrudDeps['ledger']['claimDelete']>[0]) =>
         real.claimDelete(params),
+      stillEntitled: (params: Parameters<SecretCrudDeps['ledger']['stillEntitled']>[0]) =>
+        real.stillEntitled(params),
       releaseDeleteClaim: (params: Parameters<SecretCrudDeps['ledger']['releaseDeleteClaim']>[0]) =>
         real.releaseDeleteClaim(params),
       releaseExecution: (params: Parameters<SecretCrudDeps['ledger']['releaseExecution']>[0]) =>
@@ -2207,6 +2240,127 @@ describe('secret-crud serve flow', () => {
     expect(tailed.sort()).toEqual(['fly-app', 'gone-app']);
   });
 
+  /**
+   * Seeds 6,000 unrelated deliveries into the real fly-app BundleDO (past the old
+   * 5,000-row capped tail), optionally plus one exact `ref:/shared/<key>` delivery,
+   * then restarts the object and runs its alarm so bounded backfill indexes them all.
+   */
+  async function seedBundleDeliveries6000(extraRefKey: string | null) {
+    await resetBundleObject(getBundleStub(env, config, 'fly-app'));
+    const seedStub = getBundleStub(env, config, 'fly-app');
+    await runInDurableObject(seedStub, (_instance, state) => {
+      state.storage.transactionSync(() => {
+        for (let i = 0; i < 6_000; i += 1) {
+          state.storage.sql.exec(
+            'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+            JSON.stringify({
+              type: 'ai.kilo.sts.bundle.delivered',
+              data: {
+                attributes: { secrets: [`UNRELATED_${i}:1`], sources: ['own'] },
+              },
+            }),
+            NOW
+          );
+        }
+        if (extraRefKey !== null) {
+          state.storage.sql.exec(
+            'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+            JSON.stringify({
+              type: 'ai.kilo.sts.bundle.delivered',
+              data: {
+                attributes: {
+                  secrets: ['LOCAL_ALIAS:1'],
+                  sources: [`ref:/shared/${extraRefKey}`],
+                },
+              },
+            }),
+            NOW
+          );
+        }
+      });
+    });
+    await runInDurableObject(seedStub, (_instance, state) => state.abort('test restart')).catch(
+      () => undefined
+    );
+    const expectedHighSeq = extraRefKey === null ? 6_000 : 6_001;
+    const freshStub = getBundleStub(env, config, 'fly-app');
+    // First RPC re-instantiates the object: its startup slice indexes the first bounded
+    // batch and schedules the alarm; bounded alarm ticks finish the remaining rows.
+    await freshStub.secretCrudDeliveryTail('__warm__', NOW);
+    let alarmsRun = 0;
+    while (alarmsRun < 25 && (await runDurableObjectAlarm(freshStub))) {
+      alarmsRun += 1;
+      if ((await freshStub.secretCrudDeliveryTail('__warm__', NOW)).scannedAll) break;
+    }
+    expect(alarmsRun).toBeGreaterThan(0);
+    const warmed = await freshStub.secretCrudDeliveryTail('__warm__', NOW);
+    expect(warmed.scannedAll).toBe(true);
+    expect(warmed.producerHighSeq).toBe(expectedHighSeq);
+    await runInDurableObject(freshStub, (_instance, state) => {
+      expect(state.storage.kv.get<number>('bundle-delivered-key-index-v1-through-seq')).toBe(
+        expectedHighSeq
+      );
+    });
+    return freshStub;
+  }
+
+  it('B2-M01: a /shared delete succeeds past 6,000 unrelated deliveries via the real indexed tail', async () => {
+    const d = deps([entry('/shared', 'UNREAD_SHARED_KEY', 'stale-value')]);
+    d.axiomToken = 't';
+    await seedBundleDeliveries6000(null);
+    d.deliveryTail = async (workload, key, sinceMs, ownFolderOnly) =>
+      await getBundleStub(env, config, workload).secretCrudDeliveryTail(
+        key,
+        sinceMs,
+        ownFolderOnly
+      );
+    if (d.client === null) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+    stubAxiomOk();
+    try {
+      const requestId = await approvedDelete(d, '/shared', 'UNREAD_SHARED_KEY');
+      const result = await serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+        { requestId },
+        staff('requester-delete'),
+        d
+      );
+      expect(result.status).toBe('ok');
+      expect(deleted).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('B2-M01: a /shared delete is refused when an exact reference sits after 6,000 deliveries', async () => {
+    const d = deps([entry('/shared', 'READ_SHARED_KEY', 'stale-value')]);
+    d.axiomToken = 't';
+    await seedBundleDeliveries6000('READ_SHARED_KEY');
+    d.deliveryTail = async (workload, key, sinceMs, ownFolderOnly) =>
+      await getBundleStub(env, config, workload).secretCrudDeliveryTail(
+        key,
+        sinceMs,
+        ownFolderOnly
+      );
+    if (d.client === null) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+    stubAxiomOk();
+    try {
+      const requestId = await approvedDelete(d, '/shared', 'READ_SHARED_KEY');
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'refused', reason: 'recent_reads_in_axiom' });
+      expect(deleted).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('delete refuses when a scanned value still references the key', async () => {
     const entries = [
       entry('/templates', 'TPL', '${production.workloads.fly-app.REFERENCED_KEY}'),
@@ -2533,9 +2687,14 @@ describe('secret-crud serve flow', () => {
         },
         d
       );
-    // The requester can never revoke their own approved request.
+    // The requester can never even obtain a revoke challenge for their own approved request.
     await expect(
-      reject('requester-serve', await rejectChallenge('requester-serve'))
+      serveSecretCrud(
+        STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+        { requestId, decision: 'reject' },
+        staff('requester-serve'),
+        d
+      )
     ).resolves.toEqual({ status: 'refused', reason: 'self_approval' });
     const nonce = await rejectChallenge('admin-2');
     // UTS confirms the canonical revocation read back from the ledger.
@@ -2813,9 +2972,11 @@ describe('secret-crud serve flow', () => {
 
   it('an uncertain write outcome does not block a later delete', async () => {
     const entries: CrudEntry[] = [entry('/workloads/fly-app', 'UNCERTAIN_KEY', 'stale-value')];
-    const d = deps(entries);
-    if (d.client === null) throw new Error('uncertain test needs a client');
-    d.client.writeSecretForCrud = async () => ({
+    const d = deps(entries, {
+      production: [...entries, entry('/workloads/web', 'DEV_UNCERTAIN_KEY', 'prod-value')],
+    });
+    if (d.devClient === null) throw new Error('uncertain test needs a devClient');
+    d.devClient.writeSecretForCrud = async () => ({
       status: 'unreachable',
       detail: 'manager request timed out',
       mutationOutcome: 'unknown',
@@ -3499,6 +3660,38 @@ describe('secret-crud serve flow', () => {
     ).resolves.toEqual({ ok: false, reason: 'not_super_admin' });
   });
 
+  it('the ledger refuses a self-approval challenge before issuing it', async () => {
+    const stub = getSecretCrudStub(env, config);
+    const now = Date.now();
+    const submitted = await stub.submit({
+      id: crypto.randomUUID(),
+      operation: 'update',
+      folder: '/workloads/fly-app',
+      key: 'SELF_APPROVAL_KEY',
+      reasonCode: 'key_rotation',
+      ticketRef: 'PR#1',
+      requesterSub: 'admin-1',
+      now,
+    });
+    if (!submitted.ok) throw new Error('submit failed');
+    const requestId = submitted.request.id;
+    for (const decision of ['approve', 'reject'] as const) {
+      await expect(
+        stub.issueChallenge({
+          requestId,
+          approverSub: 'admin-1',
+          decision,
+          nonceHash: 'self-approval-nonce',
+          now,
+        })
+      ).resolves.toEqual({ ok: false, reason: 'self_approval' });
+    }
+    // No challenge row was stored for the doomed ceremony.
+    await expect(
+      stub.challengeView({ requestId, nonceHash: 'self-approval-nonce', now })
+    ).resolves.toBeNull();
+  });
+
   it('the ledger refuses every mutation while CRUD is disabled, ignoring any caller allowlist', async () => {
     const result = await runInDurableObject(
       getSecretCrudStub(env, config),
@@ -3591,20 +3784,36 @@ describe('secret-crud serve flow', () => {
       ok: false,
       reason: 'not_staff',
     });
+    await expect(
+      stub.authorizeDev({ staffSub: 'ordinary-customer', access: 'dev_read' })
+    ).resolves.toEqual({ ok: true });
     const disabled = await runInDurableObject(stub, async (_instance, state) =>
       new SecretCrudDO(state, { ...env, CRUD_MANAGER_IDENTITY_ID: '' }).authorizeDev({
         staffSub: 'requester-serve',
       })
     );
     expect(disabled).toEqual({ ok: false, reason: 'not_configured' });
-    // A dev reveal through serve is refused by the ledger for a subject serve admits but
+    const disabledDevRead = await runInDurableObject(stub, async (_instance, state) =>
+      new SecretCrudDO(state, { ...env, CRUD_MANAGER_IDENTITY_ID: '' }).authorizeDev({
+        staffSub: 'ordinary-customer',
+        access: 'dev_read',
+      })
+    );
+    expect(disabledDevRead).toEqual({ ok: false, reason: 'not_configured' });
+    // A dev write through serve is refused by the ledger for a subject serve admits but
     // the DO's own staff list does not hold.
     const d = deps([entry('/workloads/fly-app', 'APP_SECRET', 'dev-value')]);
     d.staff = ['dev-only-serve-staff'];
     await expect(
       serveSecretCrud(
-        STS_SECRET_CRUD_DEV_READ_PATH,
-        { environment: 'dev', folder: '/workloads/fly-app', key: 'APP_SECRET' },
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/workloads/fly-app',
+          key: 'APP_SECRET',
+          value: 'updated',
+          operation: 'update',
+        },
         staff('dev-only-serve-staff'),
         d
       )
@@ -3620,11 +3829,6 @@ describe('secret-crud serve flow', () => {
     {
       path: STS_SECRET_CRUD_LIST_METADATA_PATH,
       body: { environment: 'production' },
-      expected: { status: 'ok', secrets: [] },
-    },
-    {
-      path: STS_SECRET_CRUD_DEV_LIST_PATH,
-      body: { environment: 'dev' },
       expected: { status: 'ok', secrets: [] },
     },
     {
@@ -3905,6 +4109,134 @@ describe('secret-crud serve flow', () => {
       type: 'ai.kilo.sts.secret_crud.executed',
       data: { outcome: 'success', attributes: { requestId, status: 'executed' } },
     });
+  });
+
+  it.each([
+    {
+      name: 'the requester leaves staff',
+      override: { SECRET_CRUD_STAFF: '', SECRET_CRUD_SUPER_ADMINS: 'admin-1,admin-2' },
+      reason: 'not_staff',
+    },
+    {
+      name: 'the approver leaves the super-admins',
+      override: { SECRET_CRUD_SUPER_ADMINS: 'admin-2' },
+      reason: 'approver_revoked',
+    },
+    {
+      name: 'policy no longer declares the target',
+      override: null,
+      reason: 'folder_not_canonical_owner',
+    },
+  ])(
+    'entitlement re-check: a claimed write never reaches Infisical once $name, and frees the key',
+    async ({ override, reason }) => {
+      const entries: CrudEntry[] = [entry('/shared', 'SHARED_KEY', 'shared-value')];
+      const d = deps(entries);
+      const stub = getSecretCrudStub(env, config);
+      const client = d.client;
+      if (client === null) throw new Error('missing CRUD client');
+      const written = vi.fn(client.writeSecretForCrud);
+      d.client = { ...client, writeSecretForCrud: written };
+      if (override === null) {
+        // The policy changes after the claim and before the write: only the re-check sees it.
+        d.client.readFolderForCrud = async (environmentSlug, folder) => {
+          SecretCrudDO.policyIndexOverride = loadPolicies({});
+          return client.readFolderForCrud(environmentSlug, folder);
+        };
+      } else {
+        d.ledger = ledgerWith(stub, {
+          stillEntitled: params =>
+            runInDurableObject(stub, (_instance, state) =>
+              new SecretCrudDO(state, { ...env, ...override }).stillEntitled(params)
+            ),
+        });
+      }
+      const submit = () =>
+        serveSecretCrud(
+          STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+          {
+            environment: 'production',
+            operation: 'update',
+            folder: '/workloads/fly-app',
+            key: 'APP_SECRET',
+            reasonCode: 'key_rotation',
+            ticketRef: 'PR#200',
+          },
+          staff('requester-serve'),
+          d
+        );
+      const submitted = await submit();
+      if (submitted.status !== 'ok' || submitted.request === undefined) {
+        throw new Error('submit failed');
+      }
+      const requestId = submitted.request.id;
+      await approveVia(d, 'admin-1', requestId);
+      const slot = await serveSecretCrud(
+        STS_SECRET_CRUD_OPEN_SLOT_PATH,
+        { requestId },
+        staff('requester-serve'),
+        d
+      );
+      if (slot.status !== 'ok' || slot.slotToken === undefined) throw new Error('open failed');
+      const result = await serveSecretCrud(
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        {
+          requestId,
+          slotToken: slot.slotToken,
+          value: 'new-value',
+          acknowledgeDuplicateOfShared: false,
+        },
+        staff('requester-serve'),
+        d
+      );
+      SecretCrudDO.policyIndexOverride = policiesIndex;
+      expect(result).toMatchObject({ status: 'refused', reason });
+      expect(written).not.toHaveBeenCalled();
+      // The ledger failed the claim itself: the key is free at once, not after the grace.
+      const row = await stub.target({ requestId, staffSub: 'requester-serve', now: Date.now() });
+      expect(row).toMatchObject({
+        status: 'failed',
+        failureCode: reason,
+      });
+      d.ledger = stub;
+      expect((await submit()).status).toBe('ok');
+    }
+  );
+
+  it('entitlement re-check: a claimed delete never reaches Infisical once the requester leaves staff, and frees the key', async () => {
+    const d = deps([]);
+    d.axiomToken = 'fixture';
+    const requestId = await approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY');
+    const stub = getSecretCrudStub(env, config);
+    if (d.client === null) throw new Error('missing CRUD client');
+    const deleted = vi.spyOn(d.client, 'deleteSecretForCrud');
+    d.ledger = ledgerWith(stub, {
+      stillEntitled: params =>
+        runInDurableObject(stub, (_instance, state) =>
+          new SecretCrudDO(state, { ...env, SECRET_CRUD_STAFF: '' }).stillEntitled(params)
+        ),
+    });
+    stubAxiomOk();
+    try {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_EXECUTE_DELETE_PATH,
+          { requestId },
+          staff('requester-delete'),
+          d
+        )
+      ).resolves.toEqual({ status: 'refused', reason: 'not_staff' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+    expect(deleted).not.toHaveBeenCalled();
+    await expect(
+      stub.target({ requestId, staffSub: 'requester-delete', now: Date.now() })
+    ).resolves.toMatchObject({ status: 'failed', failureCode: 'not_staff' });
+    d.ledger = stub;
+    await expect(approvedDelete(d, '/workloads/fly-app', 'CLAIM_KEY')).resolves.toEqual(
+      expect.any(String)
+    );
   });
 
   it('settlement review: another staff member’s denial includes the claimed request metadata', async () => {
@@ -4665,12 +4997,12 @@ environmentGrants:
     expect(consumed).toEqual({ ok: false, reason: 'invalid_reference_value' });
   });
 
-  it('the ledger stores no forged dev success record, while denial records always land', async () => {
+  it('the ledger stores no forged dev-write success record, allows dev-read audits, and always records denials', async () => {
     const stub = getSecretCrudStub(env, config);
     const nonStaffForged = await runInDurableObject(stub, async instance =>
       instance
         .recordAudit({
-          action: 'dev_read',
+          action: 'dev_write',
           actorSub: 'ordinary-customer',
           outcome: 'success',
           targetEnvironment: 'dev',
@@ -4681,12 +5013,23 @@ environmentGrants:
         .catch((error: unknown) => String(error))
     );
     expect(nonStaffForged).toMatch(/not_staff/);
+    // Any verified Kilo admin may record a dev-read success audit while CRUD is enabled.
+    await expect(
+      stub.recordAudit({
+        action: 'dev_read',
+        actorSub: 'ordinary-customer',
+        outcome: 'success',
+        targetEnvironment: 'dev',
+        folder: '/workloads/fly-app',
+        key: 'APP_SECRET',
+      })
+    ).resolves.toBeUndefined();
     // A denial record from the same non-staff actor still lands in the stream.
     await stub.recordAudit({
       action: 'denied',
       actorSub: 'ordinary-customer',
       outcome: 'denied',
-      attemptedAction: 'dev_read',
+      attemptedAction: 'dev_write',
       targetEnvironment: 'dev',
       refusalReason: 'not_staff',
     });
@@ -4772,7 +5115,13 @@ environmentGrants:
     };
 
     const entries: CrudEntry[] = [entry('/workloads/audit-app', 'AUDIT_MAIN_KEY', 'old-value')];
-    const d = deps(entries);
+    const d = deps(entries, {
+      production: [
+        ...entries,
+        entry('/workloads/audit-app', 'DEV_AUDIT_KEY', 'prod-v'),
+        entry('/workloads/audit-app', 'DEV_FAIL_KEY', 'prod-v'),
+      ],
+    });
     // A workload no other test touches, so no earlier pending request can collide.
     const auditIndex = loadPolicies({
       'audit-app.yaml': `
@@ -4880,11 +5229,17 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
     expect(rejected.request).not.toHaveProperty('rejectedBySub');
     expect(rejected.request.status).toBe('rejected');
 
-    // Denials: a non-staff caller, a minting-folder dev write, and a self-approval.
+    // Denials: a non-staff dev write, a minting-folder dev write, and a self-approval.
     await expect(
       serveSecretCrud(
-        STS_SECRET_CRUD_DEV_READ_PATH,
-        { environment: 'dev', folder: '/workloads/audit-app', key: 'AUDIT_MAIN_KEY' },
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/workloads/audit-app',
+          key: 'AUDIT_MAIN_KEY',
+          value: 'blocked',
+          operation: 'update',
+        },
         staff('not-staff-actor'),
         d
       )
@@ -4961,9 +5316,9 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
 
     // A dev write Infisical cannot complete: the attempt is already durable, and the
     // settled record is its failure action.
-    if (d.client === null) throw new Error('audit test needs a client');
-    const healthyWrite = d.client.writeSecretForCrud;
-    d.client.writeSecretForCrud = async () => ({
+    if (d.devClient === null) throw new Error('audit test needs a devClient');
+    const healthyWrite = d.devClient.writeSecretForCrud;
+    d.devClient.writeSecretForCrud = async () => ({
       status: 'unreachable',
       detail: 'manager request timed out',
       mutationOutcome: 'unknown',
@@ -4982,7 +5337,7 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
         d
       )
     ).resolves.toMatchObject({ status: 'unavailable' });
-    d.client.writeSecretForCrud = healthyWrite;
+    d.devClient.writeSecretForCrud = healthyWrite;
 
     // A malformed body is refused without echoing any of it into the audit stream.
     const malformedMarker = (await readAudit()).length;
@@ -5082,11 +5437,11 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
     });
 
     const denied = audit.filter(row => row.type === 'ai.kilo.sts.secret_crud.denied');
-    // A non-staff dev read is a denied dev_read; a ledger refusal is a denied record.
+    // A non-staff dev write is a denied dev_write; a ledger refusal is a denied record.
     expect(
       audit.some(
         row =>
-          row.type === 'ai.kilo.sts.secret_crud.dev_read' &&
+          row.type === 'ai.kilo.sts.secret_crud.dev_write' &&
           row.data.outcome === 'denied' &&
           row.data.attributes.refusalReason === 'not_staff' &&
           row.data.attributes.actorSub === 'not-staff-actor'
@@ -5124,5 +5479,396 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
           row.data.attributes.refusalReason === 'minting_folder_blocked'
       )
     ).toBe(true);
+  });
+
+  it('admits any verified non-staff admin on dev list/read/export and refuses all 12 other routes', async () => {
+    const d = deps([entry('/workloads/fly-app', 'APP_SECRET', 'dev-val')]);
+    if (d.client === null) throw new Error('expected client');
+    const nonStaff = staff('kilo-admin-not-in-allowlist');
+    await expect(
+      serveSecretCrud(STS_SECRET_CRUD_DEV_LIST_PATH, { environment: 'dev' }, nonStaff, d)
+    ).resolves.toMatchObject({
+      status: 'ok',
+      secrets: [{ folder: '/workloads/fly-app', key: 'APP_SECRET' }],
+    });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_READ_PATH,
+        { environment: 'dev', folder: '/workloads/fly-app', key: 'APP_SECRET' },
+        nonStaff,
+        d
+      )
+    ).resolves.toMatchObject({ status: 'ok', value: 'dev-val' });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_EXPORT_PATH,
+        { environment: 'dev', folder: '/workloads/fly-app' },
+        nonStaff,
+        d
+      )
+    ).resolves.toEqual({ status: 'ok', entries: [{ key: 'APP_SECRET', value: 'dev-val' }] });
+
+    const auditRows = await runInDurableObject(getSecretCrudStub(env, config), (_i, state) =>
+      state.storage.sql
+        .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq')
+        .toArray()
+        .map(
+          row =>
+            JSON.parse(row.event) as {
+              type: string;
+              data: { outcome: string; attributes: { actorSub?: string } };
+            }
+        )
+    );
+    expect(
+      auditRows.some(
+        row =>
+          row.type === 'ai.kilo.sts.secret_crud.dev_read' &&
+          row.data.outcome === 'success' &&
+          row.data.attributes.actorSub === 'kilo-admin-not-in-allowlist'
+      )
+    ).toBe(true);
+
+    if (d.devClient === null) throw new Error('expected devClient');
+    const writeSpy = vi.spyOn(d.client, 'writeSecretForCrud');
+    const devWriteSpy = vi.spyOn(d.devClient, 'writeSecretForCrud');
+    const deleteSpy = vi.spyOn(d.client, 'deleteSecretForCrud');
+    const devDeleteSpy = vi.spyOn(d.devClient, 'deleteSecretForCrud');
+    const listSpy = vi.spyOn(d.client, 'listMetadataForCrud');
+    const staffOnlyRoutes: ReadonlyArray<[SecretCrudPath, Record<string, unknown>]> = [
+      [STS_SECRET_CRUD_LIST_METADATA_PATH, { environment: 'production' }],
+      [
+        STS_SECRET_CRUD_VALIDATE_CREATE_PATH,
+        {
+          environment: 'production',
+          folder: '/workloads/fly-app',
+          key: 'APP_SECRET',
+          operation: 'create',
+        },
+      ],
+      [
+        STS_SECRET_CRUD_SUBMIT_REQUEST_PATH,
+        {
+          environment: 'production',
+          folder: '/workloads/fly-app',
+          key: 'APP_SECRET',
+          operation: 'update',
+          reasonCode: 'config_fix',
+          ticketRef: 'PR#1',
+        },
+      ],
+      [STS_SECRET_CRUD_LIST_REQUESTS_PATH, {}],
+      [
+        STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
+        { requestId: '11111111-1111-4111-8111-111111111111', decision: 'approve' },
+      ],
+      [
+        STS_SECRET_CRUD_APPROVE_PATH,
+        {
+          requestId: '11111111-1111-4111-8111-111111111111',
+          approvalNonce: 'n'.repeat(32),
+        },
+      ],
+      [
+        STS_SECRET_CRUD_REJECT_PATH,
+        {
+          requestId: '11111111-1111-4111-8111-111111111111',
+          approvalNonce: 'n'.repeat(32),
+        },
+      ],
+      [STS_SECRET_CRUD_OPEN_SLOT_PATH, { requestId: '11111111-1111-4111-8111-111111111111' }],
+      [
+        STS_SECRET_CRUD_EXECUTE_WRITE_PATH,
+        {
+          requestId: '11111111-1111-4111-8111-111111111111',
+          value: 'v',
+          acknowledgeDuplicateOfShared: false,
+        },
+      ],
+      [STS_SECRET_CRUD_EXECUTE_DELETE_PATH, { requestId: '11111111-1111-4111-8111-111111111111' }],
+      [
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/workloads/fly-app',
+          key: 'APP_SECRET',
+          value: 'x',
+          operation: 'update',
+        },
+      ],
+      [
+        STS_SECRET_CRUD_DEV_DELETE_PATH,
+        { environment: 'dev', folder: '/workloads/fly-app', key: 'APP_SECRET' },
+      ],
+    ];
+    for (const [path, body] of staffOnlyRoutes) {
+      await expect(serveSecretCrud(path, body, nonStaff, d)).resolves.toEqual({
+        status: 'refused',
+        reason: 'not_staff',
+      });
+    }
+    expect(writeSpy).not.toHaveBeenCalled();
+    expect(devWriteSpy).not.toHaveBeenCalled();
+    expect(deleteSpy).not.toHaveBeenCalled();
+    expect(devDeleteSpy).not.toHaveBeenCalled();
+    expect(listSpy).not.toHaveBeenCalled();
+
+    // Kill switch blocks dev routes when either CRUD_MANAGER_IDENTITY_ID or DEV_CRUD_MANAGER_IDENTITY_ID is disabled.
+    const disabled = deps([]);
+    disabled.crud = null;
+    await expect(
+      serveSecretCrud(STS_SECRET_CRUD_DEV_LIST_PATH, { environment: 'dev' }, nonStaff, disabled)
+    ).resolves.toEqual({ status: 'not_configured' });
+
+    const devOnlyDisabled = deps([entry('/workloads/fly-app', 'APP_SECRET', 'prod-v')]);
+    devOnlyDisabled.devClient = null;
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_LIST_PATH,
+        { environment: 'dev' },
+        nonStaff,
+        devOnlyDisabled
+      )
+    ).resolves.toEqual({ status: 'not_configured' });
+    // Production routes still work when only DEV_CRUD_MANAGER_IDENTITY_ID is disabled.
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_LIST_METADATA_PATH,
+        { environment: 'production' },
+        staff('requester-serve'),
+        devOnlyDisabled
+      )
+    ).resolves.toMatchObject({ status: 'ok' });
+  });
+
+  it('devWrite enforces production parity on create and update, fails closed when unreachable, and lazily creates missing dev folders on create only', async () => {
+    const d = deps([], {
+      production: [entry('/shared', 'SHARED_ONLY_KEY', 'prod-v')],
+    });
+    if (d.client === null || d.devClient === null) throw new Error('expected client and devClient');
+    const prodWriteSpy = vi.spyOn(d.client, 'writeSecretForCrud');
+    const writeSpy = vi.spyOn(d.devClient, 'writeSecretForCrud');
+    const hasSpy = vi.spyOn(d.client, 'hasSecretForCrud');
+
+    // Missing in production (both create and update) -> not_in_production, zero writes or attempted audits.
+    for (const operation of ['create', 'update'] as const) {
+      await expect(
+        serveSecretCrud(
+          STS_SECRET_CRUD_DEV_WRITE_PATH,
+          {
+            environment: 'dev',
+            folder: '/workloads/web',
+            key: 'DEV_ONLY_KEY',
+            value: 'val',
+            operation,
+          },
+          staff('requester-serve'),
+          d
+        )
+      ).resolves.toEqual({ status: 'refused', reason: 'not_in_production' });
+    }
+    // Existing in production `/shared` does NOT authorize writing to `/workloads/web`.
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/workloads/web',
+          key: 'SHARED_ONLY_KEY',
+          value: 'val',
+          operation: 'create',
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'not_in_production' });
+    expect(hasSpy).toHaveBeenCalledWith('production', '/workloads/web', 'SHARED_ONLY_KEY');
+    expect(writeSpy).not.toHaveBeenCalled();
+    expect(prodWriteSpy).not.toHaveBeenCalled();
+
+    // Production check unreachable -> unavailable, zero writes.
+    d.client.hasSecretForCrud = async () => ({ status: 'unreachable', detail: 'timeout' });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/shared',
+          key: 'SHARED_ONLY_KEY',
+          value: 'val',
+          operation: 'create',
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toMatchObject({ status: 'unavailable' });
+    expect(writeSpy).not.toHaveBeenCalled();
+
+    // Create getting 404 (missing dev folder) -> ensureFolderForCrud('dev', folder) -> retry -> ok.
+    const dEnsure = deps([], {
+      production: [entry('/workloads/web', 'MIRROR_KEY', 'prod-v')],
+    });
+    if (dEnsure.client === null || dEnsure.devClient === null) {
+      throw new Error('expected client and devClient');
+    }
+    const prodEnsureWriteSpy = vi.spyOn(dEnsure.client, 'writeSecretForCrud');
+    let attempts = 0;
+    dEnsure.devClient.writeSecretForCrud = async () => {
+      attempts += 1;
+      return attempts === 1 ? { status: 'not_found' } : { status: 'ok', version: 1 };
+    };
+    const ensureSpy = vi.spyOn(dEnsure.devClient, 'ensureFolderForCrud');
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/workloads/web',
+          key: 'MIRROR_KEY',
+          value: 'dev-v',
+          operation: 'create',
+        },
+        staff('requester-serve'),
+        dEnsure
+      )
+    ).resolves.toEqual({ status: 'ok', version: 1 });
+    expect(ensureSpy).toHaveBeenCalledWith('dev', '/workloads/web');
+    expect(attempts).toBe(2);
+    expect(prodEnsureWriteSpy).not.toHaveBeenCalled();
+
+    // Update getting 404 -> no folder auto-create, returns not_found.
+    ensureSpy.mockClear();
+    dEnsure.devClient.writeSecretForCrud = async () => ({ status: 'not_found' });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/workloads/web',
+          key: 'MIRROR_KEY',
+          value: 'dev-v',
+          operation: 'update',
+        },
+        staff('requester-serve'),
+        dEnsure
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'not_found' });
+    expect(ensureSpy).not.toHaveBeenCalled();
+
+    // Create getting 404 when ensureFolderForCrud fails -> unavailable.
+    dEnsure.devClient.ensureFolderForCrud = async () => ({
+      status: 'unreachable',
+      detail: 'folder create denied',
+    });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/workloads/web',
+          key: 'MIRROR_KEY',
+          value: 'dev-v',
+          operation: 'create',
+        },
+        staff('requester-serve'),
+        dEnsure
+      )
+    ).resolves.toMatchObject({ status: 'unavailable' });
+  });
+
+  it('dev routes use devClient exclusively for dev Infisical calls and never touch the prod client', async () => {
+    const d = deps([entry('/workloads/web', 'DEV_KEY', 'dev-secret')], {
+      production: [entry('/workloads/web', 'DEV_KEY', 'prod-secret')],
+    });
+    if (d.client === null || d.devClient === null) throw new Error('expected clients');
+    const prodRead = vi.spyOn(d.client, 'readFolderForCrud');
+    const prodList = vi.spyOn(d.client, 'listMetadataForCrud');
+    const prodWrite = vi.spyOn(d.client, 'writeSecretForCrud');
+    const prodDelete = vi.spyOn(d.client, 'deleteSecretForCrud');
+    const devRead = vi.spyOn(d.devClient, 'readFolderForCrud');
+    const devList = vi.spyOn(d.devClient, 'listMetadataForCrud');
+    const devWrite = vi.spyOn(d.devClient, 'writeSecretForCrud');
+    const devDelete = vi.spyOn(d.devClient, 'deleteSecretForCrud');
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_LIST_PATH,
+        { environment: 'dev' },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toMatchObject({ status: 'ok' });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_READ_PATH,
+        { environment: 'dev', folder: '/workloads/web', key: 'DEV_KEY' },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'ok', value: 'dev-secret', version: 3 });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_EXPORT_PATH,
+        { environment: 'dev', folder: '/workloads/web' },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'ok', entries: [{ key: 'DEV_KEY', value: 'dev-secret' }] });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/workloads/web',
+          key: 'DEV_KEY',
+          value: 'next-dev-secret',
+          operation: 'update',
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'ok', version: 9 });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_DELETE_PATH,
+        { environment: 'dev', folder: '/workloads/web', key: 'DEV_KEY' },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'ok' });
+
+    expect(prodRead).not.toHaveBeenCalled();
+    expect(prodList).not.toHaveBeenCalled();
+    expect(prodWrite).not.toHaveBeenCalled();
+    expect(prodDelete).not.toHaveBeenCalled();
+    expect(devList).toHaveBeenCalledTimes(1);
+    expect(devRead).toHaveBeenCalledTimes(2);
+    expect(devWrite).toHaveBeenCalledTimes(1);
+    expect(devDelete).toHaveBeenCalledTimes(1);
+  });
+
+  it('signs dev-crud assertions for DEV_CRUD_MANAGER_IDENTITY_ID and isolates dev freeze from prod in SecretCrudDO', async () => {
+    const assertion = await signManagerAssertion(env, config, 'dev-crud');
+    const claims = decodeJwt(assertion);
+    expect(claims.sub).toBe('sts:development:dev-crud');
+    expect(claims.aud).toBe(
+      'https://manager.sts-test.invalid/identities/test-dev-crud-identity-id'
+    );
+
+    const stub = getSecretCrudStub(env, config);
+    const results = await runInDurableObject(stub, async (_instance, state) => {
+      const devFrozen = new SecretCrudDO(state, { ...env, DEV_CRUD_MANAGER_IDENTITY_ID: '' });
+      return {
+        devRead: await devFrozen.authorizeDev({ staffSub: 'any-admin', access: 'dev_read' }),
+        devWrite: await devFrozen.authorizeDev({
+          staffSub: 'requester-serve',
+          access: 'dev_write',
+        }),
+        prodMeta: await devFrozen.authorizeDev({ staffSub: 'requester-serve' }),
+      };
+    });
+    expect(results.devRead).toEqual({ ok: false, reason: 'not_configured' });
+    expect(results.devWrite).toEqual({ ok: false, reason: 'not_configured' });
+    expect(results.prodMeta).toEqual({ ok: true });
   });
 });

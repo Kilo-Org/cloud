@@ -1,9 +1,8 @@
 import {
-  createWorkerServiceTokens,
+  workerServiceTokensFor,
   HTTP_ATTEMPT_TIMEOUT_MS,
   ServiceTokenError,
   type MintBinding,
-  type ServiceTokens,
 } from '@kilocode/service-token-client';
 import {
   STS_CANARY_HELD_STORE_TIMEOUT_MS,
@@ -80,12 +79,10 @@ export const WEB_CALL_TIMEOUT_MS =
 
 /**
  * The Web app's canary origin per deployed environment, exactly as `wrangler.jsonc` declares it.
- * The canary presents its own STS bearer and, in staging, the deployment-protection bypass, so
- * the destination is pinned before the token is minted.
+ * The canary presents its own STS bearer, so the destination is pinned before the token is minted.
  */
 const CANONICAL_WEB_ORIGINS: Readonly<Record<string, string>> = {
   production: 'https://app.kilo.ai',
-  staging: 'https://staging-app.kilo.ai',
 };
 
 /** The Web app's canary route, the one `WEB_STS_CANARY_URL` names in each environment. */
@@ -128,14 +125,6 @@ function pinnedWebCanaryUrl(env: StsCanaryEnv): string | null {
     url.port !== '' &&
     Object.hasOwn(LOOPBACK_WEB_HOSTS, url.hostname);
   return url.origin === canonical || loopback ? `${url.origin}${WEB_CANARY_PATH}` : null;
-}
-
-/** One client per isolate, keyed by the binding, so every run after the first reuses its token. */
-let tokens: { binding: MintBinding; client: ServiceTokens } | null = null;
-
-function tokensFor(binding: MintBinding): ServiceTokens {
-  if (tokens?.binding !== binding) tokens = { binding, client: createWorkerServiceTokens(binding) };
-  return tokens.client;
 }
 
 /**
@@ -290,7 +279,7 @@ async function runChecks(
   }
   let token: string;
   try {
-    token = await tokensFor(env.STS).get(WEB_CANARY_TOKEN, ctx);
+    token = await workerServiceTokensFor(env.STS).get(WEB_CANARY_TOKEN, ctx);
     metadata.mint_result = 'issued';
   } catch (error) {
     if (error instanceof ServiceTokenError) {

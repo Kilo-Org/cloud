@@ -32,7 +32,7 @@ export async function readerJwks(
   }
   return {
     status: 'ok',
-    jwks: z.record(z.string(), z.unknown()).parse(JSON.parse(read.body)),
+    jwks: read.jwks,
     keyAges: {
       newest: Math.floor(read.ageMs / 1000),
       oldest: Math.floor(read.oldestAgeMs / 1000),
@@ -71,7 +71,6 @@ const VERIFIER_ONLY_METHODS: Record<string, true> = {
 const VERIFIER_ONLY_CALLERS: Record<string, true> = {
   'kilo-ai-attribution': true,
   sts: true,
-  'sts-staging': true,
   'sts-local': true,
   'internal-read-proxy': true,
   'internal-read-proxy-local': true,
@@ -80,6 +79,10 @@ const PRODUCTION_VERIFIER_ONLY_CALLERS: Record<string, true> = {
   'kilo-ai-attribution': true,
   sts: true,
 };
+
+// Only the notifications Worker asks for widget-grant revocation status, and every batch reads the
+// primary identity store, so no other production reader may ask.
+const WIDGET_REVOCATION_CALLERS: Record<string, true> = { notifications: true };
 
 const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: FEED_RETRY_AFTER_SECONDS } as const;
 
@@ -123,7 +126,11 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
       console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method, caller }));
       return false;
     }
-    if (this.env.UTS_ENVIRONMENT !== 'production' || Object.hasOwn(PRODUCTION_READERS, caller)) {
+    if (
+      this.env.UTS_ENVIRONMENT !== 'production' ||
+      (Object.hasOwn(PRODUCTION_READERS, caller) &&
+        (method !== 'widgetRevocations' || Object.hasOwn(WIDGET_REVOCATION_CALLERS, caller)))
+    ) {
       return true;
     }
     console.warn(JSON.stringify({ event: 'uts_feed.reader.refused', method, caller }));

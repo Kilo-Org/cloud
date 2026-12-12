@@ -1,6 +1,6 @@
 import { createExecutionContext } from 'cloudflare:test';
 import { KILO_GATEWAY_AUDIENCE, KILO_GATEWAY_INFERENCE_SCOPE } from '@kilocode/uts-contracts';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { type Env, MAX_PAT_LOOKUPS_IN_FLIGHT, patLookupsInFlight, readConfig } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { createSecret, secretHash } from '../../src/pat/format';
@@ -87,7 +87,6 @@ describe('the PAT lookup', () => {
 
   it.each([
     ['production', '32', 96],
-    ['staging', '12', 36],
     ['development', '34', 100],
   ] as const)(
     'derives the cap in %s from PAT_LOOKUP_CONNECTIONS %s: %i lookups at once, then rate_limited',
@@ -144,6 +143,32 @@ describe('the PAT lookup', () => {
     expect(limiter.leases.size).toBe(0);
   });
 
+  it('keeps a timed-out lookup’s slot until its store work settles', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const limiter = lookupLimiter();
+      const hash = await hashOf(createSecret('pat'));
+      const now = 1_800_000_000_000;
+      const work = Promise.withResolvers<PatRow | null>();
+      const timedOut = lookupPatHash(hash, () => work.promise, 1, limiter, now);
+      await vi.advanceTimersByTimeAsync(PAT_LOOKUP_DEADLINE_MS);
+      expect(await timedOut).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
+      // The timed-out query still holds its connection, so the cap still counts it.
+      expect(await lookupPatHash(hash, async () => row(), 1, limiter, now + 1)).toEqual({
+        status: 'rate_limited',
+        retryAfterSeconds: 1,
+      });
+      work.resolve(null);
+      await work.promise;
+      expect(limiter.leases.size).toBe(0);
+      expect((await lookupPatHash(hash, async () => row(), 1, limiter, now + 2)).status).toBe(
+        'found'
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('answers unavailable when a connect hangs, so a lookup ends by its deadline', async () => {
     // TEST-NET-1 (RFC 5737) routes nowhere, so the connect never completes and no password is
     // ever sent; the URL carries none.
@@ -157,21 +182,20 @@ describe('the PAT lookup', () => {
       await lookupPatHash(await hashOf(createSecret('pat')), lookup, 1, limiter, started)
     ).toEqual({ status: 'unavailable', retryAfterSeconds: 2 });
     expect(Date.now() - started).toBeLessThan(PAT_LOOKUP_DEADLINE_MS + 2000);
-    expect(limiter.leases.size).toBe(0);
+    // The timed-out connect gives its slot back once its own connect deadline ends it.
+    await vi.waitFor(() => expect(limiter.leases.size).toBe(0));
   });
 
-  it('refuses to start staging or production without a valid PAT_LOOKUP_CONNECTIONS', () => {
-    for (const environment of ['production', 'staging'] as const) {
-      const missing: Env = {
-        ...env,
-        UTS_ENVIRONMENT: environment,
-        DO_JURISDICTION: 'eu',
-        PAT_LOOKUP_CONNECTIONS: undefined,
-      };
-      expect(() => readConfig(missing)).toThrow(/PAT_LOOKUP_CONNECTIONS/);
-      for (const invalid of ['0', '-3', '12.5', 'twelve', '']) {
-        expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: invalid })).toThrow();
-      }
+  it('refuses to start production without a valid PAT_LOOKUP_CONNECTIONS', () => {
+    const missing: Env = {
+      ...env,
+      UTS_ENVIRONMENT: 'production',
+      DO_JURISDICTION: 'eu',
+      PAT_LOOKUP_CONNECTIONS: undefined,
+    };
+    expect(() => readConfig(missing)).toThrow(/PAT_LOOKUP_CONNECTIONS/);
+    for (const invalid of ['0', '-3', '12.5', 'twelve', '']) {
+      expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: invalid })).toThrow();
     }
     const development: Env = { ...env, PAT_LOOKUP_CONNECTIONS: undefined };
     expect(readConfig(development).environment).toBe('development');

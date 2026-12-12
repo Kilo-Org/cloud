@@ -149,7 +149,6 @@ function exchange(
     redirect?: string;
     challenge?: string;
     recovery?: WebCodeInput['recovery'];
-    inspect?: true;
   } = {}
 ) {
   return sessions.exchangeCode({
@@ -163,7 +162,6 @@ function exchange(
     scopes: null,
     resources: null,
     ...(overrides.recovery === undefined ? {} : { recovery: overrides.recovery }),
-    ...(overrides.inspect === undefined ? {} : { inspect: overrides.inspect }),
   });
 }
 
@@ -491,25 +489,6 @@ async function grantStatus(grantId: string): Promise<string> {
 }
 
 describe('kilo-web code exchange', () => {
-  it('inspects a code without consuming it or rotating an active handle', async () => {
-    const prior = await webSession();
-    const code = await issueWebCode(prior.accountId, prior.sessionId);
-    const replacement = token();
-    expect(await exchange(code, replacement, { inspect: true, challenge: token() })).toEqual({
-      outcome: 'invalid_grant',
-    });
-    expect(await exchange(code, replacement, { inspect: true })).toEqual({
-      outcome: 'inspected',
-      subject: prior.accountId,
-    });
-    expect(await sessions.read(handleInput(prior.handle))).toMatchObject({ outcome: 'active' });
-    expect(await sessions.read(handleInput(replacement))).toMatchObject({
-      outcome: 'invalid_session',
-    });
-    expect(await exchange(code, replacement)).toMatchObject({ outcome: 'issued' });
-    expect(await sessions.read(handleInput(replacement))).toMatchObject({ outcome: 'active' });
-  });
-
   it('audits the scope lifetime separately from the cap on a code exchange near expiry', async () => {
     const accountId = await insertAccount(owner);
     const sessionId = await insertBrowserSession(owner, accountId);
@@ -858,8 +837,8 @@ describe('kilo-web code exchange', () => {
   it('keeps a handle proof newer than the folded step-up when a later code exchanges', async () => {
     const { accountId, sessionId } = await webSession();
     const passkeyId = await insertStepUpPasskey(accountId, sessionId);
-    // The secret-CRUD confirmation wrote the step-up in one statement and the session's handle
-    // proof in another, 50 ms later. A code issued after both folds the older step-up.
+    // The handle holds a passkey proof 50 ms newer than the step-up row a later code folds:
+    // that code must not replace the newer pair with the older candidate.
     const {
       rows: [{ id: stepUpId }],
     } = await owner.query<{ id: string }>(
@@ -934,6 +913,63 @@ describe('kilo-web code exchange', () => {
     );
     expect(stored.rows[0]?.auth_time).toBe(proofAuthTime);
     expect(stored.rows[0]?.amr).toContain('passkey');
+  });
+
+  it('B3-33: keeps the staff purpose when a later code rewrites the exact same handle proof', async () => {
+    const { accountId, sessionId } = await webSession();
+    const passkeyId = await insertStepUpPasskey(accountId, sessionId);
+    const {
+      rows: [{ id: stepUpId }],
+    } = await owner.query<{ id: string }>(
+      `INSERT INTO uts.step_ups (account_id, browser_session_id, purpose, passkey_credential_id,
+         completed_at, expires_at)
+       VALUES ($1, $2, 'gate', $3, now() - interval '1 minute', now() + interval '8 minutes')
+       RETURNING id`,
+      [accountId, sessionId, passkeyId]
+    );
+    // The staff ceremony wrote this proof: the step-up's own time and the session's methods
+    // with the passkey.
+    await owner.query(
+      `UPDATE uts.browser_sessions SET
+         handle_auth_time = (SELECT completed_at FROM uts.step_ups WHERE id = $2),
+         handle_amr = '{oauth,passkey}', handle_step_up_purpose = 'staff'
+       WHERE id = $1`,
+      [sessionId, stepUpId]
+    );
+    const before = await owner.query<{ auth_time: string }>(
+      'SELECT handle_auth_time::text AS auth_time FROM uts.browser_sessions WHERE id = $1',
+      [sessionId]
+    );
+    const issued = await exchange(await issueWebCode(accountId, sessionId), token());
+    expect(issued.outcome).toBe('issued');
+    const after = await owner.query<{ auth_time: string; amr: string; purpose: string | null }>(
+      `SELECT handle_auth_time::text AS auth_time, handle_amr::text AS amr,
+              handle_step_up_purpose AS purpose
+       FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId]
+    );
+    expect(after.rows).toEqual([
+      { auth_time: before.rows[0]?.auth_time, amr: '{oauth,passkey}', purpose: 'staff' },
+    ]);
+  });
+
+  it('B3-33: clears the staff purpose when a later code writes a newer handle proof', async () => {
+    const { accountId, sessionId } = await webSession();
+    await owner.query(
+      `UPDATE uts.browser_sessions SET handle_auth_time = now() - interval '5 minutes',
+         handle_amr = '{oauth,passkey}', handle_step_up_purpose = 'staff'
+       WHERE id = $1`,
+      [sessionId]
+    );
+    const authTime = new Date(Date.now() - 60_000);
+    const issued = await exchange(await issueWebCode(accountId, sessionId, { authTime }), token());
+    expect(issued).toMatchObject({ outcome: 'issued', session: { amr: ['oauth'] } });
+    const after = await owner.query<{ amr: string; purpose: string | null }>(
+      `SELECT handle_amr::text AS amr, handle_step_up_purpose AS purpose
+       FROM uts.browser_sessions WHERE id = $1`,
+      [sessionId]
+    );
+    expect(after.rows).toEqual([{ amr: '{oauth}', purpose: null }]);
   });
 
   it('refuses a per-session-only runtime control scope before consuming the code or rotating the handle', async () => {
@@ -1342,9 +1378,10 @@ describe('an organization-bound token from the browser session', () => {
     });
   });
 
-  it('mints and audits an asserted inherited role for the child without a direct membership', async () => {
+  it('mints and audits an asserted inherited role that Web’s live answer carries', async () => {
     const { accountId, sessionId, handle } = await webSession();
     const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'owner');
     await owner.query(
       "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}' WHERE id = $1",
       [sessionId]
@@ -1356,7 +1393,6 @@ describe('an organization-bound token from the browser session', () => {
       orgId,
       inheritedMembership: { source: 'inherited', role: 'owner' },
     } as const;
-    expect((await mint(handle, ROLE_SCOPE, orgId)).outcome).toBe('org_denied');
     expect(await sessions.mint(inherited)).toMatchObject({
       outcome: 'issued',
       sessionId,
@@ -1371,9 +1407,29 @@ describe('an organization-bound token from the browser session', () => {
     });
   });
 
-  it('refuses an asserted inherited role outside the scope’s roles without issuing', async () => {
+  it('refuses an asserted inherited role when Web answers no membership', async () => {
     const { accountId, handle } = await webSession();
     const orgId = randomUUID();
+    authorityFixture.organization(orgId);
+    const before = await auditRows(accountId);
+    for (const role of ['owner', 'admin'] as const) {
+      expect(
+        await sessions.mint({
+          ...handleInput(handle),
+          scope: ROLE_SCOPE,
+          stepUp: false,
+          orgId,
+          inheritedMembership: { source: 'inherited', role },
+        })
+      ).toEqual({ outcome: 'org_denied' });
+    }
+    expect(await auditRows(accountId)).toEqual(before);
+  });
+
+  it('gates an asserted inherited role on the live role, not the asserted one', async () => {
+    const { accountId, handle } = await webSession();
+    const orgId = randomUUID();
+    authorityFixture.member(accountId, orgId, 'admin');
     const before = await auditRows(accountId);
     const scopedMint = (role: 'owner' | 'admin') =>
       sessions.mint({
@@ -1384,8 +1440,10 @@ describe('an organization-bound token from the browser session', () => {
         inheritedMembership: { source: 'inherited', role },
       });
     expect(await scopedMint('admin')).toEqual({ outcome: 'org_denied' });
+    expect(await scopedMint('owner')).toEqual({ outcome: 'org_denied' });
     expect(await auditRows(accountId)).toEqual(before);
-    expect(await scopedMint('owner')).toMatchObject({ outcome: 'issued', orgId, orgRole: 'owner' });
+    authorityFixture.role(accountId, orgId, 'owner');
+    expect(await scopedMint('admin')).toMatchObject({ outcome: 'issued', orgId, orgRole: 'owner' });
   });
 
   it.each(['cloud-agent-next:allocation-offers.read', 'cloud-agent-next:org-message-result.read'])(
@@ -1781,6 +1839,122 @@ describe('end, end-all and device revoke', () => {
     expect(repeat.feedEntries.map(entry => entry.id).sort()).toEqual(
       [app.grantId, widgetId].sort()
     );
+  });
+
+  it('lists only active root device grants of the caller, and omits revoked, expired, child and foreign grants', async () => {
+    const { accountId, handle } = await webSession();
+    const cli = await firstPartyGrant(accountId, 'desktop');
+    const mobile = await firstPartyGrant(accountId, 'mobile');
+    const revokedGrant = await firstPartyGrant(accountId, 'desktop');
+    const expiredGrant = await firstPartyGrant(accountId, 'desktop');
+    const foreign = await firstPartyGrant(await insertAccount(owner), 'desktop');
+    await owner.query(
+      `UPDATE uts.refresh_grants SET status = 'revoked', revoked_at = now(), revoke_reason = 'sign_out'
+       WHERE id = $1`,
+      [revokedGrant.grantId]
+    );
+    await owner.query(
+      `UPDATE uts.refresh_grants SET idle_expires_at = now() - interval '1 second' WHERE id = $1`,
+      [expiredGrant.grantId]
+    );
+    await owner.query(
+      `INSERT INTO uts.refresh_grants (account_id, device_session_id, client_id, client_class,
+         token_hash, dpop_jkt, allowed_scopes, idle_expires_at, expires_at, parent_grant_id,
+         audit_environment)
+       VALUES ($1, $2, 'kilo-mobile', 'mobile', $3, $4, '{kilo-api:home-widget.use}',
+         now() + interval '1 day', now() + interval '1 day', $5, 'development')`,
+      [accountId, mobile.deviceSessionId, randomBytes(32), randomBytes(32), mobile.grantId]
+    );
+
+    const firstInput = handleInput(handle);
+    const listed = await sessions.listDevices(firstInput);
+    if (listed.outcome !== 'listed') throw new Error(`answered ${listed.outcome}`);
+    expect(listed.devices.map(d => d.sid).sort()).toEqual([cli.grantId, mobile.grantId].sort());
+    for (const device of listed.devices) {
+      expect(device.device_label.length).toBeGreaterThan(0);
+      expect(device.platform.length).toBeGreaterThan(0);
+      expect(device.org).toBeNull();
+      expect(device.expires_at).toBeGreaterThan(device.last_used_at);
+    }
+    // signed_in_at reflects device_sessions.created_at rather than an older inherited auth_time.
+    await owner.query(
+      `UPDATE uts.device_sessions SET auth_time = created_at - interval '5 days' WHERE id = $1`,
+      [cli.deviceSessionId]
+    );
+    const dated = await sessions.listDevices(handleInput(handle));
+    if (dated.outcome !== 'listed') throw new Error(`answered ${dated.outcome}`);
+    const cliRow = dated.devices.find(d => d.sid === cli.grantId);
+    const {
+      rows: [dsTimes],
+    } = await owner.query<{ created_sec: number; auth_sec: number }>(
+      `SELECT floor(extract(epoch from created_at))::int AS created_sec,
+              floor(extract(epoch from auth_time))::int AS auth_sec
+       FROM uts.device_sessions WHERE id = $1`,
+      [cli.deviceSessionId]
+    );
+    expect(cliRow?.signed_in_at).toBe(dsTimes.created_sec);
+    expect(cliRow?.signed_in_at).not.toBe(dsTimes.auth_sec);
+
+    // A revoked device session whose root grant row is still marked active is omitted as dead.
+    const deadDeviceSession = await firstPartyGrant(accountId, 'desktop');
+    await owner.query(
+      `UPDATE uts.device_sessions
+       SET status = 'revoked', revoked_at = now(), revoke_reason = 'user_revoke'
+       WHERE id = $1`,
+      [deadDeviceSession.deviceSessionId]
+    );
+    const withoutDeadDevice = await sessions.listDevices(handleInput(handle));
+    if (withoutDeadDevice.outcome !== 'listed')
+      throw new Error(`answered ${withoutDeadDevice.outcome}`);
+    expect(withoutDeadDevice.devices.map(d => d.sid).sort()).toEqual(
+      [cli.grantId, mobile.grantId].sort()
+    );
+
+    // Replayed assertion jti is refused.
+    expect(await sessions.listDevices(firstInput)).toEqual({ outcome: 'assertion_replay' });
+
+    // A prepared authority hold masks the active account as retryable temporarily_unavailable for both list and revoke.
+    const held = await prepareCredentialRemoval(accountId);
+    expect(await sessions.listDevices(handleInput(handle))).toEqual({
+      outcome: 'temporarily_unavailable',
+    });
+    expect(await sessions.revokeDevice({ ...handleInput(handle), sid: cli.grantId })).toEqual({
+      outcome: 'temporarily_unavailable',
+    });
+    await abortCredentialRemoval(accountId, held);
+
+    // A subject revocation feed row rejects an active browser session handle.
+    await owner.query(
+      `INSERT INTO uts.revocations (kind, subject_id, revoked_before, feed_expires_at)
+       VALUES ('subject', $1, now(), now() + interval '20 minutes')`,
+      [accountId]
+    );
+    expect(await sessions.listDevices(handleInput(handle))).toEqual({ outcome: 'invalid_session' });
+    await owner.query(`DELETE FROM uts.revocations WHERE kind = 'subject' AND subject_id = $1`, [
+      accountId,
+    ]);
+
+    // Revoking a listed grant omits it from the next list without affecting siblings or foreign grants.
+    expect(await sessions.revokeDevice({ ...handleInput(handle), sid: cli.grantId })).toMatchObject(
+      { outcome: 'ended' }
+    );
+    const afterRevoke = await sessions.listDevices(handleInput(handle));
+    if (afterRevoke.outcome !== 'listed') throw new Error(`answered ${afterRevoke.outcome}`);
+    expect(afterRevoke.devices.map(d => d.sid)).toEqual([mobile.grantId]);
+    expect(await grantStatus(foreign.grantId)).toBe('active');
+
+    // An ended browser session refuses to list devices.
+    await sessions.end(handleInput(handle));
+    expect(await sessions.listDevices(handleInput(handle))).toEqual({ outcome: 'invalid_session' });
+
+    // The durable accounts.revoked_before cutoff rejects an active row even with no feed row present.
+    const fenced = await webSession();
+    await owner.query(`UPDATE uts.accounts SET revoked_before = now() WHERE id = $1`, [
+      fenced.accountId,
+    ]);
+    expect(await sessions.listDevices(handleInput(fenced.handle))).toEqual({
+      outcome: 'invalid_session',
+    });
   });
 
   it('keeps an ended session ended and its handle fixed', async () => {

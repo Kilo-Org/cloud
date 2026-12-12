@@ -33,7 +33,9 @@ import type { AttestationAccess, SettleInput } from './store';
  * 2. Claim the code's attestation (`uts.claim_code_attestation`), which first checks the code
  *    against the request, so a request without a valid code reaches no verifier and no Google
  *    call. An attested code skips the verification: an exchange retry decodes nothing again.
- * 3. Verify: App Attest in the Worker; Play Integrity through one `decodeIntegrityToken` call.
+ * 3. Verify: App Attest in the Worker; Play Integrity through one `decodeIntegrityToken` call,
+ *    after one decode of the code's account and of the whole exchange is reserved for today's
+ *    Pacific day (a spent budget answers `slow_down` and releases the claim).
  * 4. Settle the claim (`uts.settle_code_attestation`): attested, refused (the code is then
  *    dead), or released after a retryable failure.
  *
@@ -299,6 +301,47 @@ function settledResult(verdict: ProofVerdict): SettleInput['result'] {
   }
 }
 
+const PACIFIC_CLOCK = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'America/Los_Angeles',
+  hourCycle: 'h23',
+  year: 'numeric',
+  month: 'numeric',
+  day: 'numeric',
+  hour: 'numeric',
+  minute: 'numeric',
+  second: 'numeric',
+});
+
+/** America/Los_Angeles' offset from UTC at `instant`, in milliseconds (negative). */
+function pacificOffsetMs(instant: number): number {
+  const parts = PACIFIC_CLOCK.formatToParts(instant);
+  const field = (type: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find(part => part.type === type)?.value);
+  const wall = Date.UTC(
+    field('year'),
+    field('month') - 1,
+    field('day'),
+    field('hour'),
+    field('minute'),
+    field('second')
+  );
+  return wall - Math.floor(instant / 1000) * 1000;
+}
+
+/**
+ * The seconds until the next midnight in America/Los_Angeles, when Google's Play Integrity quota
+ * and every Play decode budget start a new day, on either side of a daylight saving change.
+ */
+export function secondsUntilPacificMidnight(now: number): number {
+  const day = 86_400_000;
+  const offset = pacificOffsetMs(now);
+  const nextMidnightWall = (Math.floor((now + offset) / day) + 1) * day;
+  // A daylight saving change moves the offset at 2 a.m., never at midnight, so the offset read
+  // at the first guess of the midnight instant is that midnight's own.
+  const midnight = nextMidnightWall - pacificOffsetMs(nextMidnightWall - offset);
+  return Math.max(1, Math.ceil((midnight - now) / 1000));
+}
+
 async function runGate(
   proof: Proof | null,
   code: AttestedCode,
@@ -342,18 +385,8 @@ async function runGate(
     deps.store(store =>
       store.settle({ environment: deps.environment, codeHash: code.codeHash, claimId, result })
     );
-  let result: SettleInput['result'];
-  try {
-    result = settledResult(
-      await verifyProof(
-        proof,
-        claim.storedKey,
-        await challengeOf(attestationChallengeInput(code.code)),
-        deps
-      )
-    );
-  } catch (error) {
-    // Let a retry verify again; the original error answers 500, whatever the release does.
+  // Lets a retry verify again; a failed release only logs, since the claim's lease expires.
+  const release = async () => {
     try {
       await settle({ kind: 'released' });
     } catch (releaseError) {
@@ -364,6 +397,32 @@ async function runGate(
         })
       );
     }
+  };
+  let result: SettleInput['result'];
+  try {
+    // The budget is reserved, and its transaction committed, before Google is asked; it is never
+    // refunded, so a decode that fails or is refused still counts.
+    if (
+      proof.type === 'play_integrity' &&
+      !(await deps.store(store => store.reservePlayDecode(claim.accountId)))
+    ) {
+      await release();
+      console.error(JSON.stringify({ event: 'uts.attestation.play_decode_budget' }));
+      return oauthError('slow_down', 429, 'the daily device attestation budget is spent', {
+        'Retry-After': String(secondsUntilPacificMidnight(deps.now())),
+      });
+    }
+    result = settledResult(
+      await verifyProof(
+        proof,
+        claim.storedKey,
+        await challengeOf(attestationChallengeInput(code.code)),
+        deps
+      )
+    );
+  } catch (error) {
+    // The original error answers, whatever the release does.
+    await release();
     throw error;
   }
   if (result.kind === 'refused') {

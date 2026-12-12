@@ -146,7 +146,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
     const input = [
       { alg: 'EdDSA', typ: 'at+jwt', kid: 'fixture-sts-key' },
       {
-        iss: STS_ISSUERS.staging,
+        iss: STS_ISSUERS.development,
         aud: 'git-token-service',
         sub: 'service:web',
         client_id: 'web',
@@ -155,7 +155,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
         jti: randomUUID(),
         scope: STS_GIT_TOKEN_SERVICE_ROUTES[path].scope,
         req: 'web',
-        env: 'staging',
+        env: 'development',
       },
     ]
       .map(part => base64Url(encoder.encode(JSON.stringify(part))))
@@ -385,7 +385,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       WORKER_ENV: uts.environment,
       UTS_FEED: uts.feed,
       INTERNAL_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-      STS_ENVIRONMENT: 'staging',
+      STS_ENVIRONMENT: 'development',
       STS_RESOURCE_ORIGIN: `https://${randomUUID()}.git-token-verifier.test`,
       GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({
         keys: [{ ...webKey.publicJwk, kid: 'fixture-web-key' }],
@@ -403,7 +403,8 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       'fetch',
       vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = new URL(String(input instanceof Request ? input.url : input));
-        if (url.href === `${STS_ISSUERS.staging}/.well-known/jwks.json`) return Response.json(jwks);
+        if (url.href === `${STS_ISSUERS.development}/.well-known/jwks.json`)
+          return Response.json(jwks);
         if (url.origin === 'https://api.bitbucket.org') return bitbucketStandIn(url, init);
         throw new Error('Unexpected network destination');
       })
@@ -609,7 +610,7 @@ describe.skipIf(!databaseUrl)('Bitbucket Code Reviewer operations under a git-fo
       return signGitUserAssertion(
         key,
         { kiloUserId: manager, organizationId },
-        { route: DELETE, environment: 'staging' },
+        { route: DELETE, environment: 'development' },
         Uint8Array.from(encoder.encode(body))
       );
     };

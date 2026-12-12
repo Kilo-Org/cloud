@@ -29,6 +29,7 @@ import {
   hasJwsExtension,
   inspectJwsPayload,
   verifyEd25519,
+  type DecodedJws,
   type InspectedJws,
 } from './jws';
 import { MAX_AUTHORIZATION_LENGTH } from './limits';
@@ -40,15 +41,11 @@ import {
   parseBotKey,
   parsePat,
 } from './pat-format';
+import { BotKeyRecordSchema, type BotKeyConfig, type BotKeyRecord } from './bot-key';
 import {
-  BOT_KEY_LOOKUP_TIMEOUT_MS,
-  admitBotKeyLookup,
-  type BotKeyConfig,
-  type BotKeyLookupResult,
-  type BotKeyRecord,
-} from './bot-key';
-import {
+  createCredentialResolver,
   createPatResolver,
+  type CredentialResolver,
   type PatConfig,
   type PatRecord,
   type PatRequest,
@@ -65,19 +62,12 @@ import {
 
 export type IssuerKind = 'sts' | 'uts';
 
-/**
- * The environments a verifier may run in: an STS environment, or the `development` of a local UTS
- * deployment. UTS keeps its own three environments; STS has staging and production only.
- */
-const ACCEPTED_ENVIRONMENTS = [...STS_ENVIRONMENTS, 'development'] as const;
+/** The environments a verifier may run in: `development` (a local deployment) or `production`. */
+const ACCEPTED_ENVIRONMENTS = STS_ENVIRONMENTS;
 const AcceptedEnvironmentSchema = z.enum(ACCEPTED_ENVIRONMENTS);
 export type AcceptedEnvironment = z.infer<typeof AcceptedEnvironmentSchema>;
 
-/**
- * A verified access token's claims: the shared RFC 9068 profile, whose `env` may name a UTS
- * `development`. An STS token still parses with `ServiceTokenClaimsSchema`, whose `env` is the
- * narrower `StsEnvironment`, so STS never yields one.
- */
+/** A verified access token's claims: the shared RFC 9068 profile. */
 const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   env: AcceptedEnvironmentSchema,
   /**
@@ -94,6 +84,8 @@ const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
   workflow_source: z.uuid().optional(),
   sandbox_grant: z.literal(true).optional(),
   target: z.string().min(1).max(512).optional(),
+  /** The personal runtime delegation (lease) a Cloud Agent gateway token was minted from. */
+  dlg: z.uuid().optional(),
 })
   .refine(
     claims =>
@@ -112,6 +104,15 @@ const VerifiedAccessTokenClaimsSchema = AccessTokenClaimsSchema.extend({
         claims.scope === 'kilo-gateway:inference' &&
         claims.act?.sub === 'cloud-agent-next' &&
         claims.req === 'cloud-agent-next')
+  )
+  .refine(
+    claims =>
+      claims.dlg === undefined ||
+      (claims.aud === 'kilo-gateway' &&
+        claims.scope === 'kilo-gateway:inference' &&
+        claims.act?.sub === 'cloud-agent-next' &&
+        claims.req === undefined &&
+        claims.workflow_root === undefined)
   );
 export type VerifiedAccessTokenClaims = z.infer<typeof VerifiedAccessTokenClaimsSchema>;
 
@@ -436,15 +437,61 @@ type UtsIssuer = {
   feed: RevocationFeed;
   bootstrap: Bootstrap | null;
   pats: PatResolver | null;
-  botKeys: BotKeyConfig | null;
+  botKeys: CredentialResolver<BotKeyRecord> | null;
 };
+
+/** The UTS caches a verifier shares with every verifier built from the same sources. */
+type UtsTrust = Pick<UtsIssuer, 'keySet' | 'feed' | 'bootstrap'>;
+
+/**
+ * The UTS trust of one source triple in this isolate: the key set, the feed and the bootstrap.
+ * Two verifiers built from the same `jwks` object share theirs when their `revocation` and
+ * `bootstrap` are the same objects too, as every verifier a Worker creates from one
+ * `feedReaderSources(binding)` does. Entries are matched by identity, never by shape: a source
+ * that differs still gets its own cache, so a test of separate caches stays separate.
+ */
+type UtsBootstrapCache = {
+  withoutBootstrap?: UtsTrust;
+  withBootstrap: WeakMap<UtsBootstrapSource, UtsTrust>;
+};
+
+const utsTrusts = new WeakMap<JwksSource, WeakMap<RevocationFeedSource, UtsBootstrapCache>>();
+
+function utsTrustFor(uts: {
+  jwks: JwksSource;
+  revocation: RevocationFeedSource;
+  bootstrap?: UtsBootstrapSource;
+}): UtsTrust {
+  let byRevocation = utsTrusts.get(uts.jwks);
+  if (byRevocation === undefined) {
+    byRevocation = new WeakMap();
+    utsTrusts.set(uts.jwks, byRevocation);
+  }
+  let cache = byRevocation.get(uts.revocation);
+  if (cache === undefined) {
+    cache = { withBootstrap: new WeakMap() };
+    byRevocation.set(uts.revocation, cache);
+  }
+  const bootstrapSource = uts.bootstrap ?? null;
+  const found =
+    bootstrapSource === null ? cache.withoutBootstrap : cache.withBootstrap.get(bootstrapSource);
+  if (found !== undefined) return found;
+  const keySet = createKeySetCache(uts.jwks, 'uts');
+  const feed = createRevocationFeed(uts.revocation, (kid, now) => keySet.feedKey(kid, now));
+  const trust: UtsTrust = {
+    keySet,
+    feed,
+    bootstrap: bootstrapSource === null ? null : createBootstrap(bootstrapSource, keySet, feed),
+  };
+  if (bootstrapSource === null) cache.withoutBootstrap = trust;
+  else cache.withBootstrap.set(bootstrapSource, trust);
+  return trust;
+}
 
 /**
  * One verifier per isolate: create it at module scope so its caches are shared by every request.
  * It does no I/O until the first `warm` or `verify`.
  */
-const BOT_KEY_TIMED_OUT = Symbol('bot key lookup timed out');
-
 export function createVerifier<C extends VerifierConfig>(config: C): Verifier<AcceptsPats<C>> {
   ConfigSchema.parse(config);
   const audience = config.audience;
@@ -461,22 +508,24 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
         };
   const uts: UtsIssuer | null = (() => {
     if (config.uts === undefined) return null;
-    const keySet = createKeySetCache(config.uts.jwks, 'uts');
-    const feed = createRevocationFeed(config.uts.revocation, (kid, now) =>
-      keySet.feedKey(kid, now)
-    );
+    const trust = utsTrustFor(config.uts);
     return {
       kind: 'uts',
       issuer: config.uts.issuer,
-      keySet,
+      keySet: trust.keySet,
       scopeRegistry: config.uts.scopeRegistry,
-      feed,
-      bootstrap:
-        config.uts.bootstrap === undefined
-          ? null
-          : createBootstrap(config.uts.bootstrap, keySet, feed),
+      feed: trust.feed,
+      bootstrap: trust.bootstrap,
       pats: config.uts.pat === undefined ? null : createPatResolver(config.uts.pat),
-      botKeys: config.uts.botKeys ?? null,
+      botKeys:
+        config.uts.botKeys === undefined
+          ? null
+          : createCredentialResolver({
+              lookup: config.uts.botKeys.lookup,
+              parse: record => BotKeyRecordSchema.parse(record),
+              cacheFound: false,
+              shared: null,
+            }),
     };
   })();
 
@@ -507,15 +556,15 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
   }
 
   /**
-   * Rows 1, 2, 3, 5 and 14 for either issuer: header, issuer, key and signature. The token is
-   * decoded once; the payload returned is the one the signature covers, not yet validated.
+   * Rows 1, 3, 5 and 14, offline: the compact form, the header, the route's one issuer and the
+   * key's namespace. It decodes the token once, reads no cache and does no I/O, so a bearer that
+   * cannot be a token of this route is refused before any cold start fetches verification data.
    */
-  async function verifySignedToken(
+  function inspectSignedToken(
     source: SignedTokenSource,
     issuer: StsIssuer | UtsIssuer,
-    other: string | null,
-    scope: CallScope
-  ): Promise<{ ok: true; kid: string; payload: unknown } | VerifyFailure> {
+    other: string | null
+  ): { ok: true; kid: string; jws: DecodedJws } | VerifyFailure {
     const jws = source === null ? null : decodeJws(source);
     if (jws === null) return failures.invalidToken('malformed_token');
     const header = jws.header;
@@ -540,15 +589,30 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     ) {
       return failures.invalidToken('not_token_key');
     }
-    const found = await issuer.keySet.key(kid, scope);
+    // Ed25519 signatures are always 64 bytes; reject structurally impossible signatures before I/O.
+    if (jws.signature.byteLength !== 64) return failures.invalidToken('signature');
+    return { ok: true, kid, jws };
+  }
+
+  /**
+   * Rows 2 and 3 for either issuer: the key, only from this issuer's set, and the signature. The
+   * payload returned is the one the signature covers, not yet validated.
+   */
+  async function verifyTokenSignature(
+    inspected: { kid: string; jws: DecodedJws },
+    issuer: StsIssuer | UtsIssuer,
+    scope: CallScope
+  ): Promise<{ ok: true; kid: string; payload: unknown } | VerifyFailure> {
+    const found = await issuer.keySet.key(inspected.kid, scope);
     if (found.status === 'unknown_kid') return failures.invalidToken('unknown_kid');
     if (found.status === 'unavailable') {
       return failures.unavailable('jwks_unavailable', found.retryAfterSeconds);
     }
-
     // Row 2: the signature, Ed25519 only.
-    if (!(await verifyEd25519(found.key, jws))) return failures.invalidToken('signature');
-    return { ok: true, kid, payload };
+    if (!(await verifyEd25519(found.key, inspected.jws))) {
+      return failures.invalidToken('signature');
+    }
+    return { ok: true, kid: inspected.kid, payload: inspected.jws.payload };
   }
 
   /**
@@ -580,7 +644,9 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     issuer: StsIssuer,
     scope: CallScope
   ): Promise<VerifyResult> {
-    const signed = await verifySignedToken(source, issuer, uts?.issuer ?? null, scope);
+    const inspected = inspectSignedToken(source, issuer, uts?.issuer ?? null);
+    if (!inspected.ok) return inspected;
+    const signed = await verifyTokenSignature(inspected, issuer, scope);
     if (!signed.ok) return signed;
     // Rows 4 (one string aud) and 7 (identity), plus the STS service-token profile.
     const parsed = ServiceTokenClaimsSchema.safeParse(signed.payload);
@@ -617,10 +683,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     issuer: UtsIssuer,
     scope: CallScope
   ): Promise<VerifyResult> {
+    // Offline rows 1, 3, 5 and 14 first: a bearer that cannot be a token of this route never
+    // starts a cold bootstrap call, which would mint an STS token and read the feed objects.
+    const inspected = inspectSignedToken(source, issuer, sts?.issuer ?? null);
+    if (!inspected.ok) return inspected;
     const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
     const cold = await utsLoaded(issuer, scope);
     if (cold !== null) return cold;
-    const signed = await verifySignedToken(source, issuer, sts?.issuer ?? null, scope);
+    const signed = await verifyTokenSignature(inspected, issuer, scope);
     if (!signed.ok) return signed;
     const parsed = VerifiedAccessTokenClaimsSchema.safeParse(signed.payload);
     if (!parsed.success) return failures.invalidToken(claimsReason(parsed.error));
@@ -667,7 +737,8 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     if (
       (claims.sid !== undefined && list.revokedSids.has(claims.sid)) ||
       (claims.workflow_root !== undefined && list.revokedSids.has(claims.workflow_root)) ||
-      (claims.workflow_source !== undefined && list.revokedSids.has(claims.workflow_source))
+      (claims.workflow_source !== undefined && list.revokedSids.has(claims.workflow_source)) ||
+      (claims.dlg !== undefined && list.revokedSids.has(claims.dlg))
     ) {
       return failures.invalidToken('revoked_session');
     }
@@ -792,12 +863,12 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     // Offline prefix and checksum first; a malformed key touches no feed and no lookup.
     const parsed = parseBotKey(token);
     if (!parsed.ok) return failures.invalidToken('bot_key_malformed');
-    // An unauthenticated credential shape: bound uncached lookups per source address first.
+    // An unauthenticated credential shape: the resolver bounds uncached lookups per source address.
     const clientAddress = ctx.clientAddress;
     if (typeof clientAddress !== 'string' || clientAddress === '') {
       return failures.invalidRequest('bot_key_client_address_missing');
     }
-    if (!admitBotKeyLookup(clientAddress)) return failures.rateLimited(1, 'bot_key_rate_limited');
+    const request: PatRequest = { clientAddress, waitUntil: ctx.waitUntil, scope };
 
     const refreshFeed = route.feed === 'refresh' && !issuer.feed.cold();
     const cold = await utsLoaded(issuer, scope);
@@ -812,23 +883,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
       return failures.unavailable('feed_unavailable', early.retryAfterSeconds);
     }
 
-    const hash = await hashSecret(parsed.botKey);
-    // The port's own signal ends the transport; the race ends an answer that never settles.
-    const timeout = new Promise<typeof BOT_KEY_TIMED_OUT>(resolve => {
-      setTimeout(() => resolve(BOT_KEY_TIMED_OUT), BOT_KEY_LOOKUP_TIMEOUT_MS);
-    });
-    let resolved: BotKeyLookupResult | typeof BOT_KEY_TIMED_OUT;
-    try {
-      resolved = await Promise.race([
-        botKeys.lookup(hash, AbortSignal.timeout(BOT_KEY_LOOKUP_TIMEOUT_MS)),
-        timeout,
-      ]);
-    } catch {
-      return failures.unavailable('bot_key_lookup_unavailable', 2);
-    }
-    if (resolved === BOT_KEY_TIMED_OUT) {
-      return failures.unavailable('bot_key_lookup_unavailable', 2);
-    }
+    const resolved = await botKeys.resolve(await hashSecret(parsed.botKey), request, null);
     switch (resolved.status) {
       case 'rate_limited':
         return failures.rateLimited(resolved.retryAfterSeconds, 'bot_key_rate_limited');

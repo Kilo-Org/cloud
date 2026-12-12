@@ -12,7 +12,9 @@ import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
   captureDeletedUserAuthority,
+  revokeInternalReadProxyForSubjects,
   userAuthorityActor,
+  webAuthorityEnabled,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 
 export function accountDeletedAuthorityEvent(actorId: string | null) {
@@ -42,6 +44,9 @@ export async function disableUserAccessForDeletion(
     })
     .where(eq(kilocode_users.id, params.userId));
 
+  if (!webAuthorityEnabled()) {
+    await revokeInternalReadProxyForSubjects(tx, [params.userId], 'account_deleted');
+  }
   await revokeStepUpProofs(params.userId, 'deletion', tx);
 
   await tx

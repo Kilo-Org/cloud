@@ -1,0 +1,327 @@
+import { asc, gt } from 'drizzle-orm';
+import type { DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
+import { projectKilocodeEventForDisplay } from '../../shared/tool-display-projection.js';
+import type { SessionMessage } from './messages.js';
+import { PART_TEXT_FLUSH_MS } from './part-text-buffer.js';
+import { events } from './sqlite-schema.js';
+
+/**
+ * The `/v1` chat event feed: a long-poll read of the Session DO's materialized entity log,
+ * ordered by `mutation_cursor`. An entity row takes a new cursor on each update, so a row can
+ * appear again in a later page with its newer state.
+ *
+ * The poll never enters the DO's serial mutation queue and never wakes compute. A waiter is
+ * registered before the recheck read, so a change between the read and the wait still wakes it.
+ */
+
+export const CHAT_EVENT_PAGE_BYTES = 512 * 1024;
+export const CHAT_EVENT_MAX_LIMIT = 500;
+export const CHAT_EVENT_MAX_WAIT_MS = 25_000;
+/** One chat has one owner, so this is also the per-principal cap. */
+export const CHAT_EVENT_MAX_WAITERS = 8;
+/**
+ * A live text delta updates only the in-memory buffer. A waiter it wakes waits this long, so
+ * one streaming turn rewrites its stored row about once per flush interval, not once per poll.
+ */
+export const CHAT_EVENT_DELTA_COALESCE_MS = PART_TEXT_FLUSH_MS;
+export const CHAT_EVENT_EPOCH_KEY = 'chat_event_feed_epoch';
+
+export type ChatFeedStatus = 'idle' | 'running' | 'needs_input';
+/**
+ * An opaque cursor. `prunedThrough` is the watermark the cursor was issued against, so a later
+ * prune that crosses it is distinguishable from retained durable rows below the watermark.
+ */
+export type ChatFeedCursor = {
+  mutationCursor: number;
+  prunedThrough: number;
+  epoch: string;
+};
+export type ChatEventItem = {
+  entityId: string | null;
+  type: string;
+  timestamp: string;
+  data: unknown;
+};
+export type ChatEventPage = {
+  type: 'page';
+  items: ChatEventItem[];
+  cursor: ChatFeedCursor;
+  cursorExpired: boolean;
+  hasMore: boolean;
+  chatStatus: ChatFeedStatus;
+};
+export type ChatEventPollResult = ChatEventPage | { type: 'not-found' };
+
+/**
+ * `changed`: stored rows or the chat status changed, so read again now. `delta`: a live-only
+ * update, such as streamed text that is still in the buffer. `deleted`: the chat is gone.
+ */
+export type ChatFeedWake = 'changed' | 'delta' | 'deleted';
+type WaitOutcome = ChatFeedWake | 'timeout' | 'evicted';
+
+type Waiter = {
+  acceptsDelta: boolean;
+  settle: (outcome: WaitOutcome) => void;
+};
+
+/**
+ * In-memory waiters of one chat. Each waiter has its own timer, cleared on every outcome. When
+ * the cap is reached, the oldest waiter returns early so a new poll is never refused.
+ */
+export function createChatEventWaiters(options: {
+  max: number;
+  onEvict: (waiting: number) => void;
+}) {
+  const waiters = new Set<Waiter>();
+  return {
+    register(
+      timeoutMs: number,
+      acceptsDelta: boolean
+    ): { promise: Promise<WaitOutcome>; cancel: () => void } {
+      if (waiters.size >= options.max) {
+        const oldest = waiters.values().next();
+        if (!oldest.done) {
+          oldest.value.settle('evicted');
+          options.onEvict(waiters.size);
+        }
+      }
+      let waiter: Waiter | undefined;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const promise = new Promise<WaitOutcome>(resolve => {
+        const current: Waiter = {
+          acceptsDelta,
+          settle: outcome => {
+            clearTimeout(timer);
+            waiters.delete(current);
+            resolve(outcome);
+          },
+        };
+        waiter = current;
+        waiters.add(current);
+        timer = setTimeout(() => current.settle('timeout'), Math.max(0, timeoutMs));
+      });
+      return {
+        promise,
+        cancel: () => {
+          clearTimeout(timer);
+          if (waiter !== undefined) waiters.delete(waiter);
+        },
+      };
+    },
+    wake(kind: ChatFeedWake): void {
+      for (const waiter of [...waiters]) {
+        if (kind === 'delta' && !waiter.acceptsDelta) continue;
+        waiter.settle(kind);
+      }
+    },
+    get size(): number {
+      return waiters.size;
+    },
+  };
+}
+export type ChatEventWaiters = ReturnType<typeof createChatEventWaiters>;
+
+/** The feed epoch. A storage wipe removes it, so cursors from before the wipe expire. */
+export function chatFeedEpoch(kv: Pick<DurableObjectStorage['kv'], 'get' | 'put'>): string {
+  const stored = kv.get<unknown>(CHAT_EVENT_EPOCH_KEY);
+  if (typeof stored === 'string' && stored.length > 0) return stored;
+  const minted = crypto.randomUUID();
+  kv.put(CHAT_EVENT_EPOCH_KEY, minted);
+  return minted;
+}
+
+/** `needs_input` wins over `running`: the turn cannot continue until the owner answers. */
+export function chatFeedStatus(
+  messages: readonly Pick<SessionMessage, 'state'>[],
+  pending: { questions: readonly unknown[]; permissions: readonly unknown[] } | undefined
+): ChatFeedStatus {
+  if (pending !== undefined && pending.questions.length + pending.permissions.length > 0)
+    return 'needs_input';
+  return messages.some(message => message.state === 'queued' || message.state === 'accepted')
+    ? 'running'
+    : 'idle';
+}
+
+/**
+ * Where a poll starts. A cursor from another epoch, ahead of the log, or behind deleted rows
+ * restarts the feed at the beginning of the current log. A cursor below the pruned watermark
+ * is still valid when a retained row carries it: retention keeps durable entities whose
+ * cursors can sit below the watermark, and a small page can end on one of them.
+ */
+export function resolveFeedStart(input: {
+  cursor: ChatFeedCursor | null;
+  epoch: string;
+  updateCursor: number;
+  prunedThrough: number;
+  hasCursor: (cursor: number) => boolean;
+}): { after: number; expired: boolean } {
+  if (input.cursor === null) return { after: 0, expired: false };
+  const { mutationCursor, epoch, prunedThrough: issuedAt } = input.cursor;
+  if (epoch !== input.epoch || mutationCursor > Math.max(input.updateCursor, input.prunedThrough)) {
+    return { after: 0, expired: true };
+  }
+  if (mutationCursor >= input.prunedThrough) return { after: mutationCursor, expired: false };
+  // The cursor is below the current watermark. It is valid only when it was issued against
+  // this same retained history and its row survived; a later prune crosses it.
+  if (issuedAt !== input.prunedThrough || !input.hasCursor(mutationCursor)) {
+    return { after: 0, expired: true };
+  }
+  return { after: mutationCursor, expired: false };
+}
+
+const encoder = new TextEncoder();
+
+type FeedRow = {
+  entity_id: string | null;
+  stream_event_type: string;
+  payload: string;
+  timestamp: number;
+  mutation_cursor: number;
+};
+
+/**
+ * One bounded page after `after`. Completed tool bodies use the same preview as stream replay;
+ * the complete output is read through the tool ref. One row larger than the byte bound is
+ * returned alone, so the feed always moves forward.
+ */
+export function readChatEventPage(
+  db: DrizzleSqliteDODatabase,
+  storage: Pick<DurableObjectStorage, 'sql'>,
+  input: { after: number; limit: number; maxBytes: number }
+): { items: ChatEventItem[]; lastCursor: number | null; hasMore: boolean } {
+  const query = db
+    .select({
+      entity_id: events.entity_id,
+      stream_event_type: events.stream_event_type,
+      payload: events.payload,
+      timestamp: events.timestamp,
+      mutation_cursor: events.mutation_cursor,
+    })
+    .from(events)
+    .where(gt(events.mutation_cursor, input.after))
+    .orderBy(asc(events.mutation_cursor))
+    .toSQL();
+  const items: ChatEventItem[] = [];
+  let bytes = 0;
+  let lastCursor: number | null = null;
+  for (const row of storage.sql.exec<FeedRow>(query.sql, ...query.params)) {
+    if (items.length >= input.limit) return { items, lastCursor, hasMore: true };
+    const item = feedItem(row);
+    const size = encoder.encode(JSON.stringify(item)).byteLength;
+    if (items.length > 0 && bytes + size > input.maxBytes) {
+      return { items, lastCursor, hasMore: true };
+    }
+    items.push(item);
+    bytes += size;
+    lastCursor = row.mutation_cursor;
+  }
+  return { items, lastCursor, hasMore: false };
+}
+
+function feedItem(row: FeedRow): ChatEventItem {
+  let data: unknown;
+  try {
+    data = JSON.parse(row.payload);
+  } catch {
+    data = null;
+  }
+  if (row.stream_event_type === 'kilocode')
+    data = projectKilocodeEventForDisplay(data, row.mutation_cursor);
+  return {
+    entityId: row.entity_id,
+    type: row.stream_event_type,
+    timestamp: new Date(row.timestamp).toISOString(),
+    data,
+  };
+}
+
+export type ChatEventPollDeps = {
+  exists: () => boolean;
+  epoch: () => string;
+  updateCursor: () => number;
+  prunedThrough: () => number;
+  /** A retained row still carries this cursor (durable rows can survive below the watermark). */
+  hasCursor: (cursor: number) => boolean;
+  /** Writes buffered streamed text, so the read sees it. */
+  flush: () => void;
+  read: (after: number, limit: number) => ReturnType<typeof readChatEventPage>;
+  status: () => ChatFeedStatus;
+  waiters: ChatEventWaiters;
+  now: () => number;
+};
+
+/**
+ * One poll. It returns at once when rows are pending, the cursor expired, or `waitMs` is 0.
+ * Otherwise it waits for a stored change or a chat status change until the deadline.
+ */
+export async function pollChatEvents(
+  deps: ChatEventPollDeps,
+  input: { cursor: ChatFeedCursor | null; waitMs: number; limit: number }
+): Promise<ChatEventPollResult> {
+  if (!deps.exists()) return { type: 'not-found' };
+  const epoch = deps.epoch();
+  const limit = Math.min(Math.max(1, Math.trunc(input.limit)), CHAT_EVENT_MAX_LIMIT);
+  // Every page resolves the input cursor against the current log, so a return path that runs
+  // after a wait (deadline, timeout, eviction) cannot stamp a newer watermark on a pruned
+  // position and silently skip the rows retention removed.
+  const page = (): ChatEventPage => {
+    const start = resolveFeedStart({
+      cursor: input.cursor,
+      epoch,
+      updateCursor: deps.updateCursor(),
+      prunedThrough: deps.prunedThrough(),
+      hasCursor: deps.hasCursor,
+    });
+    // Resolve before the flush: flushing a buffered delta re-upserts its entity at a new
+    // mutation cursor, so `hasCursor` must describe the log the cursor was issued against.
+    deps.flush();
+    const read = deps.read(start.after, limit);
+    return {
+      type: 'page',
+      items: read.items,
+      // An empty page must not issue a cursor behind the watermark it just started from, or the
+      // next request would reject the cursor the API just issued.
+      cursor: {
+        mutationCursor: read.lastCursor ?? Math.max(start.after, deps.prunedThrough()),
+        prunedThrough: deps.prunedThrough(),
+        epoch,
+      },
+      cursorExpired: start.expired,
+      hasMore: read.hasMore,
+      chatStatus: deps.status(),
+    };
+  };
+  const initialStatus = deps.status();
+  let current = page();
+  const waitMs = Math.min(Math.max(0, input.waitMs), CHAT_EVENT_MAX_WAIT_MS);
+  if (current.items.length > 0 || current.cursorExpired || waitMs === 0) return current;
+  const deadline = deps.now() + waitMs;
+  for (;;) {
+    const remaining = deadline - deps.now();
+    // A delta wake's coalesce window can use up the budget; read once more so the buffered text
+    // is flushed instead of returning the page from before it.
+    if (remaining <= 0) return page();
+    // Register first, then read again: a change in between settles this waiter.
+    const waiter = deps.waiters.register(remaining, true);
+    if (!deps.exists()) {
+      waiter.cancel();
+      return { type: 'not-found' };
+    }
+    current = page();
+    if (current.items.length > 0 || current.chatStatus !== initialStatus || current.cursorExpired) {
+      waiter.cancel();
+      return current;
+    }
+    const outcome = await waiter.promise;
+    if (outcome === 'deleted' || !deps.exists()) return { type: 'not-found' };
+    if (outcome === 'timeout' || outcome === 'evicted') return page();
+    if (outcome === 'delta') {
+      const window = Math.min(CHAT_EVENT_DELTA_COALESCE_MS, deadline - deps.now());
+      if (window > 0) {
+        const settled = await deps.waiters.register(window, false).promise;
+        if (settled === 'deleted' || !deps.exists()) return { type: 'not-found' };
+        if (settled === 'evicted') return page();
+      }
+    }
+  }
+}

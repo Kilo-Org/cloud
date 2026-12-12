@@ -27,7 +27,7 @@ let directories: string[] = [];
 async function start(
   persist: string | false,
   logs: string[] = [],
-  profile: 'staging' | 'production' = 'staging'
+  profile: 'development' | 'production' = 'development'
 ): Promise<LocalWorker> {
   const worker = await unstable_startWorker({
     config: CONFIG,
@@ -131,7 +131,8 @@ it('does not let a bound caller read the mint authority over RPC', async () => {
 
 it('bounds the Vercel provider path at the real token route and fails closed', async () => {
   const logs: string[] = [];
-  const worker = await start(false, logs);
+  // Vercel deployments are served in production only.
+  const worker = await start(false, logs, 'production');
   type MintObservation = {
     status: number;
     retryAfter: string | null;
@@ -226,7 +227,7 @@ it('exchanges a Google attestation using the shipped policy, audits it, and fail
   const worker = await start(false, [], 'production');
   const response = await worker.fetch('http://probe.test/gcp-mint');
   const observation = await response.json();
-  const workload = 'kwf-bot-token-refresh';
+  const workload = 'kwf-drain';
   const audience = 'uts';
   const scope = 'uts:bot-token.mint';
   expect(observation).toMatchObject({

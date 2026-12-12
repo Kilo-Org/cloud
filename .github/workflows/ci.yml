@@ -1727,6 +1727,10 @@ jobs:
           --filter 'cloudflare-session-ingest...'
           --filter kilocode-monorepo
 
+      - name: Typecheck the fake-LLM harness
+        if: matrix.part == 'other'
+        run: pnpm --filter cloud-agent-next typecheck:fake-llm
+
       - name: Run cloud-agent-next unit tests
         if: matrix.part == 'unit'
         run: pnpm --filter cloud-agent-next test

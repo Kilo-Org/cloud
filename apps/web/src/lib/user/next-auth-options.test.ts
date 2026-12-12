@@ -728,6 +728,27 @@ describe('profileProvesEmailOwnership', () => {
     expect(profileProvesEmailOwnership({ login: 'octocat' }, 'github')).toBe(false);
   });
 
+  test('accepts a Google profile only for a Gmail address or a Workspace account', () => {
+    expect(
+      profileProvesEmailOwnership({ email_verified: true, email: 'User@Gmail.com' }, 'google')
+    ).toBe(true);
+    expect(
+      profileProvesEmailOwnership(
+        { email_verified: true, email: 'user@corp.test', hd: 'corp.test' },
+        'google'
+      )
+    ).toBe(true);
+    expect(
+      profileProvesEmailOwnership({ email_verified: true, email: 'user@corp.test' }, 'google')
+    ).toBe(false);
+    expect(
+      profileProvesEmailOwnership(
+        { email_verified: false, email: 'user@corp.test', hd: 'corp.test' },
+        'google'
+      )
+    ).toBe(false);
+  });
+
   test('keeps the generic claim rule for GitLab', () => {
     expect(profileProvesEmailOwnership({ confirmed_at: '2024-01-01' }, 'gitlab')).toBe(false);
     expect(profileProvesEmailOwnership({ email_verified: true }, 'gitlab')).toBe(true);

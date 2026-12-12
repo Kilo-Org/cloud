@@ -1,7 +1,6 @@
 import {
   KILO_API_HOME_WIDGET_SCOPE,
   KILO_MOBILE_CLIENT_ID,
-  UTS_GRANT_TYPES,
   UTS_MAX_TOKENS_PER_CALL,
   UTS_NATIVE_EMAIL_START_PATH,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
@@ -13,22 +12,15 @@ import {
   type UtsNativeTokenRequest,
   UtsNativeTokenResponseSchema,
 } from '@kilocode/uts-contracts';
-import { Platform } from 'react-native';
 import { z } from 'zod';
 
-import { addUtsAttestation, buildEmailStartAttestation } from './uts-attestation';
+import { buildEmailStartAttestation } from './uts-attestation';
+import { exchangeMobileCode } from './uts-code-exchange';
 import { MOBILE_UTS_REDIRECT, mobileUtsConfig, PROFILE_SCOPE } from './uts-config';
 import { createWidgetSigner } from './uts-login';
 import { deleteUtsWidgetKey } from './uts-widget-key';
 import { createDpopKey, dpopThumbprint, randomOAuthValue, sha256Base64url } from './uts-dpop';
 import { MobileUtsError } from './uts-error';
-import {
-  readScopedTokens,
-  refreshGrantSchema,
-  requestUtsTokens,
-  revokeMobileGrant,
-  tokenSelection,
-} from './uts-protocol';
 import { type MobileUtsSession } from './uts-session';
 
 /** The proof a completed platform ceremony hands back, keyed by its sign-in method. */
@@ -133,16 +125,6 @@ export function requestNativeChallenge(
   );
 }
 
-function initialScopes(scopes: readonly string[]): string[] {
-  // One token response carries at most `UTS_MAX_TOKENS_PER_CALL` tokens. The code is exchanged
-  // for the profile token the restore reads plus as many others as fit; the grant holds every
-  // consented scope and the rest are minted lazily by refresh (`mobileAccessToken`).
-  return [
-    PROFILE_SCOPE,
-    ...scopes.filter(scope => scope !== PROFILE_SCOPE).slice(0, UTS_MAX_TOKENS_PER_CALL - 1),
-  ];
-}
-
 type NativeAuthorizationBody = {
   method: NativeSignInProof['method'];
   client_id: typeof KILO_MOBILE_CLIENT_ID;
@@ -229,7 +211,21 @@ export async function completeNativeSignIn(
     if (signal.aborted) {
       return null;
     }
-    session = await exchangeNativeCode({ key, verifier, code, scopes: requestedScopes, signal });
+    session = await exchangeMobileCode({
+      key,
+      verifier,
+      code,
+      // One token response carries at most `UTS_MAX_TOKENS_PER_CALL` tokens. The code is
+      // exchanged for the profile token the restore reads plus as many others as fit; the grant
+      // holds every consented scope and the rest are minted lazily by refresh.
+      initialScopes: [
+        PROFILE_SCOPE,
+        ...requestedScopes
+          .filter(scope => scope !== PROFILE_SCOPE)
+          .slice(0, UTS_MAX_TOKENS_PER_CALL - 1),
+      ],
+      isSignInActive: () => !signal.aborted,
+    });
     return session;
   } finally {
     // A sign-in the caller never persists, or the issuer refused, must not leave its signing key.
@@ -281,77 +277,4 @@ function nativeTokenRequest(
 
 function missingChallenge(): never {
   throw new MobileUtsError('invalid_request');
-}
-
-/**
- * Exchange one attested code, re-attesting once when the issuer names the stored Apple key
- * unusable. A signal that aborts during the second attestation ends the exchange.
- */
-async function requestTokensAfterAttestation(input: {
-  key: string;
-  form: URLSearchParams;
-  code: string;
-  attestation: 'assertion' | 'other';
-  signal: AbortSignal;
-}) {
-  const { key, form, code, attestation, signal } = input;
-  try {
-    const response = await requestUtsTokens(key, form);
-    return response;
-  } catch (error) {
-    if (
-      !(error instanceof MobileUtsError) ||
-      error.code !== 'attestation_required' ||
-      attestation !== 'assertion'
-    ) {
-      throw error;
-    }
-    await addUtsAttestation(form, code, true);
-    // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts during the awaited attestation
-    if (signal.aborted) {
-      return null;
-    }
-    const retried = await requestUtsTokens(key, form);
-    return retried;
-  }
-}
-
-/** Exchange one native authorization code at `POST /token`, attested and DPoP-bound. */
-async function exchangeNativeCode(input: {
-  key: string;
-  verifier: string;
-  code: string;
-  scopes: readonly string[];
-  signal: AbortSignal;
-}): Promise<MobileUtsSession | null> {
-  const exchanged = initialScopes(input.scopes);
-  const form = tokenSelection(exchanged);
-  form.set('grant_type', UTS_GRANT_TYPES.authorizationCode);
-  form.set('redirect_uri', MOBILE_UTS_REDIRECT);
-  form.set('code', input.code);
-  form.set('code_verifier', input.verifier);
-  form.set('device_platform', Platform.OS);
-  const attestation = await addUtsAttestation(form, input.code);
-  // oxlint-disable-next-line typescript/no-unnecessary-condition -- the caller aborts during the awaited attestation
-  if (input.signal.aborted) {
-    return null;
-  }
-  const response = await requestTokensAfterAttestation({
-    key: input.key,
-    form,
-    code: input.code,
-    attestation,
-    signal: input.signal,
-  });
-  if (response === null) {
-    return null;
-  }
-  const refreshToken = refreshGrantSchema.parse(response.refresh_token);
-  try {
-    const { subject, tokens } = readScopedTokens(response, exchanged);
-    return { key: input.key, refreshToken, subject, tokens };
-  } catch (error) {
-    await revokeMobileGrant(refreshToken).catch(() => undefined);
-    throw error;
-  }
 }

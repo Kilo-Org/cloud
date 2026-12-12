@@ -56,18 +56,6 @@ export function glanceableRetryDelayMs(attempts: number): number {
   return Math.min(delay, GLANCEABLE_REFRESH_RETRY_MAX_MS);
 }
 
-/** KV `storage.delete(keys)` throws above this many keys in one call. */
-const DELETE_BATCH_SIZE = 128;
-
-async function deleteStorageKeys(
-  storage: DurableObjectStorage,
-  keys: readonly string[]
-): Promise<void> {
-  for (let i = 0; i < keys.length; i += DELETE_BATCH_SIZE) {
-    await storage.delete(keys.slice(i, i + DELETE_BATCH_SIZE));
-  }
-}
-
 const scopeSchema = z.object({
   userId: z.string().min(1),
   organizationId: z.string().min(1).nullable(),
@@ -622,39 +610,6 @@ export async function flushDueGlanceableRefreshesSafely(
     return await flushDueGlanceableRefreshes(storage, deps, nowMs);
   } catch (error) {
     console.warn('Glanceable trailing refresh sweep failed', {
-      error: toDiagnosticError('glanceable_refresh', error).message,
-    });
-    return null;
-  }
-}
-
-/**
- * The NotificationChannelDO alarm's sweep under the staging push gate
- * (`push-gate.ts`), in place of `flushDueGlanceableRefreshesSafely`: nothing is
- * delivered and no due time is rescheduled. A pending record whose change is
- * older than any card can show (`GLANCEABLE_SNAPSHOT_EXPIRY_MS` after it was
- * deferred) is reclaimed. Every other record stays untouched for the trailing
- * flush once the gate reopens, and its expiry is reported so the alarm returns
- * once to reclaim it rather than leaving it stored for good. A failure is
- * contained like the flush's, so the idem/rate-limit GC still runs.
- */
-export async function reclaimUndeliverableGlanceableRefreshesSafely(
-  storage: DurableObjectStorage,
-  nowMs: () => number = Date.now
-): Promise<number | null> {
-  try {
-    const pending = await storage.list<PendingGlanceableRefresh>({ prefix: PENDING_PREFIX });
-    const expired: string[] = [];
-    let earliestExpiry: number | null = null;
-    for (const [key, record] of pending) {
-      const expiresAt = (record.deferredAt ?? record.dueAt) + GLANCEABLE_SNAPSHOT_EXPIRY_MS;
-      if (expiresAt <= nowMs()) expired.push(key);
-      else if (earliestExpiry === null || expiresAt < earliestExpiry) earliestExpiry = expiresAt;
-    }
-    if (expired.length > 0) await deleteStorageKeys(storage, expired);
-    return earliestExpiry;
-  } catch (error) {
-    console.warn('Glanceable pending refresh reclaim failed', {
       error: toDiagnosticError('glanceable_refresh', error).message,
     });
     return null;

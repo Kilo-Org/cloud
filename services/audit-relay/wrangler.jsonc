@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  // Top level is PRODUCTION. Deploy staging with `wrangler deploy --env staging`.
+  // Top level is PRODUCTION.
   "name": "audit-relay",
   "account_id": "e115e769bcdd4c3d66af59d3332cb394",
   "main": "src/index.ts",
@@ -147,91 +147,6 @@
     "crons": ["0 * * * *", "10 * * * *"],
   },
   "env": {
-    // Deploy with: wrangler deploy --env staging
-    // `vars`, `durable_objects`, `queues`, `r2_buckets`, `services`, `routes` and `triggers` are
-    // not inherited by a named environment, so this block restates each one in full.
-    "staging": {
-      "name": "audit-relay-staging",
-      "logpush": true,
-      "workers_dev": false,
-      "routes": [
-        {
-          "pattern": "audit-relay-staging.kiloapps.io",
-          "zone_name": "kiloapps.io",
-          "custom_domain": true,
-        },
-      ],
-      "vars": {
-        "AXIOM_DATASET": "kilo-audit-staging",
-        "AXIOM_URL": "https://api.axiom.co",
-        "AUDIT_ENVIRONMENT": "staging",
-        "CREDENTIAL_ISSUANCE_RECEIPTS": "false",
-        "INFISICAL_AUDIT_URL": "https://eu.infisical.com",
-        // Staging never reads the production organization's audit log.
-        "INFISICAL_AUDIT_EXPORT_ENABLED": "false",
-      },
-      "queues": {
-        "consumers": [
-          {
-            "queue": "kilo-audit-staging",
-            "max_batch_size": 10,
-            "max_batch_timeout": 5,
-            "max_retries": 24,
-            "retry_delay": 60,
-            "dead_letter_queue": "kilo-audit-staging-dlq",
-          },
-          {
-            "queue": "kilo-audit-staging-dlq",
-            "max_batch_size": 100,
-            "max_batch_timeout": 30,
-            "max_retries": 100,
-            "retry_delay": 900,
-          },
-          // UTS produces to its own queue (design 8.1), so the consumer knows a batch came from UTS.
-          {
-            "queue": "kilo-audit-uts-staging",
-            "max_batch_size": 10,
-            "max_batch_timeout": 5,
-            "max_retries": 24,
-            "retry_delay": 60,
-            "dead_letter_queue": "kilo-audit-uts-staging-dlq",
-          },
-          {
-            "queue": "kilo-audit-uts-staging-dlq",
-            "max_batch_size": 100,
-            "max_batch_timeout": 30,
-            "max_retries": 100,
-            "retry_delay": 900,
-          },
-        ],
-      },
-      "durable_objects": {
-        "bindings": [
-          { "name": "AUDIT_STREAM", "class_name": "StreamDO" },
-          { "name": "AUDIT_REGISTRY", "class_name": "RegistryDO" },
-          { "name": "AUDIT_SIGNER", "class_name": "SignerDO" },
-          { "name": "AUDIT_VERIFIER", "class_name": "VerifierDO" },
-        ],
-      },
-      "r2_buckets": [
-        {
-          "binding": "AUDIT_ARCHIVE",
-          "bucket_name": "kilo-audit-archive-staging",
-          "jurisdiction": "eu",
-        },
-      ],
-      "services": [
-        {
-          "binding": "STS",
-          "service": "sts-staging",
-          "entrypoint": "SecretsBroker",
-          "props": { "caller": "audit-relay" },
-        },
-      ],
-      "triggers": {
-        "crons": ["0 * * * *", "10 * * * *"],
-      },
-    },
     // Local development only (`wrangler dev --env local`); no deploy workflow targets this name.
     "local": {
       "name": "audit-relay-local",
@@ -245,7 +160,7 @@
       "vars": {
         "AXIOM_DATASET": "kilo-audit-local",
         "AXIOM_URL": "https://api.axiom.co",
-        "AUDIT_ENVIRONMENT": "local",
+        "AUDIT_ENVIRONMENT": "development",
         "CREDENTIAL_ISSUANCE_RECEIPTS": "false",
         "INFISICAL_AUDIT_URL": "https://eu.infisical.com",
         "INFISICAL_AUDIT_EXPORT_ENABLED": "false",
@@ -359,7 +274,7 @@
           "props": { "caller": "audit-relay" },
         },
       ],
-      // No schedules outside production and staging; trigger a cron by hand with
+      // No schedules outside production; trigger a cron by hand with
       // `curl "http://127.0.0.1:8820/__scheduled?cron=0+*+*+*+*"` under `wrangler dev --test-scheduled`.
       "triggers": {
         "crons": [],

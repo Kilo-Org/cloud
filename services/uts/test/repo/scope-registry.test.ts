@@ -13,6 +13,7 @@ import {
   KILO_API_PROFILE_READ_SCOPE,
   KILO_API_UTS_SCOPES,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
@@ -114,6 +115,7 @@ describe('the UTS scope registry', () => {
       patEligible: false,
       thirdPartySafe: false,
       delegable: false,
+      subjects: { kind: 'any_user' },
     });
   });
 
@@ -242,6 +244,7 @@ describe('the UTS scope registry', () => {
       'kilo-api:cloud-agent.repositories.read',
       'latency-ingest:telemetry.write',
       KILO_GATEWAY_INFERENCE_SCOPE,
+      KILO_GATEWAY_PROFILE_READ_SCOPE,
     ]);
     const extension = { kind: 'first_party', clientId: 'kilo-extension' } as const;
     expect(clientScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], extension, utsScopeEntry)).toBeNull();
@@ -316,12 +319,25 @@ describe('the UTS scope registry', () => {
     expect(credentialScopeCheck(scope, null)).toEqual({ status: 'not_pat_eligible' });
   });
 
-  it('allows first-party inference, PATs and CIMD consent for the AI gateway scope', () => {
+  it('allows first-party inference, PATs and CIMD consent for the AI gateway scopes', () => {
     expect(
       Object.entries(UTS_SCOPE_REGISTRY)
         .filter(([, entry]) => entry.audience === 'kilo-gateway' && entry.issuance === 'grant')
         .map(([scope]) => scope)
-    ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE]);
+    ).toEqual([KILO_GATEWAY_INFERENCE_SCOPE, KILO_GATEWAY_PROFILE_READ_SCOPE]);
+    expect(
+      clientScopeRefusal(
+        [KILO_GATEWAY_PROFILE_READ_SCOPE],
+        { kind: 'third_party', clientId: 'https://client.example.com/oauth/client.json' },
+        utsScopeEntry
+      )
+    ).toBeNull();
+    expect(
+      orgScopeRefusal([KILO_GATEWAY_PROFILE_READ_SCOPE], null, null, utsScopeEntry)
+    ).toBeNull();
+    expect(credentialScopeCheck(KILO_GATEWAY_PROFILE_READ_SCOPE, null)).toEqual({
+      status: 'not_pat_eligible',
+    });
     for (const clientId of ['kilo-cli', 'kilo-mobile', 'kilo-extension', 'kilo-pi', 'kilo-web']) {
       expect(
         clientScopeRefusal(
@@ -735,6 +751,7 @@ describe('the UTS scope registry', () => {
       .map(([scope]) => scope);
     expect(consentable).toEqual([
       KILO_GATEWAY_INFERENCE_SCOPE,
+      KILO_GATEWAY_PROFILE_READ_SCOPE,
       KILO_MCP_CATALOG_READ_SCOPE,
       KILO_MCP_CATALOG_INVOKE_SCOPE,
       KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
@@ -1052,7 +1069,6 @@ describe('first-party clients', () => {
       tokenEndpointAuthMethod: 'private_key_jwt',
       redirectUris: {
         production: [`https://app.kilo.ai${KILO_WEB_CALLBACK_PATH}`],
-        staging: [`https://staging-app.kilo.ai${KILO_WEB_CALLBACK_PATH}`],
         development: [`http://localhost:3000${KILO_WEB_CALLBACK_PATH}`],
       },
     });
@@ -1079,7 +1095,7 @@ describe('first-party clients', () => {
 
   /** A confidential web client whose redirect URIs are the valid ones below, with `uris` replaced. */
   const web = (
-    uris: Partial<Record<'production' | 'staging' | 'development', readonly string[]>> = {}
+    uris: Partial<Record<'production' | 'development', readonly string[]>> = {}
   ): UtsFirstPartyClient => ({
     kind: 'confidential_web',
     clientId: 'kilo-web',
@@ -1087,19 +1103,18 @@ describe('first-party clients', () => {
     tokenEndpointAuthMethod: 'private_key_jwt',
     redirectUris: {
       production: ['https://app.kilo.ai/cb'],
-      staging: ['https://staging-app.kilo.ai/cb'],
       development: ['http://localhost:3000/cb'],
       ...uris,
     },
   });
 
   it.each([
-    ['plain HTTP in staging', { staging: ['http://staging-app.kilo.ai/cb'] }],
+    ['plain HTTP in production', { production: ['http://app.kilo.ai/cb'] }],
     ['a loopback origin in production', { production: ['http://localhost:3000/cb'] }],
     ['no path', { production: ['https://app.kilo.ai'] }],
     ['a query', { production: ['https://app.kilo.ai/cb?x=1'] }],
     ['a fragment', { production: ['https://app.kilo.ai/cb#x'] }],
-    ['no URI at all', { staging: [] }],
+    ['no URI at all', { production: [] }],
   ] as const)('refuse a confidential client redirect with %s', (_name, uris) => {
     expect(firstPartyClientProblems([web()])).toEqual([]);
     expect(firstPartyClientProblems([web(uris)])).toHaveLength(1);

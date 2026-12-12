@@ -456,7 +456,7 @@ it('imports an attested GitLab decimal key but does not treat the REST email as 
   });
 });
 
-it.each(['staging', undefined] as const)(
+it.each(['development', undefined] as const)(
   'refuses a %s proof even on a matching production registration',
   sourceEnvironment => {
     const accountId = `${OPENAI_ISSUER}#openai-subject`;
@@ -704,7 +704,7 @@ it('keeps WorkOS and GitLab rows proof-required, and the registration proof prod
     resolveContinuityIdentity(
       unproven('apple', 'apple-subject'),
       null,
-      context(['apple'], { uts: shared, sourceEnvironment: 'staging' })
+      context(['apple'], { uts: shared, sourceEnvironment: 'development' })
     )
   ).toEqual({ status: 'refused', reason: 'proof_environment_mismatch' });
 });

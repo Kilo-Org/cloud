@@ -58,11 +58,14 @@ function refused(reason: SecretCrudRefusalReason): Transition {
 
 /**
  * Every stored approval must still sit on the live super-admin allowlist: a vote cast by
- * someone since removed must never gate an execution. Three call sites share this one rule.
+ * someone since removed must never gate an execution. Four call sites share this one rule.
  * Rows approved under the former two-approval quorum keep the second approver recorded, so
  * an in-flight legacy row still needs both votes live; a new row has only the first.
  */
-function approversStillAllowed(row: SecretChangeRow, superAdmins: readonly string[]): boolean {
+export function approversStillAllowed(
+  row: SecretChangeRow,
+  superAdmins: readonly string[]
+): boolean {
   return (
     row.approver1Sub !== null &&
     superAdmins.includes(row.approver1Sub) &&

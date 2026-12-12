@@ -36,8 +36,7 @@ import {
   type WorkflowGrantDeps,
   type WorkflowGrantMigrationDeps,
   type WorkflowTokenDeps,
-  handleBitbucketWorkspaceAccessTokenGrantRevoke,
-  handleBitbucketCodeReviewGrantRevoke,
+  handleBitbucketGrantRevoke,
   handleWorkflowGrantMigrateGitForgeRequest,
   handleWorkflowGrantMigrateGitForgeRevokeRequest,
   handleWorkflowGrantRequest,
@@ -109,9 +108,9 @@ const stsJwks: JwksSource = async () => ({
 async function stsToken(
   workload: string,
   scope = 'uts:workflow-token.mint',
-  options: { environment?: 'staging' | 'production'; issuer?: string } = {}
+  options: { environment?: 'development' | 'production'; issuer?: string } = {}
 ) {
-  const environment = options.environment ?? 'staging';
+  const environment = options.environment ?? 'development';
   const now = Math.floor(Date.now() / 1000);
   return await new SignJWT({ client_id: workload, req: workload, scope, env: environment })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })
@@ -769,32 +768,8 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
     ]);
   });
 
-  it('refuses a staging caller, another workload and a scope outside git-forge', async () => {
+  it('refuses another workload and a scope outside git-forge', async () => {
     const store = recordingGrants();
-    const stagingConfig: UtsConfig = {
-      ...config,
-      environment: 'staging',
-      endpoints: UTS_ENDPOINTS.staging,
-    };
-    const stagingDeps = migrationDeps({
-      config: stagingConfig,
-      callers: deployedStsCallers(stagingConfig, createExecutionContext(), () => stsJwks)
-        .serviceTokens,
-      grants: store.access,
-    });
-    const staging = await handleWorkflowGrantMigrateGitForgeRequest(
-      migrationRequest(
-        migrated(['git-token-service:gitlab.credentials.read']),
-        await stsToken(WORKLOAD, UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE, {
-          environment: 'staging',
-          issuer: STS_ISSUERS.staging,
-        })
-      ),
-      stagingDeps
-    );
-    expect(staging.status).toBe(403);
-    expect(await staging.json()).toMatchObject({ error: 'access_denied' });
-
     const otherWorkload = await handleWorkflowGrantMigrateGitForgeRequest(
       migrationRequest(
         migrated([...UTS_GIT_FORGE_GRANT_SCOPES]),
@@ -883,22 +858,19 @@ describe('POST /internal/workflow-grants/migrate-git-forge', () => {
     expect(unavailable.status).toBe(503);
   });
 
-  it.each(['staging', 'development'] as const)(
-    'refuses the migration in %s before verifying any caller',
-    async environment => {
-      const response = await handleWorkflowGrantMigrateGitForgeRequest(
-        migrationRequest(migrated(['git-token-service:gitlab.credentials.read']), null),
-        migrationDeps({
-          config: { ...config, environment },
-          callers: async () => {
-            throw new Error('unexpected verifier');
-          },
-        })
-      );
-      expect(response.status).toBe(403);
-      expect(await response.json()).toEqual({ error: 'access_denied' });
-    }
-  );
+  it('refuses the migration in development before verifying any caller', async () => {
+    const response = await handleWorkflowGrantMigrateGitForgeRequest(
+      migrationRequest(migrated(['git-token-service:gitlab.credentials.read']), null),
+      migrationDeps({
+        config,
+        callers: async () => {
+          throw new Error('unexpected verifier');
+        },
+      })
+    );
+    expect(response.status).toBe(403);
+    expect(await response.json()).toEqual({ error: 'access_denied' });
+  });
 
   it('mints each canonical forge connection at its organization binding', async () => {
     const cases: [string[], string | undefined][] = [
@@ -1099,18 +1071,6 @@ describe('POST /internal/workflow-grants/migrate-git-forge/revoke', () => {
     );
     expect(development.status).toBe(403);
     expect(await development.json()).toEqual({ error: 'access_denied' });
-    const stagingConfig: UtsConfig = {
-      ...config,
-      environment: 'staging',
-      endpoints: UTS_ENDPOINTS.staging,
-    };
-    const staging = await call(
-      revokeDeps({ config: stagingConfig, callers: unverifiable, grants: store.access }),
-      null
-    );
-    expect(staging.status).toBe(403);
-    expect(await staging.json()).toEqual({ error: 'access_denied' });
-
     const otherWorkload = await call(
       revokeDeps({ grants: store.access }),
       await productionMigrationToken('security-auto-analysis')
@@ -1171,7 +1131,7 @@ it('authenticates Bitbucket grant retirement as Web and refuses a caller-supplie
     publish,
   };
   const call = async (workload: string, body: object) =>
-    handleBitbucketCodeReviewGrantRevoke(
+    handleBitbucketGrantRevoke(
       new Request(`${config.endpoints.issuer}${UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH}`, {
         method: 'POST',
         headers: {
@@ -1180,7 +1140,8 @@ it('authenticates Bitbucket grant retirement as Web and refuses a caller-supplie
         },
         body: JSON.stringify(body),
       }),
-      deps
+      deps,
+      'code-review'
     );
   const body = { grant_id: GRANT, org: ORG };
   expect((await call('security-auto-analysis', body)).status).toBe(403);
@@ -1225,7 +1186,7 @@ describe('POST the Bitbucket workspace grant revocation', () => {
   }
 
   async function call(deps: RevokeDeps, workload: string, input: object = body): Promise<Response> {
-    return await handleBitbucketWorkspaceAccessTokenGrantRevoke(
+    return await handleBitbucketGrantRevoke(
       new Request(
         `${config.endpoints.issuer}${UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH}`,
         {
@@ -1237,7 +1198,8 @@ describe('POST the Bitbucket workspace grant revocation', () => {
           body: JSON.stringify(input),
         }
       ),
-      deps
+      deps,
+      'workspace-access-token'
     );
   }
 

@@ -17,7 +17,7 @@ import {
   RUNTIME_PROXY_ATTESTATION_HEADER,
   verifyRuntimeProxyAttestation,
 } from '@kilocode/worker-utils/runtime-proxy-attestation';
-import { decodeJwt, decodeProtectedHeader } from 'jose';
+import { decodeJwt, decodeProtectedHeader, type JWTPayload } from 'jose';
 import { admitsInteractiveOrganizationCredential } from '@kilocode/worker-utils/organization-sso';
 import { kiloTokenPayload, RelayGrantClaimSchema } from '@kilocode/worker-utils/kilo-token';
 import { z } from 'zod';
@@ -594,6 +594,19 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
 
   const ctx = requestContext(c);
 
+  // The audience selects which verifier runs. It is read from the unverified payload as a
+  // routing hint only: the verifier that runs still decides whether the token is admitted.
+  let claims: JWTPayload | null = null;
+  try {
+    claims = decodeJwt(token);
+  } catch {
+    // An undecodable payload fails both verifiers below; no hint is needed.
+  }
+  const deletionHint =
+    claims !== null &&
+    (claims.aud === SESSION_INGEST_USER_DELETION_AUDIENCE ||
+      (Array.isArray(claims.aud) && claims.aud.includes(SESSION_INGEST_USER_DELETION_AUDIENCE)));
+
   let auth;
   let deletionAudience = false;
   const activeReadRefusal: { reason?: KiloBearerRefusal } = {};
@@ -601,25 +614,27 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   try {
     nextAuthSecret = await readSessionIngestSecret(c.env, 'NEXTAUTH_SECRET', ctx);
     if (!nextAuthSecret) throw new Error('NEXTAUTH_SECRET is not configured');
-    const deletionAuth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
-      token,
-      nextAuthSecret,
-      connectionString: c.env.HYPERDRIVE.connectionString,
-      audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
-      allowBlocked: true,
-    });
-    if (deletionAuth) {
-      if (!isSessionLeafDelete(c.req.method, c.req.path)) {
-        const response = c.json(
-          { success: false, error: 'Deletion token cannot be used for this request' },
-          403
-        );
-        return activeRead
-          ? observeActiveSessionsAuthRefusal(response, 'deletion_credential_not_allowed')
-          : response;
+    if (deletionHint) {
+      auth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
+        token,
+        nextAuthSecret,
+        connectionString: c.env.HYPERDRIVE.connectionString,
+        audience: SESSION_INGEST_USER_DELETION_AUDIENCE,
+        allowBlocked: true,
+      });
+      // Only a verified deletion credential is confined to a leaf delete.
+      if (auth) {
+        if (!isSessionLeafDelete(c.req.method, c.req.path)) {
+          const response = c.json(
+            { success: false, error: 'Deletion token cannot be used for this request' },
+            403
+          );
+          return activeRead
+            ? observeActiveSessionsAuthRefusal(response, 'deletion_credential_not_allowed')
+            : response;
+        }
+        deletionAudience = true;
       }
-      auth = deletionAuth;
-      deletionAudience = true;
     } else {
       auth = await verifyKiloBearerOrInternalAssertionAgainstCurrentPepper({
         token,
@@ -663,7 +678,7 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     return response;
   }
 
-  if (!auth) {
+  if (!auth || claims === null) {
     if (cliWebsocketUpgrade) return rejectCliWebsocket('invalid-token');
     const response = c.json({ success: false, error: 'Invalid or expired token' }, 401);
     return activeRead
@@ -671,7 +686,6 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
       : response;
   }
 
-  const claims = decodeJwt(token);
   if (
     c.req.method === 'DELETE' &&
     /^\/api\/session\/[^/]+\/managed-personal$/.test(c.req.path) &&
@@ -723,7 +737,6 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
     RELAY_TICKET_MINT_PATHS.includes(c.req.path) &&
     c.req.method === 'POST'
   ) {
-    const claims = decodeJwt(token);
     const relayGrant = RelayGrantClaimSchema.safeParse(claims.relayGrant);
     const kid = kiloTokenPayload.shape.relayGrantKid.safeParse(claims.relayGrantKid);
     if (claims.tokenPurpose === 'internal-service' && relayGrant.success) {
@@ -740,6 +753,6 @@ export const kiloJwtAuthMiddleware = createMiddleware<KiloJwtAuthEnv>(async (c, 
   c.set('deletionAudience', deletionAudience);
   // The token is verified here, so its purpose claim is authentic. Only a server-minted
   // internal assertion may use the grandfathered personal rename path after cutover.
-  c.set('internalAssertion', decodeJwt(token).tokenPurpose === 'internal-service');
+  c.set('internalAssertion', claims.tokenPurpose === 'internal-service');
   return next();
 });

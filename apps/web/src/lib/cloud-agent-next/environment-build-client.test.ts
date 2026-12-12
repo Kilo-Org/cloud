@@ -20,6 +20,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
   browserSessionSetup: (...args: unknown[]) => mockSetup(...args),
+  existingBrowserSessionSetup: (...args: unknown[]) => mockSetup(...args),
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/web-browser-authority', () => ({
   readBrowserAuthority: (...args: unknown[]) => mockReadAuthority(...args),
@@ -44,10 +45,22 @@ const issuer = 'http://localhost:8800';
 const user = { id: 'synthetic-user' } as User;
 const sid = randomUUID();
 const handle = 'A'.repeat(43);
+const browserSession = {
+  handle,
+  expiresAt: Math.floor(Date.now() / 1000) + 3600,
+  generation: sid,
+  reservationLive: false,
+  sso: null,
+};
 const environmentId = '8f1f1c58-6c3f-4a1a-9e64-0d5f1f3c2b11';
 const buildId = 'b0b4a9cf-7d8e-4a49-9d5e-6ef2b9b0f2aa';
 const headers = new Headers({ cookie: 'synthetic-browser-cookie' });
-const read = { scopedUtsBrowserSession: true as const, webSessionId: sid, webSessionPepper: null };
+const read = {
+  scopedUtsBrowserSession: true as const,
+  utsBrowserSession: browserSession,
+  webSessionId: sid,
+  webSessionPepper: null,
+};
 const scope = 'cloud-agent-next:environment-build.read';
 const status = {
   environmentId,
@@ -98,14 +111,17 @@ beforeEach(async () => {
   mockSetup.mockReturnValue({
     issuer,
     environment: 'development',
-    client: { mintAccountToken: mockMint },
+    client: { mintAccountToken: mockMint, mintAccountTokenWithDeadline: mockMint },
   });
   mockReadAuthority.mockResolvedValue({
     kind: 'current',
     authority: { family: 'uts', user_id: user.id },
     credential: `${handle}.none`,
   });
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith() });
+  mockMint.mockResolvedValue({
+    kind: 'ok',
+    value: { token: await tokenWith(), sessionDeadline: null },
+  });
   mockLegacyMint.mockResolvedValue({ token: 'legacy-fixture' });
   mockLegacyStatus.mockResolvedValue(status);
   mockLegacyLogs.mockResolvedValue(logs);
@@ -122,7 +138,7 @@ it.each([
   'mints the one personal scope for %s without the customer token',
   async (_name, procedure, input) => {
     const token = await tokenWith();
-    mockMint.mockResolvedValue({ kind: 'ok', value: token });
+    mockMint.mockResolvedValue({ kind: 'ok', value: { token, sessionDeadline: null } });
     const fetch = jest.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
       const address = new URL(String(url));
       expect(address.origin).toBe('http://localhost:8794');
@@ -144,7 +160,7 @@ it.each([
         : await client.logs({ environmentId, buildId, limit: 500 });
 
     expect(result).toEqual(procedure === 'getEnvironmentBuildStatus' ? status : logs);
-    expect(mockMint.mock.calls).toEqual([[handle, { scope }]]);
+    expect(mockMint.mock.calls).toEqual([[handle, { scope }, expect.any(AbortSignal)]]);
     expect(fetch).toHaveBeenCalledTimes(1);
     expect(mockLegacyMint).not.toHaveBeenCalled();
   }
@@ -181,20 +197,18 @@ it.each([
 );
 
 it.each([
+  ['an unscoped build session', { ...read, utsBrowserSession: undefined }],
   [
-    'another account browser session',
-    { kind: 'current', authority: { family: 'uts', user_id: 'other-user' }, credential: 'x' },
-    'UNAUTHORIZED',
+    'a session with no authority generation',
+    { ...read, utsBrowserSession: { ...browserSession, generation: null } },
   ],
-  ['an unreadable authority', { kind: 'unavailable' }, 'SERVICE_UNAVAILABLE'],
-] as const)('fails closed for %s', async (_name, authority, code) => {
-  mockReadAuthority.mockResolvedValue(authority);
+] as const)('fails closed for %s', async (_name, context) => {
   const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
-  const client = await environmentBuildClientFor(user, headers, undefined, read);
-  await expect(client.status({ environmentId })).rejects.toMatchObject({ code });
+  const client = await environmentBuildClientFor(user, headers, undefined, context);
+  await expect(client.status({ environmentId })).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   expect(fetch).not.toHaveBeenCalled();
-  expect(mockMint).not.toHaveBeenCalled();
   expect(mockLegacyMint).not.toHaveBeenCalled();
+  expect(mockMint).not.toHaveBeenCalled();
 });
 
 it.each([
@@ -205,7 +219,10 @@ it.each([
   { org: randomUUID() },
   { act: { sub: 'workload' } },
 ])('never forwards a bearer with mismatched claims %j', async override => {
-  mockMint.mockResolvedValue({ kind: 'ok', value: await tokenWith(override) });
+  mockMint.mockResolvedValue({
+    kind: 'ok',
+    value: { token: await tokenWith(override), sessionDeadline: null },
+  });
   const fetch = jest.spyOn(globalThis, 'fetch').mockRejectedValue(new Error('unexpected fetch'));
   const client = await environmentBuildClientFor(user, headers, undefined, read);
   await expect(client.logs({ environmentId, buildId, limit: 500 })).rejects.toMatchObject({

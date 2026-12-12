@@ -2,11 +2,16 @@ const mockGetAuthorizedOrgContext = jest.fn();
 
 import { NextRequest, NextResponse } from 'next/server';
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
-import { createDelegatedResourceToken, ORG_RESOURCE_SCOPES } from '@/lib/auth/resource-delegation';
 import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
 import { generateOrganizationApiToken } from '@/lib/auth/kilo-token-signing';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { POST } from './route';
+
+const ORG_RESOURCE_SCOPES = [
+  'kilo-gateway:inference',
+  'kilo-api:organizations.read',
+  'kilo-api:organizations.write',
+];
 
 jest.mock('@kilocode/web-shared/lib/config.server', () => ({
   isResourceTokenIssuanceEnabled: jest.fn(),
@@ -27,18 +32,9 @@ jest.mock('@/lib/auth/resource-delegation', () => {
   const orgResourceScopes = () =>
     process.env.AI_ATTRIBUTION_UTS_RECEIVER_READY === 'on' ? [...base, ...attribution] : base;
   return {
-    ORG_RESOURCE_SCOPES: base,
     orgResourceScopes,
     isOrgResourceScope: (value: unknown) =>
       typeof value === 'string' && orgResourceScopes().includes(value),
-    isDelegableResource: (value: string) =>
-      ['api', 'gateway', 'attribution', 'pages', 'pages-dev'].includes(value),
-    isPagesResource: (value: string) => value === 'pages' || value === 'pages-dev',
-    canIssueLegacyOrganizationToken: jest.fn(async () => true),
-    createDelegatedResourceToken: jest.fn(async () => ({
-      token: 'delegated',
-      expiresAt: 'expiry',
-    })),
   };
 });
 jest.mock('@/lib/auth/browser-resource-token', () => ({
@@ -102,7 +98,6 @@ describe('UTS issuer', () => {
     });
     const minted = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
     expect(minted.status).toBe(200);
-    expect(createDelegatedResourceToken).not.toHaveBeenCalled();
   });
 
   it('mints one exact scope with the organization and audits it', async () => {
@@ -130,7 +125,6 @@ describe('UTS issuer', () => {
       org: 'org',
       cookieHeader: 'kilo-web-authority=abc',
     });
-    expect(createDelegatedResourceToken).not.toHaveBeenCalled();
     expect(generateOrganizationApiToken).not.toHaveBeenCalled();
     expect(createAuditLog).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -159,7 +153,6 @@ describe('UTS issuer', () => {
     expect(await response.json()).toEqual({ error: 'scope_required', scopes: ORG_RESOURCE_SCOPES });
     expect(mockGetAuthorizedOrgContext).not.toHaveBeenCalled();
     expect(mintBrowserResourceToken).not.toHaveBeenCalled();
-    expect(createDelegatedResourceToken).not.toHaveBeenCalled();
     expect(generateOrganizationApiToken).not.toHaveBeenCalled();
   });
 
@@ -234,7 +227,6 @@ describe('UTS issuer', () => {
     const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
     expect(response.status).toBe(status);
     expect(createAuditLog).not.toHaveBeenCalled();
-    expect(createDelegatedResourceToken).not.toHaveBeenCalled();
     expect(generateOrganizationApiToken).not.toHaveBeenCalled();
   });
 

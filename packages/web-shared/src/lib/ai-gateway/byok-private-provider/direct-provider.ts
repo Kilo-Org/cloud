@@ -14,7 +14,8 @@ import {
 import { applyMistralDefaultReasoningEffort } from '@kilocode/web-shared/lib/ai-gateway/providers/mistral';
 import { applyReasoningEffortMap } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/reasoning-effort-map';
 import { CHAT_API_PATHS } from '@kilocode/web-shared/lib/ai-gateway/providers/chat-api-paths';
-import { deleteAtPath } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
+import { removeConfiguredRequestFields } from '@kilocode/web-shared/lib/ai-gateway/providers/delete-at-path';
+import { removeUnsupportedFields } from '@kilocode/web-shared/lib/ai-gateway/providers/request-helpers';
 import { getGoogleServiceAccountAccessToken } from '@kilocode/web-shared/lib/ai-gateway/custom-llm/google-service-account';
 import {
   credentialHeaders,
@@ -114,7 +115,13 @@ function getByokPrivateModelUpstreamUrls(
       return { apiUrl: baseUrl, apiUrlOverrides: {}, disableUrlSuffix: true };
     case 'standard':
       if (!baseUrl.includes('?')) {
-        return { apiUrl: baseUrl, apiUrlOverrides: {}, disableUrlSuffix: false };
+        return {
+          apiUrl: baseUrl,
+          apiUrlOverrides: route.generateContent
+            ? { generate_content: route.generateContent.baseUrl }
+            : {},
+          disableUrlSuffix: false,
+        };
       }
       return {
         apiUrl: baseUrl,
@@ -238,8 +245,11 @@ function createProvider(
         replaceMaxTokensWithMaxCompletionTokens(request.body);
       }
       if (route.dropsReasoning && request.kind === 'chat_completions') {
-        delete request.body.reasoning;
-        delete request.body.reasoning_effort;
+        removeUnsupportedFields(
+          request.body,
+          ['reasoning', 'reasoning_effort'],
+          'private-provider'
+        );
       }
       const body = request.body as Record<string, unknown>;
       // So the effort map sees the effort Mistral thinking would otherwise default to.
@@ -247,14 +257,23 @@ function createProvider(
         applyMistralDefaultReasoningEffort(request);
       }
       applyReasoningEffortMap(request, route.reasoningEffortMap);
-      for (const path of route.removeFromBody ?? []) deleteAtPath(body, path);
+      removeConfiguredRequestFields(body, route.removeFromBody);
       // A copy, so later request transforms never change the loaded definition.
       if (route.extraBody) Object.assign(body, structuredClone(route.extraBody));
       // An organization's upstream has no use for the user and session ids Kilo adds. This runs
       // after `extra_body`, so the fields it removes always stay removed.
       removeTrackingIds(body);
       // Only Chat Completions and Responses define the field.
-      if (!route.sendPromptCacheKey || request.kind === 'messages') delete body.prompt_cache_key;
+      if (
+        !route.sendPromptCacheKey ||
+        request.kind === 'messages' ||
+        request.kind === 'generate_content'
+      ) {
+        delete body.prompt_cache_key;
+      }
+      if (request.kind === 'generate_content' && route.generateContent) {
+        request.body.model = route.generateContent.model;
+      }
       switch (route.requestFormat) {
         case 'standard':
         case 'full-url':

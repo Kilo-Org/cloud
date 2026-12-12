@@ -4074,7 +4074,6 @@
                         "moonshotai",
                         "nebius",
                         "novita",
-                        "perplexity",
                         "vertex",
                         "xai",
                         "xiaomi",
@@ -4177,7 +4176,8 @@
                     "enum": [
                       "chat_completions",
                       "messages",
-                      "responses"
+                      "responses",
+                      "generate_content"
                     ]
                   }
                 },
@@ -4186,7 +4186,8 @@
                   "enum": [
                     "chat_completions",
                     "messages",
-                    "responses"
+                    "responses",
+                    "generate_content"
                   ]
                 },
                 "disable_url_suffix": {
@@ -5286,7 +5287,8 @@
                     "enum": [
                       "chat_completions",
                       "messages",
-                      "responses"
+                      "responses",
+                      "generate_content"
                     ]
                   }
                 },
@@ -5295,7 +5297,8 @@
                   "enum": [
                     "chat_completions",
                     "messages",
-                    "responses"
+                    "responses",
+                    "generate_content"
                   ]
                 },
                 "disable_url_suffix": {
@@ -5618,8 +5621,9 @@
           "type": "string",
           "enum": [
             "chat_completions",
+            "messages",
             "responses",
-            "messages"
+            "generate_content"
           ]
         }
       },
@@ -5919,7 +5923,8 @@
                     "enum": [
                       "chat_completions",
                       "messages",
-                      "responses"
+                      "responses",
+                      "generate_content"
                     ]
                   }
                 },
@@ -5928,7 +5933,8 @@
                   "enum": [
                     "chat_completions",
                     "messages",
-                    "responses"
+                    "responses",
+                    "generate_content"
                   ]
                 },
                 "disable_url_suffix": {
@@ -10129,8 +10135,7 @@
           "minLength": 1
         },
         "relativePath": {
-          "type": "string",
-          "minLength": 1
+          "type": "string"
         }
       },
       "required": [
@@ -24132,8 +24137,7 @@
               "minLength": 1
             },
             "relativePath": {
-              "type": "string",
-              "minLength": 1
+              "type": "string"
             },
             "organizationId": {
               "type": "string",
@@ -44327,12 +44331,23 @@
     "path": "user.listDeviceSessions",
     "kind": "query",
     "summary": "List the current user's active device sessions with the client kind and activity timestamps, marking which one is the current device.",
-    "inputSchema": {},
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "expectedUserId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        }
+      }
+    },
     "tags": [
       "user",
-      "listdevicesessions"
+      "listdevicesessions",
+      "expecteduserid"
     ],
-    "searchBlob": "user.listDeviceSessions List the current user's active device sessions with the client kind and activity timestamps, marking which one is the current device. user listdevicesessions"
+    "searchBlob": "user.listDeviceSessions List the current user's active device sessions with the client kind and activity timestamps, marking which one is the current device. user listdevicesessions expecteduserid expectedUserId"
   },
   "user.markWelcomeFormCompleted": {
     "path": "user.markWelcomeFormCompleted",
@@ -44624,6 +44639,11 @@
           "type": "string",
           "format": "uuid",
           "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})$"
+        },
+        "expectedUserId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
         }
       },
       "required": [
@@ -44633,9 +44653,10 @@
     "tags": [
       "user",
       "revokedevicesessionbyid",
-      "sessionid"
+      "sessionid",
+      "expecteduserid"
     ],
-    "searchBlob": "user.revokeDeviceSessionById Sign out one specific signed-in device or app session by its session ID. user revokedevicesessionbyid sessionid sessionId"
+    "searchBlob": "user.revokeDeviceSessionById Sign out one specific signed-in device or app session by its session ID. user revokedevicesessionbyid sessionid expecteduserid sessionId expectedUserId"
   },
   "user.setNotificationPreferences": {
     "path": "user.setNotificationPreferences",

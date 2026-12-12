@@ -35,12 +35,12 @@ const OriginSchema = z.string().refine(value => {
 }, 'an origin');
 
 /**
- * Production and staging keep every UTS Durable Object in the `eu` jurisdiction (design 5.7).
+ * Production keeps every UTS Durable Object in the `eu` jurisdiction (design 5.7).
  * workerd enforces no residency, so `wrangler dev` and the test pool run unscoped.
  *
  * `PAT_LOOKUP_CONNECTIONS` is the connection limit of the environment's PAT lookup Hyperdrive
  * config, as a decimal string; the per-isolate PAT lookup cap derives from it
- * (`patLookupsInFlight`). Staging and production must set it; development may leave it out.
+ * (`patLookupsInFlight`). Production must set it; development may leave it out.
  */
 const EnvVarsSchema = z
   .object({
@@ -120,7 +120,7 @@ const EnvVarsSchema = z
   })
   .refine(
     vars => (vars.UTS_ENVIRONMENT === 'development') === (vars.DO_JURISDICTION === 'none'),
-    'production and staging pin Durable Objects to the eu jurisdiction; only development runs unscoped'
+    'production pins Durable Objects to the eu jurisdiction; only development runs unscoped'
   )
   .refine(
     vars =>
@@ -129,7 +129,7 @@ const EnvVarsSchema = z
   )
   .refine(
     vars => vars.UTS_ENVIRONMENT === 'development' || vars.PAT_LOOKUP_CONNECTIONS !== undefined,
-    'production and staging set PAT_LOOKUP_CONNECTIONS, the PAT lookup config connection limit'
+    'production sets PAT_LOOKUP_CONNECTIONS, the PAT lookup config connection limit'
   )
   .refine(
     vars =>
@@ -141,7 +141,7 @@ const EnvVarsSchema = z
   )
   .refine(
     vars => vars.UTS_ENVIRONMENT === 'development' || vars.MANAGER_BASE_URL === undefined,
-    'only development names its manager; staging and production use Infisical Cloud'
+    'only development names its manager; production uses Infisical Cloud'
   )
   .refine(
     vars =>
@@ -159,7 +159,7 @@ export const MAX_PAT_LOOKUPS_IN_FLIGHT = 100;
 
 /**
  * The WebAuthn relying party of the sign-in pages (design 5.14). `rpId` is the host whose passkeys
- * users hold: the app host in production, the issuer host in staging and development; `origins` are
+ * users hold: the app host in production, the issuer host in development; `origins` are
  * the pages that run the ceremonies, the issuer origin in a deployed environment, which the
  * production app host lists as a WebAuthn related origin.
  */
@@ -220,7 +220,7 @@ export type Env = {
   DO_JURISDICTION: string;
   /** Exact browser-owned callbacks from the installed local proof extensions. */
   UTS_EXTENSION_REDIRECT_URIS?: string;
-  /** Required in staging and production (`EnvVarsSchema`). */
+  /** Required in production (`EnvVarsSchema`). */
   PAT_LOOKUP_CONNECTIONS?: string;
   UTS_SIGNER_DO: DurableObjectNamespace<UtsSignerDO>;
   UTS_KEY_SET_DO: DurableObjectNamespace<UtsKeySetDO>;
@@ -327,7 +327,6 @@ export type Env = {
  */
 export const FEED_DEPLOYMENTS: Readonly<Record<UtsEnvironment, string>> = {
   production: 'uts-feed',
-  staging: 'uts-feed-staging',
   development: 'uts-feed-local',
 };
 

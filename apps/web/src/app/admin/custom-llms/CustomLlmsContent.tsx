@@ -697,10 +697,12 @@ export function CustomLlmsContent() {
                   </li>
                   <li>
                     <code>api_kinds</code> lists the served APIs (<code>chat_completions</code>,{' '}
-                    <code>messages</code>, <code>responses</code>). It must include the one{' '}
-                    <code>opencode_settings.ai_sdk_provider</code> picks: Messages for{' '}
-                    <code>anthropic</code>, Responses for <code>openai</code>, otherwise Chat
-                    Completions, which is also the only API served without it.
+                    <code>messages</code>, <code>responses</code>, <code>generate_content</code>).
+                    It must include the one <code>opencode_settings.ai_sdk_provider</code> picks:
+                    Messages for <code>anthropic</code>, Responses for <code>openai</code>,
+                    otherwise Chat Completions, which is also the only API served without it.{' '}
+                    <code>generate_content</code> needs <code>internal_id</code> and no{' '}
+                    <code>disable_url_suffix</code>.
                   </li>
                   <li>
                     IDs ending in <code>-free</code> or starting with <code>stealth/</code> are free
@@ -737,8 +739,12 @@ export function CustomLlmsContent() {
                   </li>
                   <li>
                     A free public model also serves anonymous callers; add{' '}
-                    <code>&quot;require_data_consent&quot;: true</code> to <code>public</code> to
-                    serve only signed-in users who accepted its data terms at{' '}
+                    <code>&quot;require_authentication&quot;: true</code> to <code>public</code> to
+                    require sign-in. This also keeps it out of <code>kilo-auto/free</code>.
+                  </li>
+                  <li>
+                    Add <code>&quot;require_data_consent&quot;: true</code> to <code>public</code>{' '}
+                    to serve only signed-in users who accepted its data terms at{' '}
                     <code>/consent/&lt;public_id&gt;</code>. Other users get an error that links
                     there. The terms promise a free model, so this needs a free public ID and no{' '}
                     <code>pricing</code>. It also keeps the model out of <code>kilo-auto/free</code>

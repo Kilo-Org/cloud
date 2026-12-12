@@ -96,17 +96,19 @@ export const proxy = withAdminEdgePathGuard(
 
 export const config = {
   /*
-   * Every API path runs the proxy, whatever its suffix, so an admin tRPC batch
-   * cannot reach a handler by adding an image extension. Other paths skip the
-   * static asset locations.
+   * Every API and admin path runs the proxy, whatever its suffix, so an admin
+   * tRPC batch or an admin page named with an image extension cannot reach a
+   * handler without the request stamps, the admin edge guard and the security
+   * headers. Other paths skip the static asset locations.
    *
-   * The array and both entries stay literal: Next's static config extractor
+   * The array and its entries stay literal: Next's static config extractor
    * evaluates `config` from the source without executing it, and rejects a
    * spread or an imported identifier here. `proxy-matcher.test.ts` pins this
    * array to the runtime `proxyMatcherMatches` definition.
    */
   matcher: [
     '/api/:path*',
+    '/admin/:path*',
     '/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)',
   ],
 };

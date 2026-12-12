@@ -4,6 +4,7 @@ import {
   UTS_ENDPOINTS,
   UtsEnvironmentSchema,
   WidgetGrantRevocationsSchema,
+  ProtectedResourceMetadataSchema,
   type WidgetGrantRevocations,
   feedReaderSources,
   resourceOriginOf,
@@ -187,6 +188,45 @@ export type UtsUserGate<Route extends string> = {
 
 /** RFC 9728 metadata path; the challenge of every UTS 401 names it. */
 export const RESOURCE_METADATA_PATH = '/.well-known/oauth-protected-resource';
+
+const ProtectedResourceMetadata = ProtectedResourceMetadataSchema.omit({ resource_name: true });
+
+/**
+ * Merges this Worker's UTS RFC 9728 document with the STS document served at the same path, so a
+ * deployment admitting both publishes one document naming both issuers and both scope sets. A
+ * 404 UTS document leaves the STS answer untouched; with no STS document the UTS one stands.
+ * Both derive `resource` from the Worker's origin, so a difference is a configuration error and
+ * keeps the STS answer.
+ */
+export async function mergeProtectedResourceMetadata(
+  sts: Response | null,
+  uts: Response
+): Promise<Response | null> {
+  if (!uts.ok) return sts;
+  if (sts === null) return uts;
+
+  try {
+    const internal = ProtectedResourceMetadata.safeParse(await sts.clone().json());
+    const user = ProtectedResourceMetadata.safeParse(await uts.json());
+    if (!internal.success || !user.success || internal.data.resource !== user.data.resource) {
+      return sts;
+    }
+    return Response.json(
+      {
+        ...internal.data,
+        authorization_servers: [
+          ...new Set([...internal.data.authorization_servers, ...user.data.authorization_servers]),
+        ],
+        scopes_supported: [
+          ...new Set([...internal.data.scopes_supported, ...user.data.scopes_supported]),
+        ],
+      },
+      { headers: { 'cache-control': 'public, max-age=300' } }
+    );
+  } catch {
+    return sts;
+  }
+}
 
 const NO_STORE = { 'cache-control': 'no-store' };
 

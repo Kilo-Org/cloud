@@ -37,6 +37,35 @@ import {
   turnSchema,
   interactionSchema,
 } from './schemas.js';
+import {
+  chatEventsQuerySchema,
+  chatEventsResponseSchema,
+  toolRefSchema,
+  turnDigestQuerySchema,
+  turnDigestSchema,
+} from './chat-feed-schemas.js';
+import {
+  createEnvironmentBodySchema,
+  createEnvironmentResponseSchema,
+  createProfileBodySchema,
+  createProfileResponseSchema,
+  environmentBuildLogsQuerySchema,
+  environmentListResponseSchema,
+  environmentResponseSchema,
+  profileListResponseSchema,
+  profileResponseSchema,
+  requestEnvironmentBuildBodySchema,
+  successResponseSchema,
+  updateEnvironmentBodySchema,
+  updateEnvironmentResponseSchema,
+  updateProfileBodySchema,
+} from './config-schemas.js';
+import {
+  environmentBuildCancelResultSchema,
+  environmentBuildLogsSchema,
+  environmentBuildStatusSchema,
+  environmentBuildSummarySchema,
+} from '../shared/environment-build-status.js';
 
 type Success = {
   status: number;
@@ -44,6 +73,8 @@ type Success = {
   binary?: boolean;
   stream?: boolean;
   operationHeaders?: boolean;
+  /** The response carries the URL of the created or accepted resource. */
+  locationHeader?: boolean;
 };
 
 type Operation = {
@@ -54,6 +85,8 @@ type Operation = {
   accepted?: boolean;
   binaryInput?: boolean;
   idempotent?: boolean;
+  /** The operation refuses a request that carries no Idempotency-Key. */
+  idempotencyRequired?: boolean;
 };
 
 const OK_SANDBOX = { status: 200, schema: sandboxInfoSchema };
@@ -86,11 +119,11 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   },
   'POST /v1/sandboxes': {
     summary:
-      'Create a blank or repository-backed sandbox. A size the provider does not list in options is refused with 400 unsupported_size',
-    input: createSandboxSchema.omit({ environmentId: true, profileId: true }).extend({
+      'Create a blank, repository-backed, environment-backed or profile-backed sandbox. environmentId launches the saved environment (its repositories, branches, variables, secrets and network policy); profileId adds the saved profile on top; without either, repositories names one repository or the sandbox is blank. A size the provider does not list in options is refused with 400 unsupported_size',
+    input: createSandboxSchema.extend({
       repositories: z
         .array(repositorySchema.extend({ platform: z.enum(['github', 'gitlab']) }))
-        .max(1)
+        .max(100)
         .optional(),
     }),
     success: CREATED_SANDBOX,
@@ -237,6 +270,21 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
     summary: 'Read one turn with chat cost and pending interactions',
     success: { status: 200, schema: turnSchema },
   },
+  'GET /v1/chats/:id/turns/:messageId/digest': {
+    summary: 'Read a compact text digest of one turn; tool lines name refs to full outputs',
+    query: turnDigestQuerySchema,
+    success: { status: 200, schema: turnDigestSchema },
+  },
+  'GET /v1/chats/:id/events': {
+    summary:
+      'Long-poll the chat entity changes after a cursor. It never starts or wakes the sandbox.',
+    query: chatEventsQuerySchema,
+    success: { status: 200, schema: chatEventsResponseSchema },
+  },
+  'GET /v1/chats/:id/tools/:ref': {
+    summary: 'Read the stored output of one tool call by its digest ref',
+    success: { status: 200, schema: toolRefSchema },
+  },
   'GET /v1/chats/:id/interactions': {
     summary: 'List pending interactions',
     success: { status: 200, schema: interactionsResponse },
@@ -251,6 +299,89 @@ const OPERATIONS: Readonly<Record<V1RouteId, Operation>> = {
   },
   'POST /v1/chats/:id/interrupt': { summary: 'Interrupt the executing turn only' },
   'POST /v1/chats/:id/stop': { summary: "Cancel this chat's open messages" },
+  'GET /v1/environments': {
+    summary: 'List the caller-owned environments across repositories',
+    success: { status: 200, schema: environmentListResponseSchema },
+  },
+  'POST /v1/environments': {
+    summary:
+      'Create a repository environment with its variables, secrets, setup commands and network secrets',
+    input: createEnvironmentBodySchema,
+    success: { status: 201, schema: createEnvironmentResponseSchema, locationHeader: true },
+    idempotent: true,
+    idempotencyRequired: true,
+  },
+  'GET /v1/environments/:id': {
+    summary: 'Read one environment. Secret values and envelopes are never returned',
+    success: { status: 200, schema: environmentResponseSchema },
+  },
+  'PATCH /v1/environments/:id': {
+    summary:
+      'Update an environment. Supplied plain variables and commands replace the saved ones; secret changes are explicit',
+    input: updateEnvironmentBodySchema,
+    success: { status: 200, schema: updateEnvironmentResponseSchema },
+  },
+  'DELETE /v1/environments/:id': {
+    summary: 'Delete an environment and its stored configuration',
+    success: { status: 200, schema: successResponseSchema },
+  },
+  'POST /v1/environments/:id/builds': {
+    summary:
+      'Build the environment snapshot at an expected configuration revision. Requires a ready BYOC connection or paid managed compute, the $1 balance minimum, and an Idempotency-Key. A conflict answers 409 build_in_progress, build_revision_changed or build_cleanup_pending',
+    input: requestEnvironmentBuildBodySchema,
+    success: {
+      status: 202,
+      schema: z.strictObject({
+        status: z.literal('accepted'),
+        buildId: z.uuid(),
+        created: z.boolean(),
+      }),
+      locationHeader: true,
+    },
+    idempotent: true,
+    idempotencyRequired: true,
+  },
+  'GET /v1/environments/:id/builds/current': {
+    summary: 'Read the current and latest build, the published snapshot and its staleness',
+    success: { status: 200, schema: environmentBuildStatusSchema },
+  },
+  'GET /v1/environments/:id/builds/:buildId': {
+    summary: 'Read one immutable build by its id. A build of another environment is not found',
+    success: { status: 200, schema: environmentBuildSummarySchema },
+  },
+  'GET /v1/environments/:id/builds/:buildId/logs': {
+    summary: 'Read a build log page. Requires environment management access',
+    query: environmentBuildLogsQuerySchema,
+    success: { status: 200, schema: environmentBuildLogsSchema },
+  },
+  'POST /v1/environments/:id/builds/:buildId/cancel': {
+    summary: 'Cancel an active build. Requires environment management access',
+    success: { status: 200, schema: environmentBuildCancelResultSchema },
+  },
+  'GET /v1/profiles': {
+    summary: 'List the caller-owned agent profiles',
+    success: { status: 200, schema: profileListResponseSchema },
+  },
+  'POST /v1/profiles': {
+    summary: 'Create a profile with its variables and setup commands in one transaction',
+    input: createProfileBodySchema,
+    success: { status: 201, schema: createProfileResponseSchema, locationHeader: true },
+    idempotent: true,
+    idempotencyRequired: true,
+  },
+  'GET /v1/profiles/:id': {
+    summary: 'Read one profile. Secret values are masked',
+    success: { status: 200, schema: profileResponseSchema },
+  },
+  'PATCH /v1/profiles/:id': {
+    summary: 'Update profile metadata',
+    input: updateProfileBodySchema,
+    success: { status: 200, schema: successResponseSchema },
+  },
+  'DELETE /v1/profiles/:id': {
+    summary: 'Delete a profile that no webhook trigger uses',
+    success: { status: 200, schema: successResponseSchema },
+  },
 };
 
 /** The JSON Schema of one Zod schema, with every unrepresentable part kept permissive. */
@@ -284,11 +415,13 @@ function successResponse(success: Success) {
   return {
     description: success.status === 202 ? 'Accepted for processing' : 'Success',
     ...(Object.keys(content).length === 0 ? {} : { content }),
-    ...(success.operationHeaders
+    ...(success.operationHeaders || success.locationHeader
       ? {
           headers: {
-            Location: { schema: { type: 'string' } },
-            'Retry-After': { schema: { type: 'integer' } },
+            ...(success.locationHeader || success.operationHeaders
+              ? { Location: { schema: { type: 'string' } } }
+              : {}),
+            ...(success.operationHeaders ? { 'Retry-After': { schema: { type: 'integer' } } } : {}),
           },
         }
       : {}),
@@ -371,7 +504,7 @@ export function v1OpenApiDocument(): Record<string, unknown> {
       parameters.push({
         name: 'Idempotency-Key',
         in: 'header',
-        required: false,
+        required: operation.idempotencyRequired === true,
         description:
           route.id === 'DELETE /v1/chats/:id'
             ? 'Recommended for resumable chat deletion. Replays one answer for 24 hours. Use 1 to 255 printable ASCII characters.'
@@ -388,7 +521,7 @@ export function v1OpenApiDocument(): Record<string, unknown> {
       title: 'Kilo Sandbox API',
       version: '1.0.0',
       description:
-        'Blank and repository-backed sandboxes, durable processes, workspace files, previews, changes and chats.',
+        'Blank, repository-backed, environment-backed and profile-backed sandboxes, durable processes, workspace files, previews, changes and chats.',
     },
     servers: [{ url: '/' }],
     components: {

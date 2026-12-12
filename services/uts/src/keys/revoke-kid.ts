@@ -7,10 +7,11 @@ import {
 } from '@kilocode/uts-contracts';
 import type { RemoveKidResult } from '../dos/UtsSignerDO';
 import { staffFailure, type StaffCheck } from '../operator/staff';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
-import type { ServiceTokenCheck, ServiceTokenVerifier } from '../subjects/service-tokens';
+import { callerFailure, type ServiceTokenVerifier } from '../subjects/service-tokens';
 import type { KidRemoval } from './lifecycle';
 
 /**
@@ -51,19 +52,6 @@ export type RevokeKidDeps = {
 const retryLater = (seconds: number) =>
   jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': String(seconds) });
 
-function callerFailure(caller: Exclude<ServiceTokenCheck, { status: 'verified' }>): Response {
-  switch (caller.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, { 'WWW-Authenticate': 'Bearer' });
-    case 'unavailable':
-      return retryLater(caller.retryAfterSeconds);
-    case 'insufficient_scope':
-    case 'workload_refused':
-      return jsonResponse({ error: 'insufficient_scope' }, 403);
-  }
-}
-
 function logFailure(event: string, fields: Record<string, unknown>): void {
   console.error(JSON.stringify({ event, ...fields }));
 }
@@ -72,6 +60,9 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
+  // The body is read, bounded and under a deadline, before either credential is checked: nothing
+  // the caller controls then waits between the staff check and the removal it admits.
+  const raw = await readBoundedJson(request, 1024);
   const caller = await deps.callers(
     request.headers.get('Authorization'),
     UTS_KEYS_REVOKE_KID_SCOPE
@@ -80,7 +71,7 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
   const staff = await deps.staff(request.headers.get(UTS_KEYS_STAFF_TOKEN_HEADER));
   if (staff.status !== 'ok') return staffFailure(staff);
 
-  const body = RevokeKidRequestSchema.safeParse(await request.json().catch(() => null));
+  const body = RevokeKidRequestSchema.safeParse(raw);
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
   const { kid } = body.data;
   const signer = signerOfTokenKid(kid);

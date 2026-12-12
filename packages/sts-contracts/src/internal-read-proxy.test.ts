@@ -5,12 +5,17 @@ import {
   INTERNAL_READ_PROXY_AUDIT_STREAMS,
   INTERNAL_READ_PROXY_DB_MAX_ROWS,
   INTERNAL_READ_PROXY_DB_MAX_TIMEOUT_MS,
+  INTERNAL_READ_PROXY_KNOWN_SERVICES,
   INTERNAL_READ_PROXY_TOKEN_PATTERN,
   InternalReadProxyDbQueryRequestSchema,
   InternalReadProxyDbQueryResultSchema,
   InternalReadProxyMintRequestSchema,
+  InternalReadProxyServiceErrorSchema,
+  InternalReadProxyTokenNameSchema,
   isInternalReadProxyAuditEvent,
+  isInternalReadProxyServiceEnabled,
   isValidInternalReadProxyStreamRest,
+  serviceResultHttpStatus,
 } from './internal-read-proxy';
 
 function sampleEvent(overrides: Partial<AuditEvent> = {}): AuditEvent {
@@ -42,11 +47,51 @@ function sampleEvent(overrides: Partial<AuditEvent> = {}): AuditEvent {
   };
 }
 
+function eventWith(
+  type: AuditEvent['type'],
+  attributes: AuditEvent['data']['attributes']
+): AuditEvent {
+  const base = sampleEvent({ type });
+  return { ...base, data: { ...base.data, attributes } };
+}
+
+const AXIOM_REQUEST_ATTRS = {
+  service: 'axiom',
+  tokenId: '22222222-2222-4222-8222-222222222222',
+  operation: 'apl',
+  requestSha256: 'b'.repeat(64),
+  requestLength: 80,
+  requestPreview: "['kilo-gateway'] | where status == ? | take ?",
+  target: 'kilo-gateway',
+};
+
 describe('internal-read-proxy contracts', () => {
   it('validates token format and mint defaults', () => {
     expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(`kilo_irp_db_${'A'.repeat(43)}`)).toBe(true);
     expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(`kilo_irp_db_${'A'.repeat(42)}`)).toBe(false);
     expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(`kilo_pat_${'A'.repeat(43)}`)).toBe(false);
+    const tokenOf = (service: string) => `kilo_irp_${service}_${'A'.repeat(43)}`;
+    for (const service of INTERNAL_READ_PROXY_KNOWN_SERVICES) {
+      expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(tokenOf(service))).toBe(true);
+    }
+    expect(INTERNAL_READ_PROXY_TOKEN_PATTERN.test(tokenOf('posthog'))).toBe(false);
+
+    expect(
+      InternalReadProxyMintRequestSchema.safeParse({
+        service: 'axiom',
+        name: 'Axiom laptop',
+        permissionGeneration: 1,
+      }).success
+    ).toBe(true);
+    expect(isInternalReadProxyServiceEnabled('db')).toBe(true);
+    expect(isInternalReadProxyServiceEnabled('axiom')).toBe(true);
+    expect(
+      InternalReadProxyMintRequestSchema.safeParse({
+        service: 'posthog',
+        name: 'Unknown',
+        permissionGeneration: 1,
+      }).success
+    ).toBe(false);
 
     const parsed = InternalReadProxyMintRequestSchema.parse({
       service: 'db',
@@ -63,6 +108,43 @@ describe('internal-read-proxy contracts', () => {
         permissionGeneration: 1,
       }).success
     ).toBe(false);
+  });
+
+  it('validates InternalReadProxyTokenNameSchema bounds and control characters', () => {
+    expect(InternalReadProxyTokenNameSchema.parse('Axiom laptop')).toBe('Axiom laptop');
+    expect(InternalReadProxyTokenNameSchema.parse('a'.repeat(100))).toBe('a'.repeat(100));
+    expect(InternalReadProxyTokenNameSchema.parse('  trimmed name  ')).toBe('trimmed name');
+    for (const name of [
+      '',
+      '   ',
+      'a'.repeat(101),
+      'bad\nname',
+      'bad\u001fname',
+      'bad\u007fname',
+    ]) {
+      expect(InternalReadProxyTokenNameSchema.safeParse(name).success).toBe(false);
+    }
+  });
+
+  it('keeps caller_all token.revoked audit events valid', () => {
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.token.revoked', {
+          service: 'db',
+          tokenId: '22222222-2222-4222-8222-222222222222',
+          revokedCount: 3,
+          reason: 'caller_all',
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.token.revoked', {
+          service: 'db',
+          reason: 'caller_all',
+        })
+      )
+    ).toBe(true);
   });
 
   it('bounds DB query timeout and row limits', () => {
@@ -101,7 +183,14 @@ describe('internal-read-proxy contracts', () => {
     expect(isValidInternalReadProxyStreamRest('query:0')).toBe(true);
     expect(isValidInternalReadProxyStreamRest('query:3')).toBe(true);
     expect(isValidInternalReadProxyStreamRest('query:4')).toBe(false);
-    expect(isValidInternalReadProxyStreamRest('ledger:axiom')).toBe(false);
+    for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine']) {
+      expect(isValidInternalReadProxyStreamRest(`ledger:${service}`)).toBe(true);
+    }
+    expect(isValidInternalReadProxyStreamRest('ledger:posthog')).toBe(false);
+    expect(isValidInternalReadProxyStreamRest('ledger:db:extra')).toBe(false);
+    expect(INTERNAL_READ_PROXY_AUDIT_STREAMS.ledger('production', 'analytics-engine')).toBe(
+      'internal-read-proxy:production:ledger:analytics-engine'
+    );
     expect(INTERNAL_READ_PROXY_AUDIT_STREAMS.ledger('production', 'db')).toBe(
       'internal-read-proxy:production:ledger:db'
     );
@@ -172,6 +261,373 @@ describe('internal-read-proxy contracts', () => {
             ...sampleEvent().data,
             attributes: { service: 'db', sql: 'SELECT email FROM kilocode_users' },
           },
+        })
+      )
+    ).toBe(false);
+  });
+
+  it('accepts non-db audit events with request metadata', () => {
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', AXIOM_REQUEST_ATTRS)
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.executed', {
+          ...AXIOM_REQUEST_ATTRS,
+          resultStatus: 'ok',
+          durationMs: 40,
+          rowCount: 12,
+          truncated: false,
+          bytesOut: 2048,
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.failed', {
+          ...AXIOM_REQUEST_ATTRS,
+          service: 'r2',
+          operation: 'get',
+          target: 'kilo-audit-archive',
+          resultStatus: 'not_found',
+          bytesOut: 24,
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.denied', {
+          service: 'sentry',
+          tokenId: '22222222-2222-4222-8222-222222222222',
+          operation: 'issue.events',
+          reason: 'revoked_session',
+        })
+      )
+    ).toBe(true);
+    for (const service of ['axiom', 'sentry', 'r2', 'analytics-engine']) {
+      expect(
+        isInternalReadProxyAuditEvent(
+          eventWith('ai.kilo.internal_read_proxy.token.issued', {
+            service,
+            tokenId: '22222222-2222-4222-8222-222222222222',
+            ttlDays: 7,
+            permissionGeneration: 1,
+            expiresAt: '2026-12-17T00:00:00.000Z',
+            ...(service === 'r2' ? { allowedBuckets: ['cloud-agent-runtime'] } : {}),
+          })
+        )
+      ).toBe(true);
+    }
+    // A non-db event must not carry db-only `sql*` attributes, nor omit its request hash.
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', {
+          ...AXIOM_REQUEST_ATTRS,
+          sqlPreview: 'SELECT 1',
+        })
+      )
+    ).toBe(false);
+    const withoutHash = Object.fromEntries(
+      Object.entries(AXIOM_REQUEST_ATTRS).filter(([key]) => key !== 'requestSha256')
+    );
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', withoutHash)
+      )
+    ).toBe(false);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', {
+          ...AXIOM_REQUEST_ATTRS,
+          target: 'Not A Slug!',
+        })
+      )
+    ).toBe(false);
+  });
+
+  it('rejects an operation that belongs to another service', () => {
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', {
+          ...AXIOM_REQUEST_ATTRS,
+          operation: 'query',
+        })
+      )
+    ).toBe(false);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', {
+          ...AXIOM_REQUEST_ATTRS,
+          service: 'r2',
+          operation: 'apl',
+        })
+      )
+    ).toBe(false);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.denied', {
+          service: 'db',
+          tokenId: '22222222-2222-4222-8222-222222222222',
+          operation: 'apl',
+          reason: 'forbidden',
+        })
+      )
+    ).toBe(false);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.denied', {
+          service: 'sentry',
+          tokenId: '22222222-2222-4222-8222-222222222222',
+          operation: 'list',
+          reason: 'forbidden',
+        })
+      )
+    ).toBe(false);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.denied', {
+          service: 'posthog',
+          tokenId: '22222222-2222-4222-8222-222222222222',
+          operation: 'query',
+          reason: 'forbidden',
+        })
+      )
+    ).toBe(false);
+  });
+
+  it('rejects upstream credentials and JWTs in any attribute value', () => {
+    // Fixtures are assembled from parts so secret scanners do not flag the test file itself.
+    for (const leaked of [
+      'xaat-0123456789abcdef',
+      'xapt-0123456789abcdef',
+      'sntrys_eyJpYXQiOjE3MDAwMDAwMDB9',
+      'sntryu_0123456789abcdef',
+      `eyJ${'a'.repeat(12)}.${'b'.repeat(12)}.signature`,
+      ['sk', '-proj-', 'a'.repeat(20)].join(''),
+      ['gh', 'p_', 'a'.repeat(36)].join(''),
+      ['github', '_pat_', 'a'.repeat(40)].join(''),
+      'Authorization: Bearer abc.def-ghi',
+      'authorization: Basic dXNlcjpwYXNz',
+      ['https://', '0123abcdef', '@o1.ingest.sentry.io/42'].join(''),
+    ]) {
+      expect(
+        isInternalReadProxyAuditEvent(
+          eventWith('ai.kilo.internal_read_proxy.query.admitted', {
+            ...AXIOM_REQUEST_ATTRS,
+            requestPreview: `['logs'] | where token == '${leaked}'`,
+          })
+        )
+      ).toBe(false);
+    }
+  });
+
+  it('keeps SQL Bearer/Basic aliases and lowercase identifiers in previews', () => {
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', {
+          ...AXIOM_REQUEST_ATTRS,
+          requestPreview: "['logs'] | project basic plan, bearer kind, task-0123456789abcdefgh",
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        sampleEvent({
+          data: {
+            ...sampleEvent().data,
+            attributes: {
+              ...sampleEvent().data.attributes,
+              sqlPreview:
+                'SELECT 1 AS Bearer, 2 AS Basic, t.authorization = basic, surveyj.users.id, (ARRAY[1,2])[t$authorization:basic + 1] FROM v',
+            },
+          },
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        sampleEvent({
+          data: {
+            ...sampleEvent().data,
+            attributes: {
+              ...sampleEvent().data.attributes,
+              sqlPreview: 'Authorization: Basic dXNlcjpwYXNz',
+            },
+          },
+        })
+      )
+    ).toBe(false);
+    expect(
+      isInternalReadProxyAuditEvent(
+        sampleEvent({
+          data: {
+            ...sampleEvent().data,
+            attributes: {
+              ...sampleEvent().data.attributes,
+              sqlPreview: ['Authorization: Bearer ', 'null', '.longopaquetoken'].join(''),
+            },
+          },
+        })
+      )
+    ).toBe(false);
+  });
+
+  it('maps upstream service refusals to HTTP statuses', () => {
+    expect(InternalReadProxyServiceErrorSchema.parse({ status: 'not_found' })).toEqual({
+      status: 'not_found',
+    });
+    expect(InternalReadProxyServiceErrorSchema.safeParse({ status: 'ok' }).success).toBe(false);
+    expect(serviceResultHttpStatus({ status: 'ok' })).toBe(200);
+    expect(serviceResultHttpStatus({ status: 'not_found' })).toBe(404);
+    expect(serviceResultHttpStatus({ status: 'not_configured' })).toBe(503);
+    expect(serviceResultHttpStatus({ status: 'unavailable', retryAfterSeconds: 10 })).toBe(503);
+    expect(
+      serviceResultHttpStatus({ status: 'query_error', code: 'upstream_400', message: 'bad' })
+    ).toBe(400);
+    expect(serviceResultHttpStatus({ status: 'timeout' })).toBe(408);
+  });
+
+  it('accepts attemptId on every query audit branch and rejects non-uuid attemptId', () => {
+    const attemptId = '33333333-3333-4333-8333-333333333333';
+    const dbRequest = {
+      service: 'db',
+      tokenId: '22222222-2222-4222-8222-222222222222',
+      attemptId,
+      operation: 'query',
+      sqlSha256: 'a'.repeat(64),
+      sqlLength: 12,
+      sqlPreview: 'SELECT 1',
+    };
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', dbRequest)
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.executed', {
+          ...dbRequest,
+          resultStatus: 'ok',
+          durationMs: 3,
+          bytesOut: 42,
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.failed', {
+          ...dbRequest,
+          resultStatus: 'query_error',
+          bytesOut: 42,
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.denied', {
+          service: 'db',
+          tokenId: '22222222-2222-4222-8222-222222222222',
+          attemptId,
+          operation: 'query',
+          reason: 'revoked_session',
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', {
+          ...AXIOM_REQUEST_ATTRS,
+          attemptId,
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.denied', {
+          service: 'r2',
+          tokenId: '22222222-2222-4222-8222-222222222222',
+          attemptId,
+          operation: 'get',
+          reason: 'revoked_session',
+        })
+      )
+    ).toBe(true);
+    for (const bad of [
+      eventWith('ai.kilo.internal_read_proxy.query.admitted', { ...dbRequest, attemptId: 'x' }),
+      eventWith('ai.kilo.internal_read_proxy.query.denied', {
+        service: 'db',
+        tokenId: '22222222-2222-4222-8222-222222222222',
+        attemptId: 'not-a-uuid',
+        operation: 'query',
+        reason: 'revoked_session',
+      }),
+    ]) {
+      expect(isInternalReadProxyAuditEvent(bad)).toBe(false);
+    }
+    // Absence stays valid for rolling compatibility with in-flight queued events.
+    const { attemptId: _omit, ...withoutAttemptId } = dbRequest;
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', withoutAttemptId)
+      )
+    ).toBe(true);
+  });
+
+  it('accepts token.issued allowedBuckets and query.denied upstream target (R2 readiness)', () => {
+    const issued = {
+      service: 'r2',
+      tokenId: '22222222-2222-4222-8222-222222222222',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      expiresAt: '2026-12-17T00:00:00.000Z',
+    };
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.token.issued', {
+          ...issued,
+          allowedBuckets: ['kilo-audit-archive', 'cloud-agent-runtime'],
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(eventWith('ai.kilo.internal_read_proxy.token.issued', issued))
+    ).toBe(false);
+    for (const allowedBuckets of [
+      [],
+      ['not-an-allowlisted-bucket'],
+      ['Bad_Bucket!'],
+      ['ab'],
+      ['-abc'],
+      Array(33).fill('bucket-1'),
+    ]) {
+      expect(
+        isInternalReadProxyAuditEvent(
+          eventWith('ai.kilo.internal_read_proxy.token.issued', { ...issued, allowedBuckets })
+        )
+      ).toBe(false);
+    }
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.denied', {
+          service: 'r2',
+          tokenId: '22222222-2222-4222-8222-222222222222',
+          operation: 'get',
+          target: 'kilo-audit-archive',
+          reason: 'revoked_session',
+        })
+      )
+    ).toBe(true);
+    // `target` is upstream-only: a db denial carrying it must fail strict validation.
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.denied', {
+          service: 'db',
+          tokenId: '22222222-2222-4222-8222-222222222222',
+          operation: 'query',
+          target: 'kilo-audit-archive',
+          reason: 'revoked_session',
         })
       )
     ).toBe(false);

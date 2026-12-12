@@ -11,6 +11,7 @@ import {
   UtsWorkflowPurposeSchema,
   UtsWorkGrantTargetSchema,
   UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
+  type UtsEnvironment,
   WorkflowGrantMigrateGitForgeRequestSchema,
   WorkflowGrantMigrateGitForgeResponseSchema,
   WorkflowGrantMigrateGitForgeRevokeRequestSchema,
@@ -27,7 +28,9 @@ import { z } from 'zod';
 import type { UtsConfig } from '../env';
 import { type Params, readForm } from '../oauth/params';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
+import type { FeedEntry } from '../revocation/entries';
 import type { FeedPublish } from '../revocation/publish';
+import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import { type WebClientKeys, authenticateWebClient } from '../bff/client-auth';
 import {
@@ -43,10 +46,15 @@ import {
   workflowGrantScopeRefusal,
   type ScopeRegistry,
 } from '../scopes/policy';
-import { NO_VERIFIER_RETRY_SECONDS, type ServiceTokenVerifier } from '../subjects/service-tokens';
+import {
+  NO_VERIFIER_RETRY_SECONDS,
+  callerFailure,
+  serviceTokenFailure,
+  type ServiceTokenVerifier,
+} from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
 import { sha256 } from '../token/credentials';
-import type { WorkflowGrantAccess } from './store';
+import type { WorkflowGrantAccess, WorkflowGrantStore } from './store';
 import { isWorkGrantScope, workSourceEnrollment } from './work-source';
 import type { WorkSources } from './work-source-store';
 import {
@@ -54,6 +62,9 @@ import {
   workflowTokenLifetimeSeconds,
   workflowTokenPoliciesFor,
 } from './policy';
+
+/** Every internal workflow-grant body names a grant, a scope or an organization: 8 KiB is ample. */
+const MAX_BODY_BYTES = 8 * 1024;
 
 /**
  * The durable workflow grant API (`workflow-grants.ts`, design 5.3).
@@ -280,26 +291,11 @@ export async function handleWorkflowTokenRequest(
     request.headers.get('Authorization'),
     UTS_WORKFLOW_TOKEN_MINT_SCOPE
   );
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${UTS_WORKFLOW_TOKEN_MINT_SCOPE}"`,
-      });
-    case 'unavailable':
-      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-        'Retry-After': String(check.retryAfterSeconds),
-      });
-    case 'workload_refused':
-    case 'verified':
-      break;
+  if (check.status !== 'verified' && check.status !== 'workload_refused') {
+    return serviceTokenFailure(check, UTS_WORKFLOW_TOKEN_MINT_SCOPE);
   }
   const workload = check.workload;
-  if (workload === null || deps.policies.status !== 'on') {
+  if (check.status !== 'verified' || workload === null || deps.policies.status !== 'on') {
     console.warn(
       JSON.stringify({
         event: 'uts.internal.workload_refused',
@@ -307,9 +303,9 @@ export async function handleWorkflowTokenRequest(
         workload,
       })
     );
-    return jsonResponse({ error: 'insufficient_scope' }, 403);
+    return callerFailure(check);
   }
-  const body = WorkflowTokenRequestSchema.safeParse(await request.json().catch(() => undefined));
+  const body = WorkflowTokenRequestSchema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!body.success) {
     return oauthError('invalid_request', 400, 'the body names a grant and a scope');
   }
@@ -436,47 +432,22 @@ export async function handleWorkflowGrantMigrateGitForgeRequest(
     request.headers.get('Authorization'),
     UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE
   );
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE}"`,
-      });
-    case 'unavailable':
-      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-        'Retry-After': String(check.retryAfterSeconds),
-      });
-    case 'workload_refused':
-      // The environment refuses this workload on this route (the migration is production-only):
-      // a named `web` token does not make the refusal a pass.
-      console.warn(
-        JSON.stringify({
-          event: 'uts.internal.workload_refused',
-          scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
-          workload: check.workload,
-        })
-      );
-      return jsonResponse({ error: 'access_denied' }, 403);
-    case 'verified':
-      break;
+  if (check.status !== 'verified' && check.status !== 'workload_refused') {
+    return serviceTokenFailure(check, UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE);
   }
-  const workload = check.workload;
-  if (workload !== FORGE_WORKLOAD) {
+  if (check.status !== 'verified' || check.workload !== FORGE_WORKLOAD) {
     console.warn(
       JSON.stringify({
         event: 'uts.internal.workload_refused',
         scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
-        workload,
+        workload: check.workload,
       })
     );
     return jsonResponse({ error: 'access_denied' }, 403);
   }
+  const workload = check.workload;
   const body = WorkflowGrantMigrateGitForgeRequestSchema.safeParse(
-    await request.json().catch(() => undefined)
+    await readBoundedJson(request, MAX_BODY_BYTES)
   );
   if (!body.success) {
     return oauthError(
@@ -555,37 +526,22 @@ export async function handleWorkflowGrantMigrateGitForgeRevokeRequest(
     request.headers.get('Authorization'),
     UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE
   );
-  switch (check.status) {
-    case 'missing':
-    case 'invalid':
-      return jsonResponse({ error: 'invalid_token' }, 401, {
-        'WWW-Authenticate': 'Bearer error="invalid_token"',
-      });
-    case 'insufficient_scope':
-      return jsonResponse({ error: 'insufficient_scope' }, 403, {
-        'WWW-Authenticate': `Bearer error="insufficient_scope", scope="${UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE}"`,
-      });
-    case 'unavailable':
-      return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
-        'Retry-After': String(check.retryAfterSeconds),
-      });
-    case 'workload_refused':
-    case 'verified':
-      break;
+  if (check.status !== 'verified' && check.status !== 'workload_refused') {
+    return serviceTokenFailure(check, UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE);
   }
-  const workload = check.workload;
-  if (workload !== FORGE_WORKLOAD) {
+  if (check.status !== 'verified' || check.workload !== FORGE_WORKLOAD) {
     console.warn(
       JSON.stringify({
         event: 'uts.internal.workload_refused',
         scope: UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
-        workload,
+        workload: check.workload,
       })
     );
     return jsonResponse({ error: 'access_denied' }, 403);
   }
+  const workload = check.workload;
   const body = WorkflowGrantMigrateGitForgeRevokeRequestSchema.safeParse(
-    await request.json().catch(() => undefined)
+    await readBoundedJson(request, MAX_BODY_BYTES)
   );
   if (!body.success)
     return oauthError(
@@ -621,6 +577,9 @@ export async function handleWorkflowGrantMigrateGitForgeRevokeRequest(
   }
   try {
     const entries = await deps.grants(store => store.revokeMigratedGitForgeGrant(revocation));
+    // A grant whose provenance no longer shows is neither retired nor refused: the backfill must
+    // not record it as done.
+    if (!Array.isArray(entries)) return jsonResponse({ error: 'unproven_migration' }, 409);
     if ((await deps.publish(entries)) !== 'published') return temporarilyUnavailable();
     return jsonResponse(
       WorkflowGrantMigrateGitForgeRevokeResponseSchema.parse({ revoked: entries.length > 0 }),
@@ -632,17 +591,48 @@ export async function handleWorkflowGrantMigrateGitForgeRevokeRequest(
   }
 }
 
+/** The Bitbucket grant revocation routes' workload, request body and statement. */
+type BitbucketGrantRevoke = {
+  workload: string;
+  schema: typeof BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema;
+  revoke: (
+    store: WorkflowGrantStore,
+    input: { environment: UtsEnvironment; grantId: string; organizationId: string }
+  ) => Promise<FeedEntry[]>;
+  failure: string;
+};
+
+const BITBUCKET_GRANT_REVOCATIONS: Record<
+  'workspace-access-token' | 'code-review',
+  BitbucketGrantRevoke
+> = {
+  'workspace-access-token': {
+    workload: FORGE_WORKLOAD,
+    schema: BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema,
+    revoke: (store, input) => store.revokeBitbucketWorkspaceAccessToken(input),
+    failure: 'bitbucket_workspace_access_token_grant_revoke',
+  },
+  'code-review': {
+    workload: BITBUCKET_WORKLOAD,
+    schema: BitbucketCodeReviewGrantRevokeRequestSchema,
+    revoke: (store, input) => store.revokeBitbucketCodeReview(input),
+    failure: 'bitbucket_code_review_grant_revoke',
+  },
+};
+
 /**
- * Answers `POST /internal/bitbucket-workspace-access-token-grants/revoke`: ends the `git-forge`
- * grant the web app created for one organization's Bitbucket workspace access token, then
- * publishes its revocation. The caller presents the STS mint scope and must be the web workload.
- * A grant of another purpose, workload, scope or organization is not ended, and a retried
- * retirement succeeds because the statement answers the live feed entries of the grant.
+ * Answers one Bitbucket grant revocation: ends the `git-forge` grant the web app created for one
+ * organization's Bitbucket credential, then publishes its revocation. The caller presents the
+ * STS mint scope and must be the kind's workload. A grant of another purpose, workload, scope or
+ * organization is not ended, and a retried retirement succeeds because the statement answers the
+ * live feed entries of the grant.
  */
-export async function handleBitbucketWorkspaceAccessTokenGrantRevoke(
+export async function handleBitbucketGrantRevoke(
   request: Request,
-  deps: Pick<WorkflowTokenDeps, 'config' | 'callers' | 'grants'> & { publish: FeedPublish }
+  deps: Pick<WorkflowTokenDeps, 'config' | 'callers' | 'grants'> & { publish: FeedPublish },
+  kind: keyof typeof BITBUCKET_GRANT_REVOCATIONS
 ): Promise<Response> {
+  const target = BITBUCKET_GRANT_REVOCATIONS[kind];
   if (request.method !== 'POST') {
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
@@ -654,17 +644,15 @@ export async function handleBitbucketWorkspaceAccessTokenGrantRevoke(
   if (caller.status === 'missing' || caller.status === 'invalid') {
     return jsonResponse({ error: 'invalid_token' }, 401);
   }
-  if (caller.status !== 'verified' || caller.workload !== FORGE_WORKLOAD) {
+  if (caller.status !== 'verified' || caller.workload !== target.workload) {
     return jsonResponse({ error: 'insufficient_scope' }, 403);
   }
-  const body = BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema.safeParse(
-    await request.json().catch(() => null)
-  );
+  const body = target.schema.safeParse(await readBoundedJson(request, MAX_BODY_BYTES));
   if (!body.success) return oauthError('invalid_request', 400, 'grant_id and org are required');
   if (deps.grants === null) return temporarilyUnavailable();
   try {
     const entries = await deps.grants(store =>
-      store.revokeBitbucketWorkspaceAccessToken({
+      target.revoke(store, {
         environment: deps.config.environment,
         grantId: body.data.grant_id,
         organizationId: body.data.org,
@@ -673,44 +661,6 @@ export async function handleBitbucketWorkspaceAccessTokenGrantRevoke(
     if ((await deps.publish(entries)) !== 'published') return temporarilyUnavailable();
     return new Response(null, { status: 204 });
   } catch (error) {
-    return failureResponse(error, 'bitbucket_workspace_access_token_grant_revoke');
-  }
-}
-
-export async function handleBitbucketCodeReviewGrantRevoke(
-  request: Request,
-  deps: Pick<WorkflowTokenDeps, 'config' | 'callers' | 'grants'> & { publish: FeedPublish }
-): Promise<Response> {
-  if (request.method !== 'POST') {
-    return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
-  }
-  const caller = await deps.callers(
-    request.headers.get('Authorization'),
-    UTS_WORKFLOW_TOKEN_MINT_SCOPE
-  );
-  if (caller.status === 'unavailable') return temporarilyUnavailable();
-  if (caller.status === 'invalid' || caller.status === 'missing') {
-    return jsonResponse({ error: 'invalid_token' }, 401);
-  }
-  if (caller.status !== 'verified' || caller.workload !== BITBUCKET_WORKLOAD) {
-    return jsonResponse({ error: 'insufficient_scope' }, 403);
-  }
-  const body = BitbucketCodeReviewGrantRevokeRequestSchema.safeParse(
-    await request.json().catch(() => null)
-  );
-  if (!body.success) return oauthError('invalid_request', 400, 'grant_id and org are required');
-  if (deps.grants === null) return temporarilyUnavailable();
-  try {
-    const entries = await deps.grants(store =>
-      store.revokeBitbucketCodeReview({
-        environment: deps.config.environment,
-        grantId: body.data.grant_id,
-        organizationId: body.data.org,
-      })
-    );
-    if ((await deps.publish(entries)) !== 'published') return temporarilyUnavailable();
-    return new Response(null, { status: 204 });
-  } catch (error) {
-    return failureResponse(error, 'bitbucket_code_review_grant_revoke');
+    return failureResponse(error, target.failure);
   }
 }

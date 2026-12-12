@@ -18,7 +18,7 @@ jest.mock('@kilocode/web-shared/lib/config.server', () => ({
 }));
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  browserSessionSetup: () => mockBrowserSessionSetup(),
+  existingBrowserSessionSetup: () => mockBrowserSessionSetup(),
   decodeBrowserSessionCookie: (value: string) => mockDecodeBrowserSessionCookie(value),
 }));
 
@@ -232,7 +232,7 @@ describe('sessionIngestUserCredential', () => {
   test('names the claim that failed and keeps it out of the dropped class', async () => {
     mockMintAccountToken.mockResolvedValue({
       kind: 'ok',
-      value: accessToken({ env: 'staging' }),
+      value: accessToken({ env: 'production' }),
     });
 
     const error = await failure();

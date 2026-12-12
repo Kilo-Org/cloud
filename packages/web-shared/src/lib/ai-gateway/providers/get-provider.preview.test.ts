@@ -11,6 +11,7 @@ import {
   expectProviderResult,
   firstRoute,
 } from '@kilocode/web-shared/tests/helpers/get-provider-result.helper';
+import { GatewayRoutingConfigUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-config';
 import type { ProviderRoutingDecision } from '@kilocode/web-shared/lib/ai-gateway/providers/routing-decision';
 import {
   findDirectByokCatalogModels,
@@ -170,6 +171,8 @@ function request(apiKind: GatewayChatApiKind): GatewayRequest {
       return { kind: apiKind, body: { model: MODEL, input: 'hello' } };
     case 'messages':
       return { kind: apiKind, body: { model: MODEL, messages: [], max_tokens: 16 } };
+    case 'generate_content':
+      return { kind: apiKind, body: { model: MODEL, contents: [] } };
   }
 }
 
@@ -1031,6 +1034,35 @@ describe('getProvider with an organization provider allow-list', () => {
     await expect(routeForOrganizationKeys(['moonshotai'], new Set())).resolves.toEqual({
       route: 'kilo',
       gateway: 'openrouter',
+    });
+  });
+
+  test('previewByokRouting degrades kilo gateway to openrouter when routing config is cold-unavailable', async () => {
+    const user = await insertTestUser();
+    jest.mocked(findDirectByokCatalogModels).mockResolvedValue([]);
+    jest
+      .mocked(shouldRouteToVercel)
+      .mockRejectedValueOnce(new GatewayRoutingConfigUnavailableError('gatewayModels[vercel]'));
+
+    const preview = await previewByokRouting({
+      fromDb: db,
+      owner: { type: 'user', id: user.id },
+      requestedModel: MODEL,
+      apiKind: 'chat_completions',
+      kiloCreditsFallback: true,
+    });
+
+    expect(preview).toEqual({
+      kind: 'routes',
+      steps: [
+        {
+          route: 'kilo',
+          outcome: 'used',
+          byokFallback: 'none',
+          servesApiKind: true,
+          gateway: 'openrouter',
+        },
+      ],
     });
   });
 });

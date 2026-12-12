@@ -9,11 +9,16 @@ import {
   ACCESS_TOKEN_TYPE,
   MintRequestSchema,
   SERVICE_TOKEN_LIFETIME_SECONDS,
+  STS_GITHUB_APP_RELAY_STS_MINT,
+  STS_INTERNAL_WORKLOAD,
+  STS_SCOPE_REGISTRY,
   StsEnvironmentSchema,
   WorkloadNameSchema,
+  isRegisteredStsScope,
   serviceSubject,
   type IssuedToken,
   type MintRequest,
+  type StsScopeRegistry,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
@@ -26,6 +31,7 @@ import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import {
   MIN_TOKEN_LIFETIME_SECONDS,
   RELAY_DELAY_MS,
+  STS_INTERNAL_IDENTITY,
   TOKEN_AUDIT_PRUNE_INTERVAL_MS,
   TOKEN_AUDIT_RETENTION_MS,
   TOKEN_KEY_SET_NOTIFY_DEADLINE_MS,
@@ -33,6 +39,9 @@ import {
 } from '../constants';
 import * as schema from '../db/token-signer-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
+import { policyIndex } from '../policy';
+import type { PolicyIndex } from '../policy/load';
+import { effectivePolicy } from '../policy/schema';
 import {
   advanceKeyRing,
   keyRingDueAt,
@@ -128,9 +137,19 @@ export class TokenSignerDO extends DurableObject<Env> {
   #servicingAlarm = false;
   /** The note of the latest change, while it is in flight; `getJwks` answers only after it. */
   #notifying: Promise<void> | null = null;
+  /** The policies and scope registry each mint is re-checked against (a subclass may swap them). */
+  readonly #policies: PolicyIndex;
+  readonly #scopes: StsScopeRegistry;
+
+  /** The deployed policies; the local dev stack's subclass serves its local policies instead. */
+  static readonly policies: PolicyIndex = policyIndex;
+  /** The deployed scope registry; the local dev stack's subclass adds its local scopes. */
+  static readonly scopes: StsScopeRegistry = STS_SCOPE_REGISTRY;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    this.#policies = new.target.policies;
+    this.#scopes = new.target.scopes;
     const config = readConfig(env);
     this.#config = config;
     let shard = 0;
@@ -156,6 +175,15 @@ export class TokenSignerDO extends DurableObject<Env> {
       await migrate(drizzle(ctx.storage, { schema }), migrations);
     });
   }
+  /** Test-only policy index override; replaces `policies` when set. */
+  static policyIndexOverride: PolicyIndex | null = null;
+  /** Test-only scope registry override; replaces `scopes` when set. */
+  static scopeRegistryOverride: StsScopeRegistry | null = null;
+  /**
+   * Backpressure cap on unrelayed audit rows per signer shard before refusing mints: about 20
+   * minutes of a shard's peak 211 rows/s, far below what a Durable Object holds.
+   */
+  static maxUnrelayedRows = 250_000;
 
   async mint(raw: TokenSignRequest): Promise<TokenSignResult> {
     const input = TokenSignRequestSchema.parse(raw);
@@ -163,8 +191,37 @@ export class TokenSignerDO extends DurableObject<Env> {
       // Meant for another environment: refuse rather than sign for it.
       return { status: 'unavailable' };
     }
+    // Re-evaluate each requested `{audience, scope}` against this DO's own compiled policy index
+    // so a draining HTTP isolate after a grant-removal deploy cannot keep minting withdrawn scopes.
+    // STS's own relay token has no policy file: only STS objects call the signer with the
+    // `sts-internal` identity, and that identity may mint the relay scope alone.
+    if (input.workload === STS_INTERNAL_WORKLOAD && input.identity === STS_INTERNAL_IDENTITY) {
+      const relayOnly = input.request.tokens.every(
+        entry =>
+          entry.audience === STS_GITHUB_APP_RELAY_STS_MINT.audience &&
+          entry.scope === STS_GITHUB_APP_RELAY_STS_MINT.scope
+      );
+      if (!relayOnly) return { status: 'unavailable' };
+    } else {
+      const activePolicies = TokenSignerDO.policyIndexOverride ?? this.#policies;
+      const activeScopes = TokenSignerDO.scopeRegistryOverride ?? this.#scopes;
+      const rawPolicy = activePolicies.get(this.#config.environment, input.workload);
+      const policy =
+        rawPolicy === null ? null : effectivePolicy(rawPolicy, this.#config.environment);
+      const granted =
+        policy !== null &&
+        input.request.tokens.every(
+          entry =>
+            isRegisteredStsScope(entry.audience, entry.scope, activeScopes) &&
+            policy.audiences.includes(entry.audience) &&
+            policy.scopes.includes(entry.scope)
+        );
+      if (!granted) return { status: 'unavailable' };
+    }
+    if (this.#audit.unrelayedCount() >= TokenSignerDO.maxUnrelayedRows) {
+      return { status: 'unavailable' };
+    }
     await this.#advanceIfDue();
-
     const issuedAt = Math.floor(Date.now() / 1000);
     const lifetimeCap = issuedAt + SERVICE_TOKEN_LIFETIME_SECONDS;
     const expiresAt =

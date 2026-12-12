@@ -1,5 +1,4 @@
 import {
-  resourceOriginOf,
   UTS_ORGS_LIST_PATH,
   UTS_ORGS_LIST_SCOPE,
   UTS_SSO_RESOLVE_PATH,
@@ -7,15 +6,10 @@ import {
   UtsOrgsListResponseSchema,
   UtsSsoResolveResponseSchema,
 } from '@kilocode/uts-contracts';
-import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import type { WaitUntil } from '../db/client';
 import type { Env, UtsConfig } from '../env';
-import type { PrincipalMintBinding } from '../workflow-grants/security-principal';
+import { postWeb } from '../web-internal';
 import type { OrgsDirectory, SsoAuthority } from './ports';
-
-function canMint(binding: Env['STS']): binding is NonNullable<Env['STS']> & PrincipalMintBinding {
-  return typeof binding?.mintTokens === 'function';
-}
 
 /** The step of the call that refused it; ids and outcomes only, never a token or an input. */
 type AuthorityStage = 'unavailable' | 'token' | 'request' | 'http' | 'response';
@@ -65,57 +59,35 @@ async function readWebAnswer(
 ): Promise<unknown> {
   const startedAt = Date.now();
   const elapsed = () => Date.now() - startedAt;
-  const origin = resourceOriginOf(config.environment, 'kilo-api');
-  if (origin === null || !canMint(binding)) {
+  const posted = await postWeb(binding, config, context, call);
+  if (posted.status === 'unavailable') {
     logAuthorityFailed(event, {
       stage: 'unavailable',
-      reason: origin === null ? 'no_origin' : 'no_binding',
+      reason: posted.reason,
       elapsedMs: elapsed(),
     });
     return null;
   }
-  let read;
-  try {
-    read = await readStsToken(binding, { audience: 'web', scope: call.scope }, context);
-  } catch {
+  if (posted.status === 'token_failed') {
     logAuthorityFailed(event, {
       stage: 'token',
-      reason: 'threw',
+      reason: posted.reason,
       elapsedMs: elapsed(),
-      error: 'threw',
+      ...(posted.deniedReason === undefined ? {} : { deniedReason: posted.deniedReason }),
+      ...(posted.reason === 'threw' ? { error: 'threw' } : {}),
     });
     return null;
   }
-  if (read.kind !== 'token') {
-    logAuthorityFailed(event, {
-      stage: 'token',
-      reason: read.reason,
-      elapsedMs: elapsed(),
-      ...(read.deniedReason === undefined ? {} : { deniedReason: read.deniedReason }),
-    });
-    return null;
-  }
-  let response: Response;
-  try {
-    response = await fetch(new URL(call.path, origin), {
-      method: 'POST',
-      body: JSON.stringify(call.body),
-      headers: { authorization: `Bearer ${read.token}`, 'content-type': 'application/json' },
-      redirect: 'manual',
-      signal: AbortSignal.timeout(8_000),
-    });
-  } catch (error) {
+  if (posted.status === 'request_failed') {
     logAuthorityFailed(event, {
       stage: 'request',
       reason: 'failed',
       elapsedMs: elapsed(),
-      error:
-        error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
-          ? 'timeout'
-          : 'network',
+      error: posted.reason,
     });
     return null;
   }
+  const response = posted.response;
   if (!response.ok) {
     await response.body?.cancel().catch(() => undefined);
     logAuthorityFailed(event, {

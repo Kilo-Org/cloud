@@ -7,6 +7,7 @@ import { roleAllowsScopes, selectTokenScopes } from '../grants/refresh-queries';
 import { needsPerSessionMint } from '../scopes/policy';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import {
+  authorityForBoundRow,
   browserSessionSatisfiesOrgSso,
   lockSelectedOrgAuthority,
   orgAuthorityRole,
@@ -15,8 +16,6 @@ import { accessTokenLifetimeSeconds } from '../token/mint';
 import { writeSessionAudit } from './session-audit';
 import { acceptClientAssertion, byteaParameter, subjectNotRevoked } from './session-queries';
 import type { WebCodeInput, WebCodeResult, WebSession } from './store';
-
-const clock = z.object({ at: z.string() });
 
 export function currentHandleSession(row: typeof browserSessions.$inferSelect): WebSession {
   const current = z
@@ -41,11 +40,13 @@ export function currentHandleSession(row: typeof browserSessions.$inferSelect): 
   };
 }
 
-async function tokenDetails(tx: UtsDb, row: typeof browserSessions.$inferSelect, scopes: string[]) {
+async function tokenDetails(
+  row: typeof browserSessions.$inferSelect,
+  scopes: string[],
+  at: string
+) {
   const session = currentHandleSession(row);
-  const mintTime = new Date(
-    clock.parse((await tx.execute(sql`SELECT now()::text AS at`)).rows[0]).at
-  );
+  const mintTime = new Date(at);
   const tokenIds = scopes.map(() => crypto.randomUUID());
   const lifetime = scopes.map(accessTokenLifetimeSeconds);
   const cap = Math.max(
@@ -165,9 +166,22 @@ export async function exchangeWebCode(
   const chosen = selectTokenScopes(code.scopes, input);
   if (chosen.outcome !== 'ok') return { outcome: chosen.outcome };
   if (needsPerSessionMint(chosen.scopes, utsScopeEntry)) return { outcome: 'invalid_scope' };
-  if (code.orgId !== null) await lockSelectedOrgAuthority(tx, code.accountId, code.orgId);
-  const [session] = await tx
-    .select()
+  if (code.orgId !== null) {
+    authorityForBoundRow(code.orgId, authority);
+    await lockSelectedOrgAuthority(tx, code.accountId, code.orgId);
+  }
+  // A step-up that completed after this code was issued already moved the session's proof
+  // forward. Exchanging the older code would mint a token from the stale proof, so the code is
+  // refused before it is consumed or the stepped-up handle is rotated; its timestamp and its
+  // methods stay one pair. Postgres compares both sides, so neither loses its microseconds to a
+  // JavaScript `Date`. The same lock statement carries the transaction clock the mint uses, so a
+  // second `SELECT now()` is unnecessary.
+  const [locked] = await tx
+    .select({
+      session: browserSessions,
+      at: sql<string>`now()::text`,
+      handleNewerThanCode: sql<boolean>`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${code.createdAt}::timestamptz`,
+    })
     .from(browserSessions)
     .where(
       and(
@@ -181,19 +195,9 @@ export async function exchangeWebCode(
       )
     )
     .for('update');
-  if (!session) return { outcome: 'invalid_grant' };
-  // A step-up that completed after this code was issued already moved the session's proof
-  // forward. Exchanging the older code would mint a token from the stale proof, so the code is
-  // refused before it is consumed or the stepped-up handle is rotated; its timestamp and its
-  // methods stay one pair. Postgres compares both sides, so neither loses its microseconds to a
-  // JavaScript `Date`.
-  const [proof] = await tx
-    .select({
-      handleNewerThanCode: sql<boolean>`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${code.createdAt}::timestamptz`,
-    })
-    .from(browserSessions)
-    .where(eq(browserSessions.id, session.id));
-  if (proof?.handleNewerThanCode === true) return { outcome: 'invalid_grant' };
+  if (!locked) return { outcome: 'invalid_grant' };
+  const session = locked.session;
+  if (locked.handleNewerThanCode) return { outcome: 'invalid_grant' };
   // The code, its session and its proof are valid here, so a prepared hold that masks an
   // otherwise active account answers its own retryable refusal and the code stays unconsumed: the
   // same callback completes once the hold aborts. Every invalid, expired, spent or revoked input
@@ -208,7 +212,6 @@ export async function exchangeWebCode(
   const standing = await accountStanding(tx, code.accountId);
   if (standing === 'held') return { outcome: 'account_held' };
   if (standing !== 'active') return { outcome: 'invalid_grant' };
-  if (input.inspect) return { outcome: 'inspected', subject: session.accountId };
   let live = session;
   if (!retry) {
     const [step] = await tx
@@ -223,10 +226,8 @@ export async function exchangeWebCode(
         )
       );
     const candidateAuthTime = sql`greatest(${code.authTime}::timestamptz, ${step.at}::timestamptz)`;
-    // The confirmation that completed the step-up writes the session's proof in another
-    // transaction, which can land after the step-up's own `completed_at`. A proof newer than the
-    // folded step-up stays as the one pair: replacing its timestamp with the older candidate
-    // would drop the passkey it proved.
+    // A step-up that moved the session's proof forward after this code's sign-in stays as the one
+    // pair: replacing its timestamp with the older candidate would drop the passkey it proved.
     const keepHandleProof = sql`${browserSessions.handleAuthTime} IS NOT NULL AND ${browserSessions.handleAuthTime} > ${candidateAuthTime}`;
     await tx
       .update(authorizationCodes)
@@ -234,13 +235,19 @@ export async function exchangeWebCode(
       .where(match);
     const candidateAmr =
       step.at !== null && !code.amr.includes('passkey') ? [...code.amr, 'passkey'] : code.amr;
+    const amr = sql`${sql.param(candidateAmr)}::uts.auth_method[]`;
+    // The purpose a step-up ceremony proved belongs to that exact proof: it survives only while
+    // the handle keeps the same time and methods, never beside a newer or different pair.
+    const sameHandleProof = sql`(${keepHandleProof}) OR (${browserSessions.handleAuthTime} = ${candidateAuthTime}
+      AND ${browserSessions.handleAmr} @> ${amr} AND ${browserSessions.handleAmr} <@ ${amr})`;
     const [updated] = await tx
       .update(browserSessions)
       .set({
         handleHash,
         handleIssuedAt: sql`now()`,
         handleAuthTime: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAuthTime} ELSE ${candidateAuthTime} END`,
-        handleAmr: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAmr} ELSE ${sql.param(candidateAmr)}::uts.auth_method[] END`,
+        handleAmr: sql`CASE WHEN ${keepHandleProof} THEN ${browserSessions.handleAmr} ELSE ${amr} END`,
+        handleStepUpPurpose: sql`CASE WHEN ${sameHandleProof} THEN ${browserSessions.handleStepUpPurpose} END`,
         lastSeenAt: sql`now()`,
         idleExpiresAt: sql`least(${browserSessions.expiresAt}, now() + interval '14 days')`,
       })
@@ -248,7 +255,7 @@ export async function exchangeWebCode(
       .returning();
     live = updated;
   }
-  const { attributes, minted } = await tokenDetails(tx, live, chosen.scopes);
+  const { attributes, minted } = await tokenDetails(live, chosen.scopes, locked.at);
   await writeSessionAudit(tx, {
     environment: input.environment,
     type: 'ai.kilo.uts.token.issued',

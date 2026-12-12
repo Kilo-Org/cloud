@@ -26,7 +26,7 @@ export type SecretsEnv = {
 };
 
 export function secretsFor(env: SecretsEnv): SecretReader {
-  if (env.AUDIT_ENVIRONMENT === 'local' && env.AUDIT_RELAY_LOCAL_SECRETS) {
+  if (env.AUDIT_ENVIRONMENT === 'development' && env.AUDIT_RELAY_LOCAL_SECRETS) {
     return localSecrets(env.AUDIT_RELAY_LOCAL_SECRETS);
   }
   // The shared client holds the bundle and its ETag, so every later batch, Durable Object request

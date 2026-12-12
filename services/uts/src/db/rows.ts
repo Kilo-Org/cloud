@@ -126,6 +126,7 @@ export const BrowserSessionRowSchema = z.strictObject({
   sso_connection_id: z.string().nullable(),
   sso_organization_id: z.string().nullable(),
   selected_sso_activation: uuid.nullable(),
+  handle_step_up_purpose: z.string().nullable(),
 });
 
 export const DeviceSessionRowSchema = z.strictObject({
@@ -213,7 +214,7 @@ export const RefreshGrantRowSchema = z.strictObject({
   /** The app grant a widget grant was exchanged from (migration 0024); null for any other grant. */
   parent_grant_id: uuid.nullable(),
   /** The environment a widget grant's audit rows name (migration 0024); null for any other grant. */
-  audit_environment: z.enum(['development', 'staging', 'production']).nullable(),
+  audit_environment: UtsEnvironmentSchema.nullable(),
   /** The widget grant's issuer revision, allocated at insert (migration 0041). */
   widget_revision: z.bigint().nullable(),
   selected_sso_connection: z.string().nullable(),
@@ -264,6 +265,7 @@ export const ThirdPartyGrantFamilyRowSchema = z.strictObject({
   selected_sso_browser_session_id: uuid.nullable(),
   selected_sso_connection: z.string().nullable(),
   selected_sso_organization: z.string().nullable(),
+  sso_organization_id: z.string().nullable(),
 });
 
 export const ThirdPartyRefreshTokenRowSchema = z.strictObject({
@@ -413,6 +415,7 @@ export const SignInFlowRowSchema = z.strictObject({
   workos_connection_id: z.string().nullable(),
   workos_organization_id: z.string().nullable(),
   app_organization_id: uuid.nullable(),
+  exchange_attempts: z.number().int(),
 });
 
 const signupJa4Digest = z.string().regex(UTS_SIGNUP_JA4_DIGEST_RE);
@@ -424,6 +427,7 @@ const SignInSignupJa4RowSchema = z.strictObject({
   created_at: timestamp,
   expires_at: timestamp,
   bound_at: timestamp.nullable(),
+  consumed_at: timestamp.nullable(),
 });
 
 export const SignInPendingSignUpRowSchema = z.strictObject({
@@ -475,6 +479,8 @@ export const NetworkEmailStartAttestationRowSchema = z.strictObject({
   client_network: z.string(),
   attempts: z.number().int(),
   window_started_at: timestamp,
+  day_started_at: timestamp.nullable(),
+  day_attempts: z.number().int(),
 });
 
 export const EmailStartPlayDecodeBudgetRowSchema = z.strictObject({
@@ -584,6 +590,8 @@ export const WorkflowGrantRowSchema = z.strictObject({
   revoked_at: timestamp.nullable(),
   source_bound: z.boolean(),
   server_migration: z.boolean(),
+  sso_connection_id: z.string().nullable(),
+  sso_organization_id: z.string().nullable(),
 });
 
 export const RevocationRowSchema = z.strictObject({
@@ -847,6 +855,12 @@ export const IDENTITY_STORE_TABLES = {
   network_email_sign_in_starts: NetworkEmailSignInStartRowSchema,
   network_email_start_attestations: NetworkEmailStartAttestationRowSchema,
   email_start_play_decode_budget: EmailStartPlayDecodeBudgetRowSchema,
+  play_decode_budget: z.strictObject({
+    scope: z.enum(['account', 'project']),
+    key: z.string(),
+    day: timestamp,
+    decodes: z.number().int(),
+  }),
   personal_access_tokens: PersonalAccessTokenRowSchema,
   org_bot_keys: OrgBotKeyRowSchema,
   ci_trust_policies: CiTrustPolicyRowSchema,
@@ -907,6 +921,7 @@ export const IDENTITY_STORE_TABLES = {
     expires_at: timestamp,
     ended_at: timestamp.nullable(),
   }),
+  workspace_sidebar_grant_revocations: z.strictObject({ id: uuid, parent_binding: jsonObject }),
   revocations: RevocationRowSchema,
   dpop_proofs: DpopProofRowSchema,
   notices: NoticeRowSchema,
@@ -945,7 +960,7 @@ export const IDENTITY_STORE_TABLES = {
     operation_id: uuid,
   }),
   web_authority_readiness: z.strictObject({
-    environment: z.enum(['development', 'staging', 'production']),
+    environment: UtsEnvironmentSchema,
     fresh_until: timestamp,
     generation: z.bigint(),
   }),

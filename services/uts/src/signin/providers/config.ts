@@ -127,7 +127,7 @@ export type SsoConfig = Configured<{
 export type EmailHashKey = Configured<{ hashKey: Uint8Array }>;
 
 /**
- * Who may receive email. Production sends to any address; staging and development send only to
+ * Who may receive email. Production sends to any address; development sends only to
  * the addresses and domains of `UTS_MAIL_ALLOWED_RECIPIENTS`, because their sign-in form takes
  * any typed address and their accounts may hold real ones.
  */

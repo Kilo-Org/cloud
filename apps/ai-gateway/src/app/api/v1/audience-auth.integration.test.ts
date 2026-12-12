@@ -110,7 +110,11 @@ import {
 } from '@kilocode/db/schema';
 import * as drizzle from '@kilocode/web-shared/lib/drizzle';
 import { eq } from 'drizzle-orm';
-import { BOUNCER_WATCH_BOT, KILO_API_WATCH_CATALOG_SCOPE } from '@kilocode/uts-contracts';
+import {
+  BOUNCER_WATCH_BOT,
+  KILO_API_WATCH_CATALOG_SCOPE,
+  UTS_THIRD_PARTY_OAUTH_DOCS_URL,
+} from '@kilocode/uts-contracts';
 import { authorizeBotCatalog } from '@kilocode/web-shared/lib/ai-gateway/handlers/bot-catalog-auth';
 import {
   getGatewayUserFromAuth,
@@ -392,6 +396,7 @@ describe('gateway models audience authentication', () => {
           authorization_servers: ['https://uts.test'],
           scopes_supported: ['kilo-gateway:inference'],
           bearer_methods_supported: ['header'],
+          resource_documentation: UTS_THIRD_PARTY_OAUTH_DOCS_URL,
         });
         expect(challengedEndpoint).toBe('https://ai-gateway.kilo.ai/api/v1/embeddings');
       });
@@ -717,7 +722,7 @@ describe('gateway models audience authentication', () => {
       ['truncated header', (await fixture.token(claims)).split('.')[0], 401],
       ['audience', await fixture.token({ ...claims, aud: KILO_API_AUDIENCE }), 403],
       ['scope', await fixture.token({ ...claims, scope: 'kilo-api:profile.read' }), 403],
-      ['environment', await fixture.token({ ...claims, env: 'staging' }), 401],
+      ['environment', await fixture.token({ ...claims, env: 'production' }), 401],
       ['client', await fixture.token({ ...claims, client_id: 'fixture-disallowed-client' }), 403],
       ['expired', await fixture.token({ ...claims, iat: 1, exp: 2 }), 401],
       ['STS', await fixture.token({ ...claims, iss: 'https://sts.test' }), 401],
@@ -759,7 +764,7 @@ describe('gateway models audience authentication', () => {
       status: 'configured',
       transport: {
         ...transport,
-        environment: 'staging',
+        environment: 'production',
         scopeRegistry: (audience, scope) =>
           audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
             ? { requiresSession: false, patEligible: true }
@@ -872,7 +877,7 @@ describe('gateway models audience authentication', () => {
       status: 'configured',
       transport: {
         ...transport,
-        environment: 'staging',
+        environment: 'production',
         scopeRegistry: (audience, scope) =>
           audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
             ? { requiresSession: false, patEligible: true }
@@ -1043,7 +1048,7 @@ describe('gateway models audience authentication', () => {
       status: 'configured',
       transport: {
         ...plain,
-        environment: 'staging',
+        environment: 'production',
         scopeRegistry: (audience, scope) =>
           audience === KILO_GATEWAY_AUDIENCE && scope === INFERENCE_SCOPE
             ? { requiresSession: false, patEligible: true }
@@ -1239,7 +1244,7 @@ describe('gateway models audience authentication', () => {
       [await orgRequest(apiBot, otherOrg), 403],
       [await orgRequest(apiBot, organizationId, '?audience=shared_services'), 403],
       [await modelsRequest(await fixture.foreignToken(claims)), 401],
-      [await modelsRequest(await fixture.token({ ...claims, env: 'staging' })), 401],
+      [await modelsRequest(await fixture.token({ ...claims, env: 'production' })), 401],
       [await modelsRequest(await fixture.token({ ...claims, sub: 'bot-internal-revoked' })), 401],
       [await modelsRequest(await fixture.token({ ...claims, sub: 'bot-internal-other' })), 403],
       [await modelsRequest(await fixture.token({ ...claims, req: 'web' })), 403],

@@ -114,7 +114,7 @@ describe('the STS-protected resource metadata under the production pin', () => {
     expect(
       gitServiceResourceMetadata({
         WORKER_ENV: 'development',
-        STS_ENVIRONMENT: 'staging',
+        STS_ENVIRONMENT: 'development',
         STS_RESOURCE_ORIGIN: 'http://127.0.0.1:8787',
         INTERNAL_CREDENTIAL_ACCEPT: 'legacy-only',
       })

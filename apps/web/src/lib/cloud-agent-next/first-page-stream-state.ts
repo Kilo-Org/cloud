@@ -8,6 +8,7 @@ import {
   readNativeUtsFirstPageStreamState,
   readUtsFirstPageStreamState,
 } from './personal-session-read';
+import type { ScopedBrowserContext } from './scoped-browser-client';
 
 export type FirstPageStreamState = {
   /** The latest stored event id, so the first connect replays from it. */
@@ -16,15 +17,7 @@ export type FirstPageStreamState = {
   preparationAttempts: PreparationAttempt[];
 };
 
-type FirstPageContext = Pick<
-  TRPCContext,
-  | 'user'
-  | 'headersList'
-  | 'scopedUtsBrowserSession'
-  | 'webSessionId'
-  | 'webSessionPepper'
-  | 'userBearerFamily'
->;
+type FirstPageContext = ScopedBrowserContext & Pick<TRPCContext, 'userBearerFamily'>;
 
 /** Reads the stream state the session's first transcript page carries. */
 export async function readFirstPageStreamState(

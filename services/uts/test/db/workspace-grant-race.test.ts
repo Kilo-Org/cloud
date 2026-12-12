@@ -2,7 +2,11 @@ import { WorktreeGrantBindingSchema } from '@kilocode/worker-utils/worktree-runt
 import { WorkspaceParentBindingSchema } from '@kilocode/worker-utils/workspace-sidebar-grant';
 import { expect, it } from 'vitest';
 import { IdentityStore } from '../../src/db/client';
-import { sidebarGrant, worktreeGrant } from '../../src/exchange/workspace-grant-store';
+import {
+  revokeWorktreeGrant,
+  sidebarGrant,
+  worktreeGrant,
+} from '../../src/exchange/workspace-grant-store';
 import { insertAccount, insertBrowserSession, randomHash, TestDatabase } from './harness';
 
 const environment = 'development';
@@ -109,14 +113,7 @@ it('serializes workspace retirement against renewal and derivation on two connec
       "SELECT pg_advisory_xact_lock(hashtextextended('worktree_runtime_grant:' || $1::uuid::text, 0))",
       [destination.grantId]
     );
-    const stop = worktreeGrant(
-      storeA,
-      environment,
-      { action: 'revoke', binding },
-      destination,
-      null,
-      null
-    );
+    const stop = revokeWorktreeGrant(storeA, binding);
     let renewal: Promise<unknown> | undefined;
     try {
       await blocked(pa);
@@ -132,7 +129,8 @@ it('serializes workspace retirement against renewal and derivation on two connec
     } finally {
       await owner.query('ROLLBACK');
     }
-    expect(await stop).toBeNull();
+    // The revoke answers the entry its tombstone wrote, for the route to publish before its 204.
+    expect(await stop).toMatchObject([{ kind: 'workflow_grant', id: destination.grantId }]);
     expect(await renewal).toBeNull();
 
     await owner.query('BEGIN');
@@ -178,6 +176,100 @@ it('serializes workspace retirement against renewal and derivation on two connec
       { grant_type: 'worktree_runtime', action: 'issue', actor: 'user' },
       { grant_type: 'workspace_sidebar', action: 'register', actor: 'user' },
     ]);
+  } finally {
+    await db.drop();
+  }
+}, 30_000);
+
+it('B4-39: a revoke before register tombstones the sidebar grant, and a mismatched revoke leaves the live row untouched', async () => {
+  const db = await TestDatabase.create();
+  try {
+    const owner = await db.connectAsOwner();
+    const store = new IdentityStore(await db.connect('uts_app_a'));
+    const account = await insertAccount(owner);
+    const id = await insertBrowserSession(owner, account);
+    const issuedAt = new Date();
+    const kid = 'workspace-fixture';
+    await owner.query(
+      "UPDATE uts.browser_sessions SET handle_hash=$3, handle_issued_at=$2, handle_auth_time=$2, handle_amr='{oauth}' WHERE id=$1",
+      [id, issuedAt, randomHash()]
+    );
+    const source = { id, issuedAt, kid };
+    const parent = WorkspaceParentBindingSchema.parse({
+      grantId: crypto.randomUUID(),
+      authorizationId: crypto.randomUUID(),
+      workspaceSessionId: `workspace_${crypto.randomUUID()}`,
+      worktreeId: `worktree_${crypto.randomUUID()}`,
+      ownerId: account,
+      organizationId: null,
+      deadline: Math.floor(issuedAt.getTime() / 1000) + 600,
+    });
+    const counts = async (grantId: string) =>
+      (
+        await owner.query(
+          `SELECT
+            (SELECT count(*)::int FROM uts.workspace_sidebar_grant_revocations WHERE id = $1) AS tombstones,
+            (SELECT count(*)::int FROM uts.workspace_sidebar_grants WHERE id = $1) AS grants,
+            (SELECT ended_at IS NOT NULL FROM uts.workspace_sidebar_grants WHERE id = $1) AS ended`,
+          [grantId]
+        )
+      ).rows[0];
+    // A revoke that arrives before any register writes the tombstone.
+    expect(
+      await sidebarGrant(store, environment, { action: 'revoke', parent }, undefined, null)
+    ).toBeNull();
+    expect(await counts(parent.grantId)).toEqual({ tombstones: 1, grants: 0, ended: null });
+    // The retired id can never be registered afterwards.
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', admission: 'fixture', parent },
+        source,
+        null
+      )
+    ).toBeNull();
+    expect(await counts(parent.grantId)).toEqual({ tombstones: 1, grants: 0, ended: null });
+    // A mismatched revoke leaves a live row untouched and writes no tombstone.
+    const liveParent = WorkspaceParentBindingSchema.parse({
+      ...parent,
+      grantId: crypto.randomUUID(),
+      authorizationId: crypto.randomUUID(),
+    });
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'register', admission: 'fixture', parent: liveParent },
+        source,
+        null
+      )
+    ).not.toBeNull();
+    const wrongParent = WorkspaceParentBindingSchema.parse({
+      ...liveParent,
+      authorizationId: crypto.randomUUID(),
+    });
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'revoke', parent: wrongParent },
+        undefined,
+        null
+      )
+    ).toBeNull();
+    expect(await counts(liveParent.grantId)).toEqual({ tombstones: 0, grants: 1, ended: false });
+    // The matching revoke ends the live row as before.
+    expect(
+      await sidebarGrant(
+        store,
+        environment,
+        { action: 'revoke', parent: liveParent },
+        undefined,
+        null
+      )
+    ).toBeNull();
+    expect(await counts(liveParent.grantId)).toEqual({ tombstones: 0, grants: 1, ended: true });
   } finally {
     await db.drop();
   }

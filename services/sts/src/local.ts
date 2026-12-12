@@ -12,6 +12,7 @@ import overrides from '../../../dev/local/auth/workloads.json';
 import { SecretsBroker as Broker, serveWorkerCall, serveWorkerMint } from './broker';
 import { BundleDO as BrokerBundle } from './dos/BundleDO';
 import { RefresherDO as BrokerRefresher } from './dos/RefresherDO';
+import { TokenSignerDO as BrokerTokenSigner } from './dos/TokenSignerDO';
 import { MANAGER_JWKS_PATH, readConfig, type Env } from './env';
 import { bundleResponse, handleRequest, mintResponse, readCappedText } from './http';
 import { policyIndex } from './policy';
@@ -31,7 +32,6 @@ export {
   SecretCrudDO,
   SignerDO,
   TokenKeySetDO,
-  TokenSignerDO,
 } from './index';
 
 /** The local-only drivers and scopes of `dev/local/auth/workloads.json`, parsed once. */
@@ -51,6 +51,11 @@ export class BundleDO extends BrokerBundle {
 }
 export class RefresherDO extends BrokerRefresher {
   static override readonly policies = policies;
+}
+/** Re-checks each mint against the same local policies and scopes the broker decided it with. */
+export class TokenSignerDO extends BrokerTokenSigner {
+  static override readonly policies = policies;
+  static override readonly scopes = scopes;
 }
 
 type LocalEnv = Env & { LOCAL_STS_IDENTITIES: string };

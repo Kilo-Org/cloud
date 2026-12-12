@@ -230,6 +230,54 @@ describe('uts.create_workflow_grant', () => {
     expect(await consent()).toMatchObject({ outcome: 'created' });
   });
 
+  it('B4-36: persists the authorizer SSO proof on org-bound creation and refuses mint after the connection rotates', async () => {
+    const org = randomUUID();
+    const accountId = await insertAccount(owner);
+    const session = await sessionFor(accountId);
+    const connectionId = `conn_${randomUUID()}`;
+    const workosOrg = `org_${randomUUID()}`;
+    authorityFixture.member(accountId, org, 'member');
+    authorityFixture.policy(org, 'required');
+    const connection = authorityFixture.connection(org, {
+      workosConnectionId: connectionId,
+      workosOrganizationId: workosOrg,
+    });
+    await owner.query(
+      "UPDATE uts.browser_sessions SET amr = '{sso}', handle_amr = '{sso}', sso_connection_id = $2, sso_organization_id = $3, selected_sso_activation = $4 WHERE id = $1",
+      [session.sessionId, connectionId, workosOrg, connection.selectedSsoActivation]
+    );
+    const result = await grants.create({
+      environment,
+      handleHash: sha256(session.handle),
+      assertion: assertion(),
+      purpose: 'code-review',
+      requestingWorkload: 'web',
+      scopes: [SCOPE],
+      orgId: org,
+    });
+    expect(result.outcome).toBe('created');
+    if (result.outcome !== 'created') return;
+    const row = await owner.query(
+      'SELECT sso_connection_id, sso_organization_id FROM uts.workflow_grants WHERE id = $1',
+      [result.grantId]
+    );
+    expect(row.rows[0]).toEqual({
+      sso_connection_id: connectionId,
+      sso_organization_id: workosOrg,
+    });
+    const mintInput = {
+      environment,
+      workload: 'web',
+      grantId: result.grantId,
+      scope: SCOPE,
+      purposes: ['code-review'],
+      lifetimeSeconds: 300,
+    };
+    expect(await grants.mint(mintInput)).toMatchObject({ outcome: 'issued' });
+    authorityFixture.replaceConnection(org, `conn_${randomUUID()}`);
+    expect(await grants.mint(mintInput)).toEqual({ outcome: 'membership_denied' });
+  });
+
   it('refuses an unknown handle, a replayed assertion and a non-member organization', async () => {
     const accountId = await member();
     expect(
@@ -308,6 +356,27 @@ describe('uts.mint_workflow_token', () => {
     expect(result.grantId).toBe(grantId);
     const audits = await auditRows(accountId);
     expect(audits.map(audit => audit.type)).toContain('ai.kilo.uts.workflow_token.issued');
+  });
+
+  it('B4-36: refuses mint with no stored SSO proof once the organization requires SSO, and keeps open and personal grants minting', async () => {
+    const org = randomUUID();
+    const accountId = await insertAccount(owner);
+    authorityFixture.member(accountId, org, 'member');
+    const grantId = await liveGrant(accountId, { orgId: org });
+    const row = await owner.query(
+      'SELECT sso_connection_id, sso_organization_id FROM uts.workflow_grants WHERE id = $1',
+      [grantId]
+    );
+    expect(row.rows[0]).toEqual({ sso_connection_id: null, sso_organization_id: null });
+    expect((await mint(accountId, grantId)).outcome).toBe('issued');
+    authorityFixture.policy(org, 'required');
+    authorityFixture.connection(org, {
+      workosConnectionId: `conn_${randomUUID()}`,
+      workosOrganizationId: `org_${randomUUID()}`,
+    });
+    expect((await mint(accountId, grantId)).outcome).toBe('membership_denied');
+    const personalGrant = await liveGrant(accountId);
+    expect((await mint(accountId, personalGrant)).outcome).toBe('issued');
   });
 
   it('retries safely when subject-wide operations hold the subject lock', async () => {
@@ -1164,5 +1233,57 @@ describe('the audited git-forge migration revocation', () => {
       audit => audit.type === 'ai.kilo.uts.workflow_grant.created'
     );
     expect(created).toHaveLength(1);
+  });
+
+  it('audits a pre-mint cancellation once, and not again on a retry', async () => {
+    const accountId = await member();
+    const revoke = {
+      environment,
+      accountId,
+      revokedByWorkload: 'web',
+      idempotencyKey: `backfill-${randomUUID()}`,
+      scopes: [GITLAB_SCOPE],
+      org: ORG,
+    };
+    expect(await grants.revokeMigratedGitForgeGrant(revoke)).toEqual([]);
+    expect(await grants.revokeMigratedGitForgeGrant(revoke)).toEqual([]);
+    const cancelled = (await auditRows(accountId)).filter(
+      audit => audit.type === 'ai.kilo.uts.workflow_grant.migration_cancelled'
+    );
+    expect(cancelled).toMatchObject([
+      {
+        event: {
+          data: {
+            actor: { kind: 'workload', id: 'web' },
+            attributes: { reason: 'migration_abandoned' },
+          },
+        },
+      },
+    ]);
+  });
+
+  it('answers unproven for an active unflagged grant whose creation audit is gone', async () => {
+    const accountId = await member();
+    const grantId = randomUUID();
+    await owner.query(
+      `INSERT INTO uts.workflow_grants
+        (id, account_id, purpose, requesting_workload, client_id, allowed_scopes, org_id,
+         server_migration)
+       VALUES ($1, $2, 'git-forge', 'web', 'kilo-web', ARRAY[$3::text], $4, false)`,
+      [grantId, accountId, GITLAB_SCOPE, ORG]
+    );
+    expect(
+      await grants.revokeMigratedGitForgeGrant({
+        environment,
+        grantId,
+        accountId,
+        revokedByWorkload: 'web',
+      })
+    ).toEqual({ outcome: 'unproven' });
+    const row = await owner.query<{ status: string }>(
+      'SELECT status FROM uts.workflow_grants WHERE id = $1',
+      [grantId]
+    );
+    expect(row.rows).toEqual([{ status: 'active' }]);
   });
 });

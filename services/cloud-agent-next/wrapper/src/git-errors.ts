@@ -8,7 +8,7 @@ import {
   type ExecResult,
   type ProcessTerminationClass,
 } from './utils.js';
-import { workspaceBootstrapError, type WrapperBootstrapError } from './bootstrap-error.js';
+import { WrapperBootstrapError } from './bootstrap-error.js';
 
 const GIT_ERROR_OUTPUT_MAX_BYTES = 4_096;
 
@@ -22,6 +22,10 @@ const GIT_HTTP_429_PATTERN = /(?:error|http|status(?:\s+code)?)\s*:?\s*429\b/i;
 // access this repository.` The match is the whole phrase, never a bare 403.
 const GIT_IP_ALLOW_LIST_PATTERN =
   /repository owner has an ip allow list enabled, and .*is not permitted to access this repository/i;
+
+// The remote's HTTP refusal as git prints it: `The requested URL returned error: 403`.
+// Only the numeric status is read, so no URL, host, repository or path leaves the classifier.
+const GIT_REMOTE_HTTP_STATUS_PATTERN = /the requested url returned error:\s*(\d{3})\b/i;
 
 const GIT_FAILURE_PATTERNS = [
   { subtype: 'sandbox_storage_full', pattern: /no space left on device|disk quota exceeded/i },
@@ -68,8 +72,8 @@ export type GitFailureProvenance = {
   route: GitRouteClass;
   /** Closed class of how the git process ended, so the timeout kind is readable on the log line. */
   termination: ProcessTerminationClass;
-  /** Present only when an actual HTTP status token of 429 was in the output. */
-  httpStatus?: 429;
+  /** Present only when a real HTTP status token was in the output. */
+  httpStatus?: number;
 };
 
 /** All values are enums or a fixed number, so the summary is bounded by construction. */
@@ -132,8 +136,19 @@ export function gitFailureDetail(result: ExecResult, redact: (text: string) => s
 type GitFailureClassification = {
   subtype: WorkspaceFailureSubtype;
   matcher: GitFailureMatcher;
-  httpStatus?: 429;
+  httpStatus?: number;
 };
+
+/**
+ * The one reader of git's remote HTTP refusal. Only a real three-digit status
+ * counts; a token tucked into clone progress cannot become an HTTP status.
+ */
+function remoteHttpStatus(output: string): number | undefined {
+  const match = GIT_REMOTE_HTTP_STATUS_PATTERN.exec(output);
+  if (match === null) return undefined;
+  const status = Number(match[1]);
+  return status >= 100 && status <= 599 ? status : undefined;
+}
 
 function classifyGitFailure(
   result: ExecResult,
@@ -153,7 +168,16 @@ function classifyGitFailure(
     return { subtype: 'git_checkout_conflict', matcher: 'checkout_conflict' };
   }
   const matched = GIT_FAILURE_PATTERNS.find(entry => entry.pattern.test(output));
-  if (!matched) return { subtype: 'workspace_setup_unknown', matcher: 'unmatched' };
+  if (!matched) {
+    // The unmatched branch is the one with no subtype to name its cause, so it
+    // carries the remote status that separates access, missing and provider refusals.
+    const httpStatus = remoteHttpStatus(output);
+    return {
+      subtype: 'workspace_setup_unknown',
+      matcher: 'unmatched',
+      ...(httpStatus === undefined ? {} : { httpStatus }),
+    };
+  }
   return {
     subtype: matched.subtype,
     matcher: matched.subtype,
@@ -177,13 +201,17 @@ export function gitOperationError(
     termination: processTerminationClass(result),
     ...(classification.httpStatus === undefined ? {} : { httpStatus: classification.httpStatus }),
   };
-  return workspaceBootstrapError(
-    classification.subtype,
+  return new WrapperBootstrapError({
+    code: 'WORKSPACE_SETUP_FAILED',
+    subtype: classification.subtype,
     message,
-    gitFailureDetail(result, redact),
-    true,
-    formatGitFailureProvenance(provenance)
-  );
+    detail: gitFailureDetail(result, redact),
+    gitFailure: formatGitFailureProvenance(provenance),
+    // Only the unmatched branch needs its decision on the wire; a matched
+    // subtype already names the cause and keeps its existing frame.
+    ...(classification.matcher === 'unmatched' ? { gitFailureEvidence: provenance } : {}),
+    retryable: true,
+  });
 }
 
 export function formatGitFailure(error: WrapperBootstrapError): string {

@@ -25,6 +25,8 @@ import {
   applyResolvedModel,
   type BuiltInRoutingOutcome,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
+import type { AutoFreeStickiness } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import { gatewaySessionId } from '@kilocode/web-shared/lib/ai-gateway/session-cache';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import { ROUTING_OUTCOME_CODES } from '@kilocode/usage-contracts';
 import { decideCustomRouter } from '@kilocode/web-shared/lib/ai-gateway/auto-model/custom-router';
@@ -41,10 +43,17 @@ import {
   candidateModelIdsFromTable,
   collectDataCollectionRequiredAutoRoutingModelIds,
   collectDeniedAutoRoutingModelIds,
+  createPolicyEvaluationMemo,
   dataCollectionRequiredAutoRoutingCandidates,
   deniedAutoRoutingCandidates,
   policyNeedsCandidateEvaluation,
+  type PolicyEvaluationMemo,
+  type PrivacyCandidateOptions,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-denied-models';
+import {
+  getConfiguredUnavailableModelIdSet,
+  isConfiguredUnavailableModel,
+} from '@kilocode/web-shared/lib/ai-gateway/unavailable-models';
 import { getCachedRoutingTable } from '@kilocode/web-shared/lib/ai-gateway/auto-routing-table-cache';
 import {
   gatewaySettingsIneligibleCandidates,
@@ -120,6 +129,8 @@ type ModelResolution =
        * concrete model. Kept for direct-BYOK ownership validation.
        */
       routingTarget: string | null;
+      /** Original signed pool entry model id when redemption rewrote an alias to its concrete target. */
+      signedEntryModel?: string;
       /**
        * Efficient/balanced, Frontier and custom routers pick from a pool, so a policy denial of the picked
        * model is an auto-routing failure rather than a plain model-not-allowed error.
@@ -129,6 +140,8 @@ type ModelResolution =
       classifierCostUsd: number;
       /** Reporting fields for an Auto Efficient or Frontier answer; null for every other route. */
       routingUsage: AnswerRoutingUsage | null;
+      /** The kilo-auto/free session's sticky model, remembered once the upstream answers. */
+      autoFreeStickiness?: AutoFreeStickiness;
     }
   | {
       kind: 'rejected';
@@ -229,8 +242,11 @@ async function resolveGatewaySettingsRouting(
 
 async function autoRoutingDenials(
   ctx: ModelResolutionContext,
-  fromPolicy: (policy: EffectiveOrganizationModelPolicy) => Promise<string[]>,
-  fromPrivacy: (options: { zdr: boolean }) => Promise<string[]>,
+  fromPolicy: (
+    policy: EffectiveOrganizationModelPolicy,
+    memo?: PolicyEvaluationMemo
+  ) => Promise<string[]>,
+  fromPrivacy: (options: PrivacyCandidateOptions) => Promise<string[]>,
   fromGatewaySettings: {
     routing: () => Promise<GatewaySettingsRouting | null>;
     candidateIds: () => Promise<ReadonlyArray<string>>;
@@ -242,14 +258,31 @@ async function autoRoutingDenials(
     return gatewaySettingsIneligibleCandidates(routing, await fromGatewaySettings.candidateIds());
   };
   const groupPolicy = await ctx.organizationGroupPolicyPromise;
-  const [deniedFromPolicy, deniedFromPrivacy, deniedFromGatewaySettings] = await Promise.all([
-    groupPolicy ? fromPolicy(groupPolicy) : [],
-    isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy)
-      ? fromPrivacy({ zdr: ctx.effectivePrivacy.zdr === true })
-      : [],
-    gatewaySettingsDenials(),
-  ]);
-  return [...new Set([...deniedFromPolicy, ...deniedFromPrivacy, ...deniedFromGatewaySettings])];
+  const checkPrivacy = isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy);
+  const memo = groupPolicy && checkPrivacy ? createPolicyEvaluationMemo(groupPolicy) : undefined;
+  const [deniedFromPolicy, deniedFromPrivacy, deniedFromGatewaySettings, configuredUnavailable] =
+    await Promise.all([
+      groupPolicy ? fromPolicy(groupPolicy, memo) : [],
+      checkPrivacy
+        ? fromPrivacy({
+            zdr: ctx.effectivePrivacy.zdr === true,
+            policy: groupPolicy,
+            requestProvider: ctx.request.body.provider,
+            apiKind: ctx.request.kind,
+            memo,
+          })
+        : [],
+      gatewaySettingsDenials(),
+      getConfiguredUnavailableModelIdSet(),
+    ]);
+  return [
+    ...new Set([
+      ...deniedFromPolicy,
+      ...deniedFromPrivacy,
+      ...deniedFromGatewaySettings,
+      ...configuredUnavailable,
+    ]),
+  ];
 }
 
 function decisionRequest(ctx: ModelResolutionContext, caller: RoutingCaller) {
@@ -298,11 +331,13 @@ async function resolveSignedDecision(
   if (check.kind === 'rejected') {
     return rejected({ kind: 'invalid_auto_decision', reason: check.reason });
   }
+  const signedEntryModel = ctx.request.body.model;
   applyResolvedModel(ctx.request, check.resolved);
   return {
     kind: 'routed',
     autoModel: check.routerModelId,
     routingTarget: null,
+    ...(signedEntryModel !== check.resolved.model ? { signedEntryModel } : {}),
     poolRouted: false,
     classifierCostUsd: 0,
     routingUsage: null,
@@ -352,9 +387,11 @@ async function resolveAutoModelId(
         .catch(() => []));
     const deniedModelIds = await autoRoutingDenials(
       ctx,
-      policy => {
+      (policy, memo) => {
         if (policyNeedsCandidateEvaluation(policy)) void getTableCandidateIds();
-        return collectDeniedAutoRoutingModelIds(policy, router);
+        return memo
+          ? collectDeniedAutoRoutingModelIds(policy, router, memo)
+          : collectDeniedAutoRoutingModelIds(policy, router);
       },
       options => {
         void getTableCandidateIds();
@@ -379,7 +416,10 @@ async function resolveAutoModelId(
     const pick = [decision.model];
     const pickDenied = await autoRoutingDenials(
       ctx,
-      policy => deniedAutoRoutingCandidates(policy, pick),
+      (policy, memo) =>
+        memo
+          ? deniedAutoRoutingCandidates(policy, pick, memo)
+          : deniedAutoRoutingCandidates(policy, pick),
       options => dataCollectionRequiredAutoRoutingCandidates(pick, options),
       { routing: getGatewaySettingsRouting, candidateIds: async () => pick }
     );
@@ -407,7 +447,10 @@ async function resolveAutoModelId(
         const denied = new Set(
           await autoRoutingDenials(
             ctx,
-            policy => deniedAutoRoutingCandidates(policy, servedIds),
+            (policy, memo) =>
+              memo
+                ? deniedAutoRoutingCandidates(policy, servedIds, memo)
+                : deniedAutoRoutingCandidates(policy, servedIds),
             options => dataCollectionRequiredAutoRoutingCandidates(servedIds, options),
             {
               routing: getGatewaySettingsRouting,
@@ -447,7 +490,7 @@ async function resolveAutoModelId(
     {
       model: autoModel,
       modeHeader: ctx.headers.mode,
-      sessionId: ctx.headers.taskId,
+      sessionId: gatewaySessionId(ctx.request, ctx.headers.taskId),
       apiKind: ctx.request.kind,
       clientIp: ctx.ipAddress,
       efficientDecision:
@@ -472,6 +515,20 @@ async function resolveAutoModelId(
           getGatewaySettingsRouting(),
         ]);
         if (policy && !(await getEffectiveModelDecision(policy, modelId)).allowed) return false;
+        if (await isConfiguredUnavailableModel(modelId)) return false;
+        if (
+          isDataCollectionExplicitlyDisallowed(ctx.effectivePrivacy) &&
+          (
+            await dataCollectionRequiredAutoRoutingCandidates([modelId], {
+              zdr: ctx.effectivePrivacy.zdr === true,
+              policy,
+              requestProvider: ctx.request.body.provider,
+              apiKind: ctx.request.kind,
+            })
+          ).length > 0
+        ) {
+          return false;
+        }
         // Free models are served on Kilo's own accounts, so BYOK keys are not considered.
         return (
           !routing ||
@@ -499,6 +556,7 @@ async function resolveAutoModelId(
           isCustomRouterModelId(autoModel),
         classifierCostUsd,
         routingUsage: answerRoutingUsage(builtInDecision, result.routingOutcome),
+        ...(result.autoFreeStickiness ? { autoFreeStickiness: result.autoFreeStickiness } : {}),
       };
     case 'no_free_models_available':
       return rejected({ kind: 'no_free_models_available' }, autoModel, classifierCostUsd);

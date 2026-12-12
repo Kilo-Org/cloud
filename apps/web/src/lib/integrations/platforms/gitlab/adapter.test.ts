@@ -2482,6 +2482,70 @@ describe('webhook and project access token refusals', () => {
   });
 });
 
+describe('createProjectAccessToken 400 refusals', () => {
+  beforeEach(() => {
+    mockFetch.mockReset();
+    mockLogExceptInTest.mockReset();
+  });
+
+  function loggedOutput(): string {
+    return JSON.stringify(mockLogExceptInTest.mock.calls);
+  }
+
+  it('classifies the GitLab permission refusal as a group plan or setting refusal', async () => {
+    mockFetch.mockResolvedValueOnce(
+      Response.json(
+        {
+          message:
+            '400 Bad request - User does not have permission to create project access token ' +
+            '(synthetic-provider-detail)',
+        },
+        { status: 400 }
+      )
+    );
+
+    const refusal = await createProjectAccessToken('token', 123, 'Kilo bot', '2027-01-01').catch(
+      (error: unknown) => error
+    );
+
+    expect(refusal).toBeInstanceOf(GitLabProjectAccessTokenPermissionError);
+    expect(refusal).toMatchObject({ statusCode: 400, projectId: 123 });
+    expect((refusal as Error).message).toContain(
+      'Check that the group plan and settings allow project access tokens'
+    );
+    expect((refusal as Error).message).not.toContain('Maintainer');
+    expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith('[createProjectAccessToken] Failed:', {
+      status: 400,
+      projectId: 123,
+      gitlabMessage: 'User does not have permission to create project access token',
+    });
+    expect(loggedOutput()).not.toContain('synthetic-provider-detail');
+  });
+
+  it('keeps an unrelated GitLab 400 reported as a generic failure without logging its body', async () => {
+    mockFetch.mockResolvedValueOnce(
+      Response.json({ message: '400 Bad request - synthetic-provider-detail' }, { status: 400 })
+    );
+
+    const refusal = await createProjectAccessToken('token', 123, 'Kilo bot', '2027-01-01').catch(
+      (error: unknown) => error
+    );
+
+    expect(refusal).not.toBeInstanceOf(GitLabProjectAccessTokenPermissionError);
+    expect(refusal).toMatchObject({
+      message: 'GitLab create Project Access Token failed: 400',
+    });
+    expect(mockLogExceptInTest).toHaveBeenCalledTimes(1);
+    expect(mockLogExceptInTest).toHaveBeenCalledWith('[createProjectAccessToken] Failed:', {
+      status: 400,
+      projectId: 123,
+      gitlabMessage: 'unrecognized',
+    });
+    expect(loggedOutput()).not.toContain('synthetic-provider-detail');
+  });
+});
+
 describe('validateProjectAccessToken', () => {
   beforeEach(() => {
     mockFetch.mockReset();

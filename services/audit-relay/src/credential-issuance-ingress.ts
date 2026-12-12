@@ -20,12 +20,11 @@ const ENDPOINTS = {
     issuer: STS_ISSUERS.production,
     origin: 'https://audit-relay.kiloapps.io',
   },
-  staging: {
-    stsEnvironment: 'staging',
-    issuer: STS_ISSUERS.staging,
-    origin: 'https://audit-relay-staging.kiloapps.io',
+  development: {
+    stsEnvironment: 'development',
+    issuer: LOCAL_STS_ISSUER,
+    origin: 'http://localhost:8820',
   },
-  local: { stsEnvironment: 'staging', issuer: LOCAL_STS_ISSUER, origin: 'http://localhost:8820' },
 } as const;
 
 type Deployment = keyof typeof ENDPOINTS;

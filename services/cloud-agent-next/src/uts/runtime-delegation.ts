@@ -192,10 +192,19 @@ function parseJson(text: string): unknown {
   }
 }
 
+/**
+ * The parsed body of a bounded answer: null when the body is larger than the delegation contract
+ * allows, empty, or not JSON. Callers treat null as the contract's `invalid_response`.
+ */
+export async function readBoundedJson(response: Response): Promise<unknown> {
+  const text = await boundedText(response);
+  return text === null ? null : parseJson(text);
+}
+
 async function boundedText(response: Response): Promise<string | null> {
   const declared = Number(response.headers.get('content-length') ?? '0');
   if (declared > DELEGATION_RESPONSE_MAX_BYTES) {
-    await response.body?.cancel();
+    await response.body?.cancel().catch(() => undefined);
     return null;
   }
   if (response.body === null) return '';
@@ -212,11 +221,13 @@ async function boundedText(response: Response): Promise<string | null> {
         !(chunk instanceof Uint8Array) ||
         (bytes += chunk.byteLength) > DELEGATION_RESPONSE_MAX_BYTES
       ) {
-        await reader.cancel();
+        await reader.cancel().catch(() => undefined);
         return null;
       }
       text += decoder.decode(chunk, { stream: true });
     }
+  } catch {
+    return null;
   } finally {
     reader.releaseLock();
   }
@@ -285,6 +296,9 @@ async function settleDelegationAnswer(
     return { status: 'refused', reason: 'invalid_response' };
   }
   if (!options.requireDelegationId) {
+    if (parsed.data.delegation_id !== undefined) {
+      return { status: 'refused', reason: 'invalid_response' };
+    }
     return {
       status: 'issued',
       accessToken: parsed.data.access_token,
@@ -353,15 +367,25 @@ export async function createRuntimeDelegation(
   return settleDelegationAnswer(response, { requireDelegationId: true });
 }
 
+type DelegationOperationInput =
+  | { delegationId: string; signal: AbortSignal; fetchTimeoutMs?: undefined }
+  | { delegationId: string; signal?: AbortSignal; fetchTimeoutMs: number };
+
+function fetchSignalFor(input: DelegationOperationInput): AbortSignal {
+  if (input.fetchTimeoutMs === undefined) return input.signal;
+  const timeout = AbortSignal.timeout(input.fetchTimeoutMs);
+  return input.signal === undefined ? timeout : AbortSignal.any([input.signal, timeout]);
+}
+
 /**
  * Renew one stored delegation. The issuer keeps the original deadline and rechecks the live grant;
  * the answer is a fresh inference token and never a new delegation handle.
  */
 export async function renewRuntimeDelegation(
   call: RuntimeDelegationCall,
-  input: { delegationId: string; signal: AbortSignal }
+  input: DelegationOperationInput
 ): Promise<RuntimeDelegationResult> {
-  const caller = await call.callerToken(input.signal);
+  const caller = await call.callerToken(input.signal ?? new AbortController().signal);
   if (caller.status !== 'ok') return refusalForFailedCaller(caller);
 
   const response = await (call.fetch ?? fetch)(
@@ -377,7 +401,7 @@ export async function renewRuntimeDelegation(
         RuntimeDelegationRequestSchema.parse({ delegation_id: input.delegationId })
       ),
       redirect: 'manual',
-      signal: input.signal,
+      signal: fetchSignalFor(input),
     }
   ).catch(() => null);
 
@@ -388,9 +412,9 @@ export async function renewRuntimeDelegation(
 /** Revoke one stored delegation at a session's end; the issuer answers 204 even when already gone. */
 export async function revokeRuntimeDelegation(
   call: RuntimeDelegationCall,
-  input: { delegationId: string; signal: AbortSignal }
+  input: DelegationOperationInput
 ): Promise<{ status: 'revoked' | 'refused'; retryAfterSeconds?: number }> {
-  const caller = await call.callerToken(input.signal);
+  const caller = await call.callerToken(input.signal ?? new AbortController().signal);
   if (caller.status !== 'ok') {
     return caller.status === 'unavailable'
       ? { status: 'refused', retryAfterSeconds: caller.retryAfterSeconds }
@@ -405,7 +429,7 @@ export async function revokeRuntimeDelegation(
         RuntimeDelegationRequestSchema.parse({ delegation_id: input.delegationId })
       ),
       redirect: 'manual',
-      signal: input.signal,
+      signal: fetchSignalFor(input),
     }
   ).catch(() => null);
   if (response?.status === 204) return { status: 'revoked' };

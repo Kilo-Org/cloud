@@ -1,6 +1,6 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, jest, test } from '@jest/globals';
-import type { SQL } from 'drizzle-orm';
+import { inArray, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import {
   kilocode_users,
@@ -59,7 +59,14 @@ beforeEach(() => {
   // Bind the stubs to the actual drizzle port the authority module imports. Spying after the
   // real module is loaded avoids any jest.mock hoisting/load-order dependency; no query reaches
   // the driver.
-  jest.spyOn(db, 'insert').mockImplementation((() => ({ values: mockInsert })) as never);
+  jest.spyOn(db, 'insert').mockImplementation((() => ({
+    values: (row: InitialInsert) => ({
+      returning: async () => {
+        await mockInsert(row);
+        return [row];
+      },
+    }),
+  })) as never);
   jest
     .spyOn(db, 'select')
     .mockImplementation((() => ({ from: () => ({ where: mockSelectWhere }) })) as never);
@@ -359,9 +366,7 @@ describe('scoped browser binding selection', () => {
       '__Host-kilo-web-binding-missing-value',
       `__Host-kilo-web-binding=${'a'.repeat(43)}`,
       valid.replace(/=.*/, `=${'b'.repeat(43)}`),
-      valid.replace('__Host-', ''),
       `${valid}; ${valid}`,
-      `${'padding='.padEnd(32 * 1024, 'a')}; ${valid}`,
       tooMany,
     ]) {
       const header = `${LEGACY}; ${candidate}`;
@@ -369,6 +374,20 @@ describe('scoped browser binding selection', () => {
       expect(await readBrowserAuthority(header, true)).toEqual({ kind: 'unavailable' });
     }
     expect(mockLimit).not.toHaveBeenCalled();
+  });
+
+  test('on HTTPS, unprefixed planted cookies and unrelated bulk neither select nor spoil the authority', async () => {
+    const candidate = await bootstrap();
+    const binding = responsePair(candidate.result);
+    const live = await publish(candidate.row, NEW_GENERATION, binding);
+    const planted = `kilo-web-authority-${OLD_GENERATION}=planted; kilo-web-binding-${'c'.repeat(64)}=${'c'.repeat(43)}`;
+    const header = `${'padding='.padEnd(32 * 1024, 'a')}; ${planted}; ${binding}; ${responsePair(live.result)}`;
+    mockLimit.mockResolvedValueOnce([live.row]);
+    expect(await readBrowserAuthority(header, true)).toMatchObject({ kind: 'current' });
+    expect(await readBrowserAuthority(`${planted}; ${LEGACY}`, true)).toEqual({ kind: 'unbound' });
+    jest.replaceProperty(process, 'env', { ...process.env, VERCEL: '1' });
+    expect(hasScopedBrowserAuthority(`${planted}; ${LEGACY}`)).toBe(false);
+    expect(hasScopedBrowserAuthority(`__Host-${planted}; ${LEGACY}`)).toBe(true);
   });
 
   test('unknown and uncheckable bindings and malformed credentials never become legacy authority', async () => {
@@ -576,41 +595,71 @@ test('a signed-out NextAuth generation ends only through its own live NextAuth r
   );
 });
 
-test.each(['absent', 'present', 'probe failure'])(
-  'cleanup and deletion use the owning connection: %s',
-  async stage => {
-    const predicate = jest.fn();
-    const transaction = {
-      execute: jest.fn(async () => {
-        if (stage === 'probe failure') throw new Error('synthetic catalog outage');
-        return { rows: [{ absent: stage === 'absent' }] };
-      }),
-      delete: jest.fn(() => ({ where: predicate })),
-      update: jest.fn(() => ({ set: () => ({ where: () => ({ returning: async () => [] }) }) })),
-    };
-    jest
-      .spyOn(db, 'transaction')
-      .mockImplementation((async (run: (tx: typeof transaction) => Promise<unknown>) =>
-        run(transaction)) as never);
-    const globalExecute = jest.spyOn(db, 'execute').mockImplementation((() => {
-      throw new Error('Must use the owning transaction');
-    }) as never);
-    const expire = cleanupExpiredBrowserAuthorityRows(new Date(now));
-    const remove = deleteUserBrowserAuthorities(transaction as never, 'synthetic-user');
-    if (stage === 'probe failure') {
-      await Promise.all([
-        expect(expire).rejects.toThrow('synthetic catalog outage'),
-        expect(remove).rejects.toThrow('synthetic catalog outage'),
-      ]);
-    } else {
-      await Promise.all([expire, remove]);
-    }
-    expect(globalExecute).not.toHaveBeenCalled();
-    expect(transaction.execute).toHaveBeenCalledTimes(2);
-    expect(transaction.delete).toHaveBeenCalledTimes(stage === 'present' ? 3 : 0);
-    expect(transaction.update).toHaveBeenCalledTimes(stage === 'present' ? 1 : 0);
+test('recovery never claims an expired sign-out everywhere that already rotated the pepper', async () => {
+  const { result, row } = await bootstrap();
+  const binding = responsePair(result);
+  const live = await publish(row, NEW_GENERATION, binding);
+  const header = `${binding}; ${responsePair(live.result)}`;
+  mockLimit.mockResolvedValueOnce([live.row]);
+  const selected = await readBrowserAuthority(header, true);
+  if (selected.kind !== 'current') throw new Error('Expected the live NextAuth generation');
+  mockReturning.mockResolvedValueOnce([]);
+  expect(await recoverBrowserAuthority(selected, header, true)).toBeUndefined();
+  const where = mockUpdateWhere.mock.lastCall?.[0];
+  if (where === undefined) throw new Error('Expected a fenced end');
+  const condition = new PgDialect().sqlToQuery(where);
+  expect(condition.sql).toMatch(/"reservation_rotated" = \$\d+/);
+  expect(condition.params).toContain(false);
+});
+
+test('expired cleanup removes an expired binding whatever reservation it held, a rotated one included', async () => {
+  // The cleanup is one delete whose rows only the database decides, so this runs on the primary.
+  jest.restoreAllMocks();
+  const at = (offset: number) => new Date(Date.now() + offset).toISOString();
+  const row = (
+    reservation: Partial<typeof web_browser_authorities.$inferInsert>
+  ): typeof web_browser_authorities.$inferInsert => ({
+    binding_hash: `cleanup-${randomUUID()}`,
+    generation: randomUUID(),
+    state: 'live',
+    family: 'nextauth',
+    credential_hash: 'synthetic-credential-hash',
+    user_id: `synthetic-user-${randomUUID()}`,
+    expires_at: at(-DAY),
+    binding_expires_at: at(-DAY),
+    ...reservation,
+  });
+  const rotated = row({
+    reservation_hash: 'synthetic-end-all',
+    reservation_action: 'end_all',
+    reservation_rotated: true,
+    reservation_expires_at: at(-DAY),
+  });
+  const reserved = row({
+    reservation_hash: 'synthetic-live-end',
+    reservation_action: 'end',
+    reservation_expires_at: at(DAY),
+  });
+  const current = row({ binding_expires_at: at(DAY) });
+  const rows = [rotated, reserved, current];
+  const hashes = rows.map(value => value.binding_hash);
+  await db.insert(web_browser_authorities).values(rows);
+  try {
+    await cleanupExpiredBrowserAuthorityRows(new Date());
+
+    const remaining = await db
+      .select({ binding: web_browser_authorities.binding_hash })
+      .from(web_browser_authorities)
+      .where(inArray(web_browser_authorities.binding_hash, hashes));
+    expect(remaining.map(value => value.binding).sort()).toEqual(
+      [reserved.binding_hash, current.binding_hash].sort()
+    );
+  } finally {
+    await db
+      .delete(web_browser_authorities)
+      .where(inArray(web_browser_authorities.binding_hash, hashes));
   }
-);
+});
 
 test.each(['publication first', 'deletion first', 'deletion in progress'] as const)(
   'user-row fencing protects the binding tombstone in %s',
@@ -628,7 +677,6 @@ test.each(['publication first', 'deletion first', 'deletion in progress'] as con
     const ownerCanCommit = Promise.withResolvers<void>();
     const dialect = new PgDialect();
     const tx = {
-      execute: async () => ({ rows: [{ absent: false }] }),
       select: () => ({
         from: (table: unknown) => ({
           where: (predicate: SQL) => ({

@@ -178,12 +178,11 @@ const handleWindows: HandleWindows = new Map();
 export type HandoffChoice = (signInPages: AuthorizationHandoff) => AuthorizationHandoff;
 
 /**
- * Per isolate: the client ids whose metadata fetch failed in the last minute and the fetches in
- * flight (src/third-party/clients.ts), the signer keys the broker exchange verifies subject tokens
- * with (src/exchange/keys.ts) and its rate windows (src/exchange/limits.ts).
+ * Per isolate: the client ids whose metadata fetch failed in the last minute
+ * (src/third-party/clients.ts), the signer keys the broker exchange verifies subject tokens with
+ * (src/exchange/keys.ts) and its rate windows (src/exchange/limits.ts).
  */
 const metadataFailures: ThirdPartyClientsDeps['failures'] = new Map();
-const metadataFetches: ThirdPartyClientsDeps['inFlight'] = new Map();
 const metadataBudget = clientMetadataFetchBudget();
 const exchangeKeys = newKeyCopyState();
 const exchangeWindows = newExchangeWindows();
@@ -218,7 +217,7 @@ export function oauthService(
   const liveSso = options.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx);
   // Every authorization decision reads this memo, so a failed read is the answer: no stale
   // authority serves a mint, refresh, exchange, ticket or consent.
-  const sso = memoizeSsoAuthority(liveSso, { staleGraceMs: 0 });
+  const sso = memoizeSsoAuthority(liveSso);
   const freshOrgs = options.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx);
   const orgs = memoizeOrgsDirectory(freshOrgs);
   const ports: AuthorityPorts = { orgs, sso };
@@ -349,7 +348,6 @@ export function oauthService(
         fetcher: options.metadataFetcher,
         now: Date.now,
         failures: metadataFailures,
-        inFlight: metadataFetches,
         budget: metadataBudget,
         fetchRetryAfter: address => anonymousWriteRetryAfter(address, 'client_metadata_fetch'),
       }),
@@ -372,6 +370,7 @@ export function oauthService(
               runtime: {
                 store: runtimeDelegations(binding.connectionString, ctx, ports),
                 pepper: (id: string) => delegationPepper(secrets, id),
+                publish,
               },
             },
       secretDeps: () => {

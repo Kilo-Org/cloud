@@ -7,6 +7,11 @@ import {
   getClassifierModelInfo,
   getShadowRoutingTable,
   SHADOW_ROUTING_TABLE_CONFIG_KEY,
+  getManualSampleRate,
+  DEFAULT_MANUAL_SAMPLE_RATE,
+  MANUAL_SAMPLE_RATE_CONFIG_KEY,
+  MANUAL_LABELING_ENABLED,
+  MANUAL_RATE_FAIL_CLOSED,
 } from './classifier-config';
 import { CLASSIFIER_WINNER_KV_KEY } from '@kilocode/auto-routing-contracts';
 import { stsBinding } from './test-support/sts-bundle';
@@ -266,5 +271,91 @@ describe('shadow routing table config', () => {
     expect(configGet).toHaveBeenCalledTimes(2);
     expect(configPut).not.toHaveBeenCalled();
     expect(benchmarkFetch).not.toHaveBeenCalled();
+  });
+});
+
+describe('manual rate config', () => {
+  beforeEach(() => clearClassifierConfigCache());
+
+  it('defaults a missing value to the full rate with manual labeling independently disabled', async () => {
+    const { env, configGet } = makeEnv({});
+    expect(DEFAULT_MANUAL_SAMPLE_RATE).toBe(1);
+    expect(MANUAL_RATE_FAIL_CLOSED).toBe(0);
+    expect(MANUAL_LABELING_ENABLED).toBe(false);
+    expect(await getManualSampleRate(env)).toBe(1);
+    expect(configGet).toHaveBeenCalledWith(MANUAL_SAMPLE_RATE_CONFIG_KEY);
+  });
+
+  it.each([
+    ['0', 0],
+    ['1', 1],
+    ['0.25', 0.25],
+    [' 0.5 ', 0.5],
+    ['.5', 0.5],
+    ['1.0', 1],
+  ])('reads decimal rate %s as %s', async (raw, expected) => {
+    const { env, configGet } = makeEnv({});
+    configGet.mockResolvedValue(String(raw));
+    expect(await getManualSampleRate(env)).toBe(expected);
+    expect(configGet).toHaveBeenCalledWith(MANUAL_SAMPLE_RATE_CONFIG_KEY);
+  });
+
+  it.each([
+    '',
+    '   ',
+    'NaN',
+    'Infinity',
+    '-Infinity',
+    '0x1',
+    '0b1',
+    '0o1',
+    '1e-1',
+    'true',
+    'null',
+    '[]',
+    '[0.5]',
+    '0.5junk',
+    '0,5',
+    '+0.5',
+    '.',
+    '1 0',
+  ])('fails closed to zero on malformed value %j', async raw => {
+    const { env, configGet } = makeEnv({});
+    configGet.mockResolvedValue(raw);
+    expect(await getManualSampleRate(env)).toBe(0);
+  });
+
+  it.each(['-0.01', '1.01', '2', '100'])(
+    'fails closed to zero on out-of-range value %j',
+    async raw => {
+      const { env, configGet } = makeEnv({});
+      configGet.mockResolvedValue(raw);
+      expect(await getManualSampleRate(env)).toBe(0);
+    }
+  );
+
+  it('caches and explicitly clears manual rates', async () => {
+    const { env, configGet } = makeEnv({});
+    configGet.mockResolvedValue('0.25');
+    expect(await getManualSampleRate(env)).toBe(0.25);
+    configGet.mockResolvedValue('1');
+    expect(await getManualSampleRate(env)).toBe(0.25);
+    expect(configGet).toHaveBeenCalledTimes(1);
+    clearClassifierConfigCache();
+    expect(await getManualSampleRate(env)).toBe(1);
+  });
+
+  it('fails closed to zero on a KV read failure and retries the next read', async () => {
+    const { env, configGet } = makeEnv({});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      configGet.mockRejectedValueOnce(new Error('synthetic KV failure')).mockResolvedValue(null);
+      expect(await getManualSampleRate(env)).toBe(0);
+      expect(warn).toHaveBeenCalled();
+      expect(await getManualSampleRate(env)).toBe(1);
+      expect(configGet).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

@@ -104,6 +104,9 @@ jest.mock('jotai', () => ({
       : (mockAtomValues[key] ?? null),
   useSetAtom: () => mockSetAtom,
 }));
+jest.mock('./chat-stream-ticket', () => ({
+  useStreamTicketAuthRequired: () => false,
+}));
 jest.mock('next/navigation', () => ({
   usePathname: () => '/cloud/chat',
   useSearchParams: () =>
@@ -140,6 +143,7 @@ jest.mock('./use-preview', () => ({
 jest.mock('./CloudAgentProvider', () => ({
   useManager: () => mockManager,
   useCloudAgent: () => ({}),
+  useUserWebConnection: () => null,
 }));
 jest.mock('./resume-anchor', () => ({
   planResumeAttempt: () => mockPlanResumeAttempt(),

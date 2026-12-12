@@ -55,7 +55,7 @@ beforeEach(() => {
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
       const url = String(input instanceof Request ? input.url : input);
-      if (url === `${STS_ISSUERS.staging}/.well-known/jwks.json`) return Response.json(stsJwks);
+      if (url === `${STS_ISSUERS.development}/.well-known/jwks.json`) return Response.json(stsJwks);
       return new Response(null, { status: 404 });
     })
   );
@@ -70,7 +70,7 @@ async function stsToken(): Promise<string> {
   const now = Math.floor(Date.now() / 1000);
   const encode = (part: object) => b64url(new TextEncoder().encode(JSON.stringify(part)));
   const input = `${encode({ typ: 'at+jwt', kid: stsKid, alg: 'EdDSA' })}.${encode({
-    iss: STS_ISSUERS.staging,
+    iss: STS_ISSUERS.development,
     exp: now + 300,
     aud: ROUTE.audience,
     sub: 'service:web',
@@ -79,7 +79,7 @@ async function stsToken(): Promise<string> {
     jti: crypto.randomUUID(),
     scope: ROUTE.scope,
     req: 'web',
-    env: 'staging',
+    env: 'development',
   })}`;
   const signature = await crypto.subtle.sign('Ed25519', stsKey, new TextEncoder().encode(input));
   return `${input}.${b64url(new Uint8Array(signature))}`;
@@ -101,7 +101,7 @@ function interactiveToken(overrides: Partial<FixtureClaims> = {}): Promise<strin
 function env(): GitAssertionEnv {
   return {
     INTERNAL_CREDENTIAL_ACCEPT: 'sts-only',
-    STS_ENVIRONMENT: 'staging',
+    STS_ENVIRONMENT: 'development',
     STS_RESOURCE_ORIGIN: ORIGIN,
     WORKER_ENV: 'development',
     UTS_FEED: uts.feed,

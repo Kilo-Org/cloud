@@ -6,6 +6,8 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { isWebSessionCurrent } from '@kilocode/web-shared/lib/web-session-revocation';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
+import { APP_URL } from '@kilocode/web-shared/lib/constants';
+import { methodFromHeaders } from '@kilocode/web-shared/lib/admin/admin-access-log';
 import {
   adminNetworkRefusal,
   type AdminNetworkRefusal,
@@ -26,6 +28,9 @@ import {
   runStepUpGuard,
   stepUpRequirement,
 } from '@kilocode/web-shared/lib/admin/step-up-guard';
+import { AuthContextError } from '@kilocode/web-shared/lib/trpc/transport';
+import { SessionCheckUnavailableError } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { isOperationStepUpClass } from '@kilocode/web-shared/lib/admin/step-up-policy';
 
 /**
  * How the admission treats the passkey step-up for one request.
@@ -70,12 +75,25 @@ export type StaffAdmissionRequest = {
   credential: PrivilegedCredentialKind | undefined;
   webSessionId: string | null | undefined;
   webSessionPepper: string | null | undefined;
+  utsPasskeyVerifiedAt?: Date | null;
   headers: Headers;
   surface: StepUpSurface;
   route: string | null;
+  /**
+   * The tRPC procedure type (`query`, `mutation`, `subscription`) on the `trpc` surface, the HTTP
+   * method on the `rest` surface.
+   */
   method: string | null;
   actionClass: PrivilegedActionClass;
   proof: StaffProof;
+  /**
+   * Asks the session's issuer whether it still holds the browser session, after the network,
+   * credential and origin checks and before the primary row or any proof is read. A request's
+   * session read can trail the issuer by its cache window; staff authority never does. It is told
+   * whether the request only reads, so a read may reuse a confirmation a few seconds old while a
+   * write always asks again.
+   */
+  freshSession?: (readOnly: boolean) => Promise<StaffRefusal | null>;
 };
 
 export type StaffAdmission = {
@@ -90,6 +108,11 @@ export type StaffRefusal =
   | { kind: 'not_staff' }
   | { kind: 'network'; denial: AdminNetworkRefusal & { clientAddress: string | null } }
   | { kind: 'reauth' }
+  | { kind: 'cross_origin' }
+  /** The issuer no longer holds the browser session. */
+  | { kind: 'session_ended' }
+  /** The issuer could not be asked; the request may be retried. */
+  | { kind: 'session_unavailable'; retryAfterSeconds: number | null }
   | { kind: 'step_up'; cause: StepUpRequiredError; message: string };
 
 export type StaffAdmissionResult =
@@ -98,6 +121,41 @@ export type StaffAdmissionResult =
 
 function refused(refusal: StaffRefusal): StaffAdmissionResult {
   return { ok: false, refusal };
+}
+
+/** The HTTP methods that change nothing. */
+const SAFE_HTTP_METHODS: Record<string, true> = { GET: true, HEAD: true, OPTIONS: true };
+
+/**
+ * Whether a staff browser-session request may change state: a safe HTTP method, or a
+ * request the app's own pages sent. `Origin` must name the app origin exactly; a
+ * request without one must carry `Sec-Fetch-Site: same-origin`. A sibling origin
+ * under the same site gets the `SameSite=Lax` cookies on a simple POST (a tRPC
+ * `multipart/form-data` mutation included), so the cookie alone never proves the app sent it.
+ *
+ * A tRPC mutation always needs that proof, whatever HTTP method `proxy.ts` stamped or whether it
+ * stamped one: only an in-process caller, with neither a stamp nor a cookie, has no browser request
+ * behind it. A tRPC query reads the stamp, and a REST caller names its own HTTP method; a null
+ * method there is an in-process caller.
+ */
+function isAppOriginStaffRequest(request: StaffAdmissionRequest): boolean {
+  const { headers } = request;
+  if (request.surface === 'trpc' && request.method === 'mutation') {
+    if (methodFromHeaders(headers) === null && !headers.has('cookie')) return true;
+  } else {
+    const method = request.surface === 'trpc' ? methodFromHeaders(headers) : request.method;
+    if (method === null || SAFE_HTTP_METHODS[method.toUpperCase()] === true) return true;
+  }
+  const origin = headers.get('origin');
+  if (origin !== null) return origin === APP_URL;
+  return headers.get('sec-fetch-site') === 'same-origin';
+}
+
+/** Whether a staff request only reads: a tRPC query or a safe HTTP method, never an operation. */
+function isReadOnlyStaffRequest(request: StaffAdmissionRequest): boolean {
+  if (isOperationStepUpClass(request.actionClass)) return false;
+  if (request.surface === 'trpc') return request.method === 'query';
+  return request.method !== null && SAFE_HTTP_METHODS[request.method.toUpperCase()] === true;
 }
 
 /**
@@ -139,6 +197,23 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
       }),
       message: BROWSER_SESSION_REQUIRED_MESSAGE,
     });
+  }
+
+  // Before any proof is read or spent: a mutation another origin sent never holds staff authority.
+  if (!isAppOriginStaffRequest(request)) {
+    return refused({ kind: 'cross_origin' });
+  }
+
+  if (request.freshSession) {
+    const sessionRefusal = await request.freshSession(isReadOnlyStaffRequest(request));
+    // An ended session never reads step-up state. Only the issuer being unreachable lets the
+    // `bootstrap` status read answer, since it grants nothing.
+    if (
+      sessionRefusal &&
+      !(request.proof.kind === 'bootstrap' && sessionRefusal.kind === 'session_unavailable')
+    ) {
+      return refused(sessionRefusal);
+    }
   }
 
   const current = request.primaryUser ?? (await findUserById(request.user.id, db));
@@ -185,6 +260,7 @@ export async function admitStaff(request: StaffAdmissionRequest): Promise<StaffA
       userId: current.id,
       credential: request.credential,
       webSessionId: request.webSessionId,
+      utsPasskeyVerifiedAt: request.utsPasskeyVerifiedAt,
       actionClass: request.actionClass,
       target,
       enabled: isAdminStepUpEnabled(),
@@ -227,11 +303,25 @@ export class StaffRefusalCause extends Error {
 type StaffRefusalKind = Exclude<StaffRefusal['kind'], 'step_up'> | 'different_operation';
 
 /**
+ * The issuer no longer holds the staff request's session. It is the context's own sign-out
+ * cause, so the formatter still tells the client to sign in again (`data.authRequired`).
+ */
+class StaffSessionEndedCause extends AuthContextError {}
+
+/** The issuer could not be asked; it keeps the retryable 503 with `Retry-After`. */
+class StaffSessionUnavailableCause extends SessionCheckUnavailableError {}
+
+/**
  * Which staff admission refusal a tRPC error is, or null when it is not one.
  * A step-up refusal from any guard reports `step_up`.
  */
 export function staffRefusalKind(error: unknown): StaffRefusalKind | 'step_up' | null {
-  if (!(error instanceof TRPCError) || error.code !== 'FORBIDDEN') return null;
+  if (!(error instanceof TRPCError)) return null;
+  if (error.code === 'UNAUTHORIZED' && error.cause instanceof StaffSessionEndedCause)
+    return 'session_ended';
+  if (error.code === 'SERVICE_UNAVAILABLE' && error.cause instanceof StaffSessionUnavailableCause)
+    return 'session_unavailable';
+  if (error.code !== 'FORBIDDEN') return null;
   if (error.cause instanceof StepUpRequiredError) return 'step_up';
   if (error.cause instanceof StaffRefusalCause) return error.cause.kind;
   return null;
@@ -270,6 +360,25 @@ export function staffRefusalTrpcError(refusal: StaffRefusal): TRPCError {
         code: 'FORBIDDEN',
         message: 'Reauthentication required',
         cause: new StaffRefusalCause('reauth'),
+      });
+    case 'cross_origin':
+      return new TRPCError({
+        code: 'FORBIDDEN',
+        message: 'Cross-origin admin request refused',
+        cause: new StaffRefusalCause('cross_origin'),
+      });
+    case 'session_ended':
+      // The same answer as a context without a session, so the client signs in again.
+      return new TRPCError({
+        code: 'UNAUTHORIZED',
+        message: 'User not authenticated - no user to set on context',
+        cause: new StaffSessionEndedCause(),
+      });
+    case 'session_unavailable':
+      return new TRPCError({
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'The browser session could not be checked; retry later',
+        cause: new StaffSessionUnavailableCause(refusal.retryAfterSeconds),
       });
     case 'step_up':
       return new TRPCError({ code: 'FORBIDDEN', message: refusal.message, cause: refusal.cause });

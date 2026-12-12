@@ -355,26 +355,33 @@ export async function keepBotKey(
   if (!holder) return 'invalid_session';
   if (!bffOrgAuthority(holder)) return 'not_org_admin';
   const checks = await tierBChecks(tx, accountId, holder.browserSessionId, holder.deviceSessionId);
-  if (!checks?.length) {
+  // No session to check (ended, or neither kind): the caller signs in again, not a step-up.
+  if (checks === null) return 'invalid_session';
+  if (!checks.length) {
     await auditGateRefusal(tx, input, holder, 'bot_key_keep');
     return 'gate_required';
   }
-  const [key] = await tx
-    .select({
-      status: keys.status,
-      hash: keys.tokenHash,
-      createdBy: keys.createdBy,
-      lapsed: sql<boolean>`${keys.flaggedAt} <= ${botLapse} OR ${keys.expiresAt} <= now()`,
+  // Check the caller's session proof before touching the key row so a caller without the proof
+  // learns nothing about the organization's keys, then lock the key BEFORE locking the session
+  // row so concurrent revocations on the session cannot deadlock with a waiter on the key.
+  await lockOrganizationAuthorityShared(tx, orgId);
+  const [account] = await lockAccount(tx, accountId, 'key share');
+  if (account?.status !== 'active') return 'invalid_session';
+  if (
+    authority !== null &&
+    !proofMatches(authority, {
+      connection: holder.selectedSsoConnection,
+      organization: holder.selectedSsoOrganization,
     })
+  )
+    return 'org_sso_required';
+  const [key] = await tx
+    .select({ status: keys.status, hash: keys.tokenHash, createdBy: keys.createdBy })
     .from(keys)
     .where(and(eq(keys.id, keyId), eq(keys.orgId, orgId)))
     .for('update');
   if (!key) return 'not_found';
   if (key.status !== 'flagged') return 'not_flagged';
-  if (key.lapsed) return 'lapsed';
-  await lockOrganizationAuthorityShared(tx, orgId);
-  const [account] = await lockAccount(tx, accountId, 'key share');
-  if (account?.status !== 'active') return 'invalid_session';
   await lockAccountSession(tx, input);
   const [held] = await accountSession(tx, input).limit(1);
   if (!held) return 'invalid_session';
@@ -386,10 +393,19 @@ export async function keepBotKey(
     })
   )
     return 'org_sso_required';
-  await tx
+  // on the locks above never saves a key whose 168 hours ended meanwhile.
+  const [kept] = await tx
     .update(keys)
     .set({ status: 'kept', keptBy: accountId, keptAt: now })
-    .where(eq(keys.id, keyId));
+    .where(
+      and(
+        eq(keys.id, keyId),
+        sql`${keys.flaggedAt} > clock_timestamp() - interval '168 hours'`,
+        sql`${keys.expiresAt} > clock_timestamp()`
+      )
+    )
+    .returning({ id: keys.id });
+  if (!kept) return 'lapsed';
   await writeAuditEvent(tx, {
     environment,
     type: 'ai.kilo.uts.bot_key.kept',

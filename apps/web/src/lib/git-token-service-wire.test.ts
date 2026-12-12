@@ -51,6 +51,7 @@ const mockBrowserSetup = jest.fn();
 const mockBrowserAuthority = jest.fn();
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   browserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
+  existingBrowserSessionSetup: (...args: unknown[]) => mockBrowserSetup(...args),
   decodeBrowserSessionCookie: () => ({
     handle: 'fixture-browser-handle',
     binding: 'fixture-binding',
@@ -207,7 +208,7 @@ const botOwner = { userId: bot, orgId: organizationId };
 const callbackUrl = `https://app.example.test/api/webhooks/bitbucket/${workspace.integrationId}`;
 const webhookFixture = 'fixture-webhook-value-for-local-tests-only';
 const expected = { authorizationId: '55555555-5555-4555-8555-555555555555', credentialVersion: 2 };
-const issuer = STS_ISSUERS.staging;
+const issuer = STS_ISSUERS.development;
 const disconnect = '/internal/github-user-authorizations/disconnect';
 const ghToken = '/internal/github-user-authorizations/token';
 const gitlab = '/internal/gitlab/credentials';
@@ -227,7 +228,7 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
     GIT_TOKEN_DEV_SECRET_BINDINGS: 'true',
     NEXTAUTH_SECRET: { get: nextAuthGet },
     INTERNAL_CREDENTIAL_ACCEPT: mode,
-    STS_ENVIRONMENT: 'staging',
+    STS_ENVIRONMENT: 'development',
     STS_RESOURCE_ORIGIN: `https://${crypto.randomUUID()}.git-token-verifier.test`,
     GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS: JSON.stringify({ keys: [key] }),
   };
@@ -243,7 +244,7 @@ async function fixture(mode: 'legacy-and-sts' | 'sts-only' | undefined) {
       jti: crypto.randomUUID(),
       scope: STS_GIT_TOKEN_SERVICE_ROUTES[route].scope,
       req: workload,
-      env: 'staging',
+      env: 'development',
     })
       .setProtectedHeader({ typ: 'at+jwt', kid: 'fixture-sts-key', alg: 'EdDSA' })
       .sign(stsKey.privateKey);
@@ -326,7 +327,7 @@ it('runs the same Git broker operations and actors over the sts wire', async () 
   env.GITLAB_CREDENTIALS_BEARER_ACCEPT = 'legacy-and-uts';
   mockServingEnvironment = uts.environment;
   mockDeployment.mockResolvedValue({
-    environment: 'staging',
+    environment: 'development',
     issuer: LOCAL_STS_ISSUER,
     origin: 'http://localhost:3000',
   });
@@ -921,7 +922,7 @@ it('releases the GitHub credential to a git-forge workflow token and never falls
   env.UTS_FEED = uts.feed;
   mockServingEnvironment = uts.environment;
   mockDeployment.mockResolvedValue({
-    environment: 'staging',
+    environment: 'development',
     issuer: LOCAL_STS_ISSUER,
     origin: 'http://localhost:3000',
   });

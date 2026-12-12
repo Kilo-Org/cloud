@@ -286,9 +286,26 @@ describe('formatSecretCrudRefusal', () => {
     expect(formatSecretCrudRefusal('operation_mismatch', '/workloads/web').toLowerCase()).toContain(
       'matching action'
     );
-    expect(
-      formatSecretCrudRefusal('uts_step_up_required', '/workloads/web').toLowerCase()
-    ).toContain('step-up');
+    const stepUp = formatSecretCrudRefusal('uts_step_up_required', '/workloads/web');
+    expect(stepUp).toContain('fresh Kilo sign-in');
+    expect(stepUp.toLowerCase()).not.toContain('passkey');
+  });
+
+  it('explains step-up as a fresh sign-in, never a passkey requirement', () => {
+    const message = formatSecretCrudRefusal('uts_step_up_required', '/workloads/web');
+    expect(message).toContain('Sign in again in this browser');
+    expect(message.toLowerCase()).not.toContain('passkey');
+  });
+
+  it('explains self-approval and settled-request refusals in plain English', () => {
+    const selfApproval = formatSecretCrudRefusal('self_approval', '/workloads/web');
+    expect(selfApproval).toContain('cannot approve their own production change');
+    expect(selfApproval).toContain('different super-admin');
+    expect(selfApproval).not.toContain('self_approval');
+    const notPending = formatSecretCrudRefusal('request_not_pending', '/workloads/web');
+    expect(notPending).toContain('no longer pending');
+    expect(notPending).toContain('Refresh the page');
+    expect(notPending).not.toContain('request_not_pending');
   });
 
   it('passes unknown reasons through unchanged', () => {
@@ -299,5 +316,16 @@ describe('formatSecretCrudRefusal', () => {
     expect(formatSecretCrudRefusal('STS: undeclared_in_production_policy', '')).toContain(
       'services/sts/policy/<workload>.yaml'
     );
+  });
+
+  it('explains not_in_production and the dev-read vs staff split on not_staff', () => {
+    const missingProd = formatSecretCrudRefusal('not_in_production', '/workloads/web');
+    expect(missingProd).toContain('Dev secrets mirror production');
+    expect(missingProd).toContain('Production tab');
+    expect(missingProd).toContain('Folder: /workloads/web.');
+
+    const notStaff = formatSecretCrudRefusal('not_staff', '/shared');
+    expect(notStaff).toContain('Every Kilo admin can list, reveal, and export dev secrets');
+    expect(notStaff).toContain('secret-CRUD staff allowlist');
   });
 });

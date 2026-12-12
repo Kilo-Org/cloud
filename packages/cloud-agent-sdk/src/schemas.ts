@@ -2,6 +2,9 @@ import * as z from 'zod';
 import {
   sessionIdSchema,
   customerBillingFailureSchema,
+  cloudBackgroundActivityChangedEventSchema,
+  cloudSandboxStatusEventSchema,
+  cloudWakeupUpdatedEventSchema,
   type CustomerBillingFailure,
 } from '@kilocode/session-ingest-contracts';
 export { customerBillingFailureSchema, type CustomerBillingFailure };
@@ -716,6 +719,15 @@ export const sessionEventPayloadSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('session.status.updated'), data: sessionStatusUpdatedPayloadSchema }),
   z.object({ type: z.literal('session.deleted'), data: sessionDeletedPayloadSchema }),
   z.object({ type: z.literal('workspace.updated'), data: z.object({ worktreeId: z.string() }) }),
+  z.object({
+    type: z.literal('cloud.wakeup.updated'),
+    data: cloudWakeupUpdatedEventSchema,
+  }),
+  z.object({
+    type: z.literal('cloud.background.activity.changed'),
+    data: cloudBackgroundActivityChangedEventSchema,
+  }),
+  z.object({ type: z.literal('cloud.sandbox.status'), data: cloudSandboxStatusEventSchema }),
 ]);
 export type SessionEventPayload = z.infer<typeof sessionEventPayloadSchema>;
 

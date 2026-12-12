@@ -2,9 +2,12 @@ import {
   type AccountImportRequest,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
+  type AuthorityHoldCancelAnswer,
+  type AuthorityHoldCancelRequest,
   type AuthorityHoldPrepare,
   type AuthorityHoldReference,
   type CredentialRemovalRequest,
+  type MembershipRemovedRequest,
   type SubjectOperation,
   type UtsEnvironment,
   type WebMirrorImportRequest,
@@ -22,10 +25,12 @@ import {
   unmirroredWorkosOf,
   workosAnswerOf,
   type RequiredSso,
+  type SsoRequirement,
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
-import { authorityHold } from './hold-store';
+import { authorityHold, cancelHold } from './hold-store';
 import { syncPrimaryEmail } from './mailbox-sync';
+import { syncMembershipRemoval } from './membership-removal';
 import { freshReadiness } from './readiness-store';
 import { applySubjectOperation } from './revoke-store';
 import { advanceWebInvalidationFloor } from './web-invalidation-floor';
@@ -48,7 +53,7 @@ async function mirrorConnection(
 }
 
 /** The live policy answer, or a refusal: a failed read never means "no policy applies". */
-function policyOf(required: RequiredSso): RequiredSso {
+function policyOf(required: RequiredSso): SsoRequirement {
   if (required.kind === 'unavailable') orgAuthorityUnavailable();
   return required;
 }
@@ -106,6 +111,8 @@ export type EmailSyncInput = SyncCommon & {
 
 export type CredentialRemovalInput = Caller & { request: CredentialRemovalRequest };
 
+export type MembershipRemovalInput = Caller & { request: MembershipRemovedRequest };
+
 export type SyncRow =
   | {
       outcome: 'applied' | 'already_applied' | 'no_subject';
@@ -141,7 +148,11 @@ export type SubjectStore = {
   ): Promise<MirrorImportRow>;
   syncPrimaryEmail(input: EmailSyncInput): Promise<SyncRow>;
   syncCredentialRemoval(input: CredentialRemovalInput): Promise<SyncRow>;
+  syncMembershipRemoval(input: MembershipRemovalInput): Promise<SyncRow>;
   authorityHold(input: AuthorityHoldInput): Promise<AuthorityHoldAnswer>;
+  cancelHold(
+    input: Caller & { request: AuthorityHoldCancelRequest }
+  ): Promise<AuthorityHoldCancelAnswer>;
 };
 
 /** Runs `work` with the subject store of one request's identity-store connection. */
@@ -310,7 +321,7 @@ export function identityStoreSubjects(
       const connections = await store.drizzle(db => unmirroredWorkosOf(db, input.subject));
       const unmirrored = await resolveUnmirroredWorkos(ports.sso ?? null, connections);
       return await store.transaction(async tx => {
-        const result = await syncPrimaryEmail(tx, input, required.kind === 'required', unmirrored);
+        const result = await syncPrimaryEmail(tx, input, required, unmirrored);
         if (input.workload === 'web' && input.move === 'unconfirmed' && 'feedEntries' in result)
           await advanceWebInvalidationFloor(
             tx,
@@ -334,8 +345,14 @@ export function identityStoreSubjects(
           tx,
           input,
           undefined,
-          required?.kind === 'unavailable' ? null : required?.kind === 'required',
-          unmirrored
+          required === null
+            ? { kind: 'not_required' }
+            : required.kind === 'unavailable'
+              ? null
+              : required,
+          unmirrored,
+          'credential',
+          email
         );
         if (input.workload === 'web' && 'feedEntries' in result)
           await advanceWebInvalidationFloor(
@@ -348,6 +365,10 @@ export function identityStoreSubjects(
       });
     },
 
+    // A membership change moves no account authority Web copies, so it advances no floor.
+    syncMembershipRemoval: input => store.transaction(tx => syncMembershipRemoval(tx, input)),
+
     authorityHold: input => authorityHold(store, input, requireFreshHold),
+    cancelHold: input => cancelHold(store, input),
   };
 }

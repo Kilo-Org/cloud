@@ -76,7 +76,7 @@ it.each([
           vars: {
             ...service.vars,
             // The loopback writer of the `sts` case is a local destination.
-            STS_ENVIRONMENT: 'staging',
+            STS_ENVIRONMENT: 'development',
             USAGE_WRITER_URL:
               missing === 'url' ? undefined : 'http://127.0.0.1:1/api/internal/usage/record',
           },

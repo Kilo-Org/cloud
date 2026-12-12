@@ -1,5 +1,5 @@
-import { utsScopeEntry } from '@kilocode/uts-contracts';
-import { and, desc, eq, gt, lt, sql } from 'drizzle-orm';
+import { KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE, utsScopeEntry } from '@kilocode/uts-contracts';
+import { and, desc, eq, gt, sql } from 'drizzle-orm';
 import { auditClientId } from '../../audit/write';
 import type { UtsDb } from '../../db/client';
 import {
@@ -11,6 +11,7 @@ import {
   stepUps,
   thirdPartyClients,
 } from '../../db/schema';
+import { touchLiveSession } from '../../bff/issuer-session';
 import { codeIssuanceAllowed, grantIssuanceAllowed } from '../../grants/limits';
 import { grantAuthority } from '../../grants/refresh-queries';
 import { createThirdPartyFamily } from '../../grants/third-party-family';
@@ -126,8 +127,8 @@ async function approvalContext(
 
 /**
  * The live session of `/device`'s entry page, with what a sign-in start from it needs before a
- * code is entered: the address whose domain SSO signs in, and, for a stale SSO session only, the
- * passkey and step-up state. An ordinary entry page costs the session read alone.
+ * code is entered: the address whose domain SSO signs in, and its approval state (passkey and
+ * fresh step-up), so a session that cannot approve is routed to sign-in before any code is typed.
  */
 export async function readDeviceEntrySession(
   tx: UtsDb,
@@ -139,20 +140,8 @@ export async function readDeviceEntrySession(
   if (live.email === null) throw new Error('live browser session has no account email');
   // The entry page is activity: renew a session the issuer has not seen for 5 minutes, exactly as
   // the sign-in hand-off does (src/bff/issuer-session.ts), so a device flow keeps it alive.
-  if (live.refresh) {
-    const b = browserSessions;
-    await tx
-      .update(b)
-      .set({
-        lastSeenAt: sql`now()`,
-        idleExpiresAt: sql`least(${b.expiresAt}, now() + interval '14 days')`,
-      })
-      .where(and(eq(b.id, live.id), lt(b.lastSeenAt, sql`now() - interval '5 minutes'`)));
-  }
-  // Only a stale SSO session can start SSO from the entry page, so only it reads the approval
-  // state: an ordinary page costs the session read alone.
-  const approval =
-    !live.recent && live.ssoConnectionId !== null ? await approvalContext(tx, live, rpId) : null;
+  await touchLiveSession(tx, live);
+  const approval = await approvalContext(tx, live, rpId);
   return {
     accountId: live.accountId,
     sessionId: live.id,
@@ -291,7 +280,7 @@ export async function decideDeviceCode(
       locked?.reason === 'scim_mailbox_move' &&
       initial.amr.some(m => m === 'email_code' || m === 'email_link')
     ) {
-      await tx
+      const denied = await tx
         .update(c)
         .set({ status: 'denied', accountId: initial.accountId, deniedAt: now })
         .where(
@@ -299,7 +288,25 @@ export async function decideDeviceCode(
             expected,
             input.thirdParty === undefined ? sql`${c.clientId} NOT LIKE 'https://%'` : undefined
           )
+        )
+        .returning({ id: c.id, clientId: c.clientId });
+      for (const row of denied) {
+        await writeSignInAudit(
+          tx,
+          environment,
+          'ai.kilo.uts.device_code.denied',
+          3002,
+          99,
+          'success',
+          'scim_mailbox_move',
+          initial.accountId,
+          {
+            clientId: await auditClientId(row.clientId),
+            deviceCodeId: row.id,
+            sessionId: initial.id,
+          }
         );
+      }
     }
     return 'no_session';
   }
@@ -320,9 +327,6 @@ export async function decideDeviceCode(
     .where(and(pendingUserCode(userCodeHash), eq(c.id, checked.row.id)))
     .for('update');
   if (!code) return 'unknown_code';
-  if (code.orgId !== null && authority === null) {
-    throw new DeviceAuthorityPrefetchMissing(live.accountId, code.orgId, false);
-  }
   const thirdParty = identifyClient(code.clientId).kind === 'third_party';
   if (thirdParty && input.thirdParty === undefined) return 'client_denied';
   if (!thirdParty && input.thirdParty !== undefined) return 'client_denied';
@@ -343,6 +347,10 @@ export async function decideDeviceCode(
       attributes
     );
     return 'denied';
+  }
+  // Only an approval reads the organization's authority: a denial never needs it.
+  if (code.orgId !== null && authority === null) {
+    throw new DeviceAuthorityPrefetchMissing(live.accountId, code.orgId, false);
   }
   const s = stepUps;
   const [step] = await tx
@@ -373,6 +381,15 @@ export async function decideDeviceCode(
   let selectedSso: { connection: string; organization: string; activation: string } | null = null;
   if (thirdParty && input.thirdParty !== undefined) {
     const { orgId, consent: ticked, scopes } = input.thirdParty;
+    // The authority prefetch ran only if the pending code was visible before this transaction;
+    // a code that appeared since resolves the selected organization once and retries.
+    if (orgId !== null && authority === null) {
+      throw new DeviceAuthorityPrefetchMissing(
+        accountId,
+        orgId,
+        ticked.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE)
+      );
+    }
     const [client] = await tx
       .select({ id: thirdPartyClients.clientId })
       .from(thirdPartyClients)
@@ -531,6 +548,7 @@ export async function decideDeviceCode(
       selectedSsoBrowserSessionId: ssoProof === null ? null : live.id,
       selectedSsoConnection: ssoProof?.connection ?? null,
       selectedSsoOrganization: ssoProof?.organization ?? null,
+      ssoOrganizationId: live.ssoOrganizationId,
     });
   }
   const auditId = await writeSignInAudit(

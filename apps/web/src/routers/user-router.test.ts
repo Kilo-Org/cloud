@@ -3001,6 +3001,34 @@ describe('user router - device sessions', () => {
     expect(result.some(row => row.id === otherOwnedSessionId)).toBe(false);
   });
 
+  it('lists sessions only for the expected signed-in account', async () => {
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(caller.user.listDeviceSessions({ expectedUserId: owner.id })).resolves.toEqual(
+      await caller.user.listDeviceSessions()
+    );
+    await expect(
+      caller.user.listDeviceSessions({ expectedUserId: otherUser.id })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('does not revoke a device when the expected account differs from the signed-in account', async () => {
+    mockDispatchSecurityPush.mockClear();
+    const caller = await createCallerForUser(owner.id);
+
+    await expect(
+      caller.user.revokeDeviceSessionById({
+        expectedUserId: otherUser.id,
+        sessionId: currentSessionId,
+      })
+    ).rejects.toMatchObject({ code: 'CONFLICT' });
+
+    await expect(caller.user.listDeviceSessions()).resolves.toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: currentSessionId })])
+    );
+    expect(securityPushes()).toEqual([]);
+  });
+
   it('marks no session as current when the request carries no deviceSessionId claim', async () => {
     const caller = await createCallerForUser(owner.id);
 
@@ -3014,7 +3042,12 @@ describe('user router - device sessions', () => {
     mockDispatchSecurityPush.mockClear();
     const caller = await createCallerForUser(owner.id);
 
-    await caller.user.revokeDeviceSessionById({ sessionId: revokeByIdSessionId });
+    await expect(
+      caller.user.revokeDeviceSessionById({
+        sessionId: revokeByIdSessionId,
+        expectedUserId: owner.id,
+      })
+    ).resolves.toEqual({ success: true, revoked: true });
 
     const [row] = await db
       .select()
@@ -3031,7 +3064,9 @@ describe('user router - device sessions', () => {
     ]);
 
     // Revoking the same session again changes nothing and sends nothing.
-    await caller.user.revokeDeviceSessionById({ sessionId: revokeByIdSessionId });
+    await expect(
+      caller.user.revokeDeviceSessionById({ sessionId: revokeByIdSessionId })
+    ).resolves.toEqual({ success: true, revoked: false });
     expect(securityPushes()).toHaveLength(1);
   });
 
@@ -3039,7 +3074,12 @@ describe('user router - device sessions', () => {
     mockDispatchSecurityPush.mockClear();
     const caller = await createCallerForUser(otherUser.id);
 
-    await caller.user.revokeDeviceSessionById({ sessionId: currentSessionId });
+    await expect(
+      caller.user.revokeDeviceSessionById({ sessionId: currentSessionId })
+    ).resolves.toEqual({
+      success: true,
+      revoked: false,
+    });
 
     // The owner's session stays active.
     const [row] = await db

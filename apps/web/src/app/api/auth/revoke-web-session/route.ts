@@ -2,7 +2,7 @@ import { successResult } from '@kilocode/web-shared/lib/maybe-result';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
-  browserSessionSetup,
+  existingBrowserSessionSetup,
   isAppOriginSubmission,
   retiredNextAuthSessionCookies,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
@@ -35,6 +35,7 @@ import {
  */
 const LegacyRevocationBodySchema = z.strictObject({
   expectedUserId: z.string().min(1).max(255).optional(),
+  localOnly: z.boolean().optional(),
 });
 
 /**
@@ -43,9 +44,9 @@ const LegacyRevocationBodySchema = z.strictObject({
  */
 async function readExpectedUserId(
   request: Request
-): Promise<{ ok: true; expectedUserId: string | undefined } | { ok: false }> {
+): Promise<{ ok: true; expectedUserId: string | undefined; localOnly: boolean } | { ok: false }> {
   const raw = await request.text();
-  if (raw.length === 0) return { ok: true, expectedUserId: undefined };
+  if (raw.length === 0) return { ok: true, expectedUserId: undefined, localOnly: false };
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -53,7 +54,13 @@ async function readExpectedUserId(
     return { ok: false };
   }
   const body = LegacyRevocationBodySchema.safeParse(parsed);
-  return body.success ? { ok: true, expectedUserId: body.data.expectedUserId } : { ok: false };
+  return body.success
+    ? {
+        ok: true,
+        expectedUserId: body.data.expectedUserId,
+        localOnly: body.data.localOnly === true,
+      }
+    : { ok: false };
 }
 
 /**
@@ -76,7 +83,7 @@ async function endUtsBrowserSessionsFor(
  * The confirmed revocation's answer also expires this request's NextAuth session cookies, so the
  * caller needs no second, unbound NextAuth sign-out request: between the two requests another tab
  * could sign in, and the second request would then discard that newer session's cookie. The
- * `x-kilo-session-cleared` header tells a current caller the cookie is already gone.
+ * `x-kilo-session-cleared` header tells a current caller no second NextAuth sign-out is needed.
  */
 function revokedBrowserSessionResponse(cookieHeader: string | null): NextResponse {
   const response = NextResponse.json(successResult({ revoked: true }));
@@ -87,10 +94,21 @@ function revokedBrowserSessionResponse(cookieHeader: string | null): NextRespons
   return response;
 }
 
+/**
+ * A bound local-only retry that found no live session: mark the sign-out settled without emitting
+ * `Set-Cookie` expirations so a late response can never delete a newer tab's replacement cookie by
+ * fixed NextAuth cookie name.
+ */
+function localNoSessionResponse(): NextResponse {
+  return NextResponse.json(successResult({ revoked: false }), {
+    headers: { 'x-kilo-session-cleared': '1' },
+  });
+}
+
 export async function POST(request: Request) {
   // Browser-only and same-origin: a bearer never ends a browser session here, and a page of
   // another origin never asks this browser to. Both are refused before any cookie is inspected.
-  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  const setup = existingBrowserSessionSetup();
   const sameOrigin =
     setup === null ? isSameOriginSubmission(request) : isAppOriginSubmission(setup, request);
   if (request.headers.has('authorization') || !sameOrigin) {
@@ -113,6 +131,7 @@ export async function POST(request: Request) {
         return NextResponse.json({ error: 'invalid_request' }, { status: 400 });
       }
       const expectedUserId = requested.expectedUserId;
+      const localOnly = requested.localOnly;
       if (bound) {
         attempt.failureReason = 'browser_action_unavailable';
         if (servesUtsBrowserSignIn()) {
@@ -130,11 +149,17 @@ export async function POST(request: Request) {
             DANGEROUS_allowBlockedUsers: true,
             requestHeaders: request.headers,
           });
-          if (
-            !auth.user ||
-            auth.browserSessionFamily === 'uts' ||
-            auth.webSessionPepper === undefined
-          ) {
+          if (auth.sessionCheckUnavailable || auth.browserSessionFamily === 'uts') {
+            return refused();
+          }
+          if (!auth.user) {
+            if (localOnly) {
+              attempt.failureReason = 'no_session';
+              return localNoSessionResponse();
+            }
+            return refused();
+          }
+          if (auth.webSessionPepper === undefined) {
             return refused();
           }
           if (expectedUserId !== undefined && auth.user.id !== expectedUserId) {
@@ -142,6 +167,13 @@ export async function POST(request: Request) {
             // binding now would sign the newer account out, so answer without touching either.
             attempt.failureReason = 'session_changed';
             return NextResponse.json({ error: 'session_changed' }, { status: 409 });
+          }
+          if (localOnly) {
+            // Clear only this browser's cookies: no pepper rotation and no UTS end touches
+            // the account's other browsers.
+            delete attempt.failureReason;
+            attempt.userId = auth.user.id;
+            return revokedBrowserSessionResponse(cookie);
           }
           const endedSession = auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
           if (!(await endUtsBrowserSessionsFor(setup.environment, auth.user.id, endedSession))) {
@@ -199,6 +231,13 @@ export async function POST(request: Request) {
           attempt.failureReason = 'session_changed';
           return NextResponse.json({ error: 'session_changed' }, { status: 409 });
         }
+        if (localOnly) {
+          // Clear only this browser's cookies: no pepper rotation and no UTS end touches
+          // the account's other browsers.
+          delete attempt.failureReason;
+          attempt.userId = user.id;
+          return revokedBrowserSessionResponse(cookie);
+        }
         attempt.userId = user.id;
         const endedSession = auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
         if (!(await endUtsBrowserSessionsFor(setup?.environment, user.id, endedSession))) {
@@ -219,8 +258,13 @@ export async function POST(request: Request) {
         return revokedBrowserSessionResponse(cookie);
       }
       // No live session existed to revoke; answer `revoked: false` so callers distinguish an empty
-      // revocation from a confirmed global sign-out.
+      // revocation from a confirmed global sign-out. For a bound local-only retry, settle without
+      // emitting `Set-Cookie` expirations so a late response cannot clear a replacement NextAuth
+      // cookie from another tab.
       attempt.failureReason = 'no_session';
+      if (localOnly) {
+        return localNoSessionResponse();
+      }
       return NextResponse.json(successResult({ revoked: false }));
     }
   );

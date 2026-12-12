@@ -518,7 +518,7 @@ describe('POST /api/auth/native/token', () => {
       );
     });
 
-    it('falls back to non_workspace_google_account hosted_domain when hd is absent', async () => {
+    it('falls back to non_workspace_google_account hosted_domain and no auto-link when hd is absent', async () => {
       mockVerifyNativeGoogleIdToken.mockResolvedValue({
         sub: 'google-sub-1',
         email: 'googleuser@example.com',
@@ -529,13 +529,24 @@ describe('POST /api/auth/native/token', () => {
       expect(mockCreateOrUpdateUser).toHaveBeenCalledWith(
         expect.objectContaining({ hosted_domain: '@@personal@@' }),
         undefined,
-        true,
+        false,
         expect.any(Headers),
         undefined,
         undefined,
         true,
         expect.any(Function)
       );
+    });
+
+    it('auto-links a consumer Google account on a Gmail address', async () => {
+      mockVerifyNativeGoogleIdToken.mockResolvedValue({
+        sub: 'google-sub-1',
+        email: 'GoogleUser@gmail.com',
+      });
+
+      await POST(createRequest({ provider: 'google', idToken: 'google-id-token' }));
+
+      expect(mockCreateOrUpdateUser.mock.calls[0]?.[2]).toBe(true);
     });
 
     it('returns 401 INVALID_TOKEN when Google verification throws NativeIdTokenError', async () => {

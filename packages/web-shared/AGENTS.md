@@ -74,8 +74,7 @@ work, work after the upstream request starts, and exceptional paths may use it.
   `recordUsageInPrimaryRegion`, which falls back to a local write when the
   handoff is unavailable.
 - Unselected accounting from Frankfurt is written locally. Direct accounting
-  also remains for deployments matching neither label branch (staging or
-  production).
+  also remains for non-production deployments.
 - Selected queue usage falls back to a direct write only in the pre-publication
   cases where nothing was sent: missing or unparseable publisher configuration
   (including an invalid `USAGE_PUBLISHER_AUTH` or STS destination), failed
@@ -89,7 +88,11 @@ work, work after the upstream request starts, and exceptional paths may use it.
 - For other writes, defer with `after()` or forward them to `fra1` like
   `recordUsageInPrimaryRegion` does.
 - Redis (`lib/redis`) has its primary in `fra1` and a read replica in `sfo1`:
-  reads are local, but treat writes like database writes.
+  reads are local, but treat writes like database writes. The shared client uses
+  Read Your Writes, so after one of its writes a read waits for replication; reads
+  that tolerate staleness use `getReplicaReadRedisClient`. Per-session routing
+  memory (Auto Free stickiness, partner upstream errors) goes through
+  `ai-gateway/session-cache.ts`.
 - Where correctness needs the primary on a rare path (read-after-write, a row
   lock, or an optimistic write such as lazy credit expiry), comment why.
 - `readDb` falls back to the primary when `POSTGRES_REPLICA_US_URL` is unset, so
@@ -103,9 +106,8 @@ selection means reverting the source and redeploying the gateway. Consumer and
 merge-gate details are in
 [`services/usage-ingest/README.md`](../../services/usage-ingest/README.md).
 Usage-accounting eligibility has no per-region or per-payer switch: any
-deployment whose labels satisfy `(VERCEL_TARGET_ENV=staging and
-VERCEL_ENV!=production) or (VERCEL_ENV=production and
-VERCEL_TARGET_ENV=production)` selects the queue. There is no region term: adding a region to a production
+deployment whose labels satisfy `VERCEL_ENV=production and
+VERCEL_TARGET_ENV=production` selects the queue. There is no region term: adding a region to a production
 gateway deployment, or adding another production caller of the usage-accounting
 path, enrols that traffic automatically, so such a change needs the same review
 as this contract. The [root `AGENTS.md`](../../AGENTS.md) remains the source of
@@ -139,7 +141,8 @@ Deliberate limitations until users ask:
 loads. Off, a request that an enabled BYOK route (key, ChatGPT, Claude billing) was configured
 for but could not serve is refused; on, it continues on Kilo's route. Auto-model requests always
 may fall back. Routes the owner turned off do not count, and failover between the owner's own
-routes ignores the setting.
+routes ignores the setting. Only the owner turns a route off: a terminal ChatGPT failure marks
+the connection errored and leaves `is_enabled` alone, so the setting still governs it.
 
 ## Providers Kilo does not route to
 

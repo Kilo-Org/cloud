@@ -212,7 +212,6 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
     visible: false,
   },
   { key: 'id', title: 'ID', render: row => row.id, visible: false },
-  { key: 'message_id', title: 'Message ID', render: row => row.message_id ?? '', visible: false },
   {
     key: 'session_id',
     title: 'Session',
@@ -224,7 +223,7 @@ const createMicrodollarUsageColumns = (): TableColumn<UsageForTableDisplay>[] =>
 export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
   const [timeGrouping, setTimeGrouping] = useState<'day' | 'week' | 'month'>('day');
   const [timeWindow, setTimeWindow] = useState<TimeWindow>(DEFAULT_TIME_WINDOW);
-  const [includeUserAgent, setIncludeUserAgent] = useState(false);
+  const [includeFeature, setIncludeFeature] = useState(false);
   const [includeModel, setIncludeModel] = useState(false);
   const [showRawData, setShowRawData] = useState(false);
   const [page, setPage] = useState(1);
@@ -233,8 +232,8 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
 
   const buildGroupBy = () => {
     const dimensions: GroupByDimension[] = [timeGrouping];
-    if (includeUserAgent) dimensions.push('userAgent');
     if (includeModel) dimensions.push('model');
+    if (includeFeature) dimensions.push('feature');
     return dimensions.join(',');
   };
 
@@ -309,20 +308,20 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
       <label className="flex items-center gap-2">
         <input
           type="checkbox"
-          checked={includeUserAgent}
-          onChange={e => setIncludeUserAgent(e.target.checked)}
-          className="h-4 w-4"
-        />
-        <span className="text-sm">Group by User Agent</span>
-      </label>
-      <label className="flex items-center gap-2">
-        <input
-          type="checkbox"
           checked={includeModel}
           onChange={e => setIncludeModel(e.target.checked)}
           className="h-4 w-4"
         />
         <span className="text-sm">Group by Model</span>
+      </label>
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={includeFeature}
+          onChange={e => setIncludeFeature(e.target.checked)}
+          className="h-4 w-4"
+        />
+        <span className="text-sm">Group by Feature</span>
       </label>
     </div>
   );
@@ -395,6 +394,14 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
       </div>
       {!showRawData && timeGroupingControls}
       {!showRawData && otherGroupingControls}
+      {!showRawData && data && 'coverage' in data && (
+        <p className="text-muted-foreground text-sm">
+          {data.coverage
+            ? `Grouped usage covers ${data.coverage.startDate} until ${data.coverage.endDate}; usage outside that window appears only in the raw data.`
+            : 'Grouped usage has not been built yet; usage appears only in the raw data.'}{' '}
+          Usage in sales demo organizations is not included.
+        </p>
+      )}
 
       <div className="mt-2">
         {isLoading ? (
@@ -482,8 +489,8 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                   <th className="px-1 text-left">
                     {timeGrouping.charAt(0).toUpperCase() + timeGrouping.slice(1)}
                   </th>
-                  {includeUserAgent && <th className="px-1 text-left">User Agent</th>}
                   {includeModel && <th className="px-1 text-left">Model</th>}
+                  {includeFeature && <th className="px-1 text-left">Feature</th>}
                   <th className="px-1 text-right">Total Records</th>
                   <th className="px-1 text-right">Total Cost</th>
                   <th className="px-1 text-right">Input Tokens</th>
@@ -496,12 +503,8 @@ export function UserAdminUsage({ id }: Pick<UserDetailProps, 'id'>) {
                   return (
                     <tr key={JSON.stringify(groups)} className="border-b">
                       <td className="px-1">{groups[timeGrouping] || 'N/A'}</td>
-                      {includeUserAgent && (
-                        <td className="max-w-xs truncate px-1" title={groups.userAgent || 'N/A'}>
-                          {groups.userAgent || 'N/A'}
-                        </td>
-                      )}
                       {includeModel && <td className="px-1">{groups.model || 'N/A'}</td>}
+                      {includeFeature && <td className="px-1">{groups.feature || 'N/A'}</td>}
                       <td className="px-1 text-right">{fmt.number(item.count)}</td>
                       <td className="px-1 text-right">{fmt.currency(item.costDollars)}</td>
                       <td className="px-1 text-right">{fmt.number(item.inputTokens)}</td>

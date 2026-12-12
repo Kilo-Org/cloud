@@ -45,23 +45,24 @@ export function moveInvalidPropertyKeys(schema: unknown): string[] {
  * expresses the flag being off.
  */
 export function moveInvalidToolPropertyKeys(request: GatewayRequest): void {
-  const changedTools: { name: string; properties: string[]; strict: boolean }[] = [];
-  const move = (name: string, schema: unknown, strict: boolean | null | undefined) => {
+  let movedProperties = 0;
+  let clearedStrict = 0;
+  clearRewrittenToolSchemaStrict(request, (_name, schema, strict) => {
     const properties = moveInvalidPropertyKeys(schema);
     if (properties.length === 0) return false;
-    changedTools.push({ name, properties, strict: strict === true });
+    movedProperties += properties.length;
+    if (strict) clearedStrict++;
     return true;
-  };
+  });
 
-  clearRewrittenToolSchemaStrict(request, move);
-
-  if (changedTools.length > 0) {
+  if (movedProperties > 0) {
     warnExceptInTest(
       '[moveInvalidToolPropertyKeys] moved tool schema properties with names Anthropic rejects',
       {
         model: request.body.model,
         requestKind: request.kind,
-        tools: changedTools,
+        movedProperties,
+        clearedStrict,
       }
     );
   }

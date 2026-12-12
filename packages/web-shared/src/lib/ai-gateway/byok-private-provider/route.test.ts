@@ -5,6 +5,7 @@ import {
   type ByokPrivateProviderDefinition,
 } from '@kilocode/db/schema-types';
 import {
+  getByokPrivateModelBaseUrls,
   getByokPrivateModelRoute,
   getByokPrivateProviderBaseUrls,
   getByokPrivateProviderModelsUrl,
@@ -114,6 +115,48 @@ describe('getByokPrivateModelRoute', () => {
         apiKinds: ['messages', 'chat_completions'],
         clientApiKind: 'messages',
       });
+    });
+
+    it('sends Gemini generateContent to the base URL with the upstream model id', () => {
+      const definition = standard({
+        api_kinds: ['chat_completions', 'generate_content'],
+        client_api: 'chat_completions',
+        models: [
+          { id: 'a', internal_id: 'gemini-2.5-flash', ...SIZE },
+          {
+            id: 'b',
+            internal_id: 'publishers/google/models/gemini-2.5-pro',
+            ...SIZE,
+          },
+        ],
+      });
+
+      expect(routeOf(definition, 0)).toMatchObject({
+        baseUrl: 'https://llm.acme.example/v1',
+        requestFormat: 'standard',
+        apiKinds: ['chat_completions', 'generate_content'],
+        clientApiKind: 'chat_completions',
+        generateContent: {
+          baseUrl: 'https://llm.acme.example/v1',
+          model: 'gemini-2.5-flash',
+        },
+      });
+      expect(routeOf(definition, 1).generateContent).toEqual({
+        baseUrl: 'https://llm.acme.example/v1',
+        model: 'publishers/google/models/gemini-2.5-pro',
+      });
+      expect(getByokPrivateModelBaseUrls(definition)).toEqual(['https://llm.acme.example/v1']);
+    });
+
+    it.each([
+      [['chat_completions']],
+      [['chat_completions', 'responses']],
+      [['messages', 'chat_completions']],
+    ] as const)('does not serve generateContent over %j', api_kinds => {
+      const route = routeOf(standard({ api_kinds: [...api_kinds], client_api: api_kinds[0] }));
+
+      expect(route.apiKinds).not.toContain('generate_content');
+      expect(route.generateContent).toBeNull();
     });
 
     it('sends a provider that turns the API path off to its full request URL', () => {
@@ -324,7 +367,7 @@ describe('getByokPrivateModelRoute', () => {
         expect(routeOf(definition)).toMatchObject({
           baseUrl,
           requestFormat,
-          apiKinds: [api],
+          apiKinds: family === 'gemini' ? [api, 'generate_content'] : [api],
           clientApiKind: api,
           upstreamModelId,
           responseTransforms,
@@ -333,6 +376,32 @@ describe('getByokPrivateModelRoute', () => {
         });
       }
     );
+
+    it.each([
+      ['gemini-3.5-flash', 'publishers/google/models/gemini-3.5-flash'],
+      ['google/gemini-3.5-flash', 'publishers/google/models/gemini-3.5-flash'],
+    ])('sends Gemini %s to generateContent at the location root', (internalId, model) => {
+      const definition = vertex([{ id: 'm', internal_id: internalId, family: 'gemini', ...SIZE }]);
+
+      expect(routeOf(definition)).toMatchObject({
+        apiKinds: ['chat_completions', 'generate_content'],
+        clientApiKind: 'chat_completions',
+        generateContent: { baseUrl: LOCATION, model },
+      });
+      expect(getByokPrivateModelBaseUrls(definition)).toEqual([OPENAPI, LOCATION]);
+    });
+
+    it.each([
+      ['claude', 'claude-sonnet-5-5@default'],
+      ['mistral', 'mistral-medium-3'],
+      ['other', 'zai-org/glm-5.2-maas'],
+      ['other-responses', 'xai/grok-4'],
+    ] as const)('does not serve %s models over generateContent', (family, internalId) => {
+      const definition = vertex([{ id: 'm', internal_id: internalId, family, ...SIZE }]);
+
+      expect(routeOf(definition).apiKinds).not.toContain('generate_content');
+      expect(routeOf(definition).generateContent).toBeNull();
+    });
 
     it('serves Claude and Gemini from one provider on different URLs', () => {
       const definition = vertex([

@@ -77,6 +77,7 @@ import {
   setPendingLinkCookie,
 } from '@/lib/auth/pending-link';
 import { isSignInMethodLinkAllowed } from '@/lib/auth/sign-in-method-change';
+import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
 import { hasVerifiedPrimaryAddress } from '@/lib/user/verified-address';
 import {
   claimOpenAiLink,
@@ -694,6 +695,11 @@ const emailVerifiedClaimSchema = z.object({
   email_verified: z.union([z.boolean(), z.string()]).optional(),
 });
 
+const googleOwnershipClaimSchema = z.object({
+  email: z.string().optional(),
+  hd: z.string().optional(),
+});
+
 const discordVerifiedSchema: z.ZodType<Partial<Pick<DiscordProfile, 'verified'>>> = z.object({
   verified: z.boolean().optional(),
 });
@@ -773,7 +779,8 @@ function readImportObservation(
  * field. GitHub has no such claim in its profile; its proof comes from
  * `/user/emails` via `githubCallbackProvesEmail`. GitLab emits the standard
  * `email_verified` claim from its OIDC provider, so the generic rule already
- * covers it.
+ * covers it. Google is authoritative only for a Gmail address or a Workspace
+ * account (`hd`): another address it verified once may have changed hands.
  */
 export function profileProvesEmailOwnership(profile: unknown, provider?: string): boolean {
   if (provider === 'discord') {
@@ -782,7 +789,14 @@ export function profileProvesEmailOwnership(profile: unknown, provider?: string)
   }
   const parsed = emailVerifiedClaimSchema.safeParse(profile);
   if (!parsed.success) return false;
-  return parsed.data.email_verified === true || parsed.data.email_verified === 'true';
+  if (parsed.data.email_verified !== true && parsed.data.email_verified !== 'true') return false;
+  if (provider !== 'google') return true;
+  const google = googleOwnershipClaimSchema.safeParse(profile);
+  return (
+    google.success &&
+    google.data.email !== undefined &&
+    googleEmailIsAuthoritative(google.data.email.toLowerCase(), !!google.data.hd)
+  );
 }
 
 function createEmailAccountInfo(

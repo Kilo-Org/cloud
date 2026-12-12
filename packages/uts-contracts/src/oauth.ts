@@ -5,6 +5,8 @@ import {
   KILO_API_AUDIENCE,
   INTERNAL_READ_PROXY_AUDIENCE,
   KILO_GATEWAY_AUDIENCE,
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
   KILO_MCP_AUDIENCE,
   UTS_ACCOUNT_AUDIENCE,
 } from './scopes';
@@ -53,16 +55,14 @@ export function resourceOfAudience(audience: string): string {
  *   `https://mcp.kiloapps.io/mcp` (RFC 9728 resource of the MCP endpoint), matched exactly like
  *   every other entry, so no other path, prefix or trailing slash of that origin names it.
  *   `pages-dev` is the Pages deployment that authenticates against the production web app.
- * - Staging: the staging web app, the staging AI gateway and the staging issuer only. Another
- *   staging origin joins once a deployment of that Worker on it is confirmed.
  * - Development: loopback only: the local web app on its default port (`PORT` unset), the local
  *   AI gateway on its `dev:start` port (`KILO_PORT_OFFSET` unset), the local issuer, each Worker on
  *   its local development port (Session Ingest uses 8821),
  *   and the local Kilo MCP endpoint `http://localhost:8815/mcp`.
  *
- * The AI gateway (`kilo-gateway`) has one canonical origin per environment, the one its deploy
- * targets and `apps/web/ai-gateway-rewrites.mjs` name: `https://ai-gateway.kilo.ai` and
- * `https://staging-ai-gateway.kilo.ai`. A request that reaches the gateway through a web app
+ * The AI gateway (`kilo-gateway`) has one canonical origin per deployed environment, the one its
+ * deploy targets and `apps/web/ai-gateway-rewrites.mjs` name: `https://ai-gateway.kilo.ai`. A
+ * request that reaches the gateway through a web app
  * rewrite (`/api/gateway`, `/api/openrouter`) or under another host still names this origin: the
  * table is fixed here and never read from a request's `Host`. Its public inference endpoints are
  * resources of their own on that origin, at the fixed paths in `KILO_GATEWAY_ENDPOINT_PATHS`; they
@@ -90,12 +90,6 @@ export const UTS_RESOURCE_ORIGINS: Readonly<
     'https://ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,
     'https://sts.kiloapps.io': 'sts',
     'https://internal-read-proxy.kiloapps.io': INTERNAL_READ_PROXY_AUDIENCE,
-  },
-  staging: {
-    'https://staging-app.kilo.ai': KILO_API_AUDIENCE,
-    'https://staging-ai-gateway.kilo.ai': KILO_GATEWAY_AUDIENCE,
-    [UTS_ENDPOINTS.staging.issuer]: UTS_ACCOUNT_AUDIENCE,
-    'https://sts-staging.kiloapps.io': 'sts',
   },
   development: {
     'http://localhost:3000': KILO_API_AUDIENCE,
@@ -134,6 +128,37 @@ export const KILO_GATEWAY_ENDPOINT_PATHS = [
   '/api/v1/systemone',
 ] as const;
 
+/** The AI gateway's read-only profile and balance endpoint for consented callers. */
+export const KILO_GATEWAY_PROFILE_PATH = '/api/v1/profile';
+
+/**
+ * The scopes advertised for an AI gateway protected-resource path, or null when the path is not a
+ * registered gateway protected resource.
+ */
+export function gatewayProtectedResourceScopes(path: string): readonly string[] | null {
+  if ((KILO_GATEWAY_ENDPOINT_PATHS as readonly string[]).includes(path)) {
+    return [KILO_GATEWAY_INFERENCE_SCOPE];
+  }
+  if (path === KILO_GATEWAY_PROFILE_PATH) {
+    return [KILO_GATEWAY_PROFILE_READ_SCOPE];
+  }
+  return null;
+}
+
+/**
+ * The exact scopes permitted by a registered gateway endpoint resource URL in `environment`, or
+ * null when `resource` is not a path-specific gateway endpoint resource.
+ */
+export function endpointScopesOfResource(
+  resource: string,
+  environment: UtsEnvironment
+): readonly string[] | null {
+  const gatewayOrigin = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
+  if (gatewayOrigin === null || !resource.startsWith(gatewayOrigin)) return null;
+  const path = resource.slice(gatewayOrigin.length);
+  return gatewayProtectedResourceScopes(path);
+}
+
 /** The resource origin of `audience` in `environment`, or null when the table names none. */
 export function resourceOriginOf(environment: UtsEnvironment, audience: string): string | null {
   const found = Object.entries(UTS_RESOURCE_ORIGINS[environment]).find(
@@ -144,10 +169,10 @@ export function resourceOriginOf(environment: UtsEnvironment, audience: string):
 
 /**
  * The exact resource identifier an AI gateway endpoint path names in `environment`, or null when
- * the path is not one of `KILO_GATEWAY_ENDPOINT_PATHS`.
+ * the path is not a registered gateway protected resource.
  */
 export function gatewayEndpointResource(environment: UtsEnvironment, path: string): string | null {
-  if (!(KILO_GATEWAY_ENDPOINT_PATHS as readonly string[]).includes(path)) return null;
+  if (gatewayProtectedResourceScopes(path) === null) return null;
   const origin = resourceOriginOf(environment, KILO_GATEWAY_AUDIENCE);
   return origin === null ? null : `${origin}${path}`;
 }
@@ -205,6 +230,11 @@ export const OAUTH_ERROR_CODES = [
    * while the code lasts.
    */
   'attestation_required',
+  /**
+   * Silent organization token minting (`POST /token` with `org`) requires interactive SSO for the
+   * selected organization because the organization enforces enterprise SSO.
+   */
+  'interaction_required',
 ] as const;
 export type OAuthErrorCode = (typeof OAUTH_ERROR_CODES)[number];
 

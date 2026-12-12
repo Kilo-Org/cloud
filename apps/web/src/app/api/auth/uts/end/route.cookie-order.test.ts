@@ -57,7 +57,7 @@ beforeEach(() => {
     if (table === auth_audit_logs) return { values: () => ({ returning: async () => [] }) };
     if (table === web_browser_authorities) {
       return {
-        values: async (row: InitialAuthority) => {
+        values: (row: InitialAuthority) => {
           authority = {
             ...row,
             credential_hash: null,
@@ -69,6 +69,7 @@ beforeEach(() => {
             reservation_rotated: false,
             last_end_hash: null,
           };
+          return { returning: async () => [authority] };
         },
       };
     }
@@ -101,20 +102,23 @@ beforeEach(() => {
           }
           throw new Error('Unexpected fixture lock');
         };
-        return {
-          for: locked,
-          orderBy: () => ({ for: locked }),
-          limit: async () => {
-            const { params } = dialect.sqlToQuery(predicate);
-            if (table === web_browser_authorities) {
-              return params.includes(authority.binding_hash) ? [authority] : [];
-            }
-            if (table === web_browser_continuations) {
-              return pending && params.includes(pending.proof_hash) ? [pending] : [];
-            }
-            throw new Error('Unexpected fixture select');
-          },
-        };
+        return Object.assign(
+          Promise.resolve(table === web_browser_continuations ? [{ count: pending ? 1 : 0 }] : []),
+          {
+            for: locked,
+            orderBy: () => ({ for: locked }),
+            limit: async () => {
+              const { params } = dialect.sqlToQuery(predicate);
+              if (table === web_browser_authorities) {
+                return params.includes(authority.binding_hash) ? [authority] : [];
+              }
+              if (table === web_browser_continuations) {
+                return pending && params.includes(pending.proof_hash) ? [pending] : [];
+              }
+              throw new Error('Unexpected fixture select');
+            },
+          }
+        );
       },
     }),
   })) as never);

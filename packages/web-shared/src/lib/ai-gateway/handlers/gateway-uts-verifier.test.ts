@@ -6,7 +6,7 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-  KWF_INTERNAL_BOT_GRANT,
+  KWF_INFERENCE_GRANTS,
 } from '@kilocode/uts-contracts';
 import { createVerifier } from '@kilocode/verify';
 import {
@@ -28,7 +28,7 @@ import { utsEnvironmentTransportFor } from '@kilocode/web-shared/lib/user/uts-en
  */
 describe('the production Gateway UTS verifier configuration', () => {
   test('admits a CI client on inference that the registry client list omits', async () => {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
     expect(config.status).toBe('configured');
     if (config.status !== 'configured') return;
 
@@ -77,9 +77,11 @@ test('isolates verified Gateway bot grants by workload, subject, route and payer
           : null,
     },
   });
-  const payer = KWF_INTERNAL_BOT_GRANT.organizationId;
+  const controlGrant = KWF_INFERENCE_GRANTS.find(grant => grant.workload === 'kwf-drain');
+  if (!controlGrant) throw new Error('expected kwf-drain inference grant');
+  const payer = controlGrant.organizationId;
   const subject = 'bot-internal-kwf-factory-control';
-  const workload = KWF_INTERNAL_BOT_GRANT.workload;
+  const workload = controlGrant.workload;
   const route = { allowInternalBot: true, requestedOrganizationId: null };
   const verify = async (claims: Record<string, unknown>, context?: GatewayChatContext) =>
     verifyGatewayUtsAccess(
@@ -98,13 +100,42 @@ test('isolates verified Gateway bot grants by workload, subject, route and payer
       context
     );
 
-  for (const sub of KWF_INTERNAL_BOT_GRANT.subjects) {
-    expect(await verify({ sub }, route)).toEqual({
-      kind: 'uts-internal-bot',
-      subject: sub,
-      organizationId: payer,
-    });
+  for (const grant of KWF_INFERENCE_GRANTS) {
+    for (const sub of grant.subjects) {
+      expect(await verify({ sub, client_id: grant.workload, req: grant.workload }, route)).toEqual({
+        kind: 'uts-internal-bot',
+        subject: sub,
+        organizationId: payer,
+      });
+    }
   }
+  const nowSec = Math.floor(Date.now() / 1000);
+  expect(
+    await verify(
+      {
+        sub: subject,
+        client_id: workload,
+        req: workload,
+        iat: nowSec,
+        exp: nowSec + 3600,
+      },
+      route
+    )
+  ).toEqual({
+    kind: 'uts-internal-bot',
+    subject,
+    organizationId: payer,
+  });
+  expect(
+    await verify(
+      {
+        sub: 'bot-internal-kwf-factory-work-items',
+        client_id: 'kwf-dashboard',
+        req: 'kwf-dashboard',
+      },
+      route
+    )
+  ).toEqual(expect.objectContaining({ kind: 'refused', status: 403, reason: 'non_user_grant' }));
   const ci = GATEWAY_CI_BOTS['ci-kilocode-docs-sync'];
   for (const org of [
     KILO_CI_BOT_PAYER_ORGANIZATION_ID,
@@ -180,7 +211,7 @@ test('isolates verified Gateway bot grants by workload, subject, route and payer
 
 describe('the Gateway interactive token decision', () => {
   test('marks an interactive user token for the organization SSO check', async () => {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
     expect(config.status).toBe('configured');
     if (config.status !== 'configured') return;
 
@@ -223,7 +254,7 @@ describe('the Gateway interactive token decision', () => {
   });
 
   test('carries the token WorkOS provenance into the SSO marker', async () => {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
     expect(config.status).toBe('configured');
     if (config.status !== 'configured') return;
 
@@ -269,7 +300,7 @@ describe('the Gateway interactive token decision', () => {
 
 describe('the Gateway runtime delegation decision', () => {
   async function decideGatewayToken(claims: Record<string, unknown>) {
-    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.staging);
+    const config = utsEnvironmentTransportFor('development', STS_ISSUERS.development);
     expect(config.status).toBe('configured');
     if (config.status !== 'configured') return null;
 

@@ -374,22 +374,41 @@ export function classifyAdminEdgePath(rawPathname: string): AdminEdgePathReachab
 }
 
 /**
+ * A malformed path with only its valid `%XX` escapes decoded, repeatedly, and its separators
+ * normalized, so one bad `%` elsewhere cannot hide an encoded admin prefix.
+ */
+function decodeValidEscapes(pathname: string): string {
+  let decoded = pathname;
+  for (let round = 0; round < MAX_PERCENT_DECODE_ROUNDS; round++) {
+    const next = decoded.replace(/%([0-9a-fA-F]{2})/g, (_escape, hex: string) =>
+      String.fromCharCode(Number.parseInt(hex, 16))
+    );
+    if (next === decoded) break;
+    decoded = next;
+  }
+  return decoded.replace(/\\/g, '/').replace(/\/{2,}/g, '/');
+}
+
+function startsWithAdminPrefix(pathname: string): boolean {
+  const lower = pathname.toLowerCase();
+  return lower === '/admin' || lower.startsWith('/admin/') || lower.startsWith('/api/trpc');
+}
+
+/**
  * Whether a request path could name an admin surface. The proxy refuses a
  * malformed path only when it starts here; the app router answers every other
  * malformed path itself.
  */
 export function isAdminEdgePrefix(rawPathname: string): boolean {
   const wirePathname = withoutQuery(rawPathname);
-  const lower = wirePathname.toLowerCase();
-  if (
-    lower === '/admin' ||
-    lower.startsWith('/admin/') ||
-    lower.startsWith('/admin%') ||
-    lower.startsWith('/api/trpc')
-  )
+  if (startsWithAdminPrefix(wirePathname) || wirePathname.toLowerCase().startsWith('/admin%')) {
     return true;
+  }
   const canonical = canonicalAdminPath(wirePathname);
-  if (canonical.kind === 'malformed' || canonical.pathname === wirePathname) return false;
+  if (canonical.kind === 'malformed') {
+    return startsWithAdminPrefix(decodeValidEscapes(wirePathname));
+  }
+  if (canonical.pathname === wirePathname) return false;
   return (
     isAdminPagePath(canonical.pathname) || canonical.pathname.toLowerCase().startsWith('/api/trpc')
   );

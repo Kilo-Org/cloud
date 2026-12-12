@@ -573,6 +573,7 @@ export const UserDeletionStepKey = {
   UsagePromptPrefixes: 'usage_prompt_prefixes',
   Posthog: 'posthog',
   Substack: 'substack',
+  Iterable: 'iterable',
   Anonymize: 'anonymize',
   PylonReply: 'pylon_reply',
   PylonFinalize: 'pylon_finalize',
@@ -1203,6 +1204,9 @@ export const AdminActionAuditAction = z.enum([
   'secret_crud.dev_write',
   'secret_crud.dev_delete',
   'secret_crud.dev_reveal',
+  'internal_read_proxy.token.minted',
+  'internal_read_proxy.token.revoked',
+  'internal_read_proxy.subject.revoked',
 ]);
 
 export type AdminActionAuditAction = z.infer<typeof AdminActionAuditAction>;
@@ -3283,7 +3287,11 @@ export const EnkryptVerificationsSchema = z.record(z.string().min(1), EnkryptVer
 
 export type EnkryptVerifications = z.infer<typeof EnkryptVerificationsSchema>;
 
-export type EnkryptGuardrailApiKind = 'chat_completions' | 'messages' | 'responses';
+export type EnkryptGuardrailApiKind =
+  | 'chat_completions'
+  | 'messages'
+  | 'responses'
+  | 'generate_content';
 
 export type EnkryptGuardrailDecision = 'allowed' | 'blocked' | 'error';
 
@@ -3368,6 +3376,14 @@ export const CustomLlmProviderSchema = z.enum([
 
 export type CustomLlmProvider = z.infer<typeof CustomLlmProviderSchema>;
 
+/**
+ * The `ai_sdk_provider` values model lists name. `google` uses Gemini's `generateContent`, which
+ * only gateway routes serve, so custom LLMs cannot name it.
+ */
+export const GatewayAiSdkProviderSchema = z.enum([...CustomLlmProviderSchema.options, 'google']);
+
+export type GatewayAiSdkProvider = z.infer<typeof GatewayAiSdkProviderSchema>;
+
 export const OpenCodeVariantSchema = z.object({
   verbosity: VerbositySchema.optional(),
   reasoning: z
@@ -3435,7 +3451,7 @@ export const DirectByokModelArraySchema = z.array(DirectByokModelSchema);
 export type DirectByokModel = z.infer<typeof DirectByokModelSchema>;
 
 export const OpenCodeSettingsSchema = z.object({
-  ai_sdk_provider: CustomLlmProviderSchema.optional(),
+  ai_sdk_provider: GatewayAiSdkProviderSchema.optional(),
   family: OpenCodeFamilySchema.optional(),
   prompt: OpenCodePromptSchema.optional(),
   variants: z.record(z.string(), OpenCodeVariantSchema).optional(),
@@ -3456,7 +3472,9 @@ export const CustomLlmMetadataSchema = z.object({
   context_length: z.number(),
   max_completion_tokens: z.number(),
   supports_image_input: z.boolean().optional(),
-  opencode_settings: OpenCodeSettingsSchema.optional(),
+  opencode_settings: OpenCodeSettingsSchema.extend({
+    ai_sdk_provider: CustomLlmProviderSchema.optional(),
+  }).optional(),
 });
 
 export type CustomLlmMetadata = z.infer<typeof CustomLlmMetadataSchema>;
@@ -3475,7 +3493,16 @@ export const ReasoningDetailsTransformSchema = z.enum(ReasoningDetailsTransform)
 
 export type ReasoningDetailsTransform = z.infer<typeof ReasoningDetailsTransformSchema>;
 
-export const CustomLlmApiKindSchema = z.enum(['chat_completions', 'messages', 'responses']);
+/**
+ * Every gateway API. Kilo clients do not call Gemini's `generate_content`, so it is never the API
+ * clients use, only one more an upstream serves.
+ */
+export const CustomLlmApiKindSchema = z.enum([
+  'chat_completions',
+  'messages',
+  'responses',
+  'generate_content',
+]);
 
 export type CustomLlmApiKind = z.infer<typeof CustomLlmApiKindSchema>;
 
@@ -3838,7 +3865,8 @@ export const ByokPrivateProviderBaseUrlSchema = z
  * How a private provider's requests are built. The type follows the upstream's protocol, not its
  * vendor: vendor differences are explicit settings.
  * - `standard`: a base URL that serves OpenAI's Chat Completions or Responses API or Anthropic's
- *   Messages API, such as OpenAI, Anthropic, Mistral, Azure OpenAI's v1 endpoint or a gateway.
+ *   Messages API, such as OpenAI, Anthropic, Mistral, Azure OpenAI's v1 endpoint or a gateway, and
+ *   optionally Gemini's `generateContent` API.
  * - `bedrock`: Amazon Bedrock in one region; each model picks the Bedrock endpoint it is served by.
  * - `vertex`: Google Vertex AI in one project and location; each model picks its model family.
  */
@@ -3987,7 +4015,10 @@ const ByokPrivateProviderCommonFields = {
 export const ByokPrivateProviderConnectionSchemas = {
   /**
    * Requests go to the base URL plus `/chat/completions`, `/messages` or `/responses`, with the
-   * upstream model id as `model`, or to the base URL itself with `disable_url_suffix`.
+   * upstream model id as `model`, or to the base URL itself with `disable_url_suffix`. Gemini
+   * `generateContent` requests go to `<base URL>/models/<upstream model id>:generateContent`, or
+   * `<base URL>/<upstream model id>:generateContent` for an id with a slash, such as
+   * `publishers/google/models/<model>` under a Vertex AI location.
    */
   standard: z.object({
     type: z.literal('standard'),
@@ -4104,6 +4135,30 @@ export const ByokPrivateProviderDefinitionSchema =
       if (new Set(apiKinds).size !== apiKinds.length) {
         ctx.addIssue({ code: 'custom', path: ['api_kinds'], message: 'Duplicate supported API' });
       }
+      if (apiKinds.every(apiKind => apiKind === 'generate_content')) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['api_kinds'],
+          message:
+            'Kilo clients do not call Gemini generateContent; select another supported API too',
+        });
+      } else if (definition.client_api === 'generate_content') {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['client_api'],
+          message: 'Kilo clients do not call Gemini generateContent; choose another client API',
+        });
+      }
+      if (apiKinds.includes('generate_content')) {
+        // The gateway sends generateContent requests without a query, and its path names the model.
+        if (definition.base_url.includes('?')) {
+          ctx.addIssue({
+            code: 'custom',
+            path: ['base_url'],
+            message: 'Gemini generateContent needs a base URL without a query',
+          });
+        }
+      }
       if (!apiKinds.includes(definition.client_api)) {
         ctx.addIssue({
           code: 'custom',
@@ -4196,6 +4251,9 @@ export const CustomLlmPublicSchema = z.object({
   inference_providers: z.array(CustomLlmInferenceProviderSlugSchema).min(1),
   /** Shown in model pickers instead of the private custom LLM disclaimer. */
   description: z.string().trim().min(1),
+  /** True refuses anonymous callers, which a free public custom LLM otherwise serves. It also
+   * keeps the model out of `kilo-auto/free`. A paid model already requires authentication. */
+  require_authentication: z.boolean().optional(),
   /** True serves only signed-in users who accepted the model's data terms on the
    * `/consent/<public_id>` page, so it also refuses anonymous callers and keeps the model out
    * of `kilo-auto/free`. Requires `pricing` to be unset, since the terms promise a free model. */
@@ -4295,6 +4353,23 @@ export const CustomLlmDefinitionSchema = z
         path: ['api_kinds'],
         message: `api_kinds must include ${clientApiKind}, the API clients use for this ai_sdk_provider`,
       });
+    }
+    if (definition.api_kinds?.includes('generate_content')) {
+      // generateContent names the model and the streaming mode in the request path.
+      if (definition.internal_id === undefined) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['internal_id'],
+          message: 'api_kinds with generate_content needs internal_id, the upstream model',
+        });
+      }
+      if (definition.disable_url_suffix) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['disable_url_suffix'],
+          message: 'api_kinds with generate_content cannot use disable_url_suffix',
+        });
+      }
     }
     if (definition.may_train_on_prompts !== undefined && !definition.pricing) {
       ctx.addIssue({

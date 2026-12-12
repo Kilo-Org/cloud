@@ -1,0 +1,146 @@
+import { describe, expect, it } from 'vitest';
+import {
+  InternalReadProxySentryResultSchema,
+  isAllowedSentryQuery,
+  SentryEventsGetRequestSchema,
+  SentryIssuesEventsRequestSchema,
+  SentryIssuesGetRequestSchema,
+  SentryIssuesListRequestSchema,
+  SentryProjectsListRequestSchema,
+} from './internal-read-proxy-sentry';
+
+const eventId = 'a0'.repeat(16);
+
+describe('Sentry request contracts', () => {
+  it('accepts cursor pagination, scoped filters, and both forms of issue ID without coercion', () => {
+    expect(SentryProjectsListRequestSchema.parse({ cursor: '0:100:0' })).toEqual({
+      cursor: '0:100:0',
+    });
+    const issues = { project: 'my-app_v2', query: '', statsPeriod: '90d', limit: 100 };
+    expect(SentryIssuesListRequestSchema.parse(issues)).toEqual(issues);
+    expect(SentryIssuesGetRequestSchema.parse({ issueId: '00000000000000000042' })).toEqual({
+      issueId: '00000000000000000042',
+    });
+    expect(SentryIssuesGetRequestSchema.parse({ shortId: 'MY-APP-A1' })).toEqual({
+      shortId: 'MY-APP-A1',
+    });
+    for (const shortId of ['WEB_APP-1', `${'A'.repeat(100)}-${'Z'.repeat(24)}`]) {
+      expect(SentryIssuesGetRequestSchema.parse({ shortId })).toEqual({ shortId });
+    }
+    expect(SentryIssuesEventsRequestSchema.parse({ issueId: '42', limit: 1 })).toEqual({
+      issueId: '42',
+      limit: 1,
+    });
+    expect(SentryEventsGetRequestSchema.parse({ project: 'my-app', eventId })).toEqual({
+      project: 'my-app',
+      eventId,
+    });
+    for (const project of ['_web', '-web', 'a'.repeat(100)]) {
+      expect(SentryEventsGetRequestSchema.parse({ project, eventId })).toEqual({
+        project,
+        eventId,
+      });
+    }
+  });
+
+  it('preserves quoted-term opening, closing adjacency, and unclosed-quote rules', () => {
+    for (const query of [
+      '"hello world"',
+      'level:"error level"',
+      '(level:"error")',
+      'level:"error" is:unhandled',
+    ]) {
+      expect(isAllowedSentryQuery(query)).toBe(true);
+    }
+    for (const query of [
+      'level:"error',
+      '"hello world',
+      'level:"error"extra',
+      '"hello"extra',
+      'level:er"ror"',
+      'level:"er\\ror"',
+    ]) {
+      expect(isAllowedSentryQuery(query)).toBe(false);
+    }
+  });
+
+  it.each([
+    [SentryProjectsListRequestSchema, { cursor: '0:10:2' }],
+    [SentryProjectsListRequestSchema, { cursor: `${'1'.repeat(21)}:10:0` }],
+    [SentryProjectsListRequestSchema, { cursor: `0:${'1'.repeat(21)}:0` }],
+    [SentryProjectsListRequestSchema, { cursor: 'https://example.test/next' }],
+    [SentryProjectsListRequestSchema, { org: 'other' }],
+    [SentryIssuesListRequestSchema, { project: '../web' }],
+    [SentryIssuesListRequestSchema, { project: 'WEB' }],
+    [SentryIssuesListRequestSchema, { project: 'a'.repeat(101) }],
+    [SentryIssuesListRequestSchema, { project: 'web.app' }],
+    [SentryIssuesListRequestSchema, { project: 'web app' }],
+    [SentryIssuesListRequestSchema, { project: '12345' }],
+    [SentryIssuesListRequestSchema, { project: '-1' }],
+    [SentryIssuesListRequestSchema, { project: '+1' }],
+    [SentryIssuesListRequestSchema, { project: '-2' }],
+    [SentryIssuesListRequestSchema, { project: '-0' }],
+    [SentryIssuesListRequestSchema, { query: 'x'.repeat(513) }],
+    [SentryIssuesListRequestSchema, { statsPeriod: '91d' }],
+    [SentryIssuesListRequestSchema, { limit: '100' }],
+    [SentryIssuesListRequestSchema, { limit: 101 }],
+    [SentryIssuesGetRequestSchema, { issueId: '42', shortId: 'WEB-1' }],
+    [SentryIssuesGetRequestSchema, { issueId: 42 }],
+    [SentryIssuesGetRequestSchema, { issueId: '1'.repeat(21) }],
+    [SentryIssuesGetRequestSchema, { shortId: 'WEB-1/..' }],
+    [SentryIssuesGetRequestSchema, { shortId: 'web-1' }],
+    [SentryIssuesGetRequestSchema, { shortId: `${'A'.repeat(101)}-1` }],
+    [SentryIssuesGetRequestSchema, { shortId: `WEB-${'X'.repeat(500)}` }],
+    [SentryIssuesEventsRequestSchema, { issueId: 'WEB-1' }],
+    [SentryIssuesEventsRequestSchema, { issueId: '42', limit: 0 }],
+    [SentryEventsGetRequestSchema, { project: 'web', eventId: eventId.toUpperCase() }],
+    [SentryEventsGetRequestSchema, { project: 'web', eventId: eventId.slice(1) }],
+  ] as const)('rejects inputs outside the operation allowlist: %j %j', (schema, input) => {
+    expect(schema.safeParse(input).success).toBe(false);
+  });
+});
+
+describe('Sentry response contracts', () => {
+  it('accepts empty pages and typed refusals', () => {
+    expect(
+      InternalReadProxySentryResultSchema.safeParse({
+        status: 'ok',
+        durationMs: 1,
+        rowCount: 0,
+        events: [],
+        nextCursor: null,
+      }).success
+    ).toBe(true);
+    expect(InternalReadProxySentryResultSchema.parse({ status: 'not_found' })).toEqual({
+      status: 'not_found',
+    });
+  });
+
+  it.each([
+    { projects: [{ id: '1', slug: 'web', team: {} }], rowCount: 1, nextCursor: null },
+    { issue: { id: '123', shortId: 'WEB-1', project: { id: '1', slug: 'web', org: {} } } },
+    { issue: { id: '123', shortId: 'WEB-1', metadata: { type: 'Error', user: {} } } },
+    { event: { eventID: eventId, user: { email: 'private' } } },
+    { event: { eventID: eventId, release: { version: 'v1' } } },
+    { event: { eventID: eventId, tags: [{ key: 'user.email', value: 'private' }] } },
+    { event: { eventID: eventId, breadcrumbs: [{ category: 'test', data: {} }] } },
+    {
+      event: {
+        eventID: eventId,
+        exception: { values: [{ stacktrace: { frames: [{ vars: {} }] } }] },
+      },
+    },
+    {
+      event: {
+        eventID: eventId,
+        exception: { values: [{ stacktrace: { frames: [{ contextLine: 'private' }] } }] },
+      },
+    },
+    { events: [], rowCount: 0, nextCursor: 'https://example.test/page' },
+  ])('rejects out-of-contract data: %j', payload => {
+    expect(
+      InternalReadProxySentryResultSchema.safeParse({ status: 'ok', durationMs: 1, ...payload })
+        .success
+    ).toBe(false);
+  });
+});

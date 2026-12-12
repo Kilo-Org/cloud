@@ -122,7 +122,7 @@ export function toModelOptions(data: ModelResponse | undefined, language: string
 
   const projected = data.data.map(
     (model): ModelOption & { isPreferred: boolean; preferredIndex?: number } => {
-      const variants = getModelVariants(model.opencode) ?? {};
+      const variants = getModelVariants(model.opencode, model.id) ?? {};
       return {
         id: model.id,
         name: formatShortModelDisplayName(model.name),

@@ -11,6 +11,22 @@ const values = (overrides: Partial<Parameters<typeof usageViewTabs>[0]>) =>
   }).map(tab => tab.value);
 
 describe('usageViewTabs', () => {
+  test.each([true, false])(
+    'restricts support to detailed usage even for a deep link (enterprise: %s)',
+    hasEnterpriseUsageViews => {
+      const tabs = usageViewTabs({
+        hasEnterpriseUsageViews,
+        isSupport: true,
+        isSalesDemo: false,
+        canManageSpendAlerts: true,
+      });
+      const detail = hasEnterpriseUsageViews ? 'ai-usage' : 'overview';
+      expect(tabs.map(tab => tab.value)).toEqual([detail]);
+      expect(resolveUsageView('spend-alerts', tabs)).toBe(detail);
+      expect(resolveUsageView('compute', tabs)).toBe(detail);
+    }
+  );
+
   test('gives compute charges and spend alerts their own tabs', () => {
     expect(values({})).toEqual(['overview', 'compute', 'spend-alerts']);
     expect(values({ hasEnterpriseUsageViews: true })).toEqual([

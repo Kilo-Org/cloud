@@ -466,9 +466,10 @@ describe('Session Ingest personal rename relay', () => {
       {},
       makeEnv({
         SESSION_INGEST_WEB_ROUTES_CREDENTIAL_ACCEPT: 'legacy-and-sts',
-        // Staging: production now pins every selector but `disabled` to STS, so only this
-        // deployment can exercise a mixed receiver whose STS origin cannot be verified.
-        STS_ENVIRONMENT: 'staging',
+        // Development with a non-local issuer: production pins every selector but `disabled` to
+        // STS, so only this deployment can exercise a mixed receiver whose STS cannot be verified.
+        STS_ENVIRONMENT: 'development',
+        STS_ISSUER: 'https://sts.example.test',
       })
     );
     expect(scopesSupported.parse(await noSts.json()).scopes_supported).not.toContain(

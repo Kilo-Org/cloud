@@ -64,6 +64,8 @@ import {
   referenceRepositoryOf,
   repositoryColumnsOfCreate,
   repositoryPathOf,
+  sandboxRepositoriesOf,
+  type EnvironmentSandboxRepository,
 } from './environment-repositories';
 import {
   ENVIRONMENT_SETUP_LIMITS,
@@ -422,6 +424,7 @@ export async function createEnvironment(
   const [environment] = await tx
     .insert(cloud_agent_environments)
     .values({
+      ...(input.id === undefined ? {} : { id: input.id }),
       owned_by_user_id: input.owner.type === 'user' ? input.owner.id : null,
       owned_by_organization_id: input.owner.type === 'organization' ? input.owner.id : null,
       created_by_user_id: input.createdByUserId,
@@ -1148,6 +1151,67 @@ export async function readEnvironmentReference(
 ): Promise<EnvironmentReference | null> {
   const environment = await readActiveEnvironment(db, environmentId);
   return environment === null ? null : referenceOf(environment);
+}
+
+/**
+ * One environment loaded by its exact owner and id, for a caller that creates a
+ * sandbox from an environment rather than from a launch repository. The values
+ * come from one repeatable-read snapshot, so an edit cannot mix two revisions.
+ * A draft is reported separately: it is not launchable, but the caller decides
+ * the refusal.
+ */
+export type EnvironmentForSandboxResolution =
+  | {
+      status: 'match';
+      environment: EnvironmentForSession;
+      repositories: EnvironmentSandboxRepository[];
+    }
+  | { status: 'not-found' }
+  | { status: 'draft' };
+
+export async function loadEnvironmentForSandbox(
+  db: WorkerDb,
+  input: { owner: EnvironmentOwner; environmentId: string }
+): Promise<EnvironmentForSandboxResolution> {
+  return db.transaction(
+    async tx => {
+      const [environment] = await selectActiveEnvironments(
+        tx,
+        and(
+          eq(cloud_agent_environments.id, input.environmentId),
+          buildEnvironmentOwnershipCondition(input.owner)
+        ),
+        { includeDraftId: input.environmentId }
+      );
+      if (environment === undefined) return { status: 'not-found' as const };
+      if (environment.is_draft) return { status: 'draft' as const };
+
+      const { plainVars, encryptedSecrets, networkSecrets } = splitVariables(
+        await readVariables(tx, environment.id)
+      );
+      const repositories = readRepositories(environment);
+      return {
+        status: 'match' as const,
+        environment: {
+          layer: {
+            envVars: plainVars,
+            encryptedSecrets,
+            networkSecrets,
+            setupCommands: environment.commands,
+            startCommands: environment.start_commands,
+            ...(repositories ? { repositories: repositories.map(referenceRepositoryOf) } : {}),
+          },
+          reference: referenceOf(environment),
+          sandboxAllocation: environment.sandbox_allocation,
+          egressMode: environment.egress_mode,
+          egressAllowlist: environment.egress_allowlist,
+          egressRequiredHosts: environment.egress_required_hosts ?? [],
+        },
+        repositories: sandboxRepositoriesOf(environment),
+      };
+    },
+    { isolationLevel: 'repeatable read', accessMode: 'read only' }
+  );
 }
 
 /**

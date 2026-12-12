@@ -25,7 +25,10 @@ function textFromPromptContent(content: unknown): string {
   return texts.join('\n');
 }
 
-/** The text of the last `user` turn, scanning from the end of the input list. */
+/**
+ * The text of the last `user` turn, scanning from the end of the input list. A turn's content is
+ * in `content`, or in `parts` for `generateContent`.
+ */
 function lastUserTurnText(input: unknown): string | null {
   if (typeof input === 'string') return input; // responses accepts a plain prompt string
   if (!Array.isArray(input)) return null;
@@ -33,7 +36,9 @@ function lastUserTurnText(input: unknown): string | null {
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (isRoleMessage(message) && message.role === 'user') {
-      return textFromPromptContent(message.content);
+      return textFromPromptContent(
+        'parts' in message && message.content === undefined ? message.parts : message.content
+      );
     }
   }
   return null;
@@ -41,43 +46,52 @@ function lastUserTurnText(input: unknown): string | null {
 
 /**
  * The request shapes that carry a user prompt. The body is typed structurally
- * because only the three gateway kinds pass through here.
+ * because only the gateway kinds pass through here.
  */
 type PromptBearingRequest = {
   kind: GatewayChatApiKind;
-  body: { messages?: unknown; input?: unknown };
+  body: { messages?: unknown; input?: unknown; contents?: unknown };
 };
 
 /**
  * The last user turn's text, which bouncer hashes into a prompt SimHash.
  * Chat Completions and Messages carry it in `messages`, Responses in `input`
- * (a prompt string or an input-item list). Null when the request carries no
- * user text.
+ * (a prompt string or an input-item list), `generateContent` in `contents`.
+ * Null when the request carries no user text.
  */
 export function lastUserPromptText(request: PromptBearingRequest): string | null {
   if (request.kind === 'responses') return lastUserTurnText(request.body.input);
+  if (request.kind === 'generate_content') return lastUserTurnText(request.body.contents);
   return lastUserTurnText(request.body.messages);
 }
 
 /**
  * True when the request asked for token-level probabilities, which bouncer
- * reads as a distillation signal. No gateway request type declares all three
- * fields (Messages declares none), so read them structurally.
+ * reads as a distillation signal. No gateway request type declares all these
+ * fields (Messages declares none), so read them structurally. `generateContent`
+ * asks in its `generationConfig`.
  */
 export function requestedLogprobs(body: unknown): boolean {
-  if (typeof body !== 'object' || body === null) return false;
-  const logitBias = 'logit_bias' in body ? body.logit_bias : undefined;
+  if (!isRecord(body)) return false;
+  const logitBias = body.logit_bias;
+  const generationConfig = isRecord(body.generationConfig) ? body.generationConfig : undefined;
   return (
-    ('logprobs' in body && Boolean(body.logprobs)) ||
-    ('top_logprobs' in body && Boolean(body.top_logprobs)) ||
+    Boolean(body.logprobs) ||
+    Boolean(body.top_logprobs) ||
+    Boolean(generationConfig?.responseLogprobs) ||
     (typeof logitBias === 'object' && logitBias !== null && Object.keys(logitBias).length > 0)
   );
 }
 
-/** The `n` sampling parameter, or null when the request did not set one. */
+/**
+ * The `n` sampling parameter, `generateContent`'s `candidateCount`, or null when the request did
+ * not set one.
+ */
 export function requestedSamples(body: unknown): number | null {
-  if (typeof body !== 'object' || body === null || !('n' in body)) return null;
-  return typeof body.n === 'number' ? body.n : null;
+  if (!isRecord(body)) return null;
+  const generationConfig = isRecord(body.generationConfig) ? body.generationConfig : undefined;
+  const samples = body.n ?? generationConfig?.candidateCount;
+  return typeof samples === 'number' ? samples : null;
 }
 
 function reasoningBudgetBucket(value: unknown): string | null {
@@ -101,7 +115,8 @@ export function extractInferenceRegion(body: GatewayRequest['body']): string | n
 /**
  * Bounded labels for requested thinking, effort, and reasoning (in that order).
  * Never persist client-provided strings. When effort aliases coexist, prefer
- * Anthropic output_config, then Chat Completions, then the reasoning object.
+ * Anthropic output_config, then Chat Completions, then the reasoning object,
+ * then `generateContent`'s thinking level.
  */
 export function extractReasoningSetting(body: unknown): string | null {
   if (!isRecord(body)) return null;
@@ -115,10 +130,26 @@ export function extractReasoningSetting(body: unknown): string | null {
     const bucket = reasoningBudgetBucket(thinking.budget_tokens);
     labels.push(`thinking:${thinking.type}${bucket ? `:${bucket}` : ''}`);
   }
+  const generationConfig = isRecord(body.generationConfig) ? body.generationConfig : undefined;
+  const thinkingConfig = isRecord(generationConfig?.thinkingConfig)
+    ? generationConfig.thinkingConfig
+    : undefined;
+  if (typeof thinkingConfig?.thinkingBudget === 'number') {
+    const budget = thinkingConfig.thinkingBudget;
+    const bucket = budget === -1 ? 'dynamic' : reasoningBudgetBucket(budget);
+    labels.push(
+      budget === 0 ? 'thinking:disabled' : `thinking:enabled${bucket ? `:${bucket}` : ''}`
+    );
+  }
 
   const outputConfig = isRecord(body.output_config) ? body.output_config : undefined;
   const reasoning = isRecord(body.reasoning) ? body.reasoning : undefined;
-  const effort = outputConfig?.effort ?? body.reasoning_effort ?? reasoning?.effort;
+  const thinkingLevel =
+    typeof thinkingConfig?.thinkingLevel === 'string'
+      ? thinkingConfig.thinkingLevel.toLowerCase()
+      : undefined;
+  const effort =
+    outputConfig?.effort ?? body.reasoning_effort ?? reasoning?.effort ?? thinkingLevel;
   if (typeof effort === 'string') {
     switch (effort) {
       case 'none':

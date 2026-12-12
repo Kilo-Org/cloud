@@ -18,6 +18,7 @@ import {
   deployTokenReapedEvent,
   deployTokenRevokedEvent,
   deployTokenScriptCheckFailedEvent,
+  deployTokenUnexpectedDomainEvent,
   deployTokenUnexpectedRouteEvent,
   deployTokenUnexpectedScriptEvent,
   type DeployTokenAuditCaller,
@@ -29,6 +30,7 @@ import {
   CloudflareTokens,
   cloudflareTime,
   type CloudflareTokenPolicy,
+  type ListedCustomDomain,
   type ListedRoute,
   type ListedScript,
   type ListedToken,
@@ -81,12 +83,6 @@ type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DeployTokenRow = typeof schema.deployToken.$inferSelect;
 
 const HOUR_MS = 60 * 60 * 1000;
-
-/**
- * A staging Worker's name ends in this and it shares the account with production, so the window
- * check labels its rows `scriptEnvironment: 'staging'`; every script is still audited.
- */
-const STAGING_SCRIPT_SUFFIX = '-staging';
 
 /** What STS asks the deploy-token object for, after its policy check allowed the grant. */
 export type DeployTokenMintRequest = {
@@ -284,10 +280,28 @@ type LiveWindow = {
   intended: string[];
   /** The zone route patterns the token's grant intends (`intendedRoutes`). */
   routes: string[];
+  /**
+   * The token's `(script, pattern)` route tuples (`intendedRoutesByScript`), or null for a grant
+   * without them. A Map, so a Worker named `constructor` or `__proto__` reads no inherited member.
+   */
+  routesByScript: ReadonlyMap<string, readonly string[]> | null;
   zones: string[];
 };
 
+/** The account's Worker script names at the previous complete window check, and when. */
+const WINDOW_CHECK_SCRIPT_BASELINE_KEY = 'window_check_script_baseline';
+/** The account's Custom Domains (`[hostname, service]` pairs) at the previous check, and when. */
+const WINDOW_CHECK_CUSTOM_DOMAINS_KEY = 'window_check_custom_domains';
+/** Per slot: the route tuples of a grant with `intendedRoutesByScript`; removed with the row. */
+const SLOT_ROUTES_BY_SCRIPT_PREFIX = 'slot_routes_by_script:';
+
 const StringListSchema = z.array(z.string());
+const RoutesByScriptSchema = z.record(z.string(), z.array(z.string()));
+const ScriptBaselineSchema = z.object({ names: z.array(z.string()), listedAt: z.number() });
+const DomainSnapshotSchema = z.object({
+  domains: z.array(z.tuple([z.string(), z.string()])),
+  listedAt: z.number(),
+});
 
 /** Who a window-check row names: every token live at the change, with their owners and intents. */
 function liveTokens(live: LiveWindow[]) {
@@ -519,6 +533,20 @@ export class DeployTokenDO extends DurableObject<Env> {
         })
         .returning({ slot: schema.deployToken.slot })
         .get();
+      const routesByScriptKey = `${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`;
+      const tuples = grant.intendedRoutesByScript;
+      if (tuples === undefined) {
+        // A slot left over from an earlier row never lends that row's tuples to this one.
+        this.ctx.storage.kv.delete(routesByScriptKey);
+      } else {
+        const narrowed =
+          script === undefined
+            ? tuples
+            : Object.hasOwn(tuples, script)
+              ? { [script]: tuples[script] }
+              : {};
+        this.ctx.storage.kv.put(routesByScriptKey, narrowed);
+      }
       this.#creating.add(slot);
       let outcome: { result: DeployTokenMintResult; retryDelayMs: number | null };
       try {
@@ -891,7 +919,7 @@ export class DeployTokenDO extends DurableObject<Env> {
     await this.#sweepIfDue(Date.now(), DEPLOY_TOKEN_DELETES_PER_ALARM - owed.length - retried);
     now = Date.now();
     this.#audit.pruneIfDue(now);
-    this.#db
+    const pruned = this.#db
       .delete(schema.deployToken)
       .where(
         and(
@@ -902,7 +930,9 @@ export class DeployTokenDO extends DurableObject<Env> {
           )
         )
       )
-      .run();
+      .returning({ slot: schema.deployToken.slot })
+      .all();
+    for (const { slot } of pruned) this.#forgetRouteTuples(slot);
     await this.#scheduleAlarm(Date.now(), failed, true);
   }
 
@@ -1133,11 +1163,17 @@ export class DeployTokenDO extends DurableObject<Env> {
     retryAfterMs: number | null = null
   ): Promise<DeployTokenMintResult> {
     this.#db.delete(schema.deployToken).where(eq(schema.deployToken.slot, slot)).run();
+    this.#forgetRouteTuples(slot);
     return {
       status: 'unavailable',
       retryAfterSeconds:
         retryAfterMs === null ? DEPLOY_TOKEN_RETRY_AFTER_SECONDS : retryAfterSeconds(retryAfterMs),
     };
+  }
+
+  /** Removes a slot's route tuples with its row, so KV holds none for a row that is gone. */
+  #forgetRouteTuples(slot: number): void {
+    this.ctx.storage.kv.delete(`${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`);
   }
 
   /** Earliest time token creation may call Cloudflare again (429 hold or create-only 503 hold). */
@@ -1490,8 +1526,20 @@ export class DeployTokenDO extends DurableObject<Env> {
           Math.min(row.endedAt ?? row.expiresAt, row.expiresAt) + DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS,
         intended: StringListSchema.parse(JSON.parse(row.intendedScripts)),
         routes: StringListSchema.parse(JSON.parse(row.intendedRoutes)),
+        routesByScript: this.#routeTuples(row.slot),
         zones: StringListSchema.parse(JSON.parse(row.zones)),
       }));
+  }
+
+  /**
+   * A slot's stored route tuples. A value that does not parse fails closed: an empty map expects
+   * no route of that token.
+   */
+  #routeTuples(slot: number): ReadonlyMap<string, readonly string[]> | null {
+    const stored: unknown = this.ctx.storage.kv.get(`${SLOT_ROUTES_BY_SCRIPT_PREFIX}${slot}`);
+    if (stored === undefined) return null;
+    const parsed = RoutesByScriptSchema.safeParse(stored);
+    return new Map(parsed.success ? Object.entries(parsed.data) : []);
   }
 
   /**
@@ -1502,9 +1550,12 @@ export class DeployTokenDO extends DurableObject<Env> {
    * `DEPLOY_TOKEN_ROUTE_ZONES_PER_CHECK` zones; windows with further zones wait for the next
    * alarm). It writes `deploy_token.unexpected_script` for each script whose `modified_on` falls
    * in a checked window, not in a window checked before, and that no token live at that moment
-   * intends; and `deploy_token.unexpected_route` for each route added or changed since the zone's
-   * previous list that points at a script no token with that zone live since then intends. Then,
-   * in one write, it marks the windows checked and stores each zone's list for the next check. A
+   * intends, and for each script of the previous complete list that is gone; and
+   * `deploy_token.unexpected_route` for each route added or changed since the zone's previous list
+   * that points at a script no token with that zone live since then intends. Last, it lists the
+   * account's Workers Custom Domains and writes `deploy_token.unexpected_domain` for each one
+   * added, repointed or removed since the previous list; a refused domain list only warns. Then,
+   * in one write, it marks the windows checked and stores the lists for the next check. A
    * failure counts against each window's attempts (`windowCheckFailed`).
    */
   async #checkWindowsIfDue(now: number): Promise<void> {
@@ -1550,9 +1601,36 @@ export class DeployTokenDO extends DurableObject<Env> {
         }
         routes.set(zone, listed.routes);
       }
-      await this.#auditUnexpectedScripts(scripts.scripts, batch, windows);
+      await this.#auditUnexpectedScripts(scripts.scripts, scripts.dropped, batch, windows, now);
       await this.#auditUnexpectedRoutes(routes, windows);
+      // Custom Domains come last and never fail the check: a credential without Custom Domains
+      // Read (or an outage of that one list) degrades to a warning, not a lost script and route
+      // check, and starts no credential hold.
+      const domains = await client.listCustomDomains(credential.value);
+      let domainSnapshot: z.infer<typeof DomainSnapshotSchema> | null = null;
+      if (domains.status === 'ok') {
+        await this.#auditUnexpectedDomains(domains.domains, windows);
+        domainSnapshot = {
+          domains: domains.domains.map(domain => [domain.hostname, domain.service]),
+          listedAt: now,
+        };
+      } else {
+        console.warn('sts: deploy token window check skipped Custom Domains', {
+          detail: domains.detail,
+        });
+      }
       // No await from here on: the storage writes below commit together.
+      // A list that dropped unreadable scripts is no baseline: a dropped name would read as
+      // deleted at the next check, and a real deletion of it would go unseen.
+      if (scripts.dropped === 0) {
+        this.ctx.storage.kv.put(WINDOW_CHECK_SCRIPT_BASELINE_KEY, {
+          names: scripts.scripts.map(script => script.name).sort(),
+          listedAt: now,
+        } satisfies z.infer<typeof ScriptBaselineSchema>);
+      }
+      if (domainSnapshot !== null) {
+        this.ctx.storage.kv.put(WINDOW_CHECK_CUSTOM_DOMAINS_KEY, domainSnapshot);
+      }
       for (const window of batch) {
         this.#db
           .update(schema.deployToken)
@@ -1584,11 +1662,18 @@ export class DeployTokenDO extends DurableObject<Env> {
     }
   }
 
-  /** The `deploy_token.unexpected_script` rows of one check; throws `WindowCheckFailure`. */
+  /**
+   * The `deploy_token.unexpected_script` rows of one check; throws `WindowCheckFailure`. Besides
+   * the scripts changed inside a checked window, a script in the previous complete list that is
+   * gone now counts when no token live since that list intended it. A list that dropped
+   * unreadable scripts reports no deletion: a dropped name is not a deleted Worker.
+   */
   async #auditUnexpectedScripts(
     scripts: ListedScript[],
+    dropped: number,
     batch: LiveWindow[],
-    windows: LiveWindow[]
+    windows: LiveWindow[],
+    now: number
   ): Promise<void> {
     const inside = (window: LiveWindow, at: number) => at >= window.from && at <= window.to;
     // A change inside a window checked before was compared then, against every token live then.
@@ -1605,6 +1690,21 @@ export class DeployTokenDO extends DurableObject<Env> {
       }))
       .filter(({ script, live }) => !live.some(window => window.intended.includes(script.name)))
       .sort((left, right) => left.script.modifiedAt - right.script.modifiedAt);
+
+    const baseline = ScriptBaselineSchema.safeParse(
+      this.ctx.storage.kv.get(WINDOW_CHECK_SCRIPT_BASELINE_KEY)
+    );
+    if (dropped === 0 && baseline.success) {
+      const { names, listedAt } = baseline.data;
+      const sinceBaseline = windows.filter(window => window.to >= listedAt);
+      const currentNames = new Set(scripts.map(script => script.name));
+      for (const removed of names) {
+        if (currentNames.has(removed)) continue;
+        if (sinceBaseline.some(window => window.intended.includes(removed))) continue;
+        unexpected.push({ script: { name: removed, modifiedAt: now }, live: sinceBaseline });
+      }
+    }
+
     if (unexpected.length === 0) return;
     console.error('sts: deploy token window check: unexpected Worker scripts', {
       count: unexpected.length,
@@ -1617,10 +1717,61 @@ export class DeployTokenDO extends DurableObject<Env> {
         deployTokenUnexpectedScriptEvent({
           environment: this.#config.environment,
           script: script.name,
-          // A staging Worker shares the account: label it so a production deploy can filter it
-          // out of its own review without dropping it from the audit trail.
-          scriptEnvironment: script.name.endsWith(STAGING_SCRIPT_SUFFIX) ? 'staging' : 'production',
           modifiedAt: script.modifiedAt,
+          ...liveTokens(live),
+          unexpectedInCheck: unexpected.length,
+        })
+      );
+    }
+  }
+
+  /**
+   * The `deploy_token.unexpected_domain` rows of one check; throws `WindowCheckFailure`. A domain
+   * list has no time, so a domain counts when it was added, repointed or removed since the
+   * previous list (every domain of a first list), and no token live since that list intended its
+   * Worker (the previous one, for a removed domain).
+   */
+  async #auditUnexpectedDomains(
+    domains: ListedCustomDomain[],
+    windows: LiveWindow[]
+  ): Promise<void> {
+    const snapshot = DomainSnapshotSchema.safeParse(
+      this.ctx.storage.kv.get(WINDOW_CHECK_CUSTOM_DOMAINS_KEY)
+    );
+    const firstListOfDomains = !snapshot.success;
+    const previous = new Map(snapshot.success ? snapshot.data.domains : []);
+    const live = snapshot.success
+      ? windows.filter(window => window.to >= snapshot.data.listedAt)
+      : windows;
+    const intended = (service: string) => live.some(window => window.intended.includes(service));
+    const unexpected: {
+      hostname: string;
+      service: string | null;
+      previousService: string | null;
+    }[] = [];
+    const current = new Set<string>();
+    for (const domain of domains) {
+      current.add(domain.hostname);
+      const previousService = previous.get(domain.hostname) ?? null;
+      if (previousService === domain.service || intended(domain.service)) continue;
+      unexpected.push({ hostname: domain.hostname, service: domain.service, previousService });
+    }
+    for (const [hostname, previousService] of previous) {
+      if (current.has(hostname) || intended(previousService)) continue;
+      unexpected.push({ hostname, service: null, previousService });
+    }
+    if (unexpected.length === 0) return;
+    console.error('sts: deploy token window check: unexpected Custom Domains', {
+      count: unexpected.length,
+    });
+    for (const entry of unexpected.slice(0, DEPLOY_TOKEN_UNEXPECTED_ROUTE_EVENTS_PER_CHECK)) {
+      await this.#appendCheckRow(
+        deployTokenUnexpectedDomainEvent({
+          environment: this.#config.environment,
+          hostname: entry.hostname,
+          service: entry.service,
+          previousService: entry.previousService,
+          firstListOfDomains,
           ...liveTokens(live),
           unexpectedInCheck: unexpected.length,
         })
@@ -1674,8 +1825,10 @@ export class DeployTokenDO extends DurableObject<Env> {
         const { script } = route;
         if (!changed || script === null) continue;
         if (
-          live.some(
-            window => window.intended.includes(script) && window.routes.includes(route.pattern)
+          live.some(window =>
+            window.routesByScript !== null
+              ? (window.routesByScript.get(script)?.includes(route.pattern) ?? false)
+              : window.intended.includes(script) && window.routes.includes(route.pattern)
           )
         ) {
           continue;

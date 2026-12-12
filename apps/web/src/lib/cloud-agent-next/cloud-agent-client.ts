@@ -94,10 +94,12 @@ import {
   environmentBuildLogsSchema,
   environmentBuildRequestResultSchema,
   environmentBuildStatusSchema,
+  environmentNetworkSecretPinsSchema,
   type EnvironmentBuildCancelResult,
   type EnvironmentBuildLogs,
   type EnvironmentBuildRequestResult,
   type EnvironmentBuildStatus,
+  type EnvironmentNetworkSecretPins,
 } from '@cloud-agent-shared/environment-build-status';
 import type { PreviewTarget } from '@cloud-agent-shared/preview-target';
 import {
@@ -106,6 +108,7 @@ import {
   isUnconfirmedInitialAdmission,
   isRetryableSessionAuthorizationUnavailable,
   SESSION_AUTHORIZATION_UNAVAILABLE_MESSAGE,
+  WORKER_SESSION_NOT_FOUND_MESSAGE,
   workspaceStopRetryMessage,
 } from '@kilocode/app-shared/cloud-agent-error';
 import { isTRPCErrorCode } from './cloud-agent-error';
@@ -982,6 +985,9 @@ type CloudAgentNextTRPCClient = {
   notifyEnvironmentDeleted: {
     mutate: (input: { environmentId: string }) => Promise<unknown>;
   };
+  getEnvironmentNetworkSecretPins: {
+    query: (input: EnvironmentBuildScope) => Promise<unknown>;
+  };
 };
 
 /**
@@ -992,7 +998,7 @@ function isMissingWorkerSession(error: unknown): boolean {
   return (
     error instanceof TRPCClientError &&
     readCloudAgentErrorFields(error).code === 'NOT_FOUND' &&
-    error.message === 'Session not found'
+    error.message === WORKER_SESSION_NOT_FOUND_MESSAGE
   );
 }
 
@@ -1890,6 +1896,14 @@ export class CloudAgentNextClient {
   /** Prompt the coordinator to drop a deleted environment's build state. */
   async notifyEnvironmentDeleted(input: { environmentId: string }): Promise<void> {
     await this.client.notifyEnvironmentDeleted.mutate(input);
+  }
+
+  async getEnvironmentNetworkSecretPins(
+    input: EnvironmentBuildScope
+  ): Promise<EnvironmentNetworkSecretPins> {
+    return environmentNetworkSecretPinsSchema.parse(
+      await this.client.getEnvironmentNetworkSecretPins.query(input)
+    );
   }
 }
 

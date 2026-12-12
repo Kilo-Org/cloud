@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import {
+  AuthorityHoldCancelAnswerSchema,
   SubjectOperationAnswerSchema,
   UTS_ACCOUNT_IMPORT_CONTINUITY_PATH,
   UTS_ACCOUNT_IMPORT_SCOPE,
@@ -17,6 +18,7 @@ import type { ServiceTokenVerifier } from '../../src/subjects/service-tokens';
 import type {
   OperationRow,
   CredentialRemovalInput,
+  MembershipRemovalInput,
   SubjectStore,
   SyncRow,
 } from '../../src/subjects/store';
@@ -51,15 +53,18 @@ type Stub = {
   operation?: OperationRow | Error;
   publish?: 'published' | 'unpublished';
   credentialRemoval?: SyncRow;
+  membershipRemoval?: SyncRow | Error;
   mirror?: { outcome: 'imported'; feedEntries: FeedEntry[] };
 };
 
 function deps(stub: Stub = {}): InternalDeps & {
   published: FeedEntry[][];
   removals: CredentialRemovalInput[];
+  memberships: MembershipRemovalInput[];
 } {
   const published: FeedEntry[][] = [];
   const removals: CredentialRemovalInput[] = [];
+  const memberships: MembershipRemovalInput[] = [];
   const store: SubjectStore = {
     async applyOperation() {
       if (stub.operation instanceof Error) throw stub.operation;
@@ -79,6 +84,11 @@ function deps(stub: Stub = {}): InternalDeps & {
       removals.push(input);
       return stub.credentialRemoval ?? { outcome: 'applied', feedEntries: [entry] };
     },
+    async syncMembershipRemoval(input) {
+      memberships.push(input);
+      if (stub.membershipRemoval instanceof Error) throw stub.membershipRemoval;
+      return stub.membershipRemoval ?? { outcome: 'applied', feedEntries: [entry] };
+    },
     async authorityHold({ request }) {
       return {
         outcome: 'prepared',
@@ -86,6 +96,9 @@ function deps(stub: Stub = {}): InternalDeps & {
         batch_digest: 'a'.repeat(64),
         applied_count: 0,
       };
+    },
+    async cancelHold({ request }) {
+      return { outcome: 'canceled', intent_id: request.intent_id, subject: request.subject };
     },
   };
   const publish: FeedPublish = async entries => {
@@ -106,6 +119,7 @@ function deps(stub: Stub = {}): InternalDeps & {
     importSubjects: subjects,
     published,
     removals,
+    memberships,
   };
 }
 
@@ -184,6 +198,33 @@ describe('Web authority holds', () => {
       outcome: 'prepared',
       intent_id: body.intent_id,
     });
+  });
+
+  it('routes Web’s cancel of an unprepared intent, which answered 404 before', async () => {
+    const path = '/internal/authority/hold/cancel';
+    const bearer = 'web uts:authority.sync';
+    const body = { intent_id: randomUUID(), subject: 'user-1' };
+    expect((await call(post(path, body, REVOKE), deps())).status).toBe(403);
+    const withDigest = { ...body, batch_digest: 'a'.repeat(64) };
+    expect((await call(post(path, withDigest, bearer), deps())).status).toBe(400);
+    const answer = await call(post(path, body, bearer), deps());
+    expect(answer.status).toBe(200);
+    expect(AuthorityHoldCancelAnswerSchema.parse(answer.body)).toEqual({
+      outcome: 'canceled',
+      ...body,
+    });
+  });
+
+  it('refuses a valid body padded past the internal cap without parsing it', async () => {
+    const path = '/internal/authority/hold/cancel';
+    const body = { intent_id: randomUUID(), subject: 'user-1' };
+    const padded = new Request(`${ISSUER}${path}`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer web uts:authority.sync' },
+      body: `${JSON.stringify(body)}${' '.repeat(300 * 1024)}`,
+    });
+    expect((await call(padded, deps())).status).toBe(400);
+    expect((await call(post(path, body, 'web uts:authority.sync'), deps())).status).toBe(200);
   });
 });
 describe('admission', () => {
@@ -464,6 +505,67 @@ describe('credential removal authority', () => {
     expect(
       await call(post(path, body, bearer), deps({ credentialRemoval, publish: 'unpublished' }))
     ).toMatchObject({ status: 503, retryAfter: '2' });
+  });
+});
+
+describe('membership removal authority', () => {
+  const path = '/internal/authority/membership-removed';
+  const bearer = 'web uts:authority.sync';
+  const body = {
+    operation_id: randomUUID(),
+    subject: 'web-account',
+    actor: 'user:owner-account',
+    source_version: 5,
+    org_id: randomUUID(),
+    change: 'removed',
+    notify: ['owner-account'],
+  };
+
+  it('requires Web authority and a strict payload before writing', async () => {
+    const routeDeps = deps();
+    expect((await call(post(path, body, null), routeDeps)).status).toBe(401);
+    expect((await call(post(path, body, REVOKE), routeDeps)).status).toBe(403);
+    expect((await call(post(path, body, 'o11y uts:authority.sync'), routeDeps)).status).toBe(403);
+    for (const invalid of [
+      { ...body, role: 'member' },
+      { ...body, change: 'added' },
+      { ...body, org_id: 'org-1' },
+      { ...body, notify: Array.from({ length: 65 }, (_, index) => `owner-${index}`) },
+      { ...body, notify: undefined },
+    ]) {
+      expect((await call(post(path, invalid, bearer), routeDeps)).status).toBe(400);
+    }
+    expect(routeDeps.memberships).toEqual([]);
+    expect(await call(post(path, body, bearer), routeDeps)).toMatchObject({
+      status: 200,
+      body: { outcome: 'applied', operation_id: body.operation_id },
+    });
+    expect(routeDeps.memberships).toEqual([
+      { environment: 'development', workload: 'web', request: body },
+    ]);
+    expect(routeDeps.published).toEqual([[entry]]);
+  });
+
+  it('answers a reused operation id 400 and an unpublished revocation 503', async () => {
+    const reused = new IdentityStoreError('permanent', {
+      sqlState: '22023',
+      constraint: undefined,
+      table: undefined,
+      systemCode: undefined,
+    });
+    expect((await call(post(path, body, bearer), deps({ membershipRemoval: reused }))).status).toBe(
+      400
+    );
+    expect(await call(post(path, body, bearer), deps({ publish: 'unpublished' }))).toMatchObject({
+      status: 503,
+      retryAfter: '2',
+    });
+    expect(
+      await call(
+        post(path, body, bearer),
+        deps({ membershipRemoval: { outcome: 'no_subject', feedEntries: [] } })
+      )
+    ).toMatchObject({ status: 200, body: { outcome: 'no_subject' } });
   });
 });
 

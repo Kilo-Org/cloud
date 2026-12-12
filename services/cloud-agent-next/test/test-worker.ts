@@ -87,11 +87,24 @@ export class UserKiloFacade extends RealUserKiloFacade {
 
 // The test Worker binds the production `SANDBOX_CONTROL`/`SANDBOX_SESSION`
 // names to the control-plane V2 classes, matching production after the C1c flip.
-export { SandboxControlV2, SandboxSessionV2 };
+export { SandboxControlV2 };
+
+/**
+ * The Session DO publishes to `SESSION_INGEST`; the workers suite binds no such
+ * service, so give it the same storage-backed double the facade uses. Without
+ * this, live-state publication paths are unreachable in integration tests.
+ */
+export class SandboxSessionV2TestDouble extends SandboxSessionV2 {
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, { ...env, SESSION_INGEST: createTestSessionIngestDouble(ctx.storage) });
+  }
+}
+export { SandboxSessionV2TestDouble as SandboxSessionV2 };
 export { CloudAgentWorkspaceDO } from '../src/control-plane/workspace/workspace-do.js';
 export { EnvironmentBuild } from '../src/environment-build/environment-build-do.js';
 export { SandboxContainers } from '../src/sandbox-containers/SandboxContainers.js';
 export { PreviewPortTestDO } from './integration/helpers/preview-port-test-do.js';
+export { LegacyOutcomeSessionProbe } from './integration/helpers/legacy-outcome-session-probe.js';
 export {
   SentryBillingAdmissionContainer,
   SentrySessionProbe,

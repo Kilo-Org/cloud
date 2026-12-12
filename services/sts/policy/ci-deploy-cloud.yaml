@@ -62,6 +62,7 @@ dynamic:
       - container-usage-meter
       - event-service
       - git-token-service
+      - internal-read-proxy
       - kilo-ai-attribution
       - kilo-chat
       - kilo-code-review-worker
@@ -81,7 +82,7 @@ dynamic:
       - session-ingest
       - session-sync
       - usage-ingest
-      # Manual-only (deploy-workers.yml EXCLUDED): no automatic deploy or staging grant.
+      # Manual-only (deploy-workers.yml EXCLUDED): no automatic deploy.
       - user-data-export
     # Each Worker's Cloudflare script tag, from `GET /accounts/<account>/workers/scripts` on
     # 2026-12-08 (non-secret resource ids, like the zone ids above). A deploy job that names its
@@ -100,6 +101,7 @@ dynamic:
       container-usage-meter: '0d1e121a25154bffba58853f1bbf0fe7'
       event-service: 'd6285142e8ca400e9de7b4768de616dc'
       git-token-service: '1d7d9dc2e643450588d4f449446cb6ee'
+      internal-read-proxy: 'cec5847b0e364a1389272729d561a5cf'
       kilo-ai-attribution: '0d16175d7d81442f9502882ce4374f28'
       kilo-chat: 'e221ac48a3d84fe9a03a6ea432f3a0d3'
       kilo-code-review-worker: 'b7585ace2e1145db97e2f411241dc4ea'

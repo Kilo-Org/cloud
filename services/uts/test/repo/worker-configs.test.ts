@@ -7,11 +7,8 @@ import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   BITBUCKET_CODE_REVIEW_SCOPES,
   GATEWAY_CI_BOTS,
-  KILO_API_UTS_SCOPES,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-  KILO_GATEWAY_INFERENCE_SCOPE,
-  KWF_FACTORY_CONTROL_ACCOUNT_ID,
-  KWF_INTERNAL_BOT_GRANT,
+  KWF_BOT_POLICIES,
   UTS_MINT_DEPLOYMENTS,
   type UtsEnvironment,
   utsScopeEntry,
@@ -89,16 +86,12 @@ describe('repository Worker configs', () => {
   it('deploy the mint Worker under exactly the names @kilocode/uts-contracts exports', () => {
     expect(UTS_MINT_DEPLOYMENTS).toEqual({
       production: 'uts',
-      staging: 'uts-staging',
       development: 'uts-local',
     });
-    const mint = z
-      .object({ name: z.string(), env: z.object({ staging: z.object({ name: z.string() }) }) })
-      .parse(configAt(MINT_CONFIG).config);
+    const mint = z.object({ name: z.string() }).parse(configAt(MINT_CONFIG).config);
     const dev = z.object({ name: z.string() }).parse(configAt(MINT_DEV_CONFIG).config);
-    expect([mint.name, mint.env.staging.name, dev.name]).toEqual([
+    expect([mint.name, dev.name]).toEqual([
       UTS_MINT_DEPLOYMENTS.production,
-      UTS_MINT_DEPLOYMENTS.staging,
       UTS_MINT_DEPLOYMENTS.development,
     ]);
   });
@@ -120,7 +113,7 @@ describe('UTS Durable Object classes', () => {
     const objects = {
       durable_objects: { bindings: [{ name: 'SIGNER', class_name: 'UtsSignerDO' }] },
     };
-    expect(workerConfigProblems([consumer({ env: { staging: objects } })])).toHaveLength(1);
+    expect(workerConfigProblems([consumer({ env: { dev: objects } })])).toHaveLength(1);
     expect(workerConfigProblems([consumer({ previews: objects })])).toHaveLength(1);
   });
 
@@ -140,7 +133,7 @@ describe('UTS Durable Object classes', () => {
     const references = [
       {
         durable_objects: {
-          bindings: [{ name: 'X', class_name: 'Other', script_name: 'uts-staging' }],
+          bindings: [{ name: 'X', class_name: 'Other', script_name: 'uts-local' }],
         },
       },
       { workflows: [{ binding: 'W', name: 'w', class_name: 'W', script_name: 'uts' }] },
@@ -164,7 +157,7 @@ describe('the SignerKeys and FeedReads entrypoints', () => {
   it('fails any other config that binds the mint Worker, at any entrypoint', () => {
     for (const binding of [
       mintBinding('uts', 'consumer'),
-      { binding: 'UTS', service: 'uts-staging' },
+      { binding: 'UTS', service: 'uts-local' },
       mintBinding('uts-local', 'uts-feed-local'),
       { ...mintBinding('uts', 'consumer'), entrypoint: 'FeedReads' },
     ]) {
@@ -223,7 +216,7 @@ describe('Session Sync TicketRedeemer bindings', () => {
       { services: [{ ...binding, props: { caller: 'session-sync', extra: true } }] },
       { previews: { services: [binding] } },
       { env: { local: { services: [binding] } } },
-      { env: { staging: { name: 'session-sync-local', services: [local] } } },
+      { env: { dev: { name: 'session-sync-local', services: [local] } } },
     ]) {
       expect(workerConfigProblems([consumer({ name: 'session-sync', ...raw }, path)])).toEqual([
         expect.stringContaining('is not the Session Sync TicketRedeemer binding for this block'),
@@ -269,9 +262,9 @@ describe('the FeedReader entrypoint', () => {
       workerConfigProblems([
         consumer({
           env: {
-            staging: {
-              name: 'consumer-staging',
-              services: [readerBinding('uts-feed-staging', 'consumer-staging')],
+            local: {
+              name: 'consumer-local',
+              services: [readerBinding('uts-feed-local', 'consumer-local')],
             },
           },
         }),
@@ -458,8 +451,8 @@ describe('the TicketRedeemer entrypoint', () => {
         '(env.dev): UTS_TICKET_REDEEMER binds uts-feed-local; bind uts-local at TicketRedeemer'
       ),
     ]);
-    expect(workerConfigProblems([cloudAgent(redeemer('uts'), redeemer('uts-staging'))])).toEqual([
-      expect.stringContaining('binds uts-staging; this block must bind uts-local'),
+    expect(workerConfigProblems([cloudAgent(redeemer('uts'), redeemer('uts-other'))])).toEqual([
+      expect.stringContaining('binds uts-other; this block must bind uts-local'),
     ]);
   });
 });
@@ -467,9 +460,9 @@ describe('the TicketRedeemer entrypoint', () => {
 describe('feed Worker bindings of the mint Worker', () => {
   it('fails a feed block whose caller is not its own deployed name, or that carries no props', () => {
     const problems = workerConfigProblems(
-      withFeed(raw => ({ ...raw, services: [mintBinding('uts', 'uts-feed-staging')] }))
+      withFeed(raw => ({ ...raw, services: [mintBinding('uts', 'uts-feed-local')] }))
     );
-    expect(problems).toEqual([expect.stringContaining('sets props.caller "uts-feed-staging"')]);
+    expect(problems).toEqual([expect.stringContaining('sets props.caller "uts-feed-local"')]);
     const { props: _props, ...withoutProps } = mintBinding('uts', 'uts-feed');
     const propless = workerConfigProblems(withFeed(raw => ({ ...raw, services: [withoutProps] })));
     expect(propless).toEqual([expect.stringContaining('sets props.caller undefined')]);
@@ -477,7 +470,7 @@ describe('feed Worker bindings of the mint Worker', () => {
 
   it('fails a feed block that binds another environment of the mint Worker', () => {
     const problems = workerConfigProblems(
-      withFeed(raw => ({ ...raw, services: [mintBinding('uts-staging', 'uts-feed')] }))
+      withFeed(raw => ({ ...raw, services: [mintBinding('uts-local', 'uts-feed')] }))
     );
     expect(problems).toEqual([expect.stringContaining('this block must bind uts')]);
   });
@@ -500,14 +493,14 @@ describe('feed Worker bindings of the mint Worker', () => {
 
 describe('UTS names and hostnames', () => {
   it('fail another config that deploys under a UTS name', () => {
-    expect(workerConfigProblems([consumer({ name: 'uts-staging' })])).toEqual([
+    expect(workerConfigProblems([consumer({ name: 'uts-local' })])).toEqual([
       expect.stringContaining('only the UTS configs deploy UTS names'),
     ]);
     expect(workerConfigProblems([consumer({ name: 'uts', env: {} })])).toHaveLength(1);
   });
 
   it('fail another config that routes a UTS hostname', () => {
-    for (const pattern of ['uts.kiloapps.io', 'uts-feed-staging.kiloapps.io/*', '*.kiloapps.io']) {
+    for (const pattern of ['uts.kiloapps.io', 'uts-feed.kiloapps.io/*', '*.kiloapps.io']) {
       expect(
         workerConfigProblems([consumer({ routes: [{ pattern, zone_name: 'kiloapps.io' }] })]).length
       ).toBeGreaterThan(0);
@@ -546,10 +539,8 @@ describe('the UTS configs themselves', () => {
   const productionWith = (vars: Record<string, unknown>) =>
     mintWith(raw => ({ ...raw, vars: { ...withoutClientIds(raw.vars), ...vars } }));
 
-  it('requires public-only fetches in both deployed mint Worker environments', () => {
-    const { compatibility_flags, env } = configAt(MINT_CONFIG).config;
-    expect(compatibility_flags).toContain('global_fetch_strictly_public');
-    expect(env?.staging?.compatibility_flags ?? compatibility_flags).toContain(
+  it('requires public-only fetches in the deployed mint Worker', () => {
+    expect(configAt(MINT_CONFIG).config.compatibility_flags).toContain(
       'global_fetch_strictly_public'
     );
   });
@@ -558,50 +549,65 @@ describe('the UTS configs themselves', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
         ...raw,
-        observability: { enabled: true, traces: { enabled: true }, redact_query_string: true },
+        observability: {
+          enabled: true,
+          logs: { enabled: true, invocation_logs: true, destinations: ['axiom-uts-logs'] },
+          traces: { enabled: true },
+          redact_query_string: true,
+        },
       }))
     );
-    expect(problems.length).toBeGreaterThanOrEqual(2);
-    expect(problems.every(problem => problem.includes('traces.enabled resolves to true'))).toBe(
-      true
-    );
+    expect(problems).toEqual([expect.stringContaining('traces.enabled resolves to true')]);
   });
 
   it('fail a mint block whose logs keep query strings, where a callback carries its code', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
         ...raw,
-        observability: { enabled: true, traces: { enabled: false } },
+        observability: {
+          enabled: true,
+          logs: { enabled: true, invocation_logs: true, destinations: ['axiom-uts-logs'] },
+          traces: { enabled: false },
+        },
       }))
     );
     expect(problems).toEqual([
       `${MINT_CONFIG} (top level): observability.redact_query_string resolves to undefined; it must be true`,
-      `${MINT_CONFIG} (env.staging): observability.redact_query_string resolves to undefined; it must be true`,
-    ]);
-    const staging = utsConfigProblems(
-      mintWith(raw => {
-        const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
-        return {
-          ...raw,
-          env: {
-            ...env,
-            staging: {
-              ...env.staging,
-              observability: {
-                enabled: true,
-                traces: { enabled: false },
-                redact_query_string: false,
-              },
-            },
-          },
-        };
-      })
-    );
-    expect(staging).toEqual([
-      `${MINT_CONFIG} (env.staging): observability.redact_query_string resolves to false; it must be true`,
     ]);
   });
 
+  it('fail a mint block that enables or omits logpush, which exports unredacted callback query strings', () => {
+    expect(utsConfigProblems(mintWith(raw => ({ ...raw, logpush: true })))).toEqual([
+      `${MINT_CONFIG} (top level): logpush resolves to true; it must be false`,
+    ]);
+    expect(
+      utsConfigProblems(
+        mintWith(raw => {
+          const copy = { ...raw };
+          delete copy.logpush;
+          return copy;
+        })
+      )
+    ).toEqual([`${MINT_CONFIG} (top level): logpush resolves to undefined; it must be false`]);
+  });
+
+  it('pin the mint Worker production OTel log destination to axiom-uts-logs', () => {
+    expect(
+      utsConfigProblems(
+        mintWith(raw => ({
+          ...raw,
+          observability: {
+            enabled: true,
+            logs: { enabled: true, invocation_logs: true, destinations: ['other-dest'] },
+            traces: { enabled: false },
+            redact_query_string: true,
+          },
+        }))
+      )
+    ).toEqual([
+      `${MINT_CONFIG} (top level): observability.logs.destinations resolves to ["other-dest"]; expected ["axiom-uts-logs"]`,
+    ]);
+  });
   it('fail a deployed mint block without the eu jurisdiction or the Frankfurt placement', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
@@ -620,7 +626,6 @@ describe('the UTS configs themselves', () => {
     const problems = utsConfigProblems(mintWith(raw => ({ ...raw, main: 'src/dev-index.ts' })));
     expect(problems).toEqual([
       expect.stringContaining('(top level): main resolves to src/dev-index.ts'),
-      expect.stringContaining('(env.staging): main resolves to src/dev-index.ts'),
     ]);
   });
 
@@ -628,10 +633,12 @@ describe('the UTS configs themselves', () => {
     const problems = utsConfigProblems(
       mintWith(raw => ({
         ...raw,
-        vars: { UTS_ENVIRONMENT: 'staging', DO_JURISDICTION: 'eu' },
+        vars: { UTS_ENVIRONMENT: 'development', DO_JURISDICTION: 'eu' },
       }))
     );
-    expect(problems).toEqual([expect.stringContaining('deploys uts-staging=staging, uts=staging')]);
+    expect(problems).toEqual(
+      expect.arrayContaining([expect.stringContaining('deploys uts=development')])
+    );
   });
 
   it('fail a deployed mint block that sets SECRETS_SOURCE or binds another STS', () => {
@@ -642,7 +649,7 @@ describe('the UTS configs themselves', () => {
         services: [
           {
             binding: 'STS',
-            service: 'sts-staging',
+            service: 'sts-other',
             entrypoint: 'SecretsBroker',
             props: { caller: 'uts' },
           },
@@ -654,7 +661,7 @@ describe('the UTS configs themselves', () => {
         '(top level): sets SECRETS_SOURCE; runtime secrets come only from STS'
       ),
       expect.stringContaining(
-        '(top level): binds STS as sts-staging/SecretsBroker/uts; expected sts/SecretsBroker/uts'
+        '(top level): binds STS as sts-other/SecretsBroker/uts; expected sts/SecretsBroker/uts'
       ),
     ]);
   });
@@ -670,20 +677,11 @@ describe('the UTS configs themselves', () => {
         `${path} (top level): sets SECRETS_SOURCE; runtime secrets come only from STS`,
       ]);
     }
-    const staging = utsConfigProblems(
-      mintWith(raw => {
-        const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
-        return { ...raw, env: { ...env, staging: withSource(env.staging) } };
-      })
-    );
-    expect(staging).toEqual([
-      `${MINT_CONFIG} (env.staging): sets SECRETS_SOURCE; runtime secrets come only from STS`,
-    ]);
   });
 
   describe('production sign-in client ids', () => {
     it('keep a production Discord client id, when set, on the production registration', () => {
-      // Unset is the rollback state; a set id must not be the staging registration's.
+      // Unset is the rollback state; a set id must be the production registration's.
       const vars = z.record(z.string(), z.unknown()).parse(configAt(MINT_CONFIG).config.vars);
       expect([undefined, '1576007028156006440']).toContain(vars.SIGNIN_DISCORD_CLIENT_ID);
     });
@@ -708,7 +706,7 @@ describe('the UTS configs themselves', () => {
     };
     const withLocal = mintWith(raw => ({
       ...raw,
-      env: { staging: configAt(MINT_CONFIG).config.env?.staging, local },
+      env: { local },
     }));
     expect(workerConfigProblems(withLocal)).toEqual([
       expect.stringContaining(
@@ -717,9 +715,7 @@ describe('the UTS configs themselves', () => {
     ]);
     expect(utsConfigProblems(withLocal)).toEqual(
       expect.arrayContaining([
-        expect.stringContaining(
-          'deploys uts-local=development, uts-staging=staging, uts=production'
-        ),
+        expect.stringContaining('deploys uts-local=development, uts=production'),
         expect.stringContaining('(env.local): main resolves to src/dev-index.ts'),
       ])
     );
@@ -747,9 +743,9 @@ describe('the UTS configs themselves', () => {
     expect(
       devWith(raw => ({
         ...raw,
-        env: { staging: { name: 'uts-staging', vars: { UTS_ENVIRONMENT: 'staging' } } },
+        env: { other: { name: 'uts-other', vars: { UTS_ENVIRONMENT: 'production' } } },
       }))
-    ).toEqual([expect.stringContaining('deploys uts-local=development, uts-staging=staging')]);
+    ).toEqual([expect.stringContaining('deploys uts-local=development, uts-other=production')]);
   });
 
   it('lets Wrangler bundle the deployed config, and refuse to deploy or upload the development config', () => {
@@ -803,13 +799,13 @@ describe('the UTS configs themselves', () => {
       ...feed.config,
       placement: { region: 'aws:eu-central-1' },
     });
-    expect(utsConfigProblems([...configs, placed])).toHaveLength(3);
+    expect(utsConfigProblems([...configs, placed])).toHaveLength(2);
   });
 
   it('fail a UTS test config that deploys under any name but its own', () => {
     for (const [path, edit] of [
       [MINT_TEST_CONFIG, { name: 'uts' }],
-      [FEED_TEST_CONFIG, { env: { staging: { name: 'uts-staging' } } }],
+      [FEED_TEST_CONFIG, { env: { other: { name: 'uts-other' } } }],
     ] as const) {
       const configs = repoConfigs().filter(worker => worker.path !== path);
       const renamed = parseWorkerConfig(path, { ...configAt(path).config, ...edit });
@@ -836,10 +832,10 @@ describe('the UTS configs themselves', () => {
   // The feed Worker verifies STS tokens with jose for its HTTPS feed (src/https-auth.ts), so its
   // configs follow the same rule.
   const JOSE_BLOCKS: ReadonlyMap<string, readonly string[]> = new Map([
-    [MINT_CONFIG, ['(top level)', '(env.staging)']],
+    [MINT_CONFIG, ['(top level)']],
     [MINT_DEV_CONFIG, ['(top level)']],
     [MINT_TEST_CONFIG, ['(top level)']],
-    [FEED_CONFIG, ['(top level)', '(env.staging)', '(env.local)']],
+    [FEED_CONFIG, ['(top level)', '(env.local)']],
     [FEED_TEST_CONFIG, ['(top level)']],
   ]);
 
@@ -892,7 +888,6 @@ describe('the UTS configs themselves', () => {
     const feed = configAt(FEED_CONFIG).config;
     const varsOf = (vars: Record<string, unknown> | undefined) => vars?.STS_URL;
     expect(varsOf(feed.vars)).toBe(STS_ISSUERS.production);
-    expect(varsOf(feed.env?.staging?.vars)).toBe(STS_ISSUERS.staging);
     expect(varsOf(feed.env?.local?.vars)).toBe(LOCAL_STS_ISSUER);
   });
 
@@ -910,25 +905,14 @@ describe('the UTS configs themselves', () => {
         simple: { limit: 40, period: 10 },
       },
     ]);
-    expect(feed.env?.staging?.ratelimits).toBeUndefined();
     expect(feed.env?.local?.ratelimits).toBeUndefined();
   });
 
-  it('keeps one distinct kilo-web public key per deployed environment', async () => {
-    const mint = configAt(MINT_CONFIG).config;
-    const kids = new Set<string>();
-    for (const [environment, block] of [
-      ['production', mint],
-      ['staging', mint.env?.staging],
-    ] as const) {
-      const keys = await webClientKeys({
-        KILO_WEB_CLIENT_JWKS: z.string().parse(block?.vars?.KILO_WEB_CLIENT_JWKS),
-      });
-      if (keys.status !== 'ready') throw new Error(`${environment}: ${keys.status} kilo-web JWKS`);
-      expect(keys.keys.size).toBe(1);
-      for (const kid of keys.keys.keys()) kids.add(kid);
-    }
-    expect(kids.size).toBe(2);
+  it('keeps one kilo-web public key in the deployed environment', async () => {
+    const jwks = configAt(MINT_CONFIG).config.vars?.KILO_WEB_CLIENT_JWKS;
+    const keys = await webClientKeys({ KILO_WEB_CLIENT_JWKS: z.string().parse(jwks) });
+    if (keys.status !== 'ready') throw new Error(`production: ${keys.status} kilo-web JWKS`);
+    expect(keys.keys.size).toBe(1);
   });
 
   it('accepts only valid bot-token policies', () => {
@@ -937,6 +921,7 @@ describe('the UTS configs themselves', () => {
         vars: z
           .object({
             BOT_TOKEN_POLICIES: z.string().optional(),
+            UTS_ENVIRONMENT: z.string().optional(),
           })
           .optional(),
       })
@@ -945,9 +930,7 @@ describe('the UTS configs themselves', () => {
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
     if (production.status !== 'on') throw new Error(`production: ${production.status}`);
     const ciBotWorkloads = Object.keys(GATEWAY_CI_BOTS) as Array<keyof typeof GATEWAY_CI_BOTS>;
-    expect(production.policies).toHaveLength(
-      2 + ciBotWorkloads.length + KWF_INTERNAL_BOT_GRANT.subjects.length
-    );
+    expect(production.policies).toHaveLength(2 + ciBotWorkloads.length + KWF_BOT_POLICIES.length);
     expect(production.policies).toEqual(
       expect.arrayContaining([
         {
@@ -976,31 +959,34 @@ describe('the UTS configs themselves', () => {
           scopes: ['kilo-gateway:inference'],
           lifetimeSeconds: GATEWAY_CI_BOTS[workload].lifetimeSeconds,
         })),
-        ...KWF_INTERNAL_BOT_GRANT.subjects.map(account => ({
-          workload: KWF_INTERNAL_BOT_GRANT.workload,
-          account,
-          org: KWF_INTERNAL_BOT_GRANT.organizationId,
-          scopes:
-            account === KWF_FACTORY_CONTROL_ACCOUNT_ID
-              ? [
-                  KILO_GATEWAY_INFERENCE_SCOPE,
-                  KILO_API_UTS_SCOPES.usageAnalyticsSelfRead,
-                  KILO_API_UTS_SCOPES.codeReviewsDispatch,
-                ]
-              : [KILO_GATEWAY_INFERENCE_SCOPE, KILO_API_UTS_SCOPES.usageAnalyticsSelfRead],
-          lifetimeSeconds: KWF_INTERNAL_BOT_GRANT.maxLifetimeSeconds,
+        ...KWF_BOT_POLICIES.map(policy => ({
+          workload: policy.workload,
+          account: policy.account,
+          org: policy.org,
+          scopes: [...policy.scopes],
+          lifetimeSeconds: policy.lifetimeSeconds,
         })),
       ])
     );
-    const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
-    for (const block of [
-      mint,
-      staging,
-      experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig,
-      experimental_readRawConfig({ config: join(repoRoot, MINT_TEST_CONFIG) }).rawConfig,
-    ]) {
+    const dev = experimental_readRawConfig({ config: join(repoRoot, MINT_DEV_CONFIG) }).rawConfig;
+    const testConfig = experimental_readRawConfig({
+      config: join(repoRoot, MINT_TEST_CONFIG),
+    }).rawConfig;
+    for (const block of [mint, dev, testConfig]) {
       const loaded = botTokenPolicies(VarsSchema.parse(block).vars ?? {}, utsScopeEntry);
       expect(loaded.status).not.toBe('misconfigured');
+      // Cloudflare Workers rejects any plain-text var binding above 5,120 bytes (API code 10054).
+      const allVars = z
+        .object({ vars: z.record(z.string(), z.unknown()).optional() })
+        .loose()
+        .parse(block).vars;
+      for (const [key, value] of Object.entries(allVars ?? {})) {
+        if (typeof value === 'string') {
+          expect(Buffer.byteLength(value, 'utf8'), `var ${key} exceeds 5120B`).toBeLessThanOrEqual(
+            5120
+          );
+        }
+      }
     }
   });
 
@@ -1035,10 +1021,6 @@ describe('the UTS configs themselves', () => {
         'git-token-service:bitbucket.repositories.read'
       )
     ).toEqual([]);
-    const staging = z.object({ env: z.object({ staging: z.unknown() }) }).parse(mint).env.staging;
-    expect(workflowTokenPolicies(VarsSchema.parse(staging).vars ?? {}, utsScopeEntry)).toEqual({
-      status: 'off',
-    });
   });
 
   it('leave login rotation off and bind the rotation pools and separate import config', () => {
@@ -1048,49 +1030,37 @@ describe('the UTS configs themselves', () => {
       hyperdrive: z.array(z.object({ binding: z.string(), id: z.string() })),
     });
     const top = BlockSchema.parse(raw);
-    const staging = BlockSchema.parse(
-      z.object({ env: z.object({ staging: z.unknown() }) }).parse(raw).env.staging
-    );
-    const ids = (block: z.infer<typeof BlockSchema>) =>
-      Object.fromEntries(block.hyperdrive.map(({ binding, id }) => [binding, id]));
-    for (const [block, environment] of [
-      [top, 'production'],
-      [staging, 'staging'],
-    ] as const) {
-      const configs = HYPERDRIVE_CONFIG_IDS[environment];
-      expect(ids(block)).toEqual({
-        IDENTITY_STORE: configs.app,
-        IDENTITY_STORE_PAT: configs.pat,
-        IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS[environment],
-        IDENTITY_STORE_REPLICA: configs.reader,
-        // Only production provisions the revocation login's own primary config: staging has no
-        // `uts_kid_revoker` cluster roles, so its block stays at these four entries.
-        ...(environment === 'production'
-          ? { IDENTITY_STORE_OPERATOR: '124aebc4100a4237a10ecdb44ff70264' }
-          : {}),
-      });
-    }
+    const configs = HYPERDRIVE_CONFIG_IDS.production;
+    expect(Object.fromEntries(top.hyperdrive.map(({ binding, id }) => [binding, id]))).toEqual({
+      IDENTITY_STORE: configs.app,
+      IDENTITY_STORE_PAT: configs.pat,
+      IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.production,
+      IDENTITY_STORE_REPLICA: configs.reader,
+      IDENTITY_STORE_OPERATOR: '124aebc4100a4237a10ecdb44ff70264',
+    });
   });
 
   it('fail an STS issuer of another environment', () => {
-    const edited = (top: Record<string, unknown>, staging: Record<string, unknown>) =>
+    const edited = (top: Record<string, unknown>, local: Record<string, unknown>) =>
       configWith(FEED_CONFIG, raw => {
         const env = z.record(z.string(), z.record(z.string(), z.unknown())).parse(raw.env);
-        const stagingVars = z.record(z.string(), z.unknown()).parse(env.staging?.vars);
+        const localVars = z.record(z.string(), z.unknown()).parse(env.local?.vars);
         return {
           ...raw,
           vars: { ...z.record(z.string(), z.unknown()).parse(raw.vars), ...top },
-          env: { ...env, staging: { ...env.staging, vars: { ...stagingVars, ...staging } } },
+          env: { ...env, local: { ...env.local, vars: { ...localVars, ...local } } },
         };
       });
     expect(
-      utsConfigProblems(edited({ STS_URL: STS_ISSUERS.staging }, { STS_URL: STS_ISSUERS.staging }))
+      utsConfigProblems(
+        edited({ STS_URL: STS_ISSUERS.development }, { STS_URL: STS_ISSUERS.development })
+      )
     ).toEqual([expect.stringContaining(`${FEED_CONFIG} (top level): STS_URL`)]);
     expect(
       utsConfigProblems(
-        edited({ STS_URL: STS_ISSUERS.production }, { STS_URL: 'http://localhost:8825' })
+        edited({ STS_URL: STS_ISSUERS.production }, { STS_URL: STS_ISSUERS.production })
       )
-    ).toEqual([expect.stringContaining(`${FEED_CONFIG} (env.staging): STS_URL`)]);
+    ).toEqual([expect.stringContaining(`${FEED_CONFIG} (env.local): STS_URL`)]);
   });
 
   it('lets the local block name the loopback stand-in its end-to-end runs serve', () => {
@@ -1114,7 +1084,6 @@ describe('the UTS configs themselves', () => {
       SIGNIN_APPLE_TEAM_ID: expect.any(String),
       SIGNIN_APPLE_KEY_ID: expect.any(String),
     });
-    expect(mint.env?.staging?.vars?.SIGNIN_APPLE_ENABLED).toBeUndefined();
   });
 
   it('attests the five registrations for account copy, each at its evidence digest', async () => {
@@ -1189,7 +1158,7 @@ describe('the UTS configs themselves', () => {
     );
     const withObservability = (observability: Record<string, unknown>) =>
       configWith(FEED_CONFIG, raw => ({ ...raw, observability }));
-    const blocks = ['(top level)', '(env.staging)', '(env.local)'];
+    const blocks = ['(top level)', '(env.local)'];
     expect(
       utsConfigProblems(
         withObservability({ enabled: true, logs: { enabled: true }, traces: { enabled: false } })

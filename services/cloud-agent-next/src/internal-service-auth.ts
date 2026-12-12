@@ -89,8 +89,7 @@ const INITIATE_BALANCE_BYPASS = {
  * The protected resource is the internal service surface at `<origin>/internal`. Its RFC 9728
  * metadata lives at the path-suffixed well-known URL, so the root
  * `/.well-known/oauth-protected-resource` stays free for a future user-token resource. Only
- * production deploys an origin: `cloud-agent-next-staging` shares production's database and secret,
- * so an STS mode there refuses with 500. The loopback origin is `wrangler dev` on its fixed port.
+ * production deploys an origin. The loopback origin is `wrangler dev` on its fixed port.
  *
  * `routes` is empty because callers pass their own contract to `admitSts` (each surface has its own
  * accept selector), and each metadata answer supplies the exact scopes that surface admits.

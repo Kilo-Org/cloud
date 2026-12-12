@@ -7,28 +7,34 @@ export const WORKTREE_GRANT_PATH = '/internal/worktree-runtime-grants';
 export const WORKTREE_GRANT_TOKEN_SECONDS = 120;
 export const WORKTREE_GRANT_MAX_SECONDS = 24 * 60 * 60;
 
-const workspace = z.templateLiteral(['workspace_', z.uuid()]);
-const worktree = z.templateLiteral(['worktree_', z.uuid()]);
+/**
+ * Ids compared as text (JSONB fields, token `sid`s) must be one spelling: a `uuid` column matches
+ * either case, so an uppercase id could find a row its revoke then misses.
+ */
+const lowercase = (value: string) => value === value.toLowerCase();
+const uuid = z.uuid().refine(lowercase);
+const workspace = z.templateLiteral(['workspace_', z.uuid()]).refine(lowercase);
+const worktree = z.templateLiteral(['worktree_', z.uuid()]).refine(lowercase);
 const kiloSession = z.string().regex(/^ses_[a-zA-Z0-9_-]{1,127}$/);
 const subject = z.string().min(1).max(255);
 
 export const WorktreeGrantDestinationSchema = z.strictObject({
-  grantId: z.uuid(),
+  grantId: uuid,
   destinationSessionId: workspace,
   destinationKiloSessionId: kiloSession,
   ownerId: subject,
-  organizationId: z.uuid().nullable(),
+  organizationId: uuid.nullable(),
 });
 
 export const WorktreeGrantBindingSchema = WorktreeGrantDestinationSchema.extend({
   sourceSessionId: workspace,
   sourceKiloSessionId: kiloSession,
   worktreeId: worktree,
-  operationKey: z.uuid(),
+  operationKey: uuid,
   allocationId: z.string().min(1).max(256),
   payer: z.discriminatedUnion('type', [
     z.strictObject({ type: z.literal('personal'), userId: subject }),
-    z.strictObject({ type: z.literal('organization'), organizationId: z.uuid() }),
+    z.strictObject({ type: z.literal('organization'), organizationId: uuid }),
   ]),
 }).refine(
   value =>
@@ -56,7 +62,7 @@ export const WorktreeGrantRequestSchema = z.discriminatedUnion('action', [
 
 export const WorktreeGrantLeaseSchema = z.strictObject({
   destination: WorktreeGrantDestinationSchema,
-  browserSessionId: z.uuid(),
+  browserSessionId: uuid,
   issuedAt: z.number().int().positive(),
   deadline: z.number().int().positive(),
   token: z.string().min(1).max(8192),

@@ -150,7 +150,7 @@ function claims(c: Case, event = c.events[0] ?? ''): Record<string, string> {
 
 let github: TestProvider;
 let production: IdentityVerifier;
-let staging: IdentityVerifier;
+let development: IdentityVerifier;
 
 beforeAll(async () => {
   github = await createProvider(GITHUB_ISSUER, STS_ISSUER);
@@ -160,7 +160,7 @@ beforeAll(async () => {
     fetch: providerFetch([github]).fetch,
   };
   production = new IdentityVerifier({ ...options, environment: 'production' });
-  staging = new IdentityVerifier({ ...options, environment: 'staging' });
+  development = new IdentityVerifier({ ...options, environment: 'development' });
 });
 
 async function verify(
@@ -204,7 +204,7 @@ describe.each(CASES)('$workload', c => {
     expect(identity.jobWorkflowEvents).toBeUndefined();
     expect(identity.repoContextRef).toBeUndefined();
     expect(bundleFolder(policy)).toEqual({ root: '/ci', path: `/ci/${c.workload}` });
-    expect(policyIndex.get('staging', c.workload)).toBeNull();
+    expect(policyIndex.get('development', c.workload)).toBeNull();
   });
 
   it.each(c.events)('admits the exact workflow on %s', async event => {
@@ -216,8 +216,8 @@ describe.each(CASES)('$workload', c => {
     });
   });
 
-  it('admits nothing on staging STS', async () => {
-    expect(await verify(staging, claims(c))).toMatchObject({
+  it('admits nothing on development STS', async () => {
+    expect(await verify(development, claims(c))).toMatchObject({
       status: 'denied',
       reason: 'environment_mismatch',
     });
@@ -353,8 +353,8 @@ describe('handbook Wauzers owner sync', () => {
     });
   });
 
-  it('does not authenticate on staging STS', async () => {
-    expect(await verify(staging, claims(c))).toMatchObject({
+  it('does not authenticate on development STS', async () => {
+    expect(await verify(development, claims(c))).toMatchObject({
       status: 'denied',
       reason: 'environment_mismatch',
     });

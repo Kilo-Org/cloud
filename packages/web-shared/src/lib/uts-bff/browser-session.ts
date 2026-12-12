@@ -7,10 +7,13 @@ import {
   UTS_BROWSER_RECOVERY_REQUEST_PARAM,
   UTS_BROWSER_SESSION_READ_SCOPE,
   UTS_ENDPOINTS,
+  UtsAccessTokenClaimsSchema,
+  audienceOfScope,
   firstPartyClient,
   isKiloWebLoopbackRedirect,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
+import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import type { User } from '@kilocode/db/schema';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -25,13 +28,16 @@ import {
   browserSessionPepperBinding,
   cookieValues,
   isBrowserSessionBindingCurrent,
+  MAX_RETIRED_HANDLES,
   NEXTAUTH_SESSION_COOKIE,
   utsBrowserSessionEnvironment,
   utsBrowserSessionServingEnvironment,
   type BrowserSessionCookieNames,
+  type RequestSessionMintSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   createKiloWebClient,
+  type AccountTokenTarget,
   type BrowserSession,
   type KiloWebClient,
   type KiloWebOutcome,
@@ -161,6 +167,104 @@ export function browserSessionSetup(
   };
 }
 
+/** The setup for serving an already-established session, without new issuance. */
+export function existingBrowserSessionSetup(
+  runtime: Readonly<Record<string, string | undefined>> = process.env,
+  fetchImpl?: typeof fetch
+): BrowserSessionSetup | null {
+  return browserSessionSetup(runtime, fetchImpl, 'existing');
+}
+
+export type MintFromRequestSessionInput = {
+  /** Null or absent when the request's auth was not a scoped UTS browser session. */
+  session: RequestSessionMintSession | undefined;
+  userId: string;
+  webSessionId: string;
+  target: AccountTokenTarget;
+  /** The setup the caller already built; the existing-session setup is the default. */
+  setup?: BrowserSessionSetup | null;
+  /** Bounds the UTS mint; defaults to the client call budget when absent. */
+  signal?: AbortSignal;
+};
+
+/**
+ * `issued`: the one canonical UTS account token for this session. `invalid_session`: the handle
+ * names no live session (or this auth carried no scoped UTS session). `retryable`: UTS or the key
+ * asked for a retry. `refused`: UTS refused the target (`denied`), or no usable token came back
+ * (`unavailable`).
+ */
+export type MintFromRequestSessionOutcome =
+  | { kind: 'issued'; token: string; expiresAt: string }
+  | { kind: 'invalid_session' }
+  | { kind: 'retryable'; retryAfterSeconds: number | null }
+  | { kind: 'refused'; reason: 'denied' | 'unavailable' };
+
+function claimsOf(token: string) {
+  try {
+    return UtsAccessTokenClaimsSchema.safeParse(decodeJwt(token)).data;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The one mint from an already-resolved request session. It re-reads neither the authority nor
+ * the issuer's session: the auth boundary resolved both. Every result proves the same claims —
+ * this issuer and environment, the `kilo-web` client, the target's audience and scope, the very
+ * web session and account, no delegation or bot marking, and a lifetime the issuer capped at the
+ * session's own deadline. A caller maps the outcome to its response; no caller re-verifies claims.
+ */
+export async function mintFromRequestSession(
+  input: MintFromRequestSessionInput
+): Promise<MintFromRequestSessionOutcome> {
+  const setup = input.setup === undefined ? existingBrowserSessionSetup() : input.setup;
+  if (setup === null) return { kind: 'refused', reason: 'unavailable' };
+  const session = input.session;
+  if (session === undefined || session.generation === null || session.reservationLive) {
+    return { kind: 'invalid_session' };
+  }
+  const minted = await setup.client.mintAccountTokenWithDeadline(
+    session.handle,
+    input.target,
+    input.signal
+  );
+  if (minted.kind === 'invalid_session') return { kind: 'invalid_session' };
+  if (minted.kind === 'retryable') {
+    return { kind: 'retryable', retryAfterSeconds: minted.retryAfterSeconds };
+  }
+  if (minted.kind !== 'ok') {
+    return { kind: 'refused', reason: minted.httpStatus === 403 ? 'denied' : 'unavailable' };
+  }
+  const claims = claimsOf(minted.value.token);
+  const now = Math.floor(Date.now() / 1000);
+  if (
+    claims === undefined ||
+    claims.iss !== setup.issuer ||
+    claims.env !== setup.environment ||
+    claims.client_id !== KILO_WEB_CLIENT_ID ||
+    claims.aud !== audienceOfScope(input.target.scope) ||
+    claims.scope !== input.target.scope ||
+    claims.org !== input.target.org ||
+    claims.sid !== input.webSessionId ||
+    claims.sub !== input.userId ||
+    claims.act !== undefined ||
+    claims.req !== undefined ||
+    claims.bot_user !== undefined ||
+    claims.exp <= now ||
+    // An issuer rolled back before it sent `session_deadline` omits it; the BFF then bounds the
+    // token by the session's own hard expiry alone.
+    (minted.value.sessionDeadline !== null && claims.exp > minted.value.sessionDeadline) ||
+    claims.exp > session.expiresAt
+  ) {
+    return { kind: 'refused', reason: 'unavailable' };
+  }
+  return {
+    kind: 'issued',
+    token: minted.value.token,
+    expiresAt: new Date(claims.exp * 1000).toISOString(),
+  };
+}
+
 /** The address `next dev` binds in local development (`scripts/dev.sh`), which its URLs carry. */
 const DEVELOPMENT_BIND_HOSTNAME = '0.0.0.0';
 
@@ -209,12 +313,16 @@ export function isAppOriginSubmission(setup: BrowserSessionSetup, request: Reque
  * transaction. Next's router marks its own prefetches; the Fetch Metadata and `Purpose` headers
  * cover the browser's own speculation.
  */
+export function isSpeculativeHeaders(headers: Pick<Headers, 'get'>): boolean {
+  if (headers.get('next-router-prefetch') === '1') return true;
+  if (headers.get('x-middleware-prefetch') === '1') return true;
+  const purpose = `${headers.get('sec-purpose') ?? ''},${headers.get('purpose') ?? ''}`;
+  return purpose.split(',').some(value => /^\s*(?:prefetch|prerender)/i.test(value));
+}
+
 export function isSpeculativeRequest(request: Request): boolean {
   if (request.method === 'HEAD') return true;
-  if (request.headers.get('next-router-prefetch') === '1') return true;
-  if (request.headers.get('x-middleware-prefetch') === '1') return true;
-  const purpose = `${request.headers.get('sec-purpose') ?? ''},${request.headers.get('purpose') ?? ''}`;
-  return purpose.split(',').some(value => /^\s*(?:prefetch|prerender)/i.test(value));
+  return isSpeculativeHeaders(request.headers);
 }
 
 /** `Lax` keeps the cookies on the top-level GET back from UTS, and off cross-site posts. */
@@ -313,7 +421,8 @@ export function decodeBrowserSessionCookie(value: string): SessionCookie | null 
 /**
  * The request's session cookies. `none`: no cookie of that name. `invalid`: one malformed value,
  * or more than one value, which is ambiguous; neither names a session. `one`: a well-formed cookie.
- * `handles` lists every well-formed handle, for ending them all.
+ * `handles` lists the distinct well-formed handles, for ending them all, at most as many as one
+ * retirement receipt carries: a header can repeat the cookie without bound.
  */
 type RequestSessionCookies =
   | { status: 'none' }
@@ -331,7 +440,10 @@ function requestSessionCookies(
   if (decoded.length === 1 && only) return { status: 'one', cookie: only };
   return {
     status: 'invalid',
-    handles: decoded.flatMap(value => (value === null ? [] : [value.handle])),
+    handles: [...new Set(decoded.flatMap(value => (value === null ? [] : [value.handle])))].slice(
+      0,
+      MAX_RETIRED_HANDLES
+    ),
   };
 }
 
@@ -402,6 +514,7 @@ function browserSignInRedirect(
   query: URLSearchParams
 ) {
   return {
+    state: transaction.state,
     location: `${setup.issuer}${UTS_AUTHORIZE_PATH}?${query}`,
     setCookie: cookie(
       setup,
@@ -433,14 +546,13 @@ export async function startBrowserRecovery(
   setup: BrowserSessionSetup,
   returnTo: string | null,
   hint?: SignInRoutingHint,
-  connectionId?: string | null,
   mode?: 'signup'
 ) {
   const { transaction, query, codeChallenge, startedAt } = prepareBrowserSignIn(
     setup,
     returnTo,
     hint,
-    connectionId,
+    undefined,
     mode
   );
   const signed = await setup.client.signRecoveryRequest({
@@ -499,8 +611,9 @@ type Failure = Exclude<KiloWebOutcome<never>, { kind: 'ok' }>;
  * answers a repeat of the exchange inside the code's 60 seconds with the same session and handle);
  * the transaction and the browser's cookies stay. `restart`: this callback cannot complete the
  * pending sign-in; a forged one (wrong `state` or `iss`) leaves the transaction in place. `failed`:
- * the sign-in is over. Only `signed_in` sets the session cookie and retires the NextAuth session
- * cookies, so a failed or retried sign-in never signs the browser out of the session it holds.
+ * the sign-in is over. Only `signed_in` returns the session credential and the cookies the caller
+ * retires (the transaction and the NextAuth ones), so a failed or retried sign-in never signs the
+ * browser out of the session it holds.
  */
 export type BrowserCallbackOutcome =
   | {
@@ -508,7 +621,10 @@ export type BrowserCallbackOutcome =
       location: string;
       userId: string;
       expiresAt: string;
+      /** The bare session cookie value (`handle.pepperBinding`); publish it under the cookie name the caller uses for a scoped authority. */
+      credential: string;
       priorHandlesToEnd?: string[];
+      /** Cleanup cookies only (transaction + retired NextAuth); the session cookie itself is `credential`, published with a lifetime the caller derives from `expiresAt`. */
       setCookies: string[];
     }
   | {
@@ -683,6 +799,7 @@ export async function completeBrowserSignIn(
         kind: 'failed',
         reason: 'account_refused',
         code: 'reauth_not_confirmed',
+        userId: reauthSubject,
         returnPath: transaction.return_to,
         setCookies: [clearTransaction],
       };
@@ -696,10 +813,19 @@ export async function completeBrowserSignIn(
   }
   const { handle, session } = exchange.value;
   if (subject !== undefined && session.subject !== subject) {
+    // The fresh session belongs to another account than the one re-authenticating; it ends at once.
+    const ended = await setup.client.endSession(handle);
+    if (ended.kind !== 'ok' && ended.kind !== 'invalid_session') {
+      return retry(
+        'session_end_unavailable',
+        ended.kind === 'retryable' ? ended.retryAfterSeconds : null
+      );
+    }
     return {
       kind: 'failed',
       reason: 'account_refused',
       code: 'reauth_not_confirmed',
+      userId: subject,
       returnPath: transaction.return_to,
       setCookies: [clearTransaction],
     };
@@ -748,6 +874,7 @@ export async function completeBrowserSignIn(
       kind: 'failed',
       reason: 'exchange_failed',
       code: 'session_expired',
+      userId: admission.userId,
       setCookies: [clearTransaction],
     };
   }
@@ -756,17 +883,11 @@ export async function completeBrowserSignIn(
     location: `${setup.appOrigin}${transaction.return_to}`,
     userId: admission.userId,
     expiresAt: new Date(session.expires_at * 1000).toISOString(),
+    credential: `${handle}.${browserSessionPepperBinding(admission.pepper)}`,
     ...(priorHandles.length > 0 ? { priorHandlesToEnd: priorHandles } : {}),
-    setCookies: [
-      cookie(
-        setup,
-        setup.cookies.session,
-        `${handle}.${browserSessionPepperBinding(admission.pepper)}`,
-        maxAge
-      ),
-      clearTransaction,
-      ...retiredNextAuthSessionCookies(cookieHeader),
-    ],
+    // Cleanup only: the caller publishes `credential` under the cookie name that matches its
+    // authority, so this never serializes a bare session cookie it must drop again.
+    setCookies: [clearTransaction, ...retiredNextAuthSessionCookies(cookieHeader)],
   };
 }
 
@@ -842,8 +963,20 @@ export async function readBrowserSession(
   if (stored.status === 'invalid') {
     return { status: 'ended', wellFormedHandle: stored.handles.length > 0 };
   }
+  const key = sessionReadKey(setup, stored.cookie.handle);
+  // Any shared read already in flight started before this authoritative read; mark it so it
+  // cannot later overwrite our fresher cache entry with pre-step-up `amr`/`auth_time`.
+  const olderPending = sessionReadLoads.get(key);
+  if (olderPending !== undefined) {
+    olderPending.invalidated = true;
+    sessionReadLoads.delete(key);
+  }
+  const epochBefore = sessionReadInvalidationEpoch;
   const read = await readIssuerSession(setup, stored.cookie.handle);
   if (read.status === 'active') {
+    if (sessionReadInvalidationEpoch === epochBefore) {
+      rememberSessionRead(key, read.session, read.readAt);
+    }
     return {
       status: 'active',
       handle: stored.cookie.handle,
@@ -853,7 +986,7 @@ export async function readBrowserSession(
   }
   if (read.status === 'ended') {
     // This read is authoritative: a cached answer for the handle must not outlive it.
-    invalidateSessionRead(sessionReadKey(setup, stored.cookie.handle));
+    invalidateSessionRead(key);
     return { status: 'ended', wellFormedHandle: true };
   }
   return read;
@@ -901,6 +1034,7 @@ const sessionReadCache = new Map<string, SessionReadCacheEntry>();
 const sessionReadLoads = new Map<string, PendingSessionRead>();
 
 let countedIssuerRefusalWarnings = 0;
+let sessionReadInvalidationEpoch = 0;
 
 /** Test seam: counted refusal warnings written since the last reset. */
 export function countedIssuerRefusalWarningsForTest(): number {
@@ -912,6 +1046,7 @@ export function resetBrowserSessionReadCacheForTest(): void {
   sessionReadCache.clear();
   sessionReadLoads.clear();
   countedIssuerRefusalWarnings = 0;
+  sessionReadInvalidationEpoch = 0;
 }
 
 /**
@@ -920,6 +1055,7 @@ export function resetBrowserSessionReadCacheForTest(): void {
  * ended or touched here is not accepted again from a read that started before the change.
  */
 function invalidateSessionRead(key: string): void {
+  sessionReadInvalidationEpoch += 1;
   sessionReadCache.delete(key);
   const pending = sessionReadLoads.get(key);
   if (pending !== undefined) {

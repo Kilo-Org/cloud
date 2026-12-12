@@ -192,7 +192,7 @@ export function OrganizationUsageSummaryCard({ organizationId }: { organizationI
 
           <Button variant="outline" asChild>
             <Link
-              href={`/organizations/${organizationId}/usage-details`}
+              href={`/organizations/${organizationId}/usage-details?view=ai-usage&scope=${organizationId}&period=30d`}
               className="whitespace-nowrap"
             >
               <ChartColumnIncreasing className="mr-2 h-4 w-4" />

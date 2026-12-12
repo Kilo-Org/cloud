@@ -4,7 +4,7 @@ import {
   isKiloExtensionRedirect,
   isKiloExtensionReleaseRedirect,
 } from '@kilocode/uts-contracts';
-import { and, eq, gt, isNotNull, sql, type SQL } from 'drizzle-orm';
+import { and, eq, gt, sql, type SQL } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import { auditClientId, writeAuditEvent } from '../audit/write';
 import { subjectNotRevoked } from '../bff/session-queries';
@@ -23,6 +23,7 @@ import { feedEntriesOfTransaction } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
 import { lockSubjectShared } from '../subjects/authority-locks';
 import {
+  authorityForBoundRow,
   browserSessionSatisfiesOrgSsoById,
   cliOrgAuthorityIsCurrent,
   isCliOrgPermissionPolicy,
@@ -70,9 +71,13 @@ export async function issueCode(
     return { outcome: 'access_denied' };
   // A browser approval is only as live as the session that rendered it, so an ended or expired
   // session cannot mint a code even where the request needs no organization proof.
+  let sessionAuthTimeMatches = false;
   if (browserSessionId !== null) {
     const [session] = await tx
-      .select({ id: browserSessions.id })
+      .select({
+        id: browserSessions.id,
+        authTimeMatches: sql<boolean>`date_trunc('milliseconds', ${browserSessions.authTime}) = ${input.authTime.toISOString()}::timestamptz`,
+      })
       .from(browserSessions)
       .where(
         and(
@@ -84,6 +89,7 @@ export async function issueCode(
       )
       .for('share');
     if (!session) return { outcome: 'access_denied' };
+    sessionAuthTimeMatches = session.authTimeMatches;
   }
   const mcp = scopes.includes(MCP_SCOPE);
   const mobile = orgId !== null && scopes.includes(MOBILE_SCOPE);
@@ -101,22 +107,7 @@ export async function issueCode(
   ) {
     return { outcome: 'access_denied' };
   }
-  if (cliOrg?.kind === 'open' && browserSessionId !== null) {
-    const [live] = await tx
-      .select({ id: browserSessions.id })
-      .from(browserSessions)
-      .where(
-        and(
-          eq(browserSessions.id, browserSessionId),
-          eq(browserSessions.accountId, accountId),
-          eq(browserSessions.status, 'active'),
-          sql`now() < least(${browserSessions.expiresAt}, ${browserSessions.idleExpiresAt})`,
-          sql`date_trunc('milliseconds', ${browserSessions.authTime}) = ${input.authTime.toISOString()}::timestamptz`
-        )
-      )
-      .for('share', { noWait: true });
-    if (!live) return { outcome: 'access_denied' };
-  }
+  if (cliOrg?.kind === 'open' && !sessionAuthTimeMatches) return { outcome: 'access_denied' };
   const firstParty = client.kind !== 'third_party';
   const clientKind = firstParty ? 'first_party' : 'third_party';
   const consentId = client.kind === 'third_party' ? client.consentId : null;
@@ -193,7 +184,10 @@ export async function issueCode(
   const { active, role } = await grantAuthority(tx, accountId, authority);
   if (!active) return { outcome: 'access_denied' };
   if (!roleAllowsScopes(scopes, role)) return { outcome: 'invalid_scope' };
-  if (consentId !== null) {
+  // The MCP consent statement above already matched this consent with the exact scope set under
+  // `FOR SHARE`, which implies the broader containment read below; only other third-party scope
+  // sets reach it.
+  if (consentId !== null && !mcp) {
     const [consent] = await tx
       .select({ id: thirdPartyConsents.id })
       .from(thirdPartyConsents)
@@ -287,7 +281,11 @@ export async function exchangeCode(
   const { binding, codeHash, clientId, grantId, refreshTokenHash } = input;
   const key = sql`${authorizationCodes.codeHash} = ${codeHash}`;
   const [identified] = await tx
-    .select({ accountId: authorizationCodes.accountId, authTime: authorizationCodes.authTime })
+    .select({
+      accountId: authorizationCodes.accountId,
+      authTime: authorizationCodes.authTime,
+      orgId: authorizationCodes.orgId,
+    })
     .from(authorizationCodes)
     .where(key);
   if (!identified) return { outcome: 'invalid_grant', feedEntries: [] };
@@ -299,56 +297,6 @@ export async function exchangeCode(
     !(await subjectIsUnrevoked(tx, identified.accountId, sql`${identified.authTime}::timestamptz`))
   )
     return { outcome: 'invalid_grant', feedEntries: [] };
-  const selected =
-    binding.kind === 'third_party'
-      ? and(
-          eq(authorizationCodes.clientId, clientId),
-          sql`${authorizationCodes.scopes} = ARRAY[${MCP_SCOPE}]::text[]`
-        )
-      : and(eq(authorizationCodes.clientId, clientId), isNotNull(authorizationCodes.orgId));
-  const [source] = await tx
-    .select()
-    .from(authorizationCodes)
-    .where(and(key, selected))
-    .for('update', binding.kind === 'third_party' ? undefined : { noWait: true });
-  if (source) {
-    if (binding.kind === 'third_party') {
-      const proof =
-        source.browserSessionId !== null && source.orgId !== null
-          ? await selectedOrgSsoFromBrowser(
-              tx,
-              authority,
-              source.browserSessionId,
-              source.accountId,
-              new Date(source.authTime).toISOString(),
-              source.orgId
-            )
-          : null;
-      if (
-        !proof ||
-        proof.connection !== source.selectedSsoConnection ||
-        proof.organization !== source.selectedSsoOrganization ||
-        proof.activation !== source.selectedSsoActivation
-      )
-        return { outcome: 'invalid_grant', feedEntries: [] };
-    } else if (source.orgId !== null) {
-      // A CLI permission-policy code keeps the strict predicate it was issued under: one live
-      // connection with a verified domain, not merely a proof that names a live one.
-      const current = isCliOrgPermissionPolicy(source.clientId, source.orgId, source.scopes)
-        ? cliOrgAuthorityIsCurrent(authority, {
-            connection: source.selectedSsoConnection,
-            organization: source.selectedSsoOrganization,
-          })
-        : selectedOrgAuthorityIsCurrent(authority, {
-            connection: source.selectedSsoConnection,
-            organization: source.selectedSsoOrganization,
-          });
-      if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
-    } else {
-      return { outcome: 'invalid_grant', feedEntries: [] };
-    }
-  }
-
   const [row] = await tx
     .select({
       code: authorizationCodes,
@@ -356,9 +304,14 @@ export async function exchangeCode(
     })
     .from(authorizationCodes)
     .where(key)
-    .for('update');
+    .for(
+      'update',
+      binding.kind === 'first_party' && identified.orgId !== null ? { noWait: true } : undefined
+    );
   if (!row) return { outcome: 'invalid_grant', feedEntries: [] };
   const { code, fresh } = row;
+  // Reuse detection runs before the authority checks: a consumed code replayed after the org's
+  // authority changed must still end its grant and record the reuse, not answer a quiet refusal.
   const retry = code.status === 'consumed';
   const same =
     fresh &&
@@ -397,7 +350,46 @@ export async function exchangeCode(
     }
     return { outcome: 'invalid_grant', feedEntries: [] };
   }
+  if (
+    binding.kind === 'third_party' &&
+    code.clientId === clientId &&
+    code.scopes.length === 1 &&
+    code.scopes[0] === MCP_SCOPE
+  ) {
+    const proof =
+      code.browserSessionId !== null && code.orgId !== null
+        ? await selectedOrgSsoFromBrowser(
+            tx,
+            authority,
+            code.browserSessionId,
+            code.accountId,
+            new Date(code.authTime).toISOString(),
+            code.orgId
+          )
+        : null;
+    if (
+      !proof ||
+      proof.connection !== code.selectedSsoConnection ||
+      proof.organization !== code.selectedSsoOrganization ||
+      proof.activation !== code.selectedSsoActivation
+    )
+      return { outcome: 'invalid_grant', feedEntries: [] };
+  } else if (binding.kind === 'first_party' && code.clientId === clientId && code.orgId !== null) {
+    // A CLI permission-policy code keeps the strict predicate it was issued under: one live
+    // connection with a verified domain, not merely a proof that names a live one.
+    const current = isCliOrgPermissionPolicy(code.clientId, code.orgId, code.scopes)
+      ? cliOrgAuthorityIsCurrent(authority, {
+          connection: code.selectedSsoConnection,
+          organization: code.selectedSsoOrganization,
+        })
+      : selectedOrgAuthorityIsCurrent(authority, {
+          connection: code.selectedSsoConnection,
+          organization: code.selectedSsoOrganization,
+        });
+    if (!current) return { outcome: 'invalid_grant', feedEntries: [] };
+  }
   if (!same) return { outcome: 'invalid_grant', feedEntries: [] };
+  authorityForBoundRow(code.orgId, authority);
   if (
     binding.kind === 'third_party' &&
     code.orgId !== null &&
@@ -450,8 +442,8 @@ export async function exchangeCode(
         org_id, idle_expires_at, expires_at, selected_sso_connection, selected_sso_organization, selected_sso_activation
       ) VALUES (${grantId}, ${code.accountId}, ${sessionId}, ${clientId}, ${clientClass}, ${refreshTokenHash},
         ${binding.proof.jkt}, ${sql.param(code.scopes)}::text[], ${code.orgId}, now() + make_interval(days => ${idleDays}),
-        now() + make_interval(days => ${maxDays}), ${source?.selectedSsoConnection ?? null},
-        ${source?.selectedSsoOrganization ?? null}, ${source?.selectedSsoActivation ?? null}) RETURNING idle_expires_at::text AS deadline`);
+        now() + make_interval(days => ${maxDays}), ${code.selectedSsoConnection ?? null},
+        ${code.selectedSsoOrganization ?? null}, ${code.selectedSsoActivation ?? null}) RETURNING idle_expires_at::text AS deadline`);
       await recordDeviceSignIn(tx, {
         accountId: code.accountId,
         deviceSessionId: sessionId,
@@ -466,22 +458,27 @@ export async function exchangeCode(
       if (code.consentId === null) return { outcome: 'invalid_grant', feedEntries: [] };
       // Withdrawal updates this row before enumerating families; hold the lock through the insert.
       const consent = alias(thirdPartyConsents, 'consent');
+      // `FOR SHARE OF` takes unqualified names, so the client is an alias too; it keeps the table
+      // name because `allowsRefreshGrant` refers to the client's columns by that name.
+      const client = alias(thirdPartyClients, 'third_party_clients');
       const [activeConsent] = await tx
         .select({
           id: consent.id,
           refreshToken: allowsRefreshGrant,
         })
         .from(consent)
-        .innerJoin(thirdPartyClients, eq(thirdPartyClients.clientId, consent.clientId))
+        .innerJoin(client, eq(client.clientId, consent.clientId))
         .where(
           and(
             eq(consent.id, code.consentId),
             eq(consent.status, 'active'),
-            eq(thirdPartyClients.status, 'active'),
+            eq(client.status, 'active'),
             sql`${consent.scopes} @> ${sql.param(code.scopes)}::text[]`
           )
         )
-        .for('share', { of: consent });
+        // FOR SHARE on the client too: a concurrent block conflicts with it, and EvalPlanQual
+        // re-reads the blocked status, so no family survives under a blocked client.
+        .for('share', { of: [consent, client] });
       if (!activeConsent) return { outcome: 'invalid_grant', feedEntries: [] };
       if (!(await grantIssuanceAllowed(tx, code.accountId, clientId))) {
         return { outcome: 'grant_limit', feedEntries: [] };
@@ -494,6 +491,14 @@ export async function exchangeCode(
         code.browserSessionId !== null &&
         code.selectedSsoConnection !== null &&
         code.selectedSsoOrganization !== null;
+      ssoOrganizationId =
+        code.orgId !== null
+          ? codeOrgSso
+            ? code.selectedSsoOrganization
+            : null
+          : code.browserSessionId === null
+            ? null
+            : await browserSessionSsoOrganization(tx, code.browserSessionId);
       await createThirdPartyFamily(tx, {
         refreshable: activeConsent.refreshToken,
         id: grantId,
@@ -507,6 +512,7 @@ export async function exchangeCode(
         selectedSsoBrowserSessionId: codeOrgSso ? code.browserSessionId : null,
         selectedSsoConnection: codeOrgSso ? code.selectedSsoConnection : null,
         selectedSsoOrganization: codeOrgSso ? code.selectedSsoOrganization : null,
+        ssoOrganizationId,
       });
       deadline = activeConsent.refreshToken
         ? await createThirdPartyRefresh(tx, grantId, refreshTokenHash)

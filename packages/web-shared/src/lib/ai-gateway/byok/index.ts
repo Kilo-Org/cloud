@@ -3,7 +3,6 @@ import { byok_api_keys } from '@kilocode/db/schema';
 import {
   ByokApiKeySettingsSchema,
   ByokPrivateProviderDefinitionSchema,
-  getCustomLlmClientApiKind,
   isByokPrivateProviderId,
   type ByokPrivateProviderDefinition,
 } from '@kilocode/db/schema-types';
@@ -26,6 +25,7 @@ import {
 import { mapModelIdToVercel } from '@kilocode/web-shared/lib/ai-gateway/providers/vercel/mapModelIdToVercel';
 import {
   AI_SDK_PROVIDER_FOR_CHAT_API,
+  getChatApiForAiSdkProvider,
   type BYOKResult,
   type GatewayChatApiKind,
 } from '@kilocode/web-shared/lib/ai-gateway/providers/types';
@@ -558,7 +558,7 @@ function withServedClientApi(
   model: OpenRouterCatalogModel,
   keys: readonly DirectByokCatalogServingKey[]
 ): OpenRouterCatalogModel {
-  const catalogApi = getCustomLlmClientApiKind(model.opencode?.ai_sdk_provider);
+  const catalogApi = getChatApiForAiSdkProvider(model.opencode?.ai_sdk_provider);
   if (keys.length === 0 || keys.some(key => key.chatApis.includes(catalogApi))) return model;
   const ai_sdk_provider = AI_SDK_PROVIDER_FOR_CHAT_API[keys[0].clientApi];
   const { ai_sdk_provider: _catalogProvider, ...opencode } = model.opencode ?? {};

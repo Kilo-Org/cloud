@@ -30,6 +30,12 @@ export type IdempotencyRequest = {
   activeForMs?: number;
   /** The canonical client intent, before any server-resolved default. */
   intent: unknown;
+  /**
+   * Called with the stored resource id before a settled answer is read. A route
+   * owns access to the resource, so it refuses a deleted or foreign resource
+   * before any stored artifact is fetched.
+   */
+  beforeReplay?: (resourceId: string | null) => Promise<void>;
 };
 
 export type IdempotencyClaim =
@@ -134,6 +140,9 @@ export async function claimIdempotency(
       const parsed = replayReceipt.safeParse(claim.row.canonical_result);
       if (!parsed.success) throw replayUnavailable();
       const receipt = parsed.data;
+      // Authorize the stored resource before the stored answer is read: a
+      // deleted sandbox answers 404 even when its artifact is already gone.
+      await request.beforeReplay?.(receipt.responseResourceId);
       const body =
         'responseArtifactKey' in receipt
           ? await readArtifact(env, receipt.responseArtifactKey, receipt.responseArtifactSha256)
@@ -221,12 +230,22 @@ function freshClaim(
       let canonicalResult: Record<string, unknown> = inline;
       let objectKey: string | undefined;
       if (size > MAX_CANONICAL_RESULT_BYTES) {
-        if (claim.operation !== 'exec' || claim.parentId === undefined) throw replayUnavailable();
+        // A buffered exec and a sandbox create can serialize larger than the
+        // inline receipt. Their answer is stored in R2 instead, and the sandbox
+        // that serves the resource owns the artifact's expiry. The inline
+        // receipt stays bounded and keeps the replay readable.
+        const parentId =
+          claim.operation === 'exec'
+            ? claim.parentId
+            : claim.operation === 'sandboxes.create' && response.resourceId !== undefined
+              ? `worktree_${response.resourceId}`
+              : undefined;
+        if (parentId === undefined) throw replayUnavailable();
         const body = JSON.stringify(response.body);
-        const sandboxId = await hashToSandboxId(claim.parentId, 'ses');
+        const sandboxId = await hashToSandboxId(parentId, 'ses');
         const control = getSandboxControlStub(env, sandboxId);
         objectKey = await control.queueV1ReplayArtifactExpiry({
-          worktreeId: claim.parentId,
+          worktreeId: parentId,
           rowId,
           claimToken: expectedClaimToken,
           expiresAt: claim.expiresAt,
@@ -267,9 +286,16 @@ function freshClaim(
 }
 
 /** A replayed answer is served as stored, marked so a caller can tell it was not recomputed. */
-export function replayResponse(claim: Extract<IdempotencyClaim, { kind: 'replay' }>): Response {
+export function replayResponse(
+  claim: Extract<IdempotencyClaim, { kind: 'replay' }>,
+  location?: string
+): Response {
   return Response.json(claim.body, {
     status: claim.status,
-    headers: { 'cache-control': 'no-store', 'idempotent-replayed': 'true' },
+    headers: {
+      'cache-control': 'no-store',
+      'idempotent-replayed': 'true',
+      ...(location === undefined ? {} : { location }),
+    },
   });
 }

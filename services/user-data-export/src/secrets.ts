@@ -26,7 +26,7 @@ export type UserDataExportSecretName = keyof typeof BINDINGS;
 
 export type UserDataExportSecretsEnv = {
   STS?: BundleBinding;
-  /** A local or staging binding; production reads the same name over `STS`. */
+  /** A local binding; production reads the same name over `STS`. */
   CLIENT_GEO_HASH_KEY?: string;
 };
 

@@ -421,14 +421,14 @@ describe('UTS runtime reservation', () => {
       });
     });
     const delegationId = crypto.randomUUID();
-    const reply = () =>
+    const reply = (includeDelegationId = true) =>
       Response.json({
         access_token: 'fixture.inference.token',
         token_type: 'Bearer',
         expires_in: 300,
         issued_token_type: 'urn:ietf:params:oauth:token-type:access_token',
         scope: 'kilo-gateway:inference',
-        delegation_id: delegationId,
+        ...(includeDelegationId ? { delegation_id: delegationId } : {}),
       });
     return { stub, input, mint, reply, delegationId };
   }
@@ -520,7 +520,7 @@ describe('UTS runtime reservation', () => {
       .mockImplementation(async () => {
         entered.resolve();
         await release.promise;
-        return reply();
+        return reply(false);
       });
     await stub.registerSessionFromMetadata(input, undefined, 'fixture.parent.bearer');
     const joined = Promise.withResolvers<void>();

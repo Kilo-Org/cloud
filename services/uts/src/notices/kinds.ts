@@ -188,7 +188,7 @@ function what(kind: NoticeKind, details: NoticeDetails): { title: string; line: 
         details.flaggedKeys === undefined ? 'Bot keys' : `${details.flaggedKeys} bot key(s)`;
       return {
         title: 'Organization bot keys flagged',
-        line: `${keys} of a member who left your organization were flagged. They stop working in 7 days unless an owner or admin keeps them.`,
+        line: `${keys} of a member who left your organization or lost its owner or admin role were flagged. They stop working in 7 days unless an owner or admin keeps them.`,
       };
     }
   }

@@ -50,6 +50,91 @@ class PresenceRunnerGrantUnavailableError extends Error {
   }
 }
 
+/**
+ * The step an upload authorization rejected at, or the budget that ended it. The uploader retries
+ * the rejection, so one line per rejection names the failing step: the runtime reports a rejected
+ * entrypoint RPC as a hung invocation, and that label alone cannot tell a rejection from a hang.
+ */
+type UploadAuthorizationStep =
+  | 'credential_verification'
+  | 'grant_resolution'
+  | 'ownership_owner_lookup'
+  | 'ownership_roots_lookup'
+  | 'ownership_lineage'
+  | 'ownership_unproven'
+  | 'authorization_issue'
+  | 'deadline';
+
+/** A logged name or code is code-shaped: an error message may carry a handle or a session ID. */
+const ERROR_NAME = /^[A-Za-z][A-Za-z0-9]{0,47}$/;
+const ERROR_CODE = /^[A-Za-z0-9_]{1,32}$/;
+
+/** A driver code sits on the error or on the cause a query wrapper keeps. */
+function errorCode(error: unknown): string | undefined {
+  const own = (error as { code?: unknown } | undefined)?.code;
+  const cause = (error as { cause?: unknown } | undefined)?.cause;
+  for (const candidate of [own, (cause as { code?: unknown } | undefined)?.code]) {
+    if (typeof candidate === 'string' && ERROR_CODE.test(candidate)) return candidate;
+  }
+  return undefined;
+}
+
+/**
+ * One diagnostic line per caller-visible rejection. The first outcome reports: a step that
+ * rejects reports its own error, and a deadline that fires first keeps the losing step's later
+ * rejection from adding a second line for the same request. A deadline names the step it
+ * interrupted only while that step is still in flight; a deadline that arrives between steps has
+ * no interrupted step to name.
+ */
+function uploadAuthorizationTrace() {
+  let reported = false;
+  let inFlight: UploadAuthorizationStep | undefined;
+
+  function report(step: UploadAuthorizationStep, error?: unknown): void {
+    if (reported) return;
+    reported = true;
+    const errorName =
+      error instanceof Error && ERROR_NAME.test(error.name) ? error.name : undefined;
+    const code = errorCode(error);
+    console.warn({
+      event: 'session_sync_upload_authorization_failed',
+      step,
+      ...(step === 'deadline' && inFlight !== undefined ? { pendingStep: inFlight } : {}),
+      ...(errorName === undefined ? {} : { errorName }),
+      ...(code === undefined ? {} : { code }),
+    });
+  }
+
+  /** Runs one step under the budget and records whether it is the step in flight. */
+  async function run<T>(
+    step: UploadAuthorizationStep,
+    operation: () => PromiseLike<T>
+  ): Promise<T> {
+    inFlight = step;
+    try {
+      return await operation();
+    } catch (error) {
+      report(step, error);
+      throw error;
+    } finally {
+      // A timer callback cannot run between a step settling and this line, so a deadline that
+      // fires later sees no interrupted step.
+      inFlight = undefined;
+    }
+  }
+
+  /** Ends the authorization when its budget is spent before the next step starts. */
+  function expire(): never {
+    const error = new Error('Native session ownership lookup timed out');
+    report('deadline', error);
+    throw error;
+  }
+
+  return { report, run, expire };
+}
+
+type UploadAuthorizationTrace = ReturnType<typeof uploadAuthorizationTrace>;
+
 /** Binding-only authorization. No human credential or general service secret enters the sandbox. */
 export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
   async authorizePresenceRunner(input: unknown): Promise<CloudAgentRunnerAuthorization | null> {
@@ -109,37 +194,46 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
   }
 
   async authorizeUpload(input: unknown): Promise<CloudAgentSyncAuthorization | null> {
+    const trace = uploadAuthorizationTrace();
     return withTimeout(
-      this.#resolveUpload(input),
+      this.#resolveUpload(input, trace),
       4_500,
-      'Cloud Agent upload authorization timed out'
+      'Cloud Agent upload authorization timed out',
+      () => trace.report('deadline')
     );
   }
 
-  async #resolveUpload(input: unknown): Promise<CloudAgentSyncAuthorization | null> {
+  async #resolveUpload(
+    input: unknown,
+    trace: UploadAuthorizationTrace
+  ): Promise<CloudAgentSyncAuthorization | null> {
     const deadlineAt = Date.now() + 4_000;
     const parsed = requestSchema.safeParse(input);
     if (!parsed.success) return null;
     const { handle, sessionID } = parsed.data;
     const originProof = parseRuntimeProxyOriginProof(parsed.data.originProof);
-    const claims = await verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx);
+    const claims = await trace.run('credential_verification', () =>
+      verifyRuntimeCredentialProxyHandle(this.env, handle, this.ctx)
+    );
     if (!claims) return null;
-    const credential = await withCallScope({ deadlineAt }, () =>
-      // The token is not forwarded: this reads only the grant's identity.
-      readRuntimeCredentialProxyGrant(
-        getSandboxSessionStub(this.env, claims.userId, claims.sessionId, {
-          retry: stubRetryForDeadline(deadlineAt),
-        }),
-        handle,
-        originProof,
-        'ingest-binding',
-        false,
-        // The uploaded session may be a sibling root of the handle's own chat; the Session DO
-        // reads that session's own lease for the verified incarnation. Only a named upload
-        // carries the upload intent: an identity exchange has no transcript to write and must
-        // not depend on the lease, just as legacy ingest and root export do not.
-        sessionID,
-        ...(sessionID === undefined ? [] : (['session-sync'] as const))
+    const credential = await trace.run('grant_resolution', () =>
+      withCallScope({ deadlineAt }, () =>
+        // The token is not forwarded: this reads only the grant's identity.
+        readRuntimeCredentialProxyGrant(
+          getSandboxSessionStub(this.env, claims.userId, claims.sessionId, {
+            retry: stubRetryForDeadline(deadlineAt),
+          }),
+          handle,
+          originProof,
+          'ingest-binding',
+          false,
+          // The uploaded session may be a sibling root of the handle's own chat; the Session DO
+          // reads that session's own lease for the verified incarnation. Only a named upload
+          // carries the upload intent: an identity exchange has no transcript to write and must
+          // not depend on the lease, just as legacy ingest and root export do not.
+          sessionID,
+          ...(sessionID === undefined ? [] : (['session-sync'] as const))
+        )
       )
     );
     if (
@@ -159,12 +253,14 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
       // manifest entry's runtime id is client-supplied when its chat is created, so another
       // owner's entry is a claim, not proof, and must not deny this caller's upload; the row's
       // owner does.
-      const [owner] = await db
-        .select({ userId: cli_sessions_v2.kilo_user_id })
-        .from(cli_sessions_v2)
-        .where(eq(cli_sessions_v2.session_id, sessionID))
-        .orderBy(desc(eq(cli_sessions_v2.kilo_user_id, claims.userId)))
-        .limit(1);
+      const [owner] = await trace.run('ownership_owner_lookup', () =>
+        db
+          .select({ userId: cli_sessions_v2.kilo_user_id })
+          .from(cli_sessions_v2)
+          .where(eq(cli_sessions_v2.session_id, sessionID))
+          .orderBy(desc(eq(cli_sessions_v2.kilo_user_id, claims.userId)))
+          .limit(1)
+      );
       if (owner && owner.userId !== claims.userId) return null;
 
       // Every verified root of this credential: the handle's own root first, then each active
@@ -181,11 +277,13 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
       ];
       let owned = false;
       for (const root of rootPairs) {
-        if (Date.now() >= deadlineAt) throw new Error('Native session ownership lookup timed out');
-        owned = await withCallScope({ deadlineAt }, () =>
-          getSandboxSessionStub(this.env, claims.userId, root.cloudAgentSessionId, {
-            retry: stubRetryForDeadline(deadlineAt),
-          }).hasSessionSyncDescendant(root.kiloSessionId, sessionID)
+        if (Date.now() >= deadlineAt) trace.expire();
+        owned = await trace.run('ownership_lineage', () =>
+          withCallScope({ deadlineAt }, () =>
+            getSandboxSessionStub(this.env, claims.userId, root.cloudAgentSessionId, {
+              retry: stubRetryForDeadline(deadlineAt),
+            }).hasSessionSyncDescendant(root.kiloSessionId, sessionID)
+          )
         );
         if (owned) break;
       }
@@ -193,51 +291,60 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
       // A child session is not a manifest member: its retired row is the only record of the
       // lineage, so it is the last source of ancestry for a scope member without a scope view.
       if (!owned) {
-        const rows = await db
-          .select({
-            sessionId: cli_sessions_v2.cloud_agent_session_id,
-            rootId: cli_sessions_v2.session_id,
-          })
-          .from(cli_sessions_v2)
-          .where(
-            and(
-              eq(cli_sessions_v2.kilo_user_id, claims.userId),
-              inArray(cli_sessions_v2.session_id, roots),
-              credential.organizationId
-                ? eq(cli_sessions_v2.organization_id, credential.organizationId)
-                : isNull(cli_sessions_v2.organization_id)
+        const rows = await trace.run('ownership_roots_lookup', () =>
+          db
+            .select({
+              sessionId: cli_sessions_v2.cloud_agent_session_id,
+              rootId: cli_sessions_v2.session_id,
+            })
+            .from(cli_sessions_v2)
+            .where(
+              and(
+                eq(cli_sessions_v2.kilo_user_id, claims.userId),
+                inArray(cli_sessions_v2.session_id, roots),
+                credential.organizationId
+                  ? eq(cli_sessions_v2.organization_id, credential.organizationId)
+                  : isNull(cli_sessions_v2.organization_id)
+              )
             )
-          );
+        );
         for (const row of rows) {
-          if (Date.now() >= deadlineAt)
-            throw new Error('Native session ownership lookup timed out');
+          if (Date.now() >= deadlineAt) trace.expire();
           const cloudSessionId = row.sessionId;
           if (!cloudSessionId) continue;
-          owned = await withCallScope({ deadlineAt }, () =>
-            getSandboxSessionStub(this.env, claims.userId, cloudSessionId, {
-              retry: stubRetryForDeadline(deadlineAt),
-            }).hasSessionSyncDescendant(row.rootId, sessionID)
+          owned = await trace.run('ownership_lineage', () =>
+            withCallScope({ deadlineAt }, () =>
+              getSandboxSessionStub(this.env, claims.userId, cloudSessionId, {
+                retry: stubRetryForDeadline(deadlineAt),
+              }).hasSessionSyncDescendant(row.rootId, sessionID)
+            )
           );
           if (owned) break;
         }
       }
       // Native capture can arrive before the wrapper's ancestry event. Do not discard pending uploads.
-      if (!owned) throw new Error('Native session ownership is not available');
+      if (!owned) {
+        const error = new Error('Native session ownership is not available');
+        trace.report('ownership_unproven', error);
+        throw error;
+      }
     }
     // A hosted session accepts no write without both the authenticated allocation and the
     // producer epoch committed for exactly this runtime incarnation. The epoch fences writes that
     // were already admitted when a wrapper restarts inside the same allocation.
     const hostedProducer = credential.hostedProducer;
-    return cloudAgentSyncAuthorizationSchema.parse({
-      userID: claims.userId,
-      ...(credential.organizationId ? { organizationID: credential.organizationId } : {}),
-      expiresAt: claims.exp * 1000,
-      ...(hostedProducer === undefined
-        ? {}
-        : {
-            allocationID: hostedProducer.allocationID,
-            producerEpoch: hostedProducer.producerEpoch,
-          }),
-    });
+    return trace.run('authorization_issue', async () =>
+      cloudAgentSyncAuthorizationSchema.parse({
+        userID: claims.userId,
+        ...(credential.organizationId ? { organizationID: credential.organizationId } : {}),
+        expiresAt: claims.exp * 1000,
+        ...(hostedProducer === undefined
+          ? {}
+          : {
+              allocationID: hostedProducer.allocationID,
+              producerEpoch: hostedProducer.producerEpoch,
+            }),
+      })
+    );
   }
 }

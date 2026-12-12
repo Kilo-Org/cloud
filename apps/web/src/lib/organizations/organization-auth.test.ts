@@ -205,6 +205,7 @@ describe('getAuthorizedOrgContext', () => {
       const events: AdminAccessEvent[] = [];
       setAdminAccessSinkForTest(event => events.push(event));
       try {
+        mockRequestHeaders = new Headers({ 'sec-fetch-site': 'same-origin' });
         const result = await withAdminStepUpEnabled(() =>
           getAuthorizedOrgContext(crypto.randomUUID(), undefined, {
             getUserFromAuthOverride: sessionAuth(adminUser),

@@ -4,11 +4,14 @@ import {
   type AuthorityAnswer,
   type AuthorityHoldAction,
   type AuthorityHoldAnswer,
+  type AuthorityHoldCancelAnswer,
+  AuthorityHoldCancelRequestSchema,
   AuthorityHoldPrepareSchema,
   AuthorityHoldReferenceSchema,
   type AuthorityKind,
   CredentialRemovalRequestSchema,
   EmailSyncRequestSchema,
+  MembershipRemovedRequestSchema,
   type SubjectOperation,
   SubjectOperationRequestSchema,
   type SubjectOperationResult,
@@ -239,6 +242,13 @@ async function syncOf(
       const row = await deps.subjects(store => store.syncCredentialRemoval({ ...caller, request }));
       return { operationId: request.operation_id, row };
     }
+    case 'membership-removed': {
+      const parsed = MembershipRemovedRequestSchema.safeParse(body);
+      if (!parsed.success) return null;
+      const request = parsed.data;
+      const row = await deps.subjects(store => store.syncMembershipRemoval({ ...caller, request }));
+      return { operationId: request.operation_id, row };
+    }
     case 'email':
     case 'email-unconfirmed': {
       const parsed = EmailSyncRequestSchema.safeParse(body);
@@ -327,6 +337,30 @@ export async function runAuthorityHold(
     );
   } catch (error) {
     const failure = storeFailure(error, 'authority.hold');
+    return failure.kind === 'invalid_request'
+      ? { outcome: 'invalid_request' }
+      : { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };
+  }
+}
+
+/** Web's cancel of an intent whose prepare never answered it a digest. */
+export async function runAuthorityHoldCancel(
+  deps: SubjectDeps,
+  body: unknown,
+  workload: string
+): Promise<
+  | AuthorityHoldCancelAnswer
+  | { outcome: 'invalid_request' }
+  | { outcome: 'unavailable'; retryAfterSeconds: number }
+> {
+  const parsed = AuthorityHoldCancelRequestSchema.safeParse(body);
+  if (!parsed.success) return { outcome: 'invalid_request' };
+  try {
+    return await deps.subjects(store =>
+      store.cancelHold({ environment: deps.environment, workload, request: parsed.data })
+    );
+  } catch (error) {
+    const failure = storeFailure(error, 'authority.hold.cancel');
     return failure.kind === 'invalid_request'
       ? { outcome: 'invalid_request' }
       : { outcome: 'unavailable', retryAfterSeconds: failure.retryAfterSeconds };

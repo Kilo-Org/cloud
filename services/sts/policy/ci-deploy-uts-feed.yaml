@@ -38,5 +38,5 @@ dynamic:
     intendedRoutes: []
     ttlSeconds: 3600
     maxActive: 1
-    maxPerHour: 6
+    maxPerHour: 12
     maxPerRun: 2

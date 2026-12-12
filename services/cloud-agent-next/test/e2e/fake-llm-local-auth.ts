@@ -6,7 +6,7 @@ export const LOCAL_FAKE_CONTROL_SCOPE = 'fake-llm:fixture.control';
 
 const adminGate = createVerifier({
   audience: 'fake-llm',
-  environment: 'staging',
+  environment: 'development',
   resourceMetadataUrl: 'http://localhost:8812/.well-known/oauth-protected-resource',
   sts: {
     issuer: LOCAL_STS_ISSUER,
@@ -47,7 +47,7 @@ export async function verifyLocalFakeInference(
   const token = authorization?.match(/^Bearer ([^\s]+)$/i)?.[1] ?? null;
   const decision = await userGate.decide(
     token,
-    { mode: 'uts-only', environment: 'development', feed },
+    { environment: 'development', feed },
     organization === undefined ? 'personal' : 'organization',
     waitUntil,
     organization

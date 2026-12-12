@@ -47,7 +47,10 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: () => ({ appOrigin: 'https://app.example.test', environment: 'staging' }),
+  browserSessionSetup: () => ({
+    appOrigin: 'https://app.example.test',
+    environment: 'development',
+  }),
 }));
 jest.mock('@kilocode/web-shared/lib/tokens', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/tokens'),
@@ -97,6 +100,7 @@ beforeEach(() => {
         expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
         ...init,
       });
+      return true;
     });
   jest.mocked(readBrowserContinuation).mockImplementation(async (key, kind) => {
     const pending = stored.get(key);

@@ -1,0 +1,404 @@
+import {
+  SecretUnavailableError,
+  workerSecretsFor,
+  type SecretsExecutionContext,
+} from '@kilocode/secrets-client';
+import {
+  INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
+  type InternalReadProxyServiceError,
+} from '@kilocode/sts-contracts';
+import type { Env } from './env';
+
+/** Read-only upstream credentials the STS policy grants this Worker. */
+export type InternalReadProxySecretName =
+  | 'IRP_AXIOM_QUERY_TOKEN'
+  | 'IRP_SENTRY_READ_TOKEN'
+  | 'IRP_R2_ACCESS_KEY_ID'
+  | 'IRP_R2_SECRET_ACCESS_KEY'
+  | 'IRP_CF_AE_READ_TOKEN';
+
+/**
+ * Resolves one upstream credential from the STS bundle. `null` means the Worker holds no usable
+ * value (no binding, ungranted, unpublished, or empty): the route answers `not_configured`.
+ * Transport and policy failures throw, so the caller answers `unavailable` instead.
+ */
+async function readProxySecret(
+  env: Env,
+  name: InternalReadProxySecretName,
+  ctx?: SecretsExecutionContext
+): Promise<string | null> {
+  if (env.STS === undefined) return null;
+  try {
+    const value = await workerSecretsFor(env.STS).get(name, ctx);
+    return value === '' ? null : value;
+  } catch (error) {
+    if (
+      error instanceof SecretUnavailableError &&
+      (error.reason === 'missing' || error.reason === 'not_granted')
+    ) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/** The retryable refusal every upstream-backed route answers when a credential read fails. */
+export const UPSTREAM_UNAVAILABLE: InternalReadProxyServiceError = {
+  status: 'unavailable',
+  retryAfterSeconds: 10,
+};
+
+/**
+ * Resolves one required upstream credential: the value when present, `not_configured` when the
+ * Worker holds no usable value, and `UPSTREAM_UNAVAILABLE` when the bundle read fails.
+ */
+export async function readRequiredProxySecret(
+  env: Env,
+  name: InternalReadProxySecretName,
+  ctx?: SecretsExecutionContext
+): Promise<{ ok: true; value: string } | { ok: false; refusal: InternalReadProxyServiceError }> {
+  let value: string | null;
+  try {
+    value = await readProxySecret(env, name, ctx);
+  } catch {
+    return { ok: false, refusal: UPSTREAM_UNAVAILABLE };
+  }
+  return value === null
+    ? { ok: false, refusal: { status: 'not_configured' } }
+    : { ok: true, value };
+}
+
+export type BoundedRead =
+  | { ok: true; bytes: Uint8Array }
+  | { ok: false; kind: 'too_large' | 'timeout' | 'failed' };
+
+/**
+ * Reads a request or response body with a hard byte cap and an absolute deadline (epoch ms),
+ * cancelling the stream as soon as either is crossed so an oversized or slow-dripped body never
+ * buffers past the cap or holds the isolate past the deadline.
+ */
+export async function readBoundedBody(
+  message: Request | Response,
+  maxBytes: number,
+  deadlineMs: number
+): Promise<BoundedRead> {
+  const contentLength = message.headers.get('content-length');
+  if (contentLength !== null && Number(contentLength) > maxBytes) {
+    await message.body?.cancel().catch(() => undefined);
+    return { ok: false, kind: 'too_large' };
+  }
+  if (message.body === null) return { ok: true, bytes: new Uint8Array() };
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    // Inside the `try`: a body already locked or consumed throws here and reads as `failed`.
+    const reader = message.body.getReader();
+    while (true) {
+      const remainingMs = deadlineMs - Date.now();
+      if (remainingMs <= 0) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, kind: 'timeout' };
+      }
+      const timeoutGate = Promise.withResolvers<'timeout'>();
+      const timer = setTimeout(() => timeoutGate.resolve('timeout'), remainingMs);
+      let step: ReadableStreamReadResult<unknown> | 'timeout';
+      try {
+        step = await Promise.race([reader.read(), timeoutGate.promise]);
+      } finally {
+        clearTimeout(timer);
+      }
+      if (step === 'timeout') {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, kind: 'timeout' };
+      }
+      if (step.done) break;
+      const chunk: unknown = step.value;
+      if (!(chunk instanceof Uint8Array)) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, kind: 'failed' };
+      }
+      total += chunk.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, kind: 'too_large' };
+      }
+      chunks.push(chunk);
+    }
+  } catch {
+    return { ok: false, kind: 'failed' };
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { ok: true, bytes };
+}
+
+const RESPONSE_READ_FAILURES = {
+  too_large: 'response_too_large',
+  timeout: 'timeout',
+  failed: 'unavailable',
+} as const;
+
+/** Reads an upstream response body within `maxBytes` before the absolute `deadlineMs`. */
+export async function readBoundedResponse(
+  res: Response,
+  maxBytes: number,
+  deadlineMs: number
+): Promise<
+  | { ok: true; bytes: Uint8Array }
+  | { ok: false; kind: 'response_too_large' | 'timeout' | 'unavailable' }
+> {
+  const read = await readBoundedBody(res, maxBytes, deadlineMs);
+  return read.ok ? read : { ok: false, kind: RESPONSE_READ_FAILURES[read.kind] };
+}
+
+const SECRET = '[secret]';
+const IP = '[ip]';
+
+const SENSITIVE_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/kilo_irp_[a-z0-9-]+_[A-Za-z0-9_-]+/g, SECRET],
+  [/xaat-[A-Za-z0-9_-]+/g, SECRET],
+  [/xapt-[A-Za-z0-9_-]+/g, SECRET],
+  [/sntry[su]_[A-Za-z0-9_=-]+/g, SECRET],
+  [/sk-[A-Za-z0-9_-]{16,}/g, SECRET],
+  [/ghp_[A-Za-z0-9]{20,}/g, SECRET],
+  [/github_pat_[A-Za-z0-9_]{20,}/g, SECRET],
+  [/\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi, `$1 ${SECRET}`],
+  [/postgres(?:ql)?:\/\/[^\s'"]+/gi, SECRET],
+  // Sentry DSN: `https://<public key>@<host>/<project id>`.
+  [/https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/gi, SECRET],
+  // quoted values included.
+  [
+    /(?:([?&#])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'"]*)|(^|[;\s])([A-Za-z0-9_.-]*(?:token|key|secret|signature|password|code)=)(?:"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)|'(?:[^'\\]|\\[\s\S])*(?:'|\\?$)|[^&\s#'";]*))/gi,
+    `$1$2$3$4${SECRET}`,
+  ],
+  [/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, IP],
+  [
+    /(?<![0-9A-Za-z:.])(?:(?:[0-9a-f]{1,4}:){7}[0-9a-f]{1,4}|(?:[0-9a-f]{1,4}:){1,6}:(?:[0-9a-f]{1,4}(?::[0-9a-f]{1,4}){0,5})?|::(?:[0-9a-f]{1,4}:){0,6}[0-9a-f]{1,4})(?![0-9A-Za-z:])/gi,
+    IP,
+  ],
+];
+
+// Linear-time JWT redactor: scans each `eyJ…` run once (no backtracking on adversarial input,
+// no payload-length cap, and catches identifier-prefixed embeddings like `jwt_eyJ…`) and redacts
+// 3-segment `header.payload.signature` tokens while preserving dotted suffixes such as `.json`.
+const JWT_RUN_RE = /eyJ[A-Za-z0-9_.-]+/g;
+
+function redactJwts(text: string): string {
+  return text.replace(JWT_RUN_RE, run => {
+    if (!run.includes('.')) return run;
+    let out = '';
+    let pos = 0;
+    while (pos < run.length) {
+      if (run.startsWith('eyJ', pos)) {
+        const firstDot = run.indexOf('.', pos);
+        if (firstDot === -1) {
+          out += run.slice(pos);
+          break;
+        }
+        if (firstDot >= pos + 4) {
+          const secondDot = run.indexOf('.', firstDot + 1);
+          if (secondDot === -1) {
+            out += run.slice(pos);
+            break;
+          }
+          if (secondDot >= firstDot + 2) {
+            const thirdDot = run.indexOf('.', secondDot + 1);
+            out += SECRET;
+            if (thirdDot === -1) return out;
+            out += '.';
+            pos = thirdDot + 1;
+            continue;
+          }
+        }
+        out += run.slice(pos, firstDot + 1);
+        pos = firstDot + 1;
+        continue;
+      }
+      const nextEyj = run.indexOf('eyJ', pos + 1);
+      if (nextEyj === -1) {
+        out += run.slice(pos);
+        break;
+      }
+      out += run.slice(pos, nextEyj);
+      pos = nextEyj;
+    }
+    return out;
+  });
+}
+function isSchemeChar(code: number, first: boolean): boolean {
+  const alpha = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+  if (first) return alpha;
+  return alpha || (code >= 48 && code <= 57) || code === 43 || code === 45 || code === 46;
+}
+
+// Linear-time URL userinfo redactor (`scheme://user:pass@host` -> `scheme://[secret]@host`).
+// Avoids catastrophic backtracking on long identifier runs without `://`, handles leading
+// non-alpha punctuation (e.g. `-redis://`) by advancing to the first alpha in the scheme run,
+// and redacts through the last `@` before the authority ends (handling `@`, `/`, `?`, `#` in
+// raw error-string passwords when a `:` credential separator appears before the first `/`).
+function redactUrlUserinfo(text: string): string {
+  let sep = text.indexOf('://');
+  if (sep === -1) return text;
+  let out = '';
+  let cursor = 0;
+  // Furthest index already proven '@'-free inside an unbroken scan, keeping worst-case time O(n).
+  let scannedNoAtUntil = 0;
+  while (sep !== -1) {
+    let schemeStart = sep;
+    while (schemeStart > cursor && isSchemeChar(text.charCodeAt(schemeStart - 1), false)) {
+      schemeStart -= 1;
+    }
+    while (schemeStart < sep && !isSchemeChar(text.charCodeAt(schemeStart), true)) {
+      schemeStart += 1;
+    }
+    if (schemeStart < sep) {
+      const afterSep = sep + 3;
+      if (afterSep >= scannedNoAtUntil) {
+        let lastAt = -1;
+        let sawColonBeforeSlash = false;
+        let sawSlash = false;
+        let end = afterSep;
+        for (let i = afterSep; i < text.length; i += 1) {
+          end = i + 1;
+          const ch = text[i];
+          if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r') {
+            break;
+          }
+          if (ch === ':' && !sawSlash) {
+            sawColonBeforeSlash = true;
+          }
+          if (ch === '@') {
+            lastAt = i;
+          } else if (
+            (ch === '/' || ch === '?' || ch === '#' || ch === '"' || ch === "'") &&
+            !sawColonBeforeSlash
+          ) {
+            break;
+          } else if (ch === '/') {
+            sawSlash = true;
+          }
+        }
+        if (lastAt > afterSep) {
+          out += text.slice(cursor, afterSep) + SECRET + '@';
+          cursor = lastAt + 1;
+          sep = text.indexOf('://', cursor);
+          continue;
+        }
+        if (end > scannedNoAtUntil) {
+          scannedNoAtUntil = end;
+        }
+      }
+    }
+    sep = text.indexOf('://', sep + 3);
+  }
+  return out + text.slice(cursor);
+}
+/** Replaces credentials, connection strings, DSNs, secret query values, and IP addresses. */
+export function redactSensitive(text: string): string {
+  let out = redactJwts(text);
+  for (const [pattern, replacement] of SENSITIVE_PATTERNS) {
+    out = out.replace(pattern, replacement);
+  }
+  return redactUrlUserinfo(out);
+}
+
+const MAX_REDACT_DEPTH = 32;
+
+/**
+ * Applies `redactSensitive` to every string (keys included) of a parsed JSON value. Values nested
+ * deeper than 32 levels are replaced rather than returned unredacted.
+ */
+export function redactSensitiveDeep(value: unknown, depth = 0): unknown {
+  if (typeof value === 'string') return redactSensitive(value);
+  if (value === null || typeof value !== 'object') return value;
+  if (depth >= MAX_REDACT_DEPTH) return '[truncated]';
+  if (Array.isArray(value)) return value.map(item => redactSensitiveDeep(item, depth + 1));
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    // `defineProperty`, not assignment: a `__proto__` key stays an own property instead of
+    // replacing the result's prototype.
+    Object.defineProperty(out, redactSensitive(key), {
+      value: redactSensitiveDeep(item, depth + 1),
+      enumerable: true,
+      configurable: true,
+      writable: true,
+    });
+  }
+  return out;
+}
+
+// Verbatim (`@'…'`, `@"…"`) and obfuscated (`h'…'`) literals, then quoted strings, then numbers.
+// A literal left open (a truncated or malformed request) runs to the end of the text.
+const STRING_LITERAL_RE =
+  /(?:(?:\b[hHeEbBxXuU]|@|\b[uU]&)'|(?<!\w)')(?:[^'\\]|\\[\s\S]|'')*(?:'|\\?$)|(?:\b[hH]|@)?"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)/g;
+const NUMBER_LITERAL_RE = /\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b/g;
+
+/**
+ * An audit-safe preview of a request (APL, SQL, a path): secrets redacted, every string and
+ * numeric literal replaced with `?`, whitespace collapsed, and truncated to `maxChars`.
+ */
+export function redactLiteralPreview(
+  text: string,
+  maxChars = INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS
+): string {
+  // Bound the scan window while dropping any partial non-whitespace token straddling the cutoff,
+  // then re-apply redaction on the collapsed preview so truncated fragments never leak.
+  const windowLen = maxChars * 4;
+  const bounded =
+    text.length > windowLen ? text.slice(0, windowLen).replace(/[^\s'"]+$/, '') : text;
+  const collapsed = redactSensitive(bounded.replace(STRING_LITERAL_RE, '?'))
+    .replace(NUMBER_LITERAL_RE, '?')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return redactSensitive(collapsed).slice(0, maxChars);
+}
+
+const DEFAULT_RETRY_AFTER_SECONDS = 10;
+
+const HTTP_DATE_RE =
+  /^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), \d{2} (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) \d{4} \d{2}:\d{2}:\d{2} GMT|(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), \d{2}-(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-\d{2} \d{2}:\d{2}:\d{2} GMT|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: \d|\d{2}) \d{2}:\d{2}:\d{2} \d{4})$/;
+
+function retryAfterSeconds(header: string | null | undefined): number | undefined {
+  if (header == null) return undefined;
+  const trimmed = header.trim();
+  // A delay too large for a number is still a delay: clamp it like any other large value.
+  if (/^\d+$/.test(trimmed)) return Math.min(3600, Math.max(1, Number(trimmed)));
+  if (!HTTP_DATE_RE.test(trimmed)) return undefined;
+  const dateMs = Date.parse(trimmed.endsWith('GMT') ? trimmed : `${trimmed} GMT`);
+  if (!Number.isFinite(dateMs)) return undefined;
+  return Math.min(3600, Math.max(1, Math.ceil((dateMs - Date.now()) / 1000)));
+}
+
+/** Maps a non-2xx upstream status to the refusal the route answers. */
+export function mapUpstreamStatus(
+  status: number,
+  retryAfterHeader?: string | null,
+  fallbackRetryAfterHeader?: string | null
+): InternalReadProxyServiceError {
+  if (status === 401 || status === 403) {
+    return {
+      status: 'query_error',
+      code: 'upstream_denied',
+      message: 'upstream refused the read credential',
+    };
+  }
+  if (status === 404) return { status: 'not_found' };
+  if (status >= 400 && status < 500 && status !== 429) {
+    return {
+      status: 'query_error',
+      code: `upstream_${status}`,
+      message: 'upstream rejected the request',
+    };
+  }
+  return {
+    status: 'unavailable',
+    retryAfterSeconds:
+      retryAfterSeconds(retryAfterHeader) ??
+      retryAfterSeconds(fallbackRetryAfterHeader) ??
+      DEFAULT_RETRY_AFTER_SECONDS,
+  };
+}

@@ -1,6 +1,5 @@
 workload: audit-relay
 environments:
-  - staging
   - production
 identity:
   kind: worker-binding
@@ -10,9 +9,6 @@ secrets:
   # the bundle until provisioned; the scheduled exporter skips cleanly until then.
   - INFISICAL_EU_AUDIT_READ_TOKEN
 environmentGrants:
-  staging:
-    secrets:
-      - AUDIT_RELAY_SLACK_WEBHOOK_PAGE
   production:
     secrets:
       - O11Y_SLACK_WEBHOOK_PAGE

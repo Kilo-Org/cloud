@@ -952,7 +952,7 @@ describe('privileged inventory covers discovered tRPC procedures', () => {
         'credit_manager',
         'session_viewer',
         'api_request_log_exporter',
-        'org_usage_exporter',
+        'internal_read_proxy_user',
       ])
     );
   });
@@ -2390,7 +2390,15 @@ describe('admin.secrets step-up classes', () => {
     expect(actionClassForAdminProcedure('admin.secrets.reject', 'mutation').actionClass).toBe(
       'platform_write'
     );
+    expect(actionClassForAdminProcedure('admin.secrets.devRead', 'mutation').actionClass).toBe(
+      'platform_write'
+    );
+    expect(actionClassForAdminProcedure('admin.secrets.devExport', 'mutation').actionClass).toBe(
+      'platform_write'
+    );
     for (const path of [
+      'admin.secrets.devWrite',
+      'admin.secrets.devDelete',
       'admin.secrets.submitRequest',
       'admin.secrets.openSlot',
       'admin.secrets.executeWrite',

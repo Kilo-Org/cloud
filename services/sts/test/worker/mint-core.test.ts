@@ -32,6 +32,7 @@ import {
   mintAsShipped,
   pending,
   refusalReason,
+  signUnder,
   waitUntil,
 } from './mint-support';
 
@@ -45,14 +46,14 @@ const FLY_CLAIMS = {
 };
 
 const VERCEL_ISSUER = 'https://oidc.vercel.com/acme';
-/** An exchanged preview function token (https://vercel.com/docs/oidc/reference). */
+/** An exchanged production function token (https://vercel.com/docs/oidc/reference). */
 const VERCEL_CLAIMS = {
-  sub: 'owner:acme:project:acme-web:environment:preview',
+  sub: 'owner:acme:project:acme-web:environment:production',
   owner: 'acme',
   owner_id: 'team_Acme1',
   project: 'acme-web',
   project_id: 'prj_Web1',
-  environment: 'preview',
+  environment: 'production',
   act: { iat: Math.floor(Date.now() / 1000) - 60, aud: 'https://vercel.com/acme' },
 };
 
@@ -63,7 +64,7 @@ it('issues a workflow-mint token only under an explicit STS workload policy', as
     policies: loadPolicies({
       'workflow-fixture.yaml': `
 workload: workflow-fixture
-environments: [staging]
+environments: [development]
 identity:
   kind: worker-binding
 secrets: []
@@ -72,6 +73,7 @@ scopes: ['uts:workflow-token.mint']
     }),
   };
   const request = { tokens: [entry] };
+  signUnder(workflowAuthority);
   const minted = await serveWorkerMint(
     env,
     config,
@@ -92,9 +94,9 @@ scopes: ['uts:workflow-token.mint']
     status: 'unavailable',
     retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
   });
-  expect(await mintAsShipped('staging', 'web', entry)).toMatchObject({
+  expect(await mintAsShipped('development', 'web', entry)).toMatchObject({
     status: 'ok',
-    tokens: [{ ...entry, status: 'denied', reason: 'scope_not_allowed' }],
+    tokens: [{ ...entry, status: 'denied', reason: 'unknown_workload' }],
   });
 });
 
@@ -395,6 +397,7 @@ describe('HTTP mint', () => {
 
   beforeEach(() => {
     vi.stubGlobal('fetch', providerFetch([provider, vercel]).fetch);
+    signUnder(authority);
   });
 
   async function post(body: string, token?: string): Promise<Response> {
@@ -410,36 +413,6 @@ describe('HTTP mint', () => {
       authority
     );
   }
-
-  it('uses only the scopes granted to the verified Vercel target', async () => {
-    const request = JSON.stringify({ tokens: entries(2) });
-    const preview = await post(request, await signToken(vercel, VERCEL_CLAIMS));
-    expect(preview.status).toBe(200);
-    expect(await preview.json()).toMatchObject({
-      status: 'ok',
-      tokens: [
-        { status: 'denied', audience: 'aud-1', reason: 'audience_not_allowed' },
-        { status: 'issued', audience: 'aud-2' },
-      ],
-    });
-    const custom = await post(
-      request,
-      await signToken(vercel, {
-        ...VERCEL_CLAIMS,
-        sub: 'owner:acme:project:acme-web:environment:staging',
-        environment: 'staging',
-        custom_environment_id: 'env_Staging1',
-      })
-    );
-    expect(custom.status).toBe(200);
-    expect(await custom.json()).toMatchObject({
-      status: 'ok',
-      tokens: [
-        { status: 'issued', audience: 'aud-1' },
-        { status: 'denied', audience: 'aud-2', reason: 'audience_not_allowed' },
-      ],
-    });
-  });
 
   it('caps the token at the attestation exp', async () => {
     const issuedAt = Math.floor(Date.now() / 1000);
@@ -463,23 +436,34 @@ describe('HTTP mint', () => {
     });
   });
 
-  it('issues a Vercel function the audience and scope its policy grants', async () => {
+  it('refuses a production Vercel function on a development STS, auditing the real reason', async () => {
     const issuedAt = Math.floor(Date.now() / 1000);
     const token = await signToken(vercel, VERCEL_CLAIMS, { issuedAt, expiresAt: issuedAt + 3600 });
     const response = await post(
       JSON.stringify({ tokens: [{ audience: 'aud-2', scope: 'aud-2:read' }] }),
       token
     );
-    expect(response.status).toBe(200);
-    const result = await response.json<MintResult>();
-    if (result.status !== 'ok' || result.tokens[0].status !== 'issued') {
-      throw new Error(`expected an issued token, got ${JSON.stringify(result)}`);
-    }
-    expect(decodeJwt(result.tokens[0].token)).toMatchObject({
-      sub: 'service:vercel-web',
-      aud: 'aud-2',
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ status: 'identity_rejected' });
+    expect(await issuedRows()).toEqual([]);
+    const denials = await flushedDenials();
+    expect(denials[0]?.data.attributes).toMatchObject({
+      reason: 'environment_mismatch',
+      workload: 'vercel-web',
     });
-    expect((await issuedRows())[0].data.attributes).toMatchObject({ identity: 'vercel' });
+  });
+
+  it('refuses a custom-environment Vercel token whatever its slug', async () => {
+    const response = await post(
+      JSON.stringify({ tokens: entries(1) }),
+      await signToken(vercel, {
+        ...VERCEL_CLAIMS,
+        custom_environment_id: 'env_Custom1',
+      })
+    );
+    expect(response.status).toBe(401);
+    expect(await response.json()).toEqual({ status: 'identity_rejected' });
+    expect(await issuedRows()).toEqual([]);
   });
 
   it('denies every token as attestation_expiring when the attestation leaves under 60 seconds', async () => {
@@ -555,6 +539,24 @@ describe('HTTP mint', () => {
 
 describe('canary denied probe', () => {
   it('refuses the web function the reserved probe under the shipped policies and registry, and audits it as token.denied', async () => {
+    const shippedWeb = defaultMintAuthority.policies.get('production', STS_DENIED_PROBE_WORKLOAD);
+    expect(shippedWeb).not.toBeNull();
+    expect(shippedWeb?.audiences).not.toContain(STS_DENIED_PROBE.audience);
+    expect(shippedWeb?.scopes).toContain('usage-ingest:sts.canary');
+    const probeAuthority: MintAuthority = {
+      scopes: defaultMintAuthority.scopes,
+      policies: loadPolicies({
+        [`${STS_DENIED_PROBE_WORKLOAD}.yaml`]: [
+          `workload: ${STS_DENIED_PROBE_WORKLOAD}`,
+          'environments: [development]',
+          'identity:',
+          '  kind: worker-binding',
+          'secrets: []',
+          `scopes: [${(shippedWeb?.scopes ?? []).map(s => `'${s}'`).join(', ')}]`,
+        ].join('\n'),
+      }),
+    };
+    signUnder(probeAuthority);
     const result = await serveMint(env, config, {
       caller: {
         channel: 'http',
@@ -567,7 +569,7 @@ describe('canary denied probe', () => {
         tokens: [STS_DENIED_PROBE, { audience: 'usage-ingest', scope: 'usage-ingest:sts.canary' }],
       },
       waitUntil,
-      authority: defaultMintAuthority,
+      authority: probeAuthority,
     });
     if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
     expect(result.tokens[0]).toEqual({
@@ -603,8 +605,8 @@ describe('canary denied probe', () => {
 describe('phase 2 C1 mints under the shipped policies', () => {
   it.each(SENDERS)('lets the sender of %o, %s, mint it in production', async (entry, workload) => {
     // The policy admits the token, so the mint reaches the token signer. The test Worker's signers
-    // belong to staging and refuse a production request, so the answer is `unavailable`, never
-    // a denial.
+    // belong to development and refuse a production request, so the answer is `unavailable`,
+    // never a denial.
     expect(await mintAsShipped('production', workload, entry)).toEqual({
       status: 'unavailable',
       retryAfterSeconds: TOKEN_SIGNER_RETRY_AFTER_SECONDS,
@@ -614,28 +616,15 @@ describe('phase 2 C1 mints under the shipped policies', () => {
   });
 
   it.each([STS_WEB_USAGE_RECORD_REGION_HANDOFF])(
-    'lets only ai-gateway mint %o in staging',
+    'grants %o to ai-gateway alone, in production only',
     async entry => {
-      const issued = await mintAsShipped('staging', 'ai-gateway', entry);
-      if (issued.status !== 'ok' || issued.tokens[0]?.status !== 'issued') {
-        throw new Error(`expected an issued token, got ${JSON.stringify(issued)}`);
-      }
-      expect(decodeJwt(issued.tokens[0].token)).toMatchObject({
-        sub: 'service:ai-gateway',
-        env: 'staging',
-        aud: entry.audience,
-        scope: entry.scope,
-      });
-      expect(await flushedDenials()).toEqual([]);
-      expect(await mintAsShipped('staging', 'web', entry)).toEqual({
+      expect(defaultMintAuthority.policies.get('production', 'ai-gateway')?.scopes).toContain(
+        entry.scope
+      );
+      expect(refusalReason('production', 'web', entry.audience)).toBe('audience_not_allowed');
+      expect(await mintAsShipped('development', 'ai-gateway', entry)).toEqual({
         status: 'ok',
-        tokens: [
-          {
-            status: 'denied',
-            ...entry,
-            reason: refusalReason('staging', 'web', entry.audience),
-          },
-        ],
+        tokens: [{ status: 'denied', ...entry, reason: 'unknown_workload' }],
       });
     }
   );

@@ -8,7 +8,7 @@ import {
   PRIVATE_PROVIDER_REASONING_FORMAT_LABELS,
   type PrivateProviderForm,
 } from '@/lib/byok/private-provider-form';
-import type { ProviderFieldVisibility } from '@/lib/byok/private-provider-kind';
+import { getClientApiKinds, type ProviderFieldVisibility } from '@/lib/byok/private-provider-kind';
 import { API_KIND_LABELS } from '@/lib/api-kind-labels';
 import {
   AdvancedSection,
@@ -75,7 +75,10 @@ export function ProviderAdvancedSettings({
               <OptionSelect
                 id="private-provider-client-api"
                 value={form.client_api}
-                options={form.api_kinds.map(value => ({ value, label: API_KIND_LABELS[value] }))}
+                options={getClientApiKinds(form.api_kinds).map(value => ({
+                  value,
+                  label: API_KIND_LABELS[value],
+                }))}
                 onChange={client_api => onChange({ client_api })}
               />
               <FieldHint>The API Kilo clients call these models with.</FieldHint>

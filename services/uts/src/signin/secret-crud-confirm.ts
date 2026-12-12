@@ -17,6 +17,8 @@ import {
 import { readSameOriginJson } from './requests';
 import { sessionCookieValue } from './session';
 import { base64url, randomCredential, sha256 } from '../token/credentials';
+import { rateLimitedPage } from './flows';
+import { anonymousWriteRefusal, anonymousWriteRetryAfter } from './limits';
 
 /**
  * The UTS-origin secret-CRUD approval confirmation (STS Step 14). The operator arrives
@@ -173,6 +175,10 @@ export async function handleSecretCrudConfirmPage(
   if (session === null || session.hasHandle !== true) {
     return webRecoveryPage(deps);
   }
+  // Every lookup reaches STS's ledger before the approver check: one signed-in account gets 10 a
+  // minute, whatever it names.
+  const retryAfter = anonymousWriteRetryAfter(session.accountId, 'secret_crud_lookup');
+  if (retryAfter !== null) return rateLimitedPage(retryAfter, null);
   const canonical = await canonicalOf(deps, ref);
   if (canonical === null || canonical.approverSub !== session.accountId) {
     return invalidLinkPage(deps);
@@ -205,6 +211,8 @@ export async function handleSecretCrudConfirmStart(
   }
   // The record is bound to the canonical change STS recorded for this nonce — and only
   // for the approver that challenge was issued to.
+  const limited = anonymousWriteRefusal(session.accountId, 'secret_crud_lookup');
+  if (limited !== null) return limited;
   const canonical = await canonicalOf(deps, body);
   if (canonical === null) return jsonResponse({ error: 'unknown_challenge' }, 400);
   if (canonical.approverSub !== session.accountId) {
@@ -290,25 +298,20 @@ export async function handleSecretCrudConfirmFinish(
       );
       return 'passkey_refused' as const;
     }
-    const stepUp = await store.completeStepUp({
+    // The confirmation spends its own assertion: no gate step-up and no handle freshness, so
+    // this ceremony counts for this one decision alone.
+    const code = randomCredential();
+    const completed = await store.completeSecretCrudConfirmation({
+      sessionTokenHash,
       challengeHash: challenge.hash,
       passkeyId: local.passkeyId,
       previousCount: local.signCount,
       newCount: result.newCount,
       backedUp: result.backedUp,
-      environment: deps.config.environment,
-      sessionTokenHash,
-    });
-    if (stepUp.outcome !== 'completed') return 'challenge_used' as const;
-    const code = randomCredential();
-    const completed = await store.completeSecretCrudConfirmation({
-      sessionTokenHash,
-      challengeHash: challenge.hash,
       codeHash: await sha256(code),
     });
-    return completed.outcome === 'confirmed'
-      ? ({ outcome: 'confirmed', code } as const)
-      : completed.outcome;
+    if (completed.outcome === 'confirmed') return { outcome: 'confirmed', code } as const;
+    return completed.outcome === 'no_session' ? completed.outcome : ('challenge_used' as const);
   });
   if (typeof outcome === 'string') {
     return jsonResponse({ error: outcome }, outcome === 'no_session' ? 401 : 400);

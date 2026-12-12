@@ -12,6 +12,7 @@ import type { Env } from '../src/env';
 import { archiveRetryDelaySeconds } from '../src/queue';
 import { deadLetterKey } from '../src/relay/archive';
 import { directBatchKey } from '../src/relay/direct-archive';
+import { canonicalJson } from '../src/relay/canonical';
 import { auditBatch, captureLogs, env, listObjectKeys, uniqueStream } from './helpers';
 
 const AXIOM_PREFIX = 'https://axiom.test/';
@@ -27,7 +28,8 @@ function axiomSink(respond: (post: AxiomPost, index: number) => Response, trace?
       posts.push({ url, ids: [], events: [] });
       return new Response('unexpected sink', { status: 500 });
     }
-    const events = JSON.parse(String(init?.body ?? '[]')) as { id: string }[];
+    const rawBody = typeof init?.body === 'string' ? init.body : '[]';
+    const events = JSON.parse(rawBody) as { id: string }[];
     const post = { url, ids: events.map(event => event.id), events };
     posts.push(post);
     trace?.push(`axiom:${post.ids.join(',')}`);
@@ -605,12 +607,12 @@ describe('audit-relay direct hot path', () => {
     // Internal-read-proxy event types sent on the STS queue must be refused (no validation bypass).
     const smuggledOnSts: AuditBatch = {
       ...validBatch,
-      stream: 'sts:staging:bundle:web',
+      stream: 'sts:development:bundle:web',
       events: [
         {
           ...validBatch.events[0],
           id: '44444444-4444-4444-8444-444444444444',
-          source: 'kilo:sts:staging',
+          source: 'kilo:sts:development',
           data: {
             ...validBatch.events[0].data,
             attributes: { service: 'db', token: 'kilo_irp_db_smuggled_on_sts' },
@@ -631,5 +633,224 @@ describe('audit-relay direct hot path', () => {
     const smuggledText = await (await env.AUDIT_ARCHIVE.get(smuggledKeys[0]))?.text();
     expect(smuggledText).not.toContain('kilo_irp_db_smuggled_on_sts');
     expect(smuggledText).toContain('refused_source_mismatch');
+  });
+
+  it('accepts internal-read-proxy ledger streams and audit events for every known service, and quarantines upstream credentials', async () => {
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const target = instrumentR2(env, emptyCounters());
+    const services = ['db', 'axiom', 'sentry', 'r2', 'analytics-engine'] as const;
+    for (const [index, service] of services.entries()) {
+      const ledgerBatch: AuditBatch = {
+        schemaVersion: 1,
+        stream: `internal-read-proxy:development:ledger:${service}`,
+        fromSeq: 1,
+        toSeq: 1,
+        events: [
+          {
+            specversion: '1.0',
+            id: `5555555${index}-5555-4555-8555-555555555555`,
+            source: 'kilo:internal-read-proxy:development',
+            type: 'ai.kilo.internal_read_proxy.token.issued',
+            time: '2026-12-10T00:00:00.000Z',
+            datacontenttype: 'application/json',
+            data: {
+              classUid: 3001,
+              activityId: 1,
+              outcome: 'success',
+              actor: { kind: 'user', id: 'user-1' },
+              attributes: {
+                service,
+                tokenId: '22222222-2222-4222-8222-222222222222',
+                ttlDays: 7,
+                permissionGeneration: 1,
+                expiresAt: '2026-12-17T00:00:00.000Z',
+                ...(service === 'r2' ? { allowedBuckets: ['kilo-audit-archive'] } : {}),
+              },
+            },
+          },
+        ],
+      };
+      const { result } = await runDelivery(
+        'kilo-audit-internal-read-proxy-local',
+        [{ body: await encodeAuditBatch(ledgerBatch), attempts: 1 }],
+        target
+      );
+      expect(result.explicitAcks).toHaveLength(1);
+      expect(result.retryMessages).toEqual([]);
+    }
+
+    const axiomQuery: AuditBatch = {
+      schemaVersion: 1,
+      stream: 'internal-read-proxy:development:query:1',
+      fromSeq: 1,
+      toSeq: 1,
+      events: [
+        {
+          specversion: '1.0',
+          id: '66666666-6666-4666-8666-666666666666',
+          source: 'kilo:internal-read-proxy:development',
+          type: 'ai.kilo.internal_read_proxy.query.executed',
+          time: '2026-12-10T00:00:00.000Z',
+          datacontenttype: 'application/json',
+          data: {
+            classUid: 6003,
+            activityId: 2,
+            outcome: 'success',
+            actor: { kind: 'user', id: 'user-1' },
+            attributes: {
+              service: 'axiom',
+              tokenId: '22222222-2222-4222-8222-222222222222',
+              operation: 'apl',
+              requestSha256: 'b'.repeat(64),
+              requestLength: 40,
+              requestPreview: "['kilo-gateway'] | take ?",
+              target: 'kilo-gateway',
+              resultStatus: 'ok',
+              durationMs: 30,
+              rowCount: 1,
+              truncated: false,
+              bytesOut: 128,
+            },
+          },
+        },
+      ],
+    };
+    const accepted = await runDelivery(
+      'kilo-audit-internal-read-proxy-local',
+      [{ body: await encodeAuditBatch(axiomQuery), attempts: 1 }],
+      target
+    );
+    expect(accepted.result.explicitAcks).toHaveLength(1);
+    expect(sink.posts).toHaveLength(services.length + 1);
+
+    const leaked: AuditBatch = {
+      ...axiomQuery,
+      fromSeq: 2,
+      toSeq: 2,
+      events: [
+        {
+          ...axiomQuery.events[0],
+          id: '77777777-7777-4777-8777-777777777777',
+          data: {
+            ...axiomQuery.events[0].data,
+            attributes: {
+              ...axiomQuery.events[0].data.attributes,
+              requestPreview: "['logs'] | where auth == 'xaat-leaked-axiom-token'",
+            },
+          },
+        },
+      ],
+    };
+    const crossService: AuditBatch = {
+      ...axiomQuery,
+      fromSeq: 3,
+      toSeq: 3,
+      events: [
+        {
+          ...axiomQuery.events[0],
+          id: '88888888-8888-4888-8888-888888888888',
+          data: {
+            ...axiomQuery.events[0].data,
+            attributes: { ...axiomQuery.events[0].data.attributes, operation: 'query' },
+          },
+        },
+      ],
+    };
+    for (const [batch, id] of [
+      [leaked, 'leaked-irp-axiom-1'],
+      [crossService, 'cross-service-irp-1'],
+    ] as const) {
+      const refused = await runDelivery(
+        'kilo-audit-internal-read-proxy-local',
+        [{ body: await encodeAuditBatch(batch), attempts: 1, id }],
+        target
+      );
+      expect(refused.result.explicitAcks).toHaveLength(1);
+      const keys = (await listObjectKeys('dead-letter/unknown/')).filter(key => key.includes(id));
+      expect(keys).toHaveLength(1);
+      const text = await (await env.AUDIT_ARCHIVE.get(keys[0]))?.text();
+      expect(text).not.toContain('xaat-leaked-axiom-token');
+      expect(text).toContain('refused_invalid_internal_read_proxy_event');
+    }
+    expect(sink.posts).toHaveLength(services.length + 1);
+  });
+
+  it('archives the canonical batch, never wire bytes a duplicate JSON key smuggled in', async () => {
+    const batch: AuditBatch = {
+      schemaVersion: 1,
+      stream: 'internal-read-proxy:development:query:0',
+      fromSeq: 41,
+      toSeq: 41,
+      events: [
+        {
+          specversion: '1.0',
+          id: crypto.randomUUID(),
+          source: 'kilo:internal-read-proxy:development',
+          type: 'ai.kilo.internal_read_proxy.query.executed',
+          time: '2026-12-10T00:00:00.000Z',
+          datacontenttype: 'application/json',
+          data: {
+            classUid: 6003,
+            activityId: 2,
+            outcome: 'success',
+            actor: { kind: 'user', id: 'user-1' },
+            attributes: {
+              service: 'db',
+              tokenId: '22222222-2222-4222-8222-222222222222',
+              sqlSha256: 'a'.repeat(64),
+              sqlLength: 10,
+              sqlPreview: 'SELECT 1',
+              durationMs: 5,
+              rowCount: 1,
+              truncated: false,
+              bytesOut: 64,
+            },
+          },
+        },
+      ],
+    };
+    // JSON.parse keeps the last of two equal keys, so the batch validates as `SELECT 1` while the
+    // wire bytes still carry the first value.
+    const wire = JSON.stringify(batch).replace(
+      '"sqlPreview":"SELECT 1"',
+      '"sqlPreview":"kilo_irp_db_duplicate_key_secret","sqlPreview":"SELECT 1"'
+    );
+    const body = await new Response(
+      new Blob([wire]).stream().pipeThrough(new CompressionStream('gzip'))
+    ).arrayBuffer();
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+
+    const { result } = await runDelivery('kilo-audit-internal-read-proxy-local', [
+      { body, attempts: 1 },
+    ]);
+    expect(result.explicitAcks).toHaveLength(1);
+    const object = await env.AUDIT_ARCHIVE.get(await directBatchKey(batch.stream, batch));
+    if (!object) throw new Error('archived batch missing');
+    const stored = await new Response(
+      object.body.pipeThrough(new DecompressionStream('gzip'))
+    ).text();
+    expect(stored).toBe(canonicalJson(batch));
+    expect(stored).not.toContain('kilo_irp_db_duplicate_key_secret');
+  });
+
+  it('quarantines another producer event type on the UTS queue', async () => {
+    const logs = captureLogs();
+    const sink = axiomSink(post => receipt(post.ids.length));
+    vi.stubGlobal('fetch', sink.impl);
+    const forged = auditBatch(1, 1, 'uts:production:3');
+    forged.events = forged.events.map(event => ({
+      ...event,
+      source: 'kilo:uts:production' as const,
+      type: 'ai.kilo.sts.token.denied',
+    }));
+
+    const { result } = await runDelivery('kilo-audit-uts', [
+      { body: await encoded(forged), attempts: 1 },
+    ]);
+    expect(result.explicitAcks).toHaveLength(1);
+    expect(sink.posts).toEqual([]);
+    expect(logs.lines.some(line => line.includes('refused_source_mismatch'))).toBe(true);
   });
 });

@@ -78,6 +78,7 @@ To fix padding in one file, run `pnpm check:md-table-padding --fix path/to/file.
 | Shared web environment changes | `apps/web/AGENTS.md` and `DEVELOPMENT.md` |
 | PostgreSQL schema or migration work | `packages/db/AGENTS.md` and `database-migrations` skill |
 | Service, Durable Object, or Worker code | `services/AGENTS.md`, nearest owning service's `AGENTS.md`, and relevant Durable Objects or Workers skills |
+| Third-party OAuth 2.1 and external AI Gateway docs | `Kilo-Org/kilocode` (`packages/kilo-docs/pages/gateway/oauth.md`, published at `https://kilo.ai/docs/gateway/oauth`) |
 | Domain language and ownership | `CONTEXT.md`, when its scope applies |
 | Business requirements | Relevant `.specs/*.md`, indexed by `specs` skill |
 | UI and product design | `DESIGN.md`, relevant app `AGENTS.md`; for `apps/web`, the `kilo-design-cloud` skill synced from `Kilo-Org/kilo-design` |
@@ -138,6 +139,10 @@ fix. State both effects in the change's verification.
 ## Security Baseline
 
 - Never log tokens, credentials, API keys, authentication headers, cookies, or webhook secrets. Use `redactSensitiveHeaders` when headers must be retained or logged. Do not enable `sendDefaultPii` or `attachRpcInput` in Sentry.
+
+## External OAuth Documentation
+
+- The canonical third-party OAuth 2.1 guide lives in `Kilo-Org/kilocode` at `packages/kilo-docs/pages/gateway/oauth.md` (published at `https://kilo.ai/docs/gateway/oauth`, advertised via RFC 8414 `service_documentation` and RFC 9728 `resource_documentation`). Whenever a change alters external OAuth flows, discovery metadata, CIMD validation, third-party scopes, token/refresh contracts, CORS, or `/api/v1/profile`, update that public guide in `Kilo-Org/kilocode` so external clients stay accurate.
 
 ## Kilobot Review Remarks
 

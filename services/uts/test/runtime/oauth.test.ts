@@ -696,6 +696,25 @@ describe('token endpoint: refresh_token', () => {
     });
   });
 
+  it('answers 429 with Retry-After when a third-party token rotated moments ago (B3-28)', async () => {
+    const grants = fakeGrants({
+      refreshThirdParty: async () => ({ outcome: 'slow_down', retryAfterSeconds: 17 }),
+    });
+    const feed = recordingPublisher('published');
+    const response = await call(
+      formRequest('/token', {
+        grant_type: 'refresh_token',
+        refresh_token: randomCredential(),
+        client_id: THIRD_PARTY,
+      }),
+      oauthDeps(grants.access, { publish: feed.publish })
+    );
+    expect(response.status).toBe(429);
+    expect(response.headers.get('Retry-After')).toBe('17');
+    expect(await errorOf(response)).toBe('temporarily_unavailable');
+    expect(feed.batches).toEqual([]);
+  });
+
   it('answers 503 for a retryable store failure or a signer that does not answer', async () => {
     const failing = fakeGrants({
       refreshThirdParty: async () => {
@@ -2076,9 +2095,10 @@ describe('mint Worker wiring', () => {
       ],
       response_types_supported: ['code'],
       code_challenge_methods_supported: ['S256'],
-      dpop_signing_alg_values_supported: ['EdDSA', 'ES256'],
       authorization_response_iss_parameter_supported: true,
+      service_documentation: 'https://kilo.ai/docs/gateway/oauth',
     });
+    expect(deployed.dpop_signing_alg_values_supported).toBeUndefined();
     expect(deployed.device_authorization_endpoint).toBeUndefined();
     expect(
       (await fetchMint(formRequest('/device_authorization', { client_id: 'kilo-cli' }))).status
@@ -2531,6 +2551,217 @@ describe('token endpoint: refused grants', () => {
       expect(recorder.rows).toEqual([]);
     } finally {
       errors.mockRestore();
+    }
+  });
+});
+
+describe('kilo-cli silent org refresh (/token org parameter)', () => {
+  const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+
+  it('forwards canonical lowercase org UUID to refreshFirstParty and mints org-scoped token', async () => {
+    const key = await dpopKey();
+    const grantId = crypto.randomUUID();
+    const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
+    let seen: FirstPartyRefreshInput | undefined;
+    const store = fakeGrants({
+      refreshFirstParty: async input => {
+        seen = input;
+        return {
+          outcome: 'issued',
+          ...minted({
+            orgId: input.requestedOrgId ?? null,
+            orgRole: 'member',
+            scopes: [KILO_API_UTS_SCOPES.permissionPolicyRead],
+          }),
+        };
+      },
+    });
+    const deps = oauthDeps(store.access);
+    const response = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: 'refresh_token',
+          client_id: 'kilo-cli',
+          refresh_token: refreshToken,
+          org: orgId.toUpperCase(),
+          scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+          resource: 'urn:kilo:service:kilo-api',
+        },
+        { DPoP: await dpopProof(key) }
+      ),
+      deps
+    );
+    expect(response.status).toBe(200);
+    expect(seen?.requestedOrgId).toBe(orgId);
+    const body = TokenResponseSchema.parse(await response.json());
+    const { claims } = await verifiedClaims(body.issued_tokens[0].access_token, KILO_API_AUDIENCE);
+    expect(claims.org).toBe(orgId);
+    expect(claims.scope).toBe(KILO_API_UTS_SCOPES.permissionPolicyRead);
+  });
+
+  it('returns interaction_required when silent org mint hits SSO-enforced org', async () => {
+    const key = await dpopKey();
+    const grantId = crypto.randomUUID();
+    const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
+    const store = fakeGrants({
+      refreshFirstParty: async () => ({ outcome: 'interaction_required' }),
+    });
+    const deps = oauthDeps(store.access);
+    const response = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: 'refresh_token',
+          client_id: 'kilo-cli',
+          refresh_token: refreshToken,
+          org: orgId,
+          scope: KILO_API_UTS_SCOPES.permissionPolicyRead,
+          resource: 'urn:kilo:service:kilo-api',
+        },
+        { DPoP: await dpopProof(key) }
+      ),
+      deps
+    );
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({
+      error: 'interaction_required',
+      error_description: 'organization_sso_required',
+    });
+  });
+
+  it('rejects malformed org or non-kilo-cli client before touching the store', async () => {
+    const key = await dpopKey();
+    const grantId = crypto.randomUUID();
+    const refreshToken = firstPartyRefreshToken(grantId, randomCredential());
+    const deps = oauthDeps(unexpectedStore);
+    const badUuid = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: 'refresh_token',
+          client_id: 'kilo-cli',
+          refresh_token: refreshToken,
+          org: 'not-a-uuid',
+        },
+        { DPoP: await dpopProof(key) }
+      ),
+      deps
+    );
+    expect(badUuid.status).toBe(400);
+    expect(await errorOf(badUuid)).toBe('invalid_request');
+
+    const wrongClient = await call(
+      formRequest(
+        '/token',
+        {
+          grant_type: 'refresh_token',
+          client_id: KILO_MOBILE_CLIENT_ID,
+          refresh_token: refreshToken,
+          org: orgId,
+        },
+        { DPoP: await dpopProof(key) }
+      ),
+      deps
+    );
+    expect(wrongClient.status).toBe(400);
+    expect(await errorOf(wrongClient)).toBe('invalid_request');
+  });
+});
+
+describe('CORS on stateless OAuth discovery and machine endpoints', () => {
+  const fetchMint = (request: Request, target: Env = env) =>
+    handleRequest(request, target, createExecutionContext());
+
+  it('answers OPTIONS preflight and sets wildcard CORS on discovery and token/revoke/introspect/device_authorization', async () => {
+    for (const [path, methods] of [
+      ['/.well-known/oauth-authorization-server', 'GET, OPTIONS'],
+      ['/.well-known/oauth-protected-resource', 'GET, OPTIONS'],
+      ['/token', 'POST, OPTIONS'],
+      ['/revoke', 'POST, OPTIONS'],
+      ['/introspect', 'POST, OPTIONS'],
+      ['/device_authorization', 'POST, OPTIONS'],
+    ] as const) {
+      const preflight = await fetchMint(
+        new Request(`${config.endpoints.issuer}${path}`, {
+          method: 'OPTIONS',
+          headers: {
+            Origin: 'https://app.example.com',
+            'Access-Control-Request-Method': methods.split(',')[0],
+          },
+        })
+      );
+      expect(preflight.status).toBe(204);
+      expect(preflight.headers.get('Access-Control-Allow-Origin')).toBe('*');
+      expect(preflight.headers.get('Access-Control-Allow-Methods')).toBe(methods);
+      expect(preflight.headers.get('Access-Control-Allow-Credentials')).toBeNull();
+    }
+
+    const discovery = await fetchMint(
+      new Request(`${config.endpoints.issuer}/.well-known/oauth-authorization-server`, {
+        headers: { Origin: 'https://app.example.com' },
+      })
+    );
+    expect(discovery.status).toBe(200);
+    expect(discovery.headers.get('Access-Control-Allow-Origin')).toBe('*');
+    expect(discovery.headers.get('Access-Control-Expose-Headers')).toContain('Retry-After');
+
+    const tokenErr = await fetchMint(
+      formRequest('/token', { grant_type: 'refresh_token' }, { Origin: 'https://app.example.com' })
+    );
+    expect(tokenErr.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const tokenGet = await fetchMint(new Request(`${config.endpoints.issuer}/token`));
+    expect(tokenGet.status).toBe(405);
+    expect(tokenGet.headers.get('Allow')).toBe('POST, OPTIONS');
+    expect(tokenGet.headers.get('Access-Control-Allow-Origin')).toBe('*');
+
+    const metadataPost = await fetchMint(
+      new Request(`${config.endpoints.issuer}/.well-known/oauth-authorization-server`, {
+        method: 'POST',
+      })
+    );
+    expect(metadataPost.status).toBe(405);
+    expect(metadataPost.headers.get('Allow')).toBe('GET, OPTIONS');
+
+    const unprovisionedPreflight = await fetchMint(
+      new Request(`${config.endpoints.issuer}/token`, { method: 'OPTIONS' }),
+      { ...env, IDENTITY_STORE: undefined }
+    );
+    expect(unprovisionedPreflight.status).toBe(404);
+  });
+
+  it('rejects mixed endpoint-specific and audience-wide resources when scope is omitted on /token', async () => {
+    const deps = oauthDeps(unexpectedStore);
+    const body = new URLSearchParams([
+      ['grant_type', 'refresh_token'],
+      ['client_id', THIRD_PARTY],
+      ['refresh_token', randomCredential()],
+      ['resource', 'http://localhost:3010/api/v1/profile'],
+      ['resource', 'http://localhost:8815/mcp'],
+    ]);
+    const mixed = await call(
+      new Request(`${config.endpoints.issuer}/token`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+        body,
+      }),
+      deps
+    );
+    expect(mixed.status).toBe(400);
+    expect(await errorOf(mixed)).toBe('invalid_target');
+  });
+
+  it('never sets CORS headers on cookie-bearing, sign-in, account, or internal endpoints', async () => {
+    for (const path of ['/authorize', '/signin/apps', '/account/pats', '/internal/subjects']) {
+      const preflight = await fetchMint(
+        new Request(`${config.endpoints.issuer}${path}`, {
+          method: 'OPTIONS',
+          headers: { Origin: 'https://app.example.com' },
+        })
+      );
+      expect(preflight.status).not.toBe(204);
+      expect(preflight.headers.get('Access-Control-Allow-Origin')).toBeNull();
     }
   });
 });

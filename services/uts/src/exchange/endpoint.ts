@@ -32,6 +32,7 @@ import { identifyClient } from '../oauth/clients';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
 import type { Params } from '../oauth/params';
 import { jsonResponse } from '../responses';
+import type { FeedPublish } from '../revocation/publish';
 import { type ScopeRegistry, clientScopeRefusal } from '../scopes/policy';
 import type { SignerAccess } from '../token/mint';
 import { type WorkGrantService, exchangeWorkSource } from '../workflow-grants/work-source';
@@ -98,6 +99,8 @@ export type ExchangeService = {
   runtime?: {
     store: RuntimeDelegations;
     pepper: (id: string) => Promise<PepperProof | null>;
+    /** Writes a revoked lease's `runtime_lease` entry to the feed objects. */
+    publish: FeedPublish;
   };
 };
 
@@ -444,6 +447,7 @@ export async function handleTokenExchange(
     ...(policy.renewable ? {} : { req: actor }),
     ...(target === null ? {} : { target }),
     sid: claims.sid,
+    ...(delegationId === undefined ? {} : { dlg: delegationId }),
     ...(claims.auth_time === undefined ? {} : { auth_time: claims.auth_time }),
     ...(claims.amr === undefined ? {} : { amr: claims.amr }),
     env: config.environment,

@@ -81,8 +81,7 @@ the Worker checks every request against one origin. The route names its zone:
 without `zone_name` the API can answer "Can't infer zone from route".
 
 There is one Worker, so `pages-dev` is the base configuration and
-`deploy-workers.yml` deploys it as its `production` target. There is no
-`env.staging`, so the staging pipeline skips Pages.
+`deploy-workers.yml` deploys it as its `production` target.
 
 ## Authentication
 

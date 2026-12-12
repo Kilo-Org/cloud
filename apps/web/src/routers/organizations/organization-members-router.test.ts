@@ -25,6 +25,7 @@ import {
   external_side_effect_outbox,
   passkey_credentials,
   session_step_up_proofs,
+  support_access_grant_events,
   support_access_grants,
   type User,
   type Organization,
@@ -462,6 +463,87 @@ describe('organizations members trpc router', () => {
         'organization.owner_authority.elevate',
       ]);
       expect(audits.map(audit => audit.target_id)).toEqual([organization.id, organization.id]);
+    });
+
+    it('refuses a support write grant acting on an owner invitation', async () => {
+      const owner = await insertTestUser({ is_admin: false });
+      const organization = await createOrganizationWithSeats('Support Owner Invite Org', owner.id);
+      const ownerCaller = await createSessionCallerForUser(owner.id);
+      const invitation = await ownerCaller.organizations.members.invite({
+        organizationId: organization.id,
+        email: `owner-support-${crypto.randomUUID()}@example.com`,
+        role: 'owner',
+      });
+      const staff = await insertTestUser({ is_admin: true });
+      const approver = await insertTestUser({ is_admin: true });
+      const now = new Date();
+      await db.insert(support_access_grants).values({
+        actor_kilo_user_id: staff.id,
+        organization_id: organization.id,
+        action_class: 'support_write',
+        status: 'active',
+        reason: 'investigating a customer report',
+        approved_by_kilo_user_id: approver.id,
+        decided_at: now.toISOString(),
+        requested_duration_seconds: 900,
+        issued_at: now.toISOString(),
+        expires_at: new Date(now.getTime() + 15 * 60 * 1000).toISOString(),
+      });
+      const webSessionId = 'support-owner-invite-session';
+      const [credential] = await db
+        .insert(passkey_credentials)
+        .values({
+          kilo_user_id: staff.id,
+          credential_id: `support-owner-invite-${crypto.randomUUID()}`,
+          public_key: 'unused-public-key',
+        })
+        .returning();
+      await db.insert(session_step_up_proofs).values({
+        kilo_user_id: staff.id,
+        session_id_hash: hashWebSessionId(webSessionId),
+        method: 'webauthn_uv',
+        passkey_credential_id: credential!.id,
+        purpose: 'operation',
+        action_binding_hash: hashStepUpBinding('support_write', {
+          surface: 'trpc',
+          route: 'organizations.members.resendInvite',
+          method: 'mutation',
+          target: { kind: 'organization', id: organization.id },
+        }),
+        verified_at: now.toISOString(),
+        expires_at: new Date(now.getTime() + 5 * 60_000).toISOString(),
+      });
+      const originalStepUp = process.env.ADMIN_STEP_UP_ENABLED;
+      process.env.ADMIN_STEP_UP_ENABLED = 'true';
+      enableSupportAccess(true);
+      try {
+        const caller = await createSessionCallerForUser(staff.id, { webSessionId });
+        await expect(
+          caller.organizations.members.resendInvite({
+            organizationId: organization.id,
+            inviteId: invitation.invitationId,
+          })
+        ).rejects.toMatchObject({
+          code: 'UNAUTHORIZED',
+          message: 'You do not have the required organizational role to access this feature',
+        });
+      } finally {
+        enableSupportAccess(false);
+        if (originalStepUp === undefined) delete process.env.ADMIN_STEP_UP_ENABLED;
+        else process.env.ADMIN_STEP_UP_ENABLED = originalStepUp;
+        const grantRows = await db
+          .select({ id: support_access_grants.id })
+          .from(support_access_grants)
+          .where(eq(support_access_grants.actor_kilo_user_id, staff.id));
+        for (const row of grantRows) {
+          await db
+            .delete(support_access_grant_events)
+            .where(eq(support_access_grant_events.grant_id, row.id));
+        }
+        await db
+          .delete(support_access_grants)
+          .where(eq(support_access_grants.actor_kilo_user_id, staff.id));
+      }
     });
 
     it('records nothing when a real owner acts on an owner invitation', async () => {

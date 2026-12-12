@@ -136,6 +136,38 @@ describe('extractReasoningSetting', () => {
       { reasoning: { max_tokens: Infinity } },
     ].map(body => ({ name: 'malformed input', body, expected: null })),
     {
+      name: 'generateContent disabled thinking',
+      body: { generationConfig: { thinkingConfig: { thinkingBudget: 0 } } },
+      expected: 'thinking:disabled',
+    },
+    {
+      name: 'generateContent dynamic thinking budget',
+      body: { generationConfig: { thinkingConfig: { thinkingBudget: -1 } } },
+      expected: 'thinking:enabled:dynamic',
+    },
+    {
+      name: 'generateContent thinking level',
+      body: { generationConfig: { thinkingConfig: { thinkingLevel: 'HIGH' } } },
+      expected: 'effort:high',
+    },
+    {
+      name: 'generateContent thinking budget and level',
+      body: {
+        generationConfig: { thinkingConfig: { thinkingBudget: 2_000, thinkingLevel: 'low' } },
+      },
+      expected: 'thinking:enabled:le4k+effort:low',
+    },
+    {
+      name: 'generateContent thinking config without budget or level',
+      body: { generationConfig: { thinkingConfig: { includeThoughts: true } } },
+      expected: null,
+    },
+    {
+      name: 'malformed generateContent thinking config',
+      body: { generationConfig: { thinkingConfig: { thinkingLevel: 5 } } },
+      expected: null,
+    },
+    {
       name: 'malformed budget does not discard known thinking type',
       body: { thinking: { type: 'enabled', budget_tokens: '32000' } },
       expected: 'thinking:enabled',
@@ -212,6 +244,39 @@ describe('lastUserPromptText', () => {
     ).toBe('newest');
   });
 
+  it('reads the last user content of a generateContent request', () => {
+    expect(
+      lastUserPromptText({
+        kind: 'generate_content',
+        body: {
+          contents: [
+            { role: 'user', parts: [{ text: 'older' }] },
+            { role: 'model', parts: [{ text: 'ok' }] },
+            {
+              role: 'user',
+              parts: [
+                { text: 'look at this' },
+                { inlineData: { mimeType: 'image/png', data: 'abc' } },
+                { text: 'and this' },
+              ],
+            },
+            { role: 'model', parts: [{ functionCall: { name: 'f' } }] },
+          ],
+        },
+      })
+    ).toBe('look at this\nand this');
+  });
+
+  it('reads a generateContent user turn that has no role as no user turn', () => {
+    expect(
+      lastUserPromptText({
+        kind: 'generate_content',
+        body: { contents: [{ parts: [{ text: 'no role' }] }] },
+      })
+    ).toBeNull();
+    expect(lastUserPromptText({ kind: 'generate_content', body: {} })).toBeNull();
+  });
+
   it('returns null when the request has no user turn', () => {
     expect(lastUserPromptText({ kind: 'chat_completions', body: { messages: [] } })).toBeNull();
     expect(lastUserPromptText({ kind: 'messages', body: {} })).toBeNull();
@@ -226,6 +291,14 @@ describe('requestedLogprobs', () => {
     expect(requestedLogprobs({ logit_bias: { '50256': -100 } })).toBe(true);
   });
 
+  it('is true for responseLogprobs in a generateContent generationConfig', () => {
+    expect(requestedLogprobs({ generationConfig: { responseLogprobs: true } })).toBe(true);
+    expect(requestedLogprobs({ generationConfig: { responseLogprobs: false, logprobs: 3 } })).toBe(
+      false
+    );
+    expect(requestedLogprobs({ generationConfig: 'x' })).toBe(false);
+  });
+
   it('is false when the request asked for none of them', () => {
     expect(requestedLogprobs({})).toBe(false);
     expect(requestedLogprobs({ logprobs: false, top_logprobs: null, logit_bias: {} })).toBe(false);
@@ -237,5 +310,11 @@ describe('requestedSamples', () => {
     expect(requestedSamples({ n: 3 })).toBe(3);
     expect(requestedSamples({})).toBeNull();
     expect(requestedSamples({ n: null })).toBeNull();
+  });
+
+  it("returns generateContent's candidateCount", () => {
+    expect(requestedSamples({ generationConfig: { candidateCount: 2 } })).toBe(2);
+    expect(requestedSamples({ generationConfig: {} })).toBeNull();
+    expect(requestedSamples({ n: 4, generationConfig: { candidateCount: 2 } })).toBe(4);
   });
 });

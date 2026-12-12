@@ -195,6 +195,7 @@ export function buildAwsEc2ChangeSetCommand(input: {
   region: string;
   stackName: string;
   templateUrl: string;
+  preservePermissionsBoundary?: boolean;
 }): string {
   const paramArgs: string[] = [
     'ParameterKey=KiloRoleArn,UsePreviousValue=true',
@@ -206,6 +207,9 @@ export function buildAwsEc2ChangeSetCommand(input: {
     'ParameterKey=ProxyAmiId,UsePreviousValue=true',
     'ParameterKey=ProxyRelease,UsePreviousValue=true',
     'ParameterKey=ProxyInstanceType,UsePreviousValue=true',
+    ...(input.preservePermissionsBoundary
+      ? ['ParameterKey=PermissionsBoundaryArn,UsePreviousValue=true']
+      : []),
   ];
   return [
     'aws cloudformation create-change-set',
@@ -659,6 +663,7 @@ export function createAwsEc2SetupService(env: Env, ctx?: SecretsExecutionContext
                 region: resolved.region,
                 stackName: stack.stackName,
                 templateUrl,
+                preservePermissionsBoundary: Boolean(stack.parameters.PermissionsBoundaryArn),
               }),
             }
           : {}),

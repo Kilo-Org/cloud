@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { LOCAL_STS_ISSUER, STS_ISSUERS } from '@kilocode/sts-contracts';
+import { STS_ISSUERS } from '@kilocode/sts-contracts';
 import {
   UTS_ENDPOINTS,
   UTS_FEED_READER_ENTRYPOINT,
@@ -109,14 +109,12 @@ export const MINT_DEV_BUILD_COMMAND =
 /** Environment names in Wrangler (`env.<name>`) for each UTS environment; null is the top level. */
 const WRANGLER_ENVIRONMENTS: ReadonlyMap<string | null, UtsEnvironment> = new Map([
   [null, 'production'],
-  ['staging', 'staging'],
   ['local', 'development'],
 ]);
 
 /** The UTS audit queue of each environment; only the mint Worker of that environment sends to it. */
 const UTS_AUDIT_QUEUES: Readonly<Record<UtsEnvironment, string>> = {
   production: 'kilo-audit-uts',
-  staging: 'kilo-audit-uts-staging',
   development: 'kilo-audit-uts-local',
 };
 
@@ -125,7 +123,7 @@ const UTS_AUDIT_QUEUES: Readonly<Record<UtsEnvironment, string>> = {
  * exactly these, never a local connection string.
  */
 export const IDENTITY_STORE_HYPERDRIVE: Readonly<
-  Record<'production' | 'staging', Readonly<Record<string, string>>>
+  Record<'production', Readonly<Record<string, string>>>
 > = {
   production: {
     IDENTITY_STORE: '314ea5eee7314e09b59728ff5453e9d9',
@@ -133,12 +131,6 @@ export const IDENTITY_STORE_HYPERDRIVE: Readonly<
     IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.production,
     IDENTITY_STORE_REPLICA: '4194e3ece2b442e381ec6d82f9bc0dcf',
     IDENTITY_STORE_OPERATOR: '124aebc4100a4237a10ecdb44ff70264',
-  },
-  staging: {
-    IDENTITY_STORE: '5dd523ea0fa447ebaf442a0300d8f848',
-    IDENTITY_STORE_PAT: '48227f1c669742618bb7bc6adf9a416c',
-    IDENTITY_STORE_IMPORT: IMPORT_HYPERDRIVE_CONFIG_IDS.staging,
-    IDENTITY_STORE_REPLICA: '5fa4d303a52e4274a9750b20e2f507f0',
   },
 };
 
@@ -213,7 +205,12 @@ const BindingsShape = {
   observability: z
     .looseObject({
       head_sampling_rate: z.number().optional(),
-      logs: z.looseObject({ head_sampling_rate: z.number().optional() }).optional(),
+      logs: z
+        .looseObject({
+          head_sampling_rate: z.number().optional(),
+          destinations: z.array(z.string()).optional(),
+        })
+        .optional(),
       traces: z.looseObject({ enabled: z.boolean().optional() }).optional(),
       redact_query_string: z.boolean().optional(),
     })
@@ -228,6 +225,7 @@ const EnvironmentSchema = z.looseObject({
   compatibility_flags: z.array(z.string()).optional(),
   build: z.looseObject({ command: z.string().optional() }).optional(),
   workers_dev: z.boolean().optional(),
+  logpush: z.boolean().optional(),
   route: RouteSchema.optional(),
   routes: z.array(RouteSchema).optional(),
   placement: z
@@ -650,7 +648,7 @@ function auditQueueProblems(
 function hyperdriveProblems(
   where: string,
   bindings: Bindings,
-  environment: 'production' | 'staging'
+  environment: 'production'
 ): string[] {
   const bound = (bindings.hyperdrive ?? [])
     .map(config =>
@@ -670,13 +668,13 @@ function hyperdriveProblems(
 }
 
 /** The STS deployment whose bundle each deployed mint block reads. */
-const STS_SERVICES = { production: 'sts', staging: 'sts-staging' } as const;
+const STS_SERVICES = { production: 'sts' } as const;
 
 /** A deployed mint block keeps login rotation separate from runtime secret access. */
 function stsBindingProblems(
   where: string,
   bindings: Bindings,
-  environment: 'production' | 'staging'
+  environment: 'production'
 ): string[] {
   const expectedBindings = [{ name: 'STS', caller: 'uts' }];
   return expectedBindings.flatMap(({ name, caller }) => {
@@ -742,27 +740,15 @@ function feedHttpsProblems(block: Block): string[] {
   return problems;
 }
 
-/**
- * The STS issuer each UTS environment's feed blocks name; a deployed development Worker (none
- * exists) would name staging's. The local block names the local issuer `sts-local` serves.
- */
-const FEED_STS_ISSUERS: Readonly<Record<UtsEnvironment, string>> = {
-  development: STS_ISSUERS.staging,
-  staging: STS_ISSUERS.staging,
-  production: STS_ISSUERS.production,
-};
-
-/** The issuer `block` must name: the local block's own loopback issuer, else its environment's. */
-function feedStsIssuer(block: Block, environment: UtsEnvironment): string {
-  return block.env === 'local' ? LOCAL_STS_ISSUER : FEED_STS_ISSUERS[environment];
-}
-
 /** A bare loopback origin, the stand-in issuer of the local end-to-end runs. */
 const LOOPBACK_STS_URL = z.url({ protocol: /^http$/, hostname: /^(localhost|127\.0\.0\.1)$/ });
 
-/** Whether `stsUrl` is the STS issuer of `environment`, or the local block's loopback stand-in. */
+/**
+ * Whether `stsUrl` is the STS issuer of `environment` (the local block's is the one `sts-local`
+ * serves), or the local block's loopback stand-in.
+ */
 function stsUrlAccepted(block: Block, environment: UtsEnvironment, stsUrl: string): boolean {
-  if (stsUrl === feedStsIssuer(block, environment)) return true;
+  if (stsUrl === STS_ISSUERS[environment]) return true;
   if (block.env !== 'local') return false;
   const loopback = LOOPBACK_STS_URL.safeParse(stsUrl);
   return loopback.success && new URL(loopback.data).origin === stsUrl;
@@ -873,7 +859,7 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
   }
   const mint = byPath.get(MINT_CONFIG);
   if (mint !== undefined) {
-    const expected = expectedDeployments(UTS_MINT_DEPLOYMENTS, ['production', 'staging']);
+    const expected = expectedDeployments(UTS_MINT_DEPLOYMENTS, ['production']);
     if (deployments(mint) !== expected)
       problems.push(`${MINT_CONFIG} deploys ${deployments(mint)}; expected ${expected}`);
     for (const block of blocksOf(mint)) {
@@ -882,7 +868,7 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
       // batches the audit relay reads as UTS streams (services/audit-relay/src/relay).
       if (environment !== undefined && !block.preview) {
         problems.push(...auditQueueProblems(block.where, block.bindings, environment));
-        if (environment === 'production' || environment === 'staging') {
+        if (environment === 'production') {
           problems.push(...hyperdriveProblems(block.where, block.bindings, environment));
           problems.push(...stsBindingProblems(block.where, block.bindings, environment));
         }
@@ -909,17 +895,32 @@ export function utsConfigProblems(configs: readonly WorkerConfig[]): string[] {
           `${block.where}: observability.redact_query_string resolves to ${String(redacted)}; it must be true`
         );
       }
+      // Workers Trace Events Logpush ignores `observability.redact_query_string` and exports raw
+      // `Event.Request.URL` query strings, so the mint Worker must keep logpush explicitly off.
+      const logpush = block.block?.logpush ?? mint.config.logpush;
+      if (logpush !== false) {
+        problems.push(`${block.where}: logpush resolves to ${String(logpush)}; it must be false`);
+      }
+      // Production exports redacted Observability logs strictly to the pinned Axiom destination.
+      const logDestinations =
+        (block.block?.observability ?? mint.config.observability)?.logs?.destinations ?? [];
+      const expectedDestinations =
+        environment === 'production' && !block.preview ? ['axiom-uts-logs'] : [];
+      if (
+        logDestinations.length !== expectedDestinations.length ||
+        logDestinations.some((dest, i) => dest !== expectedDestinations[i])
+      ) {
+        problems.push(
+          `${block.where}: observability.logs.destinations resolves to ${JSON.stringify(logDestinations)}; expected ${JSON.stringify(expectedDestinations)}`
+        );
+      }
     }
   }
   const dev = byPath.get(MINT_DEV_CONFIG);
   if (dev !== undefined) problems.push(...devConfigProblems(dev));
   const feed = byPath.get(FEED_CONFIG);
   if (feed !== undefined) {
-    const expected = expectedDeployments(FEED_DEPLOYMENTS, [
-      'production',
-      'staging',
-      'development',
-    ]);
+    const expected = expectedDeployments(FEED_DEPLOYMENTS, ['production', 'development']);
     if (deployments(feed) !== expected)
       problems.push(`${FEED_CONFIG} deploys ${deployments(feed)}; expected ${expected}`);
     for (const block of blocksOf(feed)) {

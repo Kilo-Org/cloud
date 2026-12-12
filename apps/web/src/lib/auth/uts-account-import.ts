@@ -2,6 +2,7 @@ import 'server-only';
 import type { Account } from 'next-auth';
 import { randomUUID } from 'node:crypto';
 import type { AuthProviderId } from '@kilocode/db/schema-types';
+import type { UtsEnvironment } from '@kilocode/uts-contracts';
 import { and, eq, gt, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
@@ -35,8 +36,10 @@ import { hosted_domain_specials } from '@kilocode/web-shared/lib/auth/constants'
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { webAccountCopyEnabled } from '@kilocode/web-shared/lib/uts-bff/account-import-config';
+import { webAuthorityEnabled } from '@kilocode/web-shared/lib/uts-bff/web-authority-events';
 import {
   advanceUserAuthorityVersion,
+  revokeInternalReadProxyForSubjects,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import { enqueueUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
@@ -107,7 +110,7 @@ function readProofEnabled(): boolean {
 type Receipt = {
   observedAt: string;
   receiptOrder?: string;
-  sourceEnvironment?: 'production' | 'staging' | 'development';
+  sourceEnvironment?: UtsEnvironment;
 };
 const oauthReceipts = new WeakMap<Account, { id: string; result: Promise<Receipt | undefined> }>();
 
@@ -294,7 +297,7 @@ async function lockProofOwner(tx: DrizzleTransaction, userId: string): Promise<b
     })
     .from(kilocode_users)
     .where(eq(kilocode_users.id, userId))
-    .for('share');
+    .for('no key update');
   return !!owner && !hasPendingDeletionRequest(owner) && !isBlockedAccount(owner);
 }
 
@@ -409,23 +412,34 @@ async function persistAcceptedProof(
             });
           }
           await tx.update(user_auth_provider).set({ uts_import_proof: current }).where(key);
-          if (webAccountCopyEnabled()) {
-            const prior = utsAuthMethodProofSchema.safeParse(previous).data;
-            if (
-              !previous ||
-              previousMailbox !== currentMailbox ||
-              prior?.issuer !== asserted?.issuer ||
-              prior?.clientId !== asserted?.clientId ||
-              prior?.subject !== asserted?.subject ||
-              prior?.sourceEnvironment !== asserted?.sourceEnvironment ||
-              prior?.googleHostedDomain !== asserted?.googleHostedDomain ||
-              prior?.appleTeamId !== asserted?.appleTeamId ||
-              prior?.workosConnectionId !== asserted?.workosConnectionId ||
-              prior?.workosOrganizationId !== asserted?.workosOrganizationId
-            ) {
-              await advanceUserAuthorityVersion(tx, userId, {
-                invalidates: previousMailbox !== null && currentMailbox === null,
-              });
+          const prior = utsAuthMethodProofSchema.safeParse(previous).data;
+          const proofChanged =
+            !previous ||
+            previousMailbox !== currentMailbox ||
+            prior?.issuer !== asserted?.issuer ||
+            prior?.clientId !== asserted?.clientId ||
+            prior?.subject !== asserted?.subject ||
+            prior?.sourceEnvironment !== asserted?.sourceEnvironment ||
+            prior?.googleHostedDomain !== asserted?.googleHostedDomain ||
+            prior?.appleTeamId !== asserted?.appleTeamId ||
+            prior?.workosConnectionId !== asserted?.workosConnectionId ||
+            prior?.workosOrganizationId !== asserted?.workosOrganizationId;
+          if (webAccountCopyEnabled() && proofChanged) {
+            await advanceUserAuthorityVersion(tx, userId, {
+              invalidates: previousMailbox !== null && currentMailbox === null,
+            });
+          }
+          // Mirror UTS's `methodNarrowed` recovery condition across both account-copy and legacy
+          // authority modes (including receipt-only prior proofs where `prior` is undefined).
+          if (webAuthorityEnabled() && proofChanged) {
+            const methodNarrowed =
+              (previousMailbox !== null && previousMailbox !== currentMailbox) ||
+              (asserted?.workosConnectionId !== undefined &&
+                prior?.workosConnectionId !== asserted.workosConnectionId) ||
+              (prior?.workosConnectionId !== undefined &&
+                prior.workosConnectionId !== asserted?.workosConnectionId);
+            if (methodNarrowed) {
+              await revokeInternalReadProxyForSubjects(tx, [userId], 'permission_revoked');
             }
           }
         }

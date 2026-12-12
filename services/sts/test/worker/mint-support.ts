@@ -66,8 +66,14 @@ import { clearDenialBuffers } from '../../src/audit/denials';
 import { serveWorkerMint } from '../../src/broker';
 import { TOKEN_SIGNER_SHARDS } from '../../src/constants';
 import { getDenialStub, getTokenSignerStub } from '../../src/dos/stubs';
+import { TokenSignerDO } from '../../src/dos/TokenSignerDO';
 import { loadPolicies } from '../../src/policy/load';
-import { defaultMintAuthority, serveMint, type MintAuthority } from '../../src/tokens/mint';
+import {
+  defaultMintAuthority,
+  resetMintRateBuckets,
+  serveMint,
+  type MintAuthority,
+} from '../../src/tokens/mint';
 import { stubOfflineNetwork } from './manager';
 import { resetDenialObject, resetTokenSignerObject } from './reset';
 import { config, env } from './test-env';
@@ -84,7 +90,7 @@ export const authority: MintAuthority = {
     {
       'probe.yaml': `
 workload: probe
-environments: [staging]
+environments: [development]
 identity:
   kind: worker-binding
 secrets: []
@@ -95,7 +101,7 @@ scopes: [${audiences
 `,
       'fly-minter.yaml': `
 workload: fly-minter
-environments: [staging]
+environments: [development]
 identity:
   kind: fly-oidc
   org: acme
@@ -119,20 +125,18 @@ scopes: ['aud-1:read']
 `,
       'vercel-web.yaml': `
 workload: vercel-web
-environments: [staging]
+environments: [production]
 identity:
   kind: vercel-oidc
   teamSlug: acme
   teamId: team_Acme1
   projectId: prj_Web1
   projectName: acme-web
-  environments: [preview, { customEnvironmentId: env_Staging1 }]
+  environments: [production]
 secrets: []
 environmentGrants:
-  preview:
+  production:
     scopes: ['aud-2:read']
-  custom:env_Staging1:
-    scopes: ['aud-1:read']
 `,
     },
     { scopeRegistry: scopes }
@@ -148,13 +152,24 @@ export const waitUntil = (promise: Promise<unknown>) => {
   pending.push(promise);
 };
 
+/**
+ * Deploys `authority` to the token signers too: each signer re-checks a mint against its own
+ * policies and registry, so a test authority must reach them as a deploy would.
+ */
+export function signUnder(active: MintAuthority): void {
+  TokenSignerDO.policyIndexOverride = active.policies;
+  TokenSignerDO.scopeRegistryOverride = active.scopes;
+}
+
 export function mint(caller: string, request: unknown): Promise<MintResult> {
+  signUnder(authority);
   return serveWorkerMint(env, config, caller, request, waitUntil, authority);
 }
 
 beforeEach(async () => {
   pending = [];
   clearDenialBuffers();
+  resetMintRateBuckets();
   stubOfflineNetwork();
   for (const shard of SHARDS) await resetTokenSignerObject(getTokenSignerStub(env, config, shard));
   await resetDenialObject(getDenialStub(env, config));
@@ -163,6 +178,8 @@ beforeEach(async () => {
 afterEach(() => {
   stubOfflineNetwork();
   vi.restoreAllMocks();
+  TokenSignerDO.policyIndexOverride = null;
+  TokenSignerDO.scopeRegistryOverride = null;
 });
 
 export const SHARDS = Array.from({ length: TOKEN_SIGNER_SHARDS }, (_, shard) => shard);
@@ -212,6 +229,7 @@ export async function mintAsShipped(
   workload: string,
   entry: { audience: string; scope: string }
 ) {
+  signUnder(defaultMintAuthority);
   const result = await serveMint(
     env,
     { ...config, environment },

@@ -677,13 +677,10 @@ export function deployTokenMintFailedEvent(input: {
  * deploy token can change any Worker of the account, so this may be a misused token, or a change
  * by someone else in that window. `unexpectedInCheck` is the number of such scripts in this check;
  * at most `DEPLOY_TOKEN_UNEXPECTED_SCRIPT_EVENTS_PER_CHECK` rows are written per check.
- * `scriptEnvironment` labels a staging Worker (its name ends in `-staging`) of the shared account,
- * so a production deploy's review filters it out without any row being dropped.
  */
 export function deployTokenUnexpectedScriptEvent(input: {
   environment: StsEnvironment;
   script: string;
-  scriptEnvironment: 'staging' | 'production';
   modifiedAt: number;
   tokenIds: string[];
   workloads: string[];
@@ -701,7 +698,6 @@ export function deployTokenUnexpectedScriptEvent(input: {
       environment: input.environment,
       provider: 'cloudflare',
       script: input.script.slice(0, 256),
-      scriptEnvironment: input.scriptEnvironment,
       modifiedAt: new Date(input.modifiedAt).toISOString(),
       tokenIds: input.tokenIds.slice(0, 256),
       workloads: input.workloads.slice(0, 256),
@@ -751,6 +747,46 @@ export function deployTokenUnexpectedRouteEvent(input: {
         ? {}
         : { previousScript: input.previousScript.slice(0, 256) }),
       firstListOfZone: input.firstListOfZone,
+      tokenIds: input.tokenIds.slice(0, 256),
+      workloads: input.workloads.slice(0, 256),
+      runIds: input.runIds.slice(0, 256),
+      intendedScripts: input.intendedScripts.slice(0, 256),
+      unexpectedInCheck: input.unexpectedInCheck,
+    },
+  });
+}
+
+/**
+ * A Workers Custom Domain added, repointed or removed since the previous list, while no token
+ * live since then intended its Worker. A removed domain has no `service`, only `previousService`.
+ */
+export function deployTokenUnexpectedDomainEvent(input: {
+  environment: StsEnvironment;
+  hostname: string;
+  service: string | null;
+  previousService: string | null;
+  firstListOfDomains: boolean;
+  tokenIds: string[];
+  workloads: string[];
+  runIds: string[];
+  intendedScripts: string[];
+  unexpectedInCheck: number;
+}): AuditEvent {
+  return stsEvent(input.environment, 'ai.kilo.sts.deploy_token.unexpected_domain', {
+    classUid: OCSF_CLASS.apiActivity,
+    activityId: OCSF_API_ACTIVITY.other,
+    outcome: 'failure',
+    outcomeDetail: 'unexpected_domain',
+    actor: { kind: 'system', id: `sts:${input.environment}` },
+    attributes: {
+      environment: input.environment,
+      provider: 'cloudflare',
+      hostname: input.hostname.slice(0, 256),
+      ...(input.service === null ? { removed: true } : { service: input.service.slice(0, 256) }),
+      ...(input.previousService === null
+        ? {}
+        : { previousService: input.previousService.slice(0, 256) }),
+      firstListOfDomains: input.firstListOfDomains,
       tokenIds: input.tokenIds.slice(0, 256),
       workloads: input.workloads.slice(0, 256),
       runIds: input.runIds.slice(0, 256),
@@ -1016,6 +1052,7 @@ export const SECRET_CRUD_AUDIT_ACTIONS = [
   'dev_delete_failed',
   'dev_list',
   'metadata_listed',
+  'requests_listed',
   'denied',
 ] as const;
 export type SecretCrudAuditAction = (typeof SECRET_CRUD_AUDIT_ACTIONS)[number];
@@ -1054,7 +1091,8 @@ function secretCrudActivity(record: SecretCrudAuditRecord): number {
     record.action === 'dev_read' ||
     record.action === 'dev_export' ||
     record.action === 'dev_list' ||
-    record.action === 'metadata_listed'
+    record.action === 'metadata_listed' ||
+    record.action === 'requests_listed'
   ) {
     return OCSF_API_ACTIVITY.read;
   }

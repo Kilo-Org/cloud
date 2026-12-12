@@ -86,11 +86,16 @@ jest.mock('@kilocode/web-shared/lib/blacklist-domains-config', () => ({
 jest.mock('@kilocode/web-shared/lib/user/domain-gates', () => ({
   isBlockedTLD: async () => false,
 }));
-jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session'),
-  browserSessionSetup: jest.fn(),
-  endBrowserSession: jest.fn(),
-}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => {
+  const actual = jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session');
+  const setup = jest.fn();
+  return {
+    ...actual,
+    browserSessionSetup: setup,
+    existingBrowserSessionSetup: () => setup(undefined, undefined, 'existing'),
+    endBrowserSession: jest.fn(),
+  };
+});
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-signin', () => ({
   ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-signin'),
   servesUtsBrowserSignIn: jest.fn(),
@@ -123,7 +128,7 @@ const authority = {
 } as BrowserAuthority;
 const setup = {
   appOrigin: origin,
-  environment: 'staging',
+  environment: 'development',
   cookies: { session: '__Host-kilo-web-session' },
 } as BrowserSessionSetup;
 const receipt = 'r'.repeat(43);
@@ -264,6 +269,41 @@ test.each(['BLOCKED', 'SSO-REQUIRED'] as const)(
     expect(recordAcceptedUtsAccountImport).not.toHaveBeenCalled();
   }
 );
+
+test('a refusal once the provider is known writes a durable failed sign-in row', async () => {
+  const blocked = {
+    ...account,
+    id: `legacy-blocked-${crypto.randomUUID()}`,
+    blocked_reason: 'Fixture access block',
+  };
+  jest.mocked(readBrowserContinuation).mockResolvedValueOnce({ ...proof, user_id: blocked.id });
+  jest.mocked(findUserIdByAuthProvider).mockResolvedValue(blocked.id);
+  jest.mocked(findUserById).mockResolvedValue(blocked);
+  jest
+    .mocked(recordAuthEvent)
+    .mockImplementation(
+      jest.requireActual<typeof AuthAuditModule>('@/lib/auth/auth-audit').recordAuthEvent
+    );
+
+  const response = await complete();
+
+  expect(response.status).toBe(403);
+  expect(await response.json()).toMatchObject({ error: 'BLOCKED' });
+  const rows = await db
+    .select()
+    .from(auth_audit_logs)
+    .where(eq(auth_audit_logs.user_id, blocked.id));
+  expect(rows).toEqual([
+    expect.objectContaining({
+      action: 'auth.sign_in',
+      outcome: 'failure',
+      method: 'apple',
+      failure_reason: 'blocked',
+      user_id: blocked.id,
+    }),
+  ]);
+  expect(createOrUpdateUser).not.toHaveBeenCalled();
+});
 
 test('the handler reserves the original stored generation before account effects or publication', async () => {
   const response = await complete();
@@ -637,6 +677,7 @@ test.each([
           expires_at: new Date(Date.now() + lifetime * 1000).toISOString(),
           ...init,
         });
+        return true;
       });
     jest
       .mocked(readBrowserContinuation)

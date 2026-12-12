@@ -3,7 +3,6 @@ import { jsonResponse } from '../../responses';
 import {
   type SignInMethods,
   beginFlow,
-  cancelledFlowPage,
   finishFlow,
   readForm,
   refusalPage,
@@ -68,6 +67,10 @@ export async function handleProviderRequest(
     if (request.method !== 'GET') {
       return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'GET' });
     }
+    // A start stores a flow and spends the network's start window, so only a top-level navigation
+    // may run one: an image, script or frame load and a prefetch never start a sign-in.
+    // Cross-site navigations stay allowed (an `/authorize` hint redirect, an app link).
+    if (!isDocumentNavigation(request)) return jsonResponse({ error: 'forbidden' }, 403);
     const params = new URL(request.url).searchParams;
     return await beginFlow(
       request,
@@ -94,8 +97,10 @@ export async function handleProviderRequest(
     return refusalPage('invalid_state', null, null, appSignInHref(methods.config.environment));
   const code = params.get('code');
   if (params.get('error') !== null || code === null) {
-    // The user cancelled at the provider, or the provider refused; the flow expires unused.
-    return await cancelledFlowPage(params.get('state'), 'The sign-in was not completed.');
+    // The user cancelled at the provider, or the provider refused. Routing through finishFlow
+    // verifies the state and binder, clears the binder cookie, and answers a Back link to the
+    // flow's stored return path (or a fresh sign-in), like the SSO callback.
+    return await finishFlow(request, methods, provider.data, params.get('state'), null);
   }
   return await finishFlow(request, methods, provider.data, params.get('state'), secrets =>
     providerIdentity(spec, credentials, {
@@ -105,4 +110,15 @@ export async function handleProviderRequest(
       nonce: secrets.nonce,
     })
   );
+}
+
+/** True unless the browser marked the request as a subresource load or a prefetch. */
+function isDocumentNavigation(request: Request): boolean {
+  const headers = request.headers;
+  const mode = headers.get('Sec-Fetch-Mode');
+  const dest = headers.get('Sec-Fetch-Dest');
+  if (mode !== null && mode !== 'navigate') return false;
+  if (dest !== null && dest !== 'document') return false;
+  const purpose = headers.get('Sec-Purpose') ?? headers.get('Purpose');
+  return purpose === null || !purpose.toLowerCase().includes('prefetch');
 }

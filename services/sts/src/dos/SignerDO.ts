@@ -46,7 +46,7 @@ const ManagerAssertionIdentitySchema = z.strictObject({
   jti: z.uuid(),
   issuedAt: z.int().nonnegative(),
   /** The identity whose login claims the JWT carries; absent means the refresher's. */
-  principal: z.enum(['refresher', 'minting', 'crud']).default('refresher'),
+  principal: z.enum(['refresher', 'minting', 'crud', 'dev-crud']).default('refresher'),
 });
 /** Callers may omit `principal`; the schema supplies the refresher's. */
 type ManagerAssertionIdentity = z.input<typeof ManagerAssertionIdentitySchema>;
@@ -95,6 +95,7 @@ export class SignerDO extends DurableObject<Env> {
       refresher: config.manager.login,
       minting: config.minting.login,
       ...(config.crud === null ? {} : { crud: config.crud.login }),
+      ...(config.devCrud === null ? {} : { 'dev-crud': config.devCrud.login }),
     };
     this.#db = drizzle(ctx.storage, { schema });
     void ctx.blockConcurrencyWhile(async () => {

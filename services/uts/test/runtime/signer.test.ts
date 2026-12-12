@@ -8,7 +8,7 @@ import type { UtsSignerDO } from '../../src/dos/UtsSignerDO';
 import {
   KID_REMOVAL_RECEIPT_MS,
   SignerStateSchema,
-  type SignerState,
+  type StoredSignerState,
 } from '../../src/keys/lifecycle';
 import { claims, keySet, resetSigner, restartSigner } from './support';
 import { config, env } from './test-env';
@@ -19,7 +19,7 @@ const SIGNER = 5;
 
 const signer = () => getSignerStub(env, config, SIGNER);
 
-async function storedState(): Promise<SignerState> {
+async function storedState(): Promise<StoredSignerState> {
   return await runInDurableObject(signer(), async (_instance, state) =>
     SignerStateSchema.parse(await state.storage.get('signer-state'))
   );
@@ -107,7 +107,7 @@ describe('signer keys', () => {
 
   it('answers misconfigured, and creates no keys, under a name that is not its own signer name', async () => {
     const reason = 'signer object was not created by its signer name';
-    for (const name of ['staging:signer:01', 'development:feed:01']) {
+    for (const name of ['production:signer:01', 'development:feed:01']) {
       const stub = env.UTS_SIGNER_DO.getByName(name);
       expect(await stub.publicKeys()).toEqual({ status: 'misconfigured', reason });
       expect(await stub.sign(claims())).toEqual({ status: 'misconfigured', reason });
@@ -134,7 +134,7 @@ describe('signer keys', () => {
     const reason = `stored state names signer ${SIGNER}, but this is not that signer's development object`;
     // Another signer's object, and this signer's object of another environment.
     try {
-      for (const name of ['development:signer:06', 'staging:signer:05']) {
+      for (const name of ['development:signer:06', 'production:signer:05']) {
         const stub = () => env.UTS_SIGNER_DO.getByName(name);
         await runInDurableObject(stub(), async (_instance, object) => {
           await object.storage.deleteAlarm();
@@ -298,8 +298,11 @@ describe('rotation', () => {
     expect(signed.kid).toBe(secondKid);
     await verify(signed.token);
 
-    expect(await alarmAt(t0 + 30 * DAY + RETIRED_WINDOW)).toBe(t0 + 60 * DAY);
+    expect(await alarmAt(t0 + 30 * DAY + RETIRED_WINDOW)).toBe(
+      t0 + 30 * DAY + RETIRED_WINDOW + DAY
+    );
     expect(await publishedKids()).toEqual([secondKid, thirdKid]);
+    expect(await alarmAt(t0 + 30 * DAY + RETIRED_WINDOW + DAY)).toBe(t0 + 60 * DAY);
   });
 
   it('applies a change whose alarm never ran at the next call, and stores the following alarm', async () => {

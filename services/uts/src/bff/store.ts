@@ -1,5 +1,6 @@
 import type {
   BrowserInheritedMembership,
+  DeviceGrant,
   UtsEnvironment,
   UtsTicketPurpose,
 } from '@kilocode/uts-contracts';
@@ -13,6 +14,7 @@ import {
 } from '../sso-authority/ports';
 import { mintBrowserToken } from '../token/browser-store';
 import type { JtiUse } from './client-auth';
+import { listWebDevices } from './devices';
 import { endAllWebSessions, endWebSession, revokeWebDevice } from './session-end';
 import { currentHandleSession, exchangeWebCode } from './session-exchange';
 import { codeBinding, handleAccountId } from '../sso-authority/prefetch';
@@ -47,12 +49,10 @@ export type WebCodeInput = {
   scopes: readonly string[] | null;
   resources: readonly string[] | null;
   recovery?: { subject: string; freshAfter: Date };
-  inspect?: true;
 };
 
 export type WebCodeResult =
   | ({ outcome: 'issued' } & SessionTokens)
-  | { outcome: 'inspected'; subject: string }
   /**
    * A valid code whose account a prepared authority hold masks: retryable, and the code stays
    * unconsumed so the same callback completes once the hold aborts.
@@ -122,7 +122,12 @@ export type EndAllResult =
   | { outcome: 'assertion_replay' | 'invalid_session' | 'temporarily_unavailable' };
 export type DeviceRevokeResult =
   | { outcome: 'ended'; feedEntries: FeedEntry[] }
-  | { outcome: 'invalid_session' | 'assertion_replay' };
+  | { outcome: 'invalid_session' | 'assertion_replay' | 'temporarily_unavailable' };
+
+/** The caller's live device sign-ins, or the reason the handle names none. */
+export type DeviceListResult =
+  | { outcome: 'listed'; devices: DeviceGrant[] }
+  | { outcome: 'invalid_session' | 'assertion_replay' | 'temporarily_unavailable' };
 
 export type WebSessionStore = {
   exchangeCode(input: WebCodeInput): Promise<WebCodeResult>;
@@ -132,6 +137,7 @@ export type WebSessionStore = {
   end(input: HandleInput): Promise<EndResult>;
   endAll(input: HandleInput): Promise<EndAllResult>;
   revokeDevice(input: HandleInput & { sid: string }): Promise<DeviceRevokeResult>;
+  listDevices(input: HandleInput): Promise<DeviceListResult>;
 };
 
 /** Runs `work` with the statements of one request's identity-store connection. */
@@ -198,14 +204,26 @@ export function identityStoreWebSessions(
     },
 
     async issueTicket(input) {
-      const accountId = await store.drizzle(db => handleAccountId(db, input.handleHash));
-      const authority = await authorityOf(ports, accountId, input.orgId);
+      const authority =
+        input.orgId === null
+          ? null
+          : await authorityOf(
+              ports,
+              await store.drizzle(db => handleAccountId(db, input.handleHash)),
+              input.orgId
+            );
       return store.transaction(tx => issueWebSessionTicket(tx, input, authority));
     },
 
     async mint(input) {
-      const accountId = await store.drizzle(db => handleAccountId(db, input.handleHash));
-      const authority = await authorityOf(ports, accountId, input.orgId);
+      const authority =
+        input.orgId === null
+          ? null
+          : await authorityOf(
+              ports,
+              await store.drizzle(db => handleAccountId(db, input.handleHash)),
+              input.orgId
+            );
       return store.transaction(tx => mintBrowserToken(tx, input, authority));
     },
 
@@ -213,5 +231,6 @@ export function identityStoreWebSessions(
     endAll: input => store.transaction(tx => endAllWebSessions(tx, input)),
 
     revokeDevice: input => store.transaction(tx => revokeWebDevice(tx, input)),
+    listDevices: input => store.transaction(tx => listWebDevices(tx, input)),
   };
 }

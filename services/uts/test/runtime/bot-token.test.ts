@@ -11,14 +11,15 @@ import {
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
   KILO_GATEWAY_BENCHMARK_CATALOG_SCOPE,
   KILO_GATEWAY_INFERENCE_SCOPE,
+  KWF_BOT_POLICIES,
   KWF_FACTORY_CONTROL_ACCOUNT_ID,
-  KWF_INTERNAL_BOT_GRANT,
   UTS_AUTHORITY_SCOPE,
   UTS_BOT_TOKEN_MINT_SCOPE,
   UTS_BOT_TOKEN_PATH,
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
   UtsAccessTokenClaimsSchema,
+  UTS_EXCHANGE_LIMITS,
   utsScopeEntry,
 } from '@kilocode/uts-contracts';
 import { FEED_REFRESH_AFTER_MS, type JwksSource, createVerifier } from '@kilocode/verify';
@@ -34,6 +35,7 @@ import {
 import { handleInternalBotAccount } from '../../src/bot-token/ci-account';
 import { type BotTokenDeps, handleBotTokenRequest } from '../../src/bot-token/route';
 import type { BotTokenAccess, BotTokenInput, BotTokenResult } from '../../src/bot-token/store';
+import { exchangeRetryAfter, newExchangeWindows } from '../../src/exchange/limits';
 import * as identity from '../../src/db/client';
 import { handleRequest, type MintOptions } from '../../src/http';
 import { resetOrgsDirectoryCache } from '../../src/sso-authority/cache';
@@ -80,7 +82,7 @@ const unreachable: JwksSource = async () => {
 /** An STS service token of `workload` for audience `uts` and `scope`, as STS signs it. */
 async function stsToken(workload: string, scope: string = UTS_BOT_TOKEN_MINT_SCOPE) {
   const now = Math.floor(Date.now() / 1000);
-  return await new SignJWT({ client_id: workload, req: workload, scope, env: 'staging' })
+  return await new SignJWT({ client_id: workload, req: workload, scope, env: 'development' })
     .setProtectedHeader({ alg: 'EdDSA', typ: 'at+jwt', kid: STS_KID })
     .setIssuer(LOCAL_STS_ISSUER)
     .setAudience('uts')
@@ -148,7 +150,7 @@ function stubActiveBotDatabase() {
     select: () => ({
       from: () => ({
         where: () =>
-          Object.assign(Promise.resolve([{ accountStatus: 'active', ciRevoked: false }]), {
+          Object.assign(Promise.resolve([{ accountStatus: 'active', revoked: false }]), {
             limit: async () => [],
           }),
       }),
@@ -174,6 +176,7 @@ async function workerMint(ports: AuthorityPorts) {
     recordingMailer: null,
     serviceTokens: callers.serviceTokens,
     botTokenCallers: callers.botTokenCallers,
+    runtimeDelegationCallers: callers.runtimeDelegationCallers,
     metadataFetcher: async () => {
       throw new Error('unexpected metadata fetch');
     },
@@ -314,6 +317,7 @@ it('serves CI bot provisioning only at the internal bot route', async () => {
     recordingMailer: null,
     serviceTokens: callers.serviceTokens,
     botTokenCallers: callers.botTokenCallers,
+    runtimeDelegationCallers: callers.runtimeDelegationCallers,
     metadataFetcher: async () => {
       throw new Error('unexpected metadata fetch');
     },
@@ -640,20 +644,13 @@ describe('the bot-token mint', () => {
     }
   });
 
-  it('serves the production KWF policies with 3600s inference and 600s capped Web scopes, keeping review dispatch on factory-control alone', async () => {
-    const kwfPolicies = KWF_INTERNAL_BOT_GRANT.subjects.map(account => ({
-      workload: KWF_INTERNAL_BOT_GRANT.workload,
-      account,
-      org: KWF_INTERNAL_BOT_GRANT.organizationId,
-      scopes:
-        account === KWF_FACTORY_CONTROL_ACCOUNT_ID
-          ? [
-              KILO_GATEWAY_INFERENCE_SCOPE,
-              KILO_API_UTS_SCOPES.usageAnalyticsSelfRead,
-              KILO_API_UTS_SCOPES.codeReviewsDispatch,
-            ]
-          : [KILO_GATEWAY_INFERENCE_SCOPE, KILO_API_UTS_SCOPES.usageAnalyticsSelfRead],
-      lifetimeSeconds: KWF_INTERNAL_BOT_GRANT.maxLifetimeSeconds,
+  it('serves the per-workload KWF policies with 3600s inference and 600s capped Web scopes, refusing cross-workload mints', async () => {
+    const kwfPolicies = KWF_BOT_POLICIES.map(policy => ({
+      workload: policy.workload,
+      account: policy.account,
+      org: policy.org,
+      scopes: [...policy.scopes],
+      lifetimeSeconds: policy.lifetimeSeconds,
     }));
     const loaded = botTokenPolicies(
       { BOT_TOKEN_POLICIES: JSON.stringify(kwfPolicies) },
@@ -663,107 +660,87 @@ describe('the bot-token mint', () => {
 
     const store = recordingStore();
     const route = deps({ mint: { ...loaded, store: store.access } });
-    const kwfToken = await stsToken(KWF_INTERNAL_BOT_GRANT.workload);
+    const workloadTokens = new Map<string, string>();
+    const tokenFor = async (workload: string) => {
+      let token = workloadTokens.get(workload);
+      if (!token) {
+        token = await stsToken(workload);
+        workloadTokens.set(workload, token);
+      }
+      return token;
+    };
 
-    for (const account of KWF_INTERNAL_BOT_GRANT.subjects) {
-      const inferenceRes = await handleBotTokenRequest(
-        mintRequest(
-          { account, audience: 'kilo-gateway', scope: KILO_GATEWAY_INFERENCE_SCOPE },
-          kwfToken
-        ),
-        route
-      );
-      expect(inferenceRes.status).toBe(200);
-      const inferenceBody = BotTokenResponseSchema.parse(await inferenceRes.json());
-      expect(inferenceBody).toMatchObject({
-        audience: 'kilo-gateway',
-        scope: KILO_GATEWAY_INFERENCE_SCOPE,
-        expires_in: 3600,
-      });
-      const inferenceClaims = UtsAccessTokenClaimsSchema.parse(
-        decodeJwt(inferenceBody.access_token)
-      );
-      expect(inferenceClaims).toMatchObject({
-        sub: account,
-        org: KWF_INTERNAL_BOT_GRANT.organizationId,
-        client_id: KWF_INTERNAL_BOT_GRANT.workload,
-        req: KWF_INTERNAL_BOT_GRANT.workload,
-        bot_user: true,
-      });
-      expect(inferenceClaims.exp - inferenceClaims.iat).toBe(3600);
-
-      const usageRes = await handleBotTokenRequest(
-        mintRequest(
-          {
-            account,
-            audience: 'kilo-api',
-            scope: KILO_API_UTS_SCOPES.usageAnalyticsSelfRead,
-          },
-          kwfToken
-        ),
-        route
-      );
-      expect(usageRes.status).toBe(200);
-      const usageBody = BotTokenResponseSchema.parse(await usageRes.json());
-      expect(usageBody).toMatchObject({
-        audience: 'kilo-api',
-        scope: KILO_API_UTS_SCOPES.usageAnalyticsSelfRead,
-        expires_in: 600,
-      });
-      const usageClaims = UtsAccessTokenClaimsSchema.parse(decodeJwt(usageBody.access_token));
-      expect(usageClaims.exp - usageClaims.iat).toBe(600);
+    let expectedStoreCalls = 0;
+    for (const policy of KWF_BOT_POLICIES) {
+      const callerToken = await tokenFor(policy.workload);
+      for (const scope of policy.scopes) {
+        const audience = scope.startsWith('kilo-gateway:') ? 'kilo-gateway' : 'kilo-api';
+        const expectedLifetime = audience === 'kilo-gateway' ? 3600 : 600;
+        const res = await handleBotTokenRequest(
+          mintRequest({ account: policy.account, audience, scope }, callerToken),
+          route
+        );
+        expect(res.status).toBe(200);
+        const body = BotTokenResponseSchema.parse(await res.json());
+        expect(body).toMatchObject({ audience, scope, expires_in: expectedLifetime });
+        const claims = UtsAccessTokenClaimsSchema.parse(decodeJwt(body.access_token));
+        expect(claims).toMatchObject({
+          sub: policy.account,
+          org: policy.org,
+          client_id: policy.workload,
+          req: policy.workload,
+          bot_user: true,
+        });
+        expect(claims.exp - claims.iat).toBe(expectedLifetime);
+        expectedStoreCalls += 1;
+      }
     }
 
-    const controlReviewRes = await handleBotTokenRequest(
+    expect(store.calls).toHaveLength(expectedStoreCalls);
+
+    // Cross-workload and scope isolation: kwf-dashboard cannot mint inference for work-items,
+    // kwf-drain cannot mint usage or dispatch, and unknown accounts or non-KWF workloads fail closed before any store call.
+    const deniedDashboardInference = await handleBotTokenRequest(
+      mintRequest(
+        {
+          account: 'bot-internal-kwf-factory-work-items',
+          audience: 'kilo-gateway',
+          scope: KILO_GATEWAY_INFERENCE_SCOPE,
+        },
+        await tokenFor('kwf-dashboard')
+      ),
+      route
+    );
+    expect(deniedDashboardInference.status).toBe(400);
+    expect(await errorOf(deniedDashboardInference)).toMatchObject({ error: 'invalid_scope' });
+
+    const deniedDrainUsage = await handleBotTokenRequest(
       mintRequest(
         {
           account: KWF_FACTORY_CONTROL_ACCOUNT_ID,
           audience: 'kilo-api',
-          scope: KILO_API_UTS_SCOPES.codeReviewsDispatch,
+          scope: KILO_API_UTS_SCOPES.usageAnalyticsSelfRead,
         },
-        kwfToken
+        await tokenFor('kwf-drain')
       ),
       route
     );
-    expect(controlReviewRes.status).toBe(200);
-    const controlReviewBody = BotTokenResponseSchema.parse(await controlReviewRes.json());
-    expect(controlReviewBody.expires_in).toBe(600);
+    expect(deniedDrainUsage.status).toBe(400);
+    expect(await errorOf(deniedDrainUsage)).toMatchObject({ error: 'invalid_scope' });
 
-    const storeCallsAfterAllowed = store.calls.length;
-    expect(storeCallsAfterAllowed).toBe(KWF_INTERNAL_BOT_GRANT.subjects.length * 2 + 1);
-
-    // Non-control KWF accounts cannot mint code-reviews.dispatch; unknown accounts and other workloads fail closed before any store call.
-    const nonControlAccount = KWF_INTERNAL_BOT_GRANT.subjects.find(
-      account => account !== KWF_FACTORY_CONTROL_ACCOUNT_ID
-    );
-    if (!nonControlAccount) throw new Error('expected a non-control KWF subject');
-    const deniedReview = await handleBotTokenRequest(
+    const deniedJanitorCrossBot = await handleBotTokenRequest(
       mintRequest(
         {
-          account: nonControlAccount,
-          audience: 'kilo-api',
-          scope: KILO_API_UTS_SCOPES.codeReviewsDispatch,
-        },
-        kwfToken
-      ),
-      route
-    );
-    expect(deniedReview.status).toBe(400);
-    expect(await errorOf(deniedReview)).toMatchObject({ error: 'invalid_scope' });
-
-    const deniedUnknown = await handleBotTokenRequest(
-      mintRequest(
-        {
-          account: 'bot-internal-kwf-unknown',
+          account: 'bot-internal-kwf-security-janitors',
           audience: 'kilo-gateway',
           scope: KILO_GATEWAY_INFERENCE_SCOPE,
         },
-        kwfToken
+        await tokenFor('kwf-janitor')
       ),
       route
     );
-    expect(deniedUnknown.status).toBe(403);
-    expect(await errorOf(deniedUnknown)).toEqual({
+    expect(deniedJanitorCrossBot.status).toBe(403);
+    expect(await errorOf(deniedJanitorCrossBot)).toEqual({
       error: 'access_denied',
       error_description: 'unknown_account',
     });
@@ -781,7 +758,7 @@ describe('the bot-token mint', () => {
     );
     expect(deniedWorkload.status).toBe(403);
     expect(await errorOf(deniedWorkload)).toEqual({ error: 'insufficient_scope' });
-    expect(store.calls).toHaveLength(storeCallsAfterAllowed);
+    expect(store.calls).toHaveLength(expectedStoreCalls);
   });
 
   it('caps a scope that is not PAT-eligible at its registered lifetime', async () => {
@@ -946,6 +923,7 @@ describe('the bot-token mint', () => {
       recordingMailer: null,
       serviceTokens: callers.serviceTokens,
       botTokenCallers: callers.botTokenCallers,
+      runtimeDelegationCallers: callers.runtimeDelegationCallers,
       metadataFetcher: async () => {
         throw new Error('unexpected metadata fetch');
       },
@@ -1097,4 +1075,26 @@ describe('a minted bot token at a verifier', () => {
       status: 401,
     });
   });
+});
+
+it('charges the workload’s mint budget before the body or the store, and answers 429 past it', async () => {
+  const store = recordingStore();
+  const windows = newExchangeWindows();
+  const ports = deps({
+    mint: { status: 'on', policies: [policy], store: store.access },
+    windows,
+  });
+  const token = await stsToken(WORKLOAD);
+  // Spend all but the last mint of this minute's window.
+  const now = Date.now();
+  for (let spent = 1; spent < UTS_EXCHANGE_LIMITS.caller; spent += 1) {
+    expect(exchangeRetryAfter(windows, 'caller', WORKLOAD, now)).toBeNull();
+  }
+  expect((await handleBotTokenRequest(mintRequest(gatewayBody, token), ports)).status).toBe(200);
+  expect(store.calls).toHaveLength(1);
+  const refused = await handleBotTokenRequest(mintRequest(gatewayBody, token), ports);
+  expect(refused.status).toBe(429);
+  expect(refused.headers.get('Retry-After')).not.toBeNull();
+  expect(await refused.json()).toEqual({ error: 'slow_down', limit: 'caller' });
+  expect(store.calls).toHaveLength(1);
 });

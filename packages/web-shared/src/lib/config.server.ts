@@ -1,5 +1,6 @@
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import { getEnvVariable } from '@kilocode/web-shared/lib/dotenvx';
+import { KILO_ORGANIZATION_ID } from '@kilocode/web-shared/lib/organizations/constants';
 import 'server-only';
 import type { GATEWAY_PRODUCTION_SECRET_NAMES } from '@kilocode/web-shared/lib/ai-gateway/production-secret-names';
 
@@ -11,7 +12,7 @@ const deploymentEnvironment: DeploymentEnvironment = {
 };
 
 // Vercel sets both values to `production` only on a production deployment of the production
-// target; a staging, preview or local runtime never has both, whatever its NODE_ENV.
+// target; a preview or local runtime never has both, whatever its NODE_ENV.
 function isConfirmedVercelProduction(env: DeploymentEnvironment): boolean {
   return env.VERCEL_ENV === 'production' && env.VERCEL_TARGET_ENV === 'production';
 }
@@ -27,8 +28,8 @@ export function isConfirmedProductionRuntime(): boolean {
 /**
  * A credential switch whose sender is live on STS in production and does NOT go through
  * `resolveServiceSenderAuth`. In the confirmed Vercel production deployment it always resolves
- * `sts`, so a stale or missing environment value cannot return it to the shared secret. Staging,
- * previews and local development keep the configured switch, so they still exercise the rollback.
+ * `sts`, so a stale or missing environment value cannot return it to the shared secret. Previews
+ * and local development keep the configured switch, so they still exercise the rollback.
  */
 function productionPinnedSenderAuth(value: string | undefined): string | undefined {
   return isConfirmedVercelProduction(deploymentEnvironment) ? 'sts' : value;
@@ -80,30 +81,18 @@ export const BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL =
   getEnvVariable('BITBUCKET_CODE_REVIEW_WEBHOOK_BASE_URL') || '';
 export const LINKEDIN_CLIENT_ID = getEnvVariable('LINKEDIN_CLIENT_ID');
 export const USAGE_INGEST_URL = getEnvVariable('USAGE_INGEST_URL');
-// The STS issuer of this deployment's environment (https://sts.kiloapps.io, staging
-// https://sts-staging.kiloapps.io): the STS canary route verifies tokens it issued, for the
-// environment `STS_ISSUERS` names it under, and mints from it with the function's Vercel identity.
-// Empty or not one of `STS_ISSUERS`: the route answers 503.
+// The STS issuer for this deployment: https://sts.kiloapps.io in production or the loopback
+// issuer in local development.
 export const STS_URL = getEnvVariable('STS_URL') || '';
 
 export function isBoundedInternalServiceTokenIssuanceEnabled(): boolean {
   return getEnvVariable('BOUNDED_INTERNAL_SERVICE_TOKENS_ENABLED') === 'true';
-}
-export function isNativeResourceCredentialIssuanceEnabled(): boolean {
-  return (
-    getEnvVariable('NATIVE_RESOURCE_TOKENS_ENABLED') === 'true' &&
-    isSharedResourceTokenIssuanceEnabled()
-  );
 }
 export function isSharedResourceTokenIssuanceEnabled(): boolean {
   return getEnvVariable('SHARED_RESOURCE_TOKENS_ENABLED') === 'true';
 }
 const resourceTokenFamilyFlags = {
   'cloud-agent-next': 'CLOUD_AGENT_RESOURCE_TOKENS_ENABLED',
-  chat: 'CHAT_RESOURCE_TOKENS_ENABLED',
-  'delegated-resource': 'DELEGATED_RESOURCE_TOKENS_ENABLED',
-  'workflow-gateway': 'WORKFLOW_GATEWAY_RESOURCE_TOKENS_ENABLED',
-  'internal-bot': 'INTERNAL_BOT_RESOURCE_TOKENS_ENABLED',
 } as const;
 
 export type ResourceTokenFamily = keyof typeof resourceTokenFamilyFlags;
@@ -192,11 +181,8 @@ export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_USER_IDS = getEnvVariable(
 );
 
 // Comma-separated Kilo organization ids whose members may store a personal GitHub commit
-// signing key. There is no wildcard, and an entry that is not a UUID is ignored. Keep the list
-// out of the repository.
-export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS = getEnvVariable(
-  'GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS'
-);
+// signing key. There is no wildcard, and an entry that is not a UUID is ignored.
+export const GITHUB_PERSONAL_COMMIT_SIGNING_ENABLED_ORG_IDS = KILO_ORGANIZATION_ID;
 
 // Comma-separated Kilo user ids that may mint a `/v1` Sandbox API personal access token. Empty
 // disables the three sandbox capabilities for everyone; `*` enables every user. The Cloud Agent
@@ -244,9 +230,8 @@ export const GOOGLE_PLAY_INTEGRITY_CERT_DIGESTS = getEnvVariable(
 
 // Bouncer: configurable signup and inference admission, plus payment and usage evidence. Bouncer
 // runs in production only, so a Vercel production deployment defaults to it and a Vercel preview
-// (previews and the `staging` custom environment, both `VERCEL_ENV=preview`) does not; the Bouncer
-// client also ignores a set `BOUNCER_URL` there (`bouncerEnabledForDeployment`). Outside Vercel the
-// default follows NODE_ENV as before.
+// does not. The Bouncer client also ignores a set `BOUNCER_URL` there
+// (`bouncerEnabledForDeployment`). Outside Vercel the default follows NODE_ENV as before.
 export const BOUNCER_URL =
   getEnvVariable('BOUNCER_URL') ||
   (process.env.VERCEL_ENV === 'production' ||
@@ -498,8 +483,8 @@ export const WEB_INTERNAL_SENDER_AUTH = getEnvVariable('WEB_INTERNAL_SENDER_AUTH
  */
 export function isAdminStepUpEnabled(): boolean {
   // A confirmed Vercel production deployment always enforces step-up, so a
-  // missing, false or misspelled value cannot weaken production. Staging,
-  // previews and local development keep the opt-in switch.
+  // missing, false or misspelled value cannot weaken production. Previews and
+  // local development keep the opt-in switch.
   if (isConfirmedProductionRuntime()) return true;
   // Exact match: no trimming or casing variants, so a typo stays off.
   return getEnvVariable('ADMIN_STEP_UP_ENABLED') === 'true';

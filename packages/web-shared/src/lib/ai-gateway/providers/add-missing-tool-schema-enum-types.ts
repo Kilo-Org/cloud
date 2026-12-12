@@ -61,21 +61,20 @@ export function addMissingJsonSchemaEnumTypes(schema: unknown): EnumTypeCounts {
 }
 
 export function addMissingToolSchemaEnumTypes(request: GatewayRequest): void {
-  const affectedTools: ({ name: string } & EnumTypeCounts)[] = [];
-  const update = (name: string, schema: unknown) => {
+  let typedEnums = 0;
+  let untypedEnums = 0;
+  forEachToolSchema(request, (_name, schema) => {
     const counts = addMissingJsonSchemaEnumTypes(schema);
-    if (counts.typedEnums > 0 || counts.untypedEnums > 0) {
-      affectedTools.push({ name, ...counts });
-    }
-  };
+    typedEnums += counts.typedEnums;
+    untypedEnums += counts.untypedEnums;
+  });
 
-  forEachToolSchema(request, update);
-
-  if (affectedTools.length > 0) {
+  if (typedEnums > 0 || untypedEnums > 0) {
     warnExceptInTest('[addMissingToolSchemaEnumTypes] found tool schema enums without a type', {
       model: request.body.model,
       requestKind: request.kind,
-      tools: affectedTools,
+      typedEnums,
+      untypedEnums,
     });
   }
 }

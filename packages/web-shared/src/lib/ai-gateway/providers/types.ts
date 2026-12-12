@@ -5,9 +5,11 @@ import type { FraudDetectionHeaders } from '@kilocode/web-shared/lib/fraud-detec
 import type { OpenAiChatGptOwner } from '@kilocode/web-shared/lib/ai-gateway/openai-chatgpt/store';
 import type { ClaudeBillingOwner } from '@kilocode/web-shared/lib/ai-gateway/claude-billing/store';
 import {
+  CustomLlmApiKindSchema,
   ReasoningDetailsTransform,
+  type CustomLlmApiKind,
   type CustomLlmAwsBedrockCredentials,
-  type CustomLlmProvider,
+  type GatewayAiSdkProvider,
   type DirectByokModel,
   type ReasoningDetailsTransform as ReasoningDetailsTransformType,
 } from '@kilocode/db/schema-types';
@@ -52,20 +54,37 @@ export type TransformRequestContext = {
   session_id: string | null;
 };
 
-export type GatewayChatApiKind = GatewayRequest['kind'];
+export type GatewayChatApiKind = CustomLlmApiKind;
 
-export const GatewayChatApiKindSchema = z.enum([
-  'chat_completions',
-  'responses',
-  'messages',
-]) satisfies z.ZodType<GatewayChatApiKind>;
+export const GatewayChatApiKindSchema = CustomLlmApiKindSchema;
 
-/** The `opencode.ai_sdk_provider` that tells clients to use each API. */
+/**
+ * The `opencode.ai_sdk_provider` that tells clients to use each API. Clients that do not know a
+ * value, such as `google` in current Kilo clients, use Chat Completions.
+ */
 export const AI_SDK_PROVIDER_FOR_CHAT_API = {
   chat_completions: undefined,
   messages: 'anthropic',
   responses: 'openai',
-} as const satisfies Record<GatewayChatApiKind, CustomLlmProvider | undefined>;
+  generate_content: 'google',
+} as const satisfies Record<GatewayChatApiKind, GatewayAiSdkProvider | undefined>;
+
+/** The API clients use for a model listed with `aiSdkProvider`. */
+export function getChatApiForAiSdkProvider(
+  aiSdkProvider: GatewayAiSdkProvider | undefined
+): GatewayChatApiKind {
+  switch (aiSdkProvider) {
+    case 'anthropic':
+      return 'messages';
+    case 'openai':
+      return 'responses';
+    case 'google':
+      return 'generate_content';
+    case 'openrouter':
+    case undefined:
+      return 'chat_completions';
+  }
+}
 
 export type ProviderApiUrlOverrides = Readonly<Partial<Record<GatewayChatApiKind, string>>>;
 

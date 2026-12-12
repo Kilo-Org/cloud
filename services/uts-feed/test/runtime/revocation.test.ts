@@ -291,18 +291,16 @@ describe('routes', () => {
     expect(response.headers.get('Retry-After')).toBe('5');
   });
 
-  it('answer 503 with Retry-After in staging and production, where no STS issuer is set', async () => {
+  it('answer 503 with Retry-After in production, where no STS issuer is set', async () => {
     const reads = feedReads([okHead()], [okList]);
-    for (const environment of ['staging', 'production']) {
-      for (const path of [
-        '/revocation/head',
-        `/revocation/list/${listHash}`,
-        '/revocation/bootstrap',
-      ]) {
-        const response = await get(path, reads.binding, environment);
-        expect(response.status).toBe(503);
-        expect(response.headers.get('Retry-After')).toBe('60');
-      }
+    for (const path of [
+      '/revocation/head',
+      `/revocation/list/${listHash}`,
+      '/revocation/bootstrap',
+    ]) {
+      const response = await get(path, reads.binding, 'production');
+      expect(response.status).toBe(503);
+      expect(response.headers.get('Retry-After')).toBe('60');
     }
     expect(reads.calls).toEqual([]);
   });
@@ -405,7 +403,6 @@ describe('FeedReader entrypoint', () => {
 
   it.each([
     ...allowed.map(caller => ({ environment: 'production', caller })),
-    { environment: 'staging', caller: 'o11y' },
     { environment: 'development', caller: 'o11y' },
   ])('serves a well-formed $caller in $environment', async ({ environment, caller }) => {
     const ctx = Object.assign(createExecutionContext(), { props: { caller } });
@@ -424,7 +421,6 @@ describe('FeedReader entrypoint', () => {
   it.each([
     { environment: 'production', caller: 'kilo-ai-attribution' },
     { environment: 'production', caller: 'sts' },
-    { environment: 'staging', caller: 'sts-staging' },
     { environment: 'development', caller: 'sts-local' },
     { environment: 'production', caller: 'internal-read-proxy' },
     { environment: 'development', caller: 'internal-read-proxy-local' },
@@ -454,22 +450,18 @@ describe('FeedReader entrypoint', () => {
     }
   );
 
-  it('refuses internal-read-proxy in staging and development, and internal-read-proxy-local in staging', async () => {
-    for (const [environment, caller] of [
-      ['staging', 'internal-read-proxy'],
-      ['development', 'internal-read-proxy'],
-      ['staging', 'internal-read-proxy-local'],
-    ] as const) {
-      const ctx = Object.assign(createExecutionContext(), { props: { caller } });
-      const reader = new FeedReader(ctx, {
-        UTS_ENVIRONMENT: environment,
-        UTS_MINT: { signerKeys: async () => null },
-        UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
-        CF_VERSION_METADATA: { ...VERSION, id: `reader-irp-refused-${environment}-${caller}` },
-      });
-      expect(await reader.head()).toEqual({ status: 'refused' });
-      await waitOnExecutionContext(ctx);
-    }
+  it('refuses internal-read-proxy in development', async () => {
+    const ctx = Object.assign(createExecutionContext(), {
+      props: { caller: 'internal-read-proxy' },
+    });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      CF_VERSION_METADATA: { ...VERSION, id: 'reader-irp-refused-development' },
+    });
+    expect(await reader.head()).toEqual({ status: 'refused' });
+    await waitOnExecutionContext(ctx);
   });
 
   it('asks the widget-grant store for held grants only when its caller does', async () => {
@@ -499,12 +491,32 @@ describe('FeedReader entrypoint', () => {
   });
 
   it.each([
+    { caller: 'notifications', answer: { status: 'ok', revoked: [] } },
+    { caller: 'session-sync', answer: { status: 'refused' } },
+  ])('serves production widgetRevocations to $caller only if it reads them', async args => {
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const status = vi.fn(async () => ({ status: 'ok', revoked: [] }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: args.caller } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'production',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: { ...VERSION, id: `reader-widget-${args.caller}` },
+    });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual(
+      args.answer
+    );
+    expect(status).toHaveBeenCalledTimes(args.answer.status === 'ok' ? 1 : 0);
+    await waitOnExecutionContext(ctx);
+  });
+
+  it.each([
     'o11y',
     'web',
     'ai-gateway',
     'ai-attribution',
-    'session-sync-staging',
-    'sts-staging',
+    'session-sync-local',
     'sts-local',
     'internal-read-proxy-local',
     'constructor',

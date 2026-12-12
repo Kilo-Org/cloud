@@ -122,8 +122,8 @@ describe('POST /sts-canary/verify', () => {
 
   it('refuses 401 a token of another STS environment', async () => {
     stubFetch();
-    const staging = await verifyWith(await signToken(signer, ingestClaims({ env: 'staging' })));
-    expect(staging.status).toBe(401);
+    const other = await verifyWith(await signToken(signer, ingestClaims({ env: 'development' })));
+    expect(other.status).toBe(401);
   });
 
   it('answers 405 for another method and 503 without STS_URL or a valid STS_ENVIRONMENT', async () => {
@@ -144,13 +144,12 @@ describe('POST /sts-canary/verify', () => {
 
   it('answers 503 when STS_ENVIRONMENT disagrees with the environment of STS_URL', async () => {
     stubFetch();
-    const token = await signToken(signer, ingestClaims({ env: 'staging' }));
+    const token = await signToken(signer, ingestClaims({ env: 'development' }));
     for (const env of [
       // A listed issuer under another environment, even with a token of that environment.
-      { STS_URL, STS_ENVIRONMENT: 'staging' },
-      { STS_URL: 'https://sts-staging.kiloapps.io', STS_ENVIRONMENT: 'production' },
+      { STS_URL, STS_ENVIRONMENT: 'development' },
       // An unlisted non-loopback issuer, whatever the environment.
-      { STS_URL: 'https://sts.example.test', STS_ENVIRONMENT: 'staging' },
+      { STS_URL: 'https://sts.example.test', STS_ENVIRONMENT: 'development' },
       { STS_URL: 'https://sts.example.test', STS_ENVIRONMENT: 'production' },
     ]) {
       const refused = await handleStsCanaryVerify(
@@ -168,7 +167,7 @@ describe('POST /sts-canary/verify', () => {
         ? Response.json(signer.jwks)
         : new Response('unexpected', { status: 599 })
     );
-    for (const environment of ['staging'] as const) {
+    for (const environment of ['development'] as const) {
       const token = await signToken(signer, ingestClaims({ iss: loopback, env: environment }));
       const response = await handleStsCanaryVerify(
         new Request(VERIFY_URL, { method: 'POST', headers: { authorization: `Bearer ${token}` } }),
@@ -207,7 +206,7 @@ describe('GET /.well-known/oauth-protected-resource/sts-canary/verify', () => {
   it('is absent while the canary STS settings are missing or disagree', () => {
     expect(stsCanaryResourceMetadata({})).toBeNull();
     expect(stsCanaryResourceMetadata({ STS_URL })).toBeNull();
-    expect(stsCanaryResourceMetadata({ STS_URL, STS_ENVIRONMENT: 'staging' })).toBeNull();
+    expect(stsCanaryResourceMetadata({ STS_URL, STS_ENVIRONMENT: 'development' })).toBeNull();
   });
 });
 
@@ -313,7 +312,7 @@ describe('scheduled STS canary', () => {
         STS: sts,
         STS_CANARY_ENABLED: 'true',
         STS_URL: 'http://localhost:8825',
-        STS_ENVIRONMENT: 'staging',
+        STS_ENVIRONMENT: 'development',
         WEB_STS_CANARY_URL: loopbackWeb,
       },
       context()

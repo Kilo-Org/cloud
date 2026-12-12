@@ -67,7 +67,7 @@ describe('client id URL guard', () => {
     ['https://app.localhost/client.json', 'names a private host'],
     ['https://router.home.arpa/client.json', 'names a private host'],
     ['https://kiloapps.io/client.json', 'names a Kilo host'],
-    ['https://uts-staging.kiloapps.io/client.json', 'names a Kilo host'],
+    ['https://uts.kiloapps.io/client.json', 'names a Kilo host'],
     ['https://kilo.ai/client.json', 'names a Kilo host'],
     ['https://app.kilo.ai/client.json', 'names a Kilo host'],
     ['https://kilocode.ai/client.json', 'names a Kilo host'],

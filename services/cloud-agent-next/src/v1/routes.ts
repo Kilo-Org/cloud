@@ -1,5 +1,5 @@
 import { createMessageId } from '../session/message-id.js';
-import type { Context, Hono } from 'hono';
+import type { Hono } from 'hono';
 import { TRPCError } from '@trpc/server';
 import { and, desc, eq, isNull } from 'drizzle-orm';
 import { cli_sessions_v2, cloud_agent_worktrees } from '@kilocode/db/schema';
@@ -96,17 +96,15 @@ import {
 import type { V1RouteId } from './scopes.js';
 import { V1_ENTITLEMENT_EXEMPT_ROUTES, V1_ROUTES, V1_PUBLIC_ROUTE_IDS } from './scopes.js';
 import { v1OpenApiDocument } from './openapi.js';
+import { json, rememberAuth, requireAuth, type V1Handler } from './http.js';
+import { chatFeedHandlers } from './chat-feed-routes.js';
+import { environmentHandlers } from './environments.js';
+import { environmentBuildHandlers } from './environment-builds.js';
+import { profileHandlers } from './profiles.js';
 
 const SANDBOX_BODY_BYTES = 64 * 1024;
 const EXEC_BODY_BYTES = 128 * 1024;
 const FILE_BYTES = 10 * 1024 * 1024;
-
-function json(value: unknown, status = 200, headers: Record<string, string> = {}): Response {
-  return Response.json(value, {
-    status,
-    headers: { 'cache-control': 'no-store', ...headers },
-  });
-}
 
 function accepted(
   input: { operationId: string; retryAfterSeconds: number; generation: string; status?: string },
@@ -124,15 +122,6 @@ function accepted(
       'retry-after': String(input.retryAfterSeconds),
     }
   );
-}
-
-/** The one authentication of a request, cached so a handler never verifies twice. */
-const v1Auths = new WeakMap<Request, V1Auth | null>();
-
-function requireAuth(c: Context<HonoContext>): V1Auth {
-  const auth = v1Auths.get(c.req.raw) ?? null;
-  if (auth === null) throw new V1Failure(401, 'unauthorized', 'Authentication is required');
-  return auth;
 }
 
 /** The request's `Prefer: wait=N` clamped to 0..20 seconds. */
@@ -230,7 +219,11 @@ function idempotentHeaders(key: string | null): Record<string, string> {
 
 /** Registers every `/v1` route. The route table and the scope map are the same list. */
 export function registerV1Routes(app: Hono<HonoContext>): void {
-  const handlers: Readonly<Record<V1RouteId, (c: Context<HonoContext>) => Promise<Response>>> = {
+  const handlers: Readonly<Record<V1RouteId, V1Handler>> = {
+    ...chatFeedHandlers,
+    ...environmentHandlers,
+    ...environmentBuildHandlers,
+    ...profileHandlers,
     'GET /v1/openapi.json': async () =>
       json(v1OpenApiDocument(), 200, { 'cache-control': 'public, max-age=300' }),
 
@@ -269,17 +262,10 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         await readJsonBody(c.req.raw, SANDBOX_BODY_BYTES)
       );
       await assertWorkspaceInputOwnership(c.env, auth.principal, body);
-      if (body.environmentId !== undefined || body.profileId !== undefined) {
-        throw invalid(
-          'unsupported_workspace_mode',
-          'Environment-backed sandboxes are not available yet'
-        );
-      }
       const repositories = body.repositories ?? [];
-      if (repositories.length > 1) {
+      if (body.environmentId === undefined && repositories.length > 1) {
         throw invalid('unsupported_repositories', 'One repository per sandbox is supported');
       }
-      const repository = repositories[0];
       const key = readIdempotencyKey(c.req.raw);
       const claim =
         key === null
@@ -290,23 +276,30 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
               operation: 'sandboxes.create',
               key,
               intent: body,
+              // The stored answer may be an R2 artifact. Check the sandbox still
+              // exists for this caller before the artifact is read, so a delete
+              // replays the route's 404 rather than an unavailable artifact.
+              beforeReplay: async resourceId => {
+                if (resourceId === null) return;
+                const { loadWorkspaceForOwner } = await import('./admission.js');
+                const row = await loadWorkspaceForOwner(
+                  c.env,
+                  auth.principal,
+                  `worktree_${resourceId}`
+                );
+                if (row === null || row.deletionStartedAt !== null)
+                  throw notFound('No such sandbox');
+              },
             });
-      if (claim !== null && claim.kind === 'replay') {
-        const replayed = claim.body as { id?: unknown } | null;
-        if (typeof replayed?.id === 'string') {
-          const { loadWorkspaceForOwner } = await import('./admission.js');
-          const row = await loadWorkspaceForOwner(c.env, auth.principal, `worktree_${replayed.id}`);
-          if (row === null || row.deletionStartedAt !== null) throw notFound('No such sandbox');
-        }
-        return replayResponse(claim);
-      }
+      if (claim !== null && claim.kind === 'replay') return replayResponse(claim);
       try {
         const info = await createSandbox(c.env, auth, {
-          provider: body.provider,
-          size: body.size,
+          ...(body.provider === undefined ? {} : { provider: body.provider }),
+          ...(body.size === undefined ? {} : { size: body.size }),
           sandboxId: claim?.resourceId,
-          mode: repository === undefined ? 'blank' : 'repository',
-          ...(repository === undefined ? {} : { repository }),
+          ...(body.environmentId === undefined ? {} : { environmentId: body.environmentId }),
+          ...(body.profileId === undefined ? {} : { profileId: body.profileId }),
+          ...(repositories.length === 0 ? {} : { repositories }),
           ...(body.idleTimeoutSeconds === undefined
             ? {}
             : { idleTimeoutSeconds: body.idleTimeoutSeconds }),
@@ -943,7 +936,7 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       try {
         if (route.id !== 'GET /v1/openapi.json') {
           const auth = await authenticateV1(c.env, c.req.raw, route.id, requestContext(c));
-          v1Auths.set(c.req.raw, auth);
+          rememberAuth(c.req.raw, auth);
           if (auth !== null && !V1_ENTITLEMENT_EXEMPT_ROUTES.has(route.id)) {
             assertSandboxV1Enabled(c.env, auth.principal);
           }
@@ -964,12 +957,50 @@ const ROUTE_REFUSALS = new Set([
   'idempotency_key_reused',
   'idempotency_in_progress',
   'idempotency_conflict',
+  'idempotency_key_required',
   'payload_too_large',
   'sandbox_not_running',
   'sandbox_starting',
   'file_exists',
   'revision_mismatch',
   'model_required',
+  // Configuration refusals: a saved environment or profile is refused before a write.
+  'invalid_repository',
+  'invalid_allocation',
+  'allocation_not_offered',
+  'aws_compute_not_ready',
+  'insufficient_role',
+  'environment_exists',
+  'configuration_conflict',
+  'precondition_failed',
+  'profile_exists',
+  'profile_in_use',
+  'build_unsupported',
+  'build_in_progress',
+  'build_revision_changed',
+  'build_cleanup_pending',
+  'build_repository_unauthorized',
+  'build_billing_blocked',
+  'build_container_limit_reached',
+  'build_network_secrets_require_cloudflare',
+  'build_network_secret_configuration_invalid',
+  // Sandbox refusals: an environment, profile or placement that cannot serve this request.
+  'environment_access_denied',
+  'environment_not_ready',
+  'environment_unavailable',
+  'environment_changed',
+  'environment_secret_protection_unavailable',
+  'environment_secrets_unavailable',
+  'profile_access_denied',
+  'profile_unavailable',
+  'repositories_not_in_environment',
+  'unsupported_environment_allocation',
+  'unsupported_repository_platform',
+  'unsupported_repositories',
+  'unsupported_allocation',
+  'invalid_network_secrets',
+  'egress_allowlist_too_large',
+  'workspace_conflict',
 ]);
 
 function handleFailure(routeId: V1RouteId, error: unknown): Response {

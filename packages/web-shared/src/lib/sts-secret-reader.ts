@@ -170,8 +170,7 @@ async function readSelected(
  * which Next.js awaits before route handlers. Installing loads nothing. Only the exact production
  * target enrolls names, and only the names the app passes: each app lists every secret it reads
  * from its bundle, so an app that does not list `INTERNAL_API_SECRET` keeps its environment
- * value. The custom staging environment and every other preview or development target keep their
- * environment values; no staging STS reader has been proven.
+ * value. All other targets keep their environment values.
  *
  * `optionalNames` are enrolled too, but never required for the complete-bundle check: the manager
  * publishes them after their policy grant, and until then each read answers the environment value.

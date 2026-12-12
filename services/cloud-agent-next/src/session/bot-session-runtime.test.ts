@@ -51,6 +51,12 @@ vi.mock(import('@kilocode/worker-utils/sts-sender'), async importOriginal => ({
     token: `fixture-${request.scope}`,
   }),
 }));
+vi.mock(import('@kilocode/service-token-client'), async importOriginal => ({
+  ...(await importOriginal()),
+  workerServiceTokensFor: () => ({
+    get: async (request: { scope: string }) => `fixture-${request.scope}`,
+  }),
+}));
 vi.mock('../router/handlers/session-creation-preflight.js', () => ({
   preflightSessionCreation: async (input: unknown) => input,
 }));
@@ -108,6 +114,7 @@ const env = {
   USER_BEARER_ACCEPT: 'legacy-and-uts',
   NEXTAUTH_SECRET: 'synthetic-intent-key',
   UTS_FEED: fixture.feed,
+  STS: { mintTokens: async () => ({ status: 'unavailable' }) },
   KILOCODE_BACKEND_BASE_URL: 'http://127.0.0.1:8811',
   SESSION_INGEST: { createSessionForCloudAgent: async () => undefined },
   CONTAINER_USAGE_METER: { getBillingMode: async () => 'shadow' },
@@ -237,7 +244,8 @@ function resetRuntime() {
 }
 
 beforeAll(() => {
-  vi.stubGlobal('fetch', async (url: URL, init: RequestInit) => {
+  vi.stubGlobal('fetch', async (input: string | URL, init: RequestInit) => {
+    const url = new URL(input);
     const authorization = new Headers(init.headers).get('authorization');
     const body: unknown = JSON.parse(z.string().parse(init.body));
     if (

@@ -10,6 +10,7 @@ import { cloud_agent_worktrees } from '@kilocode/db/schema';
 import { readEnvironmentReference, verifyProfileOwnership } from '@kilocode/cloud-agent-profile';
 import { TRPCError } from '@trpc/server';
 import type { WorkspaceSpecRecord } from '../control-plane/sandbox/workspace-spec.js';
+import type { EnvironmentBuildTarget } from '../environment-build/target.js';
 import { getPgDb } from '../db/pg.js';
 import { validateBalanceOnly } from '../balance-validation.js';
 import { billingModeForOwner } from '../sandbox-selection.js';
@@ -17,7 +18,8 @@ import { containersBillingIdentity } from '../container-usage-context.js';
 import { logControlDiagnostic } from '../sandbox-control/diagnostics.js';
 import type { SandboxProviderBinding } from '../sandbox-provider-binding.js';
 import { SandboxProviderBindingSchema } from '../sandbox-provider-binding.js';
-import { byocOwnerFields, type ByocOwner } from '../byoc/owner.js';
+import { byocOwnerFields, enrolledByocOwner, type ByocOwner } from '../byoc/owner.js';
+import { enrolledByocVercelOwner } from '../byoc/vercel-owner.js';
 import { ByocAwsProviderError, fetchAwsByocConnection } from '../byoc/aws-credential-resolver.js';
 import {
   ByocCredentialResolverError,
@@ -580,4 +582,80 @@ export async function assertBillableBalance(
     retryable: true,
     retryAfterSeconds: 2,
   });
+}
+
+/** Rechecking a running build's live entitlement: a denial, a retryable unknown, or allowed. */
+export type LiveBuildAdmission = { ok: true } | { ok: false; reason: string; retryable: boolean };
+
+/**
+ * The live builder gate. Initial target resolution already requires provider enrollment, but a
+ * saved BYOC connection can outlive the owner's enrollment, so launch and renewal check it
+ * again. A billing or connection lookup that cannot answer is retryable, never a denial: a
+ * transient outage must not stop a healthy build.
+ */
+export async function admitLiveEnvironmentBuildTarget(
+  env: Env,
+  principal: V1Principal,
+  target: EnvironmentBuildTarget
+): Promise<LiveBuildAdmission> {
+  const owner = {
+    userId: principal.userId,
+    ...(principal.orgId === null ? {} : { orgId: principal.orgId }),
+  };
+  if (target.provider === 'aws-ec2' && enrolledByocOwner(env.BYOC_AWS_IDS, owner) === undefined) {
+    return { ok: false, reason: 'byoc_not_enrolled', retryable: false };
+  }
+  if (target.provider === 'vercel' && enrolledByocVercelOwner(env, owner) === undefined) {
+    return { ok: false, reason: 'byoc_not_enrolled', retryable: false };
+  }
+  try {
+    await admitEnvironmentBuildTarget(env, principal, target);
+    return { ok: true };
+  } catch (error) {
+    if (error instanceof V1Failure) {
+      return { ok: false, reason: error.code, retryable: error.status === 503 };
+    }
+    throw error;
+  }
+}
+
+/**
+ * The builder-target compute gate for `POST /v1/environments/:id/builds`. The build target is
+ * resolved from the saved environment first, because a build can select a managed Cloudflare
+ * builder even when the caller has BYOC enrolled. The free native builder is refused: a
+ * managed builder needs paid managed compute or the rollout's managed-compute allowlist, and a
+ * BYOC builder needs the ready connection that named its credential.
+ */
+export async function admitEnvironmentBuildTarget(
+  env: Env,
+  principal: V1Principal,
+  target: EnvironmentBuildTarget
+): Promise<void> {
+  if (target.provider === 'cloudflare-containers') {
+    const allocation =
+      PROVIDER_SIZES['kilo-managed'][target.instance === 'standard-4' ? 'large' : 'small'];
+    if (!(await managedComputePaid(env, principal, allocation))) {
+      logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+        reason: 'builder_managed_compute_not_paid',
+        hasOrganization: principal.orgId !== null,
+      });
+      throw forbidden(
+        'byoc_or_paid_compute_required',
+        'Environment builds require a ready BYOC connection or paid managed compute'
+      );
+    }
+    return;
+  }
+  const byoc = await byocEntitlement(env, principal, target.provider);
+  if (byoc === null || byoc.credentialId !== target.credentialId) {
+    logRefusal('cloud_agent_sandbox_v1_admission_refused', {
+      reason: 'builder_byoc_not_ready',
+      provider: target.provider,
+      hasOrganization: principal.orgId !== null,
+    });
+    throw forbidden(
+      'byoc_or_paid_compute_required',
+      'Environment builds require a ready BYOC connection or paid managed compute'
+    );
+  }
 }

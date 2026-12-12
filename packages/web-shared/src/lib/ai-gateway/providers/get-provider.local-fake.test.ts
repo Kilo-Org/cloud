@@ -478,7 +478,7 @@ describe('getProvider ChatGPT connection routing order', () => {
     env.restore();
   });
 
-  test('a terminal connection failure never resolves to another billing path', async () => {
+  test('a terminal connection failure lets the owner key serve, as a later request would', async () => {
     const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });
     jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
     jest.mocked(resolveOpenAiChatGptAccessToken).mockResolvedValue({ kind: 'terminal' });
@@ -487,12 +487,24 @@ describe('getProvider ChatGPT connection routing order', () => {
 
     const result = await getProvider(getProviderInput(responsesInput('openai/gpt-5-nano')));
 
+    const route = await onlyRoute(result);
+    expect(route.provider.type).not.toBe('openai-chatgpt');
+    expect(route.userByok).not.toBeNull();
+    expect(decrypt).toHaveBeenCalled();
+    env.restore();
+  });
+
+  test('a terminal connection failure without a serving key is refused, never Kilo credits', async () => {
+    const env = replaceEnv({ OPENAI_CHATGPT_API_KEY: 'partner-project-key' });
+    jest.mocked(readOpenAiChatGptStoredConnection).mockResolvedValue(storedConnection());
+    jest.mocked(resolveOpenAiChatGptAccessToken).mockResolvedValue({ kind: 'terminal' });
+
+    const result = await getProvider(getProviderInput(responsesInput('openai/gpt-5-nano')));
+
     expect(result).toEqual({
-      kind: 'chatgpt-reconnect',
-      message: 'Your ChatGPT connection has expired. Reconnect to continue.',
+      kind: 'byok-kilo-credits-fallback-refused',
+      reasons: [{ route: 'chatgpt', reason: 'reconnect' }],
     });
-    expect(shouldRouteToVercel).not.toHaveBeenCalled();
-    expect(decrypt).not.toHaveBeenCalled();
     env.restore();
   });
 

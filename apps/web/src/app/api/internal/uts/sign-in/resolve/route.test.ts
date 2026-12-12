@@ -33,14 +33,13 @@ import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { lookupSso } from '@/lib/organizations/workos-authority';
-import { verifyServiceToken } from '@/lib/internal-api-auth';
+import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
 import { POST } from './route';
 
 jest.mock('@/lib/internal-api-auth', () => ({
-  webStsDeployment: () => ({ environment: 'development', origin: 'http://localhost:3000' }),
-  verifyServiceToken: jest.fn(),
+  verifyInternalServiceCall: jest.fn(),
 }));
 const mockSend = jest.fn<Promise<AccountImportDelivery>, [WebMirrorImportRequest]>();
 const mockEmailReserved = jest.fn<Promise<boolean | null>, [string, string]>();
@@ -100,7 +99,12 @@ const users: string[] = [];
 const organizationIds: string[] = [];
 const initialSwitch = process.env.UTS_WEB_ACCOUNT_COPY;
 const initialBrowser = process.env.UTS_BROWSER_SESSIONS;
-const grant = { workload: 'uts', caller: 'uts', scope: 'web:uts-sign-in.resolve' };
+const admission = jest.mocked(verifyInternalServiceCall);
+const deployment = {
+  environment: 'development',
+  issuer: 'http://localhost:3000',
+  origin: 'http://localhost:3000',
+} as const;
 /** What a current Worker sends: the answers it understands and the client it authenticated with. */
 const workerHeaders = {
   'x-uts-resolve-capabilities': 'mailbox_unverified',
@@ -123,7 +127,7 @@ const call = (
 
 beforeEach(() => {
   process.env.UTS_WEB_ACCOUNT_COPY = 'on';
-  jest.mocked(verifyServiceToken).mockResolvedValue({ ok: true, grant });
+  admission.mockReset().mockResolvedValue({ ok: true, deployment });
   const actual = jest.requireActual<typeof AccountSnapshotModule>(
     '@kilocode/web-shared/lib/uts-bff/account-snapshot'
   );
@@ -215,6 +219,41 @@ it('separates the collision prompt from exact provider ownership, even when emai
   );
 });
 
+it('migrates a legacy personal @googlemail.com Google sign-in directly', async () => {
+  const id = randomUUID();
+  const email = `${id}@googlemail.com`;
+  const subject = randomUUID();
+  users.push(id);
+  await db
+    .insert(kilocode_users)
+    .values(defineTestUserInsert({ id, google_user_email: email, hosted_domain: '@@personal@@' }));
+  await db.insert(user_auth_provider).values({
+    provider: 'google',
+    provider_account_id: subject,
+    kilo_user_id: id,
+    email,
+    hosted_domain: '@@personal@@',
+    avatar_url: '',
+  });
+  expect(await (await call({ provider: 'google', subject, emailHint: email })).json()).toEqual({
+    outcome: 'ready',
+    accountId: id,
+  });
+  expect(mockSend).toHaveBeenCalledWith(
+    expect.objectContaining({
+      app_user_id: id,
+      primary_email: email,
+      verified_identities: [
+        expect.objectContaining({
+          provider: 'google',
+          provider_subject: subject,
+          verified_email: email,
+        }),
+      ],
+    })
+  );
+});
+
 it('takes a LinkedIn method to the mailbox step until LinkedIn is approved, and enrolls it once confirmed', async () => {
   const fixture = await seed('linkedin');
   // The mirror leaves an unapproved LinkedIn method out, so nothing proves the primary yet.
@@ -246,6 +285,43 @@ it('takes a LinkedIn method to the mailbox step until LinkedIn is approved, and 
     .where(eq(user_auth_provider.kilo_user_id, fixture.id))
     .orderBy(user_auth_provider.provider);
   expect(providers).toEqual([{ provider: 'email' }, { provider: 'linkedin' }]);
+});
+
+it('refuses an email sign-in for an account with an active deletion request', async () => {
+  const fixture = await seed('google');
+  await db.insert(user_deletion_requests).values({
+    id: randomUUID(),
+    user_id: fixture.id,
+    status: UserDeletionRequestStatus.Pending,
+    target_email: fixture.email,
+    target_email_hmac: await hmacDeletionEmail(normalizeDeletionEmail(fixture.email)),
+    cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+  });
+  expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
+    outcome: 'refused',
+  });
+  expect(mockSend).not.toHaveBeenCalled();
+  const providers = await db
+    .select({ provider: user_auth_provider.provider })
+    .from(user_auth_provider)
+    .where(eq(user_auth_provider.kilo_user_id, fixture.id));
+  expect(providers).toEqual([{ provider: 'google' }]);
+});
+
+it('refuses an exact provider sign-in for an account with an active deletion request', async () => {
+  const fixture = await seed('google');
+  await db.insert(user_deletion_requests).values({
+    id: randomUUID(),
+    user_id: fixture.id,
+    status: UserDeletionRequestStatus.Pending,
+    target_email: fixture.email,
+    target_email_hmac: await hmacDeletionEmail(normalizeDeletionEmail(fixture.email)),
+    cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+  });
+  expect(await (await call({ provider: 'google', subject: fixture.subject })).json()).toEqual({
+    outcome: 'refused',
+  });
+  expect(mockSend).not.toHaveBeenCalled();
 });
 
 it('does not enroll an unconfirmed primary, even when the proof address matches it exactly', async () => {
@@ -337,6 +413,40 @@ it('commits Web proof and a pending copy before calling UTS, and leaves them on 
   expect(await (await call({ provider: 'email', subject: fixture.email })).json()).toEqual({
     outcome: 'ready',
     accountId: fixture.id,
+  });
+});
+
+it('refuses a sign-in whose deletion request lands while UTS imports the copy', async () => {
+  const fixture = await seed('google');
+  mockSend.mockImplementationOnce(async snapshot => {
+    // The request sets no column on the user row: only the post-delivery fence can see it.
+    await db.insert(user_deletion_requests).values({
+      id: randomUUID(),
+      user_id: fixture.id,
+      status: UserDeletionRequestStatus.Pending,
+      target_email: fixture.email,
+      target_email_hmac: await hmacDeletionEmail(normalizeDeletionEmail(fixture.email)),
+      cloud_subject_resolution: UserDeletionCloudSubjectResolution.CurrentUser,
+    });
+    return {
+      status: 200,
+      retryAfterMs: 0,
+      result: { outcome: 'imported', source_version: snapshot.source_version },
+    };
+  });
+  expect(await (await call({ provider: 'google', subject: fixture.subject })).json()).toEqual({
+    outcome: 'refused',
+  });
+  expect(mockSend).toHaveBeenCalledTimes(1);
+  // The copy already landed active in UTS, so Web blocks it there before refusing.
+  expect(
+    await db
+      .select({ kind: uts_web_authority_outbox.kind, body: uts_web_authority_outbox.body })
+      .from(uts_web_authority_outbox)
+      .where(eq(uts_web_authority_outbox.subject, fixture.id))
+  ).toContainEqual({
+    kind: 'revoke',
+    body: expect.objectContaining({ actor: 'system:account-deletion', reason: 'access_block' }),
   });
 });
 
@@ -1099,11 +1209,8 @@ it('finds and enrolls a mixed-case primary with no normalized email', async () =
 
 it('requires service authorization and enables exact copy at browser cutover', async () => {
   const fixture = await seed('google');
-  jest.mocked(verifyServiceToken).mockResolvedValueOnce({
+  admission.mockResolvedValueOnce({
     ok: false,
-    status: 403,
-    error: 'insufficient_scope',
-    reason: 'scope',
     response: new Response(null, { status: 403 }),
   });
   expect((await call({ provider: 'google', subject: fixture.subject })).status).toBe(403);
@@ -1265,7 +1372,7 @@ it('keeps proof and authority unchanged for an expired receipt still within the 
   ).toEqual({ source_version: 3 });
 });
 
-it("refreshes another environment's positive proof with this deployment's observation", async () => {
+it('replaces a historical staging proof with a development observation', async () => {
   const fixture = await seed('github');
   // A production copy refuses that proof first; the live sign-in is the fresh observation.
   mockMirror.mockResolvedValueOnce({

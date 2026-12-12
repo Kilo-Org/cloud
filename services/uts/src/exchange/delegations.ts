@@ -6,8 +6,15 @@ import {
 import { and, eq, gt, sql } from 'drizzle-orm';
 import { z } from 'zod';
 import { type WaitUntil, withIdentityStore } from '../db/client';
-import { deviceSessions, refreshGrants, runtimeDelegations as leases } from '../db/schema';
+import {
+  deviceSessions,
+  refreshGrants,
+  revocations,
+  runtimeDelegations as leases,
+} from '../db/schema';
 import type { DelegatedExchangeInput, DelegatedExchangeResult } from '../grants/store';
+import type { FeedEntry } from '../revocation/entries';
+import { liveFeedEntries } from '../revocation/store';
 import { grantBinding, runtimeDelegationBinding } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
@@ -56,7 +63,11 @@ export type RuntimeDelegations = {
   renew(
     input: Delegation & { pepper: PepperProof; issuedAt: Date; maxLifetimeSeconds: number }
   ): Promise<z.infer<typeof RenewedSchema> | null>;
-  revoke(input: Delegation): Promise<void>;
+  /**
+   * Deletes the lease and returns its live `runtime_lease` feed entry, which a retried revoke
+   * returns again so the caller republishes it.
+   */
+  revoke(input: Delegation): Promise<FeedEntry[]>;
 };
 
 export function runtimeDelegations(
@@ -132,9 +143,9 @@ export function runtimeDelegations(
       }),
     renew: ({ environment, actor, id, pepper, issuedAt, maxLifetimeSeconds }) =>
       withIdentityStore(connectionString, context, async store => {
-        const authority = await authorityOf(
-          await store.drizzle(db => runtimeDelegationBinding(db, id))
-        );
+        const binding = await store.drizzle(db => runtimeDelegationBinding(db, id));
+        if (binding === null) return null;
+        const authority = await authorityOf(binding);
         return store.transaction(async tx => {
           const generation = await lockRuntimePepper(tx, environment);
           if (generation === null) return null;
@@ -212,17 +223,26 @@ export function runtimeDelegations(
           });
         });
       }),
-    async revoke({ environment, actor, id }) {
-      await withIdentityStore(connectionString, context, store =>
-        store.drizzle(tx =>
-          tx
+    revoke: ({ environment, actor, id }) =>
+      withIdentityStore(connectionString, context, store =>
+        store.transaction(async tx => {
+          const deleted = await tx
             .delete(leases)
             .where(
               and(eq(leases.id, id), eq(leases.environment, environment), eq(leases.actor, actor))
             )
-        )
-      );
-    },
+            .returning({ id: leases.id });
+          // Only a lease this store held gets an entry: the route revokes the same id in the bot
+          // runtime store too, which publishes its own.
+          if (deleted.length !== 0)
+            await tx.execute(sql`
+              INSERT INTO ${revocations} (kind, subject_id, feed_expires_at)
+              VALUES ('runtime_lease', ${id}, now() + interval '20 minutes')
+              ON CONFLICT (kind, subject_id) DO NOTHING
+            `);
+          return liveFeedEntries(tx, 'runtime_lease', id);
+        })
+      ),
   };
 }
 

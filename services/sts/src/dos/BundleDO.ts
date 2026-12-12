@@ -25,6 +25,7 @@ import {
   STALE_AFTER_MS,
   REFRESHER_CHECK_INTERVAL_MS,
   RELAY_DELAY_MS,
+  RELAY_RETRY_MS,
 } from '../constants';
 import { createEncryptionKey, openJson, sealJson } from '../crypto/aes';
 import { loadOrCreateKey } from '../crypto/key-store';
@@ -63,21 +64,30 @@ const BUNDLE_GENERATION_KEY = 'bundle-generation';
  */
 export const REVALIDATION_AUDIT_INTERVAL_MS = 24 * 60 * 60 * 1000;
 const REVALIDATION_AUDIT_KEY_PREFIX = 'revalidation-audit:';
+/**
+ * Bounded delivered-key backfill: one small slice on startup, one bounded slice per alarm.
+ * Bounding each alarm by both row count and projected index keys keeps SQLite work well below
+ * Cloudflare's 30s Durable Object CPU limit without relying on `Date.now()` advancing during
+ * synchronous `workerd` execution, and yields between 1s alarm ticks so live `/v1/bundle` RPCs
+ * are not starved.
+ */
+const DELIVERED_KEY_BACKFILL_ROWS = 500;
+const DELIVERED_KEY_BACKFILL_KEYS_PER_STARTUP = 1_000;
+const DELIVERED_KEY_BACKFILL_KEYS_PER_ALARM = 5_000;
+const DELIVERED_KEY_BACKFILL_RETRY_MS = 1_000;
+const DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS = RELAY_RETRY_MS;
+const RELAY_NEXT_AT_KEY = 'audit-relay-next-at';
+const BACKFILL_PENDING_KEY = 'delivered-key-backfill-pending';
 
 const BundleKeysSchema = z.strictObject({
   sealKey: z.string().min(1),
   etagKey: z.string().min(1),
 });
 
-type TargetValidator = { kind: 'not_modified'; sourceEtag: string; etag: string };
-
-/**
- * A stored bundle, the copy projected to a different policy, or a cached conditional match.
- */
+/** A stored bundle, or the copy projected to a different policy. */
 type ServedBundle =
   | { kind: 'stored'; etag: string }
-  | { kind: 'narrowed'; etag: string; secrets: BundleSecrets; missing: string[] }
-  | TargetValidator;
+  | { kind: 'narrowed'; etag: string; secrets: BundleSecrets; missing: string[] };
 
 type BundleWrite =
   | { status: 'stored'; row: BundleRow; changed: boolean }
@@ -101,8 +111,6 @@ export class BundleDO extends DurableObject<Env> {
   #keys: Promise<BundleKeys> | null = null;
   #pendingFill: Promise<BundleFill> | null = null;
   #refresherCheckedAt = 0;
-  // One validation record per target's secret-policy hash; no plaintext is cached.
-  #targetValidators?: Map<string, TargetValidator>;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -112,13 +120,45 @@ export class BundleDO extends DurableObject<Env> {
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     void ctx.blockConcurrencyWhile(async () => {
       await migrate(this.#db, migrations);
+      try {
+        const { done } = this.#audit.backfillDeliveredKeys(
+          this.ctx.storage.kv,
+          DELIVERED_KEY_BACKFILL_ROWS,
+          DELIVERED_KEY_BACKFILL_KEYS_PER_STARTUP
+        );
+        if (!done) {
+          this.ctx.storage.kv.put(BACKFILL_PENDING_KEY, true);
+          const now = Date.now();
+          if (
+            this.#audit.unrelayedCount() > 0 &&
+            this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY) === undefined
+          ) {
+            this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, now + RELAY_DELAY_MS);
+          }
+          await scheduleAlarmAt(this.ctx.storage, now + DELIVERED_KEY_BACKFILL_RETRY_MS);
+        } else {
+          this.ctx.storage.kv.delete(BACKFILL_PENDING_KEY);
+        }
+      } catch (error) {
+        console.warn('sts: delivered-key backfill failed; the alarm retries it', {
+          reason: errorName(error),
+        });
+        try {
+          await scheduleAlarmAt(
+            this.ctx.storage,
+            Date.now() + DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS
+          );
+        } catch {
+          // The next delivery or alarm still runs the backfill again.
+        }
+      }
     });
   }
 
   /** The secret-CRUD delete gate's local tail for this workload's delivery stream. */
   secretCrudDeliveryTail(key: string, sinceMs: number, ownFolderOnly = false) {
-    const tail = this.#audit.deliveryTail(key, sinceMs, ownFolderOnly);
     const kv = this.ctx.storage.kv;
+    const tail = this.#audit.deliveryTailIndexed(kv, key, sinceMs, ownFolderOnly);
     // Stamped on every delivery append and never pruned with the audit rows, so an
     // idle workload can prove its own silence across the whole 720 h proof window.
     let producerLastEventAt = kv.get<number>('producer_last_event_at') ?? null;
@@ -144,8 +184,7 @@ export class BundleDO extends DurableObject<Env> {
     workload: string,
     environment: string,
     request: BundleRequest,
-    run: GithubRun | null = null,
-    vercelTarget?: string
+    run: GithubRun | null = null
   ): Promise<BundleResult> {
     const target = BundleTargetSchema.parse({ workload, environment });
     const ifNoneMatch = BundleRequestSchema.parse(request).ifNoneMatch;
@@ -174,19 +213,12 @@ export class BundleDO extends DurableObject<Env> {
         retryAfterSeconds: AUDIT_RETRY_AFTER_SECONDS,
       };
     }
-    const policy = this.#policies.get(this.#config.environment, target.workload, vercelTarget);
+    const policy = this.#policies.get(this.#config.environment, target.workload);
     if (policy === null) {
       return {
         status: 'denied',
         reason: this.#policies.has(target.workload) ? 'environment_mismatch' : 'unknown_workload',
       };
-    }
-    if (
-      policy.identity.kind === 'vercel-oidc' &&
-      target.environment === 'staging' &&
-      vercelTarget === undefined
-    ) {
-      return { status: 'denied', reason: 'identity_rejected' };
     }
     this.#checkRefresher();
 
@@ -207,7 +239,7 @@ export class BundleDO extends DurableObject<Env> {
       }
     }
 
-    const served = await this.#serve(row, policy, ifNoneMatch, vercelTarget);
+    const served = await this.#serve(row, policy);
     if (served === null) {
       return {
         status: 'unavailable',
@@ -218,7 +250,7 @@ export class BundleDO extends DurableObject<Env> {
     const { etag } = served;
     // A copy whose pushes keep failing is stale even though no failed read marked it.
     const stale = row.stale || Date.now() - Date.parse(row.fetchedAt) > STALE_AFTER_MS;
-    if (served.kind === 'not_modified' || ifNoneMatch === etag) {
+    if (ifNoneMatch === etag) {
       await this.#recordNotModified();
       const revalidation = await this.#auditRevalidation(
         row,
@@ -251,7 +283,7 @@ export class BundleDO extends DurableObject<Env> {
     }
     const { secrets, missing } = contents;
     try {
-      await this.#audit.append(
+      await this.#audit.appendBundleDelivery(
         this.#stream(target.workload),
         bundleDeliveredEvent({
           environment: this.#config.environment,
@@ -266,7 +298,8 @@ export class BundleDO extends DurableObject<Env> {
           })),
           missing,
           run: parsedRun.data,
-        })
+        }),
+        this.ctx.storage.kv
       );
       this.ctx.storage.kv.put('producer_last_event_at', Date.now());
       this.ctx.storage.kv.put(`${REVALIDATION_AUDIT_KEY_PREFIX}${etag}`, Date.now());
@@ -317,16 +350,25 @@ export class BundleDO extends DurableObject<Env> {
 
   async alarm(): Promise<void> {
     const row = this.#readBundle();
+    const startNow = Date.now();
+    const nextRelayAt = this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY);
     let relayFailed = false;
+    let relaySkippedUntil: number | null = null;
     if (row !== null) {
-      try {
-        await this.#audit.relay(this.#stream(row.workload));
-      } catch (error) {
-        relayFailed = true;
-        console.warn('sts: bundle audit relay failed; rows stay for the next alarm', {
-          workload: row.workload,
-          reason: errorName(error),
-        });
+      if (nextRelayAt !== undefined && startNow < nextRelayAt) {
+        relaySkippedUntil = nextRelayAt;
+      } else {
+        try {
+          await this.#audit.relay(this.#stream(row.workload));
+          if (nextRelayAt !== undefined) this.ctx.storage.kv.delete(RELAY_NEXT_AT_KEY);
+        } catch (error) {
+          relayFailed = true;
+          this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, Date.now() + RELAY_RETRY_MS);
+          console.warn('sts: bundle audit relay failed; rows stay for the next alarm', {
+            workload: row.workload,
+            reason: errorName(error),
+          });
+        }
       }
     }
     const now = Date.now();
@@ -337,7 +379,23 @@ export class BundleDO extends DurableObject<Env> {
         .run();
     }
     this.#audit.pruneIfDue(now);
-    await this.#scheduleNextAlarm(Date.now(), relayFailed);
+    let backfillState: 'done' | 'more' | 'failed' = 'done';
+    try {
+      const result = this.#audit.backfillDeliveredKeys(
+        this.ctx.storage.kv,
+        DELIVERED_KEY_BACKFILL_ROWS,
+        DELIVERED_KEY_BACKFILL_KEYS_PER_ALARM
+      );
+      backfillState = result.done ? 'done' : 'more';
+      if (backfillState === 'done') this.ctx.storage.kv.delete(BACKFILL_PENDING_KEY);
+      else this.ctx.storage.kv.put(BACKFILL_PENDING_KEY, true);
+    } catch (error) {
+      backfillState = 'failed';
+      console.warn('sts: delivered-key backfill failed; the alarm retries it', {
+        reason: errorName(error),
+      });
+    }
+    await this.#scheduleNextAlarm(Date.now(), relayFailed, backfillState, relaySkippedUntil);
   }
 
   /**
@@ -398,21 +456,9 @@ export class BundleDO extends DurableObject<Env> {
    * The current policy and resolver version serve as is. Older copies are projected onto current
    * grants and cannot deliver literal interpolation syntax accepted by an earlier resolver.
    */
-  async #serve(
-    row: BundleRow,
-    policy: Policy,
-    ifNoneMatch: string | undefined,
-    vercelTarget?: string
-  ): Promise<ServedBundle | null> {
-    const policyHash = await this.#policies.workloadHash(
-      this.#config.environment,
-      policy.workload,
-      vercelTarget
-    );
+  async #serve(row: BundleRow, policy: Policy): Promise<ServedBundle | null> {
+    const policyHash = await this.#policies.workloadHash(this.#config.environment, policy.workload);
     if (row.policyHash === policyHash) return { kind: 'stored', etag: row.etag };
-    const cached = vercelTarget === undefined ? undefined : this.#targetValidators?.get(policyHash);
-    const validator = cached?.sourceEtag === row.etag ? cached : undefined;
-    if (validator !== undefined && ifNoneMatch === validator.etag) return validator;
     const stored = await this.#open(row);
     if (stored === null) return null;
     const secrets: BundleSecrets = {};
@@ -434,13 +480,12 @@ export class BundleDO extends DurableObject<Env> {
         secrets[name] = secret;
       }
     }
-    const etag =
-      validator?.etag ??
-      (await computeBundleEtag((await this.#bundleKeys()).etagKey, policyHash, secrets, missing));
-    if (vercelTarget !== undefined && validator === undefined) {
-      this.#targetValidators ??= new Map();
-      this.#targetValidators.set(policyHash, { kind: 'not_modified', sourceEtag: row.etag, etag });
-    }
+    const etag = await computeBundleEtag(
+      (await this.#bundleKeys()).etagKey,
+      policyHash,
+      secrets,
+      missing
+    );
     return { kind: 'narrowed', etag, secrets, missing };
   }
 
@@ -620,7 +665,7 @@ export class BundleDO extends DurableObject<Env> {
     const contents = served.kind === 'narrowed' ? served : await this.#open(row);
     if (contents === null) return 'failed';
     try {
-      await this.#audit.append(
+      await this.#audit.appendBundleDelivery(
         this.#stream(workload),
         bundleDeliveredEvent({
           environment: this.#config.environment,
@@ -635,7 +680,8 @@ export class BundleDO extends DurableObject<Env> {
           })),
           missing: contents.missing,
           run,
-        })
+        }),
+        kv
       );
     } catch (error) {
       console.warn('sts: revalidation audit append failed; the 304 is refused', {
@@ -652,24 +698,52 @@ export class BundleDO extends DurableObject<Env> {
 
   async #scheduleRelay(): Promise<void> {
     try {
-      await scheduleAlarmAt(this.ctx.storage, Date.now() + RELAY_DELAY_MS);
+      const now = Date.now();
+      if (
+        this.ctx.storage.kv.get<boolean>(BACKFILL_PENDING_KEY) === true &&
+        this.ctx.storage.kv.get<number>(RELAY_NEXT_AT_KEY) === undefined
+      ) {
+        this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, now + RELAY_DELAY_MS);
+      }
+      await scheduleAlarmAt(this.ctx.storage, now + RELAY_DELAY_MS);
     } catch (error) {
       // The row is committed; the next delivery or alarm relays it.
       console.warn('sts: relay alarm could not be set', { reason: errorName(error) });
     }
   }
 
-  async #scheduleNextAlarm(now: number, relayFailed: boolean): Promise<void> {
+  async #scheduleNextAlarm(
+    now: number,
+    relayFailed: boolean,
+    backfillState: 'done' | 'more' | 'failed' = 'done',
+    relaySkippedUntil: number | null = null
+  ): Promise<void> {
     const counters =
       this.#db
         .select({ minute: schema.deliveryCounter.minute })
         .from(schema.deliveryCounter)
         .limit(1)
         .get() !== undefined;
-    await scheduleAlarmAt(
-      this.ctx.storage,
-      this.#audit.nextAlarmAt(now, relayFailed) ??
-        (counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null)
+    const backfillAt =
+      backfillState === 'more'
+        ? now + DELIVERED_KEY_BACKFILL_RETRY_MS
+        : backfillState === 'failed'
+          ? now + DELIVERED_KEY_BACKFILL_ERROR_RETRY_MS
+          : null;
+    const hasUnrelayed = this.#audit.unrelayedCount() > 0;
+    // Never store the 6-hour audit prune deadline in RELAY_NEXT_AT_KEY: only an active relay
+    // delay/backoff fence should defer future relay attempts.
+    const relayAt =
+      relaySkippedUntil ??
+      (hasUnrelayed ? now + (relayFailed ? RELAY_RETRY_MS : RELAY_DELAY_MS) : null);
+    const auditPruneAt = !hasUnrelayed ? this.#audit.nextAlarmAt(now, relayFailed) : null;
+    const counterPruneAt = counters ? Math.max(now + 1_000, this.#audit.nextPruneAt()) : null;
+    if (backfillAt !== null && relayAt !== null && backfillAt < relayAt) {
+      this.ctx.storage.kv.put(RELAY_NEXT_AT_KEY, relayAt);
+    }
+    const candidates = [backfillAt, relayAt, auditPruneAt, counterPruneAt].filter(
+      (at): at is number => at !== null
     );
+    await scheduleAlarmAt(this.ctx.storage, candidates.length > 0 ? Math.min(...candidates) : null);
   }
 }

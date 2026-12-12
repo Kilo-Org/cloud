@@ -231,7 +231,20 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     });
   });
 
-  it('passes autoLink=true for a Google profile that asserts email_verified', async () => {
+  it('passes autoLink=true for a Workspace Google profile that asserts email_verified', async () => {
+    setValidTurnstileCookie();
+
+    const result = await signIn({
+      user: { id: 'x', email: 'cb-google@example.com', name: 'CB Google', image: '' },
+      account: { provider: 'google', providerAccountId: 'cb-google-sub', type: 'oauth' },
+      profile: { email_verified: true, email: 'cb-google@example.com', hd: 'example.com' },
+    } as never);
+
+    expect(result).toBe(true);
+    expect(mockCreateOrUpdateUser.mock.calls[0]?.[2]).toBe(true);
+  });
+
+  it('passes autoLink=false for a consumer Google profile on a non-Gmail address', async () => {
     setValidTurnstileCookie();
 
     const result = await signIn({
@@ -241,7 +254,7 @@ describe('authOptions.callbacks.signIn auto-link wiring', () => {
     } as never);
 
     expect(result).toBe(true);
-    expect(mockCreateOrUpdateUser.mock.calls[0]?.[2]).toBe(true);
+    expect(mockCreateOrUpdateUser.mock.calls[0]?.[2]).toBe(false);
   });
 
   it('passes autoLink=false for a GitHub profile without an email_verified claim', async () => {

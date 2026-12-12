@@ -1818,6 +1818,57 @@ describe('createSessionManager', () => {
       ).toMatchObject({ hostedStorageLimit: true });
     });
 
+    it('applies a hosted storage refusal that arrives after the first metadata read', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      expect(
+        atomValue<FetchedSessionData>(config.store, mgr.atoms.fetchedSessionData).hostedStorageLimit
+      ).toBeUndefined();
+
+      // The background precreate settles after the chat opened: the push reaches the open chat.
+      mockSessionCallbacks.onEvent?.({
+        type: 'cloud.hosted.status',
+        cloudSessionId: 'agent-1',
+        hostedStorageLimit: true,
+      });
+
+      expect(
+        atomValue<FetchedSessionData>(config.store, mgr.atoms.fetchedSessionData).hostedStorageLimit
+      ).toBe(true);
+    });
+
+    it('does not carry a hosted storage refusal into a chat opened after it', async () => {
+      const config = createMockConfig({
+        fetchSession: jest
+          .fn()
+          .mockResolvedValueOnce({
+            ...defaultFetchedSession,
+            kiloSessionId: kiloId('ses-1'),
+            cloudAgentSessionId: 'agent-1',
+          })
+          .mockResolvedValueOnce({
+            ...defaultFetchedSession,
+            kiloSessionId: kiloId('ses-2'),
+            cloudAgentSessionId: 'agent-2',
+          }),
+      });
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      await mgr.switchSession(kiloId('ses-2'));
+      mockSessionCallbacks.onEvent?.({
+        type: 'cloud.hosted.status',
+        cloudSessionId: 'agent-1',
+        hostedStorageLimit: true,
+      });
+
+      const data = atomValue<FetchedSessionData>(config.store, mgr.atoms.fetchedSessionData);
+      expect(data.cloudAgentSessionId).toBe('agent-2');
+      expect(data.hostedStorageLimit).toBeUndefined();
+    });
+
     it('does not carry a worktree identity into an ungrouped session', async () => {
       const config = createMockConfig({
         fetchSession: jest

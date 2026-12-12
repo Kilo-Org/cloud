@@ -252,6 +252,7 @@ import {
   type PreparationOutcome,
 } from '../../session/preparation-history.js';
 import type {
+  CloudHostedStatusData,
   CloudStatusData,
   CommandsAvailableData,
   PreparationAttempt,
@@ -551,6 +552,8 @@ const HOSTED_PRECREATE_MAX_RETRY_MS = 5 * 60_000;
 const ROUTE_KEY = 'control_plane_route';
 const TRANSPORT_RECOVERY_KEY = 'control_plane_transport_recovery_at';
 const CLOUD_STATUS_ENTITY_ID = 'cloud-status';
+/** One replayable row for the chat's hosted storage state, latest value only. */
+const CLOUD_HOSTED_STATUS_ENTITY_ID = 'cloud-hosted-status';
 const SANDBOX_UNREACHABLE = 'sandbox_unreachable';
 const sandboxUnreachableStatusSchema = z.object({
   cloudStatus: z.object({ type: z.literal('error'), message: z.literal(SANDBOX_UNREACHABLE) }),
@@ -1230,11 +1233,15 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           recoverMissing: !refused,
         });
         if (outcome.ok) {
-          if (refused) clearHostedRefusal(this.ctx.storage.kv);
+          if (refused && clearHostedRefusal(this.ctx.storage.kv)) {
+            this.emitHostedStorageLimit(false);
+          }
           return outcome;
         }
         if (outcome.kind === 'refused') {
-          recordHostedRefusal(this.ctx.storage.kv, outcome.code);
+          if (recordHostedRefusal(this.ctx.storage.kv, outcome.code)) {
+            this.emitHostedStorageLimit(true);
+          }
           return { ok: false, kind: 'not_hosted', code: outcome.code };
         }
         return { ok: false, kind: outcome.kind, code: outcome.code };
@@ -3061,9 +3068,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         createdOnPlatform: this.metadata?.identity.createdOnPlatform ?? null,
       });
       if (result === 'hosted_storage_limit') {
-        // The one identifier-free warning is written where the refusal is first recorded, so the
-        // registration and bind paths cannot both log it.
-        recordHostedRefusal(this.ctx.storage.kv, HOSTED_STORAGE_LIMIT_CODE);
+        // The one identifier-free warning is written where the refusal is first recorded. An open
+        // chat also receives the state change, so a metadata read that raced this outcome still
+        // shows the reason without a reload.
+        if (recordHostedRefusal(this.ctx.storage.kv, HOSTED_STORAGE_LIMIT_CODE)) {
+          this.emitHostedStorageLimit(true);
+        }
         this.clearHostedPrecreatePending();
         return;
       }
@@ -7880,6 +7890,12 @@ export class SandboxSessionV2 extends DurableObject<Env> {
 
   private emitCloudStatus(status: NonNullable<CloudStatusData['cloudStatus']>): void {
     this.emitSynthetic('cloud.status', { cloudStatus: status }, CLOUD_STATUS_ENTITY_ID);
+  }
+
+  /** Pushes the hosted storage state to the open chat so a raced metadata read still updates. */
+  private emitHostedStorageLimit(hostedStorageLimit: boolean): void {
+    const data: CloudHostedStatusData = { cloudSessionId: this.sessionId, hostedStorageLimit };
+    this.emitSynthetic('cloud.hosted.status', data, CLOUD_HOSTED_STATUS_ENTITY_ID);
   }
 
   private emitSynthetic(

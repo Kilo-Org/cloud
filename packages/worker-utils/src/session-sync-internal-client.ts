@@ -36,6 +36,8 @@ export type SessionSyncInternalFailure = {
   status: number | null;
   code: string;
   message: string;
+  /** The service's machine-readable context, such as the committed epoch on a conflict. */
+  details?: Record<string, string | number>;
 };
 export type SessionSyncInternalResult<T> = { ok: true; value: T } | SessionSyncInternalFailure;
 
@@ -66,8 +68,19 @@ function trimOrigin(origin: string): string {
   return origin.replace(/\/+$/, '');
 }
 
-function refusal(status: number | null, code: string, message: string): SessionSyncInternalFailure {
-  return { ok: false, status, code, message };
+function refusal(
+  status: number | null,
+  code: string,
+  message: string,
+  details?: Record<string, string | number>
+): SessionSyncInternalFailure {
+  return {
+    ok: false,
+    status,
+    code,
+    message,
+    ...(details === undefined ? {} : { details }),
+  };
 }
 
 function parsedBy<T>(schema: Schema<T>): (value: unknown) => T | undefined {
@@ -167,7 +180,12 @@ async function call<T>(
   if (!response.ok) {
     const error = sessionSyncErrorBodySchema.safeParse(value);
     if (error.success)
-      return refusal(response.status, error.data.error.code, error.data.error.message);
+      return refusal(
+        response.status,
+        error.data.error.code,
+        error.data.error.message,
+        error.data.error.details
+      );
     return refusal(response.status, 'http_error', `The service answered ${response.status}`);
   }
 

@@ -35,18 +35,24 @@ export function readHostedRefusal(storage: RefusalStorage): string | undefined {
 /**
  * Records the terminal refusal once. The first record writes the stable code and the session's one
  * structured warning; that line carries the code only, because a refusal log never names a session,
- * user or tenant. A later record is a no-op, so registration-first and bind-first discoveries of
- * the same refusal cannot log twice.
+ * user or tenant. Returns whether this call recorded it, so a later record is a no-op for both the
+ * warning and the state push.
  */
-export function recordHostedRefusal(storage: RefusalStorage, code: string): void {
-  if (readHostedRefusal(storage) !== undefined) return;
+export function recordHostedRefusal(storage: RefusalStorage, code: string): boolean {
+  if (readHostedRefusal(storage) !== undefined) return false;
   storage.put(SESSION_SYNC_HOSTED_REFUSAL_KEY, code);
   logControlDiagnostic('session_hosted_storage_limit', { reason: code }, 'warn');
+  return true;
 }
 
-/** Drops the record once Session Sync confirms a hosted row, so uploads attach its producer. */
-export function clearHostedRefusal(storage: RefusalStorage): void {
+/**
+ * Drops the record once Session Sync confirms a hosted row, so uploads attach its producer.
+ * Returns whether a record existed, so the caller pushes the cleared state only on a change.
+ */
+export function clearHostedRefusal(storage: RefusalStorage): boolean {
+  if (readHostedRefusal(storage) === undefined) return false;
   storage.delete(SESSION_SYNC_HOSTED_REFUSAL_KEY);
+  return true;
 }
 
 export type HostedLeaseBinding = {

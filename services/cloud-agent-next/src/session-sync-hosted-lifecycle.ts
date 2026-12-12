@@ -333,15 +333,31 @@ export async function advanceHostedLease(
     return { ok: false, kind: 'unavailable', code };
   }
   if (first.code === 'epoch_conflict') {
-    // The persisted epoch is stale. Read the committed one and retry once; a second conflict is
-    // reported rather than retried, so a fencing loop never writes an unbounded number of calls.
+    // The persisted epoch is stale. The conflict reports the committed epoch, so retry once with
+    // it and never read the row through a create. A peer that does not report it falls back to the
+    // binding read; a refused session stops instead, because its tenant admission rejected creates.
+    const reported = first.details?.epoch;
+    const committed =
+      typeof reported === 'number' && Number.isSafeInteger(reported) && reported >= 0
+        ? reported
+        : undefined;
+    if (committed !== undefined) {
+      const second = await advance(committed);
+      if (second.ok) return { ok: true, producerEpoch: second.value.producerEpoch };
+      const code = failureCode(second);
+      if (NOT_HOSTED_CODES.has(second.code)) return { ok: false, kind: 'not_hosted', code };
+      logFailure('advance_lease', code, input);
+      return { ok: false, kind: 'unavailable', code };
+    }
+    if (input.recoverMissing === false)
+      return { ok: false, kind: 'not_hosted', code: failureCode(first) };
     const read = await readHostedBinding(env, ctx, input);
     if (read.kind !== 'bound') return { ok: false, kind: read.kind, code: read.code };
     const second = await advance(read.value.session.producerEpoch);
     if (second.ok) return { ok: true, producerEpoch: second.value.producerEpoch };
-    const code = failureCode(second);
-    logFailure('advance_lease', code, input);
-    return { ok: false, kind: 'unavailable', code };
+    const fallbackCode = failureCode(second);
+    logFailure('advance_lease', fallbackCode, input);
+    return { ok: false, kind: 'unavailable', code: fallbackCode };
   }
   const code = failureCode(first);
   if (NOT_HOSTED_CODES.has(first.code)) return { ok: false, kind: 'not_hosted', code };

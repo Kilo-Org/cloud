@@ -37,6 +37,7 @@ export const STREAM_EVENT_TYPES = [
   'commands.available', // catalog of kilo slash commands
   'preparing', // lazy workspace preparation step progress
   'cloud.status', // cloud infrastructure status
+  'cloud.hosted.status', // hosted session storage state
   'cloud.worktree.changes.ready',
   'cloud.workspace.artifacts.changed',
   'cloud.workspace.preparation.settled',

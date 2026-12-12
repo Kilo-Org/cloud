@@ -407,6 +407,7 @@ describe('SandboxSessionV2 management and worktree-deletion RPCs (C1a)', () => {
       metadata: null,
       snapshot: { type: 'session-not-found' },
       currentMessage: null,
+      hostedStorageLimit: false,
     });
   });
   it('exposes interrupt and send without explicit hosted lifecycle operations', () => {

@@ -1668,6 +1668,7 @@ describe('hosted precreate recovery', () => {
 
       state.storage.kv.put('hosted_precreate_retry_at', Date.now() + 3_600_000);
       const registered = await instance.registerSessionFromMetadata(input);
+      const beforeRefusal = (await instance.getSessionMetadataSummary()).hostedStorageLimit;
       state.storage.kv.put('hosted_precreate_retry_at', 0);
       await instance.alarm();
       const afterRefusal = {
@@ -1675,6 +1676,7 @@ describe('hosted precreate recovery', () => {
         pending: state.storage.kv.get('hosted_precreate_pending'),
         refusal: state.storage.kv.get('session_sync_hosted_refusal'),
         precreates: calls.filter(path => path.endsWith('/precreate')).length,
+        summary: (await instance.getSessionMetadataSummary()).hostedStorageLimit,
       };
 
       // The upload path probes an absent row and omits the producer; it never re-runs precreate.
@@ -1701,19 +1703,23 @@ describe('hosted precreate recovery', () => {
         wrapperInstanceID: 'wrapper-1',
       });
       return {
+        beforeRefusal,
         afterRefusal,
         afterProbe,
         second,
         read,
         refusal: state.storage.kv.get('session_sync_hosted_refusal'),
+        summary: (await instance.getSessionMetadataSummary()).hostedStorageLimit,
         precreates: calls.filter(path => path.endsWith('/precreate')).length,
       };
     });
 
+    expect(outcome.beforeRefusal).toBe(false);
     expect(outcome.afterRefusal.registered).toEqual({ success: true });
     expect(outcome.afterRefusal.pending).toBeUndefined();
     expect(outcome.afterRefusal.refusal).toBe('tenant_budget_exceeded');
     expect(outcome.afterRefusal.precreates).toBe(1);
+    expect(outcome.afterRefusal.summary).toBe(true);
     expect(calls[0]).toContain(`/internal/sessions/${kiloId}/precreate`);
     expect(outcome.afterProbe.first).toEqual({ kind: 'not_hosted' });
     expect(outcome.afterProbe.refusal).toBe('tenant_budget_exceeded');
@@ -1721,6 +1727,7 @@ describe('hosted precreate recovery', () => {
     expect(outcome.second).toEqual({ kind: 'bound', producerEpoch: 1 });
     expect(outcome.read).toEqual({ kind: 'bound', producerEpoch: 1 });
     expect(outcome.refusal).toBeUndefined();
+    expect(outcome.summary).toBe(false);
     expect(outcome.precreates).toBe(1);
   });
 

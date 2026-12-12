@@ -3804,6 +3804,18 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
         });
       },
       onEvent: event => {
+        if (event.type === 'cloud.hosted.status') {
+          // The background precreate can settle after the first metadata read. Apply the state to
+          // the session this event names, never to a chat opened after it.
+          if (currentSession !== getSession() || event.cloudSessionId !== store.get(sessionIdAtom))
+            return;
+          const current = store.get(fetchedSessionDataAtom);
+          if (current === null) return;
+          const next = event.hostedStorageLimit ? true : undefined;
+          if (current.hostedStorageLimit === next) return;
+          store.set(fetchedSessionDataAtom, { ...current, hostedStorageLimit: next });
+          return;
+        }
         if (event.type === 'workspace.preparation.settled') {
           if (currentSession !== getSession() || event.cloudSessionId !== store.get(sessionIdAtom))
             return;

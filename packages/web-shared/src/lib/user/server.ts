@@ -1293,10 +1293,19 @@ function requestProof(
   };
 }
 
+/**
+ * The browser session for a credential issuance, from a fresh issuer read. A page that renders
+ * for a blocked account too (and sends it on with `userOrRedirect`) passes
+ * `DANGEROUS_allowBlockedUsers`, so one read answers both the account and its redirect.
+ */
 export async function getUserFromSessionForCredentialIssuance(
-  options?: SessionReadOptions
+  options?: SessionReadOptions & { DANGEROUS_allowBlockedUsers?: true }
 ): Promise<GetAuthResponse & { verifiedExpiresAt?: string }> {
-  return resolveSessionOnly({ adminOnly: false }, options);
+  const { DANGEROUS_allowBlockedUsers, ...readOptions } = options ?? {};
+  return resolveSessionOnly(
+    { adminOnly: false, DANGEROUS_allowBlockedUsers: DANGEROUS_allowBlockedUsers === true },
+    readOptions
+  );
 }
 
 /** One fresh issuer read per HTTP request, keyed on its headers: a tRPC batch shares it. */
@@ -2510,7 +2519,10 @@ async function resolveNextAuthSession(
  * callback-aware sign-in URL, or a blocked account to the blocked-account
  * page. This is the one place that answers both redirect cases.
  */
-async function userOrRedirect(auth: GetAuthResponse, loggedOutRedirectUrl: string): Promise<User> {
+export async function userOrRedirect(
+  auth: GetAuthResponse,
+  loggedOutRedirectUrl: string
+): Promise<User> {
   // An unchecked browser session is not a signed-out request: no sign-in redirect.
   throwIfSessionCheckUnavailable(auth);
   if (!auth.user) {

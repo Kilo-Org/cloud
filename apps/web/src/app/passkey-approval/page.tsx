@@ -76,24 +76,28 @@ function ActionLink({ href, children }: { href: string; children: React.ReactNod
   );
 }
 
+function ExpiredView() {
+  return (
+    <Frame>
+      <Heading>This approval link expired</Heading>
+      <Body>
+        Passkey changes are approved within a few minutes of the request. Return to the Kilo app and
+        start again.
+      </Body>
+    </Frame>
+  );
+}
+
 function nonReadyState(
   state: Exclude<PasskeyManagementApprovalState, { status: 'ready' } | { status: 'approved' }>,
-  requestId: string | undefined,
+  requestId: string,
   signedInEmail: string | undefined,
   reauthRef: string | null,
   signedInUserId: string | undefined
 ) {
   switch (state.status) {
     case 'expired':
-      return (
-        <Frame>
-          <Heading>This approval link expired</Heading>
-          <Body>
-            Passkey changes are approved within a few minutes of the request. Return to the Kilo app
-            and start again.
-          </Body>
-        </Frame>
-      );
+      return <ExpiredView />;
     case 'sign_in':
       return (
         <Frame>
@@ -102,9 +106,7 @@ function nonReadyState(
             Sign in with your organization SSO to approve this change. The approval is bound to the
             account that asked for it.
           </Body>
-          <ActionLink href={requestId ? signInHref(requestId) : signInHref(undefined)}>
-            Sign in with SSO
-          </ActionLink>
+          <ActionLink href={signInHref(requestId)}>Sign in with SSO</ActionLink>
         </Frame>
       );
     case 'wrong_account':
@@ -115,7 +117,7 @@ function nonReadyState(
             You are signed in as {signedInEmail ?? state.signedInEmail}. Sign in with the account
             that requested this change, then approve it.
           </Body>
-          {requestId && signedInUserId ? (
+          {signedInUserId ? (
             <PasskeyApprovalSignOutButton
               callbackUrl={switchAccountHref(requestId)}
               expectedUserId={signedInUserId}
@@ -173,14 +175,14 @@ function nonReadyState(
   }
 }
 
-function signInHref(requestId: string | undefined): string {
-  return buildEnterpriseSsoHref(requestId ? { callbackPath: approvalPagePath(requestId) } : {});
+function signInHref(requestId: string): string {
+  return buildEnterpriseSsoHref({ callbackPath: approvalPagePath(requestId) });
 }
 
-function reauthHref(requestId: string | undefined, reauthRef: string | null): string {
+function reauthHref(requestId: string, reauthRef: string | null): string {
   if (reauthRef === null) return signInHref(requestId);
   const params = new URLSearchParams({
-    callbackPath: requestId ? approvalPagePath(requestId) : '/passkey-approval',
+    callbackPath: approvalPagePath(requestId),
     reauth: reauthRef,
     sso: 'true',
   });
@@ -200,49 +202,57 @@ function switchAccountHref(requestId: string): string {
 }
 
 /**
- * A map, not an object literal: a query string such as `error=__proto__` or
- * `error=constructor` must never reach a prototype property, and a Map has no
- * inherited keys to fall back to.
- */
-const ERROR_HEADINGS = new Map<string, string>([
-  ['invalid_request', 'This approval link is incomplete'],
-  ['expired', 'This approval link expired'],
-  ['sign_in', 'Sign in to approve'],
-  ['wrong_account', 'This request belongs to another account'],
-  ['stale', 'Sign in again to approve'],
-  ['sso_required', 'Approve through your organization SSO'],
-  ['organization_not_required', 'This change needs a different confirmation'],
-]);
-
-/**
  * The request id is a uuid column key. A malformed value must read as an
- * expired link instead of reaching the query, so an arbitrary string cannot
- * turn a public URL into a server error.
+ * expired link instead of reaching the query or the session read, so an
+ * arbitrary string cannot turn a public URL into a server error.
  */
 const REQUEST_ID = z.uuid();
 
 export default async function PasskeyManagementApprovePage({ searchParams }: PageProps) {
   const params = await searchParams;
   const parsedRequestId = REQUEST_ID.safeParse(firstValue(params['request']));
-  const requestId = parsedRequestId.success ? parsedRequestId.data : undefined;
-  const errorParam = firstValue(params['error']);
-  const errorHeading = errorParam === undefined ? undefined : ERROR_HEADINGS.get(errorParam);
+  if (!parsedRequestId.success) {
+    // The approval POST bounces a request it could not read with `error=invalid_request` and no id.
+    return firstValue(params['error']) === 'invalid_request' ? (
+      <Frame>
+        <Heading>This approval link is incomplete</Heading>
+        <Body>Return to the Kilo app and start the change again. This approval was not used.</Body>
+      </Frame>
+    ) : (
+      <ExpiredView />
+    );
+  }
+  const requestId = parsedRequestId.data;
 
   const auth = await getUserFromSessionForCredentialIssuance();
-  const state = requestId
-    ? await evaluatePasskeyManagementApproval({
-        requestId,
-        session: auth.user
-          ? {
-              userId: auth.user.id,
-              email: auth.user.google_user_email,
-              authenticatedAt: auth.authenticatedAt,
-              authTimeFromStepUp: auth.authTimeFromStepUp,
-              ssoSourceOrganizationId: auth.ssoSourceOrganizationId,
-            }
-          : null,
-      })
-    : ({ status: 'expired' } as const);
+  // A browser whose session could not be checked is still signed in: never offer it a sign-in.
+  if (auth.sessionCheckUnavailable) {
+    const { retryAfterSeconds } = auth.sessionCheckUnavailable;
+    return (
+      <Frame>
+        <Heading>We couldn&apos;t check your sign-in</Heading>
+        <Body>
+          Nothing changed and this approval was not used.{' '}
+          {retryAfterSeconds === null
+            ? 'Try again in a moment.'
+            : `Try again in ${retryAfterSeconds} seconds.`}
+        </Body>
+        <ActionLink href={approvalPagePath(requestId)}>Try again</ActionLink>
+      </Frame>
+    );
+  }
+  const state = await evaluatePasskeyManagementApproval({
+    requestId,
+    session: auth.user
+      ? {
+          userId: auth.user.id,
+          email: auth.user.google_user_email,
+          authenticatedAt: auth.authenticatedAt,
+          authTimeFromStepUp: auth.authTimeFromStepUp,
+          ssoSourceOrganizationId: auth.ssoSourceOrganizationId,
+        }
+      : null,
+  });
 
   if (state.status === 'approved') {
     return (
@@ -255,28 +265,13 @@ export default async function PasskeyManagementApprovePage({ searchParams }: Pag
     );
   }
 
-  // A bounce back from the approval POST (wrong account, sign-in needed, stale, or
-  // SSO required) lands here with its error param: the freshly evaluated state renders
-  // its real recovery action for the matching status, so none of them may stop at
-  // this generic dead end.
-  const recoverableState =
-    state.status === 'stale' ||
-    state.status === 'sso_required' ||
-    state.status === 'wrong_account' ||
-    state.status === 'sign_in';
-  if (errorHeading && state.status !== 'ready' && !recoverableState) {
-    return (
-      <Frame>
-        <Heading>{errorHeading}</Heading>
-        <Body>Return to the Kilo app and start the change again. This approval was not used.</Body>
-      </Frame>
-    );
-  }
-
+  // A bounce back from the approval POST carries its error param, but the freshly evaluated state
+  // renders its own recovery (or its expired or changed view) for whatever the request is now.
   if (state.status !== 'ready') {
     const userId =
       state.status === 'stale' || state.status === 'sso_required' ? auth.user?.id : undefined;
-    const reauthRef = userId ? await getCredentialCardReference(userId) : null;
+    // The read above already answered for this request's session: no second issuer read.
+    const reauthRef = userId ? await getCredentialCardReference(userId, auth) : null;
     return nonReadyState(state, requestId, auth.user?.google_user_email, reauthRef, auth.user?.id);
   }
 

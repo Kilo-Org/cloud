@@ -1,7 +1,6 @@
 import { describe, expect, it } from '@jest/globals';
 import type { StepUpOperationBinding } from '@kilocode/web-shared/lib/admin/privileged-access';
 import {
-  formatStepUpRemaining,
   stepUpDialogDescription,
   stepUpDialogTitle,
   stepUpRequirementFromError,
@@ -95,17 +94,5 @@ describe('step-up dialog copy', () => {
     });
     expect(description).toContain('admin.users.updateStatus');
     expect(description).not.toContain('null');
-  });
-});
-
-describe('formatStepUpRemaining', () => {
-  const now = new Date('2026-01-01T12:00:00.000Z').getTime();
-
-  it.each([
-    ['2026-01-01T12:14:30.000Z', '14 min left'],
-    ['2026-01-01T12:00:30.000Z', 'less than a minute left'],
-    ['2026-01-01T11:59:00.000Z', 'expired'],
-  ])('formats %s as %s', (expiresAt, expected) => {
-    expect(formatStepUpRemaining(expiresAt, now)).toBe(expected);
   });
 });

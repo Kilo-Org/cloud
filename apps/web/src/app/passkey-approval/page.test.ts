@@ -166,6 +166,26 @@ describe('passkey approval page', () => {
 
     expect(html).toContain('This approval link expired');
     expect(html).not.toContain('Approve passkey change');
+    // A public, malformed link never spends a session read.
+    expect(mockSession).not.toHaveBeenCalled();
+  });
+
+  it('offers a retry, not a sign-in, when the session could not be checked', async () => {
+    const owner = await insertTestUser();
+    const requestId = await startRequest(owner.id);
+    mockSession.mockResolvedValue({
+      user: null,
+      authFailedResponse: null,
+      sessionCheckUnavailable: { retryAfterSeconds: 5 },
+    } as never);
+
+    const html = await renderPage({ request: requestId });
+
+    expect(html).toContain('We couldn&#x27;t check your sign-in');
+    expect(html).toContain('Try again in 5 seconds.');
+    expect(html).toContain(`href="/passkey-approval?request=${requestId}"`);
+    expect(html).not.toContain('Sign in with SSO');
+    expect(html).not.toContain(owner.google_user_email);
   });
 
   it('renders the expired view for a malformed request id even when signed in', async () => {
@@ -285,7 +305,10 @@ describe('passkey approval page', () => {
     expect(html).toContain(
       `/api/auth/uts/start?callbackPath=${callback}&amp;reauth=uts-session-ref&amp;sso=true`
     );
-    expect(mockCardReference).toHaveBeenCalledWith(owner.id);
+    expect(mockCardReference).toHaveBeenCalledWith(
+      owner.id,
+      expect.objectContaining({ user: expect.objectContaining({ id: owner.id }) })
+    );
   });
 
   it('signs out of this browser for an SSO-required NextAuth session with no reauth reference', async () => {

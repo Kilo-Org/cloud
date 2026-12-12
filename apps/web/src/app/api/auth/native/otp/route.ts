@@ -1,4 +1,3 @@
-import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import { randomUUID } from 'node:crypto';
 import {
@@ -67,7 +66,7 @@ export const POST = withRestTiming('/api/auth/native/otp', async (request: Reque
 
   const { email } = validation.data;
 
-  const eligibility = await checkEmailSignInEligibility(email, request as NextRequest);
+  const eligibility = await checkEmailSignInEligibility(email, request);
   // Deliver the code so the response does not reveal account existence; the
   // token exchange refuses the signup with a step-up shipped apps can render.
   if (!eligibility.ok && eligibility.errorCode !== 'EMAIL-SIGNUP-DISABLED') {

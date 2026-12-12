@@ -28,6 +28,7 @@ import {
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
 import { isPeerSignOutNotice } from '@/lib/auth/browser-sign-out';
+import { utsStartHref } from '@/lib/auth/uts-start-path';
 import {
   CREDENTIAL_SESSION_HEADER,
   CreateCredentialSchema,
@@ -72,45 +73,76 @@ const DAY_MS = 86_400_000;
 const EXPIRY_SOON_DAYS = 14;
 const EXPIRY_PRESETS = [30, 90, 180, 365] as const;
 
-async function credentialRefusal(response: Response) {
+/** The refusal code of a 401 from a UTS session-bound account route, if it names one. */
+export async function readCredentialRefusal(response: Response): Promise<string | undefined> {
   if (response.status !== 401) return undefined;
   return CredentialErrorSchema.safeParse(await response.json().catch(() => null)).data?.error;
 }
 
 /**
- * Where a card sign-in goes: reauth keeps its independent start route, while a fresh setup goes
- * through the server-bound selector so only an assigned browser is launched.
+ * The lifetime of a card bound to the UTS session that rendered it. `retire` ends it: it aborts
+ * every request of the card, drops its cached list, runs the card's own `reset`, and marks it
+ * retired, so it never acts for a session that a peer tab signed out or that a back-forward cache
+ * restored. `reset` must be stable (a `useCallback`), or the listeners would re-subscribe and
+ * abort the card's requests on every render.
+ */
+export function useUtsCardLifecycle(queryKey: readonly unknown[], reset: () => void) {
+  const queryClient = useQueryClient();
+  const [retired, setRetired] = useState(false);
+  const lifetime = useRef<AbortController | null>(null);
+  const retire = useCallback(() => {
+    lifetime.current?.abort();
+    queryClient.removeQueries({ queryKey, exact: true });
+    reset();
+    setRetired(true);
+  }, [queryClient, queryKey, reset]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    lifetime.current = controller;
+    const peerSignOut = (event: StorageEvent) => {
+      if (isPeerSignOutNotice(event.key, event.newValue)) retire();
+    };
+    const restore = (event: PageTransitionEvent) => {
+      if (event.persisted) retire();
+    };
+    window.addEventListener('storage', peerSignOut);
+    window.addEventListener('pageshow', restore);
+    return () => {
+      controller.abort();
+      window.removeEventListener('storage', peerSignOut);
+      window.removeEventListener('pageshow', restore);
+    };
+  }, [retire]);
+
+  return { retired, retire, lifetime };
+}
+
+/**
+ * Where a card sign-in goes: the UTS start, returning to `pathname`. A reauth names the session
+ * reference it must re-authenticate.
  */
 export function credentialSignInPath(
   reauth: boolean,
   sessionRef: string | null,
-  pathname: string,
-  freshSetupPath = '/api/auth/uts/start'
+  pathname: string
 ): string {
-  const params = new URLSearchParams({ callbackPath: pathname });
-  if (reauth && sessionRef !== null) {
-    params.set('reauth', sessionRef);
-    return `/api/auth/uts/start?${params}`;
-  }
-  return `${freshSetupPath}?${params}`;
+  return utsStartHref({
+    callbackPath: pathname,
+    ...(reauth && sessionRef !== null ? { reauth: sessionRef } : {}),
+  });
 }
 
 export function AccountCredentialsCard({
   orgId,
   sessionRef,
   canSignIn,
-  utsSetupAllowed = true,
   sandboxScopesAllowed = false,
-  freshSetupPath = '/api/auth/uts/start',
 }: {
   orgId?: string;
   sessionRef: string | null;
   canSignIn: boolean;
-  /** False when the cohort has not selected this browser for a fresh UTS setup. */
-  utsSetupAllowed?: boolean;
   sandboxScopesAllowed?: boolean;
-  /** The fresh setup link: the original direct start while no cohort stage is on. */
-  freshSetupPath?: string;
 }) {
   const organization = orgId !== undefined;
   const showSandboxScopes = !organization && sandboxScopesAllowed;
@@ -118,8 +150,6 @@ export function AccountCredentialsCard({
   const endpoint = organization ? `/api/organizations/${orgId}/bot-keys` : '/api/account/pats';
   const title = organization ? 'Organization bot keys' : 'Personal access tokens';
   const credential = organization ? 'bot key' : 'token';
-  const queryClient = useQueryClient();
-  const [retired, setRetired] = useState(false);
   const [changeState, setChangeState] = useState<ChangeState>({ status: 'idle' });
   const [secret, setSecret] = useState<string>();
   const [copied, setCopied] = useState(false);
@@ -128,7 +158,6 @@ export function AccountCredentialsCard({
   const [days, setDays] = useState('90');
   const [name, setName] = useState('');
   const [scope, setScope] = useState<CredentialScope>(KILO_GATEWAY_INFERENCE_SCOPE);
-  const lifetime = useRef<AbortController | null>(null);
   const busy = useRef(false);
   const restoreCreateFocus = useRef(false);
   const restoreDoneFocus = useRef(false);
@@ -150,17 +179,15 @@ export function AccountCredentialsCard({
     () => ['uts-account-credentials', endpoint, sessionRef, fieldId],
     [endpoint, sessionRef, fieldId]
   );
-  const retire = useCallback(() => {
-    lifetime.current?.abort();
-    queryClient.removeQueries({ queryKey, exact: true });
+  const reset = useCallback(() => {
     restoreCreateFocus.current = false;
     restoreDoneFocus.current = false;
     setSecret(undefined);
     setCopied(false);
     setRevoke(undefined);
     setChangeState({ status: 'idle' });
-    setRetired(true);
-  }, [queryClient, queryKey]);
+  }, []);
+  const { retired, retire, lifetime } = useUtsCardLifecycle(queryKey, reset);
   const keys = useQuery({
     queryKey,
     enabled: !retired && sessionRef !== null,
@@ -175,7 +202,7 @@ export function AccountCredentialsCard({
         cache: 'no-store',
         signal,
       });
-      if ((await credentialRefusal(response)) === 'uts_session_stale') {
+      if ((await readCredentialRefusal(response)) === 'uts_session_stale') {
         signal.throwIfAborted();
         retire();
         return { status: 'stale' };
@@ -203,24 +230,6 @@ export function AccountCredentialsCard({
   const createAvailable = secret === undefined;
   const showCreate =
     createAvailable && (createOpen ?? (load.status === 'ready' && load.keys.length === 0));
-
-  useEffect(() => {
-    const controller = new AbortController();
-    lifetime.current = controller;
-    const peerSignOut = (event: StorageEvent) => {
-      if (isPeerSignOutNotice(event.key, event.newValue)) retire();
-    };
-    const restore = (event: PageTransitionEvent) => {
-      if (event.persisted) retire();
-    };
-    window.addEventListener('storage', peerSignOut);
-    window.addEventListener('pageshow', restore);
-    return () => {
-      controller.abort();
-      window.removeEventListener('storage', peerSignOut);
-      window.removeEventListener('pageshow', restore);
-    };
-  }, [retire]);
 
   useEffect(() => {
     if (!restoreDoneFocus.current) return undefined;
@@ -286,7 +295,7 @@ export function AccountCredentialsCard({
         cache: 'no-store',
         signal,
       });
-      const refusal = await credentialRefusal(response);
+      const refusal = await readCredentialRefusal(response);
       signal.throwIfAborted();
       if (refusal === 'uts_session_stale') {
         retire();
@@ -335,7 +344,7 @@ export function AccountCredentialsCard({
 
   function startSignIn(reauth: boolean) {
     restoreDoneFocus.current = false;
-    location.assign(credentialSignInPath(reauth, sessionRef, location.pathname, freshSetupPath));
+    location.assign(credentialSignInPath(reauth, sessionRef, location.pathname));
   }
 
   return (
@@ -389,13 +398,13 @@ export function AccountCredentialsCard({
           (load.status === 'ready' && changeState.status === 'reauth')) && (
           <div className="space-y-2">
             <p role="status">
-              {canSignIn && (changeState.status === 'reauth' || utsSetupAllowed)
+              {canSignIn
                 ? changeState.status === 'reauth'
                   ? 'Sign in again before continuing.'
                   : 'Sign in with Kilo to manage these keys.'
                 : 'A new sign-in is unavailable. Your current session has not ended.'}
             </p>
-            {canSignIn && (changeState.status === 'reauth' || utsSetupAllowed) && (
+            {canSignIn && (
               <Button
                 className="min-h-11"
                 variant="outline"

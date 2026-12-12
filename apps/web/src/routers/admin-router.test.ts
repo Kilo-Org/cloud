@@ -37,7 +37,10 @@ import { createOrganization } from '@kilocode/web-shared/lib/organizations/organ
 jest.mock('@/lib/auth/uts-sign-out-everywhere', () => ({
   endUtsBrowserSessionsOf: jest.fn(async () => true),
   requiresUtsSignOutConfirmation: jest.fn(() => true),
-  utsSignOutEnvironment: jest.fn(() => 'development'),
+}));
+jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session-config', () => ({
+  ...jest.requireActual('@kilocode/web-shared/lib/uts-bff/browser-session-config'),
+  utsBrowserSessionServingEnvironment: jest.fn(() => 'development'),
 }));
 
 async function kiloPassAuditRows(targetUserId: string, outcome: 'success' | 'failure' = 'success') {

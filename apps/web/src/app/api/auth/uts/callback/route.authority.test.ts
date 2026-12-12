@@ -212,6 +212,9 @@ test('a publication rollback restores the consumed claim so reloading finishes t
 
   const failed = await callback();
   expect(failed.status).toBe(503);
+  const failedHtml = await failed.text();
+  expect(failedHtml).toContain('Start sign-in again');
+  expect(failedHtml).toContain('href="/users/sign_in"');
   expect(restoreBrowserContinuation).toHaveBeenCalledWith(startProof);
   expect(releaseBrowserAuthority).toHaveBeenCalledTimes(1);
 
@@ -249,6 +252,9 @@ test('a failed claim restore keeps the reservation instead of destroying both', 
 
   const failed = await callback();
   expect(failed.status).toBe(503);
+  const failedHtml = await failed.text();
+  expect(failedHtml).toContain('Start sign-in again');
+  expect(failedHtml).toContain('href="/users/sign_in"');
   expect(restoreBrowserContinuation).toHaveBeenCalledWith(startProof);
   // The proof never came back, so the reservation must stay: releasing it would destroy the only
   // remaining record of the operation.

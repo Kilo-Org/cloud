@@ -167,8 +167,8 @@ import {
 import {
   endUtsBrowserSessionsOf,
   requiresUtsSignOutConfirmation,
-  utsSignOutEnvironment,
 } from '@/lib/auth/uts-sign-out-everywhere';
+import { utsBrowserSessionServingEnvironment } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import {
@@ -923,7 +923,7 @@ export const adminRouter = createTRPCRouter({
           // A copy, an authority or any registered deployment this sign-out can reach still holds
           // UTS sessions to end, so only a deployment with none skips the confirmation.
           if (requiresUtsSignOutConfirmation()) {
-            const environment = utsSignOutEnvironment();
+            const environment = utsBrowserSessionServingEnvironment();
             const endedSession =
               attemptKey ??
               `staff:${ctx.user.id}:pepper:${(await readWebSessionPepper(input.userId)) ?? 'none'}`;

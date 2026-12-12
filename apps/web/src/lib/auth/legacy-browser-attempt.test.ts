@@ -252,7 +252,7 @@ function finish(
   );
 }
 
-test('a stored signup OAuth attempt restarts at the create entry without a session', async () => {
+test('a stored signup OAuth attempt is unavailable without a session', async () => {
   const state = 'retired-signup-state';
   const started = await start('github', state);
   const [row] = [...stored.values()];
@@ -264,8 +264,8 @@ test('a stored signup OAuth attempt restarts at the create entry without a sessi
     true,
     'link'
   );
-  expect(callback.status).toBe(303);
-  expect(callback.headers.get('location')).toBe('/users/sign_up');
+  expect(callback.status).toBe(503);
+  expect(callback.headers.get('location')).toBeNull();
   expect(callback.headers.getSetCookie()).toEqual([]);
 });
 

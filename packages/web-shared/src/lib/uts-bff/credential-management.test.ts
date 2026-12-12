@@ -45,6 +45,12 @@ jest.mock('./browser-session', () => ({
     cookies: { session: 'kilo-uts-session' },
     client: {
       mintAccountToken: mockMint,
+      mintAccountTokenWithDeadline: async (handle: string, target: unknown) => {
+        const minted = await mockMint(handle, target);
+        return minted.kind === 'ok'
+          ? { kind: 'ok', value: { token: minted.value, sessionDeadline: null } }
+          : minted;
+      },
       listDevices: mockListDevices,
       revokeDevice: mockRevokeDevice,
     },
@@ -83,7 +89,7 @@ const fixtureAuth = {
   webSessionPepper: null,
   utsBrowserSession: {
     handle: HANDLE,
-    expiresAt: Math.floor(Date.now() / 1000) + 600,
+    expiresAt: Math.floor(Date.now() / 1000) + 3600,
     generation: fixtureGeneration.authority.generation,
     reservationLive: false,
     sso: null,

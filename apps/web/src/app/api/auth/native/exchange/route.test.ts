@@ -39,7 +39,6 @@ import {
 import {
   createDeviceSessionWithAttestedKey,
   createDeviceSessionWithCredentials,
-  issueSessionCredentials,
 } from '@/lib/auth/device-sessions';
 import {
   KeyCollisionError,
@@ -64,7 +63,6 @@ const mockGetUserFromBearer = jest.mocked(getUserFromBearerForCredentialExchange
 const mockGetUserFromSession = jest.mocked(getUserFromSessionForCredentialIssuance);
 const mockCreateDeviceSessionWithAttestedKey = jest.mocked(createDeviceSessionWithAttestedKey);
 const mockCreateDeviceSessionWithCredentials = jest.mocked(createDeviceSessionWithCredentials);
-const mockIssueSessionCredentials = jest.mocked(issueSessionCredentials);
 const mockRequireAdmissionPayload = jest.mocked(requireAdmissionPayload);
 const mockVerifyAdmissionAsync = jest.mocked(verifyAdmissionAsync);
 const mockAddressRateLimited = jest.mocked(isNativeTokenAddressRateLimited);
@@ -127,7 +125,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(mockGetUserFromSession).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithAttestedKey).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('lets a limiter failure surface instead of reading a credential', async () => {
@@ -170,7 +167,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });
     expect(mockGetUserFromBearer).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('reports a provider outage as a retryable 500', async () => {
@@ -181,7 +177,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: 'INTERNAL_ERROR' });
     expect(mockGetUserFromBearer).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('returns 200 with short-lived pair when authenticated', async () => {
@@ -209,7 +204,6 @@ describe('POST /api/auth/native/exchange', () => {
       userAgent: undefined,
       user: fakeUser,
     });
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
     expect(response.headers.get('cache-control')).toBe('no-store');
     expect(mockGetUserFromBearer).toHaveBeenCalledWith(expect.any(Headers), {
       legacy: 'five-year-api',
@@ -227,7 +221,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(401);
     expect(mockGetUserFromSession).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('does not issue credentials when the bearer user is blocked', async () => {
@@ -239,7 +232,6 @@ describe('POST /api/auth/native/exchange', () => {
     const response = await POST(createRequest(bearerHeaders));
     expect(response.status).toBe(403);
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('rejects a cookie request with no origin before authenticating', async () => {
@@ -248,7 +240,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(403);
     expect(mockGetUserFromSession).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('rejects a cookie request with a foreign origin before authenticating', async () => {
@@ -257,7 +248,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(403);
     expect(mockGetUserFromSession).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('binds a verified iOS key and creates the session in one call', async () => {
@@ -296,7 +286,6 @@ describe('POST /api/auth/native/exchange', () => {
       verification: { ok: true, platform: 'ios', keyId: 'ios-key', publicKey: 'spki' },
     });
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('refuses a key that belongs to another account', async () => {
@@ -314,7 +303,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });
     expect(mockCreateDeviceSessionWithAttestedKey).not.toHaveBeenCalled();
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
     expect(mockCaptureMessage).toHaveBeenCalledWith('native_attested_key_ownership_mismatch');
     // The ownership mismatch is an expected refusal: it is counted.
     // The refusal lands in the pinned window; the next counted condition
@@ -336,7 +324,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(403);
     expect(await response.json()).toEqual({ error: 'ADMISSION_REQUIRED' });
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
     // The collision is counted and reported once per interval, so the
     // per-event report survives a window this instance never closes.
     expect(mockCaptureMessage).toHaveBeenCalledWith('native_attested_key_cross_user_collision');
@@ -363,7 +350,6 @@ describe('POST /api/auth/native/exchange', () => {
     expect(response.status).toBe(500);
     expect(await response.json()).toEqual({ error: 'INTERNAL_ERROR' });
     expect(mockCreateDeviceSessionWithCredentials).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   it('issues credentials for a same-origin authenticated browser session', async () => {
@@ -385,7 +371,6 @@ describe('POST /api/auth/native/exchange', () => {
       userAgent: undefined,
       user: fakeUser,
     });
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
   });
 
   describe('audit', () => {

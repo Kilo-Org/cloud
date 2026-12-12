@@ -7,6 +7,7 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
 }));
 
 import { eq } from 'drizzle-orm';
+import { NextResponse } from 'next/server';
 
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
 import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
@@ -213,6 +214,30 @@ describe('POST /api/auth/passkey/management/approve', () => {
     const response = await POST(approveRequest(started.requestId));
 
     expect(redirectTarget(response).searchParams.get('error')).toBe('expired');
+  });
+
+  it('returns to the approval page when the browser session cannot be checked', async () => {
+    const user = await insertTestUser();
+    const started = await startRequest(user.id);
+    mockSession.mockResolvedValue({
+      user: null,
+      authFailedResponse: NextResponse.json(
+        { success: false, error: 'Session check unavailable' },
+        { status: 503, headers: { 'Retry-After': '7' } }
+      ),
+      sessionCheckUnavailable: { retryAfterSeconds: 7 },
+    } as never);
+
+    const response = await POST(approveRequest(started.requestId));
+
+    expect(response.status).toBe(303);
+    const target = redirectTarget(response);
+    expect(target.pathname).toBe('/passkey-approval');
+    expect(target.searchParams.get('request')).toBe(started.requestId);
+    expect(target.searchParams.get('error')).toBeNull();
+    await expect(
+      readPasskeyManagementSsoRequestForApproval(started.requestId)
+    ).resolves.toMatchObject({ state: 'pending' });
   });
 
   it('sends an anonymous reader to sign in, leaving the request pending', async () => {

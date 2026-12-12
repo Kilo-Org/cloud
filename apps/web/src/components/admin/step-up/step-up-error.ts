@@ -17,16 +17,6 @@ export type StepUpRequirement = {
   binding?: StepUpOperationBinding;
 };
 
-export class StepUpCancelledError extends Error {
-  constructor(requirement: StepUpRequirement) {
-    super('Step-up cancelled');
-    this.name = 'StepUpCancelledError';
-    this.data = { stepUp: requirement };
-  }
-
-  readonly data: { stepUp: StepUpRequirement };
-}
-
 const stepUpRequirementSchema = z.object({
   code: z.enum([
     'MFA_REQUIRED',
@@ -128,15 +118,6 @@ export function stepUpDialogDescription(requirement: StepUpRequirement): string 
       return `${prompt} ${stepUpOperationSentence(binding)}`;
     }
   }
-}
-
-/** Human-readable time left on a fresh proof, rounded down to whole minutes. */
-export function formatStepUpRemaining(expiresAt: string, now: number = Date.now()): string {
-  const remainingMs = new Date(expiresAt).getTime() - now;
-  if (!Number.isFinite(remainingMs) || remainingMs <= 0) return 'expired';
-  const minutes = Math.floor(remainingMs / 60_000);
-  if (minutes < 1) return 'less than a minute left';
-  return `${minutes} min left`;
 }
 
 /**

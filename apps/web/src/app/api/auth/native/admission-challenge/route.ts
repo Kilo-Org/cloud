@@ -1,4 +1,3 @@
-import type { NextRequest } from 'next/server';
 import { NextResponse } from 'next/server';
 import * as z from 'zod';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
@@ -32,7 +31,7 @@ export const POST = withRestTiming(
     const ipAddress = callerAddressFromHeaders(request.headers);
 
     try {
-      const result = await issueAdmissionChallenge(request as NextRequest, ipAddress);
+      const result = await issueAdmissionChallenge(request, ipAddress);
       return NextResponse.json(result, { status: 200 });
     } catch (error) {
       if (error instanceof ChallengeRateLimitError) {

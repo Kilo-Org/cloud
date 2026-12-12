@@ -1,12 +1,17 @@
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { throwIfSessionCheckUnavailable } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { redirect } from 'next/navigation';
-import { getAuthPageProps } from '@/lib/auth/auth-page-wrapper';
-import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
-import { SignInForm } from '@/components/auth/SignInForm';
-import { allow_fake_login } from '@kilocode/web-shared/lib/constants';
+import { getAuthPageProps, resolveAuthPageSearchParams } from '@/lib/auth/auth-page-wrapper';
+import { utsStartPath } from '@/lib/auth/uts-start-path';
+import { GetStartedPage } from '@/components/auth/GetStartedPage';
 import { SlackGetStartedFlow } from './_components/SlackGetStartedFlow';
+
+const CALLBACK_PATH = '/get-started/slack';
+const TITLE = 'Get Started with Kilo for Slack';
+const SIGN_UP_TEXT =
+  'Sign up to connect Kilo to your Slack workspace and start chatting with AI directly from Slack.';
 
 export default async function GetStartedSlackPage({
   searchParams,
@@ -17,22 +22,35 @@ export default async function GetStartedSlackPage({
   throwIfSessionCheckUnavailable(auth);
   const { user } = auth;
 
-  // If user is not authenticated, show sign-up form
   if (!user) {
+    // The UTS entry reuses the auth read above: a signed-out visitor needs only the sign-up link,
+    // whose start path validates the callback and keeps the attribution parameters.
+    if (servesUtsBrowserSignIn()) {
+      const { params, error } = await resolveAuthPageSearchParams(searchParams);
+      return (
+        <GetStartedPage
+          title={TITLE}
+          callbackPath={CALLBACK_PATH}
+          searchParams={params}
+          error={error}
+          signUpText={SIGN_UP_TEXT}
+          utsSignUpPath={utsStartPath(
+            { ...params, callbackPath: CALLBACK_PATH, signup: 'true' },
+            null,
+            'signup'
+          )}
+        />
+      );
+    }
     const { params, error } = await getAuthPageProps(searchParams);
     return (
-      <AuthPageLayout>
-        <div className="mt-4 flex flex-col items-center">
-          <SignInForm
-            searchParams={{ ...params, callbackPath: '/get-started/slack' }}
-            error={error}
-            isSignUp={true}
-            allowFakeLogin={allow_fake_login}
-            title="Get Started with Kilo for Slack"
-            subtitle="Sign up to connect Kilo to your Slack workspace and start chatting with AI directly from Slack."
-          />
-        </div>
-      </AuthPageLayout>
+      <GetStartedPage
+        title={TITLE}
+        callbackPath={CALLBACK_PATH}
+        searchParams={params}
+        error={error}
+        signUpText={SIGN_UP_TEXT}
+      />
     );
   }
 
@@ -41,7 +59,7 @@ export default async function GetStartedSlackPage({
   }
 
   if (user.has_validation_stytch === null) {
-    redirect('/account-verification?callbackPath=/get-started/slack');
+    redirect(`/account-verification?callbackPath=${CALLBACK_PATH}`);
   }
 
   return <SlackGetStartedFlow />;

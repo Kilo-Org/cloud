@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { kilocode_users } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
-import { warnExceptInTest } from '@kilocode/web-shared/lib/utils.server';
+
 import {
   isWebSessionCurrent,
   revokeWebSessions,
@@ -42,10 +42,12 @@ import {
   storeBrowserContinuation,
   type BrowserAuthority,
 } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
-import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';
+import { authAuditRequestFromHeaders } from '@/lib/auth/auth-audit';
 import {
   endUtsBrowserSessionsOf,
+  recordSignOut,
   requiresUtsSignOutConfirmation,
+  signOutEndedSession,
 } from '@/lib/auth/uts-sign-out-everywhere';
 
 const requestSchema = z.discriminatedUnion('action', [
@@ -217,15 +219,11 @@ export async function POST(request: Request): Promise<Response> {
           const finished = await endThroughHandle(handleSession.status === 'ended');
           if (finished instanceof Response) return finished;
           if (handleSession.status === 'active') {
-            await recordAuthEvent(
-              authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'),
-              {
-                action: 'auth.sign_out',
-                outcome: 'success',
-                method: 'uts',
-                userId: handleSession.session.subject,
-              }
-            ).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
+            await recordSignOut(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
+              outcome: 'success',
+              method: 'uts',
+              userId: handleSession.session.subject,
+            });
           }
           return ended(finished);
         }
@@ -246,20 +244,18 @@ export async function POST(request: Request): Promise<Response> {
                   selected.authority,
                   auth.user.id,
                   pepper,
-                  true,
-                  false
+                  true
                 )
               : await revokeCurrentWebSessions(auth.user.id, pepper);
           if (!rotated) return retry();
         }
         const finished = await endThroughHandle();
         if (finished instanceof Response) return finished;
-        await recordAuthEvent(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
-          action: 'auth.sign_out',
+        await recordSignOut(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
           outcome: 'success',
           method: 'uts',
           userId: auth.user.id,
-        }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
+        });
         return ended(finished);
       }
       const setCookies = retiredNextAuthSessionCookies(cookieHeader);
@@ -285,7 +281,7 @@ export async function POST(request: Request): Promise<Response> {
         // development), so the end is confirmed before the pepper rotates. Only a deployment with
         // no reachable UTS at all skips it, where the rotation is the whole sign-out.
         if (body.data.revokeAllBrowsers && requiresUtsSignOutConfirmation()) {
-          const endedSession = auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
+          const endedSession = signOutEndedSession(auth);
           // UTS ends the account's sessions before the local pepper rotates; an unconfirmed end
           // keeps the cookie, the pepper and every expired cookie untouched for a retry.
           if (!(await endUtsBrowserSessionsOf(setup.environment, auth.user.id, endedSession)))
@@ -298,25 +294,23 @@ export async function POST(request: Request): Promise<Response> {
             selected.authority,
             auth.user.id,
             auth.webSessionPepper,
-            body.data.revokeAllBrowsers,
-            false
+            body.data.revokeAllBrowsers
           ))
         )
           return retry();
       } else if (body.data.revokeAllBrowsers) {
         // No UTS handle here: UTS ends the account's other browser sessions by subject, and
         // only its confirmation lets the sign-out succeed. It repeats safely, so it goes first.
-        const endedSession = auth.webSessionId ?? `pepper:${auth.webSessionPepper ?? 'none'}`;
+        const endedSession = signOutEndedSession(auth);
         if (!(await endUtsBrowserSessionsOf(setup.environment, auth.user.id, endedSession)))
           return retry();
         if (!(await revokeCurrentWebSessions(auth.user.id, auth.webSessionPepper))) return retry();
       }
-      await recordAuthEvent(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
-        action: 'auth.sign_out',
+      await recordSignOut(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
         outcome: 'success',
         method: 'web',
         userId: auth.user.id,
-      }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
+      });
       return ended(setCookies);
     }
     const { authority } = selected;
@@ -448,8 +442,7 @@ export async function POST(request: Request): Promise<Response> {
         if (outcome.kind === 'retry') {
           const settled = await settledAfterLoss(() => retry(outcome.retryAfterSeconds));
           if (settled.status === 200) return settled;
-          await recordAuthEvent(audit, {
-            action: 'auth.sign_out',
+          await recordSignOut(audit, {
             outcome: 'failure',
             method: authority.family === 'uts' ? 'uts' : 'web',
             failureReason: outcome.reason,
@@ -469,13 +462,12 @@ export async function POST(request: Request): Promise<Response> {
       // before it decides. Only a still-unsettled attempt is the failure.
       const settled = await settledAfterLoss(retry);
       if (settled.status === 200) return settled;
-      await recordAuthEvent(audit, {
-        action: 'auth.sign_out',
+      await recordSignOut(audit, {
         outcome: 'failure',
         method: authority.family === 'uts' ? 'uts' : 'web',
         failureReason: 'uts_sign_out_unavailable',
         userId: authority.user_id,
-      }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
+      });
       return settled;
     }
     const setCookies = await retireBrowserAuthority(
@@ -486,12 +478,11 @@ export async function POST(request: Request): Promise<Response> {
       authority.family === 'uts' && selected.kind === 'recoverable' ? 'issuer_expiry' : 'confirmed'
     );
     if (setCookies === null) return settledAfterLoss(retry);
-    await recordAuthEvent(audit, {
-      action: 'auth.sign_out',
+    await recordSignOut(audit, {
       outcome: 'success',
       method: authority.family === 'uts' ? 'uts' : 'web',
       userId: authority.user_id,
-    }).catch(() => warnExceptInTest('Could not schedule the Web sign-out audit'));
+    });
     return ended(setCookies);
   } catch {
     return settledAfterLoss(expired ? refused : retry);

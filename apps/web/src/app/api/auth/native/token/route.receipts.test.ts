@@ -32,15 +32,14 @@ jest.mock('@/lib/auth/native-admission-telemetry', () => ({
 }));
 jest.mock('@/lib/auth/device-sessions', () => ({
   createDeviceSession: jest.fn(),
-  issueSessionCredentials: jest.fn(),
   createDeviceSessionWithAttestedKey: jest.fn(),
   createDeviceSessionWithCredentials: jest.fn(),
   revokeDeviceSession: jest.fn(),
 }));
 jest.mock('@/lib/auth/pending-link', () => ({
   createPendingLinkForDifferentOAuth: jest.fn(),
+  getPendingLinkMethods: jest.fn(),
   resolvePendingLinkForUser: jest.fn(),
-  summarizePendingLink: jest.fn(),
 }));
 jest.mock('@/lib/auth/new-sign-in-check', () => ({ scheduleNewSignInCheck: jest.fn() }));
 jest.mock('@/lib/auth/sign-in-context', () => ({ nativeSignInDevice: jest.fn(() => 'device') }));

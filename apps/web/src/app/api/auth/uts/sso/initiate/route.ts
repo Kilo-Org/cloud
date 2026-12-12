@@ -1,6 +1,7 @@
 import type { NextRequest } from 'next/server';
 import { APP_URL } from '@kilocode/web-shared/lib/constants';
 import {
+  browserProblemResponse,
   browserSessionResponse,
   browserSessionSetup,
   isAppOriginRequest,
@@ -67,20 +68,18 @@ function startUnavailable(
   retryHref = '/users/sign_in?sso=true',
   appOrigin?: string
 ): Response {
-  return browserSessionResponse({
+  return browserProblemResponse({
     status: 503,
     setCookies,
-    html: {
-      title: 'Sign-in could not start',
-      message: 'Could not start the sign-in. Reload this page to try again.',
-      tone: 'warning',
-      primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
-      secondaryAction: {
-        label: 'Sign in with SSO',
-        href: appOrigin ? `${appOrigin}/users/sign_in?sso=true` : '/users/sign_in?sso=true',
-      },
-      appOrigin: appOrigin ?? null,
+    title: 'Sign-in could not start',
+    message: 'Could not start the sign-in. Reload this page to try again.',
+    tone: 'warning',
+    primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
+    secondaryAction: {
+      label: 'Sign in with SSO',
+      href: appOrigin ? `${appOrigin}/users/sign_in?sso=true` : '/users/sign_in?sso=true',
     },
+    appOrigin: appOrigin ?? null,
   });
 }
 
@@ -91,20 +90,18 @@ export async function GET(request: NextRequest): Promise<Response> {
   // Enterprise SSO page signs the employee in, on the canonical app origin (never the Host).
   if (setup === null) return signInPage(null);
   if (!isAppOriginRequest(setup, request, new URL(request.url)) || !isDocumentNavigation(request)) {
-    return browserSessionResponse({
+    return browserProblemResponse({
       status: 403,
-      html: {
-        title: 'Sign in from Kilo',
-        message: 'Start the sign-in from the app.',
-        tone: 'error',
-        primaryAction: {
-          kind: 'link',
-          label: 'Sign in with SSO',
-          href: `${setup.appOrigin}/users/sign_in?sso=true`,
-        },
-        secondaryAction: { label: 'Return to Kilo', href: `${setup.appOrigin}/` },
-        appOrigin: setup.appOrigin,
+      title: 'Sign in from Kilo',
+      message: 'Start the sign-in from the app.',
+      tone: 'error',
+      primaryAction: {
+        kind: 'link',
+        label: 'Sign in with SSO',
+        href: `${setup.appOrigin}/users/sign_in?sso=true`,
       },
+      secondaryAction: { label: 'Return to Kilo', href: `${setup.appOrigin}/` },
+      appOrigin: setup.appOrigin,
     });
   }
   if (isSpeculativeRequest(request)) return browserSessionResponse({ status: 204 });
@@ -125,20 +122,18 @@ export async function GET(request: NextRequest): Promise<Response> {
     return browserSessionResponse({ status: 303, location: `${setup.appOrigin}/` });
   }
   if (state.status === 'unavailable') {
-    return browserSessionResponse({
+    return browserProblemResponse({
       status: 503,
       retryAfterSeconds: state.retryAfterSeconds,
-      html: {
-        title: 'Sign-in could not be checked',
-        message: 'Could not check your sign-in. Reload this page to try again.',
-        tone: 'warning',
-        primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
-        secondaryAction: {
-          label: 'Sign in with SSO',
-          href: `${setup.appOrigin}/users/sign_in?sso=true`,
-        },
-        appOrigin: setup.appOrigin,
+      title: 'Sign-in could not be checked',
+      message: 'Could not check your sign-in. Reload this page to try again.',
+      tone: 'warning',
+      primaryAction: { kind: 'link', label: 'Try again', href: retryHref },
+      secondaryAction: {
+        label: 'Sign in with SSO',
+        href: `${setup.appOrigin}/users/sign_in?sso=true`,
       },
+      appOrigin: setup.appOrigin,
     });
   }
 

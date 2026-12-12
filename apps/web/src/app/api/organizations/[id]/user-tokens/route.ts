@@ -5,8 +5,9 @@ import { z } from 'zod';
 import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { orgResourceScopes, isOrgResourceScope } from '@/lib/auth/resource-delegation';
-import { mintBrowserResourceToken } from '@/lib/auth/browser-resource-token';
+import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import {
+  isSameOriginRequest,
   resourceTokenRefusal as refusal,
   withResourceTokenRetryAfter,
 } from '@/lib/auth/browser-resource-token-response';
@@ -14,11 +15,6 @@ import {
 const UtsOrgResourceTokenBodySchema = z.strictObject({
   scope: z.string().min(1).max(128),
 });
-
-function isSameOriginRequest(request: NextRequest): boolean {
-  const origin = request.headers.get('origin');
-  return origin !== null && origin === request.nextUrl.origin;
-}
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   if (!isSameOriginRequest(request)) return refusal('invalid_origin', 403);
@@ -85,20 +81,29 @@ async function issueUtsOrganizationResourceToken(request: NextRequest, organizat
     return refusal('sso_required', 403);
   }
 
-  const minted = await mintBrowserResourceToken({
-    user,
+  const minted = await mintFromRequestSession({
+    session: context.utsBrowserSession,
+    userId: user.id,
     webSessionId,
-    scope,
-    org: organization.id,
-    cookieHeader: request.headers.get('cookie'),
-    ...(inheritedMembership === undefined ? {} : { inheritedMembership }),
+    target:
+      inheritedMembership === undefined
+        ? { scope, org: organization.id }
+        : { scope, org: organization.id, inheritedMembership },
+    requireSessionDeadline: true,
   });
+  if (minted.kind === 'invalid_session') return refusal('uts_session_stale', 401);
+  if (minted.kind === 'retryable') {
+    return refusal('resource_token_unavailable', 503, minted.retryAfterSeconds);
+  }
   if (minted.kind === 'refused') {
-    if (minted.reason === 'no_session') return refusal('uts_session_stale', 401);
+    if (minted.rejectedClaim === 'sid') return refusal('uts_session_stale', 401);
     if (minted.reason === 'unavailable') {
-      return refusal(minted.error, 503, minted.retryAfterSeconds);
+      return refusal('resource_token_unavailable', 503);
     }
-    return refusal(minted.error, 403);
+    if (minted.reason === 'invalid_request') {
+      return refusal(minted.error ?? 'invalid_scope', 403);
+    }
+    return refusal(minted.error ?? 'resource_token_denied', 403);
   }
 
   await createAuditLog({

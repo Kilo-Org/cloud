@@ -1,4 +1,3 @@
-import type { NextRequest } from 'next/server';
 import { createHmac } from 'node:crypto';
 import { callerAddressFromHeaders } from '@/lib/auth/caller-address';
 import { checkFirewallRateLimit } from '@/lib/auth/firewall-rate-limit';
@@ -40,7 +39,7 @@ async function getMagicLinkEmailRateLimitKey(email: string): Promise<string> {
  * the checks, leaving the remaining allowances unspent.
  * Runs before the eligibility rules: these refusals cost nothing downstream.
  */
-async function isSendBudgetRefused(email: string, request: NextRequest): Promise<boolean> {
+async function isSendBudgetRefused(email: string, request: Request): Promise<boolean> {
   const checks = [
     {
       id: MAGIC_LINK_EMAIL_RATE_LIMIT_ID,
@@ -169,7 +168,7 @@ export async function isNewAccountEligibleForMagicLink(email: string): Promise<b
  */
 export async function checkEmailSignInEligibility(
   email: string,
-  request: NextRequest
+  request: Request
 ): Promise<EmailSignInEligibility> {
   if (await isSendBudgetRefused(email, request)) {
     return {

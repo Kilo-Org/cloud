@@ -462,6 +462,64 @@ describe('UtsSessionProvider revalidation', () => {
     expect(probe()).toEqual({ status: 'authenticated', text: 'new@example.com' });
   });
 
+  test('a failed viewer read offers a retry instead of waiting forever', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    environmentManager.setIsServer(() => false);
+    answerInOrder(signedInAnswer);
+    let viewerAvailable = false;
+    readViewer = () => (viewerAvailable ? viewerAnswer() : new Response('{}', { status: 500 }));
+    await render();
+    await settle(() => probe().status === 'authenticated', 'the session answer');
+    // The query layer retries the failed read on its own before it settles as an error.
+    await act(async () => {
+      await jest.advanceTimersByTimeAsync(10_000);
+    });
+    await settle(
+      () => dom?.document.querySelector('[role="status"]') != null,
+      'the unavailable viewer banner'
+    );
+
+    const banner = dom.document.querySelector('[role="status"]');
+    expect(banner?.textContent).toContain("We couldn't load your account. Nothing was signed out.");
+    expect(probe()).toEqual({ status: 'authenticated', text: 'no identity' });
+    expect(requested).toEqual([SESSION_PATH]);
+
+    viewerAvailable = true;
+    await act(async () => {
+      banner?.querySelector('button')?.click();
+    });
+    await settle(() => probe().text === 'person@example.com', 'the retried viewer answer');
+    expect(dom.document.querySelector('[role="status"]')).toBeNull();
+    // The retry reads the account again; it never repeats or ends the session check.
+    expect(requested).toEqual([SESSION_PATH]);
+  });
+
+  test('a null viewer answer (401/403) rechecks session status on retry instead of looping 401s', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    environmentManager.setIsServer(() => false);
+    answerInOrder(
+      signedInAnswer,
+      () => new Response(JSON.stringify({ status: 'ended' }), { status: 401 })
+    );
+    readViewer = () => new Response('{}', { status: 401 });
+    await render();
+    await settle(
+      () => dom?.document.querySelector('[role="status"]') != null,
+      'the unavailable viewer banner'
+    );
+
+    const banner = dom.document.querySelector('[role="status"]');
+    expect(requested).toEqual([SESSION_PATH]);
+
+    await act(async () => {
+      banner?.querySelector('button')?.click();
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the session recheck answer');
+    expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
+  });
+
   test('other storage writes check nothing, and an unmounted provider stops listening', async () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();

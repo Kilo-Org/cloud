@@ -7,6 +7,7 @@ import {
   exchangeNativeGoogleAuthCode,
   NativeIdTokenError,
   NonceStoreUnavailableError,
+  type VerifiedGoogleIdToken,
 } from '@/lib/auth/native-id-tokens';
 import { AppleJwtClientError } from '@/lib/auth/apple-jwks';
 import {
@@ -32,40 +33,39 @@ import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address
 import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import type { User } from '@kilocode/db/schema';
-import { checkDomainSignInEligibility } from '@/lib/auth/email-signin-eligibility';
+import {
+  checkDomainSignInEligibility,
+  type DomainSignInEligibility,
+} from '@/lib/auth/email-signin-eligibility';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import {
-  classifyAdmissionPayload,
   countAdmissionCondition,
   reportAttestedKeyCollision,
-  requireAdmissionPayload,
-  verifyAdmissionAsync,
   persistAttestedKey,
   KeyCollisionError,
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
+import { verifyNativeAdmissionOrRefuse } from '@/lib/auth/native-admission-gate';
 import {
   startNativeTokenTelemetry,
   type NativeTokenTelemetry,
 } from '@/lib/auth/native-admission-telemetry';
 import {
   createDeviceSession,
-  issueSessionCredentials,
   createDeviceSessionWithAttestedKey,
   createDeviceSessionWithCredentials,
   revokeDeviceSession,
   type DeviceSessionClaim,
 } from '@/lib/auth/device-sessions';
-import { credentialIssuanceRecorder } from '@/lib/auth/credential-issuance-receipts';
+import { withCredentialIssuanceReceipt } from '@/lib/auth/credential-issuance-receipts';
 import {
   isNativeTokenAddressRateLimited,
   isNativeTokenUserRateLimited,
 } from '@/lib/auth/native-token-rate-limit';
 import {
   createPendingLinkForDifferentOAuth,
+  getPendingLinkMethods,
   resolvePendingLinkForUser,
-  summarizePendingLink,
-  type PendingLinkResult,
 } from '@/lib/auth/pending-link';
 import { captureMessage } from '@sentry/nextjs';
 import PostHogClient from '@kilocode/web-shared/lib/posthog';
@@ -79,6 +79,17 @@ import {
 } from '@/lib/auth/auth-audit';
 
 const posthogClient = PostHogClient();
+
+type SettledSignIn = Extract<CreateOrUpdateUserResult, { success: true }>;
+
+/** The device session a sign-in delivers, with its refresh pair when the client takes one. */
+type NativeSignInSession = {
+  sessionId: string;
+  credentials?: { token: string; refreshToken: string; expiresIn: number };
+};
+
+/** A step that either produced its value or settled the response. */
+type StepResult<T> = { ok: true; value: T } | { ok: false; response: Response };
 
 // Bad/expired ID tokens are a 401; JWKS-fetch or network failures during verification are
 // server faults and must surface as 500, not be misreported as an invalid token.
@@ -101,9 +112,7 @@ async function revokeAbandonedSession(sessionId: string | undefined) {
   }
 }
 
-function eligibilityResponse(
-  eligibility: Exclude<Awaited<ReturnType<typeof checkDomainSignInEligibility>>, { ok: true }>
-) {
+function eligibilityResponse(eligibility: Exclude<DomainSignInEligibility, { ok: true }>) {
   return NextResponse.json(
     {
       error: eligibility.errorCode,
@@ -115,28 +124,33 @@ function eligibilityResponse(
   );
 }
 
+function admissionRequiredResponse() {
+  return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
+}
+
 /**
  * A refused user settlement. An unavailable signup is retryable (503); a step-up names the
- * sign-in methods that can finish the signup.
+ * sign-in methods that can finish the signup. An eligible DIFFERENT-OAUTH answers the pending
+ * link the app finishes, built from the row just created.
  */
 async function settlementFailureResponse(
   failure: Extract<CreateOrUpdateUserResult, { success: false }>,
-  args?: CreateOrUpdateUserArgs
+  args: CreateOrUpdateUserArgs
 ) {
-  if (failure.error === 'DIFFERENT-OAUTH' && args) {
+  if (failure.error === 'DIFFERENT-OAUTH') {
     const created = await createPendingLinkForDifferentOAuth(args, failure);
     if (created) {
-      const summary = await summarizePendingLink(created.pendingLink);
+      const row = created.pendingLink;
       return NextResponse.json(
         {
           error: failure.error,
           pendingLink: {
             token: created.secret,
-            provider: summary.provider,
-            email: summary.email,
-            methods: summary.methods,
-            emailCode: summary.emailCode,
-            expiresAt: summary.expiresAt,
+            provider: row.provider,
+            email: row.email,
+            methods: await getPendingLinkMethods(row.kilo_user_id, row.provider),
+            emailCode: row.email_code_allowed,
+            expiresAt: new Date(row.expires_at).toISOString(),
           },
         },
         { status: 403 }
@@ -172,34 +186,47 @@ async function userRateLimitResponse(request: Request, kiloUserId: string) {
 }
 
 /**
- * Checks a sign-in whose credentials this response delivers for a new device
- * on a new network. The check runs after the response and never fails it.
+ * Verifies an Apple or Google credential. A bad or expired token is a 401 and
+ * an unwritable nonce record a 503; any other failure is a server fault and
+ * propagates as a 500.
  */
-function checkNativeSignIn(
-  request: Request,
-  user: User,
-  method: string,
-  admission: VerifyAdmissionOk
-) {
-  return scheduleNewSignInCheck({
-    user,
-    method,
-    device: nativeSignInDevice(admission),
-    headers: request.headers,
-  });
+async function verifyProviderToken<T>(verify: () => Promise<T | Response>): Promise<StepResult<T>> {
+  try {
+    const verified = await verify();
+    return verified instanceof Response
+      ? { ok: false, response: verified }
+      : { ok: true, value: verified };
+  } catch (error) {
+    if (error instanceof NonceStoreUnavailableError) {
+      return {
+        ok: false,
+        response: NextResponse.json({ error: 'NONCE_STORE_UNAVAILABLE' }, { status: 503 }),
+      };
+    }
+    if (!isInvalidNativeTokenError(error)) {
+      throw error;
+    }
+    return { ok: false, response: NextResponse.json({ error: 'INVALID_TOKEN' }, { status: 401 }) };
+  }
 }
 
 /**
- * Refuses a provider identity whose account is blocked or not eligible. The
- * account it names becomes the attempt's subject, so a refusal row carries
- * that account and its email.
+ * Refuses a provider identity whose address, or whose linked account, is
+ * blocked or not eligible. The presented address is the attempt's subject
+ * until an account is resolved; the linked account then becomes it, so a
+ * refusal row carries that account and its email.
  */
-async function checkExistingProviderAccount(
+async function checkProviderIdentity(
   provider: 'apple' | 'google',
-  providerAccountId: string,
+  verified: { sub: string; email: string },
   attempt: AuthAuditAttempt
-) {
-  const userId = await findUserIdByAuthProvider(provider, providerAccountId);
+): Promise<Response | undefined> {
+  attempt.email = verified.email;
+  const eligibility = await checkDomainSignInEligibility(verified.email);
+  if (!eligibility.ok) {
+    return eligibilityResponse(eligibility);
+  }
+  const userId = await findUserIdByAuthProvider(provider, verified.sub);
   if (!userId) {
     return undefined;
   }
@@ -212,41 +239,180 @@ async function checkExistingProviderAccount(
   if (isBlockedAccount(user)) {
     return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
   }
-  const eligibility = await checkDomainSignInEligibility(user.google_user_email);
-  return eligibility.ok ? undefined : eligibilityResponse(eligibility);
+  const accountEligibility = await checkDomainSignInEligibility(user.google_user_email);
+  return accountEligibility.ok ? undefined : eligibilityResponse(accountEligibility);
 }
 
 /**
- * Mint the 30-day credential returned to a sign-in that does not receive a
- * refresh pair. The response shape stays the same, and the credential carries
- * the device session resolved by the caller.
+ * Settles a verified identity into an account and applies every gate that
+ * must pass before a credential is persisted: the settlement itself, the
+ * account block, the resolved account's eligibility (it can differ from the
+ * presented address through provider account linking), attested-key
+ * ownership, and the account rate limit.
  */
-async function legacyTokenResponse(params: {
-  user: User;
-  deviceSessionId: string;
-  created: boolean;
-  pendingLink?: PendingLinkResult;
-}) {
-  captureMessage('native_token_legacy_long_lived_count: 1');
-  const token = await generateApiToken(
-    params.user,
-    { deviceSessionId: params.deviceSessionId },
-    { expiresIn: TOKEN_EXPIRY.thirtyDays }
+async function settleNativeSignIn(params: {
+  request: Request;
+  args: CreateOrUpdateUserArgs;
+  autoLinkToExistingUser: boolean;
+  admission: VerifyAdmissionOk;
+  attempt: AuthAuditAttempt;
+}): Promise<StepResult<SettledSignIn>> {
+  const { request, admission, attempt } = params;
+  const result = await createOrUpdateUser(
+    params.args,
+    undefined,
+    params.autoLinkToExistingUser,
+    request.headers,
+    undefined,
+    undefined,
+    true,
+    // A proof bound to a key that already belongs to an account cannot create
+    // a second one. Checked before settlement so a collision never leaves a
+    // user row or a Stripe customer behind.
+    () => Promise.resolve(!admission.existingKeyUserId)
   );
-  // The session is committed and the 30-day key signed before this response exists.
-  const response = NextResponse.json(
-    {
-      token,
-      created: params.created,
-      ...(params.pendingLink ? { pendingLink: params.pendingLink } : {}),
-    },
-    { status: 200 }
-  );
-  const record = credentialIssuanceRecorder();
-  if (record) {
-    await record({ route: 'native_token', returnedRefresh: false });
+  if (!result.success) {
+    return { ok: false, response: await settlementFailureResponse(result, params.args) };
   }
-  return response;
+  attempt.userId = result.user.id;
+  attempt.email = result.user.google_user_email;
+
+  if (isBlockedAccount(result.user)) {
+    return { ok: false, response: NextResponse.json({ error: 'BLOCKED' }, { status: 403 }) };
+  }
+
+  const resolvedEligibility = await checkDomainSignInEligibility(result.user.google_user_email);
+  if (!resolvedEligibility.ok) {
+    return { ok: false, response: eligibilityResponse(resolvedEligibility) };
+  }
+
+  // A key bound to another account cannot sign this one in. Refused before
+  // any credential is issued and, on the email path, before the code commits,
+  // so a legitimate retry remains possible.
+  if (admission.existingKeyUserId && admission.existingKeyUserId !== result.user.id) {
+    captureMessage('native_attested_key_ownership_mismatch');
+    countAdmissionCondition('native_admission_refused');
+    return { ok: false, response: admissionRequiredResponse() };
+  }
+
+  const rateLimited = await userRateLimitResponse(request, result.user.id);
+  if (rateLimited) {
+    return { ok: false, response: rateLimited };
+  }
+  return { ok: true, value: result };
+}
+
+/**
+ * Binds the verified attested key to the settled account and creates the
+ * device session the sign-in delivers: with a refresh pair when the client
+ * takes one, otherwise a bare session for the 30-day key. The key, the session
+ * and its pair commit in one transaction. A key that belongs to another
+ * account refuses the sign-in; any other key persistence failure is
+ * bookkeeping, so the session is created without the key binding, its pair
+ * still minted in the session's own transaction.
+ */
+async function createNativeSignInSession(params: {
+  request: Request;
+  user: User;
+  admission: VerifyAdmissionOk;
+  supportsRefresh: boolean | undefined;
+}): Promise<StepResult<NativeSignInSession>> {
+  const { user, admission, supportsRefresh } = params;
+  const userAgent = params.request.headers.get('user-agent') ?? undefined;
+  try {
+    if (supportsRefresh) {
+      const { sessionId, ...credentials } = await createDeviceSessionWithAttestedKey({
+        userAgent,
+        user,
+        verification: admission,
+      });
+      return { ok: true, value: { sessionId, credentials } };
+    }
+    await persistAttestedKey(user.id, admission);
+  } catch (error) {
+    if (error instanceof KeyCollisionError) {
+      reportAttestedKeyCollision();
+      return { ok: false, response: admissionRequiredResponse() };
+    }
+    captureMessage('native_attested_key_persist_failed_after_settlement');
+  }
+  if (supportsRefresh) {
+    const { sessionId, ...credentials } = await createDeviceSessionWithCredentials({
+      userId: user.id,
+      userAgent,
+      user,
+    });
+    return { ok: true, value: { sessionId, credentials } };
+  }
+  const bareSessionId = await createDeviceSession({ userId: user.id, userAgent });
+  return { ok: true, value: { sessionId: bareSessionId } };
+}
+
+/**
+ * Delivers the credentials of a settled sign-in whose device session is
+ * committed. The pending link is resolved only now, so it is claimed by the
+ * request that owns the proof, and the new-sign-in check is scheduled for a
+ * response that delivers credentials. A throw leaves the session to the
+ * caller to revoke.
+ */
+async function deliverNativeSignIn(params: {
+  request: Request;
+  user: User;
+  method: string;
+  admission: VerifyAdmissionOk;
+  session: NativeSignInSession;
+  created: boolean;
+  pendingLinkToken: string | undefined;
+  deferredSignInEvent?: SettledSignIn['deferredSignInEvent'];
+}): Promise<Response> {
+  const { request, user, session, created } = params;
+  // Emit deferred sign-in analytics after all gates pass.
+  if (params.deferredSignInEvent) {
+    posthogClient.capture(params.deferredSignInEvent);
+  }
+  const pendingLink = await resolvePendingLinkForUser(params.pendingLinkToken, user.id);
+  // Checks a sign-in whose credentials this response delivers for a new device
+  // on a new network. The check runs after the response and never fails it.
+  await scheduleNewSignInCheck({
+    user,
+    method: params.method,
+    device: nativeSignInDevice(params.admission),
+    headers: request.headers,
+  });
+
+  if (!session.credentials) {
+    // The response shape stays the same, and the 30-day credential carries the
+    // device session resolved above.
+    captureMessage('native_token_legacy_long_lived_count: 1');
+    const token = await generateApiToken(
+      user,
+      { deviceSessionId: session.sessionId },
+      { expiresIn: TOKEN_EXPIRY.thirtyDays }
+    );
+    // The session is committed and the 30-day key signed before this response exists.
+    return withCredentialIssuanceReceipt(
+      NextResponse.json(
+        { token, created, ...(pendingLink ? { pendingLink } : {}) },
+        { status: 200 }
+      ),
+      { route: 'native_token', returnedRefresh: false }
+    );
+  }
+
+  // The session and its signed pair are committed before this response exists.
+  return withCredentialIssuanceReceipt(
+    NextResponse.json(
+      {
+        token: session.credentials.token,
+        refreshToken: session.credentials.refreshToken,
+        expiresIn: session.credentials.expiresIn,
+        created,
+        ...(pendingLink ? { pendingLink } : {}),
+      },
+      { status: 200 }
+    ),
+    { route: 'native_token', returnedRefresh: true }
+  );
 }
 
 const pendingLinkTokenSchema = z.string().trim().min(1).max(512).optional();
@@ -288,6 +454,8 @@ const requestSchema = z.discriminatedUnion('provider', [
     pendingLinkToken: pendingLinkTokenSchema,
   }),
 ]);
+
+type NativeTokenRequest = z.infer<typeof requestSchema>;
 
 /**
  * Native (mobile) sign-in token exchange. Verifies an Apple/Google ID token, an
@@ -363,7 +531,7 @@ async function runNativeTokenExchange(
   // not match the schema is a request error. They stay separate so neither is
   // reported as an admission stage.
   let parsed = true;
-  const body = await request.json().catch(() => {
+  const body: unknown = await request.json().catch(() => {
     parsed = false;
     return undefined;
   });
@@ -387,292 +555,157 @@ async function runNativeTokenExchange(
     return NextResponse.json({ error: 'RATE_LIMITED' }, { status: 429 });
   }
 
-  // ── Step 1: Admission gate ───────────────────────────────────────────────
-  const admissionPayload = requireAdmissionPayload(body);
-  if (!admissionPayload) {
-    countAdmissionCondition('native_admission_missing');
-    // Only a refused request pays for this second classification: it names the
-    // shape rule that refused, so a record separates an absent field from a
-    // malformed one. The gate above decided; nothing here changes the response.
-    const refusal = classifyAdmissionPayload(body['admission']);
-    // A gate that refused without a matching shape rule cannot happen in
-    // production (both call the same classifier); leaving the branch
-    // unrecorded surfaces it as `incomplete` instead of inventing a reason.
-    if (!refusal.ok) telemetry.admissionMissing(refusal.reason);
-    return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
+  // ── Steps 1-2: Admission gate and proof verification ─────────────────────
+  // The raw body carries the proof: the passkey variant of the schema does not
+  // declare it, yet every request must present one.
+  const admission = await verifyNativeAdmissionOrRefuse(body, { telemetry, recovery: true });
+  if (!admission.ok) {
+    return admission.response;
   }
-
-  // ── Step 2: Verify the proof ─────────────────────────────────────────────
-  // A refused verdict is a 403. A provider fault is retryable, so it must not
-  // be reported as a refusal of the device.
-  let admissionVerification: VerifyAdmissionOk;
-  try {
-    const verified = await verifyAdmissionAsync(admissionPayload);
-    if (!verified.ok) {
-      countAdmissionCondition('native_admission_refused');
-      telemetry.admissionRefused(verified.detail);
-      return NextResponse.json(
-        {
-          error: verified.errorCode,
-          ...(verified.recovery ? { recovery: verified.recovery } : {}),
-        },
-        { status: 403 }
-      );
-    }
-    admissionVerification = verified;
-    telemetry.admissionPassed(verified.platform);
-  } catch {
-    captureMessage('native_admission_unavailable');
-    telemetry.admissionProviderFault();
-    return NextResponse.json({ error: 'INTERNAL_ERROR' }, { status: 500 });
-  }
-
-  // A proof bound to a key that already belongs to an account cannot create a
-  // second one. Checked before settlement so a collision never leaves a user
-  // row or a Stripe customer behind.
-  const verifyNewAccountAdmission = () => Promise.resolve(!admissionVerification.existingKeyUserId);
+  const admissionVerification = admission.verification;
 
   // ── Step 3: Provider identity verification ───────────────────────────────
-  let args: CreateOrUpdateUserArgs;
-  let autoLinkToExistingUser: boolean;
+  switch (data.provider) {
+    case 'passkey':
+      return passkeySignIn(request, data, admissionVerification, attempt);
+    case 'email':
+      return emailCodeSignIn(request, data, admissionVerification, attempt);
+    case 'apple':
+    case 'google':
+      return providerSignIn(request, data, admissionVerification, attempt);
+  }
+}
 
-  if (data.provider === 'passkey') {
-    // The ticket is the identity proof: it was minted only after a WebAuthn
-    // assertion verified against a server-stored challenge. It is read here and
-    // redeemed only once this request is going to succeed, so a refusal or a
-    // provider fault below leaves the client's only proof usable.
-    const ticket = await readSignInTicket(data.ticket);
-    if (!ticket) {
-      return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
-    }
-
-    const user = await findUserById(ticket.kilo_user_id);
-    attempt.userId = ticket.kilo_user_id;
-    attempt.email = user?.google_user_email ?? null;
-    if (!user) {
-      return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
-    }
-
-    if (isBlockedAccount(user)) {
-      return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
-    }
-
-    // Same forced-SSO and blacklist gate every other native provider passes.
-    const eligibility = await checkDomainSignInEligibility(user.google_user_email);
-    if (!eligibility.ok) {
-      return eligibilityResponse(eligibility);
-    }
-
-    // Fall into the same device-session issuance the other providers use.
-    // `created` is always false: a passkey belongs to an existing user.
-    const rateLimited = await userRateLimitResponse(request, user.id);
-    if (rateLimited) {
-      return rateLimited;
-    }
-
-    let sessionId: string | undefined;
-
-    try {
-      // The redemption is the session's claim: it runs after the insert (and
-      // the cap enforcement) inside the session's transaction, so a lost
-      // redemption rolls the session back and resolves to null with nothing
-      // left to revoke — the session-limit eviction rides the same rollback.
-      const claim: DeviceSessionClaim = tx => consumeSignInTicket(data.ticket, tx);
-
-      if (data.supportsRefresh) {
-        const credentials = await createDeviceSessionWithCredentials({
-          userId: user.id,
-          userAgent: request.headers.get('user-agent') ?? undefined,
-          user,
-          claim,
-        });
-        if (!credentials) {
-          return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
-        }
-        sessionId = credentials.sessionId;
-        // The pending link is resolved only after the redemption settled and
-        // the session committed — the email branch's ordering, so the link is
-        // claimed by the request that owns the ticket.
-        const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, user.id);
-        await checkNativeSignIn(request, user, 'passkey', admissionVerification);
-
-        // The ticket redemption and the session pair committed before this response exists.
-        const response = NextResponse.json(
-          {
-            token: credentials.token,
-            refreshToken: credentials.refreshToken,
-            expiresIn: credentials.expiresIn,
-            created: false,
-            ...(pendingLink ? { pendingLink } : {}),
-          },
-          { status: 200 }
-        );
-        const record = credentialIssuanceRecorder();
-        if (record) {
-          await record({ route: 'native_token', returnedRefresh: true });
-        }
-        return response;
-      }
-
-      const session = await createDeviceSession({
-        userId: user.id,
-        userAgent: request.headers.get('user-agent') ?? undefined,
-        claim,
-      });
-      if (!session) {
-        return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
-      }
-      sessionId = session;
-      const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, user.id);
-      await checkNativeSignIn(request, user, 'passkey', admissionVerification);
-
-      return await legacyTokenResponse({
-        user,
-        deviceSessionId: sessionId,
-        created: false,
-        ...(pendingLink ? { pendingLink } : {}),
-      });
-    } catch (error) {
-      await revokeAbandonedSession(sessionId);
-      throw error;
-    }
+/**
+ * The ticket is the identity proof: it was minted only after a WebAuthn
+ * assertion verified against a server-stored challenge. It is read here and
+ * redeemed only once this request is going to succeed, so a refusal or a
+ * provider fault below leaves the client's only proof usable.
+ */
+async function passkeySignIn(
+  request: Request,
+  data: Extract<NativeTokenRequest, { provider: 'passkey' }>,
+  admission: VerifyAdmissionOk,
+  attempt: AuthAuditAttempt
+): Promise<Response> {
+  const ticket = await readSignInTicket(data.ticket);
+  if (!ticket) {
+    return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
   }
 
-  if (data.provider === 'apple') {
-    let verified;
-    try {
-      verified = await verifyNativeAppleIdToken(data.idToken, data.nonce);
-    } catch (error) {
-      if (error instanceof NonceStoreUnavailableError) {
-        return NextResponse.json({ error: 'NONCE_STORE_UNAVAILABLE' }, { status: 503 });
-      }
-      if (!isInvalidNativeTokenError(error)) {
-        throw error;
-      }
-      return NextResponse.json({ error: 'INVALID_TOKEN' }, { status: 401 });
-    }
+  const user = await findUserById(ticket.kilo_user_id);
+  attempt.userId = ticket.kilo_user_id;
+  attempt.email = user?.google_user_email ?? null;
+  if (!user) {
+    return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
+  }
 
-    // The presented address until an account is resolved.
-    attempt.email = verified.email;
-    const eligibility = await checkDomainSignInEligibility(verified.email);
-    if (!eligibility.ok) {
-      return eligibilityResponse(eligibility);
-    }
-    const existingAccountResponse = await checkExistingProviderAccount(
-      'apple',
-      verified.sub,
-      attempt
-    );
-    if (existingAccountResponse) {
-      return existingAccountResponse;
-    }
+  if (isBlockedAccount(user)) {
+    return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
+  }
 
-    args = {
-      google_user_email: verified.email,
-      google_user_name: data.fullName ?? verified.email.split('@')[0],
-      google_user_image_url: '',
-      hosted_domain: hosted_domain_specials.apple,
-      provider: 'apple',
-      provider_account_id: verified.sub,
-      display_name: null,
-    };
-    // Verified id token enforces email_verified, so the credential proves the email.
-    autoLinkToExistingUser = true;
-  } else if (data.provider === 'google') {
-    let verified;
-    try {
-      if (data.serverAuthCode) {
-        const { GOOGLE_CLIENT_ID } = await import('@kilocode/web-shared/lib/config.server');
-        if (!data.googleClientId || data.googleClientId !== GOOGLE_CLIENT_ID) {
-          return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
-        }
-        verified = await exchangeNativeGoogleAuthCode(data.serverAuthCode);
-      } else if (data.idToken) {
-        // ponytail: remove legacy idToken-only path after all shipped clients send
-        // serverAuthCode and the legacy counter has drained.
-        captureMessage('native_google_idtoken_legacy_count: 1');
-        verified = await verifyNativeGoogleIdToken(data.idToken);
-      } else {
-        return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
-      }
-    } catch (error) {
-      if (error instanceof NonceStoreUnavailableError) {
-        return NextResponse.json({ error: 'NONCE_STORE_UNAVAILABLE' }, { status: 503 });
-      }
-      if (!isInvalidNativeTokenError(error)) {
-        throw error;
-      }
-      return NextResponse.json({ error: 'INVALID_TOKEN' }, { status: 401 });
-    }
+  // Same forced-SSO and blacklist gate every other native provider passes.
+  const eligibility = await checkDomainSignInEligibility(user.google_user_email);
+  if (!eligibility.ok) {
+    return eligibilityResponse(eligibility);
+  }
 
-    // The presented address until an account is resolved.
-    attempt.email = verified.email;
-    const eligibility = await checkDomainSignInEligibility(verified.email);
-    if (!eligibility.ok) {
-      return eligibilityResponse(eligibility);
-    }
-    const existingAccountResponse = await checkExistingProviderAccount(
-      'google',
-      verified.sub,
-      attempt
-    );
-    if (existingAccountResponse) {
-      return existingAccountResponse;
-    }
+  const rateLimited = await userRateLimitResponse(request, user.id);
+  if (rateLimited) {
+    return rateLimited;
+  }
 
-    args = {
-      google_user_email: verified.email,
-      google_user_name: verified.name || '',
-      google_user_image_url: verified.picture || '',
-      hosted_domain: verified.hd ?? hosted_domain_specials.non_workspace_google_account,
-      provider: 'google',
-      provider_account_id: verified.sub,
-      display_name: null,
-    };
-    // A verified id token proves the address only where Google is authoritative for it: a Gmail
-    // address or a Workspace account (`hd`).
-    autoLinkToExistingUser = googleEmailIsAuthoritative(
-      getDeliveredEmailAddress(verified.email),
-      !!verified.hd
-    );
+  // The redemption is the session's claim: it runs after the insert (and the
+  // cap enforcement) inside the session's transaction, so a lost redemption
+  // rolls the session back and resolves to null with nothing left to revoke —
+  // the session-limit eviction rides the same rollback.
+  const claim: DeviceSessionClaim = tx => consumeSignInTicket(data.ticket, tx);
+  const userAgent = request.headers.get('user-agent') ?? undefined;
+  let session: NativeSignInSession | undefined;
+  if (data.supportsRefresh) {
+    const created = await createDeviceSessionWithCredentials({
+      userId: user.id,
+      userAgent,
+      user,
+      claim,
+    });
+    if (created) {
+      const { sessionId, ...credentials } = created;
+      session = { sessionId, credentials };
+    }
   } else {
-    // Email sign-in code path: reserve → settle → commit.
-    // The code is bound to the address it was delivered to, so the account is
-    // resolved for that same address. An alias of another account's address is
-    // a different address: it settles the alias, and the signup rules refuse it
-    // when the normalized address is already taken.
-    const existingUser = await findUserBySignInCodeEmail(data.email);
-    attempt.userId = existingUser?.id ?? null;
-    attempt.email = existingUser?.google_user_email ?? data.email;
-    const email = existingUser?.google_user_email ?? getDeliveredEmailAddress(data.email);
+    const sessionId = await createDeviceSession({ userId: user.id, userAgent, claim });
+    if (sessionId) session = { sessionId };
+  }
+  if (!session) {
+    return NextResponse.json({ error: 'INVALID_TICKET' }, { status: 401 });
+  }
 
-    const reserveResult = await reserveSignInCode(data.email, data.code, data.challengeId);
-    if (reserveResult === 'invalid') {
-      return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
+  try {
+    // `created` is always false: a passkey belongs to an existing user.
+    return await deliverNativeSignIn({
+      request,
+      user,
+      method: 'passkey',
+      admission,
+      session,
+      created: false,
+      pendingLinkToken: data.pendingLinkToken,
+    });
+  } catch (error) {
+    await revokeAbandonedSession(session.sessionId);
+    throw error;
+  }
+}
+
+/**
+ * Email sign-in code path: reserve → settle → commit. The code is committed
+ * only once every pre-credential gate passed and the session is persisted, so
+ * a refusal never burns a code without issuing a credential.
+ */
+async function emailCodeSignIn(
+  request: Request,
+  data: Extract<NativeTokenRequest, { provider: 'email' }>,
+  admission: VerifyAdmissionOk,
+  attempt: AuthAuditAttempt
+): Promise<Response> {
+  // The code is bound to the address it was delivered to, so the account is
+  // resolved for that same address. An alias of another account's address is
+  // a different address: it settles the alias, and the signup rules refuse it
+  // when the normalized address is already taken.
+  const existingUser = await findUserBySignInCodeEmail(data.email);
+  attempt.userId = existingUser?.id ?? null;
+  attempt.email = existingUser?.google_user_email ?? data.email;
+  const email = existingUser?.google_user_email ?? getDeliveredEmailAddress(data.email);
+
+  const reserveResult = await reserveSignInCode(data.email, data.code, data.challengeId);
+  if (reserveResult === 'invalid') {
+    return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
+  }
+  if (reserveResult === 'too_many_attempts') {
+    return NextResponse.json({ error: 'TOO_MANY_ATTEMPTS' }, { status: 429 });
+  }
+  if (reserveResult === 'in_progress') {
+    return NextResponse.json({ error: 'CODE_IN_PROGRESS' }, { status: 425 });
+  }
+
+  let phase: 'reserved' | 'release' | 'committed' = 'reserved';
+  // The session prepared for this request. It is created before the code is
+  // finalized, so a request that ends without delivering it must revoke it.
+  let preparedSessionId: string | undefined;
+
+  try {
+    const eligibility = await checkDomainSignInEligibility(email);
+    if (!eligibility.ok) {
+      phase = 'release';
+      return eligibilityResponse(eligibility);
     }
-    if (reserveResult === 'too_many_attempts') {
-      return NextResponse.json({ error: 'TOO_MANY_ATTEMPTS' }, { status: 429 });
-    }
-    if (reserveResult === 'in_progress') {
-      return NextResponse.json({ error: 'CODE_IN_PROGRESS' }, { status: 425 });
-    }
 
-    let phase: 'reserved' | 'release' | 'committed' = 'reserved';
-    // Session-bound credentials prepared for this request. They are minted
-    // before the code is finalized, so a request that ends without delivering
-    // them must revoke what it created.
-    let preparedSessionId: string | undefined;
-    let preparedCredentials: { token: string; refreshToken: string; expiresIn: number } | undefined;
-
-    try {
-      const eligibility = await checkDomainSignInEligibility(email);
-      if (!eligibility.ok) {
-        phase = 'release';
-        return eligibilityResponse(eligibility);
-      }
-
-      const emailDomain = email.split('@')[1];
-      args = {
+    const emailDomain = email.split('@')[1];
+    // ── Step 4: User settlement ──────────────────────────────────────────
+    const settled = await settleNativeSignIn({
+      request,
+      args: {
         google_user_email: email,
         google_user_name: email.split('@')[0],
         google_user_image_url: '',
@@ -680,328 +713,191 @@ async function runNativeTokenExchange(
         provider: 'email',
         provider_account_id: email,
         display_name: null,
-      };
-      autoLinkToExistingUser = true;
-
-      // ── Step 4: User settlement ──────────────────────────────────────
-      const result = await createOrUpdateUser(
-        args,
-        undefined,
-        autoLinkToExistingUser,
-        request.headers,
-        undefined,
-        undefined,
-        true,
-        verifyNewAccountAdmission
-      );
-      if (result.success) {
-        attempt.userId = result.user.id;
-        attempt.email = result.user.google_user_email;
-      }
-      if (!result.success) {
-        phase = 'release';
-        return settlementFailureResponse(result, args);
-      }
-
-      if (isBlockedAccount(result.user)) {
-        phase = 'release';
-        return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
-      }
-
-      const resolvedEligibility = await checkDomainSignInEligibility(result.user.google_user_email);
-      if (!resolvedEligibility.ok) {
-        phase = 'release';
-        return eligibilityResponse(resolvedEligibility);
-      }
-
-      // ── Step 4.5: Key ownership check BEFORE code commit ─────────────
-      // For assertion (existing key) and attestation (keyId already bound to
-      // another user): refuse without consuming the code so a legitimate retry
-      // remains possible.
-      if (
-        admissionVerification.existingKeyUserId &&
-        admissionVerification.existingKeyUserId !== result.user.id
-      ) {
-        captureMessage('native_attested_key_ownership_mismatch');
-        countAdmissionCondition('native_admission_refused');
-        phase = 'release';
-        return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
-      }
-
-      // ── Step 4.6: Account rate limit BEFORE code commit ───────────────
-      // A refusal releases the reservation, so the code stays usable once the
-      // caller is under the rate limit again.
-      const rateLimited = await userRateLimitResponse(request, result.user.id);
-      if (rateLimited) {
-        phase = 'release';
-        return rateLimited;
-      }
-
-      // ── Step 5: Persist attested key after settlement ─────────────────
-      // Must run BEFORE code commit so a key collision does not burn the
-      // sign-in code without issuing a credential.
-      if (data.supportsRefresh) {
-        // Bind key persistence and session creation in one transaction.
-        try {
-          const combined = await createDeviceSessionWithAttestedKey({
-            userAgent: request.headers.get('user-agent') ?? undefined,
-            user: result.user,
-            verification: admissionVerification,
-          });
-          preparedSessionId = combined.sessionId;
-          preparedCredentials = {
-            token: combined.token,
-            refreshToken: combined.refreshToken,
-            expiresIn: combined.expiresIn,
-          };
-        } catch (err) {
-          if (err instanceof KeyCollisionError) {
-            reportAttestedKeyCollision();
-            phase = 'release';
-            return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
-          }
-          // Bookkeeping failure — log and fall through to a plain session.
-          captureMessage('native_attested_key_persist_failed_after_settlement');
-        }
-      } else {
-        try {
-          await persistAttestedKey(result.user.id, admissionVerification);
-        } catch (err) {
-          if (err instanceof KeyCollisionError) {
-            reportAttestedKeyCollision();
-            phase = 'release';
-            return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
-          }
-          captureMessage('native_attested_key_persist_failed_after_settlement');
-        }
-      }
-
-      // ── Step 5.5: Resolve the device session and credential pair ───────
-      // Prepare session-bound credentials before finalizing the sign-in code.
-      preparedSessionId ??= await createDeviceSession({
-        userId: result.user.id,
-        userAgent: request.headers.get('user-agent') ?? undefined,
-      });
-
-      if (data.supportsRefresh && !preparedCredentials) {
-        preparedCredentials = await issueSessionCredentials(result.user, preparedSessionId);
-      }
-
-      // ── Step 6: Consume the sign-in code AFTER key and session persistence ─
-      // The code is only committed once all pre-credential gates pass, so
-      // a refusal never burns a code without issuing a credential.
-      const committed = await commitSignInCode(data.email, data.code, data.challengeId);
-      if (!committed) {
-        const consumed = await consumeSignInCode(data.email, data.code, data.challengeId);
-        if (!consumed) {
-          await revokeAbandonedSession(preparedSessionId);
-          return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
-        }
-        captureMessage('native_token_code_reservation_lapsed');
-      }
-      phase = 'committed';
-
-      // Emit deferred sign-in analytics after all gates pass.
-      if (result.deferredSignInEvent) {
-        posthogClient.capture(result.deferredSignInEvent);
-      }
-      const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, result.user.id);
-      await checkNativeSignIn(request, result.user, 'email', admissionVerification);
-
-      if (preparedCredentials) {
-        // The sign-in code is committed and the pair signed before this response exists.
-        const response = NextResponse.json(
-          {
-            token: preparedCredentials.token,
-            refreshToken: preparedCredentials.refreshToken,
-            expiresIn: preparedCredentials.expiresIn,
-            created: result.isNew,
-            ...(pendingLink ? { pendingLink } : {}),
-          },
-          { status: 200 }
-        );
-        const record = credentialIssuanceRecorder();
-        if (record) {
-          await record({ route: 'native_token', returnedRefresh: true });
-        }
-        return response;
-      }
-
-      return await legacyTokenResponse({
-        user: result.user,
-        deviceSessionId: preparedSessionId,
-        created: result.isNew,
-        ...(pendingLink ? { pendingLink } : {}),
-      });
-    } catch (error) {
-      // Nothing was delivered, so nothing minted for this request stays usable.
-      await revokeAbandonedSession(preparedSessionId);
+      },
+      autoLinkToExistingUser: true,
+      admission,
+      attempt,
+    });
+    if (!settled.ok) {
       phase = 'release';
-      throw error;
-    } finally {
-      if (phase === 'release') {
-        try {
-          await releaseSignInCode(data.email, data.code, data.challengeId);
-        } catch {
-          captureMessage('native_token_reservation_release_failed');
-        }
+      return settled.response;
+    }
+    const result = settled.value;
+
+    // ── Step 5: Persist the attested key and the device session ─────────
+    // Must run BEFORE code commit so a key collision does not burn the
+    // sign-in code without issuing a credential.
+    const created = await createNativeSignInSession({
+      request,
+      user: result.user,
+      admission,
+      supportsRefresh: data.supportsRefresh,
+    });
+    if (!created.ok) {
+      phase = 'release';
+      return created.response;
+    }
+    const session = created.value;
+    preparedSessionId = session.sessionId;
+
+    // ── Step 6: Consume the sign-in code AFTER key and session persistence ─
+    const committed = await commitSignInCode(data.email, data.code, data.challengeId);
+    if (!committed) {
+      const consumed = await consumeSignInCode(data.email, data.code, data.challengeId);
+      if (!consumed) {
+        await revokeAbandonedSession(preparedSessionId);
+        return NextResponse.json({ error: 'INVALID_CODE' }, { status: 401 });
+      }
+      captureMessage('native_token_code_reservation_lapsed');
+    }
+    phase = 'committed';
+
+    return await deliverNativeSignIn({
+      request,
+      user: result.user,
+      method: 'email',
+      admission,
+      session,
+      created: result.isNew,
+      pendingLinkToken: data.pendingLinkToken,
+      deferredSignInEvent: result.deferredSignInEvent,
+    });
+  } catch (error) {
+    // Nothing was delivered, so nothing minted for this request stays usable.
+    await revokeAbandonedSession(preparedSessionId);
+    phase = 'release';
+    throw error;
+  } finally {
+    if (phase === 'release') {
+      try {
+        await releaseSignInCode(data.email, data.code, data.challengeId);
+      } catch {
+        captureMessage('native_token_reservation_release_failed');
       }
     }
   }
+}
 
-  // Apple/Google path.
+/** The settlement arguments of a verified Apple or Google identity. */
+async function verifyProviderIdentity(
+  data: Extract<NativeTokenRequest, { provider: 'apple' | 'google' }>,
+  attempt: AuthAuditAttempt
+): Promise<StepResult<{ args: CreateOrUpdateUserArgs; autoLinkToExistingUser: boolean }>> {
+  if (data.provider === 'apple') {
+    const { idToken, nonce } = data;
+    const verified = await verifyProviderToken(() => verifyNativeAppleIdToken(idToken, nonce));
+    if (!verified.ok) return verified;
+    const identity = verified.value;
+    const refused = await checkProviderIdentity('apple', identity, attempt);
+    if (refused) return { ok: false, response: refused };
+    return {
+      ok: true,
+      value: {
+        args: {
+          google_user_email: identity.email,
+          google_user_name: data.fullName ?? identity.email.split('@')[0],
+          google_user_image_url: '',
+          hosted_domain: hosted_domain_specials.apple,
+          provider: 'apple',
+          provider_account_id: identity.sub,
+          display_name: null,
+        },
+        // Verified id token enforces email_verified, so the credential proves the email.
+        autoLinkToExistingUser: true,
+      },
+    };
+  }
+
+  const { serverAuthCode, googleClientId, idToken } = data;
+  const verified = await verifyProviderToken<VerifiedGoogleIdToken>(async () => {
+    if (serverAuthCode) {
+      const { GOOGLE_CLIENT_ID } = await import('@kilocode/web-shared/lib/config.server');
+      if (!googleClientId || googleClientId !== GOOGLE_CLIENT_ID) {
+        return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
+      }
+      return exchangeNativeGoogleAuthCode(serverAuthCode);
+    }
+    if (idToken) {
+      // ponytail: remove legacy idToken-only path after all shipped clients send
+      // serverAuthCode and the legacy counter has drained.
+      captureMessage('native_google_idtoken_legacy_count: 1');
+      return verifyNativeGoogleIdToken(idToken);
+    }
+    return NextResponse.json({ error: 'INVALID_REQUEST' }, { status: 400 });
+  });
+  if (!verified.ok) return verified;
+  const identity = verified.value;
+  const refused = await checkProviderIdentity('google', identity, attempt);
+  if (refused) return { ok: false, response: refused };
+  return {
+    ok: true,
+    value: {
+      args: {
+        google_user_email: identity.email,
+        google_user_name: identity.name || '',
+        google_user_image_url: identity.picture || '',
+        hosted_domain: identity.hd ?? hosted_domain_specials.non_workspace_google_account,
+        provider: 'google',
+        provider_account_id: identity.sub,
+        display_name: null,
+      },
+      // A verified id token proves the address only where Google is authoritative for it: a
+      // Gmail address or a Workspace account (`hd`).
+      autoLinkToExistingUser: googleEmailIsAuthoritative(
+        getDeliveredEmailAddress(identity.email),
+        !!identity.hd
+      ),
+    },
+  };
+}
+
+async function providerSignIn(
+  request: Request,
+  data: Extract<NativeTokenRequest, { provider: 'apple' | 'google' }>,
+  admission: VerifyAdmissionOk,
+  attempt: AuthAuditAttempt
+): Promise<Response> {
+  const identity = await verifyProviderIdentity(data, attempt);
+  if (!identity.ok) {
+    return identity.response;
+  }
 
   // ── Step 4: User settlement ──────────────────────────────────────────────
-  const result = await createOrUpdateUser(
-    args,
-    undefined,
-    autoLinkToExistingUser,
-    request.headers,
-    undefined,
-    undefined,
-    true,
-    verifyNewAccountAdmission
-  );
-  if (result.success) {
-    attempt.userId = result.user.id;
-    attempt.email = result.user.google_user_email;
+  const settled = await settleNativeSignIn({
+    request,
+    ...identity.value,
+    admission,
+    attempt,
+  });
+  if (!settled.ok) {
+    return settled.response;
   }
-  if (!result.success) {
-    return settlementFailureResponse(result, args);
-  }
+  const result = settled.value;
 
-  if (isBlockedAccount(result.user)) {
-    return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
-  }
-
-  // ── Step 5: Final eligibility check BEFORE persisting credentials ────────
-  // The resolved account email can differ from the ID-token email (provider
-  // account linking). Refuse before a device session, refresh token, or
-  // attested key is persisted so an ineligible account leaves no credentials.
-  const resolvedEligibility = await checkDomainSignInEligibility(result.user.google_user_email);
-  if (!resolvedEligibility.ok) {
-    return eligibilityResponse(resolvedEligibility);
-  }
-
-  // ── Step 6: Persist attested key after settlement ────────────────────────
-  let sessionId: string | undefined;
-  let refreshCredentials: { token: string; refreshToken: string; expiresIn: number } | undefined;
-
-  // Cross-user ownership: a key bound to another account cannot sign this one
-  // in. Refuse before any credential is issued.
-  if (
-    admissionVerification.existingKeyUserId &&
-    admissionVerification.existingKeyUserId !== result.user.id
-  ) {
-    captureMessage('native_attested_key_ownership_mismatch');
-    countAdmissionCondition('native_admission_refused');
-    return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
-  }
-
-  const rateLimited = await userRateLimitResponse(request, result.user.id);
-  if (rateLimited) {
-    return rateLimited;
+  // ── Step 5: Persist the attested key and the device session ─────────────
+  const created = await createNativeSignInSession({
+    request,
+    user: result.user,
+    admission,
+    supportsRefresh: data.supportsRefresh,
+  });
+  if (!created.ok) {
+    return created.response;
   }
 
   try {
-    if (data.supportsRefresh) {
-      // Bind key persistence and session creation in one transaction.
-      try {
-        const combined = await createDeviceSessionWithAttestedKey({
-          userAgent: request.headers.get('user-agent') ?? undefined,
-          user: result.user,
-          verification: admissionVerification,
-        });
-        sessionId = combined.sessionId;
-        refreshCredentials = {
-          token: combined.token,
-          refreshToken: combined.refreshToken,
-          expiresIn: combined.expiresIn,
-        };
-      } catch (err) {
-        if (err instanceof KeyCollisionError) {
-          reportAttestedKeyCollision();
-          return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
-        }
-        captureMessage('native_attested_key_persist_failed_after_settlement');
-      }
-    } else {
-      try {
-        await persistAttestedKey(result.user.id, admissionVerification);
-      } catch (err) {
-        if (err instanceof KeyCollisionError) {
-          reportAttestedKeyCollision();
-          return NextResponse.json({ error: 'ADMISSION_REQUIRED' }, { status: 403 });
-        }
-        captureMessage('native_attested_key_persist_failed_after_settlement');
-      }
-    }
-
-    // Emit deferred sign-in analytics after all gates pass.
-    if (result.deferredSignInEvent) {
-      posthogClient.capture(result.deferredSignInEvent);
-    }
-    const pendingLink = await resolvePendingLinkForUser(data.pendingLinkToken, result.user.id);
-
-    if (refreshCredentials) {
-      await checkNativeSignIn(request, result.user, data.provider, admissionVerification);
-      // The attested session and its signed pair are committed before this response exists.
-      const response = NextResponse.json(
-        {
-          token: refreshCredentials.token,
-          refreshToken: refreshCredentials.refreshToken,
-          expiresIn: refreshCredentials.expiresIn,
-          created: result.isNew,
-          ...(pendingLink ? { pendingLink } : {}),
-        },
-        { status: 200 }
-      );
-      const record = credentialIssuanceRecorder();
-      if (record) {
-        await record({ route: 'native_token', returnedRefresh: true });
-      }
-      return response;
-    }
-
-    if (data.supportsRefresh) {
-      const credentials = await createDeviceSessionWithCredentials({
-        userId: result.user.id,
-        userAgent: request.headers.get('user-agent') ?? undefined,
-        user: result.user,
-      });
-      sessionId = credentials.sessionId;
-      await checkNativeSignIn(request, result.user, data.provider, admissionVerification);
-      // The device session and its signed pair are committed before this response exists.
-      const response = NextResponse.json(
-        {
-          token: credentials.token,
-          refreshToken: credentials.refreshToken,
-          expiresIn: credentials.expiresIn,
-          created: result.isNew,
-          ...(pendingLink ? { pendingLink } : {}),
-        },
-        { status: 200 }
-      );
-      const record = credentialIssuanceRecorder();
-      if (record) {
-        await record({ route: 'native_token', returnedRefresh: true });
-      }
-      return response;
-    }
-
-    sessionId ??= await createDeviceSession({
-      userId: result.user.id,
-      userAgent: request.headers.get('user-agent') ?? undefined,
-    });
-    await checkNativeSignIn(request, result.user, data.provider, admissionVerification);
-    return await legacyTokenResponse({
+    return await deliverNativeSignIn({
+      request,
       user: result.user,
-      deviceSessionId: sessionId,
+      method: data.provider,
+      admission,
+      session: created.value,
       created: result.isNew,
-      ...(pendingLink ? { pendingLink } : {}),
+      pendingLinkToken: data.pendingLinkToken,
+      deferredSignInEvent: result.deferredSignInEvent,
     });
   } catch (error) {
-    await revokeAbandonedSession(sessionId);
+    await revokeAbandonedSession(created.value.sessionId);
     throw error;
   }
 }

@@ -36,6 +36,10 @@ const CAUSE_BY_MESSAGE = new Map<string, string>([
     'Bitbucket pull request state superseded this review',
     'The Bitbucket pull request changed, so this review was replaced.',
   ],
+  [
+    'Pull request is no longer open',
+    'The pull request was merged or closed, so this review was cancelled.',
+  ],
 ]);
 
 function platformLabel(platform: string | null | undefined): string {

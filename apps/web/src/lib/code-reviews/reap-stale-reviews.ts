@@ -27,7 +27,9 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
  * How long a review may sit in a non-terminal state before the reaper closes it.
  *
  * Far past anything legitimate: capacity waits resolve in minutes to hours, and
- * the cron drain already stops reconsidering pending work after 75 minutes.
+ * the cron drain reconsiders pending work at any age once it is past the
+ * inline-dispatch window. The reaper is the final backstop for work nothing
+ * else can finish.
  */
 export const REAP_STALE_REVIEW_HOURS = 48;
 

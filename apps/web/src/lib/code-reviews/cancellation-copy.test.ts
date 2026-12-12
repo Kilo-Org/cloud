@@ -80,6 +80,20 @@ describe('getCodeReviewCancellationCopy', () => {
     ).toBe('The Bitbucket pull request changed, so this review was replaced.');
   });
 
+  it('explains a review skipped because the pull request closed first', () => {
+    expect(
+      getCodeReviewCancellationCopy({
+        status: 'cancelled',
+        terminalReason: 'superseded',
+        errorMessage: 'Pull request is no longer open',
+        platform: 'github',
+      })
+    ).toEqual({
+      label: 'Cancelled',
+      message: 'The pull request was merged or closed, so this review was cancelled.',
+    });
+  });
+
   it('falls back to the outcome for a cause the row cannot tell apart', () => {
     expect(
       getCodeReviewCancellationCopy({

@@ -69,12 +69,21 @@ function inFlightCodeReviewStatusSql(status: NonTerminalCodeReviewStatus): SQL {
 
 export const STALE_QUEUED_CODE_REVIEW_MINUTES = 5;
 export const STALE_RUNNING_CODE_REVIEW_MINUTES = 90;
+/** Pending work younger than this is left to its inline dispatch. */
 export const CRON_PENDING_CODE_REVIEW_MIN_AGE_MINUTES = 60;
-export const CRON_PENDING_CODE_REVIEW_MAX_AGE_MINUTES = 75;
 
+/**
+ * Age bounds for pending work a scheduled drain may reconsider.
+ *
+ * `createdAtBefore` is the minimum age: a review created after that time is
+ * still covered by its inline dispatch, so the drain leaves it alone.
+ * `createdAtAfter` is an optional maximum age. The cron drain omits it, so a
+ * review that missed its inline dispatch stays selectable until it runs or the
+ * reaper closes it. Direct dispatch paths pass no window at all.
+ */
 export type PendingCodeReviewCreatedAtWindow = {
-  createdAtAfter: SQL;
   createdAtBefore: SQL;
+  createdAtAfter?: SQL;
 };
 
 export function staleQueuedCodeReviewCutoffSql() {
@@ -87,7 +96,6 @@ export function staleRunningCodeReviewCutoffSql() {
 
 export function cronPendingCodeReviewCreatedAtWindowSql(): PendingCodeReviewCreatedAtWindow {
   return {
-    createdAtAfter: sql`now() - interval '${sql.raw(String(CRON_PENDING_CODE_REVIEW_MAX_AGE_MINUTES))} minutes'`,
     createdAtBefore: sql`now() - interval '${sql.raw(String(CRON_PENDING_CODE_REVIEW_MIN_AGE_MINUTES))} minutes'`,
   };
 }
@@ -99,8 +107,12 @@ export function reconsiderableCodeReviewWorkCondition(
   const pendingClause = pendingCreatedAtWindow
     ? sql`(
         ${inFlightCodeReviewStatusSql(PENDING_CODE_REVIEW_STATUS)}
-        AND ${cloud_agent_code_reviews.created_at} >= ${pendingCreatedAtWindow.createdAtAfter}
         AND ${cloud_agent_code_reviews.created_at} <= ${pendingCreatedAtWindow.createdAtBefore}
+        ${
+          pendingCreatedAtWindow.createdAtAfter
+            ? sql`AND ${cloud_agent_code_reviews.created_at} >= ${pendingCreatedAtWindow.createdAtAfter}`
+            : sql``
+        }
       )`
     : inFlightCodeReviewStatusSql(PENDING_CODE_REVIEW_STATUS);
 

@@ -89,6 +89,7 @@ import {
   logCodeReviewDispatchOutcome,
   type CodeReviewDispatchOutcomeDetails,
 } from './dispatch-outcome-log';
+import { dropStaleLateReservations } from './late-pending-review-staleness';
 
 export type DispatchResult = {
   dispatched: number;
@@ -98,9 +99,10 @@ export type DispatchResult = {
 
 export type TryDispatchPendingReviewsOptions = {
   /**
-   * When provided, restricts pending work selection to reviews whose
-   * `created_at` is inside the cron recovery window. Direct dispatch paths
-   * leave this unset, and stale queued recovery remains unaffected.
+   * When provided, restricts pending work selection to reviews at least as old
+   * as the window's minimum age. The cron drain passes the minimum age only, so
+   * a review that missed its inline dispatch stays eligible; direct dispatch
+   * paths leave this unset, and stale queued recovery remains unaffected.
    */
   pendingCreatedAtWindow?: PendingCodeReviewCreatedAtWindow;
 };
@@ -476,8 +478,9 @@ async function reservePendingReviewsForDispatch(
  *
  * The default unbounded behavior is intended for direct dispatch paths
  * (webhook, status callbacks, manual retrigger). The cron drain passes
- * `pendingCreatedAtWindow` so it only scans pending rows created inside the
- * cron recovery window; stale queued recovery still runs independently.
+ * `pendingCreatedAtWindow` so it only scans pending rows that are past their
+ * inline-dispatch window, and it cancels rows whose pull request moved on
+ * before dispatching them; stale queued recovery still runs independently.
  */
 export async function tryDispatchPendingReviews(
   owner: Owner,
@@ -493,14 +496,19 @@ export async function tryDispatchPendingReviews(
       return { dispatched: 0, notDispatched: 0, activeCount };
     }
 
+    const dispatchableReservations =
+      options.pendingCreatedAtWindow === undefined
+        ? reservations
+        : await dropStaleLateReservations(reservations, owner);
+
     const results = await Promise.allSettled(
-      reservations.map(reservation => dispatchReservedReview(reservation, owner))
+      dispatchableReservations.map(reservation => dispatchReservedReview(reservation, owner))
     );
 
     let dispatched = 0;
     for (let i = 0; i < results.length; i++) {
       const result = results[i];
-      const reservation = reservations[i];
+      const reservation = dispatchableReservations[i];
       if (result.status === 'fulfilled') {
         if (result.value) {
           dispatched++;
@@ -670,12 +678,12 @@ export async function tryDispatchPendingReviews(
     logExceptInTest('[tryDispatchPendingReviews] Dispatch complete', {
       owner,
       dispatched,
-      total: reservations.length,
+      total: dispatchableReservations.length,
     });
 
     return {
       dispatched,
-      notDispatched: reservations.length - dispatched,
+      notDispatched: dispatchableReservations.length - dispatched,
       activeCount: activeCount + dispatched,
     };
   } catch (error) {

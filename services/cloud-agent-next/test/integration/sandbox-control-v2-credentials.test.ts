@@ -65,7 +65,7 @@ import {
 import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider, setTimers } from './helpers/sandbox-control.js';
+import { installFakeProvider, restart, setTimers } from './helpers/sandbox-control.js';
 
 const SANDBOX_ID = 'sbx__control_v2_credentials';
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
@@ -491,7 +491,8 @@ async function reconstructPreB(
   provider: FakeProvider,
   check: (
     instance: SandboxControlV2,
-    updates: Array<{ sessionId: string; update: ControlPlaneRouteUpdate }>
+    updates: Array<{ sessionId: string; update: ControlPlaneRouteUpdate }>,
+    state: DurableObjectState
   ) => Promise<void>
 ): Promise<void> {
   await runInDurableObject(stub, async (instance, state) => {
@@ -574,7 +575,7 @@ async function reconstructPreB(
         issueRuntimeCredentialProxyGrant: async () => null,
       }),
     });
-    await check(reconstructed, updates);
+    await check(reconstructed, updates, state);
   });
 }
 
@@ -1168,7 +1169,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
     if (prepareFrame?.type !== 'session.prepare') throw new Error('missing old preparation');
     await stub.prepare(input(SESSION_NEXT));
     expect((await wrapper.next())?.type).toBe('session.prepare');
-    await reconstructPreB(stub, provider, async (reconstructed, updates) => {
+    await reconstructPreB(stub, provider, async (reconstructed, updates, state) => {
       expect(
         await reconstructed.deliver({
           sessionId: SESSION,
@@ -1181,7 +1182,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       expect(stopCalls).toBe(0);
       const retiredState = await reconstructed.getAllocationState();
       expect(retiredState).toMatchObject({ stopAttempt: 1, stopPending: true });
-      const db = drizzle(reconstructed.ctx.storage);
+      const db = drizzle(state.storage);
       expect(db.select().from(scopeGrants).all()).toEqual([]);
       expect(
         db
@@ -1190,8 +1191,9 @@ describe('SandboxControlV2 credentials (B3)', () => {
           .all()
           .every(route => route.grant === null && route.state === 'failed')
       ).toBe(true);
-      const resumed = new SandboxControlV2(reconstructed.ctx, reconstructed.env);
-      installFakeProvider(resumed, provider.adapter);
+      const resumed = await restart(reconstructed, state, fresh =>
+        installFakeProvider(fresh, provider.adapter)
+      );
       expect(await resumed.getAllocationState()).toEqual(retiredState);
       await waitFor(() =>
         expect(updates.map(entry => [entry.sessionId, entry.update.state])).toEqual([

@@ -1086,8 +1086,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
   });
 
   it('returns 401 when the binding changes during sibling renewal', async () => {
-    const { creator, siblingId, sharedHandle, wrapper, origin } = await prepareSharedProxy();
+    const { creator, siblingId, sharedHandle, wrapper, origin, sandbox } =
+      await prepareSharedProxy();
     await revokeProxyAuthorization(creator);
+    // The spy below runs inside this DO's own request, where its state is this object.
+    const state = await runInDurableObject(sandbox, (_instance, doState) => doState);
     const resolveScope = SandboxControlV2.prototype.resolveScopeHandle;
     let bindingReplaced = false;
     vi.spyOn(SandboxControlV2.prototype, 'resolveScopeHandle').mockImplementationOnce(
@@ -1102,7 +1105,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
               const backing = await peer.issueRuntimeProxyBackingToken(payload);
               expect(backing).not.toBeNull();
               const allocation = await this.getAllocationState();
-              seedAllocation(this.ctx, { ...allocation, wrapperId: 'replacement-wrapper' });
+              seedAllocation(state, { ...allocation, wrapperId: 'replacement-wrapper' });
               bindingReplaced = true;
               return backing;
             },
@@ -1127,13 +1130,15 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
   });
 
   it('returns 401 when the allocation enters stopping before scope lookup', async () => {
-    const { creator, sharedHandle, wrapper, origin } = await prepareSharedProxy();
+    const { creator, sharedHandle, wrapper, origin, sandbox } = await prepareSharedProxy();
     await revokeProxyAuthorization(creator);
+    // The spy below runs inside this DO's own request, where its state is this object.
+    const state = await runInDurableObject(sandbox, (_instance, doState) => doState);
     const resolveScope = SandboxControlV2.prototype.resolveScopeHandle;
     vi.spyOn(SandboxControlV2.prototype, 'resolveScopeHandle').mockImplementationOnce(
       async function (this: SandboxControlV2, input) {
         const allocation = await this.getAllocationState();
-        seedAllocation(this.ctx, { ...allocation, kind: 'stopping' });
+        seedAllocation(state, { ...allocation, kind: 'stopping' });
         return resolveScope.call(this, input);
       }
     );
@@ -1986,8 +1991,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       }
 
       // An allocation that started before origin proofs stays exempt until it stops.
-      await runInDurableObject(sandboxStub, instance => {
-        instance.ctx.storage.kv.delete(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY);
+      await runInDurableObject(sandboxStub, (_instance, state) => {
+        state.storage.kv.delete(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY);
       });
       expect(
         await sessionStub.resolveRuntimeCredentialProxyGrant(handle, undefined, 'kilo-api')
@@ -2020,9 +2025,9 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     if (frame?.type !== 'session.prepare' || !frame.credentials?.proxy?.handle)
       throw new Error('Expected session.prepare with a runtime proxy handle');
 
-    await runInDurableObject(sandbox, instance => {
+    await runInDurableObject(sandbox, (instance, state) => {
       expect(instance['env'].RUNTIME_PROXY_ORIGIN_ENFORCE_IDS).toBe('*');
-      expect(instance.ctx.storage.kv.get(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY)).toBe(allocationId);
+      expect(state.storage.kv.get(RUNTIME_PROXY_ORIGIN_ALLOCATION_KEY)).toBe(allocationId);
     });
     const handle = frame.credentials.proxy.handle;
     await expect(
@@ -2085,8 +2090,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     expect(frame.credentials.kilo.token).not.toBe(mcpGrant.token);
     expect(JSON.stringify(frame.spec)).not.toContain(mcpGrant.token);
     expect(JSON.stringify(provider.launchEnvs)).not.toContain(mcpGrant.token);
-    await runInDurableObject(sandbox, instance => {
-      const db = drizzle(instance.ctx.storage);
+    await runInDurableObject(sandbox, (_instance, state) => {
+      const db = drizzle(state.storage);
       expect(JSON.stringify(db.select().from(routesTable).all())).not.toContain(mcpGrant.token);
     });
     expect(JSON.stringify(await sessionStub.getMetadata())).not.toContain(mcpGrant.token);

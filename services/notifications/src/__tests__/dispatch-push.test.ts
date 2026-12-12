@@ -135,6 +135,14 @@ function getDO(name = 'user-1') {
   return env.NOTIFICATION_CHANNEL_DO.get(id);
 }
 
+// Mark legacy migration complete so cleanup alarm assertions verify the push
+// path itself rather than the empty-source migration marker's alarm.
+async function markMigrated(stub: DurableObjectStub<NotificationChannelDO>) {
+  await runInDurableObject(stub, async (_inst, state) => {
+    await state.storage.put('meta:migrated_v1', { state: 'done' });
+  });
+}
+
 afterEach(() => {
   for (const [messages] of vi.mocked(sendPushNotifications).mock.calls) {
     for (const message of messages) expect(message).not.toHaveProperty('badge');
@@ -162,6 +170,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false);
     const stub = getDO('user-suppressed-idem');
+    await markMigrated(stub);
     const input = baseInput({
       userId: 'user-suppressed-idem',
       idempotencyKey: 'k-suppressed-idem',
@@ -897,11 +906,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
     vi.mocked(sendPushNotifications).mockRejectedValueOnce(new Error('boom'));
     const stub = getDO('user-pending-alarm');
-    // Mark legacy migration complete so the cleanup alarm must come from the
-    // pending push marker rather than the empty-source migration path.
-    await runInDurableObject(stub, async (_inst, state) => {
-      await state.storage.put('meta:migrated_v1', { state: 'done' });
-    });
+    await markMigrated(stub);
 
     const result = await stub.dispatchPush(baseInput({ idempotencyKey: 'k-pending-alarm' }));
     expect(result.kind).toBe('failed');
@@ -942,6 +947,7 @@ describe('NotificationChannelDO.dispatchPush', () => {
     installDbMock({ tokens: [{ user_id: 'u', token: 'tok1' }] });
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
     const stub = getDO('user-alarm');
+    await markMigrated(stub);
 
     await stub.dispatchPush(baseInput({ idempotencyKey: 'k-alarm-1' }));
     const firstAlarm = await runInDurableObject(stub, (_inst, state) => state.storage.getAlarm());
@@ -1132,6 +1138,7 @@ describe('NotificationChannelDO.dispatchPush — agent rate limit', () => {
     installDbMock({ tokens: [{ user_id: 'user-rl-alarm', token: 'tok1' }] });
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
     const stub = getDO('user-rl-alarm');
+    await markMigrated(stub);
 
     const firstAlarmBefore = await runInDurableObject(stub, (_inst, state) =>
       state.storage.getAlarm()
@@ -1235,6 +1242,7 @@ describe('NotificationChannelDO.dispatchPush — local push sink', () => {
     installDbMock({ tokens: [{ user_id: 'user-sink-on', token: 'tok-real' }] });
     vi.spyOn(env.EVENT_SERVICE, 'isUserInContext').mockResolvedValue(false);
     const stub = getDO('user-sink-on');
+    await markMigrated(stub);
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const idemKey = 'agent-notification:ses_sink:n-sink-1';
 

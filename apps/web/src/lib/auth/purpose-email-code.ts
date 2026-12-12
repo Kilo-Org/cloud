@@ -1,7 +1,7 @@
 import 'server-only';
 import { and, eq, gt, isNull, sql, type SQL } from 'drizzle-orm';
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'crypto';
-import { magic_link_tokens } from '@kilocode/db/schema';
+import { magic_link_tokens, type MagicLinkToken } from '@kilocode/db/schema';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 
@@ -23,7 +23,7 @@ import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
  * lockout lasts the full window from the wrong code that reached the limit.
  */
 export type PurposeEmailCodeConfig<Binding> = {
-  purpose: string;
+  purpose: MagicLinkToken['purpose'];
   codeLength: number;
   expiryMinutes: number;
   maxFailedAttempts: number;

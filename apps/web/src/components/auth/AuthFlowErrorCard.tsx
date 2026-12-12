@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import type { ReactNode } from 'react';
+import React, { type ReactNode } from 'react';
 import { AuthPageLayout } from '@/components/auth/AuthPageLayout';
 import { AuthErrorNotification } from '@/components/auth/AuthErrorNotification';
 import { BlockedNotification } from '@/components/auth/BlockedNotification';

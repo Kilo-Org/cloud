@@ -247,7 +247,9 @@ export async function POST(request: NextRequest) {
     let formData: FormData;
     try {
       const body = await readBoundedBody(request);
-      formData = await new Response(body, { headers: { 'content-type': contentType } }).formData();
+      formData = await new Response(Buffer.from(body), {
+        headers: { 'content-type': contentType },
+      }).formData();
     } catch (error) {
       if (error instanceof NotificationBodyTooLargeError) {
         attempt.failureReason = 'payload_too_large';

@@ -972,9 +972,7 @@ describe('Sentry internal read proxy', () => {
     const releases = ['web@2.0.0-beta.rc', 'web@2.0.0-beta.rc-canary', 'web@2.0.0-beta.rc-'];
     const proxy = await setup(
       stubFetch(
-        Response.json(
-          releases.map(version => ({ version, dateCreated: '2026-12-12T00:00:00Z' }))
-        ),
+        Response.json(releases.map(version => ({ version, dateCreated: '2026-12-12T00:00:00Z' }))),
         Response.json([
           {
             eventID: EVENT_ID,

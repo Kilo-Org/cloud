@@ -211,16 +211,16 @@ function parseStoredGatewayModelEndpoints(raw: unknown): GatewayModelEndpoints |
 }
 
 /**
- * Reads a stored gateway model list and the stored endpoints of every listed model in one query,
- * in list order. Returns null when the list is not stored. Throws when the query fails or the list
- * fails `source.parse`, including its truncation check, so a cached caller keeps its last good
- * value.
+ * The unparsed rows behind {@link readStoredGatewayModels}, for a caller with stricter schemas.
+ * `models` is the list projected to `source.modelKeys`. `endpoints[i]` belongs to the `i`th listed
+ * model: `{ endpoints: [...] }`, the stored `{ status: 404 }`, any other stored value as is, or
+ * null when the model has no endpoints row. Returns null when the list is not stored.
  */
-export async function readStoredGatewayModels(
+export async function readStoredGatewayModelRows(
   gateway: Provider,
   source: GatewayModelsSource,
   fromDb: MetadataDb
-): Promise<ListedGatewayModel[] | null> {
+): Promise<{ models: unknown; endpoints: unknown[] } | null> {
   const item = sql`items.item`;
   const endpointsData = sql`endpoints_row.data`;
   const endpointsList = sql`${endpointsData}->'data'->'endpoints'`;
@@ -267,7 +267,21 @@ export async function readStoredGatewayModels(
     ) AS projected
     WHERE list.url = ${source.url}
   `);
-  const [row] = result.rows;
+  return result.rows[0] ?? null;
+}
+
+/**
+ * Reads a stored gateway model list and the stored endpoints of every listed model in one query,
+ * in list order. Returns null when the list is not stored. Throws when the query fails or the list
+ * fails `source.parse`, including its truncation check, so a cached caller keeps its last good
+ * value.
+ */
+export async function readStoredGatewayModels(
+  gateway: Provider,
+  source: GatewayModelsSource,
+  fromDb: MetadataDb
+): Promise<ListedGatewayModel[] | null> {
+  const row = await readStoredGatewayModelRows(gateway, source, fromDb);
   if (!row) return null;
   return source.parse(row.models).data.map((model, index) => ({
     model,

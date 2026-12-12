@@ -748,15 +748,13 @@ it('lists Bitbucket repositories only with the Web STS caller token and an exact
   ).resolves.toEqual({ status: 'not_connected' });
   expect(sent).toHaveLength(before);
 
-  // Another user's browser authority refuses before any request.
+  // Another user's browser session refuses before any request.
   process.env[senderFlag] = 'sts';
-  mockBrowserAuthority.mockResolvedValueOnce({
-    kind: 'current',
-    authority: { family: 'uts', user_id: 'other-user' },
-    credential: 'fixture-cookie',
-  });
   await expect(
-    fetchBitbucketRepositoriesFromTokenService(userId, organizationId, session)
+    fetchBitbucketRepositoriesFromTokenService(userId, organizationId, {
+      ...session,
+      userId: 'other-user',
+    })
   ).resolves.toEqual({ status: 'not_connected' });
   expect(sent).toHaveLength(before);
 

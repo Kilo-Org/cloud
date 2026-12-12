@@ -106,7 +106,10 @@ it.each([
 it('does not mint from a revoked browser binding', async () => {
   auth.mockResolvedValue({
     user: null,
-    authFailedResponse: NextResponse.json({ error: 'Browser session expired' }, { status: 401 }),
+    authFailedResponse: NextResponse.json(
+      { success: false, error: 'Browser session expired' },
+      { status: 401 }
+    ),
   });
   expect((await POST(request())).status).toBe(401);
   expect(mint).not.toHaveBeenCalled();

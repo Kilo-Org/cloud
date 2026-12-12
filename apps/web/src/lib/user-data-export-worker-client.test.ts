@@ -526,16 +526,22 @@ describe('personal export download from a UTS browser session', () => {
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
-  it.each(['other destination', 'wrong cookie subject', 'bearer header'])(
+  it.each(['other destination', 'reserved browser session', 'bearer header'])(
     'refuses before minting: %s',
     async mismatch => {
       let attempted = input;
       if (mismatch === 'other destination') mockWorkerUrl = LEGACY_WORKER_URL;
-      if (mismatch === 'wrong cookie subject') {
-        mockBrowserAuthority.mockResolvedValue({
-          kind: 'current',
-          authority: { family: 'uts', user_id: 'different-user' },
-        });
+      if (mismatch === 'reserved browser session') {
+        attempted = {
+          ...input,
+          browserSession: {
+            ...input.browserSession,
+            utsBrowserSession: {
+              ...input.browserSession.utsBrowserSession,
+              reservationLive: true,
+            },
+          },
+        };
       }
       if (mismatch === 'bearer header') {
         attempted = {

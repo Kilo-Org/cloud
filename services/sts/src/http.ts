@@ -313,6 +313,25 @@ let signedSnapshotCache:
   | undefined;
 
 /**
+ * The one in-flight snapshot fetch of this isolate, as plain data only (never a promise: workerd
+ * ties a promise to the request that created it). The request that owns the fetch publishes its
+ * plain answer here; concurrent same-key requests poll this slot instead of each issuing a DO
+ * RPC, giving up at the slot deadline, after which the next request owns a fresh fetch.
+ */
+type SnapshotInflightSlot = {
+  key: string;
+  startedAt: number;
+  done: boolean;
+  failed: boolean;
+  jws: string | null;
+};
+let snapshotInflight: SnapshotInflightSlot | null = null;
+/** Owner fetches run under `TOKEN_KEY_SET_DEADLINE_MS`; a poller waits one deadline past that. */
+const SNAPSHOT_INFLIGHT_TTL_MS = TOKEN_KEY_SET_DEADLINE_MS + 5_000;
+/** How often a coalesced request re-reads the in-flight slot it waits on. */
+const SNAPSHOT_POLL_MS = 5;
+
+/**
  * `GET /.well-known/jwks-snapshot`: the same filtered key set the ordinary route serves, signed
  * by the key-set object's dedicated Ed25519 key as a compact JWS (`application/jose`), with
  * `issued_at` fixed before any key read and `expires_at` exactly the contract's maximum lifetime
@@ -326,35 +345,86 @@ async function jwksSnapshot(env: Env, config: StsConfig): Promise<Response> {
   }
 
   const revokedKids = config.revokedTokenKids.join(',');
-  const cached = signedSnapshotCache;
-  if (
-    cached?.issuer === config.issuer &&
-    cached.version === keyVersion &&
-    cached.revokedKids === revokedKids &&
-    cached.expiresAt > Date.now()
-  ) {
-    return snapshotResponse(cached.jws);
+  const cacheKey = `${config.issuer}\0${keyVersion}\0${revokedKids}`;
+  const cachedJws = (): string | null => {
+    const cached = signedSnapshotCache;
+    return cached?.issuer === config.issuer &&
+      cached.version === keyVersion &&
+      cached.revokedKids === revokedKids &&
+      cached.expiresAt > Date.now()
+      ? cached.jws
+      : null;
+  };
+  const hit = cachedJws();
+  if (hit !== null) return snapshotResponse(hit);
+
+  // Poller path: while another request in this isolate owns the fetch for this key, wait on its
+  // plain-data slot instead of issuing a second DO RPC. The wait is bounded by both the slot's
+  // own deadline and this caller's; on expiry or owner failure the caller falls through and,
+  // if no replacement slot appeared, becomes the owner below.
+  const callerDeadline = Date.now() + SNAPSHOT_INFLIGHT_TTL_MS;
+  for (;;) {
+    const fresh = cachedJws();
+    if (fresh !== null) return snapshotResponse(fresh);
+    const slot = snapshotInflight;
+    if (
+      slot === null ||
+      slot.key !== cacheKey ||
+      slot.done ||
+      Date.now() - slot.startedAt >= SNAPSHOT_INFLIGHT_TTL_MS
+    ) {
+      break;
+    }
+    const deadline = Math.min(slot.startedAt + SNAPSHOT_INFLIGHT_TTL_MS, callerDeadline);
+    while (!slot.done && Date.now() < deadline) {
+      const slept = Promise.withResolvers<void>();
+      setTimeout(slept.resolve, SNAPSHOT_POLL_MS);
+      await slept.promise;
+    }
+    if (slot.done && !slot.failed && slot.jws !== null) return snapshotResponse(slot.jws);
+    if (Date.now() >= callerDeadline) {
+      console.warn('sts: jwks snapshot is unavailable');
+      return unavailableResponse();
+    }
   }
 
-  const result = await callWithDeadline(
-    () => getTokenKeySetStub(env, config).signSnapshot(keyVersion, config.revokedTokenKids),
-    TOKEN_KEY_SET_DEADLINE_MS
-  );
-  if (result.status !== 'answered' || typeof result.value?.jws !== 'string') {
-    console.warn('sts: jwks snapshot is unavailable');
-    return unavailableResponse();
+  // Owner path: one DO RPC for the whole burst. The slot is installed synchronously, before any
+  // await, so a waiter that wakes from the settled slot above sees this slot (or the cache the
+  // owner filled first) instead of also becoming an owner.
+  const slot: SnapshotInflightSlot = {
+    key: cacheKey,
+    startedAt: Date.now(),
+    done: false,
+    failed: false,
+    jws: null,
+  };
+  snapshotInflight = slot;
+  try {
+    const result = await callWithDeadline(
+      () => getTokenKeySetStub(env, config).signSnapshot(keyVersion, config.revokedTokenKids),
+      TOKEN_KEY_SET_DEADLINE_MS
+    );
+    if (result.status !== 'answered' || typeof result.value?.jws !== 'string') {
+      slot.failed = true;
+      console.warn('sts: jwks snapshot is unavailable');
+      return unavailableResponse();
+    }
+    const { jws, cacheUntil } = result.value;
+    if (cacheUntil !== undefined && cacheUntil > Date.now()) {
+      signedSnapshotCache = {
+        issuer: config.issuer,
+        version: keyVersion,
+        revokedKids,
+        jws,
+        expiresAt: Math.min(cacheUntil, Date.now() + JWKS_SNAPSHOT_CACHE_MS),
+      };
+    }
+    slot.jws = jws;
+    return snapshotResponse(jws);
+  } finally {
+    slot.done = true;
+    if (snapshotInflight === slot) snapshotInflight = null;
   }
-  const { jws, cacheUntil } = result.value;
-  if (cacheUntil !== undefined && cacheUntil > Date.now()) {
-    signedSnapshotCache = {
-      issuer: config.issuer,
-      version: keyVersion,
-      revokedKids,
-      jws,
-      expiresAt: Math.min(cacheUntil, Date.now() + JWKS_SNAPSHOT_CACHE_MS),
-    };
-  }
-  return snapshotResponse(jws);
 }
 
 function snapshotResponse(jws: string): Response {

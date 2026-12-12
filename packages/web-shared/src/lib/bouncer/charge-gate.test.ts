@@ -30,6 +30,7 @@ beforeEach(() => {
   globalThis.__kilocodeBouncerAuth = {
     headers: async ({ scope }) => ({ authorization: `Bearer token-for-${scope}` }),
     refused: () => undefined,
+    prime: () => undefined,
   };
   mockFetch.mockReset();
   mockFetch.mockResolvedValue(Response.json({ enforced: false, flags: [] }));

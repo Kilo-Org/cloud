@@ -2,13 +2,21 @@ import 'server-only';
 import type { InternalReadProxyRevokeSubjectRequest } from '@kilocode/sts-contracts';
 import { internal_read_proxy_revocations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
-import { InternalReadProxyDeadlineExceededError, revokeInternalReadProxySubject } from './client';
+import { and, asc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
+import {
+  InternalReadProxyDeadlineExceededError,
+  REVOKE_DRAIN_TIMEOUT_MS,
+  revokeInternalReadProxySubject,
+  warmRevocationToken,
+} from './client';
 
 export type ReadProxyRevocationReason = InternalReadProxyRevokeSubjectRequest['reason'];
 
 /** Distinct subject queues a drain runs concurrently; per-subject order stays sequential. */
 export const DRAIN_CONCURRENCY = 8;
+
+/** Rows at or past this attempt count are stalled: never retried, only reported. */
+export const MAX_REVOCATION_ATTEMPTS = 50;
 
 export type ReadProxyRevocationRow = {
   id: string;
@@ -66,6 +74,22 @@ async function recordDeliveredBatch(ids: readonly string[]): Promise<void> {
     );
 }
 
+/** Persists one delivery-attempt failure for a batch of rows sharing an error, in one UPDATE. */
+async function recordFailedBatch(ids: readonly string[], lastError: string): Promise<void> {
+  await db
+    .update(internal_read_proxy_revocations)
+    .set({
+      attempt_count: sql`${internal_read_proxy_revocations.attempt_count} + 1`,
+      last_error: lastError,
+    })
+    .where(
+      and(
+        inArray(internal_read_proxy_revocations.id, [...ids]),
+        isNull(internal_read_proxy_revocations.delivered_at)
+      )
+    );
+}
+
 type RevocationAttempt =
   | { outcome: 'delivered' }
   | { outcome: 'failed'; lastError: string }
@@ -74,7 +98,7 @@ type RevocationAttempt =
 /** Calls the proxy for one row without persisting anything; callers record the outcome. */
 async function attemptRevocation(
   row: ReadProxyRevocationRow,
-  options: { deadlineMs?: number }
+  options: { deadlineMs?: number; timeoutMs?: number; workloadToken?: string }
 ): Promise<RevocationAttempt> {
   if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
     return { outcome: 'deadline_exceeded' };
@@ -88,7 +112,11 @@ async function attemptRevocation(
         maxGeneration: Math.max(0, row.target_generation - 1),
         reason: toRevocationReason(row.reason),
       },
-      options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}
+      {
+        ...(options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}),
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        ...(options.workloadToken !== undefined ? { workloadToken: options.workloadToken } : {}),
+      }
     );
   } catch (error) {
     if (error instanceof InternalReadProxyDeadlineExceededError) {
@@ -151,27 +179,90 @@ export async function deliverReadProxyRevocationRow(
  * the shared STS service-token client (which handles caching, mint coalescing,
  * renewal, and denial invalidation). Rows the proxy confirms are persisted with a
  * single batched `delivered_at` UPDATE; if that UPDATE fails those rows count as
- * `'failed'`, matching the single-row contract.
+ * `'failed'`, matching the single-row contract. Failed rows are likewise persisted
+ * with one batched UPDATE per distinct error. Rows at `MAX_REVOCATION_ATTEMPTS`
+ * are never claimed again; they surface only as the `stalled` count. The STS token
+ * is warmed once before the queues launch and each drain request uses
+ * `REVOKE_DRAIN_TIMEOUT_MS`.
  */
-export async function drainPendingReadProxyRevocations(
-  limit = 20,
-  options: { deadlineMs?: number } = {}
-): Promise<{
+export type DrainReadProxyRevocationsSummary = {
   attempted: number;
   delivered: number;
   failed: number;
-}> {
+  stalled: number;
+  selectMs: number;
+  deliverMs: number;
+  totalMs: number;
+};
+
+export async function drainPendingReadProxyRevocations(
+  limit = 20,
+  options: { deadlineMs?: number } = {}
+): Promise<DrainReadProxyRevocationsSummary> {
+  const totalStartedAt = Date.now();
+  const selectStartedAt = Date.now();
   const pending = await db
     .select()
     .from(internal_read_proxy_revocations)
-    .where(isNull(internal_read_proxy_revocations.delivered_at))
+    .where(
+      and(
+        isNull(internal_read_proxy_revocations.delivered_at),
+        lt(internal_read_proxy_revocations.attempt_count, MAX_REVOCATION_ATTEMPTS)
+      )
+    )
     .orderBy(
       asc(internal_read_proxy_revocations.attempt_count),
       asc(internal_read_proxy_revocations.created_at)
     )
     .limit(limit);
+  const stalledRows = await db
+    .select({ value: sql<number>`count(*)` })
+    .from(internal_read_proxy_revocations)
+    .where(
+      and(
+        isNull(internal_read_proxy_revocations.delivered_at),
+        gte(internal_read_proxy_revocations.attempt_count, MAX_REVOCATION_ATTEMPTS)
+      )
+    );
+  const stalled = Number(stalledRows[0]?.value ?? 0);
+  const selectMs = Date.now() - selectStartedAt;
+  if (stalled > 0) {
+    console.warn(
+      JSON.stringify({ event: 'internal_read_proxy.revocation_drain_stalled', stalled })
+    );
+  }
   if (pending.length === 0) {
-    return { attempted: 0, delivered: 0, failed: 0 };
+    return {
+      attempted: 0,
+      delivered: 0,
+      failed: 0,
+      stalled,
+      selectMs,
+      deliverMs: 0,
+      totalMs: Date.now() - totalStartedAt,
+    };
+  }
+
+  const deliverStartedAt = Date.now();
+  let warmedToken: string | undefined;
+  try {
+    warmedToken = await warmRevocationToken(
+      options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}
+    );
+  } catch (error) {
+    if (error instanceof InternalReadProxyDeadlineExceededError) {
+      return {
+        attempted: 0,
+        delivered: 0,
+        failed: 0,
+        stalled,
+        selectMs,
+        deliverMs: Date.now() - deliverStartedAt,
+        totalMs: Date.now() - totalStartedAt,
+      };
+    }
+    // Fall back to per-row minting so a transient warm failure records attempts as before.
+    warmedToken = undefined;
   }
 
   const queuesBySubject = new Map<string, ReadProxyRevocationRow[]>();
@@ -188,6 +279,7 @@ export async function drainPendingReadProxyRevocations(
   let attempted = 0;
   let failed = 0;
   const deliveredIds: string[] = [];
+  const failedRows: Array<{ id: string; lastError: string }> = [];
 
   let nextQueue = 0;
   async function runSubjectQueue(): Promise<void> {
@@ -208,7 +300,11 @@ export async function drainPendingReadProxyRevocations(
             target_generation: row.target_generation,
             reason: row.reason,
           },
-          options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}
+          {
+            ...(options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}),
+            timeoutMs: REVOKE_DRAIN_TIMEOUT_MS,
+            ...(warmedToken !== undefined ? { workloadToken: warmedToken } : {}),
+          }
         );
         if (attempt.outcome === 'deadline_exceeded') {
           // Leave the interrupted row (and its queue) pending for the next tick.
@@ -219,11 +315,7 @@ export async function drainPendingReadProxyRevocations(
           deliveredIds.push(row.id);
         } else {
           failed += 1;
-          try {
-            await recordAttempt(row.id, { lastError: attempt.lastError });
-          } catch {
-            // The delivery already failed; a failed attempt record does not change that.
-          }
+          failedRows.push({ id: row.id, lastError: attempt.lastError });
         }
       }
     }
@@ -244,5 +336,31 @@ export async function drainPendingReadProxyRevocations(
       failed += deliveredIds.length;
     }
   }
-  return { attempted, delivered, failed };
+  if (failedRows.length > 0) {
+    const failedIdsByError = new Map<string, string[]>();
+    for (const failedRow of failedRows) {
+      const ids = failedIdsByError.get(failedRow.lastError);
+      if (ids) {
+        ids.push(failedRow.id);
+      } else {
+        failedIdsByError.set(failedRow.lastError, [failedRow.id]);
+      }
+    }
+    for (const [lastError, ids] of failedIdsByError) {
+      try {
+        await recordFailedBatch(ids, lastError);
+      } catch {
+        // The delivery already failed; a failed attempt record does not change that.
+      }
+    }
+  }
+  return {
+    attempted,
+    delivered,
+    failed,
+    stalled,
+    selectMs,
+    deliverMs: Date.now() - deliverStartedAt,
+    totalMs: Date.now() - totalStartedAt,
+  };
 }

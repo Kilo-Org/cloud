@@ -371,7 +371,9 @@ export async function drainUtsAccounts(
   };
   const refusals: Partial<Record<Refusal, number>> = {};
   const leaseId = deadline.aborted ? null : await acquireUtsImportDrain();
+  let oldestPendingSeconds: number | undefined;
   if (leaseId !== null) {
+    let tickFailure: { error: unknown } | undefined;
     try {
       let wave = 0;
       while (!deadline.aborted && counts.claimed_count < MAX_BATCH) {
@@ -566,9 +568,22 @@ export async function drainUtsAccounts(
         if (failed.first !== undefined) throw failed.first.error;
         if (!mayDispatch || pauseMs !== undefined || budgetExhausted) break;
       }
-    } finally {
-      await releaseUtsImportDrain(leaseId);
+    } catch (error) {
+      tickFailure = { error };
     }
+    if (tickFailure !== undefined) {
+      await releaseUtsImportDrain(leaseId);
+      throw tickFailure.error;
+    }
+    // Release touches only the drain-state row; the oldest-pending read touches only the
+    // outbox, so the tick's two exit writes/reads run together.
+    oldestPendingSeconds = (
+      await Promise.all([releaseUtsImportDrain(leaseId), oldestUtsImportSeconds(scope)])
+    )[1];
   }
-  return { ...counts, oldest_pending_seconds: await oldestUtsImportSeconds(scope), refusals };
+  return {
+    ...counts,
+    oldest_pending_seconds: oldestPendingSeconds ?? (await oldestUtsImportSeconds(scope)),
+    refusals,
+  };
 }

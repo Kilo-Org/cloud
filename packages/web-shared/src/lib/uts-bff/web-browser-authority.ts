@@ -3,10 +3,19 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { and, eq, gt, inArray, isNull, lt, lte, or, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  organization_sso_domains,
+  organizations,
   web_browser_authorities,
   web_browser_continuations,
   type User,
 } from '@kilocode/db/schema';
+import {
+  decideDomainAuthority,
+  type SsoAuthorityRow,
+  type SsoDomainAuthority,
+} from '@kilocode/app-shared/organizations/sso-policy';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
+import { getLowerDomainFromEmail } from '@kilocode/web-shared/lib/email-address';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
@@ -329,7 +338,52 @@ function parseBrowserAuthorityCookies(cookieHeader: string, secure: boolean) {
 
 export type BrowserAuthorityWithUserRead =
   | Exclude<BrowserAuthorityRead, { kind: 'current' }>
-  | { kind: 'current'; authority: BrowserAuthority; credential: string; user: User | null };
+  | {
+      kind: 'current';
+      authority: BrowserAuthority;
+      credential: string;
+      user: User | null;
+      /** The live SSO authority of the user's email domain, read in the same SELECT. */
+      ssoAuthority?: SsoDomainAuthority;
+    };
+
+/**
+ * The domain authority the live claim rows decide, exactly as the single-domain resolver
+ * decides the same rows. Undefined when the decision needs no authority (gmail, no domain)
+ * or the SQL domain match could differ from the normalized one (surrounding whitespace),
+ * so the caller falls back to the live resolver instead of trusting this read.
+ */
+function ssoAuthorityForUser(
+  user: User | null,
+  claims: readonly SsoAuthorityRow[] | null
+): SsoDomainAuthority | undefined {
+  if (user === null) return undefined;
+  const domain = getLowerDomainFromEmail(user.google_user_email);
+  if (domain === null || domain === 'gmail.com') return undefined;
+  const normalized = normalizeSsoDomain(domain);
+  if (normalized === null)
+    return {
+      status: 'misconfigured',
+      domain: domain.trim().toLowerCase(),
+      reason: 'invalid_domain',
+    };
+  if (domain.trim() !== domain) return undefined;
+  const match = decideDomainAuthority(
+    (claims ?? []).filter(claim => claim.matchedDomain === normalized)
+  );
+  return match.status === 'unmatched'
+    ? { status: 'not_required', domain: normalized }
+    : match.status === 'ambiguous'
+      ? { status: 'misconfigured', domain: normalized, reason: 'ambiguous_domain' }
+      : match.status === 'conflicting_child_policy'
+        ? { status: 'misconfigured', domain: normalized, reason: 'conflicting_child_policy' }
+        : {
+            status: 'required',
+            domain: normalized,
+            sourceOrganizationId: match.sourceOrganizationId,
+            workosOrganizationId: match.workosOrganizationId,
+          };
+}
 
 export async function readBrowserAuthority(
   cookieHeader: string | null,
@@ -422,11 +476,37 @@ export async function readBrowserAuthorityWithUser(
   const { bindings, credentials } = parsed;
   if (bindings.size === 0) return { kind: 'unbound' };
 
+  // One aggregated row per authority (jsonb_agg over no GROUP BY always yields one row), so
+  // the lateral join never multiplies the candidate rows the classifier counts. The claims
+  // are the same live rows the SSO resolver reads, matched on the joined user's domain.
+  const ssoClaims = db
+    .select({
+      claims: sql<SsoAuthorityRow[] | null>`jsonb_agg(jsonb_build_object(
+        'id', ${organizations.id},
+        'domain', ${organization_sso_domains.domain},
+        'matchedDomain', lower(${organization_sso_domains.domain}),
+        'parentOrganizationId', ${organizations.parent_organization_id},
+        'workosOrganizationId', ${organizations.external_org_id}
+      ))`,
+    })
+    .from(organization_sso_domains)
+    .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))
+    .where(
+      and(
+        eq(
+          organization_sso_domains.domain,
+          sql`lower(substring(${kilocode_users.google_user_email} from '[^@]*$'))`
+        ),
+        isNull(organizations.deleted_at)
+      )
+    )
+    .as('sso_claims');
   try {
     const rows = await connection
       .select({
         authority: web_browser_authorities,
         user: kilocode_users,
+        ssoClaims: ssoClaims.claims,
       })
       .from(web_browser_authorities)
       .leftJoin(
@@ -436,6 +516,7 @@ export async function readBrowserAuthorityWithUser(
           eq(web_browser_authorities.family, 'uts')
         )
       )
+      .leftJoinLateral(ssoClaims, sql`true`)
       .where(inArray(web_browser_authorities.binding_hash, [...bindings.keys()]))
       .limit(bindings.size);
     const classified = classifySelectedAuthority(rows, bindings, credentials);
@@ -445,6 +526,7 @@ export async function readBrowserAuthorityWithUser(
       authority: classified.chosen.authority,
       credential: classified.credential,
       user: classified.chosen.user,
+      ssoAuthority: ssoAuthorityForUser(classified.chosen.user, classified.chosen.ssoClaims),
     };
   } catch {
     return { kind: 'unavailable' };
@@ -1026,22 +1108,12 @@ export async function consumeBrowserContinuation(
   protectRotatedEndAll = true
 ): Promise<BrowserContinuation | undefined> {
   // Match deletion's user → authority → continuation lock order for owned conversions.
-  const pendingOperation = typeof operation === 'string' ? operation : operation.pending;
   return db
     .transaction(async tx => {
-      if (
-        !(await reserveBrowserAuthority(
-          expected.binding_hash,
-          expected.generation,
-          pendingOperation,
-          action ?? 'issue',
-          tx,
-          undefined,
-          replaceOperation,
-          protectRotatedEndAll
-        ))
-      )
-        return undefined;
+      // Lock the authority row first, then claim the continuation: the same authority →
+      // continuation order the reserve-then-delete sequence held (a caller's user lock still
+      // precedes both). One UPDATE then writes the reservation the two writes used to split.
+      if (!(await lockContinuationAuthority(tx, expected))) return undefined;
       const claimable = and(
         eq(web_browser_continuations.proof_hash, hash(proof)),
         eq(web_browser_continuations.binding_hash, expected.binding_hash),
@@ -1054,19 +1126,43 @@ export async function consumeBrowserContinuation(
       );
       const [claimed] = await tx.delete(web_browser_continuations).where(claimable).returning();
       if (claimed === undefined) throw claimLost;
-      // Select the final operation under the same lock; refusal rolls back both writes.
+      // Select the final operation under the same lock; refusal rolls back the claim.
       const claimedOperation =
         typeof operation === 'string' ? operation : operation.onClaim(claimed);
       if (claimedOperation === null) throw claimLost;
+      const reservationClaimable = (reservationAction: BrowserAuthorityAction) =>
+        replaceOperation === undefined
+          ? claimableReservation(reservationAction, protectRotatedEndAll)
+          : or(
+              claimableReservation(reservationAction, protectRotatedEndAll),
+              and(
+                eq(web_browser_authorities.reservation_hash, hash(replaceOperation)),
+                eq(web_browser_authorities.reservation_action, 'issue'),
+                gt(web_browser_authorities.reservation_expires_at, sql`now()`)
+              )
+            );
+      const bindingFence = and(
+        eq(web_browser_authorities.binding_hash, expected.binding_hash),
+        eq(web_browser_authorities.generation, expected.generation),
+        gt(web_browser_authorities.binding_expires_at, sql`now()`)
+      );
       if (action === null) {
-        await releaseBrowserAuthority(expected, pendingOperation, tx);
+        const [released] = await tx
+          .update(web_browser_authorities)
+          .set(idleReservation)
+          .where(and(bindingFence, reservationClaimable('issue')))
+          .returning({ generation: web_browser_authorities.generation });
+        if (released === undefined) throw claimLost;
       } else {
-        await tx
+        const [reserved] = await tx
           .update(web_browser_authorities)
           .set({
-            ...(claimedOperation === pendingOperation
-              ? {}
-              : { reservation_hash: hash(claimedOperation) }),
+            reservation_hash: hash(claimedOperation),
+            reservation_action: action,
+            reservation_rotated:
+              action === 'end_all'
+                ? sql`(${web_browser_authorities.reservation_action} is not distinct from 'end_all' and ${web_browser_authorities.reservation_rotated})`
+                : false,
             reservation_expires_at:
               kind === 'legacy_sign_in' ? deadline(ISSUE_LEASE_SECONDS) : claimed.expires_at,
             ...(kind === 'legacy_sign_in' &&
@@ -1075,7 +1171,9 @@ export async function consumeBrowserContinuation(
               ? ({ state: 'ended', family: null, user_id: null, credential_hash: null } as const)
               : {}),
           })
-          .where(ownedReservation(expected, pendingOperation));
+          .where(and(bindingFence, reservationClaimable(action)))
+          .returning({ generation: web_browser_authorities.generation });
+        if (reserved === undefined) throw claimLost;
       }
       return claimed;
     })

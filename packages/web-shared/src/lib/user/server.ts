@@ -19,6 +19,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { headers } from 'next/headers';
 
 import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
+import type { SsoDomainAuthority } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import { isUserBlacklistedByDomain } from '@kilocode/web-shared/lib/user/domain-gates';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { db, readDb } from '@kilocode/web-shared/lib/drizzle';
@@ -363,7 +364,7 @@ async function resolveUtsBrowserSession(
   requestCookieHeader: string | null,
   scopedCredential?: string,
   freshIssuerRead = false,
-  preloadedPrimary?: { userId: string; user: User | null }
+  preloadedPrimary?: { userId: string; user: User | null; ssoAuthority?: SsoDomainAuthority }
 ): Promise<UtsBrowserSessionResolution | null> {
   if (!acceptsBrowserSessions()) return null;
   const environment =
@@ -439,7 +440,11 @@ async function resolveUtsBrowserSession(
     if (!user) return ended('pending');
     const pepper = user.web_session_pepper ?? null;
     if (!isBrowserSessionBindingCurrent(binding, pepper)) return ended('pending');
-    const sso = await bff.browserSessionSsoDecision(user, session);
+    const sso = await bff.browserSessionSsoDecision(
+      user,
+      session,
+      preloadedPrimary?.user === user ? preloadedPrimary.ssoAuthority : undefined
+    );
     if (sso.decision === 'refuse') {
       const auth = authError(403, `Access denied (${sso.reason})`, '?', {
         authorizationRefused: true,
@@ -485,15 +490,21 @@ async function resolveUtsBrowserSession(
       !opts.allowRefusedAccountSelfCleanup &&
       bff.isBrowserSessionTouchDue(session)
     ) {
-      const touched = await bff.touchBrowserSession(setup, handle);
-      // A prepared hold masks the account even though this isolate still has the session read
-      // cached. Deny this request retryably and keep the cookie: the same cookie works once the
-      // hold aborts and UTS confirms the session again.
-      if (touched.kind === 'account_held') {
-        warnExceptInTest('UTS browser session touch held; served no session for this request');
-        return unavailable(touched.retryAfterSeconds);
+      if (read.fromCache === true) {
+        const touched = await bff.touchBrowserSession(setup, handle);
+        // A prepared hold masks the account even though this isolate still has the session read
+        // cached. Deny this request retryably and keep the cookie: the same cookie works once the
+        // hold aborts and UTS confirms the session again.
+        if (touched.kind === 'account_held') {
+          warnExceptInTest('UTS browser session touch held; served no session for this request');
+          return unavailable(touched.retryAfterSeconds);
+        }
+        if (touched.kind === 'ended') return ended('pending');
+      } else {
+        // UTS just confirmed this session active in this request, so the touch only moves its
+        // idle clock: run it beside the response instead of a second serial UTS round-trip.
+        waitUntil(bff.touchBrowserSession(setup, handle).catch(() => undefined));
       }
-      if (touched.kind === 'ended') return ended('pending');
     }
     const utsPasskeyVerifiedAt = session.amr.includes('passkey')
       ? new Date(session.auth_time * 1000)
@@ -683,6 +694,7 @@ async function resolveScopedBrowserSession(
     refuse(authError(401, 'Reauthentication required', '?', { credentialsRejected: true }));
   if (authority.kind !== 'current') return ended();
   const { credential, authority: current, user: preloadedUser } = authority;
+  const preloadedSsoAuthority = 'ssoAuthority' in authority ? authority.ssoAuthority : undefined;
   if (current.family === 'uts') {
     const result = await resolveUtsBrowserSession(
       opts,
@@ -690,7 +702,11 @@ async function resolveScopedBrowserSession(
       credential,
       freshIssuerRead,
       current.user_id !== null && preloadedUser !== undefined
-        ? { userId: current.user_id, user: preloadedUser }
+        ? {
+            userId: current.user_id,
+            user: preloadedUser,
+            ...(preloadedSsoAuthority === undefined ? {} : { ssoAuthority: preloadedSsoAuthority }),
+          }
         : undefined
     );
     const userId = result?.auth.user?.id ?? result?.restrictedSession?.userId;

@@ -134,6 +134,11 @@ export class TokenKeySetDO extends DurableObject<Env> {
   readonly #foregroundRetryAt = new Map<string, number>();
   #snapshotKey: { version: string; key: CryptoKey } | null = null;
   #snapshot: { version: string; revokedKids: string; jws: string; expiresAt: number } | null = null;
+  /** In-flight snapshot builds by `version|revokedKids|invalidationGeneration`, like `#rebuilds`. */
+  readonly #snapshotBuilds = new Map<
+    string,
+    Promise<{ jws: string | null; cacheUntil?: number }>
+  >();
   /**
    * `invalidate` calls per shard. A build notes each shard's count when that shard answers; a
    * count that moved by the end means the shard changed after its answer, so the build is stale.
@@ -225,7 +230,8 @@ export class TokenKeySetDO extends DurableObject<Env> {
     if (!parsedVersion.success) return { jws: null };
     const version = parsedVersion.data;
     const issuedAt = Date.now();
-    const revoked = RevokedKidsSchema.parse(revokedKids).join(',');
+    const revokedKidsList = RevokedKidsSchema.parse(revokedKids);
+    const revoked = revokedKidsList.join(',');
     const cached = this.#snapshot;
     if (
       cached?.version === version &&
@@ -234,6 +240,31 @@ export class TokenKeySetDO extends DurableObject<Env> {
     ) {
       return { jws: cached.jws, cacheUntil: cached.expiresAt };
     }
+    // Coalesce concurrent builds for one `(signingVersion, revokedKids, invalidationGeneration)`:
+    // a burst shares one key load, key-set read and signature instead of signing per request,
+    // exactly like `#rebuildOnce` coalesces rebuilds. An invalidation bumps the generation, so a
+    // caller after it never joins a build started before it (`invalidate` also clears `#snapshot`).
+    const generation = this.#invalidations;
+    const buildKey = `${version}\0${revoked}\0${generation}`;
+    const pending = this.#snapshotBuilds.get(buildKey);
+    if (pending !== undefined) return await pending;
+    const promise = this.#signSnapshot(version, revokedKidsList, revoked, issuedAt, generation);
+    this.#snapshotBuilds.set(buildKey, promise);
+    try {
+      return await promise;
+    } finally {
+      if (this.#snapshotBuilds.get(buildKey) === promise) this.#snapshotBuilds.delete(buildKey);
+    }
+  }
+
+  /** One snapshot build, shared by the concurrent callers `#snapshotBuilds` joined to it. */
+  async #signSnapshot(
+    version: string,
+    revokedKids: readonly string[],
+    revoked: string,
+    issuedAt: number,
+    generation: number
+  ): Promise<{ jws: string | null; cacheUntil?: number }> {
     const key = await this.#loadSnapshotKey(version);
     if (key === null) return { jws: null };
     const keySet = await this.read(revokedKids);
@@ -253,7 +284,12 @@ export class TokenKeySetDO extends DurableObject<Env> {
       signingKey: key,
     });
     const document = this.#documents.get(revoked);
-    if (jws !== null && document?.builtAt === keySet.builtAt && !document.stale) {
+    if (
+      jws !== null &&
+      this.#invalidations === generation &&
+      document?.builtAt === keySet.builtAt &&
+      !document.stale
+    ) {
       this.#snapshot = {
         version,
         revokedKids: revoked,

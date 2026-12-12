@@ -387,6 +387,24 @@ describe('internal-read-proxy multi-service ledgers', () => {
     });
   });
 
+  it('warms the verifier on the subjectsRevoke path', async () => {
+    const authDeps = fakeAuthDeps({}, 'admin-1');
+    const warm = vi.mocked(authDeps.verifier.warm);
+    const res = await post(
+      INTERNAL_READ_PROXY_PATHS.subjectsRevoke,
+      {
+        operationId: crypto.randomUUID(),
+        subject: 'user-warmed',
+        maxGeneration: 1,
+        reason: 'permission_revoked',
+      },
+      { deps: { authDeps: () => authDeps } }
+    );
+    expect(res.status).toBe(200);
+    expect(warm).toHaveBeenCalledTimes(1);
+    expect(warm).toHaveBeenCalledWith({ waitUntil: expect.any(Function) });
+  });
+
   it('fails revoke-subject closed with 503 when any service ledger fails, then completes on retry', async () => {
     const subject = 'user-partial-revoke';
     const sentryLedger = tokenLedgerStub(env, config, 'sentry');

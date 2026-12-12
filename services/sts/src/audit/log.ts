@@ -52,6 +52,13 @@ function readLiveIndexedSuffix(kv: DurableObjectStorage['kv']): LiveIndexedSuffi
 /** One secret key a `bundle.delivered` event names, and whether it proved own-folder provenance. */
 export type BundleDeliveredKeyProjection = { key: string; ownFolder: 0 | 1 };
 
+/** The `json_each` values `insertDeliveredKeys` binds for `rows`, as one JSON string. */
+export function bundleDeliveredKeyValuesJson(
+  rows: readonly BundleDeliveredKeyProjection[]
+): string {
+  return JSON.stringify(rows.map(row => [row.key, row.ownFolder]));
+}
+
 /**
  * Projects one event onto the delivered-key index. A `secrets[i]` entry (`<key>:<version>`)
  * contributes its key with `ownFolder: 0` only for a direct shared fallback
@@ -305,6 +312,8 @@ export class AuditLog {
     kv?: DurableObjectStorage['kv'],
     options?: {
       precomputedKeys?: readonly BundleDeliveredKeyProjection[];
+      /** `bundleDeliveredKeyValuesJson(precomputedKeys)`, cached by the caller beside its bundle. */
+      precomputedKeyValuesJson?: string;
       onCommit?: (seq: number, now: number) => void;
     }
   ): Promise<number> {
@@ -332,7 +341,7 @@ export class AuditLog {
             now
           )
           .toArray()[0];
-        this.insertDeliveredKeys(inserted.seq, projected);
+        this.insertDeliveredKeys(inserted.seq, projected, options?.precomputedKeyValuesJson);
         finalCheckpoint = checkpoint;
         finalHasLiveSuffix = isDefaultKv ? this.#hasLiveSuffix : undefined;
         // `seq` is autoincrement, so `checkpoint === inserted.seq - 1` proves no unindexed row
@@ -494,9 +503,16 @@ export class AuditLog {
     return result;
   }
 
-  private insertDeliveredKeys(seq: number, rows: readonly BundleDeliveredKeyProjection[]): void {
+  private insertDeliveredKeys(
+    seq: number,
+    rows: readonly BundleDeliveredKeyProjection[],
+    valuesJson?: string
+  ): void {
     if (rows.length === 0) return;
-    const values = JSON.stringify(rows.map(row => [row.key, row.ownFolder]));
+    // A caller that already serialized this immutable projection (BundleDO caches it beside the
+    // opened bundle) passes the same JSON `bundleDeliveredKeyValuesJson` builds here, so a repeat
+    // delivery neither re-projects nor re-serializes it; the event, seq and transaction stay dynamic.
+    const values = valuesJson ?? bundleDeliveredKeyValuesJson(rows);
     this.storage.sql.exec(
       `INSERT OR IGNORE INTO bundle_delivered_key (seq, key, own_folder)
        SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)`,

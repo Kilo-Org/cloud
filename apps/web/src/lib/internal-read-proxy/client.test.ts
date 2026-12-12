@@ -19,8 +19,10 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
 import {
   InternalReadProxyDeadlineExceededError,
   InternalReadProxyStepUpRequiredError,
+  REVOKE_DRAIN_TIMEOUT_MS,
   mintInternalReadProxyToken,
   revokeInternalReadProxySubject,
+  warmRevocationToken,
 } from './client';
 import type { StaffBrowserContext } from '@/lib/admin/staff-credentials';
 import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
@@ -206,6 +208,37 @@ describe('internal-read-proxy web client', () => {
     );
     const init = jest.mocked(fetch).mock.calls[0]?.[1];
     expect(init?.headers).toMatchObject({ authorization: 'Bearer sts-token' });
+  });
+
+  it('uses a pre-fetched workload token without minting and honors the drain timeout constant', async () => {
+    expect(REVOKE_DRAIN_TIMEOUT_MS).toBe(5_000);
+    jest.mocked(fetch).mockResolvedValue(Response.json({ status: 'revoked', revokedCount: 1 }));
+    const result = await revokeInternalReadProxySubject(
+      { operationId: 'op-1', subject: 'user-1', maxGeneration: 1, reason: 'permission_revoked' },
+      { timeoutMs: REVOKE_DRAIN_TIMEOUT_MS, workloadToken: 'warmed-token' }
+    );
+    expect(result.status).toBe('revoked');
+    expect(mockWorkloadToken).not.toHaveBeenCalled();
+    expect(mockStsWithin).not.toHaveBeenCalled();
+    const init = jest.mocked(fetch).mock.calls[0]?.[1];
+    expect(init?.headers).toMatchObject({ authorization: 'Bearer warmed-token' });
+  });
+
+  it('warms the revocation token once through the shared mint', async () => {
+    await expect(warmRevocationToken()).resolves.toBe('sts-token');
+    expect(mockWorkloadToken).toHaveBeenCalledTimes(1);
+    expect(mockStsWithin).not.toHaveBeenCalled();
+  });
+
+  it('warms the revocation token within a deadline via the bounded client', async () => {
+    const deadlineMs = Date.now() + 5_000;
+    await expect(warmRevocationToken({ deadlineMs })).resolves.toBe('sts-token');
+    expect(mockStsWithin).toHaveBeenCalledTimes(1);
+    expect(mockStsWithin).toHaveBeenCalledWith(
+      'http://localhost:8825',
+      expect.anything(),
+      expect.objectContaining({ timeoutMs: expect.any(Number) })
+    );
   });
 
   it('throws deadline-exceeded for a past deadline before minting', async () => {

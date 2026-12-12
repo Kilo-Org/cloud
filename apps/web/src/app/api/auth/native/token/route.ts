@@ -29,7 +29,7 @@ import {
   type CreateOrUpdateUserArgs,
   type CreateOrUpdateUserResult,
 } from '@/lib/user';
-import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
+import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
 import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import type { User } from '@kilocode/db/schema';
@@ -110,6 +110,35 @@ async function revokeAbandonedSession(sessionId: string | undefined) {
   } catch {
     captureMessage('native_token_session_cleanup_failed');
   }
+}
+
+/** One in-flight or settled eligibility evaluation per distinct normalized address. */
+type EligibilityMemo = Map<string, Promise<DomainSignInEligibility>>;
+
+/**
+ * Evaluates domain eligibility once per distinct normalized address in this request, so the
+ * serial pre-settlement, account, and post-settlement checks share one verdict instead of
+ * repeating the blacklist and SSO reads. A caller that already loaded the account row hands
+ * it over, skipping the lookup inside the single evaluation.
+ */
+function checkEligibleOnce(
+  email: string,
+  memo: EligibilityMemo,
+  knownExistingUser?: { google_user_email: string }
+): Promise<DomainSignInEligibility> {
+  if (typeof email !== 'string') {
+    return knownExistingUser
+      ? checkDomainSignInEligibility(email, { knownExistingUser })
+      : checkDomainSignInEligibility(email);
+  }
+  const key = normalizeEmail(email);
+  const pending = memo.get(key);
+  if (pending) return pending;
+  const evaluation = knownExistingUser
+    ? checkDomainSignInEligibility(email, { knownExistingUser })
+    : checkDomainSignInEligibility(email);
+  memo.set(key, evaluation);
+  return evaluation;
 }
 
 function eligibilityResponse(eligibility: Exclude<DomainSignInEligibility, { ok: true }>) {
@@ -219,10 +248,11 @@ async function verifyProviderToken<T>(verify: () => Promise<T | Response>): Prom
 async function checkProviderIdentity(
   provider: 'apple' | 'google',
   verified: { sub: string; email: string },
-  attempt: AuthAuditAttempt
+  attempt: AuthAuditAttempt,
+  eligibilityMemo: EligibilityMemo
 ): Promise<Response | undefined> {
   attempt.email = verified.email;
-  const eligibility = await checkDomainSignInEligibility(verified.email);
+  const eligibility = await checkEligibleOnce(verified.email, eligibilityMemo);
   if (!eligibility.ok) {
     return eligibilityResponse(eligibility);
   }
@@ -239,7 +269,9 @@ async function checkProviderIdentity(
   if (isBlockedAccount(user)) {
     return NextResponse.json({ error: 'BLOCKED' }, { status: 403 });
   }
-  const accountEligibility = await checkDomainSignInEligibility(user.google_user_email);
+  const accountEligibility = await checkEligibleOnce(user.google_user_email, eligibilityMemo, {
+    google_user_email: user.google_user_email,
+  });
   return accountEligibility.ok ? undefined : eligibilityResponse(accountEligibility);
 }
 
@@ -256,6 +288,7 @@ async function settleNativeSignIn(params: {
   autoLinkToExistingUser: boolean;
   admission: VerifyAdmissionOk;
   attempt: AuthAuditAttempt;
+  eligibilityMemo: EligibilityMemo;
 }): Promise<StepResult<SettledSignIn>> {
   const { request, admission, attempt } = params;
   const result = await createOrUpdateUser(
@@ -281,7 +314,11 @@ async function settleNativeSignIn(params: {
     return { ok: false, response: NextResponse.json({ error: 'BLOCKED' }, { status: 403 }) };
   }
 
-  const resolvedEligibility = await checkDomainSignInEligibility(result.user.google_user_email);
+  const resolvedEligibility = await checkEligibleOnce(
+    result.user.google_user_email,
+    params.eligibilityMemo,
+    { google_user_email: result.user.google_user_email }
+  );
   if (!resolvedEligibility.ok) {
     return { ok: false, response: eligibilityResponse(resolvedEligibility) };
   }
@@ -564,15 +601,17 @@ async function runNativeTokenExchange(
   }
   const admissionVerification = admission.verification;
 
+  const eligibilityMemo: EligibilityMemo = new Map();
+
   // ── Step 3: Provider identity verification ───────────────────────────────
   switch (data.provider) {
     case 'passkey':
       return passkeySignIn(request, data, admissionVerification, attempt);
     case 'email':
-      return emailCodeSignIn(request, data, admissionVerification, attempt);
+      return emailCodeSignIn(request, data, admissionVerification, attempt, eligibilityMemo);
     case 'apple':
     case 'google':
-      return providerSignIn(request, data, admissionVerification, attempt);
+      return providerSignIn(request, data, admissionVerification, attempt, eligibilityMemo);
   }
 }
 
@@ -605,7 +644,9 @@ async function passkeySignIn(
   }
 
   // Same forced-SSO and blacklist gate every other native provider passes.
-  const eligibility = await checkDomainSignInEligibility(user.google_user_email);
+  const eligibility = await checkDomainSignInEligibility(user.google_user_email, {
+    knownExistingUser: { google_user_email: user.google_user_email },
+  });
   if (!eligibility.ok) {
     return eligibilityResponse(eligibility);
   }
@@ -667,7 +708,8 @@ async function emailCodeSignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'email' }>,
   admission: VerifyAdmissionOk,
-  attempt: AuthAuditAttempt
+  attempt: AuthAuditAttempt,
+  eligibilityMemo: EligibilityMemo
 ): Promise<Response> {
   // The code is bound to the address it was delivered to, so the account is
   // resolved for that same address. An alias of another account's address is
@@ -695,7 +737,11 @@ async function emailCodeSignIn(
   let preparedSessionId: string | undefined;
 
   try {
-    const eligibility = await checkDomainSignInEligibility(email);
+    const eligibility = await checkEligibleOnce(
+      email,
+      eligibilityMemo,
+      existingUser ? { google_user_email: existingUser.google_user_email } : undefined
+    );
     if (!eligibility.ok) {
       phase = 'release';
       return eligibilityResponse(eligibility);
@@ -717,6 +763,7 @@ async function emailCodeSignIn(
       autoLinkToExistingUser: true,
       admission,
       attempt,
+      eligibilityMemo,
     });
     if (!settled.ok) {
       phase = 'release';
@@ -781,14 +828,15 @@ async function emailCodeSignIn(
 /** The settlement arguments of a verified Apple or Google identity. */
 async function verifyProviderIdentity(
   data: Extract<NativeTokenRequest, { provider: 'apple' | 'google' }>,
-  attempt: AuthAuditAttempt
+  attempt: AuthAuditAttempt,
+  eligibilityMemo: EligibilityMemo
 ): Promise<StepResult<{ args: CreateOrUpdateUserArgs; autoLinkToExistingUser: boolean }>> {
   if (data.provider === 'apple') {
     const { idToken, nonce } = data;
     const verified = await verifyProviderToken(() => verifyNativeAppleIdToken(idToken, nonce));
     if (!verified.ok) return verified;
     const identity = verified.value;
-    const refused = await checkProviderIdentity('apple', identity, attempt);
+    const refused = await checkProviderIdentity('apple', identity, attempt, eligibilityMemo);
     if (refused) return { ok: false, response: refused };
     return {
       ok: true,
@@ -827,7 +875,7 @@ async function verifyProviderIdentity(
   });
   if (!verified.ok) return verified;
   const identity = verified.value;
-  const refused = await checkProviderIdentity('google', identity, attempt);
+  const refused = await checkProviderIdentity('google', identity, attempt, eligibilityMemo);
   if (refused) return { ok: false, response: refused };
   return {
     ok: true,
@@ -855,9 +903,10 @@ async function providerSignIn(
   request: Request,
   data: Extract<NativeTokenRequest, { provider: 'apple' | 'google' }>,
   admission: VerifyAdmissionOk,
-  attempt: AuthAuditAttempt
+  attempt: AuthAuditAttempt,
+  eligibilityMemo: EligibilityMemo
 ): Promise<Response> {
-  const identity = await verifyProviderIdentity(data, attempt);
+  const identity = await verifyProviderIdentity(data, attempt, eligibilityMemo);
   if (!identity.ok) {
     return identity.response;
   }
@@ -868,6 +917,7 @@ async function providerSignIn(
     ...identity.value,
     admission,
     attempt,
+    eligibilityMemo,
   });
   if (!settled.ok) {
     return settled.response;

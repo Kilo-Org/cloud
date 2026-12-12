@@ -397,6 +397,7 @@ beforeEach(() => {
       authorization: `Bearer token-for-${scope}`,
     }),
     refused: () => undefined,
+    prime: () => undefined,
   };
 });
 

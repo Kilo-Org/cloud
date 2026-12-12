@@ -76,6 +76,7 @@ jest.mock('@kilocode/web-shared/lib/uts-bff/account-operator', () => ({
     deliverAccountImport: mockSend,
     emailExists: async () => false,
     emailReserved: mockEmailReserved,
+    prime: () => undefined,
   }),
 }));
 

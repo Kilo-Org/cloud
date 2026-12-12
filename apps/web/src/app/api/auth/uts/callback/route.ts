@@ -177,12 +177,14 @@ export async function GET(request: NextRequest): Promise<Response> {
           )
         );
       }
-      await recordAuthEvent(audit, {
-        action: 'auth.sign_in',
-        outcome: 'success',
-        method: 'uts',
-        userId: outcome.userId,
-      }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
+      await runAfterResponse(async () => {
+        await recordAuthEvent(audit, {
+          action: 'auth.sign_in',
+          outcome: 'success',
+          method: 'uts',
+          userId: outcome.userId,
+        }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
+      });
       return browserSessionResponse({
         status: 303,
         location: outcome.location,
@@ -215,12 +217,14 @@ export async function GET(request: NextRequest): Promise<Response> {
         appOrigin: setup.appOrigin,
       });
     case 'restart':
-      await recordAuthEvent(audit, {
-        action: 'auth.sign_in',
-        outcome: 'failure',
-        method: 'uts',
-        failureReason: outcome.reason,
-      }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
+      await runAfterResponse(async () => {
+        await recordAuthEvent(audit, {
+          action: 'auth.sign_in',
+          outcome: 'failure',
+          method: 'uts',
+          failureReason: outcome.reason,
+        }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
+      });
       return browserProblemResponse({
         status: 400,
         setCookies: [...outcome.setCookies],
@@ -244,13 +248,15 @@ export async function GET(request: NextRequest): Promise<Response> {
           });
         }
       }
-      await recordAuthEvent(audit, {
-        action: 'auth.sign_in',
-        outcome: 'failure',
-        method: 'uts',
-        failureReason: outcome.code ?? outcome.reason,
-        ...(outcome.userId === undefined ? {} : { userId: outcome.userId }),
-      }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
+      await runAfterResponse(async () => {
+        await recordAuthEvent(audit, {
+          action: 'auth.sign_in',
+          outcome: 'failure',
+          method: 'uts',
+          failureReason: outcome.code ?? outcome.reason,
+          ...(outcome.userId === undefined ? {} : { userId: outcome.userId }),
+        }).catch(() => warnExceptInTest('Could not schedule the UTS sign-in audit'));
+      });
       return browserProblemResponse({
         status: outcome.reason === 'account_refused' ? 403 : 400,
         setCookies: [...outcome.setCookies],

@@ -40,7 +40,7 @@ import {
 import * as schema from '../db/token-signer-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { policyIndex } from '../policy';
-import type { PolicyIndex } from '../policy/load';
+import { policyMembershipSets, type PolicyIndex } from '../policy/load';
 import {
   advanceKeyRing,
   keyRingDueAt,
@@ -210,18 +210,17 @@ export class TokenSignerDO extends DurableObject<Env> {
       const activeScopes = TokenSignerDO.scopeRegistryOverride ?? this.#scopes;
       // `get` answers the policy as this environment applies it (its environment grants merged).
       const policy = activePolicies.get(this.#config.environment, input.workload);
-      // Precomputed once per mint: policy membership is O(1) per requested token instead of a
-      // linear scan of both lists for every entry.
-      const grantedAudiences = policy === null ? null : new Set(policy.audiences);
-      const grantedScopes = policy === null ? null : new Set(policy.scopes);
+      // Membership sets precomputed on the cached effective policy view (`policyMembershipSets`):
+      // O(1) per requested token with no per-mint allocation, and still validated here against
+      // this signer's own policy index on every mint.
+      const membership = policy === null ? null : policyMembershipSets(policy);
       const granted =
-        grantedAudiences !== null &&
-        grantedScopes !== null &&
+        membership !== null &&
         input.request.tokens.every(
           entry =>
             isRegisteredStsScope(entry.audience, entry.scope, activeScopes) &&
-            grantedAudiences.has(entry.audience) &&
-            grantedScopes.has(entry.scope)
+            membership.audiences.has(entry.audience) &&
+            membership.scopes.has(entry.scope)
         );
       if (!granted) return { status: 'unavailable' };
     }

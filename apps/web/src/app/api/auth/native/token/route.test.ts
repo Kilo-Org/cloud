@@ -1330,7 +1330,9 @@ describe('POST /api/auth/native/token', () => {
       error: 'SSO_ERROR',
       ssoOrganizationId: 'workos-organization-id',
     });
-    expect(mockCheckDomainSignInEligibility).toHaveBeenLastCalledWith('user@sso-required.com');
+    expect(mockCheckDomainSignInEligibility).toHaveBeenLastCalledWith('user@sso-required.com', {
+      knownExistingUser: { google_user_email: 'user@sso-required.com' },
+    });
     expect(mockGenerateApiToken).not.toHaveBeenCalled();
   });
 
@@ -2618,7 +2620,9 @@ describe('POST /api/auth/native/token', () => {
         error: 'SSO_ERROR',
         ssoOrganizationId: 'workos-organization-id',
       });
-      expect(mockCheckDomainSignInEligibility).toHaveBeenCalledWith(fakeUser.google_user_email);
+      expect(mockCheckDomainSignInEligibility).toHaveBeenCalledWith(fakeUser.google_user_email, {
+        knownExistingUser: { google_user_email: fakeUser.google_user_email },
+      });
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
     });
 

@@ -2,6 +2,7 @@ import { eq, sql } from 'drizzle-orm';
 import {
   kilocode_users as users,
   organization_memberships,
+  user_deletion_requests,
   uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
@@ -19,6 +20,7 @@ import {
 } from '@kilocode/web-shared/lib/user/account-status';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { webMirrorAccountOperator } from '@kilocode/web-shared/lib/uts-bff/account-operator';
+import { acknowledgeImmediateUtsAccountImport } from '@kilocode/web-shared/lib/uts-bff/account-import-outbox';
 import { webCopySubject } from '@kilocode/web-shared/lib/uts-bff/account-import-marker';
 import {
   loadWebAccountMirror,
@@ -35,7 +37,9 @@ import {
 import {
   deletionFenceVerdict,
   precomputeDeletionEmailHmac,
+  type PrecomputedDeletionHmac,
 } from '@/lib/user/deletion-queue/deletion-identity-fence';
+import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 
 /** The result of pushing one account's current mirror snapshot to UTS. */
 export type MirrorSettlement =
@@ -113,6 +117,13 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     if (input.sso && (await ssoRequiredForEmail(owner.google_user_email)))
       return { outcome: 'sso_required' };
   }
+  // Start the deletion-fence HMAC beside the mirror load instead of after it: the verdict
+  // re-checks the normalized address against the snapshot, so an owner address that differs
+  // only by delivery normalization still folds to the same fence. The precompute never
+  // rejects, so an early refusal below cannot leave an unhandled rejection.
+  const pendingBeforeHmac = owner
+    ? precomputeDeletionEmailHmac(owner.google_user_email)
+    : undefined;
   const source = input.load
     ? await input.load()
     : await loadWebAccountMirror(input.subject, input.readContinuity);
@@ -136,7 +147,7 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     return { outcome: 'refused', reason: `account_${snapshot.status}` };
   const answer = input.answerFor?.(snapshot) ?? null;
   if (answer !== null) return answer;
-  return deliverSnapshot(input.subject, snapshot, input.expected);
+  return deliverSnapshot(input.subject, snapshot, input.expected, pendingBeforeHmac);
 }
 
 /**
@@ -146,7 +157,8 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
 export async function deliverSnapshot(
   subject: string,
   snapshot: WebMirrorImportRequest,
-  expected?: { provider: string; subject: string }
+  expected?: { provider: string; subject: string },
+  pendingBeforeHmac?: Promise<PrecomputedDeletionHmac>
 ): Promise<MirrorSettlement> {
   if (snapshot.status === 'deleted') return { outcome: 'refused', reason: 'account_deleted' };
   // The snapshot must still carry the identity this request proved, not merely an account id.
@@ -176,6 +188,7 @@ export async function deliverSnapshot(
           blocked_reason: string | null;
           updated_at: string;
           account_deletion_requested_at: string | null;
+          deletion_active: boolean;
           auth_version: string | number | null;
           auth_deleted: boolean | null;
           auth_mailbox_unconfirmed: boolean | null;
@@ -187,6 +200,16 @@ export async function deliverSnapshot(
             ${users.blocked_reason} AS blocked_reason,
             ${users.updated_at}::text AS updated_at,
             ${users.account_deletion_requested_at}::text AS account_deletion_requested_at,
+            ${
+              hmac.ok
+                ? sql`EXISTS (
+                    SELECT 1 FROM ${user_deletion_requests}
+                    WHERE ${user_deletion_requests.status} IN ('pending', 'in_progress', 'finalizing')
+                      AND (${user_deletion_requests.target_email_hmac} = ${hmac.hmac}
+                        OR ${user_deletion_requests.user_id} = ${subject})
+                  )`
+                : sql`false`
+            } AS deletion_active,
             ${authorityOn ? uts_web_authority_versions.source_version : sql`NULL::bigint`} AS auth_version,
             ${authorityOn ? uts_web_authority_versions.deleted : sql`NULL::boolean`} AS auth_deleted,
             ${authorityOn ? uts_web_authority_versions.mailbox_unconfirmed : sql`NULL::boolean`} AS auth_mailbox_unconfirmed,
@@ -228,14 +251,12 @@ export async function deliverSnapshot(
         `);
         const row = rows[0];
         if (!row || isBlockedAccount(row) || hasPendingDeletionRequest(row)) return 'retry';
-        const fence = await deletionFenceVerdict({
-          email: snapshot.primary_email,
-          userId: subject,
-          executor: tx,
-          precomputed: hmac,
-        });
-        if (fence === 'unavailable') return 'retry';
-        if (fence === 'active') return 'deletion_requested';
+        // The fence rode this snapshot's SELECT above (same repeatable-read snapshot), so its
+        // answer is read here instead of spending a second query. A credential verdict keeps
+        // its exact meaning: unavailable retries, clear proceeds.
+        if (!hmac.ok) {
+          if (hmac.verdict === 'unavailable') return 'retry';
+        } else if (row.deletion_active) return 'deletion_requested';
         const authVersion = row.auth_version === null ? null : Number(row.auth_version);
         if (
           row.auth_deleted ||
@@ -264,7 +285,13 @@ export async function deliverSnapshot(
   if (!operator) return { outcome: 'retry' };
   // A sign-out, deletion request, or authority change between the snapshot and the copy must
   // refuse the delivery before it lands; the same check after it confirms nothing moved under it.
-  const beforeHmac = await precomputeDeletionEmailHmac(snapshot.primary_email);
+  const pendingHmac = pendingBeforeHmac ? await pendingBeforeHmac : undefined;
+  const beforeHmac =
+    pendingHmac &&
+    (!pendingHmac.ok ||
+      pendingHmac.normalizedEmail === normalizeDeletionEmail(snapshot.primary_email))
+      ? pendingHmac
+      : await precomputeDeletionEmailHmac(snapshot.primary_email);
   const before = await ready(beforeHmac);
   if (before !== 'ready') return settle(before);
   const { result } = await operator.deliverAccountImport(snapshot);
@@ -305,5 +332,14 @@ export async function deliverSnapshot(
       }
     });
   }
-  return after === 'ready' ? { outcome: 'ready', accountId: subject } : settle(after);
+  if (after === 'ready') {
+    // The import landed and the post-delivery snapshot still matches it, so the pending
+    // exact-version outbox row is already satisfied. Ack errors are swallowed: the cron
+    // drain remains the backstop and re-delivers harmlessly.
+    await acknowledgeImmediateUtsAccountImport(subject, snapshot.source_version).catch(
+      () => undefined
+    );
+    return { outcome: 'ready', accountId: subject };
+  }
+  return settle(after);
 }

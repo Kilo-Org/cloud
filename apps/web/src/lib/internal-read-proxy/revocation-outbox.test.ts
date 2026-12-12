@@ -1,4 +1,5 @@
 const mockRevokeSubject = jest.fn();
+const mockWarmRevocationToken = jest.fn();
 
 jest.mock('./client', () => ({
   InternalReadProxyDeadlineExceededError: class InternalReadProxyDeadlineExceededError extends Error {
@@ -7,7 +8,9 @@ jest.mock('./client', () => ({
       this.name = 'InternalReadProxyDeadlineExceededError';
     }
   },
+  REVOKE_DRAIN_TIMEOUT_MS: 5_000,
   revokeInternalReadProxySubject: (...args: unknown[]) => mockRevokeSubject(...args),
+  warmRevocationToken: (...args: unknown[]) => mockWarmRevocationToken(...args),
 }));
 
 type PendingRow = {
@@ -22,6 +25,7 @@ type PendingRow = {
 const mockPendingRows: PendingRow[] = [];
 const mockUpdateSets: Array<Record<string, unknown>> = [];
 const mockFailDeliveredUpdate = { value: false };
+const mockStalledCount = { value: 0 };
 
 jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
   db: {
@@ -31,6 +35,14 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
           orderBy: () => ({
             limit: async () => mockPendingRows,
           }),
+          then: (
+            onFulfilled: ((value: Array<{ value: number }>) => unknown) | null | undefined,
+            onRejected?: ((reason: unknown) => unknown) | null | undefined
+          ): Promise<unknown> =>
+            Promise.resolve([{ value: mockStalledCount.value }]).then(
+              onFulfilled ?? undefined,
+              onRejected ?? undefined
+            ),
         }),
       }),
     }),
@@ -51,6 +63,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 
 import {
+  MAX_REVOCATION_ATTEMPTS,
   deliverReadProxyRevocationRow,
   drainPendingReadProxyRevocations,
 } from './revocation-outbox';
@@ -74,6 +87,8 @@ describe('drainPendingReadProxyRevocations', () => {
     mockPendingRows.length = 0;
     mockUpdateSets.length = 0;
     mockFailDeliveredUpdate.value = false;
+    mockStalledCount.value = 0;
+    mockWarmRevocationToken.mockResolvedValue('warmed-token');
     mockRevokeSubject.mockResolvedValue({ status: 'revoked' });
   });
 
@@ -82,7 +97,61 @@ describe('drainPendingReadProxyRevocations', () => {
       attempted: 0,
       delivered: 0,
       failed: 0,
+      stalled: 0,
+      selectMs: expect.any(Number),
+      deliverMs: 0,
+      totalMs: expect.any(Number),
     });
+    expect(mockWarmRevocationToken).not.toHaveBeenCalled();
+    expect(mockRevokeSubject).not.toHaveBeenCalled();
+    expect(mockUpdateSets).toEqual([]);
+  });
+
+  it('reports stalled rows without warming or attempting delivery', async () => {
+    mockStalledCount.value = 3;
+    const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(drainPendingReadProxyRevocations()).resolves.toMatchObject({
+        attempted: 0,
+        delivered: 0,
+        failed: 0,
+        stalled: 3,
+      });
+    } finally {
+      warn.mockRestore();
+    }
+    expect(MAX_REVOCATION_ATTEMPTS).toBe(50);
+    expect(mockWarmRevocationToken).not.toHaveBeenCalled();
+    expect(mockRevokeSubject).not.toHaveBeenCalled();
+  });
+
+  it('warms the STS token once and passes it with the drain timeout to every row', async () => {
+    mockPendingRows.push(row('a1', 'user-a'), row('b1', 'user-b'), row('a2', 'user-a'));
+    await drainPendingReadProxyRevocations(20);
+    expect(mockWarmRevocationToken).toHaveBeenCalledTimes(1);
+    expect(mockWarmRevocationToken).toHaveBeenCalledWith({});
+    for (const call of mockRevokeSubject.mock.calls) {
+      expect(call[1]).toEqual({ timeoutMs: 5_000, workloadToken: 'warmed-token' });
+    }
+  });
+
+  it('falls back to per-row minting when the warm mint fails transiently', async () => {
+    mockPendingRows.push(row('a1', 'user-a'));
+    mockWarmRevocationToken.mockRejectedValue(new Error('sts blip'));
+    await expect(drainPendingReadProxyRevocations(20)).resolves.toMatchObject({
+      attempted: 1,
+      delivered: 1,
+      failed: 0,
+    });
+    expect(mockRevokeSubject).toHaveBeenCalledWith(expect.anything(), { timeoutMs: 5_000 });
+  });
+
+  it('attempts nothing when warming exceeds the deadline', async () => {
+    mockPendingRows.push(row('a1', 'user-a'));
+    mockWarmRevocationToken.mockRejectedValue(new InternalReadProxyDeadlineExceededError());
+    await expect(
+      drainPendingReadProxyRevocations(20, { deadlineMs: Date.now() + 1_000 })
+    ).resolves.toMatchObject({ attempted: 0, delivered: 0, failed: 0, stalled: 0 });
     expect(mockRevokeSubject).not.toHaveBeenCalled();
     expect(mockUpdateSets).toEqual([]);
   });
@@ -110,6 +179,10 @@ describe('drainPendingReadProxyRevocations', () => {
       attempted: 3,
       delivered: 3,
       failed: 0,
+      stalled: 0,
+      selectMs: expect.any(Number),
+      deliverMs: expect.any(Number),
+      totalMs: expect.any(Number),
     });
 
     expect(mockRevokeSubject).toHaveBeenCalledTimes(3);
@@ -131,6 +204,10 @@ describe('drainPendingReadProxyRevocations', () => {
       attempted: 2,
       delivered: 0,
       failed: 2,
+      stalled: 0,
+      selectMs: expect.any(Number),
+      deliverMs: expect.any(Number),
+      totalMs: expect.any(Number),
     });
     // Only the batched update was attempted; no per-row fallback record is made.
     expect(mockUpdateSets).toHaveLength(1);
@@ -147,6 +224,10 @@ describe('drainPendingReadProxyRevocations', () => {
       attempted: 2,
       delivered: 1,
       failed: 1,
+      stalled: 0,
+      selectMs: expect.any(Number),
+      deliverMs: expect.any(Number),
+      totalMs: expect.any(Number),
     });
     const failureUpdates = mockUpdateSets.filter(set => !('delivered_at' in set));
     const deliveredUpdates = mockUpdateSets.filter(set => 'delivered_at' in set);
@@ -156,20 +237,40 @@ describe('drainPendingReadProxyRevocations', () => {
     expect(deliveredUpdates).toHaveLength(1);
   });
 
-  it('records delivery exceptions as failed attempts on affected rows', async () => {
+  it('records delivery exceptions as one batched failed update per shared error', async () => {
     mockPendingRows.push(row('a1', 'user-a'), row('b1', 'user-b'));
     mockRevokeSubject.mockRejectedValue(new Error('sts down'));
 
-    await expect(drainPendingReadProxyRevocations(20)).resolves.toEqual({
+    await expect(drainPendingReadProxyRevocations(20)).resolves.toMatchObject({
       attempted: 2,
       delivered: 0,
       failed: 2,
+      stalled: 0,
+    });
+    // Both rows share the error, so one batched UPDATE records both attempts.
+    expect(mockUpdateSets).toHaveLength(1);
+    expect(mockUpdateSets[0]).toMatchObject({ last_error: 'sts down' });
+    expect(mockUpdateSets[0]).not.toHaveProperty('delivered_at');
+    expect(mockUpdateSets[0]).toHaveProperty('attempt_count');
+  });
+
+  it('groups failed updates by error message instead of updating per row', async () => {
+    mockPendingRows.push(row('a1', 'user-a'), row('b1', 'user-b'), row('c1', 'user-c'));
+    mockRevokeSubject
+      .mockRejectedValueOnce(new Error('sts down'))
+      .mockRejectedValueOnce(new Error('proxy unavailable'))
+      .mockRejectedValueOnce(new Error('sts down'));
+
+    await expect(drainPendingReadProxyRevocations(20)).resolves.toMatchObject({
+      attempted: 3,
+      delivered: 0,
+      failed: 3,
     });
     expect(mockUpdateSets).toHaveLength(2);
-    for (const set of mockUpdateSets) {
-      expect(set).toMatchObject({ last_error: 'sts down' });
-      expect(set).not.toHaveProperty('delivered_at');
-    }
+    expect(mockUpdateSets.map(set => set.last_error).sort()).toEqual([
+      'proxy unavailable',
+      'sts down',
+    ]);
   });
 
   it('leaves rows untouched when delivery throws deadline-exceeded', async () => {
@@ -178,7 +279,7 @@ describe('drainPendingReadProxyRevocations', () => {
 
     await expect(
       drainPendingReadProxyRevocations(20, { deadlineMs: Date.now() + 1_000 })
-    ).resolves.toEqual({ attempted: 0, delivered: 0, failed: 0 });
+    ).resolves.toMatchObject({ attempted: 0, delivered: 0, failed: 0, stalled: 0 });
     expect(mockUpdateSets).toEqual([]);
   });
 
@@ -187,10 +288,11 @@ describe('drainPendingReadProxyRevocations', () => {
     const deadlineMs = Date.now() + 60_000;
     const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(deadlineMs + 1);
     try {
-      await expect(drainPendingReadProxyRevocations(20, { deadlineMs })).resolves.toEqual({
+      await expect(drainPendingReadProxyRevocations(20, { deadlineMs })).resolves.toMatchObject({
         attempted: 0,
         delivered: 0,
         failed: 0,
+        stalled: 0,
       });
     } finally {
       nowSpy.mockRestore();

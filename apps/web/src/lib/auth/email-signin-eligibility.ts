@@ -85,13 +85,21 @@ export type DomainSignInEligibility =
  * rules (lowercase/no-plus) — those are the caller's concern.
  */
 export async function checkDomainSignInEligibility(
-  email: string
+  email: string,
+  options?: {
+    /**
+     * The account row the caller already loaded for this address. Pass it to skip the
+     * normalized-email lookup the check would otherwise repeat; eligibility then reads the
+     * same existing-user facts (presence and stored address) that lookup would return.
+     */
+    knownExistingUser?: { google_user_email: string };
+  }
 ): Promise<DomainSignInEligibility> {
   if (await isEmailBlacklisted(email)) {
     return { ok: false, status: 403, errorCode: 'BLOCKED' };
   }
 
-  const existingUser = await findUserByNormalizedEmail(email);
+  const existingUser = options?.knownExistingUser ?? (await findUserByNormalizedEmail(email));
 
   // Block new signups from blocked TLDs (existing users can still sign in)
   if (!existingUser && (await isBlockedTLD(email))) {

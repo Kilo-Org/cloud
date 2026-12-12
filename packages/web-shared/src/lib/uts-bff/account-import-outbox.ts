@@ -1,8 +1,9 @@
 import 'server-only';
 import { randomUUID } from 'node:crypto';
-import { and, eq, exists, inArray, isNotNull, sql } from 'drizzle-orm';
+import { and, eq, exists, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   kilocode_users,
+  user_deletion_requests,
   uts_account_import_drain_state as drainState,
   uts_account_import_outbox as outbox,
   uts_web_authority_intents,
@@ -42,6 +43,37 @@ export async function enqueueUtsAccountImport(
   const subjects = await keyUtsImportSubjects([userId]);
   if (tx) await admitUtsImportPage(tx, subjects);
   else await db.transaction(connection => admitUtsImportPage(connection, subjects));
+}
+
+/**
+ * Completes the pending, unclaimed, exact-version import row an immediate delivery already
+ * satisfied, so the cron drain never has to claim and rebuild it. The claim and version fences
+ * make a racing drain claim or a newer snapshot win: this update then matches no row and
+ * answers false. The caller swallows errors; the cron retry path stays the backstop.
+ */
+export async function acknowledgeImmediateUtsAccountImport(
+  userId: string,
+  sourceVersion: number
+): Promise<boolean> {
+  const [row] = await db
+    .update(outbox)
+    .set({
+      status: 'completed',
+      available_at: clock,
+      claim_id: null,
+      signaled_during_claim: false,
+      last_outcome: 'imported',
+    })
+    .where(
+      and(
+        eq(outbox.user_id, userId),
+        eq(outbox.status, 'pending'),
+        isNull(outbox.claim_id),
+        eq(outbox.source_version, sourceVersion)
+      )
+    )
+    .returning({ status: outbox.status });
+  return row !== undefined;
 }
 
 /** Isolate an absent import table without permitting erasure to skip an existing row. */
@@ -262,6 +294,18 @@ export async function claimUtsImportBatch(
                     WHERE intent.subject = ${outbox.user_id}
                   )`
                 : undefined,
+              // An account under an active deletion request only ever answers
+              // account_deletion_requested at snapshot time; never claim and rebuild it.
+              sql`NOT EXISTS (
+                  SELECT 1 FROM ${user_deletion_requests} deletion
+                  WHERE deletion.user_id = ${outbox.user_id}
+                    AND deletion.status IN ('pending', 'in_progress', 'finalizing')
+                ) AND NOT EXISTS (
+                  SELECT 1 FROM ${kilocode_users} owner
+                  WHERE owner.id = ${outbox.user_id}
+                    AND owner.account_deletion_requested_at IS NOT NULL
+                    AND owner.account_deletion_requested_at > ${clock} - interval '14 days'
+                )`,
               exists(
                 db
                   .select({ singleton: drainState.singleton })

@@ -4,7 +4,8 @@ import type {
   UtsEnvironment,
   WebMirrorImportRequest,
 } from '@kilocode/uts-contracts';
-import { and, desc, eq, inArray, ne, or, sql } from 'drizzle-orm';
+import { and, eq, inArray, or, sql } from 'drizzle-orm';
+import { z } from 'zod';
 import { writeAuditEvent } from '../audit/write';
 import type { UtsDb } from '../db/client';
 import {
@@ -16,6 +17,7 @@ import {
   signInMethods,
   subjectTombstones,
   webAccountMirrors,
+  webInvalidationFloors,
 } from '../db/schema';
 import {
   FeedEntriesSchema,
@@ -38,7 +40,6 @@ import {
 } from './credential-authority';
 import { syncCredentialRemoval } from './credential-removal';
 import { rejectAuthorityEffect } from './held-effects';
-import { readWebInvalidationFloor } from './web-invalidation-floor';
 import { applySubjectOperation, revokeForMirrorNarrowing } from './revoke-store';
 
 export type MirrorImportRow =
@@ -64,6 +65,30 @@ const ssoMismatch = refuse('sso_authority_mismatch');
 const conflict = refuse('mirror_conflict');
 const stale = refuse('stale');
 const deleted = refuse('deleted');
+
+/** One combined snapshot row: floor, previous mirror receipt and tombstones from one statement. */
+const mirrorSnapshotRow = z.object({
+  floorVersion: z.string(),
+  previousVersion: z.string().nullable(),
+  previousHashHex: z.string().nullable(),
+  previousDeleted: z.boolean().nullable(),
+  previousFeedEntries: z.unknown(),
+  tombstones: z.array(
+    z.object({
+      operation: z.string(),
+      reason: z.string().nullable(),
+      sourceVersion: z.string(),
+      createdAt: z.string(),
+    })
+  ),
+});
+
+/** The mailbox conflicts one combined statement answers after the mailbox lock is held. */
+const mailboxConflictRow = z.object({
+  otherPending: z.boolean(),
+  anyPending: z.boolean(),
+  holder: z.boolean(),
+});
 
 function methodKey(provider: string, subject: string) {
   return `${provider}\0${subject}`;
@@ -125,24 +150,70 @@ export async function reconcileWebAccount(
   const { app_user_id: subject, source_version: sourceVersion } = request;
   const version = String(sourceVersion);
   await lockSubject(tx, subject);
-  if ((await readWebInvalidationFloor(tx, subject)) > BigInt(version)) return stale;
-  const [previous] = await tx.select().from(w).where(eq(w.subject, subject));
+  // One statement reads the invalidation floor, the previous mirror receipt and every
+  // tombstone on the same snapshot, after the subject lock and before any other lock.
+  // Versions stay text (bigint ::text), the snapshot hash stays exact bytes (hex encoded
+  // here, decoded below), and tombstone order is source_version DESC, id DESC as before.
+  const {
+    rows: [snapshotRow],
+  } = await tx.execute(sql`
+    WITH prev AS (
+      SELECT source_version, snapshot_hash, deleted, feed_entries
+      FROM ${w}
+      WHERE subject = ${subject}
+    ),
+    tombs AS (
+      SELECT COALESCE(
+        jsonb_agg(
+          jsonb_build_object(
+            'operation', ordered.operation,
+            'reason', ordered.reason,
+            'sourceVersion', ordered.source_version_text,
+            'createdAt', ordered.created_at_text
+          )
+          ORDER BY ordered.source_version DESC, ordered.id DESC
+        ),
+        '[]'::jsonb
+      ) AS rows
+      FROM (
+        SELECT operation::text AS operation, reason, source_version, id,
+          source_version::text AS source_version_text, created_at::text AS created_at_text
+        FROM ${t}
+        WHERE subject = ${subject}
+      ) AS ordered
+    )
+    SELECT
+      COALESCE(
+        (SELECT source_version::text FROM ${webInvalidationFloors} WHERE subject = ${subject}),
+        '0'
+      ) AS "floorVersion",
+      prev.source_version::text AS "previousVersion",
+      encode(prev.snapshot_hash, 'hex') AS "previousHashHex",
+      prev.deleted AS "previousDeleted",
+      prev.feed_entries AS "previousFeedEntries",
+      tombs.rows AS tombstones
+    FROM (SELECT 1 AS one) AS present
+    LEFT JOIN prev ON true
+    CROSS JOIN tombs
+  `);
+  const snapshot = mirrorSnapshotRow.parse(snapshotRow);
+  if (BigInt(snapshot.floorVersion) > BigInt(version)) return stale;
+  const previous =
+    snapshot.previousVersion === null
+      ? undefined
+      : {
+          sourceVersion: snapshot.previousVersion,
+          snapshotHash: Buffer.from(snapshot.previousHashHex ?? '', 'hex'),
+          deleted: snapshot.previousDeleted ?? false,
+          feedEntries: snapshot.previousFeedEntries,
+        };
   if (previous && BigInt(previous.sourceVersion) > BigInt(version)) return stale;
   const hash = snapshotHash(request);
   const replay = previous?.sourceVersion === version ? previous : undefined;
   if (replay && !replay.snapshotHash.equals(hash)) return conflict;
   if (previous?.deleted && request.status !== 'deleted') return deleted;
 
-  const tombstones = await tx
-    .select({
-      operation: t.operation,
-      reason: t.reason,
-      sourceVersion: t.sourceVersion,
-      createdAt: t.createdAt,
-    })
-    .from(t)
-    .where(eq(t.subject, subject))
-    .orderBy(desc(t.sourceVersion), desc(t.id));
+  const tombstones = snapshot.tombstones;
   const absentPermanently = tombstones.some(row => row.reason === 'account_deleted');
   if (absentPermanently && request.status !== 'deleted') return deleted;
   if (tombstones[0] && BigInt(tombstones[0].sourceVersion) > BigInt(version)) return stale;
@@ -187,6 +258,13 @@ export async function reconcileWebAccount(
     actor: 'system:web',
     sourceVersion,
   };
+  // `mark` writes every column of web_account_mirrors (subject, sourceVersion,
+  // snapshotHash, deleted, feedEntries) from these closures, and nothing else in this
+  // transaction writes that table. Once the early mark([]) below has run, a final
+  // mark([]) in the same transaction would upsert the identical row, so it is skipped
+  // only when the reconciled feed entries are still empty. The deleted path never runs
+  // the early mark, so its save() always marks.
+  let mirrorMarkedEmpty = false;
   const mark = async (feedEntries: FeedEntry[]) => {
     const values = {
       sourceVersion: version,
@@ -201,7 +279,7 @@ export async function reconcileWebAccount(
   };
   const save = async (): Promise<MirrorImportRow> => {
     const feedEntries = await feedEntriesOfTransaction(tx);
-    await mark(feedEntries);
+    if (!(mirrorMarkedEmpty && feedEntries.length === 0)) await mark(feedEntries);
     return { outcome: 'imported', feedEntries };
   };
   if (request.status === 'deleted') {
@@ -231,18 +309,30 @@ export async function reconcileWebAccount(
   } = request;
   const domain = mailboxDomain(email);
   const p = pendingMailboxMoves;
-  const pending = await tx
-    .select({ subject: p.subject })
-    .from(p)
-    .where(or(eq(p.subject, subject), eq(p.primaryEmail, email)));
-  if (pending.some(row => row.subject !== subject)) return refuse('email_taken');
-  if (pending.length !== 0) return refuse('credential_recovery_required');
-  const [holder] = await tx
-    .select({ id: a.id })
-    .from(a)
-    .where(and(eq(a.primaryEmail, email), ne(a.id, subject)))
-    .limit(1);
-  if (holder) return refuse('email_taken');
+  // One statement, strictly after lockMirrorAuthority acquired the mailbox lock above:
+  // pending moves for this subject or address, and any other account holding the address.
+  // Refusal precedence below is unchanged: other-subject pending, then any pending, then holder.
+  const {
+    rows: [mailboxRow],
+  } = await tx.execute(sql`
+    SELECT
+      EXISTS (
+        SELECT 1 FROM ${p}
+        WHERE (subject = ${subject} OR primary_email = ${email}) AND subject <> ${subject}
+      ) AS "otherPending",
+      EXISTS (
+        SELECT 1 FROM ${p}
+        WHERE subject = ${subject} OR primary_email = ${email}
+      ) AS "anyPending",
+      EXISTS (
+        SELECT 1 FROM ${a}
+        WHERE primary_email = ${email} AND id <> ${subject}
+      ) AS holder
+  `);
+  const mailbox = mailboxConflictRow.parse(mailboxRow);
+  if (mailbox.otherPending) return refuse('email_taken');
+  if (mailbox.anyPending) return refuse('credential_recovery_required');
+  if (mailbox.holder) return refuse('email_taken');
 
   const required = authority.required.kind === 'required' ? authority.required.orgId : undefined;
   const ssoRequired = required !== undefined;
@@ -561,6 +651,7 @@ export async function reconcileWebAccount(
     }
   }
   await mark([]);
+  mirrorMarkedEmpty = true;
   await adoptMethods();
   const updatedMethods: { provider: typeof m.$inferSelect.provider; providerSubject: string }[] =
     [];
@@ -714,7 +805,7 @@ export async function reconcileWebAccount(
   });
   if (recovery) {
     const feedEntries = await feedEntriesOfTransaction(tx);
-    await mark(feedEntries);
+    if (!(mirrorMarkedEmpty && feedEntries.length === 0)) await mark(feedEntries);
     return { ...refuse('credential_recovery_required'), feedEntries };
   }
   return save();

@@ -33,6 +33,7 @@ const MINUTE_MS = 60 * 1000;
 const TOKEN_RETENTION_MS = 30 * DAY_MS;
 const RATE_WINDOW_RETENTION_MS = 2 * MINUTE_MS;
 const SERVICE_KEY = 'ledger-service';
+const SCHEMA_MIGRATION_COUNT_KEY = 'schema-migration-count';
 const WATERMARK_PRUNE_CUTOFF_KEY = 'watermark-prune-cutoff';
 const WATERMARK_PRUNE_BATCH_SIZE = 500;
 // Bound in-flight DB queries/explains per subject (across all tokens) so one principal can never
@@ -170,7 +171,12 @@ export class TokenLedgerDO extends DurableObject<Env> {
     this.#db = drizzle(ctx.storage, { schema });
     this.#outbox = new AuditOutbox(ctx.storage, env.AUDIT_QUEUE);
     void ctx.blockConcurrencyWhile(async () => {
+      const migrationCount = migrations.journal.entries.length;
+      if (ctx.storage.kv.get<number>(SCHEMA_MIGRATION_COUNT_KEY) === migrationCount) {
+        return;
+      }
       await migrate(this.#db, migrations);
+      ctx.storage.kv.put(SCHEMA_MIGRATION_COUNT_KEY, migrationCount);
     });
   }
 

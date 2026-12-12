@@ -25,6 +25,9 @@ const DEFAULT_PRODUCTION_ORIGIN = 'https://internal-read-proxy.kiloapps.io';
 const DEFAULT_LOCAL_ORIGIN = 'http://localhost:8828';
 const REQUEST_TIMEOUT_MS = 10_000;
 
+/** Per-request timeout for cron revocation drains; shorter than the interactive 10s budget. */
+export const REVOKE_DRAIN_TIMEOUT_MS = 5_000;
+
 export class InternalReadProxyStepUpRequiredError extends Error {
   constructor() {
     super('uts_step_up_required');
@@ -229,36 +232,54 @@ export class InternalReadProxyDeadlineExceededError extends Error {
   }
 }
 
-export async function revokeInternalReadProxySubject(
-  input: InternalReadProxyRevokeSubjectRequest,
-  options: { deadlineMs?: number } = {}
-): Promise<InternalReadProxyManageResult> {
-  const mintTimeoutMs =
-    options.deadlineMs !== undefined ? options.deadlineMs - Date.now() : undefined;
+export type RevokeInternalReadProxySubjectOptions = {
+  deadlineMs?: number;
+  /** Per-request timeout; defaults to the interactive `REQUEST_TIMEOUT_MS` budget. */
+  timeoutMs?: number;
+  /** A pre-fetched (warmed) STS workload token; skips minting for this call. */
+  workloadToken?: string;
+};
+
+async function mintRevocationToken(deadlineMs?: number): Promise<string> {
+  const mintTimeoutMs = deadlineMs !== undefined ? deadlineMs - Date.now() : undefined;
   if (mintTimeoutMs !== undefined && mintTimeoutMs <= 0) {
     throw new InternalReadProxyDeadlineExceededError();
   }
-  let workloadToken: string;
   try {
     const localIssuer = localStsIssuer();
-    workloadToken =
-      mintTimeoutMs !== undefined
-        ? await stsServiceTokenWithin(
-            localIssuer ?? 'production',
-            STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
-            { timeoutMs: mintTimeoutMs }
-          )
-        : await mintStsToken(STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE);
+    return mintTimeoutMs !== undefined
+      ? await stsServiceTokenWithin(
+          localIssuer ?? 'production',
+          STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+          { timeoutMs: mintTimeoutMs }
+        )
+      : await mintStsToken(STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE);
   } catch (error) {
     if (error instanceof StsTokenTimeoutError) {
       throw new InternalReadProxyDeadlineExceededError();
     }
     throw error;
   }
+}
+
+/**
+ * Mints (or reuses the cached) subject-revocation STS token once, so a drain can pre-warm
+ * before launching concurrent subject queues instead of racing a mint per queue.
+ */
+export async function warmRevocationToken(options: { deadlineMs?: number } = {}): Promise<string> {
+  return mintRevocationToken(options.deadlineMs);
+}
+
+export async function revokeInternalReadProxySubject(
+  input: InternalReadProxyRevokeSubjectRequest,
+  options: RevokeInternalReadProxySubjectOptions = {}
+): Promise<InternalReadProxyManageResult> {
+  const workloadToken = options.workloadToken ?? (await mintRevocationToken(options.deadlineMs));
+  const timeoutCapMs = options.timeoutMs ?? REQUEST_TIMEOUT_MS;
   const remainingMs =
     options.deadlineMs !== undefined
-      ? Math.min(REQUEST_TIMEOUT_MS, options.deadlineMs - Date.now())
-      : REQUEST_TIMEOUT_MS;
+      ? Math.min(timeoutCapMs, options.deadlineMs - Date.now())
+      : timeoutCapMs;
   if (remainingMs <= 0) throw new InternalReadProxyDeadlineExceededError();
   return postProxy({
     origin: proxyOrigin(),

@@ -22,8 +22,17 @@ export type MintBinding = {
   mintTokens(request: MintRequest): Promise<MintResult>;
 };
 
+/** Options for `createWorkerServiceTokens`; see `ServiceTokensOptions` in `client.ts`. */
+export type WorkerServiceTokensOptions = {
+  /** Batch window forwarded to the client; `0` coalesces only synchronous bursts. */
+  batchWindowMs?: number;
+};
+
 /** Mints service tokens over the account-internal service binding (identity `worker-binding`). */
-export function createWorkerServiceTokens(binding: MintBinding): HeldServiceTokens {
+export function createWorkerServiceTokens(
+  binding: MintBinding,
+  options: WorkerServiceTokensOptions = {}
+): HeldServiceTokens {
   return createServiceTokens(
     async request => {
       const raw = await binding.mintTokens(request);
@@ -44,7 +53,10 @@ export function createWorkerServiceTokens(binding: MintBinding): HeldServiceToke
       }
       return { result: parsed.data };
     },
-    { attemptTimeoutMs: WORKER_ATTEMPT_TIMEOUT_MS }
+    {
+      attemptTimeoutMs: WORKER_ATTEMPT_TIMEOUT_MS,
+      ...(options.batchWindowMs !== undefined ? { batchWindowMs: options.batchWindowMs } : {}),
+    }
   );
 }
 

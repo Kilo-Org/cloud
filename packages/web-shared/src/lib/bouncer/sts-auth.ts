@@ -78,6 +78,8 @@ export type BouncerAuth = {
   headers(call: BouncerAuthCall): Promise<BouncerAuthHeaders>;
   /** Bouncer answered 401 or 403 to a call that carried this scope's token: counted only. */
   refused(scope: BouncerScope, refusal: BouncerTokenRefusal): void;
+  /** Starts this scope's token read (and its first-mint jitter skip) now, so a later call waits less. */
+  prime(scope: BouncerScope): void;
 };
 
 /** The only origin a token goes to: production Bouncer, the only Bouncer that accepts one. */
@@ -324,6 +326,16 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
   }
 
   return {
+    prime(scope) {
+      if (!options.scopes.includes(scope)) return;
+      const transport = load();
+      void transport.then(
+        t => t.skipJitter(),
+        () => undefined
+      );
+      void readScope(transport, scope).catch(() => undefined);
+    },
+
     refused(scope, { reason }) {
       if (!options.scopes.includes(scope)) return;
       const byReason = (refused[scope] ??= {});
@@ -430,4 +442,9 @@ export async function bouncerAuthHeaders(call: BouncerAuthCall): Promise<Bouncer
 /** Reports Bouncer's refusal of a call's token; a no-op without an auth. */
 export function bouncerTokenRefused(scope: BouncerScope, refusal: BouncerTokenRefusal): void {
   globalThis.__kilocodeBouncerAuth?.refused(scope, refusal);
+}
+
+/** Starts one scope's token mint now; a no-op without an auth that holds the scope. */
+export function primeBouncerAuth(scope: BouncerScope): void {
+  globalThis.__kilocodeBouncerAuth?.prime?.(scope);
 }

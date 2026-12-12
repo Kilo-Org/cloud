@@ -12,7 +12,7 @@ import {
 } from '../../scripts/migrator';
 import { is } from 'drizzle-orm';
 import { PgTable, getTableConfig } from 'drizzle-orm/pg-core';
-import * as schema from '../../src/db/tables';
+import * as schema from '../../src/db/schema';
 import { TestDatabase, insertAccount, sqlStateOf } from './harness';
 
 describe('identity-store migrations', () => {

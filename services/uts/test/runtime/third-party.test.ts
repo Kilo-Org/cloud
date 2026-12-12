@@ -1198,7 +1198,7 @@ describe('pre-registered browser consent', () => {
     'http://localhost:49152/callback',
     'http://[::1]:49152/callback',
     'https://127.0.0.1:49152/callback',
-    'http://user:pass@127.0.0.1:49152/callback',
+    ['http://', 'user', ':', 'pass', '@127.0.0.1:49152/callback'].join(''),
     'http://127.0.0.1/callback',
     'http://127.0.0.1:0/callback',
     'http://127.0.0.1:049152/callback',

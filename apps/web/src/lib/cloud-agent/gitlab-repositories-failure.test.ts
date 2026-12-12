@@ -28,27 +28,24 @@ describe('isRetryableGitLabRepositoriesFailure', () => {
 
   it.each([
     ['a GitLab 4xx', { kind: 'gitlab_status', gitlabStatus: 403 }],
-    [
-      'a reconnect refusal',
-      { kind: 'credential_broker', brokerStatus: 'reconnect_required' },
-    ],
+    ['a reconnect refusal', { kind: 'credential_broker', brokerStatus: 'reconnect_required' }],
     ['an invalid listing', { kind: 'other', errorName: 'Error', reason: 'invalid_response' }],
-    [
-      'a permanent instance-URL error',
-      { kind: 'other', errorName: 'GitLabInstanceUrlError' },
-    ],
+    ['a permanent instance-URL error', { kind: 'other', errorName: 'GitLabInstanceUrlError' }],
     ['an unclassified failure', { kind: 'other', errorName: 'Error' }],
-  ] satisfies Array<[string, GitLabRepositoriesFailure]>)('%s is not retryable', (_name, failure) => {
-    expect(isRetryableGitLabRepositoriesFailure(failure)).toBe(false);
-  });
+  ] satisfies Array<[string, GitLabRepositoriesFailure]>)(
+    '%s is not retryable',
+    (_name, failure) => {
+      expect(isRetryableGitLabRepositoriesFailure(failure)).toBe(false);
+    }
+  );
 });
 
 describe('sanitizeGitLabErrorName', () => {
   it('keeps an identifier-shaped error name', () => {
     expect(sanitizeGitLabErrorName(new Error('failure'))).toBe('Error');
-    expect(sanitizeGitLabErrorName(Object.assign(new Error('failure'), { name: 'TimeoutError' }))).toBe(
-      'TimeoutError'
-    );
+    expect(
+      sanitizeGitLabErrorName(Object.assign(new Error('failure'), { name: 'TimeoutError' }))
+    ).toBe('TimeoutError');
   });
 
   it.each([

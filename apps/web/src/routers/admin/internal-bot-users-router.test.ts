@@ -42,19 +42,53 @@ jest.doMock('@kilocode/web-shared/lib/admin/admin-action-audit', () => ({
   userActionTarget: jest.fn((id: string) => ({ kind: 'user', id })),
 }));
 
-const mockBlockUser = jest.fn<(params: unknown) => Promise<boolean>>(async () => true);
+const callOrder: string[] = [];
+const mockBlockUser = jest.fn<(params: unknown) => Promise<boolean>>(async () => {
+  callOrder.push('blockUser');
+  return true;
+});
+const mockScheduleRealtimeClose = jest.fn<(params: unknown) => Promise<void>>(async () => {
+  callOrder.push('realtimeClose');
+});
+const mockEnqueueUserAuthority = jest.fn<
+  (tx: unknown, subject: string, event: unknown) => Promise<void>
+>(async () => {
+  callOrder.push('enqueueUserAuthority');
+});
 const mockTxSelectLimit = jest.fn(async () => [
-  { id: 'bot-internal-kwf-security-janitors', isBot: true, isAdmin: false, isSuperAdmin: false },
+  {
+    id: 'bot-internal-kwf-security-janitors',
+    isBot: true,
+    isAdmin: false,
+    isSuperAdmin: false,
+    blockedAt: null as string | null,
+    blockedReason: null as string | null,
+    blockedByKiloUserId: null as string | null,
+  },
 ]);
-const mockTxDeleteReturning = jest.fn(async () => [
+const mockTxLockedMemberships = jest.fn(async () => [
   { organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID },
 ]);
+const mockTxDeleteReturning = jest.fn(async () => {
+  callOrder.push('deleteMemberships');
+  return [{ organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID }];
+});
+const mockTxUpdateWhere = jest.fn(async () => {
+  callOrder.push('updateRetiredMarker');
+});
 
 jest.doMock('@/lib/user/block', () => ({
   blockUser: mockBlockUser,
 }));
 
+jest.doMock('@/lib/auth/device-session-realtime', () => ({
+  scheduleDeviceSessionRealtimeClose: mockScheduleRealtimeClose,
+}));
+
 jest.doMock('@kilocode/web-shared/lib/uts-bff/web-authority-outbox', () => ({
+  enqueueUserAuthority: mockEnqueueUserAuthority,
+  userAuthorityActor: (id: string | null | undefined, fallback: string) =>
+    id ? `user:${id}` : `system:${fallback}`,
   withWebAuthorityWriter: jest.fn(async (callback: (tx: unknown) => Promise<unknown>) =>
     callback({
       select: () => ({
@@ -63,12 +97,20 @@ jest.doMock('@kilocode/web-shared/lib/uts-bff/web-authority-outbox', () => ({
             for: () => ({
               limit: mockTxSelectLimit,
             }),
+            orderBy: () => ({
+              for: mockTxLockedMemberships,
+            }),
           }),
         }),
       }),
       delete: () => ({
         where: () => ({
           returning: mockTxDeleteReturning,
+        }),
+      }),
+      update: () => ({
+        set: () => ({
+          where: mockTxUpdateWhere,
         }),
       }),
     })
@@ -463,21 +505,41 @@ describe('admin internal bot users: ensureInternalBot', () => {
 
 describe('admin internal bot users: remove', () => {
   beforeEach(() => {
-    mockBlockUser.mockReset().mockResolvedValue(true);
+    callOrder.length = 0;
+    mockBlockUser.mockReset().mockImplementation(async () => {
+      callOrder.push('blockUser');
+      return true;
+    });
+    mockScheduleRealtimeClose.mockReset().mockImplementation(async () => {
+      callOrder.push('realtimeClose');
+    });
+    mockEnqueueUserAuthority.mockReset().mockImplementation(async () => {
+      callOrder.push('enqueueUserAuthority');
+    });
+    mockTxUpdateWhere.mockReset().mockImplementation(async () => {
+      callOrder.push('updateRetiredMarker');
+    });
     mockTxSelectLimit.mockReset().mockResolvedValue([
       {
         id: 'bot-internal-kwf-security-janitors',
         isBot: true,
         isAdmin: false,
         isSuperAdmin: false,
+        blockedAt: null,
+        blockedReason: null,
+        blockedByKiloUserId: null,
       },
     ]);
-    mockTxDeleteReturning
+    mockTxLockedMemberships
       .mockReset()
       .mockResolvedValue([{ organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID }]);
+    mockTxDeleteReturning.mockReset().mockImplementation(async () => {
+      callOrder.push('deleteMemberships');
+      return [{ organizationId: KILO_CI_BOT_PAYER_ORGANIZATION_ID }];
+    });
   });
 
-  it('blocks a retired internal bot and removes its organization memberships', async () => {
+  it('deletes memberships before blocking with a durable retirement marker and closes sockets after commit', async () => {
     await expect(
       removeInternalBot({
         input: { userId: 'bot-internal-kwf-security-janitors', reason: 'Retired legacy KWF bot' },
@@ -491,10 +553,85 @@ describe('admin internal bot users: remove', () => {
     expect(mockBlockUser).toHaveBeenCalledWith(
       expect.objectContaining({
         kiloUserId: 'bot-internal-kwf-security-janitors',
-        reason: 'Retired legacy KWF bot',
+        reason: expect.stringMatching(/^retired-internal-bot at .*: Retired legacy KWF bot$/),
         blockedByKiloUserId: 'admin-user-1',
       })
     );
+    expect(mockScheduleRealtimeClose).toHaveBeenCalledWith({
+      kiloUserId: 'bot-internal-kwf-security-janitors',
+    });
+    expect(callOrder).toEqual(['deleteMemberships', 'blockUser', 'realtimeClose']);
+  });
+
+  it('upgrades an already-blocked non-retired bot with the durable marker and UTS revoke', async () => {
+    mockBlockUser.mockImplementationOnce(async () => {
+      callOrder.push('blockUser');
+      return false;
+    });
+    mockTxSelectLimit.mockResolvedValueOnce([
+      {
+        id: 'bot-internal-kwf-security-janitors',
+        isBot: true,
+        isAdmin: false,
+        isSuperAdmin: false,
+        blockedAt: '2026-12-01T00:00:00.000Z',
+        blockedReason: 'manual block',
+        blockedByKiloUserId: 'admin-user-0',
+      },
+    ]);
+
+    await expect(
+      removeInternalBot({
+        input: { userId: 'bot-internal-kwf-security-janitors' },
+        ctx: { user: { id: 'admin-user-1' } },
+      })
+    ).resolves.toEqual({
+      id: 'bot-internal-kwf-security-janitors',
+      blocked: false,
+      membershipsRemoved: 1,
+    });
+    expect(mockTxUpdateWhere).toHaveBeenCalledTimes(1);
+    expect(mockEnqueueUserAuthority).toHaveBeenCalledWith(
+      expect.anything(),
+      'bot-internal-kwf-security-janitors',
+      {
+        kind: 'revoke',
+        body: { actor: 'user:admin-user-1', reason: 'access_block' },
+      }
+    );
+    expect(mockScheduleRealtimeClose).toHaveBeenCalledWith({
+      kiloUserId: 'bot-internal-kwf-security-janitors',
+    });
+  });
+
+  it('does not re-enqueue UTS revoke or socket close for an already-retired bot', async () => {
+    mockBlockUser.mockResolvedValueOnce(false);
+    mockTxLockedMemberships.mockResolvedValueOnce([]);
+    mockTxSelectLimit.mockResolvedValueOnce([
+      {
+        id: 'bot-internal-kwf-security-janitors',
+        isBot: true,
+        isAdmin: false,
+        isSuperAdmin: false,
+        blockedAt: '2026-12-01T00:00:00.000Z',
+        blockedReason: 'retired-internal-bot at 2026-12-01T00:00:00.000Z',
+        blockedByKiloUserId: 'admin-user-0',
+      },
+    ]);
+
+    await expect(
+      removeInternalBot({
+        input: { userId: 'bot-internal-kwf-security-janitors' },
+        ctx: { user: { id: 'admin-user-1' } },
+      })
+    ).resolves.toEqual({
+      id: 'bot-internal-kwf-security-janitors',
+      blocked: false,
+      membershipsRemoved: 0,
+    });
+    expect(mockTxUpdateWhere).not.toHaveBeenCalled();
+    expect(mockEnqueueUserAuthority).not.toHaveBeenCalled();
+    expect(mockScheduleRealtimeClose).not.toHaveBeenCalled();
   });
 
   it('refuses to remove active fixed or CI internal bots configured in code', async () => {

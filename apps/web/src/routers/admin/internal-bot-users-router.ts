@@ -20,7 +20,7 @@ import {
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import { TRPCError } from '@trpc/server';
-import { and, eq, isNull } from 'drizzle-orm';
+import { and, asc, eq, isNull } from 'drizzle-orm';
 import * as z from 'zod';
 import {
   ensureInternalBotUser,
@@ -33,8 +33,17 @@ import {
   INTERNAL_BOT_SLUG_PATTERN,
   INTERNAL_BOT_USER_ID_PREFIX,
 } from '@/lib/bot-users/types';
+import {
+  createRetiredInternalBotBlockedReason,
+  isRetiredInternalBotBlockedReason,
+} from '@kilocode/db/user-soft-delete-reasons';
+import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
 import { blockUser } from '@/lib/user/block';
-import { withWebAuthorityWriter } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
+import {
+  enqueueUserAuthority,
+  userAuthorityActor,
+  withWebAuthorityWriter,
+} from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
 import {
   addAdminAuditMetadata,
   setAdminAuditTarget,
@@ -327,7 +336,7 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
           message: 'Active fixed and CI internal bots cannot be removed while configured in code',
         });
       }
-      const reason = input.reason ?? 'Removed internal bot user';
+      const retiredReason = createRetiredInternalBotBlockedReason(input.reason);
       const outcome = await withWebAuthorityWriter(async tx => {
         const [user] = await tx
           .select({
@@ -335,6 +344,9 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
             isBot: kilocode_users.is_bot,
             isAdmin: kilocode_users.is_admin,
             isSuperAdmin: kilocode_users.is_super_admin,
+            blockedAt: kilocode_users.blocked_at,
+            blockedReason: kilocode_users.blocked_reason,
+            blockedByKiloUserId: kilocode_users.blocked_by_kilo_user_id,
           })
           .from(kilocode_users)
           .where(eq(kilocode_users.id, input.userId))
@@ -349,20 +361,58 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
             message: 'Target account is not a removable internal bot user',
           });
         }
+        // Lock and delete organization memberships before enqueuing UTS authority events so
+        // lock order stays `kilocode_users -> organization_memberships -> uts_web_authority_versions`
+        // (matching `ensureInternalBotUser` and `updateUserRoleInOrganization`).
+        const lockedMemberships = await tx
+          .select({ organizationId: organization_memberships.organization_id })
+          .from(organization_memberships)
+          .where(eq(organization_memberships.kilo_user_id, input.userId))
+          .orderBy(asc(organization_memberships.organization_id))
+          .for('update');
+        const removedMemberships =
+          lockedMemberships.length > 0
+            ? await tx
+                .delete(organization_memberships)
+                .where(eq(organization_memberships.kilo_user_id, input.userId))
+                .returning({ organizationId: organization_memberships.organization_id })
+            : [];
         const blocked = await blockUser({
           kiloUserId: input.userId,
-          reason,
+          reason: retiredReason,
           blockedByKiloUserId: ctx.user.id,
           dbOrTx: tx,
         });
-        const removedMemberships = await tx
-          .delete(organization_memberships)
-          .where(eq(organization_memberships.kilo_user_id, input.userId))
-          .returning({ organizationId: organization_memberships.organization_id });
-        return { blocked, membershipsRemoved: removedMemberships.length };
+        const alreadyRetired = isRetiredInternalBotBlockedReason(user.blockedReason);
+        if (!blocked && !alreadyRetired) {
+          await tx
+            .update(kilocode_users)
+            .set({
+              blocked_reason: retiredReason,
+              blocked_at: user.blockedAt ?? new Date().toISOString(),
+              blocked_by_kilo_user_id: user.blockedByKiloUserId ?? ctx.user.id,
+            })
+            .where(eq(kilocode_users.id, input.userId));
+          await enqueueUserAuthority(tx, input.userId, {
+            kind: 'revoke',
+            body: {
+              actor: userAuthorityActor(ctx.user.id, 'access-block'),
+              reason: 'access_block',
+            },
+          });
+        }
+        return {
+          blocked,
+          retired: blocked || !alreadyRetired,
+          membershipsRemoved: removedMemberships.length,
+        };
       });
+      if (outcome.blocked || outcome.retired) {
+        await scheduleDeviceSessionRealtimeClose({ kiloUserId: input.userId });
+      }
       addAdminAuditMetadata({
         blocked: outcome.blocked,
+        retired: outcome.retired,
         membershipsRemoved: outcome.membershipsRemoved,
       });
       return {

@@ -17,6 +17,7 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
+import { isRetiredInternalBotBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import {
   isEnsurableInternalBotAccount,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
@@ -324,7 +325,10 @@ export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) 
                 {visibleBots.length > 0 ? (
                   visibleBots.map(bot => {
                     const isBlocked = Boolean(bot.blockedAt || bot.blockedReason);
-                    const isRemovable = !isBlocked && !isEnsurableInternalBotAccount(bot.id);
+                    const isRetired = isRetiredInternalBotBlockedReason(bot.blockedReason);
+                    const isRemovable =
+                      !isEnsurableInternalBotAccount(bot.id) &&
+                      (!isRetired || bot.organizationId !== null);
                     return (
                       <TableRow key={`${bot.id}:${bot.organizationId ?? ''}`}>
                         <TableCell className="font-mono">{bot.id}</TableCell>
@@ -332,7 +336,9 @@ export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) 
                         <TableCell className="font-mono">{bot.organizationId ?? '—'}</TableCell>
                         <TableCell>{bot.role ?? '—'}</TableCell>
                         <TableCell>
-                          {isBlocked ? (
+                          {isRetired ? (
+                            <Badge variant="destructive">Retired</Badge>
+                          ) : isBlocked ? (
                             <Badge variant="destructive">Blocked</Badge>
                           ) : (
                             <Badge variant="secondary">Active</Badge>

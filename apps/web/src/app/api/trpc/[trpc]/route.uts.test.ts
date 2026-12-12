@@ -412,23 +412,48 @@ test('an undeclared procedure refuses a signed UTS bearer without running it', a
   expect(mockVerifierState).not.toHaveBeenCalled();
 });
 
-test('retired legacy KWF internal bot tRPC bearers are refused', async () => {
+test('retired legacy KWF internal bot tRPC bearers are refused before account lookup', async () => {
   useRegisteredPolicy();
+  const subject = 'bot-internal-kwf-factory-control';
   const payer = '9d278969-5453-4ae3-a51f-a8d2274a7b56';
-  const token = await policyFixture.token({
-    sub: 'bot-internal-kwf-factory-control',
+  // If a retired KWF grant still admitted these routes, verification would pass and reach
+  // `findUserById`, returning 503 instead of refusing at the UTS bearer gate.
+  mockFailingAccountReads.add(subject);
+
+  const usageToken = await policyFixture.token({
+    sub: subject,
     org: payer,
     scope: KILO_API_UTS_SCOPES.usageAnalyticsSelfRead,
     bot_user: true,
     client_id: 'kwf-dashboard',
     req: 'kwf-dashboard',
   });
-  const url = new URL('http://localhost:3000/api/trpc/usageAnalytics.getTable');
-  url.searchParams.set('input', JSON.stringify({ organizationId: payer, viewAs: 'self' }));
-  const response = await trpcGet(
-    new Request(url, { headers: { authorization: `Bearer ${token}` } })
+  const usageUrl = new URL('http://localhost:3000/api/trpc/usageAnalytics.getTable');
+  usageUrl.searchParams.set('input', JSON.stringify({ organizationId: payer, viewAs: 'self' }));
+  const usageResponse = await trpcGet(
+    new Request(usageUrl, { headers: { authorization: `Bearer ${usageToken}` } })
   );
-  expect([401, 403]).toContain(response.status);
+  expect(usageResponse.status).toBe(401);
+
+  const dispatchToken = await policyFixture.token({
+    sub: subject,
+    org: payer,
+    scope: KILO_API_UTS_SCOPES.codeReviewsDispatch,
+    bot_user: true,
+    client_id: 'kwf-drain-webhook',
+    req: 'kwf-drain-webhook',
+  });
+  const dispatchResponse = await trpcPost(
+    new Request('http://localhost:3000/api/trpc/codeReviews.retrigger', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        authorization: `Bearer ${dispatchToken}`,
+      },
+      body: JSON.stringify({ reviewId: crypto.randomUUID() }),
+    })
+  );
+  expect(dispatchResponse.status).toBe(401);
 });
 
 test('hosted organization inventory distinguishes a nonmember from an invalid sign-in', async () => {

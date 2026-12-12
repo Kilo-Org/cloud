@@ -1,11 +1,14 @@
 import { describe, expect, it } from '@jest/globals';
 import {
   DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX,
+  RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX,
   SOFT_DELETED_BLOCK_REASON_PREFIX,
   createDeletionInProgressBlockedReason,
+  createRetiredInternalBotBlockedReason,
   createSoftDeletedBlockedReason,
   isDeletionInProgressBlockedReason,
   isGoneOrDeletingBlockedReason,
+  isRetiredInternalBotBlockedReason,
   isSoftDeletedBlockedReason,
 } from './user-soft-delete';
 
@@ -30,9 +33,25 @@ describe('user-soft-delete blocked-reason helpers', () => {
     expect(isDeletionInProgressBlockedReason(createSoftDeletedBlockedReason(at))).toBe(false);
   });
 
-  it('treats either prefix as gone-or-deleting', () => {
+  it('creates and detects retired internal bot reasons', () => {
+    const withNote = createRetiredInternalBotBlockedReason('legacy KWF', at);
+    expect(withNote).toBe(
+      `${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX}2026-08-11T12:00:00.000Z: legacy KWF`
+    );
+    expect(isRetiredInternalBotBlockedReason(withNote)).toBe(true);
+    expect(
+      isRetiredInternalBotBlockedReason(createRetiredInternalBotBlockedReason(undefined, at))
+    ).toBe(true);
+    expect(isRetiredInternalBotBlockedReason(createSoftDeletedBlockedReason(at))).toBe(false);
+    expect(isRetiredInternalBotBlockedReason(null)).toBe(false);
+  });
+
+  it('treats soft-deleted, deleting, and retired internal bot prefixes as gone-or-deleting', () => {
     expect(isGoneOrDeletingBlockedReason(createSoftDeletedBlockedReason(at))).toBe(true);
     expect(isGoneOrDeletingBlockedReason(createDeletionInProgressBlockedReason(at))).toBe(true);
+    expect(
+      isGoneOrDeletingBlockedReason(createRetiredInternalBotBlockedReason('retired', at))
+    ).toBe(true);
     expect(isGoneOrDeletingBlockedReason(null)).toBe(false);
     expect(isGoneOrDeletingBlockedReason('abuse')).toBe(false);
   });

@@ -142,6 +142,52 @@ describe('ensureInternalBotUser', () => {
     expect(memberships[0]).toMatchObject({ organization_id: org.id, role: 'member' });
   });
 
+  it('serializes behind a concurrent row-locked retirement and refuses to insert a membership', async () => {
+    const firstOrg = await newOrganization();
+    const secondOrg = await newOrganization();
+    const slug = `t-${randomUUID().slice(0, 8)}`;
+    const { user } = await ensureInternalBotUser({
+      slug,
+      displayName: 'Test Bot',
+      organizationId: firstOrg.id,
+    });
+
+    const blocker = new Client({ connectionString: computeDatabaseUrl() });
+    const monitor = new Client({ connectionString: computeDatabaseUrl() });
+    let pending: Promise<unknown> | undefined;
+    try {
+      await blocker.connect();
+      await monitor.connect();
+      await blocker.query('BEGIN');
+      await blocker.query('SELECT id FROM kilocode_users WHERE id = $1 FOR UPDATE', [user.id]);
+      await blocker.query('DELETE FROM organization_memberships WHERE kilo_user_id = $1', [
+        user.id,
+      ]);
+
+      pending = ensureInternalBotUser({
+        slug,
+        displayName: 'Test Bot',
+        organizationId: secondOrg.id,
+      });
+      await waitForBlockedBy(monitor, await backendPid(blocker));
+
+      await blocker.query(
+        `UPDATE kilocode_users SET blocked_at = now(), blocked_reason = $2 WHERE id = $1`,
+        [user.id, 'retired-internal-bot at 2026-12-12T00:00:00.000Z']
+      );
+      await blocker.query('COMMIT');
+      await expect(pending).rejects.toThrow(InternalBotUnusableError);
+    } finally {
+      await blocker.end().catch(() => undefined);
+      await monitor.end().catch(() => undefined);
+      if (pending) {
+        await pending.catch(() => undefined);
+      }
+    }
+
+    expect(await membershipsOf(user.id)).toHaveLength(0);
+  }, 30_000);
+
   it('adds a membership for an existing bot in a second organization without re-creating it', async () => {
     const [orgA, orgB] = [await newOrganization(), await newOrganization()];
     const slug = `t-${randomUUID().slice(0, 8)}`;

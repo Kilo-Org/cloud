@@ -20,6 +20,7 @@ import {
 import { readBoundedStream } from './bounded-stream-reader';
 import { parseDirectIngestConfig, selectDirectIngestUser } from './direct-ingest-rollout';
 import { applyMetadataChanges } from './metadata';
+import { recordClosedTurns } from './closed-turns';
 import { stripScopedUploadMutations } from './scoped-upload';
 import {
   StageAndEnqueueError,
@@ -78,7 +79,12 @@ type LegacyOptions = {
 
 type DirectIngestResult =
   | IngestResult
-  | { accepted?: undefined; changes: IngestResult['changes']; attentionSignals?: undefined };
+  | {
+      accepted?: undefined;
+      changes: IngestResult['changes'];
+      attentionSignals?: undefined;
+      closedTurns?: undefined;
+    };
 
 type CommonEvent = {
   ingestRequestId: string;
@@ -375,13 +381,36 @@ export async function handleDirectIngestRequest(
     return { status: 404, body: { success: false, error: 'session_not_found' } };
   }
 
+  // A close is the only record of its turn, and a later close replaces the DO's close row, so
+  // the closed-turn write cannot be best-effort. It runs before the response, after the
+  // metadata it reads the organization from. The metadata projection stays best-effort, as on
+  // every direct ingest: the DO does not re-emit a committed change on replay, so a fallback
+  // could not restore it. If the turn insert fails, the post-commit tasks still run (their
+  // signals are not re-emitted either) and the batch then goes to the queue, whose consumer
+  // retries; the DO reports the closes again and the turn is recorded once.
+  const closedTurns = ingestResult.closedTurns ?? [];
+  let closedTurnFailure: { error: unknown } | undefined;
+  if (closedTurns.length > 0) {
+    await runMetadataProjection(request, ingestResult.changes);
+    closedTurnFailure = await recordClosedTurns(
+      request.env.HYPERDRIVE.connectionString,
+      request.kiloUserId,
+      request.sessionId,
+      closedTurns,
+      request.expectedOrganizationId
+    ).then(
+      () => undefined,
+      (error: unknown) => ({ error })
+    );
+  }
+
   // §4.10: the agent_notification branch of runDirectPostCommitTasks intentionally
   // re-throws RPC/transport errors so the dispatch marker stays `pending`. Wrap the
   // whole post-commit promise so `waitUntil` (or an awaited caller) only sees a logged
   // failure — ingest itself never fails because of a dispatch error.
   const postCommitPromise = runDirectPostCommitTasks(
     request,
-    ingestResult.changes,
+    closedTurns.length > 0 ? [] : ingestResult.changes,
     ingestResult.attentionSignals ?? []
   ).catch(error => {
     console.error({
@@ -395,6 +424,17 @@ export async function handleDirectIngestRequest(
     request.executionContext.waitUntil(postCommitPromise);
   } else {
     await postCommitPromise;
+  }
+  if (closedTurnFailure) {
+    return fallbackAfterDirectFailure(
+      request,
+      r2Key,
+      buffered.bytes,
+      { declaredBytes: contentLength, actualBytes, items: validation.validItemCount },
+      startedAt,
+      closedTurnFailure.error,
+      'closed_turn_write'
+    );
   }
   logEvent('info', {
     event: 'direct_ingest_ok',
@@ -458,7 +498,8 @@ async function fallbackAfterDirectFailure(
   bytes: Uint8Array,
   metrics: DirectIngestMetrics,
   startedAt: number,
-  directError: unknown
+  directError: unknown,
+  directStage: DirectFailureStage = 'do_rpc'
 ): Promise<DirectIngestResponse> {
   try {
     if (!(await stageAndEnqueue(request.env, directFallbackQueueParams(request, r2Key), bytes))) {
@@ -468,7 +509,7 @@ async function fallbackAfterDirectFailure(
     logFallback(request, metrics, startedAt, error, undefined, directError);
     throw error;
   }
-  logFallback(request, metrics, startedAt, directError, 'do_rpc');
+  logFallback(request, metrics, startedAt, directError, directStage);
   return { status: 200, body: { success: true } };
 }
 
@@ -700,15 +741,18 @@ function directFallbackQueueParams(request: DirectIngestRequest, r2Key: string) 
   };
 }
 
+/** The direct step whose failure sent a batch to the queue. */
+type DirectFailureStage = 'do_rpc' | 'closed_turn_write';
+
 function logFallback(
   request: DirectIngestRequest,
   metrics: DirectIngestMetrics,
   startedAt: number,
   error: unknown,
-  stage?: 'do_rpc',
+  stage?: DirectFailureStage,
   directError?: unknown
 ) {
-  const failureStage: 'do_rpc' | StageAndEnqueueFailureStage =
+  const failureStage: DirectFailureStage | StageAndEnqueueFailureStage =
     stage ?? (error instanceof StageAndEnqueueError ? error.stage : 'staging_upload');
   logEvent('warn', {
     event: 'direct_ingest_fallback',

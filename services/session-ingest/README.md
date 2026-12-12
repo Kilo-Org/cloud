@@ -104,3 +104,28 @@ Authorization: Bearer <user-jwt>
 ```
 
 Returns the session ingest payload from the SessionIngestDO for that user.
+
+## Closed turns (`session_close`)
+
+Clients send the following item in the existing session ingest envelope. The authenticated user and envelope session remain the identity boundary; children close in their own sessions.
+
+```json
+{
+  "type": "session_close",
+  "data": {
+    "reason": "completed",
+    "turnId": "msg_start",
+    "requestedModel": { "providerID": "kilo", "modelID": "kilo-auto/free", "variant": "high" },
+    "isAuto": true,
+    "continuationIds": ["msg_compaction", "msg_subtask"]
+  }
+}
+```
+
+`reason` is required: completed, error, interrupted or superseded. All attribution fields are optional. `turnId` is the starting user message ID, reused on retries. `requestedModel` preserves the starting selection object, including optional variant; it is not the resolved model. Each model component is a nonempty string of at most 256 characters without C0/DEL controls. `isAuto` is a boolean. `continuationIds` contains at most 64 message IDs; duplicates and the starting ID are removed on persistence. Message IDs follow the existing stored-message identity rules (msg prefix, no slash or NUL, at most 64 UTF-8 bytes). Invalid attribution fields are dropped independently while a valid reason still ingests.
+
+Legacy reason-only closes are accepted and create no fabricated turn row. A valid turn writes `session_closed_turns`, keyed by (session_id, kilo_user_id, turn_message_id); duplicate/replayed closes keep the first row. Missing model/Auto are NULL; missing continuations are empty. Close time is server ingest time, retained on queue replay. Organization is read from the owned session row, never from the payload. The writer locks and rechecks account, session scope and organization membership, so a revoked scope or erased account cannot acquire a new row. Personal sessions retain a NULL organization. The (organization_id, closed_at) index supports time-window reports. Session deletion cascades to the rows; account anonymization explicitly erases attribution.
+
+Direct ingest awaits the turn write after the existing metadata projection. A failed turn write stages the batch for queue retry; notification work still runs. Metadata remains best-effort in direct ingest, so a failed metadata projection leaves the organization currently stored on the session. Queue processing awaits the turn write before acknowledging or deleting the staged upload. It keeps the first close per turn and writes up to 100 turns per statement in one transaction; the number of closes in one staged upload is otherwise bounded only by the staging size limit. A staged upload that fails to parse is acknowledged without a replay, so the closes from chunks already committed to the DO are written first, after the partial metadata flush; if that write fails, the upload is retried instead. The DO re-emits closes before its stale-item guard, so late distinct-turn closes and retries still reach PostgreSQL even though the item store keeps one session_close row. Write errors retain only a validated SQLSTATE, without producer values.
+
+Deploy and verify the receiver before clients send closed turns. Shared migration `0472_session_closed_turns` creates the table. Apply the shared migrations to the local database before running the PostgreSQL regression (`test:postgres`).

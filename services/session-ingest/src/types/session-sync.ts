@@ -51,6 +51,25 @@ const messageStorageKeySegmentSchema = messageIdSchema
     message: 'storage key segments must not repeat an item-type root',
   });
 
+// Each message id is at most MAX_KILO_SDK_MESSAGES_CURSOR_ID_BYTES, so the list
+// keeps a close's RPC projection far below MAX_PROJECTED_ITEM_BYTES.
+export const MAX_SESSION_CLOSE_CONTINUATION_MESSAGE_IDS = 64;
+
+const modelSelectionValue = z
+  .string()
+  .min(1)
+  .max(256)
+  .refine(
+    value => ![...value].some(char => char.charCodeAt(0) < 0x20 || char.charCodeAt(0) === 0x7f),
+    { message: 'model selection must not contain control characters' }
+  );
+
+const sessionCloseRequestedModelSchema = z.object({
+  providerID: modelSelectionValue,
+  modelID: modelSelectionValue,
+  variant: modelSelectionValue.optional(),
+});
+
 export const SessionItemSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('kilo_meta'),
@@ -102,7 +121,16 @@ export const SessionItemSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('session_close'),
     data: z.object({
-      reason: z.enum(['completed', 'error', 'interrupted']),
+      reason: z.enum(['completed', 'error', 'interrupted', 'superseded']),
+      // Clients send these flat fields. Invalid attribution must not discard the close.
+      turnId: messageStorageKeySegmentSchema.optional().catch(undefined),
+      requestedModel: sessionCloseRequestedModelSchema.optional().catch(undefined),
+      isAuto: z.boolean().optional().catch(undefined),
+      continuationIds: z
+        .array(messageStorageKeySegmentSchema)
+        .max(MAX_SESSION_CLOSE_CONTINUATION_MESSAGE_IDS)
+        .optional()
+        .catch(undefined),
     }),
   }),
   z.object({

@@ -1,4 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import type * as ClosedTurnsModule from './closed-turns';
+import type * as MetadataModule from './metadata';
+import type * as StageAndEnqueueModule from './stage-and-enqueue';
+import type * as SessionIngestDOModule from '../dos/SessionIngestDO';
 
 const drizzleMocks = vi.hoisted(() => ({
   db: undefined as unknown,
@@ -7,7 +11,12 @@ const drizzleMocks = vi.hoisted(() => ({
 
 vi.mock('cloudflare:workers', () => ({
   DurableObject: class DurableObject {
-    constructor(_state: unknown, _env: unknown) {}
+    ctx: unknown;
+    env: unknown;
+    constructor(state: unknown, env: unknown) {
+      this.ctx = state;
+      this.env = env;
+    }
   },
   WorkerEntrypoint: class WorkerEntrypoint {
     env: unknown;
@@ -34,7 +43,12 @@ vi.mock('@kilocode/db/client', () => ({
   getWorkerDb: vi.fn(),
 }));
 
-vi.mock('../dos/SessionIngestDO', () => ({
+vi.mock('../services/session-creation-fence', () => ({
+  readCommittedSessionRetirement: vi.fn(async () => false),
+}));
+
+vi.mock('../dos/SessionIngestDO', async importOriginal => ({
+  ...(await importOriginal<typeof SessionIngestDOModule>()),
   getSessionIngestDO: vi.fn(),
 }));
 
@@ -42,7 +56,27 @@ vi.mock('../dos/UserConnectionDO', () => ({
   getUserConnectionDO: vi.fn(),
 }));
 
+vi.mock('./closed-turns', async importOriginal => ({
+  ...(await importOriginal<typeof ClosedTurnsModule>()),
+  recordClosedTurns: vi.fn(async () => 0),
+}));
+
+vi.mock('./metadata', async importOriginal => {
+  const actual = await importOriginal<typeof MetadataModule>();
+  return { ...actual, applyMetadataChanges: vi.fn(actual.applyMetadataChanges) };
+});
+
+vi.mock('./stage-and-enqueue', async importOriginal => ({
+  ...(await importOriginal<typeof StageAndEnqueueModule>()),
+  stageAndEnqueue: vi.fn(async () => true),
+}));
+
 import { getWorkerDb } from '@kilocode/db/client';
+import { ClosedTurnWriteError, recordClosedTurns } from './closed-turns';
+import { applyMetadataChanges } from './metadata';
+import { StageAndEnqueueError, stageAndEnqueue } from './stage-and-enqueue';
+import { autoTurnClose, legacyClose } from '../test-fixtures/session-close';
+import { SessionIngestDO } from '../dos/SessionIngestDO';
 import { getSessionIngestDO } from '../dos/SessionIngestDO';
 import { getUserConnectionDO } from '../dos/UserConnectionDO';
 import { handleDirectIngestRequest } from './direct-ingest';
@@ -413,5 +447,175 @@ describe('agent_notification direct ingest', () => {
     // Agent notification should be marked dispatched via its own lookup path
     expect(sendAgentSessionNotification).not.toHaveBeenCalled();
     expect(markAgentNotificationDispatched).toHaveBeenCalledWith('note_mixed');
+  });
+});
+
+describe('closed turns in direct ingest', () => {
+  const closedTurn = {
+    turnMessageId: 'msg_start',
+    closedAt: 1,
+    reason: 'completed' as const,
+    requestedModel: { providerID: 'kilo', modelID: 'kilo-auto/free' },
+    auto: true,
+    continuationMessageIds: ['msg_compaction', 'msg_subtask'],
+  };
+  const ingestReporting = (closedTurns: (typeof closedTurn)[], changes: unknown[] = []) =>
+    vi.fn(async () => ({ accepted: true, changes, attentionSignals: [], closedTurns }));
+
+  it('records the closed turn before responding', async () => {
+    vi.mocked(recordClosedTurns).mockClear();
+    vi.mocked(stageAndEnqueue).mockClear();
+    const { request } = makeRequest({
+      items: [autoTurnClose],
+      sessionRow: { parentSessionId: null },
+      ingest: ingestReporting([closedTurn]),
+    });
+
+    const result = await handleDirectIngestRequest(request);
+
+    expect(result.status).toBe(200);
+    expect(recordClosedTurns).toHaveBeenCalledWith(
+      'postgres://unused',
+      'usr_agent',
+      'ses_agent',
+      [closedTurn],
+      undefined
+    );
+    expect(stageAndEnqueue).not.toHaveBeenCalled();
+  });
+
+  it('sends the batch to the queue when the closed-turn write fails', async () => {
+    vi.mocked(recordClosedTurns).mockRejectedValueOnce(new ClosedTurnWriteError('57P01'));
+    vi.mocked(stageAndEnqueue).mockClear();
+    const { request } = makeRequest({
+      items: [autoTurnClose],
+      sessionRow: { parentSessionId: null },
+      ingest: ingestReporting([closedTurn]),
+    });
+
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const result = await handleDirectIngestRequest(request);
+
+    expect(result.status).toBe(200);
+    expect(stageAndEnqueue).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        event: 'direct_ingest_fallback',
+        stage: 'closed_turn_write',
+        error: 'closed turn write failed (57P01)',
+      })
+    );
+    warn.mockRestore();
+  });
+
+  it.each([
+    ['staging_upload', 'r2 failed'],
+    ['queue_send', 'queue failed'],
+  ] as const)(
+    'keeps the %s stage and the turn-write error when the fallback also fails',
+    async (stage, message) => {
+      vi.mocked(recordClosedTurns).mockRejectedValueOnce(new ClosedTurnWriteError('57P01'));
+      vi.mocked(stageAndEnqueue).mockRejectedValueOnce(
+        new StageAndEnqueueError(stage, new Error(message))
+      );
+      const { request } = makeRequest({
+        items: [autoTurnClose],
+        sessionRow: { parentSessionId: null },
+        ingest: ingestReporting([closedTurn]),
+      });
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+      await expect(handleDirectIngestRequest(request)).rejects.toThrow(message);
+
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({
+          event: 'direct_ingest_fallback',
+          stage,
+          error: message,
+          directError: 'closed turn write failed (57P01)',
+        })
+      );
+      warn.mockRestore();
+    }
+  );
+
+  it('still records the turn when the best-effort metadata projection fails', async () => {
+    vi.mocked(recordClosedTurns).mockClear();
+    vi.mocked(stageAndEnqueue).mockClear();
+    vi.mocked(applyMetadataChanges).mockRejectedValueOnce(new Error('boom'));
+    const { request } = makeRequest({
+      items: [autoTurnClose],
+      sessionRow: { parentSessionId: null },
+      ingest: ingestReporting([closedTurn], [{ name: 'orgId', value: null }]),
+    });
+
+    const result = await handleDirectIngestRequest(request);
+
+    expect(result.status).toBe(200);
+    expect(recordClosedTurns).toHaveBeenCalledTimes(1);
+    expect(stageAndEnqueue).not.toHaveBeenCalled();
+  });
+
+  it('dispatches attention signals before falling back for a failed turn write', async () => {
+    vi.mocked(recordClosedTurns).mockRejectedValueOnce(new ClosedTurnWriteError('57P01'));
+    vi.mocked(stageAndEnqueue).mockClear();
+    const { request, markAgentNotificationDispatched } = makeRequest({
+      items: [autoTurnClose],
+      sessionRow: { parentSessionId: null },
+      ingest: vi.fn(async () => ({
+        accepted: true,
+        changes: [],
+        attentionSignals: [
+          { kind: 'agent_notification' as const, notificationId: 'n_1', message: 'hi' },
+        ],
+        closedTurns: [closedTurn],
+      })),
+    });
+
+    const result = await handleDirectIngestRequest(request);
+
+    expect(result.status).toBe(200);
+    expect(markAgentNotificationDispatched).toHaveBeenCalledWith('n_1');
+    expect(stageAndEnqueue).toHaveBeenCalledTimes(1);
+  });
+
+  it('carries producer closes through the Session DO to the closed-turn write', async () => {
+    vi.mocked(recordClosedTurns).mockClear();
+    const selectQuery = {
+      from: vi.fn(() => selectQuery),
+      where: vi.fn(() => selectQuery),
+      get: vi.fn(() => ({ ingested_at: 5_000, item_data_r2_key: null })),
+    };
+    drizzleMocks.db = {
+      select: vi.fn(() => selectQuery),
+      insert: vi.fn(() => ({
+        values: vi.fn(() => ({ onConflictDoUpdate: vi.fn(() => ({ run: vi.fn() })) })),
+      })),
+      delete: vi.fn(() => ({ where: vi.fn(() => ({ run: vi.fn() })) })),
+    };
+    const state = {
+      storage: { setAlarm: vi.fn(async () => {}), transactionSync: (fn: () => unknown) => fn() },
+      blockConcurrencyWhile: vi.fn((fn: () => void) => fn()),
+    } as unknown as DurableObjectState;
+    const sessionDO = new SessionIngestDO(state, {
+      SESSION_INGEST_R2: { delete: vi.fn() },
+    } as never);
+    const { request } = makeRequest({
+      items: [legacyClose, autoTurnClose],
+      sessionRow: { parentSessionId: null },
+      ingest: vi.fn((...args: Parameters<SessionIngestDO['ingest']>) => sessionDO.ingest(...args)),
+    });
+
+    const result = await handleDirectIngestRequest(request);
+
+    expect(result.status).toBe(200);
+    expect(recordClosedTurns).toHaveBeenCalledWith(
+      'postgres://unused',
+      'usr_agent',
+      'ses_agent',
+      [{ ...closedTurn, closedAt: 1 }],
+      undefined
+    );
   });
 });

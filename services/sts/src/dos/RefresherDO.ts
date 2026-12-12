@@ -38,13 +38,17 @@ import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient, type ManagerEntry, type ManagerFolder } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import { policyIndex } from '../policy';
-import type { PolicyIndex, PolicySnapshotEntry } from '../policy/load';
 import {
   PolicySnapshotSchema,
   bundleFolder,
   type Policy,
   type SecretAliases,
 } from '../policy/schema';
+import {
+  taggedGroupBundlePolicyHash,
+  type PolicyIndex,
+  type PolicySnapshotEntry,
+} from '../policy/load';
 import {
   BuildBundleRequestSchema,
   type BuildBundleRequest,
@@ -686,15 +690,21 @@ export class RefresherDO extends DurableObject<Env> {
       own.shared,
       policy.aliases,
       policy.localOnlySecrets,
-      index
+      index,
+      policy.sharedFolder
     );
+    const untaggedHash = await this.#policies.workloadHash(
+      this.#config.environment,
+      policy.workload
+    );
+    const grouped = Object.values(secrets).some(secret => secret.source === 'group');
     return {
       workload: policy.workload,
       secrets,
       missing,
       fetchedAt: new Date(own.fetchedAt).toISOString(),
       generation: view.generation,
-      policyHash: await this.#policies.workloadHash(this.#config.environment, policy.workload),
+      policyHash: grouped ? taggedGroupBundlePolicyHash(policy, untaggedHash) : untaggedHash,
       stale: stale || view.stale || own.stale,
     };
   }

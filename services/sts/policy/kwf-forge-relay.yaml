@@ -1,6 +1,7 @@
 workload: kwf-forge-relay
 environments:
   - production
+sharedFolder: /workloads/kwf
 identity:
   kind: gcp-oidc
   serviceAccountEmail: kwf-forge-relay@kilocode.iam.gserviceaccount.com

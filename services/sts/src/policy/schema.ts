@@ -236,6 +236,22 @@ export function bundleFolder(policy: Policy): { root: '/ci' | '/workloads'; path
 }
 
 /**
+ * The one shared group folder a policy may opt into: the KWF workloads' common folder, inside
+ * the recursive `/workloads` read the refresher already makes. It is a literal, never a
+ * free-form folder selector, so no policy can point the opt-in anywhere else.
+ */
+export const SHARED_FOLDER_PATH = '/workloads/kwf';
+
+/** Only a workload with this prefix may declare `sharedFolder`. */
+export const SHARED_FOLDER_WORKLOAD_PREFIX = 'kwf-';
+
+/**
+ * Reserved workload name: no policy may be named `kwf`, or its own folder `/workloads/kwf`
+ * would collide with the shared group folder.
+ */
+export const RESERVED_SHARED_FOLDER_WORKLOAD = 'kwf';
+
+/**
  * The Vercel environment a policy may list: production only. `development` tokens come from a
  * person's `vercel env pull` or `vercel dev`, not from a deployment, and any pull request builds a
  * preview deployment, so neither binds an identity.
@@ -779,6 +795,7 @@ export const PolicySchema = z
     identity: PolicyIdentitySchema,
     secrets: z.array(SecretNameSchema).max(256),
     localOnlySecrets: z.array(SecretNameSchema).max(256).optional(),
+    sharedFolder: z.literal(SHARED_FOLDER_PATH).optional(),
     /** Scopes it may hold, each from `STS_SCOPE_REGISTRY`; `audiences` derives from them. */
     scopes: z.array(ScopeSchema.max(127)).max(256).default([]),
     /** CI deploy and migration-lease grants it may request, one entry per grant; empty requests none. */
@@ -797,6 +814,7 @@ export const PolicySchema = z
     audiences: audiencesOf(policy.scopes),
     scopes: policy.scopes,
     dynamic: policy.dynamic,
+    sharedFolder: policy.sharedFolder,
     environmentGrants: policy.environmentGrants,
   }));
 
@@ -1634,6 +1652,23 @@ function appliedPolicyProblems(
   }
   for (const name of policy.localOnlySecrets ?? []) {
     if (!policy.secrets.includes(name)) problems.push(`local-only secret ${name} is not granted`);
+  }
+  if (policy.workload === RESERVED_SHARED_FOLDER_WORKLOAD) {
+    problems.push(
+      `workload ${RESERVED_SHARED_FOLDER_WORKLOAD} is reserved: ${SHARED_FOLDER_PATH} is the shared group folder and no workload owns it`
+    );
+  }
+  if (policy.sharedFolder !== undefined) {
+    if (policy.identity.kind === 'github-oidc') {
+      problems.push(
+        `sharedFolder is refused for a github-oidc policy: ${SHARED_FOLDER_PATH} sits under /workloads, not /ci`
+      );
+    }
+    if (!policy.workload.startsWith(SHARED_FOLDER_WORKLOAD_PREFIX)) {
+      problems.push(
+        `sharedFolder is refused for workload ${policy.workload}: only a ${SHARED_FOLDER_WORKLOAD_PREFIX}* workload may opt in`
+      );
+    }
   }
   for (const [name, target] of Object.entries(policy.aliases ?? {})) {
     if (!policy.secrets.includes(name)) problems.push(`alias ${name} is not granted in secrets`);

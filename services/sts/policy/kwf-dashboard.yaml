@@ -1,6 +1,7 @@
 workload: kwf-dashboard
 environments:
   - production
+sharedFolder: /workloads/kwf
 identity:
   kind: gcp-oidc
   serviceAccountEmail: kwf-dashboard@kilocode.iam.gserviceaccount.com

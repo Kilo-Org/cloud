@@ -889,6 +889,223 @@ secrets: [APP_ONE_SECRET]
     );
   });
 
+  describe('shared folder', () => {
+    const kwfBase = valid.replace('workload: app-one', 'workload: kwf-janitor');
+    const kwfGrouped = `${kwfBase}sharedFolder: /workloads/kwf
+`;
+
+    it('accepts the opt-in for a kwf-* workload and includes it in both policy hashes', async () => {
+      const base = loadPolicies({ 'kwf-janitor.yaml': kwfBase });
+      const grouped = loadPolicies({ 'kwf-janitor.yaml': kwfGrouped });
+      expect(grouped.get('production', 'kwf-janitor')?.sharedFolder).toBe('/workloads/kwf');
+      expect(base.get('production', 'kwf-janitor')?.sharedFolder).toBeUndefined();
+      expect(await grouped.hash('production')).not.toBe(await base.hash('production'));
+      expect(await grouped.workloadHash('production', 'kwf-janitor')).not.toBe(
+        await base.workloadHash('production', 'kwf-janitor')
+      );
+      // The strict persisted snapshot gains no field, so an older reader still parses it.
+      expect(grouped.snapshot('production')).toEqual(base.snapshot('production'));
+      const [entry] = grouped.snapshot('production');
+      expect(entry).not.toHaveProperty('sharedFolder');
+      expect(PolicySnapshotSchema.safeParse(grouped.snapshot('production')).success).toBe(true);
+    });
+
+    it.each([
+      '/workloads/kwf/nested',
+      '/workloads/kwf/',
+      '/workloads',
+      '/workloads/kwf-janitor',
+      '/shared',
+      '/ci/minting',
+      '/workloads/../workloads/kwf',
+      '/workloads%2fkwf',
+      '/workloads/kwfx',
+    ])('refuses sharedFolder path %s', path => {
+      expectThrow(
+        {
+          'kwf-janitor.yaml': `${kwfBase}sharedFolder: ${path}
+`,
+        },
+        'does not match the policy schema'
+      );
+    });
+
+    it('refuses the opt-in for a github-oidc policy', () => {
+      expectThrow(
+        {
+          'ci-release.yaml': `
+workload: ci-release
+environments: [production]
+identity:
+  kind: github-oidc
+  repository: acme/repo
+  repositoryId: '123'
+  repositoryOwnerId: '456'
+  environment: release
+  jobWorkflowRefs: [acme/repo/.github/workflows/publish.yml@refs/heads/main]
+  events: [workflow_dispatch]
+secrets: [APP_ONE_SECRET]
+sharedFolder: /workloads/kwf
+`,
+        },
+        'sharedFolder is refused for a github-oidc policy'
+      );
+    });
+
+    it('refuses the opt-in outside kwf-* and reserves the kwf workload name', () => {
+      expectThrow(
+        {
+          'app-one.yaml': `${valid}sharedFolder: /workloads/kwf
+`,
+        },
+        'sharedFolder is refused for workload app-one'
+      );
+      expectThrow(
+        { 'kwf.yaml': valid.replace('workload: app-one', 'workload: kwf') },
+        'workload kwf is reserved'
+      );
+      expectThrow(
+        {
+          'kwf.yaml': `${valid.replace('workload: app-one', 'workload: kwf')}sharedFolder: /workloads/kwf
+`,
+        },
+        'workload kwf is reserved'
+      );
+    });
+
+    const row = (path: string, name: string, value: string, extra?: object) => ({
+      path,
+      name,
+      id: `${path}/${name}`,
+      version: 1,
+      value,
+      ...extra,
+    });
+    const OWN = '/workloads/kwf-janitor';
+    const GROUP = '/workloads/kwf';
+
+    it('resolves own, then group, then /shared by exact path only', () => {
+      const resolved = resolveWorkloadSecrets(
+        OWN,
+        ['OWN_NAME', 'GROUP_NAME', 'SHARED_NAME', 'EMPTY_NAME', 'ABSENT_NAME'],
+        {
+          entries: [
+            row(OWN, 'OWN_NAME', 'own-value'),
+            row(GROUP, 'OWN_NAME', 'group-copy'),
+            row(GROUP, 'GROUP_NAME', 'group-value'),
+            row(`${GROUP}/nested`, 'SHARED_NAME', 'nested-value'),
+            row('/workloads/kwfx', 'GROUP_NAME', 'sibling-value'),
+            row(GROUP, 'EMPTY_NAME', ''),
+          ],
+          refused: [],
+        },
+        {
+          entries: [
+            row('/shared', 'OWN_NAME', 'shared-copy'),
+            row('/shared', 'GROUP_NAME', 'shared-copy'),
+            row('/shared', 'SHARED_NAME', 'shared-value'),
+          ],
+          refused: [],
+        },
+        undefined,
+        undefined,
+        undefined,
+        GROUP
+      );
+      expect(resolved).toEqual({
+        secrets: {
+          OWN_NAME: { value: 'own-value', version: 1, id: `${OWN}/OWN_NAME`, source: 'own' },
+          GROUP_NAME: {
+            value: 'group-value',
+            version: 1,
+            id: `${GROUP}/GROUP_NAME`,
+            source: 'group',
+          },
+          SHARED_NAME: {
+            value: 'shared-value',
+            version: 1,
+            id: '/shared/SHARED_NAME',
+            source: 'shared',
+          },
+          EMPTY_NAME: { value: '', version: 1, id: `${GROUP}/EMPTY_NAME`, source: 'group' },
+        },
+        missing: ['ABSENT_NAME'],
+      });
+    });
+
+    it('never falls through a refused own row, and a refused or reference group row yields to /shared', () => {
+      const resolved = resolveWorkloadSecrets(
+        OWN,
+        ['OWN_REFUSED', 'GROUP_REFUSED', 'GROUP_REF'],
+        {
+          entries: [
+            row(GROUP, 'GROUP_REF', 'retained-value', { sharedTarget: 'CANONICAL' }),
+            row(GROUP, 'GROUP_REFUSED', 'retained-value'),
+          ],
+          refused: [
+            { path: OWN, name: 'OWN_REFUSED', version: 1 },
+            { path: GROUP, name: 'GROUP_REFUSED', version: 1 },
+          ],
+          references: [{ path: GROUP, name: 'GROUP_REF', version: 1, target: 'CANONICAL' }],
+        },
+        {
+          entries: [
+            row('/shared', 'OWN_REFUSED', 'shared-value'),
+            row('/shared', 'GROUP_REFUSED', 'shared-value'),
+            row('/shared', 'GROUP_REF', 'shared-value'),
+          ],
+          refused: [],
+        },
+        undefined,
+        undefined,
+        undefined,
+        GROUP
+      );
+      expect(resolved.secrets).toEqual({
+        GROUP_REFUSED: {
+          value: 'shared-value',
+          version: 1,
+          id: '/shared/GROUP_REFUSED',
+          source: 'shared',
+        },
+        GROUP_REF: {
+          value: 'shared-value',
+          version: 1,
+          id: '/shared/GROUP_REF',
+          source: 'shared',
+        },
+      });
+      expect(resolved.missing).toEqual(['OWN_REFUSED']);
+    });
+
+    it('serves neither fallback tier to a local-only or aliased name', () => {
+      const resolved = resolveWorkloadSecrets(
+        OWN,
+        ['LOCAL_NAME', 'ALIAS_NAME'],
+        {
+          entries: [
+            row(GROUP, 'LOCAL_NAME', 'group-value'),
+            row(GROUP, 'ALIAS_NAME', 'group-value'),
+          ],
+          refused: [],
+        },
+        {
+          entries: [
+            row('/shared', 'LOCAL_NAME', 'shared-value'),
+            row('/shared', 'ALIAS_NAME', 'shared-value'),
+            row('/shared', 'CANONICAL', 'canonical-value'),
+          ],
+          refused: [],
+        },
+        { ALIAS_NAME: 'CANONICAL' },
+        ['LOCAL_NAME'],
+        undefined,
+        GROUP
+      );
+      expect(resolved).toEqual({ secrets: {}, missing: ['LOCAL_NAME', 'ALIAS_NAME'] });
+    });
+  });
+
   it.each([
     ['{ app_one: CANONICAL }', 'does not match the policy schema'],
     ['{ APP_ONE_SECRET: canonical }', 'does not match the policy schema'],

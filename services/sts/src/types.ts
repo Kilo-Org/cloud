@@ -5,7 +5,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 
-const SecretSourceSchema = z.enum(['own', 'shared']);
+const SecretSourceSchema = z.enum(['own', 'shared', 'group']);
 const BundleSecretSchema = z.strictObject({
   value: z.string(),
   version: z.number().int().nonnegative(),

@@ -68,7 +68,7 @@ export function bundleDeliveredEvent(input: {
   secrets: {
     name: SecretName;
     version: number;
-    source?: 'own' | 'shared';
+    source?: 'own' | 'shared' | 'group';
     sharedTarget?: SecretName;
   }[];
   missing: SecretName[];

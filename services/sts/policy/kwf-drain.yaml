@@ -1,6 +1,7 @@
 workload: kwf-drain
 environments:
   - production
+sharedFolder: /workloads/kwf
 identity:
   kind: gcp-oidc
   serviceAccountEmail: kwf-drain@kilocode.iam.gserviceaccount.com

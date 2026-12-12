@@ -334,9 +334,10 @@ An unchanged folder still uses the current refresh's `/shared` copy to resolve i
 rotating the canonical row changes the dependent bundles without editing the reference rows.
 
 - **Resolution.** A workload's policy names secrets. Each name resolves from the workload's own
-  folder first, then `/shared`; secrets in deeper folders are never served. The own folder is
-  `/workloads/<workload>`, or `/ci/<workload>` for a GitHub policy. A name found in neither is listed
-  in the bundle's `missing`.
+  folder first, then the policy's declared shared group folder, then `/shared`; secrets in
+  deeper folders are never served. The own folder is `/workloads/<workload>`, or
+  `/ci/<workload>` for a GitHub policy. A name found in none of the eligible tiers is listed in
+  the bundle's `missing`.
 - **`/ci`.** The refresher reads `/ci` as a third folder, in the same read and with the same rules,
   only in an environment where at least one GitHub policy applies; elsewhere it makes no `/ci` call.
   A `/ci` read that fails holds back nothing else: `/workloads` and `/shared` are stored and every
@@ -390,7 +391,7 @@ rotating the canonical row changes the dependent bundles without editing the ref
 
 | Event | Attributes |
 |---|---|
-| `ai.kilo.sts.bundle.delivered` | `secrets` stays `NAME:version`; the new `sources` array uses the same order (`own`, `shared`, `ref:/shared/<NAME>`, or `unknown` for a previously sealed bundle without provenance). A reference reports the target's version. |
+| `ai.kilo.sts.bundle.delivered` | `secrets` stays `NAME:version`; the new `sources` array uses the same order (`own`, `group`, `shared`, `ref:/shared/<NAME>`, or `unknown` for a previously sealed bundle without provenance). A reference reports the target's version. A `group` source names the declared shared group folder delivery; like `shared`, it is not evidence that the workload read its own folder's copy. |
 | `ai.kilo.sts.manager.reference_refused` | `environment`, `path`, `secret`, manager row `version`, and `keptLastGood`. Does not record the refused value. |
 | `ai.kilo.sts.manager.duplicate_values` | `environment`, group `count`, `duplicateGroups` (`group-number:/path/NAME` per member), `resolvedReferences` (`/path/NAME -> /shared/TARGET` per reference), and `duplicateGroupsTruncated`/`resolvedReferencesTruncated` for the audit attribute limits. No values, hashes, or value lengths. |
 | `ai.kilo.sts.policy.changed` | `addedAliases` and `removedAliases` list approved names as `environment:workload:LOCAL->SHARED`. A retarget appears in both lists. `aliasesTruncated` flags audit size limits. If the old approvals are unavailable, `aliasBaselineUnknown` is true and the event lists the current approvals as additions without inferring removals. |
@@ -565,6 +566,21 @@ written. An aliased name resolves only from its own folder: a plain own row is a
 name is also local-only, a reference must name the approved target, and a same-name `/shared` row
 never serves it. Removing approval blocks delivery immediately, including from older bundles and
 retained manager copies.
+
+Opt into the shared group folder with one top-level field, `sharedFolder: /workloads/kwf`. The
+value is a literal: no other path is accepted. Only a `kwf-*` workload may declare it, a
+`github-oidc` policy never may, and no policy may be named `kwf` (that name owns the folder in
+every other rule, so it is reserved). A declared name with no eligible own row resolves from an
+exact row in `/workloads/kwf` before `/shared`; a refused own row still blocks both fallbacks, a
+local-only or aliased name uses neither, and a group row that is a reference, refused, or absent
+leaves `/shared` eligible. The group folder rides the recursive `/workloads` read, so the
+refresher makes no extra Infisical request for it. The opt-in moves both policy hashes without
+changing the persisted policy snapshot, so an older worker still parses stored snapshots. Deploy
+STS fully before putting values under `/workloads/kwf`: a bundle containing a group value carries
+a `group:`-tagged policy hash that an older bundle object refuses before decrypting and refills
+instead, and removing the opt-in likewise forces a refill rather than a stale group delivery.
+Automated secret-CRUD refuses every mutation on `/workloads/kwf`, delete included, even when no
+active policy declares the folder.
 
 The `ai.kilo.sts.policy.changed` event records additions and removals of alias approvals alongside
 the existing workload, secret, token and dynamic changes. The last audited alias approvals are
@@ -2531,7 +2547,9 @@ STS is the only side that talks to Infisical EU and the only side that decides i
   production policy of the folder's canonical owner (`/workloads/<w>`, `/shared`, `/ci/<w>`)
   and compares the candidate's blind hash against `/shared` in memory
   (`duplicate_of_shared` unless acknowledged). `/ci/minting` is hard-blocked in code on every
-  route, on top of the Infisical role's own deny.
+  route, on top of the Infisical role's own deny. The reserved shared group folder
+  `/workloads/kwf` is refused the same way on every automated route, delete included, because it
+  has no owning workload to scope a delete gate to.
 - The isolated `dev` Infisical environment (slug `dev`, no link to `production`) lets any Kilo
   admin (enforced at the web BFF `adminProcedure`; STS admits any BFF-minted `sts:secret-crud`
   session on `dev_read` through the `dev`-only Infisical identity) list, reveal, and export

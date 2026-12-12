@@ -25,12 +25,11 @@ const mockBalanceEligibility = jest.fn(async () => ({
 }));
 const mockCreateCloudAgentNextClientForModel = jest.fn(() => ({}));
 const mockReleaseRefusedSend = jest.fn(async () => {});
-const mockGetIntegrationForOrganization = jest.fn<
-  (organizationId: string, platform: string) => Promise<PlatformIntegration | null>
->();
+const mockGetIntegrationForOrganization =
+  jest.fn<(organizationId: string, platform: string) => Promise<PlatformIntegration | null>>();
 const mockGetValidGitLabToken = jest.fn(async () => 'gitlab-token');
 const mockUpdateRepositoriesForIntegration = jest.fn(async () => {});
-const mockLogExceptInTest = jest.fn();
+const mockLogExceptInTest = jest.fn<(...args: unknown[]) => void>();
 
 jest.mock('@kilocode/web-shared/lib/utils.server', () => ({
   ...jest.requireActual<typeof UtilsServerModule>('@kilocode/web-shared/lib/utils.server'),
@@ -206,6 +205,24 @@ function exceptionText(events: Event[]): string {
     .join(' | ');
 }
 
+/** The structured lines this path owns; the adapter's plain status line is not one. */
+function loggedFailureLines(): unknown[] {
+  return jest.mocked(mockLogExceptInTest).mock.calls.flatMap(([message]) => {
+    if (typeof message !== 'string') return [];
+    try {
+      const parsed: unknown = JSON.parse(message);
+      return typeof parsed === 'object' &&
+        parsed !== null &&
+        'event' in parsed &&
+        parsed.event === 'gitlab.repositories_fetch_failed'
+        ? [parsed]
+        : [];
+    } catch {
+      return [];
+    }
+  });
+}
+
 const gitlabInput = {
   organizationId: ORGANIZATION_ID,
   prompt: 'fixture prompt',
@@ -231,9 +248,8 @@ beforeAll(async () => {
     jest.spyOn(console, level).mockImplementation(() => undefined)
   );
 
-  const { createCallerFactory, createTRPCRouter } = await import(
-    '@kilocode/web-shared/lib/trpc/init'
-  );
+  const { createCallerFactory, createTRPCRouter } =
+    await import('@kilocode/web-shared/lib/trpc/init');
   const { initServerSentry } = await import('@kilocode/web-shared/lib/observability/sentry-server');
   const router = await import('./organization-cloud-agent-next-router');
   createCaller = createCallerFactory(
@@ -277,7 +293,14 @@ describe('organizationCloudAgentNextRouter.prepareSession GitLab failure reports
     expect(events).toHaveLength(1);
     const text = exceptionText(events);
     expect(text).toContain('GitLab project listing failed with status 429');
-    expect(text).not.toContain('private-ca.example.test');
+    expect(loggedFailureLines()).toEqual([
+      {
+        event: 'gitlab.repositories_fetch_failed',
+        kind: 'gitlab_status',
+        gitlabStatus: 429,
+        retryable: true,
+      },
+    ]);
   });
 
   it('sends one event for an unexpected certificate failure without the certificate details', async () => {
@@ -301,6 +324,42 @@ describe('organizationCloudAgentNextRouter.prepareSession GitLab failure reports
     expect(events).toHaveLength(1);
     const text = exceptionText(events);
     expect(text).toContain('GitLab repository read failed with Error');
-    expect(text).not.toContain('private-ca.example.test');
+    expect(loggedFailureLines()).toEqual([
+      {
+        event: 'gitlab.repositories_fetch_failed',
+        kind: 'other',
+        errorName: 'Error',
+        retryable: false,
+      },
+    ]);
+    const reported = `${text} | ${JSON.stringify(loggedFailureLines())}`;
+    expect(reported).not.toContain('gitlab.example.test');
+    expect(reported).not.toContain('private-ca.example.test');
+  });
+
+  it('names an invalid project listing without its body or a second event', async () => {
+    mockFetch.mockResolvedValue(
+      new Response(JSON.stringify({ marker: 'private-project-name' }), { status: 200 })
+    );
+    const caller = createCaller({ user: { id: 'user-1', is_admin: false } as User });
+
+    await expect(prepare(caller)).rejects.toMatchObject({
+      code: 'SERVICE_UNAVAILABLE',
+      message: expect.stringContaining('Check this organization'),
+    });
+
+    const events = await sentEvents();
+    expect(events).toHaveLength(1);
+    expect(loggedFailureLines()).toEqual([
+      {
+        event: 'gitlab.repositories_fetch_failed',
+        kind: 'other',
+        errorName: 'GitLabProjectsResponseError',
+        reason: 'invalid_response',
+        retryable: false,
+      },
+    ]);
+    const reported = `${exceptionText(events)} | ${JSON.stringify(loggedFailureLines())}`;
+    expect(reported).not.toContain('private-project-name');
   });
 });

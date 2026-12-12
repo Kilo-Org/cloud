@@ -833,11 +833,14 @@ export type ControlPlaneSandboxPeer = SharedWorktreeChangesPeer & {
     originProof?: string;
     purpose?: 'presence-runner';
   }): Promise<ControlRuntimeCredentialProxyFenceScope | null>;
-  /** Admits one personal commit-signing attempt behind the strict origin gate. */
+  /** Admits one personal commit-signing attempt behind the strict egress proof gate. */
   authorizeGitCommitSigning(input: {
     sessionId: string;
     fence: ControlRuntimeCredentialProxyFence;
+    /** The runtime proxy origin header, for a provider that stamps one. */
     originProof?: string;
+    /** The stack proxy grant row, for an AWS EC2 sandbox. */
+    awsProof?: { instanceId: string; allocationId: string };
   }): Promise<GitCommitSigningAuthorization>;
   /**
    * Asks the Sandbox DO to serve the handle on behalf of a surviving member of
@@ -2627,6 +2630,40 @@ export class SandboxSessionV2 extends DurableObject<Env> {
     handle: string,
     originProof?: string
   ): Promise<SessionGitCommitSigningAuthorization> {
+    return this.authorizeGitCommitSigningFor(handle, {
+      proof: 'runtime-proxy-origin',
+      ...(originProof === undefined ? {} : { originProof }),
+    });
+  }
+
+  /**
+   * Authorizes one personal commit-signing attempt for an AWS EC2 sandbox. The
+   * stack proxy presents its grant row as the proof; the Sandbox DO checks that
+   * row against the live EC2 workspace before it applies the signing gates. The
+   * grant's sandbox must be this session's own sandbox.
+   */
+  async authorizeAwsGitCommitSigning(
+    handle: string,
+    proof: { instanceId: string; allocationId: string },
+    sandboxId: string
+  ): Promise<SessionGitCommitSigningAuthorization> {
+    return this.authorizeGitCommitSigningFor(handle, {
+      proof: 'aws-stack-proxy',
+      awsProof: proof,
+      sandboxId,
+    });
+  }
+
+  private async authorizeGitCommitSigningFor(
+    handle: string,
+    gate:
+      | { proof: 'runtime-proxy-origin'; originProof?: string }
+      | {
+          proof: 'aws-stack-proxy';
+          awsProof: { instanceId: string; allocationId: string };
+          sandboxId: string;
+        }
+  ): Promise<SessionGitCommitSigningAuthorization> {
     await this.initialized;
     const metadata = await this.getMetadata();
     const sandboxId = metadata?.workspace?.sandboxId;
@@ -2636,7 +2673,8 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       metadata === null ||
       sandboxId === undefined ||
       kiloSessionId === undefined ||
-      directory === undefined
+      directory === undefined ||
+      (gate.proof === 'aws-stack-proxy' && gate.sandboxId !== sandboxId)
     ) {
       return {
         type: 'denied',
@@ -2701,7 +2739,9 @@ export class SandboxSessionV2 extends DurableObject<Env> {
           kiloSessionId,
           directory,
           handle,
-          ...(originProof === undefined ? {} : { originProof }),
+          ...(gate.proof === 'runtime-proxy-origin' && gate.originProof !== undefined
+            ? { originProof: gate.originProof }
+            : {}),
         },
         correlation: {
           sessionId: metadata.identity.sessionId,
@@ -2732,7 +2772,11 @@ export class SandboxSessionV2 extends DurableObject<Env> {
         peer.authorizeGitCommitSigning({
           sessionId: this.sessionId,
           fence: fence.fence,
-          ...(originProof === undefined ? {} : { originProof }),
+          ...(gate.proof === 'runtime-proxy-origin'
+            ? gate.originProof === undefined
+              ? {}
+              : { originProof: gate.originProof }
+            : { awsProof: gate.awsProof }),
         }),
         this.sessionTimers().scopeResolutionMs,
         'Personal commit signing authorization timed out'

@@ -44,7 +44,10 @@ import {
   type TestSigner,
 } from '@kilocode/sts-contracts/testing';
 import { lockSessionRetirement } from '../../src/services/session-row';
-import { sendWithSessionRetirementFence } from '../../src/services/session-creation-fence';
+import {
+  sendWithSessionRetirementFence,
+  sessionRetirementForCreation,
+} from '../../src/services/session-creation-fence';
 import {
   SessionDeleteRaceError,
   type SessionDeleteTransaction,
@@ -55,6 +58,7 @@ import {
   confirmManagedPersonalSessionTeardown,
   prepareManagedPersonalSessionDelete,
 } from '../../src/services/personal-session-tree';
+import { sqlStateOf } from '../../src/util/db-failure';
 
 import { readPersonalRelayLineage } from '../../src/services/personal-relay-sessions';
 
@@ -430,6 +434,31 @@ async function waitForBlockedBackend(queryPattern: string, timeoutMs = 2_000): P
         [queryPattern]
       );
       if (rows.some(row => row.blockers.length > 0)) return true;
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    return false;
+  } finally {
+    observer.release();
+  }
+}
+
+async function waitsForApplicationBlockedBy(
+  applicationName: string,
+  blockerPid: number,
+  timeoutMs = 2_000
+): Promise<boolean> {
+  const observer = await client.pool.connect();
+  try {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const { rows } = await observer.query<{ pid: number }>(
+        `select pid from pg_stat_activity
+          where wait_event_type = 'Lock'
+            and application_name = $1
+            and $2 = any(pg_blocking_pids(pid))`,
+        [applicationName, blockerPid]
+      );
+      if (rows.length > 0) return true;
       await new Promise(resolve => setTimeout(resolve, 25));
     }
     return false;
@@ -2050,6 +2079,163 @@ describe('Session Ingest personal browser deletion', () => {
         )
       );
   });
+
+  it('does not serialize sibling retirement fences under one parent', async () => {
+    const parent = await seedSession();
+    const first = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const second = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const holderName = `hold-sibling-${parent}`;
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = client.db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('application_name', ${holderName}, true)`);
+      await sessionRetirementForCreation(tx, {
+        kiloUserId: userId,
+        sessionId: first,
+        parentSessionId: parent,
+      });
+      held.resolve();
+      await release.promise;
+    });
+    void holder.catch(held.reject);
+    await held.promise;
+    try {
+      await expect(
+        client.db.transaction(async tx => {
+          await tx.execute(sql`SET LOCAL lock_timeout = '300ms'`);
+          await sessionRetirementForCreation(tx, {
+            kiloUserId: userId,
+            sessionId: second,
+            parentSessionId: parent,
+          });
+        })
+      ).resolves.toBeUndefined();
+    } finally {
+      release.resolve();
+      await holder;
+    }
+  });
+
+  it('keeps the retirement fence exclusive against a sibling writer', async () => {
+    const parent = await seedSession();
+    const child = `ses_${crypto.randomUUID().replaceAll('-', '').slice(0, 26)}`;
+    const holderName = `hold-exclusive-${parent}`;
+    const held = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const holder = client.db.transaction(async tx => {
+      await tx.execute(sql`SELECT set_config('application_name', ${holderName}, true)`);
+      await lockSessionRetirement(tx, userId, [parent]);
+      held.resolve();
+      await release.promise;
+    });
+    void holder.catch(held.reject);
+    await held.promise;
+    try {
+      const error = await client.db
+        .transaction(async tx => {
+          await tx.execute(sql`SET LOCAL lock_timeout = '300ms'`);
+          await sessionRetirementForCreation(tx, {
+            kiloUserId: userId,
+            sessionId: child,
+            parentSessionId: parent,
+          });
+        })
+        .then(
+          () => null,
+          (failure: unknown) => failure
+        );
+      expect(sqlStateOf(error)).toBe('55P03');
+    } finally {
+      release.resolve();
+      await holder;
+    }
+  });
+
+  it('keeps an adoption from deadlocking with a projection on the same child', async () => {
+    const child = await seedSession(null, { parent_session_id: null });
+    const scopeId = `agent-${child}`;
+    const root = await seedSession(null, { cloud_agent_session_id: scopeId });
+    const projectionName = `projection-${child}`;
+    const adoptionName = `adoption-${child}`;
+    const projectionPid = Promise.withResolvers<number>();
+    const childLocked = Promise.withResolvers<void>();
+    const updateNow = Promise.withResolvers<void>();
+    const projection = client.db.transaction(async tx => {
+      const { rows } = await tx.execute<{ pid: number }>(sql`SELECT pg_backend_pid()::int AS pid`);
+      if (!rows[0]) throw new Error('Missing projection backend PID');
+      projectionPid.resolve(rows[0].pid);
+      await tx.execute(sql`SELECT set_config('application_name', ${projectionName}, true)`);
+      await sessionRetirementForCreation(tx, {
+        kiloUserId: userId,
+        sessionId: child,
+        parentSessionId: root,
+      });
+      await tx
+        .select({ id: cli_sessions_v2.session_id })
+        .from(cli_sessions_v2)
+        .where(and(eq(cli_sessions_v2.session_id, child), eq(cli_sessions_v2.kilo_user_id, userId)))
+        .for('update');
+      childLocked.resolve();
+      await updateNow.promise;
+      await tx
+        .update(cli_sessions_v2)
+        .set({ parent_session_id: root })
+        .where(
+          and(eq(cli_sessions_v2.session_id, child), eq(cli_sessions_v2.kilo_user_id, userId))
+        );
+    });
+    void projection.catch(() => undefined);
+    await childLocked.promise;
+
+    const adoption = request(
+      '/internal/cloud-agent/v1/session',
+      legacyBearer,
+      {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-internal-secret': internalSecret,
+          [cloudAgentSessionScopeHeaders.protocolVersion]: '1',
+          [cloudAgentSessionScopeHeaders.cloudAgentSessionId]: scopeId,
+          [cloudAgentSessionScopeHeaders.rootKiloSessionId]: root,
+          [cloudAgentSessionScopeHeaders.trustedLineage]: '1',
+        },
+        body: JSON.stringify({ sessionId: child, parentSessionId: root }),
+      },
+      deletionEnvFor(adoptionName)
+    );
+
+    try {
+      expect(await waitsForApplicationBlockedBy(adoptionName, await projectionPid.promise)).toBe(
+        true
+      );
+      updateNow.resolve();
+      expect((await adoption).status).toBe(200);
+      await projection;
+
+      const [adopted] = await client.db
+        .select({
+          parent: cli_sessions_v2.parent_session_id,
+          scope: cli_sessions_v2.cloud_agent_session_scope_id,
+        })
+        .from(cli_sessions_v2)
+        .where(
+          and(eq(cli_sessions_v2.session_id, child), eq(cli_sessions_v2.kilo_user_id, userId))
+        );
+      expect(adopted).toEqual({ parent: root, scope: scopeId });
+    } finally {
+      updateNow.resolve();
+      await Promise.allSettled([adoption, projection]);
+      await client.db
+        .delete(cli_sessions_v2)
+        .where(
+          and(
+            eq(cli_sessions_v2.kilo_user_id, userId),
+            inArray(cli_sessions_v2.session_id, [child, root])
+          )
+        );
+    }
+  }, 15_000);
 
   it('resumes a partially erased delete instead of answering 404', async () => {
     const root = await seedSession();

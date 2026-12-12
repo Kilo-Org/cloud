@@ -1194,6 +1194,28 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
     expect(await messageStatus(stub, 'm1')).toBe('running');
   });
 
+  it('stops every open message at once without cancelling the workspace', async () => {
+    const { sessionId, stub, peer } = await setup();
+    peer.prepareView = peer.view('ready');
+    await stub.send(promptPayload('m1'));
+    await waitFor(async () => expect(await messageStatus(stub, 'm1')).toBe('running'));
+    peer.prepareView = peer.view('preparing');
+    await stub.onRoute({ state: 'preparing', attemptId: peer.attemptId });
+    await stub.send(promptPayload('m2'));
+    await stub.send(promptPayload('m3'));
+    const preparesBefore = peer.prepareCalls.length;
+
+    await expect(stub.stopMessages()).resolves.toEqual({ dropped: 2, interrupted: true });
+
+    for (const id of ['m1', 'm2', 'm3']) {
+      expect(await messageStatus(stub, id)).toBe('interrupted');
+    }
+    expect(peer.abortCalls).toEqual([sessionId]);
+    expect(peer.cancelWorkspaceCalls).toEqual([]);
+    expect(peer.prepareCalls).toHaveLength(preparesBefore);
+    await expect(stub.stopMessages()).resolves.toEqual({ dropped: 0, interrupted: false });
+  });
+
   it('ignores a late outcome for a terminal message and keeps a newer accepted one', async () => {
     const { sessionId, stub, peer } = await setup();
     peer.prepareView = peer.view('preparing');

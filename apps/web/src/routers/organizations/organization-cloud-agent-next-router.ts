@@ -37,7 +37,10 @@ import {
   fetchGitLabRepositoriesForOrganization,
   validateGitLabRepoAccessForOrganization,
 } from '@/lib/cloud-agent/gitlab-integration-helpers';
-import { captureException } from '@sentry/nextjs';
+import {
+  GitLabRepositoriesFetchError,
+  isRetryableGitLabRepositoriesFailure,
+} from '@/lib/cloud-agent/gitlab-repositories-failure';
 import { orderRepositoriesByUsage } from '@/lib/cloud-agent/order-repositories';
 import {
   listProviderRepositoryBranches,
@@ -184,6 +187,10 @@ const WORKSPACE_ARTIFACTS_UNAVAILABLE_MESSAGE =
 const WORKSPACE_ARTIFACT_NOT_FOUND_MESSAGE = 'Workspace artifact not found';
 const SESSION_NOT_FOUND_MESSAGE = WORKER_SESSION_NOT_FOUND_MESSAGE;
 const BRANCH_LISTING_UNAVAILABLE_MESSAGE = 'Repository branches took too long to load. Try again.';
+const GITLAB_PROJECT_VALIDATION_UNAVAILABLE_MESSAGE =
+  'GitLab is temporarily unavailable or rate limiting requests. Try again in a moment.';
+const GITLAB_PROJECT_VALIDATION_FAILED_MESSAGE =
+  "Could not verify access to that GitLab project. Check this organization's GitLab connection and try again.";
 
 function buildTerminalUrl(params: {
   cloudAgentSessionId: string;
@@ -582,16 +589,19 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
             gitlabProject
           );
         } catch (error) {
-          captureException(error, {
-            tags: {
-              component: 'cloud-agent-next-router',
-              op: 'organization-gitlab-project-resolution',
-            },
-          });
+          // One failure, one report: the procedure throws the classified cause
+          // and the tRPC Sentry middleware captures that answer. An inner
+          // capture here would file the same request twice. The helper already
+          // wrote the one structured line that names the failure class.
+          const retryable =
+            error instanceof GitLabRepositoriesFetchError &&
+            isRetryableGitLabRepositoriesFailure(error.failure);
           throw new TRPCError({
             code: 'SERVICE_UNAVAILABLE',
-            message:
-              "Could not verify access to that GitLab project. Check this organization's GitLab connection and try again.",
+            message: retryable
+              ? GITLAB_PROJECT_VALIDATION_UNAVAILABLE_MESSAGE
+              : GITLAB_PROJECT_VALIDATION_FAILED_MESSAGE,
+            cause: error,
           });
         }
         if (!projectAvailable) {

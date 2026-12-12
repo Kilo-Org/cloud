@@ -42,6 +42,7 @@ import type * as PendingUploadsModule from '@/lib/r2/cloud-agent-pending-uploads
 import type * as StreamTicketModule from '@/lib/cloud-agent/stream-ticket';
 import type * as PreviewOpenUrlModule from '@/lib/cloud-agent/preview-open-url';
 import type * as UtsEntryTicketModule from '@/lib/cloud-agent/uts-entry-ticket';
+import { GitLabRepositoriesFetchError } from '@/lib/cloud-agent/gitlab-repositories-failure';
 import type {
   organizationPrepareSessionNextSchema,
   SandboxStatusSnapshot,
@@ -3255,15 +3256,38 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
       expect(mockPrepareSession).not.toHaveBeenCalled();
     });
 
-    it('answers a retryable error when the project lookup cannot complete', async () => {
+    it('answers a retry message for a rate-limited project lookup', async () => {
+      mockValidateGitLabRepoAccessForOrganization.mockRejectedValue(
+        new GitLabRepositoriesFetchError(
+          { kind: 'gitlab_status', gitlabStatus: 429 },
+          new Error('rate limited')
+        )
+      );
+      const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
+
+      await expect(caller.prepareSession(gitlabInput)).rejects.toMatchObject({
+        code: 'SERVICE_UNAVAILABLE',
+        message: expect.stringContaining('Try again'),
+      });
+
+      // The procedure answer is the one report; the router no longer captures
+      // the inner error as well.
+      expect(mockCaptureException).not.toHaveBeenCalled();
+      expect(mockBuildGitLabCloneUrl).not.toHaveBeenCalled();
+      expect(mockPrepareSession).not.toHaveBeenCalled();
+    });
+
+    it('keeps the connection guidance for an unexpected project lookup failure', async () => {
       mockValidateGitLabRepoAccessForOrganization.mockRejectedValue(new Error('cache offline'));
       const caller = createCaller({ user: { id: 'member-user', is_admin: false } as User });
 
       await expect(caller.prepareSession(gitlabInput)).rejects.toMatchObject({
         code: 'SERVICE_UNAVAILABLE',
+        message: expect.stringContaining('Check this organization'),
+        cause: expect.objectContaining({ message: 'cache offline' }),
       });
 
-      expect(mockCaptureException).toHaveBeenCalled();
+      expect(mockCaptureException).not.toHaveBeenCalled();
       expect(mockBuildGitLabCloneUrl).not.toHaveBeenCalled();
       expect(mockPrepareSession).not.toHaveBeenCalled();
     });

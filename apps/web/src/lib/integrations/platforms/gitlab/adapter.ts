@@ -624,6 +624,21 @@ export async function fetchGitLabUser(
   return readGitLabObject<GitLabUser>(response, 'user fetch');
 }
 
+/**
+ * An HTTP refusal from the GitLab projects API. The status is the only provider
+ * detail a caller can act on; the response body is never included, so a message
+ * built from this error cannot leak a token or a project path.
+ */
+export class GitLabProjectsFetchError extends Error {
+  constructor(
+    readonly status: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'GitLabProjectsFetchError';
+  }
+}
+
 export async function fetchGitLabProjects(
   accessToken: string,
   instanceUrl: string = DEFAULT_GITLAB_URL
@@ -654,7 +669,10 @@ export async function fetchGitLabProjects(
         logExceptInTest('GitLab projects fetch failed:', {
           status: response.status,
         });
-        throw new Error(`GitLab projects fetch failed: ${response.status}`);
+        throw new GitLabProjectsFetchError(
+          response.status,
+          `GitLab projects fetch failed: ${response.status}`
+        );
       }
 
       const data = await readGitLabList<GitLabProject>(response, 'projects fetch');

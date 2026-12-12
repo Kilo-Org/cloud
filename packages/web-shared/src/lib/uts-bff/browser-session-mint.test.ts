@@ -210,16 +210,20 @@ describe('mintFromRequestSession', () => {
       ],
       [
         { kind: 'failed', reason: 'refused', error: 'pats_disabled', httpStatus: 403 },
-        { kind: 'refused', reason: 'denied', error: 'pats_disabled', httpStatus: 403 },
+        { kind: 'refused', reason: 'denied', detail: 'refused', error: 'pats_disabled' },
       ],
       [
         { kind: 'failed', reason: 'refused', error: 'invalid_target', httpStatus: 400 },
         {
           kind: 'refused',
           reason: 'invalid_request',
+          detail: 'refused',
           error: 'invalid_target',
-          httpStatus: 400,
         },
+      ],
+      [
+        { kind: 'failed', reason: 'client_key_invalid', error: null, httpStatus: null },
+        { kind: 'refused', reason: 'unavailable', detail: 'client_key_invalid' },
       ],
     ];
     for (const [outcome, expected] of cases) {

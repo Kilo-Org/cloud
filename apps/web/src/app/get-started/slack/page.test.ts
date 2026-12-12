@@ -155,7 +155,8 @@ describe('GetStartedSlackPage', () => {
     const html = renderToStaticMarkup(await renderPage({ error: 'DIFFERENT-OAUTH' }));
 
     expect(html).toContain('Get Started with Kilo for Slack');
-    expect(html).toContain('different');
+    expect(html).toContain('data-error-notification="true"');
+    expect(html).toContain('An account already exists with this email');
     expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
     expect(mockedRedirect).not.toHaveBeenCalled();
   });

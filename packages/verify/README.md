@@ -220,7 +220,7 @@ Fail-closed and caching rules:
 | Feed: the library verifies each head under a feed key and each new list against its hash | `revocation.ts` `verifyFeedHead`, `parseRevocationList` | heads and lists that do not count |
 | Feed: a head over 30 s old, more than 5 s in the future, older than the held one, or of the held head's second over another list counts as failed | `revocation.ts` | heads and lists that do not count; heads from the future |
 | Feed: retry wait 5 s, doubling per failure up to 30 s while the copy still serves short tokens | `revocation.ts` | head-age limits while the feed is down |
-| Feed: every credential refuses a head older than 55 s, even cached (I1: revocation within 60 s wall clock, less the 5 s head skew) | `maxHeadAgeForLifetime` | head-age limits while the feed is down |
+| Feed: every credential refuses a head older than 55 s, even cached (I1: revocation within 60 s wall clock, less the 5 s head skew) | `FEED_MAX_HEAD_AGE_MS` | head-age limits while the feed is down |
 | Cold start: one bootstrap call fills the UTS key set and the feed; `warm` starts it beside the STS key set | `bootstrap.ts`, `warm` | `bootstrap.test.ts` |
 | Cold start: a UTS bearer that cannot be a token of the route (not a compact JWS, another issuer, a non-token `kid`) is 401 before a bootstrap call; a plausible one still starts it and is 503 while verification data is unavailable | `inspectSignedToken`, `verifyUtsToken` | `cold-bootstrap.test.ts` |
 | PAT: malformed is 401 with no cache write | `verifyPat` | `pat.test.ts` offline check |

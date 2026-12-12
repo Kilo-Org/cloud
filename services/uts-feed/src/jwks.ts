@@ -11,6 +11,7 @@ import {
   type UtsJwks,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
+import { timedRpcCall } from './rpc';
 
 /**
  * A set whose newest signer keys were read from their signer objects less than this long ago
@@ -117,18 +118,6 @@ type MintRead =
   | { status: 'answered'; answer: SignerKeysAnswer; receivedAt: number }
   | KeySetFailure;
 
-const GUARD_EXPIRED = Symbol('guard expired');
-
-/**
- * Runs the RPC disposer of `result`, which workerd gives every object an RPC call returns. A
- * result that is not an object, such as `null`, carries none.
- */
-function disposeResult(result: unknown): void {
-  if (typeof result !== 'object' || result === null || !(Symbol.dispose in result)) return;
-  const dispose = result[Symbol.dispose];
-  if (typeof dispose === 'function') dispose.call(result);
-}
-
 /**
  * Reads every signer's and both feed objects' keys from the mint Worker's `SignerKeys`
  * entrypoint over the service binding. A call that has not answered after the read guard is a
@@ -136,43 +125,28 @@ function disposeResult(result: unknown): void {
  * carry `uts-feed-` kids and token keys `uts-token-` kids in the same `keys` array.
  */
 async function readFromMint(mint: SignerKeysBinding): Promise<MintRead> {
-  // Created in an async callback, so a binding that throws as it is called becomes a rejection
-  // that the catch below answers.
-  const call = Promise.try(async () => await mint.signerKeys({ feeds: true }));
-  const guard = Promise.withResolvers<typeof GUARD_EXPIRED>();
-  const timer = setTimeout(() => guard.resolve(GUARD_EXPIRED), KEY_SET_READ_GUARD_MS);
-  // The call's result is unknown until validated, so it also covers the guard's symbol.
-  let result: unknown;
-  try {
-    result = await Promise.race([call, guard.promise]);
-  } catch (error) {
-    console.error(JSON.stringify({ event: 'uts_feed.signer_keys.failed', error: String(error) }));
-    return { status: 'unavailable' };
-  } finally {
-    clearTimeout(timer);
-  }
-  if (result === GUARD_EXPIRED) {
-    console.error(JSON.stringify({ event: 'uts_feed.signer_keys.timed_out' }));
-    void call.then(disposeResult, () => undefined);
+  const timed = await timedRpcCall(
+    () => mint.signerKeys({ feeds: true }),
+    SignerKeysReadSchema,
+    KEY_SET_READ_GUARD_MS,
+    'uts_feed.signer_keys'
+  );
+  if (timed.status === 'failed' || timed.status === 'timed_out') {
     return { status: 'unavailable' };
   }
-  // The parse copies the plain data out and never throws; the disposer is a symbol key, which it
-  // leaves behind.
-  const parsed = SignerKeysReadSchema.safeParse(result);
-  disposeResult(result);
-  if (!parsed.success) {
-    console.error(JSON.stringify({ event: 'uts_feed.signer_keys.invalid_answer' }));
+  if (timed.status === 'invalid') {
     return { status: 'misconfigured', reason: 'invalid_answer' };
   }
-  if (parsed.data.status === 'refused') {
+  const parsed = timed.data;
+  if (parsed.status === 'refused') {
     console.error(JSON.stringify({ event: 'uts_feed.signer_keys.refused' }));
     return { status: 'misconfigured', reason: 'refused' };
   }
-  if (parsed.data.status === 'misconfigured') {
+  if (parsed.status === 'misconfigured') {
     console.error(JSON.stringify({ event: 'uts_feed.signer_keys.shard_refused' }));
     return { status: 'misconfigured', reason: 'shard_refused' };
   }
-  const { answer } = parsed.data;
+  const { answer } = parsed;
   const failed = [...answer.signers, ...(answer.feeds ?? [])].filter(
     entry => entry.status !== 'ok'
   );

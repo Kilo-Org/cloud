@@ -99,13 +99,21 @@ export async function completeSecretCrudConfirmation(
   return { outcome: 'confirmed' };
 }
 
-/** The pending confirmation a finish call names, for this session only. */
+export type ReadSecretCrudConfirmationResult =
+  | {
+      outcome: 'ok';
+      confirmation: { id: string; action: string; requestId: string; nonce: string };
+    }
+  | { outcome: 'no_session' }
+  | { outcome: 'unknown_challenge' };
+
+/** The pending confirmation a finish call names, for this live handled session only. */
 export async function readSecretCrudConfirmation(
   tx: UtsDb,
   input: { sessionTokenHash: Uint8Array; challengeHash: Uint8Array }
-): Promise<{ id: string; action: string; requestId: string; nonce: string } | null> {
+): Promise<ReadSecretCrudConfirmationResult> {
   const live = await liveBrowserSession(tx, input.sessionTokenHash);
-  if (!live) return null;
+  if (!live || !(await sessionHasHandle(tx, live.id))) return { outcome: 'no_session' };
   const [row] = await tx
     .select({
       id: secretCrudConfirmations.id,
@@ -122,5 +130,5 @@ export async function readSecretCrudConfirmation(
         gt(secretCrudConfirmations.expiresAt, sql`now()`)
       )
     );
-  return row ?? null;
+  return row ? { outcome: 'ok', confirmation: row } : { outcome: 'unknown_challenge' };
 }

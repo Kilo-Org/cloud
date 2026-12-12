@@ -4,8 +4,7 @@ import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { applyMigrations, loadMigrations } from '../../scripts/migrator';
 import { IdentityStore, createUtsDb } from '../../src/db/client';
-import { NoticeAttemptRowSchema, SignInRowSchema } from '../../src/db/rows';
-import { browserSessions } from '../../src/db/schema';
+import { browserSessions, signIns as signInTable } from '../../src/db/schema';
 import { credentialNotices } from '../../src/notices/credential';
 import { type NoticeDeps, dispatchNotice, sweepNotices } from '../../src/notices/dispatch';
 import {
@@ -130,11 +129,20 @@ async function browserSignIn(
 }
 
 async function signIns(accountId: string) {
-  const result = await owner.query(
-    'SELECT * FROM uts.sign_ins WHERE account_id = $1 ORDER BY signed_in_at, id',
-    [accountId]
-  );
-  return result.rows.map(row => SignInRowSchema.parse(row));
+  return createUtsDb(owner)
+    .select({
+      session_kind: signInTable.sessionKind,
+      amr: signInTable.amr,
+      device_label: signInTable.deviceLabel,
+      asn: signInTable.asn,
+      country: signInTable.country,
+      new_device: signInTable.newDevice,
+      new_network: signInTable.newNetwork,
+      notice_id: signInTable.noticeId,
+    })
+    .from(signInTable)
+    .where(eq(signInTable.accountId, accountId))
+    .orderBy(signInTable.signedInAt, signInTable.id);
 }
 
 async function noticeRows(accountId: string) {
@@ -151,14 +159,11 @@ async function noticeRows(accountId: string) {
 }
 
 async function attempts(noticeId: string) {
-  const result = await owner.query(
-    'SELECT * FROM uts.notice_attempts WHERE notice_id = $1 ORDER BY round, position',
+  const { rows } = await owner.query<{ round: number; channel: string; outcome: string }>(
+    'SELECT round, channel, outcome FROM uts.notice_attempts WHERE notice_id = $1 ORDER BY round, position',
     [noticeId]
   );
-  return result.rows.map(row => {
-    const attempt = NoticeAttemptRowSchema.parse(row);
-    return { round: attempt.round, channel: attempt.channel, outcome: attempt.outcome };
-  });
+  return rows;
 }
 
 /** A notice as the statement of a change writes it; no login role writes one itself. */

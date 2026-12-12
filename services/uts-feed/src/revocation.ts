@@ -9,8 +9,8 @@ import {
   type FeedReadsBinding,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
-import type { z } from 'zod';
 import type { FeedConfig } from './env';
+import { timedRpcCall } from './rpc';
 
 /**
  * The feed Worker's side of the revocation feed (design 5.6, "Reading"): it reads a head from the
@@ -91,49 +91,6 @@ function readOrder(state: FeedFailures, now: number): number[] {
     return failedAt === null || now - failedAt >= FEED_FAILED_OBJECT_MS;
   };
   return [...all.filter(healthy), ...all.filter(feed => !healthy(feed))];
-}
-
-function disposeResult(result: unknown): void {
-  if (typeof result !== 'object' || result === null || !(Symbol.dispose in result)) return;
-  const dispose = result[Symbol.dispose];
-  if (typeof dispose === 'function') dispose.call(result);
-}
-
-const TIMED_OUT = Symbol('timed out');
-
-/**
- * One RPC call that has 1 second to answer, validated against `schema`. A call that throws,
- * times out or answers something else is null; a result that lands late is only disposed.
- */
-async function objectCall<Schema extends z.ZodType>(
-  call: () => Promise<unknown>,
-  schema: Schema,
-  event: string
-): Promise<z.output<Schema> | null> {
-  const pending = Promise.try(call);
-  const timer = Promise.withResolvers<typeof TIMED_OUT>();
-  const handle = setTimeout(() => timer.resolve(TIMED_OUT), FEED_OBJECT_TIMEOUT_MS);
-  let result: unknown;
-  try {
-    result = await Promise.race([pending, timer.promise]);
-  } catch (error) {
-    console.error(JSON.stringify({ event: `${event}.failed`, error: String(error) }));
-    return null;
-  } finally {
-    clearTimeout(handle);
-  }
-  if (result === TIMED_OUT) {
-    console.error(JSON.stringify({ event: `${event}.timed_out` }));
-    void pending.then(disposeResult, () => undefined);
-    return null;
-  }
-  const parsed = schema.safeParse(result);
-  disposeResult(result);
-  if (!parsed.success) {
-    console.error(JSON.stringify({ event: `${event}.invalid_answer` }));
-    return null;
-  }
-  return parsed.data;
 }
 
 /** Whether a head signed at `issuedAt` (seconds) may be served at `now`. */
@@ -310,7 +267,13 @@ async function headFromObjects(
   for (const feed of order) {
     if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline)
       return UNAVAILABLE;
-    const answer = await objectCall(() => reads.head(feed), FeedReadsHeadSchema, 'uts_feed.head');
+    const timed = await timedRpcCall(
+      () => reads.head(feed),
+      FeedReadsHeadSchema,
+      FEED_OBJECT_TIMEOUT_MS,
+      'uts_feed.head'
+    );
+    const answer = timed.status === 'ok' ? timed.data : null;
     const now = Date.now();
     if (answer?.status === 'ok' && servable(answer.issuedAt, now)) {
       state.failedAt[feed] = null;
@@ -430,11 +393,13 @@ async function listFromObjects(
   for (const feed of order) {
     if (deadline !== undefined && Date.now() + FEED_OBJECT_TIMEOUT_MS > deadline)
       return UNAVAILABLE;
-    const answer = await objectCall(
+    const timed = await timedRpcCall(
       () => reads.list(feed, hash),
       FeedReadsListSchema,
+      FEED_OBJECT_TIMEOUT_MS,
       'uts_feed.list'
     );
+    const answer = timed.status === 'ok' ? timed.data : null;
     if (answer?.status === 'ok') {
       // The copy gives the bytes their own ArrayBuffer, the type the verifier's port takes.
       const bytes = new Uint8Array(encoder.encode(answer.list));

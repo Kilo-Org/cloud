@@ -9,7 +9,7 @@ function claims(overrides: Partial<SignableClaims> = {}): SignableClaims {
     sub: 'user-1',
     client_id: 'kilo-cli',
     iat: 1_800_000_000,
-    jti: 'jti-1',
+    jti: '24fe3a4b-f063-43c9-85a2-22ea9733801c',
     scope: 'gateway:models.read',
     env: 'production',
     ...overrides,
@@ -22,9 +22,9 @@ describe('SignableClaimsSchema', () => {
   it('accepts the RFC 9068 claims with the Kilo claims and a nested actor chain', () => {
     const parsed = SignableClaimsSchema.parse(
       claims({
-        org: 'org-1',
+        org: '9c29d4fa-ef23-4f90-b2d8-d0bb2215bdac',
         req: 'cloud-agent',
-        sid: 'grant-1',
+        sid: '60223b50-29a9-491c-aa4e-22e9921874bf',
         auth_time: 1_799_999_000,
         amr: ['passkey'],
         act: { sub: 'service:a', client_id: 'a', act: { sub: 'service:b' } },

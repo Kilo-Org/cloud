@@ -6,8 +6,10 @@ import {
   WidgetGrantRevocationsSchema,
   ProtectedResourceMetadataSchema,
   type WidgetGrantRevocations,
+  decodeBase64Url,
   feedReaderSources,
   resourceOriginOf,
+  rpcCall,
   utsScopeEntry,
   workflowScopeEligible,
   type FeedReaderBinding,
@@ -36,10 +38,9 @@ export type UtsAccessTokenClaims = Extract<VerifySuccess, { credential: 'access_
 function base64UrlJson(segment: string): unknown {
   if (!/^[A-Za-z0-9_-]+$/.test(segment)) return null;
   try {
-    const padded = segment.replace(/-/g, '+').replace(/_/g, '/');
-    const binary = atob(padded.padEnd(padded.length + ((4 - (padded.length % 4)) % 4), '='));
-    const bytes = Uint8Array.from(binary, char => char.charCodeAt(0));
-    return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(bytes));
+    return JSON.parse(
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(decodeBase64Url(segment))
+    );
   } catch {
     return null;
   }
@@ -518,6 +519,17 @@ export function createUtsUserGate<Route extends string>(
 }
 
 /**
+ * How long a widget-grant read waits for the feed Worker: past the feed Worker's own guard, so
+ * its bounded `unavailable` answer can arrive first. A result that lands later is only disposed.
+ */
+export const WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS = 5_000;
+
+const WIDGET_REVOCATIONS_UNAVAILABLE: WidgetGrantRevocations = {
+  status: 'unavailable',
+  retryAfterSeconds: 5,
+};
+
+/**
  * Which of these widget grants the identity store no longer holds as active. It reads the grant
  * rows through the feed Worker's widget lookup, never the shared short-lived revocation feed.
  * `options.held` also names the live grants a prepared authority hold masks, so a caller can
@@ -529,11 +541,19 @@ export async function readWidgetGrantRevocations(
   options?: { held?: boolean }
 ): Promise<WidgetGrantRevocations> {
   if (feed?.widgetRevocations === undefined || sids.length === 0) {
-    return { status: 'unavailable', retryAfterSeconds: 5 };
+    return WIDGET_REVOCATIONS_UNAVAILABLE;
   }
+  const controller = new AbortController();
+  const handle = setTimeout(() => controller.abort(), WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS);
   try {
-    return WidgetGrantRevocationsSchema.parse(await feed.widgetRevocations(sids, options));
+    return await rpcCall(
+      () => feed.widgetRevocations?.(sids, options) ?? Promise.resolve(undefined),
+      WidgetGrantRevocationsSchema,
+      controller.signal
+    );
   } catch {
-    return { status: 'unavailable', retryAfterSeconds: 5 };
+    return WIDGET_REVOCATIONS_UNAVAILABLE;
+  } finally {
+    clearTimeout(handle);
   }
 }

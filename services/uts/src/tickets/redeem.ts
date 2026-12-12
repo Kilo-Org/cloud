@@ -20,7 +20,7 @@ async function liveSourceExpiry(tx: UtsDb, ticket: Ticket, authority: OrgAuthori
   // subject hold fences the redemption of a grant ticket as it does a browser-session one.
   if (ticket.orgId !== null) {
     authorityForBoundRow(ticket.orgId, authority);
-    await lockSelectedOrgAuthority(tx, ticket.accountId, ticket.orgId);
+    await lockSelectedOrgAuthority(tx, ticket.accountId);
   }
   if (ticket.grantId !== null) {
     const [live] = await tx

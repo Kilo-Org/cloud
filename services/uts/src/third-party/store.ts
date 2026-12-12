@@ -7,7 +7,6 @@ import { and, desc, eq, gt, isNotNull, isNull, sql } from 'drizzle-orm';
 import {
   IdentityStoreError,
   type IdentityStore,
-  type UtsDb,
   type WaitUntil,
   withIdentityStore,
 } from '../db/client';
@@ -21,7 +20,7 @@ import {
 } from '../db/schema';
 import { subjectNotRevoked } from '../bff/session-queries';
 import type { FeedEntry } from '../revocation/entries';
-import { requiresSelectedOrgProof } from '../sso-authority/prefetch';
+import { requiresSelectedOrgProof, sessionAuthorityTarget } from '../sso-authority/prefetch';
 import type { OrgsDirectory, SsoAuthority } from '../sso-authority/ports';
 import {
   type OrgAuthorityAnswer,
@@ -29,7 +28,7 @@ import {
   resolveOrgAuthorityOrNull,
 } from '../sso-authority/ports';
 import { selectedOrgSsoFromBrowser } from '../subjects/selected-sso';
-import { consentOrgAllowed, grantConsent, withdrawConsent } from './consent-store';
+import { grantConsent, withdrawConsent } from './consent-store';
 import type { ClientMetadata } from './metadata';
 
 /** A cached third-party client that may authorize. */
@@ -269,21 +268,6 @@ function cachedClient(
   };
 }
 
-/** The live proof a session carries, read before the grant's transaction. */
-async function sessionProofOf(db: UtsDb, tokenHash: Uint8Array) {
-  const [session] = await db
-    .select({
-      accountId: browserSessions.accountId,
-      ssoConnectionId: browserSessions.ssoConnectionId,
-      ssoOrganizationId: browserSessions.ssoOrganizationId,
-    })
-    .from(browserSessions)
-    .where(
-      and(sql`${browserSessions.tokenHash} = ${tokenHash}`, eq(browserSessions.status, 'active'))
-    );
-  return session;
-}
-
 /** Every third-party statement over one identity-store connection. */
 export function identityStoreThirdParty(
   store: IdentityStore,
@@ -513,15 +497,10 @@ export function identityStoreThirdParty(
     },
 
     grantConsent: async input => {
-      const session = await store.drizzle(db => sessionProofOf(db, input.sessionTokenHash));
-      const orgAllowed = await consentOrgAllowed(orgs, sso, {
-        orgId: input.orgId,
-        accountId: session?.accountId ?? null,
-        proof: {
-          ssoConnectionId: session?.ssoConnectionId ?? null,
-          ssoOrganizationId: session?.ssoOrganizationId ?? null,
-        },
-      });
+      const session =
+        input.orgId === null
+          ? null
+          : await store.drizzle(db => sessionAuthorityTarget(db, input.sessionTokenHash));
       const authority = await consentAuthority(
         orgs,
         sso,
@@ -529,7 +508,7 @@ export function identityStoreThirdParty(
         input.orgId,
         requiresSelectedOrgProof(input.scopes)
       );
-      return await store.transaction(tx => grantConsent(tx, input, orgAllowed, authority));
+      return await store.transaction(tx => grantConsent(tx, input, authority));
     },
 
     async listConsents(sessionTokenHash, cursor) {

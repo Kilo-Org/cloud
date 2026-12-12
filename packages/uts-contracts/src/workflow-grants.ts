@@ -123,10 +123,6 @@ export const WorkflowGrantMigrateGitForgeRequestSchema = z.strictObject({
    */
   idempotency_key: z.string().min(1).max(255),
 });
-export type WorkflowGrantMigrateGitForgeRequest = z.infer<
-  typeof WorkflowGrantMigrateGitForgeRequestSchema
->;
-
 export const WorkflowGrantMigrateGitForgeResponseSchema = z.strictObject({ grant_id: z.uuid() });
 
 /**
@@ -145,10 +141,6 @@ export const WorkflowGrantMigrateGitForgeRevokeRequestSchema = z.union([
     org: z.uuid().nullable().optional(),
   }),
 ]);
-export type WorkflowGrantMigrateGitForgeRevokeRequest = z.infer<
-  typeof WorkflowGrantMigrateGitForgeRevokeRequestSchema
->;
-
 export const WorkflowGrantMigrateGitForgeRevokeResponseSchema = z.strictObject({
   revoked: z.boolean(),
 });

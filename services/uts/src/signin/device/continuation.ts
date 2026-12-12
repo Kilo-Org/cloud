@@ -3,6 +3,7 @@ import { Buffer } from 'node:buffer';
 import { timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
 import { base64url, sha256 } from '../../token/credentials';
+import { uniqueCookie } from '../cookies';
 import { formatUserCode, normalizeUserCode, type UserCodeKey } from './user-code';
 
 /**
@@ -151,13 +152,7 @@ export function deviceFlowOf(path: string): string | null {
 
 /** The one cookie value a validated flow id carries, or null when it is gone or repeated. */
 function deviceFlowCookieValue(request: Request, flow: string): string | null {
-  const name = `${COOKIE_PREFIX}${flow}=`;
-  const values = (request.headers.get('Cookie') ?? '')
-    .split(';')
-    .map(part => part.trim())
-    .filter(part => part.startsWith(name))
-    .map(part => part.slice(name.length));
-  return values.length === 1 ? values[0] : null;
+  return uniqueCookie(request.headers.get('Cookie'), `${COOKIE_PREFIX}${flow}`);
 }
 
 /** The code a flow's link-form cookie carries, or null. */

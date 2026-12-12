@@ -133,7 +133,7 @@ async function issue(
     orgId ??= requestedOrgId;
     if (orgId !== null) {
       authorityForBoundRow(orgId, authority);
-      await lockSelectedOrgAuthority(tx, grant.accountId, orgId);
+      await lockSelectedOrgAuthority(tx, grant.accountId);
     }
     if (
       !selectedOrgAuthorityIsCurrent(authority, proof) ||
@@ -143,7 +143,7 @@ async function issue(
   } else {
     if (grant.orgId !== null) {
       authorityForBoundRow(grant.orgId, authority);
-      await lockSelectedOrgAuthority(tx, grant.accountId, grant.orgId);
+      await lockSelectedOrgAuthority(tx, grant.accountId);
       if (!selectedOrgAuthorityIsCurrent(authority, proof)) return { outcome: 'invalid_grant' };
     }
     if (!grant.allowedScopes.some(scope => scope.startsWith(`${input.audience}:`)))

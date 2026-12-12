@@ -16,8 +16,7 @@ import { jsonResponse } from '../responses';
 import type { ScopeRegistry } from '../scopes/policy';
 import {
   NO_VERIFIER_RETRY_SECONDS,
-  callerFailure,
-  serviceTokenFailure,
+  admitServiceCaller,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
@@ -90,25 +89,15 @@ export async function handleBotTokenRequest(
   if (mint.status !== 'on') return jsonResponse({ error: 'not_found' }, 404);
 
   // 2. The caller.
-  const check = await deps.callers(request.headers.get('Authorization'), UTS_BOT_TOKEN_MINT_SCOPE);
-  if (check.status !== 'verified' && check.status !== 'workload_refused') {
-    return serviceTokenFailure(check, UTS_BOT_TOKEN_MINT_SCOPE);
-  }
-  const workload = check.workload;
-  const policies =
-    check.status === 'verified' && workload !== null
-      ? mint.policies.filter(policy => policy.workload === workload)
-      : [];
-  if (check.status !== 'verified' || workload === null || policies.length === 0) {
-    console.warn(
-      JSON.stringify({
-        event: 'uts.internal.workload_refused',
-        scope: UTS_BOT_TOKEN_MINT_SCOPE,
-        workload,
-      })
-    );
-    return callerFailure(check);
-  }
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_BOT_TOKEN_MINT_SCOPE,
+    workload => mint.policies.some(policy => policy.workload === workload)
+  );
+  if (caller instanceof Response) return caller;
+  const { workload } = caller;
+  const policies = mint.policies.filter(policy => policy.workload === workload);
   if (mint.store === null) {
     return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
       'Retry-After': String(NO_VERIFIER_RETRY_SECONDS),

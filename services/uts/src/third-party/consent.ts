@@ -34,7 +34,7 @@ import { authorizationFormBinding, isSameOriginPost } from '../signin/requests';
 import { sessionCookieValue } from '../signin/session';
 import type { BrowserSession } from '../signin/store';
 import { sha256 } from '../token/credentials';
-import type { ConsentCursor, ThirdPartyAccess } from './store';
+import type { ConsentCursor, ThirdPartyAccess, ThirdPartyStore } from './store';
 
 /**
  * The consent screen of third-party clients (design 5.9, 5.11). It runs inside the sign-in pages'
@@ -102,7 +102,7 @@ function interaction(response: Response): HandoffResult {
 }
 
 export async function consentOrganizationPicker(
-  store: ThirdPartyAccess,
+  readOrganizations: ThirdPartyStore['consentOrganizations'],
   accountId: string,
   clientId: string,
   scopes: readonly string[],
@@ -113,7 +113,7 @@ export async function consentOrganizationPicker(
   const allowPersonal = orgScopeRefusal(scopes, null, null, registry) === null;
   const organizations = scopes.some(scope => registry(scope)?.accountOnly === true)
     ? []
-    : await store(access => access.consentOrganizations(accountId, clientId));
+    : await readOrganizations(accountId, clientId);
   const selected =
     submitted !== undefined
       ? submitted
@@ -143,18 +143,54 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       checkedScopes?: ReadonlySet<string>
     ): Promise<HandoffResult> => {
       try {
-        const picker =
-          deps.organizationPickerEnabled === true && selected === undefined
-            ? await consentOrganizationPicker(
-                deps.thirdParty,
-                session.accountId,
-                client.clientId,
-                pending.scopes,
-                deps.scopes,
-                pending.orgHint,
-                submitted
-              )
-            : undefined;
+        const showPicker = deps.organizationPickerEnabled === true && selected === undefined;
+        const stale = state === 'gate' || needsPasskeyStepUp(session.authTime, now());
+        const { picker, sessionNeedsStepUp, hasPasskey, consentedOrgs } =
+          showPicker || stale
+            ? await deps.thirdParty(async store => {
+                const picker = showPicker
+                  ? await consentOrganizationPicker(
+                      (accountId, clientId) => store.consentOrganizations(accountId, clientId),
+                      session.accountId,
+                      client.clientId,
+                      pending.scopes,
+                      deps.scopes,
+                      pending.orgHint,
+                      submitted
+                    )
+                  : undefined;
+                const denyOnly =
+                  picker !== undefined &&
+                  !picker.allowPersonal &&
+                  picker.organizations.length === 0;
+                const sessionNeedsStepUp =
+                  !denyOnly &&
+                  stale &&
+                  (state === 'gate' ||
+                    !(await store.hasFreshGateStepUp(session.accountId, session.sessionId)));
+                if (!sessionNeedsStepUp) {
+                  return { picker, sessionNeedsStepUp, hasPasskey: true, consentedOrgs: undefined };
+                }
+                const hasPasskey = await store.hasPasskey(
+                  session.accountId,
+                  deps.config.relyingParty.rpId
+                );
+                const consentedOrgs =
+                  picker === undefined
+                    ? undefined
+                    : await store.exactConsentedOrganizations(
+                        session.accountId,
+                        client.clientId,
+                        pending.scopes
+                      );
+                return { picker, sessionNeedsStepUp, hasPasskey, consentedOrgs };
+              })
+            : {
+                picker: undefined,
+                sessionNeedsStepUp: false,
+                hasPasskey: true,
+                consentedOrgs: undefined,
+              };
         const retryUnavailable =
           picker !== undefined &&
           typeof submitted === 'string' &&
@@ -169,41 +205,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             ? 'The requested organization is not available and your account has no organization this app can use. Deny this request to return to the app.'
             : 'The requested organization is not available for this account. Choose another option below or deny this request.'
           : undefined;
-        // A stale sign-in pre-arms the passkey step-up, unless this session already passed a gate
-        // step-up within 10 minutes: the store's gate accepts that instead of a recent sign-in.
-        // The common fresh-session path reads nothing extra.
-        const sessionNeedsStepUp =
-          state === 'gate' ||
-          (needsPasskeyStepUp(session.authTime, now()) &&
-            !(await deps.thirdParty(store =>
-              store.hasFreshGateStepUp(session.accountId, session.sessionId)
-            )));
-        // A step-up needs a passkey to run: without one the Allow button is a dead end, so the
-        // page offers a fresh sign-in (the same request with the method choice) instead.
-        const hasPasskey =
-          !sessionNeedsStepUp ||
-          (await deps.thirdParty(store =>
-            store.hasPasskey(session.accountId, deps.config.relyingParty.rpId)
-          ));
-        const signInAgainHref = (() => {
-          const url = new URL(request.url);
-          url.searchParams.set(UTS_SIGNIN_CHOICE_PARAM, '1');
-          return `${UTS_AUTHORIZE_PATH}${url.search}`;
-        })();
-        // The picker's preselected organization may already hold this exact consent, which the
-        // store reuses without the tier B check, so the page must not demand a passkey for it.
-        // Any listed organization can be reused, including one beside a refused or stale choice,
-        // and a personal choice the hidden picker posts is null like one the picker shows.
-        const consentedOrgs =
-          sessionNeedsStepUp && picker !== undefined
-            ? await deps.thirdParty(store =>
-                store.exactConsentedOrganizations(
-                  session.accountId,
-                  client.clientId,
-                  pending.scopes
-                )
-              )
-            : undefined;
+        const signInAgainHref = sessionNeedsStepUp ? signInAgainUrl(request.url) : undefined;
         return interaction(
           consentPage({
             clientName: client.name,
@@ -219,7 +221,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             state,
             stepUp: sessionNeedsStepUp,
             stepUpBlocked: sessionNeedsStepUp && !hasPasskey,
-            signInAgainHref,
+            ...(signInAgainHref === undefined ? {} : { signInAgainHref }),
             signedInAs: session.primaryEmail ?? null,
             consentedOrgs,
             checkedScopes,
@@ -257,6 +259,18 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       );
     };
 
+    const confirmApp = () =>
+      interaction(
+        confirmAppPage({
+          appName: client.name,
+          redirectUri: pending.redirectUri,
+          selected,
+          confirmation: formBinding,
+          signedInAs: session.primaryEmail ?? null,
+          allowDenial: true,
+        })
+      );
+
     const existing = () =>
       deps.thirdParty(store =>
         store.findConsent({
@@ -285,21 +299,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       } catch (error) {
         return failed(error);
       }
-      if (consentId !== null && client.redirectKind !== 'https') {
-        return interaction(
-          confirmAppPage(
-            client.name,
-            pending.redirectUri,
-            undefined,
-            undefined,
-            formBinding,
-            undefined,
-            session.primaryEmail ?? null,
-            null,
-            true
-          )
-        );
-      }
+      if (consentId !== null && client.redirectKind !== 'https') return confirmApp();
       return await view('ask');
     };
 
@@ -324,21 +324,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
       // RFC 8252 section 8.6: another app can claim a private-use scheme, and any local process
       // can listen on a loopback port, so a request that returns to either completes only from
       // the confirm page's same-origin POST, never a GET.
-      if (client.redirectKind !== 'https') {
-        return interaction(
-          confirmAppPage(
-            client.name,
-            pending.redirectUri,
-            undefined,
-            selected,
-            formBinding,
-            undefined,
-            session.primaryEmail ?? null,
-            null,
-            true
-          )
-        );
-      }
+      if (client.redirectKind !== 'https') return confirmApp();
       return approved(session, pending, consentId);
     }
 
@@ -445,6 +431,12 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         return { status: 'denied' };
     }
   };
+}
+
+function signInAgainUrl(requestUrl: string): string {
+  const url = new URL(requestUrl);
+  url.searchParams.set(UTS_SIGNIN_CHOICE_PARAM, '1');
+  return `${UTS_AUTHORIZE_PATH}${url.search}`;
 }
 
 function approved(

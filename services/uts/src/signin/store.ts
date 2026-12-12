@@ -4,7 +4,6 @@ import {
   type UtsOrgRole,
 } from '@kilocode/uts-contracts';
 import {
-  issuerSessionConnection,
   readIssuerBrowserSession,
   type IssuerSessionRead,
   type SelectedOrganizationSession,
@@ -12,7 +11,7 @@ import {
 import {
   deviceCodeAuthorityTarget,
   deviceFamilyBinding,
-  sessionAccountIdByToken,
+  sessionAuthorityTarget,
 } from '../sso-authority/prefetch';
 import {
   resolveOrgAuthorityOrNull,
@@ -23,7 +22,7 @@ import {
 } from '../sso-authority/ports';
 import { endIssuerBrowserSession } from '../bff/session-end';
 import { type IdentityStore, type WaitUntil, withIdentityStore } from '../db/client';
-import type { AUTH_METHODS, WEBAUTHN_CEREMONIES } from '../db/enums';
+import type { authMethod, webauthnCeremony } from '../db/tables';
 import type { DeviceContext } from '../grants/store';
 import type { DpopProof } from '../oauth/dpop';
 import type { FeedEntry } from '../revocation/entries';
@@ -57,6 +56,7 @@ import {
   readSecretCrudConfirmation,
   type CompleteConfirmationResult,
   type CreateConfirmationResult,
+  type ReadSecretCrudConfirmationResult,
   type SecretCrudConfirmationInput,
 } from './secret-crud-confirm-store';
 import {
@@ -65,7 +65,7 @@ import {
   countEmailStartAttestationAttempt,
 } from './rate-store';
 
-export type AuthMethod = (typeof AUTH_METHODS)[number];
+export type AuthMethod = (typeof authMethod.enumValues)[number];
 
 /** The signed-in user of a browser session. */
 export type BrowserSession = {
@@ -108,7 +108,7 @@ export type NetworkContext = {
   city: string | null;
 };
 
-export type Ceremony = (typeof WEBAUTHN_CEREMONIES)[number];
+export type Ceremony = (typeof webauthnCeremony.enumValues)[number];
 
 /** A passkey as WebAuthn options list it (`excludeCredentials`, `allowCredentials`). */
 export type PasskeyDescriptor = { credentialId: Uint8Array; transports: string[] };
@@ -446,7 +446,7 @@ export type SignInStore = {
   readSecretCrudConfirmation(input: {
     sessionTokenHash: Uint8Array;
     challengeHash: Uint8Array;
-  }): Promise<{ id: string; action: string; requestId: string; nonce: string } | null>;
+  }): Promise<ReadSecretCrudConfirmationResult>;
   completeSecretCrudConfirmation(
     input: PasskeyUse & { sessionTokenHash: Uint8Array; codeHash: Uint8Array }
   ): Promise<CompleteConfirmationResult>;
@@ -506,42 +506,45 @@ export function identityStoreSignIn(
   const freshSso = ports.freshSso ?? sso;
   const orgs = ports.freshOrgs ?? null;
   /** The live membership of the session's account, read before the statement's transaction. */
-  const authorityOf = async (
-    sessionTokenHash: Uint8Array,
+  const authorityFor = async (
+    accountId: string | null,
     orgId: string | null,
-    requireSsoAuthority = false
+    requireSsoAuthority?: boolean
   ): Promise<OrgAuthorityAnswer | null> => {
     if (orgId === null) return null;
     if (orgs === null || freshSso === null) return { kind: 'unavailable' };
-    const accountId = await store.drizzle(db => sessionAccountIdByToken(db, sessionTokenHash));
-    return accountId === null
-      ? null
-      : await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, accountId, orgId, {
-          requireSsoAuthority,
-        });
+    if (accountId === null) return null;
+    return await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, accountId, orgId, {
+      requireSsoAuthority,
+    });
   };
   const sessionSsoOf = async (
-    sessionTokenHash: Uint8Array
+    connection: string | null
   ): Promise<OrgAuthority | null | undefined> => {
     if (freshSso === null) return undefined;
-    const connection = await store.drizzle(db => issuerSessionConnection(db, sessionTokenHash));
-    if (connection === null) return null;
-    return await ssoAuthorityForConnection(freshSso, connection);
+    return connection === null ? null : await ssoAuthorityForConnection(freshSso, connection);
+  };
+  const sessionAuthorities = async (
+    sessionTokenHash: Uint8Array,
+    orgId: string | null,
+    requireSsoAuthority?: boolean
+  ) => {
+    const target =
+      freshSso === null
+        ? null
+        : await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    return Promise.all([
+      authorityFor(target?.accountId ?? null, orgId, requireSsoAuthority),
+      sessionSsoOf(target?.connection ?? null),
+    ]);
   };
   return {
     readSession: async (sessionTokenHash, selectedOrganization, options) => {
-      const [authority, sessionSso] = await Promise.all([
-        selectedOrganization === undefined
-          ? Promise.resolve(null)
-          : authorityOf(
-              sessionTokenHash,
-              selectedOrganization.organizationId,
-              // The mobile and MCP selected-org scopes require the organization's proof even
-              // where its policy is optional, so the authority is resolved to compare it.
-              selectedOrganization.requireSso
-            ),
-        sessionSsoOf(sessionTokenHash),
-      ]);
+      const [authority, sessionSso] = await sessionAuthorities(
+        sessionTokenHash,
+        selectedOrganization?.organizationId ?? null,
+        selectedOrganization?.requireSso
+      );
       return store.transaction(tx =>
         readIssuerBrowserSession(tx, sessionTokenHash, selectedOrganization, authority, {
           renew: options?.renew,
@@ -550,10 +553,7 @@ export function identityStoreSignIn(
       );
     },
     cliOrgPreflight: async (sessionTokenHash, orgId) => {
-      const [authority, sessionSso] = await Promise.all([
-        authorityOf(sessionTokenHash, orgId),
-        sessionSsoOf(sessionTokenHash),
-      ]);
+      const [authority, sessionSso] = await sessionAuthorities(sessionTokenHash, orgId);
       return store.transaction(async tx => {
         const session = await readIssuerBrowserSession(tx, sessionTokenHash, undefined, null, {
           sessionSso,
@@ -618,13 +618,12 @@ export function identityStoreSignIn(
       // A live page needs the code's organization; a terminal lookup (no session, expired,
       // unknown or attempt-limited) is decided by the statement without a Web authority read.
       const target = await store.drizzle(db => deviceCodeAuthorityTarget(db, entry));
-      let authority =
-        target === null ? null : await authorityOf(entry.sessionTokenHash, target.orgId);
+      let authority = target === null ? null : await authorityFor(target.accountId, target.orgId);
       try {
         return await store.transaction(tx => readDeviceCode(tx, entry, authority));
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
-        authority = await authorityOf(entry.sessionTokenHash, error.orgId);
+        authority = await authorityFor(error.accountId, error.orgId);
         return store.transaction(tx => readDeviceCode(tx, entry, authority));
       }
     },
@@ -643,16 +642,12 @@ export function identityStoreSignIn(
             : target.orgId;
       const requireSso =
         input.thirdParty?.consent.includes(KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE) === true;
-      let authority = await authorityOf(input.sessionTokenHash, orgId, requireSso);
+      let authority = await authorityFor(target?.accountId ?? null, orgId, requireSso);
       try {
         return await store.transaction(tx => decideDeviceCode(tx, input, authority));
       } catch (error) {
         if (!(error instanceof DeviceAuthorityPrefetchMissing)) throw error;
-        authority = await authorityOf(
-          input.sessionTokenHash,
-          error.orgId,
-          error.requireSsoAuthority
-        );
+        authority = await authorityFor(error.accountId, error.orgId, error.requireSsoAuthority);
         return store.transaction(tx => decideDeviceCode(tx, input, authority));
       }
     },
@@ -660,17 +655,6 @@ export function identityStoreSignIn(
       // The pre-read names the family of an approval that already committed. An approval that
       // commits between it and the statement is resolved once, outside the rolled-back
       // transaction, and never read as a personal grant.
-      const authorityFor = async (
-        accountId: string,
-        orgId: string | null,
-        requireSsoAuthority: boolean | undefined
-      ): Promise<OrgAuthorityAnswer | null> => {
-        if (orgId === null) return null;
-        if (orgs === null || freshSso === null) return { kind: 'unavailable' };
-        return await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, accountId, orgId, {
-          requireSsoAuthority,
-        });
-      };
       const binding = await store.drizzle(db =>
         deviceFamilyBinding(db, input.deviceCodeHash, input.clientId)
       );

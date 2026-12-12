@@ -7,7 +7,7 @@ import {
   CreatePatRequestSchema,
   KILO_GATEWAY_INFERENCE_SCOPE,
   PatListSchema,
-  SANDBOX_V1_SCOPES,
+  isSandboxV1Scope,
   readSandboxV1Allowlist,
   sandboxV1AllowlistAdmits,
   UTS_BOT_KEYS_MANAGE_SCOPE,
@@ -54,12 +54,6 @@ const SECURE_BROWSER = NEXTAUTH_URL.startsWith('https://');
 
 type Target = { kind: 'pat' } | { kind: 'bot'; orgId: string };
 type Operation = { action: 'list' | 'create' } | { action: 'revoke' | 'keep'; id: string };
-
-const SANDBOX_V1_SCOPE_OPTIONS: ReadonlySet<string> = new Set(Object.values(SANDBOX_V1_SCOPES));
-
-function isSandboxV1CredentialScope(scope: string): boolean {
-  return SANDBOX_V1_SCOPE_OPTIONS.has(scope);
-}
 
 /**
  * `SANDBOX_V1_ENABLED_IDS`: a comma-separated list of Kilo user ids, or `*`. Empty or absent
@@ -322,7 +316,7 @@ export async function manageAccountCredential(
     // not serve.
     if (
       target.kind === 'pat' &&
-      isSandboxV1CredentialScope(expectedScope) &&
+      isSandboxV1Scope(expectedScope) &&
       !sandboxV1Enabled(session.userId)
     ) {
       console.error(

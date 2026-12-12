@@ -18,18 +18,21 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   ACCESS_TOKEN_KEYS_FRESH_MS,
+  ACCESS_TOKEN_KEYS_LEASE_MS,
+  ACCESS_TOKEN_KEYS_MAX_GRACE_MS,
   ACCESS_TOKEN_KEYS_RECHECK_MS,
   type AccessTokenKeyCopy,
   type AccessTokenKeys,
   checkAccountBearer,
-  shardAccessTokenKeys,
+  cachedAccessTokenKeys,
 } from '../../src/account/bearer';
-import { readKeySetShard, readThroughIsolateShard } from '../../src/signer-keys';
 import {
-  type AccountDeps,
-  type CredentialNotice,
-  handleAccountRequest,
-} from '../../src/account/routes';
+  readKeySetShard,
+  readThroughIsolateShard,
+  shardAccessTokenKeys,
+} from '../../src/signer-keys';
+import type { CredentialNotice } from '../../src/notices/credential';
+import { type AccountDeps, handleAccountRequest } from '../../src/account/routes';
 import type { AccountAccess, AccountStore } from '../../src/account/store';
 import type { FeedEntry } from '../../src/revocation/entries';
 import type { SignableClaims } from '../../src/keys/claims';
@@ -377,7 +380,7 @@ describe('account API authentication', () => {
     const now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
     try {
-      const keys = shardAccessTokenKeys(env, config, copy, read);
+      const keys = cachedAccessTokenKeys(copy, read);
       for (let request = 0; request < 50; request += 1) {
         expect(await keys(unknownKid)).toEqual({ status: 'unknown' });
       }
@@ -400,9 +403,301 @@ describe('account API authentication', () => {
     }
   });
 
+  it('lets a second exchange lookup finish without the first request and keeps its newer key set', async () => {
+    const answer = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (answer.status !== 'answered') throw new Error('expected a signer key set');
+    const kid = tokenKidOf(await accessToken());
+    const old = Promise.withResolvers<SignerKeysRead>();
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
+      .mockImplementationOnce(() => old.promise)
+      .mockResolvedValue(answer);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const lookup = cachedAccessTokenKeys({ copy: null }, read, {
+      freshMs: 300_000,
+      recheckMs: 10_000,
+      failureHoldMs: 3_600_000,
+    });
+    try {
+      const first = lookup(kid);
+      const second = lookup(kid);
+      expect(read).toHaveBeenCalledTimes(2);
+      await expect(second).resolves.toMatchObject({ status: 'found' });
+      old.resolve({
+        status: 'answered',
+        answer: {
+          ...answer.answer,
+          signers: answer.answer.signers.map(signer =>
+            signer.status === 'ok'
+              ? { ...signer, keys: signer.keys.filter(key => key.kid !== kid) }
+              : signer
+          ),
+        },
+      });
+      await expect(first).resolves.toEqual({ status: 'unknown' });
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      old.resolve({ status: 'misconfigured' });
+      clock.mockRestore();
+    }
+  });
+
+  it('admits only one warm shard read per recheck window', async () => {
+    const answer = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (answer.status !== 'answered') throw new Error('expected a signer key set');
+    const kid = tokenKidOf(await accessToken());
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const refresh = Promise.withResolvers<SignerKeysRead>();
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
+      .mockResolvedValueOnce(answer)
+      .mockImplementationOnce(() => refresh.promise)
+      .mockResolvedValue(answer);
+    const held: AccessTokenKeyCopy = { copy: null };
+    const options = { freshMs: 300_000, recheckMs: 10_000, failureHoldMs: 3_600_000 };
+    const lookup = cachedAccessTokenKeys(held, read, options);
+    try {
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      clock.mockReturnValue(now + options.freshMs);
+      const pending = lookup(kid);
+      const another = cachedAccessTokenKeys(held, read, options)(kid);
+      expect(read).toHaveBeenCalledTimes(2);
+      await expect(another).resolves.toMatchObject({ status: 'found' });
+      refresh.resolve(answer);
+      await expect(pending).resolves.toMatchObject({ status: 'found' });
+    } finally {
+      refresh.resolve(answer);
+      clock.mockRestore();
+    }
+  });
+
+  it('bounds cold shard reads to two concurrent calls and admits another after a read settles', async () => {
+    const first = Promise.withResolvers<SignerKeysRead>();
+    const second = Promise.withResolvers<SignerKeysRead>();
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise)
+      .mockResolvedValue({ status: 'misconfigured' });
+    const lookup = cachedAccessTokenKeys({ copy: null }, read);
+    const kid = tokenKidOf(await accessToken());
+    try {
+      const firstLookup = lookup(kid);
+      const secondLookup = lookup(kid);
+      await expect(lookup(kid)).resolves.toEqual({ status: 'unavailable' });
+      expect(read).toHaveBeenCalledTimes(2);
+      first.resolve({ status: 'misconfigured' });
+      await expect(firstLookup).resolves.toEqual({ status: 'unavailable' });
+      await expect(lookup(kid)).resolves.toEqual({ status: 'unavailable' });
+      expect(read).toHaveBeenCalledTimes(3);
+      second.resolve({ status: 'misconfigured' });
+      await expect(secondLookup).resolves.toEqual({ status: 'unavailable' });
+    } finally {
+      first.resolve({ status: 'misconfigured' });
+      second.resolve({ status: 'misconfigured' });
+    }
+  });
+
+  it('serves a known exchange key through outages for at most its configured hold', async () => {
+    const answer = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (answer.status !== 'answered') throw new Error('expected a signer key set');
+    const kid = tokenKidOf(await accessToken());
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
+      .mockResolvedValueOnce(answer)
+      .mockResolvedValue({ status: 'misconfigured' });
+    const lookup = cachedAccessTokenKeys({ copy: null }, read, {
+      freshMs: 300_000,
+      recheckMs: 10_000,
+      failureHoldMs: 3_600_000,
+    });
+    try {
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      clock.mockReturnValue(now + 299_999);
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      expect(read).toHaveBeenCalledTimes(1);
+      clock.mockReturnValue(now + 300_000);
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      expect(read).toHaveBeenCalledTimes(2);
+      clock.mockReturnValue(now + 3_600_000);
+      await expect(lookup(kid)).resolves.toEqual({ status: 'unavailable' });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('does not serve the held copy when a shard failure settles after the failure hold', async () => {
+    const answer = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (answer.status !== 'answered') throw new Error('expected a signer key set');
+    const kid = tokenKidOf(await accessToken());
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const failed = Promise.withResolvers<SignerKeysRead>();
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
+      .mockResolvedValueOnce(answer)
+      .mockImplementationOnce(() => failed.promise);
+    const lookup = cachedAccessTokenKeys({ copy: null }, read, {
+      freshMs: 300_000,
+      recheckMs: 10_000,
+      failureHoldMs: 3_600_000,
+    });
+    try {
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      // The re-read starts inside the hold, so the pre-read age still allows the held copy...
+      clock.mockReturnValue(now + 3_600_000 - 1);
+      const pending = lookup(kid);
+      // ...but it settles after the hold, so the expired copy must not be served.
+      clock.mockReturnValue(now + 3_600_000);
+      failed.resolve({ status: 'misconfigured' });
+      await expect(pending).resolves.toEqual({ status: 'unavailable' });
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      failed.resolve({ status: 'misconfigured' });
+      clock.mockRestore();
+    }
+  });
+
+  it('reclaims expired cold read leases after abandoned reads and ignores their late settlement', async () => {
+    const answer = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (answer.status !== 'answered') throw new Error('expected a signer key set');
+    const kid = tokenKidOf(await accessToken());
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const abandoned1 = Promise.withResolvers<SignerKeysRead>();
+    const abandoned2 = Promise.withResolvers<SignerKeysRead>();
+    const replacement1 = Promise.withResolvers<SignerKeysRead>();
+    const replacement2 = Promise.withResolvers<SignerKeysRead>();
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
+      .mockImplementationOnce(() => abandoned1.promise)
+      .mockImplementationOnce(() => abandoned2.promise)
+      .mockImplementationOnce(() => replacement1.promise)
+      .mockImplementationOnce(() => replacement2.promise)
+      .mockResolvedValue(answer);
+    const lookup = cachedAccessTokenKeys({ copy: null }, read);
+    try {
+      // Two cold reads never settle (simulating workerd dropping cancelled continuations).
+      const pending1 = lookup(kid);
+      const pending2 = lookup(kid);
+      await expect(lookup(kid)).resolves.toEqual({ status: 'unavailable' });
+      expect(read).toHaveBeenCalledTimes(2);
+      // Once the lease window expires, both slots are reclaimed for new callers.
+      clock.mockReturnValue(now + ACCESS_TOKEN_KEYS_LEASE_MS);
+      const rep1 = lookup(kid);
+      const rep2 = lookup(kid);
+      expect(read).toHaveBeenCalledTimes(4);
+      // Late settlement of an expired read must not release a replacement lease.
+      abandoned1.resolve({ status: 'misconfigured' });
+      await expect(pending1).resolves.toEqual({ status: 'unavailable' });
+      await expect(lookup(kid)).resolves.toEqual({ status: 'unavailable' });
+      expect(read).toHaveBeenCalledTimes(4);
+      // Completing a replacement installs the copy and serves normally.
+      replacement1.resolve(answer);
+      await expect(rep1).resolves.toMatchObject({ status: 'found' });
+      replacement2.resolve(answer);
+      await expect(rep2).resolves.toMatchObject({ status: 'found' });
+      abandoned2.resolve({ status: 'misconfigured' });
+      await expect(pending2).resolves.toEqual({ status: 'unavailable' });
+    } finally {
+      abandoned1.resolve({ status: 'misconfigured' });
+      abandoned2.resolve({ status: 'misconfigured' });
+      replacement1.resolve({ status: 'misconfigured' });
+      replacement2.resolve({ status: 'misconfigured' });
+      clock.mockRestore();
+    }
+  });
+
+  it('serves a burst of known account keys after an idle copy without 503, and disables grace after a failed refresh', async () => {
+    const answer = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (answer.status !== 'answered') throw new Error('expected a signer key set');
+    const kid = tokenKidOf(await accessToken());
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const healthyRefresh = Promise.withResolvers<SignerKeysRead>();
+    const retryRefresh1 = Promise.withResolvers<SignerKeysRead>();
+    const retryRefresh2 = Promise.withResolvers<SignerKeysRead>();
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
+      .mockResolvedValueOnce(answer)
+      .mockImplementationOnce(() => healthyRefresh.promise)
+      .mockImplementationOnce(() => retryRefresh1.promise)
+      .mockImplementationOnce(() => retryRefresh2.promise);
+    const lookup = cachedAccessTokenKeys({ copy: null }, read);
+    try {
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      // After an idle gap well past freshMs + recheckMs, a three-request burst triggers one refresh
+      // and all three succeed without 503.
+      clock.mockReturnValue(now + ACCESS_TOKEN_KEYS_FRESH_MS + 60_000);
+      const first = lookup(kid);
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      expect(read).toHaveBeenCalledTimes(2);
+      // If that refresh fails, warm-refresh grace is disabled until a fresh copy succeeds:
+      // concurrent lookups during a subsequent pending retry do not serve the stale copy.
+      healthyRefresh.resolve({ status: 'misconfigured' });
+      await expect(first).resolves.toEqual({ status: 'unavailable' });
+      const second = lookup(kid);
+      const third = lookup(kid);
+      expect(read).toHaveBeenCalledTimes(4);
+      await expect(lookup(kid)).resolves.toEqual({ status: 'unavailable' });
+      retryRefresh1.resolve(answer);
+      await expect(second).resolves.toMatchObject({ status: 'found' });
+      retryRefresh2.resolve(answer);
+      await expect(third).resolves.toMatchObject({ status: 'found' });
+    } finally {
+      healthyRefresh.resolve({ status: 'misconfigured' });
+      retryRefresh1.resolve({ status: 'misconfigured' });
+      retryRefresh2.resolve({ status: 'misconfigured' });
+      clock.mockRestore();
+    }
+  });
+
+  it('never serves a copy past the hard grace ceiling and waits briefly for a fresh refresh', async () => {
+    const answer = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (answer.status !== 'answered') throw new Error('expected a signer key set');
+    const kid = tokenKidOf(await accessToken());
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const refresh1 = Promise.withResolvers<SignerKeysRead>();
+    const refresh2 = Promise.withResolvers<SignerKeysRead>();
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
+      .mockResolvedValueOnce(answer)
+      .mockImplementationOnce(() => refresh1.promise)
+      .mockImplementationOnce(() => refresh2.promise);
+    const lookup = cachedAccessTokenKeys({ copy: null }, read);
+    try {
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      // Past the 1-hour hard grace ceiling: contenders never immediately receive the stale copy.
+      clock.mockReturnValue(now + ACCESS_TOKEN_KEYS_MAX_GRACE_MS);
+      const first = lookup(kid);
+      const second = lookup(kid);
+      // Stagger the waiter's arrival past the in-flight refreshes' start timestamp.
+      clock.mockReturnValue(now + ACCESS_TOKEN_KEYS_MAX_GRACE_MS + 5);
+      const third = lookup(kid);
+      expect(read).toHaveBeenCalledTimes(3);
+      // Resolving a refresh publishes fresh keys that the waiting third contender reads.
+      refresh1.resolve(answer);
+      await expect(first).resolves.toMatchObject({ status: 'found' });
+      await expect(third).resolves.toMatchObject({ status: 'found' });
+      refresh2.resolve(answer);
+      await expect(second).resolves.toMatchObject({ status: 'found' });
+    } finally {
+      refresh1.resolve({ status: 'misconfigured' });
+      refresh2.resolve({ status: 'misconfigured' });
+      clock.mockRestore();
+    }
+  });
+
   it('keeps no copy of a failed key-set read', async () => {
     let reads = 0;
-    const keys = shardAccessTokenKeys(env, config, { copy: null }, async () => {
+    const keys = cachedAccessTokenKeys({ copy: null }, async () => {
       reads += 1;
       return { status: 'misconfigured' };
     });
@@ -419,7 +714,7 @@ describe('account API authentication', () => {
       entry.signer === 5 ? { signer: 5, status: 'unavailable' as const } : entry
     );
     let reads = 0;
-    const keys = shardAccessTokenKeys(env, config, { copy: null }, async () => {
+    const keys = cachedAccessTokenKeys({ copy: null }, async () => {
       reads += 1;
       return { status: 'answered', answer: { signers } } satisfies SignerKeysRead;
     });
@@ -491,9 +786,7 @@ describe('account API authentication', () => {
         ? { ...entry, keys: entry.keys.filter(key => key.kid !== kid), readAt }
         : entry
     );
-    const keys = shardAccessTokenKeys(
-      env,
-      config,
+    const keys = cachedAccessTokenKeys(
       { copy: null },
       async () =>
         ({
@@ -518,9 +811,7 @@ describe('account API authentication', () => {
         ? { ...entry, keys: entry.keys.filter(key => key.kid !== kid) }
         : entry
     );
-    const keys = shardAccessTokenKeys(
-      env,
-      config,
+    const keys = cachedAccessTokenKeys(
       { copy: null },
       async () =>
         ({

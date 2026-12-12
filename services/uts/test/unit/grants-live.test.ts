@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { IdentityStoreError } from '../../src/db/client';
 import {
   GRANTS_LIVE_DEADLINE_MS,
+  MAX_GRANTS_LIVE_BODY_BYTES,
   type GrantsLiveDeps,
   handleGrantsLiveRequest,
 } from '../../src/grants/live';
@@ -56,6 +57,41 @@ const PAIRS: GrantPair[] = [
 ];
 
 describe('POST /internal/grants/live', () => {
+  it('rejects a valid JSON body over the contract-derived cap before the liveness read', async () => {
+    const request = new Request(post({ pairs: PAIRS }), {
+      body: JSON.stringify({ pairs: PAIRS }) + ' '.repeat(MAX_GRANTS_LIVE_BODY_BYTES),
+    });
+    const read = vi.fn(async () => ({ live: [], held: [] }));
+    const response = await call(request, { serviceTokens: tokens, read });
+    expect(response.status).toBe(400);
+    expect(read).not.toHaveBeenCalled();
+  });
+  it('answers a maximum 200-pair batch with multi-byte subjects', async () => {
+    // 255 characters per subject (the contract max), each a 3-byte UTF-8 character, so the
+    // body is well over the old 64 KiB cap while still a valid maximum batch.
+    const pairs: GrantPair[] = Array.from({ length: 200 }, (_, index) => ({
+      user_id: '€'.repeat(254) + String(index % 10),
+      sid: SID,
+    }));
+    const read = vi.fn(async (asked: readonly GrantPair[]) => ({ live: [...asked], held: [] }));
+    const response = await call(post({ pairs }), { serviceTokens: tokens, read });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ live: pairs });
+    expect(read).toHaveBeenCalledWith(pairs);
+  });
+  it('answers a maximum 200-pair batch with fully escaped subjects', async () => {
+    const subject = '€'.repeat(255);
+    const pairs = Array.from({ length: 200 }, () => ({ user_id: subject, sid: SID }));
+    const request = new Request(post(null), {
+      body: JSON.stringify({ pairs }).replaceAll('€', '\\u20ac'),
+    });
+    const read = vi.fn(async (asked: readonly GrantPair[]) => ({ live: [...asked], held: [] }));
+    const response = await call(request, { serviceTokens: tokens, read });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ live: pairs });
+    expect(read).toHaveBeenCalledWith(pairs);
+  });
+
   it('answers the live subset for notifications and the web app', async () => {
     const read = vi.fn(async (pairs: readonly GrantPair[]) => ({
       live: [pairs[0]!],

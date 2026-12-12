@@ -18,7 +18,7 @@ import { readConfig, type Env } from '../../src/env';
 import { handleRequest } from '../../src/http';
 import { resetFeedVerifier } from '../../src/https-auth';
 import { resetIsolate } from '../../src/jwks';
-import { FeedReader, readerJwks } from '../../src/reader';
+import { FeedReader, WIDGET_READ_GUARD_MS, readerJwks } from '../../src/reader';
 import {
   FEED_FAILED_OBJECT_MS,
   FEED_HEAD_MAX_SERVED_AGE_MS,
@@ -488,6 +488,113 @@ describe('FeedReader entrypoint', () => {
     });
     expect(status).toHaveBeenLastCalledWith([sid], { held: true });
     await waitOnExecutionContext(ctx);
+  });
+
+  it('disposes the widget-grant result once it holds the validated copy', async () => {
+    const dispose = vi.fn();
+    const status = vi.fn(async () => ({
+      status: 'ok',
+      revoked: [],
+      [Symbol.dispose]: dispose,
+    }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: VERSION,
+    });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'ok',
+      revoked: [],
+    });
+    expect(dispose).toHaveBeenCalledOnce();
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('disposes a malformed widget-grant result and answers unavailable', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const dispose = vi.fn();
+    const status = vi.fn(async () => ({
+      status: 'ok',
+      revoked: 'not-an-array',
+      [Symbol.dispose]: dispose,
+    }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: VERSION,
+    });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: 5,
+    });
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(error).toHaveBeenCalledWith(
+      JSON.stringify({ event: 'uts_feed.widget_revocations.invalid_answer' })
+    );
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('normalizes the mint plain unavailable without logging an invalid answer', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const dispose = vi.fn();
+    const status = vi.fn(async () => ({
+      status: 'unavailable',
+      [Symbol.dispose]: dispose,
+    }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: VERSION,
+    });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: 5,
+    });
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(error).not.toHaveBeenCalledWith(
+      JSON.stringify({ event: 'uts_feed.widget_revocations.invalid_answer' })
+    );
+    expect(error).not.toHaveBeenCalled();
+    await waitOnExecutionContext(ctx);
+  });
+
+  it('gives up a stalled widget-grant read after the guard and disposes a late result', async () => {
+    vi.useFakeTimers({ now: Date.now() });
+    try {
+      const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const late = Promise.withResolvers<unknown>();
+      const dispose = vi.fn();
+      const status = vi.fn(async () => await late.promise);
+      const ctx = Object.assign(createExecutionContext(), {
+        props: { caller: 'notifications' },
+      });
+      const reader = new FeedReader(ctx, {
+        UTS_ENVIRONMENT: 'development',
+        UTS_MINT: { signerKeys: async () => null },
+        UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+        UTS_WIDGET_GRANTS: { status },
+        CF_VERSION_METADATA: VERSION,
+      });
+      const pending = reader.widgetRevocations(['00000000-0000-4000-8000-000000000001']);
+      await vi.advanceTimersByTimeAsync(WIDGET_READ_GUARD_MS);
+      expect(await pending).toEqual({ status: 'unavailable', retryAfterSeconds: 5 });
+      expect(error).toHaveBeenCalledWith(
+        JSON.stringify({ event: 'uts_feed.widget_revocations.timed_out' })
+      );
+      late.resolve({ status: 'ok', revoked: [], [Symbol.dispose]: dispose });
+      await vi.waitFor(() => expect(dispose).toHaveBeenCalledOnce());
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it.each([

@@ -2,6 +2,7 @@ import type { StsEnvironment } from '@kilocode/sts-contracts';
 import { UTS_FEED_AUDIENCE, UTS_FEED_READ_SCOPE } from '@kilocode/uts-contracts';
 import { createVerifier, failureResponse, httpJwksSource, type Verifier } from '@kilocode/verify';
 import type { FeedConfig } from './env';
+import { jsonError } from './responses';
 
 /**
  * The caller check of the HTTPS feed (design 5.6): every head, list and bootstrap request carries
@@ -51,13 +52,7 @@ function refusal(
   status: number,
   headers: Record<string, string> = {}
 ): FeedAdmission {
-  return {
-    status: 'refused',
-    response: Response.json(
-      { error },
-      { status, headers: { 'Cache-Control': 'no-store', ...headers } }
-    ),
-  };
+  return { status: 'refused', response: jsonError(error, status, headers) };
 }
 
 export async function admitFeedRequest(

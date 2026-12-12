@@ -6,6 +6,7 @@ import {
   UTS_SIGNER_KEYS_HOLD_MS,
   SignerKeysRequestSchema,
   UtsPublicJwkSchema,
+  withRpcResult,
   type FeedKeysEntry,
   type SignerKeysAnswer,
   type SignerKeysBinding,
@@ -16,6 +17,12 @@ import {
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
+import {
+  cachedAccessTokenKeys,
+  type AccessTokenKeyCopy,
+  type AccessTokenKeys,
+  type KeyCopyOptions,
+} from './account/bearer';
 import { callerOf } from './callers';
 import type { KeySetShardResult } from './dos/UtsKeySetDO';
 import type { PublicKeysResult } from './dos/UtsSignerDO';
@@ -327,17 +334,10 @@ export async function signerKeysAnswer(
  * call returns a disposer, and the call stays open until it runs. The keys are plain data, so the
  * copy stays readable. https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/
  */
-async function plainResult<Result extends object>(
-  call: () => Promise<Result & Partial<Disposable>>
-): Promise<Result> {
-  // Partial: only a workerd RPC result carries a disposer.
+async function plainResult<Result extends object>(call: () => Promise<Result>): Promise<Result> {
   const result = await call();
-  try {
-    // The disposer is non-enumerable, so the spread leaves it behind.
-    return { ...result };
-  } finally {
-    result[Symbol.dispose]?.();
-  }
+  // The disposer is non-enumerable, so the spread leaves it behind.
+  return withRpcResult(result, () => ({ ...result }));
 }
 
 /**
@@ -469,6 +469,35 @@ export async function readKeySetShard(
     return { status: 'misconfigured' };
   }
   return { status: 'answered', answer: result.answer };
+}
+
+const isolateCopies = new WeakMap<UtsConfig, Map<string, AccessTokenKeyCopy>>();
+
+/** Isolate-cached access-token key lookup backed by this isolate's key-set shard. */
+export function shardAccessTokenKeys(
+  env: Env,
+  config: UtsConfig,
+  options?: KeyCopyOptions
+): AccessTokenKeys {
+  let copies = isolateCopies.get(config);
+  if (copies === undefined) {
+    copies = new Map();
+    isolateCopies.set(config, copies);
+  }
+  const policy =
+    options === undefined
+      ? 'default'
+      : `${options.freshMs}:${options.recheckMs}:${options.failureHoldMs}`;
+  let held = copies.get(policy);
+  if (held === undefined) {
+    held = { copy: null };
+    copies.set(policy, held);
+  }
+  return cachedAccessTokenKeys(
+    held,
+    () => readThroughIsolateShard(shard => readKeySetShard(env, config, shard)),
+    options
+  );
 }
 
 /**

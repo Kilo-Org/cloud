@@ -25,7 +25,7 @@ import type { z } from 'zod';
 import type { UtsConfig } from '../env';
 import { type ExchangeWindows, exchangeRetryAfter, newExchangeWindows } from '../exchange/limits';
 import { failureResponse, oauthError, temporarilyUnavailable } from '../oauth/errors';
-import { deadlineSignal, readBoundedText } from '../request-body';
+import { readBoundedJsonResult } from '../request-body';
 import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import { callerFailure, type ServiceTokenVerifier } from '../subjects/service-tokens';
@@ -109,19 +109,12 @@ async function readWorkGrantBody<Schema extends z.ZodType>(
   schema: Schema,
   description: string
 ): Promise<z.output<Schema> | Response> {
-  let value: unknown;
-  try {
-    const text = await readBoundedText(
-      request.body,
-      MAX_WORK_GRANT_BODY_BYTES,
-      deadlineSignal(request)
-    );
-    if (text === null) return oauthError('invalid_request', 413, 'request body is too large');
-    value = JSON.parse(text);
-  } catch {
-    return oauthError('invalid_request', 400, description);
+  const body = await readBoundedJsonResult(request, MAX_WORK_GRANT_BODY_BYTES);
+  if (body.status === 'too_large') {
+    return oauthError('invalid_request', 413, 'request body is too large');
   }
-  const parsed = schema.safeParse(value);
+  if (body.status !== 'ok') return oauthError('invalid_request', 400, description);
+  const parsed = schema.safeParse(body.value);
   return parsed.success ? parsed.data : oauthError('invalid_request', 400, description);
 }
 

@@ -1,8 +1,9 @@
 import type { UtsEnvironment } from '@kilocode/uts-contracts';
-import { and, eq, notExists, sql } from 'drizzle-orm';
+import { and, eq, sql } from 'drizzle-orm';
+import { tokenKidLive } from '../account/credential-reads';
 import { subjectNotRevoked } from '../bff/session-queries';
 import type { IdentityStore, UtsDb } from '../db/client';
-import { accounts, browserSessions, revocations } from '../db/schema';
+import { accounts, browserSessions } from '../db/schema';
 import { StatementFeedEntriesSchema, type FeedEntry } from '../revocation/entries';
 import { KID_REMOVAL_RECEIPT_MS, type KidRemoval } from './lifecycle';
 
@@ -16,36 +17,23 @@ import { KID_REMOVAL_RECEIPT_MS, type KidRemoval } from './lifecycle';
  */
 export const KID_REVOCATION_MIN_LIFETIME_MS = KID_REMOVAL_RECEIPT_MS;
 
-/** The live browser session both staff routes read, as they need it. */
-export type StaffSession = { accountId: string };
+export type StaffSession = { accountId: string; stepUpSatisfied: boolean };
 
-/**
- * The approving operator's browser session, read like `readWebSession`: by its id, active and
- * unexpired, its account active and not revoked since the handle was issued. The key that signed
- * the operator's own token must not be revoked either: a compromised signing key cannot authorize
- * removing another. With `requireStepUp`, it also needs a passkey proof within the last 10
- * minutes that the staff step-up ceremony itself wrote (`handle_step_up_purpose = 'staff'`, design
- * 5.7, 5.14): a generic step-up or a secret-CRUD confirmation never counts. The
- * credential-recovery clear does not, because the Web action it
- * runs from binds a target-bound passkey step-up before it mints the operator's token. `null`
- * when no session satisfies every check.
- */
+/** Read a live, unrevoked staff session and whether it has a fresh, purpose-bound passkey proof. */
 export async function readStaffSession(
   store: IdentityStore,
   sessionId: string,
-  kid: string,
-  options: { requireStepUp: boolean }
+  kid: string
 ): Promise<StaffSession | null> {
-  const stepUpConditions = options.requireStepUp
-    ? [
-        sql`${browserSessions.handleAmr} @> array['passkey']::uts.auth_method[]`,
-        sql`${browserSessions.handleAuthTime} > now() - interval '10 minutes'`,
-        eq(browserSessions.handleStepUpPurpose, 'staff'),
-      ]
-    : [];
   const [row] = await store.drizzle(db =>
     db
-      .select({ accountId: browserSessions.accountId })
+      .select({
+        accountId: browserSessions.accountId,
+        stepUpSatisfied:
+          sql<boolean>`(${browserSessions.handleAmr} @> array['passkey']::uts.auth_method[]
+          and ${browserSessions.handleAuthTime} > now() - interval '10 minutes'
+          and ${browserSessions.handleStepUpPurpose} = 'staff') is true`.as('step_up_satisfied'),
+      })
       .from(browserSessions)
       .innerJoin(accounts, eq(accounts.id, browserSessions.accountId))
       .where(
@@ -56,18 +44,12 @@ export async function readStaffSession(
           sql`${browserSessions.expiresAt} > now()`,
           eq(accounts.status, 'active'),
           subjectNotRevoked(db, browserSessions.accountId, browserSessions.handleIssuedAt),
-          notExists(
-            db
-              .select({ id: revocations.id })
-              .from(revocations)
-              .where(and(eq(revocations.kind, 'kid'), eq(revocations.subjectId, kid)))
-          ),
-          ...stepUpConditions
+          ...tokenKidLive(db, kid)
         )
       )
       .limit(1)
   );
-  return row === undefined ? null : { accountId: row.accountId };
+  return row ?? null;
 }
 
 /**

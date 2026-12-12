@@ -23,7 +23,7 @@ import {
   ssoAuthorityForDomain,
 } from '../../sso-authority/ports';
 import { liveBrowserSession } from '../passkey/store';
-import { sessionAccountIdByToken } from '../../sso-authority/prefetch';
+import { sessionAuthorityTarget } from '../../sso-authority/prefetch';
 import {
   type MembershipCheck,
   type SsoDecision,
@@ -31,13 +31,10 @@ import {
   ssoRequiredForSignIn,
 } from '../identity-settlement';
 import {
-  type SsoConnectionCard,
   completeFlow,
   consumeFlow,
   readFlow,
   reserveExchangeAttempt,
-  ssoConnectionCard,
-  ssoDispatchOf,
   startFlow,
 } from './flow-store';
 
@@ -360,27 +357,8 @@ export type CompleteSignUpResult =
     }
   | { outcome: AccountRefusal | 'expired' };
 
-/**
- * What an address's domain says about SSO on the sign-in page's one address form: `none` has no
- * single active connection or no policy that starts SSO (the email sign-in runs), `optional` has
- * one whose org enforces SSO only optionally (the form offers the choice, src/signin/pages.ts),
- * `sso` has one whose org requires SSO (the form starts SSO at once), and `unavailable` means the
- * live authority read failed, so the page retries instead of presenting an email sign-in.
- */
-export type SsoDispatch = 'none' | 'optional' | 'sso' | 'unavailable';
-
 export type ProviderSignInStore = {
   startFlow(input: StartFlowInput): Promise<StartFlowResult>;
-  /** How `domain` takes SSO on the sign-in page's one address form. Reads only. */
-  ssoDispatchOf(domain: string): Promise<SsoDispatch>;
-  /** The confirmation card of an IdP-initiated sign-in's connection, when this issuer serves it. */
-  ssoConnectionCard(connectionId: string): Promise<SsoConnectionCard | undefined>;
-  /**
-   * The live SSO authority of one WorkOS connection, read without a memoized answer: a callback
-   * checks it before it spends the provider's single-use code. Null when UTS has no SSO port.
-   * Optional because a store built without the SSO side (an email-only fake) has none to read.
-   */
-  ssoAuthorityOf?(connectionId: string): Promise<OrgAuthority | null>;
   readFlow(
     stateHash: Uint8Array,
     binderHash: Uint8Array,
@@ -418,9 +396,9 @@ export type ProviderSignInStore = {
   /**
    * Settles one stored start once its mailer answered: a delivered start supersedes the
    * address's earlier pending codes, an undelivered one exhausts only itself so the code
-   * already in the user's inbox stays valid. Optional for stores without the email side.
+   * already in the user's inbox stays valid.
    */
-  settleEmailStart?(input: {
+  settleEmailStart(input: {
     emailHash: Uint8Array;
     sendLimitHash: Uint8Array;
     id: string;
@@ -540,10 +518,11 @@ export function identityStoreProviderSignIn(
     if (binding === undefined) return null;
     const { sessionTokenHash, orgId } = binding;
     if (sessionTokenHash === null) return null;
-    const accountId = await store.drizzle(db => sessionAccountIdByToken(db, sessionTokenHash));
-    return accountId === null || orgs === null || freshSso === null
+    if (orgs === null || freshSso === null) return null;
+    const session = await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    return session === null
       ? null
-      : await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, accountId, orgId);
+      : await resolveOrgAuthorityOrNull({ orgs, sso: freshSso }, session.accountId, orgId);
   };
   // The authority of a path that must observe Web's current answer: a card's POST, its start and
   // the callback's verification never serve a memoized result.
@@ -555,11 +534,6 @@ export function identityStoreProviderSignIn(
       );
       return await store.transaction(tx => startFlow(tx, input, authority, cliAuthority));
     },
-    ssoDispatchOf: async domain => (sso === null ? 'none' : await ssoDispatchOf(sso, domain)),
-    ssoConnectionCard: async connectionId =>
-      freshSso === null ? undefined : await ssoConnectionCard(freshSso, connectionId),
-    ssoAuthorityOf: async connectionId =>
-      freshSso === null ? null : await ssoAuthorityForConnection(freshSso, connectionId),
     readFlow: (state, binder, provider) =>
       store.drizzle(db => readFlow(db, state, binder, provider)),
     reserveExchangeAttempt: (state, binder, provider) =>

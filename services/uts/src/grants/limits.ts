@@ -1,4 +1,17 @@
-import { and, eq, exists, gt, isNull, lte, ne, not, notExists, or, sql } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  exists,
+  gt,
+  isNull,
+  lte,
+  ne,
+  not,
+  notExists,
+  or,
+  sql,
+  type SQLWrapper,
+} from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   authorizationCodes,
@@ -54,36 +67,34 @@ async function lockIssuance(tx: UtsDb, accountId: string, kind: 'code' | 'grant'
   );
 }
 
-function underLimit(
-  first: readonly { clientId: string }[],
-  second: readonly { clientId: string }[],
+async function underLimit(
+  tx: UtsDb,
+  candidates: SQLWrapper,
   clientId: string,
   accountLimit: number,
   clientLimit: number
-): boolean {
-  if (first.length + second.length >= accountLimit) return false;
-  let count = 0;
-  for (const grant of first) {
-    if (grant.clientId === clientId && ++count >= clientLimit) return false;
-  }
-  for (const grant of second) {
-    if (grant.clientId === clientId && ++count >= clientLimit) return false;
-  }
-  return true;
+): Promise<boolean> {
+  const {
+    rows: [row],
+  } = await tx.execute<{ allowed: boolean }>(sql`
+    SELECT count(*) < ${accountLimit} AND count(*) FILTER (WHERE client_id = ${clientId}) < ${clientLimit} AS allowed
+    FROM (${candidates}) AS candidates(client_id)
+  `);
+  return row.allowed;
 }
 
 /** Counts recent codes even after redemption, so cycling grants does not reopen the window. */
 export async function codeIssuanceAllowed(tx: UtsDb, accountId: string, clientId: string) {
   await lockIssuance(tx, accountId, 'code');
   const minuteAgo = sql`now() - interval '1 minute'`;
-  const codes = await tx
+  const codes = tx
     .select({ clientId: authorizationCodes.clientId })
     .from(authorizationCodes)
     .where(
       and(eq(authorizationCodes.accountId, accountId), gt(authorizationCodes.expiresAt, sql`now()`))
     )
     .limit(CODES_PER_ACCOUNT);
-  const approvedDevices = await tx
+  const approvedDevices = tx
     .select({ clientId: deviceCodes.clientId })
     .from(deviceCodes)
     .where(
@@ -94,7 +105,13 @@ export async function codeIssuanceAllowed(tx: UtsDb, accountId: string, clientId
       )
     )
     .limit(CODES_PER_ACCOUNT);
-  return underLimit(codes, approvedDevices, clientId, CODES_PER_ACCOUNT, CODES_PER_CLIENT);
+  return underLimit(
+    tx,
+    codes.unionAll(approvedDevices),
+    clientId,
+    CODES_PER_ACCOUNT,
+    CODES_PER_CLIENT
+  );
 }
 
 /** Bounds the set of parent grants that could still add feed entries if revoked together. */
@@ -105,7 +122,7 @@ export async function grantIssuanceAllowed(
   replacingApproval?: string
 ) {
   await lockIssuance(tx, accountId, 'grant');
-  const grants = await tx
+  const grants = tx
     .select({ clientId: refreshGrants.clientId })
     .from(refreshGrants)
     .where(
@@ -129,7 +146,7 @@ export async function grantIssuanceAllowed(
         )
       )
   );
-  const families = await tx
+  const families = tx
     .select({ clientId: family.clientId })
     .from(family)
     .where(
@@ -141,5 +158,5 @@ export async function grantIssuanceAllowed(
       )
     )
     .limit(GRANTS_PER_ACCOUNT);
-  return underLimit(grants, families, clientId, GRANTS_PER_ACCOUNT, GRANTS_PER_CLIENT);
+  return underLimit(tx, grants.unionAll(families), clientId, GRANTS_PER_ACCOUNT, GRANTS_PER_CLIENT);
 }

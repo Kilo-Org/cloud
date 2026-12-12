@@ -9,7 +9,6 @@ import {
   UTS_NATIVE_PASSKEY_CHALLENGE_LIFETIME_SECONDS,
   UTS_NATIVE_SIGNIN_CHALLENGE_PATH,
   UTS_NATIVE_SIGNIN_TOKEN_PATH,
-  UTS_EMAIL_LINK_PATH,
   UTS_SIGNED_IN_PATH,
   UtsNativeChallengeRequestSchema,
   UtsNativeEmailStartRequestSchema,
@@ -36,7 +35,7 @@ import {
   isRegisteredRedirect,
   type FirstPartyClient,
 } from '../../oauth/clients';
-import { readBoundedText } from '../../request-body';
+import { readBoundedJsonResult } from '../../request-body';
 import { jsonResponse } from '../../responses';
 import {
   accountOnlyRefusal,
@@ -47,6 +46,7 @@ import {
 import { base64url, randomCredential, sha256 } from '../../token/credentials';
 import type { SignInMethods } from '../flows';
 import { emailHashes, newCode } from '../email/codes';
+import { sendSignInEmail } from '../email/delivery';
 import { mailAddress } from '../email/address';
 import { requestNetwork } from '../network';
 import { anonymousWriteRefusal, anonymousWriteRetryAfter } from '../limits';
@@ -70,6 +70,7 @@ import type {
 import type { OidcSpec } from '../providers/specs';
 import {
   AuthenticationResponseSchema,
+  challengeHashOf,
   passkeySignInOptions,
   signInWithPasskeyAssertion,
   type PasskeySignInResult,
@@ -150,23 +151,15 @@ async function readJson<Schema extends z.ZodType>(
   request: Request,
   schema: Schema
 ): Promise<z.output<Schema> | Response> {
-  const contentType = request.headers.get('content-type') ?? '';
-  if (contentType.split(';')[0].trim().toLowerCase() !== 'application/json') {
+  const body = await readBoundedJsonResult(request, MAX_BODY_BYTES, {
+    requireJsonContentType: true,
+  });
+  if (body.status === 'wrong_type') {
     return refusal('invalid_request', 'the body must be application/json');
   }
-  const declared = Number(request.headers.get('content-length') ?? '0');
-  if (Number.isFinite(declared) && declared > MAX_BODY_BYTES) {
-    return refusal('invalid_request', 'the body is too large');
-  }
-  const text = await readBoundedText(request.body, MAX_BODY_BYTES);
-  if (text === null) return refusal('invalid_request', 'the body is too large');
-  let body: unknown;
-  try {
-    body = JSON.parse(text);
-  } catch {
-    return refusal('invalid_request', 'the body is not JSON');
-  }
-  const parsed = schema.safeParse(body);
+  if (body.status === 'too_large') return refusal('invalid_request', 'the body is too large');
+  if (body.status !== 'ok') return refusal('invalid_request', 'the body is not JSON');
+  const parsed = schema.safeParse(body.value);
   return parsed.success ? parsed.data : refusal('invalid_request', 'the body does not match');
 }
 
@@ -777,26 +770,14 @@ export async function handleNativeEmailStart(
     if (stored.outcome !== 'stored') {
       return refusal('rate_limited', 'too many sign-in emails', {}, { 'Retry-After': '600' });
     }
-    const sent = await setting.delivery.mailer({
-      to: email,
-      link: `${deps.config.endpoints.issuer}${UTS_EMAIL_LINK_PATH}#t=${linkToken}`,
-      code: stored.withCode ? code : null,
-      expiresAt: stored.expiresAt,
+    const sent = await sendSignInEmail(deps.methods.store, setting.delivery.mailer, stored, {
+      issuer: deps.config.endpoints.issuer,
+      email,
+      emailHash,
+      sendLimitHash,
+      linkToken,
+      code,
     });
-    await deps.methods
-      .store(async store => {
-        await store.settleEmailStart?.({
-          emailHash,
-          sendLimitHash,
-          id: stored.id,
-          delivered: sent === 'sent',
-        });
-      })
-      .catch((error: unknown) =>
-        console.error(
-          JSON.stringify({ event: 'uts.signin.mail_settle_failed', error: String(error) })
-        )
-      );
     if (sent !== 'sent') {
       return sent === 'retryable'
         ? retryLater()
@@ -1031,10 +1012,13 @@ async function settleIdentity(
   if (method !== 'passkey') return refusal('invalid_request', 'unknown sign-in method');
   const response = AuthenticationResponseSchema.safeParse(body.response);
   if (!response.success) return refusal('invalid_grant', 'the assertion does not match');
+  const challenge = await challengeHashOf(response.data.response.clientDataJSON);
+  if (challenge === null) return passkeyRefusal('unknown_challenge');
   return deps.signIn(async store => {
     const sessionToken = randomCredential();
     const result = await signInWithPasskeyAssertion(
       response.data,
+      challenge,
       { config: deps.config, signIn: deps.signIn, methods: deps.methods },
       store,
       network,

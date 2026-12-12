@@ -16,6 +16,7 @@ import {
 import { serveBootstrap } from './bootstrap';
 import { readConfig, type Env, type FeedConfig } from './env';
 import { admitFeedRequest } from './https-auth';
+import { jsonError } from './responses';
 import { KEY_SET_READ_GUARD_MS, serveKeySet } from './jwks';
 import {
   FEED_LIST_CACHE_SECONDS,
@@ -24,14 +25,6 @@ import {
   serveList,
   type FeedUnavailable,
 } from './revocation';
-
-function errorResponse(
-  error: string,
-  status: number,
-  headers: Record<string, string> = {}
-): Response {
-  return Response.json({ error }, { status, headers: { 'Cache-Control': 'no-store', ...headers } });
-}
 
 /**
  * Headers for a key set whose newest keys were read from their signer objects `ageMs` ago and
@@ -88,21 +81,21 @@ async function keySet(env: Env, ctx: ExecutionContext): Promise<Response> {
       });
     case 'unavailable':
       // Reached only when the isolate holds no usable set; the next read may start this late.
-      return errorResponse('temporarily_unavailable', 503, {
+      return jsonError('temporarily_unavailable', 503, {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Expose-Headers': 'Retry-After',
         'Retry-After': String(KEY_SET_READ_GUARD_MS / 1000),
       });
     case 'misconfigured':
-      return errorResponse('server_error', 500, { 'Access-Control-Allow-Origin': '*' });
+      return jsonError('server_error', 500, { 'Access-Control-Allow-Origin': '*' });
   }
 }
 
 /** The answer for a feed read that failed: 503 to retry after a backfill, 500 for a deploy error. */
 function feedFailure(read: FeedUnavailable | { status: 'misconfigured' }): Response {
   return read.status === 'misconfigured'
-    ? errorResponse('server_error', 500)
-    : errorResponse('temporarily_unavailable', 503, {
+    ? jsonError('server_error', 500)
+    : jsonError('temporarily_unavailable', 503, {
         'Retry-After': String(read.retryAfterSeconds ?? FEED_RETRY_AFTER_SECONDS),
       });
 }
@@ -178,7 +171,7 @@ async function revocationFeed(
     }
     case 'list': {
       const read = await serveList(env.UTS_FEED_READS, config, route.hash, ctx, https);
-      if (read.status === 'not_found') return errorResponse('not_found', 404);
+      if (read.status === 'not_found') return jsonError('not_found', 404);
       if (read.status !== 'ok') return feedFailure(read);
       const etag = `"${route.hash}"`;
       // The bytes hash to the requested name, so only an existing list may answer 304.
@@ -231,7 +224,7 @@ export async function handleRequest(
 ): Promise<Response> {
   const { pathname } = new URL(request.url);
   const route = feedRoute(pathname);
-  if (pathname !== UTS_JWKS_PATH && route === null) return errorResponse('not_found', 404);
+  if (pathname !== UTS_JWKS_PATH && route === null) return jsonError('not_found', 404);
   if (route === null) {
     if (request.method === 'OPTIONS') {
       return new Response(null, {
@@ -246,14 +239,14 @@ export async function handleRequest(
       });
     }
     if (request.method !== 'GET') {
-      return errorResponse('method_not_allowed', 405, {
+      return jsonError('method_not_allowed', 405, {
         Allow: 'GET, OPTIONS',
         'Access-Control-Allow-Origin': '*',
       });
     }
     return await keySet(env, ctx);
   }
-  if (request.method !== 'GET') return errorResponse('method_not_allowed', 405, { Allow: 'GET' });
+  if (request.method !== 'GET') return jsonError('method_not_allowed', 405, { Allow: 'GET' });
   const config = readConfig(env);
   const admission = await admitFeedRequest(request, config, ctx);
   if (admission.status !== 'admitted') return admission.response;
@@ -262,11 +255,11 @@ export async function handleRequest(
       const limiter = env.HTTPS_FEED_LIMITER;
       if (limiter === undefined) throw new Error('missing HTTPS feed limiter');
       if (!(await limiter.limit({ key: admission.workload })).success) {
-        return errorResponse('rate_limited', 429, HTTPS_FEED_RETRY_HEADERS);
+        return jsonError('rate_limited', 429, HTTPS_FEED_RETRY_HEADERS);
       }
     } catch {
       console.error(JSON.stringify({ event: 'uts_feed.https.limiter_unavailable' }));
-      return errorResponse('temporarily_unavailable', 503, HTTPS_FEED_RETRY_HEADERS);
+      return jsonError('temporarily_unavailable', 503, HTTPS_FEED_RETRY_HEADERS);
     }
   }
   return await revocationFeed(route, request, env, config, ctx, admission.workload);

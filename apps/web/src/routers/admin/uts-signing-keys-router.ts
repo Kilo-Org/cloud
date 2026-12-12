@@ -2,7 +2,7 @@ import { TRPCError } from '@trpc/server';
 import { z } from 'zod';
 import { UTS_KEYS_REVOKE_KID_SCOPE, UtsTokenKidSchema } from '@kilocode/uts-contracts';
 import { assertPrivilegedPermission } from '@/lib/admin/require-privileged-actor';
-import { mintOperatorBrowserToken } from '@/lib/admin/operator-browser-token';
+import { mintOperatorBrowserToken, utsRefusalCode } from '@/lib/admin/operator-browser-token';
 import {
   addAdminAuditMetadata,
   inputFieldTarget,
@@ -18,21 +18,6 @@ function signingKeyUnavailable(): TRPCError {
     message: 'UTS did not confirm the signing-key revocation. Retrying is safe.',
   });
 }
-
-const refuseCode = (httpStatus: number) => {
-  switch (httpStatus) {
-    case 400:
-      return 'BAD_REQUEST' as const;
-    case 401:
-      return 'UNAUTHORIZED' as const;
-    case 403:
-      return 'FORBIDDEN' as const;
-    case 404:
-      return 'NOT_FOUND' as const;
-    default:
-      return 'CONFLICT' as const;
-  }
-};
 
 // The base guard binds the operation step-up proof to the requested `kid` before this role check.
 const signingKeyProcedure = adminProcedure.use(async ({ ctx, next }) => {
@@ -79,7 +64,7 @@ export const adminUtsSigningKeysRouter = createTRPCRouter({
           };
         case 'refused':
           throw new TRPCError({
-            code: refuseCode(result.httpStatus),
+            code: utsRefusalCode(result.httpStatus),
             message: `UTS refused the signing-key revocation: ${result.error}.`,
           });
         case 'unavailable':

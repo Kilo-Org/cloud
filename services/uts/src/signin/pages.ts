@@ -1199,22 +1199,29 @@ function redirectTargetSummary(redirectUri: string): string {
  * the page falls back to the raw organization id. `allowDenial` shows the Deny button on flows
  * whose POST handles a denial.
  */
-export function confirmAppPage(
-  appName: string,
-  redirectUri: string,
-  scopes: readonly string[] = [],
-  selected?: {
-    organizationId: string;
-    binding: string;
-    allowDenial?: boolean;
-    organizationName?: string | null;
-  },
-  confirmation?: string,
-  organizationId?: string,
-  signedInAs?: string | null,
-  organizationName?: string | null,
-  allowDenial?: boolean
-): Response {
+type ConfirmAppView = {
+  appName: string;
+  redirectUri: string;
+  scopes?: readonly string[];
+  selected?: { organizationId: string; binding: string } | undefined;
+  confirmation?: string;
+  organizationId?: string | undefined;
+  signedInAs?: string | null;
+  organizationName?: string | null;
+  allowDenial?: boolean;
+};
+
+export function confirmAppPage({
+  appName,
+  redirectUri,
+  scopes = [],
+  selected,
+  confirmation,
+  organizationId,
+  signedInAs,
+  organizationName,
+  allowDenial,
+}: ConfirmAppView): Response {
   const accessLines = [...new Set(scopes.map(scopeLabel))];
   const access =
     accessLines.length === 0
@@ -1222,7 +1229,7 @@ export function confirmAppPage(
       : `<dl class="details"><dt>Access requested</dt><dd><ul>${accessLines
           .map(line => `<li>${line}</li>`)
           .join('')}</ul></dd></dl>\n`;
-  const name = organizationName ?? selected?.organizationName ?? null;
+  const name = organizationName ?? null;
   const orgId = selected?.organizationId ?? organizationId;
   const organization =
     orgId === undefined
@@ -1242,7 +1249,7 @@ export function confirmAppPage(
 ${organization}${access}<form method="post" id="confirm-app-form">
 ${confirmationField(selected?.binding ?? confirmation)}
 <button type="submit" id="confirm-app">Continue</button>
-${selected?.allowDenial === true || allowDenial === true ? '<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>' : ''}
+${allowDenial === true ? '<button type="submit" name="decision" value="deny" class="button-outline">Deny</button>' : ''}
 </form>`
   );
   response.headers.set(
@@ -1431,7 +1438,7 @@ export type ConsentView = {
    * a fresh sign-in (`signInAgainHref`) instead of the doomed passkey Allow.
    */
   stepUpBlocked?: boolean;
-  /** The same authorization request with the sign-in choice forced, for `stepUpBlocked`. */
+  /** The same authorization request with the sign-in choice forced, if step-up cannot run. */
   signInAgainHref?: string;
   /** The signed-in account's primary email, shown so the user knows whose consent this is. */
   signedInAs?: string | null;
@@ -1530,10 +1537,12 @@ export function consentPage(view: ConsentView): Response {
           .map(line => `<li>${escapeHtml(line.text)}</li>`)
           .join('')}</ul></dd>`
       : '';
-  const allowAction = bothActions
-    ? `<button type="submit" name="decision" value="allow" id="consent-allow"${initialNeedsStepUp ? ' hidden' : ''}>Allow</button>
-<a class="button" id="consent-sign-in-again" href="${escapeHtml(view.signInAgainHref ?? '')}"${initialNeedsStepUp ? '' : ' hidden'}>Sign in again to allow</a>`
-    : `<button type="submit" name="decision" value="allow" id="consent-allow"${stepUp}>${initialNeedsStepUp ? 'Allow with passkey' : 'Allow'}</button>`;
+  const allowAction = `<button type="submit" name="decision" value="allow" id="consent-allow"${stepUpBlocked ? ' hidden' : stepUp}>${initialNeedsStepUp && !stepUpBlocked ? 'Allow with passkey' : 'Allow'}</button>${
+    requiresStepUp && view.signInAgainHref !== undefined
+      ? `
+<a class="button" data-step-up-blocked="${bothActions}" id="consent-sign-in-again" href="${escapeHtml(view.signInAgainHref)}"${stepUpBlocked ? '' : ' hidden'}>Sign in again to allow</a>`
+      : ''
+  }`;
   const formBody = noEligibleOrganization
     ? `${confirmationField(view.confirmation)}<div class="actions">
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>

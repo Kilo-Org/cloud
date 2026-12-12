@@ -1,15 +1,27 @@
+import { AuditEventSchema } from '@kilocode/sts-contracts';
 import { eq, sql, type SQL } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { z } from 'zod';
 import { maintainAttestationRows } from '../attest/statements';
 import { maintainSignInRows } from '../bff/session-maintenance';
 import { IdentityStoreError, type IdentityStore } from '../db/client';
-import { AuditEventRowSchema } from '../db/rows';
+
 import { auditEvents, auditRelayWatermarks } from '../db/schema';
 import { maintainOAuthRows, maintainThirdPartyClients } from '../grants/maintenance';
 import { maintainProviderSignInRows } from '../signin/providers/maintenance';
 import { maintainSubjectOperationRows } from '../subjects/maintenance-store';
 import type { AuditOutbox, OutboxRead, ShardWatermark } from './relay';
+
+export const AuditEventRowSchema = z.strictObject({
+  id: z.bigint(),
+  txid: z.bigint(),
+  shard: z.number().int().min(0).max(7),
+  created_at: z.date(),
+  event_id: z.uuid(),
+  event_type: z.string(),
+  account_id: z.string().nullable(),
+  event: AuditEventSchema,
+});
 
 /**
  * The relay's read for one shard: rows past the shard's watermark whose transaction is below the

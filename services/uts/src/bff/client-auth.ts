@@ -2,6 +2,7 @@ import {
   BrowserRecoveryBindingSchema,
   type BrowserRecoveryBinding,
   KILO_WEB_ASSERTION_MAX_LIFETIME_SECONDS,
+  SessionHandleSchema,
   KILO_WEB_CLIENT_ID,
   KILO_WEB_KID_PREFIX,
   KILO_WEB_RECOVERY_REQUEST_TYP,
@@ -14,6 +15,9 @@ import { Buffer } from 'node:buffer';
 import { calculateJwkThumbprint, decodeProtectedHeader, importJWK, jwtVerify } from 'jose';
 import { z } from 'zod';
 import type { Env } from '../env';
+import { oauthError } from '../oauth/errors';
+import { type HandleWindows, handleRetryAfter } from './limits';
+import { invalidClient, slowDown, webClientUnavailable } from './responses';
 import type { Params } from '../oauth/params';
 import { CodeChallengeSchema } from '../oauth/pkce';
 import { sha256 } from '../token/credentials';
@@ -226,6 +230,32 @@ export async function authenticateWebClient(
     assertion: jtiUse(verified, claims.data.jti),
     ...(claims.data.recovery === undefined ? {} : { recovery: claims.data.recovery }),
   };
+}
+
+export async function authenticateBrowserSessionCall(
+  params: Params,
+  keys: WebClientKeys,
+  audience: string,
+  nowMs: number,
+  windows: HandleWindows
+): Promise<Response | { handleHash: Uint8Array; assertion: JtiUse }> {
+  const auth = await authenticateWebClient(params, keys, audience, Math.floor(nowMs / 1000));
+  if (auth.status === 'unavailable') return webClientUnavailable();
+  if (auth.status !== 'authenticated') return invalidClient();
+  const handleParam = params.one('session_handle');
+  const handle =
+    handleParam.status === 'present' ? SessionHandleSchema.safeParse(handleParam.value) : null;
+  if (handle === null || !handle.success) {
+    return oauthError('invalid_request', 400, 'session_handle is required once');
+  }
+  const handleHash = await sha256(handle.data);
+  const retryAfter = handleRetryAfter(
+    windows,
+    Buffer.from(handleHash).toString('base64url'),
+    nowMs
+  );
+  if (retryAfter !== null) return slowDown(retryAfter);
+  return { handleHash, assertion: auth.assertion };
 }
 
 /** A request object may be reused to resume its page, but cannot authenticate a token call. */

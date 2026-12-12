@@ -26,7 +26,6 @@ import { writeSignInAudit } from '../store-effects';
 import type {
   CompleteFlowInput,
   CompleteFlowResult,
-  SsoDispatch,
   StartFlowInput,
   StartFlowResult,
 } from './store';
@@ -112,6 +111,8 @@ export async function ssoConnectionCard(
  * enforces it optionally offers the choice. A domain no policy claims keeps the email sign-in as
  * the only way in.
  */
+export type SsoDispatch = 'none' | 'optional' | 'sso' | 'unavailable';
+
 export async function ssoDispatchOf(sso: SsoAuthority, domain: string): Promise<SsoDispatch> {
   const authority = await ssoAuthorityForDomain(sso, domain);
   if (authority.kind === 'unavailable') return 'unavailable';

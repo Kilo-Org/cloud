@@ -100,7 +100,8 @@ describe('the PAT lookup', () => {
           : { WEBAUTHN_RP_ID: 'app.kilo.ai', WEBAUTHN_ORIGINS: 'https://uts.kiloapps.io' }),
         PAT_LOOKUP_CONNECTIONS: connections,
       };
-      expect(patLookupsInFlight(target)).toBe(cap);
+      const inFlightCap = patLookupsInFlight(readConfig(target));
+      expect(inFlightCap).toBe(cap);
       const limiter = lookupLimiter();
       const { promise: gate, resolve } = Promise.withResolvers<void>();
       const hash = await hashOf(createSecret('pat'));
@@ -111,14 +112,15 @@ describe('the PAT lookup', () => {
             await gate;
             return row();
           },
-          patLookupsInFlight(target),
+          inFlightCap,
           limiter
         )
       );
       expect(limiter.leases.size).toBe(cap);
-      expect(
-        await lookupPatHash(hash, async () => row(), patLookupsInFlight(target), limiter)
-      ).toEqual({ status: 'rate_limited', retryAfterSeconds: 1 });
+      expect(await lookupPatHash(hash, async () => row(), inFlightCap, limiter)).toEqual({
+        status: 'rate_limited',
+        retryAfterSeconds: 1,
+      });
       resolve();
       expect((await Promise.all(held)).every(result => result.status === 'found')).toBe(true);
       expect(limiter.leases.size).toBe(0);
@@ -198,8 +200,9 @@ describe('the PAT lookup', () => {
       expect(() => readConfig({ ...missing, PAT_LOOKUP_CONNECTIONS: invalid })).toThrow();
     }
     const development: Env = { ...env, PAT_LOOKUP_CONNECTIONS: undefined };
-    expect(readConfig(development).environment).toBe('development');
-    expect(patLookupsInFlight(development)).toBe(MAX_PAT_LOOKUPS_IN_FLIGHT);
+    const config = readConfig(development);
+    expect(config.environment).toBe('development');
+    expect(patLookupsInFlight(config)).toBe(MAX_PAT_LOOKUPS_IN_FLIGHT);
   });
 });
 

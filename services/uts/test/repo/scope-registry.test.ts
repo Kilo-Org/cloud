@@ -17,6 +17,7 @@ import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_CATALOG_READ_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+  OrgRoleSchema,
   PAGES_DEV_TOOLS_USE_SCOPE,
   SANDBOX_V1_SCOPES,
   KILO_WEB_CALLBACK_PATH,
@@ -45,7 +46,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { ORG_ROLES } from '../../src/db/enums';
+
 import { FIRST_PARTY_CLIENTS, identifyClient } from '../../src/oauth/clients';
 import { audiencesOfResources, targetMismatch } from '../../src/oauth/params';
 import {
@@ -88,6 +89,10 @@ const check = (scope: string, overrides: Partial<UtsScopeEntry>) =>
 describe('the UTS scope registry', () => {
   it('follows every rule', () => {
     expect(scopeRegistryProblems(UTS_SCOPE_REGISTRY)).toEqual([]);
+  });
+
+  it('uses the same organization roles as the authority contract', () => {
+    expect(UTS_ORG_ROLES).toEqual(OrgRoleSchema.options);
   });
 
   it('keeps the UTS step-up on the key removal and leaves the recovery clear to the Web action', () => {
@@ -756,10 +761,6 @@ describe('the UTS scope registry', () => {
       KILO_MCP_CATALOG_INVOKE_SCOPE,
       KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
     ]);
-  });
-
-  it('names the membership roles of the identity store', () => {
-    expect([...UTS_ORG_ROLES]).toEqual([...ORG_ROLES]);
   });
 
   it('refuses at the authorization and token endpoints every org-claim scope without an organization', () => {

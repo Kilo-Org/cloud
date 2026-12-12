@@ -3,6 +3,8 @@ import { alias } from 'drizzle-orm/pg-core';
 import { Buffer } from 'node:buffer';
 import type { UtsDb } from '../db/client';
 import { accounts, browserSessions, dpopProofs, revocations } from '../db/schema';
+import { handleAccountId } from '../sso-authority/prefetch';
+import { lockSubject } from '../subjects/authority-locks';
 
 export const byteaParameter = (bytes: Uint8Array): Buffer =>
   Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -99,6 +101,14 @@ export async function webSessionState(
     .where(eq(sessionRow.handleHash, byteaParameter(handleHash)));
   const [state] = await (lock === 'update' ? query.for('update', { of: sessionRow }) : query);
   return state;
+}
+
+export async function lockWebSessionForWrite(tx: UtsDb, handleHash: Uint8Array) {
+  const accountId = await handleAccountId(tx, handleHash);
+  if (accountId === null) return undefined;
+  await lockSubject(tx, accountId);
+  const state = await webSessionState(tx, handleHash, 'update');
+  return state?.session.accountId === accountId ? state : undefined;
 }
 
 export type WebSessionRead =

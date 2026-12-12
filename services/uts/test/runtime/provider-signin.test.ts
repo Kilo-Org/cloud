@@ -314,9 +314,11 @@ it('separates an unverified mailbox from unavailable sign-up and masks a collisi
 });
 
 type Call = { method: keyof ProviderSignInStore; input: unknown };
+type ProviderFixture = Partial<ProviderSignInStore> &
+  Pick<SignInMethods, 'ssoDispatchOf' | 'ssoConnectionCard' | 'ssoAuthorityOf'>;
 
 function methodsWith(
-  implementation: Partial<ProviderSignInStore>,
+  implementation: ProviderFixture,
   mail: SignInEmail[] = [],
   email: EmailSignIn = {
     status: 'on',
@@ -340,18 +342,6 @@ function methodsWith(
     };
   const store: ProviderSignInStore = {
     startFlow: record('startFlow', implementation.startFlow),
-    // Not recorded: every email start asks it while SSO is on; a test that checks it passes one.
-    ssoDispatchOf: implementation.ssoDispatchOf ?? (async () => 'none'),
-    ssoConnectionCard:
-      implementation.ssoConnectionCard ??
-      (async () => {
-        throw new Error('unexpected ssoConnectionCard call');
-      }),
-    // Not recorded: every WorkOS callback that names a connection reads it; a test that checks the
-    // read passes one, and the rest answer that the connection has no SSO policy.
-    ssoAuthorityOf:
-      implementation.ssoAuthorityOf ??
-      (async (): Promise<OrgAuthority | null> => ({ kind: 'absent' })),
     readFlow:
       implementation.readFlow ??
       (async () => {
@@ -374,6 +364,7 @@ function methodsWith(
         throw new Error('unexpected localSignInOwner call');
       }),
     startEmail: record('startEmail', implementation.startEmail),
+    settleEmailStart: implementation.settleEmailStart ?? (async () => undefined),
     verifyEmailCode: record('verifyEmailCode', implementation.verifyEmailCode),
     finishResolvedEmail: record('finishResolvedEmail', implementation.finishResolvedEmail),
     completeEmailLink: record('completeEmailLink', implementation.completeEmailLink),
@@ -406,6 +397,13 @@ function methodsWith(
     ),
     store: work => work(store),
     email,
+    ssoDispatchOf: implementation.ssoDispatchOf ?? (async () => 'none'),
+    ...(implementation.ssoConnectionCard === undefined
+      ? {}
+      : { ssoConnectionCard: implementation.ssoConnectionCard }),
+    ssoAuthorityOf:
+      implementation.ssoAuthorityOf ??
+      (async (): Promise<OrgAuthority | null> => ({ kind: 'absent' })),
   };
   return { methods, calls };
 }
@@ -2013,7 +2011,7 @@ describe('IdP-initiated SSO', () => {
   }
 
   function handoffWith(
-    implementation: Partial<ProviderSignInStore>,
+    implementation: ProviderFixture,
     session: BrowserSession | null | (() => BrowserSession | null) = null
   ) {
     const { methods, calls } = methodsWith(implementation);

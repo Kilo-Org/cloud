@@ -3,19 +3,25 @@ import {
   type SecretCrudChallengeLookupRequest,
   type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
-import { resourceOriginOf } from '@kilocode/uts-contracts';
+import {
+  UTS_SECRET_CRUD_CONFIRM_PATH,
+  resourceOriginOf,
+  withRpcResult,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { jsonResponse } from '../responses';
 import type { SignInDeps } from './deps';
 import { requestSession } from './handoff';
-import { escapeHtml, page, secretCrudConfirmPage } from './pages';
+import { appProfileHref, escapeHtml, page, secretCrudConfirmPage, unavailablePage } from './pages';
 import {
   AuthenticationResponseSchema,
+  PASSKEY_CEREMONY_TIMEOUT_MS,
   challengeHashOf,
+  newChallenge,
+  sessionHashOf,
   verifyAssertion,
 } from './passkey/assertion';
 import { readSameOriginJson } from './requests';
-import { sessionCookieValue } from './session';
 import { base64url, randomCredential, sha256 } from '../token/credentials';
 import { rateLimitedPage } from './flows';
 import { anonymousWriteRefusal, anonymousWriteRetryAfter } from './limits';
@@ -48,25 +54,18 @@ export function secretCrudChallengeLookup(
 ): SignInDeps['secretCrudChallenge'] {
   return async request => {
     if (binding === undefined || typeof binding.secretCrudChallenge !== 'function') return null;
-    try {
-      const raw: unknown = await binding.secretCrudChallenge(request);
-      try {
-        const parsed = SecretCrudChallengeLookupResultSchema.safeParse(raw);
-        return parsed.success ? parsed.data : null;
-      } finally {
-        // workerd puts a disposer on an RPC result object; dropping it would hold STS's context.
-        const disposer: unknown =
-          typeof raw === 'object' && raw !== null ? Reflect.get(raw, Symbol.dispose) : undefined;
-        if (typeof disposer === 'function') disposer.call(raw);
-      }
-    } catch {
-      return null;
-    }
+    const raw: unknown = await binding.secretCrudChallenge(request);
+    return withRpcResult(raw, () => {
+      const parsed = SecretCrudChallengeLookupResultSchema.safeParse(raw);
+      if (!parsed.success) throw new Error('Invalid secret challenge broker response');
+      return parsed.data;
+    });
   };
 }
 
 const MAX_BODY_BYTES = 16 * 1024;
-const CEREMONY_TIMEOUT_MS = 5 * 60 * 1000;
+const PRODUCTION_SECRETS_PATH = '/admin/secrets?tab=production';
+const WEB_SIGN_IN_PATH = `/users/sign_in?callbackPath=${encodeURIComponent(PRODUCTION_SECRETS_PATH)}`;
 
 const ChallengeRefSchema = z.strictObject({
   requestId: z.uuid(),
@@ -85,11 +84,6 @@ function challengeRefOf(url: URL): ChallengeRef | null {
   return parsed.success ? parsed.data : null;
 }
 
-async function sessionHashOf(request: Request): Promise<Uint8Array | null> {
-  const value = sessionCookieValue(request);
-  return value === null ? null : await sha256(value);
-}
-
 function hexOf(bytes: Uint8Array): string {
   return [...bytes].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -97,17 +91,24 @@ function hexOf(bytes: Uint8Array): string {
 async function canonicalOf(
   deps: SignInDeps,
   ref: ChallengeRef
-): Promise<Exclude<SecretCrudChallengeLookupResult, null> | null> {
-  if (deps.secretCrudChallenge === undefined) return null;
-  return deps.secretCrudChallenge({
-    requestId: ref.requestId,
-    nonceHash: hexOf(await sha256(ref.nonce)),
-  });
+): Promise<
+  { status: 'answered'; change: SecretCrudChallengeLookupResult } | { status: 'unavailable' }
+> {
+  try {
+    const change = await deps.secretCrudChallenge?.({
+      requestId: ref.requestId,
+      nonceHash: hexOf(await sha256(ref.nonce)),
+    });
+    return { status: 'answered', change: change ?? null };
+  } catch {
+    return { status: 'unavailable' };
+  }
 }
 
-async function newChallenge(): Promise<{ value: Uint8Array<ArrayBuffer>; hash: Uint8Array }> {
-  const value = crypto.getRandomValues(new Uint8Array(32));
-  return { value, hash: await sha256(base64url(value)) };
+/** The Web (`kilo-api`) origin plus `path`, or the bare `path` when the environment names no origin. */
+function kiloApiHref(deps: SignInDeps, path: string): string {
+  const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
+  return origin === null ? path : `${origin}${path}`;
 }
 
 function webReturnUrl(
@@ -115,8 +116,13 @@ function webReturnUrl(
   code: string,
   confirmed: { requestId: string; action: string }
 ): string {
-  const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
-  const base = origin === null ? '' : `${origin}/admin/secrets`;
+  // A null origin keeps the fragment-only return (no `/admin/secrets` path): the code
+  // reached only the fragment there before this helper existed, and no origin names a
+  // Web page to carry it.
+  const base =
+    resourceOriginOf(deps.config.environment, 'kilo-api') === null
+      ? ''
+      : kiloApiHref(deps, '/admin/secrets');
   // Fragment, never query: the browser strips it from every request, so the single-use
   // code reaches no server, proxy or platform log on the way back.
   const fragment = new URLSearchParams({
@@ -128,10 +134,8 @@ function webReturnUrl(
 }
 
 function invalidLinkPage(deps: SignInDeps): Response {
-  const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
-  const href = origin === null ? '/admin/secrets' : `${origin}/admin/secrets`;
-  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}`;
-  const signInHref = origin === null ? signIn : `${origin}${signIn}`;
+  const href = kiloApiHref(deps, PRODUCTION_SECRETS_PATH);
+  const signInHref = kiloApiHref(deps, WEB_SIGN_IN_PATH);
   return page(
     'Confirm secret change',
     'message',
@@ -153,11 +157,8 @@ function invalidLinkPage(deps: SignInDeps): Response {
  * second link goes straight to Web sign-in with the same return path.
  */
 function webRecoveryPage(deps: SignInDeps): Response {
-  const origin = resourceOriginOf(deps.config.environment, 'kilo-api');
-  const recovery = '/admin/secrets?reauth_required=1';
-  const href = origin === null ? recovery : `${origin}${recovery}`;
-  const signIn = `/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}`;
-  const signInHref = origin === null ? signIn : `${origin}${signIn}`;
+  const href = kiloApiHref(deps, '/admin/secrets?reauth_required=1');
+  const signInHref = kiloApiHref(deps, WEB_SIGN_IN_PATH);
   return page(
     'Confirm secret change',
     'message',
@@ -185,7 +186,12 @@ export async function handleSecretCrudConfirmPage(
   // minute, whatever it names.
   const retryAfter = anonymousWriteRetryAfter(session.accountId, 'secret_crud_lookup');
   if (retryAfter !== null) return rateLimitedPage(retryAfter, null);
-  const canonical = await canonicalOf(deps, ref);
+  const lookup = await canonicalOf(deps, ref);
+  if (lookup.status === 'unavailable') {
+    const retry = new URLSearchParams({ request_id: ref.requestId, nonce: ref.nonce });
+    return unavailablePage(true, `${UTS_SECRET_CRUD_CONFIRM_PATH}?${retry.toString()}`);
+  }
+  const canonical = lookup.change;
   if (canonical === null || canonical.approverSub !== session.accountId) {
     return invalidLinkPage(deps);
   }
@@ -200,7 +206,11 @@ export async function handleSecretCrudConfirmPage(
 <dt>Nonce</dt><dd><code>${escapeHtml(ref.nonce)}</code></dd>
 </dl>
 <div id="secret-crud-confirm" data-request-id="${escapeHtml(ref.requestId)}" data-nonce="${escapeHtml(ref.nonce)}" hidden></div>
-<button type="button" id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>`;
+<button type="button" id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>
+<a class="button" id="secret-crud-account-settings" href="${escapeHtml(appProfileHref(deps.config.environment) ?? '/profile')}" hidden>Open account settings</a>
+<a class="button" id="secret-crud-sign-in" href="${escapeHtml(kiloApiHref(deps, WEB_SIGN_IN_PATH))}" hidden>Sign in to Kilo</a>
+<a class="button" id="secret-crud-admin-recovery" href="${escapeHtml(kiloApiHref(deps, '/admin/secrets?reauth_required=1'))}" hidden>Return to the admin secrets page and sign in again</a>
+<a class="button" id="secret-crud-admin-secrets" href="${escapeHtml(kiloApiHref(deps, PRODUCTION_SECRETS_PATH))}" hidden>Return to the admin secrets page</a>`;
   return secretCrudConfirmPage(body, deps.config.relyingParty.rpId);
 }
 
@@ -219,7 +229,11 @@ export async function handleSecretCrudConfirmStart(
   // for the approver that challenge was issued to.
   const limited = anonymousWriteRefusal(session.accountId, 'secret_crud_lookup');
   if (limited !== null) return limited;
-  const canonical = await canonicalOf(deps, body);
+  const lookup = await canonicalOf(deps, body);
+  if (lookup.status === 'unavailable') {
+    return jsonResponse({ error: 'temporarily_unavailable' }, 503, { 'Retry-After': '2' });
+  }
+  const canonical = lookup.change;
   if (canonical === null) return jsonResponse({ error: 'unknown_challenge' }, 400);
   if (canonical.approverSub !== session.accountId) {
     return jsonResponse({ error: 'wrong_account' }, 403);
@@ -254,7 +268,7 @@ export async function handleSecretCrudConfirmStart(
   const options = await generateAuthenticationOptions({
     rpID: rpId,
     challenge: challenge.value,
-    timeout: CEREMONY_TIMEOUT_MS,
+    timeout: PASSKEY_CEREMONY_TIMEOUT_MS,
     userVerification: 'required',
     allowCredentials: created.passkeys.map(passkey => ({
       id: base64url(passkey.credentialId),
@@ -274,13 +288,16 @@ export async function handleSecretCrudConfirmFinish(
   if (sessionTokenHash === null) return jsonResponse({ error: 'no_session' }, 401);
   const challenge = await challengeHashOf(body.response.response.clientDataJSON);
   if (challenge === null) return jsonResponse({ error: 'unknown_challenge' }, 400);
-  const pending = await deps.signIn(store =>
-    store.readSecretCrudConfirmation({ sessionTokenHash, challengeHash: challenge.hash })
-  );
-  if (pending === null || pending.requestId !== body.requestId || pending.nonce !== body.nonce) {
-    return jsonResponse({ error: 'unknown_challenge' }, 400);
-  }
   const outcome = await deps.signIn(async store => {
+    const pendingRead = await store.readSecretCrudConfirmation({
+      sessionTokenHash,
+      challengeHash: challenge.hash,
+    });
+    if (pendingRead.outcome !== 'ok') return pendingRead.outcome;
+    const pending = pendingRead.confirmation;
+    if (pending.requestId !== body.requestId || pending.nonce !== body.nonce) {
+      return 'unknown_challenge' as const;
+    }
     const local = await store.readAssertion({
       ceremony: 'step_up',
       challengeHash: challenge.hash,
@@ -316,7 +333,7 @@ export async function handleSecretCrudConfirmFinish(
       backedUp: result.backedUp,
       codeHash: await sha256(code),
     });
-    if (completed.outcome === 'confirmed') return { outcome: 'confirmed', code } as const;
+    if (completed.outcome === 'confirmed') return { code, pending };
     return completed.outcome === 'no_session' ? completed.outcome : ('challenge_used' as const);
   });
   if (typeof outcome === 'string') {
@@ -325,10 +342,7 @@ export async function handleSecretCrudConfirmFinish(
   return jsonResponse(
     {
       outcome: 'confirmed',
-      redirect_to: webReturnUrl(deps, outcome.code, {
-        requestId: pending.requestId,
-        action: pending.action,
-      }),
+      redirect_to: webReturnUrl(deps, outcome.code, outcome.pending),
     },
     200
   );

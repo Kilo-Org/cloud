@@ -569,9 +569,14 @@ const EXCEPTIONS = {
   },
   'services/uts/src/account/bearer.ts': {
     reason:
-      'UTS, the issuer (design section 5): its account API checks the access tokens UTS itself signs, under its own signer keys, for the uts audience; not a phase 4 verifier',
+      'UTS, the issuer (design section 5): its account API and the broker exchange check the access tokens UTS itself signs, under its own signer keys; not a phase 4 verifier',
     signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ['audience: UTS_ACCOUNT_AUDIENCE', 'issuer: config.endpoints.issuer'],
+    pins: [
+      'typ: UTS_ACCESS_TOKEN_TYPE',
+      'issuer: config.endpoints.issuer',
+      'claims.data.aud !== audience',
+      'UTS_ACCOUNT_AUDIENCE',
+    ],
   },
   'services/uts/src/pat/format.ts': {
     reason:
@@ -599,12 +604,6 @@ const EXCEPTIONS = {
       'UTS, the issuer (design section 5.1): kilo-web client authentication at UTS endpoints, an RFC 7523 private_key_jwt assertion under the KILO_WEB_CLIENT_JWKS keys; not a phase 4 verifier',
     signals: { primitive: 1, 'auth-library-import': 1 },
     pins: ['issuer: KILO_WEB_CLIENT_ID', 'KILO_WEB_CLIENT_JWKS'],
-  },
-  'services/uts/src/exchange/endpoint.ts': {
-    reason:
-      'UTS, the issuer (design section 5.9): the RFC 8693 broker exchange checks its subject token, an access token UTS itself signs, under its own signer keys; not a phase 4 verifier',
-    signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ['issuer: config.endpoints.issuer', 'typ: UTS_ACCESS_TOKEN_TYPE'],
   },
   'services/uts/src/dev-clients.ts': {
     reason:

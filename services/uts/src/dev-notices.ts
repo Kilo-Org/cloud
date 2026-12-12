@@ -1,7 +1,7 @@
 import { UTS_SECURITY_PATH } from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import type { Env } from './env';
-import { NOTICE_ATTEMPT_OUTCOMES } from './db/enums';
+import { noticeAttemptOutcome } from './db/tables';
 import { credentialNotices } from './notices/credential';
 import { type NoticeDeps, dispatchNotice, sweepNotices } from './notices/dispatch';
 import { type FakeAnswers, type RecordedMessage, fakeTransports } from './notices/fake-transports';
@@ -29,7 +29,7 @@ export const DEV_NOTICES_PATH = '/__dev/notices';
 
 const outbox: RecordedMessage[] = [];
 
-const Outcome = z.enum(NOTICE_ATTEMPT_OUTCOMES);
+const Outcome = z.enum(noticeAttemptOutcome.enumValues);
 const AnswersSchema = z
   .string()
   .regex(/^(push|email)=[a-z_]+(,(push|email)=[a-z_]+)?$/)

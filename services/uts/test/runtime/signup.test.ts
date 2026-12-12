@@ -88,8 +88,7 @@ function methodsWith(
   };
   const store: ProviderSignInStore = {
     startFlow: unexpected,
-    ssoDispatchOf: unexpected,
-    ssoConnectionCard: unexpected,
+    settleEmailStart: unexpected,
     readFlow: implementation.readFlow ?? unexpected,
     reserveExchangeAttempt: implementation.reserveExchangeAttempt ?? (async () => true),
     consumeFlow: unexpected,

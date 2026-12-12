@@ -33,8 +33,6 @@ export const UTS_KEYS_STAFF_LIST = 'kilo-platform-admins';
 export const RevokeKidRequestSchema = z.strictObject({
   kid: UtsTokenKidSchema,
 });
-export type RevokeKidRequest = z.infer<typeof RevokeKidRequestSchema>;
-
 /**
  * What the route answers: the `kid`, its signer, and until when verifiers must keep rejecting it
  * (`revokeUntil`, epoch milliseconds; the last token the key can have signed is expired then).

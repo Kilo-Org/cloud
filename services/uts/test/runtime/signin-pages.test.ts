@@ -92,32 +92,33 @@ describe('sign-in page policy', () => {
     for (const response of [
       deviceCodeEntryPage(null, null),
       messagePage('Signed in', 'You are signed in.', 200, null),
-      confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback'),
+      confirmAppPage({ appName: 'Kilo', redirectUri: 'com.kilocode.kiloapp:/oauth/callback' }),
     ]) {
       expect(response.headers.get('Content-Security-Policy')).toContain("connect-src 'self';");
     }
   });
 
   it('gives the confirm page its app scheme in form-action and no relying-party entry', () => {
-    const policy = confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback').headers.get(
-      'Content-Security-Policy'
-    );
+    const policy = confirmAppPage({
+      appName: 'Kilo',
+      redirectUri: 'com.kilocode.kiloapp:/oauth/callback',
+    }).headers.get('Content-Security-Policy');
     expect(policy).toContain("form-action 'self' com.kilocode.kiloapp:;");
     expect(policy).not.toContain('well-known');
   });
 
   it('shows the organization the grant binds even without a selected-organization preflight', async () => {
     const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    const html = await confirmAppPage(
-      'Kilo',
-      'com.kilocode.kiloapp:/oauth/callback',
-      [],
-      undefined,
-      undefined,
-      orgId
-    ).text();
+    const html = await confirmAppPage({
+      appName: 'Kilo',
+      redirectUri: 'com.kilocode.kiloapp:/oauth/callback',
+      organizationId: orgId,
+    }).text();
     expect(html).toContain(`Organization: <code>${orgId}</code>`);
-    const personal = await confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback').text();
+    const personal = await confirmAppPage({
+      appName: 'Kilo',
+      redirectUri: 'com.kilocode.kiloapp:/oauth/callback',
+    }).text();
     expect(personal).not.toContain('Organization:');
   });
 
@@ -1140,7 +1141,7 @@ describe('consent step-up per organization', () => {
     });
     expect(html).toContain('Signed in as <strong>person@example.test</strong>');
     expect(html).toContain(
-      '<a class="button" id="consent-sign-in-again" href="/authorize?client_id=example&amp;choose_method=1">Sign in again to allow</a>'
+      'id="consent-sign-in-again" href="/authorize?client_id=example&amp;choose_method=1">Sign in again to allow</a>'
     );
     // Both actions render: Allow is hidden for the blocked initial selection, so the picker can
     // reveal it for an organization whose consent the store reuses.
@@ -1163,26 +1164,31 @@ describe('consent step-up per organization', () => {
     );
   });
 
-  it('keeps Allow with passkey when a step-up is possible', async () => {
-    const html = await page({ signedInAs: 'person@example.test' });
+  it('keeps Allow with passkey and hides the fallback when a step-up is possible', async () => {
+    const html = await page({
+      signedInAs: 'person@example.test',
+      signInAgainHref: '/authorize?client_id=example&choose_method=1',
+    });
     expect(html).toContain('Signed in as <strong>person@example.test</strong>');
     expect(html).toContain('>Allow with passkey</button>');
-    expect(html).not.toContain('consent-sign-in-again');
+    expect(html).toContain(
+      'id="consent-sign-in-again" href="/authorize?client_id=example&amp;choose_method=1" hidden>'
+    );
   });
 
   describe('confirm app page identity', () => {
     it('shows whose account continues the app sign-in', async () => {
-      const html = await confirmAppPage(
-        'Example App',
-        'https://app.example/callback',
-        [],
-        undefined,
-        'confirmation-value',
-        undefined,
-        'person@example.test'
-      ).text();
+      const html = await confirmAppPage({
+        appName: 'Example App',
+        redirectUri: 'https://app.example/callback',
+        confirmation: 'confirmation-value',
+        signedInAs: 'person@example.test',
+      }).text();
       expect(html).toContain('Signed in as <strong>person@example.test</strong>');
-      const anonymous = await confirmAppPage('Example App', 'https://app.example/callback').text();
+      const anonymous = await confirmAppPage({
+        appName: 'Example App',
+        redirectUri: 'https://app.example/callback',
+      }).text();
       expect(anonymous).not.toContain('Signed in as');
     });
   });
@@ -1431,10 +1437,11 @@ describe('lazy import refusal', () => {
     });
 
     it('renders requested access in the details grid, not a bare list', async () => {
-      const html = await confirmAppPage('Kilo', 'com.kilocode.kiloapp:/oauth/callback', [
-        'chat:read',
-        'chat:write',
-      ]).text();
+      const html = await confirmAppPage({
+        appName: 'Kilo',
+        redirectUri: 'com.kilocode.kiloapp:/oauth/callback',
+        scopes: ['chat:read', 'chat:write'],
+      }).text();
       expect(html).toContain('<dl class="details"><dt>Access requested</dt><dd><ul>');
       expect(html).toContain('<li><code>chat:read</code></li>');
       expect(html).not.toContain('<p>Access requested by the app:</p><ul>');
@@ -1541,10 +1548,10 @@ describe('lazy import refusal', () => {
 
     it('renders plain-English scopes, org display name, collapsible redirect details, and Deny on confirmAppPage', async () => {
       const orgId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-      const html = await confirmAppPage(
-        'Kilo CLI',
-        'http://127.0.0.1:50276/callback',
-        [
+      const html = await confirmAppPage({
+        appName: 'Kilo CLI',
+        redirectUri: 'http://127.0.0.1:50276/callback',
+        scopes: [
           'kilo-api:permission-policy.read',
           'session-sync:grants.exchange',
           'auto-routing:custom-router.decide',
@@ -1552,13 +1559,10 @@ describe('lazy import refusal', () => {
           'auto-routing:custom-router.eval-case',
           'auto-routing:future.unknown',
         ],
-        {
-          organizationId: orgId,
-          binding: 'bind-1',
-          allowDenial: true,
-          organizationName: 'Acme Corp',
-        }
-      ).text();
+        selected: { organizationId: orgId, binding: 'bind-1' },
+        allowDenial: true,
+        organizationName: 'Acme Corp',
+      }).text();
       expect(html).toContain('Selected organization: <strong>Acme Corp</strong>');
       expect(html).not.toContain(`<code>${orgId}</code>`);
       expect(html).toContain('<li>Read organization rules and settings</li>');

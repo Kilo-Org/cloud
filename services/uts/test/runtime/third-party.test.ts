@@ -1117,6 +1117,7 @@ describe('the consent screen', () => {
     expect(html).toContain(
       '<noscript><p class="notice">Allowing this app needs a passkey check, which needs JavaScript.</p></noscript>'
     );
+    expect(html).toMatch(/id="consent-sign-in-again" href="[^"]*choose_method=1[^"]*" hidden/);
     // The step-up is pre-armed, but the user still ticks the box before the one click.
     expect(html).toContain(`name="consent" value="${KILO_MCP_CATALOG_READ_SCOPE}" required`);
     expect(store.calls.slice(-2).map(call => call.method)).toEqual([
@@ -2315,7 +2316,9 @@ describe('prompt=consent review-only retries', () => {
     expect(noOrgHtml).not.toContain('Choose another option below');
     expect(noOrgHtml).not.toContain('needs a passkey check, which needs JavaScript');
     expect(noOrgHtml).not.toContain('id="consent-allow"');
+    expect(noOrgHtml).not.toContain('id="consent-sign-in-again"');
     expect(noOrgHtml).toContain('id="consent-deny"');
+    expect(emptyStore.calls.map(call => call.method)).toEqual(['consentOrganizations']);
 
     const oneOrgStore = fakeStore({
       findConsent: async () => CONSENT_ID,

@@ -19,8 +19,7 @@ import { jsonResponse } from '../responses';
 import type { FeedPublish } from '../revocation/publish';
 import {
   NO_VERIFIER_RETRY_SECONDS,
-  callerFailure,
-  serviceTokenFailure,
+  admitServiceCaller,
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
 import type { SignerAccess } from '../token/mint';
@@ -61,28 +60,16 @@ function refused(event: string, reason: string, workload: string | null) {
   console.warn(JSON.stringify({ event, reason, workload }));
 }
 
-/** The caller checks both routes share. */
-async function callerOf(
-  request: Request,
-  deps: SandboxRouteDeps,
-  scope: string
-): Promise<{ workload: string } | Response> {
-  const check = await deps.callers(request.headers.get('Authorization'), scope);
-  if (check.status !== 'verified' && check.status !== 'workload_refused') {
-    return serviceTokenFailure(check, scope);
-  }
-  if (check.status !== 'verified' || check.workload !== UTS_SANDBOX_WORKLOAD) {
-    refused('uts.internal.workload_refused', scope, check.workload);
-    return callerFailure(check);
-  }
-  return { workload: check.workload };
-}
-
 async function answerIssue(request: Request, deps: SandboxRouteDeps): Promise<Response> {
   // A subject reset at or after this instant refuses the launch, including one that lands while
   // the caller's STS token or the body is still being read.
   const requestedAt = new Date(deps.now() - ISSUE_CLOCK_SKEW_MS);
-  const caller = await callerOf(request, deps, UTS_SANDBOX_GRANT_ISSUE_SCOPE);
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+    workload => workload === UTS_SANDBOX_WORKLOAD
+  );
   if (caller instanceof Response) return caller;
   if (deps.grants === null) {
     return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
@@ -131,7 +118,12 @@ async function answerIssue(request: Request, deps: SandboxRouteDeps): Promise<Re
 }
 
 async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Response> {
-  const caller = await callerOf(request, deps, UTS_SANDBOX_TOKEN_MINT_SCOPE);
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_SANDBOX_TOKEN_MINT_SCOPE,
+    workload => workload === UTS_SANDBOX_WORKLOAD
+  );
   if (caller instanceof Response) return caller;
   if (deps.grants === null) {
     return jsonResponse({ error: 'temporarily_unavailable' }, 503, {
@@ -198,7 +190,12 @@ async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Res
 }
 
 async function answerEnd(request: Request, deps: SandboxRouteDeps): Promise<Response> {
-  const caller = await callerOf(request, deps, UTS_SANDBOX_GRANT_ISSUE_SCOPE);
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+    workload => workload === UTS_SANDBOX_WORKLOAD
+  );
   if (caller instanceof Response) return caller;
   if (deps.grants === null) return temporarilyUnavailable();
   const body = SandboxGrantEndRequestSchema.safeParse(

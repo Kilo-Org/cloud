@@ -17,7 +17,7 @@ export function AutoGitSection({ organizationId, settings }: AutoGitSectionProps
   const headingId = useId();
   const mutation = useSetAutoGitMutation(organizationId);
   const { autoGit } = settings;
-  const commitAndPush = autoGit.autoCommit && autoGit.autoPush;
+  const commitAndPush = autoGit.autoCommit;
 
   const rows = [
     {
@@ -26,8 +26,7 @@ export function AutoGitSection({ organizationId, settings }: AutoGitSectionProps
       description:
         'Commit the agent’s changes after each message and push them to the session’s branch. When off, changes stay in the workspace.',
       checked: commitAndPush,
-      onChange: (checked: boolean) =>
-        mutation.mutate({ ...autoGit, autoCommit: checked, autoPush: checked }),
+      onChange: (checked: boolean) => mutation.mutate({ ...autoGit, autoCommit: checked }),
     },
     {
       key: 'autoBranch' as const,

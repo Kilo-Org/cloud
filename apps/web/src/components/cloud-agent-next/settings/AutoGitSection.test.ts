@@ -4,7 +4,7 @@ import * as React from 'react';
 import type { Root } from 'react-dom/client';
 import type { CloudAgentSettingsData } from '@/hooks/useCloudAgentSettings';
 
-type AutoGitInput = { autoCommit: boolean; autoPush: boolean; autoBranch: boolean };
+type AutoGitInput = { autoCommit: boolean; autoBranch: boolean };
 
 const mockMutate = jest.fn<(input: AutoGitInput) => void>();
 let mockMutationState: { isPending: boolean; isError: boolean } = {
@@ -49,7 +49,7 @@ const settings: CloudAgentSettingsData = {
   contextAllocation: null,
   builtinAgents: {},
   modelContextLimits: {},
-  autoGit: { autoCommit: true, autoPush: true, autoBranch: true },
+  autoGit: { autoCommit: true, autoBranch: true },
   repositories: [],
   capabilities: null,
   capabilitiesByPlatform: { github: null, gitlab: null },
@@ -114,39 +114,32 @@ describe('AutoGitSection', () => {
     );
   });
 
-  it('writes commit and push together when the switch changes', async () => {
+  it('writes the commit setting when the switch changes', async () => {
     await render();
     React.act(() => switchFor('Automatic commit and push').click());
     expect(mockMutate).toHaveBeenCalledWith({
       autoCommit: false,
-      autoPush: false,
       autoBranch: true,
+    });
+  });
+
+  it('writes only the branch setting when the branch switch changes', async () => {
+    await render();
+    React.act(() => switchFor('Automatic branch creation').click());
+    expect(mockMutate).toHaveBeenCalledWith({
+      autoCommit: true,
+      autoBranch: false,
     });
   });
 
   it('shows the switch state from settings', async () => {
     await render({
       ...settings,
-      autoGit: { autoCommit: false, autoPush: false, autoBranch: false },
+      autoGit: { autoCommit: false, autoBranch: false },
     });
     for (const label of ['Automatic commit and push', 'Automatic branch creation']) {
       expect(switchFor(label).getAttribute('aria-checked')).toBe('false');
     }
-  });
-
-  it('shows the combined switch as off when only one stored value is on', async () => {
-    await render({
-      ...settings,
-      autoGit: { autoCommit: true, autoPush: false, autoBranch: true },
-    });
-    expect(switchFor('Automatic commit and push').getAttribute('aria-checked')).toBe('false');
-
-    React.act(() => switchFor('Automatic commit and push').click());
-    expect(mockMutate).toHaveBeenCalledWith({
-      autoCommit: true,
-      autoPush: true,
-      autoBranch: true,
-    });
   });
 
   it('reports a failed save', async () => {

@@ -76,12 +76,6 @@ export type AutoCommitOptions = {
   /** The assistant message ID this autocommit is associated with (for per-message UI rendering) */
   messageId?: string;
   userMessageId?: string;
-  /**
-   * Push the commit. `false` keeps the commit local and reports
-   * `pushStatus: 'not_attempted'`; the session setting that controls it is
-   * separate from committing.
-   */
-  autoPush?: boolean;
   /** If the user explicitly provided an upstream branch via API, pass it here to allow
    *  committing to that branch even if it is main/master. Protection is only bypassed
    *  when the current branch matches this value exactly. */
@@ -435,11 +429,6 @@ export async function runAutoCommit(opts: AutoCommitOptions): Promise<AutoCommit
 
     if (signal?.aborted || commitResult.terminationReason) {
       return completeLocalCommit('Changes committed (push not attempted)');
-    }
-
-    if (opts.autoPush === false) {
-      logToFile('auto-commit: push disabled by the session setting');
-      return completeLocalCommit('Changes committed (automatic push is off)');
     }
 
     // Publish. Only Kilo-Org requires signed commits, so only there does the

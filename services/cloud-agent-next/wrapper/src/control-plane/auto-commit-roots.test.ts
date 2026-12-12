@@ -109,28 +109,6 @@ describe('autoCommitRoots with real repositories', () => {
     expect(await remoteHeads(web.remote)).toBe('');
     expect(await remoteHeads(api.remote)).toContain('main');
   });
-
-  it('commits locally without touching the remote when automatic push is off', async () => {
-    const web = await dirtyRepository('web', 'kilo/work');
-    const roots: RouteRoot[] = [
-      { directory: web.directory, repoFullName: 'acme/web', requestedBranch: undefined },
-    ];
-
-    const outcomes = await autoCommitRoots({
-      roots,
-      options: { ...options(), autoPush: false },
-    });
-
-    expect(outcomes.map(outcome => outcome.result)).toEqual([{ success: true }]);
-    expect(await run(web.directory, ['status', '--porcelain'])).toBe('');
-    expect(await run(web.directory, ['log', '--oneline'])).toContain('update');
-    expect(await remoteHeads(web.remote)).toBe('');
-    const completed = events.filter(event => event.streamEventType === 'autocommit_completed');
-    expect(completed.at(-1)?.data).toMatchObject({
-      message: 'acme/web: Changes committed (automatic push is off)',
-      pushStatus: 'not_attempted',
-    });
-  });
 });
 
 describe('autoCommitRoots result handling', () => {

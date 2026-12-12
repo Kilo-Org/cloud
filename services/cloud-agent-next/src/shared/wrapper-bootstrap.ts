@@ -106,7 +106,6 @@ export type WrapperPromptRequest = {
   agent?: WrapperPromptAgent;
   finalization?: {
     autoCommit?: boolean;
-    autoPush?: boolean;
     condenseOnComplete?: boolean;
     commitCoAuthor?: WrapperCommitCoAuthor;
   };

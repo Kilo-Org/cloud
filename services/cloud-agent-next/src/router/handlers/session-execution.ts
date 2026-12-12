@@ -231,7 +231,6 @@ export function createSessionExecutionV2Handlers() {
             agent,
             finalization: {
               autoCommit: input.autoCommit,
-              autoPush: input.autoPush,
               condenseOnComplete: input.condenseOnComplete,
             } satisfies TurnFinalization,
           };

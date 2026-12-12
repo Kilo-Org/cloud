@@ -9,14 +9,12 @@ import type { ProfileDatabase } from './types';
  */
 export const autoGitSettingsSchema = z.object({
   autoCommit: z.boolean(),
-  autoPush: z.boolean(),
   autoBranch: z.boolean(),
 });
 export type AutoGitSettings = z.infer<typeof autoGitSettingsSchema>;
 
 export const DEFAULT_AUTO_GIT_SETTINGS: AutoGitSettings = {
   autoCommit: true,
-  autoPush: true,
   autoBranch: true,
 };
 
@@ -27,7 +25,6 @@ export async function getAutoGitSettings(
   const [row] = await db
     .select({
       autoCommit: cloud_agent_user_settings.auto_commit,
-      autoPush: cloud_agent_user_settings.auto_push,
       autoBranch: cloud_agent_user_settings.auto_branch,
     })
     .from(cloud_agent_user_settings)
@@ -35,7 +32,6 @@ export async function getAutoGitSettings(
     .limit(1);
   return {
     autoCommit: row?.autoCommit ?? DEFAULT_AUTO_GIT_SETTINGS.autoCommit,
-    autoPush: row?.autoPush ?? DEFAULT_AUTO_GIT_SETTINGS.autoPush,
     autoBranch: row?.autoBranch ?? DEFAULT_AUTO_GIT_SETTINGS.autoBranch,
   };
 }
@@ -47,7 +43,6 @@ export async function setAutoGitSettings(
 ): Promise<void> {
   const values = {
     auto_commit: settings.autoCommit,
-    auto_push: settings.autoPush,
     auto_branch: settings.autoBranch,
   };
   await db

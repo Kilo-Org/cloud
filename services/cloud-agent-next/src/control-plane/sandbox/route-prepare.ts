@@ -885,17 +885,13 @@ export async function runDeliver(
     const prompt = { ...(withNote ?? message) };
     if (prompt.wakeup !== undefined && owners.wrapper.attachment(socket)?.cloudWakeups !== true)
       delete prompt.wakeup;
-    // A wrapper without the automatic-git capability rejects `autoPush` and
-    // would publish a commit the user asked to keep local. The same wrapper
-    // receives an observed branch as an explicit branch and could permit an
-    // auto-commit after an agent switch, so keep auto-commit off there too.
+    // A wrapper without the automatic-git capability receives an observed
+    // branch as an explicit branch and could permit an auto-commit after an
+    // agent switch, so keep auto-commit off there.
     if (prompt.finalization !== undefined && owners.wrapper.attachment(socket)?.autoGit !== true) {
-      const { autoPush, ...finalization } = prompt.finalization;
       prompt.finalization = {
-        ...finalization,
-        ...(autoPush === false || routeHasObservedBranch(route.spec)
-          ? { autoCommit: false }
-          : {}),
+        ...prompt.finalization,
+        ...(routeHasObservedBranch(route.spec) ? { autoCommit: false } : {}),
       };
     }
     const sent = owners.wrapper.send(socket, {

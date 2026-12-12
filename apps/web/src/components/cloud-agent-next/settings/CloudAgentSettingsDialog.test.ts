@@ -223,7 +223,7 @@ function settings(canManage: boolean): CloudAgentSettingsData {
     canManage,
     builtinAgents: {},
     modelContextLimits: {},
-    autoGit: { autoCommit: true, autoPush: true, autoBranch: true },
+    autoGit: { autoCommit: true, autoBranch: true },
   } as CloudAgentSettingsData;
 }
 

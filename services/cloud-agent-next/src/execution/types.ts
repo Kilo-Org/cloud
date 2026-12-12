@@ -77,8 +77,6 @@ export type AgentSelectionOverride = {
 /** Finalization behavior applicable to a single delivered turn. */
 export type TurnFinalization = {
   autoCommit?: boolean;
-  /** Push each automatic commit; false keeps the commit in the workspace. */
-  autoPush?: boolean;
   condenseOnComplete?: boolean;
 };
 

@@ -460,7 +460,7 @@ async function loadAutoGitSettingsForSession(
         errorClass: error instanceof Error ? error.name : typeof error,
       })
       .warn('Unable to load automatic git preferences; keeping publication off');
-    return { autoCommit: false, autoPush: false, autoBranch: true };
+    return { autoCommit: false, autoBranch: true };
   }
 }
 
@@ -533,7 +533,6 @@ export async function resolveEffectiveSessionConfiguration(
           finalization: {
             ...withoutEnvironment.finalization,
             autoCommit: withoutEnvironment.finalization?.autoCommit ?? autoGit.autoCommit,
-            autoPush: withoutEnvironment.finalization?.autoPush ?? autoGit.autoPush,
             autoBranch: withoutEnvironment.finalization?.autoBranch ?? autoGit.autoBranch,
           },
         }

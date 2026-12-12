@@ -37,6 +37,7 @@ import {
   type SecretCrudRefusalReason,
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
+import { plainRpcResult } from '@kilocode/uts-contracts';
 import { bytesToBase64url } from '@kilocode/worker-utils/base64url';
 import type { z } from 'zod';
 import type { SecretCrudDO } from '../dos/SecretCrudDO';
@@ -68,7 +69,7 @@ import type { DeliveryTail } from '../audit/log';
  * live on this side of the boundary. No production value read exists in this file.
  */
 
-export type SecretCrudLedger = Pick<
+type RawSecretCrudLedger = Pick<
   DurableObjectStub<SecretCrudDO>,
   | 'submit'
   | 'list'
@@ -87,6 +88,12 @@ export type SecretCrudLedger = Pick<
   | 'recordAudit'
   | 'authorizeDev'
 >;
+
+export type SecretCrudLedger = {
+  [K in keyof RawSecretCrudLedger]: (
+    ...args: Parameters<RawSecretCrudLedger[K]>
+  ) => PromiseLike<Awaited<ReturnType<RawSecretCrudLedger[K]>>>;
+};
 export type SecretCrudDeps = {
   /** The CRUD manager identity config, or null when not provisioned (all routes 503). */
   crud: ManagerConfig | null;
@@ -147,6 +154,29 @@ export type SecretCrudDeps = {
   now?: () => number;
 };
 
+/** Every ledger method with its RPC result disposed exactly once, at settlement. */
+function disposingLedger(ledger: SecretCrudLedger): SecretCrudLedger {
+  return {
+    submit: params => plainRpcResult(ledger.submit(params)),
+    list: params => plainRpcResult(ledger.list(params)),
+    issueChallenge: params => plainRpcResult(ledger.issueChallenge(params)),
+    approve: params => plainRpcResult(ledger.approve(params)),
+    reject: params => plainRpcResult(ledger.reject(params)),
+    openSlot: params => plainRpcResult(ledger.openSlot(params)),
+    consumeSlot: params => plainRpcResult(ledger.consumeSlot(params)),
+    claimDelete: params => plainRpcResult(ledger.claimDelete(params)),
+    stillEntitled: params => plainRpcResult(ledger.stillEntitled(params)),
+    releaseDeleteClaim: params => plainRpcResult(ledger.releaseDeleteClaim(params)),
+    releaseExecution: params => plainRpcResult(ledger.releaseExecution(params)),
+    target: params => plainRpcResult(ledger.target(params)),
+    markExecuted: params => plainRpcResult(ledger.markExecuted(params)),
+    markFailed: params => plainRpcResult(ledger.markFailed(params)),
+    recordAudit: (record, reportRefusal) =>
+      plainRpcResult(ledger.recordAudit(record, reportRefusal)),
+    authorizeDev: params => plainRpcResult(ledger.authorizeDev(params)),
+  };
+}
+
 const DEV_ENVIRONMENT_SLUG = 'dev';
 /**
  * The whole delete gate's budget — scan, Axiom, every local tail and the final DELETE —
@@ -197,9 +227,13 @@ async function settleExecuted(
     } catch {
       // Recreate the stub after a transport exception: the cached one may keep failing.
       ledger = freshLedger();
-      const row = await ledger
-        .target({ requestId: params.requestId, staffSub: params.requesterSub, now: params.now })
-        .catch(() => null);
+      const row = await Promise.resolve(
+        ledger.target({
+          requestId: params.requestId,
+          staffSub: params.requesterSub,
+          now: params.now,
+        })
+      ).catch(() => null);
       if (row === null || 'reason' in row) return { kind: 'unavailable' };
       if (row.status === 'executed') return { kind: 'executed', request: toView(row) };
       // Only `executing` is retryable: another status means this claim cannot be moved to
@@ -510,12 +544,25 @@ export async function serveSecretCrud(
   // The one parse: routing and both audit passes below share this validated result.
   const parsedBody = parseRouteBody(path, body);
   const validated = parsedBody.result.success ? parsedBody.result.data : null;
-  const auditCtx: ServeAuditContext = { devAttempted: false, ledger: deps.ledger };
-  const result = await serveSecretCrudRoutes(parsedBody, staff, deps, auditCtx);
-  const auditRefusal = await auditServeOutcome(path, validated, staff, deps, result, auditCtx);
+  const freshLedger = deps.freshLedger;
+  const ledgerDeps: SecretCrudDeps = {
+    ...deps,
+    ledger: disposingLedger(deps.ledger),
+    ...(freshLedger === undefined ? {} : { freshLedger: () => disposingLedger(freshLedger()) }),
+  };
+  const auditCtx: ServeAuditContext = { devAttempted: false, ledger: ledgerDeps.ledger };
+  const result = await serveSecretCrudRoutes(parsedBody, staff, ledgerDeps, auditCtx);
+  const auditRefusal = await auditServeOutcome(
+    path,
+    validated,
+    staff,
+    ledgerDeps,
+    result,
+    auditCtx
+  );
   if (auditRefusal === undefined) return result;
   const denied = refused(auditRefusal.reason);
-  await auditServeOutcome(path, validated, staff, deps, denied, auditCtx);
+  await auditServeOutcome(path, validated, staff, ledgerDeps, denied, auditCtx);
   return denied;
 }
 

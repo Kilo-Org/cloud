@@ -11,6 +11,7 @@ import {
   resourceOriginOf,
   rpcCall,
   utsScopeEntry,
+  utsVerifierScopeRegistry,
   workflowScopeEligible,
   type FeedReaderBinding,
   type UtsEnvironment,
@@ -294,12 +295,7 @@ export function createUtsUserGate<Route extends string>(
     config.resourceOriginOf ??
     ((environment: UtsEnvironment) => resourceOriginOf(environment, config.audience));
   const registry = config.scopeRegistry ?? utsScopeEntry;
-  const scopeRegistry: UtsScopeRegistry = (audience, scope) => {
-    const entry = registry(scope);
-    return entry !== null && entry.audience === audience
-      ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
-      : null;
-  };
+  const scopeRegistry: UtsScopeRegistry = utsVerifierScopeRegistry(registry);
   const verifiers = new Map<UtsEnvironment, Verifier<false>>();
 
   /**

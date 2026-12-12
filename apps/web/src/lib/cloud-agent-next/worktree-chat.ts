@@ -27,7 +27,7 @@ import {
 /** The current browser session a UTS-scoped create mints its exact admission from. */
 type WorktreeChatBrowser = Pick<
   TRPCContext,
-  'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
+  'scopedUtsBrowserSession' | 'webSessionId' | 'utsBrowserSession'
 >;
 
 type CreateWorktreeChatOptions = {
@@ -216,9 +216,9 @@ export async function createWorktreeChat({
       await mintWorkspaceBrowserAdmission(
         {
           user,
-          headersList: headersList ?? new Headers(),
+          headersList,
           webSessionId: browser?.webSessionId,
-          webSessionPepper: browser?.webSessionPepper,
+          utsBrowserSession: browser?.utsBrowserSession,
         },
         WORKTREE_CHAT_SCOPE,
         organizationId

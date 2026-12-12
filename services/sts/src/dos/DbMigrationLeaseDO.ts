@@ -44,12 +44,9 @@ import {
   type DbMigrationIssuerConnection,
   type DbMigrationPostgresClient,
   type DbMigrationTargetConfig,
-} from '../db-migration-leases/postgres';
-import {
-  newMigrationPassword,
   newMigrationRoleName,
-  scramVerifier,
-} from '../db-migration-leases/scram';
+} from '../db-migration-leases/postgres';
+import { randomPostgresPassword, scramVerifier } from '@kilocode/worker-utils';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { MintingSecretCache } from '../infisical/minting-secret-cache';
@@ -545,7 +542,7 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
         : UNAVAILABLE;
     }
 
-    const password = newMigrationPassword();
+    const password = randomPostgresPassword();
     const verifier = await scramVerifier(password);
     const issuedAt = Date.now();
     const expiresAt = issuedAt + ttlSeconds * 1000;

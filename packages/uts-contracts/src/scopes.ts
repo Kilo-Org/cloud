@@ -1480,6 +1480,22 @@ export function utsScopeEntry(scope: string): UtsScopeEntry | null {
 }
 
 /**
+ * The `@kilocode/verify` `UtsScopeRegistry` shape over `lookup` (the UTS registry by default): a
+ * scope answers only for its own audience, with the session and PAT facts the verifier gates on.
+ * A verifier passes this where `config.scopeRegistry` names one, instead of restating the map.
+ */
+export function utsVerifierScopeRegistry(
+  lookup: (scope: string) => UtsScopeEntry | null = utsScopeEntry
+): (audience: string, scope: string) => { requiresSession: boolean; patEligible: boolean } | null {
+  return (audience, scope) => {
+    const entry = lookup(scope);
+    return entry !== null && entry.audience === audience
+      ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
+      : null;
+  };
+}
+
+/**
  * Extra first-party clients a development stack admits for one registered scope, for the local
  * seed fixtures. A deployed entry never reads this table: the development overlay is passed only
  * by `wrangler.dev.jsonc`'s entry and by a Worker running with `WORKER_ENV=development`.

@@ -22,12 +22,16 @@ jest.mock('next-auth/react', () => {
   };
 });
 jest.mock('next/navigation', () => ({ usePathname: () => '/admin/users' }));
+jest.mock('./StepUpDialog', () => ({
+  StepUpCeremonyContent: () => 'Verify with passkey',
+}));
 
 import { createRequire } from 'node:module';
 import { afterEach, describe, expect, it } from '@jest/globals';
-import { act, createElement } from 'react';
+import { act, createElement, StrictMode } from 'react';
 import type * as ReactModule from 'react';
 import type { Root } from 'react-dom/client';
+import { AdminStepUpInterstitial } from './AdminStepUpInterstitial';
 import { BrowserSessionModeContext, type BrowserSessionMode } from '@/lib/auth/browser-sign-out';
 import {
   StepUpSignInAgainButton,
@@ -125,6 +129,7 @@ const CALLBACK = '/users/sign_in?callbackPath=%2Fadmin%2Fusers';
 
 describe('StepUpSignInAgainButton', () => {
   const assign = jest.fn();
+  const replaceState = jest.fn();
   const setItem = jest.fn((_key: string, _value: string) => undefined);
   let restoreDom: (() => void) | undefined;
   let root: Root | undefined;
@@ -142,6 +147,7 @@ describe('StepUpSignInAgainButton', () => {
     restoreDom?.();
     restoreDom = undefined;
     assign.mockClear();
+    replaceState.mockClear();
     setItem.mockClear();
     mockNextAuthSignOut.mockClear();
     mockViewer.status = 'authenticated';
@@ -160,6 +166,7 @@ describe('StepUpSignInAgainButton', () => {
       revoked?: boolean;
       revokeAllBrowsers?: boolean;
       callbackPath?: string;
+      interstitialUrl?: URL;
     } = {}
   ) {
     mockViewer.status = options.viewerStatus ?? 'authenticated';
@@ -172,7 +179,17 @@ describe('StepUpSignInAgainButton', () => {
       saved.set(name, Object.getOwnPropertyDescriptor(globalThis, name));
     }
     document.oninput = null;
-    Object.defineProperty(window, 'location', { value: { assign }, configurable: true });
+    const location = options.interstitialUrl;
+    replaceState.mockImplementation((_state: unknown, _unused: string, url: string) => {
+      if (location) location.href = new URL(url, location).href;
+    });
+    Object.defineProperties(window, {
+      location: {
+        value: location ? Object.assign(location, { assign }) : { assign },
+        configurable: true,
+      },
+      history: { value: { state: null, replaceState }, configurable: true },
+    });
     Object.defineProperty(window, 'localStorage', { value: { setItem }, configurable: true });
     Object.assign(globals, {
       window,
@@ -231,15 +248,20 @@ describe('StepUpSignInAgainButton', () => {
         createElement(
           BrowserSessionModeContext.Provider,
           { value: mode },
-          createElement(StepUpSignInAgainButton, {
-            ...(options.expectedUserId === undefined
-              ? {}
-              : { expectedUserId: options.expectedUserId }),
-            ...(options.revokeAllBrowsers === undefined
-              ? {}
-              : { revokeAllBrowsers: options.revokeAllBrowsers }),
-            ...(options.callbackPath === undefined ? {} : { callbackPath: options.callbackPath }),
-          })
+          options.interstitialUrl
+            ? createElement(
+                StrictMode,
+                null,
+                createElement(AdminStepUpInterstitial, {
+                  requirement: { code: 'MFA_REQUIRED' },
+                  expectedUserId: options.expectedUserId,
+                })
+              )
+            : createElement(StepUpSignInAgainButton, {
+                expectedUserId: options.expectedUserId,
+                revokeAllBrowsers: options.revokeAllBrowsers,
+                callbackPath: options.callbackPath,
+              })
         )
       );
     });
@@ -260,6 +282,35 @@ describe('StepUpSignInAgainButton', () => {
       await Promise.resolve();
     });
   }
+
+  it('recovers from the interstitial without auto-signing out or losing the admin destination', async () => {
+    const interstitialUrl = new URL(
+      'https://app.kilo.ai/admin/secrets?tab=production&reauth_required=1&filter=recent#approval'
+    );
+    const button = await mount('uts', [200, 200], {
+      interstitialUrl,
+      expectedUserId: 'original-operator',
+      viewerId: 'new-operator',
+    });
+
+    expect(document.body.textContent).not.toContain('Verify with passkey');
+    expect(button.textContent).toBe('Sign out and sign in again');
+    expect(interstitialUrl.href).toBe(
+      'https://app.kilo.ai/admin/secrets?tab=production&filter=recent#approval'
+    );
+    expect(posted()).toEqual([]);
+    expect(assign).not.toHaveBeenCalled();
+
+    await press(button);
+
+    expect(sentBodies()).toEqual([
+      { action: 'prepare', expectedUserId: 'original-operator', revokeAllBrowsers: false },
+      { action: 'commit', receipt: END_RECEIPT },
+    ]);
+    expect(assign).toHaveBeenCalledWith(
+      '/api/auth/uts/start?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction%26filter%3Drecent'
+    );
+  });
 
   it('under UTS a revocation UTS did not confirm keeps the page, its session and a working retry', async () => {
     const button = await mount('uts', [503, 200, 200]);

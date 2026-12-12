@@ -939,6 +939,8 @@ export type GetAuthResponse =
        * verification interstitial from it.
        */
       stepUp?: StepUpRequirementPayload;
+      /** Account whose refused proof the server-rendered recovery control belongs to. */
+      stepUpUserId?: string;
       isNewUser?: undefined;
       organizationId?: Organization['id'];
       internalApiUse?: boolean;
@@ -1152,17 +1154,16 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
         ip: clientIpFromHeaders(headersList),
       });
 
-    let activeResult = result;
-    const runAdmission = async (currentResult: Extract<GetAuthResponse, { user: User }>) =>
-      admitStaff({
-        user: currentResult.user,
-        // An admin browser session read its row from the primary (see
-        // `resolveUserFromAuth`), so the admission reuses it.
-        primaryUser: isBearer ? undefined : currentResult.user,
+    let admitted: StaffAdmissionResult;
+    try {
+      admitted = await admitStaff({
+        user: admin,
+        // The admin browser auth read already asked primary and UTS without the shared cache.
+        primaryUser: isBearer ? undefined : admin,
         credential,
-        webSessionId: currentResult.webSessionId,
-        webSessionPepper: currentResult.webSessionPepper,
-        utsPasskeyVerifiedAt: currentResult.utsPasskeyVerifiedAt,
+        webSessionId: result.webSessionId,
+        webSessionPepper: result.webSessionPepper,
+        utsPasskeyVerifiedAt: result.utsPasskeyVerifiedAt,
         headers: headersList,
         surface,
         route,
@@ -1170,29 +1171,6 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
         actionClass,
         proof: requestProof(opts.requestTarget, targetKind),
       });
-    let admitted: StaffAdmissionResult;
-    try {
-      admitted = await runAdmission(activeResult);
-      // Returning from UTS `/signin/passkey/step-up` may land on a warm isolate holding a 30s
-      // pre-step-up cached read. Re-read UTS authoritatively once before refusing step-up.
-      if (
-        !admitted.ok &&
-        admitted.refusal.kind === 'step_up' &&
-        activeResult.browserSessionFamily === 'uts' &&
-        !isOperationStepUpClass(actionClass) &&
-        freshUtsSessionStepUpState(activeResult.utsPasskeyVerifiedAt, actionClass) === null
-      ) {
-        const refreshed = await resolveUserFromAuth(opts, headersList, true);
-        if (
-          refreshed.user &&
-          refreshed.user.id === activeResult.user.id &&
-          refreshed.webSessionId === activeResult.webSessionId &&
-          freshUtsSessionStepUpState(refreshed.utsPasskeyVerifiedAt, actionClass) !== null
-        ) {
-          activeResult = refreshed;
-          admitted = await runAdmission(activeResult);
-        }
-      }
     } catch (error) {
       // Fail closed. Only the proof check can throw here, after the role and
       // network checks passed: the step-up guard converts evaluation failures
@@ -1218,9 +1196,9 @@ export async function getUserFromAuth(opts: RequiredPermissions): Promise<GetAut
     emitAdminGuard();
     if (!admitted.ok) {
       emitBearerDenied();
-      return staffRefusalAuthFailure(admitted.refusal, activeResult);
+      return staffRefusalAuthFailure(admitted.refusal, result);
     }
-    return { ...activeResult, user: admitted.admission.user, credential };
+    return { ...result, user: admitted.admission.user, credential };
   }
 
   if (result.user) {
@@ -1311,6 +1289,21 @@ export async function getUserFromSessionForCredentialIssuance(
 /** One fresh issuer read per HTTP request, keyed on its headers: a tRPC batch shares it. */
 const freshStaffSessionReads = new WeakMap<Headers, Promise<GetAuthResponse>>();
 
+function freshStaffSessionAuth(headers: Headers): Promise<GetAuthResponse> {
+  const prior = freshStaffSessionReads.get(headers);
+  if (prior !== undefined) return prior;
+
+  const started = getUserFromSessionForCredentialIssuance({ requestHeaders: headers });
+  freshStaffSessionReads.set(headers, started);
+  const evict = () => {
+    if (freshStaffSessionReads.get(headers) === started) freshStaffSessionReads.delete(headers);
+  };
+  void started.then(result => {
+    if (result.sessionCheckUnavailable) evict();
+  }, evict);
+  return started;
+}
+
 /**
  * How long a confirmed staff session answers a read-only staff request without asking the issuer
  * again. A polling admin page then spends at most twelve of the handle's sixty reads a minute; a
@@ -1331,6 +1324,7 @@ const confirmedStaffSessions = new Map<string, number>();
  */
 export async function freshStaffSessionRefusal(params: {
   userId: string;
+  webSessionId: string | undefined;
   credential: PrivilegedCredentialKind | undefined;
   headers: Headers;
   readOnly?: boolean;
@@ -1338,7 +1332,9 @@ export async function freshStaffSessionRefusal(params: {
   const { headers } = params;
   const cookie = headers.get('cookie');
   if (params.credential !== 'uts_session' || cookie === null) return null;
-  const confirmation = createHash('sha256').update(`${params.userId}\0${cookie}`).digest('base64');
+  const confirmation = createHash('sha256')
+    .update(`${params.userId}\0${params.webSessionId}\0${cookie}`)
+    .digest('base64');
   const confirmedUntil = confirmedStaffSessions.get(confirmation);
   if (confirmedUntil !== undefined) {
     if (confirmedUntil > Date.now()) {
@@ -1347,16 +1343,7 @@ export async function freshStaffSessionRefusal(params: {
       confirmedStaffSessions.delete(confirmation);
     }
   }
-  let read = freshStaffSessionReads.get(headers);
-  if (read === undefined) {
-    const started = getUserFromSessionForCredentialIssuance({ requestHeaders: headers });
-    freshStaffSessionReads.set(headers, started);
-    started.catch(() => {
-      if (freshStaffSessionReads.get(headers) === started) freshStaffSessionReads.delete(headers);
-    });
-    read = started;
-  }
-  const fresh = await read;
+  const fresh = await freshStaffSessionAuth(headers);
   if (fresh.sessionCheckUnavailable) {
     return {
       kind: 'session_unavailable',
@@ -1367,7 +1354,14 @@ export async function freshStaffSessionRefusal(params: {
     confirmedStaffSessions.delete(confirmation);
     return { kind: 'session_ended' };
   }
-  if (fresh.user.id !== params.userId) return { kind: 'reauth' };
+  if (
+    fresh.browserSessionFamily !== 'uts' ||
+    fresh.user.id !== params.userId ||
+    fresh.webSessionId !== params.webSessionId
+  ) {
+    confirmedStaffSessions.delete(confirmation);
+    return { kind: 'reauth' };
+  }
   if (confirmedStaffSessions.size >= FRESH_STAFF_READ_REUSE_LIMIT) confirmedStaffSessions.clear();
   confirmedStaffSessions.set(confirmation, Date.now() + FRESH_STAFF_READ_REUSE_MS);
   return null;
@@ -1456,6 +1450,7 @@ export async function requireStaffAuthorityForRequest(
       freshSession: readOnly =>
         freshStaffSessionRefusal({
           userId: auth.user.id,
+          webSessionId: auth.webSessionId,
           credential: auth.credential,
           headers: headersList,
           readOnly,
@@ -2191,50 +2186,19 @@ export async function refreshUtsPasskeyVerifiedAt(
   expectedUserId: string,
   expectedSessionId: string
 ): Promise<Date | null> {
-  const cookieHeader = headersList.get('cookie');
-  if (!cookieHeader) return null;
-  const scoped = await resolveScopedBrowserSession(
-    { adminOnly: false },
-    db,
-    cookieHeader,
-    true,
-    true
-  );
-  if (scoped !== null) {
-    const { auth } = scoped;
-    if (
-      auth.user &&
-      auth.user.id === expectedUserId &&
-      auth.webSessionId === expectedSessionId &&
-      auth.browserSessionFamily === 'uts'
-    ) {
-      return auth.utsPasskeyVerifiedAt ?? null;
-    }
-    return null;
-  }
-  const bare = await resolveUtsBrowserSession(
-    { adminOnly: false },
-    db,
-    cookieHeader,
-    undefined,
-    true
-  );
-  if (
-    bare !== null &&
-    bare.auth.user &&
-    bare.auth.user.id === expectedUserId &&
-    bare.auth.webSessionId === expectedSessionId &&
-    bare.auth.browserSessionFamily === 'uts'
-  ) {
-    return bare.auth.utsPasskeyVerifiedAt ?? null;
-  }
-  return null;
+  if (!headersList.get('cookie')) return null;
+  // A read-only confirmation can admit a read, but cannot supply a passkey timestamp.
+  const auth = await freshStaffSessionAuth(headersList);
+  return auth.browserSessionFamily === 'uts' &&
+    auth.user?.id === expectedUserId &&
+    auth.webSessionId === expectedSessionId
+    ? (auth.utsPasskeyVerifiedAt ?? null)
+    : null;
 }
 
 async function resolveUserFromAuth(
   opts: RequiredPermissions,
-  headersList: Awaited<ReturnType<typeof headers>>,
-  freshIssuerRead?: boolean
+  headersList: Headers
 ): Promise<GetAuthResponse> {
   // all calls from the extension including the openrouter proxy call use this auth method
   // also val.town and other blessed API users who are given their own custom JWTs use this path
@@ -2377,7 +2341,7 @@ async function resolveUserFromAuth(
   return resolveUserFromSession(opts, opts.adminOnly ? db : readDb, cookieHeader, {
     discoveryCookieHeader:
       opts.uts !== undefined && !('benchmarkBotOnly' in opts.uts) ? cookieHeader : undefined,
-    ...((opts.adminOnly === true || freshIssuerRead) && { freshIssuerRead: true as const }),
+    freshIssuerRead: opts.adminOnly === true ? true : undefined,
   });
 }
 
@@ -2617,7 +2581,7 @@ function authError(
     cloudAgentAuthority: options?.cloudAgentAuthority,
     ...(options?.rejectionReason && { rejectionReason: options.rejectionReason }),
     ...(options?.adminNetworkDenial && { adminNetworkDenial: options.adminNetworkDenial }),
-    ...(options?.stepUp && { stepUp: options.stepUp }),
+    ...(options?.stepUp && { stepUp: options.stepUp, stepUpUserId: kiloUserId }),
     ...(options?.sessionCheckUnavailable && {
       sessionCheckUnavailable: options.sessionCheckUnavailable,
     }),

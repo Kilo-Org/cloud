@@ -11,6 +11,7 @@ import {
   audienceOfScope,
   firstPartyClient,
   isKiloWebLoopbackRedirect,
+  type UtsAccessTokenClaims,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { decodeJwt } from 'jose';
@@ -201,7 +202,7 @@ export type MintFromRequestSessionInput = {
  * (`unavailable`).
  */
 export type MintFromRequestSessionOutcome =
-  | { kind: 'issued'; token: string; expiresAt: string }
+  | { kind: 'issued'; token: string; expiresAt: string; claims: UtsAccessTokenClaims }
   | { kind: 'invalid_session' }
   | { kind: 'retryable'; retryAfterSeconds: number | null; reason?: string }
   | {
@@ -271,56 +272,40 @@ export async function mintFromRequestSession(
     };
     return refusal;
   }
-  const claims = claimsOf(minted.value.token);
+  const { token, sessionDeadline } = minted.value;
+  const claims = claimsOf(token);
   const now = Math.floor(Date.now() / 1000);
-  const rejectedClaim =
-    claims === undefined
-      ? 'unreadable'
-      : claims.iss !== setup.issuer
-        ? 'iss'
-        : claims.env !== setup.environment
-          ? 'env'
-          : claims.client_id !== KILO_WEB_CLIENT_ID
-            ? 'client_id'
-            : claims.aud !== audienceOfScope(input.target.scope)
-              ? 'aud'
-              : claims.scope !== input.target.scope
-                ? 'scope'
-                : claims.org !== input.target.org
-                  ? 'org'
-                  : claims.sid !== input.webSessionId
-                    ? 'sid'
-                    : claims.sub !== input.userId
-                      ? 'sub'
-                      : claims.act !== undefined
-                        ? 'act'
-                        : claims.req !== undefined
-                          ? 'req'
-                          : claims.bot_user !== undefined
-                            ? 'bot_user'
-                            : claims.exp <= now || claims.exp > session.expiresAt
-                              ? 'exp'
-                              : // An issuer rolled back before it sent `session_deadline` omits
-                                // it; the BFF then bounds the token by the session's own hard
-                                // expiry alone, unless the caller requires the deadline.
-                                minted.value.sessionDeadline === null &&
-                                  input.requireSessionDeadline === true
-                                ? 'session_deadline'
-                                : minted.value.sessionDeadline !== null &&
-                                    claims.exp > minted.value.sessionDeadline
-                                  ? 'session_deadline'
-                                  : undefined;
-  if (rejectedClaim !== undefined || claims === undefined) {
-    return {
-      kind: 'refused',
-      reason: 'unavailable',
-      rejectedClaim: rejectedClaim ?? 'unreadable',
-    };
+  let rejectedClaim: string | undefined;
+  if (claims === undefined) {
+    return { kind: 'refused', reason: 'unavailable', rejectedClaim: 'unreadable' };
   }
+  if (claims.iss !== setup.issuer) rejectedClaim = 'iss';
+  else if (claims.env !== setup.environment) rejectedClaim = 'env';
+  else if (claims.client_id !== KILO_WEB_CLIENT_ID) rejectedClaim = 'client_id';
+  else if (claims.aud !== audienceOfScope(input.target.scope)) rejectedClaim = 'aud';
+  else if (claims.scope !== input.target.scope) rejectedClaim = 'scope';
+  else if (claims.org !== input.target.org) rejectedClaim = 'org';
+  else if (
+    input.target.cloudSession !== undefined &&
+    claims.cloud_session !== input.target.cloudSession
+  ) {
+    rejectedClaim = 'cloud_session';
+  } else if (claims.sid !== input.webSessionId) rejectedClaim = 'sid';
+  else if (claims.sub !== input.userId) rejectedClaim = 'sub';
+  else if (claims.act !== undefined) rejectedClaim = 'act';
+  else if (claims.req !== undefined) rejectedClaim = 'req';
+  else if (claims.bot_user !== undefined) rejectedClaim = 'bot_user';
+  else if (claims.exp <= now || claims.exp > session.expiresAt) rejectedClaim = 'exp';
+  else if (sessionDeadline === null ? input.requireSessionDeadline : claims.exp > sessionDeadline) {
+    rejectedClaim = 'session_deadline';
+  }
+
+  if (rejectedClaim !== undefined) return { kind: 'refused', reason: 'unavailable', rejectedClaim };
   return {
     kind: 'issued',
-    token: minted.value.token,
+    token,
     expiresAt: new Date(claims.exp * 1000).toISOString(),
+    claims,
   };
 }
 

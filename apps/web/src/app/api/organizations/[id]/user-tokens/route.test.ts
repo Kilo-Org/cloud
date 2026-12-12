@@ -3,6 +3,7 @@ const mockGetAuthorizedOrgContext = jest.fn();
 import { NextRequest, NextResponse } from 'next/server';
 import { isResourceTokenIssuanceEnabled } from '@kilocode/web-shared/lib/config.server';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { fixtureBrowserMintClaims } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { generateOrganizationApiToken } from '@/lib/auth/kilo-token-signing';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { POST } from './route';
@@ -103,6 +104,7 @@ describe('UTS issuer', () => {
     jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
       token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
       expiresAt: 'expiry',
     });
     const minted = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
@@ -113,6 +115,7 @@ describe('UTS issuer', () => {
     jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
       token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
       expiresAt: '2026-01-01T00:00:00.000Z',
     });
 
@@ -146,6 +149,7 @@ describe('UTS issuer', () => {
     jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
       token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
       expiresAt: 'expiry',
     });
     expect((await post(JSON.stringify({ scope }))).status).toBe(200);
@@ -239,6 +243,7 @@ describe('UTS issuer', () => {
     jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
       token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
       expiresAt: 'expiry',
     });
     const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
@@ -270,6 +275,7 @@ describe('UTS issuer', () => {
     jest.mocked(mintFromRequestSession).mockResolvedValue({
       kind: 'issued',
       token: 'uts-token',
+      claims: fixtureBrowserMintClaims(),
       expiresAt: 'expiry',
     });
     const body = JSON.stringify({ scope: 'ai-attribution:identity.read' });

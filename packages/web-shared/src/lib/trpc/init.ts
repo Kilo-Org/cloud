@@ -894,6 +894,7 @@ export async function requireStaffAuthority(
         freshSession: readOnly =>
           freshStaffSessionRefusal({
             userId: ctx.user.id,
+            webSessionId: ctx.webSessionId,
             credential: ctx.credential,
             headers: headersList,
             readOnly,
@@ -1065,6 +1066,7 @@ const adminGuardFn = markPrivilegedGuard<AdminGuardFn>(
           freshSession: readOnly =>
             freshStaffSessionRefusal({
               userId: ctx.user.id,
+              webSessionId: ctx.webSessionId,
               credential: ctx.credential,
               headers: headersList,
               readOnly,

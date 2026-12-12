@@ -6,7 +6,7 @@ import {
   UTS_SIGNER_KEYS_HOLD_MS,
   SignerKeysRequestSchema,
   UtsPublicJwkSchema,
-  withRpcResult,
+  plainRpcResult,
   type FeedKeysEntry,
   type SignerKeysAnswer,
   type SignerKeysBinding,
@@ -24,7 +24,6 @@ import {
   type KeyCopyOptions,
 } from './account/bearer';
 import { callerOf } from './callers';
-import type { KeySetShardResult } from './dos/UtsKeySetDO';
 import type { PublicKeysResult } from './dos/UtsSignerDO';
 import { getFeedStub, getKeySetShardStub, getSignerStub, KEY_SET_SHARD_COUNT } from './dos/stubs';
 import { FEED_DEPLOYMENTS, readConfig, type Env, type UtsConfig } from './env';
@@ -330,17 +329,6 @@ export async function signerKeysAnswer(
 }
 
 /**
- * Copies a key object's RPC result out and runs its disposer: workerd gives every object an RPC
- * call returns a disposer, and the call stays open until it runs. The keys are plain data, so the
- * copy stays readable. https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/
- */
-async function plainResult<Result extends object>(call: () => Promise<Result>): Promise<Result> {
-  const result = await call();
-  // The disposer is non-enumerable, so the spread leaves it behind.
-  return withRpcResult(result, () => ({ ...result }));
-}
-
-/**
  * Every signer's and both feed objects' published keys, read in parallel, each call under the
  * read's deadline with the runtime's own retries bounded by it.
  */
@@ -355,18 +343,14 @@ export async function readSignerObjects(
     Promise.allSettled(
       Array.from({ length: UTS_SIGNER_COUNT }, (_, signer) =>
         withCallScope({ deadlineAt }, () =>
-          plainResult<PublicKeysResult>(() =>
-            getSignerStub(env, config, signer, { retry }).publicKeys()
-          )
+          plainRpcResult(getSignerStub(env, config, signer, { retry }).publicKeys())
         )
       )
     ),
     Promise.allSettled(
       Array.from({ length: UTS_FEED_COUNT }, (_, feed) =>
         withCallScope({ deadlineAt }, () =>
-          plainResult<FeedPublicKeysResult>(() =>
-            getFeedStub(env, config, feed, { retry }).publicKeys()
-          )
+          plainRpcResult(getFeedStub(env, config, feed, { retry }).publicKeys())
         )
       )
     ),
@@ -458,9 +442,7 @@ export async function readKeySetShard(
   const deadlineAt = Date.now() + KEY_SET_SHARD_DEADLINE_MS;
   const retry = stubRetryForDeadline(deadlineAt);
   const result = await withCallScope({ deadlineAt }, () =>
-    plainResult<KeySetShardResult>(() =>
-      getKeySetShardStub(env, config, shard, { retry }).signerKeys()
-    )
+    plainRpcResult(getKeySetShardStub(env, config, shard, { retry }).signerKeys())
   );
   if (result.status === 'misconfigured') {
     console.error(

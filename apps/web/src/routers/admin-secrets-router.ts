@@ -39,7 +39,7 @@ import {
   recordAdminActions,
 } from '@kilocode/web-shared/lib/admin/admin-action-audit';
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
-import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import type { StaffBrowserContext, StaffCredentials } from '@/lib/admin/staff-credentials';
 import { superadminProcedure } from '@/lib/trpc/admin-procedures';
 import {
   StsConfirmationExpiredError,
@@ -48,7 +48,6 @@ import {
   callStsSecretCrud,
   resolveSecretCrudCredentials,
   utsConfirmUrl,
-  type SecretCrudCredentials,
   type SecretCrudOkResult,
 } from '@/lib/admin-secrets/sts-secret-crud-client';
 import {
@@ -98,18 +97,18 @@ function toTrpcError(error: unknown): never {
 }
 
 async function call(
-  session: RequestSessionMintSession | undefined,
+  ctx: StaffBrowserContext,
   path: SecretCrudPath,
   body: Record<string, unknown>,
   options?: {
     approval?: boolean;
     confirmationCode?: string;
     timeoutMs?: number;
-    credentials?: SecretCrudCredentials;
+    credentials?: StaffCredentials;
   }
 ): Promise<SecretCrudOkResult> {
   try {
-    return await callStsSecretCrud(path, body, { ...options, session });
+    return await callStsSecretCrud(path, body, { ...options, ctx });
   } catch (error) {
     throw toTrpcError(error);
   }
@@ -130,12 +129,12 @@ function required<T>(value: T | undefined): T {
  * and the token's `decision_binding` claim comes from the UTS confirmation record alone.
  */
 async function approveOrReject(
-  session: RequestSessionMintSession | undefined,
+  ctx: StaffBrowserContext,
   path: typeof STS_SECRET_CRUD_APPROVE_PATH | typeof STS_SECRET_CRUD_REJECT_PATH,
   input: { requestId: string; approvalNonce: string; confirmationCode: string }
 ): Promise<SecretCrudOkResult> {
   return call(
-    session,
+    ctx,
     path,
     { requestId: input.requestId, approvalNonce: input.approvalNonce },
     { approval: true, confirmationCode: input.confirmationCode }
@@ -155,7 +154,7 @@ const DecisionInput = SecretCrudApproveRequestSchema.extend({
 const DEV_EXPORT_CREDENTIAL_MARGIN_MS = 25_000;
 const DEV_EXPORT_CREDENTIAL_FALLBACK_REFRESH_MS = 15_000;
 
-function credentialExpiresAtMs(credentials: SecretCrudCredentials): number | null {
+function credentialExpiresAtMs(credentials: StaffCredentials): number | null {
   let earliest = Number.POSITIVE_INFINITY;
   for (const token of [credentials.workloadToken, credentials.staffToken]) {
     try {
@@ -171,7 +170,7 @@ function credentialExpiresAtMs(credentials: SecretCrudCredentials): number | nul
 
 export const adminSecretsRouter = createTRPCRouter({
   prodList: adminProcedure.query(async ({ ctx }) => {
-    const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_LIST_METADATA_PATH, {
+    const result = await call(ctx, STS_SECRET_CRUD_LIST_METADATA_PATH, {
       environment: 'production',
     });
     return { secrets: required(result.secrets) };
@@ -180,7 +179,7 @@ export const adminSecretsRouter = createTRPCRouter({
   validate: adminProcedure
     .input(SecretCrudValidateCreateRequestSchema.omit({ environment: true }))
     .query(async ({ input, ctx }) => {
-      await call(ctx.utsBrowserSession, STS_SECRET_CRUD_VALIDATE_CREATE_PATH, {
+      await call(ctx, STS_SECRET_CRUD_VALIDATE_CREATE_PATH, {
         environment: 'production',
         ...input,
       });
@@ -191,7 +190,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.requested'] } })
     .input(SecretCrudSubmitRequestSchema.omit({ environment: true }))
     .mutation(async ({ input, ctx }) => {
-      const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_SUBMIT_REQUEST_PATH, {
+      const result = await call(ctx, STS_SECRET_CRUD_SUBMIT_REQUEST_PATH, {
         environment: 'production',
         ...input,
       });
@@ -218,7 +217,7 @@ export const adminSecretsRouter = createTRPCRouter({
       // subject (`request-actors.ts` resolves the same subs), so the page can tell the requester
       // of a request from everyone else before offering the blind-write form.
       const viewerSub = ctx.user.id;
-      const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_LIST_REQUESTS_PATH, {
+      const result = await call(ctx, STS_SECRET_CRUD_LIST_REQUESTS_PATH, {
         ...(input.activeCursor === undefined ? {} : { activeCursor: input.activeCursor }),
       });
       const requests = required(result.requests);
@@ -260,7 +259,7 @@ export const adminSecretsRouter = createTRPCRouter({
     })
     .input(SecretCrudApprovalChallengeRequestSchema)
     .mutation(async ({ input, ctx }) => {
-      const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH, {
+      const result = await call(ctx, STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH, {
         requestId: input.requestId,
         decision: input.decision,
       });
@@ -278,11 +277,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.approved'] } })
     .input(DecisionInput)
     .mutation(async ({ input, ctx }) => {
-      const result = await approveOrReject(
-        ctx.utsBrowserSession,
-        STS_SECRET_CRUD_APPROVE_PATH,
-        input
-      );
+      const result = await approveOrReject(ctx, STS_SECRET_CRUD_APPROVE_PATH, input);
       const request = required(result.request);
       await recordAdminAction(ctx, {
         action: 'secret_change.approved',
@@ -303,11 +298,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.rejected'] } })
     .input(DecisionInput)
     .mutation(async ({ input, ctx }) => {
-      const result = await approveOrReject(
-        ctx.utsBrowserSession,
-        STS_SECRET_CRUD_REJECT_PATH,
-        input
-      );
+      const result = await approveOrReject(ctx, STS_SECRET_CRUD_REJECT_PATH, input);
       const request = required(result.request);
       await recordAdminAction(ctx, {
         action: 'secret_change.rejected',
@@ -326,7 +317,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.executed'] } })
     .input(SecretCrudExecuteWriteRequestSchema.extend({ value: NonBlankSecretValueSchema }))
     .mutation(async ({ input, ctx }) => {
-      const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_EXECUTE_WRITE_PATH, input);
+      const result = await call(ctx, STS_SECRET_CRUD_EXECUTE_WRITE_PATH, input);
       const request = required(result.request);
       await recordAdminAction(ctx, {
         action: 'secret_change.executed',
@@ -348,7 +339,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .input(RequestIdInput)
     .mutation(async ({ input, ctx }) => {
       // STS bounds the whole delete (inventory read + Axiom + Infisical) well inside this.
-      const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_EXECUTE_DELETE_PATH, input, {
+      const result = await call(ctx, STS_SECRET_CRUD_EXECUTE_DELETE_PATH, input, {
         timeoutMs: 35_000,
       });
       const request = required(result.request);
@@ -366,7 +357,7 @@ export const adminSecretsRouter = createTRPCRouter({
     }),
 
   devList: adminProcedure.query(async ({ ctx }) => {
-    const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_DEV_LIST_PATH, {
+    const result = await call(ctx, STS_SECRET_CRUD_DEV_LIST_PATH, {
       environment: 'dev',
     });
     return { secrets: required(result.secrets) };
@@ -376,7 +367,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_crud.dev_reveal'] } })
     .input(TargetInput)
     .mutation(async ({ input, ctx }) => {
-      const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_DEV_READ_PATH, {
+      const result = await call(ctx, STS_SECRET_CRUD_DEV_READ_PATH, {
         environment: 'dev',
         ...input,
       });
@@ -405,7 +396,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .mutation(async ({ input, ctx }) => {
       // Reuse one credential pair across fast exports, checking actual JWT `exp` before each
       // chunk so every 20s STS call starts with at least 25s of token life remaining.
-      let credentials: SecretCrudCredentials | null = null;
+      let credentials: StaffCredentials | null = null;
       let expiresAtMs: number | null = null;
       let resolvedAt = 0;
       const results: SecretCrudOkResult[] = [];
@@ -419,7 +410,7 @@ export const adminSecretsRouter = createTRPCRouter({
         ) {
           resolvedAt = now;
           try {
-            credentials = await resolveSecretCrudCredentials(ctx.utsBrowserSession);
+            credentials = await resolveSecretCrudCredentials(ctx);
           } catch (error) {
             throw toTrpcError(error);
           }
@@ -431,7 +422,7 @@ export const adminSecretsRouter = createTRPCRouter({
           ...(await Promise.all(
             chunk.map(folder =>
               call(
-                ctx.utsBrowserSession,
+                ctx,
                 STS_SECRET_CRUD_DEV_EXPORT_PATH,
                 {
                   environment: 'dev',
@@ -470,7 +461,7 @@ export const adminSecretsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      const result = await call(ctx.utsBrowserSession, STS_SECRET_CRUD_DEV_WRITE_PATH, {
+      const result = await call(ctx, STS_SECRET_CRUD_DEV_WRITE_PATH, {
         environment: 'dev',
         ...input,
       });
@@ -488,7 +479,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_crud.dev_delete'] } })
     .input(SecretCrudDevDeleteRequestSchema.omit({ environment: true }))
     .mutation(async ({ input, ctx }) => {
-      await call(ctx.utsBrowserSession, STS_SECRET_CRUD_DEV_DELETE_PATH, {
+      await call(ctx, STS_SECRET_CRUD_DEV_DELETE_PATH, {
         environment: 'dev',
         ...input,
       });

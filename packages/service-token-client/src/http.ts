@@ -1,17 +1,15 @@
 import {
   MintResultSchema,
-  PendingIdentityDenialError,
   STS_TOKEN_HTTP_PATH,
   StsTransportError,
   bodyReadError,
   classifyHttpFailure,
   identityWithin,
-  invalidateWithin,
   isDeadlineAbort,
   mintResultHttpStatus,
+  postStsWithIdentityRetry,
   type IdentityTokenSource,
   type MintRequest,
-  type MintResult,
 } from '@kilocode/sts-contracts';
 import { createServiceTokens, type MintAnswer } from './client';
 import type { HeldServiceTokens } from './types';
@@ -67,12 +65,11 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
   const fetchFn = options.fetch ?? fetch;
   const identity = options.getIdentityToken;
 
-  async function mintWith(
+  async function mintWithToken(
     request: MintRequest,
+    token: string,
     deadline: number
-  ): Promise<{ token: string; result: MintResult; httpStatus: number }> {
-    const token = await identityWithin(identity, deadline - MINT_RESERVE_MS, 'a mint');
-    if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
+  ): Promise<MintAnswer> {
     let response: Response;
     try {
       response = await fetchFn(url, {
@@ -93,7 +90,7 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
       );
     }
     if (response.status >= 300 && response.status < 400) {
-      await response.body?.cancel();
+      void response.body?.cancel().catch(() => undefined);
       throw new StsTransportError(
         'malformed_response',
         `STS answered a redirect (${response.status})`,
@@ -124,42 +121,37 @@ export function createHttpServiceTokens(options: HttpServiceTokensOptions): Held
         `STS answered ${response.status} for a ${result.status} result`
       );
     }
-    return { token, result, httpStatus: response.status };
+    return { result, httpStatus: response.status };
   }
 
   return createServiceTokens(
     async request => {
       const deadline = Date.now() + HTTP_ATTEMPT_TIMEOUT_MS - ATTEMPT_DEADLINE_MARGIN_MS;
-      const first = await mintWith(request, deadline);
-      const firstAnswer: MintAnswer = { result: first.result, httpStatus: first.httpStatus };
-      if (first.result.status !== 'identity_rejected') return firstAnswer;
-      const invalidation = await invalidateWithin(identity, first.token, deadline);
-      if (invalidation === 'refused') return firstAnswer;
-      // The source may still drop the refused token: the refusal stays pending, never cached.
-      if (invalidation === 'timed_out') throw new PendingIdentityDenialError();
-      // The source confirmed the refused token is gone: from here the explicit denial
-      // outlives any failure of the retry, as a pending denial the client drops held
-      // tokens for instead of serving tokens a rejected identity minted.
-      try {
-        const second = await mintWith(request, deadline);
-        if (second.result.status === 'unavailable') {
-          // A valid 503 on the retry is still downstream of an explicit identity_rejected:
-          // returning it as an ordinary outage would keep serving held tokens.
-          throw new PendingIdentityDenialError(second.result.retryAfterSeconds);
-        }
-        if (
-          second.result.status === 'identity_rejected' &&
-          (await invalidateWithin(identity, second.token, deadline)) === 'timed_out'
-        ) {
-          throw new PendingIdentityDenialError();
-        }
-        return { result: second.result, httpStatus: second.httpStatus };
-      } catch (cause) {
-        if (cause instanceof PendingIdentityDenialError) throw cause;
-        throw new PendingIdentityDenialError(
-          cause instanceof StsTransportError ? cause.retryAfterSeconds : undefined
-        );
+      const firstToken = await identityWithin(identity, deadline - MINT_RESERVE_MS, 'a mint');
+      if (!firstToken) {
+        throw new StsTransportError('configuration', 'STS identity token is empty');
       }
+      // A valid 503 on the retry is still downstream of an explicit identity_rejected:
+      // returning it as an ordinary outage would keep serving held tokens, so the shared
+      // retry carries STS's retry delay into the pending denial instead. A second refusal
+      // answers itself once its source confirms the drop (no `secondRefusalPendingOnDrop`).
+      return postStsWithIdentityRetry({
+        identity,
+        deadline,
+        firstToken,
+        attempt: token => mintWithToken(request, token, deadline),
+        classify: answer =>
+          answer.result.status === 'identity_rejected'
+            ? { kind: 'identity_rejected' }
+            : answer.result.status === 'unavailable'
+              ? { kind: 'unavailable', retryAfterSeconds: answer.result.retryAfterSeconds }
+              : { kind: 'other' },
+        freshToken: async () => {
+          const fresh = await identityWithin(identity, deadline - MINT_RESERVE_MS, 'a mint');
+          if (!fresh) throw new StsTransportError('configuration', 'STS identity token is empty');
+          return fresh;
+        },
+      });
     },
     { attemptTimeoutMs: HTTP_ATTEMPT_TIMEOUT_MS }
   );

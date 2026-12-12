@@ -1,12 +1,10 @@
 import { SentryTagKeySchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { redactSensitive } from '../upstream';
+import { redactCredentials, redactEmailAddresses, redactSensitive } from '../upstream';
 
 // For free text, the primary boundary is Sentry's `sendDefaultPii: false` and server-side data
 // scrubbers. This projection drops structured request/user/contexts and source context, and
 // scrubs known credentials, IPs, emails, and cookies as defense in depth.
-const Email =
-  /(?<![\p{L}\p{N}\p{M}._%+-])[\p{L}\p{N}\p{M}._%+-]+(?:@|%40)[\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*/gu;
 const CookieHeader = /\b(?:cookie|set-cookie)[ \t]*[:=][^\r\n]*/gi;
 const CredentialHeader = /\b(?:x-api-key|x-auth-token)[ \t]*[:=][^\r\n;]*/gi;
 const AuthorizationHeader = /\b(?:proxy-)?authorization[ \t]*:[^\r\n]+/gi;
@@ -116,48 +114,30 @@ function redactQuotedSecrets(text: string): string {
   return chunks.join('');
 }
 
-function isRealEmailDomain(domain: string, encodedAt: boolean): boolean {
-  if (encodedAt) return /\p{L}/u.test(domain);
-  const lower = domain.toLowerCase();
-  if (lower === 'localhost') return true;
-  const lastDot = domain.lastIndexOf('.');
-  if (lastDot <= 0) return false;
-  const tld = domain.slice(lastDot + 1);
-  // Require a letter-only 2+ char TLD (or `localhost`) for literal `@` so SHA-256 releases like
-  // `cloud-agent-wrapper@<hex>` and semver prereleases like `web@2.0.0-beta.1` stay intact.
-  return /^\p{L}{2,}$/u.test(tld);
+function scrubSentryHeaders(value: string): string {
+  return value
+    .replace(CookieHeader, '[secret]')
+    .replace(CredentialHeader, '[secret]')
+    .replace(AuthorizationHeader, 'Authorization: [secret]');
 }
 
-/**
- * Redacts email-shaped substrings (real domains only, per `isRealEmailDomain`) to `[email]`.
- * Semver/SHA release identifiers containing `@` keep their shape. Shared with the audit preview
- * redaction in `./routes` so an email-shaped release version never lands verbatim in an audit row.
- */
-export function redactEmailAddresses(value: string): string {
-  return value.replace(Email, address => {
-    const at = address.indexOf('@');
-    const encodedAt = at === -1;
-    const domain = address.slice(encodedAt ? address.lastIndexOf('%40') + 3 : at + 1);
-    return isRealEmailDomain(domain, encodedAt) ? '[email]' : address;
-  });
+function projectText(value: string): string {
+  return redactSensitive(redactQuotedSecrets(redactSensitive(scrubSentryHeaders(value))));
 }
 
-const Text = z
-  .string()
-  .transform(value =>
-    redactEmailAddresses(
-      redactSensitive(
-        redactQuotedSecrets(
-          redactSensitive(
-            value
-              .replace(CookieHeader, '[secret]')
-              .replace(CredentialHeader, '[secret]')
-              .replace(AuthorizationHeader, 'Authorization: [secret]')
-          )
-        )
-      )
-    )
+// Structured Sentry release fields (`Release.version`, `Event.release`, and `release` tags) use
+// exact full-domain email redaction so hyphenated SemVer prereleases (`web@2.0.0-beta.rc-canary`,
+// `web@2.0.0-beta.rc-`) stay reusable as release lookup keys while real email-shaped release
+// strings (`person@1.2.3-beta.example.com`) are still scrubbed.
+function projectReleaseVersion(value: string): string {
+  const scrubbed = redactCredentials(
+    redactQuotedSecrets(redactCredentials(scrubSentryHeaders(value)))
   );
+  return redactEmailAddresses(scrubbed, { exactDomainOnly: true });
+}
+
+const Text = z.string().transform(projectText);
+const ReleaseVersionText = z.string().transform(projectReleaseVersion);
 const OptionalText = Text.nullish().catch(undefined);
 const OptionalInt = z.number().int().nullish().catch(undefined);
 
@@ -261,7 +241,7 @@ const OptionalIdText = z
   .catch(undefined);
 
 export const Release = z.object({
-  version: Text,
+  version: ReleaseVersionText,
   dateCreated: OptionalText,
   lastCommit: z.object({ id: Text }).nullish().catch(undefined),
 });
@@ -279,7 +259,12 @@ const Breadcrumbs = z.object({
 });
 
 const Message = z.object({ formatted: OptionalText, message: OptionalText });
-const Tag = z.object({ key: Text.pipe(SentryTagKeySchema), value: Text });
+const Tag = z
+  .object({ key: Text.pipe(SentryTagKeySchema), value: z.string() })
+  .transform(({ key, value }) => ({
+    key,
+    value: key === 'release' ? projectReleaseVersion(value) : projectText(value),
+  }));
 
 export const Event = z
   .object({
@@ -289,7 +274,10 @@ export const Event = z
     message: OptionalText,
     platform: OptionalText,
     release: z
-      .union([Text, z.object({ version: Text }).transform(release => release.version)])
+      .union([
+        ReleaseVersionText,
+        z.object({ version: ReleaseVersionText }).transform(release => release.version),
+      ])
       .nullish()
       .catch(undefined),
     environment: OptionalText,

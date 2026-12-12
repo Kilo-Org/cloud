@@ -3,6 +3,7 @@ import {
   workerSecretsFor,
   type SecretsExecutionContext,
 } from '@kilocode/secrets-client';
+import { readBoundedBody as readSharedBoundedBody } from '@kilocode/worker-utils';
 import {
   INTERNAL_READ_PROXY_REQUEST_PREVIEW_MAX_CHARS,
   type InternalReadProxyServiceError,
@@ -84,56 +85,20 @@ export async function readBoundedBody(
 ): Promise<BoundedRead> {
   const contentLength = message.headers.get('content-length');
   if (contentLength !== null && Number(contentLength) > maxBytes) {
-    await message.body?.cancel().catch(() => undefined);
+    void message.body?.cancel().catch(() => undefined);
     return { ok: false, kind: 'too_large' };
   }
   if (message.body === null) return { ok: true, bytes: new Uint8Array() };
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-  try {
-    // Inside the `try`: a body already locked or consumed throws here and reads as `failed`.
-    const reader = message.body.getReader();
-    while (true) {
-      const remainingMs = deadlineMs - Date.now();
-      if (remainingMs <= 0) {
-        await reader.cancel().catch(() => undefined);
-        return { ok: false, kind: 'timeout' };
-      }
-      const timeoutGate = Promise.withResolvers<'timeout'>();
-      const timer = setTimeout(() => timeoutGate.resolve('timeout'), remainingMs);
-      let step: ReadableStreamReadResult<unknown> | 'timeout';
-      try {
-        step = await Promise.race([reader.read(), timeoutGate.promise]);
-      } finally {
-        clearTimeout(timer);
-      }
-      if (step === 'timeout') {
-        await reader.cancel().catch(() => undefined);
-        return { ok: false, kind: 'timeout' };
-      }
-      if (step.done) break;
-      const chunk: unknown = step.value;
-      if (!(chunk instanceof Uint8Array)) {
-        await reader.cancel().catch(() => undefined);
-        return { ok: false, kind: 'failed' };
-      }
-      total += chunk.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel().catch(() => undefined);
-        return { ok: false, kind: 'too_large' };
-      }
-      chunks.push(chunk);
-    }
-  } catch {
-    return { ok: false, kind: 'failed' };
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs <= 0) {
+    void message.body.cancel().catch(() => undefined);
+    return { ok: false, kind: 'timeout' };
   }
-  const bytes = new Uint8Array(total);
-  let offset = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, bytes };
+  const read = await readSharedBoundedBody(message.body, maxBytes, { deadlineMs: remainingMs });
+  if (read.ok) return read;
+  const kind =
+    read.reason === 'timeout' ? 'timeout' : read.reason === 'too_large' ? 'too_large' : 'failed';
+  return { ok: false, kind };
 }
 
 const RESPONSE_READ_FAILURES = {
@@ -297,13 +262,187 @@ function redactUrlUserinfo(text: string): string {
   }
   return out + text.slice(cursor);
 }
+const LOCAL_CHAR_RE = /^[\p{L}\p{N}\p{M}._%+-]$/u;
+const DOMAIN_STICKY_RE = /[\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*/uy;
+
+const UNICODE_TLD_RE = /^(?:\p{L}\p{M}*){2,}$/u;
+const UNICODE_TLD_LEADING_RE = /^((?:\p{L}\p{M}*){2,})/u;
+const PUNYCODE_TLD_RE = /^xn--[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+
+function trimTrailingHyphens(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 45) end -= 1;
+  return end === value.length ? value : value.slice(0, end);
+}
+
+/**
+ * Returns the length of the valid email domain prefix in `domain`, or `null` when `domain` is not
+ * an email domain (e.g. SHA-256 releases like `cloud-agent-wrapper@<hex>` or numeric SemVer
+ * releases like `app@1.2.3`, `web@2.0.0-beta.1`, `app@1.2.3-rc1`). Accepts `localhost`, Unicode
+ * letter+combining-mark TLDs (`.भारत`), ASCII IDN punycode TLDs (`xn--…`), and valid addresses
+ * followed immediately by hyphen, dot, or digit suffixes (`person@example.com-note`,
+ * `person@example.com-retry.2`, `person@example.com123`, `person@1.2.3-beta.example.com123`).
+ */
+function matchedEmailDomainLength(
+  domain: string,
+  encodedAt: boolean,
+  exactDomainOnly: boolean
+): number | null {
+  if (encodedAt) return /\p{L}/u.test(domain) ? domain.length : null;
+  if (domain.toLowerCase() === 'localhost') return domain.length;
+  const rawLastDot = domain.lastIndexOf('.');
+  if (rawLastDot > 0) {
+    const rawTld = domain.slice(rawLastDot + 1);
+    if (UNICODE_TLD_RE.test(rawTld) || PUNYCODE_TLD_RE.test(rawTld)) return domain.length;
+  }
+  if (exactDomainOnly) return null;
+  const trimmed = trimTrailingHyphens(domain);
+  if (trimmed.toLowerCase() === 'localhost') return trimmed.length;
+  const lastDot = trimmed.lastIndexOf('.');
+  if (lastDot <= 0) return null;
+  const tld = trimmed.slice(lastDot + 1);
+  if (UNICODE_TLD_RE.test(tld) || PUNYCODE_TLD_RE.test(tld)) return trimmed.length;
+  let offset = 0;
+  let best: number | null = null;
+  while (offset < trimmed.length) {
+    const dot = trimmed.indexOf('.', offset);
+    if (dot === -1 || dot === 0) break;
+    const nextDot = trimmed.indexOf('.', dot + 1);
+    const labelEnd = nextDot === -1 ? trimmed.length : nextDot;
+    const label = trimmed.slice(dot + 1, labelEnd);
+    if (PUNYCODE_TLD_RE.test(label)) {
+      best = labelEnd;
+    } else {
+      const leading = UNICODE_TLD_LEADING_RE.exec(label);
+      if (leading !== null) best = dot + 1 + leading[1].length;
+    }
+    offset = labelEnd;
+  }
+  return best;
+}
+
+function findLocalStart(value: string, boundary: number, sepPos: number): number {
+  let pos = sepPos;
+  while (pos > boundary) {
+    const code = value.charCodeAt(pos - 1);
+    const step =
+      code >= 0xdc00 &&
+      code <= 0xdfff &&
+      pos - 2 >= boundary &&
+      value.charCodeAt(pos - 2) >= 0xd800 &&
+      value.charCodeAt(pos - 2) <= 0xdbff
+        ? 2
+        : 1;
+    if (!LOCAL_CHAR_RE.test(value.slice(pos - step, pos))) break;
+    pos -= step;
+  }
+  return pos;
+}
+
+/**
+ * Redacts email-shaped substrings (real domains only, per `matchedEmailDomainLength`) to `[email]`.
+ * Scans strictly left-to-right by separator (`@` / `%40`) in linear time with O(1) stack so
+ * overlapping addresses (`user@host@example.com`, `bob@example.com-secret@evil.com`,
+ * `alice%40example.com@host`) are scrubbed while SemVer and SHA release identifiers stay intact.
+ */
+export function redactEmailAddresses(
+  value: string,
+  options?: { exactDomainOnly?: boolean }
+): string {
+  const exactDomainOnly = options?.exactDomainOnly === true;
+  let out = '';
+  let cursor = 0;
+  let boundary = 0;
+  let scanFrom = 0;
+  let nextAt = value.indexOf('@');
+  let nextEnc = value.indexOf('%40');
+
+  while (nextAt !== -1 || nextEnc !== -1) {
+    if (nextAt !== -1 && nextAt < scanFrom) nextAt = value.indexOf('@', scanFrom);
+    if (nextEnc !== -1 && nextEnc < scanFrom) nextEnc = value.indexOf('%40', scanFrom);
+    if (nextAt === -1 && nextEnc === -1) break;
+    const encodedAt = nextAt === -1 || (nextEnc !== -1 && nextEnc < nextAt);
+    const sepPos = encodedAt ? nextEnc : nextAt;
+    const sepLen = encodedAt ? 3 : 1;
+    const domainStart = sepPos + sepLen;
+
+    const localStart = findLocalStart(value, boundary, sepPos);
+    if (localStart === sepPos) {
+      scanFrom = domainStart;
+      boundary = domainStart;
+      continue;
+    }
+
+    DOMAIN_STICKY_RE.lastIndex = domainStart;
+    const domainMatch = DOMAIN_STICKY_RE.exec(value);
+    if (domainMatch === null) {
+      scanFrom = domainStart;
+      boundary = domainStart;
+      continue;
+    }
+
+    const domain = domainMatch[0];
+    const domainLength = matchedEmailDomainLength(domain, encodedAt, exactDomainOnly);
+    if (domainLength !== null) {
+      const end = domainStart + domainLength;
+      out += value.slice(cursor, localStart) + '[email]';
+      // When a partial domain stopped right before a hyphen or dot delimiter (e.g.
+      // `bob@example.com-secret@evil.com`), emit that delimiter and advance `boundary` past it
+      // so an overlapping email in the suffix starts cleanly after the delimiter.
+      const nextChar = domainLength < domain.length ? value.charCodeAt(end) : -1;
+      if (nextChar === 45 || nextChar === 46) {
+        out += value[end];
+        cursor = end + 1;
+        boundary = end + 1;
+        scanFrom = end + 1;
+      } else {
+        cursor = end;
+        boundary = end;
+        scanFrom = end;
+      }
+    } else {
+      scanFrom = domainStart;
+      boundary = domainStart;
+    }
+  }
+  return out + value.slice(cursor);
+}
+
+export function assignRedactedProperty(
+  out: Record<string, unknown>,
+  key: string,
+  value: unknown,
+  nextSuffix: Map<string, number>
+): void {
+  let targetKey = key;
+  if (Object.prototype.hasOwnProperty.call(out, targetKey)) {
+    let suffix = nextSuffix.get(key) ?? 2;
+    while (Object.prototype.hasOwnProperty.call(out, `${key}#${suffix}`)) {
+      suffix += 1;
+    }
+    targetKey = `${key}#${suffix}`;
+    nextSuffix.set(key, suffix + 1);
+  }
+  Object.defineProperty(out, targetKey, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 /** Replaces credentials, connection strings, DSNs, secret query values, and IP addresses. */
-export function redactSensitive(text: string): string {
+export function redactCredentials(text: string): string {
   let out = redactJwts(text);
   for (const [pattern, replacement] of SENSITIVE_PATTERNS) {
     out = out.replace(pattern, replacement);
   }
   return redactUrlUserinfo(out);
+}
+
+/** Replaces credentials, connection strings, DSNs, secret query values, emails, and IP addresses. */
+export function redactSensitive(text: string): string {
+  return redactEmailAddresses(redactCredentials(text));
 }
 
 const MAX_REDACT_DEPTH = 32;
@@ -318,15 +457,14 @@ export function redactSensitiveDeep(value: unknown, depth = 0): unknown {
   if (depth >= MAX_REDACT_DEPTH) return '[truncated]';
   if (Array.isArray(value)) return value.map(item => redactSensitiveDeep(item, depth + 1));
   const out: Record<string, unknown> = {};
+  const nextSuffix = new Map<string, number>();
   for (const [key, item] of Object.entries(value)) {
-    // `defineProperty`, not assignment: a `__proto__` key stays an own property instead of
-    // replacing the result's prototype.
-    Object.defineProperty(out, redactSensitive(key), {
-      value: redactSensitiveDeep(item, depth + 1),
-      enumerable: true,
-      configurable: true,
-      writable: true,
-    });
+    assignRedactedProperty(
+      out,
+      redactSensitive(key),
+      redactSensitiveDeep(item, depth + 1),
+      nextSuffix
+    );
   }
   return out;
 }

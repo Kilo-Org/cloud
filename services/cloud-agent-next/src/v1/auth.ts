@@ -22,7 +22,7 @@ import {
   UtsPatLookupResultSchema,
   feedReaderSources,
   resourceOriginOf,
-  utsScopeEntry,
+  utsVerifierScopeRegistry,
   type SandboxV1Scope,
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
@@ -175,12 +175,7 @@ function patVerifierFor(environment: UtsEnvironment, env: Env): PatVerifier {
       jwks: sources.jwks,
       revocation: sources.feed,
       bootstrap: sources.bootstrap,
-      scopeRegistry: (audience, scope) => {
-        const entry = utsScopeEntry(scope);
-        return entry !== null && entry.audience === audience
-          ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
-          : null;
-      },
+      scopeRegistry: utsVerifierScopeRegistry(),
       pat: { lookup, workload: AUDIENCE },
     },
   });

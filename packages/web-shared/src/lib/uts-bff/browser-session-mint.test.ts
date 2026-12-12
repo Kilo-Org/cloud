@@ -100,7 +100,29 @@ describe('mintFromRequestSession', () => {
     if (result.kind !== 'issued') throw new Error(`expected issued, got ${result.kind}`);
     expect(Date.parse(result.expiresAt)).toBeGreaterThan(Date.now());
     expect(result.token).toMatch(/\./);
+    expect(result.claims).toMatchObject({ sid: SID, sub: USER, scope: TARGET.scope });
+    expect(result.expiresAt).toBe(new Date(result.claims.exp * 1000).toISOString());
   });
+
+  test.each([undefined, 'different-cloud-session'])(
+    'refuses a runtime token with cloud_session %s when it must name the requested session',
+    async cloud_session => {
+      const scope = 'cloud-agent-next:questions.answer';
+      await expect(
+        mintFromRequestSession({
+          session,
+          userId: USER,
+          webSessionId: SID,
+          target: { scope, cloudSession: 'requested-cloud-session' },
+          setup: issuedSetup({ scope, aud: audienceOfScope(scope), cloud_session }),
+        })
+      ).resolves.toEqual({
+        kind: 'refused',
+        reason: 'unavailable',
+        rejectedClaim: 'cloud_session',
+      });
+    }
+  );
 
   test('issues from an issuer that predates the session deadline answer', async () => {
     const setup = setupWith(async () => ({

@@ -2,45 +2,25 @@ import {
   INTERNAL_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   InternalReadProxyEligibilityResponseSchema,
-  InternalReadProxyTokenIdSchema,
-  STS_INTERNAL_READ_PROXY_SENTRY_READ,
-  STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
   UTS_STAFF_AUTHORIZATION_HEADER,
   WEB_INTERNAL_READ_PROXY_ELIGIBILITY_PATH,
   type InternalReadProxyEligibilityResponse,
 } from '@kilocode/sts-contracts';
-import { UTS_ENDPOINTS, feedReaderSources, utsScopeEntry } from '@kilocode/uts-contracts';
-import { readStsToken } from '@kilocode/worker-utils/sts-sender';
 import {
-  createVerifier,
-  httpJwksSource,
-  type UtsScopeRegistry,
-  type Verifier,
-  type WaitUntil,
-} from '@kilocode/verify';
+  UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+  UTS_ENDPOINTS,
+  feedReaderSources,
+  isFreshPasskeyAuth,
+  utsVerifierScopeRegistry,
+} from '@kilocode/uts-contracts';
+import { readStsToken } from '@kilocode/worker-utils/sts-sender';
+import { createVerifier, httpJwksSource, type Verifier, type WaitUntil } from '@kilocode/verify';
 import { z } from 'zod';
 import type { Env, ProxyConfig } from './env';
 
-const STEP_UP_MAX_AGE_SECONDS = 10 * 60;
 const ELIGIBILITY_TIMEOUT_MS = 5_000;
-
-const PASSKEY_AMR: Record<string, true> = {
-  passkey: true,
-  webauthn: true,
-  hwk: true,
-  fpt: true,
-  user: true,
-  pin: true,
-};
-
-const STAFF_SCOPE_REGISTRY: UtsScopeRegistry = (audience, scope) => {
-  const entry = utsScopeEntry(scope);
-  return entry !== null && entry.audience === audience
-    ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
-    : null;
-};
 
 const StaffClaimsSchema = z.looseObject({
   sub: z.string().min(1).max(256),
@@ -55,10 +35,6 @@ const StaffClaimsSchema = z.looseObject({
 
 export type VerifiedStaff = {
   sub: string;
-  sid: string;
-  jti: string;
-  authTimeSeconds: number;
-  amr: readonly string[];
 };
 
 export type ManageAuthResult =
@@ -69,8 +45,8 @@ export type ManageAuthResult =
       retryAfterSeconds?: number;
     };
 
-export type WorkloadAuthResult =
-  | { ok: true; workload: string }
+export type StsWorkloadAuthResult =
+  | { ok: true; workload: string; jti: string; expiresAtMs: number }
   | { ok: false; kind: 'identity_rejected' | 'unavailable'; retryAfterSeconds?: number };
 
 export type QueryAuthorityResult =
@@ -121,7 +97,7 @@ export function createProxyVerifier(env: Env, config: ProxyConfig): Verifier<fal
         jwks: sources.jwks,
         revocation: sources.feed,
         bootstrap: sources.bootstrap,
-        scopeRegistry: STAFF_SCOPE_REGISTRY,
+        scopeRegistry: utsVerifierScopeRegistry(),
       },
     });
     byKey.set(key, verifier);
@@ -136,12 +112,19 @@ export function extractBearer(request: Request, headerName: string): string | nu
   return token.length > 0 ? token : null;
 }
 
-export async function verifyWebWorkloadToken(
+/**
+ * Verifies one STS workload JWT: the credential must be an STS access token for `scope` from the
+ * named service workload. A verifier 503 maps to `unavailable` (retry-after 15); every other
+ * failure is `identity_rejected`. The returned `jti`/`expiresAtMs` come from the verified
+ * claims; a route that needs a UUID `jti` validates it itself.
+ */
+export async function verifyStsWorkload(
   request: Request,
   scope: string,
+  workload: string,
   verifier: Verifier<false>,
   waitUntil: WaitUntil
-): Promise<WorkloadAuthResult> {
+): Promise<StsWorkloadAuthResult> {
   const auth = request.headers.get('authorization');
   if (auth === null) return { ok: false, kind: 'identity_rejected' };
   const result = await verifier.verify(auth, { issuer: 'sts', scope }, { waitUntil });
@@ -151,57 +134,17 @@ export async function verifyWebWorkloadToken(
       : { ok: false, kind: 'identity_rejected' };
   }
   if (
-    result.issuerKind !== 'sts' ||
-    result.caller.kind !== 'service' ||
-    result.caller.workload !== 'web'
-  ) {
-    return { ok: false, kind: 'identity_rejected' };
-  }
-  return { ok: true, workload: result.caller.workload };
-}
-
-export type SentryWorkloadAuthResult =
-  | { ok: true; workload: string; jti: string; expiresAtMs: number }
-  | { ok: false; kind: 'unauthorized' | 'unavailable'; retryAfterSeconds?: number };
-
-/**
- * Verifies the `kwf-janitor-sentry` STS workload JWT for Sentry data-plane routes. Mirrors
- * `verifyWebWorkloadToken`'s pin: the scope is `internal-read-proxy:sentry.read`, the credential
- * must be an STS access token from the named service workload, and `jti` (the audit `tokenId`)
- * must be a UUID. A verifier 503 maps to `unavailable` (retry-after 15); every other failure is
- * `unauthorized`.
- */
-export async function verifySentryWorkloadToken(
-  request: Request,
-  verifier: Verifier<false>,
-  waitUntil: WaitUntil
-): Promise<SentryWorkloadAuthResult> {
-  const auth = request.headers.get('authorization');
-  if (auth === null) return { ok: false, kind: 'unauthorized' };
-  const result = await verifier.verify(
-    auth,
-    { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope },
-    { waitUntil }
-  );
-  if (!result.ok) {
-    return result.status === 503
-      ? { ok: false, kind: 'unavailable', retryAfterSeconds: 15 }
-      : { ok: false, kind: 'unauthorized' };
-  }
-  if (
     result.credential !== 'access_token' ||
     result.issuerKind !== 'sts' ||
     result.caller.kind !== 'service' ||
-    result.caller.workload !== 'kwf-janitor-sentry'
+    result.caller.workload !== workload
   ) {
-    return { ok: false, kind: 'unauthorized' };
+    return { ok: false, kind: 'identity_rejected' };
   }
-  const jti = InternalReadProxyTokenIdSchema.safeParse(result.claims.jti);
-  if (!jti.success) return { ok: false, kind: 'unauthorized' };
   return {
     ok: true,
     workload: result.caller.workload,
-    jti: jti.data,
+    jti: result.claims.jti,
     expiresAtMs: result.claims.exp * 1000,
   };
 }
@@ -212,9 +155,10 @@ export async function verifyManageRequest(
   waitUntil: WaitUntil,
   nowSeconds = Math.floor(Date.now() / 1000)
 ): Promise<ManageAuthResult> {
-  const workload = await verifyWebWorkloadToken(
+  const workload = await verifyStsWorkload(
     request,
     STS_INTERNAL_READ_PROXY_TOKENS_MANAGE.scope,
+    'web',
     verifier,
     waitUntil
   );
@@ -248,36 +192,17 @@ export async function verifyManageRequest(
   const parsed = StaffClaimsSchema.safeParse(staffResult.claims);
   if (!parsed.success) return { ok: false, kind: 'identity_rejected' };
 
-  const passkey = parsed.data.amr.some(m => Object.hasOwn(PASSKEY_AMR, m));
-  const fresh =
-    nowSeconds - parsed.data.auth_time <= STEP_UP_MAX_AGE_SECONDS &&
-    parsed.data.auth_time <= nowSeconds + 60;
-  if (!passkey || !fresh) {
+  if (
+    !isFreshPasskeyAuth(
+      parsed.data.amr,
+      parsed.data.auth_time,
+      UTS_BROWSER_REAUTH_MAX_AGE_SECONDS,
+      nowSeconds
+    )
+  ) {
     return { ok: false, kind: 'step_up_required' };
   }
-  return {
-    ok: true,
-    staff: {
-      sub: parsed.data.sub,
-      sid: parsed.data.sid,
-      jti: parsed.data.jti,
-      authTimeSeconds: parsed.data.auth_time,
-      amr: parsed.data.amr,
-    },
-  };
-}
-
-export async function verifyRevokeSubjectRequest(
-  request: Request,
-  verifier: Verifier<false>,
-  waitUntil: WaitUntil
-): Promise<WorkloadAuthResult> {
-  return await verifyWebWorkloadToken(
-    request,
-    STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope,
-    verifier,
-    waitUntil
-  );
+  return { ok: true, staff: { sub: parsed.data.sub } };
 }
 
 export async function fetchWebEligibility(

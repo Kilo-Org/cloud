@@ -538,6 +538,32 @@ describe('InfisicalClient delete scan', () => {
 describe('InfisicalClient hasSecretForCrud and ensureFolderForCrud', () => {
   afterEach(stubOfflineNetwork);
 
+  it('refuses an oversized declared manager body without waiting for cancellation', async () => {
+    const cleanup = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cleanup.promise);
+    standInStep(
+      () =>
+        new Response(new ReadableStream({ cancel }), {
+          headers: { 'Content-Length': String(8 * 1024 * 1024 + 1) },
+        })
+    );
+    const client = new InfisicalClient(CONFIG, async () => 'login-jwt');
+    const settled = vi.fn();
+    const read = client.hasSecretForCrud('production', '/workloads/web', 'SECRET').then(settled);
+    try {
+      await vi.waitFor(() =>
+        expect(settled).toHaveBeenCalledWith({
+          status: 'unreachable',
+          detail: 'manager crud read response did not match',
+        })
+      );
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally {
+      cleanup.resolve();
+      await read;
+    }
+  });
+
   it('checks key existence metadata-only (viewSecretValue=false) and treats SecretPathNotFound as false', async () => {
     const calls = standInStep(call => {
       const path = call.url.searchParams.get('secretPath');

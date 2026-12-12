@@ -1,12 +1,12 @@
+import { setImmediate } from 'node:timers/promises';
 import { STS_SECRET_CRUD_APPROVE_PATH } from '@kilocode/sts-contracts';
 
 const mockMintAccountToken = jest.fn();
 const mockWorkloadToken = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
-  existingBrowserSessionSetup: () => ({
-    client: { mintAccountToken: (...args: unknown[]) => mockMintAccountToken(...args) },
-  }),
+  existingBrowserSessionSetup: () => ({ environment: 'development' }),
+  mintFromRequestSession: (...args: unknown[]) => mockMintAccountToken(...args),
 }));
 
 jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
@@ -31,11 +31,17 @@ const session = {
   sso: null,
 };
 
+const operator = { user: { id: 'staff-1' }, webSessionId: 'session-1', utsBrowserSession: session };
+
 const approve = (approval: boolean, mintSession: RequestSessionMintSession | undefined) =>
   callStsSecretCrud(
     STS_SECRET_CRUD_APPROVE_PATH,
     { requestId: 'request-1', approvalNonce: 'nonce-1' },
-    { session: mintSession, approval, confirmationCode: approval ? 'code-1' : undefined }
+    {
+      ctx: { ...operator, utsBrowserSession: mintSession },
+      approval,
+      confirmationCode: approval ? 'code-1' : undefined,
+    }
   );
 
 describe('callStsSecretCrud staff token mint failures', () => {
@@ -46,7 +52,8 @@ describe('callStsSecretCrud staff token mint failures', () => {
 
   test('an approval mint refused on a live session means the confirmation expired', async () => {
     mockMintAccountToken.mockResolvedValue({
-      kind: 'failed',
+      kind: 'refused',
+      reason: 'denied',
       error: 'insufficient_user_authentication',
     });
     await expect(approve(true, session)).rejects.toBeInstanceOf(StsConfirmationExpiredError);
@@ -54,7 +61,8 @@ describe('callStsSecretCrud staff token mint failures', () => {
 
   test('a base-scope mint refused on a live session still asks for re-authentication', async () => {
     mockMintAccountToken.mockResolvedValue({
-      kind: 'failed',
+      kind: 'refused',
+      reason: 'denied',
       error: 'insufficient_user_authentication',
     });
     await expect(approve(false, session)).rejects.toBeInstanceOf(StsStaffStepUpRequiredError);
@@ -72,20 +80,59 @@ describe('callStsSecretCrud staff token mint failures', () => {
   ])('refuses %s before calling UTS', async (_label, mintSession) => {
     await expect(approve(true, mintSession)).rejects.toBeInstanceOf(StsStaffStepUpRequiredError);
     expect(mockMintAccountToken).not.toHaveBeenCalled();
+    expect(mockWorkloadToken).not.toHaveBeenCalled();
   });
 
-  test('mints the staff token from the session the request already resolved', async () => {
-    mockMintAccountToken.mockResolvedValue({ kind: 'ok', value: 'staff-token' });
-    globalThis.fetch = jest.fn(async () => ({
-      json: async () => ({ status: 'not_configured' }),
-    })) as unknown as typeof fetch;
-    await expect(approve(true, session)).rejects.toMatchObject({
-      result: { status: 'not_configured' },
-    });
-    expect(mockMintAccountToken).toHaveBeenCalledWith('handle-1', {
-      scope: 'sts:secret-crud.approve',
-      confirmationCode: 'code-1',
-    });
+  test('uses the confirmed staff credential and refuses a redirect without following it', async () => {
+    mockMintAccountToken.mockResolvedValue({ kind: 'issued', token: 'staff-token' });
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        Response.json(
+          { status: 'ok' },
+          { status: 307, headers: { location: 'https://other.invalid' } }
+        )
+      );
+    try {
+      await expect(approve(true, session)).rejects.toMatchObject({
+        result: { status: 'unavailable' },
+      });
+      expect(mockMintAccountToken).toHaveBeenCalledWith(
+        expect.objectContaining({
+          session,
+          userId: operator.user.id,
+          webSessionId: operator.webSessionId,
+          target: { scope: 'sts:secret-crud.approve', confirmationCode: 'code-1' },
+          requireSessionDeadline: true,
+        })
+      );
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({ redirect: 'manual' })
+      );
+    } finally {
+      fetch.mockRestore();
+    }
+  });
+
+  test('refuses a redirect without waiting for its body cancellation', async () => {
+    mockMintAccountToken.mockResolvedValue({ kind: 'issued', token: 'staff-token' });
+    const cancellation = Promise.withResolvers<void>();
+    const cancel = jest.fn(() => cancellation.promise);
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(new Response(new ReadableStream({ cancel }), { status: 307 }));
+    try {
+      const result = approve(true, session).catch((error: unknown) => error);
+      await expect(Promise.race([result, setImmediate()])).resolves.toMatchObject({
+        result: { status: 'unavailable' },
+      });
+      expect(cancel).toHaveBeenCalledTimes(1);
+    } finally {
+      cancellation.resolve();
+      fetch.mockRestore();
+    }
   });
 
   test('does not redeem a confirmation code when the STS workload mint fails', async () => {
@@ -116,21 +163,18 @@ describe('callStsSecretCrud rejectedBySub opt-in', () => {
     createdAt: '2026-12-01T00:00:00.000Z',
     updatedAt: '2026-12-01T00:00:00.000Z',
   };
-  const originalFetch = globalThis.fetch;
-
   afterEach(() => {
-    globalThis.fetch = originalFetch;
+    jest.restoreAllMocks();
   });
 
   function mockFetchOk(payload: unknown) {
-    mockMintAccountToken.mockResolvedValue({ kind: 'ok', value: 'staff-token' });
+    mockMintAccountToken.mockResolvedValue({ kind: 'issued', token: 'staff-token' });
     mockWorkloadToken.mockResolvedValue('workload-token');
     let capturedInit: RequestInit | undefined;
-    const fetchMock = jest.fn(async (_url: unknown, init?: RequestInit) => {
+    const fetchMock = jest.spyOn(globalThis, 'fetch').mockImplementation(async (_url, init) => {
       capturedInit = init;
-      return { json: async () => payload };
+      return Response.json(payload);
     });
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
     return { fetchMock, init: () => capturedInit };
   }
 
@@ -142,11 +186,10 @@ describe('callStsSecretCrud rejectedBySub opt-in', () => {
     const result = await callStsSecretCrud(
       '/v1/internal/secret-crud/requests/list',
       {},
-      { session }
+      { ctx: operator }
     );
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    const headers = init()?.headers as Record<string, string>;
-    expect(headers['x-sts-secret-crud-include-rejected-by']).toBe('1');
+    expect(new Headers(init()?.headers).get('x-sts-secret-crud-include-rejected-by')).toBe('1');
     expect(result.requests?.[0]?.rejectedBySub).toBe('sub-rejector');
   });
 
@@ -155,7 +198,7 @@ describe('callStsSecretCrud rejectedBySub opt-in', () => {
     const result = await callStsSecretCrud(
       '/v1/internal/secret-crud/requests/list',
       {},
-      { session }
+      { ctx: operator }
     );
     expect(result.requests?.[0]?.rejectedBySub).toBeUndefined();
     expect(result.requests?.[0]).not.toHaveProperty('rejectedBySub');
@@ -163,7 +206,7 @@ describe('callStsSecretCrud rejectedBySub opt-in', () => {
 
   it('reuses one resolved credential pair across calls without re-minting', async () => {
     const { fetchMock } = mockFetchOk({ status: 'ok', entries: [] });
-    const credentials = await resolveSecretCrudCredentials(session);
+    const credentials = await resolveSecretCrudCredentials(operator);
     mockMintAccountToken.mockClear();
     mockWorkloadToken.mockClear();
 

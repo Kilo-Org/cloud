@@ -151,6 +151,51 @@ describe('installation lookup and mint 403 classification', () => {
   });
 });
 
+describe('a 403 whose body disconnects mid-read', () => {
+  it('stays retryable unavailable transport on installation lookup and access_tokens', async () => {
+    const disconnecting = () => {
+      let pulled = false;
+      return new Response(
+        new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (!pulled) {
+              pulled = true;
+              controller.enqueue(
+                new TextEncoder().encode('{"message":"You have exceeded a secondary rate limit.')
+              );
+              return;
+            }
+            controller.error(new Error('connection reset'));
+          },
+        }),
+        { status: 403, headers: { 'retry-after': '30' } }
+      );
+    };
+    const lookup = client(disconnecting);
+    expect(await lookup.tokens.installation('app-jwt', 'Kilo-Org', 'kilo-maintainer')).toEqual({
+      status: 'unavailable',
+      retryAfterMs: 30_000,
+      httpStatus: 403,
+      cause: 'transport',
+    });
+    const mint = client(disconnecting);
+    expect(
+      await mint.tokens.createInstallationToken(
+        'app-jwt',
+        109297838,
+        ['Kilo-Org/kilocode'],
+        { contents: 'read' },
+        Date.now()
+      )
+    ).toEqual({
+      status: 'unavailable',
+      retryAfterMs: 30_000,
+      httpStatus: 403,
+      cause: 'transport',
+    });
+  });
+});
+
 describe('relay routing and auth handling', () => {
   it('sends Kilo-Relay-Authorization to the relay base URL for installation, mint and revoke', async () => {
     const now = Date.now();

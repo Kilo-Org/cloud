@@ -276,6 +276,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
               scopedUtsBrowserSession: true,
               webSessionId: ctx.webSessionId,
               webSessionPepper: ctx.webSessionPepper,
+              utsBrowserSession: ctx.utsBrowserSession,
             }
           : undefined;
       return runBitbucketWrite(
@@ -308,6 +309,7 @@ export const organizationBitbucketRouter = createTRPCRouter({
                 scopedUtsBrowserSession: true,
                 webSessionId: ctx.webSessionId,
                 webSessionPepper: ctx.webSessionPepper,
+                utsBrowserSession: ctx.utsBrowserSession,
               }
             : undefined;
         const integration = await findOrganizationBitbucketIntegration(input);

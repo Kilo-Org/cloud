@@ -1,12 +1,12 @@
 import { retryable } from 'cloudflare:durable-objects';
 import { DurableObject } from 'cloudflare:workers';
+import { randomPostgresPassword } from '@kilocode/worker-utils';
 import { type Env, readConfig, type UtsConfig } from '../env';
 import { rotationManager } from '../manager/key-set';
 import { rotationSettings } from '../rotation/config';
 import { HyperdriveClient } from '../rotation/hyperdrive';
 import { isDue, type RotationStore, type RunResult, runRotation } from '../rotation/job';
 import { alterLoginPassword } from '../rotation/postgres';
-import { newLoginPassword } from '../rotation/scram';
 import { rotationCredentials } from '../rotation/secrets';
 import { INITIAL_ROTATION, StoredRotationSchema } from '../rotation/state';
 import { createVaultKey, StoredVaultKeySchema, Vault } from '../rotation/vault';
@@ -91,7 +91,7 @@ export class UtsLoginRotationDO extends DurableObject<Env> {
           alter: alterLoginPassword,
           manager,
           readLoginSeed: credentials.readLoginSeed,
-          newPassword: newLoginPassword,
+          newPassword: randomPostgresPassword,
           seal: (login, password) => vault.seal(login, password),
           open: (login, sealed) => vault.open(login, sealed),
         },

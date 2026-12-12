@@ -10,7 +10,6 @@ import {
   type JwksSource,
   type RevocationFeedSource,
   type UtsBootstrapSource,
-  type UtsScopeRegistry,
   type Verifier,
   type VerifierConfig,
   type WaitUntil,
@@ -18,7 +17,8 @@ import {
 import {
   UTS_ENDPOINTS,
   feedReaderSources,
-  utsScopeEntry,
+  isFreshPasskeyAuth,
+  utsVerifierScopeRegistry,
   type FeedReaderBinding,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -37,24 +37,6 @@ import type { Env, StsConfig } from '../env';
  * narrowed here because this surface also needs `auth_time`/`amr` and the signed decision
  * binding, which the verifier's caller summary does not surface.
  */
-
-/** Both staff scopes of the one `sts` audience, mapped for the verifier's registry port. */
-const STAFF_SCOPE_REGISTRY: UtsScopeRegistry = (audience, scope) => {
-  const entry = utsScopeEntry(scope);
-  return entry !== null && entry.audience === audience
-    ? { requiresSession: entry.requiresSession, patEligible: entry.patEligible }
-    : null;
-};
-
-/** Passkey `amr` values a UTS browser session carries after a WebAuthn user-verifying sign-in. */
-const PASSKEY_AMR: Record<string, true> = {
-  passkey: true,
-  webauthn: true,
-  hwk: true,
-  fpt: true,
-  user: true,
-  pin: true,
-};
 
 const StaffClaimsSchema = z.looseObject({
   sub: z.string().min(1),
@@ -124,7 +106,7 @@ function verifierFor(params: {
       jwks: params.sources.jwks,
       revocation: params.sources.revocation,
       ...(params.sources.bootstrap === undefined ? {} : { bootstrap: params.sources.bootstrap }),
-      scopeRegistry: STAFF_SCOPE_REGISTRY,
+      scopeRegistry: utsVerifierScopeRegistry(),
     },
   });
 }
@@ -250,7 +232,12 @@ export function approverRefusal(
   nowSeconds: number
 ): 'not_super_admin' | 'step_up_stale' | null {
   if (!superAdmins.includes(staff.sub)) return 'not_super_admin';
-  const fresh = nowSeconds - staff.authTimeSeconds <= APPROVER_STEP_UP_MAX_AGE_SECONDS;
-  const passkey = staff.amr.some(method => Object.hasOwn(PASSKEY_AMR, method));
-  return fresh && passkey && staff.authTimeSeconds <= nowSeconds + 60 ? null : 'step_up_stale';
+  return isFreshPasskeyAuth(
+    staff.amr,
+    staff.authTimeSeconds,
+    APPROVER_STEP_UP_MAX_AGE_SECONDS,
+    nowSeconds
+  )
+    ? null
+    : 'step_up_stale';
 }

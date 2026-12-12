@@ -66,8 +66,14 @@ export async function handleBitbucketOAuthCallback(request: NextRequest): Promis
   let callbackPhase: CallbackPhase = 'authenticate';
 
   try {
-    const { user, authFailedResponse, scopedUtsBrowserSession, webSessionId, webSessionPepper } =
-      await getUserFromAuth({ adminOnly: false });
+    const {
+      user,
+      authFailedResponse,
+      scopedUtsBrowserSession,
+      utsBrowserSession,
+      webSessionId,
+      webSessionPepper,
+    } = await getUserFromAuth({ adminOnly: false });
     if (authFailedResponse) {
       return NextResponse.redirect(new URL('/users/sign_in', APP_URL));
     }
@@ -77,12 +83,14 @@ export async function handleBitbucketOAuthCallback(request: NextRequest): Promis
     // transition does not carry it and must not schedule a UTS prime.
     const mint =
       scopedUtsBrowserSession === true &&
+      utsBrowserSession !== undefined &&
       webSessionId !== undefined &&
       webSessionPepper !== undefined
         ? {
             userId: user.id,
             headersList: request.headers,
             scopedUtsBrowserSession: true,
+            utsBrowserSession,
             webSessionId,
             webSessionPepper,
           }

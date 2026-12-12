@@ -778,6 +778,47 @@ describe('staff authority', () => {
     await expect(ended.stepUp.getStatus()).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
   });
 
+  test('an issuer 503 does not poison later procedures in the same request', async () => {
+    delete process.env.ADMIN_STEP_UP_ENABLED;
+    const admin = await insertTestUser({ is_admin: true });
+    const cookie = await signInThroughUts(admin);
+    requestWith(cookie);
+    const caller = await staffRequest(cookie);
+    fetchSpy.mockClear();
+
+    uts.failNext(READ_PATH, 503, { error: 'temporarily_unavailable' }, { 'Retry-After': '7' });
+    await expect(caller.ping()).rejects.toMatchObject({ code: 'SERVICE_UNAVAILABLE' });
+    await expect(caller.ping()).resolves.toBe('ok');
+    expect(issuerReads()).toBe(2);
+  });
+
+  test('a tRPC proof refresh reuses the successful fresh session from staff admission', async () => {
+    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    const admin = await insertTestUser({ is_admin: true });
+    const cookie = await signInThroughUts(admin);
+    requestWith(cookie);
+    const caller = await staffRequest(cookie);
+    const [session] = uts.sessions.values();
+    if (session === undefined) throw new Error('expected a UTS session');
+    session.amr = ['passkey'];
+    session.auth_time = Math.floor(Date.now() / 1000);
+    fetchSpy.mockClear();
+
+    await expect(caller.ping()).resolves.toBe('ok');
+    expect(issuerReads()).toBe(1);
+  });
+
+  test('a direct admin step-up refusal reads the issuer once', async () => {
+    process.env.ADMIN_STEP_UP_ENABLED = 'true';
+    const admin = await insertTestUser({ is_admin: true });
+    requestWith(await signInThroughUts(admin));
+    fetchSpy.mockClear();
+
+    const result = await getUserFromAuth({ adminOnly: true });
+    expect(result.stepUp).toBeDefined();
+    expect(issuerReads()).toBe(1);
+  });
+
   test('a failed fresh read is not shared with the next procedure of the same request', async () => {
     delete process.env.ADMIN_STEP_UP_ENABLED;
     const admin = await insertTestUser({ is_admin: true });

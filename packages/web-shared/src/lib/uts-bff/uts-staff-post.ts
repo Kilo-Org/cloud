@@ -1,5 +1,5 @@
 import 'server-only';
-import { UTS_ENDPOINTS } from '@kilocode/uts-contracts';
+import { UTS_ENDPOINTS, UTS_STAFF_AUTHORIZATION_HEADER } from '@kilocode/uts-contracts';
 
 /** One staff operation needs less than a second; this bounds a hung issuer. */
 const CALL_TIMEOUT_MS = 8_000;
@@ -11,14 +11,14 @@ export type UtsStaffPostOutcome =
 
 /**
  * One operator POST carrying both credentials UTS requires: the `web` workload's STS service
- * token in `Authorization`, and the approving operator's own UTS staff token in `staffHeader`.
+ * token in `Authorization`, and the approving operator's own UTS staff token in
+ * `X-Uts-Staff-Authorization`.
  * The two credential readers and the transport failure handling stay identical across operator
  * routes; each route keeps its own request/answer contracts.
  */
 export async function postUtsStaffRequest(input: {
   issuer?: string;
   path: string;
-  staffHeader: string;
   staffAccessToken: string;
   body: unknown;
   mintServiceToken: () => Promise<string>;
@@ -37,7 +37,7 @@ export async function postUtsStaffRequest(input: {
       method: 'POST',
       headers: {
         authorization: `Bearer ${serviceToken}`,
-        [input.staffHeader]: `Bearer ${input.staffAccessToken}`,
+        [UTS_STAFF_AUTHORIZATION_HEADER]: `Bearer ${input.staffAccessToken}`,
         'content-type': 'application/json',
         accept: 'application/json',
       },

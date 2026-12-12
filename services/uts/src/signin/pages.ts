@@ -35,6 +35,10 @@ import { SIGNIN_STYLE_URL } from './style';
  * Every value a page shows is escaped.
  */
 
+/** Shared Web admin secrets destination and re-auth fallback path. */
+export const PRODUCTION_SECRETS_PATH = '/admin/secrets?tab=production';
+export const PRODUCTION_SECRETS_REAUTH_PATH = `${PRODUCTION_SECRETS_PATH}&reauth_required=1`;
+
 /** Turnstile's script; Cloudflare requires this exact URL, never a proxied or cached copy. */
 const TURNSTILE_ORIGIN = 'https://challenges.cloudflare.com';
 // Explicit rendering: the page's script renders the widgets, so it can follow the card's width

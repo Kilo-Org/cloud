@@ -17,13 +17,6 @@ export const UTS_KEYS_REVOKE_KID_PATH = '/internal/keys/revoke-kid';
 export const UTS_KEYS_REVOKE_KID_SCOPE = 'uts:keys.revoke-kid';
 
 /**
- * The header carrying the approving operator's own UTS access token for the route's scope, minted
- * from their live browser session after the passkey step-up. The route admits the `web` STS
- * workload and the staff session together: the workload only proves the admin console asked.
- */
-export const UTS_KEYS_STAFF_TOKEN_HEADER = 'X-Uts-Staff-Authorization';
-
-/**
  * The staff list the scope's subjects name (design 4.3). STS decides who may mint the scope; the
  * name here records that no durable grant, PAT or third-party client can hold it.
  */

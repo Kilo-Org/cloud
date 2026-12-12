@@ -3,6 +3,7 @@ const mockGetUserFromAuth = jest.fn();
 import { NextRequest, NextResponse } from 'next/server';
 import { PERSONAL_RESOURCE_SCOPES } from '@/lib/auth/resource-delegation';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { fixtureBrowserMintClaims } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { POST } from './route';
 
 jest.mock('@kilocode/web-shared/lib/user/server', () => ({
@@ -54,6 +55,7 @@ beforeEach(() => {
     kind: 'issued',
     token: 'uts-token',
     expiresAt: 'expiry',
+    claims: fixtureBrowserMintClaims(),
   });
 });
 

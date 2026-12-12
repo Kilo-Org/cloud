@@ -8,19 +8,23 @@ import {
   InternalReadProxyMintRequestSchema,
   InternalReadProxyRevokeRequestSchema,
   InternalReadProxyRevokeSubjectRequestSchema,
+  InternalReadProxyTokenIdSchema,
+  STS_INTERNAL_READ_PROXY_SENTRY_READ,
+  STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+  UTS_STAFF_AUTHORIZATION_HEADER,
   isInternalReadProxyServiceEnabled,
   type InternalReadProxyKnownService,
   type InternalReadProxyManageResult,
   type InternalReadProxyTokenSummary,
 } from '@kilocode/sts-contracts';
+import { disposeRpcResult, plainRpcResult } from '@kilocode/uts-contracts';
 import {
   createProxyVerifier,
   extractBearer,
   fetchWebEligibility,
   verifyManageRequest,
   verifyQueryAuthority,
-  verifyRevokeSubjectRequest,
-  verifySentryWorkloadToken,
+  verifyStsWorkload,
   type AuthDeps,
 } from './auth';
 import { AuditDO } from './audit-do';
@@ -33,7 +37,13 @@ import {
   runAdmittedQuery,
   type ConfirmDispatchResult,
 } from './query-execution';
-import { TokenLedgerDO, sha256Hex, type AdmitWorkloadExecutionOutcome } from './token-ledger';
+import {
+  TokenLedgerDO,
+  sha256Hex,
+  type AdmitExecutionOutcome,
+  type AdmitWorkloadExecutionOutcome,
+  type AuthenticateTokenOutcome,
+} from './token-ledger';
 import { readBoundedBody } from './upstream';
 
 export { AuditDO, TokenLedgerDO };
@@ -53,6 +63,11 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
   status: 'unavailable',
   retryAfterSeconds: 10,
 };
+
+/** The retryable 503 every ledger-admission failure answers; admission is never retried here. */
+function unavailable503(): Response {
+  return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+}
 
 function manageResponse(result: InternalReadProxyManageResult): Response {
   return jsonResponse(
@@ -216,7 +231,7 @@ export async function handleRequest(
   if (MANAGE_PATHS.has(url.pathname)) {
     if (
       extractBearer(request, 'authorization') === null ||
-      extractBearer(request, 'x-uts-staff-authorization') === null
+      extractBearer(request, UTS_STAFF_AUTHORIZATION_HEADER) === null
     ) {
       return manageResponse({ status: 'identity_rejected' });
     }
@@ -254,28 +269,32 @@ export async function handleRequest(
             : null;
       if (denyReason !== null) {
         try {
-          const denied = await tokenLedgerStub(env, config, parsed.data.service).denyMint({
-            subject,
-            service: parsed.data.service,
-            reason: denyReason,
-          });
+          const denied = await plainRpcResult(
+            tokenLedgerStub(env, config, parsed.data.service).denyMint({
+              subject,
+              service: parsed.data.service,
+              reason: denyReason,
+            })
+          );
           return manageResponse(denied);
         } catch {
           return manageResponse(LEDGER_UNAVAILABLE);
         }
       }
       try {
-        const res = await tokenLedgerStub(env, config, parsed.data.service).mint({
-          subject,
+        const res = await plainRpcResult(
+          tokenLedgerStub(env, config, parsed.data.service).mint({
+            subject,
 
-          service: parsed.data.service,
-          name: parsed.data.name,
-          ttlDays: parsed.data.ttlDays,
-          permissionGeneration: parsed.data.permissionGeneration,
-          ...(parsed.data.allowedBuckets === undefined
-            ? {}
-            : { allowedBuckets: parsed.data.allowedBuckets }),
-        });
+            service: parsed.data.service,
+            name: parsed.data.name,
+            ttlDays: parsed.data.ttlDays,
+            permissionGeneration: parsed.data.permissionGeneration,
+            ...(parsed.data.allowedBuckets === undefined
+              ? {}
+              : { allowedBuckets: parsed.data.allowedBuckets }),
+          })
+        );
         return manageResponse(res);
       } catch {
         return manageResponse(LEDGER_UNAVAILABLE);
@@ -289,7 +308,7 @@ export async function handleRequest(
       const results = await fanOutLedgers(
         targetServices(parsed.data.service),
         async (service): Promise<InternalReadProxyManageResult> =>
-          await tokenLedgerStub(env, config, service).list({ subject, service })
+          await plainRpcResult(tokenLedgerStub(env, config, service).list({ subject, service }))
       );
       if (results === null) return manageResponse(LEDGER_UNAVAILABLE);
       const tokens: InternalReadProxyTokenSummary[] = [];
@@ -312,11 +331,13 @@ export async function handleRequest(
         targetServices(parsed.data.service).map(
           async (service): Promise<InternalReadProxyManageResult | null> => {
             try {
-              return await tokenLedgerStub(env, config, service).revoke({
-                subject,
-                tokenId,
-                service,
-              });
+              return await plainRpcResult(
+                tokenLedgerStub(env, config, service).revoke({
+                  subject,
+                  tokenId,
+                  service,
+                })
+              );
             } catch {
               return null;
             }
@@ -344,7 +365,13 @@ export async function handleRequest(
     if (!bodyRead.ok) {
       return invalidRequest(bodyRead.message, bodyRead.status);
     }
-    const auth = await verifyRevokeSubjectRequest(request, authDeps.verifier, waitUntil);
+    const auth = await verifyStsWorkload(
+      request,
+      STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope,
+      'web',
+      authDeps.verifier,
+      waitUntil
+    );
     if (!auth.ok) {
       const body: InternalReadProxyManageResult =
         auth.kind === 'unavailable'
@@ -362,7 +389,9 @@ export async function handleRequest(
     const results = await fanOutLedgers(
       INTERNAL_READ_PROXY_KNOWN_SERVICES,
       async (service): Promise<InternalReadProxyManageResult> =>
-        await tokenLedgerStub(env, config, service).revokeSubject(service, parsed.data)
+        await plainRpcResult(
+          tokenLedgerStub(env, config, service).revokeSubject(service, parsed.data)
+        )
     );
     return manageResponse(sumRevoked(results));
   }
@@ -387,7 +416,13 @@ export async function handleRequest(
       if (workloadRouteRequest === null) {
         return invalidRequest(route.invalidBodyMessage);
       }
-      const workloadAuth = await verifySentryWorkloadToken(request, authDeps.verifier, waitUntil);
+      const workloadAuth = await verifyStsWorkload(
+        request,
+        STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
+        'kwf-janitor-sentry',
+        authDeps.verifier,
+        waitUntil
+      );
       if (!workloadAuth.ok) {
         return workloadAuth.kind === 'unavailable'
           ? jsonResponse(
@@ -397,22 +432,29 @@ export async function handleRequest(
             )
           : jsonResponse({ status: 'unauthorized' }, 401);
       }
+      const workloadJti = InternalReadProxyTokenIdSchema.safeParse(workloadAuth.jti);
+      if (!workloadJti.success) {
+        return jsonResponse({ status: 'unauthorized' }, 401);
+      }
+      const workloadTokenId = workloadJti.data;
       const workloadLedger = tokenLedgerStub(env, config, 'sentry');
       const workloadNowMs = deps.nowMs?.();
       let workloadAdmission: AdmitWorkloadExecutionOutcome;
       try {
-        workloadAdmission = await workloadLedger.admitWorkloadExecution({
-          workload: workloadAuth.workload,
-          service: 'sentry',
-          ...(workloadNowMs === undefined ? {} : { nowMs: workloadNowMs }),
-        });
+        workloadAdmission = await plainRpcResult(
+          workloadLedger.admitWorkloadExecution({
+            workload: workloadAuth.workload,
+            service: 'sentry',
+            ...(workloadNowMs === undefined ? {} : { nowMs: workloadNowMs }),
+          })
+        );
       } catch {
-        return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+        return unavailable503();
       }
       if (workloadAdmission.status === 'rate_limited') {
         return jsonResponse(workloadAdmission, 429, workloadAdmission.retryAfterSeconds);
       }
-      const workloadShard = queryAuditShard(workloadAuth.jti);
+      const workloadShard = queryAuditShard(workloadTokenId);
       const workloadAuditDo = auditShardStub(env, config, workloadShard);
       const confirmWorkloadDispatch = async (): Promise<ConfirmDispatchResult> =>
         Date.now() >= workloadAuth.expiresAtMs ? { status: 'expired' } : { status: 'ok' };
@@ -425,13 +467,13 @@ export async function handleRequest(
         service,
         operation,
         actor: { kind: 'workload', id: workloadAuth.workload },
-        auditTokenId: workloadAuth.jti,
+        auditTokenId: workloadTokenId,
         principal: { kind: 'workload', workload: workloadAuth.workload },
         lease: workloadAdmission,
         confirmDispatch: confirmWorkloadDispatch,
         reconfirmDispatch: confirmWorkloadDispatch,
         recordAudit: async event => {
-          await workloadAuditDo.record(workloadShard, event);
+          disposeRpcResult(await workloadAuditDo.record(workloadShard, event));
         },
         releaseLease: async () => {
           await workloadLedger.releaseWorkloadLease({
@@ -462,11 +504,18 @@ export async function handleRequest(
     const tokenHash = await sha256Hex(rawToken);
     const ledger = tokenLedgerStub(env, config, service);
     const nowMs = deps.nowMs?.();
-    const authToken = await ledger.authenticateAndConsumeRate({
-      tokenHash,
-      service,
-      ...(nowMs === undefined ? {} : { nowMs }),
-    });
+    let authToken: AuthenticateTokenOutcome;
+    try {
+      authToken = await plainRpcResult(
+        ledger.authenticateAndConsumeRate({
+          tokenHash,
+          service,
+          ...(nowMs === undefined ? {} : { nowMs }),
+        })
+      );
+    } catch {
+      return unavailable503();
+    }
     if (authToken.status === 'unauthorized') {
       return jsonResponse({ status: 'unauthorized' }, 401);
     }
@@ -500,17 +549,17 @@ export async function handleRequest(
         // Persist permanent token revocation in TokenLedgerDO before the 70-minute UTS feed entry ages out.
         // Never permanently revoke on `account_blocked` here because a stale isolate snapshot could
         // race a freshly minted post-unblock token; Web's block path owns durable generation revocation.
-        await ledger
-          .revokeTokenFromFeed({
+        await plainRpcResult(
+          ledger.revokeTokenFromFeed({
             tokenId: authToken.tokenId,
             service,
             reason: 'revoked_session',
             ...(nowMs === undefined ? {} : { nowMs }),
           })
-          .catch(() => undefined);
+        ).catch(() => undefined);
       }
-      await auditDo
-        .record(
+      await plainRpcResult(
+        auditDo.record(
           shard,
           buildQueryAuditEvent(
             config,
@@ -525,7 +574,7 @@ export async function handleRequest(
             }
           )
         )
-        .catch(() => undefined);
+      ).catch(() => undefined);
       const body =
         authority.kind === 'forbidden'
           ? { status: 'forbidden', reason: authority.reason ?? 'forbidden' }
@@ -534,14 +583,21 @@ export async function handleRequest(
     }
     // Atomic admission runs BEFORE backend connect so denied/stale/rate-limited requests never
     // resolve STS secrets or touch Hyperdrive, and feed watermarks advance on every verified call.
-    const admission = await ledger.admitExecution({
-      tokenId: authToken.tokenId,
-      subject: authToken.subject,
-      service,
-      verifiedPermissionGeneration: authority.permissionGeneration,
-      ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
-      ...(nowMs === undefined ? {} : { nowMs }),
-    });
+    let admission: AdmitExecutionOutcome;
+    try {
+      admission = await plainRpcResult(
+        ledger.admitExecution({
+          tokenId: authToken.tokenId,
+          subject: authToken.subject,
+          service,
+          verifiedPermissionGeneration: authority.permissionGeneration,
+          ...(authority.feedHeadAt === undefined ? {} : { verifiedAtMs: authority.feedHeadAt }),
+          ...(nowMs === undefined ? {} : { nowMs }),
+        })
+      );
+    } catch {
+      return unavailable503();
+    }
     if (admission.status === 'rate_limited') {
       return jsonResponse(admission, 429, admission.retryAfterSeconds);
     }
@@ -570,7 +626,9 @@ export async function handleRequest(
       principal: { kind: 'admin-token', token: authToken },
       lease,
       confirmDispatch: async admittedEvent => {
-        const dispatchCheck = await ledger.confirmDispatch({ ...confirmInput, admittedEvent });
+        const dispatchCheck = await plainRpcResult(
+          ledger.confirmDispatch({ ...confirmInput, admittedEvent })
+        );
         return dispatchCheck.status === 'ok'
           ? {
               status: 'ok' as const,
@@ -581,13 +639,13 @@ export async function handleRequest(
           : { status: 'revoked' as const };
       },
       reconfirmDispatch: async () => {
-        const dispatchCheck = await ledger.confirmDispatch(confirmInput);
+        const dispatchCheck = await plainRpcResult(ledger.confirmDispatch(confirmInput));
         return dispatchCheck.status === 'ok'
           ? { status: 'ok' as const }
           : { status: 'revoked' as const };
       },
       recordAudit: async event => {
-        await auditDo.record(shard, event);
+        disposeRpcResult(await auditDo.record(shard, event));
       },
       releaseLease: async () => {
         await ledger.releaseConcurrencyLease({
@@ -623,54 +681,62 @@ export async function sweepActiveTokensAgainstUtsFeed(
       const active = await ledger.listActiveTokensForRevocationSweep(
         nowMs === undefined ? {} : { nowMs }
       );
-      // Check tokens in bounded parallel batches so overlapping `feed: 'refresh'` calls
-      // coalesce onto one in-flight feed refresh; each token keeps its own error isolation.
-      for (let start = 0; start < active.length; start += SWEEP_BATCH_SIZE) {
-        const batch = active.slice(start, start + SWEEP_BATCH_SIZE);
-        await Promise.all(
-          batch.map(async token => {
-            try {
-              const feed = await authDeps.verifier.checkBrowserSession(
-                {
-                  sub: token.subject,
-                  sid: token.tokenId,
-                  issuedAt: Math.floor(token.createdAt / 1000),
-                },
-                { waitUntil, feed: 'refresh' }
-              );
-              checked += 1;
-              if (feed.ok) {
-                const coverage = await ledger.recordTokenFeedCheck({
-                  tokenId: token.tokenId,
-                  service,
-                  ...(feed.feedHeadAt === undefined ? {} : { verifiedAtMs: feed.feedHeadAt }),
-                  ...(nowMs === undefined ? {} : { nowMs }),
-                });
-                if (coverage.status === 'revoked_coverage_gap') revoked += 1;
-              } else if (feed.reason === 'revoked_session') {
-                const res = await ledger.revokeTokenFromFeed({
-                  tokenId: token.tokenId,
-                  service,
-                  reason: 'revoked_session',
-                  ...(nowMs === undefined ? {} : { nowMs }),
-                });
-                if (res.revoked) revoked += 1;
+      try {
+        // Check tokens in bounded parallel batches so overlapping `feed: 'refresh'` calls
+        // coalesce onto one in-flight feed refresh; each token keeps its own error isolation.
+        for (let start = 0; start < active.length; start += SWEEP_BATCH_SIZE) {
+          const batch = active.slice(start, start + SWEEP_BATCH_SIZE);
+          await Promise.all(
+            batch.map(async token => {
+              try {
+                const feed = await authDeps.verifier.checkBrowserSession(
+                  {
+                    sub: token.subject,
+                    sid: token.tokenId,
+                    issuedAt: Math.floor(token.createdAt / 1000),
+                  },
+                  { waitUntil, feed: 'refresh' }
+                );
+                checked += 1;
+                if (feed.ok) {
+                  const coverage = await plainRpcResult(
+                    ledger.recordTokenFeedCheck({
+                      tokenId: token.tokenId,
+                      service,
+                      ...(feed.feedHeadAt === undefined ? {} : { verifiedAtMs: feed.feedHeadAt }),
+                      ...(nowMs === undefined ? {} : { nowMs }),
+                    })
+                  );
+                  if (coverage.status === 'revoked_coverage_gap') revoked += 1;
+                } else if (feed.reason === 'revoked_session') {
+                  const res = await plainRpcResult(
+                    ledger.revokeTokenFromFeed({
+                      tokenId: token.tokenId,
+                      service,
+                      reason: 'revoked_session',
+                      ...(nowMs === undefined ? {} : { nowMs }),
+                    })
+                  );
+                  if (res.revoked) revoked += 1;
+                }
+                // On 503 `revocation_unavailable` or `account_blocked`, intentionally neither advance
+                // `feed_verified` nor permanently revoke: a brief outage retries on the next 5m tick,
+                // a >60m blindness window fails closed on the next check, and stale pre-unblock
+                // `account_blocked` snapshots cannot destroy freshly minted post-unblock tokens.
+              } catch (tokenError) {
+                console.warn(
+                  JSON.stringify({
+                    event: 'internal_read_proxy.revocation_sweep_token_failed',
+                    service,
+                    error: tokenError instanceof Error ? tokenError.name : 'Error',
+                  })
+                );
               }
-              // On 503 `revocation_unavailable` or `account_blocked`, intentionally neither advance
-              // `feed_verified` nor permanently revoke: a brief outage retries on the next 5m tick,
-              // a >60m blindness window fails closed on the next check, and stale pre-unblock
-              // `account_blocked` snapshots cannot destroy freshly minted post-unblock tokens.
-            } catch (tokenError) {
-              console.warn(
-                JSON.stringify({
-                  event: 'internal_read_proxy.revocation_sweep_token_failed',
-                  service,
-                  error: tokenError instanceof Error ? tokenError.name : 'Error',
-                })
-              );
-            }
-          })
-        );
+            })
+          );
+        }
+      } finally {
+        disposeRpcResult(active);
       }
     } catch (error) {
       console.warn(

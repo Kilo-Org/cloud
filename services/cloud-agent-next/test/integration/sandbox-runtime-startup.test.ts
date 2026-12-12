@@ -1,5 +1,6 @@
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { readRoute } from '../../src/control-plane/sandbox/routes.js';
+import { STARTUP_FAILURE_ATTEMPT_LIMIT } from '../../src/control-plane/sandbox/allocation.js';
 import { resolveControlPlaneTimers } from '../../src/shared/control-plane-timers.js';
 import {
   env,
@@ -264,6 +265,15 @@ async function release(h: Harness, index: number) {
     await new Promise(resolve => setTimeout(resolve, 20));
   });
 }
+/** Model isolate loss: a fresh object reads the same durable state. */
+async function reconstruct(h: Harness) {
+  await abortAllDurableObjects();
+  h.stub = namespace.getByName(h.id);
+  await runInDurableObject(h.stub, async instance => {
+    await instance.getAllocationState();
+    configureHarness(instance, h.provider, h.peer);
+  });
+}
 async function record(h: Harness) {
   return runInDurableObject(h.stub, (_instance, state) => readRepositoryLaunch(state.storage));
 }
@@ -358,6 +368,39 @@ describe('downloaded startup in the allocation owner', () => {
       expect(h.peer.routeUpdatesFor(SESSION).some(x => x.state === 'failed')).toBe(false);
     }
   );
+  it('bounds retryable startup failures across allocations, stops and reconstruction', async () => {
+    const h = await setup('sbx__runtime_install_exhausted');
+    await prepare(h);
+    for (let attempt = 1; attempt < STARTUP_FAILURE_ATTEMPT_LIMIT; attempt += 1) {
+      expect(await report(h, attempt - 1, 'install_interrupted')).toBe(true);
+      // The confirmed stop reallocates the same preparing route.
+      await waitFor(() => expect(h.provider.launches.length).toBe(attempt + 1));
+      await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('starting'));
+      // Every attempt pays a fresh object: the budget must be durable.
+      await reconstruct(h);
+      expect(await h.stub.getAllocationState()).toMatchObject({
+        kind: 'starting',
+        startupFailureRetry: { attempts: attempt },
+      });
+    }
+    // The last report spends the budget: the route fails and nothing relaunches.
+    expect(await report(h, STARTUP_FAILURE_ATTEMPT_LIMIT - 1, 'install_interrupted')).toBe(true);
+    await waitFor(() =>
+      expect(h.peer.routeUpdatesFor(SESSION)).toContainEqual(
+        expect.objectContaining({ state: 'failed', reason: 'runtime_startup_failed' })
+      )
+    );
+    await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('stopped'));
+    expect(h.provider.launches).toHaveLength(STARTUP_FAILURE_ATTEMPT_LIMIT);
+    await runInDurableObject(h.stub, instance => instance.alarm());
+    expect(h.provider.launches).toHaveLength(STARTUP_FAILURE_ATTEMPT_LIMIT);
+    await reconstruct(h);
+    expect(await h.stub.getAllocationState()).toMatchObject({
+      kind: 'stopped',
+      startupFailureRetry: { attempts: STARTUP_FAILURE_ATTEMPT_LIMIT },
+    });
+    expect(h.provider.launches).toHaveLength(STARTUP_FAILURE_ATTEMPT_LIMIT);
+  });
   it('recovers stopped retry work after reconstruction while the old launch remains unresolved', async () => {
     const h = await setup('sbx__runtime_retry_reconstructed', { holdFirst: true });
     try {

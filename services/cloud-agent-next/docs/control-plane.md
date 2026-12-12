@@ -396,11 +396,11 @@ New allocations download their runtime (Kilo and the supervisor) onto a runtime-
 
 **Startup failure report.** The bootstrap sends `{ allocationId, code }` with the wrapper launch
 credential, plus the bounded diagnostic it observed: the setup lock's state (`acquired`, `held`,
-`free` or `probe_failed`), the holder's pid and process name when the lock was held, the failing
-stage and, for an unclassified crash, the error code. Admission is the same as `hello`: the Worker
-checks the signed launch binding before DO lookup, then the Sandbox DO checks the credential hash and
-the current allocation. The DO applies `startup-failed` only in `creating` or `starting`. The first
-accepted report leaves those states, so a later report changes nothing.
+`free` or `probe_failed`), the holder's pid and one known platform process label when the lock was
+held, the failing stage and, for an unclassified crash, the error code. Admission is the same as
+`hello`: the Worker checks the signed launch binding before DO lookup, then the Sandbox DO checks the
+credential hash and the current allocation. The DO applies `startup-failed` only in `creating` or
+`starting`. The first accepted report leaves those states, so a later report changes nothing.
 
 | Code (exit) | Kind |
 |---|---|
@@ -415,9 +415,11 @@ accepted report leaves those states, so a later report changes nothing.
   accumulate. The budget is held in the allocation state and survives a confirmed stop; a wrapper
   `hello` clears it.
 - `install_interrupted` also covers a bootstrap exit the installer did not classify, so the report's
-  `stage` and `causeCode` name where it stopped. The setup lock is probed only when `flock` refuses
-  it: the probe names the process that holds an `flock` on it, and is bounded by one second and 4096
-  processes.
+  `stage` and `causeCode` name where it stopped. The installer prints them on stdout and the shell
+  captures that line, so the failing filesystem is never asked to store its own error. Stage, error
+  code and holder label are fixed vocabularies; text outside them becomes `unknown`, never raw
+  process text. The setup lock is probed only when `flock` refuses it: the probe names the process
+  that holds an `flock` on it and is bounded by one second and 4096 processes.
 - After a repository start the wrapper never connected, so the existing first-start rule starts
   the next allocation from the image. `runCreate` never overlaps, so `recordLaunch` writes the
   source before the next start reads it, also for a report in `creating`. `base_incompatible` on a

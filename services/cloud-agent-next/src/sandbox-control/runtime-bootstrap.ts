@@ -26,7 +26,7 @@ import {
   RUNTIME_HARD_MAX_EXPANDED_BYTES,
   runtimeReleaseHarness,
 } from './runtime-release.js';
-import { STARTUP_FAILURES } from './startup-failure.js';
+import { STARTUP_FAILURES, STARTUP_FAILURE_LOCK_HOLDERS } from './startup-failure.js';
 import { SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV } from '../shared/control-plane-protocol.js';
 
 const exitCodes = Object.fromEntries(
@@ -223,8 +223,8 @@ async function archive(artifact) {
   return bytes;
 }
 async function extract(artifact) {
-  step('extract');
   const bytes = await archive(artifact);
+  step('extract');
   deadline();
   let scan;
   try {
@@ -340,27 +340,34 @@ try {
   if (process.argv.at(-1) === 'preflight') prepare();
   else await install();
 } catch (error) {
+  // The shell owns the failure report and captures this line from stdout, so a
+  // filesystem that fails (for example a full disk) still delivers the stage.
   try {
     const diagnostic = { stage };
     if (process.argv.at(-1) !== 'preflight') diagnostic.lock = 'acquired';
     const code = error && typeof error === 'object' && typeof error.code === 'string' ? error.code : '';
     if (!(error instanceof Failure) && /^[A-Z][A-Z0-9_]{0,31}$/.test(code)) diagnostic.causeCode = code;
-    fs.writeFileSync(C.diagnosticPath, JSON.stringify(diagnostic));
+    process.stdout.write(JSON.stringify(diagnostic));
   } catch {}
   process.exit(error instanceof Failure ? EXIT[error.code] : EXIT.install_interrupted);
 }
 `;
 
-const LOCK_PROBE = String.raw`
+const lockProbeSource = (holders: readonly string[]) => String.raw`
 import fs from 'node:fs';
 const [lock, stage] = process.argv.slice(1);
+const known = ${JSON.stringify(holders)};
 const deadline = Date.now() + 1000;
 const result = { lock: 'free', stage };
 let scanned = 0;
+let complete = true;
+let first = null;
+let firstLabel = 'unknown';
+let unknown = false;
 try {
   for (const name of fs.readdirSync('/proc')) {
     if (!/^[0-9]+$/.test(name)) continue;
-    if (++scanned > 4096 || Date.now() > deadline) { result.lock = 'probe_failed'; break; }
+    if (++scanned > 4096 || Date.now() > deadline) { complete = false; break; }
     let target;
     try { target = fs.readlinkSync('/proc/' + name + '/fd/9'); } catch { continue; }
     if (target !== lock) continue;
@@ -369,15 +376,26 @@ try {
     let info;
     try { info = fs.readFileSync('/proc/' + name + '/fdinfo/9', 'utf8'); } catch { continue; }
     if (!/^lock:.*FLOCK/m.test(info)) continue;
-    result.lock = 'held';
-    result.holderPid = Number(name);
+    // Forked children share the descriptor and its lock, so every holder is
+    // read: one customer-named child makes the whole result unknown.
+    let label = 'unknown';
     try {
-      const command = fs.readFileSync('/proc/' + name + '/comm', 'utf8').trim().slice(0, 32);
-      if (/^[A-Za-z0-9._-]+$/.test(command)) result.holderCommand = command;
+      const command = fs.readFileSync('/proc/' + name + '/comm', 'utf8').trim();
+      if (known.includes(command)) label = command;
     } catch {}
-    break;
+    if (first === null) {
+      first = Number(name);
+      firstLabel = label;
+    }
+    if (label === 'unknown') unknown = true;
   }
-} catch { result.lock = 'probe_failed'; }
+} catch { complete = false; }
+if (!complete) result.lock = 'probe_failed';
+else if (first !== null) {
+  result.lock = 'held';
+  result.holderPid = first;
+  result.holderCommand = unknown ? 'unknown' : firstLabel;
+}
 process.stdout.write(JSON.stringify(result));
 `;
 
@@ -460,7 +478,6 @@ export function renderRuntimeBootstrap(input: {
     descriptor,
     root: RUNTIME_RESERVED_ROOT,
     logDirectory: SANDBOX_LOG_DIRECTORY,
-    diagnosticPath: `${RUNTIME_RESERVED_ROOT}/.setup.diagnostic`,
     aliases,
     exitCodes,
     nodeMajor: RUNTIME_DISTRIBUTION.nodeMajor,
@@ -490,11 +507,11 @@ export function renderRuntimeBootstrap(input: {
   const node = `${environment} /usr/local/bin/node --input-type=module -e`;
   const installNode = `${environment} KILO_RUNTIME_BOOTSTRAP="$bootstrap_config" /usr/local/bin/node --input-type=module -e ${installer}`;
   const lockPath = `${RUNTIME_RESERVED_ROOT}/.setup.lock`;
+  const lockProbe = shellQuote(lockProbeSource(STARTUP_FAILURE_LOCK_HOLDERS));
   const script = [
     'set -eu',
     'umask 022',
     `bootstrap_config=${shellQuote(config)}`,
-    `diag_file=${shellQuote(`${RUNTIME_RESERVED_ROOT}/.setup.diagnostic`)}`,
     `lock_file=${shellQuote(lockPath)}`,
     'diag=""',
     'lock_state=""',
@@ -504,7 +521,6 @@ export function renderRuntimeBootstrap(input: {
     '  trap - 0',
     '  unset bootstrap_config',
     '  if [ "$startup_rc" -ne 0 ]; then',
-    '    if [ -f "$diag_file" ]; then diag=$(head -c 512 "$diag_file" 2>/dev/null) || diag=""; fi',
     '    if [ -z "$diag" ]; then',
     '      if [ -n "$lock_state" ]; then',
     `        diag=$(printf '{"lock":"%s","stage":"%s"}' "$lock_state" "$stage")`,
@@ -517,20 +533,26 @@ export function renderRuntimeBootstrap(input: {
     '  exit "$startup_rc"',
     '}',
     'trap startup_exit 0',
-    'rm -f "$diag_file" || :',
-    `${installNode} preflight`,
+    // Both installer calls print their diagnostic on stdout when they fail; the
+    // shell keeps it for the report without writing to the filesystem.
+    'preflight_rc=0',
+    `preflight_out=$(${installNode} preflight) || preflight_rc=$?`,
+    'if [ "$preflight_rc" -ne 0 ]; then diag=$preflight_out; exit "$preflight_rc"; fi',
     'stage=lock',
     'exec 9>"$lock_file"',
     `if /usr/bin/flock -n -E ${STARTUP_FAILURES.install_interrupted.exitCode} 9; then`,
     '  lock_state=acquired',
     'else',
     `  lock_rc=$?`,
-    `  diag=$(${node} ${shellQuote(LOCK_PROBE)} "$lock_file" lock 2>/dev/null) || diag=""`,
+    `  diag=$(${node} ${lockProbe} "$lock_file" lock 2>/dev/null) || diag=""`,
     `  if [ -z "$diag" ]; then diag='{"lock":"probe_failed","stage":"lock"}'; fi`,
     '  exit "$lock_rc"',
     'fi',
     'stage=install',
-    `cli_path=$(${installNode} install)`,
+    'install_rc=0',
+    `install_out=$(${installNode} install) || install_rc=$?`,
+    'if [ "$install_rc" -ne 0 ]; then diag=$install_out; exit "$install_rc"; fi',
+    'cli_path=$install_out',
     'unset bootstrap_config',
     'stage=supervisor',
     `if [ ! -f ${shellQuote(mainPath)} ]; then exit ${STARTUP_FAILURES.supervisor_missing.exitCode}; fi`,

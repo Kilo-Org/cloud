@@ -100,22 +100,25 @@ describe('allocation startup-failure retry budget', () => {
   /** Drive the loop a failing start produces: ensure, fail, confirmed stop, ensure. */
   function allocationsUntilFailure() {
     let state: AllocationState = initialAllocationState();
-    let launched = 0;
     let at = 1_000;
-    for (;;) {
-      const allocationId = `alloc-${launched + 1}`;
+    // The loop may launch only as many allocations as the budget allows; a
+    // regression that keeps retrying fails here instead of looping forever.
+    for (let launched = 1; launched <= STARTUP_FAILURE_ATTEMPT_LIMIT; launched += 1) {
+      const allocationId = `alloc-${launched}`;
       const ensured = reduceAllocation(state, { type: 'ensure', at, allocationId }, TIMERS);
       expect(ensured.state.kind).toBe('creating');
-      launched += 1;
       const failed = reduceAllocation(
         ensured.state,
         { type: 'startup-failed', at: at + 4_000, allocationId, code: 'install_interrupted' },
         TIMERS
       );
       expect(failed.state.kind).toBe('stopping');
-      if (failed.routeFailure !== undefined)
+      if (failed.routeFailure !== undefined) {
+        expect(launched).toBe(STARTUP_FAILURE_ATTEMPT_LIMIT);
         return { launched, routeFailure: failed.routeFailure, state: failed.state };
+      }
       expect(failed.routeFailure).toBeUndefined();
+      expect(launched).toBeLessThan(STARTUP_FAILURE_ATTEMPT_LIMIT);
       const stopped = reduceAllocation(
         failed.state,
         { type: 'stop-result', at: at + 5_000, allocationId, stopAttempt: 1, confirmed: true },
@@ -125,6 +128,7 @@ describe('allocation startup-failure retry budget', () => {
       state = stopped.state;
       at += 10_000;
     }
+    throw new Error('the startup-failure budget did not stop the allocation loop');
   }
 
   it('stops allocating after the bound and fails the routes with a typed reason', () => {

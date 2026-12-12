@@ -14,7 +14,11 @@ import {
   validateRuntimeArtifactGrant,
 } from './runtime-artifact-grant.js';
 import { registerRuntimeArtifactRoutes } from './runtime-artifact-routes.js';
-import { STARTUP_FAILURES, registerStartupFailureRoute } from './startup-failure.js';
+import {
+  STARTUP_FAILURES,
+  registerStartupFailureRoute,
+  startupFailureReportSchema,
+} from './startup-failure.js';
 import { mintSandboxLaunchCredential } from './credential.js';
 import {
   RUNTIME_BASE_ABI,
@@ -815,12 +819,16 @@ describe('startup failure admission', () => {
       [JSON.stringify({ allocationId, code: 'unknown' }), 400],
       [JSON.stringify({ allocationId, code: 'install_interrupted', lock: 'unknown' }), 400],
       [
+        // Text outside the fixed vocabularies cannot fail the report; the
+        // boundary replaces it with `unknown` instead of forwarding it.
         JSON.stringify({
           allocationId,
           code: 'install_interrupted',
-          lockHolderCommand: 'sh -c secret',
+          lockHolderCommand: 'customer process',
+          stage: 'customer_step',
+          causeCode: 'E_CUSTOM',
         }),
-        400,
+        204,
       ],
       ['x'.repeat(1025), 413],
     ] as const)
@@ -833,7 +841,7 @@ describe('startup failure admission', () => {
           )
         ).status
       ).toBe(status);
-    expect(dispatches).toBe(4);
+    expect(dispatches).toBe(5);
   });
   it('forwards the bounded lock diagnostic for the failure line', async () => {
     const app = new Hono<HonoContext>();
@@ -885,6 +893,22 @@ describe('startup failure admission', () => {
         stage: 'lock',
       },
     ]);
+  });
+  it('replaces text outside the fixed diagnostic vocabulary with unknown', () => {
+    const parsed = startupFailureReportSchema.parse({
+      allocationId: crypto.randomUUID(),
+      code: 'install_interrupted',
+      lock: 'held',
+      lockHolderPid: 12,
+      lockHolderCommand: 'customer-process',
+      stage: 'customer_step',
+      causeCode: 'E_CUSTOM',
+    });
+    expect(parsed).toMatchObject({
+      lockHolderCommand: 'unknown',
+      stage: 'unknown',
+      causeCode: 'unknown',
+    });
   });
   it('maps only permanent codes to the public pre-dispatch contract', () => {
     for (const value of Object.values(STARTUP_FAILURES)) {

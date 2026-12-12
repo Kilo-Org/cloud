@@ -137,8 +137,14 @@ describe('runtime release descriptor', () => {
     // A refused lock runs the bounded probe and reports its holder.
     expect(script).toContain('/usr/bin/flock -n -E 74 9');
     expect(script).toContain('lock_state=acquired');
-    expect(script).toContain('.setup.diagnostic');
-    expect(script).toContain('"$diag"');
+    expect(script).toContain('const known = ["sh","bun","node","sleep","flock"]');
+    expect(script).toContain('result.holderCommand = unknown ? ');
+    // Installer diagnostics travel on stdout, never through a file on the disk
+    // that may be the thing that failed.
+    expect(script).toContain('install_out=$(');
+    expect(script).toContain('diag=$install_out');
+    expect(script).toContain('diag=$preflight_out');
+    expect(script).not.toContain('.setup.diagnostic');
     expect(script).toContain('stage=install');
     for (const argument of command.argv)
       expect(new TextEncoder().encode(argument).byteLength).toBeLessThan(128 * 1024);

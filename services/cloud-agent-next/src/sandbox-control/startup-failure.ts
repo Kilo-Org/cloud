@@ -24,28 +24,72 @@ export const STARTUP_FAILURES = {
 export type StartupFailureCode = keyof typeof STARTUP_FAILURES;
 
 /**
+ * The only process labels a startup-failure report may name as the setup lock's
+ * holder. `/proc/<pid>/comm` is customer-process text, so anything outside this
+ * set of platform processes travels as `unknown`.
+ */
+export const STARTUP_FAILURE_LOCK_HOLDERS = ['sh', 'bun', 'node', 'sleep', 'flock'] as const;
+
+/** The bounded installer and shell steps a failure can name. */
+export const STARTUP_FAILURE_STAGES = [
+  'prepare',
+  'compatible',
+  'collect',
+  'archive',
+  'extract',
+  'release',
+  'link',
+  'preflight',
+  'lock',
+  'install',
+  'supervisor',
+  'probe',
+] as const;
+
+/** The filesystem and process errors the installer can report. */
+export const STARTUP_FAILURE_CAUSE_CODES = [
+  'EACCES',
+  'EBUSY',
+  'EEXIST',
+  'EIO',
+  'EISDIR',
+  'ELOOP',
+  'EMFILE',
+  'ENAMETOOLONG',
+  'ENFILE',
+  'ENOENT',
+  'ENOMEM',
+  'ENOSPC',
+  'ENOTDIR',
+  'EPERM',
+  'EROFS',
+  'EXDEV',
+] as const;
+
+const UNKNOWN = 'unknown';
+
+/**
  * Bounded facts the bootstrap observed about the failure. `lock` is the setup
  * lock's state at the moment the bootstrap needed it; the holder is named only
- * by pid and process name, never by arguments or environment.
+ * by pid and one known platform label, never by raw process text, arguments or
+ * environment. Values outside the fixed vocabularies become `unknown` so a
+ * report is never rejected for the diagnostic it carries.
  */
 export const startupFailureDiagnosticSchema = z
   .object({
     lock: z.enum(['acquired', 'held', 'free', 'probe_failed']).optional(),
     lockHolderPid: z.number().int().positive().max(4_194_304).optional(),
     lockHolderCommand: z
-      .string()
-      .max(32)
-      .regex(/^[A-Za-z0-9._-]+$/)
+      .enum([...STARTUP_FAILURE_LOCK_HOLDERS, UNKNOWN])
+      .catch(UNKNOWN)
       .optional(),
     stage: z
-      .string()
-      .max(24)
-      .regex(/^[a-z][a-z0-9_]*$/)
+      .enum([...STARTUP_FAILURE_STAGES, UNKNOWN])
+      .catch(UNKNOWN)
       .optional(),
     causeCode: z
-      .string()
-      .max(32)
-      .regex(/^[A-Z][A-Z0-9_]*$/)
+      .enum([...STARTUP_FAILURE_CAUSE_CODES, UNKNOWN])
+      .catch(UNKNOWN)
       .optional(),
   })
   .strict();

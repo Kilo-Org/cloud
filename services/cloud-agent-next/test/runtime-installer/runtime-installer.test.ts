@@ -159,7 +159,12 @@ function command(runtime: PackagedRuntime, deadlineAt = Date.now() + 30_000) {
 function run(
   root: string,
   runtime: PackagedRuntime,
-  options: { deadlineAt?: number; poison?: boolean; env?: Record<string, string> } = {}
+  options: {
+    deadlineAt?: number;
+    poison?: boolean;
+    env?: Record<string, string>;
+    readOnlyCli?: boolean;
+  } = {}
 ) {
   const name = `ca-runtime-installer-${randomUUID()}`;
   names.add(name);
@@ -173,6 +178,12 @@ function run(
     ...(process.platform === 'linux' ? ['--add-host', 'host.docker.internal:host-gateway'] : []),
     '--mount',
     `type=bind,src=${path.join(root, 'platform')},dst=/opt/kilo-cloud`,
+    ...(options.readOnlyCli === true
+      ? [
+          '--mount',
+          `type=bind,src=${path.join(root, 'readonly-cli')},dst=/opt/kilo-cloud/cli,readonly`,
+        ]
+      : []),
     '--mount',
     `type=bind,src=${path.join(root, 'workspace')},dst=/workspace/app`,
     '--mount',
@@ -531,6 +542,64 @@ void test('concurrent setup is excluded while the first installer owns the lock'
   assert.equal(result.code, 0, result.stderr);
 });
 
+void test('a lock holder with a customer process name is reported as unknown', async () => {
+  const root = await setup();
+  const name = `ca-runtime-holder-${randomUUID()}`;
+  names.add(name);
+  const started = spawnSync(
+    'docker',
+    [
+      'run',
+      '-d',
+      '--name',
+      name,
+      '--platform',
+      'linux/amd64',
+      '--mount',
+      `type=bind,src=${path.join(root, 'platform')},dst=/opt/kilo-cloud`,
+      '--entrypoint',
+      '/bin/sh',
+      image,
+      '-c',
+      'sleep 600',
+    ],
+    { encoding: 'utf8' }
+  );
+  assert.equal(started.status, 0, started.stderr);
+  const holder = spawn(
+    'docker',
+    [
+      'exec',
+      name,
+      '/bin/sh',
+      '-c',
+      // A copied shell with a customer-like name holds the lock. The descriptor
+      // survives the exec, so the lock is held by a process called customer-tool.
+      "cp /bin/sh /tmp/customer-tool && exec 9>/opt/kilo-cloud/.setup.lock && flock -n 9 && exec /tmp/customer-tool -c 'while :; do sleep 60; done'",
+    ],
+    { stdio: ['ignore', 'ignore', 'ignore'] }
+  );
+  holder.on('error', () => undefined);
+  await new Promise(resolve => setTimeout(resolve, 500));
+  const runtime = await fixtureRuntime();
+  select(runtime);
+  const invocation = command(runtime).argv;
+  const second = spawn(
+    'docker',
+    ['exec', '--env', `SANDBOX_CONTROL_CREDENTIAL=${credential}`, name, ...invocation],
+    { stdio: ['ignore', 'ignore', 'ignore'] }
+  );
+  const code = await new Promise<number | null>(resolve => second.on('exit', resolve));
+  assert.equal(code, 74);
+  assert.equal(reports.length, 1);
+  const [conflict] = reports;
+  assert.equal(conflict?.lock, 'held');
+  assert.equal(conflict?.stage, 'lock');
+  assert.equal(typeof conflict?.lockHolderPid, 'number');
+  // The raw process name never leaves the container.
+  assert.equal(conflict?.lockHolderCommand, 'unknown');
+});
+
 void test('the setup lock stays held by the supervisor and protects files used by its processes', async () => {
   const root = await setup();
   const runtime = await fixtureRuntime('B', 'B', { holdSupervisor: true });
@@ -605,6 +674,8 @@ void test('a corrupt cached archive is not reused and the authorized retry repai
     { allocationId, code: 'artifact_unauthorized', authenticated: true },
   ]);
   assert.equal(reports[0]?.lock, 'acquired');
+  // The download failed inside the archive step, before extraction started.
+  assert.equal(reports[0]?.stage, 'archive');
   assert.equal(
     (await fs.readFile(path.join(root, 'workspace/starts-B'), 'utf8')).split('start').length - 1,
     1
@@ -619,6 +690,22 @@ void test('a CLI that exits successfully with the wrong selected version fails i
   const runtime = await fixtureRuntime();
   runtime.descriptor.cliVersion = '9.9.9';
   await fails(root, runtime, 'cli_probe_failed', 76);
+});
+
+void test('a write failure during extraction reports its stage and error code', async () => {
+  const root = await setup();
+  await fs.mkdir(path.join(root, 'readonly-cli'), { recursive: true });
+  const runtime = await fixtureRuntime();
+  select(runtime);
+  const result = await run(root, runtime, { readOnlyCli: true }).completed;
+  assert.equal(result.code, 74);
+  assert.deepEqual(reports.map(reportIdentity), [
+    { allocationId, code: 'install_interrupted', authenticated: true },
+  ]);
+  // The diagnostic travels on stdout, so a failing filesystem still names the step.
+  assert.equal(reports[0]?.lock, 'acquired');
+  assert.equal(reports[0]?.stage, 'extract');
+  assert.equal(reports[0]?.causeCode, 'EROFS');
 });
 
 void test('a first-install alias failure leaves a complete active target for installed aliases', async () => {

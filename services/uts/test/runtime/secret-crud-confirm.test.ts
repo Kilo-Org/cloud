@@ -268,35 +268,38 @@ describe('secret-crud confirmation', () => {
   it.each([
     { ended: true, status: 401, error: 'no_session' },
     { ended: false, status: 400, error: 'unknown_challenge' },
-  ])('returns $error for a non-pending confirmation at finish', async ({ ended, status, error }) => {
-    const { deps } = fakeSignIn({
-      readSecretCrudConfirmation: async () => null,
-      readSession: async () => (ended ? null : session()),
-    });
-    const clientDataJSON = Buffer.from(
-      JSON.stringify({ type: 'webauthn.get', challenge: randomCredential(), origin: ORIGIN })
-    ).toString('base64url');
-    const response = await handleSecretCrudConfirmFinish(
-      pageJson(
-        UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
-        {
-          requestId: REQUEST_ID,
-          nonce: NONCE,
-          response: {
-            id: 'AAAA',
-            rawId: 'AAAA',
-            type: 'public-key',
-            clientExtensionResults: {},
-            response: { clientDataJSON, authenticatorData: 'AAAA', signature: 'AAAA' },
+  ])(
+    'returns $error for a non-pending confirmation at finish',
+    async ({ ended, status, error }) => {
+      const { deps } = fakeSignIn({
+        readSecretCrudConfirmation: async () => null,
+        readSession: async () => (ended ? null : session()),
+      });
+      const clientDataJSON = Buffer.from(
+        JSON.stringify({ type: 'webauthn.get', challenge: randomCredential(), origin: ORIGIN })
+      ).toString('base64url');
+      const response = await handleSecretCrudConfirmFinish(
+        pageJson(
+          UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
+          {
+            requestId: REQUEST_ID,
+            nonce: NONCE,
+            response: {
+              id: 'AAAA',
+              rawId: 'AAAA',
+              type: 'public-key',
+              clientExtensionResults: {},
+              response: { clientDataJSON, authenticatorData: 'AAAA', signature: 'AAAA' },
+            },
           },
-        },
-        { cookie: COOKIE }
-      ),
-      deps
-    );
-    expect(response.status).toBe(status);
-    expect(await response.json()).toEqual({ error });
-  });
+          { cookie: COOKIE }
+        ),
+        deps
+      );
+      expect(response.status).toBe(status);
+      expect(await response.json()).toEqual({ error });
+    }
+  );
 
   it('limits STS ledger lookups per signed-in account, before the approver check (B3-25)', async () => {
     const accountId = `oauth/lookup-${crypto.randomUUID()}`;

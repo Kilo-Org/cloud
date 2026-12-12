@@ -910,6 +910,35 @@ describe('startup failure admission', () => {
       causeCode: 'unknown',
     });
   });
+  it.each([
+    ['a number', 42],
+    ['an object', { name: 'sh' }],
+    ['an array', ['sh']],
+    ['null', null],
+    ['a boolean', true],
+  ])('replaces %s diagnostic value with unknown', (_label, value) => {
+    const parsed = startupFailureReportSchema.parse({
+      allocationId: crypto.randomUUID(),
+      code: 'install_interrupted',
+      lockHolderCommand: value,
+      stage: value,
+      causeCode: value,
+    });
+    expect(parsed).toMatchObject({
+      lockHolderCommand: 'unknown',
+      stage: 'unknown',
+      causeCode: 'unknown',
+    });
+  });
+  it('rejects an unknown diagnostic key', () => {
+    expect(
+      startupFailureReportSchema.safeParse({
+        allocationId: crypto.randomUUID(),
+        code: 'install_interrupted',
+        processName: 'customer-process',
+      }).success
+    ).toBe(false);
+  });
   it('maps only permanent codes to the public pre-dispatch contract', () => {
     for (const value of Object.values(STARTUP_FAILURES)) {
       if (value.reason !== null)
@@ -919,5 +948,13 @@ describe('startup failure admission', () => {
         });
     }
     expect(STARTUP_FAILURES.base_incompatible.reason).toBeNull();
+    // The exhausted-retry reason is not a startup code, so the loop above never
+    // covers it: pin its telemetry classification exactly.
+    expect(classifyControlPlaneFailure('runtime_startup_failed', 'pre_dispatch', 'failed')).toEqual(
+      {
+        stage: 'pre_dispatch',
+        code: 'wrapper_start_failed',
+      }
+    );
   });
 });

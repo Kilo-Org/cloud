@@ -523,6 +523,23 @@ async function waitRunning(name: string) {
   assert.fail('container did not reach the running state');
 }
 
+/** Wait until the customer-named process itself holds the setup lock. */
+async function waitForHolder(name: string) {
+  const probe = [
+    'for p in /proc/[0-9]*; do',
+    '  [ "$(readlink $p/fd/9 2>/dev/null)" = /opt/kilo-cloud/.setup.lock ] || continue;',
+    '  grep -q FLOCK $p/fdinfo/9 2>/dev/null || continue;',
+    '  [ "$(cat $p/comm)" = customer-tool ] && exit 0;',
+    'done; exit 1',
+  ].join('\n');
+  const end = Date.now() + 10_000;
+  while (Date.now() < end) {
+    if (spawnSync('docker', ['exec', name, 'sh', '-c', probe]).status === 0) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail('the customer-tool process did not hold the setup lock');
+}
+
 void test('an interrupted install keeps the complete old active release and the next start succeeds', async () => {
   const root = await setup();
   await succeeds(root, await fixtureRuntime('A'));
@@ -588,12 +605,15 @@ void test('a lock holder with a customer process name is reported as unknown', a
       '-c',
       // A copied shell with a customer-like name holds the lock. The descriptor
       // survives the exec, so the lock is held by a process called customer-tool.
-      "cp /bin/sh /tmp/customer-tool && exec 9>/opt/kilo-cloud/.setup.lock && flock -n 9 && exec /tmp/customer-tool -c 'while :; do sleep 60; done'",
+      // Its pid is written out so the report can be checked against it.
+      "cp /bin/sh /tmp/customer-tool && echo $$ > /opt/kilo-cloud/holder.pid && exec 9>/opt/kilo-cloud/.setup.lock && flock -n 9 && exec /tmp/customer-tool -c 'while :; do sleep 60; done'",
     ],
     { stdio: ['ignore', 'ignore', 'ignore'] }
   );
   holder.on('error', () => undefined);
-  await new Promise(resolve => setTimeout(resolve, 500));
+  await waitForHolder(holderContainer.name);
+  const holderPid = Number(await fs.readFile(path.join(root, 'platform', 'holder.pid'), 'utf8'));
+  assert.ok(Number.isInteger(holderPid) && holderPid > 0);
   const runtime = await fixtureRuntime();
   select(runtime);
   const secondAllocationId = randomUUID();
@@ -616,7 +636,8 @@ void test('a lock holder with a customer process name is reported as unknown', a
   const [conflict] = conflictReports;
   assert.equal(conflict?.lock, 'held');
   assert.equal(conflict?.stage, 'lock');
-  assert.equal(typeof conflict?.lockHolderPid, 'number');
+  // The pid belongs to the holder whose label is reported.
+  assert.equal(conflict?.lockHolderPid, holderPid);
   // The raw process name never leaves the container.
   assert.equal(conflict?.lockHolderCommand, 'unknown');
 });
@@ -713,6 +734,22 @@ void test('a CLI that exits successfully with the wrong selected version fails i
   const runtime = await fixtureRuntime();
   runtime.descriptor.cliVersion = '9.9.9';
   await fails(root, runtime, 'cli_probe_failed', 76);
+});
+
+void test('a corrupt active release link reports the release stage', async () => {
+  const root = await setup();
+  await fs.writeFile(path.join(root, 'platform/active'), 'not-a-link');
+  const runtime = await fixtureRuntime();
+  select(runtime);
+  const invocation = run(root, runtime);
+  const result = await invocation.completed;
+  assert.equal(result.code, 73);
+  const releaseReports = reportsFor(invocation.allocationId);
+  assert.deepEqual(releaseReports.map(reportIdentity), [
+    { allocationId: invocation.allocationId, code: 'artifact_invalid', authenticated: true },
+  ]);
+  // The previous-release read is its own step, not base compatibility.
+  assert.equal(releaseReports[0]?.stage, 'release');
 });
 
 void test('a write failure during extraction reports its stage and error code', async () => {

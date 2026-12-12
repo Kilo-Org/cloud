@@ -303,6 +303,9 @@ function collect(keep) {
 }
 async function install() {
   prepare(); compatible();
+  // The previous-release read belongs to the release step, not to base
+  // compatibility: a corrupt active link must not look like an image problem.
+  step('release');
   const previous = previousRelease();
   collect(previous ? [previous] : []);
   const cliArtifact = C.descriptor.artifacts.find(artifact => artifact.role === 'cli');
@@ -342,12 +345,13 @@ try {
 } catch (error) {
   // The shell owns the failure report and captures this line from stdout, so a
   // filesystem that fails (for example a full disk) still delivers the stage.
+  // The write is synchronous because the process exits immediately below.
   try {
     const diagnostic = { stage };
     if (process.argv.at(-1) !== 'preflight') diagnostic.lock = 'acquired';
     const code = error && typeof error === 'object' && typeof error.code === 'string' ? error.code : '';
     if (!(error instanceof Failure) && /^[A-Z][A-Z0-9_]{0,31}$/.test(code)) diagnostic.causeCode = code;
-    process.stdout.write(JSON.stringify(diagnostic));
+    fs.writeSync(1, JSON.stringify(diagnostic));
   } catch {}
   process.exit(error instanceof Failure ? EXIT[error.code] : EXIT.install_interrupted);
 }
@@ -363,6 +367,7 @@ let scanned = 0;
 let complete = true;
 let first = null;
 let firstLabel = 'unknown';
+let unknownPid = null;
 let unknown = false;
 try {
   for (const name of fs.readdirSync('/proc')) {
@@ -388,13 +393,18 @@ try {
       first = Number(name);
       firstLabel = label;
     }
-    if (label === 'unknown') unknown = true;
+    if (label === 'unknown') {
+      unknown = true;
+      if (unknownPid === null) unknownPid = Number(name);
+    }
   }
 } catch { complete = false; }
 if (!complete) result.lock = 'probe_failed';
 else if (first !== null) {
   result.lock = 'held';
-  result.holderPid = first;
+  // Pair the pid with the label it belongs to: an unknown label reports the
+  // unknown holder, never the first (possibly known) one.
+  result.holderPid = unknown ? unknownPid : first;
   result.holderCommand = unknown ? 'unknown' : firstLabel;
 }
 process.stdout.write(JSON.stringify(result));

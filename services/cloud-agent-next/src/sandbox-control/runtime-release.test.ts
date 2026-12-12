@@ -139,6 +139,8 @@ describe('runtime release descriptor', () => {
     expect(script).toContain('lock_state=acquired');
     expect(script).toContain('"MainThread":"MainThread"');
     expect(script).toContain('Object.hasOwn(known, processName)');
+    // The failure diagnostic must reach the shell before the immediate exit.
+    expect(script).toContain('fs.writeSync(1, JSON.stringify(diagnostic))');
     expect(script).toContain('result.holderCommand = unknown ? ');
     // Installer diagnostics travel on stdout, never through a file on the disk
     // that may be the thing that failed.

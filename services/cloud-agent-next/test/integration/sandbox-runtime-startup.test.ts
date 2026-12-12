@@ -274,6 +274,13 @@ async function reconstruct(h: Harness) {
     configureHarness(instance, h.provider, h.peer);
   });
 }
+/** Fail when a provider launch appears inside the bounded settle window. */
+async function settleLaunches(h: Harness, expected: number) {
+  const end = Date.now() + 500;
+  while (Date.now() < end && h.provider.launches.length === expected)
+    await new Promise(resolve => setTimeout(resolve, 25));
+  expect(h.provider.launches).toHaveLength(expected);
+}
 async function record(h: Harness) {
   return runInDurableObject(h.stub, (_instance, state) => readRepositoryLaunch(state.storage));
 }
@@ -371,16 +378,21 @@ describe('downloaded startup in the allocation owner', () => {
   it('bounds retryable startup failures across allocations, stops and reconstruction', async () => {
     const h = await setup('sbx__runtime_install_exhausted');
     await prepare(h);
+    let windowUntil: number | undefined;
     for (let attempt = 1; attempt < STARTUP_FAILURE_ATTEMPT_LIMIT; attempt += 1) {
       expect(await report(h, attempt - 1, 'install_interrupted')).toBe(true);
       // The confirmed stop reallocates the same preparing route.
       await waitFor(() => expect(h.provider.launches.length).toBe(attempt + 1));
       await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('starting'));
-      // Every attempt pays a fresh object: the budget must be durable.
+      // Every attempt pays a fresh object: the budget must be durable, and the
+      // window must not slide when it is read back.
       await reconstruct(h);
-      expect(await h.stub.getAllocationState()).toMatchObject({
+      const state = await h.stub.getAllocationState();
+      windowUntil ??= state.startupFailureRetry?.until;
+      expect(windowUntil).toBeTypeOf('number');
+      expect(state).toMatchObject({
         kind: 'starting',
-        startupFailureRetry: { attempts: attempt },
+        startupFailureRetry: { attempts: attempt, until: windowUntil },
       });
     }
     // The last report spends the budget: the route fails and nothing relaunches.
@@ -391,15 +403,19 @@ describe('downloaded startup in the allocation owner', () => {
       )
     );
     await waitFor(async () => expect((await h.stub.getAllocationState()).kind).toBe('stopped'));
-    expect(h.provider.launches).toHaveLength(STARTUP_FAILURE_ATTEMPT_LIMIT);
+    // The create effect runs inside waitUntil, so settle before counting: a
+    // buggy fourth launch must appear here, not be hidden by the snapshot.
+    await settleLaunches(h, STARTUP_FAILURE_ATTEMPT_LIMIT);
     await runInDurableObject(h.stub, instance => instance.alarm());
-    expect(h.provider.launches).toHaveLength(STARTUP_FAILURE_ATTEMPT_LIMIT);
+    await settleLaunches(h, STARTUP_FAILURE_ATTEMPT_LIMIT);
+    expect(await h.stub.getAllocationState()).toMatchObject({ kind: 'stopped' });
     await reconstruct(h);
+    await runInDurableObject(h.stub, instance => instance.alarm());
+    await settleLaunches(h, STARTUP_FAILURE_ATTEMPT_LIMIT);
     expect(await h.stub.getAllocationState()).toMatchObject({
       kind: 'stopped',
-      startupFailureRetry: { attempts: STARTUP_FAILURE_ATTEMPT_LIMIT },
+      startupFailureRetry: { attempts: STARTUP_FAILURE_ATTEMPT_LIMIT, until: windowUntil },
     });
-    expect(h.provider.launches).toHaveLength(STARTUP_FAILURE_ATTEMPT_LIMIT);
   });
   it('recovers stopped retry work after reconstruction while the old launch remains unresolved', async () => {
     const h = await setup('sbx__runtime_retry_reconstructed', { holdFirst: true });

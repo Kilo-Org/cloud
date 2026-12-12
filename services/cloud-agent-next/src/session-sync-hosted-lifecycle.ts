@@ -134,19 +134,28 @@ async function lifecycleClient(
 }
 
 /**
+ * Session Sync's tenant admission budget refusal. It is a decision, not a dependency failure: the
+ * same call cannot succeed until capacity is released, so this session stops attempting to host.
+ */
+export const HOSTED_STORAGE_LIMIT_CODE = 'tenant_budget_exceeded';
+
+/**
  * Precreates the hosted session before any sandbox exists. A create never adopts an existing row;
  * a retry of the same create replays as a no-op. A failure is recorded and never fails the Cloud
  * Agent create: the PostgreSQL ownership row remains the authority, and the backfill reconciles a
  * session whose precreate did not reach Session Sync.
  *
- * `not_hosted` and `session_deleted` are terminal: the identity can never be hosted by retrying, so
- * the caller stops its recovery instead of minting another token forever.
+ * `not_hosted`, `session_deleted` and `hosted_storage_limit` are terminal: the identity cannot be
+ * hosted by retrying, so the caller stops its recovery instead of minting another token forever.
+ * `hosted_storage_limit` keeps the session's one clear reason: its tenant's admission budget is
+ * exhausted.
  */
 export type HostedPrecreateResult =
   | 'created'
   | 'already_hosted'
   | 'session_deleted'
   | 'not_hosted'
+  | 'hosted_storage_limit'
   | 'unconfigured'
   | 'failed';
 
@@ -170,6 +179,9 @@ export async function precreateHostedSession(
   logFailure('precreate', failureCode(result), input);
   // The tombstone proves that no hosted row exists, so retrying it forever cannot help.
   if (result.code === 'session_deleted') return 'session_deleted';
+  // The tenant's admission budget is exhausted. A retry re-runs the same refusal, so the caller
+  // records the reason once and stops.
+  if (result.code === HOSTED_STORAGE_LIMIT_CODE) return 'hosted_storage_limit';
   // A local row, another hosted binding or another creator is permanent too: end the recovery.
   if (NOT_HOSTED_CODES.has(result.code)) return 'not_hosted';
   return 'failed';
@@ -183,6 +195,7 @@ export async function precreateHostedSession(
 type BindingRead =
   | { kind: 'bound'; value: HostedPrecreateResponse }
   | { kind: 'not_hosted'; code: string }
+  | { kind: 'refused'; code: string }
   | { kind: 'unavailable'; code: string };
 
 async function readHostedBinding(
@@ -206,6 +219,9 @@ async function readHostedBinding(
   const code = failureCode(result);
   // A local (pre-cutover) row, a tombstone, or another hosted binding is not a transient fault.
   if (NOT_HOSTED_CODES.has(result.code)) return { kind: 'not_hosted', code };
+  // The tenant's admission budget is a decision: another read answers the same refusal.
+  if (result.code === HOSTED_STORAGE_LIMIT_CODE)
+    return { kind: 'refused', code: HOSTED_STORAGE_LIMIT_CODE };
   logFailure('precreate', code, input);
   return { kind: 'unavailable', code };
 }
@@ -220,7 +236,7 @@ const NOT_HOSTED_CODES: ReadonlySet<string> = new Set([
 
 export type LeaseAdvanceOutcome =
   | { ok: true; producerEpoch: number }
-  | { ok: false; kind: 'not_hosted' | 'unavailable'; code: string };
+  | { ok: false; kind: 'not_hosted' | 'refused' | 'unavailable'; code: string };
 
 /**
  * Binds the verified `(allocationId, wrapperInstanceId)` incarnation to its committed producer
@@ -232,6 +248,10 @@ export type LeaseAdvanceOutcome =
  * `expectedEpoch` is the last epoch this session persisted. When it is absent or stale, the
  * committed binding is read from Session Sync first, so a lost local state recovers instead of
  * fencing the session forever.
+ *
+ * A `refused` outcome is Session Sync's terminal tenant admission decision: the session has no row,
+ * and no later call can create one until capacity is released, so the caller records the reason and
+ * stops instead of retrying.
  */
 export async function advanceHostedLease(
   env: HostedLifecycleEnv,
@@ -285,6 +305,8 @@ export async function advanceHostedLease(
     });
     if (!createdResult.ok) {
       const code = failureCode(createdResult);
+      if (createdResult.code === HOSTED_STORAGE_LIMIT_CODE)
+        return { ok: false, kind: 'refused', code: HOSTED_STORAGE_LIMIT_CODE };
       if (NOT_HOSTED_CODES.has(createdResult.code)) return { ok: false, kind: 'not_hosted', code };
       logFailure('precreate', code, input);
       return { ok: false, kind: 'unavailable', code };

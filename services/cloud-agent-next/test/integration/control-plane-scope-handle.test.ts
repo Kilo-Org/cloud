@@ -52,6 +52,7 @@ import {
   installFakeSandboxEnv,
 } from './helpers/fake-credentials.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
+import { createTestStsDouble } from './helpers/session-sync-double.js';
 import { waitFor } from './wait-for.js';
 
 const { issueFaults } = vi.hoisted(() => ({
@@ -1605,5 +1606,87 @@ describe('hosted precreate recovery', () => {
         organizationId: ORG_ID,
       });
     }
+  });
+
+  it('stops after one tenant budget refusal, keeps its reason, and never repeats the bind', async () => {
+    const scope = await createSharedScope(1);
+    const sessionId = newSessionId();
+    const kiloId = kiloSessionId();
+    const stub = sessions.getByName(sessionDoName(USER_ID, sessionId));
+    const auth = await sealedRuntimeAuthorization(sessionId);
+    const input = {
+      metadata: metadata({
+        sessionId,
+        kiloSessionIdValue: kiloId,
+        sandboxId: scope.sandboxId,
+        kiloToken: auth.token,
+        worktreeId: scope.worktreeId,
+      }),
+      runtimeAuthorizationSeal: auth.seal,
+      sandboxSelection: {
+        provider: 'vercel' as const,
+        byoc: { organizationId: ORG_ID, credentialId: '22222222-2222-4222-8222-222222222222' },
+      },
+    };
+    const calls: string[] = [];
+
+    const outcome = await runInDurableObject(stub, async (instance, state) => {
+      instance.env.WORKER_URL = WORKER_URL;
+      // A 413 from the tenant admission. Every other Session Sync route is outside this path.
+      instance.env.SESSION_SYNC = {
+        fetch: async (request: RequestInfo | URL) => {
+          const url = new URL(request instanceof Request ? request.url : String(request));
+          calls.push(url.pathname);
+          if (!url.pathname.endsWith('/precreate')) {
+            return new Response('route not modeled', { status: 501 });
+          }
+          return Response.json(
+            {
+              error: {
+                code: 'tenant_budget_exceeded',
+                message: 'The tenant storage budget is exhausted',
+              },
+            },
+            { status: 413 }
+          );
+        },
+      } as unknown as Fetcher;
+      instance.env.STS = createTestStsDouble();
+
+      // The registration's own announcement must not race the alarm: hold its retry so the alarm
+      // below is the single attempt this test observes.
+      state.storage.kv.put('hosted_precreate_retry_at', Date.now() + 3_600_000);
+      const registered = await instance.registerSessionFromMetadata(input);
+      state.storage.kv.put('hosted_precreate_retry_at', 0);
+      await instance.alarm();
+      const afterAlarm = {
+        registered,
+        pending: state.storage.kv.get('hosted_precreate_pending'),
+        refusal: state.storage.kv.get('session_sync_hosted_refusal'),
+      };
+
+      const first = await instance.ensureHostedLease({
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        incarnationSeq: 1,
+      });
+      const second = await instance.ensureHostedLease({
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        incarnationSeq: 1,
+      });
+      return { afterAlarm, first, second };
+    });
+
+    expect(outcome.afterAlarm.registered).toEqual({ success: true });
+    // One 413 attempt ends the recovery and its pending flag; the reason stays for the session.
+    expect(outcome.afterAlarm.pending).toBeUndefined();
+    expect(outcome.afterAlarm.refusal).toBe('tenant_budget_exceeded');
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toContain(`/internal/sessions/${kiloId}/precreate`);
+    // The upload path answers the recorded refusal instead of binding again and retrying a 503.
+    expect(outcome.first).toEqual({ kind: 'refused', code: 'tenant_budget_exceeded' });
+    expect(outcome.second).toEqual({ kind: 'refused', code: 'tenant_budget_exceeded' });
+    expect(calls).toHaveLength(1);
   });
 });

@@ -121,6 +121,7 @@ import { getSandboxSessionStub } from '../../sandbox-session/session-stub.js';
 import {
   advanceHostedLease,
   hostedLeaseTransitionId,
+  HOSTED_STORAGE_LIMIT_CODE,
   precreateHostedSession,
   updateHostedSessionMetadata,
 } from '../../session-sync-hosted-lifecycle.js';
@@ -128,6 +129,8 @@ import {
   createHostedLeaseCoordinator,
   HOSTED_LEASE_BIND_MS,
   HostedLeaseUnavailableError,
+  readHostedRefusal,
+  recordHostedRefusal,
   SESSION_SYNC_LEASE_KEY,
   uploadLeaseAction,
   uploadLeaseFromBind,
@@ -2985,13 +2988,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   /**
    * Runs the pending precreate. The flag is written atomically with the registration, so an
    * eviction between the registration write and this call still recovers. A failure keeps the
-   * flag and backs off; success, an existing hosted row, a tombstone or an unconfigured
-   * deployment clears it.
+   * flag and backs off; success, an existing hosted row, a tombstone, an exhausted tenant budget,
+   * or an unconfigured deployment clears it.
+   *
+   * A tenant budget refusal is a decision, not a transient failure: the session records the one
+   * clear reason and keeps it, and no later precreate for this session is attempted.
    */
   private async retryHostedPrecreate(): Promise<void> {
     if (!this.hostedPrecreatePending()) return;
     const identity = this.hostedSessionIdentity();
     if (identity === null) {
+      this.clearHostedPrecreatePending();
+      return;
+    }
+    if (readHostedRefusal(this.ctx.storage.kv) !== undefined) {
       this.clearHostedPrecreatePending();
       return;
     }
@@ -3001,6 +3011,16 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       ...identity,
       createdOnPlatform: this.metadata?.identity.createdOnPlatform ?? null,
     });
+    if (result === 'hosted_storage_limit') {
+      recordHostedRefusal(this.ctx.storage.kv, HOSTED_STORAGE_LIMIT_CODE);
+      this.clearHostedPrecreatePending();
+      logControlDiagnostic(
+        'session_hosted_storage_limit',
+        { sessionId: this.sessionId, reason: HOSTED_STORAGE_LIMIT_CODE },
+        'warn'
+      );
+      return;
+    }
     if (result === 'failed') {
       const failures = (this.ctx.storage.kv.get<number>(HOSTED_PRECREATE_FAILURES_KEY) ?? 0) + 1;
       const delay = Math.min(

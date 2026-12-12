@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   bindWithinDeadline,
   createHostedLeaseCoordinator,
+  SESSION_SYNC_HOSTED_REFUSAL_KEY,
   uploadLeaseAction,
   uploadLeaseFromBind,
   uploadLeaseOwner,
@@ -158,6 +159,33 @@ describe('hosted lease coordinator', () => {
     expect(advances).toHaveLength(2);
   });
 
+  it('records one terminal refusal and never advances the session again', async () => {
+    const { coordinator, advances, values } = fixture({
+      answer: () => ({ ok: false, kind: 'refused', code: 'tenant_budget_exceeded' }),
+    });
+    await expect(coordinator.bind({ ...W1, incarnationSeq: 1 })).resolves.toEqual({
+      kind: 'refused',
+      code: 'tenant_budget_exceeded',
+    });
+    expect(values.get(SESSION_SYNC_HOSTED_REFUSAL_KEY)).toBe('tenant_budget_exceeded');
+    expect(coordinator.readVerified(W1)).toEqual({
+      kind: 'refused',
+      code: 'tenant_budget_exceeded',
+    });
+
+    // A restarted wrapper and a repeated upload answer the recorded refusal with no Session Sync
+    // call, so one refused precreate never repeats for the session.
+    await expect(coordinator.bind({ ...W2, incarnationSeq: 2 })).resolves.toEqual({
+      kind: 'refused',
+      code: 'tenant_budget_exceeded',
+    });
+    await expect(coordinator.bind({ ...W1, incarnationSeq: 1 })).resolves.toEqual({
+      kind: 'refused',
+      code: 'tenant_budget_exceeded',
+    });
+    expect(advances).toHaveLength(1);
+  });
+
   it('discards an unreadable stored binding instead of trusting it', async () => {
     const { coordinator, values } = fixture();
     values.set(KEY, { allocationID: 'alloc-a', wrapperInstanceID: 'wrapper-1', producerEpoch: 1 });
@@ -212,6 +240,11 @@ describe('upload lease ownership', () => {
       producerEpoch: 4,
     });
     expect(uploadLeaseAction({ kind: 'not_hosted' })).toEqual({ kind: 'omit' });
+    // A terminal hosted refusal uploads without a producer, so Session Sync answers its own
+    // non-retryable limit once instead of the upload retrying a 503.
+    expect(uploadLeaseAction({ kind: 'refused', code: 'tenant_budget_exceeded' })).toEqual({
+      kind: 'omit',
+    });
     // A pair from another incarnation is resolved against the Sandbox DO's current incarnation:
     // a restart may have skipped or failed its bind, so the cache alone cannot deny the upload.
     expect(uploadLeaseAction({ kind: 'stale' })).toEqual({ kind: 'ensure' });

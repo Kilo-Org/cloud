@@ -153,6 +153,22 @@ describe('hosted precreate', () => {
     }));
     await expect(precreateHostedSession(env, undefined, identity)).resolves.toBe('session_deleted');
   });
+
+  it('reports an exhausted tenant budget as terminal with its own result', async () => {
+    const { env } = envWith(() => ({
+      status: 413,
+      body: {
+        error: {
+          code: 'tenant_budget_exceeded',
+          message: 'The tenant storage budget is exhausted',
+          details: { sessions: 10_000 },
+        },
+      },
+    }));
+    await expect(precreateHostedSession(env, undefined, identity)).resolves.toBe(
+      'hosted_storage_limit'
+    );
+  });
 });
 
 describe('hosted lease advance', () => {
@@ -327,6 +343,57 @@ describe('hosted lease advance', () => {
       kind: 'unavailable',
       code: '503:service_unavailable',
     });
+  });
+
+  it('reports an exhausted tenant budget as a terminal refusal, not a retry', async () => {
+    // The persisted epoch is unknown, so the binding read runs precreate. Its refusal is the
+    // decision both the alarm and every later upload must stop on.
+    const { env, requests } = envWith(url =>
+      url.endsWith('/precreate')
+        ? {
+            status: 413,
+            body: {
+              error: { code: 'tenant_budget_exceeded', message: 'budget exhausted' },
+            },
+          }
+        : { producerEpoch: 0, allocationID: 'alloc-a' }
+    );
+    await expect(
+      advanceHostedLease(env, undefined, {
+        ...identity,
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        expectedEpoch: null,
+        transitionId: '33333333-3333-5333-8333-333333333333',
+      })
+    ).resolves.toEqual({ ok: false, kind: 'refused', code: 'tenant_budget_exceeded' });
+    expect(requests.map(request => request.url.split('/').at(-1))).toEqual(['precreate']);
+  });
+
+  it('reports a budget refusal from the create-time recovery as terminal', async () => {
+    // The create-time precreate never reached Session Sync; its advance answers session_not_found,
+    // and the recovery precreate is refused by the tenant budget.
+    const { env, requests } = envWith(url =>
+      url.endsWith('/advance-lease')
+        ? { status: 404, body: { error: { code: 'session_not_found', message: 'missing' } } }
+        : {
+            status: 413,
+            body: { error: { code: 'tenant_budget_exceeded', message: 'budget exhausted' } },
+          }
+    );
+    await expect(
+      advanceHostedLease(env, undefined, {
+        ...identity,
+        allocationID: 'alloc-a',
+        wrapperInstanceID: 'wrapper-1',
+        expectedEpoch: 0,
+        transitionId: '33333333-3333-5333-8333-333333333333',
+      })
+    ).resolves.toEqual({ ok: false, kind: 'refused', code: 'tenant_budget_exceeded' });
+    expect(requests.map(request => request.url.split('/').at(-1))).toEqual([
+      'advance-lease',
+      'precreate',
+    ]);
   });
 
   it('fails closed when the deployment binds no Session Sync service', async () => {

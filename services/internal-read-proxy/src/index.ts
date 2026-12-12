@@ -389,7 +389,9 @@ export async function handleRequest(
     const results = await fanOutLedgers(
       INTERNAL_READ_PROXY_KNOWN_SERVICES,
       async (service): Promise<InternalReadProxyManageResult> =>
-        await plainRpcResult(tokenLedgerStub(env, config, service).revokeSubject(service, parsed.data))
+        await plainRpcResult(
+          tokenLedgerStub(env, config, service).revokeSubject(service, parsed.data)
+        )
     );
     return manageResponse(sumRevoked(results));
   }

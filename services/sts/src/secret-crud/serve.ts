@@ -171,7 +171,8 @@ function disposingLedger(ledger: SecretCrudLedger): SecretCrudLedger {
     target: params => plainRpcResult(ledger.target(params)),
     markExecuted: params => plainRpcResult(ledger.markExecuted(params)),
     markFailed: params => plainRpcResult(ledger.markFailed(params)),
-    recordAudit: (record, reportRefusal) => plainRpcResult(ledger.recordAudit(record, reportRefusal)),
+    recordAudit: (record, reportRefusal) =>
+      plainRpcResult(ledger.recordAudit(record, reportRefusal)),
     authorizeDev: params => plainRpcResult(ledger.authorizeDev(params)),
   };
 }

@@ -1419,7 +1419,9 @@ describe('secret change confirmation recovery', () => {
         capabilities: { relatedOrigins: true },
         get: assertionCredential,
         replies:
-          stage === 'finish' ? { [start]: [OPTIONS_REPLY], [finish]: [reply] } : { [start]: [reply] },
+          stage === 'finish'
+            ? { [start]: [OPTIONS_REPLY], [finish]: [reply] }
+            : { [start]: [reply] },
       });
 
       await page.click(button);

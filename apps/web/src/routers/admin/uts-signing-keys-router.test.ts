@@ -42,25 +42,28 @@ beforeEach(() => {
   revokeKid.mockReset();
   mockReadSession.mockReset();
   mockMintAccountToken.mockReset();
-  jest.mocked(existingBrowserSessionSetup).mockReset().mockReturnValue({
-    environment: 'production',
-    issuer: ISSUER,
-    appOrigin: APP_ORIGIN,
-    redirectUri: `${APP_ORIGIN}/api/auth/uts/callback`,
-    cookies: browserSessionCookieNames('production'),
-    client: {
-      ...createKiloWebClient({
-        environment: 'production',
-        issuer: ISSUER,
-        signingKey: async () => ({ status: 'unavailable' }),
-        fetch: async () => {
-          throw new Error('Unexpected UTS request');
-        },
-      }),
-      readSession: mockReadSession,
-      mintAccountTokenWithDeadline: mockMintAccountToken,
-    },
-  });
+  jest
+    .mocked(existingBrowserSessionSetup)
+    .mockReset()
+    .mockReturnValue({
+      environment: 'production',
+      issuer: ISSUER,
+      appOrigin: APP_ORIGIN,
+      redirectUri: `${APP_ORIGIN}/api/auth/uts/callback`,
+      cookies: browserSessionCookieNames('production'),
+      client: {
+        ...createKiloWebClient({
+          environment: 'production',
+          issuer: ISSUER,
+          signingKey: async () => ({ status: 'unavailable' }),
+          fetch: async () => {
+            throw new Error('Unexpected UTS request');
+          },
+        }),
+        readSession: mockReadSession,
+        mintAccountTokenWithDeadline: mockMintAccountToken,
+      },
+    });
 });
 
 async function givenStaffTokenMint(operatorId: string, sessionId: string): Promise<string> {

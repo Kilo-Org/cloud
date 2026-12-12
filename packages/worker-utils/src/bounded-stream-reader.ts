@@ -63,7 +63,10 @@ async function readBounded(
     if (interruptedReason !== null) return;
     interruptedReason = reason;
     // Cancelling settles any pending read independently of the stream's cleanup promise.
-    void cancelReader(reader, reason === 'timeout' ? 'stream read timed out' : 'stream read aborted');
+    void cancelReader(
+      reader,
+      reason === 'timeout' ? 'stream read timed out' : 'stream read aborted'
+    );
   };
   const onAbort = () => interrupt('aborted');
   const signal = options?.signal;

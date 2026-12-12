@@ -283,7 +283,8 @@ describe('createHttpSecrets', () => {
     const replacementRequested = Promise.withResolvers<void>();
     const replacement = Promise.withResolvers<string>();
     const getIdentityToken = Object.assign(
-      vi.fn<IdentityTokenSource>()
+      vi
+        .fn<IdentityTokenSource>()
         .mockReturnValueOnce('identity-token')
         .mockImplementationOnce(() => {
           replacementRequested.resolve();

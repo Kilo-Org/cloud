@@ -1,4 +1,5 @@
 import {
+  AuditEventSchema,
   assertRelayableSerialized,
   encodePrevalidatedAuditBatchJson,
   relayAudit,
@@ -184,6 +185,8 @@ export class AuditLog {
   #relayedSeq: number | undefined;
   #checkpoint: number | undefined;
   #hasLiveSuffix: boolean | undefined;
+  /** Lowest sequence validated by this isolate under the current `AuditEventSchema`. */
+  #validatedFromSeq: number | null = null;
 
   constructor(
     private readonly storage: DurableObjectStorage,
@@ -201,6 +204,13 @@ export class AuditLog {
     this.#relayedSeq = undefined;
     this.#checkpoint = undefined;
     this.#hasLiveSuffix = undefined;
+    this.#validatedFromSeq = null;
+  }
+
+  #markValidated(seq: number): void {
+    if (this.#validatedFromSeq === null || seq < this.#validatedFromSeq) {
+      this.#validatedFromSeq = seq;
+    }
   }
 
   #seedLatestSeq(): number {
@@ -225,6 +235,7 @@ export class AuditLog {
       .toArray();
     const seq = rows[0].seq;
     this.#latestSeq = seq;
+    this.#markValidated(seq);
     return seq;
   }
 
@@ -263,13 +274,14 @@ export class AuditLog {
         // read to reseed from committed rows only.
         this.#latestSeq = undefined;
         for (const eventJson of eventJsons) {
-          this.storage.sql
-            .exec(
-              'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+          const inserted = this.storage.sql
+            .exec<{ seq: number }>(
+              'INSERT INTO audit_event (event, created_at) VALUES (?, ?) RETURNING seq',
               eventJson,
               Date.now()
             )
-            .toArray();
+            .toArray()[0];
+          if (inserted !== undefined) this.#markValidated(inserted.seq);
         }
       } catch (error) {
         this.#invalidateCaches();
@@ -367,6 +379,7 @@ export class AuditLog {
       throw error;
     }
     this.#latestSeq = insertedSeq;
+    this.#markValidated(insertedSeq);
     if (isDefaultKv) {
       if (finalCheckpoint !== undefined) this.#checkpoint = finalCheckpoint;
       if (finalHasLiveSuffix !== undefined) this.#hasLiveSuffix = finalHasLiveSuffix;
@@ -525,13 +538,20 @@ export class AuditLog {
           advanceWatermark: toSeq => this.#advanceWatermark(toSeq),
         },
         stream,
-        encode: ({ stream: batchStream, fromSeq, toSeq, rows }) =>
-          encodePrevalidatedAuditBatchJson({
+        encode: ({ stream: batchStream, fromSeq, toSeq, rows }) => {
+          // Rows written before this isolate started may come from an older schema or build:
+          // revalidate them against the current `AuditEventSchema` so an unrelayable row fails
+          // closed with the watermark unchanged instead of quarantining a batch downstream.
+          if (this.#validatedFromSeq === null || fromSeq < this.#validatedFromSeq) {
+            for (const raw of rows) AuditEventSchema.parse(JSON.parse(raw));
+          }
+          return encodePrevalidatedAuditBatchJson({
             stream: batchStream,
             fromSeq,
             toSeq,
             rawEventJsons: rows,
-          }),
+          });
+        },
         send: async bytes => {
           await this.queue.send(bytes, { contentType: 'bytes' });
         },

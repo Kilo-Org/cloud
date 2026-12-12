@@ -29,6 +29,7 @@ import {
   COLD_FILL_RETRY_AFTER_SECONDS,
   DELIVERY_COUNTER_RETENTION_MS,
   MANAGER_RETRY_AFTER_SECONDS,
+  REFRESH_INTERVAL_MS,
   STALE_AFTER_MS,
   REFRESHER_CHECK_INTERVAL_MS,
   RELAY_DELAY_MS,
@@ -224,6 +225,10 @@ export class BundleDO extends DurableObject<Env> {
    * audited stamp would let steady traffic under a minute apart starve the KV marker forever.
    */
   #revalidationStampWrittenAt: Map<string, number> = new Map();
+  /** In-flight 304 revalidation audit per ETag so concurrent 304s coalesce to one audit row. */
+  readonly #pendingRevalidation = new Map<string, Promise<'recorded' | 'throttled' | 'failed'>>();
+  /** Last on-demand refresh attempt for an aged zero-secret bundle, bounding retries during outages. */
+  #emptyRefreshAttemptedAt = 0;
   /** Whether the delivered-key backfill still has work this instance must drive from its alarm. */
   #backfillPending = false;
 
@@ -358,13 +363,20 @@ export class BundleDO extends DurableObject<Env> {
     // Capture the row before yielding. A copy with no source folder or a different folder
     // cannot be projected onto this policy, even when its secret names are unchanged.
     // A zero-secret policy skips routine background pushes once its empty bundle is stored,
-    // so an active reader refreshes its copy on demand once it ages past STALE_AFTER_MS.
+    // so an active reader refreshes its copy on demand once it ages past STALE_AFTER_MS,
+    // throttled to at most once per REFRESH_INTERVAL_MS so degraded refreshes stay non-blocking.
     let row = this.#readBundle();
-    if (
-      row === null ||
-      !hasBundlePolicyPrefix(policy, row.policyHash) ||
-      (policy.secrets.length === 0 && Date.now() - Date.parse(row.fetchedAt) > STALE_AFTER_MS)
-    ) {
+    const initialFetchedAtMs = row === null ? Number.NaN : Date.parse(row.fetchedAt);
+    const initialAgedOut =
+      !Number.isFinite(initialFetchedAtMs) || Date.now() - initialFetchedAtMs > STALE_AFTER_MS;
+    const needsEmptyRefresh =
+      row !== null &&
+      hasBundlePolicyPrefix(policy, row.policyHash) &&
+      policy.secrets.length === 0 &&
+      initialAgedOut &&
+      Date.now() - this.#emptyRefreshAttemptedAt >= REFRESH_INTERVAL_MS;
+    if (row === null || !hasBundlePolicyPrefix(policy, row.policyHash) || needsEmptyRefresh) {
+      if (needsEmptyRefresh) this.#emptyRefreshAttemptedAt = Date.now();
       const filled = await this.#fill(target.workload, policy);
       row = this.#readBundle() ?? (filled === 'retry_soon' ? null : filled);
       if (row === null || !hasBundlePolicyPrefix(policy, row.policyHash)) {
@@ -386,8 +398,10 @@ export class BundleDO extends DurableObject<Env> {
       };
     }
     const { etag } = served;
-    // A copy whose pushes keep failing is stale even though no failed read marked it.
-    const stale = row.stale || Date.now() - Date.parse(row.fetchedAt) > STALE_AFTER_MS;
+    // A copy whose pushes keep failing (or whose timestamp is unreadable) is stale.
+    const fetchedAtMs = Date.parse(row.fetchedAt);
+    const stale =
+      row.stale || !Number.isFinite(fetchedAtMs) || Date.now() - fetchedAtMs > STALE_AFTER_MS;
     if (ifNoneMatch === etag) {
       const revalidation = await this.#auditRevalidation(
         row,
@@ -441,8 +455,7 @@ export class BundleDO extends DurableObject<Env> {
     // The KV write gates on when the stamp was last written, not on the audited stamp above,
     // so steady traffic under a minute apart still refreshes the KV marker every minute.
     const writeRevalidationStamp =
-      Date.now() - this.#lastRevalidationStampWrittenAt(etag) >=
-      REVALIDATION_STAMP_MIN_INTERVAL_MS;
+      Date.now() - this.#lastRevalidationStampWrittenAt(etag) >= REVALIDATION_STAMP_MIN_INTERVAL_MS;
     let committedAt: number | undefined;
     try {
       await this.#audit.appendBundleDelivery(
@@ -1000,61 +1013,73 @@ export class BundleDO extends DurableObject<Env> {
   ): Promise<'recorded' | 'throttled' | 'failed'> {
     const kv = this.ctx.storage.kv;
     const key = `${REVALIDATION_AUDIT_KEY_PREFIX}${etag}`;
-    const now = Date.now();
-    if (now - this.#lastRevalidationAuditedAt(etag) < REVALIDATION_AUDIT_INTERVAL_MS) {
+    if (Date.now() - this.#lastRevalidationAuditedAt(etag) < REVALIDATION_AUDIT_INTERVAL_MS) {
       return 'throttled';
     }
-    let auditSecrets: AuditSecret[];
-    let projectedKeys: readonly BundleDeliveredKeyProjection[] | undefined;
-    let missing: string[];
-    if (served.kind === 'stored') {
-      const opened = await this.#open(row);
-      if (opened === null) return 'failed';
-      auditSecrets = opened.auditSecrets;
-      projectedKeys = opened.projectedKeys;
-      missing = opened.missing;
-    } else {
-      auditSecrets = auditSecretsOf(served.secrets);
-      projectedKeys = projectedKeysOf(auditSecrets);
-      missing = served.missing;
-    }
-    let committedAt: number | undefined;
-    try {
-      await this.#audit.appendBundleDelivery(
-        this.#stream(workload),
-        bundleDeliveredEvent({
-          environment: this.#config.environment,
+    const existing = this.#pendingRevalidation.get(etag);
+    if (existing !== undefined) return await existing;
+    const pending = (async (): Promise<'recorded' | 'throttled' | 'failed'> => {
+      let auditSecrets: AuditSecret[];
+      let projectedKeys: readonly BundleDeliveredKeyProjection[] | undefined;
+      let missing: string[];
+      if (served.kind === 'stored') {
+        const opened = await this.#open(row);
+        if (opened === null) return 'failed';
+        auditSecrets = opened.auditSecrets;
+        projectedKeys = opened.projectedKeys;
+        missing = opened.missing;
+      } else {
+        auditSecrets = auditSecretsOf(served.secrets);
+        projectedKeys = projectedKeysOf(auditSecrets);
+        missing = served.missing;
+      }
+      if (Date.now() - this.#lastRevalidationAuditedAt(etag) < REVALIDATION_AUDIT_INTERVAL_MS) {
+        return 'throttled';
+      }
+      let committedAt: number | undefined;
+      try {
+        await this.#audit.appendBundleDelivery(
+          this.#stream(workload),
+          bundleDeliveredEvent({
+            environment: this.#config.environment,
+            workload,
+            etag,
+            stale,
+            secrets: auditSecrets,
+            missing,
+            run,
+          }),
+          kv,
+          {
+            ...(projectedKeys !== undefined ? { precomputedKeys: projectedKeys } : {}),
+            onCommit: (_seq, commitNow) => {
+              kv.put(key, commitNow);
+              kv.put('producer_last_event_at', commitNow);
+              committedAt = commitNow;
+            },
+          }
+        );
+      } catch (error) {
+        console.warn('sts: revalidation audit append failed; the 304 is refused', {
           workload,
-          etag,
-          stale,
-          secrets: auditSecrets,
-          missing,
-          run,
-        }),
-        kv,
-        {
-          ...(projectedKeys !== undefined ? { precomputedKeys: projectedKeys } : {}),
-          onCommit: (_seq, commitNow) => {
-            kv.put(key, commitNow);
-            kv.put('producer_last_event_at', commitNow);
-            committedAt = commitNow;
-          },
-        }
-      );
-    } catch (error) {
-      console.warn('sts: revalidation audit append failed; the 304 is refused', {
-        workload,
-        reason: errorName(error),
-      });
-      return 'failed';
-    }
-    // Post-commit only: a rolled-back append must not advance either throttle marker.
-    if (committedAt !== undefined) {
-      this.#revalidationAuditedAt.set(etag, committedAt);
-      this.#revalidationStampWrittenAt.set(etag, committedAt);
-    }
-    await this.#scheduleRelay();
-    return 'recorded';
+          reason: errorName(error),
+        });
+        return 'failed';
+      }
+      // Post-commit only: a rolled-back append must not advance either throttle marker.
+      if (committedAt !== undefined) {
+        this.#revalidationAuditedAt.set(etag, committedAt);
+        this.#revalidationStampWrittenAt.set(etag, committedAt);
+      }
+      await this.#scheduleRelay();
+      return 'recorded';
+    })().finally(() => {
+      if (this.#pendingRevalidation.get(etag) === pending) {
+        this.#pendingRevalidation.delete(etag);
+      }
+    });
+    this.#pendingRevalidation.set(etag, pending);
+    return await pending;
   }
 
   async #scheduleRelay(): Promise<void> {

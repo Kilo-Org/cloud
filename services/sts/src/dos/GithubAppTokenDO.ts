@@ -115,25 +115,13 @@ type InstallationRecord = z.infer<typeof InstallationRecordSchema>;
 const APP_JWT_TTL_MS = 9 * 60 * 1000;
 
 /**
- * The RFC 7638 JWK thumbprint of a PEM App private key's public half: the SHA-256 of the
- * canonical `{"e","kty","n"}` JSON. Only the public components and their digest ever leave
- * this helper; the private components of the exported JWK are read by nobody and dropped.
+ * One-way SHA-256 cache fingerprint of the normalized PKCS#8 DER key bytes, computed without
+ * ever importing the private key as extractable or materializing JWK private components.
  */
 async function publicKeyThumbprint(pem: string): Promise<string | null> {
   try {
     const normalized = pem.includes('\\n') ? pem.replace(/\\n/g, '\n') : pem;
-    const key = await crypto.subtle.importKey(
-      'pkcs8',
-      pkcs8Der(normalized),
-      { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
-      true,
-      ['sign']
-    );
-    const jwk = await crypto.subtle.exportKey('jwk', key);
-    if (jwk instanceof ArrayBuffer) return null;
-    if (jwk.kty !== 'RSA' || jwk.n === undefined || jwk.e === undefined) return null;
-    const canonical = JSON.stringify({ e: jwk.e, kty: 'RSA', n: jwk.n });
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(canonical));
+    const digest = await crypto.subtle.digest('SHA-256', pkcs8Der(normalized));
     return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
   } catch {
     return null;
@@ -218,6 +206,8 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   >();
   /** Bumped whenever installation caches are invalidated; older lookups never refill them. */
   #installationGeneration = 0;
+  /** Bumped on 401 so an in-flight App JWT sign never resurrects a refused key. */
+  #jwtGeneration = 0;
   /** The signed App JWT, cached per `(clientId, keyThumbprint)` until shortly before its `exp`. */
   #appJwt: { clientId: string; keyThumbprint: string; jwt: string; expiresAtMs: number } | null =
     null;
@@ -609,6 +599,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
    */
   #noteGithubRefusal(httpStatus: number | null, installationName: string): void {
     if (httpStatus === 401) {
+      this.#jwtGeneration += 1;
       this.#privateKey.invalidate();
       this.#appJwt = null;
       this.#invalidateInstallation(installationName);
@@ -640,13 +631,16 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     ) {
       return cached.jwt;
     }
+    const generation = this.#jwtGeneration;
     const jwt = await signAppJwt(key, clientId, now);
-    this.#appJwt = {
-      clientId,
-      keyThumbprint,
-      jwt,
-      expiresAtMs: Math.floor(now / 1000) * 1000 + APP_JWT_TTL_MS,
-    };
+    if (this.#jwtGeneration === generation) {
+      this.#appJwt = {
+        clientId,
+        keyThumbprint,
+        jwt,
+        expiresAtMs: Math.floor(now / 1000) * 1000 + APP_JWT_TTL_MS,
+      };
+    }
     return jwt;
   }
 

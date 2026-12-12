@@ -1278,6 +1278,28 @@ secrets: []
       expect(fillCalls).toBe(1);
     });
   });
+
+  it('fails closed without advancing watermark when relaying a pre-existing malformed stored row', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    await putBundle(stub, await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } }));
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+        JSON.stringify({ specversion: '1.0', type: 'invalid-legacy-shape' }),
+        Date.now()
+      );
+    });
+    const sendSpy = vi.spyOn(env.AUDIT_QUEUE, 'send');
+    await runInDurableObject(stub, async (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      await expect(log.relay('sts:development:bundle:o11y')).rejects.toThrow();
+      const watermark = state.storage.sql
+        .exec<{ relayed_seq: number }>('SELECT relayed_seq FROM audit_watermark WHERE id = 1')
+        .toArray()[0]?.relayed_seq;
+      expect(watermark ?? 0).toBe(0);
+    });
+    expect(sendSpy).not.toHaveBeenCalled();
+  });
 });
 
 describe('bundle audit relay', () => {

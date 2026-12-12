@@ -186,6 +186,8 @@ export class RefresherDO extends DurableObject<Env> {
       copy: FolderCopy;
     }
   >();
+  /** Bumped on every committed folder write so an in-flight decrypt never evicts a newer copy. */
+  #folderCacheGeneration = 0;
   #webhookInitialized = false;
   /** The policy hash this instance has reconciled (its audit row committed); null until it has. */
   #policyReconciledHash: string | null = null;
@@ -494,6 +496,7 @@ export class RefresherDO extends DurableObject<Env> {
     const generation = this.ctx.storage.transactionSync(() => {
       // On upgrade, save a coherent older CI snapshot before overwriting `/shared`.
       if (ciFailure !== null) this.#saveCiShared(false);
+      this.#folderCacheGeneration += 1;
       for (const { folder, etag, sealed, copy } of writes) {
         if (sealed === null) {
           this.#db
@@ -601,6 +604,7 @@ export class RefresherDO extends DurableObject<Env> {
       .toArray();
     if (saved.length > 0) {
       snapshots.pairSharedSidecar(this.ctx.storage.kv, schema.CI_SHARED_SNAPSHOT);
+      this.#folderCacheGeneration += 1;
       this.#cachedFolders.delete(schema.CI_SHARED_SNAPSHOT);
     }
   }
@@ -879,6 +883,7 @@ export class RefresherDO extends DurableObject<Env> {
       copy: FolderCopy;
     }[] = [];
     if (misses.length > 0) {
+      const cacheGeneration = this.#folderCacheGeneration;
       const key = await this.#snapshotKey();
       const cryptoKey = await this.#snapshotCryptoKey(key);
       const openedMisses = await Promise.all(
@@ -893,16 +898,18 @@ export class RefresherDO extends DurableObject<Env> {
           fetchedAt: row.fetchedAt,
           copy: opened?.copy ?? null,
         });
-        if (opened !== null && !opened.inline) {
-          this.#cachedFolders.set(row.folder, {
-            iv: row.iv,
-            sidecarIv: row.sidecar?.iv ?? null,
-            etag: row.etag,
-            fetchedAt: row.fetchedAt,
-            copy: opened.copy,
-          });
-        } else {
-          this.#cachedFolders.delete(row.folder);
+        if (this.#folderCacheGeneration === cacheGeneration) {
+          if (opened !== null && !opened.inline) {
+            this.#cachedFolders.set(row.folder, {
+              iv: row.iv,
+              sidecarIv: row.sidecar?.iv ?? null,
+              etag: row.etag,
+              fetchedAt: row.fetchedAt,
+              copy: opened.copy,
+            });
+          } else {
+            this.#cachedFolders.delete(row.folder);
+          }
         }
         if (opened?.inline) {
           inlineSources.push({
@@ -969,6 +976,7 @@ export class RefresherDO extends DurableObject<Env> {
           .toArray();
         if (updated.length > 0) {
           snapshots.writeSidecar(this.ctx.storage.kv, folder, sealed.sidecar);
+          this.#folderCacheGeneration += 1;
           this.#cachedFolders.set(folder, {
             iv: sealed.canonical.iv,
             sidecarIv: sealed.sidecar.iv,
@@ -976,7 +984,8 @@ export class RefresherDO extends DurableObject<Env> {
             fetchedAt,
             copy,
           });
-        } else {
+        } else if (this.#cachedFolders.get(folder)?.iv === iv) {
+          this.#folderCacheGeneration += 1;
           this.#cachedFolders.delete(folder);
         }
       }

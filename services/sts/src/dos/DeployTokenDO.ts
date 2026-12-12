@@ -144,6 +144,18 @@ export type DeployTokenRevokeOutcome =
 /** Why one deletion attempt could not reach Cloudflare, or Cloudflare refused it. */
 type FailedAttempt = { detail: string; credentialRefused: boolean; retryAfterMs: number | null };
 
+/** One zone's route diff for a window check, computed once for both the audit and persistence. */
+type ZoneRouteDiff = {
+  zone: string;
+  since: number | undefined;
+  existing: Map<string, typeof schema.deployTokenRoute.$inferSelect>;
+  listed: ListedRoute[];
+  added: ListedRoute[];
+  /** Added or changed routes, in listed order: what persistence upserts and the audit reports. */
+  changed: ListedRoute[];
+  removed: string[];
+};
+
 const UNAVAILABLE = {
   status: 'unavailable',
   retryAfterSeconds: DEPLOY_TOKEN_RETRY_AFTER_SECONDS,
@@ -1647,7 +1659,16 @@ export class DeployTokenDO extends DurableObject<Env> {
         );
         for (const { zone, listed } of results) {
           if (listed.status === 'ok') routes.set(zone, listed.routes);
-          else routeFailure ??= listed;
+          else if (routeFailure === null) routeFailure = listed;
+          else {
+            routeFailure.credentialRefused ||= listed.credentialRefused;
+            if (listed.retryAfterMs !== null) {
+              routeFailure.retryAfterMs =
+                routeFailure.retryAfterMs === null
+                  ? listed.retryAfterMs
+                  : Math.max(routeFailure.retryAfterMs, listed.retryAfterMs);
+            }
+          }
         }
       }
       if (routeFailure !== null) {
@@ -1655,7 +1676,36 @@ export class DeployTokenDO extends DurableObject<Env> {
         throw new WindowCheckFailure(routeFailure.detail);
       }
       await this.#auditUnexpectedScripts(scripts.scripts, scripts.dropped, batch, windows, now);
-      await this.#auditUnexpectedRoutes(routes, windows);
+      // One read per zone: the audit and the persistence below share this diff.
+      const routeDiffs = new Map<string, ZoneRouteDiff>();
+      for (const [zone, listed] of routes) {
+        const since = this.#db
+          .select({ listedAt: schema.deployTokenRouteZone.listedAt })
+          .from(schema.deployTokenRouteZone)
+          .where(eq(schema.deployTokenRouteZone.zone, zone))
+          .get()?.listedAt;
+        const existing = new Map(
+          this.#db
+            .select()
+            .from(schema.deployTokenRoute)
+            .where(eq(schema.deployTokenRoute.zone, zone))
+            .all()
+            .map(route => [route.routeId, route])
+        );
+        const added = listed.filter(route => !existing.has(route.id));
+        const changed = listed.filter(route => {
+          const before = existing.get(route.id);
+          return (
+            before === undefined ||
+            before.pattern !== route.pattern ||
+            before.script !== route.script
+          );
+        });
+        const incoming = new Set(listed.map(route => route.id));
+        const removed = [...existing.keys()].filter(routeId => !incoming.has(routeId));
+        routeDiffs.set(zone, { zone, since, existing, listed, added, changed, removed });
+      }
+      await this.#auditUnexpectedRoutes(routeDiffs, windows);
       // Custom Domains never fail the check: a credential without Custom Domains Read (or an
       // outage of that one list) degrades to a warning, not a lost script and route check,
       // and starts no credential hold.
@@ -1693,17 +1743,7 @@ export class DeployTokenDO extends DurableObject<Env> {
             .where(eq(schema.deployToken.slot, window.row.slot))
             .run();
         }
-        for (const [zone, listed] of routes) {
-          const existing = new Map(
-            this.#db
-              .select()
-              .from(schema.deployTokenRoute)
-              .where(eq(schema.deployTokenRoute.zone, zone))
-              .all()
-              .map(route => [route.routeId, route])
-          );
-          const incoming = new Set(listed.map(route => route.id));
-          const removed = [...existing.keys()].filter(routeId => !incoming.has(routeId));
+        for (const { zone, changed, removed } of routeDiffs.values()) {
           for (let start = 0; start < removed.length; start += 90) {
             this.#db
               .delete(schema.deployTokenRoute)
@@ -1715,14 +1755,6 @@ export class DeployTokenDO extends DurableObject<Env> {
               )
               .run();
           }
-          const changed = listed.filter(route => {
-            const before = existing.get(route.id);
-            return (
-              before === undefined ||
-              before.pattern !== route.pattern ||
-              before.script !== route.script
-            );
-          });
           // 20 rows × 4 columns = 80 bound parameters, inside SQLite's limit.
           for (let start = 0; start < changed.length; start += 20) {
             const chunk = changed.slice(start, start + 20);
@@ -1876,7 +1908,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    * token's Worker. A removed route, or one that runs no Worker, is not reported.
    */
   async #auditUnexpectedRoutes(
-    routes: Map<string, ListedRoute[]>,
+    routeDiffs: Map<string, ZoneRouteDiff>,
     windows: LiveWindow[]
   ): Promise<void> {
     const unexpected: {
@@ -1886,31 +1918,14 @@ export class DeployTokenDO extends DurableObject<Env> {
       firstListOfZone: boolean;
       live: LiveWindow[];
     }[] = [];
-    for (const [zone, listed] of routes) {
-      const since = this.#db
-        .select({ listedAt: schema.deployTokenRouteZone.listedAt })
-        .from(schema.deployTokenRouteZone)
-        .where(eq(schema.deployTokenRouteZone.zone, zone))
-        .get()?.listedAt;
-      const previous = new Map(
-        this.#db
-          .select()
-          .from(schema.deployTokenRoute)
-          .where(eq(schema.deployTokenRoute.zone, zone))
-          .all()
-          .map(route => [route.routeId, route])
-      );
+    for (const { zone, since, existing, changed } of routeDiffs.values()) {
       const live = windows.filter(
         window => window.zones.includes(zone) && (since === undefined || window.to >= since)
       );
-      for (const route of listed) {
-        const before = previous.get(route.id);
-        const changed =
-          before === undefined ||
-          before.pattern !== route.pattern ||
-          before.script !== route.script;
+      for (const route of changed) {
+        const before = existing.get(route.id);
         const { script } = route;
-        if (!changed || script === null) continue;
+        if (script === null) continue;
         if (
           live.some(window =>
             window.routesByScript !== null

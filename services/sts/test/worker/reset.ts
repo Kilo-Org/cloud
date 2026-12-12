@@ -45,7 +45,11 @@ export async function resetBundleObject(stub: DurableObjectStub): Promise<void> 
 /** The webhook secret is kept: tests read it from storage when they sign a webhook. */
 export async function resetRefresherObject(stub: DurableObjectStub): Promise<void> {
   await runInDurableObject(stub, (_instance, state) => {
-    for (const prefix of ['manager-fill:', 'manager-folder-sidecar-v1:']) {
+    for (const prefix of [
+      'manager-fill:',
+      'manager-folder-sidecar-v1:',
+      'manager-empty-bundle-pushed:',
+    ]) {
       for (const [key] of state.storage.kv.list({ prefix })) {
         state.storage.kv.delete(key);
       }

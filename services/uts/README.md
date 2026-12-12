@@ -2279,7 +2279,8 @@ When enabling rotation, provision the initial login passwords as `UTS_DB_LOGIN_S
 `UTS_DB_LOGIN_SEED_READER_A` and `UTS_DB_LOGIN_SEED_READER_B`. Put those seeds and the dedicated
 `UTS_HYPERDRIVE_SWITCH_TOKEN` only in the environment's `/workloads/uts-login-rotation` bundle.
 That bundle comes from `services/sts/policy/uts-login-rotation.yaml`, which provisioning must
-restore, register in `services/sts/src/policy/index.ts`, and have STS deploy before it is read:
+restore, run `pnpm --filter cloudflare-sts compile:policies` to update
+`services/sts/src/policy/compiled.generated.json`, and have STS deploy before it is read:
 the policy is not shipped while rotation is off.
 `STS_ROTATION` is not bound in a deployed config: add a Worker-wide binding that reads the bundle
 as `uts-login-rotation` when rotation is enabled. Only the rotation object uses that binding in
@@ -2309,7 +2310,8 @@ rotated that login.
 3. **The switch token.** At provisioning, check the token with `GET /user/tokens/verify` and its
    policies: Hyperdrive edit only. The permission covers every Hyperdrive config in the account,
    which is why the origins are pinned. Restore `services/sts/policy/uts-login-rotation.yaml`,
-   register it in `services/sts/src/policy/index.ts`, and deploy STS, then add the `STS_ROTATION`
+   run `pnpm --filter cloudflare-sts compile:policies` to update
+   `services/sts/src/policy/compiled.generated.json`, and deploy STS, then add the `STS_ROTATION`
    binding and check that it can read the provisioned names and that the normal `uts` bundle
    cannot read them. Never log the returned values.
 4. **The origins.** Pin the environment's direct host, port and database for each pool in

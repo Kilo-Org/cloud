@@ -373,7 +373,10 @@ export function loadPolicyDocuments(
   const entriesOf = (environment: StsEnvironment): PolicySnapshotEntry[] => {
     const view = viewOf(environment);
     if (view.entries === undefined) {
-      view.entries = policies.map(policy => snapshotEntry(effectivePolicy(policy, environment)));
+      // Sorted by workload so the environment policy hash never depends on source file order.
+      view.entries = policies
+        .map(policy => snapshotEntry(effectivePolicy(policy, environment)))
+        .sort((a, b) => (a.workload < b.workload ? -1 : a.workload > b.workload ? 1 : 0));
     }
     return view.entries;
   };

@@ -1257,6 +1257,73 @@ describe('bundle audit relay', () => {
     expect((await auditRows(stub)).count).toBe(1);
   });
 
+  it('does not advance the revalidation throttle when a delivery rolls back in its commit callback', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const stub = getBundleStub(env, config, 'o11y');
+    const pushed = await putBundle(
+      stub,
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } })
+    );
+    if (pushed.status !== 'stored') throw new Error('expected stored bundle');
+    // Fail the delivery's revalidation-stamp KV write inside appendBundleDelivery's
+    // transaction, after its audit row and index rows were written: the whole append
+    // rolls back, so neither throttle marker may advance.
+    await runInDurableObject(stub, async (instance, state) => {
+      const originalPut = state.storage.kv.put.bind(state.storage.kv);
+      const putSpy = vi.spyOn(state.storage.kv, 'put').mockImplementation((key, value) => {
+        if (key === `revalidation-audit:${pushed.etag}`) throw new Error('kv unavailable');
+        return originalPut(key, value);
+      });
+      try {
+        expect(await instance.getBundle('o11y', 'development', {})).toMatchObject({
+          status: 'unavailable',
+          reason: 'audit_write_failed',
+        });
+      } finally {
+        putSpy.mockRestore();
+      }
+    });
+    expect((await auditRows(stub)).count).toBe(0);
+    // The next 304 still owes its revalidation row instead of returning throttled.
+    expect((await read(stub, pushed.etag)).status).toBe('not_modified');
+    expect((await auditRows(stub)).count).toBe(1);
+  });
+
+  it('keeps serving the previously committed row when a bundle write rolls back', async () => {
+    const stub = getBundleStub(env, config, 'o11y');
+    const first = await putBundle(
+      stub,
+      await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 1 } })
+    );
+    if (first.status !== 'stored') throw new Error('expected stored bundle');
+    expect((await read(stub, first.etag)).status).toBe('not_modified');
+    const second = await workloadBundle({ O11Y_CF_AE_API_TOKEN: { version: 2 } });
+    // Fail the marker retirement inside #writeBundle's transaction, after the new row
+    // was written: the rollback must leave the cached row on the committed bundle.
+    await runInDurableObject(stub, async (instance, state) => {
+      const originalDelete = state.storage.kv.delete.bind(state.storage.kv);
+      const deleteSpy = vi.spyOn(state.storage.kv, 'delete').mockImplementation(key => {
+        if (key === `revalidation-audit:${first.etag}`) throw new Error('kv unavailable');
+        return originalDelete(key);
+      });
+      try {
+        await expect(
+          instance.putBundleV2({ ...second, generation: Date.now() + 10_000 })
+        ).rejects.toThrow('kv unavailable');
+      } finally {
+        deleteSpy.mockRestore();
+      }
+    });
+    const served = await read(stub);
+    expect(served).toMatchObject({
+      status: 'ok',
+      etag: first.etag,
+      secrets: { O11Y_CF_AE_API_TOKEN: { value: 'value-for-O11Y_CF_AE_API_TOKEN', version: 1 } },
+    });
+    // One revalidation row from the 304 plus this full delivery; the failed write added none.
+    expect((await auditRows(stub)).count).toBe(2);
+  });
+
   it('retires the previous ETag revalidation marker when a new bundle version is stored', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     const first = await putBundle(

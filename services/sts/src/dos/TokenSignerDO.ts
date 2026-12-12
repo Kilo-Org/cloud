@@ -326,7 +326,7 @@ export class TokenSignerDO extends DurableObject<Env> {
     } finally {
       this.#servicingAlarm = false;
     }
-    await this.#scheduleAlarm(Date.now(), relayFailed);
+    await this.#scheduleAlarm(Date.now(), relayFailed, true);
   }
 
   #currentKey(): TokenKey {
@@ -453,14 +453,19 @@ export class TokenSignerDO extends DurableObject<Env> {
     }
   }
 
-  /** The earliest of: the next ring change, a relay of unsent rows, the next prune. */
-  async #scheduleAlarm(now: number, relayFailed: boolean): Promise<void> {
+  /**
+   * The earliest of: the next ring change, a relay of unsent rows, the next prune. From the
+   * alarm itself (`fromAlarm`) the next wake replaces the firing one; from `mint()`/`getJwks()`
+   * it only ever brings a persisted alarm forward, so a cold start never pushes an earlier
+   * relay alarm later.
+   */
+  async #scheduleAlarm(now: number, relayFailed: boolean, fromAlarm = false): Promise<void> {
     const ring = this.#ring;
     const auditAt = this.#audit.nextAlarmAt(now, relayFailed);
     const target = keyRingDueAt(ring, this.#config.revokedTokenKids, now);
-    await this.#alarm.replaceAt(
-      Math.max(auditAt === null ? target : Math.min(target, auditAt), now + 1_000)
-    );
+    const at = Math.max(auditAt === null ? target : Math.min(target, auditAt), now + 1_000);
+    if (fromAlarm) await this.#alarm.replaceAt(at);
+    else await this.#alarm.scheduleAt(at);
     if (this.#ring === ring) this.#needsAlarm = false;
   }
 }

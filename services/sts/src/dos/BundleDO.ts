@@ -61,7 +61,7 @@ import {
   type VersionedWorkloadBundle,
 } from '../types';
 import { ensureSchemaVersion, errorName } from './common';
-import { bundleObjectName, getBundleId, getRefresherStub } from './stubs';
+import { getBundleId, getRefresherStub } from './stubs';
 
 type BundleDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type BundleRow = typeof schema.bundle.$inferSelect;
@@ -218,6 +218,12 @@ export class BundleDO extends DurableObject<Env> {
   } | null = null;
   /** Last `bundle.delivered` audit stamp per ETag, mirroring the KV revalidation markers. */
   #revalidationAuditedAt: Map<string, number> = new Map();
+  /**
+   * Last time the KV revalidation marker was actually written per ETag. Separate from
+   * `#revalidationAuditedAt`, which every delivery refreshes: gating the KV write on the
+   * audited stamp would let steady traffic under a minute apart starve the KV marker forever.
+   */
+  #revalidationStampWrittenAt: Map<string, number> = new Map();
   /** Whether the delivered-key backfill still has work this instance must drive from its alarm. */
   #backfillPending = false;
 
@@ -417,7 +423,7 @@ export class BundleDO extends DurableObject<Env> {
       delivered = opened.delivered;
     } else {
       auditSecrets = auditSecretsOf(served.secrets);
-      projectedKeys = auditSecrets.length <= 256 ? projectedKeysOf(auditSecrets) : undefined;
+      projectedKeys = projectedKeysOf(auditSecrets);
       missing = served.missing;
       delivered = deliveredOf(served.secrets);
     }
@@ -426,8 +432,12 @@ export class BundleDO extends DurableObject<Env> {
     // The full delivery is itself the audit proof a revalidation would write, so it refreshes
     // the marker in memory on every delivery; the KV marker is written at most once a minute
     // per ETag, which keeps the 24 h revalidation throttle conservative by at most that minute.
+    // The KV write gates on when the stamp was last written, not on the audited stamp above,
+    // so steady traffic under a minute apart still refreshes the KV marker every minute.
     const writeRevalidationStamp =
-      Date.now() - this.#lastRevalidationAuditedAt(etag) >= REVALIDATION_STAMP_MIN_INTERVAL_MS;
+      Date.now() - this.#lastRevalidationStampWrittenAt(etag) >=
+      REVALIDATION_STAMP_MIN_INTERVAL_MS;
+    let committedAt: number | undefined;
     try {
       await this.#audit.appendBundleDelivery(
         this.#stream(target.workload),
@@ -445,7 +455,7 @@ export class BundleDO extends DurableObject<Env> {
           ...(projectedKeys !== undefined ? { precomputedKeys: projectedKeys } : {}),
           onCommit: (_seq, now) => {
             kv.put('producer_last_event_at', now);
-            this.#revalidationAuditedAt.set(etag, now);
+            committedAt = now;
             if (writeRevalidationStamp) kv.put(revalidationKey, now);
           },
         }
@@ -460,6 +470,11 @@ export class BundleDO extends DurableObject<Env> {
         reason: 'audit_write_failed',
         retryAfterSeconds: AUDIT_RETRY_AFTER_SECONDS,
       };
+    }
+    // Post-commit only: a rolled-back append must not advance either throttle marker.
+    if (committedAt !== undefined) {
+      this.#revalidationAuditedAt.set(etag, committedAt);
+      if (writeRevalidationStamp) this.#revalidationStampWrittenAt.set(etag, committedAt);
     }
     await this.#scheduleRelay();
 
@@ -523,7 +538,8 @@ export class BundleDO extends DurableObject<Env> {
       }
     }
     const now = Date.now();
-    if (now >= this.#audit.nextPruneAt()) {
+    const pruneDue = now >= this.#audit.nextPruneAt();
+    if (pruneDue) {
       this.#db
         .delete(schema.deliveryCounter)
         .where(lt(schema.deliveryCounter.minute, utcMinute(now - DELIVERY_COUNTER_RETENTION_MS)))
@@ -531,10 +547,9 @@ export class BundleDO extends DurableObject<Env> {
     }
     // The bounded prune has no interval gate of its own, so the alarm keeps `pruneIfDue`'s
     // cadence here: at most once per prune interval, however often maintenance ticks fire.
-    const prune =
-      now >= this.#audit.nextPruneAt()
-        ? this.#audit.pruneBundleDeliveredKeysIfDue(now)
-        : { pruned: false, more: false };
+    const prune = pruneDue
+      ? this.#audit.pruneBundleDeliveredKeysIfDue(now)
+      : { pruned: false, more: false };
     let backfillState: 'done' | 'more' | 'failed' = 'done';
     try {
       const result = this.#audit.backfillDeliveredKeys(
@@ -718,15 +733,12 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   /**
-   * Whether this instance is addressed as `workload`'s bundle object: the cheap name check
-   * first, the id equality once, and the proven workload cached for every read after.
+   * Whether this instance is addressed as `workload`'s bundle object: the id equality once,
+   * and the proven workload cached for every read after. A name match alone never proves
+   * jurisdiction, so it must not bypass the id check.
    */
   #addressed(workload: string): boolean {
     if (this.#verifiedWorkload === workload) return true;
-    if (this.ctx.id.name === bundleObjectName(this.#config.environment, workload)) {
-      this.#verifiedWorkload = workload;
-      return true;
-    }
     if (this.ctx.id.equals(getBundleId(this.env, this.#config, workload))) {
       this.#verifiedWorkload = workload;
       return true;
@@ -752,6 +764,15 @@ export class BundleDO extends DurableObject<Env> {
     if (inMemory !== undefined) return inMemory;
     const stored = this.ctx.storage.kv.get<number>(`${REVALIDATION_AUDIT_KEY_PREFIX}${etag}`) ?? 0;
     if (stored > 0) this.#revalidationAuditedAt.set(etag, stored);
+    return stored;
+  }
+
+  /** When the KV marker for `etag` was last written: memory first, then KV, which reseeds memory. */
+  #lastRevalidationStampWrittenAt(etag: string): number {
+    const inMemory = this.#revalidationStampWrittenAt.get(etag);
+    if (inMemory !== undefined) return inMemory;
+    const stored = this.ctx.storage.kv.get<number>(`${REVALIDATION_AUDIT_KEY_PREFIX}${etag}`) ?? 0;
+    if (stored > 0) this.#revalidationStampWrittenAt.set(etag, stored);
     return stored;
   }
 
@@ -810,74 +831,86 @@ export class BundleDO extends DurableObject<Env> {
         ? null
         : await sealJsonWithKey(keys.sealCryptoKey, bundle.secrets);
 
-    return this.ctx.storage.transactionSync(() => {
-      const existing =
-        this.#db.select().from(schema.bundle).where(eq(schema.bundle.id, 1)).get() ?? null;
-      const currentFence = this.ctx.storage.kv.get<number>(BUNDLE_GENERATION_KEY);
-      if (existing !== null && this.#isSuperseded(existing, currentFence, bundle, currentHashes)) {
-        this.#cachedRow = existing;
-        return { status: 'superseded', row: existing };
-      }
-      this.ctx.storage.kv.put(BUNDLE_GENERATION_KEY, bundle.generation);
+    // The transactionSync callback must not publish in-memory caches: it can still roll
+    // back after any cache write. It returns the committed row plus whether the delivered
+    // content changed, and the caches update only once transactionSync returns.
+    const committed = this.ctx.storage.transactionSync(
+      (): BundleWrite & { contentChanged: boolean } => {
+        const existing =
+          this.#db.select().from(schema.bundle).where(eq(schema.bundle.id, 1)).get() ?? null;
+        const currentFence = this.ctx.storage.kv.get<number>(BUNDLE_GENERATION_KEY);
+        if (
+          existing !== null &&
+          this.#isSuperseded(existing, currentFence, bundle, currentHashes)
+        ) {
+          return { status: 'superseded', row: existing, contentChanged: false };
+        }
+        this.ctx.storage.kv.put(BUNDLE_GENERATION_KEY, bundle.generation);
 
-      if (
-        existing !== null &&
-        existing.etag === etag &&
-        existing.missing.length === bundle.missing.length &&
-        existing.missing.every(name => bundle.missing.includes(name))
-      ) {
-        this.#db
-          .update(schema.bundle)
-          .set({ fetchedAt: bundle.fetchedAt, stale: bundle.stale })
-          .where(eq(schema.bundle.id, 1))
-          .run();
-        // An etag-identical refresh changes no delivered content, so the opened cache stays.
-        const refreshed: BundleRow = {
-          ...existing,
+        if (
+          existing !== null &&
+          existing.etag === etag &&
+          existing.missing.length === bundle.missing.length &&
+          existing.missing.every(name => bundle.missing.includes(name))
+        ) {
+          this.#db
+            .update(schema.bundle)
+            .set({ fetchedAt: bundle.fetchedAt, stale: bundle.stale })
+            .where(eq(schema.bundle.id, 1))
+            .run();
+          // An etag-identical refresh changes no delivered content, so the opened cache stays.
+          const refreshed: BundleRow = {
+            ...existing,
+            fetchedAt: bundle.fetchedAt,
+            stale: bundle.stale,
+          };
+          return {
+            status: 'stored',
+            row: refreshed,
+            changed: false,
+            contentChanged: false,
+          };
+        }
+
+        if (sealed === null) throw new Error('a changed bundle must be sealed');
+        const row: BundleRow = {
+          id: 1,
+          workload: bundle.workload,
+          environment: this.#config.environment,
+          etag,
+          policyHash: bundle.policyHash,
           fetchedAt: bundle.fetchedAt,
           stale: bundle.stale,
+          missing: bundle.missing,
+          ...sealed,
         };
-        this.#cachedRow = refreshed;
-        return {
-          status: 'stored',
-          row: refreshed,
-          changed: false,
-        };
-      }
-
-      if (sealed === null) throw new Error('a changed bundle must be sealed');
-      const row: BundleRow = {
-        id: 1,
-        workload: bundle.workload,
-        environment: this.#config.environment,
-        etag,
-        policyHash: bundle.policyHash,
-        fetchedAt: bundle.fetchedAt,
-        stale: bundle.stale,
-        missing: bundle.missing,
-        ...sealed,
-      };
-      this.#db
-        .insert(schema.bundle)
-        .values(row)
-        .onConflictDoUpdate({ target: schema.bundle.id, set: row })
-        .run();
-      // One throttle marker per ETag ever served would accumulate without bound: a new
-      // bundle version retires every earlier version's marker in the same commit.
-      for (const [oldKey] of this.ctx.storage.kv.list({
-        prefix: REVALIDATION_AUDIT_KEY_PREFIX,
-      })) {
-        if (oldKey !== `${REVALIDATION_AUDIT_KEY_PREFIX}${etag}`) {
-          this.ctx.storage.kv.delete(oldKey);
+        this.#db
+          .insert(schema.bundle)
+          .values(row)
+          .onConflictDoUpdate({ target: schema.bundle.id, set: row })
+          .run();
+        // One throttle marker per ETag ever served would accumulate without bound: a new
+        // bundle version retires every earlier version's marker in the same commit.
+        for (const [oldKey] of this.ctx.storage.kv.list({
+          prefix: REVALIDATION_AUDIT_KEY_PREFIX,
+        })) {
+          if (oldKey !== `${REVALIDATION_AUDIT_KEY_PREFIX}${etag}`) {
+            this.ctx.storage.kv.delete(oldKey);
+          }
         }
+        return { status: 'stored', row, changed: existing?.etag !== etag, contentChanged: true };
       }
+    );
+    this.#cachedRow = committed.row;
+    if (committed.contentChanged) {
       // The new ciphertext retires every earlier opened copy and revalidation stamp.
-      this.#cachedRow = row;
       this.#cachedOpened = null;
       this.#writeGeneration += 1;
       this.#revalidationAuditedAt.clear();
-      return { status: 'stored', row, changed: existing?.etag !== etag };
-    });
+      this.#revalidationStampWrittenAt.clear();
+    }
+    if (committed.status === 'superseded') return { status: 'superseded', row: committed.row };
+    return { status: 'stored', row: committed.row, changed: committed.changed };
   }
 
   async #open(row: BundleRow): Promise<CachedOpened | null> {
@@ -903,9 +936,7 @@ export class BundleDO extends DurableObject<Env> {
         missing: row.missing,
         delivered: deliveredOf(secrets),
         auditSecrets,
-        // `bundleDeliveredEvent` caps attribute arrays at 256; above that, fall back to
-        // projecting directly from the constructed event so the index matches the event exactly.
-        projectedKeys: auditSecrets.length <= 256 ? projectedKeysOf(auditSecrets) : undefined,
+        projectedKeys: projectedKeysOf(auditSecrets),
       };
       // A write committed while the decrypt was in flight holds newer content: serve this
       // row's copy to this caller, but never let it replace the newer cache.
@@ -978,9 +1009,10 @@ export class BundleDO extends DurableObject<Env> {
       missing = opened.missing;
     } else {
       auditSecrets = auditSecretsOf(served.secrets);
-      projectedKeys = auditSecrets.length <= 256 ? projectedKeysOf(auditSecrets) : undefined;
+      projectedKeys = projectedKeysOf(auditSecrets);
       missing = served.missing;
     }
+    let committedAt: number | undefined;
     try {
       await this.#audit.appendBundleDelivery(
         this.#stream(workload),
@@ -999,7 +1031,7 @@ export class BundleDO extends DurableObject<Env> {
           onCommit: (_seq, commitNow) => {
             kv.put(key, commitNow);
             kv.put('producer_last_event_at', commitNow);
-            this.#revalidationAuditedAt.set(etag, commitNow);
+            committedAt = commitNow;
           },
         }
       );
@@ -1009,6 +1041,11 @@ export class BundleDO extends DurableObject<Env> {
         reason: errorName(error),
       });
       return 'failed';
+    }
+    // Post-commit only: a rolled-back append must not advance either throttle marker.
+    if (committedAt !== undefined) {
+      this.#revalidationAuditedAt.set(etag, committedAt);
+      this.#revalidationStampWrittenAt.set(etag, committedAt);
     }
     await this.#scheduleRelay();
     return 'recorded';

@@ -67,6 +67,8 @@ const MANAGER_GENERATION_KEY = 'manager-generation';
 const FILL_ID_PREFIX = 'manager-fill:';
 /** Historical workload index: one key per workload ever built or pushed a bundle for. */
 const KNOWN_WORKLOAD_PREFIX = 'manager-known-workload:';
+/** Policy hash of the empty bundle last pushed for a workload, one key per workload. */
+const EMPTY_BUNDLE_PUSHED_PREFIX = 'manager-empty-bundle-pushed:';
 /** First moment the historical workload index started being written (its warm-up floor). */
 const KNOWN_WORKLOADS_SINCE_KEY = 'manager-known-workloads-since';
 const POLICY_ALIASES_KEY = 'policy-aliases-v1';
@@ -701,6 +703,13 @@ export class RefresherDO extends DurableObject<Env> {
         const bundle = await this.#bundleFor(policy, view, false, index);
         // A CI policy before the first `/ci` read that succeeded: its object keeps what it has.
         if (bundle === null) return;
+        const emptyPushedKey = `${EMPTY_BUNDLE_PUSHED_PREFIX}${policy.workload}`;
+        if (policy.secrets.length === 0) {
+          if (this.ctx.storage.kv.get<string>(emptyPushedKey) === bundle.policyHash) return;
+        } else if (this.ctx.storage.kv.get(emptyPushedKey) !== undefined) {
+          // A policy that grew secrets must push its empty bundle again if it later shrinks to none.
+          this.ctx.storage.kv.delete(emptyPushedKey);
+        }
         try {
           const status = await withCallScope({ deadlineAt }, async () => {
             const { status } = await plainRpcResult(
@@ -710,6 +719,9 @@ export class RefresherDO extends DurableObject<Env> {
             );
             return status;
           });
+          if (policy.secrets.length === 0 && (status === 'stored' || status === 'superseded')) {
+            this.ctx.storage.kv.put(emptyPushedKey, bundle.policyHash);
+          }
           if (status === 'mismatch') {
             console.error('sts: bundle push addressed the wrong object', {
               workload: policy.workload,
@@ -881,7 +893,7 @@ export class RefresherDO extends DurableObject<Env> {
           fetchedAt: row.fetchedAt,
           copy: opened?.copy ?? null,
         });
-        if (opened !== null) {
+        if (opened !== null && !opened.inline) {
           this.#cachedFolders.set(row.folder, {
             iv: row.iv,
             sidecarIv: row.sidecar?.iv ?? null,

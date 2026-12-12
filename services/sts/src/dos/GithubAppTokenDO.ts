@@ -25,7 +25,6 @@ import {
   GITHUB_APP_TOKEN_MINT_BUDGET_MS,
   GITHUB_APP_TOKEN_RETRY_AFTER_SECONDS,
   GITHUB_APP_TOKEN_ROW_RETENTION_MS,
-  MINTING_CREDENTIAL_CACHE_MS,
   STS_INTERNAL_IDENTITY,
   TOKEN_SIGNER_DEADLINE_MS,
   type GithubAppInstallationConfig,
@@ -108,6 +107,7 @@ const InstallationRecordSchema = z.strictObject({
   slug: z.string(),
   clientId: z.string(),
   keyThumbprint: z.string(),
+  relayUrl: z.string().nullable(),
   readAt: z.number(),
 });
 type InstallationRecord = z.infer<typeof InstallationRecordSchema>;
@@ -209,7 +209,12 @@ export class GithubAppTokenDO extends DurableObject<Env> {
   /** Cold installation lookups in flight, by name, fenced by `#installationGeneration`. */
   readonly #pendingInstallation = new Map<
     string,
-    { generation: number; promise: Promise<InstallationLookupOutcome> }
+    {
+      generation: number;
+      keyThumbprint: string;
+      startedAt: number;
+      promise: Promise<InstallationLookupOutcome>;
+    }
   >();
   /** Bumped whenever installation caches are invalidated; older lookups never refill them. */
   #installationGeneration = 0;
@@ -482,8 +487,11 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       return UNAVAILABLE;
     }
     if (created.status === 'unavailable') {
-      // A relay refusal (401 with the relay's error header) says nothing about the App key: the
-      // relay's own token is evicted by the client.
+      // A 403 the relay could not prove came from GitHub may mean the relay pinned a different
+      // installation than the one cached here: drop the cached installation so the next mint
+      // re-resolves it through the current relay. A relay refusal (401 with the relay's error
+      // header) says nothing about the App key: the relay's own token is evicted by the client.
+      if (created.httpStatus === 403) this.#invalidateInstallation(grant.installation);
       console.error('sts: github app installation token creation unavailable', {
         workload: caller.workload,
         status: created.httpStatus,
@@ -597,7 +605,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
    * it; a 404 drops the installation caches. Both bump the lookup generation, so a cold
    * lookup already in flight never refills a cache this refusal cleared.
    */
-  #noteGithubRefusal(httpStatus: number | null, installationName?: string): void {
+  #noteGithubRefusal(httpStatus: number | null, installationName: string): void {
     if (httpStatus === 401) {
       this.#privateKey.invalidate();
       this.#appJwt = null;
@@ -606,17 +614,9 @@ export class GithubAppTokenDO extends DurableObject<Env> {
     if (httpStatus === 404) this.#invalidateInstallation(installationName);
   }
 
-  /** Drops the memory and KV installation caches (one name, or every name when unnamed). */
-  #invalidateInstallation(installationName?: string): void {
+  /** Drops the memory and KV installation caches for one installation name. */
+  #invalidateInstallation(installationName: string): void {
     this.#installationGeneration += 1;
-    if (installationName === undefined) {
-      this.#installation = null;
-      this.#pendingInstallation.clear();
-      for (const [key] of this.ctx.storage.kv.list({ prefix: INSTALLATION_KV_PREFIX })) {
-        this.ctx.storage.kv.delete(key);
-      }
-      return;
-    }
     if (this.#installation?.name === installationName) this.#installation = null;
     this.#pendingInstallation.delete(installationName);
     this.ctx.storage.kv.delete(`${INSTALLATION_KV_PREFIX}${installationName}`);
@@ -708,14 +708,15 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       record.owner === installationConfig.owner &&
       record.slug === installationConfig.slug &&
       record.clientId === installationConfig.clientId &&
-      record.keyThumbprint === keyThumbprint;
+      record.keyThumbprint === keyThumbprint &&
+      record.relayUrl === this.#config.githubAppRelayUrl;
     const now = Date.now();
     const cached = this.#installation;
     if (
       cached !== null &&
       cached.name === name &&
       matches(cached.record) &&
-      now - cached.record.readAt < MINTING_CREDENTIAL_CACHE_MS
+      now - cached.record.readAt < INSTALLATION_TTL_MS
     ) {
       return { status: 'ok', installationId: cached.record.id };
     }
@@ -727,14 +728,21 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         return { status: 'ok', installationId: stored.data.id };
       }
     } else if (stored.success) {
-      // Resolved under another owner, slug, client, or key: never served again.
+      // Resolved under another owner, slug, client, key, or relay: never served again.
       this.ctx.storage.kv.delete(kvKey);
       if (this.#installation?.name === name) this.#installation = null;
+      this.#installationGeneration += 1;
     }
     const pending = this.#pendingInstallation.get(name);
-    if (pending !== undefined && pending.generation === this.#installationGeneration) {
+    if (
+      pending !== undefined &&
+      pending.generation === this.#installationGeneration &&
+      pending.keyThumbprint === keyThumbprint &&
+      now - pending.startedAt < 10_000
+    ) {
       return await pending.promise;
     }
+    if (pending !== undefined) this.#pendingInstallation.delete(name);
     const generation = this.#installationGeneration;
     const promise = this.#resolveInstallation(
       jwt,
@@ -747,7 +755,12 @@ export class GithubAppTokenDO extends DurableObject<Env> {
         this.#pendingInstallation.delete(name);
       }
     });
-    this.#pendingInstallation.set(name, { generation, promise });
+    this.#pendingInstallation.set(name, {
+      generation,
+      keyThumbprint,
+      startedAt: now,
+      promise,
+    });
     return await promise;
   }
 
@@ -778,6 +791,7 @@ export class GithubAppTokenDO extends DurableObject<Env> {
       slug: installationConfig.slug,
       clientId: installationConfig.clientId,
       keyThumbprint,
+      relayUrl: this.#config.githubAppRelayUrl,
       readAt: Date.now(),
     };
     if (this.#installationGeneration === generation) {

@@ -1,9 +1,7 @@
 import {
-  AuditBatchTooLargeError,
-  AuditEventTooLargeError,
   assertRelayableSerialized,
   encodePrevalidatedAuditBatchJson,
-  AUDIT_BATCH_MAX_EVENTS,
+  relayAudit,
   type AuditEvent,
 } from '@kilocode/sts-contracts';
 import { and, asc, between, count, desc, eq, gt, lt, lte, or, sql } from 'drizzle-orm';
@@ -32,7 +30,6 @@ export const BUNDLE_DELIVERED_KEY_CHECKPOINT = 'bundle-delivered-key-index-v1-th
  */
 export const BUNDLE_DELIVERED_KEY_LIVE_SUFFIX = 'bundle-delivered-key-index-v1-live-suffix';
 type LiveIndexedSuffix = { start: number; end: number };
-const RELAY_MAX_BATCHES_PER_RUN = 20;
 
 function readLiveIndexedSuffix(kv: DurableObjectStorage['kv']): LiveIndexedSuffix | undefined {
   const raw = kv.get<unknown>(BUNDLE_DELIVERED_KEY_LIVE_SUFFIX);
@@ -143,11 +140,6 @@ export class AlarmTracker {
   clear(): void {
     this.#known = false;
     this.#alarmAt = null;
-  }
-
-  setKnown(at: number | null): void {
-    this.#known = true;
-    this.#alarmAt = at;
   }
 
   async scheduleAt(at: number): Promise<void> {
@@ -266,7 +258,19 @@ export class AuditLog {
     }
     return () => {
       try {
-        for (const eventJson of eventJsons) this.#insertJson(eventJson);
+        // The caller commits this closure inside its own transaction: never publish a
+        // `#latestSeq` the transaction can still roll back. Clearing it leaves the next
+        // read to reseed from committed rows only.
+        this.#latestSeq = undefined;
+        for (const eventJson of eventJsons) {
+          this.storage.sql
+            .exec(
+              'INSERT INTO audit_event (event, created_at) VALUES (?, ?)',
+              eventJson,
+              Date.now()
+            )
+            .toArray();
+        }
       } catch (error) {
         this.#invalidateCaches();
         throw error;
@@ -507,51 +511,32 @@ export class AuditLog {
   /** Sends every unrelayed row as batches of `stream`; throws when the queue refuses one. */
   async relay(stream: string): Promise<number> {
     try {
-      let sent = 0;
-      let cursor = this.watermark();
-      for (let run = 0; run < RELAY_MAX_BATCHES_PER_RUN; run += 1) {
-        const rows = this.storage.sql
-          .exec<{ seq: number; event: string }>(
-            'SELECT seq, event FROM audit_event WHERE seq > ? ORDER BY seq ASC LIMIT ?',
-            cursor,
-            AUDIT_BATCH_MAX_EVENTS
-          )
-          .toArray();
-        if (rows.length === 0) break;
-        await this.#sendRawRows(stream, rows);
-        sent += rows.length;
-        cursor = rows[rows.length - 1].seq;
-        if (rows.length < AUDIT_BATCH_MAX_EVENTS) break;
-      }
-      return sent;
+      return await relayAudit<string>({
+        stream,
+        watermark: () => this.watermark(),
+        readBatch: (afterSeq, limit) =>
+          this.storage.sql
+            .exec<{ seq: number; event: string }>(
+              'SELECT seq, event FROM audit_event WHERE seq > ? ORDER BY seq ASC LIMIT ?',
+              afterSeq,
+              limit
+            )
+            .toArray(),
+        encodeBatch: ({ stream: batchStream, fromSeq, toSeq, rows }) =>
+          encodePrevalidatedAuditBatchJson({
+            stream: batchStream,
+            fromSeq,
+            toSeq,
+            rawEventJsons: rows,
+          }),
+        send: async bytes => {
+          await this.queue.send(bytes, { contentType: 'bytes' });
+        },
+        advanceWatermark: toSeq => this.#advanceWatermark(toSeq),
+      });
     } catch (error) {
       this.#invalidateCaches();
       throw error;
-    }
-  }
-
-  async #sendRawRows(
-    stream: string,
-    rows: readonly { seq: number; event: string }[]
-  ): Promise<void> {
-    const toSeq = rows[rows.length - 1].seq;
-    try {
-      await this.queue.send(
-        await encodePrevalidatedAuditBatchJson({
-          stream,
-          fromSeq: rows[0].seq,
-          toSeq,
-          rawEventJsons: rows.map(row => row.event),
-        }),
-        { contentType: 'bytes' }
-      );
-      this.#advanceWatermark(toSeq);
-    } catch (error) {
-      if (!(error instanceof AuditBatchTooLargeError)) throw error;
-      if (rows.length === 1) throw new AuditEventTooLargeError();
-      const middle = Math.ceil(rows.length / 2);
-      await this.#sendRawRows(stream, rows.slice(0, middle));
-      await this.#sendRawRows(stream, rows.slice(middle));
     }
   }
 
@@ -795,17 +780,29 @@ export class AuditLog {
     try {
       const cutoff = now - this.retention.retentionMs;
       const watermark = this.watermark();
-      // Bound the candidate parent scan to one batch before joining child rows so a large
-      // backlog never aggregates the whole table, and always include the oldest eligible parent
-      // (`rn = 1`) so a single parent above `maxChildKeys` still makes forward progress.
+      // One-row probe first: when the oldest row is unrelayed or still within retention, no
+      // parent scan runs at all (the common 0-expired prune touches exactly one row).
+      const oldest = this.storage.sql
+        .exec<{ seq: number; created_at: number }>(
+          'SELECT seq, created_at FROM audit_event ORDER BY seq ASC LIMIT 1'
+        )
+        .toArray()[0];
+      if (oldest === undefined || oldest.seq > watermark || oldest.created_at >= cutoff) {
+        this.recordPrune(now);
+        return { pruned: false, more: false };
+      }
+      // Bound eligible parents to a small primary-key range before joining child rows, so even
+      // the widest (95-key) deliveries aggregate at most 200 parents instead of a 5,000-row
+      // batch. Always include the oldest eligible parent (`rn = 1`) so a single parent above
+      // `maxChildKeys` still makes forward progress.
+      const eligibleTo = Math.min(watermark, oldest.seq + 200 - 1);
       const selected = this.storage.sql
         .exec<{ seq: number }>(
           `WITH eligible AS (
              SELECT seq
              FROM audit_event
-             WHERE seq <= ? AND created_at < ?
+             WHERE seq BETWEEN ? AND ? AND created_at < ?
              ORDER BY seq ASC
-             LIMIT ?
            ),
            counted AS (
              SELECT e.seq AS seq,
@@ -816,44 +813,41 @@ export class AuditLog {
              GROUP BY e.seq
            )
            SELECT seq FROM counted WHERE rn = 1 OR cum <= ? ORDER BY seq ASC`,
-          watermark,
+          oldest.seq,
+          eligibleTo,
           cutoff,
-          PRUNE_BATCH_ROWS,
           maxChildKeys
         )
         .toArray();
-      const lastSeq = selected.length > 0 ? selected[selected.length - 1].seq : undefined;
-      const moreRows =
-        lastSeq === undefined
-          ? []
-          : this.storage.sql
-              .exec<{ seq: number }>(
-                'SELECT seq FROM audit_event WHERE seq > ? AND seq <= ? AND created_at < ? LIMIT 1',
-                lastSeq,
-                watermark,
-                cutoff
-              )
-              .toArray();
-      const more = moreRows.length > 0;
+      const lastSeq = selected.length > 0 ? selected[selected.length - 1].seq : eligibleTo;
+      let more = false;
       this.storage.transactionSync(() => {
-        if (selected.length > 0 && lastSeq !== undefined) {
+        if (selected.length > 0) {
           this.storage.sql.exec(
             `DELETE FROM bundle_delivered_key WHERE seq IN (
-               SELECT seq FROM audit_event WHERE seq BETWEEN ? AND ? AND seq <= ? AND created_at < ?
+               SELECT seq FROM audit_event WHERE seq BETWEEN ? AND ? AND created_at < ?
              )`,
             selected[0].seq,
             lastSeq,
-            watermark,
             cutoff
           );
           this.storage.sql.exec(
-            'DELETE FROM audit_event WHERE seq BETWEEN ? AND ? AND seq <= ? AND created_at < ?',
+            'DELETE FROM audit_event WHERE seq BETWEEN ? AND ? AND created_at < ?',
             selected[0].seq,
             lastSeq,
-            watermark,
             cutoff
           );
         }
+        // One-row primary-key lookup past the deleted range decides whether more is due; the
+        // prune interval is recorded in the same transaction only when nothing remains.
+        const next = this.storage.sql
+          .exec<{ created_at: number }>(
+            'SELECT created_at FROM audit_event WHERE seq > ? AND seq <= ? ORDER BY seq ASC LIMIT 1',
+            lastSeq,
+            watermark
+          )
+          .toArray()[0];
+        more = next !== undefined && next.created_at < cutoff;
         if (!more) this.recordPrune(now);
       });
       return { pruned: selected.length > 0, more };

@@ -3,6 +3,7 @@ import {
   AuditBatchTooLargeError,
   AuditEventSchema,
   encodeAuditBatch,
+  encodePrevalidatedAuditBatchJson,
   type AuditBatch,
   type AuditEvent,
 } from './audit';
@@ -152,6 +153,39 @@ describe('audit relay', () => {
     await expect(
       assertRelayable('sts:production:bundle:o11y', auditEvent({ filler: randomFiller(32) }))
     ).resolves.toBeUndefined();
+  });
+
+  it('relays raw string rows through a custom encodeBatch and a byte-wise send', async () => {
+    const initial = rows(3);
+    let watermark = 0;
+    const sentBytes: Uint8Array[] = [];
+    const sent = await relayAudit<string>({
+      stream: 'sts:production:bundle:o11y',
+      watermark: () => watermark,
+      readBatch: (afterSeq, limit) =>
+        initial
+          .filter(row => row.seq > afterSeq)
+          .slice(0, limit)
+          .map(row => ({ seq: row.seq, event: JSON.stringify(row.event) })),
+      encodeBatch: ({ stream, fromSeq, toSeq, rows: rawRows }) =>
+        encodePrevalidatedAuditBatchJson({
+          stream,
+          fromSeq,
+          toSeq,
+          rawEventJsons: rawRows,
+        }),
+      send: async bytes => {
+        sentBytes.push(bytes);
+      },
+      advanceWatermark: toSeq => {
+        watermark = toSeq;
+      },
+    });
+
+    expect(sent).toBe(3);
+    expect(watermark).toBe(3);
+    expect(sentBytes).toHaveLength(1);
+    expect(sentBytes[0].byteLength).toBeGreaterThan(0);
   });
 
   it('leaves the watermark when the queue is unreachable', async () => {

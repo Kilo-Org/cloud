@@ -449,22 +449,12 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
   const imageUrlChanged =
     validatedImageUrl !== null && existingUser.google_user_image_url !== validatedImageUrl;
-  const backfilledFromPrimary = backfillSearchableDisplayName(
+  const backfilledName = backfillSearchableDisplayName(
     existingUser.google_user_name,
     args.google_user_name,
-    existingUser.google_user_email
+    [existingUser.google_user_email, args.google_user_email],
+    args.display_name
   );
-  const backfilledName =
-    backfilledFromPrimary !== null &&
-    args.google_user_email &&
-    args.google_user_email.trim().toLowerCase() !==
-      existingUser.google_user_email.trim().toLowerCase()
-      ? backfillSearchableDisplayName(
-          existingUser.google_user_name,
-          backfilledFromPrimary,
-          args.google_user_email
-        )
-      : backfilledFromPrimary;
   if (hostedDomainChanged || imageUrlChanged || backfilledName !== null) {
     await db
       .update(kilocode_users)
@@ -726,7 +716,7 @@ export async function settleWorkosMethod(
   const backfilledName = backfillSearchableDisplayName(
     user.google_user_name,
     args.google_user_name,
-    user.google_user_email
+    [user.google_user_email, args.google_user_email]
   );
   const [linked] = await tx
     .insert(user_auth_provider)
@@ -1379,15 +1369,36 @@ export async function linkAccountToExistingUser(
     return linkResult;
   }
 
-  if (
+  const hostedDomainChanged =
     authProviderData.hosted_domain !== null &&
-    existingUser.hosted_domain !== authProviderData.hosted_domain
-  ) {
+    existingUser.hosted_domain !== authProviderData.hosted_domain;
+  const validatedImageUrl = validHttpsImageUrl(authProviderData.google_user_image_url);
+  const imageUrlChanged =
+    validatedImageUrl !== null && existingUser.google_user_image_url !== validatedImageUrl;
+  const backfilledName = backfillSearchableDisplayName(
+    existingUser.google_user_name,
+    authProviderData.google_user_name,
+    [existingUser.google_user_email, authProviderData.google_user_email],
+    authProviderData.display_name
+  );
+  if (hostedDomainChanged || imageUrlChanged || backfilledName !== null) {
     await db
       .update(kilocode_users)
-      .set({ hosted_domain: authProviderData.hosted_domain })
+      .set({
+        ...(hostedDomainChanged ? { hosted_domain: authProviderData.hosted_domain } : {}),
+        ...(imageUrlChanged ? { google_user_image_url: validatedImageUrl } : {}),
+        ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
+      })
       .where(eq(kilocode_users.id, existingUser.id));
-    existingUser.hosted_domain = authProviderData.hosted_domain;
+    if (hostedDomainChanged) {
+      existingUser.hosted_domain = authProviderData.hosted_domain;
+    }
+    if (imageUrlChanged) {
+      existingUser.google_user_image_url = validatedImageUrl;
+    }
+    if (backfilledName !== null) {
+      existingUser.google_user_name = backfilledName;
+    }
   }
 
   await tryVerifyDiscordGuildMembership(

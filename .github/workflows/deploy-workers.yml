@@ -156,10 +156,10 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           package-manager-cache: false
@@ -289,7 +289,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       # scripts/changed-dependencies.mjs parses a dependency input
       # (pnpm-lock.yaml, pnpm-workspace.yaml or a patch file) with js-yaml, so
@@ -298,7 +298,7 @@ jobs:
         uses: ./.github/actions/pnpm-store
 
       - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
 
@@ -535,10 +535,10 @@ jobs:
         run: bash scripts/ci/require-uts-migrations.sh "$WORKER"
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'pnpm'
@@ -751,7 +751,7 @@ jobs:
         # One bounded retry for Cloudflare's flaky upload validation; the matrix
         # job below carries the evidence. A real failure fails both attempts.
         continue-on-error: true
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         env:
           CLOUD_AGENT_DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
         with:
@@ -765,7 +765,7 @@ jobs:
 
       - name: Deploy to Cloudflare Workers (retry)
         if: steps.deploy.outcome == 'failure'
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         env:
           CLOUD_AGENT_DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
         with:
@@ -793,7 +793,7 @@ jobs:
       - name: Hand over Cloud Agent Sentry source maps
         if: steps.sentry-stage.outcome == 'success'
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cloud-agent-sentry-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cloud-agent-sentry.tgz
@@ -842,10 +842,10 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'pnpm'
@@ -1055,7 +1055,7 @@ jobs:
         # attempt. The retry below absorbs that noise. A real failure fails both
         # attempts, so the job still fails.
         continue-on-error: true
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         env:
           CLOUD_AGENT_DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
         with:
@@ -1069,7 +1069,7 @@ jobs:
 
       - name: Deploy to Cloudflare Workers (retry)
         if: steps.deploy.outcome == 'failure'
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         env:
           CLOUD_AGENT_DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
         with:
@@ -1097,7 +1097,7 @@ jobs:
       - name: Hand over Cloud Agent Sentry source maps
         if: steps.sentry-stage.outcome == 'success'
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cloud-agent-sentry-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cloud-agent-sentry.tgz
@@ -1143,10 +1143,10 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'pnpm'
@@ -1218,7 +1218,7 @@ jobs:
         id: deploy
         if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/session-ingest
@@ -1228,7 +1228,7 @@ jobs:
 
       - name: Deploy to Cloudflare Workers (retry)
         if: steps.deploy.outcome == 'failure'
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/session-ingest
@@ -1275,10 +1275,10 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'pnpm'
@@ -1350,7 +1350,7 @@ jobs:
         id: deploy
         if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/session-sync
@@ -1360,7 +1360,7 @@ jobs:
 
       - name: Deploy to Cloudflare Workers (retry)
         if: steps.deploy.outcome == 'failure'
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ steps.sts.outputs.token }}
           workingDirectory: services/session-sync
@@ -1406,10 +1406,10 @@ jobs:
           persist-credentials: false
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v4.4.0
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node.js
-        uses: actions/setup-node@53b83947a5a98c8d113130e565377fae1a50d02f # v6.3.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: '.nvmrc'
           cache: 'pnpm'
@@ -1553,7 +1553,7 @@ jobs:
         id: deploy-cloud-agent
         if: steps.bundle.outputs.deploy != 'false'
         continue-on-error: true
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         env:
           CLOUD_AGENT_DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
         with:
@@ -1566,7 +1566,7 @@ jobs:
 
       - name: Deploy cloud-agent-next (retry)
         if: steps.deploy-cloud-agent.outcome == 'failure'
-        uses: cloudflare/wrangler-action@da0e0dfe58b7a431659754fdf3f186c529afbe65 # v3.14.1
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         env:
           CLOUD_AGENT_DEPLOY_ENVIRONMENT: ${{ inputs.target_environment }}
         with:
@@ -1594,7 +1594,7 @@ jobs:
       - name: Hand over Cloud Agent Sentry source maps
         if: steps.sentry-stage.outcome == 'success'
         continue-on-error: true
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: cloud-agent-sentry-${{ github.run_attempt }}
           path: ${{ runner.temp }}/cloud-agent-sentry.tgz

@@ -49,7 +49,7 @@ jobs:
       # outputs are set on failure too.
       - name: Notify Slack
         if: (success() || failure()) && steps.health.outputs.notify == 'true'
-        uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           errors: true
           webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_URL }}
@@ -60,7 +60,7 @@ jobs:
       # the failure contract without a lookup: a static message, never the filtered run index.
       - name: Notify Slack of a check that could not start
         if: failure() && steps.health.outputs.notify == '' && steps.health.outputs.alreadyPaged == ''
-        uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a # v2.1.1
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa # v4.1.0
         with:
           errors: true
           webhook: ${{ secrets.DEPLOY_NOTIFY_SLACK_WEBHOOK_URL }}

@@ -70,8 +70,14 @@ function redactAeValue(value: unknown, depth = 0): unknown {
   if (depth >= MAX_REDACTION_DEPTH) return '[truncated]';
   if (Array.isArray(value)) return value.map(item => redactAeValue(item, depth + 1));
   const out: Record<string, unknown> = {};
+  const nextSuffix = new Map<string, number>();
   for (const [key, item] of Object.entries(value)) {
-    assignRedactedProperty(out, redactAeText(key), redactAeField(key, item, depth + 1));
+    assignRedactedProperty(
+      out,
+      redactAeText(key),
+      redactAeField(key, item, depth + 1),
+      nextSuffix
+    );
   }
   return out;
 }

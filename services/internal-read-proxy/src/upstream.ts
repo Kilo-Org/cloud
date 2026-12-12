@@ -265,21 +265,35 @@ function redactUrlUserinfo(text: string): string {
 const EMAIL_RE =
   /(?<![\p{L}\p{N}\p{M}._%+-])[\p{L}\p{N}\p{M}._%+-]+(?:@|%40)[\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*/gu;
 
-function isRealEmailDomain(domain: string, encodedAt: boolean): boolean {
-  if (encodedAt) return /\p{L}/u.test(domain);
-  const lower = domain.toLowerCase();
-  if (lower === 'localhost') return true;
-  const lastDot = domain.lastIndexOf('.');
-  if (lastDot <= 0) return false;
-  const tld = domain.slice(lastDot + 1);
-  // Require a letter-only 2+ char TLD (or `localhost`) for literal `@` so SHA-256 releases like
-  // `cloud-agent-wrapper@<hex>` and semver prereleases like `web@2.0.0-beta.1` stay intact.
-  // ASCII IDN punycode TLDs (`xn--…`) are real domains too.
-  return /^\p{L}{2,}$/u.test(tld) || /^xn--[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(tld);
+const UNICODE_TLD_RE = /^(?:\p{L}\p{M}*){2,}$/u;
+const UNICODE_TLD_HYPHEN_PREFIX_RE = /^((?:\p{L}\p{M}*){2,})-/u;
+const PUNYCODE_TLD_RE = /^xn--[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+
+/**
+ * Returns the length of the valid email domain prefix in `domain`, or `null` when `domain` is not
+ * an email domain (e.g. SHA-256 releases like `cloud-agent-wrapper@<hex>` or semver prereleases
+ * like `web@2.0.0-beta.1`). Accepts `localhost`, Unicode letter+combining-mark TLDs (`.भारत`),
+ * ASCII IDN punycode TLDs (`xn--…`), and valid addresses followed immediately by a hyphen
+ * (`user@example.com-note` trims at `-note`).
+ */
+function matchedEmailDomainLength(domain: string, encodedAt: boolean): number | null {
+  if (encodedAt) return /\p{L}/u.test(domain) ? domain.length : null;
+  const trimmed = domain.replace(/-+$/, '');
+  if (trimmed.toLowerCase() === 'localhost') return trimmed.length;
+  const lastDot = trimmed.lastIndexOf('.');
+  if (lastDot <= 0) return null;
+  const tld = trimmed.slice(lastDot + 1);
+  if (UNICODE_TLD_RE.test(tld) || PUNYCODE_TLD_RE.test(tld)) return trimmed.length;
+  // Non-punycode DNS TLDs cannot contain hyphens: `user@example.com-tag` is a real email followed
+  // by hyphen-delimited punctuation, whereas semver (`web@2.0.0-beta.1`, `app@1.2.3-rc1`) has a
+  // digit-leading final label and is rejected.
+  const prefix = UNICODE_TLD_HYPHEN_PREFIX_RE.exec(tld);
+  if (prefix !== null) return lastDot + 1 + prefix[1].length;
+  return null;
 }
 
 /**
- * Redacts email-shaped substrings (real domains only, per `isRealEmailDomain`) to `[email]`.
+ * Redacts email-shaped substrings (real domains only, per `matchedEmailDomainLength`) to `[email]`.
  * Semver/SHA release identifiers containing `@` keep their shape.
  */
 export function redactEmailAddresses(value: string): string {
@@ -294,9 +308,12 @@ export function redactEmailAddresses(value: string): string {
     const separatorIndex = encodedAt ? address.indexOf('%40') : at;
     const separatorLength = encodedAt ? 3 : 1;
     const domain = address.slice(separatorIndex + separatorLength);
-    if (isRealEmailDomain(domain, encodedAt)) {
+    const domainLength = matchedEmailDomainLength(domain, encodedAt);
+    if (domainLength !== null) {
+      const end = match.index + separatorIndex + separatorLength + domainLength;
       out += value.slice(cursor, match.index) + '[email]';
-      cursor = match.index + address.length;
+      cursor = end;
+      EMAIL_RE.lastIndex = end;
     } else {
       const resume = match.index + separatorIndex + separatorLength;
       out += value.slice(cursor, resume);
@@ -310,13 +327,17 @@ export function redactEmailAddresses(value: string): string {
 export function assignRedactedProperty(
   out: Record<string, unknown>,
   key: string,
-  value: unknown
+  value: unknown,
+  nextSuffix: Map<string, number>
 ): void {
   let targetKey = key;
-  let suffix = 2;
-  while (Object.prototype.hasOwnProperty.call(out, targetKey)) {
+  if (Object.prototype.hasOwnProperty.call(out, targetKey)) {
+    let suffix = nextSuffix.get(key) ?? 2;
+    while (Object.prototype.hasOwnProperty.call(out, `${key}#${suffix}`)) {
+      suffix += 1;
+    }
     targetKey = `${key}#${suffix}`;
-    suffix += 1;
+    nextSuffix.set(key, suffix + 1);
   }
   Object.defineProperty(out, targetKey, {
     value,
@@ -347,8 +368,14 @@ export function redactSensitiveDeep(value: unknown, depth = 0): unknown {
   if (depth >= MAX_REDACT_DEPTH) return '[truncated]';
   if (Array.isArray(value)) return value.map(item => redactSensitiveDeep(item, depth + 1));
   const out: Record<string, unknown> = {};
+  const nextSuffix = new Map<string, number>();
   for (const [key, item] of Object.entries(value)) {
-    assignRedactedProperty(out, redactSensitive(key), redactSensitiveDeep(item, depth + 1));
+    assignRedactedProperty(
+      out,
+      redactSensitive(key),
+      redactSensitiveDeep(item, depth + 1),
+      nextSuffix
+    );
   }
   return out;
 }

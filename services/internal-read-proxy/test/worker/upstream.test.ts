@@ -134,6 +134,11 @@ describe('redactSensitive', () => {
     ],
     ['release app@1.2.3 and web@2.0.0-beta.1 stay', 'release app@1.2.3 and web@2.0.0-beta.1 stay'],
     ['person@example.xn--p1ai', '[email]'],
+    ['person@example.xn--p1ai-', '[email]-'],
+    ['person@example.भारत', '[email]'],
+    ['person@example.com-note', '[email]-note'],
+    ['person@example.com-', '[email]-'],
+    ['release app@1.2.3-rc1 stays', 'release app@1.2.3-rc1 stays'],
     ['user@host@example.com', 'user@[email]'],
     ['a@b@c@example.com', 'a@b@[email]'],
   ])('redacts %s', (input, expected) => {
@@ -178,11 +183,22 @@ describe('redactSensitive', () => {
     });
   });
 
-  it('preserves both values when two distinct email keys redact to the same key', () => {
-    expect(redactSensitiveDeep({ 'a@example.com': 1, 'b@example.com': 2 })).toEqual({
+  it('preserves colliding redacted keys in linear time without overwriting', () => {
+    expect(
+      redactSensitiveDeep({ '[email]#2': 0, 'a@example.com': 1, 'b@example.com': 2 })
+    ).toEqual({
+      '[email]#2': 0,
       '[email]': 1,
-      '[email]#2': 2,
+      '[email]#3': 2,
     });
+    const many: Record<string, number> = {};
+    for (let i = 0; i < 4000; i += 1) many[`user${i}@example.com`] = i;
+    const started = performance.now();
+    const redacted = redactSensitiveDeep(many);
+    expect(performance.now() - started).toBeLessThan(200);
+    if (typeof redacted !== 'object' || redacted === null) throw new Error('expected an object');
+    expect(Object.keys(redacted)).toHaveLength(4000);
+    expect(redacted).toMatchObject({ '[email]': 0, '[email]#4000': 3999 });
   });
 
   it('redacts every string and key of nested JSON, and cuts off runaway depth', () => {

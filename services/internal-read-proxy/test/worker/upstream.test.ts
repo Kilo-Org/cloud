@@ -165,6 +165,7 @@ describe('redactSensitive', () => {
     redactSensitive('eyJ'.repeat(100_000));
     redactSensitive(`eyJ${'.a'.repeat(100_000)}`);
     redactSensitive(`user@${'-'.repeat(100_000)}x`);
+    redactSensitive('a@b.co-'.repeat(20_000));
     expect(performance.now() - started).toBeLessThan(200);
     const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
     expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');

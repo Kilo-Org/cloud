@@ -262,8 +262,8 @@ function redactUrlUserinfo(text: string): string {
   }
   return out + text.slice(cursor);
 }
-const EMAIL_RE =
-  /([\p{L}\p{N}\p{M}._%+-]+)(@|%40)([\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*)/gu;
+const LOCAL_CHAR_RE = /^[\p{L}\p{N}\p{M}._%+-]$/u;
+const DOMAIN_STICKY_RE = /[\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*/uy;
 
 const UNICODE_TLD_RE = /^(?:\p{L}\p{M}*){2,}$/u;
 const UNICODE_TLD_LEADING_RE = /^((?:\p{L}\p{M}*){2,})/u;
@@ -319,47 +319,82 @@ function matchedEmailDomainLength(domain: string, encodedAt: boolean): number | 
   return best;
 }
 
+function findLocalStart(value: string, boundary: number, sepPos: number): number {
+  let pos = sepPos;
+  while (pos > boundary) {
+    const code = value.charCodeAt(pos - 1);
+    const step =
+      code >= 0xdc00 &&
+      code <= 0xdfff &&
+      pos - 2 >= boundary &&
+      value.charCodeAt(pos - 2) >= 0xd800 &&
+      value.charCodeAt(pos - 2) <= 0xdbff
+        ? 2
+        : 1;
+    if (!LOCAL_CHAR_RE.test(value.slice(pos - step, pos))) break;
+    pos -= step;
+  }
+  return pos;
+}
+
 /**
  * Redacts email-shaped substrings (real domains only, per `matchedEmailDomainLength`) to `[email]`.
- * SemVer and SHA release identifiers containing `@` keep their shape.
+ * Scans strictly left-to-right by separator (`@` / `%40`) in linear time with O(1) stack so
+ * overlapping addresses (`user@host@example.com`, `bob@example.com-secret@evil.com`,
+ * `alice%40example.com@host`) are scrubbed while SemVer and SHA release identifiers stay intact.
  */
 export function redactEmailAddresses(value: string): string {
-  const re = new RegExp(EMAIL_RE.source, EMAIL_RE.flags);
   let out = '';
   let cursor = 0;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(value)) !== null) {
-    const local = match[1];
-    const separator = match[2];
-    const domain = match[3];
-    const encodedAt = separator === '%40';
-    const domainStart = match.index + local.length + separator.length;
+  let boundary = 0;
+  let scanFrom = 0;
+
+  while (scanFrom < value.length) {
+    const at = value.indexOf('@', scanFrom);
+    const enc = value.indexOf('%40', scanFrom);
+    if (at === -1 && enc === -1) break;
+    const encodedAt = at === -1 || (enc !== -1 && enc < at);
+    const sepPos = encodedAt ? enc : at;
+    const sepLen = encodedAt ? 3 : 1;
+    const domainStart = sepPos + sepLen;
+
+    const localStart = findLocalStart(value, boundary, sepPos);
+    if (localStart === sepPos) {
+      scanFrom = domainStart;
+      boundary = domainStart;
+      continue;
+    }
+
+    DOMAIN_STICKY_RE.lastIndex = domainStart;
+    const domainMatch = DOMAIN_STICKY_RE.exec(value);
+    if (domainMatch === null) {
+      scanFrom = domainStart;
+      boundary = domainStart;
+      continue;
+    }
+
+    const domain = domainMatch[0];
     const domainLength = matchedEmailDomainLength(domain, encodedAt);
     if (domainLength !== null) {
       const end = domainStart + domainLength;
-      out += value.slice(cursor, match.index) + '[email]';
+      out += value.slice(cursor, localStart) + '[email]';
       // When a partial domain stopped right before a hyphen or dot delimiter (e.g.
-      // `bob@example.com-secret@evil.com`), emit that delimiter and resume after it so an
-      // overlapping email in the suffix is still matched cleanly.
+      // `bob@example.com-secret@evil.com`), emit that delimiter and advance `boundary` past it
+      // so an overlapping email in the suffix starts cleanly after the delimiter.
       const nextChar = domainLength < domain.length ? value.charCodeAt(end) : -1;
       if (nextChar === 45 || nextChar === 46) {
         out += value[end];
         cursor = end + 1;
-        re.lastIndex = end + 1;
+        boundary = end + 1;
+        scanFrom = end + 1;
       } else {
         cursor = end;
-        re.lastIndex = end;
+        boundary = end;
+        scanFrom = end;
       }
     } else {
-      // If the rejected candidate's greedy local part contains an earlier `%40` (e.g.
-      // `alice%40example.com@host`), redact that local prefix before resuming past the outer
-      // separator so embedded encoded emails are never skipped.
-      out +=
-        value.slice(cursor, match.index) +
-        (local.includes('%40') ? redactEmailAddresses(local) : local) +
-        separator;
-      cursor = domainStart;
-      re.lastIndex = domainStart;
+      scanFrom = domainStart;
+      boundary = domainStart;
     }
   }
   return out + value.slice(cursor);

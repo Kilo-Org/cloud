@@ -1151,6 +1151,32 @@ describe('iosSink widget publish', () => {
     expect(mockState.timeline[0]?.props).toMatchObject({ home: { status: 'signed_out' } });
   });
 
+  it('still restores the signed-out frame when the initial updateSnapshot throws', async () => {
+    let releaseClear: () => void = () => undefined;
+    mockClearWidgetCredential.mockImplementationOnce(
+      () =>
+        new Promise<void>(resolve => {
+          releaseClear = resolve;
+        })
+    );
+    const updateSpy = vi.spyOn(ActiveAgentsWidget, 'updateSnapshot').mockImplementationOnce(() => {
+      throw new Error('UpdatedTimelineWithoutLayout');
+    });
+    try {
+      expect(() => {
+        iosSink.publish(snapshotFor([], 0, 'signed_out'));
+      }).toThrow('UpdatedTimelineWithoutLayout');
+    } finally {
+      updateSpy.mockRestore();
+    }
+    expect(mockState.snapshots).toHaveLength(0);
+    releaseClear();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockState.snapshots).toHaveLength(1);
+    expect(mockState.snapshots[0]).toMatchObject({ home: { status: 'signed_out' } });
+  });
+
   it('does not overwrite a newer content publish when the credential clear finishes later', async () => {
     let releaseClear: () => void = () => undefined;
     mockClearWidgetCredential.mockImplementationOnce(

@@ -4,11 +4,17 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildGlanceableSnapshot } from '@kilocode/app-shared/glanceable-agents-snapshot';
 import { buildHomeWidgetData, type HomeWidgetSessionRow } from '@kilocode/app-shared/home-widget';
 
+import { i18n } from '@/i18n';
 import { type GlanceableActionFeedback, setSurfaceExtras } from '@/lib/glanceable/surface-extras';
 
 import { type WidgetFamily } from 'expo-widgets';
 
-import { activeAgentsWidgetLayout } from './active-agents-widget';
+import {
+  activeAgentsWidgetLayout,
+  refreshActiveAgentsWidgetCopy,
+  WIDGET_NAME,
+} from './active-agents-widget';
+
 import {
   buildGlanceableViewProps,
   buildWidgetPlaceholderProps,
@@ -27,7 +33,15 @@ function mockModifier(name: string) {
   return (args?: unknown) => ({ $type: name, args });
 }
 
-vi.mock('expo-widgets', () => ({ createWidget: () => ({}), widgetsDirectory: '' }));
+const createWidgetCalls = vi.hoisted((): [string, unknown, unknown][] => []);
+vi.mock('expo-widgets', () => ({
+  createWidget: (name: string, layout: unknown, initialProps: unknown) => {
+    createWidgetCalls.push([name, layout, initialProps]);
+    return { updateSnapshot: vi.fn() };
+  },
+  widgetsDirectory: '',
+}));
+
 vi.mock('@expo/ui/swift-ui', () => ({
   AccessoryWidgetBackground: mockComponent('AccessoryWidgetBackground'),
   Button: mockComponent('Button'),
@@ -851,6 +865,19 @@ describe('locked', () => {
     const tree = render(buildWidgetPlaceholderProps(translate), family);
     expect(texts(tree).join(' ')).toBe('Open Kilo to see agents');
     expect(buttons(tree)).toEqual([]);
+  });
+
+  it('registers the neutral placeholder props initially and on copy refresh', () => {
+    const expected = buildWidgetPlaceholderProps(key => i18n.t(key));
+    const initialCalls = createWidgetCalls.filter(call => call[0] === WIDGET_NAME);
+    expect(initialCalls.length).toBeGreaterThanOrEqual(1);
+    expect(initialCalls[0]?.[2]).toEqual(expected);
+
+    const beforeRefresh = initialCalls.length;
+    refreshActiveAgentsWidgetCopy();
+    const afterCalls = createWidgetCalls.filter(call => call[0] === WIDGET_NAME);
+    expect(afterCalls).toHaveLength(beforeRefresh + 1);
+    expect(afterCalls.at(-1)?.[2]).toEqual(expected);
   });
 });
 

@@ -769,16 +769,14 @@ export const iosSink: GlanceableSink = {
 
     const homeData = getHomeWidgetDataForSnapshot(snapshot);
     const props = toWidgetProps(buildGlanceableViewProps(snapshot, {}, translate, homeData));
-    ActiveAgentsWidget.updateSnapshot(props);
     // updateSnapshot leaves a single frame behind, so the shared builder adds
     // the delayed and expiry frames every timeline writer owes WidgetKit (see
-    // `widgetTimelineFrames`). Null means a terminal blank: it keeps the single
-    // frame, which the credential clear can erase, so it is written again once
-    // that clear finishes.
+    // `widgetTimelineFrames`). Null means a terminal blank: record the active
+    // terminal frame and schedule the clear before the native write so even a
+    // throwing initial updateSnapshot still restores once the clear finishes.
     const frames = widgetTimelineFrames(snapshot, props, translate, homeData);
     if (frames !== null) {
       activeTerminalWidgetFrame = null;
-      ActiveAgentsWidget.updateTimeline(frames);
     } else {
       activeTerminalWidgetFrame = {
         props,
@@ -787,8 +785,13 @@ export const iosSink: GlanceableSink = {
       };
       void triggerTerminalWidgetClear();
     }
+    ActiveAgentsWidget.updateSnapshot(props);
+    if (frames !== null) {
+      ActiveAgentsWidget.updateTimeline(frames);
+    }
     // The Live Activity counts only the sessions this device does not follow.
     const card = withoutFollowedSessions(snapshot);
+
     const contentState = liveActivityContentState(card);
     if (!isEligibleGlanceableWork(card)) {
       // ActivityKit owns removal after this call, even if JavaScript stops.

@@ -78,6 +78,32 @@ export function nextRegistrationSpecForObservedBranch(
 }
 
 /**
+ * The registration spec after a switch back to the repository default branch on
+ * a session that configures no branch. The launch root returns to
+ * `branchMode: 'default'`, so the next preparation resolves the remote default
+ * instead of trusting a possibly stale local branch.
+ */
+export function nextRegistrationSpecForDefaultBranch(
+  spec: ControlPlaneRouteSpec,
+  metadata: SessionMetadata
+): ControlPlaneRouteSpec {
+  if (spec.roots !== undefined) {
+    const launch = launchRepoFullName(metadata)?.toLowerCase();
+    if (launch === undefined) return spec;
+    return {
+      ...spec,
+      roots: spec.roots.map(root => {
+        if (root.repoFullName.toLowerCase() !== launch) return root;
+        const { branch: _branch, ...rest } = root;
+        return { ...rest, branchMode: 'default' as const };
+      }),
+    };
+  }
+  const { branch: _branch, ...rest } = spec;
+  return { ...rest, branchMode: 'default' };
+}
+
+/**
  * The registration spec after the agent switches back to the branch the
  * session configures. Only the launch root changes; its branch and checkout
  * mode return to what preparation derives without an observation.

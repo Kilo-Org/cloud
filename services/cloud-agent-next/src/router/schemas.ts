@@ -306,10 +306,6 @@ const SendMessageV2Options = z.object({
   ),
   autoCommit: z.boolean().optional().describe('Automatically commit changes after execution'),
   autoPush: z.boolean().optional().describe('Push each automatic commit to the session branch'),
-  autoBranch: z
-    .boolean()
-    .optional()
-    .describe('Create the session branch automatically; false uses the default branch'),
   condenseOnComplete: z
     .boolean()
     .optional()

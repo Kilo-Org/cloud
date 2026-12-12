@@ -726,6 +726,63 @@ describe('applyMetadataChanges', () => {
     expect(recordWorkspaceCheckout).not.toHaveBeenCalled();
   });
 
+  it('drops a stale publication branch with its status', async () => {
+    const db = createApplyMetadataDb({
+      cloudAgentWorktreeId: 'worktree_1',
+      cloudAgentSessionId: 'workspace_1',
+      initialGitUrl: 'https://github.com/acme/widgets',
+      initialStatusUpdatedAt: '2026-07-24T08:30:00.000Z',
+      initialStatusTransitionId: '01ARZ3NDEKTSV4RRFFQ69G5FAW',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['status', 'busy'],
+        ['statusOccurredAt', '2026-07-24T08:20:00.000Z'],
+        ['statusTransitionId', '01ARZ3NDEKTSV4RRFFQ69G5FAT'],
+        ['gitBranch', 'feature/stale'],
+      ])
+    );
+
+    expect(db.updateSets).toEqual([]);
+    expect(recordWorkspaceCheckout).not.toHaveBeenCalled();
+    expect(notifyUserSessionEvent).not.toHaveBeenCalled();
+  });
+
+  it('applies the branch carried by a newer forced snapshot', async () => {
+    const db = createApplyMetadataDb({
+      cloudAgentWorktreeId: 'worktree_1',
+      cloudAgentSessionId: 'workspace_1',
+      initialGitUrl: 'https://github.com/acme/widgets',
+      initialStatusUpdatedAt: '2026-07-24T08:20:00.000Z',
+      initialStatusTransitionId: '01ARZ3NDEKTSV4RRFFQ69G5FAT',
+    });
+    vi.mocked(getWorkerDb).mockReturnValue(db as never);
+
+    await applyMetadataChanges(
+      env,
+      'usr_1',
+      'ses_1',
+      new Map([
+        ['status', 'idle'],
+        ['statusOccurredAt', '2026-07-24T08:30:00.000Z'],
+        ['statusTransitionId', '01ARZ3NDEKTSV4RRFFQ69G5FAW'],
+        ['gitBranch', 'feature/carried'],
+      ])
+    );
+
+    expect(db.updateSets[0]).toMatchObject({ git_branch: 'feature/carried' });
+    expect(recordWorkspaceCheckout).toHaveBeenCalledWith(
+      db,
+      'usr_1',
+      expect.objectContaining({ gitBranch: 'feature/carried' })
+    );
+  });
+
   it('projects blocker clearing at source time without inventing history from the projection', async () => {
     const db = createApplyMetadataDb({ initialStatus: 'question' });
     vi.mocked(getWorkerDb).mockReturnValue(db as never);

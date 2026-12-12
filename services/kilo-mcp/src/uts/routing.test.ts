@@ -762,6 +762,33 @@ describe('UTS /mcp handler wiring', () => {
       error: { message: 'Unknown tool "send_feedback". Available tools: search, call.' },
     });
     expect(readExchange).not.toHaveBeenCalled();
+
+    // Org-bound UTS invoke tokens cannot call personal-tenant `feedback.submit`;
+    // hide and refuse `send_feedback` instead of advertising an unusable tool.
+    const orgInvokeExchange = vi.fn(async () => 'Bearer delegated');
+    vi.mocked(readUtsRequest).mockResolvedValue({
+      ...caller(orgInvokeExchange, true),
+      organizationId,
+    });
+    const orgList = (await (
+      await worker.fetch(rpc('tools/list'), utsEnv({}), ctx)
+    ).json()) as { result: { tools: Array<{ name: string }> } };
+    expect(orgList.result.tools.map(t => t.name)).toEqual(['search', 'call']);
+
+    const orgInit = (await (
+      await worker.fetch(rpc('initialize', {}), utsEnv({}), ctx)
+    ).json()) as { result: { instructions: string } };
+    expect(orgInit.result.instructions).not.toContain('send_feedback');
+
+    const orgRefused = await worker.fetch(
+      rpc('tools/call', { name: 'send_feedback', arguments: { feedback_text: 'test' } }),
+      utsEnv({}),
+      ctx
+    );
+    expect(await orgRefused.json()).toMatchObject({
+      error: { message: 'Unknown tool "send_feedback". Available tools: search, call.' },
+    });
+    expect(orgInvokeExchange).not.toHaveBeenCalled();
   });
 
   it('runs the semantic stage behind the allowance and keeps only consent-catalog matches', async () => {

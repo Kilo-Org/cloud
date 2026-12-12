@@ -2,6 +2,8 @@ import {
   KILO_MCP_CATALOG_INVOKE_SCOPE,
   KILO_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
   isGuardedMcpTarget,
+  mcpInvokeTenantForTarget,
+  mcpInvokeTenantMatches,
 } from '@kilocode/uts-contracts';
 import {
   ENVIRONMENT_SETUP_INSTRUCTIONS,
@@ -359,10 +361,15 @@ export function canUseProtectedActions(auth: ForwardedAuth): boolean {
  * authority connections never expose a mutation tool.
  */
 export function canUseSendFeedback(auth: ForwardedAuth, activeCatalog: Catalog): boolean {
-  return (
-    auth.cloudAgentAuthority === undefined &&
-    Object.prototype.hasOwnProperty.call(activeCatalog, FEEDBACK_CATALOG_PATH)
-  );
+  if (auth.cloudAgentAuthority !== undefined) return false;
+  if (!Object.prototype.hasOwnProperty.call(activeCatalog, FEEDBACK_CATALOG_PATH)) return false;
+  const feedbackRow = activeCatalog[FEEDBACK_CATALOG_PATH];
+  if (!feedbackRow) return false;
+  if (auth.credential === 'uts') {
+    const tenant = mcpInvokeTenantForTarget(feedbackRow.path, [feedbackRow.inputSchema]);
+    return mcpInvokeTenantMatches(auth.organizationId ?? null, {}, tenant);
+  }
+  return true;
 }
 
 /** The ordinary unknown-tool refusal; an unpublished name is never disclosed. */

@@ -148,11 +148,11 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
         const { picker, sessionNeedsStepUp, hasPasskey, consentedOrgs } =
           showPicker || stale
             ? await deps.thirdParty(async store => {
-              const picker = showPicker
-                ? await consentOrganizationPicker(
-                    (accountId, clientId) => store.consentOrganizations(accountId, clientId),
-                    session.accountId,
-                    client.clientId,
+                const picker = showPicker
+                  ? await consentOrganizationPicker(
+                      (accountId, clientId) => store.consentOrganizations(accountId, clientId),
+                      session.accountId,
+                      client.clientId,
                       pending.scopes,
                       deps.scopes,
                       pending.orgHint,

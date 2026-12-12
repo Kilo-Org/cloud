@@ -15,7 +15,7 @@ import {
   type InternalReadProxyTtlDays,
 } from '@kilocode/sts-contracts';
 import { DurableObject } from 'cloudflare:workers';
-import { and, desc, eq, gt, isNull, lte } from 'drizzle-orm';
+import { and, asc, desc, eq, gt, isNull, lte } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import migrations from '../drizzle.token-ledger/migrations';
@@ -34,6 +34,7 @@ const TOKEN_RETENTION_MS = 30 * DAY_MS;
 const RATE_WINDOW_RETENTION_MS = 2 * MINUTE_MS;
 const SERVICE_KEY = 'ledger-service';
 const WATERMARK_PRUNE_CUTOFF_KEY = 'watermark-prune-cutoff';
+const WATERMARK_PRUNE_BATCH_SIZE = 500;
 // Bound in-flight DB queries/explains per subject (across all tokens) so one principal can never
 // saturate the shared 5-connection Hyperdrive origin pool.
 // 45s TTL strictly exceeds max DB connect (5s) + statement timeout (30s) + driver teardown (2s) = 37s.
@@ -1087,11 +1088,15 @@ export class TokenLedgerDO extends DurableObject<Env> {
       this.ctx.storage.transactionSync(() => {
         // Periodically clean up coverage watermarks of expired tokens alongside 30-day row
         // retention so watermark keys never outlive their token lifecycle.
-        // Clean up watermarks only for tokens that expired since the previous successful cutoff,
-        // avoiding revisiting retained expired tokens ~720 times over their 30-day retention window.
+        // Clean up watermarks in bounded batches ordered by `expiresAt` (never unbounded on first
+        // run), advancing the cutoff only through the processed batch, and also delete any
+        // watermark keys belonging to rows purged by the 30-day retention delete below.
         const lastWatermarkCutoff = this.ctx.storage.kv.get<number>(WATERMARK_PRUNE_CUTOFF_KEY);
         const staleWatermarks = this.#db
-          .select({ tokenId: schema.readProxyToken.tokenId })
+          .select({
+            tokenId: schema.readProxyToken.tokenId,
+            expiresAt: schema.readProxyToken.expiresAt,
+          })
           .from(schema.readProxyToken)
           .where(
             lastWatermarkCutoff === undefined
@@ -1101,15 +1106,25 @@ export class TokenLedgerDO extends DurableObject<Env> {
                   lte(schema.readProxyToken.expiresAt, now)
                 )
           )
+          .orderBy(asc(schema.readProxyToken.expiresAt))
+          .limit(WATERMARK_PRUNE_BATCH_SIZE)
           .all();
         for (const row of staleWatermarks) {
           this.ctx.storage.kv.delete(feedVerifiedKey(row.tokenId));
         }
-        this.ctx.storage.kv.put(WATERMARK_PRUNE_CUTOFF_KEY, now);
-        this.#db
+        const nextCutoff =
+          staleWatermarks.length < WATERMARK_PRUNE_BATCH_SIZE
+            ? now
+            : staleWatermarks[staleWatermarks.length - 1].expiresAt;
+        this.ctx.storage.kv.put(WATERMARK_PRUNE_CUTOFF_KEY, nextCutoff);
+        const deletedTokens = this.#db
           .delete(schema.readProxyToken)
           .where(lte(schema.readProxyToken.expiresAt, pruneBefore))
-          .run();
+          .returning({ tokenId: schema.readProxyToken.tokenId })
+          .all();
+        for (const row of deletedTokens) {
+          this.ctx.storage.kv.delete(feedVerifiedKey(row.tokenId));
+        }
         this.#db
           .delete(schema.revocationOperation)
           .where(lte(schema.revocationOperation.appliedAt, pruneBefore))

@@ -93,8 +93,9 @@ export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> 
   invalidBodyMessage: string;
   buildAuditMetadata(body: Body): Promise<RouteAuditMetadata>;
   /**
-   * Resolves the backend (binding, credential) after atomic ledger admission and before recording
-   * `query.admitted`, so a route that cannot run refuses without leaving an admitted audit row.
+   * Resolves the backend closure (binding or isolate-cached STS secret) before atomic ledger
+   * admission so `admitExecution` can commit `query.admitted` in one transaction. The returned
+   * executor runs ONLY after atomic admission succeeds, and no secret ever reaches the caller.
    */
   connect(
     env: Env,

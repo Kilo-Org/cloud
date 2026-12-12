@@ -260,6 +260,8 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
     } else if (principal.kind === 'workload') {
       // Zero-RPC local expiry recheck immediately before executor invocation so a workload JWT
       // that expired while awaiting admission or alarm scheduling never touches upstream.
+      // Admin tokens need no extra hop here: their atomic ledger admission ran immediately before
+      // `runAdmittedQuery` with zero intervening network await and no separate local expiry clock.
       let recheck: ConfirmDispatchResult;
       try {
         recheck = await reconfirmDispatch();

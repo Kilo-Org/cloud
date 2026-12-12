@@ -6,7 +6,7 @@ import {
   type AuditEvent,
   type AuditRelayStore,
 } from '@kilocode/sts-contracts';
-import { asc, eq, gt } from 'drizzle-orm';
+import { and, asc, eq, gt, inArray, lt, lte } from 'drizzle-orm';
 import { drizzle, type DrizzleSqliteDODatabase } from 'drizzle-orm/durable-sqlite';
 import { auditEvent, auditPrune, auditWatermark } from './audit/sqlite-schema';
 
@@ -27,6 +27,7 @@ export class AuditOutbox {
   readonly #db: DrizzleSqliteDODatabase;
   readonly #queue: Queue;
   #scheduledAlarmAt: number | null = null;
+  #alarmChain: Promise<void> = Promise.resolve();
 
   constructor(storage: DurableObjectStorage, queue: Queue) {
     this.#storage = storage;
@@ -40,25 +41,31 @@ export class AuditOutbox {
   }
 
   /**
-   * Arms an alarm at or before `atMs`, skipping `storage.getAlarm()` when this isolate already
-   * holds a live alarm watermark `<= atMs`. Hibernation clears the field, safely falling back to
-   * `storage.getAlarm()`.
+   * Arms an alarm at or before `atMs`, serialized behind `#alarmChain` so concurrent callers
+   * never interleave `getAlarm()`/`setAlarm()` and overwrite an earlier alarm with a later one.
+   * Skips `storage.getAlarm()` when this isolate already holds a live alarm watermark `<= atMs`.
    */
   async scheduleAlarm(atMs: number, nowMs = Date.now()): Promise<void> {
-    if (
-      this.#scheduledAlarmAt !== null &&
-      this.#scheduledAlarmAt > nowMs &&
-      this.#scheduledAlarmAt <= atMs
-    ) {
-      return;
-    }
-    const existing = await this.#storage.getAlarm();
-    if (existing === null || atMs < existing) {
-      await this.#storage.setAlarm(atMs);
-      this.#scheduledAlarmAt = atMs;
-    } else {
-      this.#scheduledAlarmAt = existing;
-    }
+    const run = async (): Promise<void> => {
+      const effectiveNow = Math.max(nowMs, Date.now());
+      if (
+        this.#scheduledAlarmAt !== null &&
+        this.#scheduledAlarmAt > effectiveNow &&
+        this.#scheduledAlarmAt <= atMs
+      ) {
+        return;
+      }
+      const existing = await this.#storage.getAlarm();
+      if (existing === null || atMs < existing) {
+        await this.#storage.setAlarm(atMs);
+        this.#scheduledAlarmAt = atMs;
+      } else {
+        this.#scheduledAlarmAt = existing;
+      }
+    };
+    const next = this.#alarmChain.then(run, run);
+    this.#alarmChain = next.catch(() => undefined);
+    await next;
   }
 
   /**
@@ -127,13 +134,17 @@ export class AuditOutbox {
     let hitBatchCap = false;
     if (oldest !== undefined && oldest.seq <= wm && oldest.createdAt < cutoff) {
       for (let i = 0; i < PRUNE_MAX_BATCHES; i += 1) {
-        const cursor = this.#storage.sql.exec(
-          'DELETE FROM audit_event WHERE seq IN (SELECT seq FROM audit_event WHERE seq <= ? AND created_at < ? ORDER BY seq ASC LIMIT ?)',
-          wm,
-          cutoff,
-          PRUNE_BATCH_ROWS
-        );
-        const deleted = cursor.rowsWritten;
+        const batchSubquery = this.#db
+          .select({ seq: auditEvent.seq })
+          .from(auditEvent)
+          .where(and(lte(auditEvent.seq, wm), lt(auditEvent.createdAt, cutoff)))
+          .orderBy(asc(auditEvent.seq))
+          .limit(PRUNE_BATCH_ROWS);
+        const deleted = this.#db
+          .delete(auditEvent)
+          .where(inArray(auditEvent.seq, batchSubquery))
+          .returning({ seq: auditEvent.seq })
+          .all().length;
         if (deleted < PRUNE_BATCH_ROWS) break;
         if (i === PRUNE_MAX_BATCHES - 1) hitBatchCap = true;
       }

@@ -25,9 +25,13 @@ declare module 'pg' {
 
 const CONNECT_TIMEOUT_MS = 5_000;
 const MAX_SINGLE_ROW_WIRE_BYTES = 262_144; // 256 KiB text wire size per row
-// Cumulative server-side text wire budget: above the 2 MB JSON cap so JSON escaping or PG
-// formatting whitespace never under-delivers, while strictly bounding bytes leaving PostgreSQL.
-const MAX_QUERY_WIRE_BUDGET_BYTES = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES + 262_144;
+// Cumulative server-side composite-text budget: >= 2× the 2 MB JSON cap so `jsonb`/array/quoted
+// composite text formatting (~1.6× larger than compact JSON) never under-delivers, while keeping
+// Worker memory strictly bounded (< 6 MiB) and letting exact JS JSON accounting decide truncation.
+const MAX_QUERY_WIRE_BUDGET_BYTES = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES * 2 + 262_144;
+// Conservative wire-byte threshold below which a preceding prefix cannot possibly have reached
+// the 2 MB JSON cap even under worst-case 6× control-character escaping (`\u0001`).
+const MAX_WIRE_BEFORE_OVERSIZE_ABORT = Math.floor(INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES / 6);
 // Hard socket ceiling covering `MAX_QUERY_WIRE_BUDGET_BYTES` + 1 max row + worst-case DataRow
 // framing for 1,000 rows × (256 user + 4 internal columns) × 4-byte field headers + RowDescription.
 const MAX_QUERY_WIRE_BYTES_IN = MAX_QUERY_WIRE_BUDGET_BYTES + MAX_SINGLE_ROW_WIRE_BYTES + 1_310_720;
@@ -354,50 +358,101 @@ async function executeReadOnlyQueryInternal(
         `WHERE ${outer}.${rnCol} <= ${maxRows} ` +
         `AND (${outer}.${cumCol} - ${outer}.${lenCol}) <= ${MAX_QUERY_WIRE_BUDGET_BYTES} ` +
         `AND CAST((CASE WHEN ${outer}.${lenCol} > ${MAX_SINGLE_ROW_WIRE_BYTES} ` +
-        `AND (${outer}.${rnCol} = 1 OR (${outer}.${cumCol} - ${outer}.${lenCol}) < ${INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES}) ` +
+        `AND (${outer}.${rnCol} = 1 OR (${outer}.${cumCol} - ${outer}.${lenCol}) < ${MAX_WIRE_BEFORE_OVERSIZE_ABORT}) ` +
         `THEN 'IRP_ROW_TOO_LARGE' WHEN ${outer}.${lenCol} > ${MAX_SINGLE_ROW_WIRE_BYTES} THEN '0' ELSE '1' END) AS integer) = 1`;
 
-      const fetched = await client.query<unknown[]>({
-        text: boundedSql,
-        values: [...(input.params ?? [])],
-        rowMode: 'array',
-        queryMode: 'extended',
-      });
-
-      if (remainingMs() === null) {
-        return { result: { status: 'timeout' } };
-      }
-
-      const userFieldCount = Math.max(0, fetched.fields.length - 4);
-      if (userFieldCount > INTERNAL_READ_PROXY_DB_MAX_COLUMNS) {
-        return {
-          result: {
-            status: 'query_error',
-            code: 'TOO_MANY_COLUMNS',
-            message: `Query returned ${userFieldCount} columns (max ${INTERNAL_READ_PROXY_DB_MAX_COLUMNS})`,
-          },
-        };
-      }
-
-      const columns = new Array<{ name: string; dataTypeId: number }>(userFieldCount);
-      for (let i = 0; i < userFieldCount; i += 1) {
-        const field = fetched.fields[i];
-        columns[i] = { name: field.name, dataTypeId: field.dataTypeID };
-      }
-
-      const columnsJson = JSON.stringify(columns);
-      // Exact envelope size budget: `{"status":"ok","columns":...,"rows":[...],"rowCount":N,"truncated":false,"durationMs":N}`
-      // Reserve 128 bytes for the fixed keys and integer/boolean fields.
-      let approxBytes = utf8ByteLength(columnsJson) + 128;
-
+      // Stream rows via a `pg.Query` `'row'` listener so `pg` never accumulates an intermediate
+      // raw-row array (`_accumulateRows = false`), wide `>256`-column projections abort on the
+      // first RowDescription before buffering rows or tripping the socket cap, and rows past the
+      // 2 MB JSON cap are dropped immediately.
+      let userFieldCount = 0;
+      let columns: Array<{ name: string; dataTypeId: number }> | null = null;
+      let columnsJson = '[]';
+      let approxBytes = 0;
       const rows: unknown[][] = [];
       const rowJsonParts: string[] | null = assembleEncodedBody ? [] : null;
       let truncated = false;
       let lastRowHasMore = false;
       let hitCap = false;
+      let earlyOutcome: ExecutedDbQueryInternal | null = null;
 
-      for (let r = 0; r < fetched.rows.length; r += 1) {
-        const rawRow = fetched.rows[r];
+      const initColumns = (fields: readonly pg.FieldDef[]): boolean => {
+        if (columns !== null) return true;
+        userFieldCount = Math.max(0, fields.length - 4);
+        if (userFieldCount > INTERNAL_READ_PROXY_DB_MAX_COLUMNS) {
+          earlyOutcome = {
+            result: {
+              status: 'query_error',
+              code: 'TOO_MANY_COLUMNS',
+              message: `Query returned ${userFieldCount} columns (max ${INTERNAL_READ_PROXY_DB_MAX_COLUMNS})`,
+            },
+          };
+          return false;
+        }
+        columns = new Array<{ name: string; dataTypeId: number }>(userFieldCount);
+        for (let i = 0; i < userFieldCount; i += 1) {
+          const field = fields[i];
+          columns[i] = { name: field.name, dataTypeId: field.dataTypeID };
+        }
+        columnsJson = JSON.stringify(columns);
+        // Reserve 128 bytes for the fixed envelope keys and integer/boolean fields.
+        approxBytes = utf8ByteLength(columnsJson) + 128;
+        return true;
+      };
+
+      const destroySocket = () => {
+        if (!('connection' in client)) return;
+        const conn: unknown = client.connection;
+        if (conn === null || typeof conn !== 'object' || !('stream' in conn)) return;
+        const stream = conn.stream as PgStreamLike | undefined;
+        try {
+          stream?.destroy?.();
+        } catch {
+          // Ignore teardown errors; `withReadOnlyClient` closes the client in `finally`.
+        }
+      };
+
+      const done = Promise.withResolvers<void>();
+      let settled = false;
+      const finishOk = () => {
+        if (settled) return;
+        settled = true;
+        done.resolve();
+      };
+      const finishErr = (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        done.reject(err);
+      };
+      const queryConfig: pg.QueryArrayConfig<unknown[]> = {
+        text: boundedSql,
+        values: [...(input.params ?? [])],
+        rowMode: 'array',
+        queryMode: 'extended',
+      };
+      // Pass completion callback into `new pg.Query` because `pg.Client` wraps `query.callback`
+      // when `query_timeout` is set, which suppresses `queryObj`'s `'error'` event on PG errors.
+      const queryObj = new pg.Query<unknown[]>(queryConfig, (err, endResult) => {
+        if (err) {
+          if (earlyOutcome !== null) {
+            finishOk();
+          } else {
+            finishErr(err);
+          }
+          return;
+        }
+        if (earlyOutcome === null) {
+          initColumns(endResult.fields);
+        }
+        finishOk();
+      });
+      queryObj.on('row', (rawRow: unknown[], result?: pg.ResultBuilder<unknown[]>) => {
+        if (earlyOutcome !== null || hitCap) return;
+        if (result && !initColumns(result.fields)) {
+          destroySocket();
+          finishOk();
+          return;
+        }
         const hasMore = Boolean(rawRow[userFieldCount + 3]);
         const serializedRow = new Array<unknown>(userFieldCount);
         for (let c = 0; c < userFieldCount; c += 1) {
@@ -407,26 +462,40 @@ async function executeReadOnlyQueryInternal(
         const rowBytes = utf8ByteLength(rowJson) + 1;
         if (approxBytes + rowBytes > INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES) {
           if (rows.length === 0) {
-            return { result: { status: 'response_too_large' } };
+            earlyOutcome = { result: { status: 'response_too_large' } };
+            destroySocket();
+            finishOk();
+            return;
           }
           truncated = true;
           hitCap = true;
-          break;
+          return;
         }
         rows.push(serializedRow);
         if (rowJsonParts !== null) rowJsonParts.push(rowJson);
         approxBytes += rowBytes;
         lastRowHasMore = hasMore;
+      });
+      client.query(queryObj);
+      await done.promise;
+
+      if (earlyOutcome !== null) {
+        return earlyOutcome;
+      }
+
+      if (remainingMs() === null) {
+        return { result: { status: 'timeout' } };
       }
 
       if (!hitCap && lastRowHasMore) {
         truncated = true;
       }
 
+      const finalColumns = columns ?? [];
       const durationMs = Math.max(0, Date.now() - startedAt);
       const result: InternalReadProxyDbQueryResult = {
         status: 'ok',
-        columns,
+        columns: finalColumns,
         rows,
         rowCount: rows.length,
         truncated,

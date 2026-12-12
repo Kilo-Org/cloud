@@ -2066,4 +2066,95 @@ describe('internal-read-proxy HTTP handler', () => {
     expect(res2.status).toBe(401);
     expect(await res2.json()).toEqual({ status: 'unauthorized' });
   });
+
+  it('sweepActiveTokensAgainstUtsFeed falls back to per-token RPCs on a fresh DO stub when an older DO lacks applyFeedSweepBatch', async () => {
+    const baseNow = Date.now();
+    const subject = 'admin-sweep-old-do';
+    const dbLedger = tokenLedgerStub(env, readConfig(env), 'db');
+    const keepTok = await dbLedger.mint({
+      subject,
+      service: 'db',
+      name: 'Keep',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: baseNow - 1_000,
+    });
+    const revTok = await dbLedger.mint({
+      subject,
+      service: 'db',
+      name: 'RevokeMe',
+      ttlDays: 7,
+      permissionGeneration: 1,
+      nowMs: baseNow - 10_000,
+    });
+    expect(keepTok.status).toBe('minted');
+    expect(revTok.status).toBe('minted');
+    if (keepTok.status !== 'minted' || revTok.status !== 'minted') return;
+
+    const getCalls: number[] = [];
+    const fallbackMethods: string[] = [];
+    const oldDoEnv: Env = {
+      ...env,
+      TOKEN_LEDGER_DO: {
+        ...env.TOKEN_LEDGER_DO,
+        idFromName: (name: string) => env.TOKEN_LEDGER_DO.idFromName(name),
+        get: (id: DurableObjectId) => {
+          getCalls.push(1);
+          const real = env.TOKEN_LEDGER_DO.get(id);
+          return new Proxy(real, {
+            get(target, prop, receiver) {
+              if (prop === 'applyFeedSweepBatch') {
+                return async () => {
+                  throw new TypeError(
+                    'The RPC receiver does not implement the method "applyFeedSweepBatch".'
+                  );
+                };
+              }
+              if (prop === 'recordTokenFeedCheck') {
+                return async (input: Parameters<typeof real.recordTokenFeedCheck>[0]) => {
+                  fallbackMethods.push(`check:${input.tokenId}`);
+                  return await target.recordTokenFeedCheck(input);
+                };
+              }
+              if (prop === 'revokeTokenFromFeed') {
+                return async (input: Parameters<typeof real.revokeTokenFromFeed>[0]) => {
+                  fallbackMethods.push(`revoke:${input.tokenId}`);
+                  return await target.revokeTokenFromFeed(input);
+                };
+              }
+              return Reflect.get(target, prop, receiver);
+            },
+          });
+        },
+      } as typeof env.TOKEN_LEDGER_DO,
+    };
+
+    const sweepAuth = fakeAuthDeps({
+      verifier: {
+        ...fakeAuthDeps().verifier,
+        checkBrowserSession: vi.fn(async (record: { sid: string }) => {
+          if (record.sid === revTok.summary.tokenId) {
+            return { ok: false as const, status: 401 as const, reason: 'revoked_session' as const };
+          }
+          return { ok: true as const, feedHeadAt: baseNow };
+        }),
+      } as AuthDeps['verifier'],
+    });
+
+    const summary = await sweepActiveTokensAgainstUtsFeed(oldDoEnv, {
+      authDeps: () => sweepAuth,
+      nowMs: () => baseNow,
+    });
+    expect(summary.checked).toBeGreaterThanOrEqual(2);
+    expect(summary.revoked).toBeGreaterThanOrEqual(1);
+    expect(fallbackMethods).toContain(`check:${keepTok.summary.tokenId}`);
+    expect(fallbackMethods).toContain(`revoke:${revTok.summary.tokenId}`);
+    // Fresh DO stubs were obtained after the missing-method throw (5 list + 1 recreate + >=2 items).
+    expect(getCalls.length).toBeGreaterThanOrEqual(8);
+
+    const remaining = await dbLedger.listActiveTokensForRevocationSweep({ nowMs: baseNow });
+    expect(remaining.some(t => t.tokenId === revTok.summary.tokenId)).toBe(false);
+    expect(remaining.some(t => t.tokenId === keepTok.summary.tokenId)).toBe(true);
+    await dbLedger.revoke({ subject, tokenId: keepTok.summary.tokenId, service: 'db' });
+  });
 });

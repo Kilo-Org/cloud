@@ -362,6 +362,44 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         expect(wideResult.columns).toHaveLength(250);
         expect(wideResult.rowCount).toBeGreaterThan(0);
       }
+
+      // JSONB-heavy result (~1.6× PG composite-text expansion vs compact JSON: ~2.5 MiB wire text
+      // vs ~1.6 MiB JSON) returns all 1,000 rows without premature server-side text truncation.
+      const pairsA = Array.from({ length: 40 }, (_, idx) => `'k${idx}', 'v${idx}'`).join(', ');
+      const pairsB = Array.from({ length: 40 }, (_, idx) => `'m${idx}', 'w${idx}'`).join(', ');
+      const jsonbExpr = `jsonb_build_object(${pairsA}) || jsonb_build_object(${pairsB})`;
+      const jsonbResult = await executeReadOnlyQuery(connStr, {
+        sql: `SELECT g, ${jsonbExpr} AS a, ${jsonbExpr} AS b FROM generate_series(1, 1000) AS g`,
+      });
+      expect(jsonbResult.status).toBe('ok');
+      if (jsonbResult.status === 'ok') {
+        expect(jsonbResult.rowCount).toBe(1000);
+        expect(jsonbResult.truncated).toBe(false);
+      }
+
+      // Escape-heavy prefix (`chr(1)` expands 6× in JSON) followed by a 300 KiB row returns the
+      // valid truncated prefix instead of aborting the whole query with `response_too_large`.
+      const escapePrefix = await executeReadOnlyQuery(connStr, {
+        sql: "SELECT g, repeat(chr(1), 100000) AS s FROM generate_series(1, 4) AS g UNION ALL SELECT 5, repeat('z', 300000)",
+        maxRows: 10,
+      });
+      expect(escapePrefix.status).toBe('ok');
+      if (escapePrefix.status === 'ok') {
+        expect(escapePrefix.rowCount).toBeGreaterThan(0);
+        expect(escapePrefix.rowCount).toBeLessThanOrEqual(4);
+        expect(escapePrefix.truncated).toBe(true);
+      }
+
+      // Very wide >256-column projection aborts on the first streamed row with `TOO_MANY_COLUMNS`
+      // instead of buffering up to the socket ceiling and returning `response_too_large`.
+      const wide400 = Array.from({ length: 400 }, (_, idx) => `g + ${idx} AS c${idx}`).join(', ');
+      const tooWideManyRows = await executeReadOnlyQuery(connStr, {
+        sql: `SELECT ${wide400} FROM generate_series(1, 1000) AS g`,
+      });
+      expect(tooWideManyRows.status).toBe('query_error');
+      if (tooWideManyRows.status === 'query_error') {
+        expect(tooWideManyRows.code).toBe('TOO_MANY_COLUMNS');
+      }
     } finally {
       if (createdDb) {
         const cleanup = new pg.Client({ connectionString: PG_SUPER_URL });

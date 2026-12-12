@@ -90,11 +90,17 @@ type CachedTokenMeta = {
 const tokenMetaCache = new Map<string, CachedTokenMeta>();
 
 function rememberTokenMeta(tokenHash: string, token: AuthenticatedToken): void {
-  if (tokenMetaCache.size >= MAX_TOKEN_META_CACHE && !tokenMetaCache.has(tokenHash)) {
+  const existing = tokenMetaCache.get(tokenHash);
+  if (existing === undefined && tokenMetaCache.size >= MAX_TOKEN_META_CACHE) {
     const oldestKey = tokenMetaCache.keys().next().value;
     if (oldestKey !== undefined) tokenMetaCache.delete(oldestKey);
   }
-  tokenMetaCache.set(tokenHash, { token });
+  tokenMetaCache.set(tokenHash, {
+    token,
+    ...(existing?.rateLimitedUntilMs === undefined
+      ? {}
+      : { rateLimitedUntilMs: existing.rateLimitedUntilMs }),
+  });
 }
 
 function evictSubjectTokens(subject: string): void {
@@ -951,6 +957,8 @@ export async function handleRequest(
         return unavailable503();
       }
       if (fallbackAdmission.status === 'rate_limited') {
+        liveCachedMeta.rateLimitedUntilMs =
+          effectiveNowMs + fallbackAdmission.retryAfterSeconds * 1000;
         return jsonResponse(fallbackAdmission, 429, fallbackAdmission.retryAfterSeconds);
       }
       if (fallbackAdmission.status !== 'acquired') {
@@ -1053,6 +1061,10 @@ export async function handleRequest(
       return unavailable503();
     }
     if (admission.status === 'rate_limited') {
+      const entry = tokenMetaCache.get(tokenHash);
+      if (entry !== undefined) {
+        entry.rateLimitedUntilMs = effectiveNowMs + admission.retryAfterSeconds * 1000;
+      }
       return jsonResponse(admission, 429, admission.retryAfterSeconds);
     }
     if (admission.status !== 'acquired') {

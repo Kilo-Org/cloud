@@ -114,12 +114,6 @@ function redactQuotedSecrets(text: string): string {
   return chunks.join('');
 }
 
-// Structured Sentry release IDs (e.g. `web@2.0.0-beta.rc`, `web@2.0.0-beta.rc-canary`,
-// `web@2.0.0-beta.rc-`) must remain reusable as exact release lookup keys while still scrubbing
-// credentials and non-release email addresses.
-const SEMVER_RELEASE_ID =
-  /^[A-Za-z0-9._-]+@v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/i;
-
 function scrubSentryHeaders(value: string): string {
   return value
     .replace(CookieHeader, '[secret]')
@@ -127,18 +121,23 @@ function scrubSentryHeaders(value: string): string {
     .replace(AuthorizationHeader, 'Authorization: [secret]');
 }
 
-const Text = z
-  .string()
-  .transform(value =>
-    redactSensitive(redactQuotedSecrets(redactSensitive(scrubSentryHeaders(value))))
-  );
+function projectText(value: string): string {
+  return redactSensitive(redactQuotedSecrets(redactSensitive(scrubSentryHeaders(value))));
+}
 
-const ReleaseVersionText = z.string().transform(value => {
+// Structured Sentry release fields (`Release.version`, `Event.release`, and `release` tags) use
+// exact full-domain email redaction so hyphenated SemVer prereleases (`web@2.0.0-beta.rc-canary`,
+// `web@2.0.0-beta.rc-`) stay reusable as release lookup keys while real email-shaped release
+// strings (`person@1.2.3-beta.example.com`) are still scrubbed.
+function projectReleaseVersion(value: string): string {
   const scrubbed = redactCredentials(
     redactQuotedSecrets(redactCredentials(scrubSentryHeaders(value)))
   );
-  return SEMVER_RELEASE_ID.test(scrubbed) ? scrubbed : redactEmailAddresses(scrubbed);
-});
+  return redactEmailAddresses(scrubbed, { exactDomainOnly: true });
+}
+
+const Text = z.string().transform(projectText);
+const ReleaseVersionText = z.string().transform(projectReleaseVersion);
 const OptionalText = Text.nullish().catch(undefined);
 const OptionalInt = z.number().int().nullish().catch(undefined);
 
@@ -260,7 +259,12 @@ const Breadcrumbs = z.object({
 });
 
 const Message = z.object({ formatted: OptionalText, message: OptionalText });
-const Tag = z.object({ key: Text.pipe(SentryTagKeySchema), value: Text });
+const Tag = z
+  .object({ key: Text.pipe(SentryTagKeySchema), value: z.string() })
+  .transform(({ key, value }) => ({
+    key,
+    value: key === 'release' ? projectReleaseVersion(value) : projectText(value),
+  }));
 
 export const Event = z
   .object({

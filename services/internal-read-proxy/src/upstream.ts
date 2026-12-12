@@ -283,8 +283,19 @@ function trimTrailingHyphens(value: string): string {
  * followed immediately by hyphen, dot, or digit suffixes (`person@example.com-note`,
  * `person@example.com-retry.2`, `person@example.com123`, `person@1.2.3-beta.example.com123`).
  */
-function matchedEmailDomainLength(domain: string, encodedAt: boolean): number | null {
+function matchedEmailDomainLength(
+  domain: string,
+  encodedAt: boolean,
+  exactDomainOnly: boolean
+): number | null {
   if (encodedAt) return /\p{L}/u.test(domain) ? domain.length : null;
+  if (domain.toLowerCase() === 'localhost') return domain.length;
+  const rawLastDot = domain.lastIndexOf('.');
+  if (rawLastDot > 0) {
+    const rawTld = domain.slice(rawLastDot + 1);
+    if (UNICODE_TLD_RE.test(rawTld) || PUNYCODE_TLD_RE.test(rawTld)) return domain.length;
+  }
+  if (exactDomainOnly) return null;
   const trimmed = trimTrailingHyphens(domain);
   if (trimmed.toLowerCase() === 'localhost') return trimmed.length;
   const lastDot = trimmed.lastIndexOf('.');
@@ -334,7 +345,11 @@ function findLocalStart(value: string, boundary: number, sepPos: number): number
  * overlapping addresses (`user@host@example.com`, `bob@example.com-secret@evil.com`,
  * `alice%40example.com@host`) are scrubbed while SemVer and SHA release identifiers stay intact.
  */
-export function redactEmailAddresses(value: string): string {
+export function redactEmailAddresses(
+  value: string,
+  options?: { exactDomainOnly?: boolean }
+): string {
+  const exactDomainOnly = options?.exactDomainOnly === true;
   let out = '';
   let cursor = 0;
   let boundary = 0;
@@ -367,7 +382,7 @@ export function redactEmailAddresses(value: string): string {
     }
 
     const domain = domainMatch[0];
-    const domainLength = matchedEmailDomainLength(domain, encodedAt);
+    const domainLength = matchedEmailDomainLength(domain, encodedAt, exactDomainOnly);
     if (domainLength !== null) {
       const end = domainStart + domainLength;
       out += value.slice(cursor, localStart) + '[email]';

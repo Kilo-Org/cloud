@@ -968,16 +968,20 @@ describe('Sentry internal read proxy', () => {
     expect(plain.body).toEqual({ status: 'response_too_large' });
   });
 
-  it('preserves dotted SemVer prerelease identifiers in structured release fields while still redacting free-text emails', async () => {
-    const versions = ['web@2.0.0-beta.rc', 'web@2.0.0-beta.rc-canary', 'web@2.0.0-beta.rc-'];
+  it('preserves hyphenated SemVer prereleases in release fields and release tags while scrubbing email-shaped releases', async () => {
+    const versions = ['web@2.0.0-beta.rc-canary', 'web@2.0.0-beta.rc-'];
     const proxy = await setup(
       stubFetch(
         ...versions.map(version => Response.json({ version, dateCreated: '2026-12-12T00:00:00Z' })),
+        Response.json({
+          version: 'person@1.2.3-beta.example.com',
+          dateCreated: '2026-12-12T00:00:00Z',
+        }),
         Response.json([
           {
             eventID: EVENT_ID,
             title: 'seen person@1.2.3-beta.example.com123',
-            release: { version: 'web@2.0.0-beta.rc' },
+            tags: [{ key: 'release', value: 'web@2.0.0-beta.rc-canary' }],
           },
         ])
       )
@@ -987,6 +991,11 @@ describe('Sentry internal read proxy', () => {
       expect(found.status).toBe(200);
       expect(found.body).toMatchObject({ status: 'ok', release: { version } });
     }
+    const emailRelease = await proxy.post(PATHS.sentryReleasesGet, {
+      version: 'person@1.2.3-beta.example.com',
+    });
+    expect(emailRelease.status).toBe(200);
+    expect(emailRelease.body).toMatchObject({ status: 'ok', release: { version: '[email]' } });
     const events = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32' });
     expect(events.status).toBe(200);
     expect(events.body).toMatchObject({
@@ -995,7 +1004,7 @@ describe('Sentry internal read proxy', () => {
         {
           eventID: EVENT_ID,
           title: 'seen [email]123',
-          release: 'web@2.0.0-beta.rc',
+          release: 'web@2.0.0-beta.rc-canary',
         },
       ],
     });

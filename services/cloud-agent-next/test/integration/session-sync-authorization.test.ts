@@ -2,6 +2,7 @@ import { createExecutionContext, env, reset, runInDurableObject } from 'cloudfla
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { drizzle } from 'drizzle-orm/pg-proxy';
 import { SessionSyncAuthorization } from '../../src/session-sync-authorization.js';
+import type { SandboxSessionV2 } from '../../src/control-plane/session/session-do.js';
 import {
   createRuntimeProxyGrant,
   issueRuntimeCredentialProxyHandle,
@@ -9,6 +10,7 @@ import {
 import { getSandboxSessionStub } from '../../src/sandbox-session/session-stub.js';
 import type { Env } from '../../src/types.js';
 import type { ScopeGrantView } from '../../src/control-plane/sandbox/scope-view.js';
+import { seedRegistration } from './helpers/seed-registration.js';
 
 const { getPgDb } = vi.hoisted(() => ({ getPgDb: vi.fn() }));
 vi.mock('../../src/db/pg.js', () => ({ getPgDb }));
@@ -103,6 +105,7 @@ async function fixture(scopeView?: ScopeGrantView) {
     handle,
     stub,
     userId,
+    sessionId,
     kiloSessionId,
     service: new SessionSyncAuthorization(createExecutionContext(), bindings),
   };
@@ -591,5 +594,118 @@ describe('Session Sync descendant authorization', () => {
         errorName: 'Error',
       },
     ]);
+  });
+});
+
+/**
+ * The bulk descendant path: one root uploads many descendant sessions, each authorized before the
+ * runtime's creation event has reached the root's Session DO. This is the real DO and the real
+ * lineage read; only the grant resolution and PostgreSQL are the fixture's answers.
+ */
+describe('Session Sync bulk descendant authorization', () => {
+  const nativeId = () => `ses_${crypto.randomUUID().replaceAll('-', '')}`;
+
+  /** A fixture whose Session DO has the registration the lineage read requires. */
+  async function registeredFixture() {
+    const f = await fixture();
+    await seedRegistration(f.stub, {
+      sandboxId: `ses-${crypto.randomUUID().replaceAll('-', '')}`,
+      spec: {
+        sessionId: f.sessionId,
+        kiloSessionId: f.kiloSessionId,
+        directory: `/workspace/${f.sessionId}`,
+        attemptId: `${f.sessionId}-requested`,
+      },
+      credentials: {
+        userId: f.userId,
+        kiloSessionId: f.kiloSessionId,
+        kiloToken: 'synthetic-runtime-token',
+        scopeId: f.sessionId,
+      },
+    });
+    return f;
+  }
+
+  async function publish(
+    stub: DurableObjectStub<SandboxSessionV2>,
+    id: string,
+    parentID: string | undefined
+  ) {
+    await stub.onEvents({
+      events: [
+        {
+          type: 'session.created',
+          properties: { info: { id, ...(parentID === undefined ? {} : { parentID }) } },
+        },
+      ],
+    });
+  }
+
+  it('settles a bulk upload whose descendants are created while it waits', async () => {
+    const f = await registeredFixture();
+    const statements = postgres({});
+    const children = Array.from({ length: 8 }, nativeId);
+    const pending = children.map(sessionID =>
+      f.service.authorizeUpload({ handle: f.handle, sessionID })
+    );
+    // The runtime forwards each creation to the root Session DO while the authorizations wait.
+    await new Promise(resolve => setTimeout(resolve, 150));
+    for (const id of children) await publish(f.stub, id, f.kiloSessionId);
+    const results = await Promise.all(pending);
+    for (const result of results) {
+      expect(result).toEqual({ userID: f.userId, expiresAt: expect.any(Number) });
+    }
+    // One owner lookup per child: the deferred read adds no database work.
+    expect(statements.filter(statement => /order by/i.test(statement.sql))).toHaveLength(
+      children.length
+    );
+  });
+
+  it('settles a deep descendant whose parent link arrives after the upload starts', async () => {
+    const f = await registeredFixture();
+    postgres({});
+    const child = nativeId();
+    const grandchild = nativeId();
+    const pending = f.service.authorizeUpload({ handle: f.handle, sessionID: grandchild });
+    await new Promise(resolve => setTimeout(resolve, 100));
+    // The uploaded session's own row arrives first; the parent link it still needs arrives later.
+    await publish(f.stub, grandchild, child);
+    await new Promise(resolve => setTimeout(resolve, 150));
+    await publish(f.stub, child, f.kiloSessionId);
+    expect(await pending).toEqual({ userID: f.userId, expiresAt: expect.any(Number) });
+  });
+
+  it('keeps the retryable rejection when the lineage never arrives, after a bounded wait', async () => {
+    const f = await registeredFixture();
+    postgres({});
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const startedAt = Date.now();
+    await expect(
+      f.service.authorizeUpload({ handle: f.handle, sessionID: nativeId() })
+    ).rejects.toThrow('Native session ownership is not available');
+    const elapsed = Date.now() - startedAt;
+    // The wait is bounded by the authorization budget, not by the caller's retry.
+    expect(elapsed).toBeGreaterThanOrEqual(500);
+    expect(elapsed).toBeLessThan(4_000);
+    expect(warnings(warn)).toContainEqual({
+      event: 'session_sync_upload_authorization_failed',
+      step: 'ownership_unproven',
+      errorName: 'Error',
+    });
+  });
+
+  it('rejects a stored chain that ends outside the root without waiting', async () => {
+    const f = await registeredFixture();
+    postgres({});
+    const child = nativeId();
+    const stranger = nativeId();
+    await publish(f.stub, stranger, undefined);
+    await publish(f.stub, child, stranger);
+    const startedAt = Date.now();
+    await expect(f.service.authorizeUpload({ handle: f.handle, sessionID: child })).rejects.toThrow(
+      'Native session ownership is not available'
+    );
+    // A complete chain that ends at another session is settled: it can never prove this root.
+    expect(Date.now() - startedAt).toBeLessThan(800);
   });
 });

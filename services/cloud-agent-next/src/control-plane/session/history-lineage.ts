@@ -9,16 +9,27 @@ import { events } from './sqlite-schema.js';
 type HistoryLineage = { parentID: string };
 const lineageSchema = z.object({ parentID: z.string().min(1) });
 
-export function readStoredHistoryLineage(
+/**
+ * One stored-ancestry walk. `owned` proves the chain reaches the root; `settled` is a complete
+ * chain that ends elsewhere, a corrupt link, or a cycle, and no later delivery changes it;
+ * `missing` names the session whose row is not stored yet, which is the only outcome a later
+ * delivery can change.
+ */
+export type StoredHistoryLineageState =
+  | { state: 'owned'; parentID: string }
+  | { state: 'settled' }
+  | { state: 'missing'; kiloSessionId: string };
+
+export function readStoredHistoryLineageState(
   db: DrizzleSqliteDODatabase,
   rootKiloSessionId: string,
   kiloSessionId: string
-): HistoryLineage | null | undefined {
+): StoredHistoryLineageState {
   let current = kiloSessionId;
   let parentID: string | undefined;
   const visited = new Set<string>();
   for (let depth = 0; depth < 64 && current !== rootKiloSessionId; depth += 1) {
-    if (visited.has(current)) return null;
+    if (visited.has(current)) return { state: 'settled' };
     visited.add(current);
     const row = db
       .select({
@@ -27,13 +38,25 @@ export function readStoredHistoryLineage(
       .from(events)
       .where(eq(events.entity_id, `session/${current}`))
       .get();
-    if (row === undefined) return undefined;
+    if (row === undefined) return { state: 'missing', kiloSessionId: current };
     const parsed = lineageSchema.safeParse(row);
-    if (!parsed.success) return null;
+    if (!parsed.success) return { state: 'settled' };
     parentID ??= parsed.data.parentID;
     current = parsed.data.parentID;
   }
-  return current === rootKiloSessionId && parentID !== undefined ? { parentID } : null;
+  return current === rootKiloSessionId && parentID !== undefined
+    ? { state: 'owned', parentID }
+    : { state: 'settled' };
+}
+
+export function readStoredHistoryLineage(
+  db: DrizzleSqliteDODatabase,
+  rootKiloSessionId: string,
+  kiloSessionId: string
+): HistoryLineage | null | undefined {
+  const stored = readStoredHistoryLineageState(db, rootKiloSessionId, kiloSessionId);
+  if (stored.state === 'owned') return { parentID: stored.parentID };
+  return stored.state === 'settled' ? null : undefined;
 }
 
 export async function readOwnedHistoryLineage(input: {

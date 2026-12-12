@@ -69,6 +69,15 @@ type UploadAuthorizationStep =
 const ERROR_NAME = /^[A-Za-z][A-Za-z0-9]{0,47}$/;
 const ERROR_CODE = /^[A-Za-z0-9_]{1,32}$/;
 
+/**
+ * How long one upload authorization may wait for the root's own stored ancestry. The runtime
+ * forwards a session's creation to that object, and an upload can read before the delivery lands;
+ * the caller's alternative is a 503 and a retry after `Retry-After: 3`. The authorization keeps
+ * its 4 s budget: this wait never consumes the reserve the rest of the path needs.
+ */
+const OWNERSHIP_SETTLE_MS = 1_000;
+const OWNERSHIP_SETTLE_RESERVE_MS = 1_500;
+
 /** A driver code sits on the error or on the cause a query wrapper keeps. */
 function errorCode(error: unknown): string | undefined {
   const own = (error as { code?: unknown } | undefined)?.code;
@@ -320,6 +329,27 @@ export class SessionSyncAuthorization extends WorkerEntrypoint<Env> {
             )
           );
           if (owned) break;
+        }
+      }
+      // Every root answered that the lineage is not stored, but the uploading runtime forwards a
+      // session's creation to the handle's own root after the session exists locally, so a first
+      // upload of a new descendant can read before that delivery lands. Give that one object the
+      // rest of the budget to store its row before the caller is told to retry. The rejection below
+      // is unchanged: a session the root still cannot prove is rejected when the budget is spent.
+      if (!owned) {
+        const settleMs = Math.min(
+          OWNERSHIP_SETTLE_MS,
+          deadlineAt - Date.now() - OWNERSHIP_SETTLE_RESERVE_MS
+        );
+        if (settleMs > 0) {
+          const handleRoot = rootPairs[0];
+          owned = await trace.run('ownership_lineage', () =>
+            withCallScope({ deadlineAt }, () =>
+              getSandboxSessionStub(this.env, claims.userId, handleRoot.cloudAgentSessionId, {
+                retry: stubRetryForDeadline(deadlineAt),
+              }).hasSessionSyncDescendant(handleRoot.kiloSessionId, sessionID, settleMs)
+            )
+          );
         }
       }
       // Native capture can arrive before the wrapper's ancestry event. Do not discard pending uploads.

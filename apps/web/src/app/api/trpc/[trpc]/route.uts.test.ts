@@ -453,7 +453,12 @@ test('retired legacy KWF internal bot tRPC bearers are refused before account lo
       body: JSON.stringify({ reviewId: crypto.randomUUID() }),
     })
   );
-  expect(dispatchResponse.status).toBe(401);
+  expect(dispatchResponse.status).toBe(403);
+  const dispatchBody = (await dispatchResponse.json()) as BatchItem;
+  expect(dispatchBody?.error?.data?.bearerRefusal).toEqual({
+    error: 'insufficient_scope',
+    scope: KILO_API_UTS_SCOPES.codeReviewsWrite,
+  });
 });
 
 test('hosted organization inventory distinguishes a nonmember from an invalid sign-in', async () => {

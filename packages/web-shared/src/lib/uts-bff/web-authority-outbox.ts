@@ -32,8 +32,8 @@ type UserAuthorityInput = UserAuthorityEvent & { subject: string };
 
 const copySubject = webCopySubject(sql`u.id`, sql`u.is_bot`);
 // Internal bots (`bot-internal-*`) are provisioned directly in UTS rather than mirrored by
-// account copy, so subject revokes must still enter the authority outbox in copy-only mode
-// without creating account-copy markers.
+// account copy, so subject block/unblock operations must still enter the authority outbox
+// symmetrically in copy-only mode without creating account-copy markers.
 const directUtsBotSubject = sql`u.is_bot AND starts_with(u.id, 'bot-internal-')`;
 
 /**
@@ -471,7 +471,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
     source_version: number;
     deleted: boolean;
     copy_subject: boolean;
-    direct_bot_revoke: boolean;
+    direct_bot_op: boolean;
   }>(sql`
     WITH input AS (
       SELECT e->>'subject' AS subject, e->>'kind' AS kind, e->'body' AS body,
@@ -481,7 +481,8 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
       FROM jsonb_array_elements(${JSON.stringify(rows)}::jsonb) WITH ORDINALITY AS data(e, ordinal)
     ), batch AS (
       SELECT subject, count(*) AS size, bool_or(terminal) AS terminal,
-        bool_or(invalidates) AS invalidates, bool_and(kind = 'revoke') AS all_revoke
+        bool_or(invalidates) AS invalidates,
+        bool_and(kind IN ('revoke', 'unblock')) AS direct_bot_allowed
       FROM input GROUP BY subject
     ), mailbox AS (
       SELECT DISTINCT ON (subject) subject, mailbox_unconfirmed FROM input
@@ -491,12 +492,12 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
         floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
         coalesce(floor(extract(epoch FROM u.updated_at) * 1000)::bigint, 0)
       ) AS source_version, (${copySubject}) AS copy_subject,
-        (coalesce(${directUtsBotSubject}, false) AND batch.all_revoke) AS direct_bot_revoke
+        (coalesce(${directUtsBotSubject}, false) AND batch.direct_bot_allowed) AS direct_bot_op
       FROM batch
       LEFT JOIN mailbox ON mailbox.subject = batch.subject
       LEFT JOIN ${kilocode_users} AS u ON u.id = batch.subject
       WHERE ${legacy || !copy} OR (${copySubject})
-        OR (coalesce(${directUtsBotSubject}, false) AND batch.all_revoke)
+        OR (coalesce(${directUtsBotSubject}, false) AND batch.direct_bot_allowed)
     ), versions AS (
       INSERT INTO ${uts_web_authority_versions} AS v
         (stream, subject, source_version, deleted, last_invalidating_version, mailbox_unconfirmed)
@@ -527,7 +528,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
     )
     SELECT operations.operation_id, operations.kind, versions.subject,
       versions.source_version::float8 AS source_version, versions.deleted,
-      seed.copy_subject, seed.direct_bot_revoke
+      seed.copy_subject, seed.direct_bot_op
     FROM operations JOIN versions USING (subject) JOIN seed USING (subject)
   `);
   if (copy) {
@@ -535,7 +536,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
     await markUtsAccountCopy(tx, [...new Map(copied.map(row => [row.subject, row])).values()]);
     const operations = committedEffects.get(tx);
     for (const row of written.rows) {
-      if (row.copy_subject || row.direct_bot_revoke) operations?.push(row.operation_id);
+      if (row.copy_subject || row.direct_bot_op) operations?.push(row.operation_id);
     }
   }
   const [held] = await tx

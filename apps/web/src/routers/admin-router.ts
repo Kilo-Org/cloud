@@ -49,7 +49,10 @@ import {
   ai_gateway_sync_providers_state,
   ai_gateway_metadata_cache,
 } from '@kilocode/db/schema';
-import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
+import {
+  isGoneOrDeletingBlockedReason,
+  isRetiredInternalBotBlockedReason,
+} from '@kilocode/db/user-soft-delete';
 import { isNewSession } from '@/lib/cloud-agent/session-type';
 import { readWorktreeSessionManifest } from '@/lib/cloud-agent/worktree-session-manifest';
 import { CLI_SESSION_VERSION_BY_RUNTIME_HARNESS } from '@kilocode/session-ingest-contracts';
@@ -1287,6 +1290,12 @@ export const adminRouter = createTRPCRouter({
               throw new TRPCError({
                 code: 'FORBIDDEN',
                 message: 'Cannot unblock a user that is being deleted or already deleted',
+              });
+            }
+            if (isRetiredInternalBotBlockedReason(current?.blocked_reason ?? null)) {
+              throw new TRPCError({
+                code: 'FORBIDDEN',
+                message: 'Cannot unblock a retired internal bot user',
               });
             }
             await tx

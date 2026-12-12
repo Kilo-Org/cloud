@@ -295,4 +295,24 @@ describe('bulkBlockUsers (integration)', () => {
     expect(usersById.get(otherAdminUser.id)?.blocked_reason).toBe(reason);
     expect(usersById.get(otherAdminUser.id)?.blocked_by_kilo_user_id).toBe(otherAdmin.id);
   });
+
+  test('never unblocks a retired internal bot regardless of account-copy mode', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const targetDate = '2026-12-12';
+    const retiredReason = 'retired-internal-bot at 2026-12-12T12:00:00.000Z: legacy KWF';
+    const bot = await insertTestUser({
+      id: `bot-internal-retired-${crypto.randomUUID().slice(0, 8)}`,
+      is_bot: true,
+      blocked_reason: retiredReason,
+      blocked_at: `${targetDate}T12:00:00.000Z`,
+      blocked_by_kilo_user_id: admin.id,
+    });
+
+    const result = await unblockBulkBlockedUsers(retiredReason, targetDate, admin.id);
+
+    expect(result).toEqual({ updatedCount: 0, unblockedUserIds: [] });
+    const row = await db.query.kilocode_users.findFirst({ where: eq(kilocode_users.id, bot.id) });
+    expect(row?.blocked_reason).toBe(retiredReason);
+    expect(row?.blocked_at).not.toBeNull();
+  });
 });

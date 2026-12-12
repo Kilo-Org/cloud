@@ -46,12 +46,12 @@ describe('user-soft-delete blocked-reason helpers', () => {
     expect(isRetiredInternalBotBlockedReason(null)).toBe(false);
   });
 
-  it('treats soft-deleted, deleting, and retired internal bot prefixes as gone-or-deleting', () => {
+  it('treats only soft-deleted and deleting prefixes as gone-or-deleting', () => {
     expect(isGoneOrDeletingBlockedReason(createSoftDeletedBlockedReason(at))).toBe(true);
     expect(isGoneOrDeletingBlockedReason(createDeletionInProgressBlockedReason(at))).toBe(true);
     expect(
       isGoneOrDeletingBlockedReason(createRetiredInternalBotBlockedReason('retired', at))
-    ).toBe(true);
+    ).toBe(false);
     expect(isGoneOrDeletingBlockedReason(null)).toBe(false);
     expect(isGoneOrDeletingBlockedReason('abuse')).toBe(false);
   });

@@ -10,15 +10,13 @@ export const DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX = 'deletion-in-progress at
 export const RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX = 'retired-internal-bot at ';
 
 /**
- * The ordered set of reasons that mean a user is gone, being deleted, or
- * permanently retired. Both the in-memory predicate below and the SQL predicate
- * in `./user-soft-delete` read this list, so a new blocked-reason prefix is
- * added here once and both paths follow.
+ * The ordered set of reasons that mean a user is gone or being deleted. Both the
+ * in-memory predicate below and the SQL predicate in `./user-soft-delete` read this
+ * list, so a new blocked-reason prefix is added here once and both paths follow.
  */
 export const GONE_OR_DELETING_BLOCK_REASON_PREFIXES = [
   SOFT_DELETED_BLOCK_REASON_PREFIX,
   DELETION_IN_PROGRESS_BLOCK_REASON_PREFIX,
-  RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX,
 ] as const;
 
 export function createSoftDeletedBlockedReason(at = new Date()): string {

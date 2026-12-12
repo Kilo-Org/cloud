@@ -1,7 +1,4 @@
-import {
-  KILO2_ERROR_BODY_MAX_LENGTH,
-  type KiloSdkAssistantError,
-} from '@kilocode/session-ingest-contracts';
+import type { KiloSdkAssistantError } from '@kilocode/session-ingest-contracts';
 import { z } from 'zod';
 import type {
   CloudAgentAssistantFailureReason,
@@ -390,6 +387,20 @@ function classifySdkStatus(source: unknown): CloudAgentAssistantFailureReason | 
 }
 
 /**
+ * The Kilo gateway tags its own non-2xx responses with a bounded `error_type`
+ * in the JSON body. That is the only place a gateway-shaped 5xx keeps its
+ * origin, and it is what separates an upstream provider failure from the
+ * gateway's own `temporarily_unavailable`, which the status code alone cannot.
+ *
+ * The body is provider-influenced on the passthrough path, so it is read only to
+ * select a reason from a fixed set and is never retained or copied into a
+ * message. The frame sanitizer bounds the body elsewhere; the read is bounded
+ * again here so a large body is never parsed. The value stays equal to the
+ * shared conversation contract's response-body bound.
+ */
+const BOUNDED_ERROR_BODY_MAX_LENGTH = 4096;
+
+/**
  * Bounded provider `code`/`type` values that name an exhausted quota rather
  * than a transient per-minute rate limit. The value is accepted only from these
  * exact fields: a provider that only returns an HTTP 429 stays unattributed.
@@ -427,16 +438,12 @@ function bodyHttpStatus(record: Record<string, unknown>): number | undefined {
   return undefined;
 }
 
-/**
- * The gateway body is provider-influenced on the passthrough path, so it is read
- * only to select a reason from a fixed set and never retained or copied into a
- * message. `KILO2_ERROR_BODY_MAX_LENGTH` bounds the parse.
- */
+/** Parse a bounded error body for the fixed evidence fields. */
 function parseBoundedErrorBody(
   body: string,
   status?: number
 ): BoundedErrorBodyEvidence | undefined {
-  if (body.length === 0 || body.length > KILO2_ERROR_BODY_MAX_LENGTH) return undefined;
+  if (body.length === 0 || body.length > BOUNDED_ERROR_BODY_MAX_LENGTH) return undefined;
   let parsed: unknown;
   try {
     parsed = JSON.parse(body);

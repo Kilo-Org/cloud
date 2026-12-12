@@ -323,25 +323,14 @@ function keywordLower(token: SqlToken | undefined): string | null {
  * side-effecting/pool-stalling Postgres admin, lock, sleep, and row-locking clauses before
  * dispatching to PostgreSQL extended protocol.
  */
-export function normalizeSingleStatementSql(
-  rawSql: string
-): { ok: true; sql: string } | { ok: false; message: string } {
-  const trimmed = rawSql.trim();
-  if (trimmed.length === 0) {
-    return { ok: false, message: 'SQL statement must not be empty' };
-  }
-  // Never execute SQL containing raw bearer token or Postgres URI prefixes (prevents credential
-  // exposure and blocks using credential markers inside comments to suppress audit previews).
-  if (RAW_CREDENTIAL_PREFIX.test(trimmed)) {
-    return {
-      ok: false,
-      message: 'Credential prefixes (kilo_irp_ / postgres://) are not allowed in SQL',
-    };
-  }
+export type NormalizedSqlResult = { ok: true; sql: string } | { ok: false; message: string };
 
-  const lexed = lexPostgresSql(trimmed);
-  if (!lexed.ok) return lexed;
-  const { tokens } = lexed;
+export type AnalyzedSql = {
+  normalized: NormalizedSqlResult;
+  preview: string;
+};
+
+function normalizeLexedTokens(trimmed: string, tokens: SqlToken[]): NormalizedSqlResult {
   if (tokens.length === 0) {
     return { ok: false, message: 'SQL statement must not be empty' };
   }
@@ -468,6 +457,24 @@ export function normalizeSingleStatementSql(
   }
 
   return { ok: true, sql: trimmed };
+}
+
+export function normalizeSingleStatementSql(rawSql: string): NormalizedSqlResult {
+  const trimmed = rawSql.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, message: 'SQL statement must not be empty' };
+  }
+  // Never execute SQL containing raw bearer token or Postgres URI prefixes (prevents credential
+  // exposure and blocks using credential markers inside comments to suppress audit previews).
+  if (RAW_CREDENTIAL_PREFIX.test(trimmed)) {
+    return {
+      ok: false,
+      message: 'Credential prefixes (kilo_irp_ / postgres://) are not allowed in SQL',
+    };
+  }
+  const lexed = lexPostgresSql(trimmed);
+  if (!lexed.ok) return lexed;
+  return normalizeLexedTokens(trimmed, lexed.tokens);
 }
 
 const RAW_CREDENTIAL_PREFIX = /kilo_irp_|postgres(?:ql)?:\/\//i;
@@ -637,18 +644,9 @@ function formatRelationSuffix(rels: { names: string[]; overflow: number }): stri
 const SQL_AUTH_HEADER_RE =
   /(?<![.$\w])authorization\s*:\s*(?:bearer|basic)\s+(?!(?:and|or|is|in|as|from|where|then|else|end|null|true|false|collate)(?![A-Za-z0-9._~+/=-]))[A-Za-z0-9][A-Za-z0-9._~+/=-]{5,}/i;
 
-export function redactSqlPreview(sql: string): string {
-  if (RAW_CREDENTIAL_PREFIX.test(sql) || SQL_AUTH_HEADER_RE.test(sql)) {
-    // Never lex or echo any identifier from credential-bearing SQL (a hyphenless bearer token or
-    // pasted Authorization header is itself lexable as identifiers); execution is already rejected.
-    return '[redacted credential in sql]';
-  }
-  const lexed = lexPostgresSql(sql);
-  if (!lexed.ok) {
-    return '[unparseable sql]';
-  }
+function formatRedactedPreviewFromTokens(tokens: SqlToken[]): string {
   const parts: string[] = [];
-  for (const tok of lexed.tokens) {
+  for (const tok of tokens) {
     switch (tok.kind) {
       case 'string_literal':
       case 'number_literal':
@@ -686,10 +684,62 @@ export function redactSqlPreview(sql: string): string {
   const collapsed = joined.replace(FULL_TOKEN_OR_DSN, '[redacted]').replace(/\s+/g, ' ').trim();
   if (collapsed.length <= INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS) return collapsed;
 
-  const rels = extractReferencedRelations(lexed.tokens);
+  const rels = extractReferencedRelations(tokens);
   const boundedRelSuffix = formatRelationSuffix(rels);
   const bodyBudget = INTERNAL_READ_PROXY_SQL_PREVIEW_MAX_CHARS - boundedRelSuffix.length;
   const keepHead = Math.floor((bodyBudget - 5) / 2);
   const keepTail = bodyBudget - 5 - keepHead;
   return `${collapsed.slice(0, keepHead)} ... ${collapsed.slice(-keepTail)}${boundedRelSuffix}`;
+}
+
+export function redactSqlPreview(sql: string): string {
+  if (RAW_CREDENTIAL_PREFIX.test(sql) || SQL_AUTH_HEADER_RE.test(sql)) {
+    // Never lex or echo any identifier from credential-bearing SQL (a hyphenless bearer token or
+    // pasted Authorization header is itself lexable as identifiers); execution is already rejected.
+    return '[redacted credential in sql]';
+  }
+  const lexed = lexPostgresSql(sql);
+  if (!lexed.ok) {
+    return '[unparseable sql]';
+  }
+  return formatRedactedPreviewFromTokens(lexed.tokens);
+}
+
+/**
+ * Produces both the normalized single-statement policy result and the redacted audit preview
+ * from a single tokenization pass (`lexPostgresSql`), preserving exact suppression and error
+ * precedence of `normalizeSingleStatementSql` and `redactSqlPreview`.
+ */
+export function analyzeSingleStatementSql(rawSql: string): AnalyzedSql {
+  const hasRawCred = RAW_CREDENTIAL_PREFIX.test(rawSql);
+  const hasAuthHeader = !hasRawCred && SQL_AUTH_HEADER_RE.test(rawSql);
+  const trimmed = rawSql.trim();
+  if (trimmed.length === 0) {
+    return {
+      normalized: { ok: false, message: 'SQL statement must not be empty' },
+      preview: '',
+    };
+  }
+  if (hasRawCred) {
+    return {
+      normalized: {
+        ok: false,
+        message: 'Credential prefixes (kilo_irp_ / postgres://) are not allowed in SQL',
+      },
+      preview: '[redacted credential in sql]',
+    };
+  }
+  const lexed = lexPostgresSql(trimmed);
+  if (!lexed.ok) {
+    return {
+      normalized: lexed,
+      preview: hasAuthHeader ? '[redacted credential in sql]' : '[unparseable sql]',
+    };
+  }
+  return {
+    normalized: normalizeLexedTokens(trimmed, lexed.tokens),
+    preview: hasAuthHeader
+      ? '[redacted credential in sql]'
+      : formatRedactedPreviewFromTokens(lexed.tokens),
+  };
 }

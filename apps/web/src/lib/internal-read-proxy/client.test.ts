@@ -1,6 +1,7 @@
 const mockExistingBrowserSessionSetup = jest.fn();
 const mockMintAccountToken = jest.fn();
 const mockWorkloadToken = jest.fn();
+const mockStsWithin = jest.fn();
 
 jest.mock('@kilocode/web-shared/lib/uts-bff/browser-session', () => ({
   existingBrowserSessionSetup: (...args: unknown[]) => mockExistingBrowserSessionSetup(...args),
@@ -12,10 +13,15 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   localStsIssuer: () => 'http://localhost:8825',
   stsServiceToken: () => mockWorkloadToken(),
   stsServiceTokenFrom: () => mockWorkloadToken(),
-  stsServiceTokenWithin: jest.fn(async () => 'sts-token'),
+  stsServiceTokenWithin: (...args: unknown[]) => mockStsWithin(...args),
 }));
 
-import { InternalReadProxyStepUpRequiredError, mintInternalReadProxyToken } from './client';
+import {
+  InternalReadProxyDeadlineExceededError,
+  InternalReadProxyStepUpRequiredError,
+  mintInternalReadProxyToken,
+  revokeInternalReadProxySubject,
+} from './client';
 import type { StaffBrowserContext } from '@/lib/admin/staff-credentials';
 import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
@@ -44,6 +50,7 @@ describe('internal-read-proxy web client', () => {
     mockExistingBrowserSessionSetup.mockReturnValue({ environment: 'development' });
     mockMintAccountToken.mockResolvedValue({ kind: 'issued', token: 'staff-token' });
     mockWorkloadToken.mockResolvedValue('sts-token');
+    mockStsWithin.mockResolvedValue('sts-token');
   });
 
   afterEach(() => {
@@ -181,5 +188,33 @@ describe('internal-read-proxy web client', () => {
     });
     expect(cancel).toHaveBeenCalledTimes(1);
     stalled.resolve();
+  });
+
+  it('mints the subject-revocation sts token via the deadline-bounded shared client', async () => {
+    jest.mocked(fetch).mockResolvedValue(Response.json({ status: 'revoked', revokedCount: 1 }));
+    const deadlineMs = Date.now() + 5_000;
+    const result = await revokeInternalReadProxySubject(
+      { operationId: 'op-1', subject: 'user-1', maxGeneration: 1, reason: 'permission_revoked' },
+      { deadlineMs }
+    );
+    expect(result.status).toBe('revoked');
+    expect(mockStsWithin).toHaveBeenCalledTimes(1);
+    expect(mockStsWithin).toHaveBeenCalledWith(
+      'http://localhost:8825',
+      expect.anything(),
+      expect.objectContaining({ timeoutMs: expect.any(Number) })
+    );
+    const init = jest.mocked(fetch).mock.calls[0]?.[1];
+    expect(init?.headers).toMatchObject({ authorization: 'Bearer sts-token' });
+  });
+
+  it('throws deadline-exceeded for a past deadline before minting', async () => {
+    await expect(
+      revokeInternalReadProxySubject(
+        { operationId: 'op-1', subject: 'user-1', maxGeneration: 1, reason: 'permission_revoked' },
+        { deadlineMs: Date.now() - 1 }
+      )
+    ).rejects.toBeInstanceOf(InternalReadProxyDeadlineExceededError);
+    expect(mockStsWithin).not.toHaveBeenCalled();
   });
 });

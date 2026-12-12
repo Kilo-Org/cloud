@@ -6,6 +6,7 @@ import {
   attachWireByteLimit,
   executeReadOnlyExplain,
   executeReadOnlyQuery,
+  executeReadOnlyQueryEncoded,
 } from '../../src/db/query';
 import { normalizeSingleStatementSql, redactSqlPreview } from '../../src/db/sql-sanitize';
 
@@ -294,6 +295,136 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         sql: 'EXPLAIN ANALYZE SELECT 1',
       });
       expect(nestedAnalyze.status).toBe('invalid_request');
+
+      // Duplicate column names (`SELECT 1, 1`), bytea hex serialization, and bimodal row widths
+      // work cleanly through the single-shot WindowAgg wrapper.
+      const dupCols = await executeReadOnlyQuery(connStr, {
+        sql: "SELECT 1, 1, decode('deadbeef', 'hex') AS raw_bytes",
+      });
+      expect(dupCols.status).toBe('ok');
+      if (dupCols.status === 'ok') {
+        expect(dupCols.columns).toHaveLength(3);
+        expect(dupCols.rows).toEqual([[1, 1, '\\xdeadbeef']]);
+        expect(dupCols.truncated).toBe(false);
+      }
+
+      // Bimodal row widths: small leading rows followed by 200 KiB rows truncate cleanly at 2 MB.
+      const bimodal = await executeReadOnlyQuery(connStr, {
+        sql: "SELECT g, CASE WHEN g <= 5 THEN 'tiny' ELSE repeat('b', 200000) END AS payload FROM generate_series(1, 20) AS g",
+        maxRows: 20,
+      });
+      expect(bimodal.status).toBe('ok');
+      if (bimodal.status === 'ok') {
+        expect(bimodal.rowCount).toBeGreaterThan(5);
+        expect(bimodal.rowCount).toBeLessThan(20);
+        expect(bimodal.truncated).toBe(true);
+      }
+
+      // Single-pass `executeReadOnlyQueryEncoded` produces byte-identical JSON to `JSON.stringify(result)`.
+      const encoded = await executeReadOnlyQueryEncoded(connStr, {
+        sql: 'SELECT id, label || \' "quoted" é 🚀\' AS txt FROM items WHERE id <= 10 ORDER BY id',
+        maxRows: 10,
+      });
+      expect(encoded.result.status).toBe('ok');
+      expect(encoded.preEncodedBody).toBeDefined();
+      expect(new TextDecoder().decode(encoded.preEncodedBody)).toBe(JSON.stringify(encoded.result));
+
+      // Round-trip proof: a 1,000-row query uses exactly 3 client.query exchanges (preamble,
+      // single WindowAgg SELECT, ROLLBACK) instead of 254 cursor FETCH exchanges.
+      const origQuery = pg.Client.prototype.query;
+      let queryCallCount = 0;
+      pg.Client.prototype.query = function wrappedQuery(this: pg.Client, ...args: unknown[]) {
+        queryCallCount += 1;
+        return (origQuery as (this: pg.Client, ...a: unknown[]) => unknown).apply(this, args);
+      } as typeof pg.Client.prototype.query;
+      try {
+        const full1000 = await executeReadOnlyQuery(connStr, {
+          sql: 'SELECT id, label FROM items ORDER BY id',
+        });
+        expect(full1000.status).toBe('ok');
+        if (full1000.status === 'ok') {
+          expect(full1000.rowCount).toBe(1000);
+          expect(full1000.truncated).toBe(true);
+        }
+        expect(queryCallCount).toBe(3);
+      } finally {
+        pg.Client.prototype.query = origQuery;
+      }
+
+      // Wide 250-column × 1,000-row query fits inside the DataRow framing ceiling and returns a
+      // valid JSON-truncated prefix instead of tripping a whole-query 413 socket cap.
+      const wide250 = Array.from({ length: 250 }, (_, idx) => `g + ${idx} AS c${idx}`).join(', ');
+      const wideResult = await executeReadOnlyQuery(connStr, {
+        sql: `SELECT ${wide250} FROM generate_series(1, 1000) AS g`,
+      });
+      expect(wideResult.status).toBe('ok');
+      if (wideResult.status === 'ok') {
+        expect(wideResult.columns).toHaveLength(250);
+        expect(wideResult.rowCount).toBeGreaterThan(0);
+      }
+
+      // JSONB-heavy result (~1.6× PG composite-text expansion vs compact JSON: ~2.5 MiB wire text
+      // vs ~1.6 MiB JSON) returns all 1,000 rows without premature server-side text truncation.
+      const pairsA = Array.from({ length: 40 }, (_, idx) => `'k${idx}', 'v${idx}'`).join(', ');
+      const pairsB = Array.from({ length: 40 }, (_, idx) => `'m${idx}', 'w${idx}'`).join(', ');
+      const jsonbExpr = `jsonb_build_object(${pairsA}) || jsonb_build_object(${pairsB})`;
+      const jsonbResult = await executeReadOnlyQuery(connStr, {
+        sql: `SELECT g, ${jsonbExpr} AS a, ${jsonbExpr} AS b FROM generate_series(1, 1000) AS g`,
+      });
+      expect(jsonbResult.status).toBe('ok');
+      if (jsonbResult.status === 'ok') {
+        expect(jsonbResult.rowCount).toBe(1000);
+        expect(jsonbResult.truncated).toBe(false);
+      }
+
+      // Escape-heavy prefix (`chr(1)` expands 6× in JSON) followed by a 300 KiB row returns the
+      // valid truncated prefix instead of aborting the whole query with `response_too_large`.
+      const escapePrefix = await executeReadOnlyQuery(connStr, {
+        sql: "SELECT g, repeat(chr(1), 100000) AS s FROM generate_series(1, 4) AS g UNION ALL SELECT 5, repeat('z', 300000)",
+        maxRows: 10,
+      });
+      expect(escapePrefix.status).toBe('ok');
+      if (escapePrefix.status === 'ok') {
+        expect(escapePrefix.rowCount).toBeGreaterThan(0);
+        expect(escapePrefix.rowCount).toBeLessThanOrEqual(4);
+        expect(escapePrefix.truncated).toBe(true);
+      }
+
+      // Boundary escape-heavy prefix right below `floor(2MB / 6)` where `columnsJson + 128`
+      // pushes JS JSON accounting over 2 MB on row 4 before the trailing 300 KiB row.
+      const escapeBoundary = await executeReadOnlyQuery(connStr, {
+        sql: "SELECT g, repeat(chr(1), 83329) AS s FROM generate_series(1, 4) AS g UNION ALL SELECT 5, repeat('z', 300000)",
+        maxRows: 10,
+      });
+      expect(escapeBoundary.status).toBe('ok');
+      if (escapeBoundary.status === 'ok') {
+        expect(escapeBoundary.rowCount).toBe(3);
+        expect(escapeBoundary.truncated).toBe(true);
+      }
+
+      // An oversized middle row after >= 341 KiB of prefix stops the result cleanly (returning
+      // only the contiguous preceding prefix with `truncated: true`) and never omits the middle
+      // row to return later rows as complete.
+      const oversizedMiddle = await executeReadOnlyQuery(connStr, {
+        sql: "SELECT g, CASE WHEN g = 3 THEN repeat('z', 300000) ELSE repeat('a', 200000) END AS s FROM generate_series(1, 5) AS g",
+      });
+      expect(oversizedMiddle.status).toBe('ok');
+      if (oversizedMiddle.status === 'ok') {
+        expect(oversizedMiddle.rows.map(r => r[0])).toEqual([1, 2]);
+        expect(oversizedMiddle.rowCount).toBe(2);
+        expect(oversizedMiddle.truncated).toBe(true);
+      }
+
+      // Very wide >256-column projection aborts on the first streamed row with `TOO_MANY_COLUMNS`
+      // instead of buffering up to the socket ceiling and returning `response_too_large`.
+      const wide400 = Array.from({ length: 400 }, (_, idx) => `g + ${idx} AS c${idx}`).join(', ');
+      const tooWideManyRows = await executeReadOnlyQuery(connStr, {
+        sql: `SELECT ${wide400} FROM generate_series(1, 1000) AS g`,
+      });
+      expect(tooWideManyRows.status).toBe('query_error');
+      if (tooWideManyRows.status === 'query_error') {
+        expect(tooWideManyRows.code).toBe('TOO_MANY_COLUMNS');
+      }
     } finally {
       if (createdDb) {
         const cleanup = new pg.Client({ connectionString: PG_SUPER_URL });

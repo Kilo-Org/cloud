@@ -110,7 +110,10 @@ import { adminShellSecurityContentRouter } from '@/routers/admin/shell-security-
 import { adminWebhookTriggersRouter } from '@/routers/admin-webhook-triggers-router';
 import { adminSecretsRouter } from '@/routers/admin-secrets-router';
 import { adminReadProxyRouter } from '@/routers/admin-read-proxy-router';
-import { drainPendingReadProxyRevocations } from '@/lib/internal-read-proxy/revocation-outbox';
+import {
+  deliverReadProxyRevocationRow,
+  type ReadProxyRevocationRow,
+} from '@/lib/internal-read-proxy/revocation-outbox';
 import { adminAlertingRouter } from '@/routers/admin-alerting-router';
 import { adminBotRequestsRouter } from '@/routers/admin-bot-requests-router';
 import { adminModelTrafficRouter } from '@/routers/admin/model-traffic-router';
@@ -2454,17 +2457,30 @@ export const adminRouter = createTRPCRouter({
               });
             }
 
-            let revokedReadProxy = false;
+            let revokedReadProxyRow: ReadProxyRevocationRow | undefined;
             if (!input.isAdmin) {
               await revokeOpenSupportGrants(tx, {
                 actorKiloUserId: target.id,
                 reason: 'platform admin access revoked',
                 performedByKiloUserId: actor.id,
               });
-              await revokeInternalReadProxyForSubjects(tx, [target.id], 'admin_demoted', {
-                unconditional: true,
-              });
-              revokedReadProxy = true;
+              const revoked = await revokeInternalReadProxyForSubjects(
+                tx,
+                [target.id],
+                'admin_demoted',
+                {
+                  unconditional: true,
+                }
+              );
+              const inserted = revoked[0];
+              if (inserted) {
+                revokedReadProxyRow = {
+                  id: inserted.operationId,
+                  user_id: inserted.userId,
+                  target_generation: inserted.generation,
+                  reason: 'admin_demoted',
+                };
+              }
             }
             // The session pepper and API pepper rotated above, so every step-up
             // proof bound to the old credentials is no longer usable.
@@ -2494,7 +2510,7 @@ export const adminRouter = createTRPCRouter({
               retryWithMembershipLock: false as const,
               result: { changed: true as const, user: toPlatformAdminUser(updatedTarget) },
               previous: adminRoleSnapshot(target),
-              revokedReadProxy,
+              revokedReadProxyRow,
             };
           });
 
@@ -2508,10 +2524,12 @@ export const adminRouter = createTRPCRouter({
             message: 'Failed to serialize superadmin revocation',
           });
         }
-        if (attempt.result.changed && 'revokedReadProxy' in attempt && attempt.revokedReadProxy) {
+        const revokedRow =
+          'revokedReadProxyRow' in attempt ? attempt.revokedReadProxyRow : undefined;
+        if (attempt.result.changed && revokedRow) {
           try {
             after(async () => {
-              await drainPendingReadProxyRevocations(20, {
+              await deliverReadProxyRevocationRow(revokedRow, {
                 deadlineMs: Date.now() + 8_000,
               }).catch(() => undefined);
             });
@@ -2608,6 +2626,7 @@ export const adminRouter = createTRPCRouter({
             return {
               result: { changed: false as const, user: toPlatformAdminUser(target) },
               audit: null,
+              revokedReadProxyRow: undefined,
             };
           }
 
@@ -2632,10 +2651,25 @@ export const adminRouter = createTRPCRouter({
             });
           }
 
+          let revokedReadProxyRow: ReadProxyRevocationRow | undefined;
           if (changes.can_use_internal_read_proxy === false) {
-            await revokeInternalReadProxyForSubjects(tx, [target.id], 'permission_revoked', {
-              unconditional: true,
-            });
+            const revoked = await revokeInternalReadProxyForSubjects(
+              tx,
+              [target.id],
+              'permission_revoked',
+              {
+                unconditional: true,
+              }
+            );
+            const inserted = revoked[0];
+            if (inserted) {
+              revokedReadProxyRow = {
+                id: inserted.operationId,
+                user_id: inserted.userId,
+                target_generation: inserted.generation,
+                reason: 'permission_revoked',
+              };
+            }
           }
           // An emergency grant is self-issued super-admin authority, so it ends with the role.
           if (changes.is_super_admin === false) {
@@ -2694,15 +2728,18 @@ export const adminRouter = createTRPCRouter({
           return {
             result: { changed: true as const, user: toPlatformAdminUser(updatedTarget) },
             audit: { notes, changes, previous: adminRoleSnapshot(target) },
+            revokedReadProxyRow,
           };
         });
+        const revokedRow = outcome.revokedReadProxyRow;
         if (
           outcome.result.changed &&
-          outcome.audit?.changes.can_use_internal_read_proxy === false
+          outcome.audit?.changes.can_use_internal_read_proxy === false &&
+          revokedRow
         ) {
           try {
             after(async () => {
-              await drainPendingReadProxyRevocations(20, {
+              await deliverReadProxyRevocationRow(revokedRow, {
                 deadlineMs: Date.now() + 8_000,
               }).catch(() => undefined);
             });

@@ -105,6 +105,18 @@ type DispatchOutcome =
       output: RouteExecutionOutput;
     };
 
+export type PreAdmittedDispatch =
+  | {
+      kind: 'ready';
+      executor: RouteExecutor;
+      requestAttributes: Record<string, unknown>;
+      admittedRecorded: boolean;
+    }
+  | {
+      kind: 'refused';
+      refusal: RouteConnectionRefusal;
+    };
+
 export type RunAdmittedQueryInput = {
   config: ProxyConfig;
   env: Env;
@@ -117,10 +129,19 @@ export type RunAdmittedQueryInput = {
   auditTokenId: string;
   principal: QueryPrincipal;
   lease: { leaseId: string; expiresAtMs: number };
+  /** Present when connect, audit metadata, and admission already ran before `runAdmittedQuery`. */
+  preAdmitted?: PreAdmittedDispatch;
   confirmDispatch: (admittedEvent: AuditEvent) => Promise<ConfirmDispatchResult>;
   reconfirmDispatch: () => Promise<ConfirmDispatchResult>;
   recordAudit: (event: AuditEvent) => Promise<void>;
-  releaseLease: () => Promise<void> | void;
+  /**
+   * Releases the concurrency lease and optionally commits the outcome audit event atomically in
+   * the same ledger transaction. Returning `{ outcomeRecorded: true }` skips the fallback AuditDO
+   * call; returning `void` or `{ outcomeRecorded: false }` falls back fail-closed to `recordAudit`.
+   */
+  releaseLease: (
+    outcomeEvent: AuditEvent | null
+  ) => Promise<{ outcomeRecorded?: boolean } | void> | void;
 };
 
 /**
@@ -143,87 +164,113 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
     auditTokenId,
     principal,
     lease,
+    preAdmitted,
     confirmDispatch,
     reconfirmDispatch,
     recordAudit,
     releaseLease,
   } = input;
-  // The lease is released exactly once: the first caller (the outcome audit overlap or the
-  // `finally` below) starts the single release and every later caller awaits the same promise.
-  let releaseOnce: Promise<void> | null = null;
-  const releaseSafely = (): Promise<void> => {
+  // The lease is released exactly once: the first caller (the outcome audit or `finally`)
+  // starts the single release and every later caller awaits the same promise.
+  let releaseOnce: Promise<boolean> | null = null;
+  const releaseSafely = (outcomeEvent: AuditEvent | null): Promise<boolean> => {
     releaseOnce ??= (async () => {
       try {
-        await releaseLease();
+        const res = await releaseLease(outcomeEvent);
+        return res !== undefined && res.outcomeRecorded === true;
       } catch {
         // Lease release is best-effort: the ledger lease expires on its own TTL.
+        return false;
       }
     })();
     return releaseOnce;
   };
 
-  // Releases the concurrency lease exactly once, overlapped with the outcome audit when one
-  // is recorded. Returns false only when a required audit record failed.
+  // Releases the concurrency lease and commits the outcome audit atomically in one ledger RPC
+  // when the DO supports it, falling back fail-closed to `recordAudit` (AuditDO) on older DOs or
+  // ledger audit failure. Returns false only when a required audit record failed.
   const auditAndRelease = async (event: AuditEvent | null): Promise<boolean> => {
-    let auditOk = true;
-    const releasePromise = releaseSafely();
-    const auditPromise =
-      event === null
-        ? Promise.resolve()
-        : recordAudit(event).catch(() => {
-            auditOk = false;
-          });
-    await Promise.allSettled([releasePromise, auditPromise]);
-    return auditOk;
+    const recordedInLedger = await releaseSafely(event);
+    if (event === null || recordedInLedger) return true;
+    try {
+      await recordAudit(event);
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   const runDispatch = async (): Promise<DispatchOutcome> => {
     let executor: RouteExecutor | RouteConnectionRefusal;
-    try {
-      executor = await routeRequest.connect(env, deps, waitUntil, principal);
-    } catch {
-      return { kind: 'refused', refusal: { status: 'unavailable', retryAfterSeconds: 30 } };
-    }
-    if (typeof executor !== 'function') return { kind: 'refused', refusal: executor };
     let requestAttributes: Record<string, unknown>;
-    try {
-      requestAttributes = await routeRequest.buildAuditMetadata();
-    } catch {
-      return { kind: 'refused', refusal: { status: 'unavailable', retryAfterSeconds: 30 } };
-    }
-    // Fail-closed admission: the admitted event commits atomically with dispatch confirmation
-    // inside the ledger, so a revoked token or a failed ledger write never dispatches unaudited.
-    const admittedEvent = buildQueryAuditEvent(
-      config,
-      'ai.kilo.internal_read_proxy.query.admitted',
-      'success',
-      actor,
-      { service, tokenId: auditTokenId, operation, ...requestAttributes }
-    );
-    let first: ConfirmDispatchResult;
-    try {
-      first = await confirmDispatch(admittedEvent);
-    } catch {
-      return { kind: 'unavailable', requestAttributes };
-    }
-    if (first.status === 'expired') return { kind: 'expired', requestAttributes };
-    if (first.status === 'unavailable') return { kind: 'unavailable', requestAttributes };
-    if (first.status !== 'ok') return { kind: 'revoked' };
-    // Mixed-version rolling deploy guard: an older TokenLedgerDO ignores `admittedEvent` and
-    // omits `admittedRecorded`, so fall back to `AuditDO.record` fail-closed and reconfirm
-    // dispatch afterwards so a revocation during the fallback wait still aborts execution.
-    // The workload path always takes this branch: its confirmation is the expiry check, which
-    // commits nothing, so the admitted event is recorded here before any dispatch.
-    if (first.admittedRecorded !== true) {
+    let admittedAlreadyRecorded = false;
+    if (preAdmitted !== undefined) {
+      if (preAdmitted.kind === 'refused') {
+        return { kind: 'refused', refusal: preAdmitted.refusal };
+      }
+      executor = preAdmitted.executor;
+      requestAttributes = preAdmitted.requestAttributes;
+      admittedAlreadyRecorded = preAdmitted.admittedRecorded;
+    } else {
       try {
-        await recordAudit(admittedEvent);
-        const second = await reconfirmDispatch();
-        if (second.status === 'expired') return { kind: 'expired', requestAttributes };
-        if (second.status === 'unavailable') return { kind: 'unavailable', requestAttributes };
-        if (second.status !== 'ok') return { kind: 'revoked' };
+        executor = await routeRequest.connect(env, deps, waitUntil, principal);
+      } catch {
+        return { kind: 'refused', refusal: { status: 'unavailable', retryAfterSeconds: 30 } };
+      }
+      if (typeof executor !== 'function') return { kind: 'refused', refusal: executor };
+      try {
+        requestAttributes = await routeRequest.buildAuditMetadata();
+      } catch {
+        return { kind: 'refused', refusal: { status: 'unavailable', retryAfterSeconds: 30 } };
+      }
+    }
+    if (!admittedAlreadyRecorded) {
+      // Fail-closed admission: the admitted event commits atomically with dispatch confirmation
+      // inside the ledger, so a revoked token or a failed ledger write never dispatches unaudited.
+      const admittedEvent = buildQueryAuditEvent(
+        config,
+        'ai.kilo.internal_read_proxy.query.admitted',
+        'success',
+        actor,
+        { service, tokenId: auditTokenId, operation, ...requestAttributes }
+      );
+      let first: ConfirmDispatchResult;
+      try {
+        first = await confirmDispatch(admittedEvent);
       } catch {
         return { kind: 'unavailable', requestAttributes };
       }
+      if (first.status === 'expired') return { kind: 'expired', requestAttributes };
+      if (first.status === 'unavailable') return { kind: 'unavailable', requestAttributes };
+      if (first.status !== 'ok') return { kind: 'revoked' };
+      // Mixed-version rolling deploy guard: an older TokenLedgerDO ignores `admittedEvent` and
+      // omits `admittedRecorded`, so fall back to `AuditDO.record` fail-closed and reconfirm
+      // dispatch afterwards so a revocation during the fallback wait still aborts execution.
+      if (first.admittedRecorded !== true) {
+        try {
+          await recordAudit(admittedEvent);
+          const second = await reconfirmDispatch();
+          if (second.status === 'expired') return { kind: 'expired', requestAttributes };
+          if (second.status === 'unavailable') return { kind: 'unavailable', requestAttributes };
+          if (second.status !== 'ok') return { kind: 'revoked' };
+        } catch {
+          return { kind: 'unavailable', requestAttributes };
+        }
+      }
+    } else if (principal.kind === 'workload') {
+      // Zero-RPC local expiry recheck immediately before executor invocation so a workload JWT
+      // that expired while awaiting admission or alarm scheduling never touches upstream.
+      // Admin tokens need no extra hop here: their atomic ledger admission ran immediately before
+      // `runAdmittedQuery` with zero intervening network await and no separate local expiry clock.
+      let recheck: ConfirmDispatchResult;
+      try {
+        recheck = await reconfirmDispatch();
+      } catch {
+        return { kind: 'unavailable', requestAttributes };
+      }
+      if (recheck.status === 'expired') return { kind: 'expired', requestAttributes };
+      if (recheck.status === 'unavailable') return { kind: 'unavailable', requestAttributes };
+      if (recheck.status !== 'ok') return { kind: 'revoked' };
     }
     const hardDeadlineMs = lease.expiresAtMs - 2_000;
     if (hardDeadlineMs - Date.now() <= 1_000) {
@@ -361,6 +408,6 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
       }
     }
   } finally {
-    await releaseSafely();
+    await releaseSafely(null);
   }
 }

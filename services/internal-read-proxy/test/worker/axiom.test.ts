@@ -433,6 +433,33 @@ describe('Axiom APL query route', () => {
     });
   });
 
+  it('keeps finite floats numeric while preserving unsafe integers as strings', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          '{"datasetNames":["vercel"],"status":{"isPartial":false},"tables":[{"fields":[{"name":"data","type":"dynamic"}],"columns":[[[1.25,-0.5,1e-7,0.1,12345678901234567890,-12345678901234567890,9007199254740993.0,42]]]}]}'
+        )
+    );
+    const { result } = await postApl(BODY, fetchImpl);
+    expect(result).toMatchObject({
+      status: 'ok',
+      rows: [
+        [
+          [
+            1.25,
+            -0.5,
+            1e-7,
+            0.1,
+            '12345678901234567890',
+            '-12345678901234567890',
+            '9007199254740993.0',
+            42,
+          ],
+        ],
+      ],
+    });
+  });
+
   it.each([
     [undefined, 123],
     ['50', 50],

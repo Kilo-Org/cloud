@@ -181,7 +181,7 @@ describe('Analytics Engine data plane', () => {
         'content-type': 'text/plain; charset=utf-8',
         'user-agent': 'kilo-internal-read-proxy/1.0',
       },
-      body: `${sql.slice(0, -1)} FORMAT JSON`,
+      body: `${sql.slice(0, -1)} LIMIT 2 FORMAT JSON`,
       signal: expect.any(AbortSignal),
     });
 
@@ -217,13 +217,13 @@ describe('Analytics Engine data plane', () => {
   });
 
   it.each(['0xdeadbeef', '0B101_010', '0o123', '1_000_000', '12_34.56_78', '1_000e5'])(
-    'elides %s from the SQL audit preview without changing the forwarded SQL',
+    'elides %s from the SQL audit preview while appending the server-side LIMIT',
     async literal => {
       const sql = `SELECT ${literal} FROM o11y_api_metrics`;
       const fetchImpl = vi.fn<typeof fetch>(async () => Response.json({ meta: [], data: [] }));
       const result = await query({ sql }, fetchImpl);
       expect(result.status).toBe(200);
-      expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(`${sql} FORMAT JSON`);
+      expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(`${sql} LIMIT 1001 FORMAT JSON`);
       const events = await queryAuditEvents(result.tokenId);
       expect(events.map(event => event.data.attributes.requestPreview)).toEqual([
         'SELECT ? FROM o11y_api_metrics',
@@ -429,7 +429,77 @@ describe('Analytics Engine data plane', () => {
     );
     const result = await query({ sql }, fetchImpl);
     expect(result.body).toMatchObject({ status: 'ok', rowCount: 0, rows: [], truncated: false });
-    expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(`${sql} FORMAT JSON`);
+    expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(`${sql} LIMIT 1001 FORMAT JSON`);
+  });
+
+  it.each([
+    [
+      'SELECT blob1 FROM o11y_api_metrics',
+      10,
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 11 FORMAT JSON',
+    ],
+    [
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000',
+      10,
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 11 FORMAT JSON',
+    ],
+    [
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5',
+      10,
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5 FORMAT JSON',
+    ],
+    [
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 2 BY blob1',
+      10,
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 2 BY blob1 FORMAT JSON',
+    ],
+    [
+      'SELECT blob1 FROM (SELECT blob1 FROM o11y_api_metrics LIMIT 9999) AS src',
+      10,
+      'SELECT blob1 FROM (SELECT blob1 FROM o11y_api_metrics LIMIT 9999) AS src LIMIT 11 FORMAT JSON',
+    ],
+    [
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 99999999999999999999',
+      10,
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 11 FORMAT JSON',
+    ],
+  ])('applies the server-side LIMIT to %s', async (sql, maxRows, expectedBody) => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [{ name: 'blob1', type: 'String' }],
+        data: [{ blob1: 'value' }],
+      })
+    );
+    const result = await query({ sql, maxRows }, fetchImpl);
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({ status: 'ok', rows: [['value']], truncated: false });
+    expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(expectedBody);
+    const events = await queryAuditEvents(result.tokenId);
+    for (const event of events) {
+      expect(event.data.attributes.requestSha256).toBe(await sha256Hex(sql));
+    }
+  });
+
+  it('assembles a byte-identical JSON body for repeated non-ASCII redacted cells', async () => {
+    const note = 'café 😀 reader@example.test 192.0.2.17';
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [{ name: 'note', type: 'String' }],
+        data: [{ note }, { note }, { note }],
+      })
+    );
+    const result = await query({ sql: VALID_SQL }, fetchImpl);
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      rows: [['café 😀 [email] [ip]'], ['café 😀 [email] [ip]'], ['café 😀 [email] [ip]']],
+      rowCount: 3,
+    });
+    const events = await queryAuditEvents(result.tokenId);
+    const executed = events.find(
+      event => event.type === 'ai.kilo.internal_read_proxy.query.executed'
+    );
+    expect(executed?.data.attributes.bytesOut).toBe(result.bytes);
   });
 
   it.each([
@@ -601,5 +671,32 @@ describe('Analytics Engine data plane', () => {
     );
     expect(result.status).toBe(400);
     expect(fetchImpl).not.toHaveBeenCalled();
+  });
+
+  it('preserves arithmetic LIMIT, LIMIT OFFSET BY, and standalone OFFSET without corrupting SQL', async () => {
+    for (const sql of [
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 - 4990',
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 0 BY blob1',
+      'SELECT blob1 FROM o11y_api_metrics OFFSET 10',
+    ]) {
+      const fetchImpl = vi.fn<typeof fetch>(async () =>
+        Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })
+      );
+      const res = await query({ sql, maxRows: 100 }, fetchImpl);
+      expect(res.status, sql).toBe(200);
+      expect(fetchImpl.mock.calls[0]?.[1]?.body, sql).toBe(`${sql} FORMAT JSON`);
+    }
+    // Simple `LIMIT n OFFSET m` still clamps `n` safely.
+    const fetchOffset = vi.fn<typeof fetch>(async () =>
+      Response.json({ meta: [{ name: 'blob1', type: 'String' }], data: [] })
+    );
+    const clamped = await query(
+      { sql: 'SELECT blob1 FROM o11y_api_metrics LIMIT 5000 OFFSET 5', maxRows: 100 },
+      fetchOffset
+    );
+    expect(clamped.status).toBe(200);
+    expect(fetchOffset.mock.calls[0]?.[1]?.body).toBe(
+      'SELECT blob1 FROM o11y_api_metrics LIMIT 101 OFFSET 5 FORMAT JSON'
+    );
   });
 });

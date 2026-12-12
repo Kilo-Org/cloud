@@ -79,11 +79,14 @@ function secretValueEnd(text: string, start: number): number {
 const SECRET_KEY_NAMES =
   '[a-z0-9_-]{0,32}(?:api_?key|access_?token|refresh_?token|client_?secret|private_?key|auth_?token|password|passwd|secret|token|cookie|set-cookie|proxy-authorization|authorization|x-api-key|x-auth-token)';
 
+const SECRET_KEY_RE = new RegExp(
+  `([\\[(]\\s*)?(?:(["'])(${SECRET_KEY_NAMES})\\2|\\b(${SECRET_KEY_NAMES})\\b)\\s*([:,=])\\s*`,
+  'gi'
+);
+
 function redactQuotedSecrets(text: string): string {
-  const key = new RegExp(
-    `([\\[(]\\s*)?(?:(["'])(${SECRET_KEY_NAMES})\\2|\\b(${SECRET_KEY_NAMES})\\b)\\s*([:,=])\\s*`,
-    'gi'
-  );
+  const key = SECRET_KEY_RE;
+  key.lastIndex = 0;
   let chunks: string[] | undefined;
   let copiedUntil = 0;
   for (let match = key.exec(text); match !== null; match = key.exec(text)) {
@@ -122,7 +125,12 @@ function scrubSentryHeaders(value: string): string {
 }
 
 function projectText(value: string): string {
-  return redactSensitive(redactQuotedSecrets(redactSensitive(scrubSentryHeaders(value))));
+  const scrubbed = scrubSentryHeaders(value);
+  const first = redactSensitive(scrubbed);
+  const quoted = redactQuotedSecrets(first);
+  // Skip the second pass ONLY when neither `redactSensitive` nor `redactQuotedSecrets` changed the
+  // string (e.g. email replacement `[email]` can expose an adjacent word boundary before an IPv4).
+  return first === scrubbed && quoted === first ? first : redactSensitive(quoted);
 }
 
 // Structured Sentry release fields (`Release.version`, `Event.release`, and `release` tags) use
@@ -130,9 +138,11 @@ function projectText(value: string): string {
 // `web@2.0.0-beta.rc-`) stay reusable as release lookup keys while real email-shaped release
 // strings (`person@1.2.3-beta.example.com`) are still scrubbed.
 function projectReleaseVersion(value: string): string {
-  const scrubbed = redactCredentials(
-    redactQuotedSecrets(redactCredentials(scrubSentryHeaders(value)))
-  );
+  const headersScrubbed = scrubSentryHeaders(value);
+  const first = redactCredentials(headersScrubbed);
+  const quoted = redactQuotedSecrets(first);
+  const scrubbed =
+    first === headersScrubbed && quoted === first ? first : redactCredentials(quoted);
   return redactEmailAddresses(scrubbed, { exactDomainOnly: true });
 }
 
@@ -224,7 +234,7 @@ const Threads = z.object({
     z.object({
       crashed: z.boolean().nullish().catch(undefined),
       current: z.boolean().nullish().catch(undefined),
-      stacktrace: Stacktrace.optional().catch(undefined),
+      stacktrace: z.unknown().optional(),
     })
   ),
 });
@@ -297,6 +307,14 @@ export const Event = z
     const entry = (type: string): unknown => entries?.find(item => item?.type === type)?.data;
     const tag = (key: string) => event.tags?.find(item => item.key === key)?.value;
     const message = event.message ? undefined : Message.safeParse(entry('message')).data;
+    const threadValues = Threads.safeParse(entry('threads')).data?.values;
+    const threads = threadValues
+      ?.filter(thread => thread.crashed === true || thread.current === true)
+      .map(thread => ({
+        crashed: thread.crashed,
+        current: thread.current,
+        stacktrace: Stacktrace.safeParse(thread.stacktrace).data,
+      }));
     return {
       ...event,
       message: event.message || message?.formatted || message?.message || event.message,
@@ -305,8 +323,6 @@ export const Event = z
       exception: Exception.safeParse(entry('exception')).data,
       breadcrumbs: Breadcrumbs.safeParse(entry('breadcrumbs')).data?.values,
       stacktrace: Stacktrace.safeParse(entry('stacktrace')).data,
-      threads: Threads.safeParse(entry('threads')).data?.values.filter(
-        thread => thread.crashed === true || thread.current === true
-      ),
+      threads,
     };
   });

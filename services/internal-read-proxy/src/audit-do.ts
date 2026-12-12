@@ -8,7 +8,6 @@ import {
   AUDIT_RELAY_DELAY_MS,
   AUDIT_RELAY_RETRY_MS,
   AuditOutbox,
-  scheduleAlarmAt,
 } from './audit-outbox';
 import * as schema from './audit/sqlite-schema';
 import { readConfig, type Env, type ProxyConfig } from './env';
@@ -39,11 +38,13 @@ export class AuditDO extends DurableObject<Env> {
       this.ctx.storage.kv.put(SHARD_KEY, shard);
     }
     this.#outbox.appendSync(rawEvent);
-    await scheduleAlarmAt(this.ctx.storage, Date.now() + AUDIT_RELAY_DELAY_MS);
+    const now = Date.now();
+    await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
     return { ok: true };
   }
 
   override async alarm(): Promise<void> {
+    this.#outbox.clearScheduledAlarm();
     const shard = this.ctx.storage.kv.get<0 | 1 | 2 | 3>(SHARD_KEY);
     if (shard === undefined) return;
     const stream = INTERNAL_READ_PROXY_AUDIT_STREAMS.query(this.#config.environment, shard);
@@ -63,11 +64,11 @@ export class AuditDO extends DurableObject<Env> {
     const now = Date.now();
     const pruneResult = this.#outbox.pruneIfDue(now);
     if (failed || this.#outbox.hasPending()) {
-      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_RETRY_MS);
+      await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_RETRY_MS, now);
     } else if (pruneResult.moreToPruneNow) {
-      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_RELAY_RETRY_MS);
+      await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_RETRY_MS, now);
     } else if (this.#outbox.hasAnyRows()) {
-      await scheduleAlarmAt(this.ctx.storage, now + AUDIT_PRUNE_INTERVAL_MS);
+      await this.#outbox.scheduleAlarm(now + AUDIT_PRUNE_INTERVAL_MS, now);
     }
   }
 }

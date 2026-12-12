@@ -847,6 +847,112 @@ describe('Sentry internal read proxy', () => {
     expect(result.text).not.toContain('vars');
   });
 
+  it('skips stacktrace projection for discarded threads and redacts retained frames', async () => {
+    const fetchUpstream = stubFetch(
+      Response.json([
+        {
+          eventID: EVENT_ID,
+          entries: [
+            {
+              type: 'threads',
+              data: {
+                values: [
+                  {
+                    crashed: false,
+                    current: false,
+                    stacktrace: { frames: 'not-an-array' },
+                  },
+                  {
+                    crashed: true,
+                    current: false,
+                    stacktrace: {
+                      frames: [
+                        {
+                          filename: 'crash.ts',
+                          function: '{"password":"hunter2"}',
+                          lineNo: 1,
+                        },
+                      ],
+                    },
+                  },
+                  { crashed: true, current: false, stacktrace: { frames: 'malformed' } },
+                  { crashed: false, current: true },
+                ],
+              },
+            },
+          ],
+        },
+      ])
+    );
+    const proxy = await setup(fetchUpstream);
+    const result = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32', full: true });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      events: [
+        {
+          threads: [
+            {
+              crashed: true,
+              current: false,
+              stacktrace: {
+                frames: [
+                  {
+                    filename: 'crash.ts',
+                    function: '{"[redacted-header]":"[secret]"}',
+                  },
+                ],
+              },
+            },
+            { crashed: true, current: false },
+            { crashed: false, current: true },
+          ],
+        },
+      ],
+    });
+    expect(result.text).not.toContain('hunter2');
+    expect(result.body.status).toBe('ok');
+    if (result.body.status === 'ok' && 'events' in result.body) {
+      const event = result.body.events[0];
+      const threads =
+        event !== null && typeof event === 'object' && 'threads' in event
+          ? event.threads
+          : undefined;
+      expect(Array.isArray(threads)).toBe(true);
+      if (Array.isArray(threads)) {
+        expect(threads).toHaveLength(3);
+        expect(threads[1]).toEqual({ crashed: true, current: false });
+      }
+    }
+  });
+
+  it('redacts an IPv4 immediately following an email address without skipping the second pass', async () => {
+    const fetchUpstream = stubFetch(
+      Response.json([
+        {
+          eventID: EVENT_ID,
+          title: 'hit alice@example.com10.0.0.1 and person@example.com192.0.2.1',
+          message: 'src=alice@example.com10.0.0.1',
+        },
+      ])
+    );
+    const proxy = await setup(fetchUpstream);
+    const result = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '33', full: true });
+    expect(result.status).toBe(200);
+    expect(result.text).not.toContain('10.0.0.1');
+    expect(result.text).not.toContain('192.0.2.1');
+    expect(result.text).not.toContain('alice@example.com');
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      events: [
+        {
+          title: 'hit [email][ip] and [email][ip]',
+          message: 'src=[email][ip]',
+        },
+      ],
+    });
+  });
+
   it('release.get returns only version, dateCreated, and lastCommit.id, audited as release.get', async () => {
     const fetchUpstream = stubFetch(
       Response.json({

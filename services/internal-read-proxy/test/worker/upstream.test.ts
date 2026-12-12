@@ -12,6 +12,7 @@ import {
   redactLiteralPreview,
   redactSensitive,
   redactSensitiveDeep,
+  utf8ByteLength,
 } from '../../src/upstream';
 
 function streamOf(chunks: Uint8Array[]): ReadableStream<Uint8Array> {
@@ -156,6 +157,32 @@ describe('redactSensitive', () => {
   it('leaves ordinary text, times, and code paths intact', () => {
     const text = 'status=500 at 12:30:45 in std::vector for user-1 (sk-short)';
     expect(redactSensitive(text)).toBe(text);
+  });
+
+  it.each([
+    '',
+    'plain ascii text 123',
+    'café résumé naïve',
+    '汉字漢字',
+    '😀 emoji 🎉',
+    'a😀é漢z',
+    '\u{10ffff}',
+    '\ud83d\ude00',
+    '\ud800',
+    '\udc00',
+    '\ud800x',
+    'x\udc00y',
+    '\ud800\ud800',
+    '\udc00\udc00',
+    'nul\0byte',
+    '\u0000\u007f\u0080\u07ff\u0800\uffff',
+  ])('utf8ByteLength matches TextEncoder for %j', text => {
+    expect(utf8ByteLength(text)).toBe(new TextEncoder().encode(text).byteLength);
+  });
+
+  it('redacts combined fixed-prefix secrets in one pass shape', () => {
+    expect(redactSensitive(`sk-${'a'.repeat(20)} ghp_${'b'.repeat(24)}`)).toBe('[secret] [secret]');
+    expect(redactSensitive(`postgres${'ql://user:pass@db.internal/app'}`)).toBe('[secret]');
   });
 
   it('stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads', () => {
@@ -457,5 +484,12 @@ describe('fetchWebEligibility', () => {
     ).toEqual({ ok: false, retryAfterSeconds: 30 });
     expect(mintTokens).not.toHaveBeenCalled();
     expect(webFetch).not.toHaveBeenCalled();
+  });
+
+  it('redacts Bearer and Basic credentials separated by non-ASCII or form-feed whitespace', () => {
+    expect(redactSensitive('Bearer\u00a0secretToken123')).toBe('Bearer [secret]');
+    expect(redactSensitive('Bearer\fsecretToken123')).toBe('Bearer [secret]');
+    expect(redactSensitive('Basic\vYWxpY2U6c2VjcmV0')).toBe('Basic [secret]');
+    expect(redactSensitive('Basic\u3000YWxpY2U6c2VjcmV0')).toBe('Basic [secret]');
   });
 });

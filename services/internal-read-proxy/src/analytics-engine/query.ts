@@ -15,8 +15,9 @@ import {
   readRequiredProxySecret,
   redactLiteralPreview,
   redactSensitive,
+  utf8ByteLength,
 } from '../upstream';
-import { guardAeSql, isAllowedAeDataset } from './sql-guard';
+import { applyAeLimit, guardAeSql, isAllowedAeDataset } from './sql-guard';
 
 const CF_ACCOUNT_ID = 'e115e769bcdd4c3d66af59d3332cb394';
 const AE_SQL_URL = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/analytics_engine/sql`;
@@ -49,30 +50,50 @@ const GuardedRequestSchema = InternalReadProxyAeSqlRequestSchema.transform((body
 });
 type GuardedRequest = z.infer<typeof GuardedRequestSchema>;
 
-function bytesOf(value: InternalReadProxyAeSqlResult | unknown[]): number {
-  return encoder.encode(JSON.stringify(value)).byteLength;
+const REDACT_MEMO_MAX_ENTRIES = 2048;
+const REDACT_MEMO_MAX_CHARS = 256;
+
+function redactSensitiveMemoized(text: string, memo: Map<string, string>): string {
+  if (text.length > REDACT_MEMO_MAX_CHARS) return redactSensitive(text);
+  const hit = memo.get(text);
+  if (hit !== undefined) return hit;
+  const redacted = redactSensitive(text);
+  if (memo.size < REDACT_MEMO_MAX_ENTRIES) memo.set(text, redacted);
+  return redacted;
 }
 
-function redactAeText(text: string): string {
-  return redactSensitive(text).replace(IPV4, '[ip]');
+function redactAeText(text: string, memo: Map<string, string>): string {
+  const redacted = redactSensitiveMemoized(text, memo);
+  return text.indexOf('.') === -1 ? redacted : redacted.replace(IPV4, '[ip]');
 }
 
-function redactAeField(key: string, value: unknown, depth = 0): unknown {
+function redactAeField(
+  key: string,
+  value: unknown,
+  memo: Map<string, string>,
+  depth = 0,
+  sensitive?: boolean
+): unknown {
   const canContainCredential =
     typeof value === 'string' || (value !== null && typeof value === 'object');
-  if (canContainCredential && SENSITIVE_KEY.test(key)) return REDACTED_SECRET;
-  return redactAeValue(value, depth);
+  if (canContainCredential && (sensitive ?? SENSITIVE_KEY.test(key))) return REDACTED_SECRET;
+  return redactAeValue(value, memo, depth);
 }
 
-function redactAeValue(value: unknown, depth = 0): unknown {
-  if (typeof value === 'string') return redactAeText(value);
+function redactAeValue(value: unknown, memo: Map<string, string>, depth = 0): unknown {
+  if (typeof value === 'string') return redactAeText(value, memo);
   if (value === null || typeof value !== 'object') return value;
   if (depth >= MAX_REDACTION_DEPTH) return '[truncated]';
-  if (Array.isArray(value)) return value.map(item => redactAeValue(item, depth + 1));
+  if (Array.isArray(value)) return value.map(item => redactAeValue(item, memo, depth + 1));
   const out: Record<string, unknown> = {};
   const nextSuffix = new Map<string, number>();
   for (const [key, item] of Object.entries(value)) {
-    assignRedactedProperty(out, redactAeText(key), redactAeField(key, item, depth + 1), nextSuffix);
+    assignRedactedProperty(
+      out,
+      redactAeText(key, memo),
+      redactAeField(key, item, memo, depth + 1),
+      nextSuffix
+    );
   }
   return out;
 }
@@ -88,6 +109,8 @@ async function executeQuery(
   if (timeoutMs <= 0) return encodeRouteOutput({ status: 'timeout' });
   const deadlineMs = startedAt + timeoutMs;
   const signal = AbortSignal.timeout(timeoutMs);
+  const maxRows = body.maxRows ?? 1_000;
+  const redactMemo = new Map<string, string>();
   try {
     const response = await fetchImpl(AE_SQL_URL, {
       method: 'POST',
@@ -97,7 +120,7 @@ async function executeQuery(
         'user-agent': 'kilo-internal-read-proxy/1.0',
         'content-type': 'text/plain; charset=utf-8',
       },
-      body: `${body.query.normalizedSql} FORMAT JSON`,
+      body: `${applyAeLimit(body.query, maxRows)} FORMAT JSON`,
       signal,
     });
     if (!response.ok) {
@@ -124,23 +147,28 @@ async function executeQuery(
       return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
     }
 
-    const maxRows = body.maxRows ?? 1_000;
+    const sensitiveCols = meta.map(column => SENSITIVE_KEY.test(column.name));
     let visibleRows = 0;
     let rowBytes = 0;
     const rows: unknown[][] = [];
+    const rowStrings: string[] = [];
     for (const record of data) {
       if (catalogColumn !== undefined && !isAllowedAeDataset(record[catalogColumn.name])) continue;
       if (++visibleRows > maxRows) break;
       if (!meta.every(column => Object.hasOwn(record, column.name)))
         return encodeRouteOutput(UPSTREAM_UNAVAILABLE);
-      const row = meta.map(({ name }) => redactAeField(name, record[name]));
-      rowBytes += bytesOf(row);
+      const row = meta.map((column, columnIndex) =>
+        redactAeField(column.name, record[column.name], redactMemo, 0, sensitiveCols[columnIndex])
+      );
+      const rowString = JSON.stringify(row);
+      rowBytes += utf8ByteLength(rowString);
       if (rowBytes > MAX_RESPONSE_BYTES) return encodeRouteOutput({ status: 'response_too_large' });
       rows.push(row);
+      rowStrings.push(rowString);
     }
     const columns = meta.map(({ name, type }) => ({
-      name: redactAeText(name),
-      type: redactAeText(type),
+      name: redactAeText(name, redactMemo),
+      type: redactAeText(type, redactMemo),
     }));
     const endedAt = Date.now();
     if (endedAt >= deadlineMs) return encodeRouteOutput({ status: 'timeout' });
@@ -152,12 +180,15 @@ async function executeQuery(
       truncated: visibleRows > maxRows,
       durationMs: Math.max(0, endedAt - startedAt),
     } satisfies InternalReadProxyAeSqlResult;
-    const estimatedBytes =
-      bytesOf({ ...result, rows: [] }) + rowBytes + Math.max(0, rows.length - 1);
-    if (estimatedBytes > MAX_RESPONSE_BYTES) {
+    const prefix = `{"status":"ok","columns":${JSON.stringify(columns)},"rows":[`;
+    const suffix = `],"rowCount":${rows.length},"truncated":${result.truncated},"durationMs":${result.durationMs}}`;
+    const totalBytes =
+      utf8ByteLength(prefix) + rowBytes + Math.max(0, rows.length - 1) + utf8ByteLength(suffix);
+    if (totalBytes > MAX_RESPONSE_BYTES) {
       return encodeRouteOutput({ status: 'response_too_large' });
     }
-    return encodeRouteOutput(result, MAX_RESPONSE_BYTES);
+    const encodedBody = encoder.encode(`${prefix}${rowStrings.join(',')}${suffix}`);
+    return { result, bytesOut: encodedBody.byteLength, encodedBody };
   } catch {
     return encodeRouteOutput(
       signal.aborted || Date.now() >= deadlineMs ? { status: 'timeout' } : UPSTREAM_UNAVAILABLE
@@ -175,7 +206,7 @@ export const analyticsEngineRoute: ProxyRouteDefinition<'analytics-engine', Guar
       ...(query.target === undefined ? {} : { target: query.target }),
       requestPreview: redactLiteralPreview(query.previewSql),
       requestSha256: await sha256Hex(sql),
-      requestLength: encoder.encode(sql).byteLength,
+      requestLength: utf8ByteLength(sql),
     };
   },
   async connect(env, deps, body, waitUntil) {

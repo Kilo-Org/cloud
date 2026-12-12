@@ -19,6 +19,7 @@ import {
 import { describe, expect, it, vi } from 'vitest';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env } from '../../src/env';
 import { handleRequest } from '../../src/index';
+import { awsClientForCredentials } from '../../src/r2/client';
 import { sha256Hex } from '../../src/token-ledger';
 import { fakeAuthDeps } from './fake-auth';
 
@@ -146,6 +147,17 @@ async function auditEvents(tokenId: string) {
 }
 
 describe('R2 read proxy', () => {
+  it('reuses the AwsClient for identical credentials and rotates on change', () => {
+    const first = awsClientForCredentials('cache-access-id', 'cache-secret-one');
+    expect(awsClientForCredentials('cache-access-id', 'cache-secret-one')).toBe(first);
+    const rotated = awsClientForCredentials('cache-access-id', 'cache-secret-two');
+    expect(rotated).not.toBe(first);
+    expect(awsClientForCredentials('other-access-id', 'cache-secret-two')).not.toBe(rotated);
+    const restored = awsClientForCredentials('cache-access-id', 'cache-secret-two');
+    expect(restored).not.toBe(rotated);
+    expect(awsClientForCredentials('cache-access-id', 'cache-secret-two')).toBe(restored);
+  });
+
   it('requires a nonempty bucket binding and round-trips the deduplicated grant', async () => {
     for (const body of [mintInput, { ...mintInput, allowedBuckets: [] }]) {
       expect(await post(PATHS.tokensMint, body)).toMatchObject({

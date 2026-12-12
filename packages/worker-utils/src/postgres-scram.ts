@@ -1,11 +1,9 @@
 import { bytesToBase64url } from './base64url';
 
 /**
- * PostgreSQL SCRAM-SHA-256 verifier (RFC 5802 / RFC 7677) and ephemeral password generation for
- * CI database migration leases. Passing a SCRAM verifier to `create_lease` means the plaintext
- * password never crosses the wire to Postgres and never appears in any DDL or statement log.
- * This is the one implementation: `services/sts` keeps its own copy only until its lease code
- * moves onto this package.
+ * PostgreSQL SCRAM-SHA-256 verifier (RFC 5802 / RFC 7677) and ephemeral password generation.
+ * Passing a SCRAM verifier means the plaintext password never crosses the wire to Postgres and
+ * never appears in any DDL or statement log.
  */
 
 const SCRAM_ITERATIONS = 4096;
@@ -48,7 +46,7 @@ export async function scramVerifier(
     ['deriveBits']
   );
   const salted = await crypto.subtle.deriveBits(
-    { name: 'PBKDF2', hash: 'SHA-256', salt, iterations: SCRAM_ITERATIONS },
+    { name: 'PBKDF2', hash: 'SHA-256', salt: new Uint8Array(salt), iterations: SCRAM_ITERATIONS },
     passwordKey,
     256
   );

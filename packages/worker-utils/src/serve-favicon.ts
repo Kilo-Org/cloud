@@ -27,7 +27,7 @@ export function serveFavicon(
       headers: { ...FAVICON_HEADERS, Allow: 'GET, HEAD' },
     });
   }
-  return new Response(method === 'HEAD' ? null : ico ? assets.ico : assets.svg, {
+  return new Response(method === 'HEAD' ? null : ico ? new Uint8Array(assets.ico) : assets.svg, {
     headers: {
       ...FAVICON_HEADERS,
       'Content-Type': ico ? 'image/x-icon' : 'image/svg+xml; charset=utf-8',

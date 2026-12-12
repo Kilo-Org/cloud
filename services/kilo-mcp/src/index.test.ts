@@ -1994,7 +1994,7 @@ describe('OAuthProvider transport (library auth)', () => {
 
     expect(response.status).toBe(200);
     const json = (await response.json()) as { result: { tools: Array<{ name: string }> } };
-    expect(json.result.tools.map(tool => tool.name)).toEqual(['search', 'call']);
+    expect(json.result.tools.map(tool => tool.name)).toEqual(['search', 'call', 'send_feedback']);
 
     // apps/web is the trust anchor: the verification request carried the bearer.
     const verification = upstream.mock.calls.find(call => String(call[0]).includes('/api/user'));

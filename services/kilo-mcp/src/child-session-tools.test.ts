@@ -124,7 +124,9 @@ describe('dedicated child session tools', () => {
     expect(general.result.tools.map((tool: { name: string }) => tool.name)).toEqual([
       'search',
       'call',
+      'send_feedback',
     ]);
+
     expect(
       (await rpc('tools/call', { name: 'spawn_session', arguments: launch }, generalAuth)).error
         .message

@@ -114,20 +114,51 @@ function describeViolations(errors: OutputUnit[]): string[] {
 }
 
 /**
- * Extract unique static JSON Schema keyword locations (e.g. `#/properties/query/type`)
- * from validation failures. `keywordLocation` comes exclusively from the bundled
- * catalog schema, never from caller input keys or values, so it is safe for
- * server-side telemetry.
+ * Check whether an RFC 6901 JSON Pointer resolves to a real node inside the
+ * static bundled schema. `@cfworker/json-schema` emits synthetic child errors
+ * for `additionalProperties: false` whose `keywordLocation` contains the
+ * caller's rejected property name (e.g. `#/callerKey`); resolving against
+ * `inputSchema` guarantees only static schema pointers ever leave this module.
  */
-function extractSchemaLocations(errors: OutputUnit[]): string[] {
-  const locations: string[] = [];
+function pointerExistsInSchema(schema: Record<string, unknown>, pointer: string): boolean {
+  if (pointer === '#') return true;
+  if (!pointer.startsWith('#/')) return false;
+  let current: unknown = schema;
+  for (const rawSegment of pointer.slice(2).split('/')) {
+    const key = rawSegment.replace(/~1/g, '/').replace(/~0/g, '~');
+    if (current === null || typeof current !== 'object') return false;
+    if (Array.isArray(current)) {
+      if (!/^(0|[1-9][0-9]*)$/.test(key)) return false;
+      const index = Number(key);
+      if (index >= current.length) return false;
+      current = current[index];
+    } else {
+      if (!Object.prototype.hasOwnProperty.call(current, key)) return false;
+      current = (current as Record<string, unknown>)[key];
+    }
+  }
+  return true;
+}
+
+/**
+ * Extract unique leaf static JSON Schema keyword locations (e.g.
+ * `#/properties/query/type`) from validation failures. Every returned pointer
+ * is verified to exist in `inputSchema`, and parent container pointers (such as
+ * `#/properties`) are dropped when a more specific child pointer is present.
+ */
+function extractSchemaLocations(
+  errors: OutputUnit[],
+  inputSchema: Record<string, unknown>
+): string[] {
+  const valid: string[] = [];
   for (const error of errors) {
     const location = error.keywordLocation;
-    if (!location || locations.includes(location)) continue;
-    locations.push(location);
-    if (locations.length >= MAX_SCHEMA_LOCATIONS) break;
+    if (!location || valid.includes(location)) continue;
+    if (!pointerExistsInSchema(inputSchema, location)) continue;
+    valid.push(location);
   }
-  return locations;
+  const leaves = valid.filter(loc => !valid.some(other => other.startsWith(`${loc}/`)));
+  return leaves.slice(0, MAX_SCHEMA_LOCATIONS);
 }
 
 /**
@@ -327,7 +358,8 @@ export function assertInputMatchesSchema(row: CatalogRow, path: string, input: u
     const { valid, errors } = validatorFor(row.inputSchema).validate(input);
     if (!valid) {
       const violations = describeViolations(errors);
-      const schemaLocations = extractSchemaLocations(errors);
+      const schemaLocations = extractSchemaLocations(errors, row.inputSchema);
+
       throw new JsonRpcFailure(
         INVALID_PARAMS,
         `Input does not match the published schema for "${path}": ${violations.join('; ')}`,

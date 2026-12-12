@@ -35,6 +35,7 @@ import { AwsSignInStep } from './AwsSignInStep';
 import {
   canContinueToLaunch,
   draftStep,
+  isRetryableCheckFailure,
   portalLaunchUrlFor,
   stepAfterNavigation,
   type AwsSetupStep,
@@ -44,6 +45,9 @@ import {
 /** Kilo checks a launched stack this often, for this long, before it asks the user to check again. */
 const POLL_INTERVAL_MS = 15_000;
 const POLL_WINDOW_MS = 20 * 60_000;
+
+/** The check window: a deadline while Kilo polls, `expired` once it ends, `null` before it opens. */
+type CheckWindow = number | 'expired' | null;
 
 const SETUP_STEPS: { step: AwsSetupStep; label: string }[] = [
   { step: 1, label: '1. Account' },
@@ -102,49 +106,22 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const [portal, setPortal] = useAwsAccessPortal();
   const portalLaunchUrl = portalLaunchUrlFor({ mode: signInMode, portal, launch });
 
-  // Poll a pending draft until its stack completes. A failed check stops polling until the user
-  // checks again, so a final error stays visible after AWS deletes the rolled-back role.
-  const [pollUntil, setPollUntil] = useState<number | null>(() => Date.now() + POLL_WINDOW_MS);
+  // Poll a pending draft until its stack completes. The check window opens when the user launches
+  // the stack or opens Connect, so time spent on sign-in never spends it. A check that cannot pass
+  // stops polling on Connect, where its message and retry live; earlier steps retry quietly.
+  const [checkWindow, setCheckWindow] = useState<CheckWindow>(null);
+  /** Launch and retry both clear the last result and start a fresh 20-minute window. */
   const checkAgain = () => {
     data.validate.reset();
-    setPollUntil(Date.now() + POLL_WINDOW_MS);
+    setCheckWindow(Date.now() + POLL_WINDOW_MS);
   };
   const validateMutate = data.validate.mutate;
   const validateIdle = data.validate.isIdle;
   const validatePending = data.validate.isPending;
   const validateFailed = data.validate.isError;
-  const validatedAt = data.validate.submittedAt;
-  useEffect(() => {
-    if (
-      discardPending ||
-      !pending ||
-      !enrolled ||
-      pollUntil === null ||
-      validatePending ||
-      validateFailed
-    )
-      return;
-    const remaining = Math.max(0, pollUntil - Date.now());
-    const timer = setTimeout(
-      () => (Date.now() >= pollUntil ? setPollUntil(null) : validateMutate()),
-      validateIdle ? 0 : Math.min(POLL_INTERVAL_MS, remaining)
-    );
-    return () => clearTimeout(timer);
-  }, [
-    discardPending,
-    pending,
-    enrolled,
-    pollUntil,
-    validateIdle,
-    validatePending,
-    validateFailed,
-    validatedAt,
-    validateMutate,
-  ]);
-  // A new draft starts a new polling window, even when the form was open for a long time.
-  useEffect(() => {
-    if (pending) setPollUntil(Date.now() + POLL_WINDOW_MS);
-  }, [pending]);
+  // Kilo's own setup outage is worth another poll; every other failure needs the customer to act.
+  const retryableFailure = validateFailed && isRetryableCheckFailure(data.validate.error);
+  const checkFailed = validateFailed && !retryableFailure;
   // Keep the launch link ready, so Launch stack never needs an extra click.
   const instructionsMutate = data.instructions.mutate;
   const instructionsBlocked = data.instructions.isPending || data.instructions.isError;
@@ -154,7 +131,6 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
     instructionsMutate();
   }, [discardPending, pending, enrolled, needsLaunchLink, instructionsBlocked, instructionsMutate]);
   const waitingReason = data.validate.data?.state === 'waiting' ? data.validate.data.reason : null;
-  const checkFailed = data.validate.isError;
   const draftGeneration = draft?.generation ?? null;
   const validateSubmittedAt = data.validate.submittedAt;
   // The step-selection hint lives in a module-level WeakMap keyed by QueryClient, so query eviction
@@ -163,6 +139,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
   const queryClient = useQueryClient();
   const draftHint = getAwsDraftStepHint(queryClient, organizationId, draftGeneration);
   const otherDraftHint = hasOtherDraftStepHint(queryClient, organizationId, draftGeneration);
+  const draftChecksStarted = draftHint?.checksStarted === true;
   const liveReasonIsForDraft = otherDraftHint
     ? false
     : draftHint === null || validateSubmittedAt >= draftHint.since;
@@ -176,26 +153,67 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
       organizationId,
       draftGeneration,
       validateSubmittedAt,
-      waitingReason ?? undefined
+      waitingReason ?? undefined,
+      checkWindow !== null
     );
-  }, [waitingReason, draftGeneration, validateSubmittedAt, organizationId, queryClient]);
+  }, [
+    waitingReason,
+    draftGeneration,
+    validateSubmittedAt,
+    organizationId,
+    queryClient,
+    checkWindow,
+  ]);
 
-  // A failed or expired check is only actionable on Connect. Open it as soon as it happens.
-  useEffect(() => {
-    if (pending && (checkFailed || pollUntil === null)) setStep(4);
-  }, [pending, checkFailed, pollUntil]);
+  const pollExpired = checkWindow === 'expired';
 
-  // The flow has one current step. A saved draft resumes at Connect while AWS works on the stack,
-  // and otherwise at the sign-in choice so the user can adjust it before launching.
+  // The flow has one current step. A saved draft resumes at Connect while AWS works on the stack
+  // or after checks started, and otherwise at the sign-in choice before launching.
   const currentStep: AwsSetupStep = !pending
     ? 1
     : draftStep({
         selected: step,
         enrolled,
         lastWaitingReason,
+        checksStarted: draftChecksStarted,
         checkFailed,
-        pollExpired: pollUntil === null,
+        pollExpired,
       });
+  // A failed check is actionable only on Connect. Earlier steps never present one or navigate.
+  const checkFailedOnConnect = checkFailed && currentStep === 4;
+
+  // The window starts at launch or when Connect opens, never at draft creation: a user can spend
+  // longer than the window on sign-in, and background checks must not consume it.
+  useEffect(() => {
+    if (!pending || !enrolled || currentStep !== 4 || checkWindow !== null) return;
+    setCheckWindow(Date.now() + POLL_WINDOW_MS);
+  }, [pending, enrolled, currentStep, checkWindow]);
+  // A draft that ends closes the check window; a replacement waits for Connect before it opens.
+  useEffect(() => {
+    if (pending) return;
+    setCheckWindow(null);
+  }, [pending]);
+  useEffect(() => {
+    if (discardPending || !pending || !enrolled || typeof checkWindow !== 'number') return;
+    if (validatePending || checkFailed) return;
+    const deadline = checkWindow;
+    const remaining = Math.max(0, deadline - Date.now());
+    const timer = setTimeout(
+      () => (Date.now() >= deadline ? setCheckWindow('expired') : validateMutate()),
+      validateIdle ? 0 : Math.min(POLL_INTERVAL_MS, remaining)
+    );
+    return () => clearTimeout(timer);
+  }, [
+    discardPending,
+    pending,
+    enrolled,
+    checkWindow,
+    checkFailed,
+    validateIdle,
+    validatePending,
+    validateSubmittedAt,
+    validateMutate,
+  ]);
 
   function selectStep(next: AwsSetupStep) {
     if (!pending) return;
@@ -383,6 +401,7 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                     instructionsPending={data.instructions.isPending}
                     busy={busy}
                     onLaunch={launchStack}
+                    onCreatedStack={launchStack}
                     onRetry={() => data.instructions.mutate()}
                   />
                 )}
@@ -391,8 +410,8 @@ function AwsComputeForm({ organizationId }: { organizationId?: string }) {
                     accountId={draft.accountId}
                     enrolled={enrolled}
                     checking={data.validate.isPending}
-                    checkFailed={checkFailed}
-                    pollExpired={pollUntil === null}
+                    checkFailed={checkFailedOnConnect}
+                    pollExpired={pollExpired}
                     errorMessage={validateError?.message}
                     busy={busy}
                     onCheckAgain={retryCheck}

@@ -16,6 +16,7 @@ import {
 import {
   canContinueToLaunch,
   draftStep,
+  isRetryableCheckFailure,
   pendingSetupStep,
   portalLaunchUrlFor,
   stepAfterNavigation,
@@ -133,6 +134,15 @@ function buttonMarkup(markup: string, label: string): string {
   return markup.slice(markup.lastIndexOf('<button', end), end);
 }
 
+function timelineRow(markup: string, label: string): string {
+  const end = markup.indexOf(label);
+  return markup.slice(markup.lastIndexOf('<li', end), markup.indexOf('</li>', end));
+}
+
+function spinners(markup: string): number {
+  return markup.match(/animate-spin rounded-full/g)?.length ?? 0;
+}
+
 function renderSignIn(overrides: Partial<SignInProps> = {}): string {
   return renderToStaticMarkup(
     createElement(AwsSignInStep, {
@@ -160,6 +170,7 @@ function renderLaunch(overrides: Partial<LaunchProps> = {}): string {
       instructionsPending: false,
       busy: false,
       onLaunch: jest.fn(),
+      onCreatedStack: jest.fn(),
       onRetry: jest.fn(),
       ...overrides,
     })
@@ -729,8 +740,11 @@ describe('AWS launch step', () => {
     expect(markup).toContain('Leave all parameters as-is.');
     expect(markup).toContain('IAM acknowledgement');
     expect(markup).toContain('Create stack');
+    expect(markup).toContain('Kilo checks the stack automatically.');
+    expect(markup).toContain('If this step is still open');
     expect(markup).toContain('Sign in &amp; launch stack in AWS');
     expect(markup).toContain('Launch without portal');
+    expect(markup).toContain('I created the stack');
     expect(markup).toContain(accountId);
   });
 
@@ -738,6 +752,7 @@ describe('AWS launch step', () => {
     const markup = renderLaunch();
 
     expect(markup).toContain('Launch stack in AWS');
+    expect(markup).toContain('I created the stack');
     expect(markup).not.toContain('Launch without portal');
     expect(markup).not.toContain('Sign in &amp; launch stack in AWS');
   });
@@ -835,6 +850,34 @@ describe('AWS connect step', () => {
     expect(markup).toContain('Checking now');
   });
 
+  it('spins one row: the stack wait between checks, the check during one', () => {
+    const waiting = renderConnect();
+    const checking = renderConnect({ checking: true });
+
+    expect(spinners(waiting)).toBe(1);
+    expect(spinners(checking)).toBe(1);
+    expect(timelineRow(waiting, 'Waiting for CloudFormation stack')).toContain('animate-spin');
+    expect(timelineRow(checking, 'Waiting for CloudFormation stack')).not.toContain('animate-spin');
+    expect(timelineRow(waiting, 'Verifying AWS setup')).not.toContain('animate-spin');
+    expect(timelineRow(checking, 'Verifying AWS setup')).toContain('animate-spin');
+  });
+
+  it('spins no row for a failed or expired check', () => {
+    expect(spinners(renderConnect({ checkFailed: true }))).toBe(0);
+    expect(spinners(renderConnect({ pollExpired: true }))).toBe(0);
+  });
+
+  it('reports the last check error when the window ends without a finished stack', () => {
+    const markup = renderConnect({
+      pollExpired: true,
+      errorMessage: 'AWS setup is unavailable. Try again later.',
+    });
+
+    expect(markup).toContain('The 20-minute check window ended.');
+    expect(markup).toContain('AWS setup is unavailable. Try again later.');
+    expect(markup).toContain('Check connection again');
+  });
+
   it('keeps the not-enrolled and expired messages', () => {
     const expired = renderConnect({ pollExpired: true });
     const saved = renderConnect({ enrolled: false });
@@ -848,10 +891,36 @@ describe('AWS connect step', () => {
 });
 
 describe('AWS setup transitions', () => {
+  it('retries only a check that failed because Kilo could not check', () => {
+    expect(
+      isRetryableCheckFailure({
+        data: { code: 'SERVICE_UNAVAILABLE', upstreamCode: 'byoc_aws_setup_unavailable' },
+      })
+    ).toBe(true);
+    expect(isRetryableCheckFailure({ data: { code: 'SERVICE_UNAVAILABLE' } })).toBe(false);
+    expect(isRetryableCheckFailure({ data: { code: 'PRECONDITION_FAILED' } })).toBe(false);
+    expect(
+      isRetryableCheckFailure({
+        data: { code: 'PRECONDITION_FAILED', upstreamCode: 'byoc_aws_stack_failed' },
+      })
+    ).toBe(false);
+    expect(isRetryableCheckFailure({ message: 'AWS setup is unavailable.' })).toBe(false);
+    expect(isRetryableCheckFailure(null)).toBe(false);
+    expect(isRetryableCheckFailure(undefined)).toBe(false);
+    expect(isRetryableCheckFailure(new Error('failed'))).toBe(false);
+  });
+
   it('resumes a saved draft at Connect while AWS works on the stack', () => {
-    const base = { enrolled: true, stackInProgress: false, checkFailed: false, pollExpired: false };
+    const base = {
+      enrolled: true,
+      stackInProgress: false,
+      checksStarted: false,
+      checkFailed: false,
+      pollExpired: false,
+    };
     expect(pendingSetupStep(base)).toBe(2);
     expect(pendingSetupStep({ ...base, stackInProgress: true })).toBe(4);
+    expect(pendingSetupStep({ ...base, checksStarted: true })).toBe(4);
     expect(pendingSetupStep({ ...base, checkFailed: true })).toBe(4);
     expect(pendingSetupStep({ ...base, pollExpired: true })).toBe(4);
     expect(pendingSetupStep({ ...base, enrolled: false })).toBe(4);
@@ -862,6 +931,7 @@ describe('AWS setup transitions', () => {
       selected: null,
       enrolled: true,
       lastWaitingReason: null as string | null,
+      checksStarted: false,
       checkFailed: false,
       pollExpired: false,
     };
@@ -869,6 +939,7 @@ describe('AWS setup transitions', () => {
     expect(draftStep({ ...base, lastWaitingReason: 'stack_in_progress' })).toBe(4);
     expect(draftStep({ ...base, lastWaitingReason: 'stack_missing' })).toBe(2);
     expect(draftStep(base)).toBe(2);
+    expect(draftStep({ ...base, checksStarted: true })).toBe(4);
     expect(draftStep({ ...base, selected: 2, lastWaitingReason: 'stack_in_progress' })).toBe(2);
     expect(draftStep({ ...base, checkFailed: true })).toBe(4);
   });
@@ -885,10 +956,24 @@ describe('AWS setup transitions', () => {
         selected: null,
         enrolled: true,
         lastWaitingReason: hint?.reason ?? null,
+        checksStarted: false,
         checkFailed: false,
         pollExpired: false,
       })
     ).toBe(4);
+  });
+
+  it('records that checks started before the first waiting reason', () => {
+    recordAwsDraftStepHint(queryClient, undefined, 'g1', 0, undefined, true);
+    const started = getAwsDraftStepHint(queryClient, undefined, 'g1');
+    expect(started?.checksStarted).toBe(true);
+    expect(started?.reason).toBeUndefined();
+
+    recordAwsDraftStepHint(queryClient, undefined, 'g1', Date.now(), 'stack_in_progress', true);
+    expect(getAwsDraftStepHint(queryClient, undefined, 'g1')).toMatchObject({
+      checksStarted: true,
+      reason: 'stack_in_progress',
+    });
   });
 
   it('does not seed a replacement draft from the discarded draft result', () => {
@@ -908,6 +993,7 @@ describe('AWS setup transitions', () => {
         selected: null,
         enrolled: true,
         lastWaitingReason,
+        checksStarted: false,
         checkFailed: false,
         pollExpired: false,
       })

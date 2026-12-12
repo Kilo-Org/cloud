@@ -69,7 +69,7 @@ import type { DeliveryTail } from '../audit/log';
  * live on this side of the boundary. No production value read exists in this file.
  */
 
-export type SecretCrudLedger = Pick<
+type RawSecretCrudLedger = Pick<
   DurableObjectStub<SecretCrudDO>,
   | 'submit'
   | 'list'
@@ -88,6 +88,12 @@ export type SecretCrudLedger = Pick<
   | 'recordAudit'
   | 'authorizeDev'
 >;
+
+export type SecretCrudLedger = {
+  [K in keyof RawSecretCrudLedger]: (
+    ...args: Parameters<RawSecretCrudLedger[K]>
+  ) => PromiseLike<Awaited<ReturnType<RawSecretCrudLedger[K]>>>;
+};
 export type SecretCrudDeps = {
   /** The CRUD manager identity config, or null when not provisioned (all routes 503). */
   crud: ManagerConfig | null;
@@ -152,11 +158,15 @@ export type SecretCrudDeps = {
  * One ledger call with its workerd RPC result disposed: the returned copy is plain data, so no
  * caller keeps the callee's RPC context open. A `void` answer carries no disposer.
  */
-async function plainObjectCall<T extends object | null>(pending: Promise<T>): Promise<T> {
+async function plainObjectCall<P extends PromiseLike<object | null>>(
+  pending: P
+): Promise<Awaited<P>> {
   return plainCopy(await pending);
 }
 
-async function plainOptionalCall<T extends object>(pending: Promise<T | void>): Promise<T | void> {
+async function plainOptionalCall<P extends PromiseLike<object | void>>(
+  pending: P
+): Promise<Awaited<P>> {
   const result = await pending;
   return result === undefined ? result : plainCopy(result);
 }
@@ -547,12 +557,11 @@ export async function serveSecretCrud(
   // The one parse: routing and both audit passes below share this validated result.
   const parsedBody = parseRouteBody(path, body);
   const validated = parsedBody.result.success ? parsedBody.result.data : null;
+  const freshLedger = deps.freshLedger;
   const ledgerDeps: SecretCrudDeps = {
     ...deps,
     ledger: disposingLedger(deps.ledger),
-    ...(deps.freshLedger === undefined
-      ? {}
-      : { freshLedger: () => disposingLedger(deps.freshLedger()) }),
+    ...(freshLedger === undefined ? {} : { freshLedger: () => disposingLedger(freshLedger()) }),
   };
   const auditCtx: ServeAuditContext = { devAttempted: false, ledger: ledgerDeps.ledger };
   const result = await serveSecretCrudRoutes(parsedBody, staff, ledgerDeps, auditCtx);

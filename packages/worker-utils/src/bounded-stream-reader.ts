@@ -72,7 +72,7 @@ async function readBounded(
       const outcome = await Promise.race([
         reader.read().then(
           value => ({ kind: 'read' as const, value }),
-          error => ({ kind: 'error' as const, error })
+          (error: unknown) => ({ kind: 'error' as const, error })
         ),
         interrupted.promise.then(reason => ({ kind: 'interrupted' as const, reason })),
       ]);

@@ -76,7 +76,7 @@ function unavailable503(): Response {
  * One DO call with its workerd RPC result disposed: the returned copy is plain data, so no
  * caller keeps the callee's RPC context open. A rejection disposes nothing (no result arrived).
  */
-async function plainRpc<T extends object | null>(pending: Promise<T>): Promise<T> {
+async function plainRpc<P extends PromiseLike<object | null>>(pending: P): Promise<Awaited<P>> {
   const result = await pending;
   return withRpcResult(result, () => (result === null ? result : { ...result }));
 }

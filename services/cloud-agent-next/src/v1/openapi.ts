@@ -96,7 +96,8 @@ const ACCEPTED = {
   status: 202,
   schema: z.strictObject({
     operationId: z.uuid(),
-    generation: z.string(),
+    /** Only when the operation has one: the preparation a start began, or the allocation a deferred signal waits for. */
+    generation: z.string().optional(),
     status: z.string(),
   }),
   operationHeaders: true,

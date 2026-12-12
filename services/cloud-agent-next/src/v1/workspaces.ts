@@ -900,11 +900,9 @@ export async function startSandbox(
   env: Env,
   auth: V1Auth,
   handle: SandboxHandle
-): Promise<{ generation: string; status: SandboxInfo['status'] }> {
+): Promise<{ generation?: string; status: SandboxInfo['status'] }> {
   await assertWorkspaceEntitled(env, auth.principal, handle.runtime?.workspace ?? null);
-  if (handle.status === 'running' || handle.status === 'starting') {
-    return { generation: crypto.randomUUID(), status: handle.status };
-  }
+  if (handle.status === 'running' || handle.status === 'starting') return { status: handle.status };
   const workspace = handle.runtime?.workspace ?? null;
   const pinnedSpec = workspace?.spec ?? null;
   // An environment- or profile-backed workspace owns configuration the persisted
@@ -1001,14 +999,14 @@ function startFailure(error: ControlPlaneRequestError): V1Failure {
 /** Stops compute even after entitlement loss. */
 export async function stopSandbox(
   handle: SandboxHandle
-): Promise<{ generation: string; status: SandboxInfo['status'] }> {
+): Promise<{ status: SandboxInfo['status'] }> {
   const result = await handle.control.stopWorkspaceSandbox();
   if (result.error !== undefined) {
     throw new V1Failure(409, result.error.code, result.error.message, {
       retryable: result.error.retryable,
     });
   }
-  return { generation: result.generation, status: 'stopping' };
+  return { status: 'stopping' };
 }
 
 /**

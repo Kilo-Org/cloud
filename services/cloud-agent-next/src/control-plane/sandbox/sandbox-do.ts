@@ -12429,7 +12429,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * refuses the stop instead of reporting a durable disk that was lost.
    */
   async stopWorkspaceSandbox(): Promise<{
-    generation: string;
     stopRequested: boolean;
     error?: ControlPlaneRequestError;
   }> {
@@ -12437,20 +12436,16 @@ export class SandboxControlV2 extends DurableObject<Env> {
     const workspace = this.workspaceSpec();
     if (workspace === null)
       return {
-        generation: '',
         stopRequested: false,
         error: { code: 'not_found', message: 'The workspace does not exist', retryable: false },
       };
     if (workspace.desiredState === 'deleted')
       return {
-        generation: '',
         stopRequested: false,
         error: { code: 'workspace_deleted', message: 'The workspace is deleted', retryable: false },
       };
-    const generation = crypto.randomUUID();
     if (!(await this.startWorkspaceStop(false)))
       return {
-        generation,
         stopRequested: false,
         error: {
           code: 'capture_failed',
@@ -12461,9 +12456,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
     logControlDiagnostic('sandbox_v1_stop_requested', {
       sandboxId: this.sandboxId,
       workspaceId: workspace.workspaceId,
-      generation,
     });
-    return { generation, stopRequested: true };
+    return { stopRequested: true };
   }
 
   /**

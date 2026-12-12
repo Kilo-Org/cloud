@@ -102,13 +102,13 @@ const EXEC_BODY_BYTES = 128 * 1024;
 const FILE_BYTES = 10 * 1024 * 1024;
 
 function accepted(
-  input: { operationId: string; retryAfterSeconds: number; generation: string; status?: string },
+  input: { operationId: string; retryAfterSeconds: number; generation?: string; status?: string },
   location: string
 ): Response {
   return json(
     {
       operationId: input.operationId,
-      generation: input.generation,
+      ...(input.generation === undefined ? {} : { generation: input.generation }),
       status: input.status ?? 'accepted',
     },
     202,
@@ -350,7 +350,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         {
           operationId: crypto.randomUUID(),
           retryAfterSeconds: 2,
-          generation: crypto.randomUUID(),
           status: 'deleting',
         },
         `/v1/sandboxes/${publicSandboxId(handle.row.worktreeId)}`
@@ -382,7 +381,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
         {
           operationId: crypto.randomUUID(),
           retryAfterSeconds: 2,
-          generation: result.generation,
           status: result.status,
         },
         `/v1/sandboxes/${id}`
@@ -799,7 +797,6 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
           return accepted(
             {
               operationId: operationKey,
-              generation: operationKey,
               retryAfterSeconds: 2,
               status: 'deleting',
             },

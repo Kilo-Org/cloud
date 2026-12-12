@@ -404,7 +404,7 @@ function installWorkspace() {
       preparing: false,
       error: { code: 'quota_exceeded', message: 'Quota exceeded', retryable: false },
     }),
-    stopWorkspaceSandbox: vi.fn().mockResolvedValue({ generation: 'generation-1' }),
+    stopWorkspaceSandbox: vi.fn().mockResolvedValue({ stopRequested: true }),
     listWorkspaceFiles: vi
       .fn()
       .mockResolvedValue({ ok: true, value: { items: [], nextCursor: null } }),

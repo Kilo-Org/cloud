@@ -36,6 +36,12 @@ const RETRYABLE_BY_STATUS: Readonly<Record<number, boolean>> = {
   503: true,
 };
 
+/** The spec requires `Retry-After` on every 429 and 503; a caller's own value wins. */
+const DEFAULT_RETRY_AFTER_BY_STATUS: Readonly<Record<number, number>> = {
+  429: 2,
+  503: 2,
+};
+
 export type V1ErrorOptions = {
   retryable?: boolean;
   retryAfterSeconds?: number;
@@ -49,9 +55,8 @@ export function v1Error(
   options: V1ErrorOptions = {}
 ): Response {
   const headers = new Headers({ 'cache-control': 'no-store' });
-  if (options.retryAfterSeconds !== undefined) {
-    headers.set('retry-after', String(options.retryAfterSeconds));
-  }
+  const retryAfter = options.retryAfterSeconds ?? DEFAULT_RETRY_AFTER_BY_STATUS[status];
+  if (retryAfter !== undefined) headers.set('retry-after', String(retryAfter));
   return Response.json(
     {
       error: {
@@ -66,13 +71,13 @@ export function v1Error(
   );
 }
 
-/** A failure a handler may throw to answer with the public envelope and one Axiom event. */
+/** A failure a handler throws; the route answers it with the public envelope and logs it once. */
 export class V1Failure extends Error {
   constructor(
     readonly status: number,
     readonly code: string,
     message: string,
-    readonly options: V1ErrorOptions & { event?: string; fields?: Record<string, unknown> } = {}
+    readonly options: V1ErrorOptions = {}
   ) {
     super(message);
     this.name = 'V1Failure';

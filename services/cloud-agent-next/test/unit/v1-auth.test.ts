@@ -1,4 +1,5 @@
 import { Hono } from 'hono';
+import { TRPCError } from '@trpc/server';
 import { createUtsFixture, FIXTURE_SESSION } from '@kilocode/worker-uts-auth/testing';
 import { SANDBOX_V1_SCOPES, type UtsPatLookupResult } from '@kilocode/uts-contracts';
 import { createPatString } from '@kilocode/verify';
@@ -747,6 +748,28 @@ it('checks live compute and balance before use, and permits cleanup after a bloc
   }
   expect(control.stopWorkspaceSandbox).toHaveBeenCalledOnce();
   expect(mocks.purgeChat).toHaveBeenCalledOnce();
+});
+
+it('answers a shared service refusal with its status and hides an internal message', async () => {
+  const { token } = await personalAccessToken();
+  mocks.requireSandbox.mockRejectedValueOnce(
+    new TRPCError({ code: 'TOO_MANY_REQUESTS', message: 'Too many queued messages' })
+  );
+  const limited = await http(token, 'GET', SANDBOX);
+  expect(limited.status).toBe(429);
+  expect(limited.headers.get('retry-after')).toBe('2');
+  expect(await limited.json()).toMatchObject({
+    error: { kind: 'RateLimited', retryable: true, message: 'Too many queued messages' },
+  });
+
+  mocks.requireSandbox.mockRejectedValueOnce(
+    new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: 'pg pool worktree_secret exploded' })
+  );
+  const internal = await http(token, 'GET', SANDBOX);
+  expect(internal.status).toBe(500);
+  expect(await internal.json()).toMatchObject({
+    error: { code: 'internal_error', message: 'An internal error occurred' },
+  });
 });
 
 it('refuses explicit start and implicit wake at the allocation quota', async () => {

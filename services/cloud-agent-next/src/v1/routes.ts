@@ -30,15 +30,7 @@ import {
   replayResponse,
   requestHash,
 } from './idempotency.js';
-import {
-  V1Failure,
-  invalid,
-  notFound,
-  parseBody,
-  parseQuery,
-  readJsonBody,
-  v1Error,
-} from './errors.js';
+import { V1Failure, invalid, notFound, parseBody, parseQuery, readJsonBody } from './errors.js';
 import {
   auditQuerySchema,
   changesCaptureSchema,
@@ -950,102 +942,49 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
   }
 }
 
-const ROUTE_REFUSALS = new Set([
-  'invalid_json',
-  'invalid_request',
-  'invalid_path',
-  'invalid_idempotency_key',
-  'idempotency_key_reused',
-  'idempotency_in_progress',
-  'idempotency_conflict',
-  'idempotency_key_required',
-  'payload_too_large',
-  'sandbox_not_running',
-  'sandbox_starting',
-  'file_exists',
-  'revision_mismatch',
-  'model_required',
-  // Configuration refusals: a saved environment or profile is refused before a write.
-  'invalid_repository',
-  'invalid_allocation',
-  'allocation_not_offered',
-  'aws_compute_not_ready',
-  'insufficient_role',
-  'environment_exists',
-  'configuration_conflict',
-  'precondition_failed',
-  'profile_exists',
-  'profile_in_use',
-  'build_unsupported',
-  'build_in_progress',
-  'build_revision_changed',
-  'build_cleanup_pending',
-  'build_repository_unauthorized',
-  'build_billing_blocked',
-  'build_container_limit_reached',
-  'build_network_secrets_require_cloudflare',
-  'build_network_secret_configuration_invalid',
-  // Sandbox refusals: an environment, profile or placement that cannot serve this request.
-  'environment_access_denied',
-  'environment_not_ready',
-  'environment_unavailable',
-  'environment_changed',
-  'environment_secret_protection_unavailable',
-  'environment_secrets_unavailable',
-  'profile_access_denied',
-  'profile_unavailable',
-  'repositories_not_in_environment',
-  'unsupported_environment_allocation',
-  'unsupported_repository_platform',
-  'unsupported_repositories',
-  'unsupported_allocation',
-  'invalid_network_secrets',
-  'egress_allowlist_too_large',
-  'workspace_conflict',
-]);
+/**
+ * The status a tRPC refusal from a shared service maps to. 412 is not a `/v1` status, so a failed
+ * precondition is a conflict, as the spec's status list says.
+ */
+const TRPC_STATUS: Partial<Record<TRPCError['code'], number>> = {
+  BAD_REQUEST: 400,
+  UNAUTHORIZED: 401,
+  PAYMENT_REQUIRED: 402,
+  FORBIDDEN: 403,
+  NOT_FOUND: 404,
+  CONFLICT: 409,
+  PRECONDITION_FAILED: 409,
+  PAYLOAD_TOO_LARGE: 413,
+  TOO_MANY_REQUESTS: 429,
+  SERVICE_UNAVAILABLE: 503,
+};
 
+/** Logs every failure once under the route, then answers it with the public envelope. */
 function handleFailure(routeId: V1RouteId, error: unknown): Response {
-  const route = diagnosticCause(routeId);
-  if (error instanceof TRPCError) {
-    const status =
-      error.code === 'FORBIDDEN'
-        ? 403
-        : error.code === 'NOT_FOUND'
-          ? 404
-          : error.code === 'CONFLICT'
-            ? 409
-            : error.code === 'BAD_REQUEST'
-              ? 400
-              : error.code === 'SERVICE_UNAVAILABLE'
-                ? 503
-                : 500;
-    logControlDiagnostic(
-      'cloud_agent_sandbox_v1_failure',
-      { route, reason: error.code, status },
-      status >= 500 ? 'error' : 'warn'
-    );
-    return v1Error(status, 'sandbox_operation_refused', error.message);
-  }
-  if (error instanceof V1Failure) {
-    if (error.status >= 500 || ROUTE_REFUSALS.has(error.code)) {
-      logControlDiagnostic(
-        'cloud_agent_sandbox_v1_failure',
-        { route, reason: error.code, status: error.status },
-        error.status >= 500 ? 'error' : 'warn'
-      );
-    }
-    return error.response();
-  }
+  const failure = publicFailure(error);
   logControlDiagnostic(
     'cloud_agent_sandbox_v1_failure',
     {
-      route,
-      reason: 'internal_error',
-      error: error instanceof Error ? error.name : typeof error,
+      route: diagnosticCause(routeId),
+      reason: failure.code,
+      status: failure.status,
+      ...(error instanceof TRPCError ? { trpcCode: error.code } : {}),
+      ...(error instanceof V1Failure || error instanceof TRPCError
+        ? {}
+        : { error: error instanceof Error ? error.name : typeof error }),
     },
-    'error'
+    failure.status >= 500 ? 'error' : 'warn'
   );
-  return v1Error(500, 'internal_error', 'An internal error occurred');
+  return failure.response();
+}
+
+function publicFailure(error: unknown): V1Failure {
+  if (error instanceof V1Failure) return error;
+  const status = error instanceof TRPCError ? TRPC_STATUS[error.code] : undefined;
+  if (error instanceof TRPCError && status !== undefined) {
+    return new V1Failure(status, 'sandbox_operation_refused', error.message);
+  }
+  return new V1Failure(500, 'internal_error', 'An internal error occurred');
 }
 
 function processInfo(process: {

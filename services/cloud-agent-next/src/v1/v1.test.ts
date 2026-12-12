@@ -118,6 +118,12 @@ describe('the /v1 error envelope', () => {
     });
   });
 
+  it('sets Retry-After on every 429 and 503, even when the thrower named none', () => {
+    expect(v1Error(503, 'x', 'Unavailable').headers.get('retry-after')).toBe('2');
+    expect(v1Error(429, 'x', 'Limited').headers.get('retry-after')).toBe('2');
+    expect(v1Error(409, 'x', 'Conflict').headers.get('retry-after')).toBeNull();
+  });
+
   it('sets Retry-After on a retryable 503', () => {
     const response = v1Error(503, 'sandbox_starting', 'Starting', { retryAfterSeconds: 2 });
     expect(response.headers.get('retry-after')).toBe('2');

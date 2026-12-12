@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { NextRequest } from 'next/server';
+import { readLlmProxyHeaders } from './llm-proxy-request';
 import type * as AnonymousModule from '@kilocode/web-shared/lib/anonymous';
 import type * as ByokModule from '@kilocode/web-shared/lib/ai-gateway/byok';
 import type * as AutoFreeConfigModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
@@ -62,20 +64,20 @@ const { getOpenRouterChatModelIdsFromDatabase } = jest.requireMock<
 
 const FREE_MODELS = ['nvidia/nemotron-3-ultra-550b-a55b:free', 'poolside/laguna-s-2.1:free'];
 
-function headers() {
-  return {
-    mode: null,
-    taskId: 'task-1',
-    sessionId: 'header-session',
-    parentSessionId: null,
-    clientRequestId: null,
-    machineId: null,
-    userAgent: null,
-    vercelRequestId: 'vercel-request-1',
-  };
+const VALID_CORRELATION_HEADERS = {
+  'x-kilocode-taskid': 'ses_task123',
+  'x-vercel-id': 'fra1::fra1::abcde-1732451234567-0123456789ab',
+};
+
+function headers(values: Record<string, string> = VALID_CORRELATION_HEADERS) {
+  return readLlmProxyHeaders(
+    new NextRequest('https://gateway.example.com/api/v1/chat/completions', {
+      headers: values,
+    })
+  );
 }
 
-function context(model: string) {
+function context(model: string, headerValues?: Record<string, string>) {
   const request = {
     kind: 'chat_completions' as const,
     body: { model, messages: [] },
@@ -85,7 +87,7 @@ function context(model: string) {
     requestBodyText: JSON.stringify(request.body),
     autoDecisionToken: null,
     ipAddress: '203.0.113.1',
-    headers: headers(),
+    headers: headers(headerValues),
     providerHints: { provider: null, providerOptions: null },
     effectivePrivacy: {},
     callerPromise: Promise.resolve({
@@ -111,9 +113,11 @@ function resolutionLines(log: jest.SpiedFunction<typeof console.log>): Record<st
 }
 
 describe('resolveModel kilo-auto/free telemetry', () => {
+  const originalVercelEnv = process.env.VERCEL;
   let consoleLog: jest.SpiedFunction<typeof console.log>;
 
   beforeEach(() => {
+    process.env.VERCEL = '1';
     consoleLog = jest.spyOn(console, 'log').mockImplementation(() => {});
     getConfiguredAutoFreeModels.mockResolvedValue(
       FREE_MODELS.map(model => ({ model, weight: 1, reasoning: { enabled: true } }))
@@ -123,6 +127,8 @@ describe('resolveModel kilo-auto/free telemetry', () => {
 
   afterEach(() => {
     consoleLog.mockRestore();
+    if (originalVercelEnv === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = originalVercelEnv;
   });
 
   it('emits the resolution with the request header correlation', async () => {
@@ -136,12 +142,51 @@ describe('resolveModel kilo-auto/free telemetry', () => {
       requested_model: 'kilo-auto/free',
       pick_source: 'weighted',
       eligible_count: 2,
-      session_id: 'header-session',
-      vercel_request_id: 'vercel-request-1',
+      session_id: 'ses_task123',
+      vercel_request_id: 'fra1::fra1::abcde-1732451234567-0123456789ab',
       feature: 'code-review',
       api_kind: 'chat_completions',
     });
     expect(FREE_MODELS).toContain(lines[0]?.resolved_model);
+  });
+
+  it('falls back to the session header when no task id is sent', async () => {
+    await resolveModel(
+      context('kilo-auto/free', {
+        'x-kilo-session': 'ses_fallback123',
+        'x-vercel-id': 'fra1::fra1::abcde-1732451234567-0123456789ab',
+      })
+    );
+
+    expect(resolutionLines(consoleLog)[0]).toMatchObject({
+      session_id: 'ses_fallback123',
+      vercel_request_id: 'fra1::fra1::abcde-1732451234567-0123456789ab',
+    });
+  });
+
+  it('drops correlation header text that is not a session or platform id', async () => {
+    await resolveModel(
+      context('kilo-auto/free', {
+        'x-kilocode-taskid': 'user@example.com',
+        'x-vercel-id': 'not-a-platform-request-id',
+      })
+    );
+
+    expect(resolutionLines(consoleLog)[0]).toMatchObject({
+      session_id: null,
+      vercel_request_id: null,
+    });
+  });
+
+  it('omits the platform request id outside a Vercel deployment', async () => {
+    delete process.env.VERCEL;
+
+    await resolveModel(context('kilo-auto/free'));
+
+    expect(resolutionLines(consoleLog)[0]).toMatchObject({
+      session_id: 'ses_task123',
+      vercel_request_id: null,
+    });
   });
 
   it('emits nothing for a direct model request', async () => {

@@ -852,8 +852,8 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
 
   describe('resolution telemetry', () => {
     const telemetry = {
-      sessionId: 'header-session-1',
-      vercelRequestId: 'vercel-request-1',
+      sessionId: 'ses_headerSession1',
+      vercelRequestId: 'fra1::fra1::vercel-request-1',
       feature: 'code-review',
     };
     const user = { id: 'user-1' } as User;
@@ -864,15 +864,19 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       sessionId: 'routing-identity-1',
       telemetry,
     };
+    const originalVercelEnv = process.env.VERCEL;
     let consoleLog: jest.SpiedFunction<typeof console.log>;
 
     beforeEach(() => {
+      process.env.VERCEL = '1';
       mockedReadAutoFreeStickyModel.mockReset().mockResolvedValue(null);
       consoleLog = jest.spyOn(console, 'log').mockImplementation(() => {});
     });
 
     afterEach(() => {
       consoleLog.mockRestore();
+      if (originalVercelEnv === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = originalVercelEnv;
     });
 
     function emitted(): Record<string, unknown> {
@@ -900,8 +904,8 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
         resolved_model: 'poolside/laguna-s-2.1:free',
         pick_source: 'sticky',
         eligible_count: 2,
-        session_id: 'header-session-1',
-        vercel_request_id: 'vercel-request-1',
+        session_id: 'ses_headerSession1',
+        vercel_request_id: 'fra1::fra1::vercel-request-1',
         feature: 'code-review',
         api_kind: 'chat_completions',
       });
@@ -916,7 +920,7 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
         pick_source: 'weighted',
         resolved_model: result.resolved.model,
         eligible_count: 2,
-        session_id: 'header-session-1',
+        session_id: 'ses_headerSession1',
       });
     });
 

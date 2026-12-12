@@ -304,10 +304,7 @@ const SendMessageV2Options = z.object({
   cloudAgentSessionId: sessionIdSchema.describe(
     'Cloud agent session ID (required for V2 endpoints)'
   ),
-  autoCommit: z
-    .boolean()
-    .optional()
-    .describe('Automatically commit and push changes after execution'),
+  autoCommit: z.boolean().optional().describe('Automatically commit changes after execution'),
   condenseOnComplete: z
     .boolean()
     .optional()
@@ -586,10 +583,11 @@ const PrepareSessionSharedFields = {
     .optional()
     .describe('Optional upstream branch to checkout during session initialization'),
   ...StackedWorkspaceFields,
-  autoCommit: z
+  autoCommit: z.boolean().optional().describe('Automatically commit changes after execution'),
+  autoBranch: z
     .boolean()
     .optional()
-    .describe('Automatically commit and push changes after execution'),
+    .describe('Create the session branch automatically; false uses the default branch'),
   condenseOnComplete: z
     .boolean()
     .optional()
@@ -1049,6 +1047,7 @@ export const StartSessionInput = z
     finalization: z
       .object({
         autoCommit: z.boolean().optional(),
+        autoBranch: z.boolean().optional(),
         condenseOnComplete: z.boolean().optional(),
         gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
       })

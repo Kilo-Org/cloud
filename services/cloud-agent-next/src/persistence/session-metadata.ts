@@ -261,6 +261,7 @@ const MetadataAgentSchema = z
 const MetadataFinalizationSchema = z
   .object({
     autoCommit: z.boolean().optional(),
+    autoBranch: z.boolean().optional(),
     condenseOnComplete: z.boolean().optional(),
     gateThreshold: z.enum(['off', 'all', 'warning', 'critical']).optional(),
   })
@@ -356,6 +357,12 @@ const MetadataWorkspaceSchema = egressPolicySchema
     workspacePath: z.string().optional(),
     sessionHome: z.string().optional(),
     branchName: z.string().optional(),
+    /**
+     * The branch the wrapper last observed checked out. It is display and
+     * restore input; it never replaces `repository.upstreamBranch`, which
+     * remains the requested branch that gates auto-commit on main/master.
+     */
+    observedBranchName: branchNameSchema.optional(),
     /**
      * The generated `kilo/<slug>` branch for repositories without an explicit
      * branch in a multi-repository workspace. The primary may run on `branchName` instead.

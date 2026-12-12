@@ -6,6 +6,7 @@ import { CALLBACK_QUEUE_MAX_SERIALIZED_BYTES } from '../../callbacks/queue-paylo
 import {
   CALLBACK_OUTBOX_PREFIX,
   createMessageCallbacks,
+  lastSeenBranch,
   parseCallbackOutboxValue,
   type PendingCallbackJob,
 } from './callbacks.js';
@@ -19,6 +20,29 @@ const metadata = {
 } satisfies SessionMetadata;
 
 describe('control-plane callback recent activity', () => {
+  it('reports the observed branch before the requested upstream branch', () => {
+    expect(
+      lastSeenBranch({
+        ...metadata,
+        repository: { type: 'github', repo: 'acme/repo', upstreamBranch: 'main' },
+        workspace: { branchName: 'kilo/generated', observedBranchName: 'feature/switched' },
+      })
+    ).toBe('feature/switched');
+    expect(
+      lastSeenBranch({
+        ...metadata,
+        repository: { type: 'github', repo: 'acme/repo', upstreamBranch: 'main' },
+        workspace: { branchName: 'kilo/generated' },
+      })
+    ).toBe('kilo/generated');
+    expect(
+      lastSeenBranch({
+        ...metadata,
+        repository: { type: 'github', repo: 'acme/repo', upstreamBranch: 'main' },
+      })
+    ).toBe('main');
+  });
+
   it('persists one question callback at the SDK limits, directed to the launching chat', () => {
     const stored = new Map<string, PendingCallbackJob>();
     const launchingSessionId = 'workspace_22345678-1234-4234-8234-123456789abc';

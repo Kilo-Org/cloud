@@ -10580,6 +10580,8 @@ export const cloud_agent_user_settings = pgTable(
     model_context_limits: jsonb().$type<CloudAgentModelContextLimits>().notNull().default({}),
     web_search_enabled: boolean().notNull().default(true),
     web_search_provider: text(),
+    auto_commit: boolean().notNull().default(true),
+    auto_branch: boolean().notNull().default(true),
     created_at: timestamp({ withTimezone: true, mode: 'string' }).defaultNow().notNull(),
     updated_at: timestamp({ withTimezone: true, mode: 'string' })
       .defaultNow()

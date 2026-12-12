@@ -864,10 +864,40 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
         redact,
         signal
       );
+    // `default` keeps the repository's own branch. The clone's origin/HEAD
+    // names it; a restored snapshot may point elsewhere, so read the remote's
+    // head again and give that branch to the checkout below.
+    const resolveDefaultBranchName = async (): Promise<string> => {
+      const readHead = () => runBranchGit(['symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD']);
+      let resolved = await readHead();
+      if (resolved.exitCode !== 0) {
+        const refreshed = await runWorkspaceNetworkGit(
+          root,
+          ['remote', 'set-head', 'origin', '--auto'],
+          { cwd: directory, env, inheritEnv: false, signal },
+          redact,
+          signal,
+          runBoundedFetch
+        );
+        if (refreshed.exitCode === 0) resolved = await readHead();
+      }
+      const prefix = 'refs/remotes/origin/';
+      const name = resolved.exitCode === 0 ? resolved.stdout.trim() : '';
+      if (!name.startsWith(prefix) || name.length === prefix.length) {
+        throw workspaceBootstrapError(
+          'git_branch_missing',
+          'The repository default branch could not be resolved',
+          formatGitResultFailure(resolved, 'git symbolic-ref failed', redact),
+          true
+        );
+      }
+      return name.slice(prefix.length);
+    };
     // Spec §7 "Checkout, branch restore" (legacy apply-attach branch logic):
     // `-B <branch> origin/<branch>` breaks a working branch or a `session/*`
     // branch that has no upstream, so resolve the refs first.
-    const branch = checkoutBranch(spec);
+    let branch = checkoutBranch(spec);
+    if (spec.branchMode === 'default') branch = await resolveDefaultBranchName();
     if (usesSyntheticReviewCheckout(spec)) {
       await checkoutSyntheticReviewRef({
         runGit: (args, options) =>
@@ -979,7 +1009,7 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
             ? await stackedCheckoutTarget()
             : startRef,
         ];
-      } else if (!spec.branch || spec.branchMode === 'working') {
+      } else if (!spec.branch || spec.branchMode === 'working' || spec.branchMode === 'observed') {
         const existingBranch = await runBranchGit([
           'show-ref',
           '--verify',
@@ -1408,8 +1438,10 @@ export function createPreparationManager(deps: PrepareDeps): PreparationManager 
       const index = roots.findIndex(root => root.directory === stored.directory);
       const incoming = index < 0 ? undefined : roots[index];
       if (incoming === undefined) return false;
-      const requestedBranch =
-        incoming.spec.branchMode === 'working' ? undefined : incoming.spec.branch;
+      // Derive the requested branch exactly as `routeRoots` does for the stored
+      // route: an observed root keeps the branch the user asked for, and
+      // recomputing it from `branch` alone would never match.
+      const requestedBranch = routeRoots(incoming.spec)[0]?.requestedBranch;
       return reconciled.inspections[index] === 'same' && requestedBranch === stored.requestedBranch;
     });
     const preparedDirectories = new Set(preparedRoots.map(root => root.directory));

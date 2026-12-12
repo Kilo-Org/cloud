@@ -18,7 +18,11 @@ import { webSearchProviderSchema } from './web-search-provider.js';
 import { customerBillingFailureSchema } from './cloud-agent-billing.js';
 import type { CloudAgentRunContainer } from '@kilocode/worker-utils/cloud-agent-queue-report';
 import { RUNTIME_HARNESSES } from './control-plane-runtime-contract.js';
-import { gitAuthorSchema, sessionAttachMcpServersSchema } from './sandbox-control-protocol.js';
+import {
+  branchSelectionFields,
+  gitAuthorSchema,
+  sessionAttachMcpServersSchema,
+} from './sandbox-control-protocol.js';
 import {
   sessionTerminalClosePayloadSchema,
   sessionTerminalConnectPayloadSchema,
@@ -500,15 +504,7 @@ export const controlPlaneWorkspaceRootSchema = z
         platform: z.enum(CONTROL_PLANE_GIT_PLATFORMS),
       })
       .strict(),
-    branch: z.string().min(1).max(256),
-    /** The branch is the session's generated one: create it when the remote has none. */
-    branchMode: z.literal('working').optional(),
-    /** Stacked workspace base of the launch repository; other roots never carry one. */
-    baseBranch: z.string().min(1).max(256).optional(),
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-      .optional(),
+    ...branchSelectionFields,
   })
   .strict();
 export type ControlPlaneWorkspaceRoot = z.infer<typeof controlPlaneWorkspaceRootSchema>;
@@ -560,15 +556,7 @@ const routeSpecObjectSchema = z
         ])
       )
       .optional(),
-    branch: z.string().min(1).max(256).optional(),
-    branchMode: z.literal('working').optional(),
-    /** Stacked workspace base: create the working branch from origin/<baseBranch>. */
-    baseBranch: z.string().min(1).max(256).optional(),
-    /** The exact commit the working branch starts from, resolved by the web router. */
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-      .optional(),
+    ...branchSelectionFields,
     worktreeRecovery: worktreeRecoverySchema.optional(),
     cloudWakeup: z.enum(['stay-awake', 'snapshot']).optional(),
     workspaceSnapshot: z
@@ -1149,19 +1137,36 @@ export const controlPlaneOutcomeSchema = z
   });
 
 /**
- * The wrapper's outcome frame adds the bounded native subtype. The Sandbox DO
- * never puts it in the first `onOutcome` argument: it passes the merge-base
- * outcome first and this diagnostic as the optional second argument, so a
- * Session DO from the merge base reads only the first argument and settles.
+ * The wrapper's outcome frame adds the bounded native subtype and the branch
+ * the agent is on when the turn settles. The Sandbox DO never puts those in the
+ * first `onOutcome` argument: it passes the merge-base outcome first and this
+ * diagnostic as the optional second argument, so a Session DO from the merge
+ * base reads only the first argument and settles.
  */
 export const controlPlaneWrapperOutcomeSchema = controlPlaneOutcomeSchema.safeExtend({
   assistantUnknownSubtype: AssistantUnknownSubtypeSchema.optional(),
+  /**
+   * The branch the agent is on when the turn settles. The Session DO keeps it
+   * as the workspace's observed branch; it never changes the requested
+   * upstream branch that gates auto-commit on main/master.
+   */
+  branch: z.string().min(1).max(256).optional(),
+  /** The repository whose branch was observed; absent for a legacy single root. */
+  branchRepoFullName: z.string().min(1).max(500).optional(),
 });
 export type ControlPlaneWrapperOutcome = z.infer<typeof controlPlaneWrapperOutcomeSchema>;
 
-/** The optional second `onOutcome` argument. Missing or invalid data is ignored. */
+/**
+ * The optional second `onOutcome` argument. Missing or invalid data is ignored.
+ * Every field is optional so a sender that carries only a branch, or only the
+ * native subtype, still reaches a receiver that understands that field.
+ */
 export const controlPlaneOutcomeDiagnosticSchema = z
-  .object({ assistantUnknownSubtype: AssistantUnknownSubtypeSchema })
+  .object({
+    assistantUnknownSubtype: AssistantUnknownSubtypeSchema.optional(),
+    branch: z.string().min(1).max(256).optional(),
+    branchRepoFullName: z.string().min(1).max(500).optional(),
+  })
   .strict();
 export type ControlPlaneOutcomeDiagnostic = z.infer<typeof controlPlaneOutcomeDiagnosticSchema>;
 
@@ -1486,6 +1491,15 @@ const controlPlaneHelloFrameSchema = z
      */
     gitFailureEvidence: z.literal(true).optional(),
     /**
+     * Optional capability: the wrapper understands the automatic-git fields:
+     * the route `branchMode: 'default'` and `requestedBranch`, and the outcome
+     * `branch` / `branchRepoFullName`. The Worker sends and echoes those only
+     * when the wrapper advertised it, so an older wrapper never rejects a
+     * strict frame. `autoBranch` is not a wire field: the Worker derives the
+     * route mode from it.
+     */
+    autoGit: z.literal(true).optional(),
+    /**
      * Optional capability: the wrapper installs skills.sh `{name, source}`
      * references during setup. A prepare containing a source reference is not
      * sent to a wrapper that did not advertise it.
@@ -1536,6 +1550,12 @@ const controlPlaneWelcomeFrameSchema = z
      * its strict failure schema rejects.
      */
     gitFailureEvidence: z.literal(true).optional(),
+    /**
+     * Echo of the wrapper's `autoGit` capability. The wrapper sends the
+     * automatic-git fields and the outcome branch only after this echo, so an
+     * older Worker never reads a field its strict schemas reject.
+     */
+    autoGit: z.literal(true).optional(),
   })
   .strict();
 
@@ -2229,13 +2249,7 @@ export const sandboxPrepareSpecSchema = z
     attemptId: z.string().min(1).max(128),
     environmentSetupCommandCount: environmentSetupCommandCountSchema.optional(),
     git: controlPlaneRouteGitSchema.optional(),
-    branch: z.string().min(1).max(256).optional(),
-    branchMode: z.literal('working').optional(),
-    baseBranch: z.string().min(1).max(256).optional(),
-    baseSha: z
-      .string()
-      .regex(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/)
-      .optional(),
+    ...branchSelectionFields,
     roots: z.array(controlPlaneWorkspaceRootSchema).min(1).max(100).optional(),
     /** A verified root that may still need preparation. */
     retainedAllocationId: z.string().min(1).max(256).optional(),

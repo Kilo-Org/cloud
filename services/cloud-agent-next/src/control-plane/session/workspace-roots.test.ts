@@ -24,7 +24,7 @@ const LAUNCH_GIT = { url: 'https://github.com/acme/api.git', platform: 'github' 
 function member(
   identity: Record<string, string>,
   repoFullName: string,
-  branch = GENERATED
+  branch: string | undefined = GENERATED
 ): Record<string, unknown> {
   return {
     identity,
@@ -53,8 +53,11 @@ function metadata(options: {
   repositories?: Array<Record<string, unknown>>;
   sandboxId?: string;
   launchBranch?: string;
+  observedBranch?: string;
+  autoBranch?: boolean;
   base?: { baseBranch: string; baseSha: string };
 }) {
+  const omitGeneratedBranch = options.autoBranch === false;
   const environment =
     options.repositories === undefined
       ? undefined
@@ -79,11 +82,15 @@ function metadata(options: {
       upstreamBranch: options.launchBranch,
       ...options.base,
     },
+    ...(omitGeneratedBranch ? { finalization: { autoBranch: false } } : {}),
     workspace: {
       sandboxId: options.sandboxId ?? 'ses-0123456789abcdef',
       sandboxProvider: 'cloudflare',
-      branchName: options.launchBranch ?? GENERATED,
-      ...(environment ? { generatedBranchName: GENERATED } : {}),
+      branchName: options.launchBranch ?? (omitGeneratedBranch ? undefined : GENERATED),
+      ...(options.observedBranch === undefined
+        ? {}
+        : { observedBranchName: options.observedBranch }),
+      ...(environment && !omitGeneratedBranch ? { generatedBranchName: GENERATED } : {}),
     },
     ...(environment ? { environment } : {}),
     lifecycle: { version: 1, timestamp: 1 },
@@ -169,6 +176,7 @@ describe('sessionWorkspace', () => {
       repoFullName: 'acme/api',
       git: LAUNCH_GIT,
       branch: 'release/1',
+      requestedBranch: 'release/1',
     });
   });
 
@@ -202,6 +210,108 @@ describe('rootBranchMode', () => {
     expect(rootBranchMode(GENERATED, GENERATED)).toBe('working');
     expect(rootBranchMode('feature/web', GENERATED)).toBeUndefined();
     expect(rootBranchMode(GENERATED, undefined)).toBeUndefined();
+  });
+
+  it('is default when no branch was selected', () => {
+    expect(rootBranchMode(undefined, GENERATED)).toBe('default');
+    expect(rootBranchMode(undefined, undefined)).toBe('default');
+  });
+
+  it('is observed for the observed branch so a restore checks it out local-first', () => {
+    expect(rootBranchMode('feature/switched', undefined, 'feature/switched')).toBe('observed');
+    expect(rootBranchMode('main', undefined, 'feature/switched')).toBeUndefined();
+  });
+});
+
+describe('automatic branch creation off', () => {
+  it('carries the default mode on a V1 route with no branch', () => {
+    const payload = buildSessionAttachPayload(metadata({ autoBranch: false }));
+    expect(payload.branch).toBeUndefined();
+    expect(payload.branchMode).toBe('default');
+  });
+
+  it('keeps every environment root on its own branch or the default', () => {
+    const defaultApi = {
+      identity: { platform: 'github', repoFullName: 'acme/api' },
+      repoFullName: 'acme/api',
+      leaf: 'api',
+    };
+    const workspace = sessionWorkspace(
+      metadata({ repositories: [defaultApi, WEB], autoBranch: false }),
+      LAUNCH_GIT
+    );
+    expect(workspace.roots).toEqual([
+      {
+        directory: '/workspace/api',
+        repoFullName: 'acme/api',
+        git: LAUNCH_GIT,
+        branchMode: 'default',
+      },
+      {
+        directory: '/workspace/web',
+        repoFullName: 'acme/web',
+        git: { url: 'https://github.com/acme/web.git', platform: 'github' },
+        branch: 'feature/web',
+      },
+    ]);
+  });
+
+  it('restores the observed branch and keeps the requested branch for the guard', () => {
+    const observedApi = member(
+      { platform: 'github', repoFullName: 'acme/api' },
+      'acme/api',
+      'feature/switched'
+    );
+    const workspace = sessionWorkspace(
+      metadata({
+        repositories: [observedApi, WEB],
+        launchBranch: 'main',
+        observedBranch: 'feature/switched',
+      }),
+      LAUNCH_GIT
+    );
+    expect(workspace.roots?.[0]).toEqual({
+      directory: '/workspace/api',
+      repoFullName: 'acme/api',
+      git: LAUNCH_GIT,
+      branch: 'feature/switched',
+      branchMode: 'observed',
+      requestedBranch: 'main',
+    });
+  });
+
+  it('applies the observation only to the launch root when another root uses the same branch name', () => {
+    const launch = member(
+      { platform: 'github', repoFullName: 'acme/api' },
+      'acme/api',
+      'feature/switched'
+    );
+    const web = member(
+      { platform: 'github', repoFullName: 'acme/web' },
+      'acme/web',
+      'feature/switched'
+    );
+    const workspace = sessionWorkspace(
+      metadata({
+        repositories: [launch, web],
+        launchBranch: 'main',
+        observedBranch: 'feature/switched',
+      }),
+      LAUNCH_GIT
+    );
+
+    expect(workspace.roots?.[0]).toMatchObject({
+      repoFullName: 'acme/api',
+      branch: 'feature/switched',
+      branchMode: 'observed',
+    });
+    // The other root's branch merely shares the name; its checkout mode stays
+    // its own, so an observation never grants it the unpushed local-ref path.
+    expect(workspace.roots?.[1]).toMatchObject({
+      repoFullName: 'acme/web',
+      branch: 'feature/switched',
+    });
+    expect(workspace.roots?.[1]).not.toHaveProperty('branchMode');
   });
 });
 

@@ -311,6 +311,7 @@ describe('control-plane wrapper crash capture', () => {
         supportsSandboxV1: () => false,
         supportsAssistantOutcomeSubtype: () => false,
         supportsGitFailureEvidence: () => false,
+        supportsAutoGit: () => false,
         start: () => {},
         send: () => {},
         sendWakeupRequest: () => false,

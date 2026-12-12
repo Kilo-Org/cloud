@@ -77,6 +77,8 @@ function fixture(drain: NonNullable<Harness['drainSession']>) {
     },
     autoCommit: async () => {},
     condense: async () => {},
+    observeBranch: async () => undefined,
+    observedBranch() {},
     finalizing() {
       finalizations++;
     },

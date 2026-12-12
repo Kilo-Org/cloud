@@ -462,6 +462,7 @@ const PrepareSessionSharedFields = {
    */
   stackOnWorktreeId: cloudAgentWorktreeIdSchema.optional(),
   autoCommit: z.boolean().optional(),
+  autoBranch: z.boolean().optional(),
   attachments: cloudAgentAttachmentsSchema.optional(),
   devcontainer: z
     .boolean()

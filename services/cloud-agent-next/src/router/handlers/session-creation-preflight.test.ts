@@ -17,6 +17,7 @@ const {
   getBuiltinAgentSettingsMock,
   getModelContextLimitsMock,
   getWebSearchPreferenceMock,
+  getAutoGitSettingsMock,
   loadEnvironmentForSessionMock,
   loadSetupRunForSessionMock,
   assertKiloModelAvailableMock,
@@ -34,6 +35,10 @@ const {
   getBuiltinAgentSettingsMock: vi.fn(),
   getModelContextLimitsMock: vi.fn(),
   getWebSearchPreferenceMock: vi.fn(async () => 'default'),
+  getAutoGitSettingsMock: vi.fn(async () => ({
+    autoCommit: true,
+    autoBranch: true,
+  })),
   loadEnvironmentForSessionMock: vi.fn(),
   loadSetupRunForSessionMock: vi.fn(),
   assertKiloModelAvailableMock: vi.fn(),
@@ -55,6 +60,7 @@ vi.mock('@kilocode/cloud-agent-profile', async importActual => {
     getBuiltinAgentSettings: getBuiltinAgentSettingsMock,
     getModelContextLimits: getModelContextLimitsMock,
     getWebSearchPreference: getWebSearchPreferenceMock,
+    getAutoGitSettings: getAutoGitSettingsMock,
     loadEnvironmentForSession: loadEnvironmentForSessionMock,
     loadSetupRunForSession: loadSetupRunForSessionMock,
   };
@@ -541,6 +547,7 @@ describe('session creation preflight', () => {
     expect(endpointValidator).toHaveBeenCalledWith(resolved);
     expect(resolved).toEqual({
       ...input,
+      finalization: { autoCommit: true, autoBranch: true },
       profile: {
         ...input.profile,
         resolved: {
@@ -1793,6 +1800,116 @@ describe('user model context limits', () => {
     expect(withFields).toHaveBeenCalledWith({ userId: context.userId, errorClass: 'Error' });
     expect(warn).toHaveBeenCalledWith(
       'Unable to load model context limit preferences; using defaults'
+    );
+  });
+});
+
+describe('user automatic git settings', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('applies the saved defaults to a web session with no explicit choice', async () => {
+    getAutoGitSettingsMock.mockResolvedValueOnce({
+      autoCommit: false,
+      autoBranch: true,
+    });
+
+    const resolved = await preflightSessionCreation(
+      request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
+      context,
+      'prepareSession'
+    );
+
+    expect(getAutoGitSettingsMock).toHaveBeenCalledWith(db, context.userId);
+    expect(resolved.finalization).toEqual({
+      autoCommit: false,
+      autoBranch: true,
+    });
+  });
+
+  it('keeps an explicit per-session choice over the saved defaults', async () => {
+    getAutoGitSettingsMock.mockResolvedValueOnce({
+      autoCommit: false,
+      autoBranch: true,
+    });
+
+    const resolved = await preflightSessionCreation(
+      request({
+        options: { createdOnPlatform: 'cloud-agent-web' },
+        finalization: { autoCommit: true, autoBranch: false },
+      }),
+      context,
+      'prepareSession'
+    );
+
+    expect(resolved.finalization).toEqual({
+      autoCommit: true,
+      autoBranch: false,
+    });
+  });
+
+  it('does not apply personal defaults to an automation origin', async () => {
+    const resolved = await preflightSessionCreation(
+      request({ options: { createdOnPlatform: 'code-review' } }),
+      context,
+      'prepareSession'
+    );
+
+    expect(getAutoGitSettingsMock).not.toHaveBeenCalled();
+    expect(resolved.finalization).toBeUndefined();
+  });
+
+  it('applies the personal defaults to an organization session', async () => {
+    getAutoGitSettingsMock.mockResolvedValueOnce({
+      autoCommit: true,
+      autoBranch: true,
+    });
+
+    const resolved = await preflightSessionCreation(
+      request({
+        options: {
+          createdOnPlatform: 'cloud-agent-web',
+          kilocodeOrganizationId: 'f47ac10b-58cc-4372-a567-0e02b2c3d479',
+        },
+      }),
+      context,
+      'prepareSession'
+    );
+
+    expect(resolved.finalization).toEqual({
+      autoCommit: true,
+      autoBranch: true,
+    });
+  });
+
+  it('keeps publication off when the preference read fails', async () => {
+    getAutoGitSettingsMock.mockRejectedValueOnce(new Error('database unavailable'));
+    const childLogger = logger.withFields({});
+    const warn = vi.spyOn(childLogger, 'warn').mockImplementation(() => {});
+    const withFields = vi.spyOn(logger, 'withFields').mockReturnValue(childLogger);
+
+    const resolved = await preflightSessionCreation(
+      request({ options: { createdOnPlatform: 'cloud-agent-web' } }),
+      context,
+      'prepareSession'
+    );
+
+    expect(resolved.finalization).toEqual({
+      autoCommit: false,
+      autoBranch: true,
+    });
+    expect(withFields).toHaveBeenCalledWith({
+      event: 'cloud_agent_auto_git_preferences_read_failed',
+      userId: context.userId,
+      errorClass: 'Error',
+    });
+    expect(warn).toHaveBeenCalledWith(
+      'Unable to load automatic git preferences; keeping publication off'
     );
   });
 });

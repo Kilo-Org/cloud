@@ -59,6 +59,8 @@ export type FakeWrapperHelloInput = {
   sandboxV1?: boolean;
   /** Advertise the bounded native subtype in a `session.outcome`. */
   assistantOutcomeSubtype?: boolean;
+  /** Advertise the automatic-git fields and the outcome branch. */
+  autoGit?: boolean;
   /** Advertise the git classifier evidence in `session.failed`. */
   gitFailureEvidence?: boolean;
   /** Live-process inventory reported with the handshake. */
@@ -236,6 +238,7 @@ export class FakeWrapper {
       ...(input.sandboxV1 ? { sandboxV1: true } : {}),
       ...(input.assistantOutcomeSubtype ? { assistantOutcomeSubtype: true } : {}),
       ...(input.gitFailureEvidence ? { gitFailureEvidence: true } : {}),
+      ...(input.autoGit ? { autoGit: true } : {}),
       ...(input.processes === undefined ? {} : { processes: input.processes }),
     });
     return this.next();

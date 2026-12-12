@@ -11264,6 +11264,9 @@
             "autoCommit": {
               "type": "boolean"
             },
+            "autoBranch": {
+              "type": "boolean"
+            },
             "attachments": {
               "type": "object",
               "properties": {
@@ -11994,6 +11997,9 @@
             "autoCommit": {
               "type": "boolean"
             },
+            "autoBranch": {
+              "type": "boolean"
+            },
             "attachments": {
               "type": "object",
               "properties": {
@@ -12068,10 +12074,11 @@
       "basebranch",
       "stackonworktreeid",
       "autocommit",
+      "autobranch",
       "attachments",
       "devcontainer"
     ],
-    "searchBlob": "cloudAgentNext.prepareSession Set up a new cloud agent session before it starts, including the repository, model, and any attached files or images. cloudagentnext preparesession egressmode egressallowlist egressaudit sandboxallocation prompt initialmessageid initialpayload autoinitiate operationkey kilosessionid clonefromkilosessionid cloneuptomessageid workspacecontinuation callbacktarget githubrepo githubintegrationid gitlabproject expectedgitlabinstanceurl bitbucketrepo publicrepourl mode model variant requestedenvironment requireenvironmentchoice profileid envvars setupcommands mcpservers runtimeskills runtimeagents upstreambranch basebranch stackonworktreeid autocommit attachments devcontainer egressMode egressAllowlist egressAudit sandboxAllocation prompt initialMessageId initialPayload autoInitiate operationKey kiloSessionId cloneFromKiloSessionId cloneUpToMessageId workspaceContinuation callbackTarget githubRepo githubIntegrationId gitlabProject expectedGitLabInstanceUrl bitbucketRepo publicRepoUrl mode model variant requestedEnvironment requireEnvironmentChoice profileId envVars setupCommands mcpServers runtimeSkills runtimeAgents upstreamBranch baseBranch stackOnWorktreeId autoCommit attachments devcontainer"
+    "searchBlob": "cloudAgentNext.prepareSession Set up a new cloud agent session before it starts, including the repository, model, and any attached files or images. cloudagentnext preparesession egressmode egressallowlist egressaudit sandboxallocation prompt initialmessageid initialpayload autoinitiate operationkey kilosessionid clonefromkilosessionid cloneuptomessageid workspacecontinuation callbacktarget githubrepo githubintegrationid gitlabproject expectedgitlabinstanceurl bitbucketrepo publicrepourl mode model variant requestedenvironment requireenvironmentchoice profileid envvars setupcommands mcpservers runtimeskills runtimeagents upstreambranch basebranch stackonworktreeid autocommit autobranch attachments devcontainer egressMode egressAllowlist egressAudit sandboxAllocation prompt initialMessageId initialPayload autoInitiate operationKey kiloSessionId cloneFromKiloSessionId cloneUpToMessageId workspaceContinuation callbackTarget githubRepo githubIntegrationId gitlabProject expectedGitLabInstanceUrl bitbucketRepo publicRepoUrl mode model variant requestedEnvironment requireEnvironmentChoice profileId envVars setupCommands mcpServers runtimeSkills runtimeAgents upstreamBranch baseBranch stackOnWorktreeId autoCommit autoBranch attachments devcontainer"
   },
   "cloudAgentNext.refreshTerminalTicket": {
     "path": "cloudAgentNext.refreshTerminalTicket",
@@ -12724,6 +12731,30 @@
       "platform"
     ],
     "searchBlob": "cloudAgentSettings.removeRepositorySettings Delete the saved Cloud Agent settings for a specific repository. cloudagentsettings removerepositorysettings organizationid repofullname platform organizationId repoFullName platform"
+  },
+  "cloudAgentSettings.setAutoGit": {
+    "path": "cloudAgentSettings.setAutoGit",
+    "kind": "mutation",
+    "summary": "Set the user's personal automatic git preferences for new Cloud Agent sessions: automatic commit and push, and automatic branch creation.",
+    "inputSchema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "type": "object",
+      "properties": {
+        "autoCommit": {
+          "type": "boolean"
+        },
+        "autoBranch": {
+          "type": "boolean"
+        }
+      }
+    },
+    "tags": [
+      "cloudagentsettings",
+      "setautogit",
+      "autocommit",
+      "autobranch"
+    ],
+    "searchBlob": "cloudAgentSettings.setAutoGit Set the user's personal automatic git preferences for new Cloud Agent sessions: automatic commit and push, and automatic branch creation. cloudagentsettings setautogit autocommit autobranch autoCommit autoBranch"
   },
   "cloudAgentSettings.setBuiltinAgents": {
     "path": "cloudAgentSettings.setBuiltinAgents",
@@ -25563,6 +25594,9 @@
                 "autoCommit": {
                   "type": "boolean"
                 },
+                "autoBranch": {
+                  "type": "boolean"
+                },
                 "attachments": {
                   "type": "object",
                   "properties": {
@@ -26299,6 +26333,9 @@
                 "autoCommit": {
                   "type": "boolean"
                 },
+                "autoBranch": {
+                  "type": "boolean"
+                },
                 "attachments": {
                   "type": "object",
                   "properties": {
@@ -26378,10 +26415,11 @@
       "basebranch",
       "stackonworktreeid",
       "autocommit",
+      "autobranch",
       "attachments",
       "devcontainer"
     ],
-    "searchBlob": "organizations.cloudAgentNext.prepareSession Prepare a new cloud agent coding session for an organization before it starts. Use to set up a session from a repository. organizations cloudagentnext preparesession organizationid egressmode egressallowlist egressaudit sandboxallocation prompt initialmessageid initialpayload autoinitiate operationkey kilosessionid clonefromkilosessionid cloneuptomessageid workspacecontinuation callbacktarget githubrepo githubintegrationid gitlabproject expectedgitlabinstanceurl bitbucketrepo publicrepourl mode model variant requestedenvironment requireenvironmentchoice profileid envvars setupcommands mcpservers runtimeskills runtimeagents upstreambranch basebranch stackonworktreeid autocommit attachments devcontainer organizationId egressMode egressAllowlist egressAudit sandboxAllocation prompt initialMessageId initialPayload autoInitiate operationKey kiloSessionId cloneFromKiloSessionId cloneUpToMessageId workspaceContinuation callbackTarget githubRepo githubIntegrationId gitlabProject expectedGitLabInstanceUrl bitbucketRepo publicRepoUrl mode model variant requestedEnvironment requireEnvironmentChoice profileId envVars setupCommands mcpServers runtimeSkills runtimeAgents upstreamBranch baseBranch stackOnWorktreeId autoCommit attachments devcontainer"
+    "searchBlob": "organizations.cloudAgentNext.prepareSession Prepare a new cloud agent coding session for an organization before it starts. Use to set up a session from a repository. organizations cloudagentnext preparesession organizationid egressmode egressallowlist egressaudit sandboxallocation prompt initialmessageid initialpayload autoinitiate operationkey kilosessionid clonefromkilosessionid cloneuptomessageid workspacecontinuation callbacktarget githubrepo githubintegrationid gitlabproject expectedgitlabinstanceurl bitbucketrepo publicrepourl mode model variant requestedenvironment requireenvironmentchoice profileid envvars setupcommands mcpservers runtimeskills runtimeagents upstreambranch basebranch stackonworktreeid autocommit autobranch attachments devcontainer organizationId egressMode egressAllowlist egressAudit sandboxAllocation prompt initialMessageId initialPayload autoInitiate operationKey kiloSessionId cloneFromKiloSessionId cloneUpToMessageId workspaceContinuation callbackTarget githubRepo githubIntegrationId gitlabProject expectedGitLabInstanceUrl bitbucketRepo publicRepoUrl mode model variant requestedEnvironment requireEnvironmentChoice profileId envVars setupCommands mcpServers runtimeSkills runtimeAgents upstreamBranch baseBranch stackOnWorktreeId autoCommit autoBranch attachments devcontainer"
   },
   "organizations.cloudAgentNext.refreshTerminalTicket": {
     "path": "organizations.cloudAgentNext.refreshTerminalTicket",

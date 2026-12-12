@@ -104,6 +104,63 @@ describe('cloud-agent-settings router', () => {
     });
   });
 
+  test('reads automatic git settings as on for a user with no stored choice', async () => {
+    const owner = await createCallerForUser(ownerUser.id);
+    const defaults = { autoCommit: true, autoBranch: true };
+    await expect(owner.cloudAgentSettings.get({})).resolves.toMatchObject({ autoGit: defaults });
+  });
+
+  test('persists automatic git settings for the signed-in user only', async () => {
+    const owner = await createCallerForUser(ownerUser.id);
+    const member = await createCallerForUser(memberUser.id);
+    const saved = { autoCommit: false, autoBranch: true };
+
+    await expect(owner.cloudAgentSettings.setAutoGit(saved)).resolves.toEqual(saved);
+    await expect(owner.cloudAgentSettings.get({})).resolves.toMatchObject({ autoGit: saved });
+    await expect(member.cloudAgentSettings.get({})).resolves.toMatchObject({
+      autoGit: { autoCommit: true, autoBranch: true },
+    });
+  });
+
+  test('saves one automatic git setting without changing the other', async () => {
+    const owner = await createCallerForUser(ownerUser.id);
+
+    await expect(owner.cloudAgentSettings.setAutoGit({ autoCommit: false })).resolves.toEqual({
+      autoCommit: false,
+      autoBranch: true,
+    });
+    await expect(owner.cloudAgentSettings.setAutoGit({ autoBranch: false })).resolves.toEqual({
+      autoCommit: false,
+      autoBranch: false,
+    });
+    await expect(owner.cloudAgentSettings.get({})).resolves.toMatchObject({
+      autoGit: { autoCommit: false, autoBranch: false },
+    });
+  });
+
+  test('rejects an automatic git save that names no setting', async () => {
+    const owner = await createCallerForUser(ownerUser.id);
+    await expect(owner.cloudAgentSettings.setAutoGit({})).rejects.toMatchObject({
+      code: 'BAD_REQUEST',
+    });
+  });
+
+  test('keeps automatic git settings personal in an organization context', async () => {
+    const member = await createCallerForUser(memberUser.id);
+    const saved = { autoCommit: true, autoBranch: false };
+    await member.cloudAgentSettings.setAutoGit(saved);
+
+    await expect(
+      member.cloudAgentSettings.get({ organizationId: organization.id })
+    ).resolves.toMatchObject({ autoGit: saved });
+
+    const owner = await createCallerForUser(ownerUser.id);
+    expect((await owner.cloudAgentSettings.get({})).autoGit).toEqual({
+      autoCommit: true,
+      autoBranch: true,
+    });
+  });
+
   beforeAll(async () => {
     ({ createCallerForUser } = await import('@/routers/test-utils'));
     ownerUser = await insertTestUser({ google_user_email: 'settings-owner@example.com' });

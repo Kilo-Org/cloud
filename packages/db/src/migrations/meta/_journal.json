@@ -3305,6 +3305,13 @@
       "when": 1796994899605,
       "tag": "0471_drop_legacy_webhook_events",
       "breakpoints": true
+    },
+    {
+      "idx": 472,
+      "version": "7",
+      "when": 1797066876648,
+      "tag": "0472_purple_misty_knight",
+      "breakpoints": true
     }
   ]
 }

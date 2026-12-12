@@ -1,6 +1,7 @@
 import { env, evictAllDurableObjects, reset, runInDurableObject, SELF } from 'cloudflare:test';
 import { eq, sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { drizzle as drizzleProxy } from 'drizzle-orm/pg-proxy';
 import { migrate } from 'drizzle-orm/durable-sqlite/migrator';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
@@ -16,6 +17,7 @@ import type { CloudAgentQueueReport } from '@kilocode/worker-utils/cloud-agent-q
 import type { CallbackJob } from '../../src/callbacks/types.js';
 import {
   parseSessionMetadata,
+  CurrentSessionMetadataSchema,
   CLOUDFLARE_RUNTIME_RETIRED_MESSAGE,
   DEVCONTAINER_RETIRED_MESSAGE,
 } from '../../src/persistence/session-metadata.js';
@@ -61,6 +63,9 @@ import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
+
+const { getPgDb } = vi.hoisted(() => ({ getPgDb: vi.fn() }));
+vi.mock('../../src/db/pg.js', () => ({ getPgDb }));
 
 const NATIVE_KILO_TOKEN =
   'eyJhbGciOiJub25lIn0.eyJydW50aW1lQXV0aG9yaXphdGlvbiI6eyJpZCI6InJhXzEifX0.c2ln';
@@ -571,6 +576,35 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
     return { sessionId, stub, peer };
   }
 
+  async function seedMetadata(
+    stub: DurableObjectStub<SandboxSessionV2>,
+    sessionId: string,
+    repository: { baseBranch?: string } = {},
+    workspace: { branchName?: string } = { branchName: 'kilo/generated' }
+  ): Promise<void> {
+    const metadata = CurrentSessionMetadataSchema.parse({
+      metadataSchemaVersion: 2,
+      identity: { sessionId, userId: SESSION_OWNER_ID, orgId: 'org_123' },
+      auth: { kiloSessionId: registeredKiloSessions.get(sessionId) },
+      agent: { mode: 'code', model: 'kilo/fake-deterministic' },
+      repository: {
+        type: 'github',
+        repo: 'acme/widgets',
+        ...(repository.baseBranch === undefined
+          ? {}
+          : { baseBranch: repository.baseBranch, baseSha: 'a'.repeat(40) }),
+      },
+      workspace: {
+        ...(workspace.branchName === undefined ? {} : { branchName: workspace.branchName }),
+      },
+      lifecycle: { version: 1, timestamp: 1 },
+    });
+    await runInDurableObject(stub, async (instance, state) => {
+      await state.storage.put('session_metadata', metadata);
+      Object.assign(instance, { metadata });
+    });
+  }
+
   it('queues on send and accepts when ready delivers', async () => {
     const { stub, peer } = await setup();
     peer.prepareView = peer.view('preparing');
@@ -665,6 +699,166 @@ describe('SandboxSessionV2 message flow (fake sandbox peer)', () => {
     await waitFor(async () => expect(await messageStatus(stub, 'm1')).toBe('completed'));
     expect(await messageStatus(stub, 'm2')).toBe('completed');
     expect(await readAlarm(stub)).toBeNull();
+  });
+
+  it('keeps a completed turn observation as the workspace branch', async () => {
+    const { sessionId, stub } = await setup();
+    await seedMetadata(stub, sessionId);
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/switched', branchRepoFullName: 'acme/widgets' }
+    );
+
+    const metadata = await stub.getMetadata();
+    expect(metadata?.workspace?.observedBranchName).toBe('feature/switched');
+    // The admission branch stays the only input to the main/master guard.
+    expect(metadata?.repository?.upstreamBranch).toBeUndefined();
+  });
+
+  it('clears the observation when the agent switches back to the configured branch', async () => {
+    const { sessionId, stub } = await setup();
+    await seedMetadata(stub, sessionId);
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/switched', branchRepoFullName: 'acme/widgets' }
+    );
+    expect((await stub.getMetadata())?.workspace?.observedBranchName).toBe('feature/switched');
+    expect(
+      await runInDurableObject(
+        stub,
+        instance =>
+          (
+            instance as unknown as {
+              registration: { spec: { branch?: string; branchMode?: string } };
+            }
+          ).registration.spec
+      )
+    ).toMatchObject({ branch: 'feature/switched', branchMode: 'observed' });
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'kilo/generated', branchRepoFullName: 'acme/widgets' }
+    );
+
+    expect((await stub.getMetadata())?.workspace?.observedBranchName).toBeUndefined();
+    const spec = await runInDurableObject(
+      stub,
+      instance =>
+        (
+          instance as unknown as {
+            registration: { spec: { branch?: string; branchMode?: string } };
+          }
+        ).registration.spec
+    );
+    expect(spec.branch).toBe('kilo/generated');
+    // The single-repository session keeps its generated branch in branchName,
+    // so the restored checkout must use working mode or a cold resume would
+    // require a pushed branch.
+    expect(spec.branchMode).toBe('working');
+  });
+
+  it('keeps a switched-back branch observed when no configured branch exists', async () => {
+    const { sessionId, stub } = await setup();
+    await seedMetadata(stub, sessionId, {}, {});
+
+    // A first-turn switch to X is the first observation, not a known default.
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/first', branchRepoFullName: 'acme/widgets' }
+    );
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/second', branchRepoFullName: 'acme/widgets' }
+    );
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/first', branchRepoFullName: 'acme/widgets' }
+    );
+
+    const metadata = await stub.getMetadata();
+    expect(metadata?.workspace?.observedBranchName).toBe('feature/first');
+    expect(metadata?.workspace).not.toHaveProperty('defaultBranchName');
+    const spec = await runInDurableObject(
+      stub,
+      instance =>
+        (
+          instance as unknown as {
+            registration: { spec: { branch?: string; branchMode?: string } };
+          }
+        ).registration.spec
+    );
+    expect(spec.branch).toBe('feature/first');
+    expect(spec.branchMode).toBe('observed');
+  });
+
+  it('keeps the newer branch in the rows when two adoptions race', async () => {
+    const { sessionId, stub } = await setup();
+    await seedMetadata(stub, sessionId);
+    const writes: string[] = [];
+    const firstStarted = Promise.withResolvers<void>();
+    const firstGate = Promise.withResolvers<void>();
+    getPgDb.mockReturnValue(
+      drizzleProxy(async (sql, params) => {
+        if (/update\s+"?cli_sessions_v2"?/i.test(sql)) {
+          const branch = params[0] as string;
+          if (branch === 'feature/first') {
+            firstStarted.resolve();
+            await firstGate.promise;
+          }
+          writes.push(branch);
+        }
+        return { rows: [] };
+      })
+    );
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/first', branchRepoFullName: 'acme/widgets' }
+    );
+    await firstStarted.promise;
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/second', branchRepoFullName: 'acme/widgets' }
+    );
+    await new Promise(resolve => setTimeout(resolve, 100));
+    // The second adoption is queued behind the first mirror, so the older
+    // branch cannot land after the newer one.
+    expect(writes).toEqual([]);
+    firstGate.resolve();
+    await waitFor(async () => expect(writes).toEqual(['feature/first', 'feature/second']));
+  });
+
+  it('publishes the observed branch to the browser after the turn settles', async () => {
+    const { sessionId, stub } = await setup();
+    await seedMetadata(stub, sessionId);
+    const publish = vi.fn(async () => undefined);
+    await runInDurableObject(stub, instance => {
+      instance.env.SESSION_INGEST = { publishCloudAgentSessionStatus: publish } as never;
+    });
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'feature/switched', branchRepoFullName: 'acme/widgets' }
+    );
+
+    await waitFor(async () => expect(publish).toHaveBeenCalled());
+    expect(publish).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'idle', gitBranch: 'feature/switched' })
+    );
+  });
+
+  it('leaves a stacked workspace working branch unchanged by an observation', async () => {
+    const { sessionId, stub } = await setup();
+    await seedMetadata(stub, sessionId, { baseBranch: 'release/1' });
+
+    await stub.onOutcome(
+      { sessionId, status: 'completed', lastMessageId: 'm1' },
+      { branch: 'release/1', branchRepoFullName: 'acme/widgets' }
+    );
+
+    expect((await stub.getMetadata())?.workspace?.observedBranchName).toBeUndefined();
   });
 
   it('leaves a later accepted message untouched by an earlier outcome boundary', async () => {

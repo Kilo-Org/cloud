@@ -295,6 +295,7 @@ it('advertises worktree support without changing the strict legacy hello', () =>
       redactsNamedSecrets: true,
       assistantOutcomeSubtype: true,
       gitFailureEvidence: true,
+      autoGit: true,
       installsSkillsSh: true,
       startCommands: true,
       worktreeGit: true,
@@ -342,6 +343,62 @@ it.each([false, true])(
       // A lost socket keeps no capability, so the next hello must earn it again.
       socket.onclose?.();
       expect(connection.supportsGitFailureEvidence()).toBe(false);
+    });
+  }
+);
+
+it.each([false, true])(
+  'enables the automatic-git fields only after the welcome echo: %s',
+  supported => {
+    withControlledConnection(({ connection }) => {
+      connection.start();
+      const socket = TestSocket.instances[0];
+      socket.onopen?.();
+      expect(socket.frames[0]).toMatchObject({ autoGit: true });
+      expect(connection.supportsAutoGit()).toBe(false);
+      socket.receive({
+        type: 'welcome',
+        protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+        ...(supported ? { autoGit: true } : {}),
+      });
+      expect(connection.supportsAutoGit()).toBe(supported);
+      socket.onclose?.();
+      expect(connection.supportsAutoGit()).toBe(false);
+    });
+  }
+);
+
+it.each([false, true])(
+  'serializes the outcome branch on a direct send only with the echo: %s',
+  supported => {
+    withControlledConnection(({ connection }) => {
+      connection.start();
+      const socket = TestSocket.instances[0];
+      socket.onopen?.();
+      socket.receive({
+        type: 'welcome',
+        protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+        ...(supported ? { autoGit: true } : {}),
+      });
+      connection.send({
+        type: 'session.outcome',
+        sessionId: 'workspace_direct',
+        status: 'completed',
+        lastMessageId: 'm1',
+        branch: 'feature/switched',
+        branchRepoFullName: 'acme/launch',
+      });
+      const sent = socket.frames.at(-1);
+      expect(sent).toMatchObject({ type: 'session.outcome', status: 'completed' });
+      if (supported)
+        expect(sent).toMatchObject({
+          branch: 'feature/switched',
+          branchRepoFullName: 'acme/launch',
+        });
+      else {
+        expect(sent).not.toHaveProperty('branch');
+        expect(sent).not.toHaveProperty('branchRepoFullName');
+      }
     });
   }
 );
@@ -591,6 +648,56 @@ describe('acknowledged heartbeat', () => {
           expect(replayed).toMatchObject({ assistantUnknownSubtype: 'provider.future-error' });
         else expect(replayed).not.toHaveProperty('assistantUnknownSubtype');
         expect(connection.supportsAssistantOutcomeSubtype()).toBe(supported);
+      });
+    }
+  );
+
+  it.each([false, true])(
+    'serializes the buffered outcome branch for the reconnected echo: %s',
+    async supported => {
+      await withTestSocket(async (connection, socket) => {
+        socket.receive({
+          type: 'welcome',
+          protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+          autoGit: true,
+        });
+        await waitFor(() => connection.snapshot().phase === 'connected');
+        expect(connection.supportsAutoGit()).toBe(true);
+
+        socket.failSendAt = socket.sendCalls + 1;
+        connection.send({
+          type: 'session.outcome',
+          sessionId: 'workspace_buffered',
+          status: 'completed',
+          lastMessageId: 'm1',
+          branch: 'feature/switched',
+          branchRepoFullName: 'acme/launch',
+        });
+
+        await waitFor(() => TestSocket.instances.length === 2);
+        const next = TestSocket.instances[1];
+        if (!next) throw new Error('Missing reconnect socket');
+        next.onopen?.();
+        await waitFor(() => next.frames.some(frame => frame.type === 'hello'));
+        expect(next.frames.find(frame => frame.type === 'hello')).toMatchObject({ autoGit: true });
+        next.receive({
+          type: 'welcome',
+          protocolVersion: CONTROL_PLANE_PROTOCOL_VERSION,
+          ...(supported ? { autoGit: true } : {}),
+        });
+
+        await waitFor(() => next.frames.some(frame => frame.type === 'session.outcome'));
+        const replayed = next.frames.find(frame => frame.type === 'session.outcome');
+        if (supported)
+          expect(replayed).toMatchObject({
+            branch: 'feature/switched',
+            branchRepoFullName: 'acme/launch',
+          });
+        else {
+          expect(replayed).not.toHaveProperty('branch');
+          expect(replayed).not.toHaveProperty('branchRepoFullName');
+        }
+        expect(connection.supportsAutoGit()).toBe(supported);
       });
     }
   );
@@ -1329,6 +1436,7 @@ describe('createControlPlaneConnection', () => {
         sandboxV1: true,
         assistantOutcomeSubtype: true,
         gitFailureEvidence: true,
+        autoGit: true,
       });
       expect(connection.supportsSandboxV1()).toBe(true);
       expect(sandbox.authorizations[0]).toBe('Bearer secret-credential');

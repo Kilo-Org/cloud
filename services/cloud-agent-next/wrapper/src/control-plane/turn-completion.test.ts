@@ -44,6 +44,7 @@ function fixture(
   let active = true;
   let finalizations = 0;
   let executions: number[] | undefined = [];
+  let attemptId: string | undefined = 'attempt-1';
   const tokens: string[] = [];
   const prompts = [
     { dispatched: true, payload: { messageId: 'm1' } },
@@ -109,7 +110,7 @@ function fixture(
       clearInterval,
     },
     quietDrainMs: QUIET_DRAIN_MS,
-    attemptId: 'attempt-1',
+    attemptId: () => attemptId,
     reserveDelivery() {},
     submitPublication: async () => {},
     interruptAndFinalize(client, nativeRuntimeId) {
@@ -146,6 +147,9 @@ function fixture(
     finalizations: () => finalizations,
     setExecutions(value: number[] | undefined) {
       executions = value;
+    },
+    setAttemptId(value: string | undefined) {
+      attemptId = value;
     },
     fire(ms: number) {
       const timer = timers.find(timer => timer.ms === ms && !timer.cancelled);
@@ -237,6 +241,25 @@ describe('completed assistant turn drain', () => {
     expect(h.interrupts).toEqual([{ client: h.client, nativeRuntimeId: 'runtime' }]);
     expect(h.processStops).toEqual([]);
     expect(h.outcomes).toEqual([{ status: 'failed', reason: 'completion_quiet_drain' }]);
+    h.completion.dispose();
+  });
+
+  it('reads the attempt id when the observation line is written', async () => {
+    const gate = Promise.withResolvers<BackgroundActivityInventory>();
+    const h = fixture(
+      () => new Promise(() => undefined),
+      () => gate.promise
+    );
+    h.completion.request('runtime');
+    await settle();
+    h.fire(QUIET_DRAIN_MS);
+    await settle();
+    expect(h.diagnostics.some(message => message.startsWith(INVENTORY_PREFIX))).toBe(false);
+    // A same-binding re-registration can replace the attempt while the turn lives.
+    h.setAttemptId('attempt-2');
+    gate.resolve(inventory());
+    await settle();
+    expect(h.inventoryLine()).toMatchObject({ attemptId: 'attempt-2' });
     h.completion.dispose();
   });
 

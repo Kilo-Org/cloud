@@ -110,8 +110,11 @@ type CompletionInput = {
   scheduler: TurnScheduler;
   /** Longest a drain may stay unanswered while the tree has no foreground execution. */
   quietDrainMs: number;
-  /** The preparation attempt that owns the route, for the quiet-drain diagnostic. */
-  attemptId?: string;
+  /**
+   * The preparation attempt that owns the route now, read when the quiet-drain
+   * diagnostic is written so a same-binding re-registration is reflected.
+   */
+  attemptId: () => string | undefined;
   reserveDelivery(barrier: Promise<void>): void;
   submitPublication(client: Harness, signal: AbortSignal): Promise<void>;
   interruptAndFinalize(client: Harness, nativeRuntimeId: string): void;
@@ -407,12 +410,19 @@ export function createTurnCompletion(input: CompletionInput) {
       sessionId: turn.route.sessionId,
       kiloSessionId: turn.route.kiloSessionId,
       messageId: request.tail.payload.messageId,
-      ...(input.attemptId === undefined ? {} : { attemptId: input.attemptId }),
+    };
+    const logObservation = (diagnostic: Record<string, unknown>): void => {
+      const attemptId = input.attemptId();
+      input.log(
+        `turn: quiet drain background inventory ${JSON.stringify({
+          ...identity,
+          ...(attemptId === undefined ? {} : { attemptId }),
+          ...diagnostic,
+        })}`
+      );
     };
     if (read === undefined) {
-      input.log(
-        `turn: quiet drain background inventory ${JSON.stringify({ ...identity, status: 'unavailable' })}`
-      );
+      logObservation({ status: 'unavailable' });
       return Promise.resolve();
     }
     const abort = new AbortController();
@@ -445,9 +455,7 @@ export function createTurnCompletion(input: CompletionInput) {
         if (timer !== undefined) scheduler.clearTimeout(timer);
         abort.abort();
       }
-      input.log(
-        `turn: quiet drain background inventory ${JSON.stringify({ ...identity, ...diagnostic })}`
-      );
+      logObservation(diagnostic);
     })();
   }
 

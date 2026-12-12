@@ -717,7 +717,7 @@ export function createTurnManager(deps: TurnManagerDeps) {
         isActive: () => turns.get(route.sessionId) === turn,
         scheduler,
         quietDrainMs: deps.timers.wrapper.noProgressMs,
-        attemptId: routeSpecs.get(route.sessionId)?.attemptId,
+        attemptId: () => routeSpecs.get(route.sessionId)?.attemptId,
         reserveDelivery: barrier => {
           turn.submitting = turn.submitting.then(() => barrier);
         },

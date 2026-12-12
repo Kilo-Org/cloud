@@ -11,8 +11,9 @@ const mockRevoke = jest.fn();
 const mockDeliver = jest.fn();
 
 jest.mock('@/lib/internal-read-proxy/client', () => {
-  const { InternalReadProxyClientError, InternalReadProxyStepUpRequiredError } =
-    jest.requireActual<typeof readProxyClient>('@/lib/internal-read-proxy/client');
+  const { InternalReadProxyClientError, InternalReadProxyStepUpRequiredError } = jest.requireActual<
+    typeof readProxyClient
+  >('@/lib/internal-read-proxy/client');
   return {
     InternalReadProxyStepUpRequiredError,
     InternalReadProxyClientError,

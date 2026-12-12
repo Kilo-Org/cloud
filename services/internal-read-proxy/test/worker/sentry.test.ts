@@ -605,8 +605,7 @@ describe('Sentry internal read proxy', () => {
     expect(
       Event.parse({
         eventID: EVENT_ID,
-        message:
-          'person@example.xn--p1ai user@host@example.com a@b@c@example.com web@2.0.0-beta.1',
+        message: 'person@example.xn--p1ai user@host@example.com a@b@c@example.com web@2.0.0-beta.1',
       })
     ).toMatchObject({
       message: '[email] user@[email] a@b@[email] web@2.0.0-beta.1',

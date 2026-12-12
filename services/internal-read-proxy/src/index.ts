@@ -8,8 +8,6 @@ import {
   InternalReadProxyMintRequestSchema,
   InternalReadProxyRevokeRequestSchema,
   InternalReadProxyRevokeSubjectRequestSchema,
-  InternalReadProxyTokenIdSchema,
-  STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   UTS_STAFF_AUTHORIZATION_HEADER,
   isInternalReadProxyServiceEnabled,
@@ -31,27 +29,22 @@ import {
 import { AuditDO } from './audit-do';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env, type ProxyConfig } from './env';
 import {
-  encodeRouteOutput,
   findRoute,
   type AuthenticatedToken,
   type RouteConnectionRefusal,
   type RouteDeps,
-  type RouteExecutor,
 } from './routes';
 import {
   buildQueryAuditEvent,
   jsonResponse,
   queryAuditShard,
   runAdmittedQuery,
-  serviceResponse,
-  type ConfirmDispatchResult,
   type PreAdmittedDispatch,
 } from './query-execution';
 import {
   TokenLedgerDO,
   sha256Hex,
   type AdmitExecutionOutcome,
-  type AdmitWorkloadExecutionOutcome,
   type AuthenticateAdmitOutcome,
   type AuthenticateTokenOutcome,
   type FeedSweepCheckItem,
@@ -463,172 +456,11 @@ export async function handleRequest(
     return manageResponse(sumRevoked(results));
   }
 
-  // --- Data-plane routes (`Bearer kilo_irp_<service>_...`, or an STS workload JWT on Sentry) ---
+  // --- Data-plane routes (`Bearer kilo_irp_<service>_...`) ---
   const route = findRoute(url.pathname);
   if (route !== undefined && isInternalReadProxyServiceEnabled(route.service)) {
     const { service, operation } = route;
     const rawToken = extractBearer(request, 'authorization');
-    // STS workload branch: a bearer without the `kilo_irp_` prefix reaches workload verification
-    // only on a Sentry route. Any other route refuses before the body is read, before the
-    // verifier runs, and before any ledger or upstream call.
-    if (rawToken !== null && !rawToken.startsWith(INTERNAL_READ_PROXY_TOKEN_PREFIX)) {
-      if (service !== 'sentry') {
-        return jsonResponse({ status: 'unauthorized' }, 401);
-      }
-      authDeps.verifier.warm({ waitUntil });
-      const workloadBodyRead = await readBoundedJson(request);
-      if (!workloadBodyRead.ok) {
-        return invalidRequest(workloadBodyRead.message, workloadBodyRead.status);
-      }
-      const workloadRouteRequest = route.parse(workloadBodyRead.value);
-      if (workloadRouteRequest === null) {
-        return invalidRequest(route.invalidBodyMessage);
-      }
-      const workloadAuth = await verifyStsWorkload(
-        request,
-        STS_INTERNAL_READ_PROXY_SENTRY_READ.scope,
-        'kwf-janitor-sentry',
-        authDeps.verifier,
-        waitUntil
-      );
-      if (!workloadAuth.ok) {
-        return workloadAuth.kind === 'unavailable'
-          ? jsonResponse(
-              { status: 'unavailable', retryAfterSeconds: workloadAuth.retryAfterSeconds ?? 15 },
-              503,
-              workloadAuth.retryAfterSeconds ?? 15
-            )
-          : jsonResponse({ status: 'unauthorized' }, 401);
-      }
-      const workloadJti = InternalReadProxyTokenIdSchema.safeParse(workloadAuth.jti);
-      if (!workloadJti.success) {
-        return jsonResponse({ status: 'unauthorized' }, 401);
-      }
-      const workloadTokenId = workloadJti.data;
-      const workloadLedger = tokenLedgerStub(env, config, 'sentry');
-      const workloadNowMs = deps.nowMs?.();
-      const workloadShard = queryAuditShard(workloadTokenId);
-      const workloadAuditDo = auditShardStub(env, config, workloadShard);
-      const workloadPrincipal = { kind: 'workload' as const, workload: workloadAuth.workload };
-      const workloadActor = { kind: 'workload' as const, id: workloadAuth.workload };
-
-      // Prepare cached secret connect and local audit metadata before admission so `admittedEvent`
-      // commits atomically inside `admitWorkloadExecution` (skipping a cold AuditDO hop).
-      let workloadExecutor: RouteExecutor | RouteConnectionRefusal;
-      let workloadRequestAttributes: Record<string, unknown>;
-      try {
-        [workloadExecutor, workloadRequestAttributes] = await Promise.all([
-          workloadRouteRequest.connect(env, deps, waitUntil, workloadPrincipal),
-          workloadRouteRequest.buildAuditMetadata(),
-        ]);
-      } catch {
-        return serviceResponse(encodeRouteOutput({ status: 'unavailable', retryAfterSeconds: 30 }));
-      }
-      const workloadAdmittedEvent =
-        typeof workloadExecutor === 'function'
-          ? buildQueryAuditEvent(
-              config,
-              'ai.kilo.internal_read_proxy.query.admitted',
-              'success',
-              workloadActor,
-              {
-                service,
-                tokenId: workloadTokenId,
-                operation,
-                ...workloadRequestAttributes,
-              }
-            )
-          : undefined;
-
-      let workloadAdmission: AdmitWorkloadExecutionOutcome;
-      try {
-        workloadAdmission = await plainRpcResult(
-          workloadLedger.admitWorkloadExecution({
-            workload: workloadAuth.workload,
-            service: 'sentry',
-            notAfterMs: workloadAuth.expiresAtMs,
-            ...(workloadAdmittedEvent === undefined
-              ? {}
-              : { admittedEvent: workloadAdmittedEvent }),
-            ...(workloadNowMs === undefined ? {} : { nowMs: workloadNowMs }),
-          })
-        );
-      } catch {
-        return unavailable503();
-      }
-      if (workloadAdmission.status === 'expired') {
-        const deniedEvent = buildQueryAuditEvent(
-          config,
-          'ai.kilo.internal_read_proxy.query.denied',
-          'denied',
-          workloadActor,
-          {
-            service,
-            tokenId: workloadTokenId,
-            operation,
-            reason: 'credential_expired',
-          }
-        );
-        await plainRpcResult(
-          workloadLedger.recordQueryAudit({
-            service: 'sentry',
-            event: deniedEvent,
-            ...(workloadNowMs === undefined ? {} : { nowMs: workloadNowMs }),
-          })
-        ).catch(async () => {
-          await plainRpcResult(workloadAuditDo.record(workloadShard, deniedEvent)).catch(
-            () => undefined
-          );
-        });
-        return jsonResponse({ status: 'unauthorized' }, 401);
-      }
-      if (workloadAdmission.status === 'rate_limited') {
-        return jsonResponse(workloadAdmission, 429, workloadAdmission.retryAfterSeconds);
-      }
-      const confirmWorkloadDispatch = async (): Promise<ConfirmDispatchResult> =>
-        Date.now() >= workloadAuth.expiresAtMs ? { status: 'expired' } : { status: 'ok' };
-      return await runAdmittedQuery({
-        config,
-        env,
-        deps,
-        waitUntil,
-        routeRequest: workloadRouteRequest,
-        service,
-        operation,
-        actor: workloadActor,
-        auditTokenId: workloadTokenId,
-        principal: workloadPrincipal,
-        lease: workloadAdmission,
-        preAdmitted:
-          typeof workloadExecutor === 'function'
-            ? {
-                kind: 'ready',
-                executor: workloadExecutor,
-                requestAttributes: workloadRequestAttributes,
-                admittedRecorded: workloadAdmission.admittedRecorded === true,
-              }
-            : { kind: 'refused', refusal: workloadExecutor },
-        confirmDispatch: confirmWorkloadDispatch,
-        reconfirmDispatch: confirmWorkloadDispatch,
-        recordAudit: async event => {
-          disposeRpcResult(await workloadAuditDo.record(workloadShard, event));
-        },
-        releaseLease: async outcomeEvent =>
-          await plainRpcResult(
-            workloadLedger.releaseWorkloadLease({
-              workload: workloadAuth.workload,
-              leaseId: workloadAdmission.leaseId,
-              ...(outcomeEvent === null
-                ? {}
-                : {
-                    service: 'sentry' as const,
-                    outcomeEvent,
-                    ...(workloadNowMs === undefined ? {} : { nowMs: workloadNowMs }),
-                  }),
-            })
-          ),
-      });
-    }
     if (
       rawToken === null ||
       !INTERNAL_READ_PROXY_TOKEN_PATTERN.test(rawToken) ||

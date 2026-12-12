@@ -8,7 +8,6 @@ import {
   BITBUCKET_CODE_REVIEW_SCOPES,
   GATEWAY_CI_BOTS,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-  KWF_BOT_POLICIES,
   UTS_MINT_DEPLOYMENTS,
   type UtsEnvironment,
   utsScopeEntry,
@@ -930,7 +929,7 @@ describe('the UTS configs themselves', () => {
     const production = botTokenPolicies(VarsSchema.parse(mint).vars ?? {}, utsScopeEntry);
     if (production.status !== 'on') throw new Error(`production: ${production.status}`);
     const ciBotWorkloads = Object.keys(GATEWAY_CI_BOTS) as Array<keyof typeof GATEWAY_CI_BOTS>;
-    expect(production.policies).toHaveLength(2 + ciBotWorkloads.length + KWF_BOT_POLICIES.length);
+    expect(production.policies).toHaveLength(2 + ciBotWorkloads.length);
     expect(production.policies).toEqual(
       expect.arrayContaining([
         {
@@ -958,13 +957,6 @@ describe('the UTS configs themselves', () => {
           org: KILO_CI_BOT_PAYER_ORGANIZATION_ID,
           scopes: ['kilo-gateway:inference'],
           lifetimeSeconds: GATEWAY_CI_BOTS[workload].lifetimeSeconds,
-        })),
-        ...KWF_BOT_POLICIES.map(policy => ({
-          workload: policy.workload,
-          account: policy.account,
-          org: policy.org,
-          scopes: [...policy.scopes],
-          lifetimeSeconds: policy.lifetimeSeconds,
         })),
       ])
     );

@@ -984,54 +984,6 @@ sharedFolder: /workloads/kwf
     const OWN = '/workloads/kwf-janitor';
     const GROUP = '/workloads/kwf';
 
-    it.each([
-      {
-        name: 'KWF_GITHUB_READER_APP',
-        recipients: [
-          'kwf-dashboard',
-          'kwf-drain',
-          'kwf-drain-webhook',
-          'kwf-drain-work',
-          'kwf-janitor',
-          'kwf-janitor-exploit',
-          'kwf-janitor-parity',
-          'kwf-janitor-sentry',
-          'kwf-planner-task',
-          'kwf-review',
-          'kwf-review-work',
-        ],
-      },
-      { name: 'KWF_GITHUB_REPO_TOKEN', recipients: ['kwf-planner-task'] },
-      { name: 'KWF_AUTH_BOUNCER_DEPLOY_KEY', recipients: [] },
-    ])('projects $name only to its authorized production KWF workloads', ({ name, recipients }) => {
-      const actual = policyIndex
-        .all()
-        .filter(({ workload }) => workload.startsWith('kwf-'))
-        .filter(({ workload }) => {
-          const policy = policyIndex.get('production', workload);
-          if (!policy) throw new Error(`Missing production policy for ${workload}`);
-          const own = bundleFolder(policy).path;
-          const entries = [row(GROUP, name, 'group-value')];
-          if (name === 'KWF_AUTH_BOUNCER_DEPLOY_KEY') {
-            entries.push(row(own, name, 'own-value'));
-          }
-          const resolved = resolveWorkloadSecrets(
-            own,
-            policy.secrets,
-            { entries, refused: [] },
-            { entries: [], refused: [] },
-            policy.aliases,
-            policy.localOnlySecrets,
-            undefined,
-            policy.sharedFolder
-          );
-          return Object.hasOwn(resolved.secrets, name);
-        })
-        .map(({ workload }) => workload)
-        .sort();
-      expect(actual).toEqual(recipients);
-    });
-
     it('resolves own, then group, then /shared by exact path only', () => {
       const resolved = resolveWorkloadSecrets(
         OWN,
@@ -2289,14 +2241,13 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'internal-read-proxy token management; granted to web in production only',
     [STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope]:
       'internal-read-proxy demotion revocation; granted to web in production only',
-    [STS_INTERNAL_READ_PROXY_SENTRY_READ.scope]:
-      'internal-read-proxy Sentry read; granted to kwf-janitor-sentry in production only',
     [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]:
       'reverse eligibility callback; granted to internal-read-proxy in production only',
   };
   /** Registered scopes that no shipped policy grants, with the reason for each omission. */
   const UNGRANTED: Readonly<Record<string, string>> = {
     'cloud-agent-next:org-pending-interactions.forward': 'dormant organization read receiver',
+    'internal-read-proxy:sentry.read': 'retired with the kwf-janitor-sentry workload',
     'uts:selected-organization-grants.current': 'dormant organization grant lookup',
   };
 
@@ -2445,17 +2396,6 @@ describe('Bouncer Watch credentials', () => {
       'ci-kilocode-landing-review-bot',
       'ci-kilocode-publish-version',
       'ci-kilocode-v2-port-tracker',
-      'kwf-dashboard',
-      'kwf-drain',
-      'kwf-drain-webhook',
-      'kwf-drain-work',
-      'kwf-janitor',
-      'kwf-janitor-exploit',
-      'kwf-janitor-parity',
-      'kwf-janitor-sentry',
-      'kwf-planner-task',
-      'kwf-review',
-      'kwf-review-work',
     ];
     for (const environment of STS_ENVIRONMENTS) {
       const holders = policyIndex
@@ -2628,7 +2568,7 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
     }
   });
 
-  it('grants internal-read-proxy:sentry.read only to kwf-janitor-sentry in production', () => {
+  it('grants internal-read-proxy:sentry.read to no policy after the kwf-janitor-sentry retirement', () => {
     const { audience, scope } = STS_INTERNAL_READ_PROXY_SENTRY_READ;
     expect(STS_SCOPE_REGISTRY[audience].scopes).toContain(scope);
     for (const environment of STS_ENVIRONMENTS) {
@@ -2638,12 +2578,9 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
           .filter(policy => policy.scopes.includes(scope))
           .map(policy => policy.workload)
           .sort()
-      ).toEqual(environment === 'production' ? ['kwf-janitor-sentry'] : []);
+      ).toEqual([]);
     }
-    expect(policyIndex.get('production', 'kwf-janitor-sentry')?.audiences).toEqual([
-      'uts',
-      'internal-read-proxy',
-    ]);
+    expect(policyIndex.get('production', 'kwf-janitor-sentry')).toBeNull();
   });
 
   it('grants internal-read-proxy only its read-only upstream credentials, in production only', () => {

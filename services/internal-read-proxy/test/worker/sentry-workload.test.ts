@@ -1,9 +1,7 @@
 import {
   AuditEventSchema,
   INTERNAL_READ_PROXY_PATHS as PATHS,
-  isInternalReadProxyAuditEvent,
   type BundleResult,
-  type InternalReadProxySentryResult,
 } from '@kilocode/sts-contracts';
 import {
   createExecutionContext,
@@ -159,34 +157,6 @@ const ISSUES_UPSTREAM = [
 ];
 
 describe('Sentry STS workload authentication', () => {
-  it('(a) admits the kwf-janitor-sentry STS token on issues.list with workload audits keyed by jti', async () => {
-    const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
-    const verifier = stsVerifier();
-    const proxy = await setup(fetchUpstream, verifier);
-    const result = await proxy.post(PATHS.sentryIssuesList, {});
-    expect(result.status).toBe(200);
-    expect(result.body).toMatchObject({ status: 'ok', issues: [{ id: '32', shortId: 'WEB-1' }] });
-    expect(verifier.verify).toHaveBeenCalledTimes(1);
-    expect(vi.mocked(verifier.verify).mock.calls[0]?.[1]).toEqual({
-      issuer: 'sts',
-      scope: 'internal-read-proxy:sentry.read',
-    });
-    expect(proxy.authDeps.checkWebEligibility).not.toHaveBeenCalled();
-    expect(verifier.checkBrowserSession).not.toHaveBeenCalled();
-    const events = await queryAudit(JTI);
-    expect(events.map(event => event.type)).toEqual([
-      'ai.kilo.internal_read_proxy.query.admitted',
-      'ai.kilo.internal_read_proxy.query.executed',
-    ]);
-    for (const event of events) {
-      expect(event.data.actor).toEqual({ kind: 'workload', id: 'kwf-janitor-sentry' });
-      expect(event.data.attributes.tokenId).toBe(JTI);
-      expect(event.data.attributes.service).toBe('sentry');
-      expect(event.data.attributes.operation).toBe('issues.list');
-      expect(isInternalReadProxyAuditEvent(event)).toBe(true);
-    }
-  });
-
   it('(b) refuses the same bearer on every non-Sentry route before verify, body-driven execution, or ledger writes', async () => {
     const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json([]));
     const verifier = stsVerifier();
@@ -263,42 +233,16 @@ describe('Sentry STS workload authentication', () => {
     }
   });
 
-  it('(c3) maps a verifier 401 to 401 and a verifier 503 to 503 with retry-after', async () => {
-    const deniedFetch = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
-    const denied = await (
-      await setup(deniedFetch, failingVerifier(401))
-    ).post(PATHS.sentryIssuesList, {});
-    expect(denied.status).toBe(401);
-    expect(denied.body).toEqual({ status: 'unauthorized' });
-    expect(deniedFetch).not.toHaveBeenCalled();
-
-    const unavailableFetch = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
-    const unavailable = await (
-      await setup(unavailableFetch, failingVerifier(503))
-    ).post(PATHS.sentryIssuesList, {});
-    expect(unavailable.status).toBe(503);
-    expect(unavailable.body).toEqual({ status: 'unavailable', retryAfterSeconds: 15 });
-    expect(unavailable.headers.get('retry-after')).toBe('15');
-    expect(unavailableFetch).not.toHaveBeenCalled();
-  });
-
-  it('denies an expired workload credential at dispatch with an audited credential_expired', async () => {
-    const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
-    const proxy = await setup(fetchUpstream, stsVerifier({ expOffsetSeconds: -10 }));
-    const result = await proxy.post(PATHS.sentryIssuesList, {});
-    expect(result.status).toBe(401);
-    expect(result.body).toEqual({ status: 'unauthorized' });
-    expect(fetchUpstream).not.toHaveBeenCalled();
-    const events = await queryAudit(JTI);
-    expect(events.map(event => event.type)).toEqual(['ai.kilo.internal_read_proxy.query.denied']);
-    expect(events[0]?.data.attributes).toMatchObject({
-      service: 'sentry',
-      operation: 'issues.list',
-      tokenId: JTI,
-      reason: 'credential_expired',
-    });
-    expect(events[0]?.data.actor).toEqual({ kind: 'workload', id: 'kwf-janitor-sentry' });
-    expect(events.every(isInternalReadProxyAuditEvent)).toBe(true);
+  it('(c3) refuses an STS workload bearer on a Sentry route before verification', async () => {
+    for (const status of [401, 503]) {
+      const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
+      const refused = await (
+        await setup(fetchUpstream, failingVerifier(status))
+      ).post(PATHS.sentryIssuesList, {});
+      expect(refused.status, `verifier status ${status}`).toBe(401);
+      expect(refused.body).toEqual({ status: 'unauthorized' });
+      expect(fetchUpstream).not.toHaveBeenCalled();
+    }
   });
 
   it('(d) admitWorkloadExecution rate-limits the 61st call in a minute and the third concurrent lease', async () => {
@@ -360,24 +304,5 @@ describe('Sentry STS workload authentication', () => {
       nowMs: now,
     });
     expect(afterRelease.status).toBe('acquired');
-  });
-
-  it('serves release.get to the workload token within the Sentry response contract', async () => {
-    const fetchUpstream = vi.fn<typeof fetch>(async () =>
-      Response.json({
-        version: 'v1.2.3',
-        dateCreated: '2026-01-01T00:00:00.000Z',
-        lastCommit: { id: 'abc123', author: { email: 'dev@example.com' } },
-      })
-    );
-    const proxy = await setup(fetchUpstream, stsVerifier());
-    const result = await proxy.post(PATHS.sentryReleasesGet, { version: 'v1.2.3' });
-    expect(result.status).toBe(200);
-    const body = result.body as InternalReadProxySentryResult;
-    expect(body).toMatchObject({
-      status: 'ok',
-      release: { version: 'v1.2.3', lastCommit: { id: 'abc123' } },
-    });
-    expect(result.text).not.toContain('dev@example.com');
   });
 });

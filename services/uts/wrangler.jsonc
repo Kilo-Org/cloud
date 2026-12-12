@@ -75,10 +75,7 @@
     // organization's model catalog, the two operations the Watch receivers admit. Removing the
     // Watch entry stops new Watch tokens only. Every per-job CI bot (GATEWAY_CI_BOTS) runs as its
     // own `bot-internal-<slug>` account in the Kilo organization with Gateway inference alone;
-    // the bench workloads keep the full hour their sandbox build needs. Each KWF GCP workload mints
-    // directly for only the bot account(s) and scope(s) it consumes: 3600s Gateway inference for
-    // inference consumers, 600s self usage reads for `kwf-dashboard`, and 600s code-review dispatch
-    // for `kwf-drain-webhook` on `bot-internal-kwf-factory-control` alone. The production list lives
+    // the bench workloads keep the full hour their sandbox build needs. The production list lives
     // in `src/bot-token/production-policies.ts` so `vars` stays under Cloudflare's 5,120-byte text-binding cap.
     "BOT_TOKEN_POLICIES": "bundled:production",
     // The shared `git-forge` cutover: the Web workload mints, from the durable grant its user gave

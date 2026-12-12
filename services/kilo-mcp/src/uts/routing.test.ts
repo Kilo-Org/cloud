@@ -770,14 +770,14 @@ describe('UTS /mcp handler wiring', () => {
       ...caller(orgInvokeExchange, true),
       organizationId,
     });
-    const orgList = (await (
-      await worker.fetch(rpc('tools/list'), utsEnv({}), ctx)
-    ).json()) as { result: { tools: Array<{ name: string }> } };
+    const orgList = (await (await worker.fetch(rpc('tools/list'), utsEnv({}), ctx)).json()) as {
+      result: { tools: Array<{ name: string }> };
+    };
     expect(orgList.result.tools.map(t => t.name)).toEqual(['search', 'call']);
 
-    const orgInit = (await (
-      await worker.fetch(rpc('initialize', {}), utsEnv({}), ctx)
-    ).json()) as { result: { instructions: string } };
+    const orgInit = (await (await worker.fetch(rpc('initialize', {}), utsEnv({}), ctx)).json()) as {
+      result: { instructions: string };
+    };
     expect(orgInit.result.instructions).not.toContain('send_feedback');
 
     const orgRefused = await worker.fetch(

@@ -136,6 +136,42 @@ export function workspaceFailureUserMessage(subtype: WorkspaceFailureSubtype): s
   return WORKSPACE_FAILURE_MESSAGES[subtype];
 }
 
+/**
+ * The user-facing copy of every environment-snapshot start refusal. The control
+ * plane builds its `EnvironmentSnapshotBlock` details from these, so the web
+ * client can recognise a create refusal by its message, not only its tRPC code.
+ */
+export const ENVIRONMENT_SNAPSHOT_START_MESSAGES = {
+  rebuild: 'Environment snapshot is unavailable. Rebuild the environment.',
+  startFailed: `${WORKSPACE_FAILURE_MESSAGES.environment_snapshot_required}. Send the message again to retry. Rebuild the environment only if this failure repeats.`,
+  retry: 'Environment snapshot is temporarily unavailable. Try again.',
+  networkSecretConfiguration:
+    'Network secret configuration is invalid. Check the allowed domains before rebuilding.',
+  unsupported: 'Environment snapshots are not supported for this session.',
+  newSession: 'This session cannot use the environment snapshot. Start a new session.',
+  providerMismatch:
+    "This session runs on different compute than the environment's snapshot. Use the environment's compute.",
+  building: 'Environment is building. Retry when it finishes.',
+  buildFailed: 'Environment build failed. Check the build logs and rebuild.',
+  backoff: 'Environment build paused after failures. Try again later.',
+  buildUnavailable: 'Container limit reached. Retry when a container is available.',
+  deleted: 'This environment was deleted. Choose another environment.',
+  noSnapshot: 'Environment has no snapshot. Build the environment first.',
+  mismatchedSettings:
+    'Sessions use different environment settings. Use matching settings and retry.',
+  unverifiedOwner: 'Could not verify the snapshot owner. Sign in again and retry.',
+  noEnvironment: 'No environment is selected. Choose an environment to start.',
+} as const;
+
+const ENVIRONMENT_SNAPSHOT_START_MESSAGE_SET: ReadonlySet<string> = new Set(
+  Object.values(ENVIRONMENT_SNAPSHOT_START_MESSAGES)
+);
+
+/** Whether a create refusal message is one of the environment-snapshot start refusals. */
+export function isEnvironmentSnapshotStartRefusal(message: string): boolean {
+  return ENVIRONMENT_SNAPSHOT_START_MESSAGE_SET.has(message);
+}
+
 export const CLOUD_AGENT_SESSION_FAILURE_CODES = [
   'sandbox_id_derivation_failed',
   'do_registration_rejected',

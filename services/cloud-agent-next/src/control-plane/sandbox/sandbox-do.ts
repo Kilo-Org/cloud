@@ -8912,21 +8912,21 @@ export class SandboxControlV2 extends DurableObject<Env> {
       case 'multiple_environments':
         return {
           reason: 'environment_snapshot_unavailable',
-          detail: 'Sessions use different environment settings. Use matching settings and retry.',
+          detail: ENVIRONMENT_SNAPSHOT_MESSAGES.mismatchedSettings,
           environmentId: blockedEnvironmentId,
           buildId: null,
         };
       case 'no_actor':
         return {
           reason: 'environment_snapshot_unavailable',
-          detail: 'Could not verify the snapshot owner. Sign in again and retry.',
+          detail: ENVIRONMENT_SNAPSHOT_MESSAGES.unverifiedOwner,
           environmentId: blockedEnvironmentId,
           buildId: null,
         };
       default:
         return {
           reason: 'environment_not_built',
-          detail: 'No environment is selected. Choose an environment to start.',
+          detail: ENVIRONMENT_SNAPSHOT_MESSAGES.noEnvironment,
           environmentId: blockedEnvironmentId,
           buildId: null,
         };

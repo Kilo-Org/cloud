@@ -9,7 +9,9 @@ import {
   CloudAgentFailureReasonSchema,
   CloudAgentFailureResponsibilitySchema,
   CloudAgentSafeFailureSchema,
+  ENVIRONMENT_SNAPSHOT_START_MESSAGES,
   classifyCloudAgentFailure,
+  isEnvironmentSnapshotStartRefusal,
   isWorkspaceFailureSubtype,
   WORKSPACE_FAILURE_SUBTYPES,
   type CloudAgentAdmissionFailureCode,
@@ -972,5 +974,34 @@ describe('CloudAgentSafeFailureSchema', () => {
     );
     expect(CloudAgentSafeFailureSchema.safeParse({ extra: true }).success).toBe(false);
     expect(isWorkspaceFailureSubtype('not_allowlisted')).toBe(false);
+  });
+});
+
+describe('isEnvironmentSnapshotStartRefusal', () => {
+  it.each([
+    ['building', ENVIRONMENT_SNAPSHOT_START_MESSAGES.building],
+    ['backoff', ENVIRONMENT_SNAPSHOT_START_MESSAGES.backoff],
+    ['expired', ENVIRONMENT_SNAPSHOT_START_MESSAGES.rebuild],
+    ['no snapshot', ENVIRONMENT_SNAPSHOT_START_MESSAGES.noSnapshot],
+    ['provider mismatch', ENVIRONMENT_SNAPSHOT_START_MESSAGES.providerMismatch],
+    ['network secret', ENVIRONMENT_SNAPSHOT_START_MESSAGES.networkSecretConfiguration],
+  ])('recognises the %s refusal', (_label, message) => {
+    expect(isEnvironmentSnapshotStartRefusal(message)).toBe(true);
+  });
+
+  it.each([
+    ['a generic refusal', 'Session not found'],
+    ['a refusal with extra text', `${ENVIRONMENT_SNAPSHOT_START_MESSAGES.building} Retry later.`],
+    ['an empty message', ''],
+  ])('rejects %s', (_label, message) => {
+    expect(isEnvironmentSnapshotStartRefusal(message)).toBe(false);
+  });
+
+  it('covers every refusal detail with a distinct message', () => {
+    const messages = Object.values(ENVIRONMENT_SNAPSHOT_START_MESSAGES);
+    expect(new Set(messages).size).toBe(messages.length);
+    for (const message of messages) {
+      expect(isEnvironmentSnapshotStartRefusal(message)).toBe(true);
+    }
   });
 });

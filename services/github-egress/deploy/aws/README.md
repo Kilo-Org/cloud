@@ -58,7 +58,7 @@ the port at boot.
 
    ```sh
    sudo dnf install -y amazon-cloudwatch-agent
-   curl -fsSL https://nodejs.org/dist/v24.22.1/node-v24.22.1-linux-arm64.tar.xz \
+   curl -fsSL https://nodejs.org/dist/v24.24.0/node-v24.24.0-linux-arm64.tar.xz \
      | tar -xJ -C /usr/local --strip-components=1
    useradd --system --user-group --no-create-home --shell /usr/sbin/nologin kilo-egress
    install -d -m 0755 /opt/github-egress

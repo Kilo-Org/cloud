@@ -7,8 +7,8 @@ import { describe, expect, it } from 'vitest';
 
 // Dependency-contract guard for the repository release-age policy in
 // pnpm-workspace.yaml. The global minimumReleaseAge gate must stay intact, every
-// exemption added for a pinned version must name one exact package@version (a
-// name-only or wildcard entry would un-gate every future release), and every
+// new exemption must name only exact versions of one package (a name-only
+// or wildcard entry would un-gate future releases), and every
 // pre-existing base exclusion must survive unchanged.
 const EXPECTED_MINIMUM_RELEASE_AGE_MINUTES = 6842;
 
@@ -48,10 +48,12 @@ const MOBILE_EXACT_EXCLUDE_ENTRIES = [
 // must equal the runtime the image-version contract test pins, so the types
 // pair moves with it. Types only: no runtime code and no install scripts.
 const BUN_TYPES_EXACT_EXCLUDE_ENTRIES = ['@types/bun@1.4.4', 'bun-types@1.4.4'] as const;
-// Exact pnpm syntax for one pinned package version: bare or @scoped name, then
-// @ and a version starting with a digit. Rejects name-only entries, ranges,
-// wildcards, and future-version placeholders alike.
-const EXACT_VERSION_PATTERN = /^(@[^/]+\/)?[^@]+@[0-9][^@]*$/;
+// ws 8.23.2 and 7.5.15 are the first releases outside GHSA-rx28-c24h-x234 and
+// GHSA-w7p6-25gg-jppr. pnpm uses the first matching rule, so both exact
+// versions share it. Remove once the releases are older than the window.
+const WS_SECURITY_EXCLUDE_ENTRIES = ['ws@7.5.15 || 8.23.2'] as const;
+// Allow stable major.minor.patch pins, including an explicit list for one package.
+const EXACT_PINS_PATTERN = /^(?:@[^@/\s]+\/)?[^@/\s]+@\d+\.\d+\.\d+(?: \|\| \d+\.\d+\.\d+)*$/;
 
 const workspaceYamlPath = fileURLToPath(
   new URL('../../../../pnpm-workspace.yaml', import.meta.url)
@@ -91,24 +93,33 @@ describe('minimum release age policy contract', () => {
     expect(Number(match?.[1])).toBe(EXPECTED_MINIMUM_RELEASE_AGE_MINUTES);
   });
 
-  it('excludes exactly the base list plus the mobile and Bun-types exact versions', () => {
+  it('excludes exactly the base list plus the mobile, Bun-types and ws exact versions', () => {
     const expected = [
       ...BASE_EXCLUDE_ENTRIES,
       ...MOBILE_EXACT_EXCLUDE_ENTRIES,
       ...BUN_TYPES_EXACT_EXCLUDE_ENTRIES,
+      ...WS_SECURITY_EXCLUDE_ENTRIES,
     ];
     expect(excludeEntries).toEqual(expected);
   });
 
-  it('scopes every new exclusion to one exact package@version', () => {
+  it('scopes every new exclusion to exact versions of one package', () => {
     expect(newExclusions).toEqual([
       ...MOBILE_EXACT_EXCLUDE_ENTRIES,
       ...BUN_TYPES_EXACT_EXCLUDE_ENTRIES,
+      ...WS_SECURITY_EXCLUDE_ENTRIES,
     ]);
     for (const entry of newExclusions) {
-      expect(entry).toMatch(EXACT_VERSION_PATTERN);
+      expect(entry).toMatch(EXACT_PINS_PATTERN);
     }
   });
+
+  it.each(['ws@8.x', 'ws@7.5.15 || *', 'ws@7.5.15 || ^8.23.2'])(
+    'rejects open-ended exclusion %s',
+    entry => {
+      expect(entry).not.toMatch(EXACT_PINS_PATTERN);
+    }
+  );
 
   it('preserves every base exclusion unchanged', () => {
     for (const base of BASE_EXCLUDE_ENTRIES) {

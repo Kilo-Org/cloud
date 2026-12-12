@@ -1,7 +1,7 @@
 FROM debian:trixie-slim AS runtime
 
 # Install Node.js 24 (required by OpenClaw)
-ENV NODE_VERSION=24.22.1
+ENV NODE_VERSION=24.24.0
 ENV OPENCLAW_PLUGIN_STAGE_DIR=/usr/local/share/openclaw-plugin-runtime-deps
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -42,7 +42,7 @@ RUN apt-get update \
 # Packages: pnpm (package manager), openclaw (from local tarball; see openclaw-build/README),
 #   clawhub, mcporter, @steipete/summarize, @kilocode/cli (runtime tooling).
 COPY openclaw-build/openclaw-*.tgz /tmp/openclaw.tgz
-RUN npm install -g pnpm /tmp/openclaw.tgz clawhub mcporter@0.7.3 @steipete/summarize@0.12.0 @kilocode/cli@7.2.31 \
+RUN npm install -g pnpm@11.1.2 /tmp/openclaw.tgz clawhub mcporter@0.7.3 @steipete/summarize@0.12.0 @kilocode/cli@7.2.31 \
     && rm /tmp/openclaw.tgz \
     && openclaw --version \
     && npm cache clean --force
@@ -107,15 +107,19 @@ ARG CONTROLLER_COMMIT=unknown
 # Changing this ARG value invalidates the COPY + RUN layers below it,
 # forcing a controller rebuild even when Docker thinks the source is unchanged.
 ARG CONTROLLER_CACHE_BUST=1
-COPY controller/ /tmp/controller-build/
-RUN cd /tmp/controller-build \
-    && bun install --frozen-lockfile \
+COPY --from=workspace pnpm-workspace.yaml pnpm-lock.yaml /tmp/controller-workspace/
+COPY --from=workspace patches/ /tmp/controller-workspace/patches/
+COPY controller/ /tmp/controller-workspace/services/kiloclaw/controller/
+RUN cd /tmp/controller-workspace \
+    && pnpm install --filter kiloclaw-controller --frozen-lockfile --ignore-scripts \
+    && cd services/kiloclaw/controller \
     && CONTROLLER_VERSION="$(date -u +'%Y.%-m.%-d.%H%M')" \
     && bun build src/index.ts --outfile=/usr/local/bin/kiloclaw-controller.js --target=node --minify \
        --define "KILOCLAW_CONTROLLER_VERSION=\"${CONTROLLER_VERSION}\"" \
        --define "KILOCLAW_CONTROLLER_COMMIT=\"${CONTROLLER_COMMIT}\"" \
     && bun pm cache rm \
-    && rm -rf /tmp/controller-build
+    && pnpm store prune \
+    && rm -rf /tmp/controller-workspace
 
 # Create OpenClaw directories
 # When a Fly Volume is mounted at /root, these dirs persist across restarts.

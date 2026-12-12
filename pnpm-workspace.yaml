@@ -184,6 +184,11 @@ minimumReleaseAgeExclude:
   # rejects the compromised eMudhra chains, so the pair moves before the window.
   - '@types/bun@1.4.4'
   - bun-types@1.4.4
+  # ws 8.23.2 and 7.5.15 are the first releases outside GHSA-rx28-c24h-x234 and
+  # GHSA-w7p6-25gg-jppr (remote DoS), published 2026-12-09. Security patch
+  # releases; exempted so the overrides below can move before the window. Remove
+  # the entry once the releases are older than minimumReleaseAge.
+  - ws@7.5.15 || 8.23.2
 overrides:
   # The AWS SDK v3 graph resolves these two smithy packages through caret ranges
   # from every one of its parents (^3.24.4 and ^4.12.5), and the versions it
@@ -243,8 +248,8 @@ overrides:
   vite: '>=8.1.6 <8.2.0'
   form-data: 'catalog:'
   follow-redirects: 1.16.2
-  ws@^7: 7.5.11
-  ws@^8: 8.21.0
+  ws@^7: 7.5.15
+  ws@^8: 8.23.2
   tmp: 0.2.7
   # 3.5.0 is the first dompurify release outside GHSA-qm7q-q8h9-jg8q and
   # GHSA-hrxw-jjj6-2g2j; it stays inside the 3.x API monaco-editor and

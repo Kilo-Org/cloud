@@ -17,7 +17,7 @@ inside the archive. It is a pnpm workspace subset, not the whole monorepo:
 
 ## Requirements
 
-- Node.js 24.x. The repository pins `24.22.1` in `.nvmrc` and allows `>=24 <25`
+- Node.js 24.x. The repository pins `24.24.0` in `.nvmrc` and allows `>=24 <25`
   in `engines`.
 - pnpm `11.1.2`, installed with Corepack from the root `packageManager` field.
 - Network access for the dependency download.

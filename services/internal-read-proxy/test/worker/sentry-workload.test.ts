@@ -236,11 +236,11 @@ describe('Sentry STS workload authentication', () => {
   it('(c3) refuses an STS workload bearer on a Sentry route before verification', async () => {
     for (const status of [401, 503]) {
       const fetchUpstream = vi.fn<typeof fetch>(async () => Response.json(ISSUES_UPSTREAM));
-      const refused = await (
-        await setup(fetchUpstream, failingVerifier(status))
-      ).post(PATHS.sentryIssuesList, {});
+      const verifier = failingVerifier(status);
+      const refused = await (await setup(fetchUpstream, verifier)).post(PATHS.sentryIssuesList, {});
       expect(refused.status, `verifier status ${status}`).toBe(401);
       expect(refused.body).toEqual({ status: 'unauthorized' });
+      expect(verifier.verify).not.toHaveBeenCalled();
       expect(fetchUpstream).not.toHaveBeenCalled();
     }
   });

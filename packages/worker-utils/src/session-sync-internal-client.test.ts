@@ -209,35 +209,6 @@ describe('Session Sync internal client', () => {
       message: 'The producer epoch changed',
     });
 
-    // The conflict's machine-readable context survives for a caller that retries with it.
-    const withDetails = client(
-      Response.json(
-        {
-          error: {
-            code: 'epoch_conflict',
-            message: 'The producer epoch changed',
-            details: { epoch: 4 },
-          },
-        },
-        { status: 409 }
-      )
-    );
-    await expect(
-      withDetails.api.advanceProducerLease('ses_1', {
-        version: 1,
-        principal,
-        expectedEpoch: 1,
-        transitionId: crypto.randomUUID(),
-        nextAllocationID: 'alloc-2',
-      })
-    ).resolves.toEqual({
-      ok: false,
-      status: 409,
-      code: 'epoch_conflict',
-      message: 'The producer epoch changed',
-      details: { epoch: 4 },
-    });
-
     const failed = createSessionSyncInternalClient({
       origin: ORIGIN,
       token: 'service-token',

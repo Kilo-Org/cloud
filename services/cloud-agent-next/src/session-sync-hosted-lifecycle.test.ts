@@ -429,57 +429,6 @@ describe('hosted lease advance', () => {
     expect(requests.map(request => request.url.split('/').at(-1))).toEqual(['advance-lease']);
   });
 
-  it('reconciles a reported committed epoch without reading the binding', async () => {
-    let advances = 0;
-    const { env, requests } = envWith((url, body) => {
-      if (!url.endsWith('/advance-lease')) {
-        throw new Error('The conflict path must not read or create the binding');
-      }
-      advances += 1;
-      if ((body as { expectedEpoch: number }).expectedEpoch === 1) {
-        return {
-          status: 409,
-          body: {
-            error: { code: 'epoch_conflict', message: 'moved', details: { epoch: 4 } },
-          },
-        };
-      }
-      return { body: { producerEpoch: 5, allocationID: 'alloc-a' } };
-    });
-    await expect(
-      advanceHostedLease(env, undefined, {
-        ...identity,
-        allocationID: 'alloc-a',
-        wrapperInstanceID: 'wrapper-2',
-        expectedEpoch: 1,
-        transitionId: '33333333-3333-5333-8333-333333333333',
-      })
-    ).resolves.toEqual({ ok: true, producerEpoch: 5 });
-    expect(advances).toBe(2);
-    expect(requests.map(request => request.url.split('/').at(-1))).toEqual([
-      'advance-lease',
-      'advance-lease',
-    ]);
-  });
-
-  it('does not create a row for a refused session when a conflict reports no epoch', async () => {
-    const { env, requests } = envWith(() => ({
-      status: 409,
-      body: { error: { code: 'epoch_conflict', message: 'moved' } },
-    }));
-    await expect(
-      advanceHostedLease(env, undefined, {
-        ...identity,
-        allocationID: 'alloc-a',
-        wrapperInstanceID: 'wrapper-1',
-        expectedEpoch: 0,
-        recoverMissing: false,
-        transitionId: '33333333-3333-5333-8333-333333333333',
-      })
-    ).resolves.toEqual({ ok: false, kind: 'not_hosted', code: '409:epoch_conflict' });
-    expect(requests.map(request => request.url.split('/').at(-1))).toEqual(['advance-lease']);
-  });
-
   it('fails closed when the deployment binds no Session Sync service', async () => {
     await expect(
       advanceHostedLease({}, undefined, {

@@ -116,6 +116,12 @@ export type StreamHandlerOptions = {
   reconcileMaterializedEvents?: boolean;
   getUpdateCursor?: () => number;
   getAncillaryBootstrap?: () => Promise<{ events: StoredEvent[]; omittedItemCount: number }>;
+  /**
+   * The current durable hosted storage state. It is sent to every connecting client after the
+   * transcript replay, independent of the cursor, so a chat opened before the background attempt
+   * settled still learns the reason.
+   */
+  deriveHostedStorageLimit?: () => boolean | Promise<boolean>;
   checkUtsRevoked?: UtsSocketRevocationChecker;
   armUtsSocketAlarm?: () => Promise<void>;
 };
@@ -365,6 +371,28 @@ export function createStreamHandler(
             data: connectedData,
           })
         );
+
+        // The durable hosted state follows the transcript replay on every connect, so it never
+        // depends on the client's cursor or on the metadata read that opened the chat.
+        if (options?.deriveHostedStorageLimit !== undefined) {
+          const hostedStorageLimit = await options.deriveHostedStorageLimit();
+          const eventTypes = filters.eventTypes;
+          if (
+            !eventTypes ||
+            eventTypes.length === 0 ||
+            eventTypes.includes('cloud.hosted.status')
+          ) {
+            sendIfAuthorized(
+              JSON.stringify({
+                eventId: 0,
+                sessionId,
+                streamEventType: 'cloud.hosted.status' as const,
+                timestamp: new Date().toISOString(),
+                data: { cloudSessionId: sessionId, hostedStorageLimit },
+              })
+            );
+          }
+        }
         if (pendingInteractions) {
           const timestamp = Date.now();
           for (const properties of pendingInteractions.questions) {

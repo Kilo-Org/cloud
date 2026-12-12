@@ -6769,6 +6769,7 @@ export class SandboxSessionV2 extends DurableObject<Env> {
   private streamHandler() {
     return createStreamHandler(this.ctx, this.eventQueries, this.sessionId, {
       deriveCloudStatus: async () => this.deriveCloudStatus(),
+      deriveHostedStorageLimit: () => readHostedRefusal(this.ctx.storage.kv) !== undefined,
       deriveQueuedMessages: async () => this.deriveQueuedMessages(),
       deriveSessionStatus: async () => this.deriveSessionStatus(),
       readPendingInteractions: () => this.readPendingInteractions(),

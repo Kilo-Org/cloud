@@ -7,6 +7,7 @@ import { findUserById } from '@kilocode/web-shared/lib/user/find-user-by-id';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import type { CreateOrUpdateUserArgs, CreateOrUpdateUserTrackingContext } from '@/lib/user';
 import { createOrUpdateUser, findExistingUserByAuthProvider } from '@/lib/user';
+import { preferredProfileDisplayName } from '@/lib/user/profile-image-url';
 import { getTrustedSignupClientIp } from '@/lib/auth/trusted-signup-ip';
 import { scheduleNewSignInCheck } from '@/lib/auth/new-sign-in-check';
 import {
@@ -221,8 +222,40 @@ export function parseAnacondaProfile(profile: unknown) {
   return {
     id: parsedProfile.sub,
     email: parsedProfile.email,
-    name: parsedProfile.name?.trim() || fullName || parsedProfile.email.split('@')[0],
+    name:
+      preferredProfileDisplayName(parsedProfile.name, fullName, parsedProfile.email) ||
+      parsedProfile.email.split('@')[0],
     image: parsedProfile.picture ?? null,
+  };
+}
+
+export function parseWorkOsProfile(profile: {
+  id: string;
+  email: string;
+  first_name?: string | null;
+  last_name?: string | null;
+  raw_attributes?: Record<string, unknown> | null;
+}) {
+  const fullName = [
+    typeof profile.first_name === 'string' ? profile.first_name.trim() : '',
+    typeof profile.last_name === 'string' ? profile.last_name.trim() : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const rawAttributes = profile.raw_attributes ?? {};
+  const rawName =
+    typeof rawAttributes.name === 'string'
+      ? rawAttributes.name
+      : typeof rawAttributes.displayName === 'string'
+        ? rawAttributes.displayName
+        : '';
+  const picture = typeof rawAttributes.picture === 'string' ? rawAttributes.picture : null;
+
+  return {
+    id: profile.id,
+    name: preferredProfileDisplayName(rawName, fullName, profile.email),
+    email: profile.email,
+    image: picture,
   };
 }
 
@@ -657,7 +690,6 @@ function createSSOAccountInfo(
 ): CreateOrUpdateUserArgs | null {
   if (account.provider !== 'workos') return null;
   assert(user.email, 'User email is required for SSO auth');
-  assert(user.name, 'User name is required for SSO auth');
 
   return {
     google_user_email: user.email,
@@ -1254,6 +1286,7 @@ const authProviders = new Map<string, AuthProviderDefinition>(
           client: {
             token_endpoint_auth_method: 'client_secret_post',
           },
+          profile: parseWorkOsProfile,
         }),
       readClientSecret: () => readServerSecret('WORKOS_API_KEY'),
     },

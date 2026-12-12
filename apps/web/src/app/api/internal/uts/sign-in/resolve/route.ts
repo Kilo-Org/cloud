@@ -7,6 +7,7 @@ import {
   releaseWorkosSettlement,
   settleWorkosMethod,
 } from '@/lib/user';
+import { backfillSearchableDisplayName, validHttpsImageUrl } from '@/lib/user/profile-image-url';
 import { exactProviderKey } from '@/lib/auth/uts-signin-identity';
 import { deletionFenceVerdict } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { pendingAuthority, settleMirror, ssoRequiredForEmail } from '@/lib/auth/uts-signin-settle';
@@ -290,8 +291,8 @@ async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
       provider: 'workos',
       provider_account_id: input.subject,
       google_user_email: email,
-      google_user_name: '',
-      google_user_image_url: '',
+      google_user_name: input.name ?? '',
+      google_user_image_url: input.imageUrl ?? '',
       hosted_domain: input.domain,
     },
     undefined,
@@ -524,8 +525,8 @@ async function reconcileWorkosSignIn(
               provider: 'workos',
               provider_account_id: input.subject,
               google_user_email: locked.google_user_email,
-              google_user_name: '',
-              google_user_image_url: '',
+              google_user_name: input.name ?? '',
+              google_user_image_url: input.imageUrl ?? '',
               hosted_domain: input.domain,
               display_name: null,
             },
@@ -534,13 +535,30 @@ async function reconcileWorkosSignIn(
             // for a standalone removal that lands first.
             { proof, retireRemovedMethods: false }
           );
-      if (alreadyLinked)
+      if (alreadyLinked) {
         await persistUtsSignInProof(
           tx,
           locked.id,
           { provider: 'workos', provider_account_id: input.subject },
           proof
         );
+        const backfilledName = backfillSearchableDisplayName(locked.google_user_name, input.name, [
+          locked.google_user_email,
+          input.email,
+        ]);
+        const validatedImageUrl = validHttpsImageUrl(input.imageUrl);
+        const imageUrlChanged =
+          validatedImageUrl !== null && locked.google_user_image_url !== validatedImageUrl;
+        if (backfilledName !== null || imageUrlChanged) {
+          await tx
+            .update(users)
+            .set({
+              ...(backfilledName !== null ? { google_user_name: backfilledName } : {}),
+              ...(imageUrlChanged ? { google_user_image_url: validatedImageUrl } : {}),
+            })
+            .where(eq(users.id, locked.id));
+        }
+      }
       await addSsoUserToOrganization(input.appOrganizationId, locked.id, {
         isNewUser: false,
         tx,

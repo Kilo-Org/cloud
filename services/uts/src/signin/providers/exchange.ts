@@ -378,14 +378,26 @@ const ProfileNameSchema = z.string().trim().min(1).max(256);
 const ProfileNamePartSchema = z.string().trim().min(1);
 const ProfilePictureSchema = z.string().min(1).max(2048);
 
-/** The `name` claim, else the given and family names, as Web's own Anaconda sign-in read them. */
-function displayNameOf(payload: JWTPayload): string | undefined {
+/**
+ * The `name` claim, else the given and family names. When `name` is an email or
+ * matches the email local part, prefer `given_name` + `family_name` so OIDC
+ * providers that populate `name` with a handle or email still yield a real name.
+ */
+function displayNameOf(payload: JWTPayload, email?: string | null): string | undefined {
   const name = ProfileNameSchema.safeParse(payload.name).data;
-  if (name !== undefined) return name;
   const parts = [payload.given_name, payload.family_name].flatMap(
     part => ProfileNamePartSchema.safeParse(part).data ?? []
   );
-  return ProfileNameSchema.safeParse(parts.join(' ')).data;
+  const fullName = ProfileNameSchema.safeParse(parts.join(' ')).data;
+  if (name !== undefined) {
+    const localPart = email?.split('@')[0]?.toLowerCase();
+    const isFallback =
+      name.includes('@') ||
+      name.includes('＠') ||
+      (localPart !== undefined && name.toLowerCase() === localPart);
+    if (!isFallback || fullName === undefined) return name;
+  }
+  return fullName;
 }
 
 export async function verifyIdToken(
@@ -469,7 +481,7 @@ async function oidcIdentity(
       ? claims.hd
       : undefined;
   // Read apart: an over-long picture never drops a valid name, and the reverse.
-  const displayName = displayNameOf(payload);
+  const displayName = displayNameOf(payload, email);
   const displayPicture = ProfilePictureSchema.safeParse(payload.picture).data;
   return {
     subject: claims.sub,
@@ -603,6 +615,9 @@ const WorkosProfileSchema = z.looseObject({
     // WorkOS answers null for a connection that belongs to no organization.
     organization_id: z.string().min(1).max(255).nullable().optional(),
     email: z.string(),
+    first_name: z.string().nullish(),
+    last_name: z.string().nullish(),
+    raw_attributes: z.record(z.string(), z.unknown()).nullish(),
   }),
 });
 
@@ -640,15 +655,40 @@ export async function workosIdentity(
       ),
       'profile_response'
     );
+    const email = normalizeEmail(profile.email);
+    const rawAttributes = profile.raw_attributes ?? {};
+    const displayName = displayNameOf(
+      {
+        name:
+          typeof rawAttributes.name === 'string'
+            ? rawAttributes.name
+            : typeof rawAttributes.displayName === 'string'
+              ? rawAttributes.displayName
+              : undefined,
+        given_name: profile.first_name ?? undefined,
+        family_name: profile.last_name ?? undefined,
+      },
+      email
+    );
+    const displayPicture = ProfilePictureSchema.safeParse(rawAttributes.picture).data;
     return {
       status: 'ok',
       identity: {
         subject: profile.id,
-        email: normalizeEmail(profile.email),
+        email,
         // An SSO sign-in never links by email (design 5.2); its domain is checked instead.
         emailProven: false,
         workosConnectionId: profile.connection_id,
         workosOrganizationId: profile.organization_id ?? null,
+        ...(displayName !== undefined || displayPicture !== undefined
+          ? {
+              profile: {
+                clientId,
+                ...(displayName === undefined ? {} : { name: displayName }),
+                ...(displayPicture === undefined ? {} : { imageUrl: displayPicture }),
+              },
+            }
+          : {}),
       },
     };
   } catch (error) {

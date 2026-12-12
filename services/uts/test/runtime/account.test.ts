@@ -678,6 +678,8 @@ describe('account API authentication', () => {
       clock.mockReturnValue(now + ACCESS_TOKEN_KEYS_MAX_GRACE_MS);
       const first = lookup(kid);
       const second = lookup(kid);
+      // Stagger the waiter's arrival past the in-flight refreshes' start timestamp.
+      clock.mockReturnValue(now + ACCESS_TOKEN_KEYS_MAX_GRACE_MS + 5);
       const third = lookup(kid);
       expect(read).toHaveBeenCalledTimes(3);
       // Resolving a refresh publishes fresh keys that the waiting third contender reads.

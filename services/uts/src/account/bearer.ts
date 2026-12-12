@@ -206,7 +206,7 @@ export function cachedAccessTokenKeys(
             setTimeout(delay.resolve, STALE_CONTENDER_POLL_MS);
             await delay.promise;
             const current = held.copy;
-            if (current !== null && current.readAt >= startedAt) {
+            if (current !== null && current !== copy && Date.now() - current.readAt < freshMs) {
               return find(current.keys, current.unavailableSigners, kid);
             }
             if (leases.size === 0) break;

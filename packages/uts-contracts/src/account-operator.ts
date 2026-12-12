@@ -212,12 +212,7 @@ export function createUtsAccountOperator({
     /** Starts one token mint per named scope now, so a later call on a cold instance waits less. */
     prime(scopes: readonly string[]) {
       for (const scope of scopes) {
-        if (
-          scope !== UTS_ACCOUNT_IMPORT_SCOPE &&
-          scope !== UTS_ACCOUNT_CHECK_SCOPE &&
-          scope !== UTS_SUBJECT_OPERATIONS.revoke.scope
-        )
-          continue;
+        if (scope !== UTS_ACCOUNT_IMPORT_SCOPE && scope !== UTS_ACCOUNT_CHECK_SCOPE) continue;
         void mint({ audience: UTS_INTERNAL_AUDIENCE, scope }).catch(() => undefined);
       }
     },

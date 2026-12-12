@@ -11,6 +11,10 @@ import {
 } from '@kilocode/db/schema';
 import { goneOrDeletingBlockedReasonSql } from '@kilocode/db/user-soft-delete';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
+import {
+  ACTIVE_DELETION_REQUEST_STATUSES,
+  DELETION_REQUEST_HOLD_MS,
+} from '@kilocode/web-shared/lib/user/account-status';
 import type { AccountImportAnswer } from '@kilocode/uts-contracts';
 import {
   isUtsAccountImportScrubEnabled,
@@ -294,17 +298,18 @@ export async function claimUtsImportBatch(
                     WHERE intent.subject = ${outbox.user_id}
                   )`
                 : undefined,
-              // An account under an active deletion request only ever answers
-              // account_deletion_requested at snapshot time; never claim and rebuild it.
+              // An account with a live deletion request or pending deletion hold cannot import
+              // cleanly through the backfill outbox (deletion completion reaches UTS via the
+              // authority outbox instead); skip claiming it so the cron does not burn retries.
               sql`NOT EXISTS (
-                  SELECT 1 FROM ${user_deletion_requests} deletion
-                  WHERE deletion.user_id = ${outbox.user_id}
-                    AND deletion.status IN ('pending', 'in_progress', 'finalizing')
+                  SELECT 1 FROM ${user_deletion_requests}
+                  WHERE ${user_deletion_requests.user_id} = ${outbox.user_id}
+                    AND ${inArray(user_deletion_requests.status, ACTIVE_DELETION_REQUEST_STATUSES)}
                 ) AND NOT EXISTS (
-                  SELECT 1 FROM ${kilocode_users} owner
-                  WHERE owner.id = ${outbox.user_id}
-                    AND owner.account_deletion_requested_at IS NOT NULL
-                    AND owner.account_deletion_requested_at > ${clock} - interval '14 days'
+                  SELECT 1 FROM ${kilocode_users}
+                  WHERE ${kilocode_users.id} = ${outbox.user_id}
+                    AND ${kilocode_users.account_deletion_requested_at} IS NOT NULL
+                    AND ${kilocode_users.account_deletion_requested_at} > ${clock} - (${DELETION_REQUEST_HOLD_MS} * interval '1 millisecond')
                 )`,
               exists(
                 db

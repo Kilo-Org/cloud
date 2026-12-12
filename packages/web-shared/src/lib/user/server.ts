@@ -490,21 +490,15 @@ async function resolveUtsBrowserSession(
       !opts.allowRefusedAccountSelfCleanup &&
       bff.isBrowserSessionTouchDue(session)
     ) {
-      if (read.fromCache === true) {
-        const touched = await bff.touchBrowserSession(setup, handle);
-        // A prepared hold masks the account even though this isolate still has the session read
-        // cached. Deny this request retryably and keep the cookie: the same cookie works once the
-        // hold aborts and UTS confirms the session again.
-        if (touched.kind === 'account_held') {
-          warnExceptInTest('UTS browser session touch held; served no session for this request');
-          return unavailable(touched.retryAfterSeconds);
-        }
-        if (touched.kind === 'ended') return ended('pending');
-      } else {
-        // UTS just confirmed this session active in this request, so the touch only moves its
-        // idle clock: run it beside the response instead of a second serial UTS round-trip.
-        waitUntil(bff.touchBrowserSession(setup, handle).catch(() => undefined));
+      const touched = await bff.touchBrowserSession(setup, handle);
+      // A prepared hold masks the account even if the read just returned active or came from
+      // cache/grace. Deny this request retryably and keep the cookie: the same cookie works
+      // once the hold aborts and UTS confirms the session again.
+      if (touched.kind === 'account_held') {
+        warnExceptInTest('UTS browser session touch held; served no session for this request');
+        return unavailable(touched.retryAfterSeconds);
       }
+      if (touched.kind === 'ended') return ended('pending');
     }
     const utsPasskeyVerifiedAt = session.amr.includes('passkey')
       ? new Date(session.auth_time * 1000)

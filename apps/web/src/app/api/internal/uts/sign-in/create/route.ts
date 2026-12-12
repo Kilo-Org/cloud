@@ -304,13 +304,13 @@ async function create(
 export async function POST(request: Request): Promise<Response> {
   const admission = await verifyInternalServiceCall(request, grants, { outcome: 'retry' });
   if (!admission.ok) return admission.response;
-  // The caller is authenticated: warm the three cold STS mints this request may need (Bouncer
-  // signup-decide inside createOrUpdateUser, and the UTS account check/import scopes).
-  primeBouncerAuth('bouncer:signup.decide');
-  webMirrorAccountOperator()?.prime([UTS_ACCOUNT_CHECK_SCOPE, UTS_ACCOUNT_IMPORT_SCOPE]);
   const parsed = UtsSignInCreateRequestSchema.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: 'invalid_request' }, { status: 400, headers });
   if (!webAccountCopyEnabled()) return new Response(null, { status: 404, headers });
+  // The request is authenticated, valid, and enabled: warm the three cold STS mints this signup
+  // may need (Bouncer signup-decide inside createOrUpdateUser, and UTS account check/import).
+  primeBouncerAuth('bouncer:signup.decide');
+  webMirrorAccountOperator()?.prime([UTS_ACCOUNT_CHECK_SCOPE, UTS_ACCOUNT_IMPORT_SCOPE]);
   try {
     return Response.json(await create(parsed.data, admission.deployment.environment), {
       headers,

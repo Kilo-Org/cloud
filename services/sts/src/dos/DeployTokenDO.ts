@@ -91,9 +91,6 @@ type DeployTokenRow = typeof schema.deployToken.$inferSelect;
 
 const HOUR_MS = 60 * 60 * 1000;
 
-/** Owed deletions one alarm wave runs in parallel; later waves wait out the credential hold. */
-const DEPLOY_TOKEN_DELETE_WAVE_CONCURRENCY = 4;
-
 /** What STS asks the deploy-token object for, after its policy check allowed the grant. */
 export type DeployTokenMintRequest = {
   environment: string;
@@ -938,28 +935,9 @@ export class DeployTokenDO extends DurableObject<Env> {
     await this.#endInterruptedCreations(now);
     await this.#checkWindowsIfDue(now);
     const owed = this.#owedDeletions(Date.now(), DEPLOY_TOKEN_DELETES_PER_ALARM);
-    // Probe the first owed deletion alone so a rejected or rate-limited Cloudflare credential
-    // trips `#credentialHeld` before any second delete fires; once the credential is confirmed
-    // live, run the remaining independent deletions in bounded waves of concurrency 4.
-    const first = owed[0];
-    if (first !== undefined && !this.#credentialHeld(Date.now()) && first.tokenId !== null) {
-      await this.#deleteOnce(first.tokenId);
-    }
-    for (
-      let waveStart = 1;
-      waveStart < owed.length;
-      waveStart += DEPLOY_TOKEN_DELETE_WAVE_CONCURRENCY
-    ) {
+    for (const row of owed) {
       if (this.#credentialHeld(Date.now())) break;
-      const wave = owed.slice(waveStart, waveStart + DEPLOY_TOKEN_DELETE_WAVE_CONCURRENCY);
-      const settled = await Promise.allSettled(
-        wave.map(async row => {
-          if (row.tokenId !== null) await this.#deleteOnce(row.tokenId);
-        })
-      );
-      for (const result of settled) {
-        if (result.status === 'rejected') throw result.reason;
-      }
+      if (row.tokenId !== null) await this.#deleteOnce(row.tokenId);
     }
     const retried = await this.#retrySweepDeletions(DEPLOY_TOKEN_DELETES_PER_ALARM - owed.length);
     await this.#sweepIfDue(Date.now(), DEPLOY_TOKEN_DELETES_PER_ALARM - owed.length - retried);

@@ -29,7 +29,7 @@ import {
   type CreateOrUpdateUserArgs,
   type CreateOrUpdateUserResult,
 } from '@/lib/user';
-import { getDeliveredEmailAddress, normalizeEmail } from '@kilocode/web-shared/lib/email-address';
+import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { googleEmailIsAuthoritative } from '@kilocode/uts-contracts';
 import { generateApiToken, TOKEN_EXPIRY } from '@/lib/auth/kilo-token-signing';
 import type { User } from '@kilocode/db/schema';
@@ -112,26 +112,21 @@ async function revokeAbandonedSession(sessionId: string | undefined) {
   }
 }
 
-/** One in-flight or settled eligibility evaluation per distinct normalized address. */
+/** One in-flight or settled eligibility evaluation per exact lowercased address. */
 type EligibilityMemo = Map<string, Promise<DomainSignInEligibility>>;
 
 /**
- * Evaluates domain eligibility once per distinct normalized address in this request, so the
- * serial pre-settlement, account, and post-settlement checks share one verdict instead of
- * repeating the blacklist and SSO reads. A caller that already loaded the account row hands
- * it over, skipping the lookup inside the single evaluation.
+ * Evaluates domain eligibility once per exact lowercased address during pre-settlement checks,
+ * avoiding duplicate blacklist/SSO reads when the verified provider address and linked account
+ * address match verbatim while preserving distinct domain policy evaluation (e.g.
+ * `googlemail.com` vs `gmail.com`). Post-settlement eligibility is always evaluated fresh.
  */
 function checkEligibleOnce(
   email: string,
   memo: EligibilityMemo,
   knownExistingUser?: { google_user_email: string }
 ): Promise<DomainSignInEligibility> {
-  if (typeof email !== 'string') {
-    return knownExistingUser
-      ? checkDomainSignInEligibility(email, { knownExistingUser })
-      : checkDomainSignInEligibility(email);
-  }
-  const key = normalizeEmail(email);
+  const key = email.toLowerCase();
   const pending = memo.get(key);
   if (pending) return pending;
   const evaluation = knownExistingUser
@@ -314,11 +309,11 @@ async function settleNativeSignIn(params: {
     return { ok: false, response: NextResponse.json({ error: 'BLOCKED' }, { status: 403 }) };
   }
 
-  const resolvedEligibility = await checkEligibleOnce(
-    result.user.google_user_email,
-    params.eligibilityMemo,
-    { google_user_email: result.user.google_user_email }
-  );
+  // Always evaluate resolved-account eligibility fresh after settlement (passing the already-loaded
+  // user row so the redundant user lookup is skipped while domain/SSO policy is re-checked live).
+  const resolvedEligibility = await checkDomainSignInEligibility(result.user.google_user_email, {
+    knownExistingUser: { google_user_email: result.user.google_user_email },
+  });
   if (!resolvedEligibility.ok) {
     return { ok: false, response: eligibilityResponse(resolvedEligibility) };
   }

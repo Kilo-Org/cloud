@@ -329,11 +329,22 @@ export function createBouncerAuth(options: BouncerAuthOptions): BouncerAuth {
     prime(scope) {
       if (!options.scopes.includes(scope)) return;
       const transport = load();
-      void transport.then(
-        t => t.skipJitter(),
+      void transport.catch(() => undefined);
+      const reading = readScope(transport, scope);
+      // Skip first-mint jitter only when `reading` actually started a cold mint (`waited`),
+      // matching `headers()`, so a warm `prime()` never leaves the one-shot skip armed for
+      // a later unrelated exchange.
+      void race(reading, 0, undefined).then(
+        held => {
+          if (held === 'waited') {
+            void transport.then(
+              t => t.skipJitter(),
+              () => undefined
+            );
+          }
+        },
         () => undefined
       );
-      void readScope(transport, scope).catch(() => undefined);
     },
 
     refused(scope, { reason }) {

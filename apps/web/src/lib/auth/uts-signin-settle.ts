@@ -1,20 +1,29 @@
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users as users,
   organization_memberships,
+  organization_sso_domains,
+  organizations,
   user_deletion_requests,
   uts_web_authority_intents,
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
+import { normalizeSsoDomain } from '@kilocode/app-shared/organizations/sso-domain';
 import type { WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import {
   getDeliveredEmailAddress,
   getLowerDomainFromEmail,
 } from '@kilocode/web-shared/lib/email-address';
-import { resolveSsoAuthorityForDomain } from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
 import {
+  decideDomainAuthority,
+  resolveSsoAuthorityForDomain,
+  type SsoAuthorityRow,
+  type SsoDomainAuthority,
+} from '@kilocode/web-shared/lib/organizations/organization-sso-policy';
+import {
+  ACTIVE_DELETION_REQUEST_STATUSES,
   hasPendingDeletionRequest,
   isBlockedAccount,
 } from '@kilocode/web-shared/lib/user/account-status';
@@ -174,6 +183,10 @@ export async function deliverSnapshot(
   // a deletion requested while UTS imports the copy refuses the post-delivery check as well.
   const ssoOrgId = snapshot.sso_authority?.app_organization_id ?? null;
   const authorityOn = webAuthorityEnabled();
+  const domain = getLowerDomainFromEmail(snapshot.primary_email);
+  const normalizedDomain = domain === null ? null : normalizeSsoDomain(domain);
+  const inlineSsoDomain =
+    normalizedDomain !== null && /^[a-z0-9.-]+$/.test(normalizedDomain) ? normalizedDomain : null;
 
   // Precompute the deletion-fence HMAC outside each transaction so periodic STS secret
   // revalidation never blocks inside repeatable-read checks or the locked compensation writer,
@@ -181,8 +194,9 @@ export async function deliverSnapshot(
   const ready = (hmac: Awaited<ReturnType<typeof precomputeDeletionEmailHmac>>) =>
     db.transaction(
       async (tx): Promise<'ready' | 'retry' | 'deletion_requested'> => {
-        // Single statement reads user + authority version + pending authority + optional SSO
-        // membership in one snapshot (replaces 5 serial queries per check, 10 per delivery).
+        // Single statement reads user + deletion fence + authority version + pending authority +
+        // SSO claims + optional SSO membership in one snapshot (replaces 6 serial queries per
+        // check, 12 per delivery).
         const { rows } = await tx.execute<{
           blocked_at: string | null;
           blocked_reason: string | null;
@@ -194,6 +208,7 @@ export async function deliverSnapshot(
           auth_mailbox_unconfirmed: boolean | null;
           pending_authority: boolean;
           membership_role: string | null;
+          sso_claims: SsoAuthorityRow[] | null;
         }>(sql`
           SELECT
             ${users.blocked_at}::text AS blocked_at,
@@ -204,7 +219,7 @@ export async function deliverSnapshot(
               hmac.ok
                 ? sql`EXISTS (
                     SELECT 1 FROM ${user_deletion_requests}
-                    WHERE ${user_deletion_requests.status} IN ('pending', 'in_progress', 'finalizing')
+                    WHERE ${inArray(user_deletion_requests.status, ACTIVE_DELETION_REQUEST_STATUSES)}
                       AND (${user_deletion_requests.target_email_hmac} = ${hmac.hmac}
                         OR ${user_deletion_requests.user_id} = ${subject})
                   )`
@@ -236,7 +251,25 @@ export async function deliverSnapshot(
                       AND ${organization_memberships.kilo_user_id} = ${subject}
                     LIMIT 1
                   )`
-            } AS membership_role
+            } AS membership_role,
+            ${
+              inlineSsoDomain === null
+                ? sql`NULL::jsonb`
+                : sql`(
+                    SELECT jsonb_agg(jsonb_build_object(
+                      'id', ${organizations.id},
+                      'domain', ${organization_sso_domains.domain},
+                      'matchedDomain', lower(${organization_sso_domains.domain}),
+                      'parentOrganizationId', ${organizations.parent_organization_id},
+                      'workosOrganizationId', ${organizations.external_org_id}
+                    ))
+                    FROM ${organization_sso_domains}
+                    INNER JOIN ${organizations}
+                      ON ${organizations.id} = ${organization_sso_domains.organization_id}
+                    WHERE ${organization_sso_domains.domain} = ${inlineSsoDomain}
+                      AND ${organizations.deleted_at} IS NULL
+                  )`
+            } AS sso_claims
           FROM ${users}
           ${
             authorityOn
@@ -265,9 +298,32 @@ export async function deliverSnapshot(
           row.pending_authority
         )
           return 'retry';
-        const domain = getLowerDomainFromEmail(snapshot.primary_email);
         if (domain === null) return 'retry';
-        const policy = await resolveSsoAuthorityForDomain(domain, tx);
+        let policy: SsoDomainAuthority;
+        if (inlineSsoDomain !== null) {
+          const match = decideDomainAuthority(
+            (row.sso_claims ?? []).filter(claim => claim.matchedDomain === inlineSsoDomain)
+          );
+          policy =
+            match.status === 'unmatched'
+              ? { status: 'not_required', domain: inlineSsoDomain }
+              : match.status === 'ambiguous'
+                ? { status: 'misconfigured', domain: inlineSsoDomain, reason: 'ambiguous_domain' }
+                : match.status === 'conflicting_child_policy'
+                  ? {
+                      status: 'misconfigured',
+                      domain: inlineSsoDomain,
+                      reason: 'conflicting_child_policy',
+                    }
+                  : {
+                      status: 'required',
+                      domain: inlineSsoDomain,
+                      sourceOrganizationId: match.sourceOrganizationId,
+                      workosOrganizationId: match.workosOrganizationId,
+                    };
+        } else {
+          policy = await resolveSsoAuthorityForDomain(domain, tx);
+        }
         if (snapshot.sso_authority === null)
           return policy.status === 'not_required' ? 'ready' : 'retry';
         const sso = snapshot.sso_authority;

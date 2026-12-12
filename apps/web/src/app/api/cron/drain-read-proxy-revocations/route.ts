@@ -34,7 +34,7 @@ export async function GET(request: Request) {
     deadlineMs: Date.now() + 40_000,
   });
   const drainMs = Date.now() - drainStartedAt;
-  const hasFailures = summary.failed > 0 || summary.stalled > 0;
+  const hasFailures = summary.failed > 0;
   if (summary.failed > 0) {
     sentryLogger('cron', 'error')('Read proxy revocation drain completed with failures', {
       attempted: summary.attempted,

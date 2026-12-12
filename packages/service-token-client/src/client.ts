@@ -89,14 +89,6 @@ export type ServiceTokensOptions = {
    * A cold read waits at most this long.
    */
   attemptTimeoutMs: number;
-  /**
-   * How long a cold read waits for other reads to join its STS call before sending. Defaults to
-   * `MINT_BATCH_WINDOW_MS` (10 ms), so multi-audience callers keep the batching that coalesces a
-   * request's reads into one call. `0` sends on the next microtask instead: a synchronous
-   * `Promise.all` burst still coalesces into one call, while a single-audience caller pays no
-   * artificial wait.
-   */
-  batchWindowMs?: number;
 };
 
 /**
@@ -207,9 +199,8 @@ export function createServiceTokens(
   options: ServiceTokensOptions
 ): HeldServiceTokens {
   const { attemptTimeoutMs } = options;
-  const batchWindowMs = options.batchWindowMs ?? MINT_BATCH_WINDOW_MS;
   /** Long enough for a slow answer to still land, short enough to bound a hung call. */
-  const keepAliveMs = batchWindowMs + attemptTimeoutMs + 5_000;
+  const keepAliveMs = MINT_BATCH_WINDOW_MS + attemptTimeoutMs + 5_000;
   const entries = new Map<string, Entry>();
   let nextAttemptId = 1;
   /** The attempt reads may still join; null once it is sent. */
@@ -337,10 +328,7 @@ export function createServiceTokens(
   /** Waits out the batch window, then sends every key that joined, split into calls. */
   async function send(attempt: Attempt): Promise<void> {
     const window = Promise.withResolvers<void>();
-    // A zero window still defers to a microtask, so reads a synchronous burst starts after this
-    // one (the same `Promise.all`) join the attempt before it is sent.
-    if (batchWindowMs === 0) queueMicrotask(window.resolve);
-    else setTimeout(window.resolve, batchWindowMs);
+    setTimeout(window.resolve, MINT_BATCH_WINDOW_MS);
     await window.promise;
     // Reads that arrive from now on open the next attempt.
     if (open === attempt) open = null;

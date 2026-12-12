@@ -347,11 +347,14 @@ export type BrowserAuthorityWithUserRead =
       ssoAuthority?: SsoDomainAuthority;
     };
 
+const ASCII_DOMAIN = /^[a-z0-9.-]+$/;
+
 /**
  * The domain authority the live claim rows decide, exactly as the single-domain resolver
  * decides the same rows. Undefined when the decision needs no authority (gmail, no domain)
- * or the SQL domain match could differ from the normalized one (surrounding whitespace),
- * so the caller falls back to the live resolver instead of trusting this read.
+ * or the SQL `lower()` match could differ from JS normalization (surrounding whitespace or
+ * non-ASCII case mapping), so the caller falls back to the live resolver instead of trusting
+ * this read.
  */
 function ssoAuthorityForUser(
   user: User | null,
@@ -367,7 +370,7 @@ function ssoAuthorityForUser(
       domain: domain.trim().toLowerCase(),
       reason: 'invalid_domain',
     };
-  if (domain.trim() !== domain) return undefined;
+  if (domain.trim() !== domain || !ASCII_DOMAIN.test(domain)) return undefined;
   const match = decideDomainAuthority(
     (claims ?? []).filter(claim => claim.matchedDomain === normalized)
   );
@@ -487,7 +490,7 @@ export async function readBrowserAuthorityWithUser(
         'matchedDomain', lower(${organization_sso_domains.domain}),
         'parentOrganizationId', ${organizations.parent_organization_id},
         'workosOrganizationId', ${organizations.external_org_id}
-      ))`,
+      ))`.as('claims'),
     })
     .from(organization_sso_domains)
     .innerJoin(organizations, eq(organizations.id, organization_sso_domains.organization_id))

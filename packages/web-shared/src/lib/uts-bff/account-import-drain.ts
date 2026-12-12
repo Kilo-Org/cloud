@@ -373,7 +373,6 @@ export async function drainUtsAccounts(
   const leaseId = deadline.aborted ? null : await acquireUtsImportDrain();
   let oldestPendingSeconds: number | undefined;
   if (leaseId !== null) {
-    let tickFailure: { error: unknown } | undefined;
     try {
       let wave = 0;
       while (!deadline.aborted && counts.claimed_count < MAX_BATCH) {
@@ -569,17 +568,19 @@ export async function drainUtsAccounts(
         if (!mayDispatch || pauseMs !== undefined || budgetExhausted) break;
       }
     } catch (error) {
-      tickFailure = { error };
-    }
-    if (tickFailure !== undefined) {
       await releaseUtsImportDrain(leaseId);
-      throw tickFailure.error;
+      throw error;
     }
     // Release touches only the drain-state row; the oldest-pending read touches only the
-    // outbox, so the tick's two exit writes/reads run together.
-    oldestPendingSeconds = (
-      await Promise.all([releaseUtsImportDrain(leaseId), oldestUtsImportSeconds(scope)])
-    )[1];
+    // outbox, so the tick's two exit writes/reads run together. `allSettled` guarantees the
+    // lease release always finishes even if the oldest-pending read rejects.
+    const [released, oldest] = await Promise.allSettled([
+      releaseUtsImportDrain(leaseId),
+      oldestUtsImportSeconds(scope),
+    ]);
+    if (released.status === 'rejected') throw released.reason;
+    if (oldest.status === 'rejected') throw oldest.reason;
+    oldestPendingSeconds = oldest.value;
   }
   return {
     ...counts,

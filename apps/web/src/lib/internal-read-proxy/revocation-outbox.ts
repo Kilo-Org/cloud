@@ -2,21 +2,16 @@ import 'server-only';
 import type { InternalReadProxyRevokeSubjectRequest } from '@kilocode/sts-contracts';
 import { internal_read_proxy_revocations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { and, asc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
-import {
-  InternalReadProxyDeadlineExceededError,
-  REVOKE_DRAIN_TIMEOUT_MS,
-  revokeInternalReadProxySubject,
-  warmRevocationToken,
-} from './client';
+import { and, asc, eq, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { InternalReadProxyDeadlineExceededError, revokeInternalReadProxySubject } from './client';
 
 export type ReadProxyRevocationReason = InternalReadProxyRevokeSubjectRequest['reason'];
 
 /** Distinct subject queues a drain runs concurrently; per-subject order stays sequential. */
 export const DRAIN_CONCURRENCY = 8;
 
-/** Rows at or past this attempt count are stalled: never retried, only reported. */
-export const MAX_REVOCATION_ATTEMPTS = 50;
+/** Attempt threshold above which pending rows are reported in the `stalled` observability metric. */
+export const STALLED_REVOCATION_ATTEMPTS = 50;
 
 export type ReadProxyRevocationRow = {
   id: string;
@@ -98,7 +93,7 @@ type RevocationAttempt =
 /** Calls the proxy for one row without persisting anything; callers record the outcome. */
 async function attemptRevocation(
   row: ReadProxyRevocationRow,
-  options: { deadlineMs?: number; timeoutMs?: number; workloadToken?: string }
+  options: { deadlineMs?: number }
 ): Promise<RevocationAttempt> {
   if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
     return { outcome: 'deadline_exceeded' };
@@ -112,11 +107,7 @@ async function attemptRevocation(
         maxGeneration: Math.max(0, row.target_generation - 1),
         reason: toRevocationReason(row.reason),
       },
-      {
-        ...(options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}),
-        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-        ...(options.workloadToken !== undefined ? { workloadToken: options.workloadToken } : {}),
-      }
+      options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}
     );
   } catch (error) {
     if (error instanceof InternalReadProxyDeadlineExceededError) {
@@ -180,10 +171,9 @@ export async function deliverReadProxyRevocationRow(
  * renewal, and denial invalidation). Rows the proxy confirms are persisted with a
  * single batched `delivered_at` UPDATE; if that UPDATE fails those rows count as
  * `'failed'`, matching the single-row contract. Failed rows are likewise persisted
- * with one batched UPDATE per distinct error. Rows at `MAX_REVOCATION_ATTEMPTS`
- * are never claimed again; they surface only as the `stalled` count. The STS token
- * is warmed once before the queues launch and each drain request uses
- * `REVOKE_DRAIN_TIMEOUT_MS`.
+ * with one batched UPDATE per distinct error. Ordering by `attempt_count ASC, created_at ASC`
+ * prevents failing rows from starving newer revocations without ever abandoning rows after
+ * a sustained outage; rows at or past `STALLED_REVOCATION_ATTEMPTS` are reported in `stalled`.
  */
 export type DrainReadProxyRevocationsSummary = {
   attempted: number;
@@ -201,29 +191,26 @@ export async function drainPendingReadProxyRevocations(
 ): Promise<DrainReadProxyRevocationsSummary> {
   const totalStartedAt = Date.now();
   const selectStartedAt = Date.now();
-  const pending = await db
-    .select()
-    .from(internal_read_proxy_revocations)
-    .where(
-      and(
-        isNull(internal_read_proxy_revocations.delivered_at),
-        lt(internal_read_proxy_revocations.attempt_count, MAX_REVOCATION_ATTEMPTS)
+  const [pending, stalledRows] = await Promise.all([
+    db
+      .select()
+      .from(internal_read_proxy_revocations)
+      .where(isNull(internal_read_proxy_revocations.delivered_at))
+      .orderBy(
+        asc(internal_read_proxy_revocations.attempt_count),
+        asc(internal_read_proxy_revocations.created_at)
       )
-    )
-    .orderBy(
-      asc(internal_read_proxy_revocations.attempt_count),
-      asc(internal_read_proxy_revocations.created_at)
-    )
-    .limit(limit);
-  const stalledRows = await db
-    .select({ value: sql<number>`count(*)` })
-    .from(internal_read_proxy_revocations)
-    .where(
-      and(
-        isNull(internal_read_proxy_revocations.delivered_at),
-        gte(internal_read_proxy_revocations.attempt_count, MAX_REVOCATION_ATTEMPTS)
-      )
-    );
+      .limit(limit),
+    db
+      .select({ value: sql<number>`count(*)` })
+      .from(internal_read_proxy_revocations)
+      .where(
+        and(
+          isNull(internal_read_proxy_revocations.delivered_at),
+          gte(internal_read_proxy_revocations.attempt_count, STALLED_REVOCATION_ATTEMPTS)
+        )
+      ),
+  ]);
   const stalled = Number(stalledRows[0]?.value ?? 0);
   const selectMs = Date.now() - selectStartedAt;
   if (stalled > 0) {
@@ -244,26 +231,6 @@ export async function drainPendingReadProxyRevocations(
   }
 
   const deliverStartedAt = Date.now();
-  let warmedToken: string | undefined;
-  try {
-    warmedToken = await warmRevocationToken(
-      options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}
-    );
-  } catch (error) {
-    if (error instanceof InternalReadProxyDeadlineExceededError) {
-      return {
-        attempted: 0,
-        delivered: 0,
-        failed: 0,
-        stalled,
-        selectMs,
-        deliverMs: Date.now() - deliverStartedAt,
-        totalMs: Date.now() - totalStartedAt,
-      };
-    }
-    // Fall back to per-row minting so a transient warm failure records attempts as before.
-    warmedToken = undefined;
-  }
 
   const queuesBySubject = new Map<string, ReadProxyRevocationRow[]>();
   for (const row of pending) {
@@ -300,11 +267,7 @@ export async function drainPendingReadProxyRevocations(
             target_generation: row.target_generation,
             reason: row.reason,
           },
-          {
-            ...(options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}),
-            timeoutMs: REVOKE_DRAIN_TIMEOUT_MS,
-            ...(warmedToken !== undefined ? { workloadToken: warmedToken } : {}),
-          }
+          options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}
         );
         if (attempt.outcome === 'deadline_exceeded') {
           // Leave the interrupted row (and its queue) pending for the next tick.

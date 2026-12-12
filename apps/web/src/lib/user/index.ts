@@ -444,10 +444,23 @@ export async function findExistingUserByAuthProvider(
 export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
   const timer = createTimer();
 
-  const existingUser = await findExistingUserByAuthProvider(args);
-  if (!existingUser || args.provider === 'passkey') {
-    return existingUser;
+  if (args.provider === 'passkey') {
+    return (await findUserById(args.provider_account_id)) ?? null;
   }
+
+  const providerRow = await db.query.user_auth_provider.findFirst({
+    where: and(
+      eq(user_auth_provider.provider, args.provider),
+      eq(user_auth_provider.provider_account_id, args.provider_account_id)
+    ),
+    columns: { kilo_user_id: true, display_name: true, avatar_url: true },
+  });
+  if (!providerRow) {
+    return null;
+  }
+
+  const existingUser = await findUserById(providerRow.kilo_user_id);
+  assert(existingUser, `User not found for kiloUserId: ${providerRow.kilo_user_id}`);
 
   const hostedDomainChanged = existingUser.hosted_domain !== args.hosted_domain;
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url);
@@ -483,14 +496,18 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
     }
   }
 
-  // Sync display_name and a changed validated avatar_url from OAuth on every sign-in. An
-  // unchanged avatar (the user row already carries this image) skips the provider write.
-  if (args.display_name || imageUrlChanged) {
+  // Sync display_name and avatar_url against the provider row itself so empty/divergent
+  // provider rows self-heal while repeat sign-ins with unchanged metadata skip the write.
+  const providerDisplayNameChanged =
+    Boolean(args.display_name) && providerRow.display_name !== args.display_name;
+  const providerAvatarChanged =
+    validatedImageUrl !== null && providerRow.avatar_url !== validatedImageUrl;
+  if (providerDisplayNameChanged || providerAvatarChanged) {
     await db
       .update(user_auth_provider)
       .set({
-        ...(args.display_name ? { display_name: args.display_name } : {}),
-        ...(imageUrlChanged ? { avatar_url: validatedImageUrl } : {}),
+        ...(providerDisplayNameChanged ? { display_name: args.display_name } : {}),
+        ...(providerAvatarChanged ? { avatar_url: validatedImageUrl } : {}),
       })
       .where(
         and(

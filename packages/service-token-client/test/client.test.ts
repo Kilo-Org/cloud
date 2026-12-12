@@ -115,27 +115,6 @@ describe('first use', () => {
     expect(requests).toEqual([{ tokens: [WEB, INGEST] }]);
   });
 
-  it('batchWindowMs 0 sends without a timer wait and still coalesces a synchronous burst', async () => {
-    const { transport, requests } = scripted(issueAll());
-    const tokens = createServiceTokens(transport, {
-      attemptTimeoutMs: ATTEMPT_TIMEOUT_MS,
-      batchWindowMs: 0,
-    });
-
-    const reads = Promise.all([tokens.get(WEB), tokens.get(INGEST)]);
-    // Flush microtasks (and any faked queueMicrotask) without advancing the clock: the burst
-    // must already be dispatched as one call, with no 10 ms batch window paid.
-    for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    await vi.advanceTimersByTimeAsync(0);
-    expect(requests).toEqual([{ tokens: [WEB, INGEST] }]);
-    expect(Date.now()).toBe(START);
-
-    // The joining read still wakes on its poll timer, as with the default window.
-    await vi.advanceTimersByTimeAsync(200);
-    expect(await reads).toEqual(['web:sts.canary#1', 'usage-ingest:sts.canary#1']);
-    expect(transport).toHaveBeenCalledTimes(1);
-  });
-
   it('a caller mutating its request during the batch window cannot poison the cached entry', async () => {
     const { transport, requests } = scripted(issueAll());
     const tokens = client(transport);

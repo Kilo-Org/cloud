@@ -311,8 +311,7 @@ export class AuditLog {
     event: AuditEvent,
     kv?: DurableObjectStorage['kv'],
     options?: {
-      precomputedKeys?: readonly BundleDeliveredKeyProjection[];
-      /** `bundleDeliveredKeyValuesJson(precomputedKeys)`, cached by the caller beside its bundle. */
+      /** `bundleDeliveredKeyValuesJson(...)`, cached by the caller beside its bundle. */
       precomputedKeyValuesJson?: string;
       onCommit?: (seq: number, now: number) => void;
     }
@@ -326,7 +325,9 @@ export class AuditLog {
       const eventJson = await assertRelayableSerialized(stream, event, {
         prevalidated: isValidatedAuditEvent(event),
       });
-      const projected = options?.precomputedKeys ?? projectBundleDeliveredKeys(event);
+      const valuesJson =
+        options?.precomputedKeyValuesJson ??
+        bundleDeliveredKeyValuesJson(projectBundleDeliveredKeys(event));
       insertedSeq = this.storage.transactionSync(() => {
         const now = Date.now();
         const checkpoint =
@@ -341,7 +342,7 @@ export class AuditLog {
             now
           )
           .toArray()[0];
-        this.insertDeliveredKeys(inserted.seq, projected, options?.precomputedKeyValuesJson);
+        this.insertDeliveredKeysJson(inserted.seq, valuesJson);
         finalCheckpoint = checkpoint;
         finalHasLiveSuffix = isDefaultKv ? this.#hasLiveSuffix : undefined;
         // `seq` is autoincrement, so `checkpoint === inserted.seq - 1` proves no unindexed row
@@ -503,21 +504,18 @@ export class AuditLog {
     return result;
   }
 
-  private insertDeliveredKeys(
-    seq: number,
-    rows: readonly BundleDeliveredKeyProjection[],
-    valuesJson?: string
-  ): void {
+  private insertDeliveredKeys(seq: number, rows: readonly BundleDeliveredKeyProjection[]): void {
     if (rows.length === 0) return;
-    // A caller that already serialized this immutable projection (BundleDO caches it beside the
-    // opened bundle) passes the same JSON `bundleDeliveredKeyValuesJson` builds here, so a repeat
-    // delivery neither re-projects nor re-serializes it; the event, seq and transaction stay dynamic.
-    const values = valuesJson ?? bundleDeliveredKeyValuesJson(rows);
+    this.insertDeliveredKeysJson(seq, bundleDeliveredKeyValuesJson(rows));
+  }
+
+  private insertDeliveredKeysJson(seq: number, valuesJson: string): void {
+    if (valuesJson === '[]') return;
     this.storage.sql.exec(
       `INSERT OR IGNORE INTO bundle_delivered_key (seq, key, own_folder)
        SELECT ?, json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?)`,
       seq,
-      values
+      valuesJson
     );
   }
 

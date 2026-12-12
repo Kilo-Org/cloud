@@ -1,5 +1,4 @@
 const mockRevokeSubject = jest.fn();
-const mockWarmRevocationToken = jest.fn();
 
 jest.mock('./client', () => ({
   InternalReadProxyDeadlineExceededError: class InternalReadProxyDeadlineExceededError extends Error {
@@ -8,9 +7,7 @@ jest.mock('./client', () => ({
       this.name = 'InternalReadProxyDeadlineExceededError';
     }
   },
-  REVOKE_DRAIN_TIMEOUT_MS: 5_000,
   revokeInternalReadProxySubject: (...args: unknown[]) => mockRevokeSubject(...args),
-  warmRevocationToken: (...args: unknown[]) => mockWarmRevocationToken(...args),
 }));
 
 type PendingRow = {
@@ -63,7 +60,7 @@ jest.mock('@kilocode/web-shared/lib/drizzle', () => ({
 }));
 
 import {
-  MAX_REVOCATION_ATTEMPTS,
+  STALLED_REVOCATION_ATTEMPTS,
   deliverReadProxyRevocationRow,
   drainPendingReadProxyRevocations,
 } from './revocation-outbox';
@@ -88,7 +85,6 @@ describe('drainPendingReadProxyRevocations', () => {
     mockUpdateSets.length = 0;
     mockFailDeliveredUpdate.value = false;
     mockStalledCount.value = 0;
-    mockWarmRevocationToken.mockResolvedValue('warmed-token');
     mockRevokeSubject.mockResolvedValue({ status: 'revoked' });
   });
 
@@ -102,58 +98,26 @@ describe('drainPendingReadProxyRevocations', () => {
       deliverMs: 0,
       totalMs: expect.any(Number),
     });
-    expect(mockWarmRevocationToken).not.toHaveBeenCalled();
     expect(mockRevokeSubject).not.toHaveBeenCalled();
     expect(mockUpdateSets).toEqual([]);
   });
 
-  it('reports stalled rows without warming or attempting delivery', async () => {
+  it('reports stalled rows in summary metrics while continuing to retry pending rows', async () => {
     mockStalledCount.value = 3;
+    mockPendingRows.push(row('old1', 'user-old', { attempt_count: STALLED_REVOCATION_ATTEMPTS }));
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     try {
       await expect(drainPendingReadProxyRevocations()).resolves.toMatchObject({
-        attempted: 0,
-        delivered: 0,
+        attempted: 1,
+        delivered: 1,
         failed: 0,
         stalled: 3,
       });
     } finally {
       warn.mockRestore();
     }
-    expect(MAX_REVOCATION_ATTEMPTS).toBe(50);
-    expect(mockWarmRevocationToken).not.toHaveBeenCalled();
-    expect(mockRevokeSubject).not.toHaveBeenCalled();
-  });
-
-  it('warms the STS token once and passes it with the drain timeout to every row', async () => {
-    mockPendingRows.push(row('a1', 'user-a'), row('b1', 'user-b'), row('a2', 'user-a'));
-    await drainPendingReadProxyRevocations(20);
-    expect(mockWarmRevocationToken).toHaveBeenCalledTimes(1);
-    expect(mockWarmRevocationToken).toHaveBeenCalledWith({});
-    for (const call of mockRevokeSubject.mock.calls) {
-      expect(call[1]).toEqual({ timeoutMs: 5_000, workloadToken: 'warmed-token' });
-    }
-  });
-
-  it('falls back to per-row minting when the warm mint fails transiently', async () => {
-    mockPendingRows.push(row('a1', 'user-a'));
-    mockWarmRevocationToken.mockRejectedValue(new Error('sts blip'));
-    await expect(drainPendingReadProxyRevocations(20)).resolves.toMatchObject({
-      attempted: 1,
-      delivered: 1,
-      failed: 0,
-    });
-    expect(mockRevokeSubject).toHaveBeenCalledWith(expect.anything(), { timeoutMs: 5_000 });
-  });
-
-  it('attempts nothing when warming exceeds the deadline', async () => {
-    mockPendingRows.push(row('a1', 'user-a'));
-    mockWarmRevocationToken.mockRejectedValue(new InternalReadProxyDeadlineExceededError());
-    await expect(
-      drainPendingReadProxyRevocations(20, { deadlineMs: Date.now() + 1_000 })
-    ).resolves.toMatchObject({ attempted: 0, delivered: 0, failed: 0, stalled: 0 });
-    expect(mockRevokeSubject).not.toHaveBeenCalled();
-    expect(mockUpdateSets).toEqual([]);
+    expect(STALLED_REVOCATION_ATTEMPTS).toBe(50);
+    expect(mockRevokeSubject).toHaveBeenCalledTimes(1);
   });
 
   it('delivers distinct subjects concurrently, keeps per-subject order, and persists one batched delivered_at update', async () => {

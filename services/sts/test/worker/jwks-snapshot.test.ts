@@ -287,9 +287,9 @@ describe('signed key-set snapshot', () => {
     });
   });
 
-  it('coalesces a concurrent snapshot burst into one key-set call', async () => {
+  it('coalesces a concurrent snapshot burst into one key-set build', async () => {
     const revoked = unusedKid();
-    const sign = vi.spyOn(TokenKeySetDO.prototype, 'signSnapshot');
+    const read = vi.spyOn(TokenKeySetDO.prototype, 'read');
     const responses = await Promise.all([
       snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked }),
       snapshot({ TOKEN_SIGNING_KIDS_REVOKED: revoked }),
@@ -298,6 +298,6 @@ describe('signed key-set snapshot', () => {
     const bodies = await Promise.all(responses.map(response => response.text()));
     expect(responses.map(response => response.status)).toEqual([200, 200, 200]);
     expect(new Set(bodies).size).toBe(1);
-    expect(sign).toHaveBeenCalledTimes(1);
+    expect(read).toHaveBeenCalledTimes(1);
   });
 });

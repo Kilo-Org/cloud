@@ -26,7 +26,8 @@ export class AuditDO extends DurableObject<Env> {
     const db = drizzle(ctx.storage, { schema });
     void ctx.blockConcurrencyWhile(async () => {
       const migrationCount = migrations.journal.entries.length;
-      if (ctx.storage.kv.get<number>(SCHEMA_MIGRATION_COUNT_KEY) === migrationCount) {
+      const stored: unknown = ctx.storage.kv.get<unknown>(SCHEMA_MIGRATION_COUNT_KEY);
+      if (typeof stored === 'number' && Number.isInteger(stored) && stored >= migrationCount) {
         return;
       }
       await migrate(db, migrations);

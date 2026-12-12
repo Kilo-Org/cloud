@@ -151,7 +151,6 @@ const RequestIdInput = SecretCrudExecuteDeleteRequestSchema;
 const DecisionInput = SecretCrudApproveRequestSchema.extend({
   confirmationCode: z.string().min(20).max(255),
 });
-// Keep listRequests strictly on `{ activeCursor? }` so rolling deploys never break older BFFs.
 const DEV_EXPORT_CREDENTIAL_REFRESH_MS = 25_000;
 
 export const adminSecretsRouter = createTRPCRouter({

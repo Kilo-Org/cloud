@@ -27,6 +27,7 @@ const mockRefetch = jest.fn<() => Promise<unknown>>();
 const mockToastError = jest.fn();
 const mockToastSuccess = jest.fn();
 const mockInvalidateQueries = jest.fn();
+const mockCancelQueries = jest.fn(async () => {});
 const mockValidateCalls: Array<{ enabled: boolean | undefined; input: unknown }> = [];
 const mockMutateCalls: Array<{ kind: string; variables: unknown }> = [];
 let mockValidateKind: 'success' | 'refusal' | 'retryable' | 'loading' | 'stepup' = 'success';
@@ -57,7 +58,7 @@ let mockApprovalChallengePending = false;
 let mockRequestsActiveHasMore = false;
 let mockRequestsActiveCursor: string | null = null;
 const mockFetchNextPage = jest.fn((_options?: unknown) => Promise.resolve());
-const mockFetchQuery = jest.fn(async (_options?: unknown) => ({
+const mockRawListRequestsQuery = jest.fn(async (_input?: unknown, _options?: unknown) => ({
   requests: mockRequests,
   actors: mockActors,
   activeHasMore: mockRequestsActiveHasMore,
@@ -67,7 +68,7 @@ const mockFetchQuery = jest.fn(async (_options?: unknown) => ({
 let mockRequestsFetching = false;
 let mockLastInfiniteOptions: {
   queryKey?: readonly unknown[];
-  queryFn?: (ctx: { pageParam: string | undefined }) => Promise<unknown>;
+  queryFn?: (ctx: { pageParam: string | undefined; signal?: AbortSignal }) => Promise<unknown>;
   getNextPageParam?: (lastPage: {
     activeHasMore: boolean;
     activeCursor: string | null;
@@ -174,7 +175,7 @@ jest.mock('@tanstack/react-query', () => ({
   },
   useInfiniteQuery: (options: {
     queryKey?: readonly unknown[];
-    queryFn?: (ctx: { pageParam: string | undefined }) => Promise<unknown>;
+    queryFn?: (ctx: { pageParam: string | undefined; signal?: AbortSignal }) => Promise<unknown>;
     getNextPageParam?: (lastPage: {
       activeHasMore: boolean;
       activeCursor: string | null;
@@ -205,8 +206,8 @@ jest.mock('@tanstack/react-query', () => ({
     };
   },
   useQueryClient: () => ({
+    cancelQueries: mockCancelQueries,
     invalidateQueries: mockInvalidateQueries,
-    fetchQuery: mockFetchQuery,
   }),
   useMutation: (options: { __mockKind?: string; onSuccess?: unknown; onError?: unknown }) => ({
     isPending:
@@ -273,6 +274,13 @@ jest.mock('@/lib/trpc/utils', () => ({
   useTRPC: () => ({
     admin: { secrets: mockSecretsProcedure, getPermissions: procedure('getPermissions') },
     stepUp: { getStatus: procedure('stepUpStatus') },
+  }),
+  useRawTRPCClient: () => ({
+    admin: {
+      secrets: {
+        listRequests: { query: mockRawListRequestsQuery },
+      },
+    },
   }),
 }));
 
@@ -2215,12 +2223,19 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(sectionByHeading('Pending approvals').textContent).not.toContain('EXECUTED_KEY');
     expect(sectionByHeading('Audit history').textContent).toContain('EXECUTED_KEY');
 
-    // Verify wire compatibility: page 1 sends {} and page 2 sends { activeCursor } only.
-    await mockLastInfiniteOptions?.queryFn?.({ pageParam: undefined });
-    await mockLastInfiniteOptions?.queryFn?.({ pageParam: 'cursor-1' });
-    expect(mockFetchQuery.mock.calls.map(([arg]) => arg)).toEqual([
-      { __mockKind: 'listRequests', input: {} },
-      { __mockKind: 'listRequests', input: { activeCursor: 'cursor-1' } },
+    // Verify wire compatibility: page 1 sends {} and page 2 sends { activeCursor } only with signal.
+    const abortController = new AbortController();
+    await mockLastInfiniteOptions?.queryFn?.({
+      pageParam: undefined,
+      signal: abortController.signal,
+    });
+    await mockLastInfiniteOptions?.queryFn?.({
+      pageParam: 'cursor-1',
+      signal: abortController.signal,
+    });
+    expect(mockRawListRequestsQuery.mock.calls).toEqual([
+      [{}, { signal: abortController.signal }],
+      [{ activeCursor: 'cursor-1' }, { signal: abortController.signal }],
     ]);
 
     act(() => buttonByText('Load more active requests').click());
@@ -2255,8 +2270,14 @@ describe('AdminSecretsPage production creation guidance', () => {
       configurable: true,
       value: { hash: '', search: '?tab=production', pathname: '/admin/secrets' },
     });
-    const replaceSpy = jest.spyOn(window.history, 'replaceState').mockImplementation(() => {
-      throw new Error('SecurityError');
+    const previousHistory = Object.getOwnPropertyDescriptor(window, 'history');
+    Object.defineProperty(window, 'history', {
+      configurable: true,
+      value: {
+        replaceState: () => {
+          throw new Error('SecurityError');
+        },
+      },
     });
     mockReauthFromSearch = true;
     try {
@@ -2264,7 +2285,11 @@ describe('AdminSecretsPage production creation guidance', () => {
       expect(container.textContent).toContain('Request a production change');
     } finally {
       mockReauthFromSearch = false;
-      replaceSpy.mockRestore();
+      if (previousHistory !== undefined) {
+        Object.defineProperty(window, 'history', previousHistory);
+      } else {
+        delete (window as unknown as Record<string, unknown>).history;
+      }
     }
   });
 

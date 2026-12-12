@@ -14,7 +14,7 @@ import AdminPage from '@/app/admin/components/AdminPage';
 import { BreadcrumbItem, BreadcrumbPage } from '@/components/ui/breadcrumb';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
-import { useTRPC } from '@/lib/trpc/utils';
+import { useRawTRPCClient, useTRPC } from '@/lib/trpc/utils';
 import { MAX_DEV_EXPORT_FOLDERS, buildDotenvExport } from '@/lib/admin-secrets/dotenv';
 import { formatSecretCrudRefusal, isPublicBrowserKey } from '@/lib/admin-secrets/creation-guidance';
 import {
@@ -113,8 +113,9 @@ export default function AdminSecretsPage() {
   const [reauthRequired, setReauthRequired] = useState(false);
   const [reauthFromReturn, setReauthFromReturn] = useState(false);
   const invalidateRequests = () => {
-    void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.listRequests.queryKey() });
-    void queryClient.invalidateQueries({ queryKey: LIST_REQUESTS_INFINITE_QUERY_KEY });
+    void queryClient
+      .cancelQueries({ queryKey: LIST_REQUESTS_INFINITE_QUERY_KEY })
+      .then(() => queryClient.invalidateQueries({ queryKey: LIST_REQUESTS_INFINITE_QUERY_KEY }));
   };
   const invalidateAll = () => {
     void queryClient.invalidateQueries({ queryKey: trpc.admin.secrets.devList.queryKey() });
@@ -803,18 +804,18 @@ function ProdTab({
     }
   }, [blindValue]);
 
-  const queryClient = useQueryClient();
+  const trpcClient = useRawTRPCClient();
   const list = useQuery(trpc.admin.secrets.prodList.queryOptions());
-  // One typed infinite query owns every page while keeping the exact `{ activeCursor? }`
-  // wire contract (no `direction` key that an older strict BFF would reject during rollout).
+  // One typed infinite query owns every page directly via the raw tRPC client:
+  // single cache (no nested retry/staleTime layer), abort-signal support, and exact
+  // `{ activeCursor? }` wire contract (no `direction` key an older strict BFF would reject).
   const requests = useInfiniteQuery({
     queryKey: LIST_REQUESTS_INFINITE_QUERY_KEY,
     initialPageParam: undefined as string | undefined,
-    queryFn: ({ pageParam }) =>
-      queryClient.fetchQuery(
-        trpc.admin.secrets.listRequests.queryOptions(
-          pageParam === undefined ? {} : { activeCursor: pageParam }
-        )
+    queryFn: ({ pageParam, signal }) =>
+      trpcClient.admin.secrets.listRequests.query(
+        pageParam === undefined ? {} : { activeCursor: pageParam },
+        { signal }
       ),
     getNextPageParam: lastPage =>
       lastPage.activeHasMore ? (lastPage.activeCursor ?? undefined) : undefined,

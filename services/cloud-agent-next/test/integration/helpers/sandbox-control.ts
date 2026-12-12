@@ -1,9 +1,13 @@
+import { env, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
+import { vi } from 'vitest';
 import type { AllocationState } from '../../../src/control-plane/sandbox/allocation.js';
 import { upsertAllocationState } from '../../../src/control-plane/sandbox/allocation-store.js';
 import type { StoredProviderPin } from '../../../src/control-plane/sandbox/provider-adapters.js';
 import { SandboxControlV2 } from '../../../src/control-plane/sandbox/sandbox-do.js';
+import type { createAwsSandboxEgress } from '../../../src/egress/aws-sandbox-context.js';
 import type { ProviderAdapter } from '../../../src/sandbox-control/provider.js';
+import { resolveControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
 
 /*
  * What a test knows about the inside of the Sandbox DO lives in this file, so moving code out of
@@ -39,14 +43,125 @@ export function setComputeAdmission(
   instance.computeAdmissionFor = admit;
 }
 
+/** Replaces the DO's AWS egress admission, so a test controls the instance proof it checks. */
+export function installAwsEgressAdmission(
+  instance: SandboxControlV2,
+  admission: ReturnType<typeof createAwsSandboxEgress>
+): void {
+  Reflect.set(instance, 'awsEgressAdmission', admission);
+}
+
 /** The DO's SQLite tables, which are a contract with stored objects, read the way the DO reads them. */
 export function sandboxDb(state: DurableObjectState) {
   return drizzle(state.storage, { logger: false });
 }
 
+/** The timers the DO runs with in the test Worker, before any `setTimers`. */
+export function defaultTimers() {
+  return resolveControlPlaneTimers(env as unknown as Record<string, string | undefined>).sandbox;
+}
+
 /** Writes the allocation row, to reach a state no RPC produces. */
 export function seedAllocation(state: DurableObjectState, allocation: AllocationState): void {
   upsertAllocationState(sandboxDb(state), allocation);
+}
+
+/**
+ * Re-arms the alarm from the stored state, on the serial queue. Ending a wakeup nobody holds only
+ * records a settled-wakeup marker that the wakeup policy prunes on its own.
+ */
+export function rearm(instance: SandboxControlV2): Promise<void> {
+  return instance.endWakeup('sess-none', 'wakeup-none');
+}
+
+/**
+ * Makes every write to the DO's open sockets throw, as a write to a socket that just closed does,
+ * until the returned function restores them.
+ */
+export function failSocketWrites(state: DurableObjectState): () => void {
+  const sockets = state.getWebSockets();
+  for (const ws of sockets) {
+    ws.send = () => {
+      throw new Error('socket closed');
+    };
+  }
+  return () => {
+    for (const ws of sockets) Reflect.deleteProperty(ws, 'send');
+  };
+}
+
+/**
+ * Holds the DO's serial queue until the returned function is called: a queued billing read waits
+ * on `adapter`, the fake the DO uses. Queued work started meanwhile runs only after the release.
+ * The DO needs a provider pin, which a started allocation has.
+ */
+export async function holdQueue(
+  instance: SandboxControlV2,
+  adapter: ProviderAdapter
+): Promise<() => Promise<void>> {
+  const original = adapter.getBillingProjection;
+  const held = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  adapter.getBillingProjection = async () => {
+    entered.resolve();
+    await held.promise;
+    return undefined;
+  };
+  const read = instance.getWorkspaceBillingProjection();
+  await entered.promise;
+  return async () => {
+    held.resolve();
+    await read;
+    adapter.getBillingProjection = original;
+  };
+}
+
+/**
+ * Collects the work the DO starts in the background from now on, which is everything it hands to
+ * `ctx.waitUntil`: a create or stop attempt, an idle capture, a sweep. `settled()` resolves once
+ * all of it has finished, including background work started by that work, so a test waits on this
+ * instead of reading the DO's in-flight fields. Install it before the call that starts the work.
+ */
+export function watchBackground(state: DurableObjectState): { settled(): Promise<void> } {
+  const pending = new Set<Promise<void>>();
+  const waitUntil = state.waitUntil.bind(state);
+  state.waitUntil = work => {
+    waitUntil(work);
+    const done = Promise.resolve(work).then(
+      () => undefined,
+      () => undefined
+    );
+    pending.add(done);
+    void done.then(() => pending.delete(done));
+  };
+  return {
+    async settled() {
+      while (pending.size > 0) await Promise.all([...pending]);
+    },
+  };
+}
+
+/**
+ * Delivers the alarm as the runtime does (the stored alarm is cleared first), with the clock at
+ * `at` when given, and waits for the background work the handler started.
+ */
+export async function alarmAt(
+  stub: DurableObjectStub<SandboxControlV2>,
+  at?: number
+): Promise<void> {
+  const fakeClock = at !== undefined && !vi.isFakeTimers();
+  if (fakeClock) vi.useFakeTimers({ toFake: ['Date'] });
+  if (at !== undefined) vi.setSystemTime(at);
+  try {
+    await runInDurableObject(stub, async (instance, state) => {
+      const background = watchBackground(state);
+      await state.storage.deleteAlarm();
+      await instance.alarm();
+      await background.settled();
+    });
+  } finally {
+    if (fakeClock) vi.useRealTimers();
+  }
 }
 
 /**

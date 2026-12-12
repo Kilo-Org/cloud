@@ -30,7 +30,12 @@ import {
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider } from './helpers/sandbox-control.js';
+import {
+  alarmAt,
+  defaultTimers,
+  installFakeProvider,
+  seedAllocation,
+} from './helpers/sandbox-control.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -294,13 +299,14 @@ describe('control-plane terminals on the Sandbox DO (B10)', () => {
     });
     await awaitFrame(wrapper, 'terminal.create');
 
-    // Simulate the server-side disconnect path (heartbeat expiry): the DO closes
-    // the wrapper socket itself, so no `webSocketClose` callback runs.
-    await runInDurableObject(stub, async instance => {
-      await (
-        instance as unknown as { runCloseSocket: (state: unknown) => Promise<void> }
-      ).runCloseSocket(await instance.getAllocationState());
+    // The server-side disconnect path: on heartbeat expiry the alarm closes the
+    // wrapper socket itself, so no `webSocketClose` callback runs.
+    await runInDurableObject(stub, async (instance, state) => {
+      const allocation = await instance.getAllocationState();
+      const { heartbeatMs } = defaultTimers();
+      seedAllocation(state, { ...allocation, lastFrameAt: Date.now() - heartbeatMs - 1 });
     });
+    await alarmAt(stub);
 
     await expect(pending).resolves.toMatchObject({
       ok: false,
@@ -309,7 +315,7 @@ describe('control-plane terminals on the Sandbox DO (B10)', () => {
   });
 
   it('settles pending requests during allocation policy closure', async () => {
-    const { stub, wrapper } = await startTerminalSandbox();
+    const { stub, wrapper, provider } = await startTerminalSandbox();
     const pending = stub.terminal({
       operation: 'create',
       session: sessionInput('workspace_policy'),
@@ -317,10 +323,8 @@ describe('control-plane terminals on the Sandbox DO (B10)', () => {
     });
     await awaitFrame(wrapper, 'terminal.create');
     await runInDurableObject(stub, (instance, state) => {
-      Object.assign(instance, {
-        readWrapperBillingBlock: async () => true,
-        webSocketClose: async () => undefined,
-      });
+      provider.adapter.isBillingBlocked = async () => true;
+      Object.assign(instance, { webSocketClose: async () => undefined });
       for (const socket of state.getWebSockets()) {
         socket.serializeAttachment({ ...socket.deserializeAttachment(), billingCheckedAt: 0 });
       }

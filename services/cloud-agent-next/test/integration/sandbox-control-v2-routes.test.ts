@@ -10,7 +10,6 @@ import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
-import type { AllocationState } from '../../src/control-plane/sandbox/allocation.js';
 import {
   allocation as allocationTable,
   routes as routesTable,
@@ -38,7 +37,7 @@ import {
   type ControlPlaneRouteView,
   type ControlPlaneWrapperFrame,
 } from '../../src/shared/control-plane-protocol.js';
-import type { createSandboxNotificationDispatcher } from '../../src/control-plane/sandbox/notifications.js';
+import { SANDBOX_NOTIFICATION_LIMITS } from '../../src/control-plane/sandbox/notifications.js';
 import { CONTROL_PLANE_TIMERS } from '../../src/shared/control-plane-timers.js';
 import { logger } from '../../src/logger.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
@@ -54,7 +53,12 @@ import type { LegacyOutcomeSessionProbe } from './helpers/legacy-outcome-session
 import { pendingNativeStart } from './helpers/pending-native-start.js';
 import { supervisorStartup } from '../fixtures/supervisor-startup.js';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider } from './helpers/sandbox-control.js';
+import {
+  failSocketWrites,
+  installFakeProvider,
+  sandboxDb,
+  watchBackground,
+} from './helpers/sandbox-control.js';
 
 const SANDBOX_ID = 'sbx__control_v2_routes';
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
@@ -213,11 +217,25 @@ function readState(stub: DurableObjectStub<SandboxControlV2>) {
   return stub.getAllocationState();
 }
 
-type NotificationOwner = { notifications: ReturnType<typeof createSandboxNotificationDispatcher> };
-function notificationSnapshot(stub: DurableObjectStub<SandboxControlV2>) {
-  return runInDurableObject(stub, instance =>
-    (instance as unknown as NotificationOwner).notifications.snapshot()
-  );
+/**
+ * Waits until the DO has handled every frame `wrapper` sent so far: frames arrive in order, so a
+ * heartbeat sent after them persists only once they are handled.
+ */
+async function framesHandled(
+  stub: DurableObjectStub<SandboxControlV2>,
+  wrapper: FakeWrapper
+): Promise<void> {
+  const before = (await readState(stub)).lastFrameAt ?? 0;
+  await new Promise(resolve => setTimeout(resolve, 2));
+  wrapper.heartbeat(true);
+  await waitFor(async () => expect((await readState(stub)).lastFrameAt).toBeGreaterThan(before));
+}
+
+/** The notification losses the DO reported, from a `logger.withFields` spy. */
+function notificationLosses(fields: { mock: { calls: unknown[][] } }) {
+  return fields.mock.calls
+    .map(([entry]) => entry as Record<string, unknown>)
+    .filter(entry => typeof entry.cause === 'string' && 'droppedCount' in entry);
 }
 
 function readRouteRow(stub: DurableObjectStub<SandboxControlV2>, sessionId: string) {
@@ -291,15 +309,6 @@ async function waitForStoragePause(
   return alarm;
 }
 
-/** Waits until no create call runs, so a forced alarm cannot drop its effect. */
-async function waitForCreateIdle(stub: DurableObjectStub<SandboxControlV2>): Promise<void> {
-  await waitFor(() =>
-    runInDurableObject(stub, instance => {
-      expect((instance as unknown as { createInFlight: boolean }).createInFlight).toBe(false);
-    })
-  );
-}
-
 /**
  * Replaces the runtime-release bucket so the reads the test still wants to fail
  * throw the transient storage error R2 returns during an internal-error burst.
@@ -344,6 +353,8 @@ async function setup(
 ): Promise<{
   stub: DurableObjectStub<SandboxControlV2>;
   peer: FakeSessionPeer;
+  /** The instance's background work, such as a create attempt, until the next eviction. */
+  background: ReturnType<typeof watchBackground>;
 }> {
   const peer = new FakeSessionPeer();
   peer.runtimeProxyForSession = createRuntimeProxyMintingPeer(env, sessionId => ({
@@ -351,15 +362,16 @@ async function setup(
     kiloSessionId: kiloSessionIdFor(sessionId),
   }));
   const stub = sandboxNamespace.getByName(SANDBOX_ID);
-  await runInDurableObject(stub, async instance => {
+  const background = await runInDurableObject(stub, async (instance, state) => {
     await instance.getAllocationState();
     installFakeSandboxEnv(instance, broker, extraEnv);
     installFakeProvider(instance, provider.adapter);
     Object.assign(instance, {
       sessionPeerFor: (_ownerId: string, sessionId: string) => peer.forSession(sessionId),
     });
+    return watchBackground(state);
   });
-  return { stub, peer };
+  return { stub, peer, background };
 }
 
 async function connectAndHello(
@@ -545,18 +557,11 @@ describe('SandboxControlV2 routes and forwarding', () => {
       status: 'completed',
       lastMessageId: 'in-memory',
     });
-    await waitFor(async () => expect((await notificationSnapshot(stub)).pending).toBe(1));
+    // The outcome is queued behind the held batch.
+    await framesHandled(stub, wrapper);
     const routeBefore = await readRouteRow(stub, SESSION);
     const allocationBefore = await readState(stub);
     await evictAllDurableObjects();
-    expect(await notificationSnapshot(stub)).toMatchObject({
-      pending: 0,
-      retained: 0,
-      bytes: 0,
-      active: 0,
-      lanes: 0,
-      losses: [],
-    });
     expect(await readRouteRow(stub, SESSION)).toEqual(routeBefore);
     expect(await readState(stub)).toEqual(allocationBefore);
     const deliveredBeforeReconstruction = peer.outcomes.length;
@@ -695,10 +700,16 @@ describe('SandboxControlV2 routes and forwarding', () => {
     );
     let release: (() => void) | undefined;
     let entered = false;
+    // Characters of event text the peer received; the first batch waits for `release`.
+    let deliveredText = 0;
     await runInDurableObject(stub, instance => {
       instance.sessionPeerFor = (_owner, sessionId) => ({
         ...peer.forSession(sessionId),
-        onEvents: async () => {
+        onEvents: async notification => {
+          for (const event of notification.events) {
+            deliveredText += String(event.properties.text ?? '').length;
+          }
+          if (entered) return;
           entered = true;
           await new Promise<void>(resolve => {
             release = resolve;
@@ -706,27 +717,22 @@ describe('SandboxControlV2 routes and forwarding', () => {
         },
       });
     });
+    const fields = vi.spyOn(logger, 'withFields');
     wrapper.send({
       type: 'session.events',
       sessionId: SESSION,
       events: [{ type: 'text', properties: { text: 'held' } }],
     });
     await waitFor(() => expect(entered).toBe(true));
-    await runInDurableObject(stub, instance => {
-      const dispatcher = (instance as unknown as NotificationOwner).notifications;
-      for (let index = 0; index < 1_100; index++) {
-        dispatcher.enqueue(SESSION, {
-          kind: 'events',
-          payload: { events: [{ type: 'text', properties: { text: 'x'.repeat(20_000) } }] },
-        });
-        dispatcher.enqueue(SESSION, {
-          kind: 'route',
-          payload: { state: 'ready', attemptId: `attempt-${index}` },
-        });
-        expect(dispatcher.snapshot().retained).toBeLessThanOrEqual(1_000);
-        expect(dispatcher.snapshot().bytes).toBeLessThanOrEqual(8 * 1024 * 1024);
-      }
-    });
+    // A flood larger than the retained-bytes bound queues behind the held batch.
+    const chunk = 'x'.repeat(500_000);
+    for (let index = 0; index < 20; index++) {
+      wrapper.send({
+        type: 'session.events',
+        sessionId: SESSION,
+        events: [{ type: 'text', properties: { text: chunk } }],
+      });
+    }
     const before = await readState(stub);
     wrapper.heartbeat(true);
     await waitFor(
@@ -745,14 +751,15 @@ describe('SandboxControlV2 routes and forwarding', () => {
     await waitFor(() => expect(provider.stopCalls).toHaveLength(1), { timeout: 500 });
     expect((await readState(stub)).kind).toBe('stopped');
     await releaseGate(stub, () => release?.());
-    await waitFor(async () =>
-      expect(await notificationSnapshot(stub)).toMatchObject({
-        retained: 0,
-        bytes: 0,
-        active: 0,
-        lanes: 0,
-      })
+    // The bound dropped the oldest flood batches, and the peer never got more than it retains.
+    await waitFor(
+      () =>
+        expect(notificationLosses(fields)).toContainEqual(
+          expect.objectContaining({ cause: 'capacity' })
+        ),
+      { timeout: 5_000 }
     );
+    expect(deliveredText).toBeLessThanOrEqual(SANDBOX_NOTIFICATION_LIMITS.bytes);
     wrapper.close();
     reconnect.close();
   });
@@ -817,7 +824,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
       status: 'completed',
       lastMessageId: 'msg-order',
     });
-    await waitFor(async () => expect((await notificationSnapshot(stub)).pending).toBe(2));
+    // Both batches coalesce into one entry queued ahead of the outcome.
+    await framesHandled(stub, wrapper);
     await releaseGate(stub, () => release?.());
     await waitFor(() => expect(peer.outcomes).toHaveLength(1));
     expect(
@@ -843,15 +851,18 @@ describe('SandboxControlV2 routes and forwarding', () => {
       sessionId: SESSION,
       events: [{ type: 'text', properties: { text: 'retry' } }],
     });
-    await waitFor(async () => expect((await notificationSnapshot(stub)).pending).toBe(1));
+    await framesHandled(stub, wrapper);
     const enqueuedBy = Date.now();
     await runInDurableObject(stub, async () => {
       await new Promise(resolve => setTimeout(resolve, 1_850));
       release?.();
     });
-    await waitFor(async () => expect((await notificationSnapshot(stub)).retained).toBe(0), {
-      timeout: 2_000,
-    });
+    await waitFor(() => expect(retryDeliveries).toHaveLength(2), { timeout: 2_000 });
+    await waitFor(() =>
+      expect(
+        peer.events.flatMap(entry => entry.notification.events.map(event => event.properties.text))
+      ).toContain('retry')
+    );
     expect(entered.length).toBeGreaterThanOrEqual(3);
     expect(entered.slice(0, -1).every(at => at <= enqueuedBy + 2_000)).toBe(true);
     expect(retryDeliveries).toHaveLength(2);
@@ -890,29 +901,29 @@ describe('SandboxControlV2 routes and forwarding', () => {
       status: 'completed',
       lastMessageId: 'discarded',
     });
-    await waitFor(async () => expect((await notificationSnapshot(stub)).pending).toBe(1));
+    // The outcome is queued behind the held batch.
+    await framesHandled(stub, wrapper);
+    const fields = vi.spyOn(logger, 'withFields');
     await stub.release({ sessionId: SESSION });
-    await waitFor(async () =>
-      expect(await notificationSnapshot(stub)).toMatchObject({
-        retained: 0,
-        bytes: 0,
-        active: 0,
-        lanes: 0,
-      })
+    // The release drops the queued outcome and the held batch.
+    await waitFor(
+      () =>
+        expect(notificationLosses(fields)).toContainEqual(
+          expect.objectContaining({ cause: 'retired', droppedCount: 2 })
+        ),
+      { timeout: 5_000 }
     );
     expect(peer.outcomes).toEqual([]);
     const before = await readState(stub);
     await evictAllDurableObjects();
-    expect(await notificationSnapshot(stub)).toMatchObject({
-      pending: 0,
-      retained: 0,
-      bytes: 0,
-      active: 0,
-      lanes: 0,
-      losses: [],
-    });
     expect(await readState(stub)).toEqual(before);
     expect(await readRouteRow(stub, SESSION)).toBeNull();
+    // The new instance replays nothing.
+    await runInDurableObject(stub, instance => {
+      instance.sessionPeerFor = (_owner, sessionId) => peer.forSession(sessionId);
+    });
+    await stub.status({ sessionId: SESSION });
+    expect(peer.outcomes).toEqual([]);
     wrapper.close();
   });
 
@@ -923,20 +934,22 @@ describe('SandboxControlV2 routes and forwarding', () => {
     const { wrapper } = await connectAndHello(provider);
     await wrapper.next();
     const before = peer.received.length;
+    const fields = vi.spyOn(logger, 'withFields');
     wrapper.send({ type: 'events_dropped', dropped: 321 });
+    // The loss is reported once the reporting budget has passed.
     await waitFor(
-      async () => {
-        const snapshot = await notificationSnapshot(stub);
-        expect(snapshot.losses).toContainEqual({
-          cause: 'wrapper',
-          droppedCount: 321,
-          eventCount: 0,
-          attempts: 0,
-          droppedBytes: 0,
-          maxQueueAgeMs: 0,
-        });
-      },
-      { timeout: 500 }
+      () =>
+        expect(notificationLosses(fields)).toContainEqual(
+          expect.objectContaining({
+            cause: 'wrapper',
+            droppedCount: 321,
+            eventCount: 0,
+            attempts: 0,
+            droppedBytes: 0,
+            maxQueueAgeMs: 0,
+          })
+        ),
+      { timeout: 5_000 }
     );
     expect(peer.received).toHaveLength(before);
     wrapper.close();
@@ -1162,12 +1175,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
     const provider = createFakeProvider();
     const { stub } = await setup(provider);
     const worktree = 'worktree_11111111-1111-1111-1111-111111111111';
-    const sentPrepares: string[] = [];
     await runInDurableObject(stub, async (instance, state) => {
       await instance.getAllocationState();
-      instance.sendSessionPrepare = (_allocation, route) => {
-        sentPrepares.push(route.sessionId);
-      };
       // A route row left from an earlier prepare must not survive the guard.
       const db = drizzle(state.storage, { logger: false });
       writeRoute(db, {
@@ -1198,7 +1207,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
       attemptId: expect.any(String),
       reason: 'workspace_setup_failed',
     });
-    expect(sentPrepares).toEqual([]);
+    // No sandbox starts, so no wrapper can receive a prepare.
     expect(provider.createCalls).toBe(0);
     expect((await readState(stub)).kind).toBe('stopped');
     // No route row: a stale failed row would make a later exclusive deletion
@@ -1775,7 +1784,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
       // last one runs after the outage ended and creates once.
       const pauses = [firstPause];
       const runPause = async (alarm: number) => {
-        await waitForCreateIdle(restored.stub);
+        // The paused create attempt has finished.
+        await restored.background.settled();
         vi.setSystemTime(alarm);
         await runAlarm(restored.stub);
       };
@@ -1818,7 +1828,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
 
   it('keeps the provider retry after a storage retry', async () => {
     const provider = createFakeProvider({ failCreates: 1 });
-    const { stub, peer } = await setup(provider);
+    const { stub, peer, background } = await setup(provider);
     let reads = 0;
     await failRuntimeReleaseReads(stub, () => {
       reads += 1;
@@ -1835,7 +1845,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
       })
     );
     expect(provider.createCalls).toBe(0);
-    await waitForCreateIdle(stub);
+    await background.settled();
     await setAllocationField(stub, { create_deadline_at: Date.now() - 1 });
     await runAlarm(stub);
 
@@ -1848,7 +1858,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
       expect(state.createAttempt).toBe(1);
       expect(state.createStorageRetry).toMatchObject({ retries: 1, paused: false });
     });
-    await waitForCreateIdle(stub);
+    await background.settled();
     await setAllocationField(stub, { create_deadline_at: Date.now() - 1 });
     await runAlarm(stub);
 
@@ -1860,7 +1870,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
 
   it('fails the route after the bounded storage-retry ladder is spent', async () => {
     const provider = createFakeProvider();
-    const { stub, peer } = await setup(provider);
+    const { stub, peer, background } = await setup(provider);
     const start = Date.now();
     vi.useFakeTimers({ toFake: ['Date'] });
     try {
@@ -1879,7 +1889,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
       for (const retries of [1, 2, 3, 4] as const) {
         const alarm = await waitForStoragePause(stub, retries);
         pauses.push(alarm);
-        await waitForCreateIdle(stub);
+        await background.settled();
         vi.setSystemTime(alarm);
         await runAlarm(stub);
         expect(provider.createCalls).toBe(0);
@@ -2529,10 +2539,8 @@ describe('SandboxControlV2 routes and forwarding', () => {
     expect(await readRouteRow(stub, SESSION)).toEqual(routeBefore);
     expect(await readAlarm(stub)).toBe(alarmBefore);
     await runInDurableObject(stub, instance => {
-      Object.assign(instance, {
-        provider: provider.adapter,
-        sessionPeerFor: (_ownerId: string, sessionId: string) => peer.forSession(sessionId),
-      });
+      installFakeProvider(instance, provider.adapter);
+      instance.sessionPeerFor = (_ownerId, sessionId) => peer.forSession(sessionId);
     });
 
     const reconnected = await FakeWrapper.connect({ sandboxId: SANDBOX_ID, credential });
@@ -2992,23 +3000,19 @@ describe('SandboxControlV2 routes and forwarding', () => {
     await waitFor(async () => expect((await readRouteRow(stub, SESSION))?.state).toBe('ready'));
     const allocation = await readState(stub);
 
-    await runInDurableObject(stub, instance => {
-      const owner = instance as unknown as NotificationOwner & {
-        db: ReturnType<typeof drizzle>;
-        sandboxTimers: () => typeof TIMERS;
-        sandboxIdleTimeoutMs: (state: AllocationState | null) => number;
-      };
-      const timers = owner.sandboxTimers();
-      expect(timers).toBe(TIMERS);
-      expect(owner.sandboxIdleTimeoutMs(allocation)).toBe(60_000);
-
-      owner.db
+    // The idle window is derived from the routes on every read.
+    const idleWindow = async () => (await stub.getStatusSnapshot()).inactivityTimeoutMs;
+    expect(await idleWindow()).toBe(60_000);
+    await runInDurableObject(stub, (_instance, state) =>
+      sandboxDb(state)
         .update(routesTable)
         .set({ credential_source: null })
         .where(eq(routesTable.session_id, SESSION))
-        .run();
-      expect(owner.sandboxIdleTimeoutMs(allocation)).toBe(60_000);
-      writeRoute(owner.db, {
+        .run()
+    );
+    expect(await idleWindow()).toBe(60_000);
+    await runInDurableObject(stub, (_instance, state) =>
+      writeRoute(sandboxDb(state), {
         sessionId: SESSION_NEXT,
         spec: routeSpec(SESSION_NEXT),
         grant: null,
@@ -3018,22 +3022,10 @@ describe('SandboxControlV2 routes and forwarding', () => {
         attemptId: 'web-route',
         attemptDeadlineAt: 0,
         reason: 'workspace_setup_failed',
-      });
-      expect(owner.sandboxTimers()).toBe(TIMERS);
-      expect(owner.sandboxIdleTimeoutMs(allocation)).toBe(TIMERS.idleMs);
-
-      const select = vi.spyOn(owner.db, 'select');
-      try {
-        expect(owner.sandboxTimers()).toBe(TIMERS);
-        owner.notifications.enqueue(SESSION, {
-          kind: 'route',
-          payload: { state: 'preparing', attemptId: 'notify-without-routes' },
-        });
-        expect(select).not.toHaveBeenCalled();
-      } finally {
-        select.mockRestore();
-      }
-    });
+      })
+    );
+    expect(await idleWindow()).toBe(TIMERS.idleMs);
+    expect((await readState(stub)).kind).toBe(allocation.kind);
     wrapper.close();
   });
 
@@ -3890,19 +3882,15 @@ describe('SandboxControlV2 routes and forwarding', () => {
     wrapper.send({ type: 'session.ready', sessionId: SESSION });
     await waitFor(async () => expect((await readRouteRow(stub, SESSION))?.state).toBe('ready'));
 
-    await runInDurableObject(stub, instance => {
-      Object.assign(instance, {
-        boundWrapperSocket: () => ({
-          send: () => {
-            throw new Error('socket closed');
-          },
-        }),
-      });
+    const delivered = await runInDurableObject(stub, async (instance, state) => {
+      const restore = failSocketWrites(state);
+      try {
+        return await instance.deliver({ sessionId: SESSION, messages: [promptPayload('m1')] });
+      } finally {
+        restore();
+      }
     });
-
-    expect(await stub.deliver({ sessionId: SESSION, messages: [promptPayload('m1')] })).toBe(
-      'not_ready'
-    );
+    expect(delivered).toBe('not_ready');
     // A plain write failure keeps the route `ready`: the next send or `onRoute`
     // retries delivery. Only a credential-policy failure with no due grant left
     // fails the route.

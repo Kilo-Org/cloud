@@ -32,6 +32,7 @@ import {
   type WorkspaceSpecPayload,
 } from '../../src/control-plane/sandbox/workspace-spec.js';
 import { mergeWorkspaceEnsure } from '../../src/control-plane/sandbox/workspace-placement.js';
+import { loadWorktreeDeletionJournal } from '../../src/control-plane/sandbox/worktree-deletion.js';
 import type { EnsureAllocationInput } from '../../src/control-plane/sandbox/provider-pin.js';
 import {
   readWorkspaceSnapshot,
@@ -67,6 +68,9 @@ import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { waitFor } from './wait-for.js';
 import { DEADLINE_MS } from '../../src/sandbox-control/deadlines.js';
 import {
+  alarmAt,
+  defaultTimers,
+  holdQueue,
   installFakeProvider,
   setComputeAdmission,
   setTimers,
@@ -392,12 +396,8 @@ afterEach(async () => {
     );
     await step(
       'teardown-drain',
-      runInDurableObject(stub, async instance => {
-        const internals = instance as unknown as {
-          enqueue<T>(task: () => Promise<T>): Promise<T>;
-        };
-        await internals.enqueue(async () => undefined);
-      }),
+      // A read on the serial queue: it returns once the work queued before it has run.
+      stub.getWrapperId(),
       5_000
     );
   } finally {
@@ -527,36 +527,44 @@ describe('sandbox v1 admission and previews without chats', () => {
         );
       }
       let expiresAt = Date.now() + DEADLINE_MS.idleStopLeaseMargin + 10_000;
+      const leaseKey = 'workspace_provider_lease';
+      const scheduleKey = 'workspace_compute_admission_check';
       await runInDurableObject(stub, async (instance, state) => {
-        const leaseKey = 'workspace_provider_lease';
-        const scheduleKey = 'workspace_compute_admission_check';
         state.storage.kv.put(leaseKey, { allocationId, expiresAt });
+        // The admission check is due, so the next alarm rechecks the lease.
+        state.storage.kv.put(scheduleKey, Date.now());
         setComputeAdmission(instance, async () =>
           outcome === 'denies'
             ? { ok: false, reason: 'managed_compute_not_paid' }
             : { ok: false, reason: 'billing_unavailable', retryable: true }
         );
-        await instance['runLease'](allocationId);
-        expect(provider.leases).toHaveLength(1);
-        if (outcome === 'denies') return;
-        expect(actions).toEqual([]);
-        const stopBy = expiresAt - DEADLINE_MS.idleStopLeaseMargin;
-        const retryAt = state.storage.kv.get<number>(scheduleKey) ?? Infinity;
-        expect(retryAt).toBeLessThan(stopBy);
-        expect(state.storage.kv.get(leaseKey)).toMatchObject({ retryUntil: stopBy });
-        if (outcome === 'recovers') setComputeAdmission(instance, admitted);
-        else {
-          // Represent the scheduled deadline arriving while the service remains unavailable.
-          expiresAt = Date.now() + DEADLINE_MS.idleStopLeaseMargin;
-          state.storage.kv.put(leaseKey, {
-            allocationId,
-            expiresAt,
-            retryUntil: Date.now(),
-          });
-        }
-        state.storage.kv.put(scheduleKey, Date.now());
       });
-      if (outcome !== 'denies') await runDurableObjectAlarm(stub);
+      // A refused lease starts a stop that waits for the wrapper to quiesce, which this test
+      // answers below, so that alarm does not wait for its background work.
+      if (outcome === 'denies') expect(await runDurableObjectAlarm(stub)).toBe(true);
+      else await alarmAt(stub);
+      expect(provider.leases).toHaveLength(1);
+      if (outcome !== 'denies') {
+        await runInDurableObject(stub, async (instance, state) => {
+          expect(actions).toEqual([]);
+          const stopBy = expiresAt - DEADLINE_MS.idleStopLeaseMargin;
+          const retryAt = state.storage.kv.get<number>(scheduleKey) ?? Infinity;
+          expect(retryAt).toBeLessThan(stopBy);
+          expect(state.storage.kv.get(leaseKey)).toMatchObject({ retryUntil: stopBy });
+          if (outcome === 'recovers') setComputeAdmission(instance, admitted);
+          else {
+            // Represent the scheduled deadline arriving while the service remains unavailable.
+            expiresAt = Date.now() + DEADLINE_MS.idleStopLeaseMargin;
+            state.storage.kv.put(leaseKey, {
+              allocationId,
+              expiresAt,
+              retryUntil: Date.now(),
+            });
+          }
+          state.storage.kv.put(scheduleKey, Date.now());
+        });
+        await runDurableObjectAlarm(stub);
+      }
       if (outcome === 'recovers') {
         await waitFor(() => expect(provider.leases).toHaveLength(2));
         expect(actions).toEqual([]);
@@ -644,16 +652,21 @@ describe('sandbox v1 admission and previews without chats', () => {
     expect(await stub.getWorkspaceProcesses()).toEqual([]);
 
     const ignored = ['heartbeat_ack', 'sandbox.process.credit'] as const;
-    await runInDurableObject(stub, instance => instance['quiesceWorkspaceLeaseStop']('stale'));
+    // Drains the serial queue behind the active heartbeat.
+    await stub.getWrapperId();
     const expiresAt = Date.now() + DEADLINE_MS.idleStopLeaseMargin;
     await runInDurableObject(stub, async (instance, state) => {
       state.storage.kv.put('workspace_provider_lease', { allocationId, expiresAt });
+      // The admission check is due, so the next alarm rechecks the lease.
+      state.storage.kv.put('workspace_compute_admission_check', Date.now());
       setComputeAdmission(instance, async () => ({
         ok: false,
         reason: 'managed_compute_not_paid',
       }));
-      await instance['runLease'](allocationId);
     });
+    // The refused lease starts a stop that waits for the wrapper to quiesce, which this test
+    // answers below, so the alarm does not wait for its background work.
+    expect(await runDurableObjectAlarm(stub)).toBe(true);
     expect(await wrapper.nextSkipping(ignored)).toMatchObject({ type: 'session.abort', sessionId });
     expect(await wrapper.nextSkipping(ignored, 350)).toBeNull();
     expect(actions).toEqual([]);
@@ -1624,12 +1637,11 @@ describe('sandbox v1 workspace spec', () => {
     await waitFor(() => expect(provider.leases).toEqual([leaseMs]));
     await runInDurableObject(stub, async (instance, ctx) => {
       const state = await instance.getAllocationState();
-      const at = Date.now();
-      seedAllocation(ctx, { ...state, lastActivityAt: at - 12 * 60_000 });
-      await instance['applyEvent']({ type: 'tick', at });
-      expect((await instance.getAllocationState()).kind).toBe('connected');
-      expect(instance['workspaceIdleDue'](await instance.getAllocationState(), at)).toBe(false);
+      seedAllocation(ctx, { ...state, lastActivityAt: Date.now() - 12 * 60_000 });
     });
+    await alarmAt(stub);
+    expect((await stub.getAllocationState()).kind).toBe('connected');
+    expect((await stub.getStatusSnapshot()).estimatedSleepAt).toBeGreaterThan(Date.now());
     expect(provider.leases).toEqual([leaseMs]);
     expect((await stub.getStatusSnapshot()).inactivityTimeoutMs).toBe(idleTimeoutMs);
     const firstActivity = (await stub.getAllocationState()).lastActivityAt;
@@ -1670,13 +1682,12 @@ describe('sandbox v1 workspace spec', () => {
     });
     await expect(removed).resolves.toMatchObject({ ok: true });
     await waitFor(() => expect(provider.leases).toEqual([leaseMs, leaseMs]));
-    await runInDurableObject(stub, async instance => {
-      const state = await instance.getAllocationState();
-      expect(state.lastActivityAt).toBeGreaterThan(firstActivity!);
-      const oldDeadline = firstActivity! + idleTimeoutMs;
-      expect(instance['workspaceIdleDue'](state, oldDeadline)).toBe(false);
-      expect(instance['workspaceIdleDue'](state, state.lastActivityAt! + idleTimeoutMs)).toBe(true);
-    });
+    const state = await stub.getAllocationState();
+    expect(state.lastActivityAt).toBeGreaterThan(firstActivity!);
+    // The idle stop moved past the old deadline, to the last activity plus the idle timeout.
+    expect((await stub.getStatusSnapshot()).estimatedSleepAt).toBe(
+      state.lastActivityAt! + idleTimeoutMs
+    );
   });
 
   it('renews the managed lease on accepted preparation and the first exit between heartbeats', async () => {
@@ -1706,14 +1717,10 @@ describe('sandbox v1 workspace spec', () => {
     const completed = await stub.getAllocationState();
     expect(completed.lastFrameAt).toBe(prepared.lastFrameAt);
     expect(completed.lastActivityAt).toBeGreaterThan(prepared.lastActivityAt!);
-    await runInDurableObject(stub, async instance => {
-      expect(
-        instance['workspaceIdleDue'](completed, prepared.lastActivityAt! + idleTimeoutMs)
-      ).toBe(false);
-      expect(
-        instance['workspaceIdleDue'](completed, completed.lastActivityAt! + idleTimeoutMs)
-      ).toBe(true);
-    });
+    // The idle stop moved past the prepared deadline, to the exit plus the idle timeout.
+    expect((await stub.getStatusSnapshot()).estimatedSleepAt).toBe(
+      completed.lastActivityAt! + idleTimeoutMs
+    );
 
     const assertReplayDoesNotRenew = async (peer: FakeWrapper) => {
       const before = (await stub.getAllocationState()).lastFrameAt!;
@@ -2036,14 +2043,12 @@ describe('sandbox v1 lifecycle and eviction', () => {
         await evictDurableObject(stub);
         expect(await runDurableObjectAlarm(stub)).toBe(true);
       }
+      // The deletion journal records the cleanup as finished.
       await waitFor(async () => {
-        await runInDurableObject(stub, async instance => {
-          const internals = instance as unknown as {
-            workspaceDeletionPending(record: unknown): Promise<boolean>;
-            workspaceSpec(): unknown;
-          };
-          expect(await internals.workspaceDeletionPending(internals.workspaceSpec())).toBe(false);
-        });
+        const journal = await runInDurableObject(stub, (_instance, state) =>
+          loadWorktreeDeletionJournal(state.storage, WORKSPACE_ID)
+        );
+        expect(journal).toMatchObject({ resourcesCleaned: true, destroyed: true });
       });
       expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('deleted');
       expect(await stub.getWorkspaceProcesses()).toEqual([]);
@@ -2055,26 +2060,20 @@ describe('sandbox v1 lifecycle and eviction', () => {
     const { wrapper } = await prepareToReady(stub, provider);
     const frames: string[] = [];
     wrapper.onFrame(frame => frames.push(frame.type));
+    // With the serial queue held, the deletion is queued before the preparation can queue its
+    // handoff to the wrapper.
     await runInDurableObject(stub, async instance => {
-      const entered = Promise.withResolvers<void>();
-      const resume = Promise.withResolvers<void>();
-      const internals = instance as unknown as {
-        workspacePrepareSpecWithProvenance(spec: typeof prepareSpec): Promise<typeof prepareSpec>;
-      };
-      const original = internals.workspacePrepareSpecWithProvenance.bind(instance);
-      internals.workspacePrepareSpecWithProvenance = async value => {
-        entered.resolve();
-        await resume.promise;
-        return value;
-      };
-      try {
-        await instance.prepareWorkspaceSandbox({ spec: prepareSpec });
-        await entered.promise;
-        await instance.deleteWorkspaceSandbox({ workspaceId: WORKSPACE_ID, kiloUserId: USER_ID });
-      } finally {
-        resume.resolve();
-        internals.workspacePrepareSpecWithProvenance = original;
-      }
+      const release = await holdQueue(instance, provider.adapter);
+      const prepared = instance.prepareWorkspaceSandbox({ spec: prepareSpec });
+      // The preparation reaches the queue behind the held read before the deletion does.
+      await new Promise(resolve => setTimeout(resolve, 0));
+      const deleted = instance.deleteWorkspaceSandbox({
+        workspaceId: WORKSPACE_ID,
+        kiloUserId: USER_ID,
+      });
+      await release();
+      await prepared;
+      await deleted;
     });
     expect((await stub.getWorkspaceSandboxStatus()).workspace?.desiredState).toBe('deleted');
     expect(frames).not.toContain('sandbox.prepare');
@@ -2315,19 +2314,21 @@ describe('sandbox v1 lifecycle and eviction', () => {
         expect(disk?.idleConnectionId).toBeTruthy();
       })
     );
-    await runInDurableObject(stub, async (instance, ctx) => {
-      // Exercise the allocation alarm's tick with the actual persisted idle deadline.
-      const state = await instance.getAllocationState();
-      const at = Date.now();
-      seedAllocation(ctx, { ...state, lastActivityAt: at - idleTimeoutMs + 5000 });
-      await instance['applyEvent']({ type: 'tick', at });
-      expect(instance['workspaceStopFlight']).toBeNull();
-      seedAllocation(ctx, { ...state, lastActivityAt: at - idleTimeoutMs - 5000 });
-      await instance['applyEvent']({ type: 'tick', at });
-      expect(instance['workspaceStopFlight']).not.toBeNull();
-      await expect(instance['workspaceStopFlight']).resolves.toBe(false);
-      expect(captures).toBeGreaterThan(0);
-      expect(stops).toBe(0);
+    // Exercise the allocation alarm with the actual persisted idle deadline.
+    const idle = await stub.getAllocationState();
+    await runInDurableObject(stub, (_instance, ctx) => {
+      seedAllocation(ctx, { ...idle, lastActivityAt: Date.now() - idleTimeoutMs + 5000 });
+    });
+    await alarmAt(stub);
+    expect(captures).toBe(0);
+    await runInDurableObject(stub, (_instance, ctx) => {
+      seedAllocation(ctx, { ...idle, lastActivityAt: Date.now() - idleTimeoutMs - 5000 });
+    });
+    // The idle stop captures first; the failed capture keeps the sandbox.
+    await alarmAt(stub);
+    expect(captures).toBeGreaterThan(0);
+    expect(stops).toBe(0);
+    await runInDurableObject(stub, async instance => {
       await expect(instance.stopWorkspaceSandbox()).resolves.toMatchObject({
         stopRequested: false,
         error: { code: 'capture_failed', retryable: true },
@@ -2447,29 +2448,35 @@ describe('sandbox v1 lifecycle and eviction', () => {
       setTimers(instance, { providerStopAttemptMs: 100, providerStopLadderMs: [60_000] });
     };
     await evictDurableObject(stub);
-    const retryAt = await runInDurableObject(stub, async (instance, state) => {
+    const reconnectMs = defaultTimers().reconnectMs;
+    const expired = await runInDurableObject(stub, async (instance, state) => {
       await reattachProvider(instance);
       const current = await instance.getAllocationState();
       expect(current.lastFrameAt).toBe(disconnected.lastFrameAt);
-      const reconnectMs = instance['sandboxTimers']().reconnectMs;
-      const deadline = current.lastFrameAt! + reconnectMs;
-      expect(instance['allocationAlarmAt'](current)).toBe(deadline);
-      await instance['applyEvent']({ type: 'tick', at: deadline - 1 });
-      expect(instance['workspaceStopFlight']).toBeNull();
-      expect(verify).toEqual([]);
-      const expired = Date.now() - reconnectMs;
-      seedAllocation(state, { ...current, lastFrameAt: expired });
-      await instance['applyEvent']({ type: 'tick', at: Date.now() });
-      await expect(instance['workspaceStopFlight']).resolves.toBe(false);
-      const afterTimeout = await instance.getAllocationState();
-      expect(afterTimeout.lastFrameAt).toBe(expired);
-      expect(verify).toEqual([disconnected.providerRef]);
-      expect(retainedStops).toEqual([]);
-      const retryAt = instance['allocationAlarmAt'](afterTimeout)!;
-      expect((await state.storage.getAlarm())!).toBeLessThanOrEqual(retryAt);
-      return retryAt;
+      // The stored alarm fires no later than the reconnect deadline.
+      expect(await state.storage.getAlarm()).toBeLessThanOrEqual(
+        current.lastFrameAt! + reconnectMs
+      );
+      return current;
     });
-    // An earlier pending alarm is kept until delivery, then the handler arms the retry.
+    await alarmAt(stub, expired.lastFrameAt! + reconnectMs - 1);
+    expect(verify).toEqual([]);
+    const lastFrameAt = Date.now() - reconnectMs;
+    await runInDurableObject(stub, (_instance, state) => {
+      seedAllocation(state, { ...expired, lastFrameAt });
+    });
+    await alarmAt(stub);
+    const afterTimeout = await stub.getAllocationState();
+    expect(afterTimeout.lastFrameAt).toBe(lastFrameAt);
+    expect(verify).toEqual([disconnected.providerRef]);
+    expect(retainedStops).toEqual([]);
+    const retryAt = await runInDurableObject(
+      stub,
+      (_instance, state) =>
+        state.storage.kv.get<{ nextAt: number }>('control_plane_workspace_reconnect_retry')!.nextAt
+    );
+    expect(retryAt).toBeGreaterThan(Date.now());
+    // The handler arms the retry.
     expect(await runDurableObjectAlarm(stub)).toBe(true);
     await runInDurableObject(stub, async (_instance, state) => {
       expect(await state.storage.getAlarm()).toBe(retryAt);
@@ -2481,15 +2488,15 @@ describe('sandbox v1 lifecycle and eviction', () => {
     });
     expect(provider.launchEnvs).toHaveLength(1);
     await evictDurableObject(stub);
-    await runInDurableObject(stub, async instance => {
+    await runInDurableObject(stub, async (instance, state) => {
       await reattachProvider(instance);
-      expect(instance['allocationAlarmAt'](await instance.getAllocationState())).toBe(retryAt);
-      await instance['applyEvent']({ type: 'tick', at: retryAt - 1 });
-      expect(instance['workspaceStopFlight']).toBeNull();
-      expect(verify).toEqual([disconnected.providerRef]);
-      await instance['applyEvent']({ type: 'tick', at: retryAt });
-      await expect(instance['workspaceStopFlight']).resolves.toBe(true);
+      expect(await state.storage.getAlarm()).toBe(retryAt);
     });
+    await alarmAt(stub, retryAt - 1);
+    expect(verify).toEqual([disconnected.providerRef]);
+    expect(retainedStops).toEqual([]);
+    await alarmAt(stub, retryAt);
+    expect(retainedStops).toEqual([disconnected.providerRef]);
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
     expect(verify).toEqual([disconnected.providerRef, disconnected.providerRef]);
     expect(retainedStops).toEqual([disconnected.providerRef]);
@@ -2545,15 +2552,13 @@ describe('sandbox v1 lifecycle and eviction', () => {
     wrapper.close();
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
     const { providerRef } = await stub.getAllocationState();
+    const reconnectMs = defaultTimers().reconnectMs;
     await runInDurableObject(stub, async (instance, ctx) => {
-      const timers = instance['sandboxTimers']();
       setTimers(instance, { providerStopLadderMs: [] });
       const state = await instance.getAllocationState();
-      const at = Date.now();
-      seedAllocation(ctx, { ...state, lastFrameAt: at - timers.reconnectMs });
-      await instance['applyEvent']({ type: 'tick', at });
-      await expect(instance['workspaceStopFlight']).resolves.toBe(true);
+      seedAllocation(ctx, { ...state, lastFrameAt: Date.now() - reconnectMs });
     });
+    await alarmAt(stub);
     await waitFor(async () =>
       expect(await stub.getAllocationState()).toMatchObject({
         kind: 'stopped',
@@ -2565,11 +2570,10 @@ describe('sandbox v1 lifecycle and eviction', () => {
       error: { code: 'disk_recovery_pending' },
     });
     expect(provider.launchEnvs).toHaveLength(1);
-    const verifiedDisk = await runInDurableObject(stub, async (instance, state) => {
-      expect((await instance['readWorkspaceStop']()).retainedDisk).toEqual({
-        providerRef,
-        allocationId,
-      });
+    const verifiedDisk = await runInDurableObject(stub, async (_instance, state) => {
+      expect(
+        await state.storage.get<{ retainedDisk?: unknown }>('control_plane_workspace_stop')
+      ).toMatchObject({ retainedDisk: { providerRef, allocationId } });
       // A physical provider ref can also be used by a newer allocation.
       const db = drizzle(state.storage, { logger: false });
       const disk = readWorkspaceSnapshotAllocation(db)!;
@@ -2625,7 +2629,9 @@ describe('sandbox v1 lifecycle and eviction', () => {
     };
     wrapper.close();
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
-    await runInDurableObject(stub, async (instance, state) => {
+    const reconnectMs = defaultTimers().reconnectMs;
+    const retryKey = 'control_plane_workspace_reconnect_retry';
+    const { descriptor, expired } = await runInDurableObject(stub, async (instance, state) => {
       if (exhausted) {
         setTimers(instance, { providerStopLadderMs: [60_000] });
       }
@@ -2661,20 +2667,20 @@ describe('sandbox v1 lifecycle and eviction', () => {
               if (mode === 'missing') return false;
               if (mode === 'stale') throw new Error('Root no longer matches the allocation');
               if (exhausted) throw new AwsRequestError(503, 'ServiceUnavailable');
-              // Model a newer authenticated connection or allocation arriving during the provider read.
-              await instance['enqueue'](async () => {
-                const current = await instance.getAllocationState();
-                seedAllocation(
-                  state,
-                  reconnected
-                    ? { ...current, kind: 'connected', connectionId: 'connection-fixture' }
-                    : {
-                        ...current,
-                        allocationId: 'new-allocation-fixture',
-                        lastFrameAt: Date.now(),
-                      }
-                );
-              });
+              // Model a newer authenticated connection or allocation arriving during the provider
+              // read, after the work already on the serial queue.
+              await instance.getWrapperId();
+              const current = await instance.getAllocationState();
+              seedAllocation(
+                state,
+                reconnected
+                  ? { ...current, kind: 'connected', connectionId: 'connection-fixture' }
+                  : {
+                      ...current,
+                      allocationId: 'new-allocation-fixture',
+                      lastFrameAt: Date.now(),
+                    }
+              );
               if (mode.endsWith('transient-failure'))
                 throw new AwsRequestError(503, 'ServiceUnavailable');
               return true;
@@ -2682,33 +2688,40 @@ describe('sandbox v1 lifecycle and eviction', () => {
           },
         });
       const current = await instance.getAllocationState();
-      const at = Date.now();
-      const expired = { ...current, lastFrameAt: at - instance['sandboxTimers']().reconnectMs };
+      const expired = { ...current, lastFrameAt: Date.now() - reconnectMs };
       seedAllocation(state, expired);
-      await instance['applyEvent']({ type: 'tick', at });
-      const flight = instance['workspaceStopFlight'];
-      expect(flight).not.toBeNull();
-      await expect(flight).resolves.toBe(safe);
-      if (exhausted) {
-        const retryAt = instance['allocationAlarmAt'](await instance.getAllocationState())!;
-        expect(retryAt).toBeGreaterThan(at);
-        await instance['applyEvent']({ type: 'tick', at: retryAt });
-        await expect(instance['workspaceStopFlight']).resolves.toBe(false);
-      }
-      expect(readWorkspaceSnapshot(db, WORKSPACE_ID)).toEqual(descriptor);
-      if (safe) return;
-      const latest = await instance.getAllocationState();
-      expect(instance['workspaceReconnectRetry'](expired)).toBeUndefined();
+      return { descriptor, expired };
+    });
+    await alarmAt(stub);
+    if (exhausted) {
+      expect(checks).toBe(1);
+      const retryAt = await runInDurableObject(
+        stub,
+        (_instance, state) => state.storage.kv.get<{ nextAt: number }>(retryKey)!.nextAt
+      );
+      expect(retryAt).toBeGreaterThan(expired.lastFrameAt! + reconnectMs);
+      await alarmAt(stub, retryAt);
+    }
+    await runInDurableObject(stub, (_instance, state) => {
+      expect(
+        readWorkspaceSnapshot(drizzle(state.storage, { logger: false }), WORKSPACE_ID)
+      ).toEqual(descriptor);
+    });
+    if (!safe) {
+      const latest = await stub.getAllocationState();
+      // The expired reconnect leaves no verification retry behind.
+      expect(
+        await runInDurableObject(stub, (_instance, state) => state.storage.kv.get(retryKey))
+      ).toBeUndefined();
       if (reconnected) expect(latest.connectionId).toBe('connection-fixture');
       else if (replaced) expect(latest.allocationId).not.toBe(allocationId);
       else {
         expect(latest.allocationId).toBe(allocationId);
         expect(latest.lastFrameAt).toBeNull();
-        expect(instance['allocationAlarmAt'](latest)).toBeNull();
-        await instance['applyEvent']({ type: 'tick', at: at + 1 });
-        expect(instance['workspaceStopFlight']).toBeNull();
+        // The consumed reconnect deadline starts no second stop.
+        await alarmAt(stub);
       }
-    });
+    }
     expect(checks).toBe(managed ? 0 : exhausted ? 2 : 1);
     if (safe) {
       await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));

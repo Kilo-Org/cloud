@@ -54,8 +54,13 @@ import {
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
 import { encryptWithPublicKey } from '../../src/utils/encryption.js';
-import { routes as routesTable } from '../../src/control-plane/sandbox/sqlite-schema.js';
+import {
+  allocation as allocationTable,
+  routes as routesTable,
+} from '../../src/control-plane/sandbox/sqlite-schema.js';
 import { readRoute, writeRoute } from '../../src/control-plane/sandbox/routes.js';
+import { readProviderPinJson } from '../../src/control-plane/sandbox/allocation-store.js';
+import type { StoredProviderPin } from '../../src/control-plane/sandbox/provider-adapters.js';
 import { listScopeGrants, writeScopeGrant } from '../../src/control-plane/sandbox/scope-grants.js';
 import { resolveSessionCredential } from '../../src/sandbox-control/session-credentials.js';
 import { answerStackProxyRequest } from '../../src/aws-stack-proxy/stack-proxy-requests.js';
@@ -63,7 +68,13 @@ import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy'
 import { awsEgressFixture } from '../fixtures/aws-egress.js';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { installFakeProvider, setTimers, seedAllocation } from './helpers/sandbox-control.js';
+import {
+  installAwsEgressAdmission,
+  installFakeProvider,
+  restart,
+  setTimers,
+  seedAllocation,
+} from './helpers/sandbox-control.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -309,7 +320,11 @@ afterEach(async () => {
 });
 
 describe('SandboxControlV2 runtime credential proxy (R1)', () => {
-  async function prepareProxy(worktreeId?: string, delegationExpiry?: number) {
+  async function prepareProxy(
+    worktreeId?: string,
+    delegationExpiry?: number,
+    supportsGitSigning = false
+  ) {
     const creatorId = newSessionId();
     const sandboxId = await generateSandboxId(creatorId);
     const origin = await fakeRuntimeProxyOrigin(sandboxId, 'vercel');
@@ -330,7 +345,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
     const identity = launchIdentity(provider);
     const wrapper = await FakeWrapper.connect({ sandboxId, credential: identity.credential });
-    await wrapper.hello({ wrapperId: 'wr_shared', allocationId: identity.allocationId });
+    await wrapper.hello({
+      wrapperId: 'wr_shared',
+      allocationId: identity.allocationId,
+      supportsGitSigning,
+    });
     const first = await wrapper.next();
     if (first?.type !== 'session.prepare' || !first.credentials.proxy)
       throw new Error('missing creator proxy');
@@ -353,7 +372,11 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
   }
 
   it('applies the strict personal signing admission gates before any signer call', async () => {
-    const { creator, creatorId, sandbox, origin, directory } = await prepareProxy();
+    const { creator, creatorId, sandbox, origin, directory } = await prepareProxy(
+      undefined,
+      undefined,
+      true
+    );
     const metadata = await creator.getMetadata();
     const kiloId = metadata?.auth.kiloSessionId;
     if (!kiloId) throw new Error('missing kilo session id');
@@ -365,13 +388,6 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
       originProof: origin,
     });
     if (fence === null) throw new Error('missing live fence');
-    await runInDurableObject(sandbox, instance => {
-      // The fixture wrapper did not negotiate signing; every other gate is real.
-      const original = instance.readAttachment.bind(instance);
-      Object.assign(instance, {
-        readAttachment: socket => ({ ...original(socket), supportsGitSigning: true }),
-      });
-    });
 
     // No platform proof: refused even with the rollout allowlist unset.
     expect(await sandbox.authorizeGitCommitSigning({ sessionId: creatorId, fence })).toMatchObject({
@@ -386,19 +402,6 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         originProof: origin,
       })
     ).toMatchObject({ type: 'denied', reason: 'runtime_binding_changed' });
-    // An AWS sandbox has no runtime proxy origin proof: its stack proxy grant is
-    // the proof, so the facade's header-only request fails closed before the route.
-    const providerSpy = vi
-      .spyOn(SandboxControlV2.prototype, 'currentProvider')
-      .mockReturnValue('aws-ec2');
-    expect(
-      await sandbox.authorizeGitCommitSigning({
-        sessionId: creatorId,
-        fence,
-        originProof: origin,
-      })
-    ).toMatchObject({ type: 'denied', reason: 'origin_unverified' });
-    providerSpy.mockRestore();
     // The verified request reaches the workspace rule: this fixture has no
     // personal signing grant, so the whole workspace signs nothing.
     expect(
@@ -408,6 +411,24 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
         originProof: origin,
       })
     ).toMatchObject({ type: 'denied', reason: 'workspace_mixed' });
+    // An AWS sandbox has no runtime proxy origin proof: its stack proxy grant is
+    // the proof, so the facade's header-only request fails closed before the
+    // route read. The sandbox starts again pinned to AWS.
+    const restarted = await runInDurableObject(sandbox, async (instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      const pin = JSON.parse(String(await readProviderPinJson(db))) as StoredProviderPin;
+      await db
+        .update(allocationTable)
+        .set({ provider_pin: JSON.stringify({ ...pin, provider: 'aws-ec2' }) })
+        .where(eq(allocationTable.id, 'current'));
+      const fresh = await restart(instance, state, () => {});
+      return fresh.authorizeGitCommitSigning({ sessionId: creatorId, fence, originProof: origin });
+    });
+    expect(restarted).toMatchObject({
+      type: 'denied',
+      reason: 'origin_unverified',
+      provider: 'aws-ec2',
+    });
   });
 
   it('refuses signing for a wrapper that did not negotiate it', async () => {
@@ -2930,7 +2951,7 @@ describe('AWS personal commit signing through the stack proxy', () => {
       instanceId: fixture.proof.instanceId,
     };
     await runInDurableObject(sandbox, instance => {
-      Reflect.set(instance, 'awsEgressAdmission', fixture.api);
+      installAwsEgressAdmission(instance, fixture.api);
       Object.assign(instance.env as object, {
         AWS_STACK_PROXY: { getByName: () => ({ status: async () => status }) },
       });

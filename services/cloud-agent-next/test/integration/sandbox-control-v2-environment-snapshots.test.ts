@@ -1301,6 +1301,55 @@ describe('Vercel BYOC environment snapshot restore', () => {
     );
   });
 
+  it('logs the persisted attempt number and actual retry decision for snapshot creates', async () => {
+    const sandboxId = 'sbx__vercel_snapshot_create_attempts';
+    const provider = createFakeProvider({
+      vercel: true,
+      startSource: 'repository',
+      createErrorsBeforeRef: [new Error('provider create failed')],
+    });
+    const fields = vi.spyOn(logger, 'withFields');
+    const { stub } = await setup(sandboxId, provider, {
+      ...VERCEL_ENV,
+      ENVIRONMENT_BUILD: fakeEnvironmentBuild(RESOLVED_VERCEL).namespace,
+    });
+    await stub.prepare({ ...prepareInput(BUILD), sandboxSelection: VERCEL_SELECTION });
+    const creates = () =>
+      fields.mock.calls
+        .map(([record]) => record)
+        .filter(record => record.diagnosticEvent === 'snapshot_restore_attempt_finished');
+    await waitFor(() => expect(creates()).toHaveLength(1));
+    await runInDurableObject(stub, async (instance, state) => {
+      const db = drizzle(state.storage, { logger: false });
+      await db
+        .update(allocationTable)
+        .set({ create_deadline_at: Date.now() - 1 })
+        .where(eq(allocationTable.id, 'current'));
+      await instance.alarm();
+    });
+    await waitFor(() => expect(creates()).toHaveLength(2));
+    expect(provider.createIntents.map(intent => intent.snapshot?.snapshotId)).toEqual([
+      VERCEL_SNAPSHOT.snapshotId,
+      VERCEL_SNAPSHOT.snapshotId,
+    ]);
+    expect(creates()).toEqual([
+      expect.objectContaining({
+        stage: 'provider_create',
+        allocationId: provider.createIntents[0]?.intentId,
+        attempt: 1,
+        outcome: 'failed',
+        willRetry: true,
+      }),
+      expect.objectContaining({
+        stage: 'provider_create',
+        allocationId: provider.createIntents[1]?.intentId,
+        attempt: 2,
+        outcome: 'restored',
+        willRetry: false,
+      }),
+    ]);
+  });
+
   it('recreates from the same Vercel snapshot after a transient launch failure', async () => {
     const sandboxId = 'sbx__vercel_snapshot_launch_retry';
     const provider = createFakeProvider({

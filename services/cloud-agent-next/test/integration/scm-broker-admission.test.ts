@@ -1,4 +1,4 @@
-import { env, reset, runInDurableObject, SELF } from 'cloudflare:test';
+import { env, evictDurableObject, reset, runInDurableObject, SELF } from 'cloudflare:test';
 import { afterEach, describe, expect, it } from 'vitest';
 import { generateKeyPairSync } from 'node:crypto';
 import jwt from 'jsonwebtoken';
@@ -44,10 +44,6 @@ async function seedVercelAllocation(
         runtime: 'node24',
       },
     };
-    Object.assign(instance, {
-      providerPin: pin,
-      env: { ...instance.env, WORKER_URL: 'https://worker.test' },
-    });
     const db = drizzle(state.storage);
     const current = {
       state: kind,
@@ -64,6 +60,12 @@ async function seedVercelAllocation(
       .values({ id: 'current', ...current })
       .onConflictDoUpdate({ target: allocation.id, set: current })
       .run();
+  });
+  // The DO reads the pin back when it starts again.
+  await evictDurableObject(stub);
+  await runInDurableObject(stub, async instance => {
+    await instance.getAllocationState();
+    Object.assign(instance, { env: { ...instance.env, WORKER_URL: 'https://worker.test' } });
   });
 }
 

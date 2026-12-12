@@ -459,6 +459,62 @@ async function seedAccepted(
   });
 }
 
+/**
+ * Starts a fresh prepare attempt for `member` on the same wrapper, which runs the adopted-scope
+ * claim again. With `mint`, the member's Session DO answers the canonical mint with that string,
+ * so the claim sees it as its candidate.
+ */
+async function reprepare(
+  sandbox: DurableObjectStub<SandboxControlV2>,
+  member: Member,
+  mint?: string
+): Promise<void> {
+  const input = await runInDurableObject(sandbox, async (instance, state) => {
+    if (mint !== undefined) {
+      const peerFor = instance.sessionPeerFor;
+      instance.sessionPeerFor = (ownerId, sessionId, options) => {
+        const peer = peerFor(ownerId, sessionId, options);
+        if (peer === null || sessionId !== member.sessionId) return peer;
+        // The peer is a Durable Object stub, whose methods are RPC stubs bound to it already.
+        return new Proxy(peer, {
+          get: (target, key) =>
+            key === 'issueRuntimeCredentialProxyGrant'
+              ? async () => mint
+              : Reflect.get(target, key),
+        });
+      };
+    }
+    const db = drizzle(state.storage);
+    const route = await readRoute(db, member.sessionId);
+    if (!route?.credentialSource) throw new Error('missing route');
+    db.update(routes).set({ state: 'failed' }).where(eq(routes.session_id, member.sessionId)).run();
+    const { kilo: _kilo, ...spec } = route.spec;
+    const git = spec.git;
+    return {
+      spec: {
+        ...spec,
+        ...(git
+          ? { git: { url: git.url, ...(git.platform ? { platform: git.platform } : {}) } }
+          : {}),
+      },
+      credentials: route.credentialSource,
+    };
+  });
+  await sandbox.prepare(input);
+}
+
+/** The digests the accepted set holds, across every scope. */
+async function acceptedDigests(sandbox: DurableObjectStub<SandboxControlV2>): Promise<string[]> {
+  return runInDurableObject(sandbox, instance => {
+    const store = instance.ctx.storage.kv.get<Record<string, Array<{ handleDigest: string }>>>(
+      'runtime_proxy_accepted_handles'
+    );
+    return Object.values(store ?? {})
+      .flat()
+      .map(entry => entry.handleDigest);
+  });
+}
+
 async function setAuthorizationState(
   stub: DurableObjectStub<SandboxSessionV2>,
   state: 'revoked' | 'active'
@@ -920,27 +976,7 @@ describe('adopted-handle claim and accepted-set consistency', () => {
 
     // A fresh attempt for the creator re-runs prepare on the same wrapper, so the
     // mint returns the fence's persisted grant: the string its row already holds.
-    const input = await runInDurableObject(sandbox, async (_instance, state) => {
-      const db = drizzle(state.storage);
-      const route = await readRoute(db, creator.sessionId);
-      if (!route?.credentialSource) throw new Error('missing route');
-      db.update(routes)
-        .set({ state: 'failed' })
-        .where(eq(routes.session_id, creator.sessionId))
-        .run();
-      const { kilo: _kilo, ...spec } = route.spec;
-      const git = spec.git;
-      return {
-        spec: {
-          ...spec,
-          ...(git
-            ? { git: { url: git.url, ...(git.platform ? { platform: git.platform } : {}) } }
-            : {}),
-        },
-        credentials: route.credentialSource,
-      };
-    });
-    await sandbox.prepare(input);
+    await reprepare(sandbox, creator);
     const frame = await wrapper.nextSkipping(['worktree.snapshot', 'session.credentials']);
     if (frame?.type !== 'session.prepare') throw new Error(`expected prepare, got ${frame?.type}`);
     const served = frame.credentials?.proxy?.handle ?? '';
@@ -969,7 +1005,7 @@ describe('adopted-handle claim and accepted-set consistency', () => {
   });
 
   it('returns fail and serves nothing when the candidate handle does not verify for the owner', async () => {
-    const { sandbox, scopeGrantId, members } = await createSharedScope(2);
+    const { sandbox, wrapper, scopeGrantId, members } = await createSharedScope(2);
     const [member] = members;
     if (!member) throw new Error('Expected a scope member');
     const fence = await currentFence(sandbox);
@@ -1015,50 +1051,22 @@ describe('adopted-handle claim and accepted-set consistency', () => {
         state: 'active',
       })
     );
-    const exp = (jwt.decode(foreign) as { exp: number }).exp * 1000;
-    const outcome = await runInDurableObject(sandbox, async (instance, state) => {
-      const holder = instance as unknown as {
-        claimAdoptedScopeHandle(input: {
-          sessionId: string;
-          attemptId: string;
-          ownerId: string;
-          kiloSessionId: string;
-          candidate: { handle: string; exp: number; issuerSessionId: string } | null;
-          mintFence: AcceptedHandleFence;
-        }): Promise<{ kind: string; handle?: string }>;
-      };
-      const db = drizzle(state.storage);
-      const route = await readRoute(db, member.sessionId);
-      if (route === null) throw new Error('missing route');
-      db.update(routes)
-        .set({ state: 'preparing' })
-        .where(eq(routes.session_id, member.sessionId))
-        .run();
-      return holder.claimAdoptedScopeHandle({
-        sessionId: member.sessionId,
-        attemptId: route.attemptId,
-        ownerId: USER_ID,
-        kiloSessionId: member.kiloId,
-        candidate: { handle: foreign, exp, issuerSessionId: member.sessionId },
-        mintFence: fence,
-      });
-    });
-    expect(outcome.kind).toBe('fail');
-    expect(outcome.handle).toBeUndefined();
+    // The member's row holds no accepted string, so its prepare mints and claims the foreign one.
+    await reprepare(sandbox, member, foreign);
+    await waitFor(async () =>
+      expect((await sandbox.status({ sessionId: member.sessionId })).view.state).toBe('failed')
+    );
+    // The claim failed the attempt and served nothing.
+    expect(
+      await wrapper.nextSkipping(['worktree.snapshot', 'session.credentials'], 200)
+    ).toBeNull();
 
     // Nothing was accepted for the rejected string.
-    const foreignDigest = await digestRuntimeProxyHandle(foreign);
-    const entries = await runInDurableObject(sandbox, instance => {
-      const store = instance.ctx.storage.kv.get<Record<string, Array<{ handleDigest: string }>>>(
-        'runtime_proxy_accepted_handles'
-      );
-      return Object.values(store ?? {}).flat();
-    });
-    expect(entries.some(entry => entry.handleDigest === foreignDigest)).toBe(false);
+    expect(await acceptedDigests(sandbox)).not.toContain(await digestRuntimeProxyHandle(foreign));
   });
 
   it('serves the canonical the row holds when a full accepted set rejects the candidate and the canonical issuer left', async () => {
-    const { sandbox, scopeGrantId, members } = await createSharedScope(2);
+    const { sandbox, wrapper, scopeGrantId, members } = await createSharedScope(2);
     const [creator, sibling] = members;
     if (!creator || !sibling) throw new Error('Expected two scope members');
     // Both rows already serve the same canonical, minted by the creator.
@@ -1151,46 +1159,18 @@ describe('adopted-handle claim and accepted-set consistency', () => {
       })
     );
     expect(candidate).not.toBe(sibling.handle);
-    // The fixture minted this handle, so its signed `exp` is the field the claim
-    // compares; `jwt.decode` types its result only as an object.
-    const candidateClaims = jwt.decode(candidate) as { exp: number };
-    const exp = candidateClaims.exp * 1000;
 
-    const outcome = await runInDurableObject(sandbox, async (instance, state) => {
-      const holder = instance as unknown as {
-        claimAdoptedScopeHandle(input: {
-          sessionId: string;
-          attemptId: string;
-          ownerId: string;
-          kiloSessionId: string;
-          candidate: { handle: string; exp: number; issuerSessionId: string } | null;
-          mintFence: AcceptedHandleFence;
-        }): Promise<{ kind: string; handle?: string }>;
-      };
-      const db = drizzle(state.storage);
-      const route = await readRoute(db, sibling.sessionId);
-      if (route === null) throw new Error('missing route');
-      db.update(routes)
-        .set({ state: 'preparing' })
-        .where(eq(routes.session_id, sibling.sessionId))
-        .run();
-      return holder.claimAdoptedScopeHandle({
-        sessionId: sibling.sessionId,
-        attemptId: route.attemptId,
-        ownerId: USER_ID,
-        kiloSessionId: sibling.kiloId,
-        candidate: { handle: candidate, exp, issuerSessionId: sibling.sessionId },
-        mintFence: fence,
-      });
-    });
+    await reprepare(sandbox, sibling, candidate);
+    const frame = await wrapper.nextSkipping(['worktree.snapshot', 'session.credentials']);
+    if (frame?.type !== 'session.prepare') throw new Error(`expected prepare, got ${frame?.type}`);
 
     // The row already serves the canonical, so the claim serves that string
     // rather than the rejected candidate or a failure.
-    expect(outcome).toEqual({ kind: 'handle', handle: sibling.handle });
+    expect(frame.credentials?.proxy?.handle).toBe(sibling.handle);
   });
 
   it('returns fail for a candidate the member row already holds when the accepted set does not carry it', async () => {
-    const { sandbox, scopeGrantId, members, origin } = await createSharedScope(1);
+    const { sandbox, wrapper, scopeGrantId, members, origin } = await createSharedScope(1);
     const [member] = members;
     if (!member) throw new Error('Expected a scope member');
     const fence = await currentFence(sandbox);
@@ -1239,55 +1219,22 @@ describe('adopted-handle claim and accepted-set consistency', () => {
       });
     });
 
-    const outcome = await runInDurableObject(sandbox, async (instance, state) => {
-      const holder = instance as unknown as {
-        claimAdoptedScopeHandle(input: {
-          sessionId: string;
-          attemptId: string;
-          ownerId: string;
-          kiloSessionId: string;
-          candidate: { handle: string; exp: number; issuerSessionId: string } | null;
-          mintFence: AcceptedHandleFence;
-        }): Promise<{ kind: string; handle?: string }>;
-      };
-      const db = drizzle(state.storage);
-      const route = await readRoute(db, member.sessionId);
-      if (route === null) throw new Error('missing route');
-      db.update(routes)
-        .set({ state: 'preparing' })
-        .where(eq(routes.session_id, member.sessionId))
-        .run();
-      // The member row already carries the candidate string, but that string is
-      // not registered for the current fence, so the claim must refuse rather
-      // than serve a value the facade would not resolve.
-      return holder.claimAdoptedScopeHandle({
-        sessionId: member.sessionId,
-        attemptId: route.attemptId,
-        ownerId: USER_ID,
-        kiloSessionId: member.kiloId,
-        candidate: {
-          handle: opaque,
-          exp: Date.now() + 3_600_000,
-          issuerSessionId: member.sessionId,
-        },
-        mintFence: fence,
-      });
-    });
-    expect(outcome.kind).toBe('fail');
-    expect(outcome.handle).toBeUndefined();
+    // The member row already carries the string its Session DO mints, but that
+    // string is not registered for the current fence, so the prepare must fail
+    // rather than serve a value the facade would not resolve.
+    await reprepare(sandbox, member, opaque);
+    await waitFor(async () =>
+      expect((await sandbox.status({ sessionId: member.sessionId })).view.state).toBe('failed')
+    );
+    expect(
+      await wrapper.nextSkipping(['worktree.snapshot', 'session.credentials'], 200)
+    ).toBeNull();
 
     // The facade denies the refused string for this fence.
     await expect(resolveHandle(sandbox, opaque, origin)).resolves.toEqual({ type: 'denied' });
 
     // Nothing was accepted for the refused string, anywhere.
-    const opaqueDigest = await digestRuntimeProxyHandle(opaque);
-    const entries = await runInDurableObject(sandbox, instance => {
-      const store = instance.ctx.storage.kv.get<Record<string, Array<{ handleDigest: string }>>>(
-        'runtime_proxy_accepted_handles'
-      );
-      return Object.values(store ?? {}).flat();
-    });
-    expect(entries.some(entry => entry.handleDigest === opaqueDigest)).toBe(false);
+    expect(await acceptedDigests(sandbox)).not.toContain(await digestRuntimeProxyHandle(opaque));
 
     // And the claim changed no member row: the string is still there.
     const stored = await runInDurableObject(sandbox, (_instance, state) => {

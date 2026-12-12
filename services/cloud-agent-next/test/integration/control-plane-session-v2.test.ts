@@ -61,7 +61,7 @@ import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider, setTimers } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers, watchBackground } from './helpers/sandbox-control.js';
 
 const NATIVE_KILO_TOKEN =
   'eyJhbGciOiJub25lIn0.eyJydW50aW1lQXV0aG9yaXphdGlvbiI6eyJpZCI6InJhXzEifX0.c2ln';
@@ -277,6 +277,17 @@ function registration(sandboxId: string, sessionId: string) {
       scopeId: sessionId,
     },
   };
+}
+
+/** A fake token service whose GitHub capability issue fails while `failing` is set. */
+function failableTokenService() {
+  const tokens = { broker: createFakeCredentialBroker(), failing: false };
+  const issue = tokens.broker.issueGitHubSessionCapability.bind(tokens.broker);
+  tokens.broker.issueGitHubSessionCapability = async params => {
+    if (tokens.failing) throw new Error('token service unavailable');
+    return issue(params);
+  };
+  return tokens;
 }
 
 function promptPayload(messageId: string, prompt = 'hello'): ControlPlanePromptPayload {
@@ -2690,8 +2701,10 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
       vi.setSystemTime(start);
       const outageUntil = start + 186_000;
       const reads: number[] = [];
-      await runInDurableObject(sandboxStub, async instance => {
+      let background: ReturnType<typeof watchBackground> | undefined;
+      await runInDurableObject(sandboxStub, async (instance, state) => {
         await instance.getAllocationState();
+        background = watchBackground(state);
         installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
           RUNTIME_RELEASE_BUCKET: {
             async head() {
@@ -2747,11 +2760,8 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         expect(alarm - previous).toBeGreaterThanOrEqual(pause);
         expect(alarm - previous).toBeLessThan(pause + 1_000);
         previous = alarm;
-        await waitFor(() =>
-          runInDurableObject(sandboxStub, instance => {
-            expect((instance as unknown as { createInFlight: boolean }).createInFlight).toBe(false);
-          })
-        );
+        // The paused create attempt has finished.
+        await background?.settled();
         vi.setSystemTime(alarm);
         // The runtime clears the delivered alarm before it invokes the handler,
         // so the handler's own re-arm schedules the next pause.
@@ -4006,11 +4016,9 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     const sessionId = newSessionId();
     const sandboxId = unique('sbx__session_v2');
     const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
+    const tokens = failableTokenService();
+    const { broker } = tokens;
     const sandboxStub = sandboxes.getByName(sandboxId);
-    // The default test provider is not Vercel, so the real policy refresh is a
-    // no-op. Force the credential-policy outcome this test needs.
-    let policyOk = true;
     await runInDurableObject(sandboxStub, async instance => {
       await instance.getAllocationState();
       installFakeSandboxEnv(instance, broker);
@@ -4020,7 +4028,6 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
       });
       installFakeProvider(instance, provider.adapter);
-      Object.assign(instance, { refreshVercelNetworkPolicy: async () => policyOk });
     });
 
     const sessionName = sessionDoName(SESSION_OWNER_ID, sessionId);
@@ -4042,7 +4049,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     await waitFor(async () => expect(await messageStatus(sessionStub, 'm1')).toBe('running'));
     await wrapper.next();
 
-    // Bring the grant inside the re-issue window, then fail the policy while a
+    // Bring the grant inside the re-issue window, then fail the re-issue while a
     // second message is queued behind the ready route.
     await setGrantExpiry(
       sandboxStub,
@@ -4051,7 +4058,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     );
     const aliasBefore = await readGrantAlias(sandboxStub, sessionId);
     const framesBefore = wrapper.receivedFrames();
-    policyOk = false;
+    tokens.failing = true;
     await sessionStub.send(promptPayload('m2'));
 
     // The still-due old grant carries m2: no credentials frame, the prompt is
@@ -4069,7 +4076,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     expect(await readGrantAlias(sandboxStub, sessionId)).toBe(aliasBefore);
 
     // The next send retries the re-issue and sends the fresh frame first.
-    policyOk = true;
+    tokens.failing = false;
     await sessionStub.send(promptPayload('m3'));
     await waitFor(async () => expect(await messageStatus(sessionStub, 'm3')).toBe('running'));
     expect((await wrapper.next())?.type).toBe('session.credentials');
@@ -4083,9 +4090,8 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     const provider = createFakeProvider();
     const broker = createFakeCredentialBroker();
     const sandboxStub = sandboxes.getByName(sandboxId);
-    // The default test provider is not Vercel, so the real policy refresh is a
-    // no-op. Force the credential-policy outcome this test needs.
-    let policyOk = true;
+    // The organization membership read fails the re-issue while `membershipReadable` is false.
+    let membershipReadable = true;
     await runInDurableObject(sandboxStub, async instance => {
       await instance.getAllocationState();
       installFakeSandboxEnv(instance, broker);
@@ -4095,7 +4101,12 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
       });
       installFakeProvider(instance, provider.adapter);
-      Object.assign(instance, { refreshVercelNetworkPolicy: async () => policyOk });
+      const member = instance.organizationMembershipFor;
+      instance.organizationMembershipFor = async (userId, organizationId) => {
+        if (!membershipReadable) throw new Error('membership unavailable');
+        return member(userId, organizationId);
+      };
+      setTimers(instance, { organizationMembershipReadAttempts: 1 });
     });
 
     const sessionName = sessionDoName(SESSION_OWNER_ID, sessionId);
@@ -4118,12 +4129,12 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     await wrapper.next();
 
     // The re-issue window is only entered while the grant is still due; push it
-    // past expiry so the failed policy has no usable grant to fall back on.
+    // past expiry so the failed re-issue has no usable grant to fall back on.
     await setGrantExpiry(sandboxStub, sessionId, Date.now() - 1);
-    policyOk = false;
+    membershipReadable = false;
     await sessionStub.send(promptPayload('m2'));
 
-    // The policy failure fails the route and releases the queued message with
+    // The failed re-issue fails the route and releases the queued message with
     // the real reason now, without running the queued backstop.
     expect(await messageStatus(sessionStub, 'm2')).toBe('failed');
     expect(await readMessageReason(sessionStub, 'm2')).toBe('workspace_setup_failed');
@@ -4134,7 +4145,8 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     const sessionId = newSessionId();
     const sandboxId = unique('sbx__session_v2');
     const provider = createFakeProvider();
-    const broker = createFakeCredentialBroker();
+    const tokens = failableTokenService();
+    const { broker } = tokens;
     const sandboxStub = sandboxes.getByName(sandboxId);
     await runInDurableObject(sandboxStub, async instance => {
       await instance.getAllocationState();
@@ -4170,13 +4182,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
     // expired old grant it is just as unrecoverable: the route must fail now
     // instead of leaving the queued message for the queued backstop.
     await setGrantExpiry(sandboxStub, sessionId, Date.now() - 1);
-    await runInDurableObject(sandboxStub, async instance => {
-      Object.assign(instance, {
-        issueRouteGrant: async () => {
-          throw new Error('token service unavailable');
-        },
-      });
-    });
+    tokens.failing = true;
     await sessionStub.send(promptPayload('m2'));
 
     expect(await messageStatus(sessionStub, 'm2')).toBe('failed');

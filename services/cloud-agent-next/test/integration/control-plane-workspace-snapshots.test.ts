@@ -71,6 +71,9 @@ import {
   sandboxDb,
   seedAllocation,
   restart,
+  watchBackground,
+  rearm,
+  failSocketWrites,
 } from './helpers/sandbox-control.js';
 
 const sandboxes = (env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> })
@@ -376,14 +379,17 @@ async function setup(
       );
     });
   }
+  /**
+   * Delivers the alarm as the runtime does, with no alarm stored while it runs, and with `settle`
+   * waits for the capture or stop it started.
+   */
   const alarm = async (settle = true) => {
-    await runInDurableObject(sandbox, instance => instance.alarm());
-    if (settle)
-      await waitFor(async () =>
-        expect(
-          await runInDurableObject(sandbox, instance => instance['workspaceSnapshotCapturePending'])
-        ).toBeNull()
-      );
+    await runInDurableObject(sandbox, async (instance, state) => {
+      const background = watchBackground(state);
+      await state.storage.deleteAlarm();
+      await instance.alarm();
+      if (settle) await background.settled();
+    });
   };
   /** The next create leaves only `ms` of its create window for the first launch attempt. */
   function shortenNextCreateWindow(ms: number) {
@@ -394,10 +400,13 @@ async function setup(
       seedAllocation(sandboxInstance.state, { ...state, createDeadlineAt: Date.now() + ms });
     };
   }
+  /** Stops the sandbox as an idle alarm tick does, and waits until it is stopped. */
   async function cold() {
-    await runInDurableObject(sandbox, instance =>
-      instance['applyEvent']({ type: 'stop-requested', at: Date.now(), reason: 'sandbox_stopped' })
-    );
+    await runInDurableObject(sandbox, async (instance, ctx) => {
+      const state = await instance.getAllocationState();
+      seedAllocation(ctx, { ...state, lastActivityAt: 1 });
+    });
+    await alarm(false);
     await waitFor(async () => expect((await sandbox.getAllocationState()).kind).toBe('stopped'));
   }
   async function checkpoint() {
@@ -655,7 +664,9 @@ describe('idle workspace disk checkpoint', () => {
         readWorkspaceSnapshotAllocation(sandboxDb(ctx))
       );
     const deletion = () =>
-      runInDurableObject(test.sandbox, instance => instance['retainedWorkspaceDeletion']());
+      runInDurableObject(test.sandbox, (_instance, ctx) =>
+        ctx.storage.kv.get<{ generation: string }>('retained_workspace_deletion')
+      );
 
     const first = await test.start();
     const prepared = (await test.sandbox.getAllocationState()).allocationId;
@@ -806,9 +817,7 @@ describe('idle workspace disk checkpoint', () => {
     const fields = vi.spyOn(logger, 'withFields');
     const wrapper = await test.start();
     await test.idle(wrapper, 0);
-    await runInDurableObject(test.sandbox, async instance => {
-      await instance['armAlarm'](await instance.getAllocationState());
-    });
+    await runInDurableObject(test.sandbox, rearm);
     expect(fields.mock.calls.map(call => call[0])).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -829,8 +838,8 @@ describe('idle workspace disk checkpoint', () => {
         .length;
     const count = scheduleLogs();
     await runInDurableObject(test.sandbox, async instance => {
-      await instance['armAlarm'](await instance.getAllocationState());
-      await instance['armAlarm'](await instance.getAllocationState());
+      await rearm(instance);
+      await rearm(instance);
     });
     expect(scheduleLogs()).toBe(count);
     test.wrappers.forEach(wrapper => wrapper.close());
@@ -957,15 +966,14 @@ describe('idle workspace disk checkpoint', () => {
   it('fences the checkpoint before a prompt write', async () => {
     const test = await setup();
     await test.checkpoint();
-    await runInDurableObject(test.sandbox, async instance => {
-      const send = instance['trySendFrame'];
-      instance['trySendFrame'] = () => false;
+    await runInDurableObject(test.sandbox, async (instance, ctx) => {
+      const restore = failSocketWrites(ctx);
       try {
         expect(
           await instance.deliver({ sessionId: test.sessionId, messages: [prompt('m2')] })
         ).toBe('not_ready');
       } finally {
-        instance['trySendFrame'] = send;
+        restore();
       }
     });
     expect(await test.snapshot()).toMatchObject({ snapshotId: 'session-snapshot' });
@@ -1002,7 +1010,7 @@ describe('idle workspace disk checkpoint', () => {
     const test = await setup();
     const wrapper = await test.start();
     await test.idle(wrapper);
-    await runInDurableObject(test.sandbox, async (instance, doState) => {
+    await runInDurableObject(test.sandbox, async (_instance, doState) => {
       const route = await readRoute(sandboxDb(doState), test.sessionId);
       if (!route) throw new Error('Missing route');
       writeRoute(sandboxDb(doState), {
@@ -1010,9 +1018,11 @@ describe('idle workspace disk checkpoint', () => {
         state: 'preparing',
         attemptDeadlineAt: Date.now() + 60_000,
       });
-      await instance['captureIdleWorkspaceSnapshot']();
-      expect(await instance['ctx'].storage.getAlarm()).toBeGreaterThan(Date.now());
     });
+    await test.alarm();
+    expect(
+      await runInDurableObject(test.sandbox, (_instance, doState) => doState.storage.getAlarm())
+    ).toBeGreaterThan(Date.now());
     expect(test.captures).toHaveLength(0);
     await runInDurableObject(test.sandbox, async (_instance, ctx) => {
       const route = await readRoute(sandboxDb(ctx), test.sessionId);
@@ -1276,10 +1286,9 @@ describe('idle workspace disk checkpoint', () => {
     expect(test.captures).toHaveLength(0);
     await runInDurableObject(test.sandbox, async (instance, ctx) => {
       const state = await instance.getAllocationState();
-      seedAllocation(ctx, {
-        ...state,
-        lastActivityAt: Date.now() - instance['sandboxIdleTimeoutMs'](state) - 1,
-      });
+      const { inactivityTimeoutMs } = await instance.getStatusSnapshot();
+      if (inactivityTimeoutMs === null) throw new Error('Missing inactivity timeout');
+      seedAllocation(ctx, { ...state, lastActivityAt: Date.now() - inactivityTimeoutMs - 1 });
     });
     wrapper.send({ type: 'heartbeat', active: false, degraded: false, workspaceBusy: true });
     await waitFor(async () =>
@@ -2396,32 +2405,45 @@ describe('idle workspace disk checkpoint', () => {
     // create attempt in flight for minutes after its deadline. The allocation
     // stays `creating` and not connected, and every alarm-path re-arm used to
     // land on that expired deadline, so the alarm fired again at once.
-    await runInDurableObject(test.sandbox, async (instance, ctx) => {
-      const state = await instance.getAllocationState();
-      instance['createInFlight'] = true;
-      seedAllocation(ctx, {
-        ...state,
-        kind: 'creating',
-        allocationId: crypto.randomUUID(),
-        createDeadlineAt: Date.now() - 60_000,
-        createAttempt: 1,
-        providerRef: 'mem_expired-deadline',
-      });
+    // The next create waits in the provider, so the attempt stays in flight.
+    let releaseCreate: () => void = () => {};
+    let creating = false;
+    const createHeld = new Promise<void>(resolve => {
+      releaseCreate = resolve;
     });
-    for (let cycle = 0; cycle < 3; cycle += 1) {
-      await test.alarm();
+    test.controls.beforeCreate = async () => {
+      creating = true;
+      await createHeld;
+    };
+    try {
+      await test.session.send(prompt('m2'));
+      await waitFor(() => expect(creating).toBe(true));
       await runInDurableObject(test.sandbox, async (instance, ctx) => {
-        // The alarm's capture clears its pending flag before it enqueues the
-        // re-arm. Run that re-arm to completion, then read the stored alarm in
-        // the same turn so the check cannot race an immediate alarm.
-        await instance['captureIdleWorkspaceSnapshot']();
-        const armed = await ctx.storage.getAlarm();
+        const state = await instance.getAllocationState();
+        expect(state.kind).toBe('creating');
+        seedAllocation(ctx, {
+          ...state,
+          createDeadlineAt: Date.now() - 60_000,
+          providerRef: 'mem_expired-deadline',
+        });
+        // Without the attempt's billing admission deadline, only the expired create deadline
+        // is due.
+        ctx.storage.kv.delete('native_billing_admission_deadline');
+      });
+      for (let cycle = 0; cycle < 3; cycle += 1) {
+        // The alarm helper waits for the capture, whose re-arm runs last.
+        await test.alarm();
+        const armed = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+          ctx.storage.getAlarm()
+        );
         if (armed === null) throw new Error('the alarm was left unset');
         expect(armed).toBeGreaterThanOrEqual(
           Date.now() + CONTROL_PLANE_TIMERS.sandbox.providerCreateMs - 1_000
         );
-      });
-      expect((await test.sandbox.getAllocationState()).kind).toBe('creating');
+        expect((await test.sandbox.getAllocationState()).kind).toBe('creating');
+      }
+    } finally {
+      releaseCreate();
     }
   });
 
@@ -2567,15 +2589,12 @@ describe('idle workspace disk checkpoint', () => {
     const { wrapper } = await test.connect(1);
     const launch = test.launchEnvs[1];
     if (launch === undefined) throw new Error('Missing restore launch');
-    await runInDurableObject(test.sandbox, instance =>
-      instance['applyEvent']({
-        type: 'hello-accepted',
-        at: Date.now(),
-        allocationId: launch.CONTROL_PLANE_ALLOCATION_ID,
-        connectionId: crypto.randomUUID(),
-        wrapperId: 'wrapper-1',
-      })
-    );
+    // Another connection of the same allocation supersedes this wrapper's.
+    await runInDurableObject(test.sandbox, async (instance, ctx) => {
+      const state = await instance.getAllocationState();
+      expect(state.allocationId).toBe(launch.CONTROL_PLANE_ALLOCATION_ID);
+      seedAllocation(ctx, { ...state, connectionId: crypto.randomUUID() });
+    });
 
     const fields = vi.spyOn(logger, 'withFields');
     wrapper.send({

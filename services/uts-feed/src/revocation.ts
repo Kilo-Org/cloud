@@ -215,24 +215,19 @@ function headL1Get(config: FeedConfig, now: number): HeadL1Entry | null {
 
 /**
  * Remembers a head only when it is at least as new as the one held, unless the held copy has
- * left its cache life or stopped being servable, so a late older fill never replaces a newer head.
+ * stopped being servable, so a late older fill never replaces a newer still-servable head.
  */
 function rememberHead(config: FeedConfig, entry: HeadL1Entry): void {
   const key = headL1Key(config);
   const existing = headL1?.key === key ? headL1.entry : null;
   const now = Date.now();
-  if (
-    existing !== null &&
-    entry.issuedAt < existing.issuedAt &&
-    now - existing.putAt < FEED_HEAD_CACHE_SECONDS * 1000 &&
-    servable(existing.issuedAt, now)
-  ) {
+  if (existing !== null && entry.issuedAt < existing.issuedAt && servable(existing.issuedAt, now)) {
     return;
   }
   headL1 = { key, entry };
 }
 
-/** The isolate's copy of verified list bytes, moved to newest, or null. Callers must not mutate it. */
+/** The isolate's copy of verified list bytes, moved to newest, or null. */
 function listL1Get(key: string): Uint8Array<ArrayBuffer> | null {
   const bytes = listL1.get(key);
   if (bytes === undefined) return null;
@@ -493,8 +488,7 @@ export async function serveList(
   if (!hash.success) return { status: 'not_found' };
   const l1Key = listL1Key(config, hash.data);
   const held = listL1Get(l1Key);
-  // Callers (http Response, bootstrap encode, reader RPC) only read these bytes; none mutate them.
-  if (held !== null) return { status: 'ok', bytes: held };
+  if (held !== null) return { status: 'ok', bytes: held.slice() };
   const key = feedCacheKey(config, `list/${hash.data}`);
   const cached = await caches.default.match(key);
   if (cached !== undefined) {

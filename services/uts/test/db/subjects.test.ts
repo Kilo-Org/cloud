@@ -9,7 +9,7 @@ import type {
 } from '@kilocode/uts-contracts';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { readWebSessionWithAssertion } from '../../src/bff/session-queries';
+import { identityStoreWebSessions } from '../../src/bff/store';
 import { liveBrowserSessionFeedEntriesQuery } from '../../src/bff/session-end';
 import { IdentityStore, createUtsDb } from '../../src/db/client';
 import { type DeviceContext, type GrantStore, identityStoreGrants } from '../../src/grants/store';
@@ -2296,19 +2296,23 @@ describe('round-1 review fixes', () => {
   it("refuses a session issued before the account's revoked_before after the feed row expired", async () => {
     const accountId = await insertAccount(owner);
     const reader = new IdentityStore(await db.connect('uts_app_a'));
-    const live = async (handle: Buffer) => {
-      const { state } = await reader.drizzle(tx =>
-        readWebSessionWithAssertion(tx, handle, {
+    const sessions = identityStoreWebSessions(reader, {
+      orgs: async () => {
+        throw new Error('unexpected orgs call');
+      },
+      sso: async () => {
+        throw new Error('unexpected sso call');
+      },
+    });
+    const live = (handle: Buffer) =>
+      sessions.read({
+        handleHash: handle,
+        assertion: {
           jkt: randomBytes(32),
           jti: randomUUID(),
           expiresAt: new Date(Date.now() + 60_000),
-        })
-      );
-      if (state === undefined || !state.sessionLive) return { outcome: 'invalid_session' as const };
-      if (state.accountActive) return { outcome: 'active' as const, session: state.session };
-      if (state.accountHeld) return { outcome: 'temporarily_unavailable' as const };
-      return { outcome: 'invalid_session' as const };
-    };
+        },
+      });
     await owner.query(
       "UPDATE uts.accounts SET revoked_before = now() - interval '1 minute' WHERE id = $1",
       [accountId]

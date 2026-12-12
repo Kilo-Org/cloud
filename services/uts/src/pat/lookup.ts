@@ -257,6 +257,11 @@ async function lookupHash<Row>(
   }
 }
 
+/** Deterministic coalescing key for a PAT or bot-key lookup target so distinct routes never share a slot. */
+export function patTargetKey(target: PatLookupTarget): string {
+  return `${target.audience}:${target.scope ?? ''}:${[...(target.scopes ?? [])].sort().join(',')}`;
+}
+
 /** The answer for `hash`, the lowercase-hex SHA-256 of the whole PAT. */
 export async function lookupPatHash(
   hash: string,

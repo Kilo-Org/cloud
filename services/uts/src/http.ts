@@ -103,6 +103,7 @@ import {
   lookupBotKeyHash,
   lookupPatHash,
   patStoreBinding,
+  patTargetKey,
 } from './pat/lookup';
 import type { PatLookupTarget } from './db/lookups';
 import { jsonResponse } from './responses';
@@ -351,13 +352,11 @@ function lookupRoute<Store, Answer>(
     if (binding.kind === 'unprovisioned') {
       return { status: 'unavailable', retryAfterSeconds: UNSERVED_RETRY_SECONDS };
     }
-    const targetKey =
-      `${target.audience}:${target.scope ?? ''}:` + [...(target.scopes ?? [])].sort().join(',');
     return await lookup(
       hash,
       store(binding.connectionString, ctx, target),
       patLookupsInFlight(config),
-      targetKey
+      patTargetKey(target)
     );
   };
 }

@@ -310,8 +310,9 @@ describe('signerKeysAnswer', () => {
         })
       );
     }
+    expect(SIGNER_KEYS_COPY_MS).toBe(5_000);
     for (const { read } of shards) {
-      expect(read.reads).toEqual([0, SIGNER_KEYS_COPY_MS].map(offset => T0 + offset));
+      expect(read.reads).toEqual([0, 5000].map(offset => T0 + offset));
     }
   });
 });

@@ -380,7 +380,7 @@ export function inspectBearerScope(authorization: string | null): BearerInspecti
       : null;
   const inspection = {
     scopeHint: typeof scope === 'string' ? scope : null,
-    header: jws === null ? null : jws.header,
+    header: jws === null || jws.header === null ? null : Object.freeze({ ...jws.header }),
   };
   inspections.set(inspection, { authorization, token, jws });
   return inspection;

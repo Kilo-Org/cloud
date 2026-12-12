@@ -521,9 +521,10 @@ export function createCredentialResolver<R>(
       const backingOff = failure !== undefined && now < failure.retryAt;
 
       // Stale-while-revalidate: an expired positive entry serves up to 10 minutes past its expiry,
-      // refreshed by at most one background lookup at a time, so a request never waits on the
-      // shared cache below for an answer the instance already holds. The caller has already
-      // required a feed head under 60 s.
+      // refreshed by at most one background lookup at a time. When a refresh is running or can
+      // start now, serve immediately without waiting on the shared cache; when no refresh can
+      // start (backing off, at capacity, or rate-limited), consult the shared cache once first so
+      // a peer-written authenticated `not_found` still takes effect.
       if (entry?.kind === 'found' && now < entry.expiresAt + PAT_MAX_STALE_MS) {
         if (
           attempt === undefined &&
@@ -532,8 +533,11 @@ export function createCredentialResolver<R>(
           admit(request.clientAddress, now)
         ) {
           start(hash, request, now);
+          return answer(entry);
         }
-        return answer(entry);
+        if (sharedChecked || attempt !== undefined || options.shared === null) {
+          return answer(entry);
+        }
       }
 
       if (!sharedChecked && attempt === undefined) {

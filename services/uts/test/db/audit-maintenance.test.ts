@@ -143,17 +143,23 @@ describe('audit reads at volume', () => {
         `EXECUTE relay_read(3, ${AUDIT_BATCH_MAX_EVENTS})`
       );
       const scans = nodes.filter(node => node['Relation Name']?.startsWith('audit_events_'));
-      // RELAY_READ is the production combined statement: each partition is probed by the
-      // eligible lateral read and again by the waiting probe in the CASE branch, so a
-      // partition appears twice. Dedupe before comparing to the partition list; every scan
-      // below must still be the same index probe.
-      expect([...new Set(scans.map(scan => scan['Relation Name']))].sort()).toEqual(
-        await partitions()
-      );
+      // RELAY_READ is the production combined statement: each partition is probed exactly twice —
+      // once by the eligible lateral read (`Index Scan`) and once by the waiting scalar probe
+      // (`Index Only Scan`), both on the composite shard index with the row comparison.
+      const expectedPartitions = await partitions();
+      const byPartition = new Map<string, PlanNode[]>();
       for (const scan of scans) {
-        expect(['Index Scan', 'Index Only Scan']).toContain(scan['Node Type']);
-        expect(scan['Index Name']).toBe(`${scan['Relation Name']}_shard_txid_id_idx`);
+        const rel = scan['Relation Name'] ?? '';
+        const list = byPartition.get(rel) ?? [];
+        list.push(scan);
+        byPartition.set(rel, list);
+        expect(scan['Index Name']).toBe(`${rel}_shard_txid_id_idx`);
         expect(scan['Index Cond']).toMatch(ROW_COMPARISON);
+      }
+      expect([...byPartition.keys()].sort()).toEqual(expectedPartitions);
+      for (const partition of expectedPartitions) {
+        const types = (byPartition.get(partition) ?? []).map(scan => scan['Node Type']).sort();
+        expect(types).toEqual(['Index Only Scan', 'Index Scan']);
       }
       const relayed = scans.filter(scan => scan['Relation Name'] === OLD_PARTITION);
       expect(relayed.length).toBeGreaterThan(0);

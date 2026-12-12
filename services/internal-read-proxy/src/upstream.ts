@@ -147,10 +147,7 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
   },
   {
     guard: text =>
-      text.indexOf(' ') !== -1 ||
-      text.indexOf('\t') !== -1 ||
-      text.indexOf('\n') !== -1 ||
-      text.indexOf('\r') !== -1,
+      text.length >= 7 && (text.indexOf('b') !== -1 || text.indexOf('B') !== -1) && /\s/.test(text),
     pattern: /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi,
     replacement: `$1 ${SECRET}`,
   },

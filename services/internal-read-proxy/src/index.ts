@@ -814,12 +814,9 @@ export async function handleRequest(
         routeRequest.buildAuditMetadata().catch(() => null),
       ]);
       if (!authority.ok) {
-        if (authority.kind === 'unavailable') {
-          return await handleAuthorityDenied(hint, authority);
-        }
-        // Confirm the token is still live and consume its rate window in the ledger before
-        // disclosing an authority denial reason (so an already-revoked/expired token gets plain
-        // 401 with no query.denied leak, and live tokens still pay rate accounting on denials).
+        // Confirm the token is still live and consume its rate window in the ledger on every
+        // unsuccessful authority outcome (including 503 unavailable) so warm-path rate accounting
+        // and 401-on-revoked behavior match the cold path identically.
         let liveCheck: AuthenticateTokenOutcome;
         try {
           liveCheck = await plainRpcResult(
@@ -1225,9 +1222,11 @@ export async function sweepActiveTokensAgainstUtsFeed(
             revoked += res.revoked;
             continue;
           } catch (batchErr) {
+            // Always obtain a fresh DO stub after any RPC exception before calling later chunks
+            // or fallback methods (Cloudflare DurableObjectStub exception contract).
+            ledger = tokenLedgerStub(env, config, service);
             if (isMissingRpcMethod(batchErr, 'applyFeedSweepBatch')) {
               useFallback = true;
-              ledger = tokenLedgerStub(env, config, service);
             } else {
               console.warn(
                 JSON.stringify({
@@ -1240,15 +1239,15 @@ export async function sweepActiveTokensAgainstUtsFeed(
             }
           }
         }
-        const fallbackLedger = ledger;
         for (let fb = 0; fb < chunk.length; fb += SWEEP_FALLBACK_CONCURRENCY) {
           const fbSlice = chunk.slice(fb, fb + SWEEP_FALLBACK_CONCURRENCY);
           await Promise.all(
             fbSlice.map(async item => {
+              const itemLedger = tokenLedgerStub(env, config, service);
               try {
                 if (item.kind === 'ok') {
                   const coverage = await plainRpcResult(
-                    fallbackLedger.recordTokenFeedCheck({
+                    itemLedger.recordTokenFeedCheck({
                       tokenId: item.tokenId,
                       service,
                       ...(item.verifiedAtMs === undefined
@@ -1260,7 +1259,7 @@ export async function sweepActiveTokensAgainstUtsFeed(
                   if (coverage.status === 'revoked_coverage_gap') revoked += 1;
                 } else {
                   const res = await plainRpcResult(
-                    fallbackLedger.revokeTokenFromFeed({
+                    itemLedger.revokeTokenFromFeed({
                       tokenId: item.tokenId,
                       service,
                       reason: 'revoked_session',

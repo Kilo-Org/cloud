@@ -485,4 +485,11 @@ describe('fetchWebEligibility', () => {
     expect(mintTokens).not.toHaveBeenCalled();
     expect(webFetch).not.toHaveBeenCalled();
   });
+
+  it('redacts Bearer and Basic credentials separated by non-ASCII or form-feed whitespace', () => {
+    expect(redactSensitive('Bearer\u00a0secretToken123')).toBe('Bearer [secret]');
+    expect(redactSensitive('Bearer\fsecretToken123')).toBe('Bearer [secret]');
+    expect(redactSensitive('Basic\vYWxpY2U6c2VjcmV0')).toBe('Basic [secret]');
+    expect(redactSensitive('Basic\u3000YWxpY2U6c2VjcmV0')).toBe('Basic [secret]');
+  });
 });

@@ -1,5 +1,4 @@
 const mockRevokeSubject = jest.fn();
-const mockMintRevokeStsToken = jest.fn();
 
 jest.mock('./client', () => ({
   InternalReadProxyDeadlineExceededError: class InternalReadProxyDeadlineExceededError extends Error {
@@ -9,7 +8,6 @@ jest.mock('./client', () => ({
     }
   },
   revokeInternalReadProxySubject: (...args: unknown[]) => mockRevokeSubject(...args),
-  mintInternalReadProxyRevokeStsToken: (...args: unknown[]) => mockMintRevokeStsToken(...args),
 }));
 
 type PendingRow = {
@@ -76,22 +74,20 @@ describe('drainPendingReadProxyRevocations', () => {
     mockPendingRows.length = 0;
     mockUpdateSets.length = 0;
     mockFailDeliveredUpdate.value = false;
-    mockMintRevokeStsToken.mockResolvedValue('sts-token');
     mockRevokeSubject.mockResolvedValue({ status: 'revoked' });
   });
 
-  it('returns immediately without minting a token when nothing is pending', async () => {
+  it('returns immediately when nothing is pending', async () => {
     await expect(drainPendingReadProxyRevocations()).resolves.toEqual({
       attempted: 0,
       delivered: 0,
       failed: 0,
     });
-    expect(mockMintRevokeStsToken).not.toHaveBeenCalled();
     expect(mockRevokeSubject).not.toHaveBeenCalled();
     expect(mockUpdateSets).toEqual([]);
   });
 
-  it('mints one STS token for the batch, delivers distinct subjects concurrently, keeps per-subject order, and persists one batched delivered_at update', async () => {
+  it('delivers distinct subjects concurrently, keeps per-subject order, and persists one batched delivered_at update', async () => {
     mockPendingRows.push(row('a1', 'user-a'), row('b1', 'user-b'), row('a2', 'user-a'));
     const events: string[] = [];
     let inFlight = 0;
@@ -116,11 +112,7 @@ describe('drainPendingReadProxyRevocations', () => {
       failed: 0,
     });
 
-    expect(mockMintRevokeStsToken).toHaveBeenCalledTimes(1);
     expect(mockRevokeSubject).toHaveBeenCalledTimes(3);
-    for (const call of mockRevokeSubject.mock.calls) {
-      expect(call[1]).toMatchObject({ stsToken: 'sts-token' });
-    }
     // Distinct subjects overlapped; subject A's second row waited for its first.
     expect(maxInFlight).toBeGreaterThan(1);
     expect(events.indexOf('start:a2')).toBeGreaterThan(events.indexOf('end:a1'));
@@ -164,16 +156,15 @@ describe('drainPendingReadProxyRevocations', () => {
     expect(deliveredUpdates).toHaveLength(1);
   });
 
-  it('records the mint failure as an attempt on every pending row when the STS token fetch fails', async () => {
+  it('records delivery exceptions as failed attempts on affected rows', async () => {
     mockPendingRows.push(row('a1', 'user-a'), row('b1', 'user-b'));
-    mockMintRevokeStsToken.mockRejectedValue(new Error('sts down'));
+    mockRevokeSubject.mockRejectedValue(new Error('sts down'));
 
     await expect(drainPendingReadProxyRevocations(20)).resolves.toEqual({
       attempted: 2,
       delivered: 0,
       failed: 2,
     });
-    expect(mockRevokeSubject).not.toHaveBeenCalled();
     expect(mockUpdateSets).toHaveLength(2);
     for (const set of mockUpdateSets) {
       expect(set).toMatchObject({ last_error: 'sts down' });
@@ -181,18 +172,17 @@ describe('drainPendingReadProxyRevocations', () => {
     }
   });
 
-  it('attempts nothing when the STS mint exceeds the deadline', async () => {
+  it('leaves rows untouched when delivery throws deadline-exceeded', async () => {
     mockPendingRows.push(row('a1', 'user-a'));
-    mockMintRevokeStsToken.mockRejectedValue(new InternalReadProxyDeadlineExceededError());
+    mockRevokeSubject.mockRejectedValue(new InternalReadProxyDeadlineExceededError());
 
     await expect(
       drainPendingReadProxyRevocations(20, { deadlineMs: Date.now() + 1_000 })
     ).resolves.toEqual({ attempted: 0, delivered: 0, failed: 0 });
-    expect(mockRevokeSubject).not.toHaveBeenCalled();
     expect(mockUpdateSets).toEqual([]);
   });
 
-  it('starts no row once the deadline has passed after the token mint', async () => {
+  it('starts no row once the deadline has already passed', async () => {
     mockPendingRows.push(row('a1', 'user-a'), row('b1', 'user-b'));
     const deadlineMs = Date.now() + 60_000;
     const nowSpy = jest.spyOn(Date, 'now').mockReturnValue(deadlineMs + 1);
@@ -205,7 +195,6 @@ describe('drainPendingReadProxyRevocations', () => {
     } finally {
       nowSpy.mockRestore();
     }
-    expect(mockMintRevokeStsToken).toHaveBeenCalledTimes(1);
     expect(mockRevokeSubject).not.toHaveBeenCalled();
     expect(mockUpdateSets).toEqual([]);
   });
@@ -220,11 +209,13 @@ describe('deliverReadProxyRevocationRow', () => {
     mockRevokeSubject.mockResolvedValue({ status: 'revoked' });
   });
 
-  it('passes a pre-fetched stsToken through and records delivered_at', async () => {
-    const outcome = await deliverReadProxyRevocationRow(
-      { id: 'op-1', user_id: 'user-a', target_generation: 3, reason: 'admin_demoted' },
-      { stsToken: 'shared-token' }
-    );
+  it('delivers one revocation row and records delivered_at', async () => {
+    const outcome = await deliverReadProxyRevocationRow({
+      id: 'op-1',
+      user_id: 'user-a',
+      target_generation: 3,
+      reason: 'admin_demoted',
+    });
     expect(outcome).toBe('delivered');
     expect(mockRevokeSubject).toHaveBeenCalledWith(
       {
@@ -233,7 +224,7 @@ describe('deliverReadProxyRevocationRow', () => {
         maxGeneration: 2,
         reason: 'admin_demoted',
       },
-      { stsToken: 'shared-token' }
+      {}
     );
     expect(mockUpdateSets).toHaveLength(1);
     expect(mockUpdateSets[0]).toMatchObject({ last_error: null });

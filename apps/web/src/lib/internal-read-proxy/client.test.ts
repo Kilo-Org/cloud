@@ -19,7 +19,6 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
 import {
   InternalReadProxyDeadlineExceededError,
   InternalReadProxyStepUpRequiredError,
-  mintInternalReadProxyRevokeStsToken,
   mintInternalReadProxyToken,
   revokeInternalReadProxySubject,
 } from './client';
@@ -191,20 +190,7 @@ describe('internal-read-proxy web client', () => {
     stalled.resolve();
   });
 
-  it('reuses a pre-fetched stsToken for subject revocation without minting', async () => {
-    jest.mocked(fetch).mockResolvedValue(Response.json({ status: 'revoked', revokedCount: 1 }));
-    const result = await revokeInternalReadProxySubject(
-      { operationId: 'op-1', subject: 'user-1', maxGeneration: 1, reason: 'permission_revoked' },
-      { stsToken: 'shared-token' }
-    );
-    expect(result.status).toBe('revoked');
-    expect(mockStsWithin).not.toHaveBeenCalled();
-    expect(mockWorkloadToken).not.toHaveBeenCalled();
-    const init = jest.mocked(fetch).mock.calls[0]?.[1];
-    expect(init?.headers).toMatchObject({ authorization: 'Bearer shared-token' });
-  });
-
-  it('mints the subject-revocation sts token once via the deadline-bounded helper', async () => {
+  it('mints the subject-revocation sts token via the deadline-bounded shared client', async () => {
     jest.mocked(fetch).mockResolvedValue(Response.json({ status: 'revoked', revokedCount: 1 }));
     const deadlineMs = Date.now() + 5_000;
     const result = await revokeInternalReadProxySubject(
@@ -222,9 +208,12 @@ describe('internal-read-proxy web client', () => {
     expect(init?.headers).toMatchObject({ authorization: 'Bearer sts-token' });
   });
 
-  it('mintInternalReadProxyRevokeStsToken throws deadline-exceeded for a past deadline', async () => {
+  it('throws deadline-exceeded for a past deadline before minting', async () => {
     await expect(
-      mintInternalReadProxyRevokeStsToken({ deadlineMs: Date.now() - 1 })
+      revokeInternalReadProxySubject(
+        { operationId: 'op-1', subject: 'user-1', maxGeneration: 1, reason: 'permission_revoked' },
+        { deadlineMs: Date.now() - 1 }
+      )
     ).rejects.toBeInstanceOf(InternalReadProxyDeadlineExceededError);
     expect(mockStsWithin).not.toHaveBeenCalled();
   });

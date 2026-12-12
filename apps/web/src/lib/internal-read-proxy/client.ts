@@ -229,54 +229,32 @@ export class InternalReadProxyDeadlineExceededError extends Error {
   }
 }
 
-/**
- * Mints the subject-revocation STS bearer once so a drain batch can share it
- * across every row instead of paying an STS round trip (or cache lookup) per
- * row. Bounded by `deadlineMs` when given; a mint that times out against the
- * deadline throws `InternalReadProxyDeadlineExceededError`.
- */
-export async function mintInternalReadProxyRevokeStsToken(
+export async function revokeInternalReadProxySubject(
+  input: InternalReadProxyRevokeSubjectRequest,
   options: { deadlineMs?: number } = {}
-): Promise<string> {
+): Promise<InternalReadProxyManageResult> {
   const mintTimeoutMs =
     options.deadlineMs !== undefined ? options.deadlineMs - Date.now() : undefined;
   if (mintTimeoutMs !== undefined && mintTimeoutMs <= 0) {
     throw new InternalReadProxyDeadlineExceededError();
   }
+  let workloadToken: string;
   try {
     const localIssuer = localStsIssuer();
-    return mintTimeoutMs !== undefined
-      ? await stsServiceTokenWithin(
-          localIssuer ?? 'production',
-          STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
-          { timeoutMs: mintTimeoutMs }
-        )
-      : await mintStsToken(STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE);
+    workloadToken =
+      mintTimeoutMs !== undefined
+        ? await stsServiceTokenWithin(
+            localIssuer ?? 'production',
+            STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+            { timeoutMs: mintTimeoutMs }
+          )
+        : await mintStsToken(STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE);
   } catch (error) {
     if (error instanceof StsTokenTimeoutError) {
       throw new InternalReadProxyDeadlineExceededError();
     }
     throw error;
   }
-}
-
-export async function revokeInternalReadProxySubject(
-  input: InternalReadProxyRevokeSubjectRequest,
-  options: { deadlineMs?: number; stsToken?: string } = {}
-): Promise<InternalReadProxyManageResult> {
-  if (
-    options.deadlineMs !== undefined &&
-    options.deadlineMs - Date.now() <= 0 &&
-    options.stsToken === undefined
-  ) {
-    throw new InternalReadProxyDeadlineExceededError();
-  }
-  const workloadToken =
-    options.stsToken !== undefined && options.stsToken !== ''
-      ? options.stsToken
-      : await mintInternalReadProxyRevokeStsToken(
-          options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}
-        );
   const remainingMs =
     options.deadlineMs !== undefined
       ? Math.min(REQUEST_TIMEOUT_MS, options.deadlineMs - Date.now())

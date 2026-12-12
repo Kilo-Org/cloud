@@ -3,11 +3,7 @@ import type { InternalReadProxyRevokeSubjectRequest } from '@kilocode/sts-contra
 import { internal_read_proxy_revocations } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { and, asc, eq, inArray, isNull, sql } from 'drizzle-orm';
-import {
-  InternalReadProxyDeadlineExceededError,
-  mintInternalReadProxyRevokeStsToken,
-  revokeInternalReadProxySubject,
-} from './client';
+import { InternalReadProxyDeadlineExceededError, revokeInternalReadProxySubject } from './client';
 
 export type ReadProxyRevocationReason = InternalReadProxyRevokeSubjectRequest['reason'];
 
@@ -78,7 +74,7 @@ type RevocationAttempt =
 /** Calls the proxy for one row without persisting anything; callers record the outcome. */
 async function attemptRevocation(
   row: ReadProxyRevocationRow,
-  options: { deadlineMs?: number; stsToken?: string }
+  options: { deadlineMs?: number }
 ): Promise<RevocationAttempt> {
   if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
     return { outcome: 'deadline_exceeded' };
@@ -92,10 +88,7 @@ async function attemptRevocation(
         maxGeneration: Math.max(0, row.target_generation - 1),
         reason: toRevocationReason(row.reason),
       },
-      {
-        ...(options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}),
-        ...(options.stsToken !== undefined ? { stsToken: options.stsToken } : {}),
-      }
+      options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}
     );
   } catch (error) {
     if (error instanceof InternalReadProxyDeadlineExceededError) {
@@ -121,7 +114,7 @@ async function attemptRevocation(
  */
 export async function deliverReadProxyRevocationRow(
   row: ReadProxyRevocationRow,
-  options: { deadlineMs?: number; stsToken?: string } = {}
+  options: { deadlineMs?: number } = {}
 ): Promise<'delivered' | 'failed' | 'deadline_exceeded'> {
   const attempt = await attemptRevocation(row, options);
   if (attempt.outcome === 'deadline_exceeded') {
@@ -153,11 +146,12 @@ export async function deliverReadProxyRevocationRow(
  * a failing row never starves newer revocations. Sends `maxGeneration = target_generation - 1`
  * so tokens issued at the new bumped generation remain valid.
  *
- * One STS token is minted for the whole batch. Rows are grouped by subject so
- * rows for one subject stay strictly ordered while distinct subjects deliver
- * concurrently (up to `DRAIN_CONCURRENCY` queues). Rows the proxy confirms are
- * persisted with a single batched `delivered_at` UPDATE; if that UPDATE fails
- * those rows count as `'failed'`, matching the single-row contract.
+ * Rows are grouped by subject so rows for one subject stay strictly ordered while
+ * distinct subjects deliver concurrently (up to `DRAIN_CONCURRENCY` queues) through
+ * the shared STS service-token client (which handles caching, mint coalescing,
+ * renewal, and denial invalidation). Rows the proxy confirms are persisted with a
+ * single batched `delivered_at` UPDATE; if that UPDATE fails those rows count as
+ * `'failed'`, matching the single-row contract.
  */
 export async function drainPendingReadProxyRevocations(
   limit = 20,
@@ -178,40 +172,6 @@ export async function drainPendingReadProxyRevocations(
     .limit(limit);
   if (pending.length === 0) {
     return { attempted: 0, delivered: 0, failed: 0 };
-  }
-
-  // Refresh the shared STS bearer if the drain runs longer than 20s (safely under the STS
-  // client's 30s held-token reuse margin during a 40s cron window), coalescing concurrent refreshes.
-  const STS_BATCH_REFRESH_MS = 20_000;
-  let stsToken: string;
-  let stsTokenMintedAt = Date.now();
-  let refreshingToken: Promise<string> | null = null;
-  try {
-    stsToken = await mintInternalReadProxyRevokeStsToken(
-      options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}
-    );
-    stsTokenMintedAt = Date.now();
-  } catch (error) {
-    if (error instanceof InternalReadProxyDeadlineExceededError) {
-      // No row was started; every pending row stays untouched for the next tick.
-      return { attempted: 0, delivered: 0, failed: 0 };
-    }
-    // Match the old per-row accounting: each row records the mint failure as an
-    // attempt and counts as failed, stopping at the deadline.
-    const msg = error instanceof Error ? error.message.slice(0, 240) : 'unknown_error';
-    let attempted = 0;
-    for (const row of pending) {
-      if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
-        break;
-      }
-      try {
-        await recordAttempt(row.id, { lastError: msg });
-      } catch {
-        // The delivery already failed; a failed attempt record does not change that.
-      }
-      attempted += 1;
-    }
-    return { attempted, delivered: 0, failed: attempted };
   }
 
   const queuesBySubject = new Map<string, ReadProxyRevocationRow[]>();
@@ -241,57 +201,15 @@ export async function drainPendingReadProxyRevocations(
         if (options.deadlineMs !== undefined && Date.now() >= options.deadlineMs) {
           return;
         }
-        let bearer = stsToken;
-        if (Date.now() - stsTokenMintedAt >= STS_BATCH_REFRESH_MS) {
-          try {
-            refreshingToken ??= mintInternalReadProxyRevokeStsToken(
-              options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}
-            ).finally(() => {
-              refreshingToken = null;
-            });
-            stsToken = await refreshingToken;
-            stsTokenMintedAt = Date.now();
-            bearer = stsToken;
-          } catch (refreshError) {
-            if (refreshError instanceof InternalReadProxyDeadlineExceededError) {
-              return;
-            }
-            // Fall through with existing bearer or let the delivery record the failure cleanly.
-          }
-        }
-        const rowPayload = {
-          id: row.id,
-          user_id: row.user_id,
-          target_generation: row.target_generation,
-          reason: row.reason,
-        };
-        let attempt = await attemptRevocation(rowPayload, {
-          stsToken: bearer,
-          ...(options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}),
-        });
-        if (
-          attempt.outcome === 'failed' &&
-          attempt.lastError === 'identity_rejected' &&
-          (options.deadlineMs === undefined || Date.now() < options.deadlineMs)
-        ) {
-          try {
-            refreshingToken ??= mintInternalReadProxyRevokeStsToken(
-              options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}
-            ).finally(() => {
-              refreshingToken = null;
-            });
-            stsToken = await refreshingToken;
-            stsTokenMintedAt = Date.now();
-            attempt = await attemptRevocation(rowPayload, {
-              stsToken,
-              ...(options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}),
-            });
-          } catch (retryError) {
-            if (retryError instanceof InternalReadProxyDeadlineExceededError) {
-              return;
-            }
-          }
-        }
+        const attempt = await attemptRevocation(
+          {
+            id: row.id,
+            user_id: row.user_id,
+            target_generation: row.target_generation,
+            reason: row.reason,
+          },
+          options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}
+        );
         if (attempt.outcome === 'deadline_exceeded') {
           // Leave the interrupted row (and its queue) pending for the next tick.
           return;

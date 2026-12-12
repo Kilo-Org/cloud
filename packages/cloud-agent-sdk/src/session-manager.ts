@@ -3813,7 +3813,14 @@ function createSessionManager(config: SessionManagerConfig): SessionManager {
           if (current === null) return;
           const next = event.hostedStorageLimit ? true : undefined;
           if (current.hostedStorageLimit === next) return;
-          store.set(fetchedSessionDataAtom, { ...current, hostedStorageLimit: next });
+          // `exactOptionalPropertyTypes` forbids writing undefined into an optional property, so
+          // the false state is represented by omitting the key.
+          const rest = { ...current };
+          delete rest.hostedStorageLimit;
+          store.set(
+            fetchedSessionDataAtom,
+            event.hostedStorageLimit ? { ...rest, hostedStorageLimit: true } : rest
+          );
           return;
         }
         if (event.type === 'workspace.preparation.settled') {

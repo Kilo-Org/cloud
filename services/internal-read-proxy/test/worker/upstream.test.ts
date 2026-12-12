@@ -184,13 +184,13 @@ describe('redactSensitive', () => {
   });
 
   it('preserves colliding redacted keys in linear time without overwriting', () => {
-    expect(
-      redactSensitiveDeep({ '[email]#2': 0, 'a@example.com': 1, 'b@example.com': 2 })
-    ).toEqual({
-      '[email]#2': 0,
-      '[email]': 1,
-      '[email]#3': 2,
-    });
+    expect(redactSensitiveDeep({ '[email]#2': 0, 'a@example.com': 1, 'b@example.com': 2 })).toEqual(
+      {
+        '[email]#2': 0,
+        '[email]': 1,
+        '[email]#3': 2,
+      }
+    );
     const many: Record<string, number> = {};
     for (let i = 0; i < 4000; i += 1) many[`user${i}@example.com`] = i;
     const started = performance.now();

@@ -72,12 +72,7 @@ function redactAeValue(value: unknown, depth = 0): unknown {
   const out: Record<string, unknown> = {};
   const nextSuffix = new Map<string, number>();
   for (const [key, item] of Object.entries(value)) {
-    assignRedactedProperty(
-      out,
-      redactAeText(key),
-      redactAeField(key, item, depth + 1),
-      nextSuffix
-    );
+    assignRedactedProperty(out, redactAeText(key), redactAeField(key, item, depth + 1), nextSuffix);
   }
   return out;
 }

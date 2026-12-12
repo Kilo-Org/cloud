@@ -19,6 +19,11 @@ export type GateResult = { ok: true } | { ok: false; reason: SecretCrudRefusalRe
 
 const OK: GateResult = { ok: true };
 
+/** The reserved shared group folder: it has no owning workload, so no automated mutation may target it. */
+export function isReservedSharedFolder(folder: string): boolean {
+  return folder === SHARED_FOLDER_PATH;
+}
+
 /** Whether `policy` declares `key` as a granted secret name or an approved alias name/target. */
 function declares(policy: Policy, key: string): boolean {
   if (policy.secrets.includes(key)) return true;
@@ -42,7 +47,7 @@ export function checkProductionWriteTarget(
   folder: string,
   key: string
 ): GateResult {
-  if (folder === SHARED_FOLDER_PATH) return { ok: false, reason: 'folder_not_canonical_owner' };
+  if (isReservedSharedFolder(folder)) return { ok: false, reason: 'folder_not_canonical_owner' };
   if (isMintingFolder(folder)) return { ok: false, reason: 'minting_folder_blocked' };
   if (folder === '/shared') {
     return policies.some(policy => declares(policy, key))
@@ -70,7 +75,7 @@ export function checkZeroPolicyRefs(
   if (isMintingFolder(folder)) return { ok: false, reason: 'minting_folder_blocked' };
   // The reserved group folder has no owning workload, so its reader set is every opted-in
   // policy: zero references can never be proven, with or without a current member policy.
-  if (folder === SHARED_FOLDER_PATH) return { ok: false, reason: 'still_referenced_in_policy' };
+  if (isReservedSharedFolder(folder)) return { ok: false, reason: 'still_referenced_in_policy' };
   if (folder === '/shared') {
     return policies.some(policy => declares(policy, key))
       ? { ok: false, reason: 'still_referenced_in_policy' }

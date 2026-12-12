@@ -1,7 +1,7 @@
 import { SecretNameSchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
 import type { ManagerEntry } from '../infisical/client';
-import type { SecretAliases } from '../policy/schema';
+import { SHARED_FOLDER_PATH, type SecretAliases } from '../policy/schema';
 import type { BundleSecrets } from '../types';
 
 export type RefusedReference = { path: string; name: string; version: number };
@@ -100,7 +100,8 @@ export function acceptFolderRead(
           path: entry.path,
           name: entry.name,
           version: entry.version,
-          target: referenceTarget(entry, prefix),
+          // The reserved group folder never resolves references: its rows are plain or refused.
+          target: entry.path === SHARED_FOLDER_PATH ? null : referenceTarget(entry, prefix),
         });
       } else {
         entries.push(entry);
@@ -124,7 +125,11 @@ export function acceptFolderRead(
     const key = entryKey(reference);
     const prior = previousEntries.get(key);
     const approved = aliasesByPath.get(reference.path)?.[reference.name];
-    const denied = target !== null && target !== approved;
+    // The reserved group folder never resolves a reference and never retains the literal it
+    // replaced, so its rows are plain or refused with no last-good carried on any read. Any
+    // other row keeps the authorized last-good copy when its target is absent.
+    const denied =
+      reference.path === SHARED_FOLDER_PATH || (target !== null && target !== approved);
     const canonical = target !== null && !denied ? targets?.get(target) : undefined;
     const lastGood =
       !denied &&

@@ -402,6 +402,60 @@ describe('manager reads', () => {
     expect(errors).toHaveBeenCalled();
   });
 
+  it('shared folder: a refused group interpolation retains no prior literal on fresh read or 304', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const manager = installManager({
+      secrets: [
+        secret('/workloads/kwf', 'GROUP_SECRET', 'group-literal-value'),
+        secret('/shared', 'CANONICAL', 'canonical-value'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy() });
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    const before = await readPinnedManagerSnapshots();
+    expect(
+      before
+        .get('/workloads')
+        ?.entries.some(
+          entry =>
+            entry.path === '/workloads/kwf' &&
+            entry.name === 'GROUP_SECRET' &&
+            entry.value === 'group-literal-value'
+        )
+    ).toBe(true);
+
+    // The plain group row becomes a refused interpolation: no last-good literal may be
+    // retained in the snapshot, on this fresh read or on the 304 re-resolution after it.
+    manager.setFolderSecrets('/workloads', [
+      secret('/workloads/kwf', 'GROUP_SECRET', '${development.shared.CANONICAL}'),
+    ]);
+    const built = await withPolicy(policies, async refresher => {
+      await refresher.refreshAll();
+      await refresher.refreshAll();
+      return buildBundle(refresher, 'kwf-janitor');
+    });
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'shared-copy',
+      source: 'shared',
+    });
+    const after = await readPinnedManagerSnapshots();
+    const workloads = after.get('/workloads');
+    expect(workloads?.refused).toContainEqual({
+      path: '/workloads/kwf',
+      name: 'GROUP_SECRET',
+      version: 1,
+    });
+    expect(
+      workloads?.entries.some(
+        entry => entry.path === '/workloads/kwf' && entry.name === 'GROUP_SECRET'
+      )
+    ).toBe(false);
+    expect(JSON.stringify(workloads)).not.toContain('group-literal-value');
+  });
+
   it('revalidates each folder with its ETag and builds from the stored copy on 304', async () => {
     const manager = installManager({ secrets: MANAGER });
     const refresher = getRefresherStub(env, config);

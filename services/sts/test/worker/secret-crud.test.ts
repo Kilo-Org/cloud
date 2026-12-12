@@ -5727,6 +5727,45 @@ secrets: [AUDIT_MAIN_KEY, AUDIT_REJECT_KEY, AUDIT_SELF_KEY]
     ).resolves.toMatchObject({ status: 'ok' });
   });
 
+  it('shared folder: devWrite and devDelete refuse the reserved group folder with zero manager calls', async () => {
+    const d = deps([], {
+      production: [entry('/workloads/kwf', 'KWF_GITHUB_REPO_TOKEN', 'prod-v')],
+    });
+    d.policies = [];
+    if (d.client === null || d.devClient === null) throw new Error('expected client and devClient');
+    const hasSpy = vi.spyOn(d.client, 'hasSecretForCrud');
+    const writeSpy = vi.spyOn(d.devClient, 'writeSecretForCrud');
+    const ensureSpy = vi.spyOn(d.devClient, 'ensureFolderForCrud');
+    const deleteSpy = vi.spyOn(d.devClient, 'deleteSecretForCrud');
+
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_WRITE_PATH,
+        {
+          environment: 'dev',
+          folder: '/workloads/kwf',
+          key: 'KWF_GITHUB_REPO_TOKEN',
+          value: 'x',
+          operation: 'update',
+        },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'folder_not_canonical_owner' });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_DELETE_PATH,
+        { environment: 'dev', folder: '/workloads/kwf', key: 'KWF_GITHUB_REPO_TOKEN' },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'still_referenced_in_policy' });
+    expect(hasSpy).not.toHaveBeenCalled();
+    expect(writeSpy).not.toHaveBeenCalled();
+    expect(ensureSpy).not.toHaveBeenCalled();
+    expect(deleteSpy).not.toHaveBeenCalled();
+  });
+
   it('devWrite enforces production parity on create and update, fails closed when unreachable, and lazily creates missing dev folders on create only', async () => {
     const d = deps([], {
       production: [entry('/shared', 'SHARED_ONLY_KEY', 'prod-v')],

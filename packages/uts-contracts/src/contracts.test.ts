@@ -1515,6 +1515,9 @@ describe('client vs server UTS access-token claim schemas', () => {
     }
 
     it('copies RPC data before disposing the original result', async () => {
+      const disposeSymbol: unknown = Reflect.get(Symbol, 'dispose');
+      expect(typeof disposeSymbol).toBe('symbol');
+      if (typeof disposeSymbol !== 'symbol') return;
       let disposed = false;
       const dispose = vi.fn(() => {
         disposed = true;
@@ -1525,11 +1528,11 @@ describe('client vs server UTS access-token claim schemas', () => {
           return 'answer';
         },
       };
-      Object.defineProperty(result, Symbol.dispose, { value: dispose });
+      Object.defineProperty(result, disposeSymbol, { value: dispose });
 
       const copy = await plainRpcResult(Promise.resolve(result));
       expect(copy).toEqual({ value: 'answer' });
-      expect(Object.getOwnPropertySymbols(copy)).not.toContain(Symbol.dispose);
+      expect(Object.getOwnPropertySymbols(copy)).not.toContain(disposeSymbol);
       expect(dispose).toHaveBeenCalledOnce();
     });
 

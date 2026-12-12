@@ -244,9 +244,13 @@ async function settleExecuted(
     } catch {
       // Recreate the stub after a transport exception: the cached one may keep failing.
       ledger = freshLedger();
-      const row = await ledger
-        .target({ requestId: params.requestId, staffSub: params.requesterSub, now: params.now })
-        .catch(() => null);
+      const row = await Promise.resolve(
+        ledger.target({
+          requestId: params.requestId,
+          staffSub: params.requesterSub,
+          now: params.now,
+        })
+      ).catch(() => null);
       if (row === null || 'reason' in row) return { kind: 'unavailable' };
       if (row.status === 'executed') return { kind: 'executed', request: toView(row) };
       // Only `executing` is retryable: another status means this claim cannot be moved to

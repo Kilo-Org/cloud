@@ -1839,6 +1839,30 @@ describe('createSessionManager', () => {
       ).toBe(true);
     });
 
+    it('clears the hosted storage refusal when the state returns to false', async () => {
+      const config = createMockConfig();
+      const mgr = createSessionManager(config);
+
+      await mgr.switchSession(kiloId('ses-1'));
+      mockSessionCallbacks.onEvent?.({
+        type: 'cloud.hosted.status',
+        cloudSessionId: 'agent-1',
+        hostedStorageLimit: true,
+      });
+      expect(
+        atomValue<FetchedSessionData>(config.store, mgr.atoms.fetchedSessionData).hostedStorageLimit
+      ).toBe(true);
+
+      mockSessionCallbacks.onEvent?.({
+        type: 'cloud.hosted.status',
+        cloudSessionId: 'agent-1',
+        hostedStorageLimit: false,
+      });
+
+      const data = atomValue<FetchedSessionData>(config.store, mgr.atoms.fetchedSessionData);
+      expect(data).not.toHaveProperty('hostedStorageLimit');
+    });
+
     it('does not carry a hosted storage refusal into a chat opened after it', async () => {
       const config = createMockConfig({
         fetchSession: jest

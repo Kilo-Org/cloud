@@ -41,6 +41,7 @@ import { generateSandboxId } from '../../src/sandbox-id.js';
 import { sessionDoName } from '../../src/session-identity.js';
 import { SessionSyncAuthorization } from '../../src/session-sync-authorization.js';
 import { SESSION_SYNC_LEASE_KEY } from '../../src/session-sync-hosted-lease.js';
+import { hostedLeaseTransitionId } from '../../src/session-sync-hosted-lifecycle.js';
 import type { AgentSandboxProvider } from '../../src/types.js';
 import type { ProviderAdapter, StopResult } from '../../src/sandbox-control/provider.js';
 import type * as LocalCredentialTransport from '../../src/uts-local-credentials.js';
@@ -1634,13 +1635,16 @@ describe('hosted precreate recovery', () => {
   it('stops after one budget refusal, then probes without precreate and binds a backfilled row', async () => {
     const { kiloId, stub, input } = await hostedRootFixture();
     const calls: string[] = [];
+    const advanceBodies: unknown[] = [];
+    const expectedTransitionId = await hostedLeaseTransitionId('alloc-a', 'wrapper-1');
     let hostedRow: { producerEpoch: number } | null = null;
 
     const outcome = await runInDurableObject(stub, async (instance, state) => {
       instance.env.WORKER_URL = WORKER_URL;
       instance.env.SESSION_SYNC = {
-        fetch: async (request: RequestInfo | URL) => {
-          const url = new URL(request instanceof Request ? request.url : String(request));
+        fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+          const request = new Request(input, init);
+          const url = new URL(request.url);
           calls.push(url.pathname);
           if (url.pathname.endsWith('/precreate')) {
             return Response.json(
@@ -1654,12 +1658,27 @@ describe('hosted precreate recovery', () => {
             );
           }
           if (url.pathname.endsWith('/advance-lease')) {
-            return hostedRow === null
-              ? Response.json(
-                  { error: { code: 'session_not_found', message: 'missing' } },
-                  { status: 404 }
-                )
-              : Response.json({ producerEpoch: hostedRow.producerEpoch, allocationID: 'alloc-a' });
+            const body = (await request.json()) as {
+              expectedEpoch?: number;
+            };
+            advanceBodies.push(body);
+            if (hostedRow === null)
+              return Response.json(
+                { error: { code: 'session_not_found', message: 'missing' } },
+                { status: 404 }
+              );
+            // Model Session Sync's compare-and-set: the row is created at epoch 0, so the probe
+            // commits epoch 1 only when it names exactly the stored epoch.
+            if (body.expectedEpoch !== hostedRow.producerEpoch)
+              return Response.json(
+                { error: { code: 'epoch_conflict', message: 'moved' } },
+                { status: 409 }
+              );
+            hostedRow = { producerEpoch: hostedRow.producerEpoch + 1 };
+            return Response.json({
+              producerEpoch: hostedRow.producerEpoch,
+              allocationID: 'alloc-a',
+            });
           }
           return new Response('route not modeled', { status: 501 });
         },
@@ -1691,8 +1710,9 @@ describe('hosted precreate recovery', () => {
         precreates: calls.filter(path => path.endsWith('/precreate')).length,
       };
 
-      // A backfill creates the hosted row: the next upload binds it without another precreate.
-      hostedRow = { producerEpoch: 1 };
+      // A backfill creates the hosted row at epoch 0: the next upload binds it without another
+      // precreate.
+      hostedRow = { producerEpoch: 0 };
       const second = await instance.ensureHostedLease({
         allocationID: 'alloc-a',
         wrapperInstanceID: 'wrapper-1',
@@ -1729,6 +1749,13 @@ describe('hosted precreate recovery', () => {
     expect(outcome.refusal).toBeUndefined();
     expect(outcome.summary).toBe(false);
     expect(outcome.precreates).toBe(1);
+    expect(advanceBodies).toHaveLength(2);
+    for (const body of advanceBodies) {
+      expect(body).toMatchObject({
+        expectedEpoch: 0,
+        transitionId: expectedTransitionId,
+      });
+    }
   });
 
   it('makes one attempt when a lease bind overlaps the registration precreate', async () => {
@@ -1776,15 +1803,38 @@ describe('hosted precreate recovery', () => {
       state.storage.kv.put('hosted_precreate_retry_at', 0);
       const registered = await instance.registerSessionFromMetadata(input);
       await precreateStarted;
+      // The bind first announces a precreate recovery and then queues behind the in-flight
+      // creation. Signal on the second serialized call, which is the bind itself, so the release
+      // below cannot race the queue.
+      let signalBindQueued!: () => void;
+      const bindQueued = new Promise<void>(resolve => {
+        signalBindQueued = resolve;
+      });
+      const creationHost = instance as unknown as {
+        runHostedCreation: (work: () => Promise<unknown>) => Promise<unknown>;
+      };
+      const runHostedCreation = creationHost.runHostedCreation.bind(instance);
+      let creationCalls = 0;
+      creationHost.runHostedCreation = work => {
+        creationCalls += 1;
+        if (creationCalls === 2) signalBindQueued();
+        return runHostedCreation(work);
+      };
       // The sandbox hello starts a bind while the registration's precreate is still in flight.
       const binding = instance.ensureHostedLease({
         allocationID: 'alloc-a',
         wrapperInstanceID: 'wrapper-1',
         incarnationSeq: 1,
       });
-      await new Promise(resolve => setTimeout(resolve, 20));
+      const settledBinding = binding.then(
+        value => ({ ok: true as const, value }),
+        error => ({ ok: false as const, error })
+      );
+      await bindQueued;
       releasePrecreate();
-      const bind = await binding;
+      const settled = await settledBinding;
+      if (!settled.ok) throw settled.error;
+      const bind = settled.value;
       return {
         registered,
         bind,

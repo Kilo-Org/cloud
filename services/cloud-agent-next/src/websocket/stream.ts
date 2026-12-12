@@ -374,14 +374,14 @@ export function createStreamHandler(
 
         // The durable hosted state follows the transcript replay on every connect, so it never
         // depends on the client's cursor or on the metadata read that opened the chat.
-        if (options?.deriveHostedStorageLimit !== undefined) {
-          const hostedStorageLimit = await options.deriveHostedStorageLimit();
-          const eventTypes = filters.eventTypes;
-          if (
-            !eventTypes ||
-            eventTypes.length === 0 ||
-            eventTypes.includes('cloud.hosted.status')
-          ) {
+        const hostedEventTypes = filters.eventTypes;
+        const shouldSendHostedStatus =
+          !hostedEventTypes ||
+          hostedEventTypes.length === 0 ||
+          hostedEventTypes.includes('cloud.hosted.status');
+        if (options?.deriveHostedStorageLimit !== undefined && shouldSendHostedStatus) {
+          try {
+            const hostedStorageLimit = await options.deriveHostedStorageLimit();
             sendIfAuthorized(
               JSON.stringify({
                 eventId: 0,
@@ -391,6 +391,9 @@ export function createStreamHandler(
                 data: { cloudSessionId: sessionId, hostedStorageLimit },
               })
             );
+          } catch {
+            // Optional state must not fail the bootstrap: the next connect tries again.
+            logger.warn('Hosted storage state unavailable');
           }
         }
         if (pendingInteractions) {

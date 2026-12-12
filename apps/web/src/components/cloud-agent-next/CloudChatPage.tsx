@@ -1619,9 +1619,12 @@ export default function CloudChatPage({
       : null;
   // A durable limit reason from the session read, independent of the current turn: the chat still
   // runs, but Session Sync refused its hosted row, so it is missing from the hosted session list.
-  // Gate on the fetched data belonging to the chat in the URL, never on transcript loading.
+  // Gate on the fetched data belonging to the chat named in the URL; a route with no chat shows no
+  // notice.
   const hostedStorageLimitMessage =
-    isCurrentSession && fetchedSessionData?.hostedStorageLimit === true
+    isCurrentSession &&
+    sessionIdFromParams !== null &&
+    fetchedSessionData?.hostedStorageLimit === true
       ? 'Hosted session storage limit reached.'
       : null;
   const failedMessageRetry =

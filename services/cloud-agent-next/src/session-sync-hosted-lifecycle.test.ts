@@ -412,6 +412,11 @@ describe('hosted lease advance', () => {
       })
     ).resolves.toEqual({ ok: false, kind: 'not_hosted', code: '404:session_not_found' });
     expect(requests.map(request => request.url.split('/').at(-1))).toEqual(['advance-lease']);
+    expect(requests[0]?.body).toMatchObject({
+      expectedEpoch: 0,
+      transitionId: '33333333-3333-5333-8333-333333333333',
+      nextAllocationID: 'alloc-a',
+    });
   });
 
   it('binds a confirmed hosted row during a refusal probe', async () => {
@@ -427,6 +432,11 @@ describe('hosted lease advance', () => {
       })
     ).resolves.toEqual({ ok: true, producerEpoch: 1 });
     expect(requests.map(request => request.url.split('/').at(-1))).toEqual(['advance-lease']);
+    expect(requests[0]?.body).toMatchObject({
+      expectedEpoch: 0,
+      transitionId: '33333333-3333-5333-8333-333333333333',
+      nextAllocationID: 'alloc-a',
+    });
   });
 
   it('fails closed when the deployment binds no Session Sync service', async () => {

@@ -1513,6 +1513,56 @@ describe('readBrowserSessionForRequest', () => {
     expect(await endBrowserSession(setup, sessionCookie)).toMatchObject({ kind: 'ended' });
     releaseTouch.resolve();
     expect(await pendingTouch).toEqual({ kind: 'account_held', retryAfterSeconds: null });
+
+    // An indeterminate touch failure (e.g. timeout) after a local invalidation also fails closed
+    // instead of returning permissive `failed`.
+    const { sessionCookie: secondCookie } = await signIn();
+    const secondRead = await readBrowserSessionForRequest(setup, secondCookie);
+    if (secondRead.status !== 'active') throw new Error('expected active');
+    const releaseTimeout = Promise.withResolvers<void>();
+    const timeoutStarted = Promise.withResolvers<void>();
+    const timeoutSetup: BrowserSessionSetup = {
+      ...setup,
+      client: {
+        ...setup.client,
+        async touchSession() {
+          timeoutStarted.resolve();
+          await releaseTimeout.promise;
+          return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
+        },
+      },
+    };
+    const pendingTimeoutTouch = touchBrowserSession(timeoutSetup, secondRead.handle);
+    await timeoutStarted.promise;
+    expect(await endBrowserSession(setup, secondCookie)).toMatchObject({ kind: 'ended' });
+    releaseTimeout.resolve();
+    expect(await pendingTimeoutTouch).toEqual({ kind: 'account_held', retryAfterSeconds: null });
+
+    // Overlapping touches against a rolled-back issuer that omits `session_deadline` drop only the
+    // read cache and never misclassify a sibling touch as `account_held`.
+    const { sessionCookie: thirdCookie } = await signIn();
+    const thirdRead = await readBrowserSessionForRequest(setup, thirdCookie);
+    if (thirdRead.status !== 'active') throw new Error('expected active');
+    const releaseFirst = Promise.withResolvers<void>();
+    const releaseSecond = Promise.withResolvers<void>();
+    let touchCount = 0;
+    const noDeadlineSetup: BrowserSessionSetup = {
+      ...setup,
+      client: {
+        ...setup.client,
+        async touchSession() {
+          const idx = ++touchCount;
+          await (idx === 1 ? releaseFirst.promise : releaseSecond.promise);
+          return { kind: 'ok', value: { sessionDeadline: null } };
+        },
+      },
+    };
+    const t1 = touchBrowserSession(noDeadlineSetup, thirdRead.handle);
+    const t2 = touchBrowserSession(noDeadlineSetup, thirdRead.handle);
+    releaseFirst.resolve();
+    expect(await t1).toEqual({ kind: 'touched' });
+    releaseSecond.resolve();
+    expect(await t2).toEqual({ kind: 'touched' });
   });
 });
 

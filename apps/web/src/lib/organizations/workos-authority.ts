@@ -156,45 +156,14 @@ export async function lookupWorkosConnection(
  * leave that sign-in unanswered. The read stops as soon as the active set is past
  * `maxActiveConnections`, because the answer could not carry it.
  *
- * When `knownWorkosOrganizationId` is supplied (from Postgres `organizations.external_org_id` or a
- * prior lookup), connection enumeration overlaps with `getOrganizationByExternalId` and is used
- * only if the live forward mapping still points to that exact WorkOS organization id.
+ * Always resolves the live WorkOS organization first and enumerates active connections strictly
+ * afterward so UTS callback settlement never relies on a pre-deactivation connection list.
  */
 export async function lookupLiveSso(
   appOrganizationId: string,
-  maxActiveConnections: number,
-  knownWorkosOrganizationId?: string | null
+  maxActiveConnections: number
 ): Promise<LiveWorkosAuthority> {
   const workos = await getWorkOsClient();
-  if (knownWorkosOrganizationId) {
-    const speculativeConnections = activeWorkosConnections(
-      workos,
-      knownWorkosOrganizationId,
-      maxActiveConnections
-    ).then(
-      value => ({ ok: true as const, value }),
-      error => ({ ok: false as const, error })
-    );
-    const organization = await workosOrganization(workos, appOrganizationId);
-    if (!organization) return { status: 'not_found' };
-    if (organization.id === knownWorkosOrganizationId) {
-      const connResult = await speculativeConnections;
-      if (!connResult.ok) {
-        if (!isWorkosNotFound(connResult.error)) throw connResult.error;
-        return readWorkosAuthority(workos, organization, maxActiveConnections);
-      }
-      if (connResult.value.exceeded) return { status: 'too_many_connections' };
-      return {
-        status: 'ok',
-        authority: {
-          id: organization.id,
-          connectionIds: connResult.value.connectionIds,
-          verifiedDomains: verifiedDomainsOf(organization),
-        },
-      };
-    }
-    return readWorkosAuthority(workos, organization, maxActiveConnections);
-  }
   const organization = await workosOrganization(workos, appOrganizationId);
   if (!organization) return { status: 'not_found' };
   return readWorkosAuthority(workos, organization, maxActiveConnections);

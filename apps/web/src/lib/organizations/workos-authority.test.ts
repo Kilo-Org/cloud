@@ -136,34 +136,6 @@ describe('lookupLiveSso', () => {
       },
     });
   });
-
-  test('overlaps listConnections when knownWorkosOrganizationId matches and falls back on drift', async () => {
-    providerPages([{ id: 'conn_active', state: 'active', organizationId: 'org_workos' }]);
-    await expect(lookupLiveSso('app-org', 5, 'org_workos')).resolves.toEqual({
-      status: 'ok',
-      authority: {
-        id: 'org_workos',
-        connectionIds: ['conn_active'],
-        verifiedDomains: ['acme.com'],
-      },
-    });
-    expect(mockListConnections).toHaveBeenCalledTimes(1);
-
-    mockListConnections.mockClear();
-    providerPages([{ id: 'conn_active', state: 'active', organizationId: 'org_workos' }]);
-    await expect(lookupLiveSso('app-org', 5, 'org_stale')).resolves.toEqual({
-      status: 'ok',
-      authority: {
-        id: 'org_workos',
-        connectionIds: ['conn_active'],
-        verifiedDomains: ['acme.com'],
-      },
-    });
-    expect(mockListConnections).toHaveBeenCalledWith({
-      organizationId: 'org_workos',
-      limit: 100,
-    });
-  });
 });
 
 describe('lookupWorkosConnection', () => {

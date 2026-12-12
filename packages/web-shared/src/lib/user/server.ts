@@ -535,6 +535,8 @@ async function resolveUtsBrowserSession(
   }
 }
 
+let hasWarmScopedUtsSessionReadFn: ((cookieHeader: string | null) => boolean) | null = null;
+
 /**
  * The UTS browser-session module and its setup, or null when this deployment cannot read the
  * selected cookie: no setup, or one that failed to build. Loaded only for a request with the
@@ -545,6 +547,7 @@ async function resolveUtsBrowserSession(
 async function loadBrowserSessionSetup(mode: 'issue' | 'existing') {
   try {
     const bff = await import('@kilocode/web-shared/lib/uts-bff/browser-session');
+    hasWarmScopedUtsSessionReadFn = bff.hasWarmScopedUtsSessionRead;
     const setup = bff.browserSessionSetup(undefined, undefined, mode);
     return setup === null ? null : { bff, setup };
   } catch {
@@ -647,11 +650,15 @@ async function resolveScopedBrowserSession(
   if (!tagged && !hasBrowserBinding(cookieHeader)) {
     return null;
   }
-  const authority = freshIssuerRead
-    ? await readBrowserAuthority(cookieHeader, secure).then(read =>
+  const canReusePreloadedUser =
+    !freshIssuerRead &&
+    hasWarmScopedUtsSessionReadFn !== null &&
+    hasWarmScopedUtsSessionReadFn(cookieHeader);
+  const authority = canReusePreloadedUser
+    ? await readBrowserAuthorityWithUser(cookieHeader, secure)
+    : await readBrowserAuthority(cookieHeader, secure).then(read =>
         read.kind === 'current' ? { ...read, user: undefined } : read
-      )
-    : await readBrowserAuthorityWithUser(cookieHeader, secure);
+      );
   if (authority.kind === 'initial' || authority.kind === 'unbound') {
     return tagged
       ? {

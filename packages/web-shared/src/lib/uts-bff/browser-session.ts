@@ -1130,12 +1130,8 @@ export function resetBrowserSessionReadCacheForTest(): void {
   bumpBrowserSessionReadEpoch();
 }
 
-/**
- * Drops the cached read and stops an in-flight read from restoring it. A request that already
- * holds the issuer's answer still returns it, but it never writes the entry back, so a session
- * ended or touched here is not accepted again from a read that started before the change.
- */
-function invalidateSessionRead(key: string): void {
+/** Drops only the cached and in-flight reads so the next request refreshes from the issuer. */
+function dropSessionReadCache(key: string): void {
   bumpBrowserSessionReadEpoch();
   sessionReadCache.delete(key);
   const pending = sessionReadLoads.get(key);
@@ -1143,6 +1139,15 @@ function invalidateSessionRead(key: string): void {
     pending.invalidated = true;
     sessionReadLoads.delete(key);
   }
+}
+
+/**
+ * Authoritatively invalidates a session handle (ended, account_held, or sign-out): drops the
+ * cached and in-flight reads and marks every in-flight touch on this handle invalidated so no
+ * concurrent touch can admit the session on a pre-hold success or indeterminate timeout.
+ */
+function invalidateSessionRead(key: string): void {
+  dropSessionReadCache(key);
   const touches = activeTouchMarkers.get(key);
   if (touches !== undefined) {
     for (const marker of touches) marker.invalidated = true;
@@ -1273,6 +1278,37 @@ async function sharedIssuerSessionRead(
 }
 
 /**
+ * Synchronous check of whether a request carrying scoped authority cookies already has a warm,
+ * unexpired UTS session read in this isolate's cache. Callers use this to join `kilocode_users`
+ * onto `web_browser_authorities` only when the preloaded row will actually be reused (avoiding a
+ * duplicate full-account read on cold isolates, expired reuse windows, or NextAuth cookies).
+ */
+export function hasWarmScopedUtsSessionRead(cookieHeader: string | null): boolean {
+  if (cookieHeader === null || sessionReadCache.size === 0) return false;
+  const setup = browserSessionSetup(undefined, undefined, 'existing');
+  if (setup === null) return false;
+  const now = Date.now();
+  for (const pair of cookieHeader.split(';')) {
+    const separator = pair.indexOf('=');
+    if (separator === -1) continue;
+    const name = pair.slice(0, separator).trim();
+    if (!name.includes('kilo-web-authority-')) continue;
+    const decoded = decodeBrowserSessionCookie(pair.slice(separator + 1).trim());
+    if (decoded === null) continue;
+    const cached = sessionReadCache.get(sessionReadKey(setup, decoded.handle));
+    if (
+      cached !== undefined &&
+      now - cached.readAt <= BROWSER_SESSION_READ_MAX_AGE_MS &&
+      sessionIsLive(cached.session, now) &&
+      now - cached.usedAt < BROWSER_SESSION_READ_REUSE_MS
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * The session read the app's per-request auth uses. It shares one issuer read per handle for a short
  * window, and shares a concurrent read (a page load's batch) too, so ordinary polling stays far
  * below the handle's allowance. A transient refusal (429, or a 5xx) serves the last good session
@@ -1382,38 +1418,39 @@ export async function touchBrowserSession(
   markers.add(marker);
   try {
     const touched = await setup.client.touchSession(handle);
-    if (touched.kind === 'ok') {
-      // A local sign-out or authority hold invalidated this handle while the touch was in flight:
-      // fail closed instead of authorizing the request with a pre-hold issuer success.
-      if (marker.invalidated) {
-        invalidateSessionRead(key);
-        return { kind: 'account_held', retryAfterSeconds: null };
-      }
-      const deadline = touched.value.sessionDeadline;
-      if (deadline !== null) {
-        // Advance `idle_expires_at` in place without extending `readAt` (preserving the 60s
-        // revocation bound) so the next request skips an extra `/bff/session/read` round-trip.
-        const cached = sessionReadCache.get(key);
-        if (cached !== undefined) {
-          cached.session = {
-            ...cached.session,
-            idle_expires_at: Math.min(cached.session.expires_at, deadline),
-          };
-        }
-      } else {
-        // Rolled-back issuer omitted `session_deadline`; drop the cache so the next read refreshes.
-        invalidateSessionRead(key);
-      }
-      return { kind: 'touched' };
-    }
     if (touched.kind === 'retryable' && touched.reason === 'account_held') {
       // UTS masks the account: a cached `active` must not answer this request or any next one.
       forgetHeldSessionRead(setup, handle);
       return { kind: 'account_held', retryAfterSeconds: touched.retryAfterSeconds };
     }
-    if (touched.kind !== 'invalid_session') return { kind: 'failed' };
-    invalidateSessionRead(key);
-    return { kind: 'ended' };
+    if (touched.kind === 'invalid_session') {
+      invalidateSessionRead(key);
+      return { kind: 'ended' };
+    }
+    // A local sign-out or authority hold invalidated this handle while the touch was in flight:
+    // fail closed on both pre-hold `ok` replies and indeterminate timeouts/5xx failures.
+    if (marker.invalidated) {
+      dropSessionReadCache(key);
+      return { kind: 'account_held', retryAfterSeconds: null };
+    }
+    if (touched.kind !== 'ok') return { kind: 'failed' };
+    const deadline = touched.value.sessionDeadline;
+    if (deadline !== null) {
+      // Advance `idle_expires_at` in place without extending `readAt` (preserving the 60s
+      // revocation bound) so the next request skips an extra `/bff/session/read` round-trip.
+      const cached = sessionReadCache.get(key);
+      if (cached !== undefined) {
+        cached.session = {
+          ...cached.session,
+          idle_expires_at: Math.min(cached.session.expires_at, deadline),
+        };
+      }
+    } else {
+      // Rolled-back issuer omitted `session_deadline`: drop only the cached read so the next read
+      // refreshes without marking overlapping sibling touches as held or revoked.
+      dropSessionReadCache(key);
+    }
+    return { kind: 'touched' };
   } finally {
     markers.delete(marker);
     if (markers.size === 0 && activeTouchMarkers.get(key) === markers) {

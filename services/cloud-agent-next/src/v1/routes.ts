@@ -892,7 +892,8 @@ export function registerV1Routes(app: Hono<HonoContext>): void {
       const chat = await requireChat(c.env, auth, id);
       const row = await requireSandbox(c.env, auth, chat.worktreeId);
       await assertWorkspaceEntitled(c.env, auth.principal, row.runtime?.workspace ?? null);
-      await assertBalance(c.env, auth);
+      // No balance check: a live answer queues nothing, and the shared answer admission checks
+      // the balance before a reply that continues a settled turn.
       await replyInteraction(c.env, auth, chat, iid, body.answers, requestContext(c));
       return json({ replied: true });
     },

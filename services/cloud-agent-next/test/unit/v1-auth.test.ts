@@ -750,6 +750,19 @@ it('checks live compute and balance before use, and permits cleanup after a bloc
   expect(mocks.purgeChat).toHaveBeenCalledOnce();
 });
 
+it('answers a live interaction without a balance check', async () => {
+  const { token } = await personalAccessToken();
+  installWorkspace();
+  mocks.reply.mockResolvedValue(undefined);
+  const balanceChecks = mocks.balance.mock.calls.length;
+  const res = await http(token, 'POST', `${CHAT}/interactions/request-1/reply`, {
+    answers: [['yes']],
+  });
+  expect(res.status).toBe(200);
+  expect(mocks.balance.mock.calls.length).toBe(balanceChecks);
+  expect(mocks.reply).toHaveBeenCalledOnce();
+});
+
 it('answers a shared service refusal with its status and hides an internal message', async () => {
   const { token } = await personalAccessToken();
   mocks.requireSandbox.mockRejectedValueOnce(

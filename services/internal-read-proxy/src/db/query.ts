@@ -30,8 +30,11 @@ const MAX_SINGLE_ROW_WIRE_BYTES = 262_144; // 256 KiB text wire size per row
 // Worker memory strictly bounded (< 6 MiB) and letting exact JS JSON accounting decide truncation.
 const MAX_QUERY_WIRE_BUDGET_BYTES = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES * 2 + 262_144;
 // Conservative wire-byte threshold below which a preceding prefix cannot possibly have reached
-// the 2 MB JSON cap even under worst-case 6× control-character escaping (`\u0001`).
-const MAX_WIRE_BEFORE_OVERSIZE_ABORT = Math.floor(INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES / 6);
+// the 2 MB JSON cap even under worst-case 6× control-character escaping (`\u0001`) plus maximum
+// 256-column `columnsJson` metadata + envelope overhead (< 32 KiB).
+const MAX_WIRE_BEFORE_OVERSIZE_ABORT = Math.floor(
+  (INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES - 32_768) / 6
+);
 // Hard socket ceiling covering `MAX_QUERY_WIRE_BUDGET_BYTES` + 1 max row + worst-case DataRow
 // framing for 1,000 rows × (256 user + 4 internal columns) × 4-byte field headers + RowDescription.
 const MAX_QUERY_WIRE_BYTES_IN = MAX_QUERY_WIRE_BUDGET_BYTES + MAX_SINGLE_ROW_WIRE_BYTES + 1_310_720;
@@ -438,7 +441,10 @@ async function executeReadOnlyQueryInternal(
       // when `query_timeout` is set, which suppresses `queryObj`'s `'error'` event on PG errors.
       const queryObj = new pg.Query<unknown[]>(queryConfig, (err, endResult) => {
         if (err) {
-          if (earlyOutcome !== null) {
+          if (
+            earlyOutcome !== null ||
+            (hitCap && rows.length > 0 && mapPgError(err).status === 'response_too_large')
+          ) {
             finishOk();
           } else {
             finishErr(err);

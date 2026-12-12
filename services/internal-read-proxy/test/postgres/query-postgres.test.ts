@@ -390,6 +390,18 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
         expect(escapePrefix.truncated).toBe(true);
       }
 
+      // Boundary escape-heavy prefix right below `floor(2MB / 6)` where `columnsJson + 128`
+      // pushes JS JSON accounting over 2 MB on row 4 before the trailing 300 KiB row.
+      const escapeBoundary = await executeReadOnlyQuery(connStr, {
+        sql: "SELECT g, repeat(chr(1), 83329) AS s FROM generate_series(1, 4) AS g UNION ALL SELECT 5, repeat('z', 300000)",
+        maxRows: 10,
+      });
+      expect(escapeBoundary.status).toBe('ok');
+      if (escapeBoundary.status === 'ok') {
+        expect(escapeBoundary.rowCount).toBe(3);
+        expect(escapeBoundary.truncated).toBe(true);
+      }
+
       // An oversized middle row after >= 341 KiB of prefix stops the result cleanly (returning
       // only the contiguous preceding prefix with `truncated: true`) and never omits the middle
       // row to return later rows as complete.

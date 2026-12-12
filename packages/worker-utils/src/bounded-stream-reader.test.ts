@@ -102,7 +102,14 @@ describe('readBoundedStream', () => {
 
 describe('readBoundedBody', () => {
   it('returns the bytes of a stream under the cap', async () => {
-    await expect(readBoundedBody(fromChunks([[1, 2], [3]]), 5)).resolves.toEqual({
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(Uint8Array.from([1, 2]));
+        controller.enqueue(Uint8Array.from([3]));
+        controller.close();
+      },
+    });
+    await expect(readBoundedBody(stream, 5)).resolves.toEqual({
       ok: true,
       bytes: Uint8Array.from([1, 2, 3]),
     });

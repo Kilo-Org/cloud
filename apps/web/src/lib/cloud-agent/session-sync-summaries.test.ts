@@ -317,6 +317,7 @@ describe('lookupHostedSessionSummary', () => {
   });
 
   it('answers a missing summary for an id outside the Session Sync id space without a read', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
     const fetchSpy = jest.spyOn(globalThis, 'fetch');
 
     const result = await lookupHostedSessionSummary(
@@ -327,6 +328,11 @@ describe('lookupHostedSessionSummary', () => {
     expect(result).toEqual({ ok: true, value: null });
     expect(mockServiceSenderHeaders).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
+    expect(JSON.parse(String(warnSpy.mock.calls[0]?.[0]))).toEqual({
+      event: 'session_sync_lookup_rejected',
+      reason: 'session_id_outside_namespace',
+      scope: 'personal',
+    });
   });
 
   it('still reads the summary for a Session Sync id', async () => {

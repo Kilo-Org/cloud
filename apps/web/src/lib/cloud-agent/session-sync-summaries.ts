@@ -126,6 +126,21 @@ export function logHostedSummaryFallback(
   );
 }
 
+/**
+ * One structured line when a lookup is not attempted because the id cannot name a Session Sync
+ * session. The count separates foreign or legacy input from an ordinary missing summary; it
+ * carries no session, user or organization identifier.
+ */
+function logRejectedLookup(scope: HostedSummaryScope): void {
+  console.warn(
+    JSON.stringify({
+      event: 'session_sync_lookup_rejected',
+      reason: 'session_id_outside_namespace',
+      scope: summaryScopeLabel(scope),
+    })
+  );
+}
+
 type ClientResolution =
   | { kind: 'client'; createClient: (timeoutMs: number) => SessionSyncInternalClient }
   | { kind: 'failed'; failure: HostedSummaryFailure };
@@ -427,6 +442,7 @@ export async function lookupHostedSessionSummary(
       ? identity.sessionId
       : undefined;
   if (sessionId === undefined && identity.cloudAgentSessionId === undefined) {
+    if (identity.sessionId !== undefined) logRejectedLookup(scope);
     return { ok: true, value: null };
   }
   const resolved = await resolveClient();

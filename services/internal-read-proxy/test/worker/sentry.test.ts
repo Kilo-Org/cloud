@@ -889,6 +889,40 @@ describe('Sentry internal read proxy', () => {
     expect(result.body).toEqual({ status: 'not_found' });
   });
 
+  it('redacts an email-shaped release version in the audit preview but keeps semver releases intact', async () => {
+    const fetchUpstream = stubFetch(
+      Response.json({ version: 'alice@example.com', dateCreated: null, lastCommit: null }),
+      Response.json({ version: 'kilo-app@1.2.3', dateCreated: null, lastCommit: null }),
+      Response.json({
+        version: 'cloud-agent-wrapper@abcdef0123456789abcdef0123456789abcdef01',
+        dateCreated: null,
+        lastCommit: null,
+      })
+    );
+    const proxy = await setup(fetchUpstream);
+    const emailVersion = await proxy.post(PATHS.sentryReleasesGet, {
+      version: 'alice@example.com',
+    });
+    expect(emailVersion.status).toBe(200);
+    const semverVersion = await proxy.post(PATHS.sentryReleasesGet, { version: 'kilo-app@1.2.3' });
+    expect(semverVersion.status).toBe(200);
+    const shaVersion = await proxy.post(PATHS.sentryReleasesGet, {
+      version: 'cloud-agent-wrapper@abcdef0123456789abcdef0123456789abcdef01',
+    });
+    expect(shaVersion.status).toBe(200);
+    const events = (await queryAudit(proxy.tokenId)).filter(
+      event => event.type === 'ai.kilo.internal_read_proxy.query.admitted'
+    );
+    expect(events).toHaveLength(3);
+    expect(events[0]?.data.attributes.requestPreview).toContain('version=[email]');
+    expect(events[1]?.data.attributes.requestPreview).toContain('version=kilo-app@1.2.3');
+    expect(events[2]?.data.attributes.requestPreview).toContain(
+      'version=cloud-agent-wrapper@abcdef0123456789abcdef0123456789abcdef01'
+    );
+    expect(JSON.stringify(events)).not.toContain('alice@example.com');
+    expect(events.every(isInternalReadProxyAuditEvent)).toBe(true);
+  });
+
   it('full:true accepts a 3 MiB upstream body with a small projection; non-full refuses above 2 MiB', async () => {
     const padded = new Response(
       JSON.stringify([

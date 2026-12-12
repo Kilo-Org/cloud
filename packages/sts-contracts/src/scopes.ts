@@ -1179,6 +1179,8 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   // and demotion revocation; granted to `web` in production only.
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+  // Internal Read Proxy Sentry read (`internal-read-proxy:sentry.read`); granted ONLY to the
+  // `kwf-janitor-sentry` workload in production (not to `web`).
   STS_INTERNAL_READ_PROXY_SENTRY_READ,
 ];
 

@@ -20,7 +20,7 @@ import {
   SENTRY_ORG,
   type SentryResponseMetadata,
 } from './client';
-import { Event, Issue, Project, projectIssues, Release } from './project';
+import { Event, Issue, Project, projectIssues, redactEmailAddresses, Release } from './project';
 
 const ORGANIZATION = ['organizations', SENTRY_ORG];
 const Projects = z.array(Project);
@@ -32,7 +32,9 @@ const SentryAuditTargetSchema = InternalReadProxyAuditTargetSchema.regex(/^[a-z0
 // Even a syntactically valid slug or short ID can start with a credential prefix.
 function auditId(value: string): string {
   if (/kilo_irp_|xaat-|xapt-|sntry[su]_/i.test(value)) return '[secret]';
-  return redactSensitive(value);
+  // Email-shaped values (a release version may be one) must not land verbatim in the preview;
+  // semver/SHA release identifiers keep their shape via the shared real-domain rule.
+  return redactEmailAddresses(redactSensitive(value));
 }
 
 type SentryOperation = InternalReadProxyOperation<'sentry'>;

@@ -219,6 +219,7 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
         await recordAudit(admittedEvent);
         const second = await reconfirmDispatch();
         if (second.status === 'expired') return { kind: 'expired', requestAttributes };
+        if (second.status === 'unavailable') return { kind: 'unavailable', requestAttributes };
         if (second.status !== 'ok') return { kind: 'revoked' };
       } catch {
         return { kind: 'unavailable', requestAttributes };

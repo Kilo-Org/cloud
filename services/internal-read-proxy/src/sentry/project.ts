@@ -128,23 +128,36 @@ function isRealEmailDomain(domain: string, encodedAt: boolean): boolean {
   return /^\p{L}{2,}$/u.test(tld);
 }
 
-const Text = z.string().transform(value =>
-  redactSensitive(
-    redactQuotedSecrets(
-      redactSensitive(
-        value
-          .replace(CookieHeader, '[secret]')
-          .replace(CredentialHeader, '[secret]')
-          .replace(AuthorizationHeader, 'Authorization: [secret]')
-      )
-    )
-  ).replace(Email, address => {
+/**
+ * Redacts email-shaped substrings (real domains only, per `isRealEmailDomain`) to `[email]`.
+ * Semver/SHA release identifiers containing `@` keep their shape. Shared with the audit preview
+ * redaction in `./routes` so an email-shaped release version never lands verbatim in an audit row.
+ */
+export function redactEmailAddresses(value: string): string {
+  return value.replace(Email, address => {
     const at = address.indexOf('@');
     const encodedAt = at === -1;
     const domain = address.slice(encodedAt ? address.lastIndexOf('%40') + 3 : at + 1);
     return isRealEmailDomain(domain, encodedAt) ? '[email]' : address;
-  })
-);
+  });
+}
+
+const Text = z
+  .string()
+  .transform(value =>
+    redactEmailAddresses(
+      redactSensitive(
+        redactQuotedSecrets(
+          redactSensitive(
+            value
+              .replace(CookieHeader, '[secret]')
+              .replace(CredentialHeader, '[secret]')
+              .replace(AuthorizationHeader, 'Authorization: [secret]')
+          )
+        )
+      )
+    )
+  );
 const OptionalText = Text.nullish().catch(undefined);
 const OptionalInt = z.number().int().nullish().catch(undefined);
 

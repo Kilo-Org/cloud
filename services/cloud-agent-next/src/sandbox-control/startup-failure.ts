@@ -25,10 +25,33 @@ export type StartupFailureCode = keyof typeof STARTUP_FAILURES;
 
 /**
  * The only process labels a startup-failure report may name as the setup lock's
- * holder. `/proc/<pid>/comm` is customer-process text, so anything outside this
- * set of platform processes travels as `unknown`.
+ * holder. `/proc/<pid>/comm` is customer-controlled text, so only an exact match
+ * against the platform's own process names becomes a label; anything else
+ * travels as `unknown`. `MainThread` is the thread name Node and Bun give their
+ * main process on Linux.
  */
-export const STARTUP_FAILURE_LOCK_HOLDERS = ['sh', 'bun', 'node', 'sleep', 'flock'] as const;
+export const STARTUP_FAILURE_LOCK_HOLDERS = [
+  'sh',
+  'bun',
+  'node',
+  'sleep',
+  'flock',
+  'MainThread',
+] as const;
+
+/** Platform process names that may be named as the lock holder, and their label. */
+export const STARTUP_FAILURE_LOCK_PROCESS_NAMES: Readonly<
+  Record<string, (typeof STARTUP_FAILURE_LOCK_HOLDERS)[number]>
+> = {
+  sh: 'sh',
+  dash: 'sh',
+  bash: 'sh',
+  node: 'node',
+  bun: 'bun',
+  flock: 'flock',
+  sleep: 'sleep',
+  MainThread: 'MainThread',
+};
 
 /** The bounded installer and shell steps a failure can name. */
 export const STARTUP_FAILURE_STAGES = [

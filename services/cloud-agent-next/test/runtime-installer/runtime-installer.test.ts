@@ -15,7 +15,6 @@ import { sha256, writeTarEntries, type PackagedRuntime } from '../../scripts/pub
 const serviceRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const image = process.env.RUNTIME_INSTALLER_TEST_IMAGE ?? 'ca-runtime-installer-process:local';
 const credential = 'local-test-wrapper-credential';
-const allocationId = 'local-test-allocation';
 let temporary: string;
 let port: number;
 let grant: string;
@@ -144,13 +143,17 @@ function select(runtime: PackagedRuntime) {
   objects.set(runtime.control.sha256, runtime.control.bytes);
 }
 
-function command(runtime: PackagedRuntime, deadlineAt = Date.now() + 30_000) {
+function command(
+  runtime: PackagedRuntime,
+  deadlineAt = Date.now() + 30_000,
+  runAllocationId = randomUUID()
+) {
   const origin = `http://host.docker.internal:${port}`;
   return renderRuntimeBootstrap({
     descriptor: JSON.stringify(runtime.descriptor),
     artifactBaseUrl: `${origin}/objects/`,
     reportUrl: `${origin}/startup-failed`,
-    allocationId,
+    allocationId: runAllocationId,
     grant,
     deadlineAt,
   });
@@ -164,9 +167,12 @@ function run(
     poison?: boolean;
     env?: Record<string, string>;
     readOnlyCli?: boolean;
+    /** Start a container that stays idle; the caller execs into it. */
+    background?: boolean;
   } = {}
 ) {
   const name = `ca-runtime-installer-${randomUUID()}`;
+  const allocationId = randomUUID();
   names.add(name);
   const args = [
     'run',
@@ -214,7 +220,9 @@ function run(
     '--entrypoint',
     '/bin/sh',
     image,
-    ...command(runtime, options.deadlineAt).argv.slice(1),
+    ...(options.background === true
+      ? ['-c', 'sleep 600']
+      : command(runtime, options.deadlineAt, allocationId).argv.slice(1)),
   ];
   const child = spawn('docker', args, { stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
@@ -238,7 +246,7 @@ function run(
       });
     }
   );
-  return { name, completed };
+  return { name, allocationId, completed };
 }
 
 async function succeeds(
@@ -261,6 +269,11 @@ function reportIdentity(report: Record<string, unknown>) {
   };
 }
 
+/** Reports that belong to one bootstrap run. */
+function reportsFor(runAllocationId: string): Array<Record<string, unknown>> {
+  return reports.filter(report => report.allocationId === runAllocationId);
+}
+
 async function fails(
   root: string,
   runtime: PackagedRuntime,
@@ -269,10 +282,13 @@ async function fails(
   options: { deadlineAt?: number } = {}
 ) {
   select(runtime);
-  const result = await run(root, runtime, options).completed;
+  const invocation = run(root, runtime, options);
+  const result = await invocation.completed;
   assert.equal(result.code, exit, result.stderr);
-  assert.deepEqual(reports.map(reportIdentity), [
-    { allocationId, code: expected, authenticated: true },
+  // Reports carry the run's own allocation id, so a late report from another
+  // container cannot satisfy or break this assertion.
+  assert.deepEqual(reportsFor(invocation.allocationId).map(reportIdentity), [
+    { allocationId: invocation.allocationId, code: expected, authenticated: true },
   ]);
   await assert.rejects(fs.access(path.join(root, 'workspace/starts-B')));
 }
@@ -495,6 +511,18 @@ async function waitHeld() {
   assert.equal(held, true, 'installer reached the held payload');
 }
 
+async function waitRunning(name: string) {
+  const end = Date.now() + 10_000;
+  while (Date.now() < end) {
+    const state = spawnSync('docker', ['inspect', '-f', '{{.State.Running}}', name], {
+      encoding: 'utf8',
+    });
+    if (state.stdout?.trim() === 'true') return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.fail('container did not reach the running state');
+}
+
 void test('an interrupted install keeps the complete old active release and the next start succeeds', async () => {
   const root = await setup();
   await succeeds(root, await fixtureRuntime('A'));
@@ -520,7 +548,8 @@ void test('concurrent setup is excluded while the first installer owns the lock'
   heldHash = runtime.control.sha256;
   const pending = run(root, runtime);
   await waitHeld();
-  const invocation = command(runtime).argv;
+  const secondAllocationId = randomUUID();
+  const invocation = command(runtime, undefined, secondAllocationId).argv;
   const second = spawn(
     'docker',
     ['exec', '--env', `SANDBOX_CONTROL_CREDENTIAL=${credential}`, pending.name, ...invocation],
@@ -529,13 +558,16 @@ void test('concurrent setup is excluded while the first installer owns the lock'
   const code = await new Promise<number | null>(resolve => second.on('exit', resolve));
   assert.equal(code, 74);
   // The second bootstrap reports the holder of the setup lock, not the code alone.
-  assert.equal(reports.length, 1);
-  const [conflict] = reports;
+  const conflictReports = reportsFor(secondAllocationId);
+  assert.equal(conflictReports.length, 1);
+  const [conflict] = conflictReports;
   assert.equal(conflict?.code, 'install_interrupted');
   assert.equal(conflict?.lock, 'held');
   assert.equal(conflict?.stage, 'lock');
   assert.equal(typeof conflict?.lockHolderPid, 'number');
-  assert.equal(typeof conflict?.lockHolderCommand, 'string');
+  // The holder is the first bootstrap shell: a fixed platform label, not a
+  // redacted placeholder.
+  assert.equal(conflict?.lockHolderCommand, 'sh');
   releaseHeld?.();
   heldHash = undefined;
   const result = await pending.completed;
@@ -544,33 +576,14 @@ void test('concurrent setup is excluded while the first installer owns the lock'
 
 void test('a lock holder with a customer process name is reported as unknown', async () => {
   const root = await setup();
-  const name = `ca-runtime-holder-${randomUUID()}`;
-  names.add(name);
-  const started = spawnSync(
-    'docker',
-    [
-      'run',
-      '-d',
-      '--name',
-      name,
-      '--platform',
-      'linux/amd64',
-      '--mount',
-      `type=bind,src=${path.join(root, 'platform')},dst=/opt/kilo-cloud`,
-      '--entrypoint',
-      '/bin/sh',
-      image,
-      '-c',
-      'sleep 600',
-    ],
-    { encoding: 'utf8' }
-  );
-  assert.equal(started.status, 0, started.stderr);
+  // The harness owns the container's host mapping, so the bootstrap can report.
+  const holderContainer = run(root, await fixtureRuntime(), { background: true });
+  await waitRunning(holderContainer.name);
   const holder = spawn(
     'docker',
     [
       'exec',
-      name,
+      holderContainer.name,
       '/bin/sh',
       '-c',
       // A copied shell with a customer-like name holds the lock. The descriptor
@@ -583,16 +596,24 @@ void test('a lock holder with a customer process name is reported as unknown', a
   await new Promise(resolve => setTimeout(resolve, 500));
   const runtime = await fixtureRuntime();
   select(runtime);
-  const invocation = command(runtime).argv;
+  const secondAllocationId = randomUUID();
+  const invocation = command(runtime, undefined, secondAllocationId).argv;
   const second = spawn(
     'docker',
-    ['exec', '--env', `SANDBOX_CONTROL_CREDENTIAL=${credential}`, name, ...invocation],
+    [
+      'exec',
+      '--env',
+      `SANDBOX_CONTROL_CREDENTIAL=${credential}`,
+      holderContainer.name,
+      ...invocation,
+    ],
     { stdio: ['ignore', 'ignore', 'ignore'] }
   );
   const code = await new Promise<number | null>(resolve => second.on('exit', resolve));
   assert.equal(code, 74);
-  assert.equal(reports.length, 1);
-  const [conflict] = reports;
+  const conflictReports = reportsFor(secondAllocationId);
+  assert.equal(conflictReports.length, 1);
+  const [conflict] = conflictReports;
   assert.equal(conflict?.lock, 'held');
   assert.equal(conflict?.stage, 'lock');
   assert.equal(typeof conflict?.lockHolderPid, 'number');
@@ -668,14 +689,16 @@ void test('a corrupt cached archive is not reused and the authorized retry repai
   bytes[0] ^= 1;
   await fs.writeFile(cached, bytes);
   responseMode = 'unauthorized';
-  const failed = await run(root, runtime).completed;
+  const invocation = run(root, runtime);
+  const failed = await invocation.completed;
   assert.equal(failed.code, 71);
-  assert.deepEqual(reports.map(reportIdentity), [
-    { allocationId, code: 'artifact_unauthorized', authenticated: true },
+  const failedReports = reportsFor(invocation.allocationId);
+  assert.deepEqual(failedReports.map(reportIdentity), [
+    { allocationId: invocation.allocationId, code: 'artifact_unauthorized', authenticated: true },
   ]);
-  assert.equal(reports[0]?.lock, 'acquired');
+  assert.equal(failedReports[0]?.lock, 'acquired');
   // The download failed inside the archive step, before extraction started.
-  assert.equal(reports[0]?.stage, 'archive');
+  assert.equal(failedReports[0]?.stage, 'archive');
   assert.equal(
     (await fs.readFile(path.join(root, 'workspace/starts-B'), 'utf8')).split('start').length - 1,
     1
@@ -697,15 +720,17 @@ void test('a write failure during extraction reports its stage and error code', 
   await fs.mkdir(path.join(root, 'readonly-cli'), { recursive: true });
   const runtime = await fixtureRuntime();
   select(runtime);
-  const result = await run(root, runtime, { readOnlyCli: true }).completed;
+  const invocation = run(root, runtime, { readOnlyCli: true });
+  const result = await invocation.completed;
   assert.equal(result.code, 74);
-  assert.deepEqual(reports.map(reportIdentity), [
-    { allocationId, code: 'install_interrupted', authenticated: true },
+  const writeReports = reportsFor(invocation.allocationId);
+  assert.deepEqual(writeReports.map(reportIdentity), [
+    { allocationId: invocation.allocationId, code: 'install_interrupted', authenticated: true },
   ]);
   // The diagnostic travels on stdout, so a failing filesystem still names the step.
-  assert.equal(reports[0]?.lock, 'acquired');
-  assert.equal(reports[0]?.stage, 'extract');
-  assert.equal(reports[0]?.causeCode, 'EROFS');
+  assert.equal(writeReports[0]?.lock, 'acquired');
+  assert.equal(writeReports[0]?.stage, 'extract');
+  assert.equal(writeReports[0]?.causeCode, 'EROFS');
 });
 
 void test('a first-install alias failure leaves a complete active target for installed aliases', async () => {
@@ -713,13 +738,15 @@ void test('a first-install alias failure leaves a complete active target for ins
   await fs.mkdir(path.join(root, 'platform/kilo-git-credential'));
   const runtime = await fixtureRuntime();
   select(runtime);
-  const result = await run(root, runtime).completed;
+  const invocation = run(root, runtime);
+  const result = await invocation.completed;
   assert.equal(result.code, 73);
-  assert.deepEqual(reports.map(reportIdentity), [
-    { allocationId, code: 'artifact_invalid', authenticated: true },
+  const linkReports = reportsFor(invocation.allocationId);
+  assert.deepEqual(linkReports.map(reportIdentity), [
+    { allocationId: invocation.allocationId, code: 'artifact_invalid', authenticated: true },
   ]);
-  assert.equal(reports[0]?.lock, 'acquired');
-  assert.equal(reports[0]?.stage, 'link');
+  assert.equal(linkReports[0]?.lock, 'acquired');
+  assert.equal(linkReports[0]?.stage, 'link');
   const active = await fs.readlink(path.join(root, 'platform/active'));
   const release = active.replace('/opt/kilo-cloud', path.join(root, 'platform'));
   const control = (await fs.readlink(path.join(release, 'control'))).replace(

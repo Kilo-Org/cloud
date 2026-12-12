@@ -419,7 +419,9 @@ credential hash and the current allocation. The DO applies `startup-failed` only
   captures that line, so the failing filesystem is never asked to store its own error. Stage, error
   code and holder label are fixed vocabularies; text outside them becomes `unknown`, never raw
   process text. The setup lock is probed only when `flock` refuses it: the probe names the process
-  that holds an `flock` on it and is bounded by one second and 4096 processes.
+  that holds an `flock` on it by pid and one of the platform's process labels (`sh`, `bun`, `node`,
+  `sleep`, `flock`, `MainThread`), is bounded by one second and 4096 processes, and runs only on the
+  failure path.
 - After a repository start the wrapper never connected, so the existing first-start rule starts
   the next allocation from the image. `runCreate` never overlaps, so `recordLaunch` writes the
   source before the next start reads it, also for a report in `creating`. `base_incompatible` on a

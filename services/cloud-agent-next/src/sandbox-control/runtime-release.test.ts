@@ -137,7 +137,8 @@ describe('runtime release descriptor', () => {
     // A refused lock runs the bounded probe and reports its holder.
     expect(script).toContain('/usr/bin/flock -n -E 74 9');
     expect(script).toContain('lock_state=acquired');
-    expect(script).toContain('const known = ["sh","bun","node","sleep","flock"]');
+    expect(script).toContain('"MainThread":"MainThread"');
+    expect(script).toContain('Object.hasOwn(known, processName)');
     expect(script).toContain('result.holderCommand = unknown ? ');
     // Installer diagnostics travel on stdout, never through a file on the disk
     // that may be the thing that failed.

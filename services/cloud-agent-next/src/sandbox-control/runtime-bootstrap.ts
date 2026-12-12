@@ -26,7 +26,7 @@ import {
   RUNTIME_HARD_MAX_EXPANDED_BYTES,
   runtimeReleaseHarness,
 } from './runtime-release.js';
-import { STARTUP_FAILURES, STARTUP_FAILURE_LOCK_HOLDERS } from './startup-failure.js';
+import { STARTUP_FAILURES, STARTUP_FAILURE_LOCK_PROCESS_NAMES } from './startup-failure.js';
 import { SANDBOX_SNAPSHOT_RESTORE_CONFIRMED_ENV } from '../shared/control-plane-protocol.js';
 
 const exitCodes = Object.fromEntries(
@@ -353,10 +353,10 @@ try {
 }
 `;
 
-const lockProbeSource = (holders: readonly string[]) => String.raw`
+const lockProbeSource = (processNames: Readonly<Record<string, string>>) => String.raw`
 import fs from 'node:fs';
 const [lock, stage] = process.argv.slice(1);
-const known = ${JSON.stringify(holders)};
+const known = ${JSON.stringify(processNames)};
 const deadline = Date.now() + 1000;
 const result = { lock: 'free', stage };
 let scanned = 0;
@@ -377,11 +377,12 @@ try {
     try { info = fs.readFileSync('/proc/' + name + '/fdinfo/9', 'utf8'); } catch { continue; }
     if (!/^lock:.*FLOCK/m.test(info)) continue;
     // Forked children share the descriptor and its lock, so every holder is
-    // read: one customer-named child makes the whole result unknown.
+    // read and one holder outside the platform's names makes the whole result
+    // unknown.
     let label = 'unknown';
     try {
-      const command = fs.readFileSync('/proc/' + name + '/comm', 'utf8').trim();
-      if (known.includes(command)) label = command;
+      const processName = fs.readFileSync('/proc/' + name + '/comm', 'utf8').trim();
+      if (Object.hasOwn(known, processName)) label = known[processName];
     } catch {}
     if (first === null) {
       first = Number(name);
@@ -507,7 +508,7 @@ export function renderRuntimeBootstrap(input: {
   const node = `${environment} /usr/local/bin/node --input-type=module -e`;
   const installNode = `${environment} KILO_RUNTIME_BOOTSTRAP="$bootstrap_config" /usr/local/bin/node --input-type=module -e ${installer}`;
   const lockPath = `${RUNTIME_RESERVED_ROOT}/.setup.lock`;
-  const lockProbe = shellQuote(lockProbeSource(STARTUP_FAILURE_LOCK_HOLDERS));
+  const lockProbe = shellQuote(lockProbeSource(STARTUP_FAILURE_LOCK_PROCESS_NAMES));
   const script = [
     'set -eu',
     'umask 022',

@@ -1,4 +1,17 @@
-import { and, eq, exists, gt, isNull, lte, ne, not, notExists, or, sql, type SQLWrapper } from 'drizzle-orm';
+import {
+  and,
+  eq,
+  exists,
+  gt,
+  isNull,
+  lte,
+  ne,
+  not,
+  notExists,
+  or,
+  sql,
+  type SQLWrapper,
+} from 'drizzle-orm';
 import type { UtsDb } from '../db/client';
 import {
   authorizationCodes,
@@ -61,7 +74,9 @@ async function underLimit(
   accountLimit: number,
   clientLimit: number
 ): Promise<boolean> {
-  const { rows: [row] } = await tx.execute<{ allowed: boolean }>(sql`
+  const {
+    rows: [row],
+  } = await tx.execute<{ allowed: boolean }>(sql`
     SELECT count(*) < ${accountLimit} AND count(*) FILTER (WHERE client_id = ${clientId}) < ${clientLimit} AS allowed
     FROM (${candidates}) AS candidates(client_id)
   `);
@@ -90,7 +105,13 @@ export async function codeIssuanceAllowed(tx: UtsDb, accountId: string, clientId
       )
     )
     .limit(CODES_PER_ACCOUNT);
-  return underLimit(tx, codes.unionAll(approvedDevices), clientId, CODES_PER_ACCOUNT, CODES_PER_CLIENT);
+  return underLimit(
+    tx,
+    codes.unionAll(approvedDevices),
+    clientId,
+    CODES_PER_ACCOUNT,
+    CODES_PER_CLIENT
+  );
 }
 
 /** Bounds the set of parent grants that could still add feed entries if revoked together. */

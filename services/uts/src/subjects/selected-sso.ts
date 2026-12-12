@@ -43,8 +43,6 @@ export function orgAuthorityUnavailable(): never {
   });
 }
 
-
-
 /**
  * Whether a prepared user hold fences the subject right now: the subject's shared advisory lock is
  * held for the statement, so a hold either committed before this read (it answers true) or waits

@@ -28,7 +28,8 @@ export async function readStaffSession(
     db
       .select({
         accountId: browserSessions.accountId,
-        stepUpSatisfied: sql<boolean>`(${browserSessions.handleAmr} @> array['passkey']::uts.auth_method[]
+        stepUpSatisfied:
+          sql<boolean>`(${browserSessions.handleAmr} @> array['passkey']::uts.auth_method[]
           and ${browserSessions.handleAuthTime} > now() - interval '10 minutes'
           and ${browserSessions.handleStepUpPurpose} = 'staff') is true`.as('step_up_satisfied'),
       })

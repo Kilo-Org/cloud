@@ -758,8 +758,6 @@ describe('the UTS scope registry', () => {
     ]);
   });
 
-
-
   it('refuses at the authorization and token endpoints every org-claim scope without an organization', () => {
     const orgScopes = Object.entries(UTS_SCOPE_REGISTRY)
       .filter(([, entry]) => entry.requiresOrgClaim)

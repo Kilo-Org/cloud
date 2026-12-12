@@ -150,7 +150,7 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
             ? await deps.thirdParty(async store => {
                 const picker = showPicker
                   ? await consentOrganizationPicker(
-                      store.consentOrganizations,
+                      accountId => store.consentOrganizations(accountId),
                       session.accountId,
                       client.clientId,
                       pending.scopes,
@@ -160,7 +160,9 @@ export function consentStep(deps: ConsentDeps, methods: SignInMethods): ConsentS
                     )
                   : undefined;
                 const denyOnly =
-                  picker !== undefined && !picker.allowPersonal && picker.organizations.length === 0;
+                  picker !== undefined &&
+                  !picker.allowPersonal &&
+                  picker.organizations.length === 0;
                 const sessionNeedsStepUp =
                   !denyOnly &&
                   stale &&

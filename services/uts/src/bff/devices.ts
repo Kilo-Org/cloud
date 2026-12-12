@@ -34,7 +34,6 @@ type DeviceListRow = {
  * sign-in of its own. Listing writes no audit row, like the PAT list.
  */
 export async function listWebDevices(tx: UtsDb, input: HandleInput): Promise<DeviceListResult> {
-
   const { rows } = await tx.execute<DeviceListRow>(sql`
     WITH session_state AS (
       SELECT

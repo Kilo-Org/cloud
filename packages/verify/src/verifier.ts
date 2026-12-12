@@ -560,10 +560,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
    * older than the limit, so no lookup runs against a feed that cannot decide. The decision
    * after the lookup reads the feed again.
    */
-  async function loadUtsIssuer(
-    issuer: UtsIssuer,
-    scope: CallScope
-  ): Promise<VerifyFailure | null> {
+  async function loadUtsIssuer(issuer: UtsIssuer, scope: CallScope): Promise<VerifyFailure | null> {
     const cold = await utsLoaded(issuer, scope);
     if (cold !== null) return cold;
     const keys = await issuer.keySet.ready(scope);
@@ -820,8 +817,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     if (resolved.expiredNow()) return failures.invalidToken(resolved.expiredReason);
 
-    if (resolved.audience !== audience)
-      return failures.insufficientScope('audience', route.scope);
+    if (resolved.audience !== audience) return failures.insufficientScope('audience', route.scope);
     const entry = issuer.scopeRegistry(audience, resolved.credentialScope);
     if (entry === null) return failures.insufficientScope('scope_unknown', route.scope);
     if (!entry.patEligible)
@@ -983,11 +979,7 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     }
     const keys = await issuer.keySet.ready(scope);
     if (keys.status === 'unavailable') return keys;
-    return await issuer.feed.read(
-      FEED_MAX_HEAD_AGE_MS,
-      scope,
-      requireFresh && !wasCold
-    );
+    return await issuer.feed.read(FEED_MAX_HEAD_AGE_MS, scope, requireFresh && !wasCold);
   }
 
   function checkRecordAgainstFeed(
@@ -1023,22 +1015,14 @@ export function createVerifier<C extends VerifierConfig>(config: C): Verifier<Ac
     ctx: BrowserSessionCheckContext
   ): Promise<RecordCheckResult> {
     if (ctx.feed === 'held-only') {
-      return checkRecordAgainstFeed(
-        issuer.feed.held(FEED_MAX_HEAD_AGE_MS),
-        record,
-        kid
-      );
+      return checkRecordAgainstFeed(issuer.feed.held(FEED_MAX_HEAD_AGE_MS), record, kid);
     }
     const requireFresh = ctx.feed === 'refresh';
     const scope = newCallScope();
     try {
       const read = await recordFeed(issuer, scope, requireFresh);
       if (read.status === 'unavailable') {
-        const held = checkRecordAgainstFeed(
-          issuer.feed.held(FEED_MAX_HEAD_AGE_MS),
-          record,
-          kid
-        );
+        const held = checkRecordAgainstFeed(issuer.feed.held(FEED_MAX_HEAD_AGE_MS), record, kid);
         if (!held.ok && held.status === 401) return held;
       }
       return checkRecordAgainstFeed(read, record, kid, requireFresh);

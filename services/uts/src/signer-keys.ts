@@ -1,4 +1,5 @@
 import {
+  disposeRpcResult,
   feedOfFeedKid,
   signerOfTokenKid,
   UTS_FEED_COUNT,
@@ -13,8 +14,7 @@ import {
   type SignerKeysRead,
   type UtsPublicJwk,
 } from '@kilocode/uts-contracts';
-import {
-  disposeRpcResult, stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import { z } from 'zod';
 import { callerOf } from './callers';
@@ -328,9 +328,7 @@ export async function signerKeysAnswer(
  * call returns a disposer, and the call stays open until it runs. The keys are plain data, so the
  * copy stays readable. https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/
  */
-async function plainResult<Result extends object>(
-  call: () => Promise<Result>
-): Promise<Result> {
+async function plainResult<Result extends object>(call: () => Promise<Result>): Promise<Result> {
   const result = await call();
   try {
     // The disposer is non-enumerable, so the spread leaves it behind.

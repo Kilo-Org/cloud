@@ -70,7 +70,9 @@ export async function handleRuntimeDelegation(
     );
     if (callerWait !== null) return slowDown('caller', callerWait);
     const body = await readBoundedJsonResult(request, 1024, { requireJsonContentType: true });
-    const parsed = RuntimeDelegationRequestSchema.safeParse(body.status === 'ok' ? body.value : undefined);
+    const parsed = RuntimeDelegationRequestSchema.safeParse(
+      body.status === 'ok' ? body.value : undefined
+    );
     if (!parsed.success) return oauthError('invalid_request', 400);
     const id = parsed.data.delegation_id.toLowerCase();
     const delegationWait = windowRetryAfter(

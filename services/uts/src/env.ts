@@ -22,7 +22,6 @@ import type { SecretsEnv } from './secrets';
 import type { SecretCrudChallengeBinding } from './signin/secret-crud-confirm';
 import type { PrincipalMintBinding } from './workflow-grants/security-principal';
 
-
 const HostSchema = z
   .string()
   .regex(/^(localhost|([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63})$/);

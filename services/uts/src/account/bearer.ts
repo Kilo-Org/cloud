@@ -114,9 +114,10 @@ export function shardAccessTokenKeys(
     copies = new Map();
     isolateCopies.set(config, copies);
   }
-  const policy = options === undefined
-    ? 'default'
-    : `${options.freshMs}:${options.recheckMs}:${options.failureHoldMs}`;
+  const policy =
+    options === undefined
+      ? 'default'
+      : `${options.freshMs}:${options.recheckMs}:${options.failureHoldMs}`;
   let held = copies.get(policy);
   if (held === undefined) {
     held = { copy: null };
@@ -146,7 +147,11 @@ export function cachedAccessTokenKeys(
   config: UtsConfig,
   held: AccessTokenKeyCopy,
   read: KeySetRead,
-  { freshMs = ACCESS_TOKEN_KEYS_FRESH_MS, recheckMs = ACCESS_TOKEN_KEYS_RECHECK_MS, failureHoldMs = 0 }: KeyCopyOptions = {}
+  {
+    freshMs = ACCESS_TOKEN_KEYS_FRESH_MS,
+    recheckMs = ACCESS_TOKEN_KEYS_RECHECK_MS,
+    failureHoldMs = 0,
+  }: KeyCopyOptions = {}
 ): AccessTokenKeys {
   const find = (
     keys: readonly UtsPublicJwk[],
@@ -280,7 +285,13 @@ export async function checkAccountBearer(
   const token = BEARER.exec(authorization)?.[1];
   if (token === undefined || token.startsWith(PAT_PREFIX)) return { status: 'invalid' };
 
-  const verified = await verifyUtsAccessToken(token, config, keys, UTS_ACCOUNT_AUDIENCE, nowSeconds);
+  const verified = await verifyUtsAccessToken(
+    token,
+    config,
+    keys,
+    UTS_ACCOUNT_AUDIENCE,
+    nowSeconds
+  );
   if (verified.status !== 'ok') return verified;
   const { claims, kid } = verified;
   // The scope requires a session (checked above), and a token names its session by `sid`.

@@ -53,8 +53,6 @@ import type { AccountAccess, RevokeBotKeyResult } from './store';
  * A PAT or bot key value appears once, in the create answer, and never in a log or an audit row.
  */
 
-
-
 export type AccountDeps = {
   config: UtsConfig;
   account: AccountAccess;
@@ -107,7 +105,9 @@ async function readJson<Schema extends z.ZodType>(
     status: 'invalid',
     response: accountError('invalid_request', 400, description),
   });
-  const body = await readBoundedJsonResult(request, MAX_BODY_BYTES, { requireJsonContentType: true });
+  const body = await readBoundedJsonResult(request, MAX_BODY_BYTES, {
+    requireJsonContentType: true,
+  });
   if (body.status === 'wrong_type') return invalid('the body must be application/json');
   if (body.status === 'too_large') return invalid('the body is too large');
   if (body.status !== 'ok') return invalid('the body is not JSON');

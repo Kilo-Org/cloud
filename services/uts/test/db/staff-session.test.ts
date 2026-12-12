@@ -61,11 +61,17 @@ describe('the staff session read', () => {
     ['passkey', '2 minutes', 'staff', true],
     ['passkey', '2 minutes', undefined, false],
     ['passkey', '11 minutes', 'staff', false],
-  ] as const)('reports step-up proof for %s at age %s (purpose %s)', async (amr, signedInAgo, purpose, stepUpSatisfied) => {
-    const accountId = await insertAccount(owner);
-    const sessionId = await session(accountId, { amr, signedInAgo, ...(purpose && { purpose }) });
-    await expect(readStaffSession(store, sessionId, KID)).resolves.toEqual({ accountId, stepUpSatisfied });
-  });
+  ] as const)(
+    'reports step-up proof for %s at age %s (purpose %s)',
+    async (amr, signedInAgo, purpose, stepUpSatisfied) => {
+      const accountId = await insertAccount(owner);
+      const sessionId = await session(accountId, { amr, signedInAgo, ...(purpose && { purpose }) });
+      await expect(readStaffSession(store, sessionId, KID)).resolves.toEqual({
+        accountId,
+        stepUpSatisfied,
+      });
+    }
+  );
 
   it('refuses a session the operator ended', async () => {
     const accountId = await insertAccount(owner);

@@ -19,7 +19,6 @@ import {
 import {
   accounts,
   auditEvents,
-
   retiredWorkflowMigrations,
   revocations,
   workflowGrants,
@@ -57,7 +56,9 @@ type WorkflowGrantRefusal = {
   outcome: 'invalid_session' | 'org_denied' | 'assertion_replay' | 'account_held';
 };
 
-export type CreateWorkflowGrantResult = { outcome: 'created'; grantId: string } | WorkflowGrantRefusal;
+export type CreateWorkflowGrantResult =
+  | { outcome: 'created'; grantId: string }
+  | WorkflowGrantRefusal;
 
 type WorkflowAuthorizer = {
   id: string;
@@ -229,7 +230,8 @@ export async function admitWorkflowAuthorizer(
   const state = await lockWebSessionForWrite(tx, input.handleHash);
   if (state?.sessionLive && state.accountHeld) return { outcome: 'account_held' };
   const { jkt, jti, expiresAt } = input.assertion;
-  if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt))) return { outcome: 'assertion_replay' };
+  if (!(await acceptClientAssertion(tx, jkt, jti, expiresAt)))
+    return { outcome: 'assertion_replay' };
   if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
   const live = state.session;
   const { orgId, scopes } = input;

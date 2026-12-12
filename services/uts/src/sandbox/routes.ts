@@ -60,14 +60,14 @@ function refused(event: string, reason: string, workload: string | null) {
   console.warn(JSON.stringify({ event, reason, workload }));
 }
 
-
-
 async function answerIssue(request: Request, deps: SandboxRouteDeps): Promise<Response> {
   // A subject reset at or after this instant refuses the launch, including one that lands while
   // the caller's STS token or the body is still being read.
   const requestedAt = new Date(deps.now() - ISSUE_CLOCK_SKEW_MS);
   const caller = await admitServiceCaller(
-    request, deps.callers, UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+    request,
+    deps.callers,
+    UTS_SANDBOX_GRANT_ISSUE_SCOPE,
     workload => workload === UTS_SANDBOX_WORKLOAD
   );
   if (caller instanceof Response) return caller;
@@ -119,7 +119,9 @@ async function answerIssue(request: Request, deps: SandboxRouteDeps): Promise<Re
 
 async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Response> {
   const caller = await admitServiceCaller(
-    request, deps.callers, UTS_SANDBOX_TOKEN_MINT_SCOPE,
+    request,
+    deps.callers,
+    UTS_SANDBOX_TOKEN_MINT_SCOPE,
     workload => workload === UTS_SANDBOX_WORKLOAD
   );
   if (caller instanceof Response) return caller;
@@ -189,7 +191,9 @@ async function answerMint(request: Request, deps: SandboxRouteDeps): Promise<Res
 
 async function answerEnd(request: Request, deps: SandboxRouteDeps): Promise<Response> {
   const caller = await admitServiceCaller(
-    request, deps.callers, UTS_SANDBOX_GRANT_ISSUE_SCOPE,
+    request,
+    deps.callers,
+    UTS_SANDBOX_GRANT_ISSUE_SCOPE,
     workload => workload === UTS_SANDBOX_WORKLOAD
   );
   if (caller instanceof Response) return caller;

@@ -6,7 +6,6 @@ import {
 } from '@kilocode/uts-contracts';
 import type { z } from 'zod';
 
-
 /** Design 5.7 header: `alg: EdDSA`, `typ: at+jwt`, and the signing key's `kid`. */
 export const UTS_TOKEN_ALG = 'EdDSA';
 export const UTS_TOKEN_TYPE = 'at+jwt';
@@ -18,11 +17,10 @@ export const UTS_TOKEN_TYPE = 'at+jwt';
  */
 export const UTS_MAX_TOKEN_LIFETIME_SECONDS = 60 * 60;
 
-export const SignableClaimsSchema = UtsAccessTokenClaimsSchema
-  .refine(
-    claims => isPersonalRuntimeControlScope(claims.scope) === (claims.cloud_session !== undefined),
-    'personal runtime controls must name a Cloud Agent session'
-  )
+export const SignableClaimsSchema = UtsAccessTokenClaimsSchema.refine(
+  claims => isPersonalRuntimeControlScope(claims.scope) === (claims.cloud_session !== undefined),
+  'personal runtime controls must name a Cloud Agent session'
+)
 
   .refine(
     claims =>

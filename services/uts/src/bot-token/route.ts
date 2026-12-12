@@ -89,8 +89,11 @@ export async function handleBotTokenRequest(
   if (mint.status !== 'on') return jsonResponse({ error: 'not_found' }, 404);
 
   // 2. The caller.
-  const caller = await admitServiceCaller(request, deps.callers, UTS_BOT_TOKEN_MINT_SCOPE, workload =>
-    mint.policies.some(policy => policy.workload === workload)
+  const caller = await admitServiceCaller(
+    request,
+    deps.callers,
+    UTS_BOT_TOKEN_MINT_SCOPE,
+    workload => mint.policies.some(policy => policy.workload === workload)
   );
   if (caller instanceof Response) return caller;
   const { workload } = caller;

@@ -2,7 +2,6 @@ import {
   BitbucketWorkspaceAccessTokenGrantRevokeRequestSchema,
   BITBUCKET_CODE_REVIEW_SCOPES,
   BitbucketCodeReviewGrantRevokeRequestSchema,
-
   UTS_WORKFLOW_GRANT_MAX_SCOPES,
   UTS_WORKFLOW_PURPOSES,
   UTS_WORKFLOW_TOKEN_MINT_SCOPE,
@@ -33,13 +32,7 @@ import type { FeedPublish } from '../revocation/publish';
 import { readBoundedJson } from '../request-body';
 import { jsonResponse } from '../responses';
 import { type WebClientKeys, authenticateBrowserSessionCall } from '../bff/client-auth';
-import {
-  accountHeld,
-  invalidClient,
-  invalidSession,
-  orgDenied,
-
-} from '../bff/responses';
+import { accountHeld, invalidClient, invalidSession, orgDenied } from '../bff/responses';
 import type { HandleWindows } from '../bff/limits';
 import {
   accountOnlyRefusal,
@@ -372,7 +365,10 @@ export async function handleWorkflowTokenRequest(
 /** The one workload that consents to and mints from a `git-forge` grant: the web app. */
 const FORGE_WORKLOAD = 'web';
 
-function forgeMigrationCaller(request: Request, deps: Pick<WorkflowGrantMigrationDeps, 'config' | 'callers'>) {
+function forgeMigrationCaller(
+  request: Request,
+  deps: Pick<WorkflowGrantMigrationDeps, 'config' | 'callers'>
+) {
   if (deps.config.environment !== 'production') {
     return jsonResponse({ error: 'access_denied' }, 403);
   }
@@ -380,7 +376,9 @@ function forgeMigrationCaller(request: Request, deps: Pick<WorkflowGrantMigratio
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   return admitServiceCaller(
-    request, deps.callers, UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
+    request,
+    deps.callers,
+    UTS_WORKFLOW_GRANT_MIGRATE_GIT_FORGE_SCOPE,
     workload => workload === FORGE_WORKLOAD,
     (scope, workload) => {
       console.warn(JSON.stringify({ event: 'uts.internal.workload_refused', scope, workload }));
@@ -481,7 +479,6 @@ export async function handleWorkflowGrantMigrateGitForgeRevokeRequest(
     publish: FeedPublish;
   }
 ): Promise<Response> {
-
   const caller = await forgeMigrationCaller(request, deps);
   if (caller instanceof Response) return caller;
   const { workload } = caller;

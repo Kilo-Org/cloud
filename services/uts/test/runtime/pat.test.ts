@@ -117,9 +117,10 @@ describe('the PAT lookup', () => {
         )
       );
       expect(limiter.leases.size).toBe(cap);
-      expect(
-        await lookupPatHash(hash, async () => row(), inFlightCap, limiter)
-      ).toEqual({ status: 'rate_limited', retryAfterSeconds: 1 });
+      expect(await lookupPatHash(hash, async () => row(), inFlightCap, limiter)).toEqual({
+        status: 'rate_limited',
+        retryAfterSeconds: 1,
+      });
       resolve();
       expect((await Promise.all(held)).every(result => result.status === 'found')).toBe(true);
       expect(limiter.leases.size).toBe(0);

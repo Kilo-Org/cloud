@@ -374,24 +374,14 @@ describe('head-age limits while the feed is down', () => {
   );
 
   it.each([
-    [
-      'a 10-minute token accepts a head at its ceiling',
-      600,
-      FEED_MAX_HEAD_AGE_MS,
-      { ok: true },
-    ],
+    ['a 10-minute token accepts a head at its ceiling', 600, FEED_MAX_HEAD_AGE_MS, { ok: true }],
     [
       'a 10-minute token refuses a head past its ceiling',
       600,
       FEED_MAX_HEAD_AGE_MS + 1,
       unavailable,
     ],
-    [
-      'a 1-hour CI token accepts a head at its ceiling',
-      3600,
-      FEED_MAX_HEAD_AGE_MS,
-      { ok: true },
-    ],
+    ['a 1-hour CI token accepts a head at its ceiling', 3600, FEED_MAX_HEAD_AGE_MS, { ok: true }],
     [
       'a 1-hour CI token refuses a head past its ceiling',
       3600,

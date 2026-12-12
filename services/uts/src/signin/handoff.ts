@@ -231,17 +231,18 @@ async function cliOrgHandoff(
     const binding = await authorizationFormBinding(`${stage}:${session.sessionId}`, request);
     const review = (): HandoffResult => ({
       status: 'interaction',
-      response: preflight.kind === 'needs_sso'
-        ? cliOrgSsoPage(orgId, binding, pending.redirectUri, preflight.organizationName)
-        : confirmAppPage({
-            appName: pending.client.name,
-            redirectUri: pending.redirectUri,
-            scopes: pending.scopes,
-            selected: { organizationId: orgId, binding },
-            signedInAs: session.primaryEmail ?? null,
-            organizationName: preflight.organizationName,
-            allowDenial: true,
-          }),
+      response:
+        preflight.kind === 'needs_sso'
+          ? cliOrgSsoPage(orgId, binding, pending.redirectUri, preflight.organizationName)
+          : confirmAppPage({
+              appName: pending.client.name,
+              redirectUri: pending.redirectUri,
+              scopes: pending.scopes,
+              selected: { organizationId: orgId, binding },
+              signedInAs: session.primaryEmail ?? null,
+              organizationName: preflight.organizationName,
+              allowDenial: true,
+            }),
     });
     if (!isSameOriginPost(request)) return review();
     const body = await readBoundedText(request.body, 256);

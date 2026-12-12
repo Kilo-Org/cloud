@@ -8,7 +8,6 @@ import {
   type TokenExchangeResponse,
   type TokenExchangeSlowDown,
   type UtsAccessTokenClaims,
-
   UTS_ACCESS_TOKEN_TYPE_URN,
   UTS_EXCHANGED_TOKEN_MAX_LIFETIME_SECONDS,
   UTS_EXCHANGE_MIN_SUBJECT_SECONDS,
@@ -16,7 +15,6 @@ import {
   UTS_WORK_GRANT_TOKEN_TYPE,
   UTS_TOKEN_EXCHANGE_STS_SCOPE,
   UtsAccessTokenClaimsSchema,
-
   UtsWorkGrantTargetSchema,
   audienceOfScope,
   isGuardedMcpTarget,
@@ -69,9 +67,6 @@ import type { PepperProof, RuntimeDelegations } from './delegations';
  * denied audit row per grant per minute; a 429 costs nothing. Retry only on 503, after
  * `Retry-After`, and on 429 per its `limit`.
  */
-
-
-
 
 /** The caller's STS token as the verification port reads it. */
 export type StsCaller = { workload: string; scope: string };
@@ -159,7 +154,10 @@ export async function verifySubject(
   const checked = await verifyUtsAccessToken(token, config, keys, audience, nowSeconds);
   if (checked.status !== 'ok') return checked;
   const { claims, kid } = checked;
-  if ((kind === 'direct' && claims.act !== undefined) || audienceOfScope(claims.scope) !== audience) {
+  if (
+    (kind === 'direct' && claims.act !== undefined) ||
+    audienceOfScope(claims.scope) !== audience
+  ) {
     return { status: 'invalid' };
   }
   const { sid } = claims;

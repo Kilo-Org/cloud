@@ -1537,8 +1537,12 @@ export function consentPage(view: ConsentView): Response {
           .map(line => `<li>${escapeHtml(line.text)}</li>`)
           .join('')}</ul></dd>`
       : '';
-  const allowAction = `<button type="submit" name="decision" value="allow" id="consent-allow"${stepUpBlocked ? ' hidden' : stepUp}>${initialNeedsStepUp && !stepUpBlocked ? 'Allow with passkey' : 'Allow'}</button>${requiresStepUp && view.signInAgainHref !== undefined ? `
-<a class="button" data-step-up-blocked="${bothActions}" id="consent-sign-in-again" href="${escapeHtml(view.signInAgainHref)}"${stepUpBlocked ? '' : ' hidden'}>Sign in again to allow</a>` : ''}`;
+  const allowAction = `<button type="submit" name="decision" value="allow" id="consent-allow"${stepUpBlocked ? ' hidden' : stepUp}>${initialNeedsStepUp && !stepUpBlocked ? 'Allow with passkey' : 'Allow'}</button>${
+    requiresStepUp && view.signInAgainHref !== undefined
+      ? `
+<a class="button" data-step-up-blocked="${bothActions}" id="consent-sign-in-again" href="${escapeHtml(view.signInAgainHref)}"${stepUpBlocked ? '' : ' hidden'}>Sign in again to allow</a>`
+      : ''
+  }`;
   const formBody = noEligibleOrganization
     ? `${confirmationField(view.confirmation)}<div class="actions">
 <button type="submit" class="button-outline" name="decision" value="deny" id="consent-deny" formnovalidate>Deny</button>

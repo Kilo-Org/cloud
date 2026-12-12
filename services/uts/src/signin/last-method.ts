@@ -22,6 +22,8 @@ export function lastMethodCookie(method: LastMethod): string {
 
 /** The method the request's cookie names, or null: none, an unknown value, or two cookies. */
 export function lastMethodOf(request: Request): LastMethod | null {
-  const parsed = LastMethodSchema.safeParse(uniqueCookie(request.headers.get('Cookie'), LAST_METHOD_COOKIE));
+  const parsed = LastMethodSchema.safeParse(
+    uniqueCookie(request.headers.get('Cookie'), LAST_METHOD_COOKIE)
+  );
   return parsed.success ? parsed.data : null;
 }

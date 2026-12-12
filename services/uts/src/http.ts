@@ -241,12 +241,7 @@ function readyStore(env: Env): string | null {
   return binding.kind === 'ready' ? binding.connectionString : null;
 }
 
-function operatorRouteSetup(
-  env: Env,
-  ctx: ExecutionContext,
-  config: UtsConfig,
-  scope: string
-) {
+function operatorRouteSetup(env: Env, ctx: ExecutionContext, config: UtsConfig, scope: string) {
   const connectionString = readyStore(env);
   if (connectionString === null) return temporarilyUnavailable();
   // These writes require the dedicated operator binding, never the app login.
@@ -256,7 +251,13 @@ function operatorRouteSetup(
   }
   return {
     operatorConnectionString: operator.connectionString,
-    staff: staffAdmission({ config, context: ctx, connectionString, keys: shardAccessTokenKeys(env, config), scope }),
+    staff: staffAdmission({
+      config,
+      context: ctx,
+      connectionString,
+      keys: shardAccessTokenKeys(env, config),
+      scope,
+    }),
     publish: feedPublisher(env, config, ctx),
   };
 }
@@ -861,7 +862,11 @@ async function handleMintRequest(
       bulkRequested: config.accountImportBulkReceiver === true,
       selectedOrganizationMcpCurrent:
         mcpOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MCP_CURRENT_PATH
-          ? selectedOrganizationMcpCurrent(env, ctx, ports() ?? fallbackPorts(env, ctx, config, mintOf()))
+          ? selectedOrganizationMcpCurrent(
+              env,
+              ctx,
+              ports() ?? fallbackPorts(env, ctx, config, mintOf())
+            )
           : undefined,
       selectedOrganizationMobileCurrent:
         mobileOrgPendingEnabled && pathname === UTS_SELECTED_ORGANIZATION_MOBILE_CURRENT_PATH
@@ -996,7 +1001,10 @@ async function handleMintRequest(
   if (bitbucketRevoke !== undefined) {
     return await handleBitbucketGrantRevoke(
       request,
-      { ...workflowTokenDeps(env, ctx, config, mintOf(), ports()), publish: feedPublisher(env, config, ctx) },
+      {
+        ...workflowTokenDeps(env, ctx, config, mintOf(), ports()),
+        publish: feedPublisher(env, config, ctx),
+      },
       bitbucketRevoke
     );
   }
@@ -1102,7 +1110,11 @@ async function handleMintRequest(
         revokeGitForgeGrant(connectionString, ctx, config.environment, grantId, scope),
     });
   }
-  if (pathname === UTS_PATS_PATH || pathname.startsWith(`${UTS_PATS_PATH}/`) || pathname.startsWith(`${UTS_ORGS_PATH}/`)) {
+  if (
+    pathname === UTS_PATS_PATH ||
+    pathname.startsWith(`${UTS_PATS_PATH}/`) ||
+    pathname.startsWith(`${UTS_ORGS_PATH}/`)
+  ) {
     const account = accountDeps(env, ctx, config, secrets, mintOf());
     if (account !== null) {
       const response = await handleAccountRequest(request, pathname, account);

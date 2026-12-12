@@ -56,7 +56,9 @@ export async function handleRuntimeTokenRequest(
   }
 
   const caller = await admitServiceCaller(
-    request, deps.callers, SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
+    request,
+    deps.callers,
+    SESSION_INGEST_RUNTIME_MINT_STS_SCOPE,
     workload => workload === SESSION_INGEST_RUNTIME_ACTOR
   );
   if (caller instanceof Response) return caller;
@@ -67,8 +69,12 @@ export async function handleRuntimeTokenRequest(
     });
   }
 
-  const body = await readBoundedJsonResult(request, MAX_BODY_BYTES, { requireJsonContentType: true });
-  const parsed = SessionIngestRuntimeTokenRequestSchema.safeParse(body.status === 'ok' ? body.value : undefined);
+  const body = await readBoundedJsonResult(request, MAX_BODY_BYTES, {
+    requireJsonContentType: true,
+  });
+  const parsed = SessionIngestRuntimeTokenRequestSchema.safeParse(
+    body.status === 'ok' ? body.value : undefined
+  );
   if (!parsed.success) {
     return oauthError('invalid_request', 400, 'the body names parent_id, root_session_id, org_id');
   }

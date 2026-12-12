@@ -56,7 +56,8 @@ export function replicaAccountCheck(
   connectionString: string,
   context: WaitUntil
 ): AccountCheckRead {
-  return appUserId => readPrimaryBoolean(connectionString, context, ACCOUNT_EXISTS_STATEMENT, [appUserId]);
+  return appUserId =>
+    readPrimaryBoolean(connectionString, context, ACCOUNT_EXISTS_STATEMENT, [appUserId]);
 }
 
 function readPrimaryBoolean(
@@ -132,9 +133,12 @@ export async function handleAccountCheckRequest(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   const caller = await admitServiceCaller(
-    request, deps.serviceTokens, UTS_ACCOUNT_CHECK_SCOPE,
+    request,
+    deps.serviceTokens,
+    UTS_ACCOUNT_CHECK_SCOPE,
     workload => UTS_INTERNAL_WORKLOADS.some(allowed => allowed === workload),
-    (scope, workload) => refuseServiceWorkload(scope, workload, 'uts.account_check.workload_refused')
+    (scope, workload) =>
+      refuseServiceWorkload(scope, workload, 'uts.account_check.workload_refused')
   );
   if (caller instanceof Response) return caller;
   if (reservation) {

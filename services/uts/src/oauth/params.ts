@@ -49,7 +49,8 @@ export async function readForm(request: Request): Promise<FormRead> {
   if (body.status === 'wrong_type') {
     return { status: 'invalid', description: 'the body must be application/x-www-form-urlencoded' };
   }
-  if (body.status === 'too_large') return { status: 'invalid', description: 'the body is too large' };
+  if (body.status === 'too_large')
+    return { status: 'invalid', description: 'the body is too large' };
   if (body.status === 'unreadable') {
     return { status: 'invalid', description: 'the body could not be read' };
   }

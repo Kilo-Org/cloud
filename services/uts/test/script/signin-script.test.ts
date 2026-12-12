@@ -1074,8 +1074,17 @@ describe('device approval on the issuer host', () => {
 
   it('locks the organization SSO button while signing out, then releases it on restoration', async () => {
     const page = await load(
-      deviceApprovalPage('ABCD-EFGH', 'typed', 'Kilo', device, RP_ID, APPROVAL_SESSION, false,
-        undefined, APPROVAL_BINDING, {
+      deviceApprovalPage(
+        'ABCD-EFGH',
+        'typed',
+        'Kilo',
+        device,
+        RP_ID,
+        APPROVAL_SESSION,
+        false,
+        undefined,
+        APPROVAL_BINDING,
+        {
           id: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
           name: 'Acme',
           member: true,
@@ -1083,17 +1092,26 @@ describe('device approval on the issuer host', () => {
           ssoRequired: true,
           eligible: false,
           ssoAvailable: true,
-        }),
+        }
+      ),
       { capabilities: { relatedOrigins: true } }
     );
     const sso = page.element('device-organization-sso');
-    expect((await page.submitForm('device-sign-out-form', 'device-sign-out')).defaultPrevented).toBe(false);
+    expect(
+      (await page.submitForm('device-sign-out-form', 'device-sign-out')).defaultPrevented
+    ).toBe(false);
     expect(sso.disabled).toBe(true);
-    expect((await page.submitForm('device-organization-sso-form', 'device-organization-sso')).defaultPrevented).toBe(true);
+    expect(
+      (await page.submitForm('device-organization-sso-form', 'device-organization-sso'))
+        .defaultPrevented
+    ).toBe(true);
     expect(page.element('device-organization-sso-form').getAttribute('aria-busy')).toBeNull();
     await page.pageShow();
     expect(sso.disabled).toBe(false);
-    expect((await page.submitForm('device-organization-sso-form', 'device-organization-sso')).defaultPrevented).toBe(false);
+    expect(
+      (await page.submitForm('device-organization-sso-form', 'device-organization-sso'))
+        .defaultPrevented
+    ).toBe(false);
     expect(sso.disabled).toBe(true);
     expect(page.element('device-sign-out').disabled).toBe(true);
   });
@@ -1344,13 +1362,14 @@ describe('passkey restoration', () => {
 });
 
 describe('secret change confirmation recovery', () => {
-  const confirm = () => secretCrudConfirmPage(
-    `<div id="secret-crud-confirm" data-request-id="sample" data-nonce="sample" hidden></div>
+  const confirm = () =>
+    secretCrudConfirmPage(
+      `<div id="secret-crud-confirm" data-request-id="sample" data-nonce="sample" hidden></div>
 <button id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>
 <a id="secret-crud-account-settings" href="/profile" hidden>Open account settings</a>
 <a id="secret-crud-admin-recovery" href="/admin/secrets?reauth_required=1" hidden>Return to the admin secrets page</a>`,
-    RP_ID
-  );
+      RP_ID
+    );
   const start = '/confirm/secret-crud/start';
   const finish = '/confirm/secret-crud/finish';
   const button = 'secret-crud-confirm-button';
@@ -1363,9 +1382,10 @@ describe('secret change confirmation recovery', () => {
     const page = await load(confirm(), {
       capabilities: { relatedOrigins: true },
       get: assertionCredential,
-      replies: error === 'unknown_challenge'
-        ? { [start]: [OPTIONS_REPLY], [finish]: [{ status: 400, data: { error } }] }
-        : { [start]: [{ status: 400, data: { error } }] },
+      replies:
+        error === 'unknown_challenge'
+          ? { [start]: [OPTIONS_REPLY], [finish]: [{ status: 400, data: { error } }] }
+          : { [start]: [{ status: 400, data: { error } }] },
     });
     await page.click(button);
     expect(page.element(button).hidden).toBe(true);
@@ -1376,8 +1396,12 @@ describe('secret change confirmation recovery', () => {
   it('lets the operator retry after cancelling or after a temporary failure', async () => {
     const page = await load(confirm(), {
       capabilities: { relatedOrigins: true },
-      get: async () => { throw new DOMException('Cancelled', 'NotAllowedError'); },
-      replies: { [start]: [OPTIONS_REPLY, { status: 503, data: { error: 'temporarily_unavailable' } }] },
+      get: async () => {
+        throw new DOMException('Cancelled', 'NotAllowedError');
+      },
+      replies: {
+        [start]: [OPTIONS_REPLY, { status: 503, data: { error: 'temporarily_unavailable' } }],
+      },
     });
     await page.click(button);
     expect(page.element('status').textContent).toBe('');
@@ -1430,7 +1454,10 @@ describe('one decision per form', () => {
     const pages: [string, Response][] = [
       ['email-form', bothMethods()],
       ['sso-form', addressPage(null)],
-      ['confirm-app-form', confirmAppPage({ appName: 'Kilo', redirectUri: 'com.kilocode.kiloapp:/oauth/callback' })],
+      [
+        'confirm-app-form',
+        confirmAppPage({ appName: 'Kilo', redirectUri: 'com.kilocode.kiloapp:/oauth/callback' }),
+      ],
       ['email-code-form', codeEntryPage('user@example.test', true, null, null)],
       ['email-link-form', linkConfirmPage('a'.repeat(43), 'user@example.test', null)],
       ['withdraw-0', appsPage([app], null)],

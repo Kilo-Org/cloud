@@ -99,9 +99,11 @@ export async function readBoundedJsonResult(
   maxBytes: number,
   options?: { requireJsonContentType?: boolean }
 ): Promise<BoundedJsonResult> {
-  return parseJson(await (options?.requireJsonContentType
-    ? readMediaBody(request, 'json', maxBytes)
-    : readBody(request, maxBytes)));
+  return parseJson(
+    await (options?.requireJsonContentType
+      ? readMediaBody(request, 'json', maxBytes)
+      : readBody(request, maxBytes))
+  );
 }
 
 export async function readBoundedJson(

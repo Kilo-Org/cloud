@@ -62,7 +62,6 @@ import {
   NO_VERIFIER_RETRY_SECONDS,
   admitServiceCaller,
   refuseServiceWorkload,
-
   type ServiceTokenVerifier,
 } from './service-tokens';
 
@@ -293,8 +292,6 @@ async function routeResponse(
     }
   }
 }
-
-
 
 function importCohort(deps: InternalDeps, subjects: SubjectDeps, appUserId: string) {
   const pinned = accountCanaryAdmits(deps.canary, appUserId);

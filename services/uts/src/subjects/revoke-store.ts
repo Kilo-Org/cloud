@@ -302,9 +302,14 @@ export async function revokeEverything(
     .where(eq(accounts.id, subject));
   const browserSessions = await endBrowserSessionsOf(tx, subject, reason, feedMode);
   const devices = await endDeviceGrantsOf(tx, subject, reason, feedMode, 'all');
-  const thirdPartyFamilies = (await revokeThirdPartyFamilies(
-    tx, eq(thirdPartyGrantFamilies.accountId, subject), reason, feedMode
-  )).length;
+  const thirdPartyFamilies = (
+    await revokeThirdPartyFamilies(
+      tx,
+      eq(thirdPartyGrantFamilies.accountId, subject),
+      reason,
+      feedMode
+    )
+  ).length;
   const { environment, auditPats, botKeyReason = reason } = context;
   const pats = await revokePats(tx, subject, reason, auditPats ? environment : undefined);
   const flaggedBotKeys = await flagBotKeys(tx, subject, environment, botKeyReason);

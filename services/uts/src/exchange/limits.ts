@@ -11,11 +11,7 @@ import { type Window, windowRetryAfter } from '../windows';
  * the feed stay the real bounds. A 429 counts nothing and costs no SQL or signing.
  */
 
-
-
 export type ExchangeLimit = keyof typeof UTS_EXCHANGE_LIMITS;
-
-
 
 /** Per isolate: the open windows of each limit, by key. */
 export type ExchangeWindows = Record<ExchangeLimit, Map<string, Window>>;
@@ -37,5 +33,3 @@ export function exchangeRetryAfter(
   const open = windows[limit];
   return windowRetryAfter(open, UTS_EXCHANGE_LIMITS[limit], key, now);
 }
-
-

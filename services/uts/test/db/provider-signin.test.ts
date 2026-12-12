@@ -10,7 +10,11 @@ import { deviceRenewalReturnTo } from '../../src/signin/device/continuation';
 import { sendLimitAddress } from '../../src/signin/email/address';
 import { openBrowserTierAGatePass } from '../../src/signin/gates-store';
 import { signInWithMethod } from '../../src/signin/identity-settlement';
-import { ssoConnectionCard, ssoConnectionOf, ssoDispatchOf } from '../../src/signin/providers/flow-store';
+import {
+  ssoConnectionCard,
+  ssoConnectionOf,
+  ssoDispatchOf,
+} from '../../src/signin/providers/flow-store';
 import { maintainProviderSignInRows } from '../../src/signin/providers/maintenance';
 import { countEmailStartPlayDecode } from '../../src/signin/rate-store';
 import {
@@ -25,7 +29,11 @@ import {
 import { identityStoreSignIn, type NetworkContext } from '../../src/signin/store';
 import { memoizeSsoAuthority, resetSsoAuthorityCache } from '../../src/sso-authority/cache';
 import { localSsoActivation } from '../../src/subjects/selected-sso';
-import { ssoAuthorityForConnection, type OrgsDirectory, type SsoAuthority } from '../../src/sso-authority/ports';
+import {
+  ssoAuthorityForConnection,
+  type OrgsDirectory,
+  type SsoAuthority,
+} from '../../src/sso-authority/ports';
 import {
   TestDatabase,
   insertAccount,

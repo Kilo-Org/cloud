@@ -27,11 +27,7 @@ import {
 } from '../../src/account/bearer';
 import { readKeySetShard, readThroughIsolateShard } from '../../src/signer-keys';
 import type { CredentialNotice } from '../../src/notices/credential';
-import {
-  type AccountDeps,
-
-  handleAccountRequest,
-} from '../../src/account/routes';
+import { type AccountDeps, handleAccountRequest } from '../../src/account/routes';
 import type { AccountAccess, AccountStore } from '../../src/account/store';
 import type { FeedEntry } from '../../src/revocation/entries';
 import type { SignableClaims } from '../../src/keys/claims';
@@ -407,12 +403,15 @@ describe('account API authentication', () => {
     if (answer.status !== 'answered') throw new Error('expected a signer key set');
     const kid = tokenKidOf(await accessToken());
     const old = Promise.withResolvers<SignerKeysRead>();
-    const read = vi.fn<() => Promise<SignerKeysRead>>()
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
       .mockImplementationOnce(() => old.promise)
       .mockResolvedValue(answer);
     const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now());
     const lookup = cachedAccessTokenKeys(config, { copy: null }, read, {
-      freshMs: 300_000, recheckMs: 10_000, failureHoldMs: 3_600_000,
+      freshMs: 300_000,
+      recheckMs: 10_000,
+      failureHoldMs: 3_600_000,
     });
     try {
       const first = lookup(kid);
@@ -423,9 +422,11 @@ describe('account API authentication', () => {
         status: 'answered',
         answer: {
           ...answer.answer,
-          signers: answer.answer.signers.map(signer => signer.status === 'ok'
-            ? { ...signer, keys: signer.keys.filter(key => key.kid !== kid) }
-            : signer),
+          signers: answer.answer.signers.map(signer =>
+            signer.status === 'ok'
+              ? { ...signer, keys: signer.keys.filter(key => key.kid !== kid) }
+              : signer
+          ),
         },
       });
       await expect(first).resolves.toEqual({ status: 'unknown' });
@@ -443,11 +444,14 @@ describe('account API authentication', () => {
     const kid = tokenKidOf(await accessToken());
     const now = Date.now();
     const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-    const read = vi.fn<() => Promise<SignerKeysRead>>()
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
       .mockResolvedValueOnce(answer)
       .mockResolvedValue({ status: 'misconfigured' });
     const lookup = cachedAccessTokenKeys(config, { copy: null }, read, {
-      freshMs: 300_000, recheckMs: 10_000, failureHoldMs: 3_600_000,
+      freshMs: 300_000,
+      recheckMs: 10_000,
+      failureHoldMs: 3_600_000,
     });
     try {
       await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });

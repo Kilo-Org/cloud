@@ -497,9 +497,10 @@ export function identityStoreThirdParty(
     },
 
     grantConsent: async input => {
-      const session = input.orgId === null
-        ? null
-        : await store.drizzle(db => sessionAuthorityTarget(db, input.sessionTokenHash));
+      const session =
+        input.orgId === null
+          ? null
+          : await store.drizzle(db => sessionAuthorityTarget(db, input.sessionTokenHash));
       const authority = await consentAuthority(
         orgs,
         sso,

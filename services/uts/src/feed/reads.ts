@@ -1,4 +1,5 @@
 import {
+  disposeRpcResult,
   FeedReadsHeadSchema,
   FeedReadsListSchema,
   UtsFeedIndexSchema,
@@ -6,8 +7,7 @@ import {
   type FeedReadsHead,
   type FeedReadsList,
 } from '@kilocode/uts-contracts';
-import {
-  disposeRpcResult, stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
+import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { WorkerEntrypoint } from 'cloudflare:workers';
 import type { z } from 'zod';
 import { callerOf } from '../callers';

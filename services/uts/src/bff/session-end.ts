@@ -187,8 +187,7 @@ export async function revokeWebDevice(
   if (state?.sessionLive && state.accountHeld) return { outcome: 'temporarily_unavailable' };
   if (!(await acceptClientAssertion(tx, assertion.jkt, assertion.jti, assertion.expiresAt)))
     return { outcome: 'assertion_replay' };
-  if (!state?.sessionLive || !state.accountActive)
-    return { outcome: 'invalid_session' };
+  if (!state?.sessionLive || !state.accountActive) return { outcome: 'invalid_session' };
   const caller = state.session;
   const grants = await tx
     .select({ id: refreshGrants.id })

@@ -517,7 +517,9 @@ export function identityStoreSignIn(
       requireSsoAuthority,
     });
   };
-  const sessionSsoOf = async (connection: string | null): Promise<OrgAuthority | null | undefined> => {
+  const sessionSsoOf = async (
+    connection: string | null
+  ): Promise<OrgAuthority | null | undefined> => {
     if (freshSso === null) return undefined;
     return connection === null ? null : await ssoAuthorityForConnection(freshSso, connection);
   };
@@ -526,9 +528,10 @@ export function identityStoreSignIn(
     orgId: string | null,
     requireSsoAuthority?: boolean
   ) => {
-    const target = freshSso === null
-      ? null
-      : await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
+    const target =
+      freshSso === null
+        ? null
+        : await store.drizzle(db => sessionAuthorityTarget(db, sessionTokenHash));
     return Promise.all([
       authorityFor(target?.accountId ?? null, orgId, requireSsoAuthority),
       sessionSsoOf(target?.connection ?? null),
@@ -614,8 +617,7 @@ export function identityStoreSignIn(
       // A live page needs the code's organization; a terminal lookup (no session, expired,
       // unknown or attempt-limited) is decided by the statement without a Web authority read.
       const target = await store.drizzle(db => deviceCodeAuthorityTarget(db, entry));
-      let authority =
-        target === null ? null : await authorityFor(target.accountId, target.orgId);
+      let authority = target === null ? null : await authorityFor(target.accountId, target.orgId);
       try {
         return await store.transaction(tx => readDeviceCode(tx, entry, authority));
       } catch (error) {

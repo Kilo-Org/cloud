@@ -489,7 +489,10 @@ describe('Mailgun email', () => {
     expect(request.headers.get('Authorization')).toBe(`Basic ${btoa('api:synthetic-key')}`);
     const form = await request.formData();
     expect(form.getAll('to')).toEqual(['a@example.com', 'b@example.com']);
-    expect(JSON.parse(String(form.get('recipient-variables')))).toEqual({
+    const recipientVariables = form.get('recipient-variables');
+    expect(typeof recipientVariables).toBe('string');
+    if (typeof recipientVariables !== 'string') throw new Error('expected string');
+    expect(JSON.parse(recipientVariables)).toEqual({
       'a@example.com': {},
       'b@example.com': {},
     });

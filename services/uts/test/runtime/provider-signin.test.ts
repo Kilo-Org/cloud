@@ -398,7 +398,9 @@ function methodsWith(
     store: work => work(store),
     email,
     ssoDispatchOf: implementation.ssoDispatchOf ?? (async () => 'none'),
-    ...(implementation.ssoConnectionCard === undefined ? {} : { ssoConnectionCard: implementation.ssoConnectionCard }),
+    ...(implementation.ssoConnectionCard === undefined
+      ? {}
+      : { ssoConnectionCard: implementation.ssoConnectionCard }),
     ssoAuthorityOf:
       implementation.ssoAuthorityOf ??
       (async (): Promise<OrgAuthority | null> => ({ kind: 'absent' })),

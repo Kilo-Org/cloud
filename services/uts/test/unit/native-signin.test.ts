@@ -76,7 +76,11 @@ function fakeProviderStore(implementation: Partial<ProviderSignInStore> = {}): {
   const calls: ProviderCall[] = [];
   const store: ProviderSignInStore = {
     startFlow: recorded('startFlow', calls, implementation.startFlow),
-    settleEmailStart: recorded('settleEmailStart', calls, implementation.settleEmailStart ?? (async () => undefined)),
+    settleEmailStart: recorded(
+      'settleEmailStart',
+      calls,
+      implementation.settleEmailStart ?? (async () => undefined)
+    ),
     readFlow: recorded('readFlow', calls, implementation.readFlow),
     reserveExchangeAttempt: recorded(
       'reserveExchangeAttempt',

@@ -3,7 +3,11 @@ import {
   type SecretCrudChallengeLookupRequest,
   type SecretCrudChallengeLookupResult,
 } from '@kilocode/sts-contracts';
-import { UTS_SECRET_CRUD_CONFIRM_PATH, disposeRpcResult, resourceOriginOf } from '@kilocode/uts-contracts';
+import {
+  UTS_SECRET_CRUD_CONFIRM_PATH,
+  disposeRpcResult,
+  resourceOriginOf,
+} from '@kilocode/uts-contracts';
 import { z } from 'zod';
 import { jsonResponse } from '../responses';
 import type { SignInDeps } from './deps';
@@ -87,7 +91,9 @@ function hexOf(bytes: Uint8Array): string {
 async function canonicalOf(
   deps: SignInDeps,
   ref: ChallengeRef
-): Promise<{ status: 'answered'; change: SecretCrudChallengeLookupResult } | { status: 'unavailable' }> {
+): Promise<
+  { status: 'answered'; change: SecretCrudChallengeLookupResult } | { status: 'unavailable' }
+> {
   try {
     const change = await deps.secretCrudChallenge?.({
       requestId: ref.requestId,
@@ -177,7 +183,7 @@ export async function handleSecretCrudConfirmPage(
   const lookup = await canonicalOf(deps, ref);
   if (lookup.status === 'unavailable') {
     const retry = new URLSearchParams({ request_id: ref.requestId, nonce: ref.nonce });
-    return unavailablePage(true, `${UTS_SECRET_CRUD_CONFIRM_PATH}?${retry}`);
+    return unavailablePage(true, `${UTS_SECRET_CRUD_CONFIRM_PATH}?${retry.toString()}`);
   }
   const canonical = lookup.change;
   if (canonical === null || canonical.approverSub !== session.accountId) {

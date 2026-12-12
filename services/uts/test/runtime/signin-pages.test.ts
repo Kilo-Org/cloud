@@ -99,9 +99,10 @@ describe('sign-in page policy', () => {
   });
 
   it('gives the confirm page its app scheme in form-action and no relying-party entry', () => {
-    const policy = confirmAppPage({ appName: 'Kilo', redirectUri: 'com.kilocode.kiloapp:/oauth/callback' }).headers.get(
-      'Content-Security-Policy'
-    );
+    const policy = confirmAppPage({
+      appName: 'Kilo',
+      redirectUri: 'com.kilocode.kiloapp:/oauth/callback',
+    }).headers.get('Content-Security-Policy');
     expect(policy).toContain("form-action 'self' com.kilocode.kiloapp:;");
     expect(policy).not.toContain('well-known');
   });
@@ -114,7 +115,10 @@ describe('sign-in page policy', () => {
       organizationId: orgId,
     }).text();
     expect(html).toContain(`Organization: <code>${orgId}</code>`);
-    const personal = await confirmAppPage({ appName: 'Kilo', redirectUri: 'com.kilocode.kiloapp:/oauth/callback' }).text();
+    const personal = await confirmAppPage({
+      appName: 'Kilo',
+      redirectUri: 'com.kilocode.kiloapp:/oauth/callback',
+    }).text();
     expect(personal).not.toContain('Organization:');
   });
 

@@ -59,8 +59,6 @@ export async function touchLiveSession(
  */
 export type IssuerSessionRead = { renew?: boolean; sessionSso?: OrgAuthority | null };
 
-
-
 export async function readIssuerBrowserSession(
   tx: UtsDb,
   tokenHash: Uint8Array,

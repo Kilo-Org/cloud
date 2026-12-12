@@ -8,18 +8,18 @@ import type { z } from 'zod';
  * `invalid`. Each outcome logs `${event}.failed`, `${event}.timed_out` or
  * `${event}.invalid_answer`, as the readers that call this logged before it was shared.
  */
-export type TimedRpcResult<Schema extends z.ZodType> =
-  | { status: 'ok'; data: z.output<Schema> }
+export type TimedRpcResult<T> =
+  | { status: 'ok'; data: T }
   | { status: 'failed' | 'timed_out' | 'invalid' };
 
 const TIMED_OUT = Symbol('timed out');
 
-export async function timedRpcCall<Schema extends z.ZodType>(
+export async function timedRpcCall<T>(
   call: () => Promise<unknown>,
-  schema: Schema,
+  schema: z.ZodType<T>,
   timeoutMs: number,
   event: string
-): Promise<TimedRpcResult<Schema>> {
+): Promise<TimedRpcResult<T>> {
   const pending = Promise.try(call);
   const timer = Promise.withResolvers<typeof TIMED_OUT>();
   const handle = setTimeout(() => timer.resolve(TIMED_OUT), timeoutMs);

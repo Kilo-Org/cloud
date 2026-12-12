@@ -38,9 +38,7 @@ function base64UrlJson(segment: string): unknown {
   if (!/^[A-Za-z0-9_-]+$/.test(segment)) return null;
   try {
     return JSON.parse(
-      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(
-        decodeBase64Url(segment)
-      )
+      new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(decodeBase64Url(segment))
     );
   } catch {
     return null;

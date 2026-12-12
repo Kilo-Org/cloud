@@ -18,7 +18,6 @@ import {
   NO_VERIFIER_RETRY_SECONDS,
   admitServiceCaller,
   refuseServiceWorkload,
-
   type ServiceTokenVerifier,
 } from '../subjects/service-tokens';
 
@@ -141,8 +140,6 @@ function unavailable(retryAfterSeconds: number): Response {
   });
 }
 
-
-
 /** Answers `POST /internal/grants/live`, or null when `pathname` is another route. */
 export async function handleGrantsLiveRequest(
   request: Request,
@@ -154,7 +151,9 @@ export async function handleGrantsLiveRequest(
     return jsonResponse({ error: 'method_not_allowed' }, 405, { Allow: 'POST' });
   }
   const caller = await admitServiceCaller(
-    request, deps.serviceTokens, UTS_GRANTS_LIVE_SCOPE,
+    request,
+    deps.serviceTokens,
+    UTS_GRANTS_LIVE_SCOPE,
     workload => UTS_GRANTS_LIVE_WORKLOADS.some(allowed => allowed === workload),
     (scope, workload) => refuseServiceWorkload(scope, workload, 'uts.grants_live.workload_refused')
   );

@@ -180,16 +180,30 @@ const credentials = SecurityCredentialsSchema.shape;
 const ViewJsonSchema = z.strictObject({
   sign_ins: z.array(SecuritySignInSchema.extend({ signed_in_at: Time })),
   sessions: z.array(SecuritySessionSchema.extend({ signed_in_at: Time, last_seen_at: Time })),
-  passkeys: z.array(credentials.passkeys.element.extend({ added_at: Time, last_used_at: Time.nullable() })),
-  sign_in_methods: z.array(credentials.sign_in_methods.element.extend({ added_at: Time, last_used_at: Time.nullable() })),
-  pats: z.array(credentials.pats.element.extend({ created_at: Time, expires_at: Time, last_used_at: Time.nullable() })),
-  third_party_clients: z.array(credentials.third_party_clients.element.extend({ granted_at: Time })),
+  passkeys: z.array(
+    credentials.passkeys.element.extend({ added_at: Time, last_used_at: Time.nullable() })
+  ),
+  sign_in_methods: z.array(
+    credentials.sign_in_methods.element.extend({ added_at: Time, last_used_at: Time.nullable() })
+  ),
+  pats: z.array(
+    credentials.pats.element.extend({
+      created_at: Time,
+      expires_at: Time,
+      last_used_at: Time.nullable(),
+    })
+  ),
+  third_party_clients: z.array(
+    credentials.third_party_clients.element.extend({ granted_at: Time })
+  ),
   ci_trust_policies: z.array(credentials.ci_trust_policies.element.extend({ created_at: Time })),
-  notices: z.array(SecurityNoticeSchema.omit({ title: true, text: true }).extend({
-    details: z.record(z.string(), z.unknown()),
-    created_at: Time,
-    attempts: z.array(SecurityNoticeAttemptSchema.extend({ attempted_at: Time })),
-  })),
+  notices: z.array(
+    SecurityNoticeSchema.omit({ title: true, text: true }).extend({
+      details: z.record(z.string(), z.unknown()),
+      created_at: Time,
+      attempts: z.array(SecurityNoticeAttemptSchema.extend({ attempted_at: Time })),
+    })
+  ),
 });
 
 const ViewRowSchema = z.discriminatedUnion('live', [

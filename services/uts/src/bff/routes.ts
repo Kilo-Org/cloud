@@ -5,7 +5,6 @@ import {
   type BrowserInheritedMembership,
   hasInteractiveBrowserSignIn,
   isPersonalRuntimeControlScope,
-
   type TicketResponse,
   STS_SECRET_CRUD_APPROVE_SCOPE,
   UTS_BROWSER_CONFIRMATION_CODE_PARAM,

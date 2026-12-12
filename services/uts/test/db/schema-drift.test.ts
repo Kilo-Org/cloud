@@ -25,8 +25,6 @@ beforeAll(async () => {
 });
 afterAll(() => db.drop());
 
-
-
 describe('src/db matches the migrated schema', () => {
   it('lists every enum with its values in database order', async () => {
     const result = await owner.query<{ name: string; values: string[] }>(

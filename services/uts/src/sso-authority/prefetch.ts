@@ -303,7 +303,9 @@ export async function sessionAuthorityTarget(db: UtsDb, tokenHash: Uint8Array) {
       connection: browserSessions.ssoConnectionId,
     })
     .from(browserSessions)
-    .where(and(eq(browserSessions.tokenHash, bytes(tokenHash)), eq(browserSessions.status, 'active')));
+    .where(
+      and(eq(browserSessions.tokenHash, bytes(tokenHash)), eq(browserSessions.status, 'active'))
+    );
   return row ?? null;
 }
 

@@ -24,11 +24,11 @@ function memoizedPort<Request, Response>(
   };
 
   return {
-    reset() {
+    reset: () => {
       entries.clear();
       generations.clear();
     },
-    memoize(inner: (request: Request) => Promise<Response>) {
+    memoize: (inner: (request: Request) => Promise<Response>) => {
       return async (request: Request): Promise<Response> => {
         const key = keyOf(request);
         if (key === null) return await inner(request);
@@ -65,24 +65,30 @@ function memoizedPort<Request, Response>(
 export const { memoize: memoizeSsoAuthority, reset: resetSsoAuthorityCache } = memoizedPort<
   UtsSsoResolveRequest,
   UtsSsoResolveResponse
->(request => {
-  switch (request.kind) {
-    case 'domain':
-      return `domain:${request.domain.toLowerCase()}`;
-    case 'connection':
-      return `connection:${request.workosConnectionId}`;
-    case 'organization':
-      return `organization:${request.appOrganizationId.toLowerCase()}`;
-  }
-}, response => response.outcome === 'retry' ? 'skip' : response.outcome === 'not_found' ? 15_000 : 60_000);
+>(
+  request => {
+    switch (request.kind) {
+      case 'domain':
+        return `domain:${request.domain.toLowerCase()}`;
+      case 'connection':
+        return `connection:${request.workosConnectionId}`;
+      case 'organization':
+        return `organization:${request.appOrganizationId.toLowerCase()}`;
+    }
+  },
+  response =>
+    response.outcome === 'retry' ? 'skip' : response.outcome === 'not_found' ? 15_000 : 60_000
+);
 
 /** Only positive, single-organization membership reads are cached. */
 export const { memoize: memoizeOrgsDirectory, reset: resetOrgsDirectoryCache } = memoizedPort<
   UtsOrgsListRequest,
   UtsOrgsListResponse
 >(
-  request => request.appOrganizationId === undefined
-    ? null
-    : `${request.appUserId}:${request.appOrganizationId.toLowerCase()}`,
-  response => response.outcome !== 'ok' ? 'skip' : response.organizations.length === 0 ? 'clear' : 30_000
+  request =>
+    request.appOrganizationId === undefined
+      ? null
+      : `${request.appUserId}:${request.appOrganizationId.toLowerCase()}`,
+  response =>
+    response.outcome !== 'ok' ? 'skip' : response.organizations.length === 0 ? 'clear' : 30_000
 );

@@ -662,11 +662,7 @@ async function renderDeviceLookup(
       case 'pending_third_party': {
         const thirdParty = deps.thirdParty;
         if (thirdParty === undefined) return deviceCodeEntryPage(UNKNOWN_CODE, null);
-        const client = await resolveDeviceClient(
-          thirdParty.clients,
-          read.clientId,
-          entry.clientIp
-        );
+        const client = await resolveDeviceClient(thirdParty.clients, read.clientId, entry.clientIp);
         if (client instanceof Response) {
           return client.status === 503 || client.status === 429
             ? unavailablePage(

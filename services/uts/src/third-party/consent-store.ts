@@ -65,7 +65,10 @@ export async function grantConsent(
     .where(and(eq(thirdPartyClients.clientId, clientId), eq(thirdPartyClients.status, 'active')));
   if (!client) return { outcome: 'unknown_client' };
   await lockAccount(tx, session.accountId, 'no key update');
-  if (orgId !== null && (authority === null || !browserSessionSatisfiesOrgSso(authority, session))) {
+  if (
+    orgId !== null &&
+    (authority === null || !browserSessionSatisfiesOrgSso(authority, session))
+  ) {
     return { outcome: 'org_denied' };
   }
   let selectedSso = null;

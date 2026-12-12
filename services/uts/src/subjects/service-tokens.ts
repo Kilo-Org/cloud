@@ -29,7 +29,11 @@ export type ServiceTokenVerifier = (
   scope: string
 ) => Promise<ServiceTokenCheck>;
 
-export function refuseServiceWorkload(scope: string, workload: string | null, event = 'uts.internal.workload_refused'): Response {
+export function refuseServiceWorkload(
+  scope: string,
+  workload: string | null,
+  event = 'uts.internal.workload_refused'
+): Response {
   console.warn(JSON.stringify({ event, scope, workload }));
   return jsonResponse({ error: 'insufficient_scope' }, 403);
 }

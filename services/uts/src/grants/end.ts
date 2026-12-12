@@ -62,7 +62,10 @@ export async function endGrant(
 ): Promise<string | null> {
   if (kind === 'third_party') {
     const [ended] = await revokeThirdPartyFamilies(
-      tx, eq(thirdPartyGrantFamilies.id, grantId), reason, feedMode
+      tx,
+      eq(thirdPartyGrantFamilies.id, grantId),
+      reason,
+      feedMode
     );
     return ended?.accountId ?? null;
   }

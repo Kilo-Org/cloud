@@ -151,7 +151,9 @@ async function readJson<Schema extends z.ZodType>(
   request: Request,
   schema: Schema
 ): Promise<z.output<Schema> | Response> {
-  const body = await readBoundedJsonResult(request, MAX_BODY_BYTES, { requireJsonContentType: true });
+  const body = await readBoundedJsonResult(request, MAX_BODY_BYTES, {
+    requireJsonContentType: true,
+  });
   if (body.status === 'wrong_type') {
     return refusal('invalid_request', 'the body must be application/json');
   }

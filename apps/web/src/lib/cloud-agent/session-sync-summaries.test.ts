@@ -22,6 +22,7 @@ import {
   collectSessionSummaryPages,
   getHostedSessionSummaries,
   listHostedSessionSummaries,
+  lookupHostedSessionSummary,
   withTransientSummaryRetry,
   type HostedListPage,
   type HostedSummaryRead,
@@ -293,6 +294,60 @@ describe('listHostedSessionSummaries credential classification', () => {
       ok: false,
       failure: { reason: 'credential_unavailable', status: null },
     });
+  });
+});
+
+describe('lookupHostedSessionSummary', () => {
+  const originalVercelEnv = process.env.VERCEL_ENV;
+  const originalVercelTargetEnv = process.env.VERCEL_TARGET_ENV;
+
+  beforeEach(() => {
+    delete process.env.VERCEL_ENV;
+    delete process.env.VERCEL_TARGET_ENV;
+    mockServiceSenderHeaders.mockResolvedValue({ Authorization: 'Bearer test-token' });
+  });
+
+  afterEach(() => {
+    if (originalVercelEnv === undefined) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = originalVercelEnv;
+    if (originalVercelTargetEnv === undefined) delete process.env.VERCEL_TARGET_ENV;
+    else process.env.VERCEL_TARGET_ENV = originalVercelTargetEnv;
+    mockServiceSenderHeaders.mockReset();
+    jest.restoreAllMocks();
+  });
+
+  it('answers a missing summary for an id outside the Session Sync id space without a read', async () => {
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const fetchSpy = jest.spyOn(globalThis, 'fetch');
+
+    const result = await lookupHostedSessionSummary(
+      { userId: 'user-1', organizationId: null },
+      { sessionId: 'workspace_11111111-1111-4111-8111-111111111111' }
+    );
+
+    expect(result).toEqual({ ok: true, value: null });
+    expect(mockServiceSenderHeaders).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(JSON.parse(String(warnSpy.mock.calls[0]?.[0]))).toEqual({
+      event: 'session_sync_lookup_rejected',
+      reason: 'session_id_outside_namespace',
+      scope: 'personal',
+    });
+  });
+
+  it('still reads the summary for a Session Sync id', async () => {
+    const sessionID = 'ses_11111111111111111111111111';
+    const fetchSpy = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(Response.json(summary(sessionID)));
+
+    const result = await lookupHostedSessionSummary(
+      { userId: 'user-1', organizationId: null },
+      { sessionId: sessionID }
+    );
+
+    expect(result.ok && result.value?.sessionID).toBe(sessionID);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
   });
 });
 

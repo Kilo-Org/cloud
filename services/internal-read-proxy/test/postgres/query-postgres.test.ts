@@ -350,6 +350,18 @@ pgRunner('executeReadOnlyQuery & executeReadOnlyExplain against PostgreSQL', () 
       } finally {
         pg.Client.prototype.query = origQuery;
       }
+
+      // Wide 250-column × 1,000-row query fits inside the DataRow framing ceiling and returns a
+      // valid JSON-truncated prefix instead of tripping a whole-query 413 socket cap.
+      const wide250 = Array.from({ length: 250 }, (_, idx) => `g + ${idx} AS c${idx}`).join(', ');
+      const wideResult = await executeReadOnlyQuery(connStr, {
+        sql: `SELECT ${wide250} FROM generate_series(1, 1000) AS g`,
+      });
+      expect(wideResult.status).toBe('ok');
+      if (wideResult.status === 'ok') {
+        expect(wideResult.columns).toHaveLength(250);
+        expect(wideResult.rowCount).toBeGreaterThan(0);
+      }
     } finally {
       if (createdDb) {
         const cleanup = new pg.Client({ connectionString: PG_SUPER_URL });

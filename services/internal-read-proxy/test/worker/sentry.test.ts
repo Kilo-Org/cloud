@@ -926,6 +926,33 @@ describe('Sentry internal read proxy', () => {
     }
   });
 
+  it('redacts an IPv4 immediately following an email address without skipping the second pass', async () => {
+    const fetchUpstream = stubFetch(
+      Response.json([
+        {
+          eventID: EVENT_ID,
+          title: 'hit alice@example.com10.0.0.1 and person@example.com192.0.2.1',
+          message: 'src=alice@example.com10.0.0.1',
+        },
+      ])
+    );
+    const proxy = await setup(fetchUpstream);
+    const result = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '33', full: true });
+    expect(result.status).toBe(200);
+    expect(result.text).not.toContain('10.0.0.1');
+    expect(result.text).not.toContain('192.0.2.1');
+    expect(result.text).not.toContain('alice@example.com');
+    expect(result.body).toMatchObject({
+      status: 'ok',
+      events: [
+        {
+          title: 'hit [email][ip] and [email][ip]',
+          message: 'src=[email][ip]',
+        },
+      ],
+    });
+  });
+
   it('release.get returns only version, dateCreated, and lastCommit.id, audited as release.get', async () => {
     const fetchUpstream = stubFetch(
       Response.json({

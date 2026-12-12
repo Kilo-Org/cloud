@@ -22,13 +22,6 @@ const MAX_SYNC_EVENT_BYTES = 50_000;
 const FAST_SAFE_JSON_CHARS = 12_500;
 const ENCODER = new TextEncoder();
 
-export async function scheduleAlarmAt(storage: DurableObjectStorage, atMs: number): Promise<void> {
-  const existing = await storage.getAlarm();
-  if (existing === null || atMs < existing) {
-    await storage.setAlarm(atMs);
-  }
-}
-
 export class AuditOutbox {
   readonly #storage: DurableObjectStorage;
   readonly #db: DrizzleSqliteDODatabase;

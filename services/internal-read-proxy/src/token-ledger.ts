@@ -32,7 +32,6 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
 const TOKEN_RETENTION_MS = 30 * DAY_MS;
 const RATE_WINDOW_RETENTION_MS = 2 * MINUTE_MS;
-const LAST_USED_UPDATE_INTERVAL_MS = MINUTE_MS;
 const SERVICE_KEY = 'ledger-service';
 const WATERMARK_PRUNE_CUTOFF_KEY = 'watermark-prune-cutoff';
 // Bound in-flight DB queries/explains per subject (across all tokens) so one principal can never
@@ -78,6 +77,7 @@ export type AuthenticateTokenOutcome =
       service: InternalReadProxyKnownService;
       permissionGeneration: number;
       createdAt: number;
+      expiresAt: number;
       allowedBuckets?: InternalReadProxyR2Bucket[];
     }
   | { status: 'unauthorized' }
@@ -671,23 +671,28 @@ export class TokenLedgerDO extends DurableObject<Env> {
   }): Promise<{ revoked: number }> {
     if (input.checks.length === 0) return { revoked: 0 };
     const now = input.nowMs ?? Date.now();
-    const revoked = this.ctx.storage.transactionSync((): number => {
-      this.#bindStream(input.service);
-      let count = 0;
-      for (const item of input.checks) {
-        if (item.kind === 'ok') {
-          const row = this.#liveTokenSync(
-            { by: 'id', tokenId: item.tokenId, service: input.service },
-            {},
-            now
-          );
-          if (row === undefined) continue;
-          const verifiedAt = item.verifiedAtMs ?? now;
-          if (!this.#advanceFeedWatermarkSync(row, verifiedAt, now)) {
-            this.#revokeTokenFromFeedSync(row, input.service, 'coverage_gap', now);
-            count += 1;
+    // Validate stream binding once upfront, then isolate each token's SQLite transaction so a
+    // single exceptional record never rolls back coverage updates for other tokens on this ledger.
+    this.#bindStream(input.service);
+    let revoked = 0;
+    for (const item of input.checks) {
+      try {
+        const didRevoke = this.ctx.storage.transactionSync((): boolean => {
+          this.#bindStream(input.service);
+          if (item.kind === 'ok') {
+            const row = this.#liveTokenSync(
+              { by: 'id', tokenId: item.tokenId, service: input.service },
+              {},
+              now
+            );
+            if (row === undefined) return false;
+            const verifiedAt = item.verifiedAtMs ?? now;
+            if (!this.#advanceFeedWatermarkSync(row, verifiedAt, now)) {
+              this.#revokeTokenFromFeedSync(row, input.service, 'coverage_gap', now);
+              return true;
+            }
+            return false;
           }
-        } else {
           const row = this.#db
             .select({
               tokenId: schema.readProxyToken.tokenId,
@@ -706,14 +711,22 @@ export class TokenLedgerDO extends DurableObject<Env> {
             .get();
           if (!row || row.revokedAt !== null || row.expiresAt <= now) {
             if (row) this.ctx.storage.kv.delete(feedVerifiedKey(row.tokenId));
-            continue;
+            return false;
           }
           this.#revokeTokenFromFeedSync(row, input.service, 'revoked_session', now);
-          count += 1;
-        }
+          return true;
+        });
+        if (didRevoke) revoked += 1;
+      } catch (tokenError) {
+        console.warn(
+          JSON.stringify({
+            event: 'internal_read_proxy.revocation_sweep_token_failed',
+            service: input.service,
+            error: tokenError instanceof Error ? tokenError.name : 'Error',
+          })
+        );
       }
-      return count;
-    });
+    }
     if (revoked > 0) {
       await this.#outbox.scheduleAlarm(now + AUDIT_RELAY_DELAY_MS, now);
     }
@@ -821,13 +834,11 @@ export class TokenLedgerDO extends DurableObject<Env> {
       const lease = this.#acquireLeaseSync(`inflight:${row.subject}`, now);
       if (lease === null) return { status: 'rate_limited', retryAfterSeconds: 2 };
 
-      if (row.lastUsedAt === null || now - row.lastUsedAt >= LAST_USED_UPDATE_INTERVAL_MS) {
-        this.#db
-          .update(schema.readProxyToken)
-          .set({ lastUsedAt: now })
-          .where(eq(schema.readProxyToken.tokenId, row.tokenId))
-          .run();
-      }
+      this.#db
+        .update(schema.readProxyToken)
+        .set({ lastUsedAt: now })
+        .where(eq(schema.readProxyToken.tokenId, row.tokenId))
+        .run();
       const token: Extract<AuthenticateTokenOutcome, { status: 'ok' }> = {
         status: 'ok',
         tokenId: row.tokenId,
@@ -835,6 +846,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
         service: input.service,
         permissionGeneration: row.permissionGeneration,
         createdAt: row.createdAt,
+        expiresAt: row.expiresAt,
         ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
       };
       if (input.admittedEvent !== undefined) {
@@ -983,13 +995,11 @@ export class TokenLedgerDO extends DurableObject<Env> {
       const rateLimit = this.#consumeRateWindowSync(row.tokenId, now);
       if (rateLimit !== null) return rateLimit;
 
-      if (row.lastUsedAt === null || now - row.lastUsedAt >= LAST_USED_UPDATE_INTERVAL_MS) {
-        this.#db
-          .update(schema.readProxyToken)
-          .set({ lastUsedAt: now })
-          .where(eq(schema.readProxyToken.tokenId, row.tokenId))
-          .run();
-      }
+      this.#db
+        .update(schema.readProxyToken)
+        .set({ lastUsedAt: now })
+        .where(eq(schema.readProxyToken.tokenId, row.tokenId))
+        .run();
       return {
         status: 'ok',
         tokenId: row.tokenId,
@@ -997,6 +1007,7 @@ export class TokenLedgerDO extends DurableObject<Env> {
         service: input.service,
         permissionGeneration: row.permissionGeneration,
         createdAt: row.createdAt,
+        expiresAt: row.expiresAt,
         ...(allowedBuckets === undefined ? {} : { allowedBuckets }),
       };
     });

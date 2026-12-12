@@ -164,6 +164,15 @@ export function guardAeSql(sql: string): GuardedSql | null {
       if (keyword(tokens[i - 1]) === 'AS') return null;
       if (word === 'LIMIT' && frames.length === 0) {
         const next = tokens[i + 1];
+        const after = tokens[i + 2];
+        const offsetVal = tokens[i + 3];
+        const endsAfterLimit = after === undefined;
+        const endsAfterSimpleOffset =
+          keyword(after) === 'OFFSET' &&
+          offsetVal?.kind === 'literal' &&
+          offsetVal.numericText !== undefined &&
+          /^\d+$/.test(offsetVal.numericText) &&
+          tokens[i + 4] === undefined;
         if (
           topLevelLimit === undefined &&
           next?.kind === 'literal' &&
@@ -171,8 +180,7 @@ export function guardAeSql(sql: string): GuardedSql | null {
           next.start !== undefined &&
           next.end !== undefined &&
           /^\d+$/.test(next.numericText) &&
-          keyword(tokens[i + 2]) !== 'BY' &&
-          punctuation(tokens[i + 2]) !== ','
+          (endsAfterLimit || endsAfterSimpleOffset)
         ) {
           topLevelLimit = {
             kind: 'simple',
@@ -183,6 +191,10 @@ export function guardAeSql(sql: string): GuardedSql | null {
         } else {
           topLevelLimit = { kind: 'other' };
         }
+      } else if (word === 'OFFSET' && frames.length === 0 && topLevelLimit === undefined) {
+        // Standalone top-level `OFFSET n` without a preceding `LIMIT`: never append `LIMIT` after
+        // `OFFSET`, which is invalid ClickHouse/Analytics Engine SQL syntax.
+        topLevelLimit = { kind: 'other' };
       }
       frame.clause = 'scalar';
     } else if (symbol === '(' || symbol === '[') {

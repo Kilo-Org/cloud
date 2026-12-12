@@ -105,11 +105,17 @@ type DispatchOutcome =
       output: RouteExecutionOutput;
     };
 
-export type PreAdmittedDispatch = {
-  executor: RouteExecutor;
-  requestAttributes: Record<string, unknown>;
-  admittedRecorded: boolean;
-};
+export type PreAdmittedDispatch =
+  | {
+      kind: 'ready';
+      executor: RouteExecutor;
+      requestAttributes: Record<string, unknown>;
+      admittedRecorded: boolean;
+    }
+  | {
+      kind: 'refused';
+      refusal: RouteConnectionRefusal;
+    };
 
 export type RunAdmittedQueryInput = {
   config: ProxyConfig;
@@ -199,6 +205,9 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
     let requestAttributes: Record<string, unknown>;
     let admittedAlreadyRecorded = false;
     if (preAdmitted !== undefined) {
+      if (preAdmitted.kind === 'refused') {
+        return { kind: 'refused', refusal: preAdmitted.refusal };
+      }
       executor = preAdmitted.executor;
       requestAttributes = preAdmitted.requestAttributes;
       admittedAlreadyRecorded = preAdmitted.admittedRecorded;
@@ -248,6 +257,18 @@ export async function runAdmittedQuery(input: RunAdmittedQueryInput): Promise<Re
           return { kind: 'unavailable', requestAttributes };
         }
       }
+    } else if (principal.kind === 'workload') {
+      // Zero-RPC local expiry recheck immediately before executor invocation so a workload JWT
+      // that expired while awaiting admission or alarm scheduling never touches upstream.
+      let recheck: ConfirmDispatchResult;
+      try {
+        recheck = await reconfirmDispatch();
+      } catch {
+        return { kind: 'unavailable', requestAttributes };
+      }
+      if (recheck.status === 'expired') return { kind: 'expired', requestAttributes };
+      if (recheck.status === 'unavailable') return { kind: 'unavailable', requestAttributes };
+      if (recheck.status !== 'ok') return { kind: 'revoked' };
     }
     const hardDeadlineMs = lease.expiresAtMs - 2_000;
     if (hardDeadlineMs - Date.now() <= 1_000) {

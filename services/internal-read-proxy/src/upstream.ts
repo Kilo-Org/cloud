@@ -146,12 +146,16 @@ const SENSITIVE_TIERS: ReadonlyArray<PatternTier> = [
     replacement: SECRET,
   },
   {
-    guard: text => /\s/.test(text),
+    guard: text =>
+      text.indexOf(' ') !== -1 ||
+      text.indexOf('\t') !== -1 ||
+      text.indexOf('\n') !== -1 ||
+      text.indexOf('\r') !== -1,
     pattern: /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]+/gi,
     replacement: `$1 ${SECRET}`,
   },
   {
-    guard: text => /(?:postgres(?:ql)?:\/\/|https?:\/\/)/i.test(text),
+    guard: text => text.indexOf('://') !== -1,
     // Connection strings and Sentry DSNs (`https://<public key>@<host>/<project id>`).
     pattern: /postgres(?:ql)?:\/\/[^\s'"]+|https?:\/\/[0-9a-f]+@[^/\s]+\/\d+/gi,
     replacement: SECRET,

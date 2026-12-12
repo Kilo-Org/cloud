@@ -125,9 +125,12 @@ function scrubSentryHeaders(value: string): string {
 }
 
 function projectText(value: string): string {
-  const first = redactSensitive(scrubSentryHeaders(value));
+  const scrubbed = scrubSentryHeaders(value);
+  const first = redactSensitive(scrubbed);
   const quoted = redactQuotedSecrets(first);
-  return quoted === first ? first : redactSensitive(quoted);
+  // Skip the second pass ONLY when neither `redactSensitive` nor `redactQuotedSecrets` changed the
+  // string (e.g. email replacement `[email]` can expose an adjacent word boundary before an IPv4).
+  return first === scrubbed && quoted === first ? first : redactSensitive(quoted);
 }
 
 // Structured Sentry release fields (`Release.version`, `Event.release`, and `release` tags) use
@@ -135,9 +138,11 @@ function projectText(value: string): string {
 // `web@2.0.0-beta.rc-`) stay reusable as release lookup keys while real email-shaped release
 // strings (`person@1.2.3-beta.example.com`) are still scrubbed.
 function projectReleaseVersion(value: string): string {
-  const first = redactCredentials(scrubSentryHeaders(value));
+  const headersScrubbed = scrubSentryHeaders(value);
+  const first = redactCredentials(headersScrubbed);
   const quoted = redactQuotedSecrets(first);
-  const scrubbed = quoted === first ? first : redactCredentials(quoted);
+  const scrubbed =
+    first === headersScrubbed && quoted === first ? first : redactCredentials(quoted);
   return redactEmailAddresses(scrubbed, { exactDomainOnly: true });
 }
 

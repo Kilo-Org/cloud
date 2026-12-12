@@ -25,11 +25,12 @@ declare module 'pg' {
 
 const CONNECT_TIMEOUT_MS = 5_000;
 const MAX_SINGLE_ROW_WIRE_BYTES = 262_144; // 256 KiB text wire size per row
-// Cumulative server-side text wire budget: slightly above the 2 MB JSON cap so JSON escaping
-// never under-delivers, while strictly bounding bytes leaving PostgreSQL in one round-trip.
-const MAX_QUERY_WIRE_BUDGET_BYTES = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES + 131_072;
-// Hard socket ceiling above `MAX_QUERY_WIRE_BUDGET_BYTES` + 1 max row + DataRow/RowDescription framing.
-const MAX_QUERY_WIRE_BYTES_IN = MAX_QUERY_WIRE_BUDGET_BYTES + MAX_SINGLE_ROW_WIRE_BYTES + 524_288;
+// Cumulative server-side text wire budget: above the 2 MB JSON cap so JSON escaping or PG
+// formatting whitespace never under-delivers, while strictly bounding bytes leaving PostgreSQL.
+const MAX_QUERY_WIRE_BUDGET_BYTES = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES + 262_144;
+// Hard socket ceiling covering `MAX_QUERY_WIRE_BUDGET_BYTES` + 1 max row + worst-case DataRow
+// framing for 1,000 rows × (256 user + 4 internal columns) × 4-byte field headers + RowDescription.
+const MAX_QUERY_WIRE_BYTES_IN = MAX_QUERY_WIRE_BUDGET_BYTES + MAX_SINGLE_ROW_WIRE_BYTES + 1_310_720;
 const MAX_EXPLAIN_WIRE_BYTES_IN = INTERNAL_READ_PROXY_DB_MAX_RESPONSE_BYTES + 262_144; // ~2.25 MiB EXPLAIN socket cap
 const ENCODER = new TextEncoder();
 const HEX_TABLE: readonly string[] = Array.from({ length: 256 }, (_, i) =>

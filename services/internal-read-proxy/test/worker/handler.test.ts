@@ -1988,4 +1988,82 @@ describe('internal-read-proxy HTTP handler', () => {
       await axiomLedger.revoke({ subject, tokenId: newToken.summary.tokenId, service: 'axiom' });
     }
   });
+
+  it('warm-path returns plain 401 without leaking 403 account state when a cached token was revoked or expired', async () => {
+    const baseNow = Date.now();
+    const subject = 'admin-warm-revoked-no-leak';
+    let denyAuthority = false;
+    const authDeps = fakeAuthDeps(
+      {
+        checkWebEligibility: vi.fn(async (): Promise<WebEligibilityResult> => {
+          if (denyAuthority) {
+            return {
+              ok: true,
+              response: { status: 'denied', reason: 'blocked' },
+            };
+          }
+          return { ok: true, response: { status: 'eligible', permissionGeneration: 1 } };
+        }),
+      },
+      subject
+    );
+    const testEnv = {
+      ...env,
+      DB_REPLICA: {
+        connectionString: 'postgresql://fake:fake@127.0.0.1:5432/postgres',
+      } as Hyperdrive,
+    };
+    const dbLedger = tokenLedgerStub(env, readConfig(env), 'db');
+    const minted = await dbLedger.mint({
+      subject,
+      service: 'db',
+      name: 'WarmRevokeNoLeak',
+      ttlDays: 1,
+      permissionGeneration: 1,
+      nowMs: baseNow,
+    });
+    expect(minted.status).toBe('minted');
+    if (minted.status !== 'minted') return;
+    const executeQuery = vi.fn(async () => ({
+      status: 'ok' as const,
+      columns: [{ name: 'n', dataTypeId: 23 }],
+      rows: [[1]],
+      rowCount: 1,
+      truncated: false,
+      durationMs: 1,
+    }));
+
+    // Warm the isolate cache with one successful query.
+    const ctx1 = createExecutionContext();
+    const res1 = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${minted.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      testEnv,
+      ctx1,
+      { authDeps: () => authDeps, executeQuery, nowMs: () => baseNow + 1_000 }
+    );
+    await waitOnExecutionContext(ctx1);
+    expect(res1.status).toBe(200);
+
+    // Revoke directly on the DO (simulating another isolate) AND mark account blocked in Web.
+    await dbLedger.revoke({ subject, tokenId: minted.summary.tokenId, service: 'db' });
+    denyAuthority = true;
+    const ctx2 = createExecutionContext();
+    const res2 = await handleRequest(
+      new Request(`https://internal-read-proxy.test${INTERNAL_READ_PROXY_PATHS.dbQuery}`, {
+        method: 'POST',
+        headers: { authorization: `Bearer ${minted.token}`, 'content-type': 'application/json' },
+        body: JSON.stringify({ sql: 'SELECT 1 AS n' }),
+      }),
+      testEnv,
+      ctx2,
+      { authDeps: () => authDeps, executeQuery, nowMs: () => baseNow + 2_000 }
+    );
+    await waitOnExecutionContext(ctx2);
+    expect(res2.status).toBe(401);
+    expect(await res2.json()).toEqual({ status: 'unauthorized' });
+  });
 });

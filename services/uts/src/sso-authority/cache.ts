@@ -8,11 +8,11 @@ import type {
 const MAX_CACHE_ENTRIES = 1024;
 
 /**
- * How long an in-flight read may run before a waiting request stops polling it: aligns with
- * `postWeb`'s 8 s HTTP timeout plus STS token acquisition headroom so a slow-but-healthy Web
- * response does not trigger false `retry` answers or duplicate upstream calls.
+ * How long an in-flight read may run before a waiting request stops polling it: covers both
+ * `WORKER_ATTEMPT_TIMEOUT_MS` (10 s) for cold STS token minting and `postWeb`'s 8 s HTTP timeout
+ * so a slow-but-healthy cold call does not trigger false `retry` answers or duplicate Web reads.
  */
-const INFLIGHT_TTL_MS = 10_000;
+const INFLIGHT_TTL_MS = 18_000;
 /** How often a coalesced request re-reads the in-flight slot it waits on. */
 const INFLIGHT_POLL_MS = 5;
 

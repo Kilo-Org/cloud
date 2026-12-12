@@ -32,7 +32,6 @@ jest.mock('@/lib/auth/native-admission-telemetry', () => ({
 }));
 jest.mock('@/lib/auth/device-sessions', () => ({
   createDeviceSession: jest.fn(),
-  issueSessionCredentials: jest.fn(),
   createDeviceSessionWithAttestedKey: jest.fn(),
   createDeviceSessionWithCredentials: jest.fn(),
   revokeDeviceSession: jest.fn(),

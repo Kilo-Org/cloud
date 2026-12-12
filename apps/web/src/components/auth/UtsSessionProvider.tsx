@@ -289,7 +289,11 @@ export function UtsSessionProvider({
               className="bg-muted text-foreground flex items-center justify-center gap-3 px-4 py-2 text-sm"
             >
               <span>We couldn&apos;t load your account. Nothing was signed out.</span>
-              <button type="button" className="underline" onClick={() => void viewer.refetch()}>
+              <button
+                type="button"
+                className="underline"
+                onClick={() => void (viewer.isError ? viewer.refetch() : refetch())}
+              >
                 Try again
               </button>
             </div>

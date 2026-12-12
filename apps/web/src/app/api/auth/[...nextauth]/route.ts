@@ -237,7 +237,7 @@ async function retiredSignupEmailLink(request: NextRequest): Promise<string | nu
 async function handlerInner(
   request: NextRequest,
   context: { params: Promise<{ nextauth: string[] }> },
-  scoped: boolean
+  isScoped: () => Promise<boolean>
 ) {
   const cookie = request.headers.get('cookie');
   const { nextauth } = await context.params;
@@ -249,9 +249,9 @@ async function handlerInner(
     request.method === 'POST' &&
     hasScopedOAuthAttempt(cookie)
   ) {
-    return nextAuthHandler(request, context, scoped, true);
+    return nextAuthHandler(request, context, await isScoped(), true);
   }
-  if (!servesUtsBrowserSignIn()) return nextAuthHandler(request, context, scoped);
+  if (!servesUtsBrowserSignIn()) return nextAuthHandler(request, context, await isScoped());
   const scopedOpenAi = provider === 'openai';
   // The provider only registers /auth/openai/callback. There is no raw NextAuth
   // completion path when the ChatGPT browser handoff is enabled.
@@ -279,6 +279,7 @@ async function handlerInner(
       location: `${request.nextUrl.origin}${utsStartHref({ callbackPath })}`,
     });
   }
+  const scoped = await isScoped();
   const link =
     provider !== undefined &&
     (action === 'signin' || (action === 'callback' && hasScopedOAuthAttempt(cookie)));
@@ -345,9 +346,13 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
   let authorityRead: Promise<BrowserAuthorityRead> | undefined;
   const browserAuthority = () =>
     (authorityRead ??= readBrowserAuthority(cookie, NEXTAUTH_URL.startsWith('https://')));
-  const scoped =
-    hasScopedBrowserAuthority(cookie) ||
-    (hasBrowserBinding(cookie) && (await browserAuthority()).kind !== 'initial');
+  let scopedRead: Promise<boolean> | undefined;
+  const isScoped = () =>
+    (scopedRead ??= hasScopedBrowserAuthority(cookie)
+      ? Promise.resolve(true)
+      : hasBrowserBinding(cookie)
+        ? browserAuthority().then(selected => selected.kind !== 'initial')
+        : Promise.resolve(false));
   // A sign-up magic link sent before this deployment cannot finish on the retired bridge: restart
   // at the create entry without settling anything, ahead of the credentials-callback refusal it
   // would otherwise meet. The client that exchanges it expects JSON `url`. The old signup bridge
@@ -376,7 +381,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
       }
     }
   }
-  if (response === undefined && scoped && action === 'signout') {
+  if (response === undefined && action === 'signout' && (await isScoped())) {
     response = NextResponse.json({ error: 'browser_action_unavailable' }, { status: 409 });
   }
   if (
@@ -388,7 +393,7 @@ async function handler(request: NextRequest, context: { params: Promise<{ nextau
     // NextAuth v4 returns 500 for unsupported GET callbacks to credentials providers.
     response = new Response('Method Not Allowed', { status: 405, headers: { Allow: 'POST' } });
   }
-  const answer = response ?? (await handlerInner(request, context, scoped));
+  const answer = response ?? (await handlerInner(request, context, isScoped));
   if (nextauth[0] === 'callback') {
     const needsXfo = !answer.headers.has('x-frame-options');
     const needsRp = !answer.headers.has('referrer-policy');

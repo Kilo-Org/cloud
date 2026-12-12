@@ -148,6 +148,18 @@ describe('GetStartedSlackPage', () => {
     expect(mockedRedirect).not.toHaveBeenCalled();
   });
 
+  test('renders error guidance on the UTS surface with one auth read', async () => {
+    Object.assign(process.env, { UTS_BROWSER_SESSIONS: 'on' });
+    mockedGetUserFromAuth.mockResolvedValue({ user: null } as never);
+
+    const html = renderToStaticMarkup(await renderPage({ error: 'DIFFERENT-OAUTH' }));
+
+    expect(html).toContain('Get Started with Kilo for Slack');
+    expect(html).toContain('different');
+    expect(mockedGetUserFromAuth).toHaveBeenCalledTimes(1);
+    expect(mockedRedirect).not.toHaveBeenCalled();
+  });
+
   test('keeps the sign-up form for a signed-out visitor on the NextAuth fallback', async () => {
     mockedGetUserFromAuth.mockResolvedValue({ user: null } as never);
 

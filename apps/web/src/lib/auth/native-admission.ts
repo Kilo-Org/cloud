@@ -209,17 +209,22 @@ export function classifyAdmissionPayload(raw: unknown): AdmissionClassification 
  * non-production sentinel below, which no production request can reach.
  */
 export function requireAdmissionPayload(
-  body: Record<string, unknown>
+  body: Record<string, unknown>,
+  onMissing?: (reason: AdmissionMissingReason) => void
 ): AdmissionPayload | undefined {
   rollAdmissionWindowIfNeeded(Date.now());
 
   const result = classifyAdmissionPayload(body['admission']);
-  // A payload longer than the contract accepts is aggregated as
-  // native_admission_oversized.
-  if (!result.ok && result.reason === 'payload_oversized') {
-    countAdmissionCondition('native_admission_oversized');
+  if (!result.ok) {
+    // A payload longer than the contract accepts is aggregated as
+    // native_admission_oversized.
+    if (result.reason === 'payload_oversized') {
+      countAdmissionCondition('native_admission_oversized');
+    }
+    onMissing?.(result.reason);
+    return undefined;
   }
-  return result.ok ? result.payload : undefined;
+  return result.payload;
 }
 
 /**

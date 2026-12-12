@@ -216,7 +216,7 @@ describe('POST /api/auth/passkey/management/approve', () => {
     expect(redirectTarget(response).searchParams.get('error')).toBe('expired');
   });
 
-  it('answers a retryable 503 when the browser session cannot be checked', async () => {
+  it('returns to the approval page when the browser session cannot be checked', async () => {
     const user = await insertTestUser();
     const started = await startRequest(user.id);
     mockSession.mockResolvedValue({
@@ -230,9 +230,11 @@ describe('POST /api/auth/passkey/management/approve', () => {
 
     const response = await POST(approveRequest(started.requestId));
 
-    expect(response.status).toBe(503);
-    expect(response.headers.get('Retry-After')).toBe('7');
-    expect(response.headers.get('location')).toBeNull();
+    expect(response.status).toBe(303);
+    const target = redirectTarget(response);
+    expect(target.pathname).toBe('/passkey-approval');
+    expect(target.searchParams.get('request')).toBe(started.requestId);
+    expect(target.searchParams.get('error')).toBeNull();
     await expect(
       readPasskeyManagementSsoRequestForApproval(started.requestId)
     ).resolves.toMatchObject({ state: 'pending' });

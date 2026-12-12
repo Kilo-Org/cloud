@@ -132,23 +132,34 @@ describe('/api/auth/pending-link/complete', () => {
     expect(mockComplete).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['GET', () => GET(new Request(completeUrl))],
-    ['POST', () => postComplete(codeProof)],
-  ])(
-    '%s answers a retryable 503 when the session cannot be checked, keeping the link',
-    async (_method, send) => {
-      mockSession.mockResolvedValue(sessionCheckUnavailable());
+  it('GET answers a styled retryable 503 HTML page when the session cannot be checked, keeping the link', async () => {
+    mockSession.mockResolvedValue(sessionCheckUnavailable());
 
-      const response = await send();
+    const response = await GET(new Request(completeUrl));
 
-      expect(response.status).toBe(503);
-      expect(response.headers.get('Retry-After')).toBe('7');
-      expect(mockClearCookie).not.toHaveBeenCalled();
-      expect(mockConsumeCode).not.toHaveBeenCalled();
-      expect(mockComplete).not.toHaveBeenCalled();
-    }
-  );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('7');
+    expect(response.headers.get('content-type')).toContain('text/html');
+    const html = await response.text();
+    expect(html).toContain('Sign-in could not be checked');
+    expect(html).toContain('href="/api/auth/pending-link/complete"');
+    expect(mockClearCookie).not.toHaveBeenCalled();
+    expect(mockConsumeCode).not.toHaveBeenCalled();
+    expect(mockComplete).not.toHaveBeenCalled();
+  });
+
+  it('POST answers a retryable JSON 503 when the session cannot be checked, keeping the link', async () => {
+    mockSession.mockResolvedValue(sessionCheckUnavailable());
+
+    const response = await postComplete(codeProof);
+
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('7');
+    expect(response.headers.get('content-type')).toContain('application/json');
+    expect(mockClearCookie).not.toHaveBeenCalled();
+    expect(mockConsumeCode).not.toHaveBeenCalled();
+    expect(mockComplete).not.toHaveBeenCalled();
+  });
 
   it('GET with another account signed in redirects with WRONG_ACCOUNT', async () => {
     mockSession.mockResolvedValue({ user: { id: 'someone-else' } } as never);

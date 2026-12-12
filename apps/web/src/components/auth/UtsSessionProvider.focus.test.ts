@@ -495,6 +495,28 @@ describe('UtsSessionProvider revalidation', () => {
     expect(requested).toEqual([SESSION_PATH]);
   });
 
+  test('a null viewer answer (401/403) rechecks session status on retry instead of looping 401s', async () => {
+    jest.useFakeTimers({ now: START });
+    dom = installDom();
+    environmentManager.setIsServer(() => false);
+    answerInOrder(signedInAnswer, () => new Response(JSON.stringify({ status: 'ended' }), { status: 401 }));
+    readViewer = () => new Response('{}', { status: 401 });
+    await render();
+    await settle(
+      () => dom?.document.querySelector('[role="status"]') != null,
+      'the unavailable viewer banner'
+    );
+
+    const banner = dom.document.querySelector('[role="status"]');
+    expect(requested).toEqual([SESSION_PATH]);
+
+    await act(async () => {
+      banner?.querySelector('button')?.click();
+    });
+    await settle(() => probe().status === 'unauthenticated', 'the session recheck answer');
+    expect(requested).toEqual([SESSION_PATH, SESSION_PATH]);
+  });
+
   test('other storage writes check nothing, and an unmounted provider stops listening', async () => {
     jest.useFakeTimers({ now: START });
     dom = installDom();

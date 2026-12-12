@@ -423,6 +423,24 @@ describe('StepUpSignInAgainButton', () => {
     });
   });
 
+  it('under NextAuth a bound global revocation with revoked:false stays bound on the local fallback', async () => {
+    const button = await mount('nextauth', [200, 409], {
+      revoked: false,
+      expectedUserId: 'user-a',
+      revokeAllBrowsers: true,
+    });
+
+    await press(button);
+    expect(sentBodies()).toEqual([
+      { expectedUserId: 'user-a' },
+      { expectedUserId: 'user-a', localOnly: true },
+    ]);
+    // A newer account signed in before the local fallback: raw NextAuth signOut must never run.
+    expect(mockNextAuthSignOut).not.toHaveBeenCalled();
+    expect(assign).not.toHaveBeenCalled();
+    expect(button.disabled).toBe(false);
+  });
+
   it('by default under UTS ends only this browser and returns to the callback path', async () => {
     const button = await mount('uts', [200, 200], {
       viewerId: 'user-a',

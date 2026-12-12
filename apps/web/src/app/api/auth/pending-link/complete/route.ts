@@ -3,6 +3,7 @@ import * as z from 'zod';
 import { captureException } from '@sentry/nextjs';
 import type { PendingAuthLink, User } from '@kilocode/db/schema';
 import { getUserFromSessionForCredentialIssuance } from '@kilocode/web-shared/lib/user/server';
+import { browserProblemResponse } from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { isValidCallbackPath } from '@/lib/getSignInCallbackUrl';
 import { isSameOrigin } from '@/lib/auth/same-origin';
 import {
@@ -123,7 +124,14 @@ export const GET = withRestTiming('/api/auth/pending-link/complete', async () =>
   // A session that could not be checked is not a missing one: the retryable 503 keeps the
   // pending link and its cookie for the retry.
   if (session.sessionCheckUnavailable) {
-    return session.authFailedResponse;
+    return browserProblemResponse({
+      status: 503,
+      retryAfterSeconds: session.sessionCheckUnavailable.retryAfterSeconds,
+      title: 'Sign-in could not be checked',
+      message: 'Nothing changed and this link is kept. Try again in a moment.',
+      tone: 'warning',
+      primaryAction: { kind: 'link', label: 'Try again', href: '/api/auth/pending-link/complete' },
+    });
   }
   const sessionUser = session.user;
   if (!sessionUser) {

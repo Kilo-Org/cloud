@@ -274,6 +274,16 @@ export async function signOutBrowser(
       return;
     }
     if (boundLocal) throw new SignOutUnfinishedError(null);
+    // When a bound global revocation found no live session to revoke, preserve the account
+    // binding through the local-only path so another tab's newer sign-in is never cleared.
+    if (!outcome && expectedUserId !== undefined) {
+      await signOutBrowser('nextauth', {
+        callbackUrl: withLocalSignOutNotice(callbackUrl),
+        revokeAllBrowsers: false,
+        expectedUserId,
+      });
+      return;
+    }
     await signOut({ callbackUrl: outcome ? callbackUrl : withLocalSignOutNotice(callbackUrl) });
     return;
   }

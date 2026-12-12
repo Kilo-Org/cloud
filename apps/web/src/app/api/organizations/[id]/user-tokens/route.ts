@@ -98,7 +98,10 @@ async function issueUtsOrganizationResourceToken(request: NextRequest, organizat
   if (minted.kind === 'refused') {
     if (minted.rejectedClaim === 'sid') return refusal('uts_session_stale', 401);
     if (minted.reason === 'unavailable') {
-      return refusal(minted.error ?? 'resource_token_unavailable', 503);
+      return refusal('resource_token_unavailable', 503);
+    }
+    if (minted.reason === 'invalid_request') {
+      return refusal(minted.error ?? 'invalid_scope', 403);
     }
     return refusal(minted.error ?? 'resource_token_denied', 403);
   }

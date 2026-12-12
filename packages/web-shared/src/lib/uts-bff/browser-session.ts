@@ -209,7 +209,13 @@ export type MintFromRequestSessionOutcome =
       reason: 'denied' | 'unavailable' | 'invalid_request';
       /** UTS's stable error code when it named one. */
       error?: string;
-      httpStatus?: number;
+      /** Typed internal failure reason from the UTS client when the call failed. */
+      detail?:
+        | 'refused'
+        | 'redirect'
+        | 'upstream_error'
+        | 'malformed_response'
+        | 'client_key_invalid';
       /** The first mint claim that did not carry as expected. */
       rejectedClaim?: string;
     };
@@ -260,8 +266,8 @@ export async function mintFromRequestSession(
           : minted.httpStatus === 400
             ? 'invalid_request'
             : 'unavailable',
+      detail: minted.reason,
       ...(minted.error === null ? {} : { error: minted.error }),
-      ...(minted.httpStatus === null ? {} : { httpStatus: minted.httpStatus }),
     };
     return refusal;
   }
@@ -1499,10 +1505,9 @@ export function signInNotConfirmedResponse(
   init: {
     appOrigin?: string | null;
     retryAfterSeconds?: number | null;
-    setCookies?: readonly string[];
     href?: string;
     message?: string;
-    secondaryLabel?: string;
+    secondaryAction?: UtsHtmlPageSpec['secondaryAction'];
   } = {}
 ): Response {
   return browserProblemResponse({
@@ -1511,9 +1516,8 @@ export function signInNotConfirmedResponse(
     message: init.message ?? 'The sign-in could not be confirmed. Try again in a moment.',
     tone: 'warning',
     primaryAction: { kind: 'link', label: 'Try again', href: init.href ?? '/users/sign_in' },
-    secondaryAction: { label: init.secondaryLabel ?? 'Return to Kilo', href: '/' },
+    secondaryAction: init.secondaryAction ?? { label: 'Return to Kilo', href: '/' },
     appOrigin: init.appOrigin,
     retryAfterSeconds: init.retryAfterSeconds,
-    setCookies: init.setCookies,
   });
 }

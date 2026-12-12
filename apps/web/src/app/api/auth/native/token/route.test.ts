@@ -109,7 +109,6 @@ import {
 } from '@/lib/auth/native-admission';
 import {
   createDeviceSession,
-  issueSessionCredentials,
   createDeviceSessionWithAttestedKey,
   createDeviceSessionWithCredentials,
   revokeDeviceSession,
@@ -178,7 +177,6 @@ const mockCreateDeviceSession = createDeviceSession as unknown as jest.MockedFun
     claim?: (tx: DrizzleTransaction) => Promise<unknown>;
   }) => Promise<string | null>
 >;
-const mockIssueSessionCredentials = jest.mocked(issueSessionCredentials);
 const mockCreateDeviceSessionWithAttestedKey = jest.mocked(createDeviceSessionWithAttestedKey);
 const mockCreateDeviceSessionWithCredentials =
   createDeviceSessionWithCredentials as unknown as jest.MockedFunction<
@@ -1171,7 +1169,6 @@ describe('POST /api/auth/native/token', () => {
       expect(response.status).toBe(401);
       expect(await response.json()).toEqual({ error: 'INVALID_CODE' });
       expect(mockGenerateApiToken).not.toHaveBeenCalled();
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
       expect(mockReleaseSignInCode).not.toHaveBeenCalled();
       // The prepared session is not left usable for a request that delivers nothing.
       expect(mockRevokeDeviceSession).toHaveBeenCalledWith('session-1', 'sign_in_not_completed');
@@ -1223,7 +1220,6 @@ describe('POST /api/auth/native/token', () => {
       expect(mockCreateOrUpdateUser).toHaveBeenCalledTimes(1);
       expect(mockCreateDeviceSessionWithAttestedKey).toHaveBeenCalledTimes(1);
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
       expect(mockConsumeSignInCode).toHaveBeenCalledWith('lapse@example.com', '123456', undefined);
       expect(mockCaptureMessage).toHaveBeenCalledWith('native_token_code_reservation_lapsed');
       expect(mockGenerateApiToken).not.toHaveBeenCalled();
@@ -1381,7 +1377,6 @@ describe('POST /api/auth/native/token', () => {
     expect(mockCreateDeviceSessionWithAttestedKey).not.toHaveBeenCalled();
     expect(mockPersistAttestedKey).not.toHaveBeenCalled();
     expect(mockCreateDeviceSession).not.toHaveBeenCalled();
-    expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
     expect(mockGenerateApiToken).not.toHaveBeenCalled();
   });
 
@@ -2006,7 +2001,6 @@ describe('POST /api/auth/native/token', () => {
         }),
       });
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
       expect(mockPersistAttestedKey).not.toHaveBeenCalled();
     });
   });
@@ -2046,7 +2040,6 @@ describe('POST /api/auth/native/token', () => {
         })
       );
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
       expect(mockGenerateApiToken).not.toHaveBeenCalled();
       // idToken path records legacy use even with supportsRefresh.
       expect(mockCaptureMessage).toHaveBeenCalledWith('native_google_idtoken_legacy_count: 1');
@@ -2075,7 +2068,6 @@ describe('POST /api/auth/native/token', () => {
         },
         { expiresIn: 30 * 24 * 60 * 60 }
       );
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
       expect(mockCaptureMessage).toHaveBeenCalledWith('native_token_legacy_long_lived_count: 1');
     });
 
@@ -2350,7 +2342,6 @@ describe('POST /api/auth/native/token', () => {
       expect(mockConsumeSignInTicket).toHaveBeenCalledTimes(1);
       expect(mockConsumeSignInTicket).toHaveBeenCalledWith('ticket-1', expect.anything());
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
       // The ticket is the identity proof: no account settlement.
       expect(mockCreateOrUpdateUser).not.toHaveBeenCalled();
       expect(mockPersistAttestedKey).not.toHaveBeenCalled();
@@ -2382,7 +2373,6 @@ describe('POST /api/auth/native/token', () => {
         },
         { expiresIn: 30 * 24 * 60 * 60 }
       );
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
     });
 
     it('resolves the pending link only after the redemption settles', async () => {
@@ -2423,7 +2413,6 @@ describe('POST /api/auth/native/token', () => {
       expect(await response.json()).toEqual({ error: 'INVALID_TICKET' });
       expect(mockResolvePendingLink).not.toHaveBeenCalled();
       expect(mockGenerateApiToken).not.toHaveBeenCalled();
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
       // The insert rolled back, so there is no session row left to compensate.
       expect(mockRevokeDeviceSession).not.toHaveBeenCalled();
       expect(mockCaptureMessage).not.toHaveBeenCalledWith('native_token_session_cleanup_failed');
@@ -2456,7 +2445,6 @@ describe('POST /api/auth/native/token', () => {
       expect(await response.json()).toEqual({ error: 'INVALID_TICKET' });
       expect(mockConsumeSignInTicket).not.toHaveBeenCalled();
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
     });
 
     it('keeps the ticket usable when the domain check refuses', async () => {
@@ -2529,7 +2517,6 @@ describe('POST /api/auth/native/token', () => {
       expect(refreshed.status).toBe(401);
       expect(await refreshed.json()).toEqual({ error: 'INVALID_TICKET' });
       expect(mockRevokeDeviceSession).not.toHaveBeenCalled();
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
       expect(mockGenerateApiToken).not.toHaveBeenCalled();
       expect(mockCaptureMessage).not.toHaveBeenCalledWith('native_token_session_cleanup_failed');
 
@@ -2600,7 +2587,6 @@ describe('POST /api/auth/native/token', () => {
       expect(response.status).toBe(403);
       expect(await response.json()).toEqual({ error: 'BLOCKED' });
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
     });
 
     it('rejects a user with a block timestamp without minting a session', async () => {
@@ -2615,7 +2601,6 @@ describe('POST /api/auth/native/token', () => {
       expect(response.status).toBe(403);
       expect(await response.json()).toEqual({ error: 'BLOCKED' });
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
     });
 
     it('refuses an SSO-required domain instead of bypassing it', async () => {
@@ -2635,7 +2620,6 @@ describe('POST /api/auth/native/token', () => {
       });
       expect(mockCheckDomainSignInEligibility).toHaveBeenCalledWith(fakeUser.google_user_email);
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
     });
 
     it('propagates a failed credential transaction with no session left to revoke', async () => {
@@ -2724,7 +2708,6 @@ describe('POST /api/auth/native/token', () => {
       );
       expect(mockCreateDeviceSessionWithAttestedKey).not.toHaveBeenCalled();
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
       expect(mockGenerateApiToken).not.toHaveBeenCalled();
     });
 
@@ -2740,7 +2723,6 @@ describe('POST /api/auth/native/token', () => {
       expect(await response.json()).toEqual({ error: 'RATE_LIMITED' });
       expect(mockConsumeSignInTicket).not.toHaveBeenCalled();
       expect(mockCreateDeviceSession).not.toHaveBeenCalled();
-      expect(mockIssueSessionCredentials).not.toHaveBeenCalled();
     });
 
     it('releases the email code reservation when the account is rate limited', async () => {

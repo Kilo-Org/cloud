@@ -7,6 +7,7 @@ import {
   countAdmissionCondition,
   requireAdmissionPayload,
   verifyAdmissionAsync,
+  type AdmissionMissingReason,
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
 import type { NativeTokenTelemetry } from '@/lib/auth/native-admission-telemetry';
@@ -47,17 +48,20 @@ export async function verifyNativeAdmissionOrRefuse(
     typeof rawBody === 'object' && rawBody !== null && 'admission' in rawBody
       ? rawBody.admission
       : undefined;
-  const payload = requireAdmissionPayload({ admission });
+  let missingReason: AdmissionMissingReason | undefined;
+  const payload = requireAdmissionPayload({ admission }, reason => {
+    missingReason = reason;
+  });
   if (!payload) {
     countAdmissionCondition('native_admission_missing');
     if (telemetry) {
-      // Only a refused request pays for this second classification: it names
-      // the shape rule that refused, so a record separates an absent field from
-      // a malformed one. A gate that refused without a matching shape rule
-      // cannot happen (both call the same classifier); leaving the branch
-      // unrecorded surfaces it as `incomplete` instead of inventing a reason.
-      const refusal = classifyAdmissionPayload(admission);
-      if (!refusal.ok) telemetry.admissionMissing(refusal.reason);
+      const reason =
+        missingReason ??
+        (() => {
+          const refusal = classifyAdmissionPayload(admission);
+          return refusal.ok ? undefined : refusal.reason;
+        })();
+      if (reason !== undefined) telemetry.admissionMissing(reason);
     }
     return {
       ok: false,

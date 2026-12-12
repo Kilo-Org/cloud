@@ -167,7 +167,7 @@ export async function GET(request: NextRequest): Promise<Response> {
           appOrigin: setup.appOrigin,
           href: retryHref,
           message: 'This browser could not confirm its sign-in.',
-          secondaryLabel: 'Start sign-in again',
+          secondaryAction: { label: 'Start sign-in again', href: '/users/sign_in' },
         });
       }
       if (priorHandles.length > 0) {
@@ -240,7 +240,7 @@ export async function GET(request: NextRequest): Promise<Response> {
             appOrigin: setup.appOrigin,
             href: retryHref,
             message: 'This browser could not confirm its sign-in.',
-            secondaryLabel: 'Start sign-in again',
+            secondaryAction: { label: 'Start sign-in again', href: '/users/sign_in' },
           });
         }
       }

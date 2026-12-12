@@ -3,7 +3,7 @@ import { throwIfSessionCheckUnavailable } from '@kilocode/web-shared/lib/uts-bff
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
 import { redirect } from 'next/navigation';
-import { getAuthPageProps } from '@/lib/auth/auth-page-wrapper';
+import { getAuthPageProps, resolveAuthPageSearchParams } from '@/lib/auth/auth-page-wrapper';
 import { utsStartPath } from '@/lib/auth/uts-start-path';
 import { GetStartedPage } from '@/components/auth/GetStartedPage';
 import { SlackGetStartedFlow } from './_components/SlackGetStartedFlow';
@@ -26,12 +26,13 @@ export default async function GetStartedSlackPage({
     // The UTS entry reuses the auth read above: a signed-out visitor needs only the sign-up link,
     // whose start path validates the callback and keeps the attribution parameters.
     if (servesUtsBrowserSignIn()) {
-      const params = await searchParams;
+      const { params, error } = await resolveAuthPageSearchParams(searchParams);
       return (
         <GetStartedPage
           title={TITLE}
           callbackPath={CALLBACK_PATH}
-          searchParams={{}}
+          searchParams={params}
+          error={error}
           signUpText={SIGN_UP_TEXT}
           utsSignUpPath={utsStartPath(
             { ...params, callbackPath: CALLBACK_PATH, signup: 'true' },

@@ -532,6 +532,12 @@ export async function admitPasskeyManagementCaller(
   if (auth.authFailedResponse) {
     return { ok: false, response: auth.authFailedResponse };
   }
+  if (!auth.user) {
+    return {
+      ok: false,
+      response: NextResponse.json({ error: 'UNAUTHORIZED' }, { status: 401 }),
+    };
+  }
   const binding = passkeyManagementBindingOf(auth);
   if (
     binding === null ||

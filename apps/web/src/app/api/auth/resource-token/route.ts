@@ -90,7 +90,7 @@ async function issueUtsPersonalResourceToken(request: NextRequest, body: unknown
   if (minted.kind === 'refused') {
     if (minted.rejectedClaim === 'sid') return refusal('uts_session_stale', 401);
     if (minted.reason === 'unavailable') {
-      return refusal(minted.error ?? 'resource_token_unavailable', 503);
+      return refusal('resource_token_unavailable', 503);
     }
     if (minted.reason === 'denied') {
       return refusal(minted.error ?? 'resource_token_denied', 403);

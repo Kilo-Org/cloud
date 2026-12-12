@@ -155,7 +155,7 @@ export async function sessionIngestUserCredential(
     if (mint.rejectedClaim !== undefined) {
       throw failedCredential(operation, 'claims', mint.rejectedClaim);
     }
-    throw failedCredential(operation, 'mint', mint.error ?? 'unavailable');
+    throw failedCredential(operation, 'mint', mint.error ?? mint.detail ?? 'unavailable');
   }
   // UTS returned the bearer over the pinned transport. The worker verifies its signature and liveness.
   return { token: mint.token };

@@ -253,10 +253,13 @@ export function DeviceAuthClient({
   // the approval carries the code emailed for it, like Connected accounts.
 
   const approveWithEmailedCode = async (emailedCode: string, challengeId: string) => {
+    if (busy) return;
+    setActiveAction({ kind: 'submitting', action: 'authorize_with_link' });
     let result: ApprovalResult;
     try {
       result = await postApproval({ code: emailedCode, challengeId }, true);
     } catch {
+      setActiveAction(IDLE);
       // Keep the dialog open with the still-valid emailed code and a transport message
       // so the user can retry Confirm without requesting another email.
       throw new SignInMethodCodeStepError(DEVICE_AUTH_TRANSPORT_ERROR_MESSAGE);
@@ -264,6 +267,7 @@ export function DeviceAuthClient({
     // A code refusal goes back to the dialog, which shows it there.
     const refusalCode = result.ok ? undefined : result.refusal.code;
     if (refusalCode && isSignInMethodChangeRefusalCode(refusalCode)) {
+      setActiveAction(IDLE);
       throw new SignInMethodChangeRefusedError(refusalCode);
     }
     showApproval(result);

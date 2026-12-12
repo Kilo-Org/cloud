@@ -264,10 +264,12 @@ export function createKiloMcpUts<ReaderEnv>(
       if (resource === null) return null;
       return {
         credential: 'uts',
+        utsSessionId: props.sid,
         kiloUserId: props.kiloUserId,
         clientId: props.clientId,
         catalogScope: props.catalogScope,
         ...(props.organizationId !== null && { organizationId: props.organizationId }),
+
         kiloApiAuthorization: target =>
           authorizer.authorization(
             props,

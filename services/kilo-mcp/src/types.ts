@@ -135,6 +135,8 @@ export type UtsForwardedAuth = {
   adminEnabled?: never;
   adminEligible?: never;
   sessionId?: never;
+  /** Verified UTS session id (`sid`), used only for hashed telemetry correlation. */
+  utsSessionId?: string;
   kiloUserId: string;
   organizationId?: string;
   clientId: string;
@@ -144,6 +146,7 @@ export type UtsForwardedAuth = {
    */
   kiloApiAuthorization(target?: string): Promise<string>;
 };
+
 
 export type ForwardedAuth = LegacyForwardedAuth | UtsForwardedAuth;
 

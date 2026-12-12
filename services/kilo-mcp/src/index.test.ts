@@ -2848,6 +2848,86 @@ describe('analytics wiring (s2)', () => {
       sessionHash,
     });
   });
+
+  it('prefers verified grant sessionId (legacy and UTS utsSessionId) over Mcp-Session-Id header', async () => {
+    const captured: Array<Record<string, unknown>> = [];
+    const promises: Promise<unknown>[] = [];
+    const analytics = createMcpAnalytics({
+      env: { NEXT_PUBLIC_POSTHOG_KEY: 'phc_test' },
+      ctx: {
+        waitUntil: promise => {
+          promises.push(promise);
+        },
+      },
+      fetchImpl: (async (_input: string | URL, init?: RequestInit) => {
+        captured.push(
+          JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<string, unknown>
+        );
+        return new Response('{}', { status: 200 });
+      }) as unknown as typeof fetch,
+      log: () => {},
+    });
+    const handler = createMcpHandler({
+      catalog: testCatalog,
+      webBaseUrl: 'https://app.kilo.ai',
+      analytics,
+    });
+
+    // Legacy grant with sessionId: headerless initialize and header-bearing search share the same hash.
+    await handler(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} }),
+      }),
+      AUTH_ADMIN
+    );
+    await handler(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: { ...JSON_HEADERS, 'Mcp-Session-Id': 'caller-spoofed-header' },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 2,
+          method: 'tools/call',
+          params: { name: 'search', arguments: { query: 'organizations' } },
+        }),
+      }),
+      AUTH_ADMIN
+    );
+
+    // UTS grant with utsSessionId emits a stable hash without any Mcp-Session-Id header.
+    const utsAuth: ForwardedAuth = {
+      credential: 'uts',
+      utsSessionId: 'uts-sid-987',
+      kiloUserId: 'user-1',
+      clientId: 'client-1',
+      catalogScope: 'kilo-mcp:catalog.invoke',
+      kiloApiAuthorization: async () => 'Bearer delegated',
+    };
+    await handler(
+      new Request('https://kilo-mcp.test/mcp', {
+        method: 'POST',
+        headers: JSON_HEADERS,
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'initialize', params: {} }),
+      }),
+      utsAuth
+    );
+    await settle(promises);
+
+    const sessionEvents = eventsNamed(captured, 'kilo_mcp_session_started');
+    const searchEvents = eventsNamed(captured, 'kilo_mcp_search_performed');
+    const legacyHash = propertiesOf(sessionEvents[0]!)['sessionHash'] as string;
+    const utsHash = propertiesOf(sessionEvents[1]!)['sessionHash'] as string;
+
+    expect(legacyHash).toMatch(/^[0-9a-f]{16}$/);
+    expect(propertiesOf(searchEvents[0]!)['sessionHash']).toBe(legacyHash);
+    expect(utsHash).toMatch(/^[0-9a-f]{16}$/);
+    expect(utsHash).not.toBe(legacyHash);
+    expect(JSON.stringify(captured)).not.toContain('session-1');
+    expect(JSON.stringify(captured)).not.toContain('uts-sid-987');
+    expect(JSON.stringify(captured)).not.toContain('caller-spoofed-header');
+  });
 });
 
 describe('send_feedback tool and feedback pointer gating', () => {

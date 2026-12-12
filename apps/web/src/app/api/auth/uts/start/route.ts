@@ -64,12 +64,10 @@ function continuePage(setup: BrowserSessionSetup, params: URLSearchParams): Resp
   const returnTo = single(params, 'callbackPath');
   const hint = requestedHint(params);
   const formAction = `${setup.appOrigin}${utsStartHref({
-    callbackPath:
-      returnTo !== null && safeReturnPath(returnTo) !== null ? returnTo : undefined,
+    callbackPath: returnTo !== null && safeReturnPath(returnTo) !== null ? returnTo : undefined,
     sso: hint?.sso,
     domain: hint?.domain,
-    mode:
-      single(params, UTS_SIGNIN_MODE_PARAM) === UTS_SIGNIN_MODE_SIGNUP ? 'signup' : undefined,
+    mode: single(params, UTS_SIGNIN_MODE_PARAM) === UTS_SIGNIN_MODE_SIGNUP ? 'signup' : undefined,
   })}`;
   return browserSessionResponse({
     status: 200,

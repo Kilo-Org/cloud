@@ -17,10 +17,7 @@ import {
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { isSameOriginSubmission } from '@/lib/auth/same-origin';
-import {
-  endUtsBrowserSessionsFor,
-  signOutEndedSession,
-} from '@/lib/auth/uts-sign-out-everywhere';
+import { endUtsBrowserSessionsFor, signOutEndedSession } from '@/lib/auth/uts-sign-out-everywhere';
 import {
   auditAuthRoute,
   authAuditRequestFromHeaders,
@@ -60,7 +57,6 @@ async function readExpectedUserId(
       }
     : { ok: false };
 }
-
 
 /**
  * The confirmed revocation's answer also expires this request's NextAuth session cookies, so the

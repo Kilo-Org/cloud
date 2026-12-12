@@ -105,7 +105,6 @@ export async function getCredentialCardReference(
     : null;
 }
 
-
 async function boundedJson(
   body: ReadableStream<Uint8Array> | null,
   limit: number

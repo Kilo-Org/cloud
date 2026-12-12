@@ -341,7 +341,6 @@ async function reauthAdmits(selected: BrowserAuthorityRead): Promise<boolean> {
   );
 }
 
-
 export async function withLegacyBrowserAttempt(
   request: NextRequest,
   path: string[],

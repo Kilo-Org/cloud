@@ -37,7 +37,6 @@ function staleSession() {
   });
 }
 
-
 /**
  * One line per failed interactive credential: the operation, the step that refused and
  * that step's own reason. No user, session, cookie, claim or token value is read, so the

@@ -142,9 +142,9 @@ export function StepUpCeremonyContent({
   const [isRetrying, setIsRetrying] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // A verification the server refused because this session must sign in again first.
-  const [signInRefusal, setSignInRefusal] = useState<
-    'SESSION_UNBOUND' | 'REAUTH_REQUIRED' | null
-  >(null);
+  const [signInRefusal, setSignInRefusal] = useState<'SESSION_UNBOUND' | 'REAUTH_REQUIRED' | null>(
+    null
+  );
   const errorRef = useRef<HTMLParagraphElement | null>(null);
   const statusQueryOptions = trpc.stepUp.getStatus.queryOptions();
   const statusQuery = useQuery({

@@ -1495,14 +1495,16 @@ export function browserProblemResponse(init: {
  * the sign-in entry (or the caller's retry href), with the app origin named when the caller
  * has a setup. The callback route overrides the message, retry href and secondary label.
  */
-export function signInNotConfirmedResponse(init: {
-  appOrigin?: string | null;
-  retryAfterSeconds?: number | null;
-  setCookies?: readonly string[];
-  href?: string;
-  message?: string;
-  secondaryLabel?: string;
-} = {}): Response {
+export function signInNotConfirmedResponse(
+  init: {
+    appOrigin?: string | null;
+    retryAfterSeconds?: number | null;
+    setCookies?: readonly string[];
+    href?: string;
+    message?: string;
+    secondaryLabel?: string;
+  } = {}
+): Response {
   return browserProblemResponse({
     status: 503,
     title: 'Sign-in could not be confirmed',

@@ -518,7 +518,14 @@ test('an unconfirmed initial-binding rollback keeps the pepper and every cookie 
   expect(confirmed.status).toBe(200);
   expect(await confirmed.json()).toEqual({ status: 'ended' });
   expect(confirmed.headers.getSetCookie()).toEqual(expectedCookies);
-  expect(endInitialBrowserSession).toHaveBeenCalledWith(cookie, true, initial, oldUser.id, null, true);
+  expect(endInitialBrowserSession).toHaveBeenCalledWith(
+    cookie,
+    true,
+    initial,
+    oldUser.id,
+    null,
+    true
+  );
 });
 
 test('a rollback initial binding always confirms UTS, even with the account copy off', async () => {

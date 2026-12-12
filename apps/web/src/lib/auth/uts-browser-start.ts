@@ -10,7 +10,5 @@ export function startUtsBrowserSignIn(
   callbackPath: string,
   options: { sso?: boolean; domain?: string | null } = {}
 ): void {
-  window.location.assign(
-    utsStartHref({ callbackPath, sso: options.sso, domain: options.domain })
-  );
+  window.location.assign(utsStartHref({ callbackPath, sso: options.sso, domain: options.domain }));
 }

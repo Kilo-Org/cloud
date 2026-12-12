@@ -285,7 +285,9 @@ export function createPurposeEmailCodeStore<Binding>(
       .select({
         failures: sql<number>`COALESCE(SUM(${magic_link_tokens.attempts}), 0)::int`,
         checkedAt: sql<string>`statement_timestamp()::text`,
-        expired: sql<boolean | null>`${row?.expiresAt ?? null}::timestamptz <= statement_timestamp()`,
+        expired: sql<
+          boolean | null
+        >`${row?.expiresAt ?? null}::timestamptz <= statement_timestamp()`,
       })
       .from(magic_link_tokens)
       .where(attemptWindowFilter(email, sql`statement_timestamp()`));

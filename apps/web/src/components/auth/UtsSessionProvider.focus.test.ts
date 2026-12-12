@@ -481,9 +481,7 @@ describe('UtsSessionProvider revalidation', () => {
     );
 
     const banner = dom.document.querySelector('[role="status"]');
-    expect(banner?.textContent).toContain(
-      "We couldn't load your account. Nothing was signed out."
-    );
+    expect(banner?.textContent).toContain("We couldn't load your account. Nothing was signed out.");
     expect(probe()).toEqual({ status: 'authenticated', text: 'no identity' });
     expect(requested).toEqual([SESSION_PATH]);
 

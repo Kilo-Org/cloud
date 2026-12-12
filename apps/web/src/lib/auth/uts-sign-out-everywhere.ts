@@ -29,7 +29,6 @@ export type EndUtsBrowserSessionsOptions = {
   reason?: EndBrowserSessionsReason;
 };
 
-
 /**
  * Whether a sign-out must have UTS end the account's browser sessions before it rotates the local
  * pepper. A deployment with the account copy or the legacy authority holds a UTS copy to end, and

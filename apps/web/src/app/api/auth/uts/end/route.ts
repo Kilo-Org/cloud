@@ -219,10 +219,11 @@ export async function POST(request: Request): Promise<Response> {
           const finished = await endThroughHandle(handleSession.status === 'ended');
           if (finished instanceof Response) return finished;
           if (handleSession.status === 'active') {
-            await recordSignOut(
-              authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'),
-              { outcome: 'success', method: 'uts', userId: handleSession.session.subject }
-            );
+            await recordSignOut(authAuditRequestFromHeaders(request.headers, '/api/auth/uts/end'), {
+              outcome: 'success',
+              method: 'uts',
+              userId: handleSession.session.subject,
+            });
           }
           return ended(finished);
         }

@@ -190,9 +190,7 @@ async function userRateLimitResponse(request: Request, kiloUserId: string) {
  * an unwritable nonce record a 503; any other failure is a server fault and
  * propagates as a 500.
  */
-async function verifyProviderToken<T>(
-  verify: () => Promise<T | Response>
-): Promise<StepResult<T>> {
+async function verifyProviderToken<T>(verify: () => Promise<T | Response>): Promise<StepResult<T>> {
   try {
     const verified = await verify();
     return verified instanceof Response

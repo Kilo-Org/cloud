@@ -41,7 +41,7 @@ import { FakeSandboxPeer } from './helpers/fake-sandbox-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider } from './helpers/sandbox-control.js';
+import { expireAllocation, installFakeProvider } from './helpers/sandbox-control.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -198,7 +198,7 @@ describe('sandbox status badge projection (B10)', () => {
     });
   });
 
-  it('reports active while connected and sleeping after the provider is gone', async () => {
+  it('reports active while connected and sleeping after the sandbox stops', async () => {
     const sandboxId = await generateSandboxId(newSessionId());
     const provider = createFakeProvider();
     const sandbox = await injectProvider(sandboxId, provider);
@@ -235,7 +235,8 @@ describe('sandbox status badge projection (B10)', () => {
       inactivityTimeoutMs: CONTROL_PLANE_TIMERS.sandbox.idleMs,
     });
 
-    await sandbox.reportProviderGone();
+    wrapper.close();
+    await expireAllocation(sandbox);
     const stopped = SandboxStatusSnapshotSchema.parse(await sandbox.getStatusSnapshot());
     expect(stopped).toMatchObject({
       status: 'sleeping',
@@ -245,7 +246,6 @@ describe('sandbox status badge projection (B10)', () => {
     await waitFor(async () =>
       expect(await session.getSession()).toMatchObject({ route: { state: 'unknown' } })
     );
-    wrapper.close();
   });
 
   it('closes a revoked idle sandbox status socket on its liveness alarm', async () => {
@@ -360,7 +360,8 @@ describe('sandbox status badge projection (B10)', () => {
       wrapperVersion: '2.4.0',
     });
 
-    await sandbox.reportProviderGone();
+    wrapper.close();
+    await expireAllocation(sandbox);
     await waitFor(async () => (await sandbox.getAllocationState()).kind === 'stopped');
     expect((await sandbox.getStatusSnapshot()).runtime).toMatchObject({
       kiloCliVersion: null,
@@ -393,7 +394,6 @@ describe('sandbox status badge projection (B10)', () => {
       wrapperVersion: null,
     });
 
-    wrapper.close();
     legacy.close();
   });
 

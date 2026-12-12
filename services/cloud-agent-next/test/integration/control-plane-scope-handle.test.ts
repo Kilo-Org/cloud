@@ -55,7 +55,7 @@ import {
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { createTestStsDouble } from './helpers/session-sync-double.js';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider } from './helpers/sandbox-control.js';
+import { expireAllocation, installFakeProvider } from './helpers/sandbox-control.js';
 
 const { issueFaults } = vi.hoisted(() => ({
   issueFaults: new Map<string, { status: 'denied' | 'unavailable'; attempts: number }>(),
@@ -584,7 +584,7 @@ describe('rolling runtime compatibility', () => {
   });
 
   it('enables sharing when an old allocation ends through its normal lifecycle', async () => {
-    const { sandbox, provider, sandboxId, members } = await createSharedScope(2, {
+    const { sandbox, provider, wrapper, sandboxId, members } = await createSharedScope(2, {
       wrapper: 'legacy',
     });
     const inputs = await runInDurableObject(sandbox, async (_instance, state) => {
@@ -607,7 +607,8 @@ describe('rolling runtime compatibility', () => {
         })
       );
     });
-    await sandbox.reportProviderGone();
+    wrapper.close();
+    await expireAllocation(sandbox);
     await sandbox.prepare(inputs[0]!);
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(2));
     const launch = provider.launchEnvs[1]!;

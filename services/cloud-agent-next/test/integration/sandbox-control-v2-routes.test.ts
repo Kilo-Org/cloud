@@ -54,6 +54,7 @@ import { pendingNativeStart } from './helpers/pending-native-start.js';
 import { supervisorStartup } from '../fixtures/supervisor-startup.js';
 import { waitFor } from './wait-for.js';
 import {
+  expireAllocation,
   failSocketWrites,
   installFakeProvider,
   sandboxDb,
@@ -1545,22 +1546,21 @@ describe('SandboxControlV2 routes and forwarding', () => {
   });
 
   it('fails an expired route immediately when the allocation stops', async () => {
-    const provider = createFakeProvider();
+    const provider = createFakeProvider({ gateStop: true });
     const { stub, peer } = await setup(provider);
     await stub.prepare(prepareInput(SESSION));
     await waitFor(async () => expect((await readState(stub)).kind).toBe('starting'));
     const attemptId = (await readRouteRow(stub, SESSION))?.attempt_id;
-    await setRouteDeadline(stub, SESSION, Date.now() - 1);
 
-    // `provider-gone` reaches `stopped`; assert the `onAllocationStopped` sweep
-    // failed the route before any alarm could run.
-    const stateAfterStop = await runInDurableObject(stub, async (instance, state) => {
-      await instance.reportProviderGone();
-      const db = drizzle(state.storage, { logger: false });
-      const rows = await db.select().from(routesTable).where(eq(routesTable.session_id, SESSION));
-      return rows[0]?.state ?? null;
-    });
-    expect(stateAfterStop).toBe('failed');
+    // The route expires while the provider stop is in flight, so only the `stopped`
+    // sweep, with no alarm in between, can fail it.
+    const stopped = expireAllocation(stub);
+    await waitFor(() => expect(provider.stopGates).toHaveLength(1));
+    await setRouteDeadline(stub, SESSION, Date.now() - 1);
+    await releaseGate(stub, () => provider.stopGates[0]?.('terminal'));
+    await stopped;
+    expect((await readState(stub)).kind).toBe('stopped');
+    expect((await readRouteRow(stub, SESSION))?.state).toBe('failed');
 
     await waitFor(() =>
       expect(peer.routeUpdatesFor(SESSION)).toContainEqual({
@@ -1580,7 +1580,7 @@ describe('SandboxControlV2 routes and forwarding', () => {
 
     const before = await readRouteRow(stub, SESSION);
     const originalAllocationId = (await readState(stub)).allocationId;
-    await runInDurableObject(stub, instance => instance.reportProviderGone());
+    await expireAllocation(stub);
     await waitFor(() => expect(provider.createCalls).toBe(2));
     await waitFor(async () => {
       const state = await readState(stub);

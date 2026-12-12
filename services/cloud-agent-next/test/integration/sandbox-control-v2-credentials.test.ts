@@ -65,7 +65,12 @@ import {
 import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider, restart, setTimers } from './helpers/sandbox-control.js';
+import {
+  expireAllocation,
+  installFakeProvider,
+  restart,
+  setTimers,
+} from './helpers/sandbox-control.js';
 
 const SANDBOX_ID = 'sbx__control_v2_credentials';
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
@@ -1538,7 +1543,8 @@ describe('SandboxControlV2 credentials (B3)', () => {
         .run();
     });
     const before = await readRouteRow(stub, SESSION);
-    await stub.reportProviderGone();
+    first.wrapper.close();
+    await expireAllocation(stub);
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(2));
     expect(
       await stub.resolveCredential({
@@ -1921,12 +1927,12 @@ describe('SandboxControlV2 credentials (B3)', () => {
     const stub = await setup(provider, broker);
 
     // A pin whose allocation name differs from the sandbox id (cutover/explicit
-    // ensure), then a provider-gone leaves the DO stopped with that pin.
+    // ensure), then a stop leaves the DO stopped with that pin.
     await runInDurableObject(stub, instance =>
       instance.ensureAllocation({ allocationName: 'custom_alloc' })
     );
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
-    await stub.reportProviderGone();
+    await expireAllocation(stub);
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('stopped'));
 
     const view = await stub.prepare(prepareInput(SESSION));

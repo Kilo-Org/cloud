@@ -1698,12 +1698,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
-  /** B3/D3 reports the provider no longer has the sandbox (spec §6 "any → stopped"). */
-  async reportProviderGone(): Promise<void> {
-    await this.initialized;
-    await this.enqueue(() => this.applyEvent({ type: 'provider-gone', at: Date.now() }));
-  }
-
   /** Passive read for tests and B3's `status`/B10's badge. */
   async getAllocationState(): Promise<AllocationView> {
     await this.initialized;

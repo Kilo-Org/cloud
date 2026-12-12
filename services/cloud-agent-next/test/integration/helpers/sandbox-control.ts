@@ -1,6 +1,6 @@
 import { env, runInDurableObject } from 'cloudflare:test';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { vi } from 'vitest';
+import { expect, vi } from 'vitest';
 import type { AllocationState } from '../../../src/control-plane/sandbox/allocation.js';
 import { upsertAllocationState } from '../../../src/control-plane/sandbox/allocation-store.js';
 import type { StoredProviderPin } from '../../../src/control-plane/sandbox/provider-adapters.js';
@@ -8,6 +8,7 @@ import { SandboxControlV2 } from '../../../src/control-plane/sandbox/sandbox-do.
 import type { createAwsSandboxEgress } from '../../../src/egress/aws-sandbox-context.js';
 import type { ProviderAdapter } from '../../../src/sandbox-control/provider.js';
 import { resolveControlPlaneTimers } from '../../../src/shared/control-plane-timers.js';
+import { waitFor } from '../wait-for.js';
 
 /*
  * What a test knows about the inside of the Sandbox DO lives in this file, so moving code out of
@@ -162,6 +163,28 @@ export async function alarmAt(
   } finally {
     if (fakeClock) vi.useRealTimers();
   }
+}
+
+/**
+ * Stops the allocation as its own deadline does: a `starting` one misses its first connect, and one
+ * whose wrapper the test closed misses its reconnect. Only that deadline moves back, so route
+ * deadlines keep their real time; the alarm then stops the allocation through the provider.
+ */
+export async function expireAllocation(stub: DurableObjectStub<SandboxControlV2>): Promise<void> {
+  await waitFor(async () =>
+    expect(['starting', 'disconnected']).toContain((await stub.getAllocationState()).kind)
+  );
+  await runInDurableObject(stub, async (instance, state) => {
+    const current = await instance.getAllocationState();
+    if (current.kind === 'starting') {
+      seedAllocation(state, { ...current, firstConnectDeadlineAt: Date.now() });
+    } else if (current.kind === 'disconnected') {
+      seedAllocation(state, { ...current, lastFrameAt: Date.now() - defaultTimers().reconnectMs });
+    } else {
+      throw new Error(`No deadline of its own stops a ${current.kind} allocation`);
+    }
+  });
+  await alarmAt(stub);
 }
 
 /**

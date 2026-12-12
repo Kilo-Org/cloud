@@ -67,6 +67,7 @@ import {
   alarmAt,
   holdQueue,
   rearm,
+  expireAllocation,
 } from './helpers/sandbox-control.js';
 
 const SANDBOX_ID = 'sbx__control_v2_smoke';
@@ -659,7 +660,7 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     await awaitStarting(provider, stub);
     const first = provider.createInputs[0];
     if (!first) throw new Error('Missing first Vercel create');
-    await stub.reportProviderGone();
+    await expireAllocation(stub);
     await waitFor(async () => expect((await readState(stub)).kind).toBe('stopped'));
     await startAllocation(provider, { provider: 'vercel' });
     await waitFor(() => expect(provider.createInputs).toHaveLength(2));
@@ -729,7 +730,10 @@ describe('SandboxControlV2 allocation lifecycle', () => {
         ).toBeGreaterThan(active.estimatedSleepAt!)
       );
       await evictAllDurableObjects();
-      await stub.reportProviderGone();
+      // The new instance stops the sandbox through the provider, so it gets the fake one again.
+      await runInDurableObject(stub, instance => installFakeProvider(instance, provider.adapter));
+      wrapper.close();
+      await expireAllocation(stub);
       await waitFor(() =>
         expect(frames.at(-1)?.data).toMatchObject({ status: 'sleeping', estimatedSleepAt: null })
       );
@@ -755,7 +759,6 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       expect(reconnectedSnapshot.runtime).toEqual(expectedRuntime);
       expect((await stub.getStatusSnapshot()).runtime).toEqual(expectedRuntime);
       reconnected.close();
-      wrapper.close();
     }
   );
 
@@ -1451,7 +1454,11 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       expect(await readAlarm(stub)).toBe(deadline);
       if (mode === 'malformed') wrapper.sendRaw('{bad');
       if (mode === 'heartbeat') wrapper.heartbeat(true);
-      await stub.reportProviderGone();
+      // Stopped with no provider stop call, as a teardown that found the sandbox gone leaves it.
+      await runInDurableObject(stub, async (instance, state) => {
+        seedAllocation(state, initialAllocationState());
+        await rearm(instance);
+      });
       expect((await readState(stub)).kind).toBe('stopped');
       expect(await readAlarm(stub)).toBe(deadline);
       await runInDurableObject(stub, (_instance, state) => {
@@ -1477,7 +1484,10 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     const stub = await startAllocation(provider);
     await awaitStarting(provider, stub);
     const { credential } = launchIdentity(provider);
-    await stub.reportProviderGone();
+    // Stopped with no provider stop call, as a teardown that found the sandbox gone leaves it.
+    await runInDurableObject(stub, (_instance, state) =>
+      seedAllocation(state, initialAllocationState())
+    );
     await startAllocation(provider);
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(2));
     await waitFor(async () => expect((await readState(stub)).kind).toBe('starting'));
@@ -1607,27 +1617,24 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     const stub = await startAllocation(provider);
     await awaitStarting(provider, stub);
     const { allocationId } = launchIdentity(provider);
-    const records = await runInDurableObject(stub, async instance => {
-      const captured: Record<string, unknown>[] = [];
-      const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
-        const bounded = fields as unknown as Record<string, unknown>;
-        if (bounded.diagnosticEvent === 'allocation_transition') captured.push(bounded);
-        return logger;
-      });
-      const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
-      try {
-        await instance.reportProviderGone();
-        await instance.ensureAllocation();
-      } finally {
-        withFields.mockRestore();
-        info.mockRestore();
-      }
-      return captured;
+    const records: Record<string, unknown>[] = [];
+    const withFields = vi.spyOn(logger, 'withFields').mockImplementation(fields => {
+      const bounded = fields as unknown as Record<string, unknown>;
+      if (bounded.diagnosticEvent === 'allocation_transition') records.push(bounded);
+      return logger;
     });
-    const reset = records.find(record => record.event === 'provider-gone');
+    const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
+    try {
+      await expireAllocation(stub);
+      await stub.ensureAllocation();
+    } finally {
+      withFields.mockRestore();
+      info.mockRestore();
+    }
+    const reset = records.find(record => record.to === 'stopped');
     expect(reset).toMatchObject({
-      from: 'starting',
-      to: 'stopped',
+      event: 'stop-result',
+      from: 'stopping',
       fromAllocationId: allocationId,
       toAllocationId: null,
     });
@@ -1842,7 +1849,8 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       expect(send).not.toHaveBeenCalled();
     });
     expect(await readState(stub)).toEqual(current);
-    await stub.reportProviderGone();
+    legacy.close();
+    await expireAllocation(stub);
     await runInDurableObject(stub, async instance => {
       const send = vi.fn();
       const terminal = {
@@ -2251,18 +2259,6 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     expect(armed).not.toBeNull();
     expect(armed!).toBeLessThanOrEqual((persisted.lastFrameAt ?? 0) + TIMERS.heartbeatMs);
     expect(armed!).toBeGreaterThan(Date.now());
-  });
-
-  it('stops immediately when the provider reports the sandbox gone', async () => {
-    const provider = createFakeProvider();
-    const stub = await startAllocation(provider);
-    await awaitLaunch(provider);
-    await connectAndHello(provider, stub);
-
-    await runInDurableObject(stub, instance => instance.reportProviderGone());
-
-    await waitFor(async () => expect((await readState(stub)).kind).toBe('stopped'));
-    expect(await readAlarm(stub)).toBeNull();
   });
 
   it('retries a failed create while a route attempt deadline remains', async () => {
@@ -3503,7 +3499,7 @@ describe('SandboxControlV2 allocation egress policy', () => {
     await awaitStarting(provider, stub);
     await installPreviousBaseline(stub, provider);
     await stub.release({ sessionId: firstSessionId });
-    await stub.reportProviderGone();
+    await expireAllocation(stub);
     await waitFor(async () => expect((await readState(stub)).kind).toBe('stopped'));
     expect(await stub.prepare(prepareInput(nextSessionId, request))).toMatchObject({
       state: 'preparing',

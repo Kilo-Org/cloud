@@ -1,5 +1,8 @@
 import { disposeRpcResult } from '@kilocode/uts-contracts';
-import type { z } from 'zod';
+
+type SafeParseSchema<T> = {
+  safeParse(input: unknown): { success: true; data: T } | { success: false };
+};
 
 /**
  * One timed RPC call to a mint Worker binding, validated against `schema` and disposed exactly
@@ -16,7 +19,7 @@ const TIMED_OUT = Symbol('timed out');
 
 export async function timedRpcCall<T>(
   call: () => Promise<unknown>,
-  schema: z.ZodType<T>,
+  schema: SafeParseSchema<T>,
   timeoutMs: number,
   event: string
 ): Promise<TimedRpcResult<T>> {

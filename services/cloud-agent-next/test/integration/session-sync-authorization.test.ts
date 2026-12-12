@@ -656,7 +656,8 @@ describe('Session Sync bulk descendant authorization', () => {
     for (const result of results) {
       expect(result).toEqual({ userID: f.userId, expiresAt: expect.any(Number) });
     }
-    // One owner lookup per child: the deferred read adds no database work.
+    // One PostgreSQL owner lookup per child: the deferred read adds no PostgreSQL work. This count
+    // does not include the Session DO's SQLite lineage reads.
     expect(statements.filter(statement => /order by/i.test(statement.sql))).toHaveLength(
       children.length
     );

@@ -490,6 +490,7 @@ import {
   readOwnedHistoryLineage,
   readStoredHistoryLineage,
   readStoredHistoryLineageState,
+  type StoredHistoryLineageState,
 } from './history-lineage.js';
 import { parseWipeLocator, runTransactionalWipe, type WipeLocator } from './transactional-wipe.js';
 import {
@@ -3295,25 +3296,20 @@ export class SandboxSessionV2 extends DurableObject<Env> {
       return settled;
     };
     let waiter: { promise: Promise<void>; cancel: () => void } | null = null;
-    let waitingFor: string | undefined;
     try {
+      // Reuse the walk that decided to wait: no event can be stored between two synchronous reads,
+      // so the waiter registers on that result. Walk again only after a wake.
+      let state: StoredHistoryLineageState = stored;
       for (;;) {
-        const state = readStoredHistoryLineageState(this.db, rootKiloSessionId, kiloSessionId);
         if (state.state === 'owned') return answer(true);
         if (state.state === 'settled') return answer(false);
-        if (waiter === null || waitingFor !== state.kiloSessionId) {
-          waiter?.cancel();
-          // The cap blocks only a new registration, after the read above answered what is stored
-          // now; a woken caller always re-reads before it can answer on the cap.
-          if (this.lineageWaiterCount >= LINEAGE_WAITER_MAX) return answer(false);
-          waiter = this.waitForLineageRow(state.kiloSessionId, deadline);
-          if (waiter === null) return answer(false);
-          waitingFor = state.kiloSessionId;
-          // Read again with the waiter registered, so a row stored in between is never missed.
-          continue;
-        }
+        // The cap blocks only a new registration, after the walk above answered what is stored now.
+        if (this.lineageWaiterCount >= LINEAGE_WAITER_MAX) return answer(false);
+        waiter = this.waitForLineageRow(state.kiloSessionId, deadline);
+        if (waiter === null) return answer(false);
         await waiter.promise;
         waiter = null;
+        state = readStoredHistoryLineageState(this.db, rootKiloSessionId, kiloSessionId);
       }
     } finally {
       waiter?.cancel();

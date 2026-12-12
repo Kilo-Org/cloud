@@ -316,26 +316,12 @@ export function disposeRpcResult(result: unknown): void {
 
 /**
  * Runs a synchronous `use(result)` and disposes `result` in a `finally` block, whether `use`
- * returns or throws. Async callbacks are rejected because disposal runs immediately when `use`
- * returns.
+ * returns or throws. `use` must copy or parse plain data synchronously; disposal runs as soon as
+ * `use` returns, so never pass an async callback.
  */
-export function withRpcResult(
-  result: unknown,
-  use: (raw: unknown) => PromiseLike<unknown>,
-  _syncOnly: never
-): never;
-export function withRpcResult<T>(result: unknown, use: (raw: unknown) => T): T;
 export function withRpcResult<T>(result: unknown, use: (raw: unknown) => T): T {
   try {
-    const value = use(result);
-    if (
-      value !== null &&
-      (typeof value === 'object' || typeof value === 'function') &&
-      typeof Reflect.get(value, 'then') === 'function'
-    ) {
-      throw new TypeError('withRpcResult requires a synchronous callback');
-    }
-    return value;
+    return use(result);
   } finally {
     try {
       disposeRpcResult(result);

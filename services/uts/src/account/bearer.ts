@@ -77,13 +77,15 @@ export const ACCESS_TOKEN_KEYS_FRESH_MS = 10 * 1000;
  * per isolate per 2 seconds.
  */
 export const ACCESS_TOKEN_KEYS_RECHECK_MS = 2 * 1000;
-const MAX_COLD_IN_FLIGHT = 2;
+/** Matches `KEY_SET_SHARD_DEADLINE_MS` so an abandoned Workers request cannot leak a read slot. */
+export const ACCESS_TOKEN_KEYS_LEASE_MS = 8 * 1000;
+const MAX_IN_FLIGHT_READS = 2;
 
 /**
  * The isolate's copy of the signer keys of one environment, as plain data: no promise is shared
- * between requests (design 7). A warm copy admits one read per recheck window; a cold copy
- * admits two concurrent reads so a stalled request does not block the next one. A late read
- * cannot replace a newer copy.
+ * between requests (design 7). Expiring leases bound concurrent reads without leaking slots if
+ * workerd abandons a cancelled request without running `finally`. A late read cannot replace a
+ * newer copy.
  */
 export type AccessTokenKeyCopy = {
   copy: {
@@ -96,14 +98,19 @@ export type AccessTokenKeyCopy = {
     readAt: number;
   } | null;
   attemptedAt?: number;
-  inFlight?: number;
+  leases?: Map<number, number>;
   failedAt?: number;
   readOrder?: number;
 };
 
 let nextReadOrder = 0;
 
-export type KeyCopyOptions = { freshMs?: number; recheckMs?: number; failureHoldMs?: number };
+export type KeyCopyOptions = {
+  freshMs?: number;
+  recheckMs?: number;
+  failureHoldMs?: number;
+  leaseMs?: number;
+};
 
 /** One read of the signer keys a key-set shard holds. */
 export type KeySetRead = () => Promise<SignerKeysRead>;
@@ -124,6 +131,7 @@ export function cachedAccessTokenKeys(
     freshMs = ACCESS_TOKEN_KEYS_FRESH_MS,
     recheckMs = ACCESS_TOKEN_KEYS_RECHECK_MS,
     failureHoldMs = 0,
+    leaseMs = ACCESS_TOKEN_KEYS_LEASE_MS,
   }: KeyCopyOptions = {}
 ): AccessTokenKeys {
   const find = (
@@ -159,24 +167,35 @@ export function cachedAccessTokenKeys(
     if (failureHoldMs > 0 && held.failedAt !== undefined && startedAt - held.failedAt < recheckMs) {
       return unavailable();
     }
+    const leases = (held.leases ??= new Map());
+    for (const [id, expiresAt] of leases) {
+      if (expiresAt <= startedAt) leases.delete(id);
+    }
     if (copy === null) {
-      const inFlight = held.inFlight ?? 0;
-      if (inFlight >= MAX_COLD_IN_FLIGHT) return { status: 'unavailable' };
-      held.inFlight = inFlight + 1;
-    } else {
+      if (leases.size >= MAX_IN_FLIGHT_READS) return { status: 'unavailable' };
+    } else if (failureHoldMs > 0) {
       if (held.attemptedAt !== undefined && startedAt - held.attemptedAt < recheckMs) {
         return unavailable();
       }
       held.attemptedAt = startedAt;
+    } else {
+      // Default policy (`failureHoldMs = 0`): while a healthy refresh is in flight, serve a known
+      // key from the held copy instead of returning 503 or stampeding the shard. Once a failed
+      // read releases its lease, later calls retry or fail closed to 503.
+      if (leases.size > 0 && found?.status === 'found' && age < freshMs + recheckMs) {
+        return found;
+      }
+      if (leases.size >= MAX_IN_FLIGHT_READS) return { status: 'unavailable' };
     }
     const readOrder = ++nextReadOrder;
+    leases.set(readOrder, startedAt + leaseMs);
     let result: SignerKeysRead | undefined;
     try {
       result = await read();
     } catch (error) {
       console.error(JSON.stringify({ event: 'uts.account.keys_failed', error: String(error) }));
     } finally {
-      if (copy === null && held.inFlight !== undefined) held.inFlight -= 1;
+      leases.delete(readOrder);
     }
     if (result?.status !== 'answered') {
       if (failureHoldMs > 0 && (held.readOrder ?? 0) < readOrder) {

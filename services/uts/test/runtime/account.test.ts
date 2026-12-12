@@ -18,6 +18,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import {
   ACCESS_TOKEN_KEYS_FRESH_MS,
+  ACCESS_TOKEN_KEYS_LEASE_MS,
   ACCESS_TOKEN_KEYS_RECHECK_MS,
   type AccessTokenKeyCopy,
   type AccessTokenKeys,
@@ -557,6 +558,87 @@ describe('account API authentication', () => {
       expect(read).toHaveBeenCalledTimes(2);
     } finally {
       failed.resolve({ status: 'misconfigured' });
+      clock.mockRestore();
+    }
+  });
+
+  it('reclaims expired cold read leases after abandoned reads and ignores their late settlement', async () => {
+    const answer = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (answer.status !== 'answered') throw new Error('expected a signer key set');
+    const kid = tokenKidOf(await accessToken());
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const abandoned1 = Promise.withResolvers<SignerKeysRead>();
+    const abandoned2 = Promise.withResolvers<SignerKeysRead>();
+    const replacement1 = Promise.withResolvers<SignerKeysRead>();
+    const replacement2 = Promise.withResolvers<SignerKeysRead>();
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
+      .mockImplementationOnce(() => abandoned1.promise)
+      .mockImplementationOnce(() => abandoned2.promise)
+      .mockImplementationOnce(() => replacement1.promise)
+      .mockImplementationOnce(() => replacement2.promise)
+      .mockResolvedValue(answer);
+    const lookup = cachedAccessTokenKeys({ copy: null }, read);
+    try {
+      // Two cold reads never settle (simulating workerd dropping cancelled continuations).
+      const pending1 = lookup(kid);
+      const pending2 = lookup(kid);
+      await expect(lookup(kid)).resolves.toEqual({ status: 'unavailable' });
+      expect(read).toHaveBeenCalledTimes(2);
+      // Once the lease window expires, both slots are reclaimed for new callers.
+      clock.mockReturnValue(now + ACCESS_TOKEN_KEYS_LEASE_MS);
+      const rep1 = lookup(kid);
+      const rep2 = lookup(kid);
+      expect(read).toHaveBeenCalledTimes(4);
+      // Late settlement of an expired read must not release a replacement lease.
+      abandoned1.resolve({ status: 'misconfigured' });
+      await expect(pending1).resolves.toEqual({ status: 'unavailable' });
+      await expect(lookup(kid)).resolves.toEqual({ status: 'unavailable' });
+      expect(read).toHaveBeenCalledTimes(4);
+      // Completing a replacement installs the copy and serves normally.
+      replacement1.resolve(answer);
+      await expect(rep1).resolves.toMatchObject({ status: 'found' });
+      replacement2.resolve(answer);
+      await expect(rep2).resolves.toMatchObject({ status: 'found' });
+      abandoned2.resolve({ status: 'misconfigured' });
+      await expect(pending2).resolves.toEqual({ status: 'unavailable' });
+    } finally {
+      abandoned1.resolve({ status: 'misconfigured' });
+      abandoned2.resolve({ status: 'misconfigured' });
+      replacement1.resolve({ status: 'misconfigured' });
+      replacement2.resolve({ status: 'misconfigured' });
+      clock.mockRestore();
+    }
+  });
+
+  it('serves a known account key during a healthy warm refresh without 503 and fails closed after outage', async () => {
+    const answer = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (answer.status !== 'answered') throw new Error('expected a signer key set');
+    const kid = tokenKidOf(await accessToken());
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const refresh = Promise.withResolvers<SignerKeysRead>();
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
+      .mockResolvedValueOnce(answer)
+      .mockImplementationOnce(() => refresh.promise)
+      .mockResolvedValue({ status: 'misconfigured' });
+    const lookup = cachedAccessTokenKeys({ copy: null }, read);
+    try {
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      clock.mockReturnValue(now + ACCESS_TOKEN_KEYS_FRESH_MS);
+      const first = lookup(kid);
+      // Concurrent valid account request during a healthy refresh succeeds without a second shard read.
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      expect(read).toHaveBeenCalledTimes(2);
+      // If that refresh fails and releases its lease, subsequent calls fail closed to 503.
+      refresh.resolve({ status: 'misconfigured' });
+      await expect(first).resolves.toEqual({ status: 'unavailable' });
+      await expect(lookup(kid)).resolves.toEqual({ status: 'unavailable' });
+      expect(read).toHaveBeenCalledTimes(3);
+    } finally {
+      refresh.resolve({ status: 'misconfigured' });
       clock.mockRestore();
     }
   });

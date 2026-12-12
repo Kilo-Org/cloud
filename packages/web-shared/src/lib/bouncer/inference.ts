@@ -141,6 +141,7 @@ export function startBouncerDecide(
             acquiredMicrodollars:
               account.payer?.bouncer?.totalMicrodollarsAcquired ??
               account.payer?.totalMicrodollarsAcquired,
+            trustedOrganization: account.payer?.bouncer?.trustedOrganization,
           },
           { timeoutMs: BOUNCER_DECIDE_TIMEOUT_MS }
         );

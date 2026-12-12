@@ -46,6 +46,7 @@ import {
   type WaitingAsk,
 } from '@/lib/glanceable/waiting-ask';
 
+import { ActiveAgentsWidget } from './active-agents-widget';
 import {
   _resetIosSinkForTests,
   adoptNativeActivity,
@@ -1001,6 +1002,45 @@ describe('iosSink widget publish', () => {
     expect(mockState.snapshots.at(-1)).toMatchObject({ home: { status: 'signed_out' } });
     expect(mockState.timeline).toHaveLength(1);
     expect(mockState.timeline[0]?.props).toMatchObject({ home: { status: 'signed_out' } });
+  });
+
+  it('does not overwrite a newer content publish when the credential clear finishes later', async () => {
+    const clear = Promise.withResolvers<void>();
+    mockClearWidgetCredential.mockImplementationOnce(() => clear.promise);
+    // Org switch: publishes a privacy blank, then the new scope publishes live
+    // counts before the native credential clear finishes awaiting unregister.
+    iosSink.publish(snapshotFor([], 0, 'privacy'));
+    iosSink.publish(snapshotFor([{ status: 'busy' }], 0));
+    expect(mockState.snapshots).toHaveLength(2);
+    clear.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockState.snapshots).toHaveLength(2);
+    expect(mockState.snapshots.at(-1)).toMatchObject({ home: { status: 'content' } });
+    expect(mockState.timeline[0]?.props).toMatchObject({ home: { status: 'content' } });
+  });
+
+  it('contains native errors during delayed terminal frame restore without unhandled rejections', async () => {
+    mockClearWidgetCredential.mockRejectedValueOnce(new Error('clear unavailable'));
+    iosSink.publish(snapshotFor([], 0, 'signed_out'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(mockState.snapshots).toHaveLength(1);
+
+    const clear = Promise.withResolvers<void>();
+    mockClearWidgetCredential.mockImplementationOnce(() => clear.promise);
+    iosSink.publish(snapshotFor([], 0, 'signed_out'));
+    const updateSpy = vi.spyOn(ActiveAgentsWidget, 'updateSnapshot').mockImplementationOnce(() => {
+      throw new Error('UpdatedTimelineWithoutLayout');
+    });
+    try {
+      clear.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(updateSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      updateSpy.mockRestore();
+    }
   });
 
   it('publishes the four-state widget props', () => {

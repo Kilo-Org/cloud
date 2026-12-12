@@ -33,6 +33,7 @@ import {
 } from '@/lib/glanceable/persist';
 import {
   getGlanceableDelivery,
+  guardSink,
   type GlanceableSink,
   type GlanceableSinkContext,
 } from '@/lib/glanceable/sink-registry';
@@ -589,6 +590,7 @@ export function _resetIosSinkForTests(): void {
   noticeAskKey = null;
   approving = false;
   lastSinkContext = null;
+  widgetPublishEpoch += 1;
 }
 
 /**
@@ -614,20 +616,35 @@ export function republishAggregateCard(): void {
   iosSink.publish(snapshot, lastSinkContext ?? undefined);
 }
 
+/** Monotonic counter incremented on every widget publish (and test reset). */
+let widgetPublishEpoch = 0;
+
 /**
  * The credential clear deletes the widget's stored timeline, and it does that
  * after an await (the push-token unregister), so it can land behind the
  * terminal frame `publish` just wrote and leave the widget on its placeholder.
- * Write the frame again once that clear finishes, and only while the same
- * blank still owns the surface: a later sign-in or blank wins.
+ * Write the frame again once that clear finishes, and only while this publish
+ * still owns the surface: any later content publish, sign-in, or blank wins.
  */
-async function keepTerminalWidgetFrame(props: Partial<GlanceableViewProps>): Promise<void> {
+async function keepTerminalWidgetFrame(
+  props: Partial<GlanceableViewProps>,
+  publishEpoch: number
+): Promise<void> {
   const blankEpoch = getTerminalBlankEpoch();
-  await clearHomeWidgetRefresh();
-  if (getTerminalBlankEpoch() !== blankEpoch) {
+  try {
+    await clearHomeWidgetRefresh();
+  } catch (error) {
+    guardSink('terminal_widget_clear', () => {
+      throw error;
+    });
     return;
   }
-  ActiveAgentsWidget.updateSnapshot(props);
+  if (widgetPublishEpoch !== publishEpoch || getTerminalBlankEpoch() !== blankEpoch) {
+    return;
+  }
+  guardSink('terminal_widget_restore', () => {
+    ActiveAgentsWidget.updateSnapshot(props);
+  });
 }
 
 export const iosSink: GlanceableSink = {
@@ -652,6 +669,7 @@ export const iosSink: GlanceableSink = {
    * press must never raise a new card.
    */
   publish(snapshot, ctx) {
+    const publishEpoch = ++widgetPublishEpoch;
     const homeData = getHomeWidgetDataForSnapshot(snapshot);
     const props = toWidgetProps(buildGlanceableViewProps(snapshot, {}, translate, homeData));
     ActiveAgentsWidget.updateSnapshot(props);
@@ -664,7 +682,7 @@ export const iosSink: GlanceableSink = {
     if (frames !== null) {
       ActiveAgentsWidget.updateTimeline(frames);
     } else {
-      void keepTerminalWidgetFrame(props);
+      void keepTerminalWidgetFrame(props, publishEpoch);
     }
     // The Live Activity counts only the sessions this device does not follow.
     const card = withoutFollowedSessions(snapshot);

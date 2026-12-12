@@ -1,3 +1,4 @@
+import { plainRpcResult } from '@kilocode/uts-contracts';
 import {
   isDurableObjectRetryDeadline,
   stubRetryForDeadline,
@@ -5,7 +6,7 @@ import {
 } from '@kilocode/worker-utils';
 import { errorName, type GithubAppTokenCaller, type GithubHttpCaller } from './dos/common';
 import type { GithubRun } from './identity/verify';
-import { callWithDeadline, deadlineFailureReason, plainCopy } from './rpc';
+import { callWithDeadline, deadlineFailureReason } from './rpc';
 
 /**
  * A verified HTTP caller of a CI route: the audit fields, plus the stable claims its denial rows
@@ -77,8 +78,8 @@ export async function revokeThroughObject<Stub, Reply extends object>(input: {
 }): Promise<Reply | null> {
   const deadlineAt = Date.now() + input.deadlineMs;
   try {
-    return await withCallScope({ deadlineAt }, async () =>
-      plainCopy(await input.revoke(input.getStub({ retry: stubRetryForDeadline(deadlineAt) })))
+    return await withCallScope({ deadlineAt }, () =>
+      plainRpcResult(input.revoke(input.getStub({ retry: stubRetryForDeadline(deadlineAt) })))
     );
   } catch (error) {
     const deadline = isDurableObjectRetryDeadline(error);

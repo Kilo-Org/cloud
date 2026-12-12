@@ -28,6 +28,7 @@ export * from './scopes';
 export * from './selected-organization-mcp';
 export * from './signin';
 export * from './sso';
+export * from './staff';
 export * from './session-ingest-runtime';
 export * from './signin-methods';
 export * from './security';

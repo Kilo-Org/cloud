@@ -1,4 +1,5 @@
 import {
+  PendingIdentityDenialError,
   STS_FETCHED_AT_HEADER,
   STS_STALE_HEADER,
   StsTransportError,
@@ -259,7 +260,7 @@ describe('createHttpSecrets', () => {
     expect(fetchFn).toHaveBeenCalledTimes(1);
   });
 
-  it('throws a retryable timeout instead of a denial when a confirmed retry passes the deadline', async () => {
+  it('keeps the denial pending when invalidation completes at the deadline', async () => {
     const invalidate = vi.fn(async () => {
       // The source dropped the token, but only as the attempt's deadline passed.
       vi.setSystemTime(NOW + FIRST_LOAD_DEADLINE_MS);
@@ -274,8 +275,47 @@ describe('createHttpSecrets', () => {
     // The failure wakes the cold read by itself; no timer needs to fire past the deadline.
     const error = await secrets.get(SECRET).catch((err: unknown) => err);
     expect(error).toBeInstanceOf(SecretUnavailableError);
-    expect(error).toMatchObject({ reason: 'unavailable', retryable: true });
+    expect(error).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      cause: expect.any(PendingIdentityDenialError),
+    });
     expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry the POST when the replacement token arrives after the request deadline', async () => {
+    const replacementRequested = Promise.withResolvers<void>();
+    const replacement = Promise.withResolvers<string>();
+    const getIdentityToken = Object.assign(
+      vi
+        .fn<IdentityTokenSource>()
+        .mockReturnValueOnce('identity-token')
+        .mockImplementationOnce(() => {
+          replacementRequested.resolve();
+          return replacement.promise;
+        }),
+      { invalidate: vi.fn(async () => true) }
+    );
+    const { fetchFn, secrets } = setup(
+      [
+        json({ status: 'denied', reason: 'identity_rejected' }, 401),
+        json(ok('issued after the deadline')),
+      ],
+      getIdentityToken
+    );
+
+    const read = secrets.get(SECRET).catch((err: unknown) => err);
+    await replacementRequested.promise;
+    vi.setSystemTime(NOW + FIRST_LOAD_DEADLINE_MS + 1);
+    replacement.resolve('replacement-token');
+
+    expect(await read).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'upstream_unavailable',
+      cause: expect.any(PendingIdentityDenialError),
+    });
+    expect(fetchFn).toHaveBeenCalledOnce();
   });
 
   it('treats an invalidation that times out on its own timer as retryable, not a cached denial', async () => {
@@ -595,6 +635,61 @@ describe('createHttpSecrets', () => {
 });
 
 describe('failure codes', () => {
+  it('times out without posting when the initial identity arrives after the request deadline', async () => {
+    const requested = Promise.withResolvers<void>();
+    const token = Promise.withResolvers<string>();
+    const { fetchFn, secrets } = setup([json(ok())], () => {
+      requested.resolve();
+      return token.promise;
+    });
+
+    const reading = secrets.get(SECRET).catch((caught: unknown) => caught);
+    await requested.promise;
+    // Move the clock without firing the timer racing the identity promise.
+    vi.setSystemTime(NOW + FIRST_LOAD_DEADLINE_MS + 1);
+    token.resolve('late-token');
+
+    expect(await reading).toMatchObject({
+      reason: 'unavailable',
+      retryable: true,
+      code: 'timeout',
+      cause: {
+        name: 'StsTransportError',
+        code: 'timeout',
+        message: 'the STS identity token was not ready in time for a bundle read',
+      },
+    });
+    expect(fetchFn).not.toHaveBeenCalled();
+  });
+
+  it.each(['stalls', 'rejects'])(
+    'reports the redirect when cancelling its body %s',
+    async outcome => {
+      const cleanup = Promise.withResolvers<void>();
+      const cancel = vi.fn(() =>
+        outcome === 'stalls' ? cleanup.promise : Promise.reject(new Error('cancel failed'))
+      );
+      const { secrets } = always(
+        () => new Response(new ReadableStream({ cancel }), { status: 302 })
+      );
+
+      try {
+        expect(await failureOf(secrets.get(SECRET))).toMatchObject({
+          reason: 'unavailable',
+          code: 'malformed_response',
+          cause: {
+            name: 'StsTransportError',
+            status: 302,
+            message: 'STS answered a redirect (302)',
+          },
+        });
+        expect(cancel).toHaveBeenCalled();
+      } finally {
+        cleanup.resolve();
+      }
+    }
+  );
+
   it('classifies an attempt that never answers as a timeout', async () => {
     const fetchFn = vi.fn<typeof fetch>(() => new Promise<Response>(() => {}));
     const secrets = createHttpSecrets({
@@ -705,6 +800,19 @@ describe('failure codes', () => {
       name: 'StsTransportError',
       status: 503,
       retryAfterSeconds: 30,
+    });
+  });
+
+  it('classifies a 408 answer whose body breaks the contract as a timeout', async () => {
+    const { secrets } = always(() => new Response('upstream proxy error', { status: 408 }));
+
+    const error = await failureOf(secrets.get(SECRET));
+    expect(error).toBeInstanceOf(SecretUnavailableError);
+    expect(error).toMatchObject({ code: 'timeout' });
+    expect((error as SecretUnavailableError).cause).toMatchObject({
+      name: 'StsTransportError',
+      code: 'timeout',
+      status: 408,
     });
   });
 

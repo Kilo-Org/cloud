@@ -601,6 +601,17 @@ describe('Sentry internal read proxy', () => {
     );
   });
 
+  it('scrubs punycode and overlapping email addresses in Sentry messages', () => {
+    expect(
+      Event.parse({
+        eventID: EVENT_ID,
+        message: 'person@example.xn--p1ai user@host@example.com a@b@c@example.com web@2.0.0-beta.1',
+      })
+    ).toMatchObject({
+      message: '[email] user@[email] a@b@[email] web@2.0.0-beta.1',
+    });
+  });
+
   it('scans a 50 KB unterminated quoted array within the CPU budget', async () => {
     const message = `"cookie":[${'"a'.repeat(25_000)}`;
     const started = performance.now();
@@ -955,5 +966,47 @@ describe('Sentry internal read proxy', () => {
     const plain = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32' });
     expect(plain.status).not.toBe(200);
     expect(plain.body).toEqual({ status: 'response_too_large' });
+  });
+
+  it('preserves hyphenated SemVer prereleases in release fields and release tags while scrubbing email-shaped releases', async () => {
+    const versions = ['web@2.0.0-beta.rc-canary', 'web@2.0.0-beta.rc-'];
+    const proxy = await setup(
+      stubFetch(
+        ...versions.map(version => Response.json({ version, dateCreated: '2026-12-12T00:00:00Z' })),
+        Response.json({
+          version: 'person@1.2.3-beta.example.com',
+          dateCreated: '2026-12-12T00:00:00Z',
+        }),
+        Response.json([
+          {
+            eventID: EVENT_ID,
+            title: 'seen person@1.2.3-beta.example.com123',
+            tags: [{ key: 'release', value: 'web@2.0.0-beta.rc-canary' }],
+          },
+        ])
+      )
+    );
+    for (const version of versions) {
+      const found = await proxy.post(PATHS.sentryReleasesGet, { version });
+      expect(found.status).toBe(200);
+      expect(found.body).toMatchObject({ status: 'ok', release: { version } });
+    }
+    const emailRelease = await proxy.post(PATHS.sentryReleasesGet, {
+      version: 'person@1.2.3-beta.example.com',
+    });
+    expect(emailRelease.status).toBe(200);
+    expect(emailRelease.body).toMatchObject({ status: 'ok', release: { version: '[email]' } });
+    const events = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32' });
+    expect(events.status).toBe(200);
+    expect(events.body).toMatchObject({
+      status: 'ok',
+      events: [
+        {
+          eventID: EVENT_ID,
+          title: 'seen [email]123',
+          release: 'web@2.0.0-beta.rc-canary',
+        },
+      ],
+    });
   });
 });

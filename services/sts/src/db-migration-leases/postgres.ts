@@ -1,8 +1,13 @@
 import type pg from 'pg';
-import { isDbOperatorLeaseTarget, type DbMigrationLeaseTarget } from '@kilocode/sts-contracts';
+import {
+  DbMigrationRoleNameSchema,
+  dbLeaseRolePrefixForTarget,
+  isDbOperatorLeaseTarget,
+  type DbMigrationLeaseTarget,
+} from '@kilocode/sts-contracts';
+import { SCRAM_VERIFIER_PATTERN } from '@kilocode/worker-utils';
 import { z } from 'zod';
 import { DB_MIGRATION_LEASE_STEP_TIMEOUT_MS } from '../constants';
-import { SCRAM_VERIFIER_PATTERN } from './scram';
 
 /**
  * The bound on one PostgreSQL statement, set on both sides: the client's `query_timeout` never
@@ -512,4 +517,29 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
       await client?.end().catch(() => undefined);
     }
   }
+}
+
+const ROLE_RANDOM_LENGTH = 12;
+const ROLE_ALPHABET = 'abcdefghijklmnopqrstuvwxyz0123456789';
+
+/**
+ * Generates `<prefix><runid>_<rand>` for the target (`kilo_mig_`, `kilo_ro_`, or `kilo_op_`) using
+ * unbiased rejection sampling over `[a-z0-9]` (62 bits of entropy). Rejects non-numeric `runId`
+ * values before constructing the identifier.
+ */
+export function newMigrationRoleName(runId: string, target: DbMigrationLeaseTarget): string {
+  if (!/^[0-9]{1,20}$/.test(runId)) {
+    throw new Error('GitHub runId must be 1..20 ASCII digits');
+  }
+  const maxByte = 256 - (256 % ROLE_ALPHABET.length); // 252 = 7 * 36
+  let suffix = '';
+  while (suffix.length < ROLE_RANDOM_LENGTH) {
+    const buf = crypto.getRandomValues(new Uint8Array(24));
+    for (const byte of buf) {
+      if (byte >= maxByte) continue;
+      suffix += ROLE_ALPHABET[byte % ROLE_ALPHABET.length];
+      if (suffix.length === ROLE_RANDOM_LENGTH) break;
+    }
+  }
+  return DbMigrationRoleNameSchema.parse(`${dbLeaseRolePrefixForTarget(target)}${runId}_${suffix}`);
 }

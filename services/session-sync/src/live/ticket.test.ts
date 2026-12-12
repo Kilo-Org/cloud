@@ -24,7 +24,7 @@ import {
   type LiveRole,
   type LiveTicket,
 } from './ticket';
-import { isOpaqueUtsTicket } from './uts-ticket';
+import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 
 const SECRET = 'synthetic-live-ticket-signing-key-0123456789';
 const USER = 'usr-ticket-owner';
@@ -369,7 +369,9 @@ describe('UTS one-use live tickets', () => {
   };
 
   function redeemer(status: string, redemption?: Record<string, unknown>) {
-    return { redeem: vi.fn(async () => ({ status, redemption })) };
+    return {
+      redeem: vi.fn(async () => (redemption === undefined ? { status } : { status, redemption })),
+    };
   }
 
   function redeemed(resource: string, overrides: Record<string, unknown> = {}) {
@@ -385,10 +387,10 @@ describe('UTS one-use live tickets', () => {
   }
 
   it('recognises only a 32-byte opaque credential as a UTS ticket', () => {
-    expect(isOpaqueUtsTicket(OPAQUE)).toBe(true);
-    expect(isOpaqueUtsTicket(`${OPAQUE}A`)).toBe(false);
-    expect(isOpaqueUtsTicket('a.b.c')).toBe(false);
-    expect(isOpaqueUtsTicket(`kilo_pat_${'A'.repeat(49)}`)).toBe(false);
+    expect(isUtsTicket(OPAQUE)).toBe(true);
+    expect(isUtsTicket(`${OPAQUE}A`)).toBe(false);
+    expect(isUtsTicket('a.b.c')).toBe(false);
+    expect(isUtsTicket(`kilo_pat_${'A'.repeat(49)}`)).toBe(false);
   });
 
   it('binds a relay redemption to the exact session, role and device grant', async () => {
@@ -415,7 +417,8 @@ describe('UTS one-use live tickets', () => {
       OPAQUE,
       SESSION_SYNC_LIVE_AUDIENCE,
       'stream',
-      resource
+      resource,
+      true
     );
   });
 
@@ -439,7 +442,8 @@ describe('UTS one-use live tickets', () => {
       OPAQUE,
       SESSION_SYNC_LIVE_AUDIENCE,
       'stream',
-      'presence:viewer'
+      'presence:viewer',
+      true
     );
   });
 
@@ -486,7 +490,8 @@ describe('UTS one-use live tickets', () => {
         OPAQUE,
         SESSION_SYNC_LIVE_AUDIENCE,
         'stream',
-        target === 'relay' ? await sessionSyncRelayResource('viewer', SESSION) : target
+        target === 'relay' ? await sessionSyncRelayResource('viewer', SESSION) : target,
+        true
       );
     }
   );
@@ -515,7 +520,8 @@ describe('UTS one-use live tickets', () => {
       OPAQUE,
       SESSION_SYNC_LIVE_AUDIENCE,
       'stream',
-      resource
+      resource,
+      true
     );
   });
 
@@ -542,25 +548,21 @@ describe('UTS one-use live tickets', () => {
     expect(getBundle).not.toHaveBeenCalled();
   });
 
-  it('maps an unavailable store to a retryable refusal and a used ticket to a final one', async () => {
+  it.each([
+    { status: 'unavailable', retryable: true },
+    { status: 'invalid_ticket', retryable: false },
+    { status: 'failed', retryable: false },
+    { status: 'refused', retryable: false },
+  ])('classifies $status with retryable=$retryable', async ({ status, retryable }) => {
     expect(
       await redeemLiveTicket(
-        { ...utsEnv, UTS_TICKETS: redeemer('unavailable') },
+        { ...utsEnv, UTS_TICKETS: redeemer(status) },
         OPAQUE,
         'session-relay',
         'viewer',
         SESSION
       )
-    ).toEqual({ ok: false, retryable: true });
-    expect(
-      await redeemLiveTicket(
-        { ...utsEnv, UTS_TICKETS: redeemer('invalid_ticket') },
-        OPAQUE,
-        'session-relay',
-        'viewer',
-        SESSION
-      )
-    ).toEqual({ ok: false, retryable: false });
+    ).toEqual({ ok: false, retryable });
   });
 
   it('never accepts a signed socket handoff on the public upgrade or on renewal', async () => {

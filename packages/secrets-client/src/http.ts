@@ -1,6 +1,5 @@
 import {
   BundleResultSchema,
-  PendingIdentityDenialError,
   STS_BUNDLE_HTTP_PATH,
   STS_FETCHED_AT_HEADER,
   STS_STALE_HEADER,
@@ -9,8 +8,8 @@ import {
   bundleResultHttpStatus,
   classifyHttpFailure,
   identityWithin,
-  invalidateWithin,
   isDeadlineAbort,
+  postStsWithIdentityRetry,
   type BundleRequest,
   type IdentityTokenSource,
 } from '@kilocode/sts-contracts';
@@ -23,8 +22,6 @@ import type { Secrets } from './types';
  * a newer attempt. Both tries of one attempt share this deadline.
  */
 const REQUEST_TIMEOUT_MS = FIRST_LOAD_DEADLINE_MS;
-/** A retry the source confirmed is not a denial: the attempt ran out of time instead. */
-const RETRY_DEADLINE_MESSAGE = 'STS bundle retry exceeded request deadline';
 const IDENTITY_PURPOSE = 'a bundle read';
 
 export type HttpSecretsOptions = {
@@ -61,66 +58,29 @@ export function createHttpSecrets(options: HttpSecretsOptions): Secrets {
     const token = await identityWithin(identity, deadline, IDENTITY_PURPOSE);
     if (!token) throw new StsTransportError('configuration', 'STS identity token is empty');
 
-    const first = await postBundle(fetchFn, url, request, token, deadline);
-    if (
-      first.result.status !== 'denied' ||
-      first.result.reason !== 'identity_rejected' ||
-      identity.invalidate === undefined
-    ) {
-      return first;
-    }
-
-    /** One more try with `fresh`; a refusal there reaches `invalidate` too. */
-    async function retryWith(fresh: string): Promise<BundleAnswer> {
-      if (Date.now() >= deadline) {
-        throw new StsTransportError('timeout', RETRY_DEADLINE_MESSAGE);
-      }
-      const second = await postBundle(fetchFn, url, request, fresh, deadline);
-      if (second.result.status === 'unavailable') {
-        // A valid 503 on the retry is still downstream of an explicit identity_rejected:
-        // returning it as an ordinary outage would keep serving the held bundle. Carry
-        // STS's retry delay into the pending denial instead.
-        throw new PendingIdentityDenialError(second.result.retryAfterSeconds);
-      }
-      if (second.result.status === 'denied' && second.result.reason === 'identity_rejected') {
-        // A source that dropped the first token and still confirms dropping this one has nothing
-        // left STS would accept, and one that never answers may still drop it: the refusal stays
-        // provisional. Only a source that keeps this token ends the denial.
-        if ((await invalidateWithin(identity, fresh, deadline)) !== 'refused') {
-          throw new PendingIdentityDenialError();
-        }
-      }
-      return second;
-    }
-
-    const invalidation = await invalidateWithin(identity, token, deadline);
-    if (invalidation === 'timed_out') {
-      // Its own timer came first: the source may still drop the refused token. The client keeps
-      // the bundle unservable for one backoff and then retries with a fresh identity, instead of
-      // caching a denial that would outlive the identity it names.
-      throw new PendingIdentityDenialError();
-    }
-    if (invalidation === 'dropped') {
-      // The source dropped the refused token, or another request already replaced it: STS has
-      // explicitly rejected this identity, so any failure from here — the deadline, a fresh
-      // identity that never arrives or is empty, or the retry itself — keeps that denial as a
-      // pending one. Answering an ordinary transport error would let the client keep serving
-      // the bundle a rejected identity fetched.
-      try {
-        if (Date.now() >= deadline) {
-          throw new StsTransportError('timeout', RETRY_DEADLINE_MESSAGE);
-        }
+    // A valid 503 on the retry is still downstream of an explicit identity_rejected: returning
+    // it as an ordinary outage would keep serving the held bundle, so the shared retry carries
+    // STS's retry delay into the pending denial instead. A source that confirms dropping the
+    // second token too has nothing left STS would accept (`secondRefusalPendingOnDrop`); only a
+    // source that keeps it ends the denial.
+    return postStsWithIdentityRetry({
+      identity,
+      deadline,
+      firstToken: token,
+      attempt: fresh => postBundle(fetchFn, url, request, fresh, deadline),
+      classify: answer =>
+        answer.result.status === 'denied' && answer.result.reason === 'identity_rejected'
+          ? { kind: 'identity_rejected' }
+          : answer.result.status === 'unavailable'
+            ? { kind: 'unavailable', retryAfterSeconds: answer.result.retryAfterSeconds }
+            : { kind: 'other' },
+      freshToken: async () => {
         const fresh = await identityWithin(identity, deadline, IDENTITY_PURPOSE);
         if (!fresh) throw new StsTransportError('configuration', 'STS identity token is empty');
-        return await retryWith(fresh);
-      } catch (cause) {
-        if (cause instanceof PendingIdentityDenialError) throw cause;
-        throw new PendingIdentityDenialError(
-          cause instanceof StsTransportError ? cause.retryAfterSeconds : undefined
-        );
-      }
-    }
-    return first;
+        return fresh;
+      },
+      secondRefusalPendingOnDrop: true,
+    });
   });
 }
 
@@ -181,7 +141,7 @@ async function bundleResultFor(response: Response): Promise<BundleAnswer> {
   }
 
   if (response.status >= 300 && response.status < 400) {
-    await response.body?.cancel();
+    void response.body?.cancel().catch(() => undefined);
     throw new StsTransportError(
       'malformed_response',
       `STS answered a redirect (${response.status})`,

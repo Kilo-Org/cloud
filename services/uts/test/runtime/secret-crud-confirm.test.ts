@@ -6,6 +6,7 @@ import {
   resourceOriginOf,
 } from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
+import { IdentityStoreError } from '../../src/db/client';
 import {
   handleSecretCrudConfirmFinish,
   handleSecretCrudConfirmPage,
@@ -28,6 +29,36 @@ const CANONICAL: Exclude<SecretCrudChallengeLookupResult, null> = {
   key: 'APP_SECRET',
   approverSub: 'oauth/runtime-user',
 };
+
+function storeFailure(failure: 'retryable' | 'permanent'): IdentityStoreError {
+  return new IdentityStoreError(failure, {
+    sqlState: undefined,
+    constraint: undefined,
+    table: undefined,
+    systemCode: undefined,
+  });
+}
+
+function finishRequest(): Request {
+  const clientDataJSON = Buffer.from(
+    JSON.stringify({ type: 'webauthn.get', challenge: randomCredential(), origin: ORIGIN })
+  ).toString('base64url');
+  return pageJson(
+    UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
+    {
+      requestId: REQUEST_ID,
+      nonce: NONCE,
+      response: {
+        id: 'AAAA',
+        rawId: 'AAAA',
+        type: 'public-key',
+        clientExtensionResults: {},
+        response: { clientDataJSON, authenticatorData: 'AAAA', signature: 'AAAA' },
+      },
+    },
+    { cookie: COOKIE }
+  );
+}
 
 function session(): BrowserSession {
   return {
@@ -64,7 +95,7 @@ describe('secret-crud confirmation', () => {
     const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api') ?? '';
     expect(html).toContain(`id="secret-crud-account-settings" href="${webOrigin}/profile" hidden`);
     expect(html).toContain(
-      `id="secret-crud-admin-recovery" href="${webOrigin}/admin/secrets?reauth_required=1" hidden`
+      `id="secret-crud-admin-recovery" href="${webOrigin}/admin/secrets?tab=production&amp;reauth_required=1" hidden`
     );
     expect(html).toContain(
       `id="secret-crud-sign-in" href="${webOrigin}/users/sign_in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction" hidden`
@@ -102,7 +133,7 @@ describe('secret-crud confirmation', () => {
     // the BFF handle), never to a UTS-only sign-in that would strand the operator.
     const anonymous = fakeSignIn({});
     const webOrigin = resourceOriginOf(anonymous.deps.config.environment, 'kilo-api');
-    const reauthUrl = `${webOrigin ?? ''}/admin/secrets?reauth_required=1`;
+    const reauthUrl = `${webOrigin ?? ''}/admin/secrets?tab=production&amp;reauth_required=1`;
     const signInUrl = `${webOrigin ?? ''}/users/sign_in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction`;
     const anonymousResponse = await handleSecretCrudConfirmPage(
       new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}&target=%2Fevil%2FPWN`),
@@ -134,11 +165,51 @@ describe('secret-crud confirmation', () => {
     );
     expect(handleLessResponse.status).toBe(200);
     const handleLessHtml = await handleLessResponse.text();
-    expect(handleLessHtml).toContain('/admin/secrets?reauth_required=1');
+    expect(handleLessHtml).toContain(`href="${reauthUrl}"`);
     expect(handleLessHtml).toContain(`href="${signInUrl}"`);
     expect(handleLessHtml).not.toContain('secret-crud-confirm-button');
     expect(lookedUp).toBe(false);
   });
+
+  it.each([
+    { failure: 'retryable', status: 503, retryAfter: '2' },
+    { failure: 'permanent', status: 500, retryAfter: null },
+  ] satisfies Array<{
+    failure: 'retryable' | 'permanent';
+    status: number;
+    retryAfter: string | null;
+  }>)(
+    'renders the right exit for a $failure session read error',
+    async ({ failure, status, retryAfter }) => {
+      const { deps } = fakeSignIn({
+        readSession: async () => {
+          throw storeFailure(failure);
+        },
+      });
+      const response = await handleSecretCrudConfirmPage(
+        new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+          headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+        }),
+        deps
+      );
+
+      expect(response.status).toBe(status);
+      expect(response.headers.get('Retry-After')).toBe(retryAfter);
+      const html = await response.text();
+      const retry = `href="${UTS_SECRET_CRUD_CONFIRM_PATH}?request_id=${REQUEST_ID}&amp;nonce=${NONCE}"`;
+      const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api') ?? '';
+      const fallback = `href="${webOrigin}/admin/secrets?tab=production"`;
+      if (failure === 'retryable') {
+        expect(html).toContain(`${retry} class="back-link">Back</a>`);
+        expect(html).not.toContain(fallback);
+      } else {
+        expect(html).toContain(
+          `${fallback} class="back-link">Return to the admin secrets page</a>`
+        );
+        expect(html).not.toContain(retry);
+      }
+    }
+  );
 
   it('refuses when STS has no live challenge for the nonce', async () => {
     const { deps } = fakeSignIn({ readSession: async () => session() });
@@ -339,4 +410,120 @@ describe('secret-crud confirmation', () => {
     expect(start.status).toBe(429);
     expect(lookups).toBe(10);
   });
+
+  it('page retries a retryable session-store failure with the same request_id and nonce', async () => {
+    const { deps } = fakeSignIn({
+      readSession: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    const html = await response.text();
+    expect(html).toContain('not available right now');
+    expect(html).toContain(
+      `href="${UTS_SECRET_CRUD_CONFIRM_PATH}?request_id=${REQUEST_ID}&amp;nonce=${NONCE}"`
+    );
+  });
+
+  it('exits to production secrets after a permanent session-store failure', async () => {
+    const { deps } = fakeSignIn({
+      readSession: async () => {
+        throw storeFailure('permanent');
+      },
+    });
+    const response = await handleSecretCrudConfirmPage(
+      new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}`, {
+        headers: { Cookie: `__Host-uts_session=${COOKIE}` },
+      }),
+      deps
+    );
+    expect(response.status).toBe(500);
+    expect(response.headers.get('Retry-After')).toBeNull();
+    const html = await response.text();
+    const webOrigin = resourceOriginOf(deps.config.environment, 'kilo-api') ?? '';
+    expect(html).toContain('could not complete');
+    expect(html).toContain(`href="${webOrigin}/admin/secrets?tab=production"`);
+    expect(html).not.toContain(NONCE);
+  });
+
+  it('start answers a retryable session-store failure with a bounded 503', async () => {
+    const { deps } = fakeSignIn({
+      readSession: async () => {
+        throw storeFailure('retryable');
+      },
+    });
+    const response = await handleSecretCrudConfirmStart(
+      new Request(`${ORIGIN}/confirm/secret-crud/start`, {
+        method: 'POST',
+        headers: {
+          Cookie: `__Host-uts_session=${COOKIE}`,
+          Origin: ORIGIN,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ requestId: REQUEST_ID, nonce: NONCE }),
+      }),
+      deps
+    );
+    expect(response.status).toBe(503);
+    expect(response.headers.get('Retry-After')).toBe('2');
+    expect(await response.json()).toEqual({ error: 'temporarily_unavailable' });
+  });
+
+  it.each([
+    { failure: 'retryable' as const, status: 503, error: 'temporarily_unavailable' },
+    { failure: 'permanent' as const, status: 500, error: 'server_error' },
+  ])(
+    'start answers a $failure store failure with a bounded $status',
+    async ({ failure, status, error }) => {
+      const accountId = `oauth/${crypto.randomUUID()}`;
+      const { deps, calls } = fakeSignIn({
+        readSession: async () => ({ ...session(), accountId }),
+        createSecretCrudConfirmation: async () => {
+          throw storeFailure(failure);
+        },
+      });
+      deps.secretCrudChallenge = async () => ({ ...CANONICAL, approverSub: accountId });
+      const response = await handleSecretCrudConfirmStart(
+        new Request(`${ORIGIN}/confirm/secret-crud/start`, {
+          method: 'POST',
+          headers: {
+            Cookie: `__Host-uts_session=${COOKIE}`,
+            Origin: ORIGIN,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ requestId: REQUEST_ID, nonce: NONCE }),
+        }),
+        deps
+      );
+      expect(response.status).toBe(status);
+      expect(response.headers.get('Retry-After')).toBe(failure === 'retryable' ? '2' : null);
+      expect(await response.json()).toEqual({ error });
+      expect(calls.map(call => call.method)).toContain('createSecretCrudConfirmation');
+    }
+  );
+
+  it.each([
+    { failure: 'retryable' as const, status: 503, error: 'temporarily_unavailable' },
+    { failure: 'permanent' as const, status: 500, error: 'server_error' },
+  ])(
+    'finish answers a $failure store failure with a bounded $status',
+    async ({ failure, status, error }) => {
+      const { deps } = fakeSignIn({
+        readSecretCrudConfirmation: async () => {
+          throw storeFailure(failure);
+        },
+      });
+      const response = await handleSecretCrudConfirmFinish(finishRequest(), deps);
+      expect(response.status).toBe(status);
+      expect(response.headers.get('Retry-After')).toBe(failure === 'retryable' ? '2' : null);
+      expect(await response.json()).toEqual({ error });
+    }
+  );
 });

@@ -66,12 +66,15 @@ import { AuthorityHoldPrepareSchema } from './authority-holds';
 import { UtsAccessTokenClaimsSchema, UtsClientAccessTokenClaimsSchema } from './token';
 import {
   decodeBase64Url,
+  disposeRpcResult,
   encodeBase64Url,
   FEED_HEAD_TYPE,
   FeedHeadPayloadSchema,
   feedListHash,
   feedReaderSources,
   httpsFeedSources,
+  plainRpcCopy,
+  plainRpcResult,
   RevocationListWireSchema,
   UTS_BOOTSTRAP_PATH,
   UTS_FEED_AUDIENCE,
@@ -82,6 +85,7 @@ import {
   UTS_FEED_READ_SCOPE,
   UTS_FEED_READER_ENTRYPOINT,
   UTS_FEED_READS_ENTRYPOINT,
+  withRpcResult,
   type FeedFetch,
   type FeedReaderBinding,
   type RevocationListWire,
@@ -1497,6 +1501,65 @@ describe('client vs server UTS access-token claim schemas', () => {
     env: 'production',
     sso_org: 'org_01K1V7KF5MXBPGS665QA5JRXSX',
   };
+
+  describe('RPC result disposal', () => {
+    /** A result whose `Symbol.dispose` getter throws, as a hostile Proxy's would. */
+    function throwingDisposeResult(): unknown {
+      return new Proxy(
+        {},
+        {
+          get() {
+            throw new Error('dispose getter blew up');
+          },
+        }
+      );
+    }
+
+    it.each(['synchronous', 'asynchronous'])(
+      'copies RPC data before disposing the original result (%s)',
+      async mode => {
+        const disposeSymbol: unknown = Reflect.get(Symbol, 'dispose');
+        expect(typeof disposeSymbol).toBe('symbol');
+        if (typeof disposeSymbol !== 'symbol') return;
+        let disposed = false;
+        const dispose = vi.fn(() => {
+          disposed = true;
+        });
+        const result = {
+          get value() {
+            if (disposed) throw new Error('RPC result was already disposed');
+            return 'answer';
+          },
+        };
+        Object.defineProperty(result, disposeSymbol, { value: dispose });
+
+        const pending =
+          mode === 'synchronous' ? plainRpcCopy(result) : plainRpcResult(Promise.resolve(result));
+        expect(dispose).toHaveBeenCalledTimes(mode === 'synchronous' ? 1 : 0);
+        const copy = await pending;
+        expect(copy).toEqual({ value: 'answer' });
+        expect(Object.getOwnPropertySymbols(copy)).not.toContain(disposeSymbol);
+        expect(dispose).toHaveBeenCalledOnce();
+      }
+    );
+
+    it('never throws from disposeRpcResult when the dispose getter throws', () => {
+      expect(() => disposeRpcResult(throwingDisposeResult())).not.toThrow();
+      expect(() => disposeRpcResult(null)).not.toThrow();
+      expect(() => disposeRpcResult(undefined)).not.toThrow();
+      expect(() => disposeRpcResult('primitive')).not.toThrow();
+    });
+
+    it('never masks a withRpcResult callback outcome when the dispose getter throws', () => {
+      expect(withRpcResult(throwingDisposeResult(), () => 'value')).toBe('value');
+      const failure = new Error('callback failed');
+      expect(() =>
+        withRpcResult(throwingDisposeResult(), () => {
+          throw failure;
+        })
+      ).toThrow(failure);
+    });
+  });
 
   it('accepts sso_org in both schemas, accepts unknown future claims only on the client schema, and keeps all cross-field refinements', () => {
     expect(UtsAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);

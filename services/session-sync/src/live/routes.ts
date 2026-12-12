@@ -28,7 +28,7 @@ import {
   redeemLiveTicket,
   verifyTicket,
 } from './ticket';
-import { isOpaqueUtsTicket } from './uts-ticket';
+import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 import { phase } from '../metrics';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
@@ -111,7 +111,7 @@ live.get('/sessions/:id/live', async c => {
   if (upgradeRequired) return upgradeRequired;
   const token = socketTicket(c.req.raw);
   if (!token) return error('invalid_ticket', 'A valid session ticket is required', 401);
-  if (isOpaqueUtsTicket(token)) {
+  if (isUtsTicket(token)) {
     const id = sessionIDSchema.safeParse(c.req.param('id'));
     if (!id.success) return error('invalid_request', 'Invalid session ID');
     const role = sessionSyncLiveRoleSchema.safeParse(c.req.query('role'));
@@ -245,7 +245,7 @@ live.get('/presence', async c => {
   if (upgradeRequired) return upgradeRequired;
   const token = socketTicket(c.req.raw);
   if (!token) return error('invalid_ticket', 'A valid presence ticket is required', 401);
-  if (isOpaqueUtsTicket(token)) {
+  if (isUtsTicket(token)) {
     const role = sessionSyncLiveRoleSchema.safeParse(c.req.query('role'));
     if (!role.success) return error('invalid_request', 'A presence role is required');
     const redeemed = await redeemLiveTicket(c.env, token, 'session-presence', role.data);

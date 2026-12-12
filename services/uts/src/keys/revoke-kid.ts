@@ -2,7 +2,7 @@ import {
   RevokeKidAnswerSchema,
   RevokeKidRequestSchema,
   UTS_KEYS_REVOKE_KID_SCOPE,
-  UTS_KEYS_STAFF_TOKEN_HEADER,
+  UTS_STAFF_AUTHORIZATION_HEADER,
   signerOfTokenKid,
 } from '@kilocode/uts-contracts';
 import type { RemoveKidResult } from '../dos/UtsSignerDO';
@@ -68,7 +68,7 @@ export async function handleRevokeKid(request: Request, deps: RevokeKidDeps): Pr
     UTS_KEYS_REVOKE_KID_SCOPE
   );
   if (caller.status !== 'verified') return callerFailure(caller);
-  const staff = await deps.staff(request.headers.get(UTS_KEYS_STAFF_TOKEN_HEADER));
+  const staff = await deps.staff(request.headers.get(UTS_STAFF_AUTHORIZATION_HEADER));
   if (staff.status !== 'ok') return staffFailure(staff);
 
   const body = RevokeKidRequestSchema.safeParse(raw);

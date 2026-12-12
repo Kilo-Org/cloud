@@ -1,27 +1,7 @@
+import { disposeRpcResult, plainRpcCopy } from '@kilocode/uts-contracts';
+
 /** What the deadline settles with when the callee has not answered in time. */
 const DEADLINE = Symbol('deadline');
-
-/**
- * A plain copy of an RPC result, with the result disposed. workerd gives every object an RPC call
- * returns a disposer, and a method that returns an object with a disposer keeps its own context
- * open until its caller disposes that object: STS would end only when the calling Worker
- * remembered to. https://developers.cloudflare.com/workers/runtime-apis/rpc/lifecycle/ The
- * disposer is non-enumerable, so the spread leaves it behind; nested values are plain data. A null
- * result carries no disposer and is returned as is.
- */
-export function plainCopy<T extends object | null>(result: T): T {
-  try {
-    return result === null ? result : { ...result };
-  } finally {
-    dispose(result);
-  }
-}
-
-/** Runs the disposer workerd puts on the top-level object of an RPC result, if there is one. */
-function dispose(result: object | null): void {
-  const disposer: unknown = result === null ? undefined : Reflect.get(result, Symbol.dispose);
-  if (typeof disposer === 'function') disposer.call(result);
-}
 
 export type DeadlineOutcome<T> =
   | { status: 'answered'; value: T }
@@ -65,8 +45,8 @@ export async function callWithDeadline<T extends object | null>(
   }
   if (result === DEADLINE) {
     // Once the context ends, workerd has cancelled the call, so no result arrives.
-    void pending.then(dispose, () => undefined);
+    void pending.then(disposeRpcResult, () => undefined);
     return { status: 'deadline' };
   }
-  return { status: 'answered', value: plainCopy(result) };
+  return { status: 'answered', value: plainRpcCopy(result) };
 }

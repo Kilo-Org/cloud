@@ -310,9 +310,9 @@ const DISPOSE = typeof runtimeDispose === 'symbol' ? runtimeDispose : undefined;
  */
 export function disposeRpcResult(result: unknown): void {
   if (DISPOSE === undefined || typeof result !== 'object' || result === null) return;
-  const dispose: unknown = Reflect.get(result, DISPOSE);
-  if (typeof dispose !== 'function') return;
   try {
+    const dispose: unknown = Reflect.get(result, DISPOSE);
+    if (typeof dispose !== 'function') return;
     dispose.call(result);
   } catch {
     // Never mask a callback outcome or turn a late-result disposal into an unhandled rejection.
@@ -332,17 +332,55 @@ export function withRpcResult<T>(result: unknown, use: (raw: unknown) => T): T {
   }
 }
 
+/** Shallow-copies and disposes an RPC object result. No-value methods return `void`. */
+export function plainRpcCopy<T extends object | null | void>(result: T): T {
+  return result === null || result === undefined
+    ? result
+    : withRpcResult(result, () => ({ ...result }));
+}
+
+export async function plainRpcResult<P extends PromiseLike<object | null | void>>(
+  pending: P
+): Promise<Awaited<P>> {
+  return plainRpcCopy(await pending);
+}
+
+/**
+ * The structural shape of a schema `rpcCall` can validate an RPC answer with: a Zod schema
+ * satisfies it, and so does any hand-written `safeParse`, which lets a consumer with no `zod`
+ * dependency of its own still race and validate its binding calls through this module.
+ */
+export type SafeParseSchema<T> = {
+  safeParse(input: unknown): { success: true; data: T } | { success: false; error?: unknown };
+};
+
+/**
+ * An RPC answer did not match the schema it was validated against. `cause` is the schema's own
+ * failure (a ZodError for a Zod schema); the answer was still disposed exactly once.
+ */
+export class RpcInvalidAnswerError extends Error {
+  constructor(cause?: unknown) {
+    super(
+      'the RPC answer did not match the expected schema',
+      cause === undefined ? undefined : { cause }
+    );
+    this.name = 'RpcInvalidAnswerError';
+  }
+}
+
 /**
  * The validated result of one RPC call, or a rejection when `signal` aborts first. The parse
  * copies the result, which is then disposed exactly once: an arrived result in the `finally`
  * below, a result the abort left behind when it lands. Only the abort outcome attaches that late
- * disposer, so a result the schema refuses is never disposed twice.
+ * disposer, so a result the schema refuses is never disposed twice. An answer the schema refuses
+ * rejects with `RpcInvalidAnswerError` (its `cause` is the schema's failure), never a raw parse
+ * error, so a caller can tell a contract breach from a failed call by class alone.
  */
-export async function rpcCall<Schema extends z.ZodType>(
+async function rpcCallWithSchema<T>(
   call: () => Promise<unknown>,
-  schema: Schema,
+  schema: SafeParseSchema<T>,
   signal: AbortSignal
-): Promise<z.output<Schema>> {
+): Promise<T> {
   signal.throwIfAborted();
   // A call that throws synchronously rejects like one whose promise rejects.
   const pending = new Promise<unknown>(resolve => resolve(call()));
@@ -353,12 +391,56 @@ export async function rpcCall<Schema extends z.ZodType>(
   try {
     const result = await Promise.race([pending, aborted.promise]);
     held = true;
-    return withRpcResult(result, raw => schema.parse(raw));
+    return withRpcResult(result, raw => {
+      const parsed = schema.safeParse(raw);
+      if (!parsed.success) throw new RpcInvalidAnswerError(parsed.error);
+      return parsed.data;
+    });
   } catch (error) {
     if (!held) void pending.then(disposeRpcResult, () => undefined);
     throw error;
   } finally {
     signal.removeEventListener('abort', onAbort);
+  }
+}
+
+export async function rpcCall<Schema extends z.ZodType>(
+  call: () => Promise<unknown>,
+  schema: Schema,
+  signal: AbortSignal
+): Promise<z.output<Schema>> {
+  return rpcCallWithSchema<z.output<Schema>>(call, schema, signal);
+}
+
+/** The outcome of `raceRpcCall`: the validated answer, or why none arrived in time. */
+export type RaceRpcResult<T> =
+  | { status: 'ok'; data: T }
+  | { status: 'failed'; error: unknown }
+  | { status: 'timed_out' }
+  | { status: 'invalid'; error: unknown };
+
+/**
+ * One RPC call raced against `timeoutMs` on an `AbortController` the caller cannot touch, so a
+ * fake-timer test drives it with `setTimeout` alone. The answer is validated and disposed exactly
+ * once on every outcome; a result that lands after the timeout is only disposed. A schema refusal
+ * answers `invalid` (with the schema's failure beside it), a rejection answers `failed`, and the
+ * timer answering first answers `timed_out`.
+ */
+export async function raceRpcCall<T>(
+  call: () => Promise<unknown>,
+  schema: SafeParseSchema<T>,
+  timeoutMs: number
+): Promise<RaceRpcResult<T>> {
+  const controller = new AbortController();
+  const handle = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return { status: 'ok', data: await rpcCallWithSchema(call, schema, controller.signal) };
+  } catch (error) {
+    if (controller.signal.aborted) return { status: 'timed_out' };
+    if (error instanceof RpcInvalidAnswerError) return { status: 'invalid', error: error.cause };
+    return { status: 'failed', error };
+  } finally {
+    clearTimeout(handle);
   }
 }
 

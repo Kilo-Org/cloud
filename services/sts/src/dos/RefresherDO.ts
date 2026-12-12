@@ -1,3 +1,4 @@
+import { plainRpcResult } from '@kilocode/uts-contracts';
 import { stubRetryForDeadline, withCallScope } from '@kilocode/worker-utils';
 import { DurableObject } from 'cloudflare:workers';
 import { eq } from 'drizzle-orm';
@@ -44,7 +45,6 @@ import {
   type Policy,
   type SecretAliases,
 } from '../policy/schema';
-import { plainCopy } from '../rpc';
 import {
   BuildBundleRequestSchema,
   type BuildBundleRequest,
@@ -639,8 +639,8 @@ export class RefresherDO extends DurableObject<Env> {
         if (bundle === null) return;
         try {
           const status = await withCallScope({ deadlineAt }, async () => {
-            const { status } = plainCopy(
-              await getBundleStub(this.env, this.#config, policy.workload, {
+            const { status } = await plainRpcResult(
+              getBundleStub(this.env, this.#config, policy.workload, {
                 retry: stubRetryForDeadline(deadlineAt),
               }).putBundleV2(bundle)
             );

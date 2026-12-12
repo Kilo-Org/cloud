@@ -1368,7 +1368,7 @@ describe('secret change confirmation recovery', () => {
 <button id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>
 <a id="secret-crud-account-settings" href="/profile" hidden>Open account settings</a>
 <a id="secret-crud-sign-in" href="/users/sign_in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction" hidden>Sign in to Kilo</a>
-<a id="secret-crud-admin-recovery" href="/admin/secrets?reauth_required=1" hidden>Return to the admin secrets page and sign in again</a>
+<a id="secret-crud-admin-recovery" href="/admin/secrets?tab=production&amp;reauth_required=1" hidden>Return to the admin secrets page and sign in again</a>
 <a id="secret-crud-admin-secrets" href="/admin/secrets?tab=production" hidden>Return to the admin secrets page</a>`,
       RP_ID
     );
@@ -1410,6 +1410,32 @@ describe('secret change confirmation recovery', () => {
     expect(page.focused()).toBe(link);
     expect(page.element('status').textContent).not.toBe('');
   });
+
+  it.each(['start', 'finish'])(
+    'offers a restart, not a retry, for a server error on %s',
+    async stage => {
+      const reply = { status: 500, data: { error: 'server_error' } };
+      const page = await load(confirm(), {
+        capabilities: { relatedOrigins: true },
+        get: assertionCredential,
+        replies:
+          stage === 'finish'
+            ? { [start]: [OPTIONS_REPLY], [finish]: [reply] }
+            : { [start]: [reply] },
+      });
+
+      await page.click(button);
+
+      expect(page.element('status').textContent).toBe(
+        'Something went wrong while confirming this change. Return to the admin secrets page and start the approval again.'
+      );
+      expect(page.element(button).hidden).toBe(true);
+      for (const id of recoveryLinks) {
+        expect(page.element(id).hidden).toBe(id !== 'secret-crud-admin-secrets');
+      }
+      expect(page.focused()).toBe('secret-crud-admin-secrets');
+    }
+  );
 
   it('explains the rate limit without blocking a retry', async () => {
     const page = await load(confirm(), {

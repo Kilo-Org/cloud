@@ -217,6 +217,44 @@ describe('Axiom APL query route', () => {
     });
   });
 
+  it('scrubs punycode and overlapping emails and preserves colliding email keys in cells', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        datasetNames: ['vercel'],
+        status: { rowsMatched: 1, isPartial: false, isEstimate: false },
+        tables: [
+          {
+            sources: [{ name: 'vercel' }],
+            fields: [{ name: 'message', type: 'dynamic' }],
+            columns: [
+              [
+                {
+                  'a@example.com': 1,
+                  'b@example.com': 2,
+                  note: 'person@example.xn--p1ai user@host@example.com a@b@c@example.com',
+                },
+              ],
+            ],
+          },
+        ],
+      })
+    );
+    const { status, result } = await postApl(BODY, fetchImpl);
+    expect(status).toBe(200);
+    expect(result).toMatchObject({
+      status: 'ok',
+      rows: [
+        [
+          {
+            '[email]': 1,
+            '[email]#2': 2,
+            note: '[email] user@[email] a@b@[email]',
+          },
+        ],
+      ],
+    });
+  });
+
   it.each([
     "['vercel'] | join (externaldata(id:string)[]) on id",
     "['supabase-production'] | count",

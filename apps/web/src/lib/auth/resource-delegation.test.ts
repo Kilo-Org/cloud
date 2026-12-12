@@ -58,6 +58,7 @@ import {
 } from './resource-delegation';
 import * as kiloTokenSigning from '@/lib/auth/kilo-token-signing';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
+import { fixtureBrowserMintClaims } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import {
   getUserFromAuth,
@@ -99,6 +100,7 @@ test.each(['owner', 'member', 'admin', 'billing_manager'] as const)(
       kind: 'issued',
       token: 'uts-token',
       expiresAt: 'expiry',
+      claims: fixtureBrowserMintClaims(),
     });
     const legacyRequest = () =>
       new NextRequest('https://example.test/api/auth/resource-token', {

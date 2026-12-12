@@ -6,7 +6,6 @@ import {
   ClearCredentialRecoveryRequestSchema,
   UTS_RECOVERY_CLEAR_BLOCK_TOO_RECENT,
   UTS_RECOVERY_CLEAR_PATH,
-  UTS_RECOVERY_STAFF_TOKEN_HEADER,
   type ClearCredentialRecoveryAnswer,
 } from '@kilocode/uts-contracts';
 import { z } from 'zod';
@@ -72,7 +71,6 @@ export function createUtsCredentialRecoveryOperator({
       const posted = await postUtsStaffRequest({
         issuer,
         path: UTS_RECOVERY_CLEAR_PATH,
-        staffHeader: UTS_RECOVERY_STAFF_TOKEN_HEADER,
         staffAccessToken: input.staffAccessToken,
         body: request.data,
         mintServiceToken,

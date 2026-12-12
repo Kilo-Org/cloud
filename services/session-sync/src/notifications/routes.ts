@@ -5,7 +5,7 @@ import { getSessionNotificationsDOStub } from '../dos/SessionNotificationsDO';
 import type { Env } from '../env';
 import { requireWebSocketUpgrade, socketTicket } from '../live/protocol';
 import { forwardLiveTicket, mintTicket, redeemLiveTicket, verifyTicket } from '../live/ticket';
-import { isOpaqueUtsTicket } from '../live/uts-ticket';
+import { isUtsTicket } from '@kilocode/worker-uts-auth/ticket';
 import { rateLimit } from '../rate-limit';
 import { honoExecutionCtx } from '@kilocode/worker-utils/sts-sender';
 
@@ -39,7 +39,7 @@ notifications.get('/notifications', async c => {
       401
     );
   if (!token) return invalid();
-  if (isOpaqueUtsTicket(token)) {
+  if (isUtsTicket(token)) {
     const redeemed = await redeemLiveTicket(c.env, token, 'session-notifications', 'viewer');
     if (!redeemed.ok) {
       return redeemed.retryable

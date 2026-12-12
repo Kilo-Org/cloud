@@ -4,15 +4,34 @@ import {
   UTS_BROWSER_RECOVERY_GRANT_TYPE,
   UTS_CLIENT_ASSERTION_TYPE,
   UTS_ENDPOINTS,
+  type UtsAccessTokenClaims,
 } from '@kilocode/uts-contracts';
 import { calculateJwkThumbprint, exportJWK, generateKeyPair, jwtVerify } from 'jose';
+
+export function fixtureBrowserMintClaims(
+  overrides: Partial<UtsAccessTokenClaims> = {}
+): UtsAccessTokenClaims {
+  const iat = Math.floor(Date.now() / 1000);
+  return {
+    iss: UTS_ENDPOINTS.development.issuer,
+    aud: 'kilo-api',
+    scope: 'kilo-api:profile.read',
+    env: 'development',
+    client_id: 'kilo-web',
+    sub: 'synthetic-user',
+    sid: randomUUID(),
+    jti: randomUUID(),
+    iat,
+    exp: iat + 300,
+    ...overrides,
+  };
+}
 
 /**
  * A generated `kilo-web` key and an in-process stand-in for the UTS browser-session endpoints of
  * the development issuer, with the contract's form, assertion and answer rules. Synthetic only:
  * every key is generated per test.
  */
-
 export type KiloWebTestKey = { privateJwk: string; publicKey: CryptoKey; kid: string };
 
 export async function generateKiloWebTestKey(): Promise<KiloWebTestKey> {

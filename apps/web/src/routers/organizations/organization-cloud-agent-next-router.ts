@@ -725,7 +725,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
         browser: {
           scopedUtsBrowserSession: ctx.scopedUtsBrowserSession,
           webSessionId: ctx.webSessionId,
-          webSessionPepper: ctx.webSessionPepper,
+          utsBrowserSession: ctx.utsBrowserSession,
         },
       })
     ),
@@ -2076,6 +2076,7 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
               scopedUtsBrowserSession: true,
               webSessionId: ctx.webSessionId,
               webSessionPepper: ctx.webSessionPepper,
+              utsBrowserSession: ctx.utsBrowserSession,
             }
           : undefined;
       const result = await fetchBitbucketRepositoriesForOrganization(

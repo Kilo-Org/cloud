@@ -9,17 +9,17 @@ import {
   type SecretCrudPath,
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
-import {
-  existingBrowserSessionSetup,
-  type BrowserSessionSetup,
-} from '@kilocode/web-shared/lib/uts-bff/browser-session';
 import { UTS_ENDPOINTS, UTS_SECRET_CRUD_CONFIRM_PATH } from '@kilocode/uts-contracts';
 import {
   localStsIssuer,
   stsServiceToken,
   stsServiceTokenFrom,
 } from '@kilocode/web-shared/lib/sts-service-tokens';
-import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
+import {
+  mintStaffCredentials,
+  type StaffBrowserContext,
+  type StaffCredentials,
+} from '@/lib/admin/staff-credentials';
 
 /**
  * The UTS-origin confirmation URL for one approval decision: the operator's browser
@@ -79,98 +79,46 @@ export class StsConfirmationExpiredError extends Error {
   }
 }
 
-function isStaffTokenFailure(
-  error: unknown
-): error is StsSecretCrudError | StsStaffStepUpRequiredError | StsConfirmationExpiredError {
-  return (
-    error instanceof StsSecretCrudError ||
-    error instanceof StsStaffStepUpRequiredError ||
-    error instanceof StsConfirmationExpiredError
-  );
+function unavailable(retryAfterSeconds = 30): StsSecretCrudError {
+  return new StsSecretCrudError({ status: 'unavailable', retryAfterSeconds });
 }
-
-async function utsStaffToken(
-  session: RequestSessionMintSession,
-  setup: BrowserSessionSetup,
-  approval: boolean,
-  confirmationCode?: string
-): Promise<string> {
-  // Approval decisions mint the step-up-gated scope: UTS itself refuses it without a
-  // fresh passkey ceremony on the session, so the token STS receives is issuer-gated.
-  const minted = await setup.client.mintAccountToken(session.handle, {
-    scope: approval ? STS_SECRET_CRUD_APPROVE.scope : STS_SECRET_CRUD.scope,
-    ...(confirmationCode === undefined ? {} : { confirmationCode }),
-  });
-  if (minted.kind === 'invalid_session') throw new StsStaffStepUpRequiredError();
-  if (minted.kind === 'failed' && minted.error === 'insufficient_user_authentication') {
-    if (approval) throw new StsConfirmationExpiredError();
-    throw new StsStaffStepUpRequiredError();
-  }
-  if (minted.kind !== 'ok') {
-    throw new StsSecretCrudError(
-      minted.kind === 'retryable'
-        ? { status: 'unavailable', retryAfterSeconds: minted.retryAfterSeconds ?? 30 }
-        : { status: 'identity_rejected' }
-    );
-  }
-  return minted.value;
-}
-
-/** One resolved credential pair: mint once, reuse across every folder of a dev export. */
-export type SecretCrudCredentials = {
-  readonly workloadToken: string;
-  readonly staffToken: string;
-};
 
 /** The only result a successful STS call returns; every refusal throws `StsSecretCrudError`. */
 export type SecretCrudOkResult = Extract<SecretCrudResult, { status: 'ok' }>;
 
-export async function resolveSecretCrudCredentials(
-  session: RequestSessionMintSession | undefined,
+export function resolveSecretCrudCredentials(
+  ctx: StaffBrowserContext | undefined,
   options: { approval?: boolean; confirmationCode?: string } = {}
-): Promise<SecretCrudCredentials> {
-  // Validate the staff session and resolve the UTS setup before any mint starts, so a
-  // missing or unstepped-up session, or an unconfigured setup, never spends a cold STS mint.
-  if (session === undefined || session.generation === null || session.reservationLive) {
-    throw new StsStaffStepUpRequiredError();
-  }
-  const setup = existingBrowserSessionSetup();
-  if (setup === null) throw new StsSecretCrudError({ status: 'not_configured' });
-  const localIssuer = localStsIssuer();
-  const workload =
-    localIssuer === null
-      ? stsServiceToken('production', STS_SECRET_CRUD)
-      : stsServiceTokenFrom(localIssuer, STS_SECRET_CRUD);
-  if (options.confirmationCode !== undefined) {
-    // A confirmation code is single-use: redeem it only after the STS workload mint
-    // succeeds, so a workload-mint failure never spends the code in UTS.
-    let workloadToken: string;
-    try {
-      workloadToken = await workload;
-    } catch {
-      throw new StsSecretCrudError({ status: 'unavailable', retryAfterSeconds: 30 });
+): Promise<StaffCredentials> {
+  return mintStaffCredentials(
+    ctx,
+    {
+      scope: options.approval ? STS_SECRET_CRUD_APPROVE.scope : STS_SECRET_CRUD.scope,
+      confirmationCode: options.confirmationCode,
+    },
+    {
+      mintWorkload: async () => {
+        const issuer = localStsIssuer();
+        return issuer === null
+          ? stsServiceToken('production', STS_SECRET_CRUD)
+          : stsServiceTokenFrom(issuer, STS_SECRET_CRUD);
+      },
+      notConfigured: () => new StsSecretCrudError({ status: 'not_configured' }),
+      unavailable,
+      mapFailure: failure => {
+        if (failure.kind === 'invalid_session') return new StsStaffStepUpRequiredError();
+        if (failure.kind === 'retryable') return unavailable(failure.retryAfterSeconds ?? 30);
+        if (failure.error === 'insufficient_user_authentication') {
+          return options.approval
+            ? new StsConfirmationExpiredError()
+            : new StsStaffStepUpRequiredError();
+        }
+        return failure.reason === 'unavailable'
+          ? unavailable()
+          : new StsSecretCrudError({ status: 'identity_rejected' });
+      },
     }
-    const staffToken = await utsStaffToken(
-      session,
-      setup,
-      options.approval === true,
-      options.confirmationCode
-    );
-    return { workloadToken, staffToken };
-  }
-  const staff = utsStaffToken(session, setup, options.approval === true);
-  // Both credentials are independent reads; one round-trip each, started together. A credential
-  // failure is reported by its own class so the page can tell a stale session from an outage.
-  const [workloadMinted, staffMinted] = await Promise.allSettled([workload, staff]);
-  const domainFailure =
-    staffMinted.status === 'rejected' && isStaffTokenFailure(staffMinted.reason)
-      ? staffMinted.reason
-      : null;
-  if (domainFailure !== null) throw domainFailure;
-  if (workloadMinted.status === 'rejected' || staffMinted.status === 'rejected') {
-    throw new StsSecretCrudError({ status: 'unavailable', retryAfterSeconds: 30 });
-  }
-  return { workloadToken: workloadMinted.value, staffToken: staffMinted.value };
+  );
 }
 
 export async function callStsSecretCrud(
@@ -178,9 +126,9 @@ export async function callStsSecretCrud(
   body: Record<string, unknown>,
   options: {
     /** The request's scoped UTS browser session, already resolved at the auth boundary. */
-    session?: RequestSessionMintSession;
+    ctx?: StaffBrowserContext;
     /** Pre-resolved credentials, so a multi-folder export mints one pair, not one per folder. */
-    credentials?: SecretCrudCredentials;
+    credentials?: StaffCredentials;
     approval?: boolean;
     confirmationCode?: string;
     timeoutMs?: number;
@@ -188,7 +136,7 @@ export async function callStsSecretCrud(
 ): Promise<SecretCrudOkResult> {
   const credentials =
     options.credentials ??
-    (await resolveSecretCrudCredentials(options.session, {
+    (await resolveSecretCrudCredentials(options.ctx, {
       approval: options.approval,
       confirmationCode: options.confirmationCode,
     }));
@@ -198,6 +146,7 @@ export async function callStsSecretCrud(
   try {
     response = await fetch(`${issuer}${path}`, {
       method: 'POST',
+      redirect: 'manual',
       headers: {
         authorization: `Bearer ${credentials.workloadToken}`,
         [STS_SECRET_CRUD_INCLUDE_REJECTED_BY_HEADER]: '1',
@@ -208,12 +157,14 @@ export async function callStsSecretCrud(
       signal: AbortSignal.timeout(options.timeoutMs ?? 20_000),
     });
   } catch {
-    throw new StsSecretCrudError({ status: 'unavailable', retryAfterSeconds: 30 });
+    throw unavailable();
+  }
+  if (response.status >= 300 && response.status < 400) {
+    void response.body?.cancel().catch(() => undefined);
+    throw unavailable();
   }
   const parsed = SecretCrudResultSchema.safeParse(await response.json().catch(() => null));
-  if (!parsed.success) {
-    throw new StsSecretCrudError({ status: 'unavailable', retryAfterSeconds: 30 });
-  }
+  if (!parsed.success) throw unavailable();
   if (parsed.data.status !== 'ok') throw new StsSecretCrudError(parsed.data);
   return parsed.data;
 }

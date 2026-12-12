@@ -9,6 +9,7 @@ import {
   type SecretCrudPath,
   type SecretCrudResult,
 } from '@kilocode/sts-contracts';
+import { plainRpcResult } from '@kilocode/uts-contracts';
 import { createLocalJWKSet, jwtVerify } from 'jose';
 import type { WaitUntil } from '../broker';
 import { getBundleStub, getRefresherStub, getSecretCrudStub } from '../dos/stubs';
@@ -16,7 +17,6 @@ import type { Env, StsConfig } from '../env';
 import { InfisicalClient } from '../infisical/client';
 import { signManagerAssertion } from '../infisical/sign-manager-assertion';
 import type { PolicyIndex } from '../policy/load';
-import { plainCopy } from '../rpc';
 import type { TokenJwk } from '../tokens/key-ring';
 import type { BodyReadResult } from '../types';
 import { secretCrudAttemptedAction, secretCrudTargetEnvironment, serveSecretCrud } from './serve';
@@ -182,12 +182,8 @@ export async function handleSecretCrudRequest(params: {
     freshLedger: () => getSecretCrudStub(env, config),
     deliveryTail: async (workload, key, sinceMs, ownFolderOnly) => {
       try {
-        return plainCopy(
-          await getBundleStub(env, config, workload).secretCrudDeliveryTail(
-            key,
-            sinceMs,
-            ownFolderOnly
-          )
+        return await plainRpcResult(
+          getBundleStub(env, config, workload).secretCrudDeliveryTail(key, sinceMs, ownFolderOnly)
         );
       } catch {
         return null;
@@ -195,7 +191,7 @@ export async function handleSecretCrudRequest(params: {
     },
     knownWorkloads: async () => {
       try {
-        return plainCopy(await getRefresherStub(env, config).knownWorkloads());
+        return await plainRpcResult(getRefresherStub(env, config).knownWorkloads());
       } catch {
         return null;
       }

@@ -31,12 +31,24 @@ describe('readBoundedResponse', () => {
     expect(read.ok && new TextDecoder().decode(read.bytes)).toBe('{"ok":true}');
   });
 
-  it('refuses a declared content-length over the cap without reading the body', async () => {
-    const res = new Response('x'.repeat(10), { headers: { 'content-length': '1000000' } });
-    expect(await readBoundedResponse(res, 100, Date.now() + 5_000)).toEqual({
-      ok: false,
-      kind: 'response_too_large',
+  it.each([
+    { length: '1000000', remainingMs: 5_000, kind: 'response_too_large' },
+    { length: '10', remainingMs: -1, kind: 'timeout' },
+  ])('returns $kind without waiting for cancellation', async ({ length, remainingMs, kind }) => {
+    const cleanup = Promise.withResolvers<void>();
+    const cancel = vi.fn(() => cleanup.promise);
+    const res = new Response(new ReadableStream({ cancel }), {
+      headers: { 'content-length': length },
     });
+    const settled = vi.fn();
+    const read = readBoundedResponse(res, 100, Date.now() + remainingMs).then(settled);
+    try {
+      await vi.waitFor(() => expect(settled).toHaveBeenCalledWith({ ok: false, kind }));
+      expect(cancel).toHaveBeenCalledOnce();
+    } finally {
+      cleanup.resolve();
+      await read;
+    }
   });
 
   it('stops an undeclared stream as soon as it crosses the cap', async () => {
@@ -115,6 +127,28 @@ describe('redactSensitive', () => {
     ['client 203.0.113.7 connected', 'client [ip] connected'],
     ['from 2001:db8:85a3::8a2e:370:7334 ok', 'from [ip] ok'],
     ['fe80::1', '[ip]'],
+    ['contact reader@example.test now', 'contact [email] now'],
+    [
+      'élise%40intranet 汉字@例子.公司 dev@localhost dev@build.local',
+      '[email] [email] [email] [email]',
+    ],
+    ['release app@1.2.3 and web@2.0.0-beta.1 stay', 'release app@1.2.3 and web@2.0.0-beta.1 stay'],
+    ['person@example.xn--p1ai', '[email]'],
+    ['person@example.xn--p1ai-', '[email]-'],
+    ['person@example.भारत', '[email]'],
+    ['person@example.com-', '[email]-'],
+    ['person@example.com-note', '[email]-note'],
+    ['person@example.com-retry.2', '[email]-retry.2'],
+    ['person@example.com123', '[email]123'],
+    ['release app@1.2.3-rc1 stays', 'release app@1.2.3-rc1 stays'],
+    ['person@1.2.3-beta.example.com', '[email]'],
+    ['person@1.2.3-beta.example.com123', '[email]123'],
+    ['person@v1.2.3-prod.example.com', '[email]'],
+    ['bob@example.com-secret@evil.com', '[email]-[email]'],
+    ['alice%40example.com@host', '[email]@host'],
+    ['ops%40alerts%40123', '[email]%40123'],
+    ['user@host@example.com', 'user@[email]'],
+    ['a@b@c@example.com', 'a@b@[email]'],
   ])('redacts %s', (input, expected) => {
     expect(redactSensitive(input)).toBe(expected);
   });
@@ -124,10 +158,13 @@ describe('redactSensitive', () => {
     expect(redactSensitive(text)).toBe(text);
   });
 
-  it('stays linear on adversarial JWT-like input and redacts long JWT payloads', () => {
+  it('stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads', () => {
     const started = performance.now();
     redactSensitive('eyJ'.repeat(100_000));
     redactSensitive(`eyJ${'.a'.repeat(100_000)}`);
+    redactSensitive(`user@${'-'.repeat(100_000)}x`);
+    redactSensitive('a@b.co-'.repeat(20_000));
+    redactSensitive('a%40b '.repeat(20_000));
     expect(performance.now() - started).toBeLessThan(200);
     const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
     expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');
@@ -155,6 +192,24 @@ describe('redactSensitive', () => {
     expect(Object.getOwnPropertyDescriptor(result, '__proto__')?.value).toEqual({
       note: 'from [ip]',
     });
+  });
+
+  it('preserves colliding redacted keys in linear time without overwriting', () => {
+    expect(redactSensitiveDeep({ '[email]#2': 0, 'a@example.com': 1, 'b@example.com': 2 })).toEqual(
+      {
+        '[email]#2': 0,
+        '[email]': 1,
+        '[email]#3': 2,
+      }
+    );
+    const many: Record<string, number> = {};
+    for (let i = 0; i < 4000; i += 1) many[`user${i}@example.com`] = i;
+    const started = performance.now();
+    const redacted = redactSensitiveDeep(many);
+    expect(performance.now() - started).toBeLessThan(200);
+    if (typeof redacted !== 'object' || redacted === null) throw new Error('expected an object');
+    expect(Object.keys(redacted)).toHaveLength(4000);
+    expect(redacted).toMatchObject({ '[email]': 0, '[email]#4000': 3999 });
   });
 
   it('redacts every string and key of nested JSON, and cuts off runaway depth', () => {

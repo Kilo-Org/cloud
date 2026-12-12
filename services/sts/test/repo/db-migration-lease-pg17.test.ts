@@ -7,14 +7,11 @@ import { describe, expect, it } from 'vitest';
 import {
   PgDbMigrationClient,
   buildMigrationConnectionUrl,
+  newMigrationRoleName,
   type DbMigrationIssuerConnection,
   type DbMigrationTargetConfig,
 } from '../../src/db-migration-leases/postgres';
-import {
-  newMigrationPassword,
-  newMigrationRoleName,
-  scramVerifier,
-} from '../../src/db-migration-leases/scram';
+import { randomPostgresPassword, scramVerifier } from '@kilocode/worker-utils';
 import { repoRoot, serviceRoot } from './repo';
 
 /**
@@ -422,7 +419,7 @@ async function runProductionShapedAppFixture(
   // Verify `kilo_lease_issuer` cannot read/write app tables, SET ROLE kilocode_app, CREATE ROLE,
   // or escalate in-session by calling `provision_lease_role` directly and skipping `finalize_lease_role`.
   const directProvRole = newMigrationRoleName(`9100${expectedMajor}`, 'app');
-  const directProvPw = newMigrationPassword();
+  const directProvPw = randomPostgresPassword();
   const directProvVerifier = await scramVerifier(directProvPw);
   await withClient(dbUrlFor('kilo_lease_issuer', ISSUER_PASSWORD, dbName), async issuer => {
     await expect(issuer.query('SELECT * FROM public.existing_serial')).rejects.toMatchObject({
@@ -479,7 +476,7 @@ async function runProductionShapedAppFixture(
   });
   // Issue ephemeral migration login via `kilo_lease_issuer`.
   const roleName = newMigrationRoleName(`4200${expectedMajor}`, 'app');
-  const password = newMigrationPassword();
+  const password = randomPostgresPassword();
   const verifier = await scramVerifier(password);
   const created = await pgClient.createLease(issuerConn(dbName), {
     roleName,
@@ -693,7 +690,7 @@ async function runProductionShapedAppFixture(
   // Read-only operator lease: CURRENT_USER is the ephemeral login, temporary objects belong to it,
   // and no DDL or write succeeds even with read-only turned off.
   const roRole = newMigrationRoleName(`7300${expectedMajor}`, 'app-readonly');
-  const roPassword = newMigrationPassword();
+  const roPassword = randomPostgresPassword();
   const roCreated = await pgClient.createLease(issuerConn(dbName), {
     roleName: roRole,
     passwordVerifier: await scramVerifier(roPassword),
@@ -829,7 +826,7 @@ async function runProductionShapedAppFixture(
   }
 
   const opRole = newMigrationRoleName(`7301${expectedMajor}`, 'app-dml');
-  const opPassword = newMigrationPassword();
+  const opPassword = randomPostgresPassword();
   const opCreated = await pgClient.createLease(issuerConn(dbName), {
     roleName: opRole,
     passwordVerifier: await scramVerifier(opPassword),
@@ -1041,7 +1038,7 @@ async function runProductionShapedAppFixture(
   // A hostile login can still reach `template1`; an object left there outlives this database's
   // DROP OWNED, so the lease reports `kept` until the object is removed.
   const tmplRole = newMigrationRoleName(`7800${expectedMajor}`, 'app-dml');
-  const tmplPassword = newMigrationPassword();
+  const tmplPassword = randomPostgresPassword();
   const tmplCreated = await pgClient.createLease(issuerConn(dbName), {
     roleName: tmplRole,
     passwordVerifier: await scramVerifier(tmplPassword),
@@ -1254,7 +1251,7 @@ describe.skipIf(!PG17_SUPER_URL)(
       await expectOptions();
 
       const roRole = newMigrationRoleName('990017', 'app-readonly');
-      const roPassword = newMigrationPassword();
+      const roPassword = randomPostgresPassword();
       expect(
         await pgClient.createLease(issuerConnection(dbName), {
           roleName: roRole,
@@ -1275,7 +1272,7 @@ describe.skipIf(!PG17_SUPER_URL)(
       );
 
       const opRole = newMigrationRoleName('990117', 'app-dml');
-      const opPassword = newMigrationPassword();
+      const opPassword = randomPostgresPassword();
       expect(
         await pgClient.createLease(issuerConnection(dbName), {
           roleName: opRole,
@@ -1322,7 +1319,7 @@ describe.skipIf(!PG17_SUPER_URL)(
       expect(
         await pgClient.createLease(issuerConnection(dbName), {
           roleName: migRole,
-          passwordVerifier: await scramVerifier(newMigrationPassword()),
+          passwordVerifier: await scramVerifier(randomPostgresPassword()),
           validUntil: new Date(Date.now() + 15 * 60 * 1000),
           target: 'app',
         })
@@ -1385,7 +1382,7 @@ describe.skipIf(!PG17_SUPER_URL)(
       });
 
       const roleName = newMigrationRoleName('420002', 'uts');
-      const password = newMigrationPassword();
+      const password = randomPostgresPassword();
       const verifier = await scramVerifier(password);
       const issuer = issuerConnection(dbName);
       const issuerUrl = buildMigrationConnectionUrl(

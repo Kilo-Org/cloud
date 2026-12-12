@@ -24,7 +24,7 @@ import {
 import { deliverReadProxyRevocationRow } from '@/lib/internal-read-proxy/revocation-outbox';
 import { internalReadProxyProcedure, superadminProcedure } from '@/lib/trpc/admin-procedures';
 
-function toTrpcError(error: unknown): never {
+function toTrpcError(error: unknown, operation: 'list' | 'mint' | 'revoke'): never {
   if (error instanceof InternalReadProxyStepUpRequiredError) {
     throw new TRPCError({ code: 'FORBIDDEN', message: 'uts_step_up_required' });
   }
@@ -37,6 +37,18 @@ function toTrpcError(error: unknown): never {
     }
     if (error.status === 400) {
       throw new TRPCError({ code: 'BAD_REQUEST', message: error.code });
+    }
+    if (error.status >= 500) {
+      let message = 'internal-read-proxy is temporarily unavailable; retrying is safe.';
+      if (error.reason === 'not_configured') {
+        message = 'internal-read-proxy is not configured.';
+      } else if (operation === 'mint') {
+        message =
+          error.reason === 'upstream'
+            ? 'internal-read-proxy did not confirm whether the token was minted. Refresh the token list and revoke any unclaimed token before retrying.'
+            : 'Could not authenticate the mint request; no token was minted. Retrying is safe.';
+      }
+      throw new TRPCError({ code: 'SERVICE_UNAVAILABLE', message, cause: error });
     }
     throw new TRPCError({ code: 'INTERNAL_SERVER_ERROR', message: error.code });
   }
@@ -51,7 +63,7 @@ export const adminReadProxyRouter = createTRPCRouter({
     .query(async ({ ctx, input }) => {
       try {
         const result = await listInternalReadProxyTokens(
-          ctx.utsBrowserSession,
+          ctx,
           input?.service === undefined ? {} : { service: input.service }
         );
         if (result.status !== 'listed') {
@@ -60,7 +72,7 @@ export const adminReadProxyRouter = createTRPCRouter({
         return { tokens: result.tokens };
       } catch (error) {
         if (error instanceof TRPCError) throw error;
-        toTrpcError(error);
+        toTrpcError(error, 'list');
       }
     }),
 
@@ -79,7 +91,7 @@ export const adminReadProxyRouter = createTRPCRouter({
     .mutation(async ({ ctx, input }) => {
       let minted;
       try {
-        minted = await mintInternalReadProxyToken(ctx.utsBrowserSession, {
+        minted = await mintInternalReadProxyToken(ctx, {
           service: input.service,
           name: input.name,
           ttlDays: input.ttlDays,
@@ -87,7 +99,7 @@ export const adminReadProxyRouter = createTRPCRouter({
           permissionGeneration: ctx.user.internal_read_proxy_generation,
         });
       } catch (error) {
-        toTrpcError(error);
+        toTrpcError(error, 'mint');
       }
 
       if (minted.status === 'limit_reached') {
@@ -136,13 +148,13 @@ export const adminReadProxyRouter = createTRPCRouter({
       let revoked;
       try {
         revoked = await revokeInternalReadProxyToken(
-          ctx.utsBrowserSession,
+          ctx,
           input.service === undefined
             ? { tokenId: input.tokenId }
             : { tokenId: input.tokenId, service: input.service }
         );
       } catch (error) {
-        toTrpcError(error);
+        toTrpcError(error, 'revoke');
       }
       if (revoked.status === 'not_found') {
         throw new TRPCError({ code: 'NOT_FOUND', message: 'token_not_found' });

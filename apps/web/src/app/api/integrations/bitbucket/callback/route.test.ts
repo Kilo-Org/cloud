@@ -15,6 +15,7 @@ import {
 } from '@/lib/integrations/platforms/bitbucket/credentials';
 import { scheduleBitbucketRepositoryCachePrime } from '@/lib/integrations/platforms/bitbucket/repository-cache';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
+import { defineTestUser } from '@kilocode/web-shared/tests/helpers/user.helper';
 
 jest.mock('@kilocode/web-shared/lib/user/server');
 jest.mock('@kilocode/web-shared/routers/organizations/utils', () => ({
@@ -50,6 +51,8 @@ const mockedScheduleBitbucketRepositoryCachePrime = jest.mocked(
 
 const USER_ID = '034489e8-19e0-4479-9d69-2edad719e847';
 const ORGANIZATION_ID = '7e3011af-e99d-444f-8171-54c2225b87dc';
+const WEB_SESSION_ID = '123e4567-e89b-12d3-a456-426614174031';
+const user = defineTestUser({ id: USER_ID, web_session_pepper: 'pepper' });
 const BITBUCKET_TOKENS = {
   accessToken: 'access-token',
   refreshToken: 'refresh-token',
@@ -96,10 +99,7 @@ async function callPublicBitbucketCallback(request: NextRequest) {
 describe('GET /api/integrations/bitbucket/callback', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockedGetUserFromAuth.mockResolvedValue({
-      user: { id: USER_ID },
-      authFailedResponse: null,
-    } as never);
+    mockedGetUserFromAuth.mockResolvedValue({ user, authFailedResponse: null });
     mockedExchangeBitbucketOAuthCode.mockResolvedValue(BITBUCKET_TOKENS);
     mockedFetchBitbucketUser.mockResolvedValue(BITBUCKET_USER);
   });
@@ -151,13 +151,21 @@ describe('GET /api/integrations/bitbucket/callback', () => {
   });
 
   test('captures the verified scoped UTS browser authority for the cache prime', async () => {
+    const utsBrowserSession = {
+      handle: 'A'.repeat(43),
+      expiresAt: 4_102_444_800,
+      generation: 'cddc4814-f1a4-4a46-8893-0206377c2d15',
+      reservationLive: false,
+      sso: null,
+    };
     mockedGetUserFromAuth.mockResolvedValue({
-      user: { id: USER_ID },
+      user,
       authFailedResponse: null,
       scopedUtsBrowserSession: true,
-      webSessionId: '123e4567-e89b-12d3-a456-426614174031',
+      utsBrowserSession,
+      webSessionId: WEB_SESSION_ID,
       webSessionPepper: 'pepper',
-    } as never);
+    });
     mockedFetchBitbucketWorkspaces.mockResolvedValue([WORKSPACE]);
     mockedStoreBitbucketIntegration.mockResolvedValue({
       status: 'connected',
@@ -178,7 +186,8 @@ describe('GET /api/integrations/bitbucket/callback', () => {
         mint: expect.objectContaining({
           userId: USER_ID,
           scopedUtsBrowserSession: true,
-          webSessionId: '123e4567-e89b-12d3-a456-426614174031',
+          utsBrowserSession,
+          webSessionId: WEB_SESSION_ID,
           webSessionPepper: 'pepper',
         }),
       })
@@ -187,15 +196,18 @@ describe('GET /api/integrations/bitbucket/callback', () => {
     expect(scheduled?.mint?.headersList?.get('cookie')).toBe('kilo-web-authority-abc=secret');
   });
 
-  test('does not schedule a UTS prime from a transition-cookie session', async () => {
+  test.each([
+    { session: 'a transition-cookie session', scoped: false },
+    { session: 'a scoped session without mint context', scoped: true },
+  ])('does not schedule a UTS prime from $session', async ({ scoped }) => {
     mockedGetUserFromAuth.mockResolvedValue({
-      user: { id: USER_ID },
+      user,
       authFailedResponse: null,
-      // Web can authenticate a direct UTS-family cookie without the verified scoped bit.
       browserSessionFamily: 'uts',
-      webSessionId: '123e4567-e89b-12d3-a456-426614174031',
+      scopedUtsBrowserSession: scoped ? true : undefined,
+      webSessionId: WEB_SESSION_ID,
       webSessionPepper: 'pepper',
-    } as never);
+    });
     mockedFetchBitbucketWorkspaces.mockResolvedValue([WORKSPACE]);
     mockedStoreBitbucketIntegration.mockResolvedValue({
       status: 'connected',

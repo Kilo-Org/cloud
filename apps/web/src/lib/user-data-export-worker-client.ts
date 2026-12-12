@@ -1,24 +1,17 @@
 import 'server-only';
 
 import { z } from 'zod';
-import { decodeJwt } from 'jose';
-import {
-  KILO_WEB_CLIENT_ID,
-  UtsAccessTokenClaimsSchema,
-  resourceOriginOf,
-} from '@kilocode/uts-contracts';
-import { NEXTAUTH_URL, USER_DATA_EXPORT_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
+import { resourceOriginOf } from '@kilocode/uts-contracts';
+import { USER_DATA_EXPORT_WORKER_URL } from '@kilocode/web-shared/lib/config.server';
 import type { TRPCContext } from '@kilocode/web-shared/lib/trpc/init';
 import {
   existingBrowserSessionSetup,
-  decodeBrowserSessionCookie,
+  mintFromRequestSession,
 } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isBrowserSessionBindingCurrent } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   USER_DATA_EXPORT_DISPATCH_SCOPE,
   USER_DATA_EXPORT_DOWNLOAD_SCOPE,
 } from '@kilocode/web-shared/lib/uts-bff/kilo-web-client';
-import { readBrowserAuthority } from '@kilocode/web-shared/lib/uts-bff/web-browser-authority';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { readWebSessionPepper } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
@@ -58,7 +51,11 @@ type DownloadWorkerResponse =
 
 type ExportBrowserSession = Pick<
   TRPCContext,
-  'headersList' | 'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper'
+  | 'headersList'
+  | 'scopedUtsBrowserSession'
+  | 'webSessionId'
+  | 'webSessionPepper'
+  | 'utsBrowserSession'
 >;
 
 const DownloadResponseSchema = z.object({
@@ -88,8 +85,8 @@ async function mintBrowserExportAssertion(
     session.scopedUtsBrowserSession !== true ||
     session.webSessionId === undefined ||
     session.webSessionPepper === undefined ||
-    !session.headersList ||
-    session.headersList.has('authorization')
+    session.utsBrowserSession === undefined ||
+    session.headersList?.has('authorization')
   ) {
     return null;
   }
@@ -102,59 +99,25 @@ async function mintBrowserExportAssertion(
   ) {
     return null;
   }
-  const selected = await readBrowserAuthority(
-    session.headersList.get('cookie'),
-    NEXTAUTH_URL.startsWith('https://')
-  );
-  if (
-    selected.kind !== 'current' ||
-    selected.authority.family !== 'uts' ||
-    selected.authority.user_id !== userId
-  ) {
-    return null;
-  }
-  const credential = decodeBrowserSessionCookie(selected.credential);
-  // The pepper as the primary holds it now, not as the tRPC context read it: a rotation between
-  // the request's own authentication and this mint must stop the mint rather than sign for a
-  // session the account has already retired.
+  // A pepper rotation after auth must stop the mint even if the UTS handle is still live.
   const currentPepper = await readWebSessionPepper(userId).catch(() => undefined);
+  if (currentPepper !== session.webSessionPepper) return null;
+  const mint = await mintFromRequestSession({
+    session: session.utsBrowserSession,
+    userId,
+    webSessionId: session.webSessionId,
+    target: { scope },
+    setup,
+  });
+  if (mint.kind !== 'issued') return null;
+  const { iat, exp, jti } = mint.claims;
   if (
-    currentPepper === undefined ||
-    !credential ||
-    !isBrowserSessionBindingCurrent(credential.binding, currentPepper)
+    iat > Math.floor(Date.now() / 1000) + 30 ||
+    exp - iat > USER_DATA_EXPORT_ASSERTION_TTL_SECONDS
   ) {
     return null;
   }
-  const mint = await setup.client.mintAccountToken(credential.handle, {
-    scope,
-  });
-  if (mint.kind !== 'ok') return null;
-  try {
-    // The pinned UTS transport authenticates the answer; check its binding before sending it.
-    const claims = UtsAccessTokenClaimsSchema.safeParse(decodeJwt(mint.value)).data;
-    const now = Math.floor(Date.now() / 1000);
-    if (
-      claims?.iss !== setup.issuer ||
-      claims.env !== setup.environment ||
-      claims.client_id !== KILO_WEB_CLIENT_ID ||
-      claims.aud !== USER_DATA_EXPORT_AUDIENCE ||
-      claims.scope !== scope ||
-      claims.sub !== userId ||
-      claims.sid !== session.webSessionId ||
-      claims.org !== undefined ||
-      claims.act !== undefined ||
-      claims.req !== undefined ||
-      claims.bot_user !== undefined ||
-      claims.iat > now + 30 ||
-      claims.exp <= now ||
-      claims.exp - claims.iat > USER_DATA_EXPORT_ASSERTION_TTL_SECONDS
-    ) {
-      return null;
-    }
-    return { token: mint.value, jti: claims.jti };
-  } catch {
-    return null;
-  }
+  return { token: mint.token, jti };
 }
 
 /** Signs the requested export generation for one specific UTS bearer. */

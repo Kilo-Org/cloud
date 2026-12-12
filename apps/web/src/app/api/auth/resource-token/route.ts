@@ -4,8 +4,8 @@ import { z } from 'zod';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 import { PERSONAL_RESOURCE_SCOPES, isPersonalResourceScope } from '@/lib/auth/resource-delegation';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isSameOrigin } from '@/lib/auth/same-origin';
 import {
+  isSameOriginRequest,
   resourceTokenRefusal as refusal,
   withResourceTokenRetryAfter,
 } from '@/lib/auth/browser-resource-token-response';

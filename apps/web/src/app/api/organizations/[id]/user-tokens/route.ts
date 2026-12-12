@@ -6,8 +6,8 @@ import { getAuthorizedOrgContext } from '@/lib/organizations/organization-auth';
 import { createAuditLog } from '@kilocode/web-shared/lib/organizations/organization-audit-logs';
 import { orgResourceScopes, isOrgResourceScope } from '@/lib/auth/resource-delegation';
 import { mintFromRequestSession } from '@kilocode/web-shared/lib/uts-bff/browser-session';
-import { isSameOrigin } from '@/lib/auth/same-origin';
 import {
+  isSameOriginRequest,
   resourceTokenRefusal as refusal,
   withResourceTokenRetryAfter,
 } from '@/lib/auth/browser-resource-token-response';
@@ -17,7 +17,7 @@ const UtsOrgResourceTokenBodySchema = z.strictObject({
 });
 
 export async function POST(request: NextRequest, { params }: { params: Promise<{ id: string }> }) {
-  if (!isSameOrigin(request)) return refusal('invalid_origin', 403);
+  if (!isSameOriginRequest(request)) return refusal('invalid_origin', 403);
   if (request.headers.has('authorization')) return refusal('bearer_not_supported', 403);
   return issueUtsOrganizationResourceToken(request, (await params).id);
 }

@@ -1,4 +1,9 @@
-import { NextResponse } from 'next/server';
+import { type NextRequest, NextResponse } from 'next/server';
+
+export function isSameOriginRequest(request: NextRequest): boolean {
+  const origin = request.headers.get('origin');
+  return origin !== null && origin === request.nextUrl.origin;
+}
 
 const DEFAULT_RETRY_AFTER = '5';
 

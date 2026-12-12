@@ -11,6 +11,7 @@ import { identityDbPort, stsOrigin, utsOrigin } from './paths';
 import {
   localGitAssertionJwks,
   localGitEnvelopeVars,
+  localGitHubAppIdentityVars,
   localIdentityFiles,
   localSharedAppSecret,
   localWebJwk,
@@ -200,7 +201,11 @@ function localize(value: unknown): unknown {
 export function renderLocalWorker(
   directory: string,
   portOffset: number,
-  service = basename(directory)
+  service = basename(directory),
+  localAppEnv?: {
+    fileVars?: Record<string, string>;
+    env?: Record<string, string | undefined>;
+  }
 ) {
   const local = localWorkers[service];
   if (!local) throw new Error(`No strict local configuration for ${service}`);
@@ -282,6 +287,7 @@ export function renderLocalWorker(
   }
   if (service === 'git-token-service') {
     Object.assign(vars, localGitEnvelopeVars(false));
+    Object.assign(vars, localGitHubAppIdentityVars(localAppEnv?.fileVars, localAppEnv?.env));
     // The receiver verifies Web's legacy assertion with this deployment's JWKS; locally the key
     // pair is generated, so the checked-in production public key cannot be used.
     vars.GIT_TOKEN_SERVICE_WEB_ASSERTION_JWKS = localGitAssertionJwks();

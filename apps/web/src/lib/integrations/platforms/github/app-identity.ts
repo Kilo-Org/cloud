@@ -22,8 +22,11 @@
  * the old `kiloconnect[bot]` login now names a different bot user than the
  * production app's.
  *
- * A missing, malformed, or unlisted app id fails closed. The caller leaves the
- * thread unresolved and never falls back to a login.
+ * A missing, malformed, or unlisted app id fails closed. In development only
+ * (`NODE_ENV === 'development'`), an unlisted app id may supply its numeric
+ * `GITHUB_APP_BOT_USER_ID` (or `GITHUB_LITE_APP_BOT_USER_ID`) so a personal
+ * dev GitHub App works locally. The caller leaves the thread unresolved and
+ * never falls back to a login.
  */
 import { getGitHubAppId, type GitHubAppType } from './app-selector';
 
@@ -52,6 +55,23 @@ const VERIFIED_GITHUB_APP_BOT_USER_IDS: Readonly<
 };
 
 /**
+ * In development only, returns a configured numeric `GITHUB_APP_BOT_USER_ID` (or
+ * `GITHUB_LITE_APP_BOT_USER_ID`) for a personal dev GitHub App. Always returns `undefined`
+ * outside `NODE_ENV === 'development'` or when the value is missing/non-numeric.
+ */
+export function getDevelopmentGitHubAppBotUserId(
+  appType: GitHubAppType = 'standard'
+): string | undefined {
+  if (process.env.NODE_ENV !== 'development') return undefined;
+  const configuredBotUserId = (
+    appType === 'lite'
+      ? process.env.GITHUB_LITE_APP_BOT_USER_ID
+      : process.env.GITHUB_APP_BOT_USER_ID
+  )?.trim();
+  return configuredBotUserId && /^\d+$/.test(configuredBotUserId) ? configuredBotUserId : undefined;
+}
+
+/**
  * The immutable bot user id this deployment's app writes review comments as.
  * Throws `GitHubAppIdentityError` when the configured app id is not a verified
  * pair for this app type.
@@ -61,6 +81,15 @@ export function getGitHubAppBotUserId(appType: GitHubAppType = 'standard'): stri
   if (appId === '') throw new GitHubAppIdentityError('app_id_missing');
   if (!/^\d+$/.test(appId)) throw new GitHubAppIdentityError('app_id_invalid');
   const botUserId = VERIFIED_GITHUB_APP_BOT_USER_IDS[appType][appId];
-  if (!botUserId) throw new GitHubAppIdentityError('app_id_unknown');
-  return botUserId;
+  if (botUserId) return botUserId;
+
+  const otherAppType: GitHubAppType = appType === 'lite' ? 'standard' : 'lite';
+  if (VERIFIED_GITHUB_APP_BOT_USER_IDS[otherAppType][appId]) {
+    throw new GitHubAppIdentityError('app_id_unknown');
+  }
+
+  const devBotUserId = getDevelopmentGitHubAppBotUserId(appType);
+  if (devBotUserId) return devBotUserId;
+
+  throw new GitHubAppIdentityError('app_id_unknown');
 }

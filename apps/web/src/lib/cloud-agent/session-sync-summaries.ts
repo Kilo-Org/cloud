@@ -8,6 +8,7 @@ import {
 } from '@kilocode/worker-utils/session-sync-internal-client';
 import {
   SESSION_SYNC_SUMMARY_IDS_MAX,
+  isSessionSyncSessionID,
   type SessionSummary,
   type SessionSyncTenant,
 } from '@kilocode/worker-utils/session-sync-internal-contract';
@@ -418,7 +419,14 @@ export async function lookupHostedSessionSummary(
   identity: { sessionId?: string; cloudAgentSessionId?: string },
   options: { deadlineAt?: number } = {}
 ): Promise<HostedSummaryRead<SessionSummary | null>> {
-  if (identity.sessionId === undefined && identity.cloudAgentSessionId === undefined) {
+  // A session id outside Session Sync's id space cannot name a stored session. Treat it like a
+  // missing summary instead of sending a lookup the contract rejects, so a caller that received a
+  // foreign or legacy id answers not-found rather than a server error.
+  const sessionId =
+    identity.sessionId !== undefined && isSessionSyncSessionID(identity.sessionId)
+      ? identity.sessionId
+      : undefined;
+  if (sessionId === undefined && identity.cloudAgentSessionId === undefined) {
     return { ok: true, value: null };
   }
   const resolved = await resolveClient();
@@ -430,7 +438,7 @@ export async function lookupHostedSessionSummary(
     timeoutMs =>
       resolved.createClient(timeoutMs).lookupSession(scope.userId, {
         version: 1,
-        ...(identity.sessionId === undefined ? {} : { sessionID: identity.sessionId }),
+        ...(sessionId === undefined ? {} : { sessionID: sessionId }),
         ...(identity.cloudAgentSessionId === undefined
           ? {}
           : { cloudAgentSessionId: identity.cloudAgentSessionId }),

@@ -128,23 +128,36 @@ function isRealEmailDomain(domain: string, encodedAt: boolean): boolean {
   return /^\p{L}{2,}$/u.test(tld);
 }
 
-const Text = z.string().transform(value =>
-  redactSensitive(
-    redactQuotedSecrets(
-      redactSensitive(
-        value
-          .replace(CookieHeader, '[secret]')
-          .replace(CredentialHeader, '[secret]')
-          .replace(AuthorizationHeader, 'Authorization: [secret]')
-      )
-    )
-  ).replace(Email, address => {
+/**
+ * Redacts email-shaped substrings (real domains only, per `isRealEmailDomain`) to `[email]`.
+ * Semver/SHA release identifiers containing `@` keep their shape. Shared with the audit preview
+ * redaction in `./routes` so an email-shaped release version never lands verbatim in an audit row.
+ */
+export function redactEmailAddresses(value: string): string {
+  return value.replace(Email, address => {
     const at = address.indexOf('@');
     const encodedAt = at === -1;
     const domain = address.slice(encodedAt ? address.lastIndexOf('%40') + 3 : at + 1);
     return isRealEmailDomain(domain, encodedAt) ? '[email]' : address;
-  })
-);
+  });
+}
+
+const Text = z
+  .string()
+  .transform(value =>
+    redactEmailAddresses(
+      redactSensitive(
+        redactQuotedSecrets(
+          redactSensitive(
+            value
+              .replace(CookieHeader, '[secret]')
+              .replace(CredentialHeader, '[secret]')
+              .replace(AuthorizationHeader, 'Authorization: [secret]')
+          )
+        )
+      )
+    )
+  );
 const OptionalText = Text.nullish().catch(undefined);
 const OptionalInt = z.number().int().nullish().catch(undefined);
 
@@ -225,6 +238,34 @@ const Exception = z.object({
   ),
 });
 
+const Stacktrace = z.object({ frames: z.array(Frame) });
+const Threads = z.object({
+  values: z.array(
+    z.object({
+      crashed: z.boolean().nullish().catch(undefined),
+      current: z.boolean().nullish().catch(undefined),
+      stacktrace: Stacktrace.optional().catch(undefined),
+    })
+  ),
+});
+// Sentry reports ids as strings on some endpoints and numbers on others; project both as text.
+const OptionalIdText = z
+  .union([
+    Text,
+    z
+      .number()
+      .int()
+      .transform(value => String(value)),
+  ])
+  .nullish()
+  .catch(undefined);
+
+export const Release = z.object({
+  version: Text,
+  dateCreated: OptionalText,
+  lastCommit: z.object({ id: Text }).nullish().catch(undefined),
+});
+
 const Breadcrumbs = z.object({
   values: z.array(
     z.object({
@@ -252,6 +293,8 @@ export const Event = z
       .nullish()
       .catch(undefined),
     environment: OptionalText,
+    groupID: OptionalIdText,
+    projectID: OptionalIdText,
     tags: z
       .array(Tag.nullable().catch(null))
       .transform(tags => tags.filter(tag => tag !== null))
@@ -273,5 +316,9 @@ export const Event = z
       environment: event.environment ?? tag('environment'),
       exception: Exception.safeParse(entry('exception')).data,
       breadcrumbs: Breadcrumbs.safeParse(entry('breadcrumbs')).data?.values,
+      stacktrace: Stacktrace.safeParse(entry('stacktrace')).data,
+      threads: Threads.safeParse(entry('threads')).data?.values.filter(
+        thread => thread.crashed === true || thread.current === true
+      ),
     };
   });

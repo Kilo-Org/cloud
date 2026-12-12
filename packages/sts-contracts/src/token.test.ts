@@ -440,7 +440,11 @@ describe('STS scope registry', () => {
       },
       sts: { scopes: ['sts:secret-crud'] },
       'internal-read-proxy': {
-        scopes: ['internal-read-proxy:tokens.manage', 'internal-read-proxy:subjects.revoke'],
+        scopes: [
+          'internal-read-proxy:tokens.manage',
+          'internal-read-proxy:subjects.revoke',
+          'internal-read-proxy:sentry.read',
+        ],
       },
     });
     expect(STS_RESERVED_SCOPES).toEqual(['canary:denied-probe']);

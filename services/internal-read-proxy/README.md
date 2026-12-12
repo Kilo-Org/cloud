@@ -45,7 +45,7 @@ them as CLI flags.
 |---|---|---|---|
 | `db` | `KILO_READ_DB_TOKEN` (`KILO_READ_TOKEN`) | `sql`, `explain` | `/v1/db/query`, `/v1/db/explain` |
 | `axiom` | `KILO_READ_AXIOM_TOKEN` | `apl` | `/v1/axiom/apl` |
-| `sentry` | `KILO_READ_SENTRY_TOKEN` | `sentry` | `/v1/sentry/projects/list`, `/v1/sentry/issues/list`, `/v1/sentry/issues/get`, `/v1/sentry/issues/events`, `/v1/sentry/events/get` |
+| `sentry` | `KILO_READ_SENTRY_TOKEN` | `sentry` | `/v1/sentry/projects/list`, `/v1/sentry/issues/list`, `/v1/sentry/issues/get`, `/v1/sentry/issues/events`, `/v1/sentry/events/get`, `/v1/sentry/releases/get` |
 | `r2` | `KILO_READ_R2_TOKEN` | `r2` | `/v1/r2/list`, `/v1/r2/head`, `/v1/r2/get` |
 | `analytics-engine` | `KILO_READ_ANALYTICS_ENGINE_TOKEN` | `ae` | `/v1/analytics-engine/sql` |
 
@@ -61,6 +61,11 @@ node scripts/kilo-read.mjs ae "SHOW TABLES"
 
 For raw HTTP requests, send `POST` with `Authorization: Bearer <token>` and
 `Content-Type: application/json`.
+
+The `kwf-janitor-sentry` workload instead authenticates to the Sentry routes with a short-lived
+STS JWT (`aud: internal-read-proxy`, scope `internal-read-proxy:sentry.read`) minted from its
+production GCP OIDC identity; no `kilo_irp_` token is involved. Workload bearers are refused on
+every non-Sentry route.
 
 ## 4. Revoke tokens
 

@@ -24,6 +24,11 @@ export const STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE = {
   scope: 'internal-read-proxy:subjects.revoke',
 } as const;
 
+export const STS_INTERNAL_READ_PROXY_SENTRY_READ = {
+  audience: INTERNAL_READ_PROXY_AUDIENCE,
+  scope: 'internal-read-proxy:sentry.read',
+} as const;
+
 export const STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ = {
   audience: 'web',
   scope: 'web:internal-read-proxy.eligibility.read',
@@ -76,7 +81,7 @@ export const INTERNAL_READ_PROXY_SERVICE_LABELS: Readonly<
 export const INTERNAL_READ_PROXY_OPERATIONS = {
   db: ['query', 'explain'],
   axiom: ['apl'],
-  sentry: ['projects.list', 'issues.list', 'issue.get', 'issue.events', 'event.get'],
+  sentry: ['projects.list', 'issues.list', 'issue.get', 'issue.events', 'event.get', 'release.get'],
   r2: ['list', 'head', 'get'],
   'analytics-engine': ['sql'],
 } as const satisfies Record<InternalReadProxyKnownService, readonly string[]>;
@@ -123,6 +128,7 @@ export const INTERNAL_READ_PROXY_PATHS = {
   sentryIssuesGet: '/v1/sentry/issues/get',
   sentryIssuesEvents: '/v1/sentry/issues/events',
   sentryEventsGet: '/v1/sentry/events/get',
+  sentryReleasesGet: '/v1/sentry/releases/get',
   r2List: '/v1/r2/list',
   r2Head: '/v1/r2/head',
   r2Get: '/v1/r2/get',

@@ -63,7 +63,12 @@ export type RouteConnectionRefusal =
   | Exclude<InternalReadProxyServiceError, { status: 'forbidden' }>
   | (Extract<InternalReadProxyServiceError, { status: 'forbidden' }> & { target?: string });
 
-type AuthenticatedToken = Extract<AuthenticateTokenOutcome, { status: 'ok' }>;
+export type AuthenticatedToken = Extract<AuthenticateTokenOutcome, { status: 'ok' }>;
+
+/** Who admitted the request: an admin `kilo_irp_` token, or an STS workload JWT (Sentry only). */
+export type QueryPrincipal =
+  | { kind: 'admin-token'; token: AuthenticatedToken }
+  | { kind: 'workload'; workload: string };
 
 /** Backends a test replaces; production uses the real implementations. */
 export type RouteDeps = {
@@ -91,7 +96,7 @@ export type ProxyRouteDefinition<S extends InternalReadProxyKnownService, Body> 
     deps: RouteDeps,
     body: Body,
     waitUntil: WaitUntil,
-    authToken: AuthenticatedToken
+    principal: QueryPrincipal
   ): Promise<RouteExecutor | RouteConnectionRefusal>;
 };
 
@@ -102,7 +107,7 @@ export type RouteRequest = {
     env: Env,
     deps: RouteDeps,
     waitUntil: WaitUntil,
-    authToken: AuthenticatedToken
+    principal: QueryPrincipal
   ): Promise<RouteExecutor | RouteConnectionRefusal>;
 };
 
@@ -127,8 +132,8 @@ function defineRoute<S extends InternalReadProxyKnownService, Body>(
       const body = parsed.data;
       return {
         buildAuditMetadata: () => route.buildAuditMetadata(body),
-        connect: (env, deps, waitUntil, authToken) =>
-          route.connect(env, deps, body, waitUntil, authToken),
+        connect: (env, deps, waitUntil, principal) =>
+          route.connect(env, deps, body, waitUntil, principal),
       };
     },
   };

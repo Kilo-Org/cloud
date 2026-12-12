@@ -85,6 +85,11 @@ export type AdmitExecutionOutcome =
   | { status: 'revoked_coverage_gap' }
   | { status: 'rate_limited'; retryAfterSeconds: number };
 
+/** Workload (STS JWT) admission on the service ledger: per-workload rate window plus lease. */
+export type AdmitWorkloadExecutionOutcome =
+  | { status: 'acquired'; leaseId: string; expiresAtMs: number }
+  | { status: 'rate_limited'; retryAfterSeconds: number };
+
 function toBase64Url(bytes: Uint8Array): string {
   let binary = '';
   for (const b of bytes) binary += String.fromCharCode(b);
@@ -674,6 +679,81 @@ export class TokenLedgerDO extends DurableObject<Env> {
       }
     }
     return outcome;
+  }
+
+  /**
+   * Admits an STS workload execution (Sentry only) on this service's ledger: a per-workload
+   * rate window keyed `workload:<name>` plus an in-flight lease under `workload-inflight:<name>`,
+   * in one transaction. The keys cannot collide with admin UUID token IDs or `inflight:<subject>`
+   * leases, and no token row is read or written.
+   */
+  async admitWorkloadExecution(input: {
+    workload: string;
+    service: 'sentry';
+    nowMs?: number;
+  }): Promise<AdmitWorkloadExecutionOutcome> {
+    const now = input.nowMs ?? Date.now();
+    return this.ctx.storage.transactionSync((): AdmitWorkloadExecutionOutcome => {
+      this.#bindStream(input.service);
+      const rateKey = `workload:${input.workload}`;
+      const rateRow = this.#db
+        .select()
+        .from(schema.tokenRateWindow)
+        .where(eq(schema.tokenRateWindow.tokenId, rateKey))
+        .get();
+      if (rateRow !== undefined && now - rateRow.windowStartMs < MINUTE_MS) {
+        if (rateRow.count >= INTERNAL_READ_PROXY_RATE_LIMIT_PER_MINUTE) {
+          return {
+            status: 'rate_limited',
+            retryAfterSeconds: Math.max(
+              1,
+              Math.ceil((rateRow.windowStartMs + MINUTE_MS - now) / 1000)
+            ),
+          };
+        }
+        this.#db
+          .update(schema.tokenRateWindow)
+          .set({ count: rateRow.count + 1 })
+          .where(eq(schema.tokenRateWindow.tokenId, rateKey))
+          .run();
+      } else {
+        this.#db
+          .insert(schema.tokenRateWindow)
+          .values({ tokenId: rateKey, windowStartMs: now, count: 1 })
+          .onConflictDoUpdate({
+            target: schema.tokenRateWindow.tokenId,
+            set: { windowStartMs: now, count: 1 },
+          })
+          .run();
+      }
+      const leaseKey = `workload-inflight:${input.workload}`;
+      const stored = this.ctx.storage.kv.get<Record<string, number>>(leaseKey) ?? {};
+      const active: Record<string, number> = {};
+      for (const [leaseId, expiresAt] of Object.entries(stored)) {
+        if (expiresAt > now) active[leaseId] = expiresAt;
+      }
+      if (Object.keys(active).length >= MAX_IN_FLIGHT_PER_SUBJECT) {
+        this.ctx.storage.kv.put(leaseKey, active);
+        return { status: 'rate_limited', retryAfterSeconds: 2 };
+      }
+      const leaseId = crypto.randomUUID();
+      const expiresAtMs = now + IN_FLIGHT_LEASE_TTL_MS;
+      active[leaseId] = expiresAtMs;
+      this.ctx.storage.kv.put(leaseKey, active);
+      return { status: 'acquired', leaseId, expiresAtMs };
+    });
+  }
+
+  releaseWorkloadLease(input: { workload: string; leaseId: string }): void {
+    const kvKey = `workload-inflight:${input.workload}`;
+    const stored = this.ctx.storage.kv.get<Record<string, number>>(kvKey);
+    if (!stored || !(input.leaseId in stored)) return;
+    delete stored[input.leaseId];
+    if (Object.keys(stored).length === 0) {
+      this.ctx.storage.kv.delete(kvKey);
+    } else {
+      this.ctx.storage.kv.put(kvKey, stored);
+    }
   }
 
   /**

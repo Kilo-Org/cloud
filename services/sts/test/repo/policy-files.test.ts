@@ -169,8 +169,8 @@ describe('policy files', () => {
       {
         workload: 'kwf-janitor-sentry',
         subject: '105409492385325761915',
-        scopes: ['uts:bot-token.mint'],
-        secrets: ['KWF_GITHUB_REPO_TOKEN', 'KWF_SENTRY_TOKEN'],
+        scopes: ['uts:bot-token.mint', 'internal-read-proxy:sentry.read'],
+        secrets: ['KWF_GITHUB_REPO_TOKEN'],
       },
       {
         workload: 'kwf-planner-task',
@@ -212,7 +212,7 @@ describe('policy files', () => {
           subject,
           serviceAccountEmail: `${workload}@kilocode.iam.gserviceaccount.com`,
         },
-        audiences: scopes.length > 0 ? ['uts'] : [],
+        audiences: [...new Set(scopes.map(scope => scope.slice(0, scope.indexOf(':'))))],
         scopes,
         secrets,
         dynamic: [],

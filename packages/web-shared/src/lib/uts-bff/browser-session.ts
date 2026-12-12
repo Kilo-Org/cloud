@@ -1409,6 +1409,7 @@ export async function touchBrowserSession(
   handle: string
 ): Promise<BrowserSessionTouchResult> {
   const key = sessionReadKey(setup, handle);
+  const epochBefore = browserSessionReadEpoch();
   const marker: ActiveTouchMarker = { invalidated: false };
   let markers = activeTouchMarkers.get(key);
   if (markers === undefined) {
@@ -1435,7 +1436,7 @@ export async function touchBrowserSession(
     }
     if (touched.kind !== 'ok') return { kind: 'failed' };
     const deadline = touched.value.sessionDeadline;
-    if (deadline !== null) {
+    if (deadline !== null && browserSessionReadEpoch() === epochBefore) {
       // Advance `idle_expires_at` in place without extending `readAt` (preserving the 60s
       // revocation bound) so the next request skips an extra `/bff/session/read` round-trip.
       const cached = sessionReadCache.get(key);
@@ -1446,8 +1447,9 @@ export async function touchBrowserSession(
         };
       }
     } else {
-      // Rolled-back issuer omitted `session_deadline`: drop only the cached read so the next read
-      // refreshes without marking overlapping sibling touches as held or revoked.
+      // Rolled-back issuer omitted `session_deadline` or an authority commit/hold advanced the
+      // epoch while the touch was in flight: drop only the cached read so the next read asks UTS
+      // freshly without marking overlapping sibling touches as held or revoked.
       dropSessionReadCache(key);
     }
     return { kind: 'touched' };

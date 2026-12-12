@@ -882,12 +882,12 @@ export async function recoverBrowserAuthority(
           });
           return next;
         });
-  return ended === undefined
-    ? undefined
-    : {
-        authority: ended,
-        setCookies: observedPredecessors(parsed.credentials, secure, ended.generation),
-      };
+  if (ended === undefined) return undefined;
+  bumpBrowserSessionReadEpoch();
+  return {
+    authority: ended,
+    setCookies: observedPredecessors(parsed.credentials, secure, ended.generation),
+  };
 }
 
 export async function reserveBrowserAuthority(
@@ -1076,6 +1076,18 @@ export async function consumeBrowserContinuation(
               : {}),
           })
           .where(ownedReservation(expected, pendingOperation));
+      }
+      return claimed;
+    })
+    .then(claimed => {
+      if (
+        claimed !== undefined &&
+        action !== null &&
+        kind === 'legacy_sign_in' &&
+        replaceOperation !== undefined &&
+        expected.family === 'uts'
+      ) {
+        bumpBrowserSessionReadEpoch();
       }
       return claimed;
     })
@@ -1364,6 +1376,7 @@ export async function retireBrowserAuthority(
     )
     .returning({ generation: web_browser_authorities.generation });
   if (retired === undefined) return null;
+  bumpBrowserSessionReadEpoch();
   return observedPredecessors(parsed.credentials, secure);
 }
 

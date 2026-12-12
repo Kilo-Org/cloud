@@ -8,7 +8,7 @@ import {
   type FakeUts,
   type KiloWebTestKey,
 } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
-import { browserSessionPepperBinding } from './browser-session-config';
+import { browserSessionPepperBinding, bumpBrowserSessionReadEpoch } from './browser-session-config';
 import type { BrowserSession } from './kilo-web-client';
 import {
   BROWSER_SESSION_READ_STALE_MAX_AGE_MS,
@@ -1563,6 +1563,34 @@ describe('readBrowserSessionForRequest', () => {
     expect(await t1).toEqual({ kind: 'touched' });
     releaseSecond.resolve();
     expect(await t2).toEqual({ kind: 'touched' });
+
+    // A committed authority hold advancing browserSessionReadEpoch while a touch `ok` reply is in
+    // flight drops the cached read instead of extending it, so the next request asks UTS freshly.
+    const { sessionCookie: fourthCookie } = await signIn();
+    const fourthRead = await readBrowserSessionForRequest(setup, fourthCookie);
+    if (fourthRead.status !== 'active') throw new Error('expected active');
+    const releaseHoldTouch = Promise.withResolvers<void>();
+    const holdTouchStarted = Promise.withResolvers<void>();
+    const holdSetup: BrowserSessionSetup = {
+      ...setup,
+      client: {
+        ...setup.client,
+        async touchSession(handle) {
+          const reply = await originalTouch(handle);
+          holdTouchStarted.resolve();
+          await releaseHoldTouch.promise;
+          return reply;
+        },
+      },
+    };
+    const readsBeforeHold = readCalls();
+    const pendingHoldTouch = touchBrowserSession(holdSetup, fourthRead.handle);
+    await holdTouchStarted.promise;
+    bumpBrowserSessionReadEpoch();
+    releaseHoldTouch.resolve();
+    expect(await pendingHoldTouch).toEqual({ kind: 'touched' });
+    expect((await readBrowserSessionForRequest(setup, fourthCookie)).status).toBe('active');
+    expect(readCalls()).toBe(readsBeforeHold + 1);
   });
 });
 

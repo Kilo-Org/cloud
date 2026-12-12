@@ -10,7 +10,7 @@ import { allocation as allocationTable } from './sqlite-schema.js';
  */
 type AllocationDatabase = ReturnType<typeof drizzle>;
 type AllocationWriter = Pick<AllocationDatabase, 'insert' | 'update'>;
-export type AllocationRow = typeof allocationTable.$inferSelect;
+type AllocationRow = typeof allocationTable.$inferSelect;
 
 const ALLOCATION_ROW_ID = 'current';
 

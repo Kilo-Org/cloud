@@ -564,6 +564,158 @@ environmentGrants:
     });
   });
 
+  it('shared folder: serves a legacy warm row, replaces it at the same generation with a tagged group row, and busts the old ETag', async () => {
+    const policies = loadPolicies({
+      'kwf-janitor.yaml': `
+workload: kwf-janitor
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: [GROUP_SECRET, SHARED_SECRET]
+sharedFolder: /workloads/kwf
+`,
+    });
+    class GroupBundleDO extends BundleDO {
+      static override readonly policies = policies;
+    }
+    const stub = getBundleStub(env, config, 'kwf-janitor');
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec('DELETE FROM bundle');
+      state.storage.sql.exec('DELETE FROM audit_event');
+      state.storage.kv.delete('bundle-generation');
+    });
+    const untagged = await policies.workloadHash('development', 'kwf-janitor');
+    const tagged = `group:/workloads/kwf:${untagged}`;
+    const legacy: VersionedWorkloadBundle = {
+      workload: 'kwf-janitor',
+      secrets: {
+        GROUP_SECRET: { value: 'shared-value', version: 1, id: 'shared-1', source: 'shared' },
+        SHARED_SECRET: { value: 'shared-value', version: 1, id: 'shared-2', source: 'shared' },
+      },
+      missing: [],
+      fetchedAt: new Date().toISOString(),
+      policyHash: '/workloads/kwf-janitor:legacy-digest',
+      stale: false,
+      generation: 5,
+    };
+    await runInDurableObject(stub, async (_instance, state) => {
+      const object = new GroupBundleDO(state, env);
+      expect(await object.putBundleV2(legacy)).toMatchObject({ status: 'stored' });
+      const storedEtag = state.storage.sql
+        .exec<{ etag: string }>('SELECT etag FROM bundle')
+        .one().etag;
+      // The opt-in serves the legacy warm row (projected), never as a 304 of the old ETag.
+      const warm = await object.getBundle('kwf-janitor', 'development', {
+        ifNoneMatch: storedEtag,
+      });
+      if (warm.status !== 'ok') throw new Error(`expected ok, got ${warm.status}`);
+      expect(warm.secrets.GROUP_SECRET?.value).toBe('shared-value');
+      expect(warm.etag).not.toBe(storedEtag);
+
+      const grouped: VersionedWorkloadBundle = {
+        ...legacy,
+        policyHash: tagged,
+        secrets: {
+          GROUP_SECRET: { value: 'group-value', version: 2, id: 'group-1', source: 'group' },
+          SHARED_SECRET: { value: 'shared-value', version: 1, id: 'shared-2', source: 'shared' },
+        },
+      };
+      // Lower generations stay fenced even for a current-policy rebuild.
+      expect(await object.putBundleV2({ ...grouped, generation: 4 })).toEqual({
+        status: 'superseded',
+      });
+      // The same-generation rebuild replaces the legacy row.
+      expect(await object.putBundleV2(grouped)).toMatchObject({ status: 'stored' });
+      const served = await object.getBundle('kwf-janitor', 'development', {
+        ifNoneMatch: warm.etag,
+      });
+      if (served.status !== 'ok') throw new Error(`expected ok, got ${served.status}`);
+      expect(served.secrets.GROUP_SECRET?.value).toBe('group-value');
+      expect(served.etag).not.toBe(warm.etag);
+      // A second same-generation rebuild cannot replace a row already at the current hash.
+      expect(
+        await object.putBundleV2({
+          ...grouped,
+          secrets: {
+            ...grouped.secrets,
+            GROUP_SECRET: { value: 'other', version: 3, id: 'group-2', source: 'group' },
+          },
+        })
+      ).toEqual({ status: 'superseded' });
+      // Group payloads without the marker, or with alias metadata, are refused outright.
+      expect(await object.putBundleV2({ ...grouped, generation: 6, policyHash: untagged })).toEqual(
+        { status: 'mismatch' }
+      );
+      expect(
+        await object.putBundleV2({
+          ...grouped,
+          generation: 6,
+          secrets: {
+            ...grouped.secrets,
+            GROUP_SECRET: {
+              value: 'x',
+              version: 1,
+              id: 'group-1',
+              source: 'group',
+              sharedTarget: 'CANONICAL',
+            },
+          },
+        })
+      ).toEqual({ status: 'mismatch' });
+    });
+  });
+
+  it('shared folder: opting out never returns the group value or a 304', async () => {
+    const source = (sharedFolder: boolean) => `
+workload: kwf-janitor
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: [GROUP_SECRET, SHARED_SECRET]
+${sharedFolder ? 'sharedFolder: /workloads/kwf\n' : ''}`;
+    const groupedPolicies = loadPolicies({ 'kwf-janitor.yaml': source(true) });
+    const plainPolicies = loadPolicies({ 'kwf-janitor.yaml': source(false) });
+    class GroupedBundleDO extends BundleDO {
+      static override readonly policies = groupedPolicies;
+    }
+    class PlainBundleDO extends BundleDO {
+      static override readonly policies = plainPolicies;
+    }
+    const stub = getBundleStub(env, config, 'kwf-janitor');
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec('DELETE FROM bundle');
+      state.storage.sql.exec('DELETE FROM audit_event');
+      state.storage.kv.delete('bundle-generation');
+    });
+    const tagged = `group:/workloads/kwf:${await groupedPolicies.workloadHash('development', 'kwf-janitor')}`;
+    await runInDurableObject(stub, async (_instance, state) => {
+      const grouped = new GroupedBundleDO(state, env);
+      const bundle: VersionedWorkloadBundle = {
+        workload: 'kwf-janitor',
+        secrets: {
+          GROUP_SECRET: { value: 'group-value', version: 1, id: 'group-1', source: 'group' },
+        },
+        missing: ['SHARED_SECRET'],
+        fetchedAt: new Date().toISOString(),
+        policyHash: tagged,
+        stale: false,
+        generation: 1,
+      };
+      expect(await grouped.putBundleV2(bundle)).toMatchObject({ status: 'stored' });
+      const storedEtag = state.storage.sql
+        .exec<{ etag: string }>('SELECT etag FROM bundle')
+        .one().etag;
+      const plain = new PlainBundleDO(state, env);
+      const served = await plain.getBundle('kwf-janitor', 'development', {
+        ifNoneMatch: storedEtag,
+      });
+      expect(served).toMatchObject({
+        status: 'unavailable',
+        reason: 'manager_unreachable_no_copy',
+      });
+    });
+  });
+
   it('delivers a value replaced under the same version with a new ETag', async () => {
     const stub = getBundleStub(env, config, 'o11y');
     await putBundle(
@@ -1228,6 +1380,7 @@ describe('secret-crud producer stamps', () => {
       });
       insert({ secrets: ['NOPROV_KEY:1'] });
       insert({ secrets: ['FALLBACK_KEY:1'], sources: ['shared'] });
+      insert({ secrets: ['GROUP_KEY:1'], sources: ['group'] });
     });
     // The ref-sourced entry is this folder's local alias row being read, so it counts for
     // an own-folder tail; only the direct shared fallback (source 'shared') is excluded.
@@ -1238,6 +1391,9 @@ describe('secret-crud producer stamps', () => {
     expect((await stub.secretCrudDeliveryTail('FALLBACK_KEY', 0, false)).deliveriesNamingKey).toBe(
       1
     );
+    // A group delivery is not own-folder evidence either, but the broad tier still counts it.
+    expect((await stub.secretCrudDeliveryTail('GROUP_KEY', 0, true)).deliveriesNamingKey).toBe(0);
+    expect((await stub.secretCrudDeliveryTail('GROUP_KEY', 0, false)).deliveriesNamingKey).toBe(1);
     expect((await stub.secretCrudDeliveryTail('OWN_KEY', 0, true)).deliveriesNamingKey).toBe(1);
     // Short or missing provenance counts (fail closed) for an own-folder target.
     expect((await stub.secretCrudDeliveryTail('LEGACY_KEY', 0, true)).deliveriesNamingKey).toBe(1);

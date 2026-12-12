@@ -51,6 +51,7 @@ import {
   checkZeroPolicyRefs,
   duplicateOfShared,
   gateForOperation,
+  isReservedSharedFolder,
   readerWorkloads,
   sha256Hex,
   valueReferencesSecret,
@@ -1158,6 +1159,9 @@ async function serveSecretCrudRoutes(
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
+      if (isReservedSharedFolder(parsed.data.folder)) {
+        return refused('folder_not_canonical_owner');
+      }
       // Dev values are literals: CRUD never creates a new Infisical reference.
       if (parsed.data.value.includes('${')) return refused('reference_not_allowed');
       // The attempt is durably audited BEFORE the mutation reaches Infisical, so even
@@ -1214,6 +1218,9 @@ async function serveSecretCrudRoutes(
     case STS_SECRET_CRUD_DEV_DELETE_PATH: {
       if (!parsedBody.result.success) return INVALID;
       const parsed = parsedBody.result;
+      if (isReservedSharedFolder(parsed.data.folder)) {
+        return refused('still_referenced_in_policy');
+      }
       if (isMintingFolder(parsed.data.folder)) return refused('minting_folder_blocked');
       // The attempt audit is the authorization: the ledger refuses it when dev CRUD is
       // disabled or the actor is not staff, before the mutation reaches Infisical.

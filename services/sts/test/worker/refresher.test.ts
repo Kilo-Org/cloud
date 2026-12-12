@@ -109,6 +109,25 @@ function policyBundle(policies: PolicyIndex, workload: string, ifNoneMatch?: str
   );
 }
 
+function kwfJanitorPolicy(sharedFolder = true): string {
+  return `
+workload: kwf-janitor
+environments: [development]
+identity:
+  kind: worker-binding
+secrets: [OWN_SECRET, GROUP_SECRET, SHARED_SECRET, MISSING_SECRET]
+${sharedFolder ? 'sharedFolder: /workloads/kwf\n' : ''}`;
+}
+
+function latestBundleAudit(workload: string): Promise<Record<string, unknown> | null> {
+  return runInDurableObject(getBundleStub(env, config, workload), (_instance, state) => {
+    const row = state.storage.sql
+      .exec<{ event: string }>('SELECT event FROM audit_event ORDER BY seq DESC LIMIT 1')
+      .toArray()[0];
+    return row === undefined ? null : (JSON.parse(row.event) as Record<string, unknown>);
+  });
+}
+
 function o11yAliasPolicy(target?: string): string {
   const aliases =
     target === undefined
@@ -278,6 +297,163 @@ describe('manager reads', () => {
       value: 'ordinary-shared-fixture',
       source: 'shared',
     });
+  });
+
+  it('shared folder: resolves own, group, then /shared from the one /workloads read and tags the hash', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    const manager = installManager({
+      secrets: [
+        secret('/workloads/kwf-janitor', 'OWN_SECRET', 'own-value'),
+        secret('/workloads/kwf', 'GROUP_SECRET', 'group-value'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+        secret('/shared', 'SHARED_SECRET', 'shared-value'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy() });
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    // The group folder rides the recursive /workloads read: no request names it.
+    expect(manager.reads.map(read => read.folder).sort()).toEqual(['/shared', '/workloads']);
+
+    const built = await withPolicy(policies, refresher => buildBundle(refresher, 'kwf-janitor'));
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    expect(built.bundle.policyHash).toMatch(/^group:\/workloads\/kwf:\/workloads\/kwf-janitor:/);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'group-value',
+      source: 'group',
+    });
+    expect(built.bundle.missing).toEqual(['MISSING_SECRET']);
+
+    const served = await policyBundle(policies, 'kwf-janitor');
+    if (served.status !== 'ok') throw new Error(`expected ok, got ${served.status}`);
+    expect(served.secrets.OWN_SECRET?.value).toBe('own-value');
+    expect(served.secrets.GROUP_SECRET?.value).toBe('group-value');
+    expect(served.secrets.SHARED_SECRET?.value).toBe('shared-value');
+    const audit = await latestBundleAudit('kwf-janitor');
+    expect(audit).toMatchObject({
+      data: { attributes: { sources: ['own', 'group', 'shared'] } },
+    });
+
+    // A manager 304 reuses the stored copy, and the grouped bundle still answers 304.
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    expect(
+      manager.reads
+        .slice(2)
+        .map(read => read.ifNoneMatch)
+        .sort()
+    ).toEqual(['"shared-1"', '"workloads-1"']);
+    expect(await policyBundle(policies, 'kwf-janitor', served.etag)).toMatchObject({
+      status: 'not_modified',
+      etag: served.etag,
+    });
+
+    // A failed manager read still serves the grouped copy, marked stale.
+    manager.setReadStatus(503);
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    const stale = await policyBundle(policies, 'kwf-janitor');
+    if (stale.status !== 'ok') throw new Error(`expected ok, got ${stale.status}`);
+    expect(stale.stale).toBe(true);
+    expect(stale.secrets.GROUP_SECRET?.value).toBe('group-value');
+  });
+
+  it('shared folder: an absent or empty group leaves /shared eligible and the hash untagged', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    installManager({
+      secrets: [
+        secret('/workloads/kwf', 'UNGRANTED_SECRET', 'never-ships'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+        secret('/shared', 'SHARED_SECRET', 'shared-value'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy() });
+    const built = await withPolicy(policies, async refresher => {
+      await refresher.refreshAll();
+      return buildBundle(refresher, 'kwf-janitor');
+    });
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    expect(built.bundle.policyHash).toMatch(/^\/workloads\/kwf-janitor:/);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'shared-copy',
+      source: 'shared',
+    });
+    expect(built.bundle.secrets).not.toHaveProperty('UNGRANTED_SECRET');
+  });
+
+  it('shared folder: a group reference row is refused there and leaves /shared eligible', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    installManager({
+      secrets: [
+        secret('/workloads/kwf', 'GROUP_SECRET', '${development.shared.CANONICAL}'),
+        secret('/shared', 'CANONICAL', 'canonical-value'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy() });
+    const built = await withPolicy(policies, async refresher => {
+      await refresher.refreshAll();
+      return buildBundle(refresher, 'kwf-janitor');
+    });
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'shared-copy',
+      source: 'shared',
+    });
+    expect(errors).toHaveBeenCalled();
+  });
+
+  it('shared folder: a refused group interpolation retains no prior literal on fresh read or 304', async () => {
+    await resetBundleObject(getBundleStub(env, config, 'kwf-janitor'));
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const manager = installManager({
+      secrets: [
+        secret('/workloads/kwf', 'GROUP_SECRET', 'group-literal-value'),
+        secret('/shared', 'CANONICAL', 'canonical-value'),
+        secret('/shared', 'GROUP_SECRET', 'shared-copy'),
+      ],
+    });
+    const policies = loadPolicies({ 'kwf-janitor.yaml': kwfJanitorPolicy() });
+    await withPolicy(policies, refresher => refresher.refreshAll());
+    const before = await readPinnedManagerSnapshots();
+    expect(
+      before
+        .get('/workloads')
+        ?.entries.some(
+          entry =>
+            entry.path === '/workloads/kwf' &&
+            entry.name === 'GROUP_SECRET' &&
+            entry.value === 'group-literal-value'
+        )
+    ).toBe(true);
+
+    // The plain group row becomes a refused interpolation: no last-good literal may be
+    // retained in the snapshot, on this fresh read or on the 304 re-resolution after it.
+    manager.setFolderSecrets('/workloads', [
+      secret('/workloads/kwf', 'GROUP_SECRET', '${development.shared.CANONICAL}'),
+    ]);
+    const built = await withPolicy(policies, async refresher => {
+      await refresher.refreshAll();
+      await refresher.refreshAll();
+      return buildBundle(refresher, 'kwf-janitor');
+    });
+    if (built.status !== 'built') throw new Error(`expected built, got ${built.status}`);
+    expect(built.bundle.secrets.GROUP_SECRET).toMatchObject({
+      value: 'shared-copy',
+      source: 'shared',
+    });
+    const after = await readPinnedManagerSnapshots();
+    const workloads = after.get('/workloads');
+    expect(workloads?.refused).toContainEqual({
+      path: '/workloads/kwf',
+      name: 'GROUP_SECRET',
+      version: 1,
+    });
+    expect(
+      workloads?.entries.some(
+        entry => entry.path === '/workloads/kwf' && entry.name === 'GROUP_SECRET'
+      )
+    ).toBe(false);
+    expect(JSON.stringify(workloads)).not.toContain('group-literal-value');
   });
 
   it('revalidates each folder with its ETag and builds from the stored copy on 304', async () => {

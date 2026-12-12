@@ -1,6 +1,7 @@
 workload: kwf-janitor
 environments:
   - production
+sharedFolder: /workloads/kwf
 identity:
   kind: gcp-oidc
   serviceAccountEmail: kwf-janitor@kilocode.iam.gserviceaccount.com

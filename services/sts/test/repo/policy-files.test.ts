@@ -76,6 +76,7 @@ describe('policy files', () => {
     expect(policies.all()).toEqual([
       {
         workload: KWF_WORKLOAD,
+        sharedFolder: '/workloads/kwf',
         environments: ['production'],
         identity: { kind: 'gcp-oidc', subject: KWF_SUBJECT, serviceAccountEmail: KWF_EMAIL },
         audiences: ['uts'],
@@ -206,6 +207,7 @@ describe('policy files', () => {
     expect(actualKwf).toEqual(
       expectedKwf.map(({ workload, subject, scopes, secrets }) => ({
         workload,
+        sharedFolder: '/workloads/kwf',
         environments: ['production'],
         identity: {
           kind: 'gcp-oidc',
@@ -222,6 +224,18 @@ describe('policy files', () => {
     for (const { workload } of expectedKwf) {
       expect(policies.get('development', workload)).toBeNull();
     }
+  });
+
+  it('opts every shipped KWF workload into the shared folder and no other policy', () => {
+    const policies = loadPolicies(shippedPolicySources());
+    for (const policy of policies.all()) {
+      if (policy.workload.startsWith('kwf-')) {
+        expect(policy.sharedFolder).toBe('/workloads/kwf');
+      } else {
+        expect(policy.sharedFolder).toBeUndefined();
+      }
+    }
+    expect(policies.all().filter(policy => policy.workload.startsWith('kwf-'))).toHaveLength(14);
   });
 
   it.each([
@@ -252,12 +266,10 @@ describe('policy files', () => {
     );
     expect(() => loadPolicies({ [KWF_FILE]: source })).toThrow(/does not match the policy schema/);
   });
-
   it('rejects duplicate IAM subjects despite different email pins', () => {
-    const other = KWF_SOURCE.replace(
-      KWF_EMAIL,
-      'other-job@example-project.iam.gserviceaccount.com'
-    ).replace(`workload: ${KWF_WORKLOAD}`, 'workload: other-job');
+    const other = KWF_SOURCE.replace(KWF_EMAIL, 'other-job@example-project.iam.gserviceaccount.com')
+      .replace(`workload: ${KWF_WORKLOAD}`, 'workload: other-job')
+      .replace('sharedFolder: /workloads/kwf\n', '');
     expect(() => loadPolicies({ [KWF_FILE]: KWF_SOURCE, 'other-job.yaml': other })).toThrow(
       /declare the same identity/
     );

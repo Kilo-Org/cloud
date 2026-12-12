@@ -1,6 +1,7 @@
 workload: kwf-review
 environments:
   - production
+sharedFolder: /workloads/kwf
 identity:
   kind: gcp-oidc
   serviceAccountEmail: kwf-review@kilocode.iam.gserviceaccount.com

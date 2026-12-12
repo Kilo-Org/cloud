@@ -34,7 +34,12 @@ import * as schema from '../db/bundle-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { GithubRunSchema, type GithubRun } from '../identity/verify';
 import { policyIndex } from '../policy';
-import { bundlePolicyHashPrefix, type PolicyIndex } from '../policy/load';
+import {
+  groupedBundlePolicyHashPrefix,
+  hasBundlePolicyPrefix,
+  taggedGroupBundlePolicyHash,
+  type PolicyIndex,
+} from '../policy/load';
 import type { Policy } from '../policy/schema';
 import {
   BundleSecretsSchema,
@@ -224,12 +229,11 @@ export class BundleDO extends DurableObject<Env> {
 
     // Capture the row before yielding. A copy with no source folder or a different folder
     // cannot be projected onto this policy, even when its secret names are unchanged.
-    const policyPrefix = bundlePolicyHashPrefix(policy);
     let row = this.#readBundle();
-    if (row === null || !row.policyHash.startsWith(policyPrefix)) {
-      const filled = await this.#fill(target.workload, policyPrefix);
+    if (row === null || !hasBundlePolicyPrefix(policy, row.policyHash)) {
+      const filled = await this.#fill(target.workload, policy);
       row = this.#readBundle() ?? (filled === 'retry_soon' ? null : filled);
-      if (row === null || !row.policyHash.startsWith(policyPrefix)) {
+      if (row === null || !hasBundlePolicyPrefix(policy, row.policyHash)) {
         return {
           status: 'unavailable',
           reason: 'manager_unreachable_no_copy',
@@ -343,6 +347,12 @@ export class BundleDO extends DurableObject<Env> {
       // Addressed by a name that is not this workload's: refuse rather than store another bundle.
       return { status: 'mismatch' };
     }
+    const policy = this.#policies.get(this.#config.environment, bundle.workload);
+    if (policy !== null && this.#groupPayloadInvalid(policy, bundle)) {
+      // A group-derived value must carry the group marker and no alias metadata: refuse it
+      // rather than store a row an older reader could mistake for its own folder's copy.
+      return { status: 'mismatch' };
+    }
     const result = await this.#writeBundle(bundle);
     if (result.status === 'superseded') return { status: 'superseded' };
     return { status: 'stored', changed: result.changed, etag: result.row.etag };
@@ -416,16 +426,16 @@ export class BundleDO extends DurableObject<Env> {
   }
 
   /** Concurrent reads without a usable copy share one fill. */
-  #fill(workload: string, policyPrefix: string): Promise<BundleFill> {
+  #fill(workload: string, policy: Policy): Promise<BundleFill> {
     if (this.#pendingFill !== null) return this.#pendingFill;
-    const pending = this.#performFill(workload, policyPrefix).finally(() => {
+    const pending = this.#performFill(workload, policy).finally(() => {
       this.#pendingFill = null;
     });
     this.#pendingFill = pending;
     return pending;
   }
 
-  async #performFill(workload: string, policyPrefix: string): Promise<BundleFill> {
+  async #performFill(workload: string, policy: Policy): Promise<BundleFill> {
     try {
       const now = Date.now();
       const kv = this.ctx.storage.kv;
@@ -443,13 +453,31 @@ export class BundleDO extends DurableObject<Env> {
       });
       if (fill === null) return this.#readBundle();
       const bundle = VersionedWorkloadBundleSchema.parse(fill);
+      if (this.#groupPayloadInvalid(policy, bundle)) {
+        throw new Error('group bundle without its marker');
+      }
       return (await this.#writeBundle(bundle)).row;
     } catch (error) {
       console.warn('sts: bundle fill failed', { workload, reason: errorName(error) });
       // An interrupted fill is not a manager outage: tell the client to retry the cold fill soon.
       const row = this.#readBundle();
-      return row?.policyHash.startsWith(policyPrefix) ? row : 'retry_soon';
+      return row !== null && hasBundlePolicyPrefix(policy, row.policyHash) ? row : 'retry_soon';
     }
+  }
+
+  /**
+   * Whether a payload carrying a group-derived value lacks the group marker for this policy's
+   * current group, or carries alias metadata on a group entry. Payloads without any group
+   * value are always valid here.
+   */
+  #groupPayloadInvalid(policy: Policy, bundle: VersionedWorkloadBundle): boolean {
+    const grouped = Object.values(bundle.secrets).filter(secret => secret.source === 'group');
+    if (grouped.length === 0) return false;
+    const prefix = groupedBundlePolicyHashPrefix(policy);
+    if (prefix === null || !bundle.policyHash.startsWith(prefix)) return true;
+    return grouped.some(
+      secret => secret.sharedTarget !== undefined || secret.aliasTarget !== undefined
+    );
   }
 
   /**
@@ -458,10 +486,16 @@ export class BundleDO extends DurableObject<Env> {
    */
   async #serve(row: BundleRow, policy: Policy): Promise<ServedBundle | null> {
     const policyHash = await this.#policies.workloadHash(this.#config.environment, policy.workload);
-    if (row.policyHash === policyHash) return { kind: 'stored', etag: row.etag };
+    if (
+      row.policyHash === policyHash ||
+      row.policyHash === taggedGroupBundlePolicyHash(policy, policyHash)
+    ) {
+      return { kind: 'stored', etag: row.etag };
+    }
     const stored = await this.#open(row);
     if (stored === null) return null;
     const secrets: BundleSecrets = {};
+    const groupedPrefix = groupedBundlePolicyHashPrefix(policy);
     const missing: string[] = [];
     for (const name of policy.secrets) {
       const secret = stored.secrets[name];
@@ -473,6 +507,11 @@ export class BundleDO extends DurableObject<Env> {
         (policy.localOnlySecrets?.includes(name) &&
           (secret.source !== 'own' || secret.sharedTarget !== approved)) ||
         (approved !== undefined && secret.source !== 'own') ||
+        (secret.source === 'group' &&
+          (groupedPrefix === null ||
+            !row.policyHash.startsWith(groupedPrefix) ||
+            secret.sharedTarget !== undefined ||
+            secret.aliasTarget !== undefined)) ||
         (required !== undefined && approved !== required)
       ) {
         missing.push(name);
@@ -493,15 +532,19 @@ export class BundleDO extends DurableObject<Env> {
     return this.#db.select().from(schema.bundle).where(eq(schema.bundle.id, 1)).get() ?? null;
   }
 
-  #isSuperseded(row: BundleRow, fence: number | undefined, bundle: VersionedWorkloadBundle) {
+  #isSuperseded(
+    row: BundleRow,
+    fence: number | undefined,
+    bundle: VersionedWorkloadBundle,
+    currentHashes: readonly string[]
+  ) {
     if (fence === undefined || bundle.generation > fence) return false;
     if (bundle.generation < fence) return true;
 
-    // The refresher can rebuild under the current policy from the same cached snapshot.
-    const policy = this.#policies.get(this.#config.environment, bundle.workload);
-    if (policy === null) return true;
-    const prefix = bundlePolicyHashPrefix(policy);
-    return row.policyHash.startsWith(prefix) || !bundle.policyHash.startsWith(prefix);
+    // Same generation: a rebuild under the current policy replaces a legacy or
+    // superseded-policy row, but nothing replaces a row already at the current hash
+    // (untagged, or tagged for the current group), and a non-current rebuild never lands.
+    return currentHashes.includes(row.policyHash) || !currentHashes.includes(bundle.policyHash);
   }
 
   async #writeBundle(bundle: VersionedWorkloadBundle): Promise<BundleWrite> {
@@ -512,9 +555,18 @@ export class BundleDO extends DurableObject<Env> {
       bundle.secrets,
       bundle.missing
     );
+    const currentPolicy = this.#policies.get(this.#config.environment, bundle.workload);
+    const untaggedHash =
+      currentPolicy === null
+        ? null
+        : await this.#policies.workloadHash(this.#config.environment, bundle.workload);
+    const currentHashes =
+      untaggedHash === null || currentPolicy === null
+        ? []
+        : [untaggedHash, taggedGroupBundlePolicyHash(currentPolicy, untaggedHash)];
     const beforeSeal = this.#readBundle();
     const fence = this.ctx.storage.kv.get<number>(BUNDLE_GENERATION_KEY);
-    if (beforeSeal !== null && this.#isSuperseded(beforeSeal, fence, bundle)) {
+    if (beforeSeal !== null && this.#isSuperseded(beforeSeal, fence, bundle, currentHashes)) {
       return { status: 'superseded', row: beforeSeal };
     }
     // Sealing yields, so fence the generation again once the row is ready to commit. A row whose
@@ -532,7 +584,7 @@ export class BundleDO extends DurableObject<Env> {
     return this.ctx.storage.transactionSync(() => {
       const existing = sealed === null ? beforeSeal : this.#readBundle();
       const currentFence = this.ctx.storage.kv.get<number>(BUNDLE_GENERATION_KEY);
-      if (existing !== null && this.#isSuperseded(existing, currentFence, bundle)) {
+      if (existing !== null && this.#isSuperseded(existing, currentFence, bundle, currentHashes)) {
         return { status: 'superseded', row: existing };
       }
       this.ctx.storage.kv.put(BUNDLE_GENERATION_KEY, bundle.generation);

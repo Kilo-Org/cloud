@@ -39,6 +39,7 @@ beforeEach(async () => {
     audiences: probeAudiences,
     scopes: probeScopes,
     localOnlySecrets: [],
+    sharedFolder: undefined,
     dynamic: [],
     environmentGrants: {},
   };

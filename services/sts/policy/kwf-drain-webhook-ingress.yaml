@@ -1,6 +1,7 @@
 workload: kwf-drain-webhook-ingress
 environments:
   - production
+sharedFolder: /workloads/kwf
 identity:
   kind: gcp-oidc
   serviceAccountEmail: kwf-drain-webhook-ingress@kilocode.iam.gserviceaccount.com

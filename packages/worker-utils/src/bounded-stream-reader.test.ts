@@ -234,8 +234,20 @@ describe('readBoundedBody', () => {
   });
 
   it('does not overflow setTimeout when deadlineMs exceeds 32-bit timer max', async () => {
-    const stream = fromChunks([[1, 2, 3]]);
-    await expect(readBoundedBody(stream, 5, { deadlineMs: 3_000_000_000 })).resolves.toEqual({
+    vi.useFakeTimers();
+    let emit!: () => void;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        emit = () => {
+          controller.enqueue(Uint8Array.from([1, 2, 3]));
+          controller.close();
+        };
+      },
+    });
+    const reading = readBoundedBody(stream, 5, { deadlineMs: 3_000_000_000 });
+    await vi.advanceTimersByTimeAsync(2_147_483_647);
+    emit();
+    await expect(reading).resolves.toEqual({
       ok: true,
       bytes: new Uint8Array([1, 2, 3]),
     });

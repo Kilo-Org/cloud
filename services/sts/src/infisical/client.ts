@@ -510,7 +510,10 @@ export class InfisicalClient {
           for (const { folder, read, imports } of results) {
             if (read.status !== 'fresh') return read;
             if (imports === null) {
-              return { status: 'unreachable' as const, detail: 'manager secret-imports read failed' };
+              return {
+                status: 'unreachable' as const,
+                detail: 'manager secret-imports read failed',
+              };
             }
             hidden += read.hidden;
             const key = folderKey(environmentSlug, folder);

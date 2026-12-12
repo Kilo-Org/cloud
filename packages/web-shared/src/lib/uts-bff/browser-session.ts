@@ -1111,8 +1111,6 @@ const sessionReadCache = new Map<string, SessionReadCacheEntry>();
 const sessionReadLoads = new Map<string, PendingSessionRead>();
 const sessionTouchLoads = new Map<string, PendingSessionTouch>();
 
-export { browserSessionReadEpoch };
-
 let countedIssuerRefusalWarnings = 0;
 
 /** Test seam: counted refusal warnings written since the last reset. */

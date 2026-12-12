@@ -1086,6 +1086,24 @@ test('in-flight request auth coalescing shares one resolution across concurrent 
   expect(refusedBlocked.user).toBeNull();
   expect(refusedBlocked.authFailedResponse?.status).toBe(403);
 
+  // Concurrent strict + permissive callers receiving an ended-session refusal share one issuer read
+  // even though the refusal itself bumps browserSessionReadEpoch when evicting the read cache.
+  const endedUser = await insertTestUser();
+  requestWith(await signInThroughUts(endedUser));
+  for (const session of uts.sessions.values()) {
+    if (session.subject === endedUser.id) session.ended = true;
+  }
+  const readsBeforeEnded = uts.calls.filter(call => call.path === READ_PATH).length;
+  const [strictEnded, permissiveEnded] = await Promise.all([
+    getUserFromAuth({ adminOnly: false }),
+    getUserFromAuth({ adminOnly: false, DANGEROUS_allowBlockedUsers: true }),
+  ]);
+  expect(strictEnded.user).toBeNull();
+  expect(strictEnded.authFailedResponse?.status).toBe(401);
+  expect(permissiveEnded.user).toBeNull();
+  expect(permissiveEnded.authFailedResponse?.status).toBe(401);
+  expect(uts.calls.filter(call => call.path === READ_PATH).length - readsBeforeEnded).toBe(1);
+
   // adminOnly always bypasses in-flight coalescing and reads the issuer freshly.
   const admin = await insertTestUser({ is_admin: true });
   requestWith(await signInThroughUts(admin));

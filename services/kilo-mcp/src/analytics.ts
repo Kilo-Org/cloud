@@ -186,8 +186,9 @@ export async function hashSessionId(raw: string | null | undefined): Promise<str
   const bytes = new Uint8Array(digest);
   let hex = '';
   for (let i = 0; i < SESSION_HASH_HEX_LENGTH / 2; i += 1) {
-    hex += bytes[i]!.toString(16).padStart(2, '0');
+    hex += bytes[i].toString(16).padStart(2, '0');
   }
+
   return hex;
 }
 

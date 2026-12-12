@@ -2770,7 +2770,9 @@ describe('analytics wiring (s2)', () => {
     const captureFetch = vi.fn(() => Promise.resolve(new Response('{}', { status: 200 })));
     const captured: Array<Record<string, unknown>> = [];
     const trackingFetch = vi.fn((_input: string | URL, init?: RequestInit) => {
-      captured.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+      captured.push(
+        JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<string, unknown>
+      );
       return captureFetch();
     });
     const promises: Promise<unknown>[] = [];
@@ -2926,7 +2928,9 @@ describe('send_feedback tool and feedback pointer gating', () => {
         },
       },
       fetchImpl: (async (_input: string | URL, init?: RequestInit) => {
-        captured.push(JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>);
+        captured.push(
+          JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<string, unknown>
+        );
         return new Response('{}', { status: 200 });
       }) as unknown as typeof fetch,
       log: () => {},
@@ -2964,7 +2968,7 @@ describe('send_feedback tool and feedback pointer gating', () => {
     const [url, init] = upstream.mock.calls[0]!;
     expect(url).toBe('https://app.kilo.ai/api/trpc/feedback.submit');
     expect(init?.method).toBe('POST');
-    expect(JSON.parse(String(init?.body))).toEqual({
+    expect(JSON.parse(typeof init?.body === 'string' ? init.body : '{}')).toEqual({
       feedback_text: secretReport,
       feedback_for: 'mcp',
       source: 'mcp',

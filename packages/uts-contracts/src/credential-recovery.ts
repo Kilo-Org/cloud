@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { UTS_STAFF_AUTHORIZATION_HEADER } from './browser-sessions';
+import { UTS_STAFF_AUTHORIZATION_HEADER } from './staff';
 import { SourceVersionSchema, SubjectSchema } from './subjects';
 
 /**

@@ -95,36 +95,6 @@ export const KILO_WEB_ASSERTION_MAX_LIFETIME_SECONDS = 300;
 /** The sign-in method of a session the removed legacy bridge created; never a fresh sign-in. */
 export const LEGACY_SESSION_AMR = 'legacy_session';
 
-/**
- * The header carrying the approving operator's own UTS access token on a staff route (the
- * signing-key removal and the credential-recovery clear read the same header). One name, one
- * value: `UTS_KEYS_STAFF_TOKEN_HEADER` and `UTS_RECOVERY_STAFF_TOKEN_HEADER` alias it.
- */
-export const UTS_STAFF_AUTHORIZATION_HEADER = 'X-Uts-Staff-Authorization';
-
-/** The `amr` value of a passkey sign-in or step-up (the only AMR the staff-route tests pin). */
-export const UTS_PASSKEY_AMR = 'passkey';
-
-/**
- * Whether `amr` names a passkey sign-in whose `auth_time` is fresh at `nowSeconds`: signed in
- * within `maxAgeSeconds`, allowing 60 seconds of clock skew for an `auth_time` just ahead of
- * `nowSeconds` (an in-place step-up may advance it past `issued_at`, never far into the future).
- */
-export function isFreshPasskeyAuth(
-  amr: readonly string[] | undefined,
-  authTimeSeconds: number | undefined,
-  maxAgeSeconds: number,
-  nowSeconds: number
-): boolean {
-  return (
-    amr !== undefined &&
-    amr.includes(UTS_PASSKEY_AMR) &&
-    authTimeSeconds !== undefined &&
-    authTimeSeconds <= nowSeconds + 60 &&
-    nowSeconds - authTimeSeconds <= maxAgeSeconds
-  );
-}
-
 const INTERACTIVE_BROWSER_AMR = {
   oauth: true,
   sso: true,

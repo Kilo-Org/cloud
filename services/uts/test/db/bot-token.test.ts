@@ -253,7 +253,7 @@ describe('uts.mint_bot_token', () => {
   });
 
   it('refuses an ensurable internal bot whose subject revocation leaves its status active', async () => {
-    const accountId = await insertBot(ensurableInternalBotAccount('kwf-experiment-a').userId);
+    const accountId = await insertBot(ensurableInternalBotAccount('benchmark').userId);
     authorityFixture.member(accountId, ORG);
     expect((await store.mint(input(accountId))).outcome).toBe('issued');
     await owner.query(

@@ -17,7 +17,11 @@ import {
   TableHeader,
   TableRow,
 } from '@/components/ui/table';
-import { KILO_CI_BOT_PAYER_ORGANIZATION_ID } from '@kilocode/uts-contracts';
+import { isRetiredInternalBotBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
+import {
+  isEnsurableInternalBotAccount,
+  KILO_CI_BOT_PAYER_ORGANIZATION_ID,
+} from '@kilocode/uts-contracts';
 import {
   CI_BOT_DEFAULT_DAILY_LIMIT_USD,
   CI_BOTS,
@@ -49,6 +53,19 @@ export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) 
   // inserted server-side only when that bot has no cap yet, never used to reset existing caps.
   const [dirtyLimits, setDirtyLimits] = useState<ReadonlySet<string>>(new Set());
   const [overwriteLimits, setOverwriteLimits] = useState(false);
+  const [showBlocked, setShowBlocked] = useState(false);
+  const blockedCount = new Set(
+    (bots ?? []).filter(bot => Boolean(bot.blockedAt || bot.blockedReason)).map(bot => bot.id)
+  ).size;
+  const membershipCountByBotId = new Map<string, number>();
+  for (const row of bots ?? []) {
+    if (row.organizationId !== null) {
+      membershipCountByBotId.set(row.id, (membershipCountByBotId.get(row.id) ?? 0) + 1);
+    }
+  }
+  const visibleBots = showBlocked
+    ? (bots ?? [])
+    : (bots?.filter(bot => !bot.blockedAt && !bot.blockedReason) ?? []);
 
   const createMutation = useMutation(
     trpc.admin.internalBotUsers.create.mutationOptions({
@@ -73,6 +90,18 @@ export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) 
       },
       onError: error => {
         toast.error(error.message);
+      },
+    })
+  );
+
+  const removeMutation = useMutation(
+    trpc.admin.internalBotUsers.remove.mutationOptions({
+      onSuccess: result => {
+        void queryClient.invalidateQueries({ queryKey: listOptions.queryKey });
+        toast.success(`Removed ${result.id}`);
+      },
+      onError: error => {
+        toast.error(error.message || 'Failed to remove internal bot user');
       },
     })
   );
@@ -271,8 +300,18 @@ export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) 
       )}
 
       <Card>
-        <CardHeader>
+        <CardHeader className="flex flex-row items-center justify-between gap-4">
           <CardTitle>Internal bot users</CardTitle>
+          {blockedCount > 0 && (
+            <label className="flex items-center gap-2 text-sm text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={showBlocked}
+                onChange={event => setShowBlocked(event.target.checked)}
+              />
+              Show blocked ({blockedCount})
+            </label>
+          )}
         </CardHeader>
         <CardContent>
           {isLoading ? (
@@ -287,29 +326,65 @@ export function InternalBotUsers({ ensureEnabled }: { ensureEnabled: boolean }) 
                   <TableHead>Role</TableHead>
                   <TableHead>Status</TableHead>
                   <TableHead>Created</TableHead>
+                  <TableHead>Actions</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {bots?.length ? (
-                  bots.map(bot => (
-                    <TableRow key={`${bot.id}:${bot.organizationId ?? ''}`}>
-                      <TableCell className="font-mono">{bot.id}</TableCell>
-                      <TableCell>{bot.name}</TableCell>
-                      <TableCell className="font-mono">{bot.organizationId ?? '—'}</TableCell>
-                      <TableCell>{bot.role ?? '—'}</TableCell>
-                      <TableCell>
-                        {bot.blockedAt || bot.blockedReason ? (
-                          <Badge variant="destructive">Blocked</Badge>
-                        ) : (
-                          <Badge variant="secondary">Active</Badge>
-                        )}
-                      </TableCell>
-                      <TableCell>{new Date(bot.createdAt).toLocaleString()}</TableCell>
-                    </TableRow>
-                  ))
+                {visibleBots.length > 0 ? (
+                  visibleBots.map(bot => {
+                    const isBlocked = Boolean(bot.blockedAt || bot.blockedReason);
+                    const isRetired = isRetiredInternalBotBlockedReason(bot.blockedReason);
+                    const isRemovable =
+                      !isEnsurableInternalBotAccount(bot.id) &&
+                      (!isRetired || bot.organizationId !== null);
+                    return (
+                      <TableRow key={`${bot.id}:${bot.organizationId ?? ''}`}>
+                        <TableCell className="font-mono">{bot.id}</TableCell>
+                        <TableCell>{bot.name}</TableCell>
+                        <TableCell className="font-mono">{bot.organizationId ?? '—'}</TableCell>
+                        <TableCell>{bot.role ?? '—'}</TableCell>
+                        <TableCell>
+                          {isRetired ? (
+                            <Badge variant="destructive">Retired</Badge>
+                          ) : isBlocked ? (
+                            <Badge variant="destructive">Blocked</Badge>
+                          ) : (
+                            <Badge variant="secondary">Active</Badge>
+                          )}
+                        </TableCell>
+                        <TableCell>{new Date(bot.createdAt).toLocaleString()}</TableCell>
+                        <TableCell>
+                          {isRemovable ? (
+                            <Button
+                              variant="destructive"
+                              size="sm"
+                              disabled={removeMutation.isPending}
+                              onClick={() => {
+                                const membershipCount = membershipCountByBotId.get(bot.id) ?? 0;
+                                const confirmed = window.confirm(
+                                  `Permanently retire ${bot.id} globally? This blocks the bot across all organizations and removes ${membershipCount} organization membership${membershipCount === 1 ? '' : 's'}.`
+                                );
+                                if (confirmed) {
+                                  removeMutation.mutate({ userId: bot.id });
+                                }
+                              }}
+                            >
+                              Remove
+                            </Button>
+                          ) : (
+                            '—'
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })
                 ) : (
                   <TableRow>
-                    <TableCell colSpan={6}>No internal bot users yet.</TableCell>
+                    <TableCell colSpan={7}>
+                      {bots?.length
+                        ? 'No active internal bot users.'
+                        : 'No internal bot users yet.'}
+                    </TableCell>
                   </TableRow>
                 )}
               </TableBody>

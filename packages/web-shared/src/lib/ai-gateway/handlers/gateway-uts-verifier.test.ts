@@ -6,7 +6,6 @@ import {
   KILO_GATEWAY_AUDIENCE,
   KILO_GATEWAY_INFERENCE_SCOPE,
   KILO_CI_BOT_PAYER_ORGANIZATION_ID,
-  KWF_INFERENCE_GRANTS,
 } from '@kilocode/uts-contracts';
 import { createVerifier } from '@kilocode/verify';
 import {
@@ -77,20 +76,16 @@ test('isolates verified Gateway bot grants by workload, subject, route and payer
           : null,
     },
   });
-  const controlGrant = KWF_INFERENCE_GRANTS.find(grant => grant.workload === 'kwf-drain');
-  if (!controlGrant) throw new Error('expected kwf-drain inference grant');
-  const payer = controlGrant.organizationId;
-  const subject = 'bot-internal-kwf-factory-control';
-  const workload = controlGrant.workload;
-  const route = { allowInternalBot: true, requestedOrganizationId: null };
+  const payer = BOUNCER_WATCH_BOT.organizationId;
+  const route = { watch: true, requestedOrganizationId: null };
   const verify = async (claims: Record<string, unknown>, context?: GatewayChatContext) =>
     verifyGatewayUtsAccess(
       `Bearer ${await fixture.token({
         aud: KILO_GATEWAY_AUDIENCE,
         scope: KILO_GATEWAY_INFERENCE_SCOPE,
-        sub: subject,
-        client_id: workload,
-        req: workload,
+        sub: BOUNCER_WATCH_BOT.userId,
+        client_id: BOUNCER_WATCH_BOT.workload,
+        req: BOUNCER_WATCH_BOT.workload,
         org: payer,
         bot_user: true,
         ...claims,
@@ -100,40 +95,15 @@ test('isolates verified Gateway bot grants by workload, subject, route and payer
       context
     );
 
-  for (const grant of KWF_INFERENCE_GRANTS) {
-    for (const sub of grant.subjects) {
-      expect(await verify({ sub, client_id: grant.workload, req: grant.workload }, route)).toEqual({
-        kind: 'uts-internal-bot',
-        subject: sub,
-        organizationId: payer,
-      });
-    }
-  }
-  const nowSec = Math.floor(Date.now() / 1000);
+  // Retired legacy KWF bot grants are refused even on routes with allowInternalBot.
   expect(
     await verify(
       {
-        sub: subject,
-        client_id: workload,
-        req: workload,
-        iat: nowSec,
-        exp: nowSec + 3600,
+        sub: 'bot-internal-kwf-factory-control',
+        client_id: 'kwf-drain',
+        req: 'kwf-drain',
       },
-      route
-    )
-  ).toEqual({
-    kind: 'uts-internal-bot',
-    subject,
-    organizationId: payer,
-  });
-  expect(
-    await verify(
-      {
-        sub: 'bot-internal-kwf-factory-work-items',
-        client_id: 'kwf-dashboard',
-        req: 'kwf-dashboard',
-      },
-      route
+      { allowInternalBot: true, requestedOrganizationId: null }
     )
   ).toEqual(expect.objectContaining({ kind: 'refused', status: 403, reason: 'non_user_grant' }));
   const ci = GATEWAY_CI_BOTS['ci-kilocode-docs-sync'];
@@ -158,20 +128,10 @@ test('isolates verified Gateway bot grants by workload, subject, route and payer
     });
   }
   expect(await verify({ org: payer.toUpperCase() }, route)).toEqual({
-    kind: 'uts-internal-bot',
-    subject,
+    kind: 'uts-watch',
+    subject: BOUNCER_WATCH_BOT.userId,
     organizationId: payer,
   });
-  expect(
-    await verify(
-      {
-        sub: BOUNCER_WATCH_BOT.userId,
-        client_id: BOUNCER_WATCH_BOT.workload,
-        req: BOUNCER_WATCH_BOT.workload,
-      },
-      { watch: true, requestedOrganizationId: payer }
-    )
-  ).toMatchObject({ kind: 'uts-watch' });
   expect(
     await verify(
       {

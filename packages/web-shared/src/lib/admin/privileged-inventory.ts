@@ -855,7 +855,11 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
     file: 'apps/web/src/routers/admin/internal-bot-users-router.ts',
     actionClass: 'sensitive_write',
     surface: 'trpc',
-    reads: [{ snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' }],
+    reads: [
+      { snippet: 'eq(kilocode_users.is_admin,false)', use: 'target_metadata' },
+      { snippet: 'isAdmin:kilocode_users.is_admin', use: 'target_metadata' },
+      { snippet: 'if(!user.isBot||user.isAdmin||user.isSuperAdmin)', use: 'target_metadata' },
+    ],
   },
   {
     id: 'internal.admin.actionAudit',
@@ -1209,10 +1213,6 @@ export const internalElevationSites: readonly InternalElevationSite[] = [
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'session.isAdmin=castToken.isAdmin||false;', use: 'claim' },
       { snippet: 'if(opts.adminOnly&&!user.is_admin)', use: 'prefilter' },
-      {
-        snippet: 'if(internalBot&&user&&(!user.is_bot||user.is_admin||user.is_super_admin))',
-        use: 'guard',
-      },
     ],
   },
   {
@@ -1540,6 +1540,7 @@ export const TARGET_ID_FIELD_BY_ADMIN_PROCEDURE: Record<string, string | null> =
   'admin.internalBotUsers.create': 'organizationId',
   'admin.internalBotUsers.provisionCiBots': null,
   'admin.internalBotUsers.ensureInternalBot': 'bot',
+  'admin.internalBotUsers.remove': 'userId',
   'admin.salesDemo.reset': 'organizationId',
   'admin.readProxy.revokeToken': 'tokenId',
   'admin.readProxy.revokeAllForUser': 'targetUserId',

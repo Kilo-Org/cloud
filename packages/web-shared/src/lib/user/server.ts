@@ -116,10 +116,6 @@ import {
   type UtsEnvironment,
 } from '@kilocode/uts-contracts';
 import { isBenchmarkBotGrant } from '@kilocode/web-shared/lib/user/benchmark-bot-grant';
-import {
-  isKiloApiInternalBotScope,
-  kiloApiInternalBotGrant,
-} from '@kilocode/web-shared/lib/user/kilo-api-bearer';
 import { reportRetiredNextAuthCookieIgnored } from '@kilocode/web-shared/lib/user/retired-nextauth-cookie';
 import { extractBearerToken } from '@kilocode/worker-utils/extract-bearer-token';
 import {
@@ -147,7 +143,6 @@ import {
 import type { KiloApiUtsRefusalCode } from '@kilocode/web-shared/lib/trpc/transport';
 import {
   orgPendingInteractionsGrant,
-  matchesInternalBotGrant,
   utsScopeEntry,
   type OrgPendingInteractionsGrant,
 } from '@kilocode/uts-contracts';
@@ -1922,27 +1917,8 @@ async function resolveKiloApiBearer(
   }
   const { subject, org, sessionId, clientId, actor } = verified.caller;
   const { claims } = verified;
-  const { scope } = uts;
-  const internalBot = isKiloApiInternalBotScope(scope);
-  if (internalBot) {
-    const grant = kiloApiInternalBotGrant(scope);
-    if (
-      uts.internalBotGrant !== true ||
-      routeOrganizationId !== grant.organizationId ||
-      !matchesInternalBotGrant(claims, grant)
-    ) {
-      return utsInsufficientScope(
-        'internal_bot_grant_not_allowed',
-        verifierState.resource,
-        uts.scope
-      );
-    }
-  }
-  // Neither a runtime lease nor an internal bot grant outlives its expiry within verifier skew.
-  if (
-    (internalBot || uts.runtimeActor !== undefined) &&
-    claims.exp <= Math.floor(Date.now() / 1000)
-  ) {
+  // A runtime lease never outlives its expiry within verifier skew.
+  if (uts.runtimeActor !== undefined && claims.exp <= Math.floor(Date.now() / 1000)) {
     return bearerGateRefusal(
       401,
       'expired',
@@ -2040,9 +2016,6 @@ async function resolveKiloApiBearer(
     const user = await findUserById(subject, accountDb);
     if ((uts.benchmarkBotOnly || benchmarkGrant) && user && !user.is_bot) {
       return bearerGateRefusal(403, 'benchmark_account', { error: 'access_denied' }, {});
-    }
-    if (internalBot && user && (!user.is_bot || user.is_admin || user.is_super_admin)) {
-      return bearerGateRefusal(403, 'internal_bot_account', { error: 'access_denied' }, {});
     }
     result = await validateUserAuthorization({
       kiloUserId: subject,

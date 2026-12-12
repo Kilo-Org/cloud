@@ -48,6 +48,12 @@ const PAT_MAX_RETRY_MS = 60_000;
 export const MAX_INSTANCE_ENTRIES = 10_000;
 /** Hard size bound of the per-address window bookkeeping; the oldest window goes first. */
 export const MAX_TRACKED_ADDRESSES = 10_000;
+/**
+ * How long an instance reuses the shared-cache keys it read, so a shared read does not read the
+ * secrets bundle on every request. A write, an entry signed by another version, and a failed
+ * verification always read the bundle, so a rotation or a retired key still takes effect at once.
+ */
+const SHARED_CACHE_KEYS_TTL_MS = 60_000;
 
 /** What UTS holds for an active PAT: one audience and one scope. `expiresAt` is in seconds. */
 export const PatRecordSchema = z.strictObject({
@@ -150,7 +156,7 @@ export type PatRequest = { clientAddress: string; waitUntil: WaitUntil; scope: C
 
 export type CredentialResolver<R> = {
   /**
-   * Starts the shared-cache read for `hash` when the instance holds no live entry for it, so the
+   * Starts the shared-cache read for `hash` when no held entry can answer the request, so the
    * caller can run it alongside the feed read; null when there is nothing to read. Never rejects.
    */
   prefetch(hash: string, request: PatRequest): Promise<CachedAnswer<R> | null> | null;
@@ -205,6 +211,8 @@ function patSharedCache(config: PatConfig): CredentialSharedCache<PatRecord> | n
   const readKeys = rawKeys;
   /** Imported HMAC keys by version; a version whose secret changed is imported again. */
   const hmacKeys = new Map<string, { secret: string; key: CryptoKey }>();
+  /** The bundle's keys as last read, with when; see `SHARED_CACHE_KEYS_TTL_MS`. */
+  let bundle: { keys: PatCacheKeys; readAt: number } | null = null;
   function sharedKey(hash: string): string {
     return `pat:${config.workload}:${hash}`;
   }
@@ -223,14 +231,21 @@ function patSharedCache(config: PatConfig): CredentialSharedCache<PatRecord> | n
     return imported;
   }
 
-  /** The bundle's keys now; imported keys of versions it no longer lists are dropped. */
-  async function currentKeys(waitUntil: WaitUntil): Promise<PatCacheKeys> {
+  /**
+   * The bundle's keys, read now or from the recent read; imported keys of versions it no longer
+   * lists are dropped on every read.
+   */
+  async function currentKeys(waitUntil: WaitUntil, fresh = false): Promise<PatCacheKeys> {
+    if (!fresh && bundle !== null && Date.now() - bundle.readAt < SHARED_CACHE_KEYS_TTL_MS) {
+      return bundle.keys;
+    }
     const keys = await readKeys({ waitUntil });
     for (const version of hmacKeys.keys()) {
       if (version !== keys.current.version && version !== keys.previous?.version) {
         hmacKeys.delete(version);
       }
     }
+    bundle = { keys, readAt: Date.now() };
     return keys;
   }
 
@@ -244,20 +259,30 @@ function patSharedCache(config: PatConfig): CredentialSharedCache<PatRecord> | n
       const text = await sharedCache.get(key);
       if (text === null) return null;
       const envelope = EnvelopeSchema.parse(JSON.parse(text));
-      const { current, previous } = await currentKeys(waitUntil);
-      const signing =
-        current.version === envelope.k
-          ? current
-          : previous !== undefined && previous.version === envelope.k
-            ? previous
-            : null;
-      if (signing === null) return null;
-      const valid = await crypto.subtle.verify(
-        'HMAC',
-        await hmacKey(signing),
-        Uint8Array.from(atob(envelope.m), c => c.charCodeAt(0)),
-        new TextEncoder().encode(`${key}\n${envelope.e}`)
-      );
+      const mac = Uint8Array.from(atob(envelope.m), c => c.charCodeAt(0));
+      const signed = new TextEncoder().encode(`${key}\n${envelope.e}`);
+      const verify = async (keys: PatCacheKeys): Promise<boolean> => {
+        const { current, previous } = keys;
+        const signing =
+          current.version === envelope.k
+            ? current
+            : previous !== undefined && previous.version === envelope.k
+              ? previous
+              : null;
+        if (signing === null) return false;
+        try {
+          return await crypto.subtle.verify('HMAC', await hmacKey(signing), mac, signed);
+        } catch {
+          return false;
+        }
+      };
+      // A cached bundle may have retired the version an older entry names, so a cached read is
+      // trusted only for an entry the current key signed; anything else is checked against a read
+      // taken now. That read is the bundle's answer and is never repeated.
+      const cached = bundle !== null && Date.now() - bundle.readAt < SHARED_CACHE_KEYS_TTL_MS;
+      const keys = await currentKeys(waitUntil);
+      let valid = !cached || keys.current.version === envelope.k ? await verify(keys) : false;
+      if (!valid && cached) valid = await verify(await currentKeys(waitUntil, true));
       if (!valid) return null;
       const entry = SharedEntrySchema.parse(JSON.parse(envelope.e));
       const maxTtl = entry.kind === 'found' ? PAT_POSITIVE_TTL_MS : PAT_NEGATIVE_TTL_MS;
@@ -286,7 +311,9 @@ function patSharedCache(config: PatConfig): CredentialSharedCache<PatRecord> | n
       try {
         const key = sharedKey(hash);
         const e = JSON.stringify(entry);
-        const signing = (await currentKeys(waitUntil)).current;
+        // A write always reads the bundle: a running instance signs with the current key even
+        // inside the read cache's lifetime.
+        const signing = (await currentKeys(waitUntil, true)).current;
         const mac = new Uint8Array(
           await crypto.subtle.sign(
             'HMAC',
@@ -510,23 +537,13 @@ export function createCredentialResolver<R>(
         awaited = null;
         continue;
       }
-
-      if (!sharedChecked && attempt === undefined) {
-        sharedChecked = true;
-        const read = sharedRead ?? options.shared?.read(hash, now, request.waitUntil) ?? null;
-        sharedRead = null;
-        const shared = await read;
-        if (shared !== null) store(hash, { ...shared, attemptStartedAt: now });
-        // Another request may have answered or started a lookup meanwhile: look again.
-        continue;
-      }
-
       const failure = failures.get(hash);
       const backingOff = failure !== undefined && now < failure.retryAt;
 
       // Stale-while-revalidate: an expired positive entry serves up to 10 minutes past its expiry,
-      // refreshed by at most one background lookup at a time. The caller has already required a
-      // feed head under 60 s.
+      // refreshed by at most one background lookup at a time, so a request never waits on the
+      // shared cache below for an answer the instance already holds. The caller has already
+      // required a feed head under 60 s.
       if (entry?.kind === 'found' && now < entry.expiresAt + PAT_MAX_STALE_MS) {
         if (
           attempt === undefined &&
@@ -537,6 +554,16 @@ export function createCredentialResolver<R>(
           start(hash, request, now);
         }
         return answer(entry);
+      }
+
+      if (!sharedChecked && attempt === undefined) {
+        sharedChecked = true;
+        const read = sharedRead ?? options.shared?.read(hash, now, request.waitUntil) ?? null;
+        sharedRead = null;
+        const shared = await read;
+        if (shared !== null) store(hash, { ...shared, attemptStartedAt: now });
+        // Another request may have answered or started a lookup meanwhile: look again.
+        continue;
       }
 
       if (attempt !== undefined) {
@@ -562,9 +589,12 @@ export function createCredentialResolver<R>(
     prefetch(hash, request) {
       const now = Date.now();
       const entry = held(hash);
-      if (options.shared === null || (entry !== undefined && now < entry.expiresAt)) {
-        return null;
-      }
+      // A live entry answers at once, and an expired positive one keeps serving while it refreshes
+      // (see `resolve`): neither waits on the shared cache, so neither starts a read.
+      const staleServes =
+        entry !== undefined &&
+        now < entry.expiresAt + (entry.kind === 'found' ? PAT_MAX_STALE_MS : 0);
+      if (options.shared === null || staleServes) return null;
       return options.shared.read(hash, now, request.waitUntil);
     },
     resolve,

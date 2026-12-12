@@ -79,6 +79,29 @@ export async function handleAccountId(db: UtsDb, handleHash: Uint8Array): Promis
   return row?.accountId ?? null;
 }
 
+/**
+ * The account a live browser session handle belongs to: an active, unexpired session only, so a
+ * dead or expired handle never triggers a wasted authority pre-read. A held account's session is
+ * still `active` here and flows on to the transaction, which answers the retryable hold.
+ */
+export async function liveHandleAccountId(
+  db: UtsDb,
+  handleHash: Uint8Array
+): Promise<string | null> {
+  const [row] = await db
+    .select({ accountId: browserSessions.accountId })
+    .from(browserSessions)
+    .where(
+      and(
+        eq(browserSessions.handleHash, bytes(handleHash)),
+        eq(browserSessions.status, 'active'),
+        gt(browserSessions.idleExpiresAt, sql`now()`),
+        gt(browserSessions.expiresAt, sql`now()`)
+      )
+    );
+  return row?.accountId ?? null;
+}
+
 /** The account and organization a ticket binds. */
 export async function ticketBinding(db: UtsDb, ticketHash: Uint8Array): Promise<OrgBinding | null> {
   const [row] = await db

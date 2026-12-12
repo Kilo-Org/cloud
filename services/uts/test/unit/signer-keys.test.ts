@@ -291,7 +291,7 @@ describe('signerKeysAnswer', () => {
     expect(read.reads).toEqual([T0, T0 + SIGNER_READ_DEADLINE_MS]);
   });
 
-  it('reads the signers at most once per shard per 2 seconds, however many isolates ask', async () => {
+  it('reads the signers at most once per shard per copy window, however many isolates ask', async () => {
     const shards = Array.from({ length: KEY_SET_SHARD_COUNT }, () => ({
       cache: newSignerKeysCache(),
       read: reader(async () => all()),
@@ -311,7 +311,7 @@ describe('signerKeysAnswer', () => {
       );
     }
     for (const { read } of shards) {
-      expect(read.reads).toEqual([0, 2000, 4000, 6000, 8000].map(offset => T0 + offset));
+      expect(read.reads).toEqual([0, SIGNER_KEYS_COPY_MS].map(offset => T0 + offset));
     }
   });
 });

@@ -403,7 +403,7 @@ export async function handleDevRequest(
   }
   const body = DevSignRequestSchema.safeParse(await request.json().catch(() => undefined));
   if (!body.success) return jsonResponse({ error: 'invalid_request' }, 400);
-  const signer = await signerForGrant(body.data.grantId);
+  const signer = signerForGrant(body.data.grantId);
   const result = await getSignerStub(env, config, signer).sign(body.data.claims);
   if (result.status === 'refused') return jsonResponse({ error: result.reason }, 400);
   if (result.status === 'unavailable')

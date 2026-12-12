@@ -71,8 +71,11 @@ import {
   replicaAccountCheck,
 } from './account/check';
 import { handleGrantsLiveRequest, identityStoreGrantsLive } from './grants/live';
-import { isBrowserSessionPath } from './bff/routes';
+import { handleBrowserSessionRequest, isBrowserSessionPath } from './bff/routes';
 import { webClientKeys } from './bff/client-auth';
+import type { WebClientDeps } from './bff/deps';
+import { webSessionAccess } from './bff/store';
+import { memoizeOrgsDirectory, memoizeSsoAuthority } from './sso-authority/cache';
 import { type HandleWindows } from './bff/limits';
 import { webClientUnavailable } from './bff/responses';
 import { type AccountDeps, handleAccountRequest, isAccountPath } from './account/routes';
@@ -227,6 +230,8 @@ const delegationWindows = {
 };
 /** The workflow-grant create route's per-handle call windows, per isolate (src/bff/limits.ts). */
 const workflowWindows: HandleWindows = new Map();
+/** The browser-session API's per-handle call windows, per isolate (src/bff/limits.ts). */
+const browserSessionWindows: HandleWindows = new Map();
 const BITBUCKET_REVOKE_PATHS = new Map<string, 'workspace-access-token' | 'code-review'>([
   [UTS_BITBUCKET_WORKSPACE_ACCESS_TOKEN_GRANT_REVOKE_PATH, 'workspace-access-token'],
   [UTS_BITBUCKET_CODE_REVIEW_GRANT_REVOKE_PATH, 'code-review'],
@@ -272,6 +277,43 @@ function fallbackPorts(
   return {
     orgs: mint.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx),
     sso: mint.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx),
+  };
+}
+
+/**
+ * The browser-session routes' deps alone, so a BFF request never builds the whole OAuth,
+ * sign-in and exchange dependency graph. The memoized authority ports are built only when an
+ * organization-bound statement actually invokes one of them; an account-only route (a session
+ * read, an end, a device list) never constructs the STS authority closures. A test entry's
+ * signer, scopes and authority overrides (`options`) apply exactly as through the OAuth
+ * service; the deployed entry's STS callers never reach these routes.
+ */
+function browserSessionDeps(
+  env: Env,
+  ctx: ExecutionContext,
+  config: UtsConfig,
+  options: MintOptions | null,
+  connectionString: string
+): WebClientDeps {
+  let ports: AuthorityPorts | null = null;
+  const builtPorts = (): AuthorityPorts =>
+    (ports ??= {
+      orgs: memoizeOrgsDirectory(options?.orgsDirectory ?? stsOrgsDirectory(env.STS, config, ctx)),
+      sso: memoizeSsoAuthority(options?.ssoAuthority ?? stsSsoAuthority(env.STS, config, ctx)),
+    });
+  const lazyPorts: AuthorityPorts = {
+    orgs: input => builtPorts().orgs(input),
+    sso: input => builtPorts().sso(input),
+  };
+  return {
+    config,
+    keys: () => webClientKeys(env),
+    sessions: webSessionAccess(connectionString, ctx, lazyPorts),
+    sign: options?.signer ?? signerAccess(env, config),
+    scopes: options?.scopes ?? utsScopeEntry,
+    publish: feedPublisher(env, config, ctx),
+    windows: browserSessionWindows,
+    now: Date.now,
   };
 }
 
@@ -672,6 +714,19 @@ async function handleMintRequest(
       lookup: lookupRoute(env, ctx, config, identityStoreBotKeyLookup, lookupBotKeyHash),
       touch: botKeyLastUsedTouch(env, ctx),
     });
+  }
+  if (isBrowserSessionPath(pathname)) {
+    const binding = identityStoreBinding(env);
+    if (binding.kind === 'unprovisioned') {
+      // The web BFF reads this as "not yet", never as "no such session".
+      return webClientUnavailable();
+    }
+    const handled = await handleBrowserSessionRequest(
+      request,
+      pathname,
+      browserSessionDeps(env, ctx, config, options, binding.connectionString)
+    );
+    if (handled !== null) return handled;
   }
   let deployedMint: MintOptions | undefined;
   const mintOf = () => options ?? (deployedMint ??= { ...DEPLOYED, ...deployedOf() });

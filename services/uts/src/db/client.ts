@@ -2,7 +2,6 @@ import { DrizzleQueryError } from 'drizzle-orm';
 import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { z } from 'zod';
-import * as schema from './schema';
 
 /**
  * Identity-store access for the UTS Workers, through Hyperdrive with `pg`, the driver that
@@ -129,10 +128,10 @@ function rethrowDrizzleError(error: unknown): never {
   throw error;
 }
 
-export type UtsDb = Omit<NodePgDatabase<typeof schema>, 'transaction'>;
+export type UtsDb = Omit<NodePgDatabase, 'transaction'>;
 
 export function createUtsDb(client: pg.Client): UtsDb {
-  return drizzle({ client, schema });
+  return drizzle({ client });
 }
 
 // Put the bounds in the same round trip as BEGIN, so even an interrupted caller leaves a

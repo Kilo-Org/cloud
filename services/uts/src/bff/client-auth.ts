@@ -51,7 +51,7 @@ export type WebClientKeys =
   | { status: 'misconfigured' }
   | { status: 'ready'; keys: ClientKeys };
 
-type ParsedKeys = { raw: string; keys: Promise<WebClientKeys> } | null;
+type ParsedKeys = { raw: string; keys: WebClientKeys } | null;
 /** The keys of the last value of each var this isolate parsed: one value per Worker version. */
 let parsedClient: ParsedKeys = null;
 
@@ -87,13 +87,14 @@ export async function webClientKeys(
 ): Promise<WebClientKeys> {
   const raw = env.KILO_WEB_CLIENT_JWKS;
   if (raw === undefined || raw === '') return { status: 'unconfigured' };
-  if (parsedClient === null || parsedClient.raw !== raw) {
-    parsedClient = {
-      raw,
-      keys: parseKeys(raw),
-    };
-  }
-  return await parsedClient.keys;
+  if (parsedClient !== null && parsedClient.raw === raw) return parsedClient.keys;
+  // Only resolved plain data is shared across requests, never a promise: concurrent cold
+  // requests each parse on their own and publish their result when it settles, and a parse
+  // that throws (a failed import) is never cached. A result for a value a newer request has
+  // already replaced does not overwrite the newer cache entry.
+  const keys = await parseKeys(raw);
+  if (parsedClient === null || parsedClient.raw === raw) parsedClient = { raw, keys };
+  return keys;
 }
 
 /** A verified JWT's single-use id: the statement records `jti` under `jkt` until `expiresAt`. */
@@ -108,6 +109,21 @@ const HeaderSchema = z.strictObject({
 /** A `jti` the statement can store: 16 to 128 URL-safe characters. */
 const JtiSchema = z.string().regex(/^[A-Za-z0-9._~-]{16,128}$/);
 const Seconds = z.number().int().positive();
+
+/**
+ * The claims of a client assertion, built once for the isolate instead of once per call. The
+ * audience is checked in plain code against the endpoint URL, which every caller passes, so a
+ * wrong audience is refused exactly as the literal asserted before.
+ */
+const ClientAssertionClaimsSchema = z.looseObject({
+  iss: z.literal(KILO_WEB_CLIENT_ID),
+  sub: z.literal(KILO_WEB_CLIENT_ID),
+  aud: z.string().min(1),
+  iat: Seconds,
+  exp: Seconds,
+  jti: JtiSchema,
+  recovery: BrowserRecoveryBindingSchema.optional(),
+});
 
 type Verified = { claims: unknown; use: { jkt: Uint8Array; exp: number } };
 
@@ -203,19 +219,10 @@ export async function authenticateWebClient(
   }
   const verified = await verifyJwt(assertion.value, keys.keys, null, nowSeconds);
   if (verified === null) return { status: 'refused' };
-  const claims = z
-    .looseObject({
-      iss: z.literal(KILO_WEB_CLIENT_ID),
-      sub: z.literal(KILO_WEB_CLIENT_ID),
-      aud: z.literal(audience),
-      iat: Seconds,
-      exp: Seconds,
-      jti: JtiSchema,
-      recovery: BrowserRecoveryBindingSchema.optional(),
-    })
-    .safeParse(verified.claims);
+  const claims = ClientAssertionClaimsSchema.safeParse(verified.claims);
   if (
     !claims.success ||
+    claims.data.aud !== audience ||
     !lifetimeOk(
       claims.data.iat,
       claims.data.exp,

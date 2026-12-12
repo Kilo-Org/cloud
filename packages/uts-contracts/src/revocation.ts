@@ -646,16 +646,43 @@ export function httpsFeedSources(feedOrigin: string, fetcher: FeedFetch): UtsFee
   };
 }
 
+const BASE64URL_TEXT_DECODER = new TextDecoder();
+const BASE64URL_ALPHABET = new TextEncoder().encode(
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'
+);
+
 /** Base64url without padding (RFC 4648 section 5), as the bootstrap body and list hashes use. */
 export function encodeBase64Url(bytes: Uint8Array): string {
-  let binary = '';
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '');
+  const len = bytes.length;
+  const full = len - (len % 3);
+  const rem = len - full;
+  const out = new Uint8Array((full / 3) * 4 + (rem === 0 ? 0 : rem + 1));
+  let o = 0;
+  for (let i = 0; i < full; i += 3) {
+    const n = ((bytes[i] ?? 0) << 16) | ((bytes[i + 1] ?? 0) << 8) | (bytes[i + 2] ?? 0);
+    out[o++] = BASE64URL_ALPHABET[n >>> 18] ?? 0;
+    out[o++] = BASE64URL_ALPHABET[(n >>> 12) & 63] ?? 0;
+    out[o++] = BASE64URL_ALPHABET[(n >>> 6) & 63] ?? 0;
+    out[o++] = BASE64URL_ALPHABET[n & 63] ?? 0;
+  }
+  if (rem === 1) {
+    const n = bytes[full] ?? 0;
+    out[o++] = BASE64URL_ALPHABET[n >>> 2] ?? 0;
+    out[o++] = BASE64URL_ALPHABET[(n & 3) << 4] ?? 0;
+  } else if (rem === 2) {
+    const n = ((bytes[full] ?? 0) << 8) | (bytes[full + 1] ?? 0);
+    out[o++] = BASE64URL_ALPHABET[n >>> 10] ?? 0;
+    out[o++] = BASE64URL_ALPHABET[(n >>> 4) & 63] ?? 0;
+    out[o++] = BASE64URL_ALPHABET[(n & 15) << 2] ?? 0;
+  }
+  return BASE64URL_TEXT_DECODER.decode(out);
 }
 
 export function decodeBase64Url(value: string): Uint8Array<ArrayBuffer> {
   const binary = atob(value.replaceAll('-', '+').replaceAll('_', '/'));
-  return Uint8Array.from(binary, char => char.charCodeAt(0));
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
 }
 
 /** The list hash of `bytes`: the base64url SHA-256 the head carries as `list_hash`. */

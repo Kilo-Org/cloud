@@ -91,7 +91,7 @@ export type SignerAccess = (
 
 export function signerAccess(env: Env, config: UtsConfig): SignerAccess {
   return async (grantId, claims) => {
-    const signer = await signerForGrant(grantId);
+    const signer = signerForGrant(grantId);
     let result: SignManyResult;
     try {
       result = await getSignerStub(env, config, signer).signMany(claims);

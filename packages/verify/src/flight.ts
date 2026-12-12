@@ -20,7 +20,7 @@
 export type WaitUntil = (promise: Promise<unknown>) => void;
 
 /** How often a request waiting on another request's call looks at the shared state again. */
-export const POLL_MS = 25;
+export const POLL_MS = 5;
 
 /** Longest a request's `waitUntil` keeps an unanswered call alive after the request returns. */
 export const KEEP_ALIVE_MS = 30_000;

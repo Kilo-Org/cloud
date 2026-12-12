@@ -208,23 +208,46 @@ const JwksDocumentSchema = z.object({ keys: z.array(z.unknown()) });
 /** Whose key set: STS publishes token keys only; UTS publishes token keys and feed keys. */
 export type KeySetKind = 'sts' | 'uts';
 
+/** A key this isolate already imported, with the JWK `x` it was imported from. */
+export type ImportedKey = { x: string; key: CryptoKey };
+
+/**
+ * The keys of a held set, one entry per `<namespace>:<kid>`: a refresh of the same key under the
+ * same `x` reuses its `CryptoKey` instead of importing it again.
+ */
+export type KeyReuse = ReadonlyMap<string, ImportedKey>;
+
 /** The keys of one key-set body, by `kid`. */
 export type ImportedKeys = {
   tokenKeys: ReadonlyMap<string, CryptoKey>;
   /** UTS revocation-feed keys; always empty for STS. */
   feedKeys: ReadonlyMap<string, CryptoKey>;
+  /** The same keys with their source `x`, which a later refresh can reuse. */
+  reuse: KeyReuse;
 };
+
+/** The two `kid` namespaces of a key set: their keys never stand in for one another. */
+const TOKEN_NAMESPACE = 'token';
+const FEED_NAMESPACE = 'feed';
 
 /**
  * The Ed25519 keys of a key-set body, split by `kid` prefix: a `UTS_FEED_KID_PREFIX` key is a feed
  * key in a UTS set and skipped in an STS set; a UTS token key must carry `UTS_TOKEN_KID_PREFIX`.
  * Entries of another type and UTS entries under neither prefix are skipped; a duplicate `kid`
  * refuses the set.
+ *
+ * `reuse` holds the keys of the set this fetch replaces, keyed as `ImportedKeys.reuse` is: a key
+ * whose `(namespace, kid, x)` matches verbatim keeps its `CryptoKey`, so a refresh that changes a
+ * few keys imports only those. Every entry is validated and classified before any import, and the
+ * new maps are installed only once every import succeeded.
  */
-export async function importKeySet(body: unknown, kind: KeySetKind): Promise<ImportedKeys> {
+export async function importKeySet(
+  body: unknown,
+  kind: KeySetKind,
+  reuse?: KeyReuse
+): Promise<ImportedKeys> {
   const document = JwksDocumentSchema.parse(body);
-  const tokenKeys = new Map<string, CryptoKey>();
-  const feedKeys = new Map<string, CryptoKey>();
+  const classified: { namespace: string; kid: string; x: string }[] = [];
   const seen = new Set<string>();
   for (const entry of document.keys) {
     const parsed = Ed25519PublicJwkSchema.safeParse(entry);
@@ -233,22 +256,38 @@ export async function importKeySet(body: unknown, kind: KeySetKind): Promise<Imp
     if (seen.has(kid)) throw new Error(`key set lists kid ${kid} twice`);
     seen.add(kid);
     const isFeedKey = kid.startsWith(UTS_FEED_KID_PREFIX);
-    const target = isFeedKey
+    const namespace = isFeedKey
       ? kind === 'uts'
-        ? feedKeys
+        ? FEED_NAMESPACE
         : null
       : kind === 'sts' || kid.startsWith(UTS_TOKEN_KID_PREFIX)
-        ? tokenKeys
+        ? TOKEN_NAMESPACE
         : null;
-    if (target === null) continue;
-    const key = await crypto.subtle.importKey(
-      'jwk',
-      { kty: 'OKP', crv: 'Ed25519', x },
-      { name: 'Ed25519' },
-      false,
-      ['verify']
-    );
-    target.set(kid, key);
+    if (namespace === null) continue;
+    classified.push({ namespace, kid, x });
+  }
+  const imported = await Promise.all(
+    classified.map(async ({ namespace, kid, x }) => {
+      const held = reuse?.get(`${namespace}:${kid}`);
+      const key =
+        held !== undefined && held.x === x
+          ? held.key
+          : await crypto.subtle.importKey(
+              'jwk',
+              { kty: 'OKP', crv: 'Ed25519', x },
+              { name: 'Ed25519' },
+              false,
+              ['verify']
+            );
+      return { namespace, kid, x, key };
+    })
+  );
+  const tokenKeys = new Map<string, CryptoKey>();
+  const feedKeys = new Map<string, CryptoKey>();
+  const keys = new Map<string, ImportedKey>();
+  for (const { namespace, kid, x, key } of imported) {
+    (namespace === FEED_NAMESPACE ? feedKeys : tokenKeys).set(kid, key);
+    keys.set(`${namespace}:${kid}`, { x, key });
   }
   // A UTS set with no token key or no feed key is a degraded answer: taking it would overwrite a
   // working cached set with one that verifies no token or no feed head, so the fetch fails and the
@@ -256,7 +295,7 @@ export async function importKeySet(body: unknown, kind: KeySetKind): Promise<Imp
   if (kind === 'uts' && (tokenKeys.size === 0 || feedKeys.size === 0)) {
     throw new Error('UTS key set is incomplete');
   }
-  return { tokenKeys, feedKeys };
+  return { tokenKeys, feedKeys, reuse: keys };
 }
 
 export type KeyLookup =
@@ -444,7 +483,8 @@ export function createKeySetCache(source: JwksSource, kind: KeySetKind): KeySetC
         const { body, age, oldestAge, oldestReadAtSeconds, incompleteSigners } = await source(
           AbortSignal.timeout(JWKS_FETCH_TIMEOUT_MS)
         );
-        const keys = await importKeySet(body, kind);
+        // Importing reuses the keys of the held set: an unchanged key keeps its `CryptoKey`.
+        const keys = await importKeySet(body, kind, set?.reuse);
         // STS sends no `Age`, but a proxy in between may add one; it never sends the oldest age.
         // A source that names the absolute oldest read may still carry a cache-grown `Age`
         // above its oldest age: order the ages first, then let the absolute bound apply.

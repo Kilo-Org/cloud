@@ -13,7 +13,7 @@ import {
   type Liveness,
 } from './flight';
 import { UTS_FEED_KID_PREFIX } from './jwks';
-import { decodeJws, hasJwsExtension, verifyEd25519 } from './jws';
+import { decodeJws, hasJwsExtension, verifyEd25519, type DecodedJws } from './jws';
 
 /** A request starts a background feed refresh this long after the last successful fetch. */
 export const FEED_REFRESH_AFTER_MS = 10_000;
@@ -105,9 +105,15 @@ const FeedHeadHeaderSchema = z.looseObject({
   kid: z.string().startsWith(UTS_FEED_KID_PREFIX),
 });
 
-/** Verifies a signed head under a feed key (design 5.6); throws when it does not verify. */
-export async function verifyFeedHead(compact: string, feedKey: FeedKeyLookup): Promise<FeedHead> {
-  const jws = decodeJws(compact);
+/**
+ * Verifies a signed head under a feed key (design 5.6); throws when it does not verify. A head a
+ * caller already decoded (`DecodedJws`) is verified directly, avoiding a second decode.
+ */
+export async function verifyFeedHead(
+  compact: string | DecodedJws,
+  feedKey: FeedKeyLookup
+): Promise<FeedHead> {
+  const jws = typeof compact === 'string' ? decodeJws(compact) : compact;
   if (jws === null || hasJwsExtension(jws.header)) throw new Error('malformed feed head');
   const header = FeedHeadHeaderSchema.parse(jws.header);
   const key = feedKey(header.kid);

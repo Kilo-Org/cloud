@@ -136,6 +136,8 @@ export class UtsSignerDO extends DurableObject<Env> {
   #phase: Phase = { status: 'loading' };
   /** The alarm time this instance has confirmed in storage; null until it has. */
   #alarmAt: number | null = null;
+  /** When this instance last confirmed its alarm in storage, as plain data. */
+  #alarmConfirmedAt = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
@@ -156,8 +158,14 @@ export class UtsSignerDO extends DurableObject<Env> {
   }
 
   async publicKeys(): Promise<PublicKeysResult> {
-    // Key-set reads also repair a missing alarm. The much hotter sign path trusts its cached time.
-    const phase = await this.#current('confirm');
+    // Key-set reads also repair a missing alarm, at most once per minute: a confirmed future
+    // alarm answers from the cached time, and a due transition still applies inside `#current`.
+    // The much hotter sign path trusts its cached time.
+    const now = Date.now();
+    const cached =
+      this.#alarmAt !== null && this.#alarmAt > now && now - this.#alarmConfirmedAt < 60_000;
+    const phase = await this.#current(cached ? 'cached' : 'confirm');
+    if (!cached) this.#alarmConfirmedAt = Date.now();
     if (phase.status === 'refused') return { status: 'misconfigured', reason: phase.reason };
     return { status: 'ok', signer: phase.state.signer, keys: publishedKeys(phase.state) };
   }
@@ -490,6 +498,7 @@ export class UtsSignerDO extends DurableObject<Env> {
       if ((await txn.getAlarm()) !== at) await txn.setAlarm(at);
     });
     this.#alarmAt = at;
+    this.#alarmConfirmedAt = Date.now();
     this.#phase = { status: 'ready', state, signingKey };
   }
 
@@ -502,6 +511,7 @@ export class UtsSignerDO extends DurableObject<Env> {
     if (mode === 'cached' && this.#alarmAt === at) return;
     if ((await this.ctx.storage.getAlarm()) !== at) await this.ctx.storage.setAlarm(at);
     this.#alarmAt = at;
+    if (mode === 'confirm') this.#alarmConfirmedAt = Date.now();
   }
 
   /** Called with the key lock held so neither the state nor its alarm can be overwritten. */

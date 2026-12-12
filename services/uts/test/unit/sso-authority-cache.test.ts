@@ -124,7 +124,21 @@ describe('memoizeSsoAuthority', () => {
     await sso({ kind: 'connection', workosConnectionId: 'conn_1024' });
     expect(inner.mock.calls.length).toBe(reads + 1);
   });
-  it('does not let a slower older read overwrite a newer policy answer', async () => {
+  it('coalesces concurrent reads for the same key into one upstream call', async () => {
+    const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
+    const inner = vi.fn(() => deferred.promise);
+    const sso = memoizeSsoAuthority(inner);
+    const first = sso(request);
+    const second = sso(request);
+    expect(inner).toHaveBeenCalledTimes(1);
+    deferred.resolve(ok);
+    expect(await first).toEqual(ok);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(await second).toEqual(ok);
+    expect(inner).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a slower older read overwrite a newer policy answer after takeover', async () => {
     const pending: PromiseWithResolvers<UtsSsoResolveResponse>[] = [];
     const inner = vi.fn(() => {
       const deferred = Promise.withResolvers<UtsSsoResolveResponse>();
@@ -133,6 +147,8 @@ describe('memoizeSsoAuthority', () => {
     });
     const sso = memoizeSsoAuthority(inner);
     const older = sso(request);
+    // Advance past the 5 s in-flight slot TTL so a second caller takes over with a fresh read.
+    vi.setSystemTime(Date.now() + 5_500);
     const newer = sso(request);
     expect(inner).toHaveBeenCalledTimes(2);
     const updated: UtsSsoResolveResponse = { ...ok, enforcement: 'optional' };

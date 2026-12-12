@@ -21,7 +21,7 @@ export const KEY_SET_FRESH_MS = 10 * 1000;
 
 /**
  * The oldest newest-signer-read a healthy feed Worker serves: past it, a request waits for the
- * read. It is the earlier 15 seconds plus the mint Worker's 2-second copy, so while the signer
+ * read. It is the earlier 12 seconds plus the mint Worker's 5-second copy, so while the signer
  * reads succeed a signer key change reaches the key-set response within 17 seconds, and a
  * verifier within that plus its 5-minute `max-age` (design 5.6, 5.7).
  */
@@ -40,7 +40,7 @@ export const KEY_SET_READ_GUARD_MS = 10 * 1000;
  * entry only under an HMAC from the workload's own secret bundle, which this Worker does not hold
  * yet. Each isolate reads on its own; requests inside one isolate share its read through `read`.
  */
-const WAIT_STEP_MS = 20;
+const WAIT_STEP_MS = 5;
 
 export type KeySetFailure =
   /** The read failed or timed out, or every signer failed; a later read can succeed. */

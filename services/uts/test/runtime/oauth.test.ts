@@ -208,7 +208,7 @@ describe('token endpoint: authorization_code', () => {
       scope: 'gateway:models.read',
     });
     expect(claims.exp - claims.iat).toBe(600);
-    expect(signerOfTokenKid(kid)).toBe(await signerForGrant(exchange.grantId));
+    expect(signerOfTokenKid(kid)).toBe(signerForGrant(exchange.grantId));
   });
 
   it('accepts an AI gateway endpoint URL as the resource of a token request', async () => {

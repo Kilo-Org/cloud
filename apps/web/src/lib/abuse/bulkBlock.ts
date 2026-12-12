@@ -51,6 +51,13 @@ export async function bulkBlockUsers(
   onBlocked?: (userIds: string[]) => Promise<void>
 ): Promise<BulkBlockResponse> {
   const reason = block_reason.trim();
+  if (isRetiredInternalBotBlockedReason(reason)) {
+    return {
+      success: false,
+      error: 'Block reason prefix is reserved for internal bot retirement',
+      foundIds: [],
+    };
+  }
   const idsOrEmails = [...new Set(kilo_user_emails_or_ids.map(id => id.trim()).filter(Boolean))];
 
   const existing = await db

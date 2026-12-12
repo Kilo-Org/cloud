@@ -1,6 +1,12 @@
 import { adminProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
 import { db } from '@kilocode/web-shared/lib/drizzle';
-import { kilocode_users, organization_memberships, organizations } from '@kilocode/db/schema';
+import {
+  cli_sessions_v2,
+  kilocode_users,
+  organization_memberships,
+  organizations,
+  shared_cloud_agent_sessions,
+} from '@kilocode/db/schema';
 import {
   ensurableInternalBotAccount,
   FixedInternalBotInputSchema,
@@ -20,7 +26,7 @@ import {
 import { stsServiceToken } from '@kilocode/web-shared/lib/sts-service-tokens';
 import { isAdminStepUpEnabled } from '@kilocode/web-shared/lib/config.server';
 import { TRPCError } from '@trpc/server';
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, eq, isNotNull, isNull, sql } from 'drizzle-orm';
 import * as z from 'zod';
 import {
   ensureInternalBotUser,
@@ -379,6 +385,26 @@ export const adminInternalBotUsersRouter = createTRPCRouter({
                 .where(eq(organization_memberships.kilo_user_id, input.userId))
                 .returning({ organizationId: organization_memberships.organization_id })
             : [];
+        // Revoke any public links and shared sessions created by the bot so re-adding
+        // the account to an organization cannot reactivate old share URLs.
+        await tx
+          .update(cli_sessions_v2)
+          .set({ public_id: null })
+          .where(
+            and(
+              eq(cli_sessions_v2.kilo_user_id, input.userId),
+              isNotNull(cli_sessions_v2.public_id)
+            )
+          );
+        await tx
+          .update(shared_cloud_agent_sessions)
+          .set({ revoked_at: sql`now()` })
+          .where(
+            and(
+              eq(shared_cloud_agent_sessions.kilo_user_id, input.userId),
+              isNull(shared_cloud_agent_sessions.revoked_at)
+            )
+          );
         const blocked = await blockUser({
           kiloUserId: input.userId,
           reason: retiredReason,

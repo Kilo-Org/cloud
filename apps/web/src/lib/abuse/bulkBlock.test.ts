@@ -315,4 +315,25 @@ describe('bulkBlockUsers (integration)', () => {
     expect(row?.blocked_reason).toBe(retiredReason);
     expect(row?.blocked_at).not.toBeNull();
   });
+
+  test('refuses to bulk-block with the reserved internal-bot retirement prefix', async () => {
+    const admin = await insertTestUser({ is_admin: true });
+    const target = await insertTestUser();
+
+    const result = await bulkBlockUsers(
+      [target.id],
+      'retired-internal-bot at 2026-12-12T12:00:00.000Z',
+      admin.id
+    );
+
+    expect(result).toEqual({
+      success: false,
+      error: 'Block reason prefix is reserved for internal bot retirement',
+      foundIds: [],
+    });
+    const row = await db.query.kilocode_users.findFirst({
+      where: eq(kilocode_users.id, target.id),
+    });
+    expect(row?.blocked_reason).toBeNull();
+  });
 });

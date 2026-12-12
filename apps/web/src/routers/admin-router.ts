@@ -1278,6 +1278,12 @@ export const adminRouter = createTRPCRouter({
             .limit(1);
 
           if (input.blocked_reason) {
+            if (isRetiredInternalBotBlockedReason(input.blocked_reason.trim())) {
+              throw new TRPCError({
+                code: 'BAD_REQUEST',
+                message: 'Block reason prefix is reserved for internal bot retirement',
+              });
+            }
             didTransition = await blockUser({
               kiloUserId: input.userId,
               reason: input.blocked_reason,

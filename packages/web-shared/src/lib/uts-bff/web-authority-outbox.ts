@@ -10,6 +10,7 @@ import {
   uts_web_authority_outbox,
   uts_web_authority_versions,
 } from '@kilocode/db/schema';
+import { RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX } from '@kilocode/db/user-soft-delete-reasons';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { webAccountCopyEnabled } from './account-import-config';
@@ -31,10 +32,11 @@ export type UserAuthorityEvent = WebAuthorityEvent & { invalidates?: boolean };
 type UserAuthorityInput = UserAuthorityEvent & { subject: string };
 
 const copySubject = webCopySubject(sql`u.id`, sql`u.is_bot`);
-// Internal bots (`bot-internal-*`) are provisioned directly in UTS rather than mirrored by
-// account copy, so subject block/unblock operations must still enter the authority outbox
-// symmetrically in copy-only mode without creating account-copy markers.
-const directUtsBotSubject = sql`u.is_bot AND starts_with(u.id, 'bot-internal-')`;
+// Retired internal bots (`bot-internal-*` carrying the permanent retirement marker) are
+// provisioned directly in UTS rather than mirrored by account copy, so their terminal
+// `revoke` must enter the authority outbox in copy-only mode without creating copy markers
+// or emitting reversible tombstones for active fixed/CI bots.
+const retiredDirectUtsBotSubject = sql`u.is_bot AND starts_with(u.id, 'bot-internal-') AND starts_with(coalesce(u.blocked_reason, ''), ${RETIRED_INTERNAL_BOT_BLOCK_REASON_PREFIX})`;
 
 /**
  * The sender generation shared by the heartbeat renewal, the outbox enqueue and
@@ -482,7 +484,7 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
     ), batch AS (
       SELECT subject, count(*) AS size, bool_or(terminal) AS terminal,
         bool_or(invalidates) AS invalidates,
-        bool_and(kind IN ('revoke', 'unblock')) AS direct_bot_allowed
+        bool_and(kind = 'revoke') AS direct_bot_allowed
       FROM input GROUP BY subject
     ), mailbox AS (
       SELECT DISTINCT ON (subject) subject, mailbox_unconfirmed FROM input
@@ -492,12 +494,12 @@ async function enqueue(tx: DrizzleTransaction, input: readonly UserAuthorityInpu
         floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint,
         coalesce(floor(extract(epoch FROM u.updated_at) * 1000)::bigint, 0)
       ) AS source_version, (${copySubject}) AS copy_subject,
-        (coalesce(${directUtsBotSubject}, false) AND batch.direct_bot_allowed) AS direct_bot_op
+        (coalesce(${retiredDirectUtsBotSubject}, false) AND batch.direct_bot_allowed) AS direct_bot_op
       FROM batch
       LEFT JOIN mailbox ON mailbox.subject = batch.subject
       LEFT JOIN ${kilocode_users} AS u ON u.id = batch.subject
       WHERE ${legacy || !copy} OR (${copySubject})
-        OR (coalesce(${directUtsBotSubject}, false) AND batch.direct_bot_allowed)
+        OR (coalesce(${retiredDirectUtsBotSubject}, false) AND batch.direct_bot_allowed)
     ), versions AS (
       INSERT INTO ${uts_web_authority_versions} AS v
         (stream, subject, source_version, deleted, last_invalidating_version, mailbox_unconfirmed)

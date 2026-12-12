@@ -6,7 +6,13 @@ import {
   UTS_CI_BOT_ACCOUNT_PROVISION_SCOPE,
   UTS_INTERNAL_BOT_ACCOUNT_PATH,
 } from '@kilocode/uts-contracts';
-import { kilocode_users, organization_user_limits, organizations } from '@kilocode/db/schema';
+import {
+  cli_sessions_v2,
+  kilocode_users,
+  organization_user_limits,
+  organizations,
+  shared_cloud_agent_sessions,
+} from '@kilocode/db/schema';
 import type * as InternalBotUsersRouterModule from './internal-bot-users-router';
 
 // @swc/jest does not hoist `jest.mock`, so the router must load after these `doMock` calls.
@@ -93,6 +99,11 @@ const mockTxUpdateWhere = jest.fn(async () => {
 const mockTxUpdateSet = jest.fn((_values: unknown) => ({
   where: mockTxUpdateWhere,
 }));
+const mockTxShareUpdateWhere = jest.fn(async () => undefined);
+const mockTxShareUpdateSet = jest.fn((_values: unknown) => ({
+  where: mockTxShareUpdateWhere,
+}));
+const mockTxUpdateTables: unknown[] = [];
 const mockTx = {
   select: () => ({
     from: () => ({
@@ -109,9 +120,12 @@ const mockTx = {
       returning: mockTxDeleteReturning,
     }),
   }),
-  update: () => ({
-    set: mockTxUpdateSet,
-  }),
+  update: (table: unknown) => {
+    mockTxUpdateTables.push(table);
+    return {
+      set: table === kilocode_users ? mockTxUpdateSet : mockTxShareUpdateSet,
+    };
+  },
 };
 
 jest.doMock('@/lib/user/block', () => ({
@@ -543,7 +557,10 @@ describe('admin internal bot users: remove', () => {
       callOrder.push('revokeReadProxy');
     });
     mockWebAuthorityEnabled.mockReset().mockReturnValue(true);
+    mockTxUpdateTables.length = 0;
     mockTxUpdateSet.mockClear();
+    mockTxShareUpdateSet.mockClear();
+    mockTxShareUpdateWhere.mockClear();
     mockTxUpdateWhere.mockReset().mockImplementation(async () => {
       callOrder.push('updateRetiredMarker');
     });
@@ -586,6 +603,9 @@ describe('admin internal bot users: remove', () => {
       blockedByKiloUserId: 'admin-user-1',
       dbOrTx: mockTx,
     });
+    expect(mockTxUpdateTables).toEqual([cli_sessions_v2, shared_cloud_agent_sessions]);
+    expect(mockTxShareUpdateSet).toHaveBeenCalledWith({ public_id: null });
+    expect(mockTxShareUpdateWhere).toHaveBeenCalledTimes(2);
     expect(mockScheduleRealtimeClose).toHaveBeenCalledWith({
       kiloUserId: 'bot-internal-kwf-security-janitors',
     });

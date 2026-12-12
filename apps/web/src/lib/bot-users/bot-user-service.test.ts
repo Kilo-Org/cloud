@@ -198,7 +198,7 @@ describe('ensureInternalBotUser', () => {
     expect(await membershipsOf(user.id)).toHaveLength(0);
   }, 30_000);
 
-  it('enqueues revoke and unblock for internal bots in account-copy-only mode without creating copy markers', async () => {
+  it('enqueues revoke only for retired internal bots in account-copy-only mode without creating copy markers', async () => {
     const saved = {
       copy: process.env.UTS_WEB_ACCOUNT_COPY,
       outbox: process.env.UTS_WEB_AUTHORITY_OUTBOX,
@@ -208,19 +208,31 @@ describe('ensureInternalBotUser', () => {
     delete process.env.UTS_WEB_AUTHORITY_OUTBOX;
     delete process.env.UTS_WEB_AUTHORITY_SCRUB;
     try {
-      const internalBotId = `bot-internal-copy-${randomUUID().slice(0, 8)}`;
+      const retiredBotId = `bot-internal-ret-${randomUUID().slice(0, 8)}`;
+      const ordinaryBotId = `bot-internal-ord-${randomUUID().slice(0, 8)}`;
       const otherBotId = `bot-org-copy-${randomUUID().slice(0, 8)}`;
-      await insertTestUser({ id: internalBotId, is_bot: true });
+      await insertTestUser({
+        id: retiredBotId,
+        is_bot: true,
+        blocked_at: new Date().toISOString(),
+        blocked_reason: 'retired-internal-bot at 2026-12-12T00:00:00.000Z',
+      });
+      await insertTestUser({
+        id: ordinaryBotId,
+        is_bot: true,
+        blocked_at: new Date().toISOString(),
+        blocked_reason: 'ordinary manual block',
+      });
       await insertTestUser({ id: otherBotId, is_bot: true });
 
       await withWebAuthorityWriter(async tx => {
-        await enqueueUserAuthority(tx, internalBotId, {
+        await enqueueUserAuthority(tx, retiredBotId, {
           kind: 'revoke',
           body: { actor: 'user:admin-1', reason: 'access_block' },
         });
-        await enqueueUserAuthority(tx, internalBotId, {
-          kind: 'unblock',
-          body: { actor: 'user:admin-1', reason: 'access_unblock' },
+        await enqueueUserAuthority(tx, ordinaryBotId, {
+          kind: 'revoke',
+          body: { actor: 'user:admin-1', reason: 'access_block' },
         });
         await enqueueUserAuthority(tx, otherBotId, {
           kind: 'revoke',
@@ -228,11 +240,12 @@ describe('ensureInternalBotUser', () => {
         });
       });
 
+      const allIds = [retiredBotId, ordinaryBotId, otherBotId];
       const versions = await db
         .select({ subject: uts_web_authority_versions.subject })
         .from(uts_web_authority_versions)
-        .where(inArray(uts_web_authority_versions.subject, [internalBotId, otherBotId]));
-      expect(versions).toEqual([{ subject: internalBotId }]);
+        .where(inArray(uts_web_authority_versions.subject, allIds));
+      expect(versions).toEqual([{ subject: retiredBotId }]);
 
       const ops = await db
         .select({
@@ -240,17 +253,14 @@ describe('ensureInternalBotUser', () => {
           kind: uts_web_authority_outbox.kind,
         })
         .from(uts_web_authority_outbox)
-        .where(inArray(uts_web_authority_outbox.subject, [internalBotId, otherBotId]))
+        .where(inArray(uts_web_authority_outbox.subject, allIds))
         .orderBy(uts_web_authority_outbox.source_version);
-      expect(ops).toEqual([
-        { subject: internalBotId, kind: 'revoke' },
-        { subject: internalBotId, kind: 'unblock' },
-      ]);
+      expect(ops).toEqual([{ subject: retiredBotId, kind: 'revoke' }]);
 
       const copies = await db
         .select({ userId: uts_account_import_outbox.user_id })
         .from(uts_account_import_outbox)
-        .where(inArray(uts_account_import_outbox.user_id, [internalBotId, otherBotId]));
+        .where(inArray(uts_account_import_outbox.user_id, allIds));
       expect(copies).toEqual([]);
     } finally {
       if (saved.copy === undefined) delete process.env.UTS_WEB_ACCOUNT_COPY;

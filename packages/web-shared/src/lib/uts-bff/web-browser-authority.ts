@@ -10,6 +10,7 @@ import {
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
 import { isBlockedAccount } from '@kilocode/web-shared/lib/user/account-status';
+import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   isWebSessionCurrent,
   revokeWebSessions,
@@ -534,7 +535,9 @@ export async function endInitialBrowserSession(
     }
     return true;
   };
-  return db.transaction(end);
+  const ended = await db.transaction(end);
+  if (ended && revokeAll) bumpBrowserSessionReadEpoch();
+  return ended;
 }
 
 /** Answers false when the generation already holds its limit of live sign-out receipts. */

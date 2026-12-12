@@ -85,9 +85,7 @@ async function rotateWebSessionPepper(
     .set({ web_session_pepper: rotation.pepper })
     .where(eq(kilocode_users.id, kiloUserId))
     .returning({ id: kilocode_users.id, google_user_email: kilocode_users.google_user_email });
-  if (!user) return null;
-  bumpBrowserSessionReadEpoch();
-  return { user, rotationId: rotation.rotationId };
+  return user ? { user, rotationId: rotation.rotationId } : null;
 }
 
 /**
@@ -172,22 +170,26 @@ export async function revokeWebSessions(
   const attemptKey = options?.attemptKey;
   if (fromDb !== db) {
     // A caller's transaction is the unit of work: the receipt claim, the rotation, and the proof
-    // revocation commit or roll back together.
+    // revocation commit or roll back together. The transaction owner must call
+    // `bumpBrowserSessionReadEpoch()` after its transaction commits.
     return revokeWebSessionsOnce(fromDb, kiloUserId, attemptKey);
   }
   if (attemptKey !== undefined || webAccountCopyEnabled()) {
-    return withWebAuthorityWriter(async tx => {
-      const revocation = await revokeWebSessionsOnce(tx, kiloUserId, attemptKey);
+    const revocation = await withWebAuthorityWriter(async tx => {
+      const rotated = await revokeWebSessionsOnce(tx, kiloUserId, attemptKey);
       // A hold-enrolled account's authority row belongs to its prepared hold: advancing the
       // version would throw, while the pepper rotation above already ends its web sessions.
-      if (revocation && webAuthorityEnabled() && !(await holdsWebAuthority(tx, kiloUserId))) {
+      if (rotated && webAuthorityEnabled() && !(await holdsWebAuthority(tx, kiloUserId))) {
         await advanceUserAuthorityVersion(tx, kiloUserId, { invalidates: true });
       }
-      return revocation;
+      return rotated;
     });
+    if (revocation) bumpBrowserSessionReadEpoch();
+    return revocation;
   }
   const revocation = await rotateWebSessionPepper(db, kiloUserId);
   if (!revocation) return null;
+  bumpBrowserSessionReadEpoch();
   // Every proof is bound to a session that is now invalid. The pepper update is the authoritative
   // revocation; the proof rows are cleared afterwards. On the primary, a missing 0325 table must
   // not make sign-out fail, so this write is best-effort. Inside a transaction the failure aborts

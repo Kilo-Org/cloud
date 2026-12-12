@@ -1130,6 +1130,33 @@ test('in-flight request auth coalescing shares one resolution across concurrent 
   await firstCall;
   expect((await waitingCall).user).toBeNull();
 
+  // A named sign-out (`attemptKey`) committing a pepper rotation while an exact-key auth lookup is
+  // suspended invalidates the in-flight read post-commit so a waiter refuses the old cookie.
+  const pepperUser = await insertTestUser();
+  requestWith(await signInThroughUts(pepperUser));
+  expect((await getUserFromAuth({ adminOnly: false })).user?.id).toBe(pepperUser.id);
+  const releasePepperLookup = Promise.withResolvers<void>();
+  const pepperLookupStarted = Promise.withResolvers<void>();
+  lookup.mockImplementationOnce(async (...args) => {
+    const row = realFindUserById
+      ? await realFindUserById(...args)
+      : ((await db.select().from(kilocode_users).where(eq(kilocode_users.id, args[0])))[0] ?? null);
+    pepperLookupStarted.resolve();
+    await releasePepperLookup.promise;
+    return row;
+  });
+  const pepperFirstCall = getUserFromAuth({ adminOnly: false });
+  await pepperLookupStarted.promise;
+  const pepperWaitingCall = getUserFromAuth({ adminOnly: false });
+  expect(
+    await revokeWebSessions(pepperUser.id, undefined, {
+      attemptKey: `named-signout-${pepperUser.id}`,
+    })
+  ).not.toBeNull();
+  releasePepperLookup.resolve();
+  await pepperFirstCall;
+  expect((await pepperWaitingCall).user).toBeNull();
+
   // adminOnly always bypasses in-flight coalescing and reads the issuer freshly.
   const admin = await insertTestUser({ is_admin: true });
   requestWith(await signInThroughUts(admin));

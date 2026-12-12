@@ -14,6 +14,7 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import { APPLE_CLIENT_ID } from '@kilocode/web-shared/lib/config.server';
 import { AppleJwtClientError, verifyAppleJwtWithJwks } from '@/lib/auth/apple-jwks';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
+import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { revokeWebSessions } from '@kilocode/web-shared/lib/web-session-revocation';
 import {
   credentialRemovalAuthorityEvent,
@@ -177,6 +178,7 @@ async function handleAppleEvent(event: AppleEvent): Promise<UnlinkedAccount[]> {
               .for('update', { of: kilocode_users });
             return account ? apply(tx, account.id, true) : [];
           });
+    if (unlinkedUserIds.length > 0) bumpBrowserSessionReadEpoch();
     logExceptInTest(`Removed apple auth provider for sub=${sub} (${type})`);
     for (const kiloUserId of unlinkedUserIds) {
       await scheduleDeviceSessionRealtimeClose({ kiloUserId });

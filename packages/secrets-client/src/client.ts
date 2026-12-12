@@ -136,9 +136,11 @@ type Cache =
 
 /**
  * How often a read that waits for another request's attempt checks the shared cache. It cannot
- * await that request's promise (see `Attempt`), so it looks again on its own timer.
+ * await that request's promise (see `Attempt`), so it looks again on its own timer: first after
+ * 25 ms, then doubling up to 250 ms, so a 25 s first-load wait wakes about 100 times, not 1,000.
  */
-const POLL_MS = 25;
+const POLL_START_MS = 25;
+const POLL_MAX_MS = 250;
 
 export function createSecrets(transport: BundleTransport): Secrets {
   let nextAttemptId = 1;
@@ -320,14 +322,14 @@ export function createSecrets(transport: BundleTransport): Secrets {
   }
 
   /**
-   * Sleeps one poll interval, or less when `deadline` comes first, so the caller looks at the
-   * shared cache again; an answer to one of this read's own attempts wakes it sooner. It never
-   * waits on another request's promise, and its timer is cleared or has fired before it returns,
-   * so none outlives the read.
+   * Sleeps `pollMs`, or less when `deadline` comes first, so the caller looks at the shared cache
+   * again; an answer to one of this read's own attempts wakes it sooner. It never waits on another
+   * request's promise, and its timer is cleared or has fired before it returns, so none outlives
+   * the read.
    */
-  async function waitFor(owned: Owned[], deadline: number): Promise<void> {
+  async function waitFor(owned: Owned[], deadline: number, pollMs: number): Promise<void> {
     const timer = Promise.withResolvers<void>();
-    const handle = setTimeout(timer.resolve, Math.max(0, Math.min(POLL_MS, deadline - Date.now())));
+    const handle = setTimeout(timer.resolve, Math.max(0, Math.min(pollMs, deadline - Date.now())));
     for (const own of owned) own.wake = timer.resolve;
     await timer.promise;
     clearTimeout(handle);
@@ -383,6 +385,7 @@ export function createSecrets(transport: BundleTransport): Secrets {
 
   async function readBundle(owned: Owned[]): Promise<CachedBundle> {
     const arrivedAt = Date.now();
+    let pollMs = POLL_START_MS;
     for (;;) {
       const at = Date.now();
       switch (cache.phase) {
@@ -425,18 +428,21 @@ export function createSecrets(transport: BundleTransport): Secrets {
                 ),
               });
             }
-            await waitFor(owned, Math.min(timesOutAt, giveUpAt));
+            await waitFor(owned, Math.min(timesOutAt, giveUpAt), pollMs);
+            pollMs = Math.min(pollMs * 2, POLL_MAX_MS);
             continue;
           }
           const { failure } = fetch;
           if (at < failure.retryAt) {
             if (at >= cache.windowEndsAt) throw failure.error;
             if (failure.retryAt < cache.windowEndsAt) {
-              await waitFor(owned, failure.retryAt);
+              await waitFor(owned, failure.retryAt, pollMs);
+              pollMs = Math.min(pollMs * 2, POLL_MAX_MS);
               continue;
             }
             if (inFlight === 0) throw failure.error;
-            await waitFor(owned, cache.windowEndsAt);
+            await waitFor(owned, cache.windowEndsAt, pollMs);
+            pollMs = Math.min(pollMs * 2, POLL_MAX_MS);
             continue;
           }
           if (at >= giveUpAt) throw failure.error;
@@ -477,7 +483,8 @@ export function createSecrets(transport: BundleTransport): Secrets {
                 continue;
               }
               if (pastLimit || (fetch.failure === null && age >= CACHE_TTL_MS)) {
-                await waitFor(owned, timesOutAt);
+                await waitFor(owned, timesOutAt, pollMs);
+                pollMs = Math.min(pollMs * 2, POLL_MAX_MS);
                 continue;
               }
               return bundle;

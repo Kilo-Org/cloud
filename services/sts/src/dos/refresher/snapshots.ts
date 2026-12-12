@@ -5,7 +5,13 @@ import {
   ServedEntrySchema,
   type FolderCopy,
 } from '../../bundle/resolve';
-import { openJson, sealJson, type SealedPayload } from '../../crypto/aes';
+import {
+  openJson,
+  openJsonWithKey,
+  sealJson,
+  sealJsonWithKey,
+  type SealedPayload,
+} from '../../crypto/aes';
 import type { SnapshotFolder } from '../../db/refresher-schema';
 
 type Sidecar = SealedPayload | null | undefined;
@@ -49,7 +55,11 @@ export function sameSidecar(left: Sidecar, right: Sidecar): boolean {
   );
 }
 
-export async function sealCopy(key: string, copy: FolderCopy): Promise<SealedCopy> {
+export async function sealCopy(
+  key: string,
+  copy: FolderCopy,
+  cryptoKey?: CryptoKey
+): Promise<SealedCopy> {
   let approvalDependent: Set<string> | undefined;
   for (const reference of copy.references ?? []) {
     if (reference.target !== null) {
@@ -71,25 +81,33 @@ export async function sealCopy(key: string, copy: FolderCopy): Promise<SealedCop
   }
   // An old refresher can retain and reseal a plain last-good value without its provenance.
   // Keep both resolved aliases and last-good values that still require alias approval out of it.
-  const canonical = await sealJson(key, {
-    entries: plainEntries ?? copy.entries,
-    refused: copy.refused,
-  });
-  const sidecar = await sealJson(key, {
+  const canonicalPayload = { entries: plainEntries ?? copy.entries, refused: copy.refused };
+  const canonical =
+    cryptoKey !== undefined
+      ? await sealJsonWithKey(cryptoKey, canonicalPayload)
+      : await sealJson(key, canonicalPayload);
+  const sidecarPayload = {
     snapshotIv: canonical.iv,
     references: copy.references,
     aliases,
-  });
+  };
+  const sidecar =
+    cryptoKey !== undefined
+      ? await sealJsonWithKey(cryptoKey, sidecarPayload)
+      : await sealJson(key, sidecarPayload);
   return { canonical, sidecar };
 }
 
 export async function openCopy(
   key: string,
   canonical: SealedPayload,
-  sidecar: Sidecar
+  sidecar: Sidecar,
+  cryptoKey?: CryptoKey
 ): Promise<{ copy: FolderCopy; inline: boolean } | null> {
+  const open = (sealed: SealedPayload) =>
+    cryptoKey !== undefined ? openJsonWithKey(cryptoKey, sealed) : openJson(key, sealed);
   try {
-    const copy = FolderCopySchema.parse(await openJson(key, canonical));
+    const copy = FolderCopySchema.parse(await open(canonical));
     if (
       copy.references !== undefined ||
       copy.entries.some(entry => entry.sharedTarget !== undefined)
@@ -99,7 +117,7 @@ export async function openCopy(
     if (sidecar === undefined) return { copy, inline: false };
     if (sidecar === null) return null;
 
-    const metadata = SidecarSchema.parse(await openJson(key, sidecar));
+    const metadata = SidecarSchema.parse(await open(sidecar));
     // A pre-alias writer can replace the canonical row without touching the sidecar.
     if (metadata.snapshotIv !== canonical.iv) return { copy, inline: false };
     if (metadata.aliases.length > 0) {

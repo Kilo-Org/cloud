@@ -7,6 +7,7 @@ import {
 } from '@kilocode/sts-contracts';
 import { createLocalJWKSet, decodeProtectedHeader, jwtVerify } from 'jose';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { tokenIssuedEvent } from '../../src/audit/events';
 import { AuditLog } from '../../src/audit/log';
 import { RELAY_RETRY_MS, TOKEN_AUDIT_RETENTION_MS } from '../../src/constants';
 import { getTokenSignerStub } from '../../src/dos/stubs';
@@ -174,6 +175,45 @@ describe('token signer', () => {
       status: 'unavailable',
     });
     expect(await issuedEvents()).toEqual([]);
+  });
+
+  it('counts only committed rows after a prepareAppend transaction rolls back', async () => {
+    const signed = await signer().mint(signRequest());
+    if (signed.status !== 'signed') throw new Error(`expected signed, got ${signed.status}`);
+    await runInDurableObject(signer(), async (_instance, state) => {
+      const log = new AuditLog(state.storage, env.AUDIT_QUEUE);
+      // Initial mint commits both key-ring creation and token-issued audit rows.
+      const before = log.unrelayedCount();
+      expect(before).toBe(2);
+      const nowSeconds = Math.floor(Date.now() / 1000);
+      const rolledBack = (jti: string) =>
+        tokenIssuedEvent({
+          environment: 'development',
+          workload: 'probe',
+          identity: 'worker-binding',
+          kid: 'rolled-back-key',
+          issuedAt: nowSeconds,
+          expiresAt: nowSeconds + 300,
+          attestationCapped: false,
+          tokens: [{ jti, audience: 'aud-1', scope: 'aud-1:read' }],
+        });
+      const append = await log.prepareAppend('sts:development:tokens:0', [
+        rolledBack('rolled-back-1'),
+        rolledBack('rolled-back-2'),
+      ]);
+      expect(() =>
+        state.storage.transactionSync(() => {
+          append();
+          throw new Error('rollback');
+        })
+      ).toThrow('rollback');
+      // The rolled-back inserts must not leave a phantom latest sequence behind.
+      expect(log.unrelayedCount()).toBe(before);
+      expect(
+        state.storage.sql.exec<{ count: number }>('SELECT count(*) AS count FROM audit_event').one()
+          .count
+      ).toBe(before);
+    });
   });
 
   it('refuses a call for another environment', async () => {

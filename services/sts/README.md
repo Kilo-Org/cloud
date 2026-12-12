@@ -48,7 +48,8 @@ Worker.
   row, since nothing in it can be trusted.
 - One Durable Object per environment and workload holds that workload's bundle, sealed with an
   AES-GCM key generated inside the object. A read whose ETag still matches returns `304` (with
-  `X-STS-Stale` and `X-STS-Fetched-At`) and writes no audit row, only a per-minute counter; every
+  `X-STS-Stale` and `X-STS-Fetched-At`) and writes no per-minute counter, only a 24h-throttled
+  `bundle.delivered` revalidation audit row; every
   other delivery appends one `ai.kilo.sts.bundle.delivered` row in the same call, and a failed
   append refuses the read. An event too large to travel in a queue message on its own is refused at
   append time, so the read fails closed and the relay never has to skip a row.
@@ -586,8 +587,9 @@ The `ai.kilo.sts.policy.changed` event records additions and removals of alias a
 the existing workload, secret, token and dynamic changes. The last audited alias approvals are
 stored separately so an older worker can still read the policy snapshot after a downgrade.
 
-Adding a file also means adding its typed import to the map in `src/policy/index.ts`;
-`test/repo/policy-files.test.ts` checks the directory against that map.
+Adding a file also means running `pnpm --filter cloudflare-sts compile:policies` to update
+`src/policy/compiled.generated.json`; `test/repo/policy-files.test.ts` checks the directory
+against that compiled output.
 
 Token and secret grants (secrets of the Worker-binding workloads are in their files):
 
@@ -1185,8 +1187,9 @@ STS) and gets a GitHub App installation token for the repositories and permissio
 grants. A Vercel production deployment presents its exchanged Vercel identity instead and receives
 the same kind of token under a read-only grant. STS reads the App private key from
 `/ci/minting/KILOCODE_MAINTAINER_APP_PRIVATE_KEY` as the `minting` identity, signs the RS256 App
-JWT itself (GitHub allows at most 10 minutes), resolves the App's installation on its org once per
-object, and calls `POST /app/installations/<id>/access_tokens` with the grant's exact
+JWT itself (GitHub allows at most 10 minutes), resolves the App's installation id from a cache in
+the object's DO KV storage (kept up to 24h under `(owner, slug, clientId, keyThumbprint)`), and
+calls `POST /app/installations/<id>/access_tokens` with the grant's exact
 `repositories` and `permissions`. The key stays in STS; the App JWT and the token are never logged
 or stored. GitHub caps the token at one hour, so the grant has no lifetime field.
 

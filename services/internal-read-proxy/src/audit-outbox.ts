@@ -90,8 +90,10 @@ export class AuditOutbox {
     return await relayAudit({
       store: this.#store(),
       stream,
-      send: async batch => {
-        await this.#queue.send(await encodeAuditBatch(batch), { contentType: 'bytes' });
+      encode: ({ stream: batchStream, fromSeq, toSeq, rows }) =>
+        encodeAuditBatch({ schemaVersion: 1, stream: batchStream, fromSeq, toSeq, events: rows }),
+      send: async bytes => {
+        await this.#queue.send(bytes, { contentType: 'bytes' });
       },
     });
   }

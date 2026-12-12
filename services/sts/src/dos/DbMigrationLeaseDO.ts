@@ -58,7 +58,13 @@ import {
   dbMigrationLeaseGrant,
   type DbMigrationLeaseGrant,
 } from '../policy/schema';
-import { GithubHttpCallerSchema, errorName, retryAfterSeconds, runKey } from './common';
+import {
+  GithubHttpCallerSchema,
+  ensureSchemaVersion,
+  errorName,
+  retryAfterSeconds,
+  runKey,
+} from './common';
 
 type DbMigrationLeaseDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DbMigrationLeaseRow = typeof schema.dbMigrationLease.$inferSelect;
@@ -242,7 +248,9 @@ export class DbMigrationLeaseDO extends DurableObject<Env> {
       signManagerAssertion(env, config, 'minting')
     );
     void ctx.blockConcurrencyWhile(async () => {
-      await migrate(this.#db, migrations);
+      await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
+        migrate(this.#db, migrations)
+      );
     });
   }
 

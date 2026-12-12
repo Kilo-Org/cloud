@@ -42,6 +42,12 @@ export function stsSource(environment: StsEnvironment): string {
   return `kilo:sts:${environment}`;
 }
 
+const validatedAuditEvents = new WeakSet<AuditEvent>();
+
+export function isValidatedAuditEvent(event: AuditEvent): boolean {
+  return validatedAuditEvents.has(event);
+}
+
 /** One CloudEvents 1.0 envelope around an OCSF payload; `time` overrides the append time. */
 function stsEvent(
   environment: StsEnvironment,
@@ -49,7 +55,7 @@ function stsEvent(
   data: AuditEvent['data'],
   time = new Date()
 ): AuditEvent {
-  return AuditEventSchema.parse({
+  const event = AuditEventSchema.parse({
     specversion: '1.0',
     id: crypto.randomUUID(),
     source: stsSource(environment),
@@ -58,6 +64,8 @@ function stsEvent(
     datacontenttype: 'application/json',
     data,
   });
+  validatedAuditEvents.add(event);
+  return event;
 }
 
 export function bundleDeliveredEvent(input: {

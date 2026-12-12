@@ -256,8 +256,11 @@ it('enqueues only authenticated local Web receipts and reconciles the outbox, ho
           watermark = seq;
         },
       },
-      send: async payload => {
-        const wire = payload.fromSeq === 1 ? tainted : await encodeAuditBatch(payload);
+      encode: async ({ stream, fromSeq, toSeq, rows }) =>
+        fromSeq === 1
+          ? tainted
+          : await encodeAuditBatch({ schemaVersion: 1, stream, fromSeq, toSeq, events: rows }),
+      send: async wire => {
         const response = await ingress(target, wire, webToken);
         if (response.status !== 202) throw new Error(`HTTP ${response.status}`);
       },

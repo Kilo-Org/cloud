@@ -41,10 +41,11 @@ export type MintTransport = (request: MintRequest) => Promise<MintResult | MintA
  */
 export const MINT_BATCH_WINDOW_MS = 10;
 /**
- * An attempt still open this long after it opened lost its batch timer: workerd cancels the timers
+ * An attempt still unsent this long after it opened lost its batch timer: workerd cancels the timers
  * of a request that ended, and nothing else sends the attempt. The next read that needs a mint opens
- * a new attempt instead of joining it. Far above the window, so a busy event loop that fires the
- * timer late costs no extra call.
+ * a new attempt instead of joining it, and a read of a key still on the lost attempt moves that key
+ * to a new one instead of waiting out the attempt timeout. Far above the window, so a busy event
+ * loop that fires the timer late costs no extra call: a late `send` mints only the keys still on it.
  */
 export const OPEN_ATTEMPT_STALE_MS = 1_000;
 /**
@@ -102,6 +103,8 @@ type Attempt = {
   startedAt: number;
   /** Entries this attempt mints; reads join it until it is sent. */
   entries: Entry[];
+  /** Set once its batch window ended and `send` calls the transport. */
+  dispatched: boolean;
 };
 
 /**
@@ -174,6 +177,14 @@ function splitIntoCalls(entries: readonly Entry[]): Entry[][] {
   return calls;
 }
 
+/**
+ * Whether `attempt` lost its batch timer: still unsent past `OPEN_ATTEMPT_STALE_MS`. A sent attempt
+ * is never abandoned, so a slow STS answer never costs a second mint.
+ */
+function abandoned(attempt: Attempt, at: number): boolean {
+  return !attempt.dispatched && at >= attempt.startedAt + OPEN_ATTEMPT_STALE_MS;
+}
+
 /** Whether STS could mint `target` at all: a valid audience and a valid scope of that audience. */
 function validTarget(target: ServiceTokenRequest): boolean {
   return (
@@ -195,21 +206,30 @@ export function createServiceTokens(
   /** The attempt reads may still join; null once it is sent. */
   let open: Attempt | null = null;
 
-  function entryFor(target: ServiceTokenRequest): Entry {
+  /**
+   * The entry of `target`, or null when STS could never mint it. Only a validated target is ever
+   * inserted, so a warm read answers from the map without a schema parse. A valid audience or scope
+   * holds no space, so a key names one pair; a hit whose pair differs is a non-string target.
+   */
+  function entryFor(target: ServiceTokenRequest): Entry | null {
     const key = `${target.audience} ${target.scope}`;
-    let entry = entries.get(key);
-    if (entry === undefined) {
-      // Snapshot, never the caller's object: a caller mutating its request during the batch
-      // window must not rewrite the entry already cached under the original audience and scope.
-      entry = {
-        target: { audience: target.audience, scope: target.scope },
-        held: null,
-        denied: null,
-        fetch: { state: 'idle' },
-        appliedId: 0,
-      };
-      entries.set(key, entry);
+    const cached = entries.get(key);
+    if (cached !== undefined) {
+      return cached.target.audience === target.audience && cached.target.scope === target.scope
+        ? cached
+        : null;
     }
+    if (!validTarget(target)) return null;
+    // Snapshot, never the caller's object: a caller mutating its request during the batch
+    // window must not rewrite the entry already cached under the original audience and scope.
+    const entry: Entry = {
+      target: { audience: target.audience, scope: target.scope },
+      held: null,
+      denied: null,
+      fetch: { state: 'idle' },
+      appliedId: 0,
+    };
+    entries.set(key, entry);
     return entry;
   }
 
@@ -312,16 +332,20 @@ export function createServiceTokens(
     await window.promise;
     // Reads that arrive from now on open the next attempt.
     if (open === attempt) open = null;
+    // A read that reclaimed an entry from this attempt moved it to a newer one, so a late timer
+    // mints only the entries still running here.
     const batch = attempt.entries.filter(
       entry => entry.fetch.state === 'running' && entry.fetch.attempt === attempt
     );
+    attempt.dispatched = true;
     await Promise.all(splitIntoCalls(batch).map(calls => call(attempt, calls)));
   }
 
   /**
    * Puts `entry` in the open attempt, or opens one that the calling read owns. An open attempt past
    * `OPEN_ATTEMPT_STALE_MS` is never joined; its own `send`, if it ever runs, mints only the entries
-   * still running on it.
+   * still running on it. An entry moved off an abandoned attempt keeps that attempt's failures, so
+   * its backoff count is unchanged: the abandoned attempt never reached STS.
    */
   function start(
     entry: Entry,
@@ -329,11 +353,11 @@ export function createServiceTokens(
     owned: Owned[],
     ctx: ServiceTokensExecutionContext | undefined
   ): Attempt {
-    const failure = entry.fetch.state === 'backing_off' ? entry.fetch.failure : null;
+    const failure = entry.fetch.state === 'idle' ? null : entry.fetch.failure;
     if (open !== null && at >= open.startedAt + OPEN_ATTEMPT_STALE_MS) open = null;
     let attempt = open;
     if (attempt === null) {
-      attempt = { id: nextAttemptId++, startedAt: at, entries: [] };
+      attempt = { id: nextAttemptId++, startedAt: at, entries: [], dispatched: false };
       open = attempt;
       const own: Owned = {
         attempt,
@@ -352,6 +376,17 @@ export function createServiceTokens(
     attempt.entries.push(entry);
     entry.fetch = { state: 'running', attempt, failure };
     return attempt;
+  }
+
+  /** Starts or joins a mint no read awaits; its rejection, if any, is never unhandled. */
+  function startInBackground(
+    entry: Entry,
+    at: number,
+    ctx: ServiceTokensExecutionContext | undefined
+  ): void {
+    const owned: Owned[] = [];
+    start(entry, at, owned, ctx);
+    for (const own of owned) own.settled.catch(() => {});
   }
 
   function timeOut(entry: Entry, attempt: Attempt): void {
@@ -414,9 +449,17 @@ export function createServiceTokens(
       }
       const at = Date.now();
       const { fetch, held } = entry;
-      if (fetch.state === 'running' && at >= fetch.attempt.startedAt + attemptTimeoutMs) {
-        timeOut(entry, fetch.attempt);
-        continue;
+      if (fetch.state === 'running') {
+        if (abandoned(fetch.attempt, at)) {
+          // Its batch timer died with the request that opened it: send this key now instead of
+          // waiting out the attempt timeout and a backoff for a call STS never received.
+          mine = start(entry, at, owned, ctx);
+          continue;
+        }
+        if (at >= fetch.attempt.startedAt + attemptTimeoutMs) {
+          timeOut(entry, fetch.attempt);
+          continue;
+        }
       }
       if (entry.denied !== null) {
         // Sticky until a mint succeeds: only the read that asks STS again waits for the answer.
@@ -497,11 +540,17 @@ export function createServiceTokens(
       ctx?: ServiceTokensExecutionContext,
       options?: ServiceTokenReadOptions
     ) {
-      if (!validTarget(target)) {
+      const entry = entryFor(target);
+      if (entry === null) {
         throw new ServiceTokenError({ reason: 'denied', deniedReason: 'invalid_request' }, target);
       }
-      const entry = entryFor(target);
       const signal = options?.signal;
+      // A fresh held token answers before any listener, race or ownership list is allocated. A
+      // held token implies no denial, and no attempt runs before its renewal point.
+      const fresh = entry.held;
+      if (fresh !== null && Date.now() < fresh.renewAt && signal?.aborted !== true) {
+        return fresh.token;
+      }
       if (signal?.aborted) {
         throw unavailable(entry, Date.now() + BACKOFF_BASE_MS, signal.reason, 'timeout');
       }
@@ -541,27 +590,27 @@ export function createServiceTokens(
     },
 
     getHeld(request: ServiceTokenRequest, ctx?: ServiceTokensExecutionContext): HeldServiceToken {
-      const target = { audience: request.audience, scope: request.scope };
-      if (!validTarget(target)) {
+      const entry = entryFor(request);
+      if (entry === null) {
         const error = new ServiceTokenError(
           { reason: 'denied', deniedReason: 'invalid_request' },
-          target
+          { audience: request.audience, scope: request.scope }
         );
         return { status: 'unavailable', error };
       }
-      const entry = entryFor(target);
       const at = Date.now();
+      // A held token implies no denial, and no attempt runs before its renewal point.
+      const fresh = entry.held;
+      if (fresh !== null && at < fresh.renewAt) return { status: 'token', token: fresh.token };
       const running = entry.fetch.state === 'running' ? entry.fetch.attempt : null;
-      if (running !== null && at >= running.startedAt + attemptTimeoutMs) timeOut(entry, running);
+      if (running !== null) {
+        // A batch whose timer died with its request: send this key again now, as `get` does.
+        if (abandoned(running, at)) startInBackground(entry, at, ctx);
+        else if (at >= running.startedAt + attemptTimeoutMs) timeOut(entry, running);
+      }
       const { fetch, held, denied } = entry;
       const due =
         fetch.state === 'idle' || (fetch.state === 'backing_off' && at >= fetch.failure.retryAt);
-      /** Starts or joins a mint no read awaits; its rejection, if any, is never unhandled. */
-      const mintInBackground = () => {
-        const owned: Owned[] = [];
-        start(entry, at, owned, ctx);
-        for (const own of owned) own.settled.catch(() => {});
-      };
       if (denied !== null) {
         // Sticky until a mint succeeds, as for `get`; a due recheck asks STS in the background.
         if (at < denied.recheckAt || !due) {
@@ -571,11 +620,10 @@ export function createServiceTokens(
           );
           return { status: 'unavailable', error };
         }
-        mintInBackground();
+        startInBackground(entry, at, ctx);
         return { status: 'not_held' };
       }
-      if (held !== null && at < held.renewAt) return { status: 'token', token: held.token };
-      if (due) mintInBackground();
+      if (due) startInBackground(entry, at, ctx);
       if (held !== null && at < held.usableUntil) return { status: 'token', token: held.token };
       if (fetch.state === 'backing_off' && !due) {
         const { retryAt, cause, code } = fetch.failure;

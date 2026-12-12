@@ -398,6 +398,7 @@ const UNTRUSTED_JWKS_URI_CACHE_MS = 30_000;
 export class IdentityVerifier {
   private readonly jwks = new Map<string, JWTVerifyGetKey>();
   private readonly untrustedJwksUntil = new Map<string, number>();
+  private readonly policiesByIssuer = new Map<string, Policy[]>();
 
   constructor(
     private readonly options: {
@@ -407,7 +408,15 @@ export class IdentityVerifier {
       audience: string;
       fetch: typeof fetch;
     }
-  ) {}
+  ) {
+    for (const policy of options.policies) {
+      const issuer = issuerFor(policy.identity);
+      if (issuer === null) continue;
+      const bucket = this.policiesByIssuer.get(issuer);
+      if (bucket === undefined) this.policiesByIssuer.set(issuer, [policy]);
+      else bucket.push(policy);
+    }
+  }
 
   private async providerFetch(
     url: string,
@@ -588,9 +597,7 @@ export class IdentityVerifier {
     const issuer = claim(unverified, 'iss');
     if (issuer === null) return { status: 'denied', reason: 'identity_rejected' };
 
-    const candidates = this.options.policies.filter(
-      policy => issuerFor(policy.identity) === issuer
-    );
+    const candidates = this.policiesByIssuer.get(issuer) ?? [];
     if (candidates.length === 0) {
       return {
         status: 'denied',

@@ -723,4 +723,55 @@ describe('waiting reads', () => {
     // Two reads over 5 s: about 2 x (4 + 5,000 / 250) wakes; a fixed 25 ms poll would be 400.
     expect(polls.length).toBeLessThan(60);
   });
+
+  it('a waiting read resends a batch whose timer the runtime dropped after about a second, once', async () => {
+    const answered = Promise.withResolvers<void>();
+    const answer = issueAll();
+    const { transport, requests } = scripted(async request => {
+      await answered.promise;
+      return answer(request);
+    });
+    const tokens = client(transport);
+    const ended = { waitUntil: () => {} };
+
+    // workerd cancels the timers of a request that ended: the batch window of the attempt this
+    // request opened never ends, until the test fires its timer late below.
+    const dropped: Array<() => void> = [];
+    vi.spyOn(globalThis, 'setTimeout').mockImplementationOnce(((handler: () => void) => {
+      dropped.push(handler);
+      return 0;
+    }) as unknown as typeof setTimeout);
+    expect(tokens.getHeld(WEB, ended)).toEqual({ status: 'not_held' });
+    expect(dropped).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    expect(transport).not.toHaveBeenCalled();
+
+    let token: string | null = null;
+    void tokens.get(WEB, ended).then(value => {
+      token = value;
+    });
+    // Within the stale limit plus one poll the read moves the key to a new attempt and sends it,
+    // far inside the attempt timeout it waited out before.
+    await vi.advanceTimersByTimeAsync(
+      OPEN_ATTEMPT_STALE_MS + POLL_MAX_MS + MINT_BATCH_WINDOW_MS + 5
+    );
+    expect(OPEN_ATTEMPT_STALE_MS + POLL_MAX_MS + MINT_BATCH_WINDOW_MS).toBeLessThan(
+      ATTEMPT_TIMEOUT_MS
+    );
+    expect(requests).toEqual([{ tokens: [WEB] }]);
+
+    // A sent attempt is never abandoned, however slow STS answers.
+    await vi.advanceTimersByTimeAsync(OPEN_ATTEMPT_STALE_MS + POLL_MAX_MS);
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    // The original timer fires late: the key now runs on the new attempt, so it sends nothing.
+    for (const fire of dropped) fire();
+    await vi.advanceTimersByTimeAsync(MINT_BATCH_WINDOW_MS + 5);
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    answered.resolve();
+    await vi.advanceTimersByTimeAsync(POLL_MAX_MS);
+    expect(token).toBe('web:sts.canary#1');
+    expect(requests).toEqual([{ tokens: [WEB] }]);
+  });
 });

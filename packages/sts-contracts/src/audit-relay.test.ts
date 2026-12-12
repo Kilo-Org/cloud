@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   AuditBatchTooLargeError,
   AuditEventSchema,
+  decodeAuditBatch,
   encodeAuditBatch,
+  encodePrevalidatedAuditBatchJson,
   type AuditBatch,
   type AuditEvent,
 } from './audit';
@@ -68,6 +70,18 @@ function oversizedEvent(): AuditEvent {
   );
 }
 
+const encodeEvents = ({
+  stream,
+  fromSeq,
+  toSeq,
+  rows: events,
+}: {
+  stream: string;
+  fromSeq: number;
+  toSeq: number;
+  rows: AuditEvent[];
+}): Promise<Uint8Array> => encodeAuditBatch({ schemaVersion: 1, stream, fromSeq, toSeq, events });
+
 describe('audit relay', () => {
   it('sends contiguous batches of at most 500 events and advances the watermark', async () => {
     const { store, watermark } = fakeStore(rows(600));
@@ -75,9 +89,9 @@ describe('audit relay', () => {
     const sent = await relayAudit({
       store,
       stream: 'sts:production:bundle:o11y',
-      send: async batch => {
-        await encodeAuditBatch(batch);
-        batches.push(batch);
+      encode: encodeEvents,
+      send: async bytes => {
+        batches.push(await decodeAuditBatch(bytes));
       },
     });
 
@@ -96,9 +110,9 @@ describe('audit relay', () => {
     const sent = await relayAudit({
       store,
       stream: 'sts:production:bundle:o11y',
-      send: async batch => {
-        await encodeAuditBatch(batch);
-        batches.push(batch);
+      encode: encodeEvents,
+      send: async bytes => {
+        batches.push(await decodeAuditBatch(bytes));
       },
     });
 
@@ -125,9 +139,9 @@ describe('audit relay', () => {
       relayAudit({
         store,
         stream: 'sts:production:bundle:o11y',
-        send: async batch => {
-          await encodeAuditBatch(batch);
-          batches.push(batch);
+        encode: encodeEvents,
+        send: async bytes => {
+          batches.push(await decodeAuditBatch(bytes));
         },
       })
     ).rejects.toBeInstanceOf(AuditEventTooLargeError);
@@ -154,12 +168,54 @@ describe('audit relay', () => {
     ).resolves.toBeUndefined();
   });
 
+  it('relays raw string rows through encodePrevalidatedAuditBatchJson and decodes cleanly', async () => {
+    const initial = rows(3);
+    let watermark = 0;
+    const sentBytes: Uint8Array[] = [];
+    const sent = await relayAudit<string>({
+      store: {
+        nextRows: (afterSeq, limit) =>
+          initial
+            .filter(row => row.seq > afterSeq)
+            .slice(0, limit)
+            .map(row => ({ seq: row.seq, event: JSON.stringify(row.event) })),
+        watermark: () => watermark,
+        advanceWatermark: toSeq => {
+          watermark = toSeq;
+        },
+      },
+      stream: 'sts:production:bundle:o11y',
+      encode: ({ stream, fromSeq, toSeq, rows: rawRows }) =>
+        encodePrevalidatedAuditBatchJson({
+          stream,
+          fromSeq,
+          toSeq,
+          rawEventJsons: rawRows,
+        }),
+      send: async bytes => {
+        sentBytes.push(bytes);
+      },
+    });
+
+    expect(sent).toBe(3);
+    expect(watermark).toBe(3);
+    expect(sentBytes).toHaveLength(1);
+    expect(await decodeAuditBatch(sentBytes[0])).toEqual({
+      schemaVersion: 1,
+      stream: 'sts:production:bundle:o11y',
+      fromSeq: 1,
+      toSeq: 3,
+      events: initial.map(row => row.event),
+    });
+  });
+
   it('leaves the watermark when the queue is unreachable', async () => {
     const { store, watermark } = fakeStore(rows(3));
     await expect(
       relayAudit({
         store,
         stream: 'sts:production:bundle:o11y',
+        encode: encodeEvents,
         send: async () => {
           throw new Error('queue unavailable');
         },

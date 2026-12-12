@@ -17,7 +17,7 @@ import { AuditLog, scheduleAlarmAt } from '../audit/log';
 import { DENIAL_FLUSH_PER_ALARM, RELAY_RETRY_MS } from '../constants';
 import * as schema from '../db/denial-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
-import { errorName } from './common';
+import { ensureSchemaVersion, errorName } from './common';
 
 type DenialDatabase = DrizzleSqliteDODatabase<typeof schema>;
 
@@ -68,7 +68,9 @@ export class DenialDO extends DurableObject<Env> {
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
     this.#stream = `sts:${this.#config.environment}:denials`;
     void ctx.blockConcurrencyWhile(async () => {
-      await migrate(this.#db, migrations);
+      await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
+        migrate(this.#db, migrations)
+      );
     });
   }
 

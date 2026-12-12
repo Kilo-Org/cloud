@@ -25,7 +25,7 @@ import {
   type DeployTokenDeleteCause,
   type DeployTokenDeletionResult,
 } from '../audit/events';
-import { AuditLog, scheduleAlarmAt } from '../audit/log';
+import { AlarmTracker, AuditLog } from '../audit/log';
 import {
   CloudflareTokens,
   cloudflareTime,
@@ -62,6 +62,7 @@ import {
   DEPLOY_TOKEN_WINDOW_CHECK_ATTEMPTS,
   DEPLOY_TOKEN_WINDOW_CHECK_RETRY_MS,
   MINTING_FOLDER,
+  RELAY_DELAY_MS,
   RELAY_RETRY_MS,
   type CloudflareDeployPins,
 } from '../constants';
@@ -77,7 +78,13 @@ import {
   cloudflareDeployGrant,
   type CloudflareDeployGrant,
 } from '../policy/schema';
-import { GithubHttpCallerSchema, errorName, retryAfterSeconds, runKey } from './common';
+import {
+  ensureSchemaVersion,
+  GithubHttpCallerSchema,
+  errorName,
+  retryAfterSeconds,
+  runKey,
+} from './common';
 
 type DeployTokenDatabase = DrizzleSqliteDODatabase<typeof schema>;
 type DeployTokenRow = typeof schema.deployToken.$inferSelect;
@@ -136,6 +143,16 @@ export type DeployTokenRevokeOutcome =
 
 /** Why one deletion attempt could not reach Cloudflare, or Cloudflare refused it. */
 type FailedAttempt = { detail: string; credentialRefused: boolean; retryAfterMs: number | null };
+
+/** One zone's route diff for a window check, computed once for both the audit and persistence. */
+type ZoneRouteDiff = {
+  zone: string;
+  since: number | undefined;
+  existing: Map<string, typeof schema.deployTokenRoute.$inferSelect>;
+  /** Added or changed routes, in listed order: what persistence upserts and the audit reports. */
+  changed: ListedRoute[];
+  removed: string[];
+};
 
 const UNAVAILABLE = {
   status: 'unavailable',
@@ -345,6 +362,7 @@ export class DeployTokenDO extends DurableObject<Env> {
   readonly #config: StsConfig;
   readonly #db: DeployTokenDatabase;
   readonly #audit: AuditLog;
+  readonly #alarm: AlarmTracker;
   readonly #stream: string;
   /** The `/ci/minting` read's client, logged in as the minting identity. */
   readonly #manager: InfisicalClient;
@@ -380,12 +398,15 @@ export class DeployTokenDO extends DurableObject<Env> {
     this.#config = config;
     this.#db = drizzle(ctx.storage, { schema });
     this.#audit = new AuditLog(ctx.storage, env.AUDIT_QUEUE);
+    this.#alarm = new AlarmTracker(ctx.storage);
     this.#stream = `sts:${config.environment}:deploy-tokens`;
     this.#manager = new InfisicalClient(config.minting, () =>
       signManagerAssertion(env, config, 'minting')
     );
     void ctx.blockConcurrencyWhile(async () => {
-      await migrate(this.#db, migrations);
+      await ensureSchemaVersion(ctx.storage, migrations.journal.entries.length, () =>
+        migrate(this.#db, migrations)
+      );
       const hold = this.#db
         .select()
         .from(schema.deployTokenCredentialHold)
@@ -552,7 +573,7 @@ export class DeployTokenDO extends DurableObject<Env> {
       try {
         this.#ensureSweepScheduled(attemptStartedAt);
         // Should this instance stop during the creation, the alarm finds the row past its budget.
-        await scheduleAlarmAt(this.ctx.storage, deadline);
+        await this.#alarm.scheduleAt(deadline);
         outcome = await this.#create(
           slot,
           caller,
@@ -763,7 +784,9 @@ export class DeployTokenDO extends DurableObject<Env> {
       .set({ tokenId: token.id, state: 'active', expiresAt: token.expiresAt })
       .where(eq(schema.deployToken.slot, slot))
       .run();
-    await this.#scheduleAlarm(Date.now(), false);
+    // The token is handed back now; the full alarm scan runs in `alarm()`, so this only
+    // brings the alarm to the sooner of its expiry and the audit relay's delay.
+    await this.#alarm.scheduleAt(Math.min(token.expiresAt, Date.now() + RELAY_DELAY_MS));
     return {
       result: {
         status: 'minted',
@@ -887,6 +910,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    * and reads no credential.
    */
   async alarm(): Promise<void> {
+    this.#alarm.clear();
     let failed = false;
     try {
       await this.#audit.relay(this.#stream);
@@ -1561,6 +1585,23 @@ export class DeployTokenDO extends DurableObject<Env> {
   async #checkWindowsIfDue(now: number): Promise<void> {
     const accountId = this.#config.cloudflareDeployAccountId;
     if (accountId === null || now < this.#cloudflareResumeAt()) return;
+    // A narrow existence query first: most alarms owe no check, and loading every retained
+    // window (with its JSON intents and KV route tuples) for them is pure waste.
+    const { endedAt, expiresAt, windowCheckRetryAt } = schema.deployToken;
+    const dueRow = this.#db
+      .select({ slot: schema.deployToken.slot })
+      .from(schema.deployToken)
+      .where(
+        and(
+          inArray(schema.deployToken.state, ['active', 'deleted']),
+          isNull(schema.deployToken.windowCheck),
+          sql`min(coalesce(${endedAt}, ${expiresAt}), ${expiresAt}) + ${DEPLOY_TOKEN_EXPIRY_TOLERANCE_MS} <= ${now}`,
+          sql`coalesce(${windowCheckRetryAt}, 0) <= ${now}`
+        )
+      )
+      .limit(1)
+      .get();
+    if (dueRow === undefined) return;
     const windows = this.#liveWindows();
     const due = windows.filter(
       window =>
@@ -1592,21 +1633,80 @@ export class DeployTokenDO extends DurableObject<Env> {
           dropped: scripts.dropped,
         });
       }
+      // Custom Domains overlap the zone reads: started here, awaited after the route audits.
+      // It never fails the check (below), and the guard keeps a route failure, which throws
+      // before the await, from leaving an unhandled rejection.
+      const domainsPromise = client.listCustomDomains(credential.value);
+      domainsPromise.catch(() => undefined);
       const routes = new Map<string, ListedRoute[]>();
-      for (const zone of zones) {
-        const listed = await client.listRoutes(credential.value, zone);
-        if (listed.status !== 'ok') {
-          this.#noteFailure(listed);
-          throw new WindowCheckFailure(listed.detail);
+      // Four zones at a time; a failed wave starts no new wave, so a refused credential or
+      // a 429 stops the zone reads instead of spending them all against the refusal.
+      let routeFailure: {
+        detail: string;
+        credentialRefused: boolean;
+        retryAfterMs: number | null;
+      } | null = null;
+      const zoneList = [...zones];
+      for (let start = 0; start < zoneList.length && routeFailure === null; start += 4) {
+        const wave = zoneList.slice(start, start + 4);
+        const results = await Promise.all(
+          wave.map(async zone => ({
+            zone,
+            listed: await client.listRoutes(credential.value, zone),
+          }))
+        );
+        for (const { zone, listed } of results) {
+          if (listed.status === 'ok') routes.set(zone, listed.routes);
+          else if (routeFailure === null) routeFailure = listed;
+          else {
+            routeFailure.credentialRefused ||= listed.credentialRefused;
+            if (listed.retryAfterMs !== null) {
+              routeFailure.retryAfterMs =
+                routeFailure.retryAfterMs === null
+                  ? listed.retryAfterMs
+                  : Math.max(routeFailure.retryAfterMs, listed.retryAfterMs);
+            }
+          }
         }
-        routes.set(zone, listed.routes);
+      }
+      if (routeFailure !== null) {
+        this.#noteFailure(routeFailure);
+        throw new WindowCheckFailure(routeFailure.detail);
       }
       await this.#auditUnexpectedScripts(scripts.scripts, scripts.dropped, batch, windows, now);
-      await this.#auditUnexpectedRoutes(routes, windows);
-      // Custom Domains come last and never fail the check: a credential without Custom Domains
-      // Read (or an outage of that one list) degrades to a warning, not a lost script and route
-      // check, and starts no credential hold.
-      const domains = await client.listCustomDomains(credential.value);
+      // One read per zone: the audit and the persistence below share this diff.
+      const routeDiffs = new Map<string, ZoneRouteDiff>();
+      for (const [zone, listed] of routes) {
+        const since = this.#db
+          .select({ listedAt: schema.deployTokenRouteZone.listedAt })
+          .from(schema.deployTokenRouteZone)
+          .where(eq(schema.deployTokenRouteZone.zone, zone))
+          .get()?.listedAt;
+        const existing = new Map(
+          this.#db
+            .select()
+            .from(schema.deployTokenRoute)
+            .where(eq(schema.deployTokenRoute.zone, zone))
+            .all()
+            .map(route => [route.routeId, route])
+        );
+        const changed = listed.filter(route => {
+          const before = existing.get(route.id);
+          return (
+            before === undefined ||
+            before.pattern !== route.pattern ||
+            before.script !== route.script
+          );
+        });
+        const incoming = new Set(listed.map(route => route.id));
+        const removed = [...existing.keys()].filter(routeId => !incoming.has(routeId));
+        routeDiffs.set(zone, { zone, since, existing, changed, removed });
+      }
+      await this.#auditUnexpectedRoutes(routeDiffs, windows);
+      // Custom Domains never fail the check: a credential without Custom Domains Read (or an
+      // outage of that one list) degrades to a warning, not a lost script and route check,
+      // and starts no credential hold.
+      const domains = await domainsPromise;
       let domainSnapshot: z.infer<typeof DomainSnapshotSchema> | null = null;
       if (domains.status === 'ok') {
         await this.#auditUnexpectedDomains(domains.domains, windows);
@@ -1619,43 +1719,59 @@ export class DeployTokenDO extends DurableObject<Env> {
           detail: domains.detail,
         });
       }
-      // No await from here on: the storage writes below commit together.
-      // A list that dropped unreadable scripts is no baseline: a dropped name would read as
-      // deleted at the next check, and a real deletion of it would go unseen.
-      if (scripts.dropped === 0) {
-        this.ctx.storage.kv.put(WINDOW_CHECK_SCRIPT_BASELINE_KEY, {
-          names: scripts.scripts.map(script => script.name).sort(),
-          listedAt: now,
-        } satisfies z.infer<typeof ScriptBaselineSchema>);
-      }
-      if (domainSnapshot !== null) {
-        this.ctx.storage.kv.put(WINDOW_CHECK_CUSTOM_DOMAINS_KEY, domainSnapshot);
-      }
-      for (const window of batch) {
-        this.#db
-          .update(schema.deployToken)
-          .set({ windowCheck: 'checked', windowCheckRetryAt: null })
-          .where(eq(schema.deployToken.slot, window.row.slot))
-          .run();
-      }
-      for (const [zone, listed] of routes) {
-        this.#db
-          .delete(schema.deployTokenRoute)
-          .where(eq(schema.deployTokenRoute.zone, zone))
-          .run();
-        for (const route of listed) {
+      // No await from here on: one transaction commits the baselines, the checked marks,
+      // and only the route diffs (added, changed, removed; the zone timestamp always moves).
+      this.ctx.storage.transactionSync(() => {
+        // A list that dropped unreadable scripts is no baseline: a dropped name would read as
+        // deleted at the next check, and a real deletion of it would go unseen.
+        if (scripts.dropped === 0) {
+          this.ctx.storage.kv.put(WINDOW_CHECK_SCRIPT_BASELINE_KEY, {
+            names: scripts.scripts.map(script => script.name).sort(),
+            listedAt: now,
+          } satisfies z.infer<typeof ScriptBaselineSchema>);
+        }
+        if (domainSnapshot !== null) {
+          this.ctx.storage.kv.put(WINDOW_CHECK_CUSTOM_DOMAINS_KEY, domainSnapshot);
+        }
+        for (const window of batch) {
           this.#db
-            .insert(schema.deployTokenRoute)
-            .values({ zone, routeId: route.id, pattern: route.pattern, script: route.script })
-            .onConflictDoNothing()
+            .update(schema.deployToken)
+            .set({ windowCheck: 'checked', windowCheckRetryAt: null })
+            .where(eq(schema.deployToken.slot, window.row.slot))
             .run();
         }
-        this.#db
-          .insert(schema.deployTokenRouteZone)
-          .values({ zone, listedAt: now })
-          .onConflictDoUpdate({ target: schema.deployTokenRouteZone.zone, set: { listedAt: now } })
-          .run();
-      }
+        for (const { zone, changed, removed } of routeDiffs.values()) {
+          for (let start = 0; start < removed.length; start += 90) {
+            this.#db
+              .delete(schema.deployTokenRoute)
+              .where(
+                and(
+                  eq(schema.deployTokenRoute.zone, zone),
+                  inArray(schema.deployTokenRoute.routeId, removed.slice(start, start + 90))
+                )
+              )
+              .run();
+          }
+          // 20 rows × 4 columns = 80 bound parameters, inside SQLite's limit.
+          for (let start = 0; start < changed.length; start += 20) {
+            const chunk = changed.slice(start, start + 20);
+            const placeholders = chunk.map(() => '(?, ?, ?, ?)').join(', ');
+            this.ctx.storage.sql.exec(
+              `INSERT INTO deploy_token_route (zone, route_id, pattern, script) VALUES ${placeholders}
+               ON CONFLICT (zone, route_id) DO UPDATE SET pattern = excluded.pattern, script = excluded.script`,
+              ...chunk.flatMap(route => [zone, route.id, route.pattern, route.script])
+            );
+          }
+          this.#db
+            .insert(schema.deployTokenRouteZone)
+            .values({ zone, listedAt: now })
+            .onConflictDoUpdate({
+              target: schema.deployTokenRouteZone.zone,
+              set: { listedAt: now },
+            })
+            .run();
+        }
+      });
     } catch (error) {
       if (!(error instanceof WindowCheckFailure)) throw error;
       await this.#windowCheckFailed(batch, now, error.detail);
@@ -1789,7 +1905,7 @@ export class DeployTokenDO extends DurableObject<Env> {
    * token's Worker. A removed route, or one that runs no Worker, is not reported.
    */
   async #auditUnexpectedRoutes(
-    routes: Map<string, ListedRoute[]>,
+    routeDiffs: Map<string, ZoneRouteDiff>,
     windows: LiveWindow[]
   ): Promise<void> {
     const unexpected: {
@@ -1799,31 +1915,14 @@ export class DeployTokenDO extends DurableObject<Env> {
       firstListOfZone: boolean;
       live: LiveWindow[];
     }[] = [];
-    for (const [zone, listed] of routes) {
-      const since = this.#db
-        .select({ listedAt: schema.deployTokenRouteZone.listedAt })
-        .from(schema.deployTokenRouteZone)
-        .where(eq(schema.deployTokenRouteZone.zone, zone))
-        .get()?.listedAt;
-      const previous = new Map(
-        this.#db
-          .select()
-          .from(schema.deployTokenRoute)
-          .where(eq(schema.deployTokenRoute.zone, zone))
-          .all()
-          .map(route => [route.routeId, route])
-      );
+    for (const { zone, since, existing, changed } of routeDiffs.values()) {
       const live = windows.filter(
         window => window.zones.includes(zone) && (since === undefined || window.to >= since)
       );
-      for (const route of listed) {
-        const before = previous.get(route.id);
-        const changed =
-          before === undefined ||
-          before.pattern !== route.pattern ||
-          before.script !== route.script;
+      for (const route of changed) {
+        const before = existing.get(route.id);
         const { script } = route;
-        if (!changed || script === null) continue;
+        if (script === null) continue;
         if (
           live.some(window =>
             window.routesByScript !== null
@@ -2141,6 +2240,6 @@ export class DeployTokenDO extends DurableObject<Env> {
     const rowPrune = this.#nextRowPruneAt();
     if (rowPrune !== null) target = Math.min(target, rowPrune);
     if (target === Number.POSITIVE_INFINITY) return;
-    await scheduleAlarmAt(this.ctx.storage, Math.max(target, now + 1_000));
+    await this.#alarm.scheduleAt(Math.max(target, now + 1_000));
   }
 }

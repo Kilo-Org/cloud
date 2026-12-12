@@ -56,10 +56,10 @@ export type BundleDeliveredKeyProjection = { key: string; ownFolder: 0 | 1 };
 /**
  * Projects one event onto the delivered-key index. A `secrets[i]` entry (`<key>:<version>`)
  * contributes its key with `ownFolder: 0` only for a direct shared fallback
- * (`sources[i] === 'shared'`); missing, short or `'unknown'` provenance counts as own-folder
- * (fail closed, exactly like `deliveryTail`). Each `ref:/shared/<key>` source independently
- * contributes that key with `ownFolder: 0`. Duplicate keys merge with logical OR, so one
- * event contributes at most one row per key. Non-delivery events project to nothing.
+ * (`sources[i] === 'shared'`) or a group-folder delivery (`sources[i] === 'group'`);
+ * missing, short or `'unknown'` provenance counts as own-folder (fail closed, exactly like
+ * `deliveryTail`). Each `ref:/shared/<key>` source independently contributes that key with
+ * `ownFolder: 0`. Duplicate keys merge with logical OR, so one event contributes at most one row per key. Non-delivery events project to nothing.
  * A delivery whose attributes are unreadable (no secret list, a non-string entry, a name
  * with no `:` separator, a non-string source) throws: backfill must fail closed on it
  * rather than swallow it as zero hits.
@@ -103,7 +103,10 @@ export function projectBundleDeliveredKeys(event: AuditEvent): Array<BundleDeliv
     }
     const separator = entry.indexOf(':');
     if (separator <= 0) throw new Error('malformed bundle.delivered audit attributes');
-    add(entry.slice(0, separator), sources[index] === 'shared' ? 0 : 1);
+    add(
+      entry.slice(0, separator),
+      sources[index] === 'shared' || sources[index] === 'group' ? 0 : 1
+    );
   });
   for (const source of sources) {
     const text = source as string;

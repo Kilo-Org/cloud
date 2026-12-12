@@ -53,11 +53,14 @@ import {
   checkProductionValue,
   checkProductionWriteTarget,
   checkZeroPolicyRefs,
+  gateForOperation,
   duplicateOfShared,
   readerWorkloads,
   sha256Hex,
   valueReferencesSecret,
 } from '../../src/secret-crud/gates';
+import { bundleDeliveredEvent } from '../../src/audit/events';
+import { projectBundleDeliveredKeys } from '../../src/audit/log';
 import {
   secretCrudAttemptedAction,
   secretCrudTargetEnvironment,
@@ -163,6 +166,74 @@ describe('secret-crud production gates', () => {
       ok: false,
       reason: 'minting_folder_blocked',
     });
+  });
+
+  it('shared folder: refuses every automated mutation on the reserved group folder, member or not', () => {
+    // Proposal goes through gateForOperation; execution re-checks checkZeroPolicyRefs for
+    // deletes and checkProductionWriteTarget for writes. The group folder has no owning
+    // workload, so zero references can never be proven for it.
+    expect(checkZeroPolicyRefs(policies, '/workloads/kwf', 'KWF_GITHUB_REPO_TOKEN')).toEqual({
+      ok: false,
+      reason: 'still_referenced_in_policy',
+    });
+    expect(checkZeroPolicyRefs([], '/workloads/kwf', 'KWF_GITHUB_REPO_TOKEN')).toEqual({
+      ok: false,
+      reason: 'still_referenced_in_policy',
+    });
+    expect(gateForOperation(policies, 'delete', '/workloads/kwf', 'KWF_GITHUB_REPO_TOKEN')).toEqual(
+      {
+        ok: false,
+        reason: 'still_referenced_in_policy',
+      }
+    );
+    expect(checkProductionWriteTarget(policies, '/workloads/kwf', 'KWF_GITHUB_REPO_TOKEN')).toEqual(
+      {
+        ok: false,
+        reason: 'folder_not_canonical_owner',
+      }
+    );
+    expect(gateForOperation(policies, 'create', '/workloads/kwf', 'KWF_GITHUB_REPO_TOKEN')).toEqual(
+      {
+        ok: false,
+        reason: 'folder_not_canonical_owner',
+      }
+    );
+    expect(gateForOperation(policies, 'update', '/workloads/kwf', 'KWF_GITHUB_REPO_TOKEN')).toEqual(
+      {
+        ok: false,
+        reason: 'folder_not_canonical_owner',
+      }
+    );
+  });
+
+  it('shared folder: a group source is delivered as group and projects out of own-folder evidence only', () => {
+    const event = bundleDeliveredEvent({
+      environment: 'production',
+      workload: 'kwf-janitor',
+      etag: '"etag"',
+      stale: false,
+      secrets: [
+        { name: 'GROUP_KEY', version: 1, source: 'group' },
+        { name: 'OWN_KEY', version: 1, source: 'own' },
+        { name: 'SHARED_KEY', version: 1, source: 'shared' },
+        { name: 'LEGACY_KEY', version: 1 },
+      ],
+      missing: [],
+      run: null,
+    });
+    expect(event.data.attributes).toMatchObject({
+      sources: ['group', 'own', 'shared', 'unknown'],
+    });
+    // Group (like shared) is not own-folder evidence; absent provenance still is (fail
+    // closed). The broad tier keeps every key, group included.
+    expect(projectBundleDeliveredKeys(event)).toEqual(
+      expect.arrayContaining([
+        { key: 'GROUP_KEY', ownFolder: 0 },
+        { key: 'OWN_KEY', ownFolder: 1 },
+        { key: 'SHARED_KEY', ownFolder: 0 },
+        { key: 'LEGACY_KEY', ownFolder: 1 },
+      ])
+    );
   });
 
   it('refuses undeclared keys and unknown folder owners, accepts declared ones', () => {
@@ -855,6 +926,7 @@ describe('axiom delete gate', () => {
     expect(own).toContain('mv-expand with_itemindex=idx secrets_arr');
     expect(own).toContain('extend src = tostring(sources_arr[toint(idx)])');
     expect(own).toContain(`src != 'shared'`);
+    expect(own).toContain(`src != 'group'`);
     expect(own).not.toContain('zip(');
     expect(own).not.toContain('repeat(');
     expect(own).not.toContain('mv-expand pair');

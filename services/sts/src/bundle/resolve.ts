@@ -172,19 +172,28 @@ export function acceptFolderRead(
  * One folder path's rows by name: the served row, or null for a reference or refused row that
  * serves nothing; and each reference's required `/shared` target.
  */
-type PathIndex = { entries: Map<string, ServedEntry | null>; requiredTargets: Map<string, string> };
+type PathIndex = {
+  entries: Map<string, ServedEntry | null>;
+  requiredTargets: Map<string, string>;
+  /** Names with a reference or refused row at this path, even when a retained value also sits in `entries`. */
+  refusedNames: Set<string>;
+};
 
 /** One folder copy's rows indexed by path, in one pass over the copy. */
 export type FolderIndex = ReadonlyMap<string, PathIndex>;
 
-const EMPTY_PATH_INDEX: PathIndex = { entries: new Map(), requiredTargets: new Map() };
+const EMPTY_PATH_INDEX: PathIndex = {
+  entries: new Map(),
+  requiredTargets: new Map(),
+  refusedNames: new Set(),
+};
 
 function indexFolder(copy: FolderCopy): FolderIndex {
   const index = new Map<string, PathIndex>();
   const at = (path: string): PathIndex => {
     let rows = index.get(path);
     if (rows === undefined) {
-      rows = { entries: new Map(), requiredTargets: new Map() };
+      rows = { entries: new Map(), requiredTargets: new Map(), refusedNames: new Set() };
       index.set(path, rows);
     }
     return rows;
@@ -192,9 +201,14 @@ function indexFolder(copy: FolderCopy): FolderIndex {
   for (const row of copy.references ?? []) {
     const rows = at(row.path);
     rows.entries.set(row.name, null);
+    rows.refusedNames.add(row.name);
     if (row.target !== null) rows.requiredTargets.set(row.name, row.target);
   }
-  for (const row of copy.refused) at(row.path).entries.set(row.name, null);
+  for (const row of copy.refused) {
+    const rows = at(row.path);
+    rows.entries.set(row.name, null);
+    rows.refusedNames.add(row.name);
+  }
   for (const entry of copy.entries) at(entry.path).entries.set(entry.name, entry);
   return index;
 }
@@ -216,12 +230,13 @@ export function viewIndexer(): (copy: FolderCopy) => FolderIndex {
 }
 
 /**
- * Resolves each granted name from its own folder, then `/shared` unless it is local-only or the
- * policy approves an alias for it. An aliased name resolves only from its own folder: a plain own
- * row is accepted (unless the name is also local-only), a reference must name the approved target,
- * and a same-name `/shared` row never serves it. A local-only grant with an alias requires that
- * exact local reference, not a plain value. `own` is the copy of the root folder that holds
- * `ownPath`; deeper rows are never served.
+ * Resolves each granted name from its own folder, then the declared shared group folder, then
+ * `/shared`, unless it is local-only or the policy approves an alias for it. An aliased name
+ * resolves only from its own folder: a plain own row is accepted (unless the name is also
+ * local-only), a reference must name the approved target, and neither fallback tier serves it.
+ * A local-only grant with an alias requires that exact local reference, not a plain value.
+ * `own` is the copy of the root folder that holds `ownPath` (and the group folder, when the
+ * policy declares one); deeper rows are never served.
  */
 export function resolveWorkloadSecrets(
   ownPath: string,
@@ -230,10 +245,13 @@ export function resolveWorkloadSecrets(
   shared: FolderCopy,
   aliases: SecretAliases | undefined,
   localOnlySecrets?: readonly string[],
-  index: (copy: FolderCopy) => FolderIndex = indexFolder
+  index: (copy: FolderCopy) => FolderIndex = indexFolder,
+  sharedFolder?: string
 ): { secrets: BundleSecrets; missing: string[] } {
   if (names.length === 0) return { secrets: {}, missing: [] };
-  const { entries: ownEntries, requiredTargets } = index(own).get(ownPath) ?? EMPTY_PATH_INDEX;
+  const ownIndex = index(own);
+  const { entries: ownEntries, requiredTargets } = ownIndex.get(ownPath) ?? EMPTY_PATH_INDEX;
+  const group = sharedFolder === undefined ? undefined : ownIndex.get(sharedFolder);
   // A `/shared` name held only as a reference or refused row is null here and served as missing,
   // exactly as an absent name is.
   const common = (index(shared).get('/shared') ?? EMPTY_PATH_INDEX).entries;
@@ -243,8 +261,31 @@ export function resolveWorkloadSecrets(
     const local = ownEntries.get(name);
     const localOnly = localOnlySecrets?.includes(name) === true;
     const approved = aliases?.[name];
-    const entry =
-      local === undefined && !localOnly && approved === undefined ? common.get(name) : local;
+    // A present own row, refused included, never falls through. Only a plain, unrefused group
+    // row serves from the group tier; an absent, refused or reference-derived group row leaves
+    // `/shared` eligible.
+    let entry: ServedEntry | null | undefined;
+    let source: 'own' | 'group' | 'shared' = 'own';
+    if (local !== undefined) {
+      entry = local;
+      source = 'own';
+    } else if (!localOnly && approved === undefined) {
+      const grouped = group?.entries.get(name);
+      if (
+        grouped !== undefined &&
+        grouped !== null &&
+        group !== undefined &&
+        !group.refusedNames.has(name) &&
+        grouped.sharedTarget === undefined &&
+        !grouped.value.includes(REFERENCE_PREFIX)
+      ) {
+        entry = grouped;
+        source = 'group';
+      } else {
+        entry = common.get(name);
+        source = 'shared';
+      }
+    }
     const required = requiredTargets.get(name) ?? entry?.sharedTarget;
     if (
       entry === undefined ||
@@ -260,7 +301,7 @@ export function resolveWorkloadSecrets(
         value: entry.value,
         version: entry.version,
         id: entry.id,
-        source: local === undefined ? 'shared' : 'own',
+        source,
         ...(entry.sharedTarget === undefined ? {} : { sharedTarget: entry.sharedTarget }),
         ...(required === undefined || entry.sharedTarget !== undefined
           ? {}

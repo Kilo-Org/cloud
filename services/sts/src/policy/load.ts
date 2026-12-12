@@ -109,6 +109,36 @@ export function bundlePolicyHashPrefix(policy: Policy): string {
   return `${bundleFolder(policy).path}:`;
 }
 
+/**
+ * The prefix of a group-bearing bundle's policy hash: the group tag sits before the legacy own
+ * folder prefix, so a reader that knows only the legacy prefix refuses the row before it
+ * decrypts anything and refills instead. Null for a policy without the opt-in.
+ */
+export function groupedBundlePolicyHashPrefix(policy: Policy): string | null {
+  return policy.sharedFolder === undefined
+    ? null
+    : `group:${policy.sharedFolder}:${bundleFolder(policy).path}:`;
+}
+
+/** The policy hash a payload containing a group-derived value carries. */
+export function taggedGroupBundlePolicyHash(policy: Policy, untaggedPolicyHash: string): string {
+  const prefix = groupedBundlePolicyHashPrefix(policy);
+  if (prefix === null) return untaggedPolicyHash;
+  const digest = untaggedPolicyHash.slice(bundlePolicyHashPrefix(policy).length);
+  return `${prefix}${digest}`;
+}
+
+/**
+ * Whether a stored policy hash belongs to this policy: a legacy own-folder hash, or a
+ * group-tagged hash for the policy's current group. A tagged hash for any other group, and a
+ * tagged hash once the opt-in is gone, do not match.
+ */
+export function hasBundlePolicyPrefix(policy: Policy, policyHash: string): boolean {
+  if (policyHash.startsWith(bundlePolicyHashPrefix(policy))) return true;
+  const grouped = groupedBundlePolicyHashPrefix(policy);
+  return grouped !== null && policyHash.startsWith(grouped);
+}
+
 function sortedList(values: readonly string[] | undefined): string {
   return [...(values ?? [])].sort().join(',');
 }
@@ -360,11 +390,19 @@ export function loadPolicies(
       const localOnly = served.flatMap(policy =>
         (policy.localOnlySecrets ?? []).map(name => [policy.workload, name] as const)
       );
+      const sharedFolders = served.flatMap(policy =>
+        policy.sharedFolder === undefined ? [] : [[policy.workload, policy.sharedFolder] as const]
+      );
       const hash = await sha256Base64Url(
         JSON.stringify(
-          aliases.length === 0 && localOnly.length === 0
+          aliases.length === 0 && localOnly.length === 0 && sharedFolders.length === 0
             ? entries
-            : { entries, aliases, ...(localOnly.length > 0 ? { localOnly: localOnly.sort() } : {}) }
+            : {
+                entries,
+                aliases,
+                ...(localOnly.length > 0 ? { localOnly: localOnly.sort() } : {}),
+                ...(sharedFolders.length > 0 ? { sharedFolders: sharedFolders.sort() } : {}),
+              }
         )
       );
       policyHashes.set(environment, hash);
@@ -385,6 +423,7 @@ export function loadPolicies(
           ...(applied?.localOnlySecrets?.length
             ? { localOnly: [...applied.localOnlySecrets].sort() }
             : {}),
+          ...(applied?.sharedFolder === undefined ? {} : { sharedFolder: applied.sharedFolder }),
         })
       );
       const scopedHash = applied ? `${bundlePolicyHashPrefix(applied)}${hash}` : hash;

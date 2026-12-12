@@ -10,10 +10,10 @@ import { z } from 'zod';
  * that would have landed inside it. A delivery names a key in `data.attributes.secrets`
  * (`NAME:version` rows) or, for an aliased `/shared` row, in the index-aligned
  * `data.attributes.sources` (`ref:/shared/NAME`); for an own-folder target the two arrays
- * are matched pairwise, so a shared-sourced entry never counts as a read of the folder's
- * own copy, while a missing or `unknown` provenance still counts (fail closed). Fail closed
- * throughout: no token, an unreachable Axiom, a partial result, an unparsable answer, or
- * the STS delivery stream's own watermark (its latest `bundle.delivered` event) older than
+ * are matched pairwise, so a shared- or group-sourced entry never counts as a read of the
+ * folder's own copy, while a missing or `unknown` provenance still counts (fail closed).
+ * Fail closed throughout: no token, an unreachable Axiom, a partial result, an unparsable
+ * answer, or the STS delivery stream's own watermark (its latest `bundle.delivered` event)
  * 15 minutes — the relay is lagging or down, so "zero reads" proves nothing — all refuse
  * the delete. The key is a validated SCREAMING_SNAKE_CASE name, the folder a canonical
  * path, and the workload a validated name, so interpolating them into APL is safe.
@@ -72,16 +72,16 @@ export function deleteGateApl(
     // An own-folder secret can only ever be delivered to its one owning workload. Entries
     // are matched index-aligned (`with_itemindex`, the form Axiom APL supports): only a
     // direct shared fallback (`src == 'shared'`, the resolver serving `/shared/<key>` for
-    // a name the own folder never held) is excluded. A `ref:/shared/...` source on a
-    // same-named entry is this folder's local alias row being read, so it counts, as do
-    // missing and 'unknown' provenances (fail closed).
+    // a name the own folder never held) or group delivery (`src == 'group'`) is excluded. A
+    // `ref:/shared/...` source on a same-named entry is this folder's local alias row being
+    // read, so it counts, as do missing and 'unknown' provenances (fail closed).
     return [
       ...head,
       `| where tostring(column_ifexists('data.attributes.workload', '')) == '${ownerWorkload}'`,
       `| extend secrets_arr = column_ifexists('data.attributes.secrets', dynamic([])), sources_arr = column_ifexists('data.attributes.sources', dynamic([]))`,
       `| mv-expand with_itemindex=idx secrets_arr`,
       `| extend src = tostring(sources_arr[toint(idx)])`,
-      `| where tostring(secrets_arr) startswith '${key}:' and src != 'shared'`,
+      `| where tostring(secrets_arr) startswith '${key}:' and src != 'shared' and src != 'group'`,
       `| summarize reads = dcount(id)`,
     ].join(' ');
   }

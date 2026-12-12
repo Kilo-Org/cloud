@@ -331,7 +331,6 @@ describe('UTS issuer', () => {
       kind: 'refused',
       reason: 'invalid_request',
       error: 'invalid_scope',
-      httpStatus: 400,
     });
     const response = await post(JSON.stringify({ scope: 'kilo-gateway:inference' }));
     expect(response.status).toBe(403);

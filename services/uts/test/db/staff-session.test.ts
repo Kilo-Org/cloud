@@ -91,10 +91,9 @@ describe('the staff session read', () => {
       purpose: 'staff',
     });
     const revokedKid = tokenKid(7, 'B'.repeat(43));
-    await owner.query(
-      `INSERT INTO uts.runtime_delegation_revoked_keys (kid, revoked_at) VALUES ($1, now())`,
-      [revokedKid]
-    );
+    await owner.query(`INSERT INTO uts.runtime_delegation_revoked_keys (kid) VALUES ($1)`, [
+      revokedKid,
+    ]);
     await expect(readStaffSession(store, sessionId, revokedKid)).resolves.toBeNull();
   });
 });

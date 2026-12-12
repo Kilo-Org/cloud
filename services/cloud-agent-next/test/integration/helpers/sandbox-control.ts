@@ -19,3 +19,19 @@ export function installFakeProvider(
   instance.providerFor = forPin;
   (instance as unknown as { provider: ProviderAdapter }).provider = adapter;
 }
+
+/** Shortens timers for this instance; later calls add to earlier ones. */
+export function setTimers(
+  instance: SandboxControlV2,
+  overrides: NonNullable<SandboxControlV2['timerOverrides']>
+): void {
+  instance.timerOverrides = { ...instance.timerOverrides, ...overrides };
+}
+
+/** Answers the v1 compute admission check with `admit` instead of billing. */
+export function setComputeAdmission(
+  instance: SandboxControlV2,
+  admit: () => ReturnType<SandboxControlV2['computeAdmissionFor']>
+): void {
+  instance.computeAdmissionFor = admit;
+}

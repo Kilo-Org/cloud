@@ -61,7 +61,7 @@ import { installFakeRuntimeProxyPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-control.js';
 
 const NATIVE_KILO_TOKEN =
   'eyJhbGciOiJub25lIn0.eyJydW50aW1lQXV0aG9yaXphdGlvbiI6eyJpZCI6InJhXzEifX0.c2ln';
@@ -3647,11 +3647,7 @@ describe('SandboxSessionV2 end-to-end with the V2 Sandbox DO and fake wrapper', 
         return kiloId ? { userId: ownerId, kiloSessionId: kiloId } : null;
       });
       installFakeProvider(instance, provider.adapter);
-      Object.assign(instance, {
-        ...(stage === 'caller launch deadline'
-          ? { sandboxTimers: () => ({ ...CONTROL_PLANE_TIMERS.sandbox, providerCreateMs: 2_000 }) }
-          : {}),
-      });
+      if (stage === 'caller launch deadline') setTimers(instance, { providerCreateMs: 2_000 });
     });
     const sessionName = sessionDoName(SESSION_OWNER_ID, sessionId);
     const sessionStub = sessions.getByName(sessionName);

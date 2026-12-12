@@ -65,7 +65,7 @@ import {
 import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-control.js';
 
 const SANDBOX_ID = 'sbx__control_v2_credentials';
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
@@ -2408,7 +2408,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
       try {
         await runInDurableObject(stub, instance => {
           instance.cloudAgentMcpGrantFor = issueMcpGrant;
-          Object.assign(instance, { grantIssueTimeoutMs: () => 100 });
+          setTimers(instance, { grantIssueMs: 100 });
         });
         await setGrantExpiry(stub, SESSION, Date.now() - 1);
         expect(await stub.deliver({ sessionId: SESSION, messages: [promptPayload('m1')] })).toBe(
@@ -3187,7 +3187,7 @@ describe('SandboxControlV2 credentials (B3)', () => {
     const stub = await setup(provider, broker);
     // Production uses the 30 s provider-stop bound; shorten it for the test.
     await runInDurableObject(stub, instance => {
-      Object.assign(instance, { grantIssueTimeoutMs: () => 200 });
+      setTimers(instance, { grantIssueMs: 200 });
     });
 
     const started = Date.now();
@@ -3749,7 +3749,7 @@ describe('SandboxControlV2 cold grant rejection diagnostics', () => {
     await installGrantBroker(stub, broker.service);
     // Production uses the provider-stop bound; shorten it for the test.
     await runInDurableObject(stub, instance => {
-      Object.assign(instance, { grantIssueTimeoutMs: () => 200 });
+      setTimers(instance, { grantIssueMs: 200 });
     });
 
     let hanging = true;

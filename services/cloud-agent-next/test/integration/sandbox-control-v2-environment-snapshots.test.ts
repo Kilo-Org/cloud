@@ -40,7 +40,7 @@ import { seedRegistration } from './helpers/seed-registration.js';
 import { waitFor } from './wait-for.js';
 import { pendingNativeStart } from './helpers/pending-native-start.js';
 import { supervisorStartup } from '../fixtures/supervisor-startup.js';
-import { installFakeProvider } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-control.js';
 
 const SESSION = 'workspace_11111111-1111-1111-1111-111111111111';
 const KILO_SESSION = 'ses_aaaaaaaaaaaaaaaaaaaaaaaaaa';
@@ -716,9 +716,7 @@ describe('environment snapshot launch', () => {
     const { stub, peer } = await setup('sbx__repo_retry_stop_failed', provider);
     // The repeated stop is covered by unit tests; one attempt keeps this test fast.
     await runInDurableObject(stub, instance => {
-      Object.assign(instance, {
-        sandboxTimers: () => ({ ...CONTROL_PLANE_TIMERS.sandbox, snapshotRetryStopMs: 0 }),
-      });
+      setTimers(instance, { snapshotRetryStopMs: 0 });
     });
     await stub.prepare(prepareInput(BUILD));
     await waitForFailed(peer);

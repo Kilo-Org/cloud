@@ -65,7 +65,7 @@ import {
   SandboxStatusSnapshotSchema,
   type SandboxStatusSnapshot,
 } from '../../src/shared/sandbox-status.js';
-import { installFakeProvider } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-control.js';
 
 const sandboxes = (env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> })
   .SANDBOX_CONTROL;
@@ -1345,7 +1345,9 @@ describe('idle workspace disk checkpoint', () => {
       const wakeup = await scheduleWakeup(wrapper, test, 'before-disable', '20m');
       await runInDurableObject(test.sandbox, instance => {
         instance.env.CLOUD_WAKEUP_ORG_IDS = '';
-        instance.workspaceSnapshotIdleMs = 2 * CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs;
+        setTimers(instance, {
+          workspaceSnapshotIdleMs: 2 * CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs,
+        });
       });
       await test.idle(wrapper, CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs + 1_000);
       await test.alarm();
@@ -1449,7 +1451,9 @@ describe('idle workspace disk checkpoint', () => {
       await test.attachSibling(wrapper);
       await authorizeWakeups(test);
       await runInDurableObject(test.sandbox, instance => {
-        instance.workspaceSnapshotIdleMs = 2 * CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs;
+        setTimers(instance, {
+          workspaceSnapshotIdleMs: 2 * CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs,
+        });
       });
       const wakeup = await scheduleWakeup(
         wrapper,
@@ -1488,7 +1492,9 @@ describe('idle workspace disk checkpoint', () => {
       await authorizeWakeups(test);
       await authorizeWakeups(sibling);
       await runInDurableObject(test.sandbox, instance => {
-        instance.workspaceSnapshotIdleMs = 2 * CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs;
+        setTimers(instance, {
+          workspaceSnapshotIdleMs: 2 * CONTROL_PLANE_TIMERS.sandbox.unattendedIdleMs,
+        });
       });
       const long = await scheduleWakeup(wrapper, sibling, 'long', '20m');
       const short = await scheduleWakeup(wrapper, test, 'short', '2m');

@@ -66,7 +66,7 @@ import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { waitFor } from './wait-for.js';
 import { DEADLINE_MS } from '../../src/sandbox-control/deadlines.js';
-import { installFakeProvider } from './helpers/sandbox-control.js';
+import { installFakeProvider, setComputeAdmission, setTimers } from './helpers/sandbox-control.js';
 
 const SANDBOX_ID = 'sbx__sandbox_v1_spec';
 const WORKSPACE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
@@ -166,9 +166,7 @@ const prepareSpec = {
   attemptId: 'attempt-1',
 };
 
-const fakeComputeAdmission = {
-  v1ComputeAdmission: async () => ({ ok: true }),
-};
+const admitted = async () => ({ ok: true }) as const;
 
 /** The preparation of a two-repository environment under `/workspace`. */
 function environmentPreparation() {
@@ -250,7 +248,7 @@ async function installTestDoubles(
       ...testEnv,
     });
     installFakeProvider(instance, provider.adapter);
-    Object.assign(instance, { ...fakeComputeAdmission });
+    setComputeAdmission(instance, admitted);
   });
 }
 
@@ -446,9 +444,10 @@ describe('sandbox v1 admission and previews without chats', () => {
     const { stub, provider } = await adoptedStub();
     const { wrapper } = await prepareToReady(stub, provider);
     await runInDurableObject(stub, async (instance, state) => {
-      Object.assign(instance, {
-        v1ComputeAdmission: async () => ({ ok: false, reason: 'managed_compute_not_paid' }),
-      });
+      setComputeAdmission(instance, async () => ({
+        ok: false,
+        reason: 'managed_compute_not_paid',
+      }));
       await state.storage.put('workspace_compute_admission_check', Date.now());
       expect(await state.storage.getAlarm()).not.toBeNull();
     });
@@ -527,13 +526,11 @@ describe('sandbox v1 admission and previews without chats', () => {
         const leaseKey = 'workspace_provider_lease';
         const scheduleKey = 'workspace_compute_admission_check';
         state.storage.kv.put(leaseKey, { allocationId, expiresAt });
-        Object.assign(instance, {
-          v1ComputeAdmission: async () => ({
-            ok: false,
-            reason: outcome === 'denies' ? 'managed_compute_not_paid' : 'billing_unavailable',
-            retryable: outcome !== 'denies',
-          }),
-        });
+        setComputeAdmission(instance, async () =>
+          outcome === 'denies'
+            ? { ok: false, reason: 'managed_compute_not_paid' }
+            : { ok: false, reason: 'billing_unavailable', retryable: true }
+        );
         await instance['runLease'](allocationId);
         expect(provider.leases).toHaveLength(1);
         if (outcome === 'denies') return;
@@ -542,7 +539,7 @@ describe('sandbox v1 admission and previews without chats', () => {
         const retryAt = state.storage.kv.get<number>(scheduleKey) ?? Infinity;
         expect(retryAt).toBeLessThan(stopBy);
         expect(state.storage.kv.get(leaseKey)).toMatchObject({ retryUntil: stopBy });
-        if (outcome === 'recovers') Object.assign(instance, fakeComputeAdmission);
+        if (outcome === 'recovers') setComputeAdmission(instance, admitted);
         else {
           // Represent the scheduled deadline arriving while the service remains unavailable.
           expiresAt = Date.now() + DEADLINE_MS.idleStopLeaseMargin;
@@ -646,9 +643,10 @@ describe('sandbox v1 admission and previews without chats', () => {
     const expiresAt = Date.now() + DEADLINE_MS.idleStopLeaseMargin;
     await runInDurableObject(stub, async (instance, state) => {
       state.storage.kv.put('workspace_provider_lease', { allocationId, expiresAt });
-      Object.assign(instance, {
-        v1ComputeAdmission: async () => ({ ok: false, reason: 'managed_compute_not_paid' }),
-      });
+      setComputeAdmission(instance, async () => ({
+        ok: false,
+        reason: 'managed_compute_not_paid',
+      }));
       await instance['runLease'](allocationId);
     });
     expect(await wrapper.nextSkipping(ignored)).toMatchObject({ type: 'session.abort', sessionId });
@@ -671,10 +669,9 @@ describe('sandbox v1 admission and previews without chats', () => {
     const { stub, provider } = await adoptedStub();
     let checks = 0;
     await runInDurableObject(stub, instance => {
-      Object.assign(instance, {
-        v1ComputeAdmission: async () =>
-          ++checks === 1 ? { ok: true } : { ok: false, reason: 'managed_compute_not_paid' },
-      });
+      setComputeAdmission(instance, async () =>
+        ++checks === 1 ? { ok: true } : { ok: false, reason: 'managed_compute_not_paid' }
+      );
     });
     await stub.prepareWorkspaceSandbox({ spec: prepareSpec });
     await waitFor(async () => {
@@ -686,13 +683,14 @@ describe('sandbox v1 admission and previews without chats', () => {
       await expect(instance.ensureAllocation()).rejects.toMatchObject({
         code: 'compute_not_entitled',
       });
-      Object.assign(instance, fakeComputeAdmission);
+      setComputeAdmission(instance, admitted);
     });
     const { wrapper } = await prepareToReady(stub, provider);
     await runInDurableObject(stub, instance => {
-      Object.assign(instance, {
-        v1ComputeAdmission: async () => ({ ok: false, reason: 'managed_compute_not_paid' }),
-      });
+      setComputeAdmission(instance, async () => ({
+        ok: false,
+        reason: 'managed_compute_not_paid',
+      }));
     });
     await expect(
       stub.deliver({
@@ -2445,16 +2443,9 @@ describe('sandbox v1 lifecycle and eviction', () => {
       installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
         RUNTIME_RELEASE_DESCRIPTOR_KILO2: kilo2ReleaseDescriptor(),
       });
-      const timers = instance['sandboxTimers']();
       installFakeProvider(instance, provider.adapter);
-      Object.assign(instance, {
-        ...fakeComputeAdmission,
-        sandboxTimers: () => ({
-          ...timers,
-          providerStopAttemptMs: 100,
-          providerStopLadderMs: [60_000],
-        }),
-      });
+      setComputeAdmission(instance, admitted);
+      setTimers(instance, { providerStopAttemptMs: 100, providerStopLadderMs: [60_000] });
     };
     await evictDurableObject(stub);
     const retryAt = await runInDurableObject(stub, async (instance, state) => {
@@ -2557,7 +2548,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
     const { providerRef } = await stub.getAllocationState();
     await runInDurableObject(stub, async instance => {
       const timers = instance['sandboxTimers']();
-      Object.assign(instance, { sandboxTimers: () => ({ ...timers, providerStopLadderMs: [] }) });
+      setTimers(instance, { providerStopLadderMs: [] });
       const state = await instance.getAllocationState();
       const at = Date.now();
       await instance['writeAllocation']({ ...state, lastFrameAt: at - timers.reconnectMs }, state);
@@ -2637,10 +2628,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
     await runInDurableObject(stub, async (instance, state) => {
       if (exhausted) {
-        const timers = instance['sandboxTimers']();
-        Object.assign(instance, {
-          sandboxTimers: () => ({ ...timers, providerStopLadderMs: [60_000] }),
-        });
+        setTimers(instance, { providerStopLadderMs: [60_000] });
       }
       const db = drizzle(state.storage, { logger: false });
       const disk = readWorkspaceSnapshotAllocation(db)!;

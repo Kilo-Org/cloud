@@ -35,7 +35,7 @@ import {
 import { WORKTREE_DELETION_PREFIX } from '../../src/control-plane/sandbox/worktree-deletion.js';
 import { MAX_WORKTREE_CHANGES_BYTES } from '@kilocode/worker-utils/cloud-agent-worktree-changes';
 import { waitFor } from './wait-for.js';
-import { installFakeProvider } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-control.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -1147,7 +1147,7 @@ describe('control-plane worktree changes (B10)', () => {
     const provider = createFakeProvider();
     const stub = await injectProvider(sandboxId, provider);
     await runInDurableObject(stub, instance => {
-      instance.controlRequestTimeoutMs = 25;
+      setTimers(instance, { controlRequestMs: 25 });
     });
     await stub.ensureAllocation({ provider: 'cloudflare-containers', allocationName: sandboxId });
     await waitFor(() => expect(provider.launchEnvs).toHaveLength(1));
@@ -1487,7 +1487,7 @@ describe('SandboxSessionV2 preview service discovery', () => {
     const { sandboxId, wrapper, scope } = await readySession('wr_preview_timeout');
     const sandboxStub = sandboxes.getByName(sandboxId);
     await runInDurableObject(sandboxStub, instance => {
-      instance.controlRequestTimeoutMs = 25;
+      setTimers(instance, { controlRequestMs: 25 });
     });
 
     const assertion = expect(

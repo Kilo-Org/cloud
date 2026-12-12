@@ -63,7 +63,7 @@ import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy'
 import { awsEgressFixture } from '../fixtures/aws-egress.js';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { installFakeProvider } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-control.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -2119,7 +2119,7 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
           };
         };
         instance.cloudAgentMcpGrantFor = issueMcpGrant;
-        Object.assign(instance, { grantIssueTimeoutMs: () => 100 });
+        setTimers(instance, { grantIssueMs: 100 });
       });
       const session = await createVercelSession({
         sessionId,

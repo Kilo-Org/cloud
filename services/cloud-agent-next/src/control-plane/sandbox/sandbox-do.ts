@@ -679,6 +679,7 @@ import type { WorktreeChangesContext } from '../../sandbox-session/worktree-chan
 import { matchesActiveEgressPolicy } from '../../sandbox-control/egress-policy.js';
 import { ByocVercelProviderError } from '../../byoc/vercel-provider.js';
 import { createProviderAdapter, type StoredProviderPin } from './provider-adapters.js';
+import type { admitWorkspaceCompute } from '../../v1/admission.js';
 import {
   providerDeadline,
   validateProviderHello,
@@ -1362,9 +1363,22 @@ export class SandboxControlV2 extends DurableObject<Env> {
       onWrapperReply?: () => void;
     }
   >();
-  /** Bound on one wrapper reply; overridable in tests to exercise the timeout. */
-  controlRequestTimeoutMs = CONTROL_PLANE_REQUEST_TIMEOUT_MS;
-  workspaceSnapshotIdleMs = WORKSPACE_SNAPSHOT_IDLE_MS;
+  /**
+   * Shorter timers for tests, merged over the ones the env resolves. Unset in production, where
+   * every timer is the resolved one.
+   */
+  timerOverrides:
+    | (Partial<SandboxTimers> & {
+        controlRequestMs?: number;
+        workspaceSnapshotIdleMs?: number;
+        grantIssueMs?: number;
+      })
+    | undefined;
+  /** Whether the v1 workspace's owner may run compute now. Tests install a fake. */
+  computeAdmissionFor: (
+    input: Parameters<typeof admitWorkspaceCompute>[0]
+  ) => ReturnType<typeof admitWorkspaceCompute> = async input =>
+    (await import('../../v1/admission.js')).admitWorkspaceCompute(input);
   private workspaceSnapshotCapturePending: AbortController | null = null;
   private readonly pendingProviderHellos = new WeakSet<WebSocket>();
   /** The current bound wrapper socket, for data frames and synchronous sends. */
@@ -1901,8 +1915,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
 
   private snapshotIdleForWakeup(): number {
     return this.wakeupPolicy().read(Date.now()).earlyCapture
-      ? Math.min(this.sandboxTimers().unattendedIdleMs, this.workspaceSnapshotIdleMs)
-      : this.workspaceSnapshotIdleMs;
+      ? Math.min(this.sandboxTimers().unattendedIdleMs, this.workspaceSnapshotIdleMs())
+      : this.workspaceSnapshotIdleMs();
   }
 
   private async captureIdleWorkspaceSnapshot(): Promise<void> {
@@ -3014,7 +3028,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
         type: 'preview.list',
         requestId: crypto.randomUUID(),
       },
-      Math.min(this.controlRequestTimeoutMs, PREVIEW_SERVICES_CONTROL_TIMEOUT_MS)
+      Math.min(this.controlRequestTimeoutMs(), PREVIEW_SERVICES_CONTROL_TIMEOUT_MS)
     );
   }
 
@@ -3044,7 +3058,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    */
   private async beginWrapperControlRequest(
     frame: Extract<ControlPlaneWrapperFrame, { requestId: string }>,
-    timeoutMs: number = this.controlRequestTimeoutMs,
+    timeoutMs: number = this.controlRequestTimeoutMs(),
     timeoutFailure?: ControlPlaneControlResult,
     validateDispatch?: (state: AllocationState, socket: WebSocket) => string | undefined,
     onWrapperReply?: () => void
@@ -3103,7 +3117,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private registerPendingControlRequest(
     requestId: string,
     socket: WebSocket,
-    timeoutMs: number = this.controlRequestTimeoutMs,
+    timeoutMs: number = this.controlRequestTimeoutMs(),
     timeoutFailure = controlRequestFailure('not_ready', WRAPPER_REQUEST_TIMED_OUT, true),
     onWrapperReply?: () => void
   ): Promise<ControlPlaneControlResult> {
@@ -4794,7 +4808,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
    * the 30 s provider-stop bound, which already bounds provider policy work.
    */
   private grantIssueTimeoutMs(): number {
-    return this.sandboxTimers().providerStopAttemptMs;
+    return this.timerOverrides?.grantIssueMs ?? this.sandboxTimers().providerStopAttemptMs;
   }
 
   /** Bounds one member's scope backing renewal; the Session DO bounds the total. */
@@ -11157,8 +11171,19 @@ export class SandboxControlV2 extends DurableObject<Env> {
   }
 
   private sandboxTimers(): SandboxTimers {
-    return resolveControlPlaneTimers(this.env as unknown as Record<string, string | undefined>)
-      .sandbox;
+    const resolved = resolveControlPlaneTimers(
+      this.env as unknown as Record<string, string | undefined>
+    ).sandbox;
+    return this.timerOverrides === undefined ? resolved : { ...resolved, ...this.timerOverrides };
+  }
+
+  /** Bound on one wrapper reply. */
+  private controlRequestTimeoutMs(): number {
+    return this.timerOverrides?.controlRequestMs ?? CONTROL_PLANE_REQUEST_TIMEOUT_MS;
+  }
+
+  private workspaceSnapshotIdleMs(): number {
+    return this.timerOverrides?.workspaceSnapshotIdleMs ?? WORKSPACE_SNAPSHOT_IDLE_MS;
   }
 
   /**
@@ -12763,8 +12788,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
   private async v1ComputeAdmission() {
     const workspace = this.workspaceSpec();
     if (workspace === null || !isSandboxV1Workspace(workspace)) return { ok: true } as const;
-    const { admitWorkspaceCompute } = await import('../../v1/admission.js');
-    const result = await admitWorkspaceCompute({
+    const result = await this.computeAdmissionFor({
       env: this.env,
       owner: { userId: workspace.spec.owner.userId, orgId: workspace.spec.owner.orgId },
       providerBinding: workspace.spec.providerBinding,

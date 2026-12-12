@@ -57,7 +57,7 @@ import {
   writeWorkspaceSnapshotAllocation,
 } from '../../src/control-plane/sandbox/workspace-snapshot.js';
 import { initialAllocationState } from '../../src/control-plane/sandbox/allocation.js';
-import { installFakeProvider } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers } from './helpers/sandbox-control.js';
 
 const SANDBOX_ID = 'sbx__control_v2_smoke';
 const CUTOVER_SANDBOX_ID = 'sbx__control_v2_cutover';
@@ -260,9 +260,6 @@ async function startAllocation(
               selection: { source: 'environment', capturedAt: 1 },
             }),
           }),
-      ...(options.billingAdmissionMs === undefined
-        ? {}
-        : { sandboxTimers: () => ({ ...TIMERS, billingAdmissionMs: options.billingAdmissionMs }) }),
       ...(options.meter === undefined
         ? {}
         : {
@@ -271,10 +268,10 @@ async function startAllocation(
               ...(options.meter === undefined ? {} : { CONTAINER_USAGE_METER: options.meter }),
             },
           }),
-      ...(options.timers === undefined
-        ? {}
-        : { sandboxTimers: () => ({ ...TIMERS, ...options.timers }) }),
     });
+    if (options.billingAdmissionMs !== undefined)
+      setTimers(instance, { billingAdmissionMs: options.billingAdmissionMs });
+    if (options.timers !== undefined) setTimers(instance, options.timers);
   });
   if (options.preparingRoute !== undefined) {
     await insertPreparingRoute(stub, {

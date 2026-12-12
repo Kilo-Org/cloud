@@ -13,6 +13,7 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { webAccountCopyEnabled } from './account-import-config';
+import { bumpBrowserSessionReadEpoch } from './browser-session-config';
 import { markUtsAccountCopy, webCopySubject } from './account-import-marker';
 import { pushCommittedWebAuthority } from './web-authority-drain';
 import {
@@ -63,22 +64,13 @@ const committedEffects = new WeakMap<DrizzleTransaction, string[]>();
  */
 export async function withWebAuthorityWriter<T>(
   work: (tx: DrizzleTransaction) => Promise<T>,
-  {
-    signal,
-    database = db,
-    onCommitted,
-  }: {
-    signal?: AbortSignal;
-    database?: typeof db;
-    /** Runs synchronously at the DB commit boundary, before foreground authority delivery. */
-    onCommitted?: (value: T) => void;
-  } = {}
+  { signal, database = db }: { signal?: AbortSignal; database?: typeof db } = {}
 ): Promise<T> {
   const fenced = fencedWebAuthorityWriters();
   const copy = webAccountCopyEnabled();
   if (!fenced && !copy) {
     const value = await database.transaction(work);
-    onCommitted?.(value);
+    bumpBrowserSessionReadEpoch();
     return value;
   }
   const deadline = signal ?? AbortSignal.timeout(30_000);
@@ -96,7 +88,9 @@ export async function withWebAuthorityWriter<T>(
       return { kind: 'written' as const, value: await work(tx), operations };
     });
     if (attempt.kind === 'written') {
-      onCommitted?.(attempt.value);
+      // Invalidate any in-flight same-request auth reuse at the DB commit boundary, before
+      // foreground authority delivery can stall on remote I/O.
+      bumpBrowserSessionReadEpoch();
       await pushCommittedWebAuthority(attempt.operations);
       return attempt.value;
     }

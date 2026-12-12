@@ -175,22 +175,15 @@ export async function revokeWebSessions(
     return revokeWebSessionsOnce(fromDb, kiloUserId, attemptKey);
   }
   if (attemptKey !== undefined || webAccountCopyEnabled()) {
-    return withWebAuthorityWriter(
-      async tx => {
-        const rotated = await revokeWebSessionsOnce(tx, kiloUserId, attemptKey);
-        // A hold-enrolled account's authority row belongs to its prepared hold: advancing the
-        // version would throw, while the pepper rotation above already ends its web sessions.
-        if (rotated && webAuthorityEnabled() && !(await holdsWebAuthority(tx, kiloUserId))) {
-          await advanceUserAuthorityVersion(tx, kiloUserId, { invalidates: true });
-        }
-        return rotated;
-      },
-      {
-        onCommitted: rotated => {
-          if (rotated) bumpBrowserSessionReadEpoch();
-        },
+    return withWebAuthorityWriter(async tx => {
+      const rotated = await revokeWebSessionsOnce(tx, kiloUserId, attemptKey);
+      // A hold-enrolled account's authority row belongs to its prepared hold: advancing the
+      // version would throw, while the pepper rotation above already ends its web sessions.
+      if (rotated && webAuthorityEnabled() && !(await holdsWebAuthority(tx, kiloUserId))) {
+        await advanceUserAuthorityVersion(tx, kiloUserId, { invalidates: true });
       }
-    );
+      return rotated;
+    });
   }
   const revocation = await rotateWebSessionPepper(db, kiloUserId);
   if (!revocation) return null;

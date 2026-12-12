@@ -98,13 +98,7 @@ async function revokeCurrentWebSessions(
     }
     return true;
   };
-  if (copy) {
-    return withWebAuthorityWriter(rotate, {
-      onCommitted: rotated => {
-        if (rotated) bumpBrowserSessionReadEpoch();
-      },
-    });
-  }
+  if (copy) return withWebAuthorityWriter(rotate);
   const rotated = await db.transaction(rotate);
   if (rotated) bumpBrowserSessionReadEpoch();
   return rotated;

@@ -7,7 +7,12 @@ import {
   releaseWorkosSettlement,
   settleWorkosMethod,
 } from '@/lib/user';
-import { backfillSearchableDisplayName, validHttpsImageUrl } from '@/lib/user/profile-image-url';
+import {
+  backfillSearchableDisplayName,
+  isEmailLocalPartFallback,
+  isSearchableDisplayName,
+  validHttpsImageUrl,
+} from '@/lib/user/profile-image-url';
 import { exactProviderKey } from '@/lib/auth/uts-signin-identity';
 import { deletionFenceVerdict } from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { pendingAuthority, settleMirror, ssoRequiredForEmail } from '@/lib/auth/uts-signin-settle';
@@ -286,12 +291,18 @@ async function provisionWorkos(input: WorkosSignIn, proof: UtsAuthMethodProof) {
   const email = getDeliveredEmailAddress(input.email);
   if ((await isEmailBlacklisted(email)) || (await isBlockedTLD(email)))
     return { outcome: 'refused', reason: 'email_domain_blocked' } as const;
+  const provisionedName =
+    typeof input.name === 'string' &&
+    isSearchableDisplayName(input.name) &&
+    !isEmailLocalPartFallback(input.name, [email, input.email])
+      ? input.name.trim()
+      : '';
   const result = await createOrUpdateUser(
     {
       provider: 'workos',
       provider_account_id: input.subject,
       google_user_email: email,
-      google_user_name: input.name ?? '',
+      google_user_name: provisionedName,
       google_user_image_url: input.imageUrl ?? '',
       hosted_domain: input.domain,
     },

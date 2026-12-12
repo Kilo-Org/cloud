@@ -1203,8 +1203,6 @@ export async function finishFlow(
             appOrganizationId: flow.appOrganizationId,
             clientId: workos.clientId,
             clientIp: requestNetwork(request).clientIp ?? undefined,
-            ...(proved.profile?.name ? { name: proved.profile.name } : {}),
-            ...(proved.profile?.imageUrl ? { imageUrl: proved.profile.imageUrl } : {}),
           });
         } else {
           result = await resolve(

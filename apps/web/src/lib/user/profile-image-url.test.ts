@@ -197,66 +197,68 @@ describe('backfillSearchableDisplayName', () => {
   });
 
   test('upgrades an existing email local-part fallback to a real full name', () => {
-    expect(backfillSearchableDisplayName('oprice', 'Owen Price', 'oprice@anaconda.com')).toBe(
-      'Owen Price'
+    expect(backfillSearchableDisplayName('wcoyote', 'Wile E. Coyote', 'wcoyote@example.com')).toBe(
+      'Wile E. Coyote'
     );
     expect(
-      backfillSearchableDisplayName(
-        '  MCHILVERS  ',
-        '  Martin Chilvers  ',
-        'mchilvers@anaconda.com'
-      )
-    ).toBe('Martin Chilvers');
+      backfillSearchableDisplayName('  RRUNNER  ', '  Road Runner  ', 'rrunner@example.com')
+    ).toBe('Road Runner');
     expect(
       backfillSearchableDisplayName('ada.lovelace', 'Ada Lovelace', [
         'primary@example.com',
         'ada.lovelace@example.com',
       ])
     ).toBe('Ada Lovelace');
-    expect(backfillSearchableDisplayName('oprice', 'oprice', ['oprice@anaconda.com'])).toBeNull();
+    expect(backfillSearchableDisplayName('wcoyote', 'wcoyote', ['wcoyote@example.com'])).toBeNull();
     expect(
-      backfillSearchableDisplayName('oprice', 'linked.alias', [
-        'oprice@anaconda.com',
+      backfillSearchableDisplayName('wcoyote', 'linked.alias', [
+        'wcoyote@example.com',
         'linked.alias@other.example',
       ])
     ).toBeNull();
+    expect(
+      backfillSearchableDisplayName('wcoyote', 'octo-dev', 'wcoyote@example.com', 'octo-dev')
+    ).toBeNull();
+    expect(
+      backfillSearchableDisplayName('wcoyote', 'Wile E. Coyote', 'wcoyote@example.com', 'octo-dev')
+    ).toBe('Wile E. Coyote');
   });
 });
 
 describe('isEmailLocalPartFallback', () => {
   test('matches single or multiple email local parts case-insensitively', () => {
-    expect(isEmailLocalPartFallback('oprice', 'oprice@anaconda.com')).toBe(true);
-    expect(isEmailLocalPartFallback('  OPRICE  ', 'oprice@anaconda.com')).toBe(true);
-    expect(
-      isEmailLocalPartFallback('mchilvers', ['other@example.com', 'MChilvers@anaconda.com'])
-    ).toBe(true);
-    expect(isEmailLocalPartFallback('Owen Price', 'oprice@anaconda.com')).toBe(false);
-    expect(isEmailLocalPartFallback('', 'oprice@anaconda.com')).toBe(false);
-    expect(isEmailLocalPartFallback('oprice', null)).toBe(false);
+    expect(isEmailLocalPartFallback('wcoyote', 'wcoyote@example.com')).toBe(true);
+    expect(isEmailLocalPartFallback('  WCOYOTE  ', 'wcoyote@example.com')).toBe(true);
+    expect(isEmailLocalPartFallback('rrunner', ['other@example.com', 'RRunner@example.com'])).toBe(
+      true
+    );
+    expect(isEmailLocalPartFallback('Wile E. Coyote', 'wcoyote@example.com')).toBe(false);
+    expect(isEmailLocalPartFallback('', 'wcoyote@example.com')).toBe(false);
+    expect(isEmailLocalPartFallback('wcoyote', null)).toBe(false);
   });
 });
 
 describe('preferredProfileDisplayName', () => {
   test('prefers fullName over email or local-part name claims', () => {
-    expect(preferredProfileDisplayName('oprice', 'Owen Price', 'oprice@anaconda.com')).toBe(
-      'Owen Price'
+    expect(preferredProfileDisplayName('wcoyote', 'Wile E. Coyote', 'wcoyote@example.com')).toBe(
+      'Wile E. Coyote'
     );
     expect(
-      preferredProfileDisplayName('oprice@anaconda.com', 'Owen Price', 'oprice@anaconda.com')
-    ).toBe('Owen Price');
+      preferredProfileDisplayName('wcoyote@example.com', 'Wile E. Coyote', 'wcoyote@example.com')
+    ).toBe('Wile E. Coyote');
     expect(
-      preferredProfileDisplayName('undefined undefined', 'Owen Price', 'oprice@anaconda.com')
-    ).toBe('Owen Price');
+      preferredProfileDisplayName('undefined undefined', 'Wile E. Coyote', 'wcoyote@example.com')
+    ).toBe('Wile E. Coyote');
   });
 
   test('preserves a real searchable name claim over fullName', () => {
-    expect(preferredProfileDisplayName('Kyle Kelley', 'Kyle R Kelley', 'kyle@anaconda.com')).toBe(
-      'Kyle Kelley'
-    );
+    expect(
+      preferredProfileDisplayName('Ada Lovelace', 'Ada Augusta Lovelace', 'ada@example.com')
+    ).toBe('Ada Lovelace');
   });
 
   test('falls back to local-part name when no better fullName is present', () => {
-    expect(preferredProfileDisplayName('oprice', '', 'oprice@anaconda.com')).toBe('oprice');
-    expect(preferredProfileDisplayName('oprice@anaconda.com', '', 'oprice@anaconda.com')).toBe('');
+    expect(preferredProfileDisplayName('wcoyote', '', 'wcoyote@example.com')).toBe('wcoyote');
+    expect(preferredProfileDisplayName('wcoyote@example.com', '', 'wcoyote@example.com')).toBe('');
   });
 });

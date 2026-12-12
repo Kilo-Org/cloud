@@ -452,7 +452,8 @@ export async function findAndSyncExistingUser(args: CreateOrUpdateUserArgs) {
   const backfilledName = backfillSearchableDisplayName(
     existingUser.google_user_name,
     args.google_user_name,
-    [existingUser.google_user_email, args.google_user_email]
+    [existingUser.google_user_email, args.google_user_email],
+    args.display_name
   );
   if (hostedDomainChanged || imageUrlChanged || backfilledName !== null) {
     await db
@@ -1377,7 +1378,8 @@ export async function linkAccountToExistingUser(
   const backfilledName = backfillSearchableDisplayName(
     existingUser.google_user_name,
     authProviderData.google_user_name,
-    [existingUser.google_user_email, authProviderData.google_user_email]
+    [existingUser.google_user_email, authProviderData.google_user_email],
+    authProviderData.display_name
   );
   if (hostedDomainChanged || imageUrlChanged || backfilledName !== null) {
     await db

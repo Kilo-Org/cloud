@@ -146,14 +146,24 @@ export function preferredProfileDisplayName(
 export function backfillSearchableDisplayName(
   existingName: unknown,
   incomingName: unknown,
-  email?: string | null | readonly (string | null | undefined)[]
+  email?: string | null | readonly (string | null | undefined)[],
+  incomingHandle?: string | null
 ): string | null {
-  if (isSearchableDisplayName(existingName) && !isEmailLocalPartFallback(existingName, email)) {
+  const existingIsLocalPart = isEmailLocalPartFallback(existingName, email);
+  if (isSearchableDisplayName(existingName) && !existingIsLocalPart) {
     return null;
   }
   if (typeof incomingName !== 'string' || !isSearchableDisplayName(incomingName)) return null;
   const trimmedIncoming = incomingName.trim();
   if (isEmailLocalPartFallback(trimmedIncoming, email)) {
+    return null;
+  }
+  if (
+    existingIsLocalPart &&
+    typeof incomingHandle === 'string' &&
+    incomingHandle.trim().length > 0 &&
+    trimmedIncoming.toLowerCase() === incomingHandle.trim().toLowerCase()
+  ) {
     return null;
   }
   return trimmedIncoming;

@@ -1,3 +1,4 @@
+import { isPreregisteredThirdPartyClientId } from '@kilocode/uts-contracts';
 import { classifyFailure } from '../oauth/errors';
 import {
   type ClientMetadataFetchBudget,
@@ -11,7 +12,8 @@ import type { CachedClient, ThirdPartyAccess, ThirdPartyClientRecord } from './s
 /**
  * The third-party client a request names (design 5.9). The identity store caches each Client ID
  * Metadata Document for its HTTP cache time. An expired copy must be revalidated before the
- * client is served. A blocked client is never served.
+ * client is served. A blocked client is never served. Pre-registered clients only use the
+ * identity store and never fetch metadata.
  *
  * After a failed fetch an id is not fetched again for 60 seconds, doubling per consecutive failure
  * up to an hour, so a client id that keeps failing costs its host at most one fetch an hour per
@@ -234,12 +236,16 @@ async function refresh(
 
 export function thirdPartyClients(deps: ThirdPartyClientsDeps): ThirdPartyClients {
   return async (clientId, address) => {
-    const problem = clientIdUrlProblem(clientId);
-    if (problem !== null) return { kind: 'refused', reason: `client id ${problem}` };
+    const preregistered = isPreregisteredThirdPartyClientId(clientId);
+    if (!preregistered) {
+      const problem = clientIdUrlProblem(clientId);
+      if (problem !== null) return { kind: 'refused', reason: `client id ${problem}` };
+    }
     try {
       const cached = await deps.store(store => store.readClient(clientId));
       if (cached?.status === 'blocked') return served(cached);
       if (cached?.fresh) return served(cached);
+      if (preregistered) return { kind: 'refused', reason: 'registration unavailable' };
       const failed = deps.failures.get(clientId);
       if (failed !== undefined && failed.until > deps.now()) {
         if (failed.outcome.kind === 'unavailable') {

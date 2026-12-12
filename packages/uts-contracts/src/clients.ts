@@ -2,6 +2,22 @@ import type { UtsEnvironment } from './environment';
 import { resourceOriginOf } from './oauth';
 import { KILO_API_AUDIENCE } from './scopes';
 
+export const UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS = [
+  'https://uts.kiloapps.io/oauth/clients/omp',
+  'https://uts.kiloapps.io/oauth/clients/opencode',
+  'https://uts.kiloapps.io/oauth/clients/openclaw',
+  'https://uts.kiloapps.io/oauth/clients/hermes',
+] as const;
+
+export type UtsPreregisteredThirdPartyClientId =
+  (typeof UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS)[number];
+
+export function isPreregisteredThirdPartyClientId(
+  clientId: string
+): clientId is UtsPreregisteredThirdPartyClientId {
+  return UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS.some(id => id === clientId);
+}
+
 /**
  * UTS first-party clients (design 5.5, 5.9): pre-registered with a fixed client id. A public
  * native client authenticates with PKCE and a DPoP-bound grant and receives its code on a loopback

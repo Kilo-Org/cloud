@@ -323,6 +323,11 @@ export const KILO_GATEWAY_AUDIENCE = 'kilo-gateway';
 export const KILO_GATEWAY_INFERENCE_SCOPE = 'kilo-gateway:inference';
 export const KILO_GATEWAY_PROFILE_READ_SCOPE = 'kilo-gateway:profile.read';
 
+export const UTS_PREREGISTERED_THIRD_PARTY_SCOPES = [
+  KILO_GATEWAY_INFERENCE_SCOPE,
+  KILO_GATEWAY_PROFILE_READ_SCOPE,
+] as const;
+
 /** User operations on the auto-routing Worker, separate from its STS and Web API scopes. */
 export const AUTO_ROUTING_UTS_AUDIENCE = 'auto-routing';
 export const AUTO_ROUTING_UTS_SCOPES = {

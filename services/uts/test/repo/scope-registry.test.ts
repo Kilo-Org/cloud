@@ -31,6 +31,7 @@ import {
   UTS_KEYS_STAFF_LIST,
   UTS_ORG_ROLES,
   UTS_PATS_MANAGE_SCOPE,
+  UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS,
   UTS_RECOVERY_CLEAR_SCOPE,
   UTS_SCOPE_REGISTRY,
   UTS_SECURITY_READ_SCOPE,
@@ -798,6 +799,25 @@ describe('the UTS scope registry', () => {
       ).toBeNull();
     }
   });
+
+  it.each(UTS_PREREGISTERED_THIRD_PARTY_CLIENT_IDS)(
+    '%s is a third-party client that can mint only the two Gateway scopes',
+    clientId => {
+      expect(identifyClient(clientId)).toEqual({ kind: 'third_party', clientId });
+      expect(firstPartyClient(clientId)).toBeNull();
+      const client = { kind: 'third_party', clientId } as const;
+      for (const scope of Object.keys(UTS_SCOPE_REGISTRY)) {
+        const gatewayScope =
+          scope === KILO_GATEWAY_INFERENCE_SCOPE || scope === KILO_GATEWAY_PROFILE_READ_SCOPE;
+        expect(clientScopeRefusal([scope], client, utsScopeEntry)).toBe(
+          gatewayScope ? null : scope
+        );
+      }
+      expect(clientScopeRefusal([KILO_GATEWAY_INFERENCE_SCOPE], client, () => null)).toBe(
+        KILO_GATEWAY_INFERENCE_SCOPE
+      );
+    }
+  );
 
   it('lets each client mint through a grant exactly the scopes that list it, and no exchange scope', () => {
     for (const [scope, entry] of Object.entries(UTS_SCOPE_REGISTRY)) {

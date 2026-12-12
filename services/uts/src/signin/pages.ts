@@ -11,6 +11,7 @@ import {
   UTS_EMAIL_START_PATH,
   UTS_SIGNUP_PATH,
   UTS_SSO_START_PATH,
+  isPreregisteredThirdPartyClientId,
   resourceOriginOf,
   type UtsOAuthProvider,
   utsProviderStartPath,
@@ -1095,7 +1096,7 @@ ${
       approvalBinding === undefined ? '' : ` data-approval-binding="${escapeHtml(approvalBinding)}"`
     }>${escapeHtml(userCode)}</dd>
 <dt>Application</dt><dd>${escapeHtml(clientName)}</dd>
-${thirdParty === undefined ? '' : `<dt>Registered at</dt><dd><code>${escapeHtml(device.clientId)}</code></dd>`}
+${thirdParty === undefined ? '' : thirdPartyClientDetails(device.clientId)}
 ${organizationDetails}
 <dt>Requested</dt><dd>${escapeHtml(device.createdAt.toISOString())}</dd>
 <dt>From</dt><dd>${escapeHtml(place === '' ? 'unknown location' : place)}</dd>
@@ -1359,7 +1360,11 @@ function formActionFor(redirectUri: string): string {
   return `'self' ${target}`;
 }
 
-/** What the consent screen shows (design 5.9): the client, its metadata URL, the access, the org. */
+function thirdPartyClientDetails(clientId: string): string {
+  const label = isPreregisteredThirdPartyClientId(clientId) ? 'Client ID' : 'Registered at';
+  return `<dt>${label}</dt><dd><code>${escapeHtml(clientId)}</code></dd>`;
+}
+
 export type OrganizationPicker = {
   /** The account's organizations, each with the name the picker shows. */
   organizations: readonly { id: string; name: string }[];
@@ -1420,7 +1425,7 @@ function organizationPicker(
 
 export type ConsentView = {
   clientName: string;
-  /** The client id: the URL of its Client ID Metadata Document. */
+  /** A pre-registered client ID or the URL of its Client ID Metadata Document. */
   clientId: string;
   /** One line per requested scope, in the order of `scopes`: the registry's consent text. */
   lines: readonly { scope: string; text: string }[];
@@ -1562,7 +1567,7 @@ ${allowAction}
     `${warning}${noEligibleOrganization ? '' : notices[view.state]}${signedInAs}<p><strong>${escapeHtml(view.clientName)}</strong> asks for access to your Kilo account. Only allow apps you trust.</p>
 <dl class="details">
 <dt>App</dt><dd>${escapeHtml(view.clientName)}</dd>
-<dt>Registered at</dt><dd><code>${escapeHtml(view.clientId)}</code></dd>${org}
+${thirdPartyClientDetails(view.clientId)}${org}
 <dt>Returns to</dt><dd><code>${escapeHtml(view.redirectUri)}</code></dd>${requestedAccess}
 </dl>
 <form method="post" id="consent-form" data-session-id="${escapeHtml(view.sessionId)}">

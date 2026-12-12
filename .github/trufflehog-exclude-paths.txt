@@ -145,3 +145,8 @@ apps/web/src/scripts/enkrypt-guardrail-e2e\.ts
 # DSN, provider-style tokens) through the redactor. An earlier branch commit held a literal URI
 # that is now built from parts, so exclude this test file so history does not fail the scan.
 ^services/internal-read-proxy/test/worker/upstream\.test\.ts$
+
+# UTS third-party redirect-refusal fixtures test that a loopback redirect URI with embedded
+# userinfo is refused. An earlier branch commit held a literal synthetic URI that is now built
+# from parts, so exclude this test file so history does not fail the scan.
+^services/uts/test/runtime/third-party\.test\.ts$

@@ -3,11 +3,9 @@ import { NextResponse } from 'next/server';
 import { captureMessage } from '@sentry/nextjs';
 import {
   ADMISSION_REQUIRED,
-  classifyAdmissionPayload,
   countAdmissionCondition,
   requireAdmissionPayload,
   verifyAdmissionAsync,
-  type AdmissionMissingReason,
   type VerifyAdmissionOk,
 } from '@/lib/auth/native-admission';
 import type { NativeTokenTelemetry } from '@/lib/auth/native-admission-telemetry';
@@ -48,21 +46,9 @@ export async function verifyNativeAdmissionOrRefuse(
     typeof rawBody === 'object' && rawBody !== null && 'admission' in rawBody
       ? rawBody.admission
       : undefined;
-  let missingReason: AdmissionMissingReason | undefined;
-  const payload = requireAdmissionPayload({ admission }, reason => {
-    missingReason = reason;
-  });
+  const payload = requireAdmissionPayload({ admission }, telemetry?.admissionMissing);
   if (!payload) {
     countAdmissionCondition('native_admission_missing');
-    if (telemetry) {
-      const reason =
-        missingReason ??
-        (() => {
-          const refusal = classifyAdmissionPayload(admission);
-          return refusal.ok ? undefined : refusal.reason;
-        })();
-      if (reason !== undefined) telemetry.admissionMissing(reason);
-    }
     return {
       ok: false,
       response: NextResponse.json({ error: ADMISSION_REQUIRED }, { status: 403 }),

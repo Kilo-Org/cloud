@@ -253,7 +253,6 @@ export function DeviceAuthClient({
   // the approval carries the code emailed for it, like Connected accounts.
 
   const approveWithEmailedCode = async (emailedCode: string, challengeId: string) => {
-    if (busy) return;
     setActiveAction({ kind: 'submitting', action: 'authorize_with_link' });
     let result: ApprovalResult;
     try {

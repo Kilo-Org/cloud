@@ -268,8 +268,6 @@ const DOMAIN_STICKY_RE = /[\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*/uy;
 const UNICODE_TLD_RE = /^(?:\p{L}\p{M}*){2,}$/u;
 const UNICODE_TLD_LEADING_RE = /^((?:\p{L}\p{M}*){2,})/u;
 const PUNYCODE_TLD_RE = /^xn--[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
-const SEMVER_VERSION_RE =
-  /^v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/i;
 
 function trimTrailingHyphens(value: string): string {
   let end = value.length;
@@ -279,21 +277,14 @@ function trimTrailingHyphens(value: string): string {
 
 /**
  * Returns the length of the valid email domain prefix in `domain`, or `null` when `domain` is not
- * an email domain (e.g. SHA-256 releases like `cloud-agent-wrapper@<hex>` or SemVer identifiers
- * like `web@2.0.0-beta.1`, `web@2.0.0-beta.rc-canary`, and `web@2.0.0-beta.rc-`). Full valid DNS
- * domains (including `person@1.2.3-beta.example.com`) are checked before the SemVer exemption so
- * real addresses are never bypassed; non-SemVer candidates also trim trailing hyphen/dot/digit
- * suffixes (`person@example.com-note`, `person@example.com-retry.2`, `person@example.com123`).
+ * an email domain (e.g. SHA-256 releases like `cloud-agent-wrapper@<hex>` or numeric SemVer
+ * releases like `app@1.2.3`, `web@2.0.0-beta.1`, `app@1.2.3-rc1`). Accepts `localhost`, Unicode
+ * letter+combining-mark TLDs (`.भारत`), ASCII IDN punycode TLDs (`xn--…`), and valid addresses
+ * followed immediately by hyphen, dot, or digit suffixes (`person@example.com-note`,
+ * `person@example.com-retry.2`, `person@example.com123`, `person@1.2.3-beta.example.com123`).
  */
 function matchedEmailDomainLength(domain: string, encodedAt: boolean): number | null {
   if (encodedAt) return /\p{L}/u.test(domain) ? domain.length : null;
-  if (domain.toLowerCase() === 'localhost') return domain.length;
-  const rawLastDot = domain.lastIndexOf('.');
-  if (rawLastDot > 0) {
-    const rawTld = domain.slice(rawLastDot + 1);
-    if (UNICODE_TLD_RE.test(rawTld) || PUNYCODE_TLD_RE.test(rawTld)) return domain.length;
-  }
-  if (SEMVER_VERSION_RE.test(domain)) return null;
   const trimmed = trimTrailingHyphens(domain);
   if (trimmed.toLowerCase() === 'localhost') return trimmed.length;
   const lastDot = trimmed.lastIndexOf('.');
@@ -348,13 +339,15 @@ export function redactEmailAddresses(value: string): string {
   let cursor = 0;
   let boundary = 0;
   let scanFrom = 0;
+  let nextAt = value.indexOf('@');
+  let nextEnc = value.indexOf('%40');
 
-  while (scanFrom < value.length) {
-    const at = value.indexOf('@', scanFrom);
-    const enc = value.indexOf('%40', scanFrom);
-    if (at === -1 && enc === -1) break;
-    const encodedAt = at === -1 || (enc !== -1 && enc < at);
-    const sepPos = encodedAt ? enc : at;
+  while (nextAt !== -1 || nextEnc !== -1) {
+    if (nextAt !== -1 && nextAt < scanFrom) nextAt = value.indexOf('@', scanFrom);
+    if (nextEnc !== -1 && nextEnc < scanFrom) nextEnc = value.indexOf('%40', scanFrom);
+    if (nextAt === -1 && nextEnc === -1) break;
+    const encodedAt = nextAt === -1 || (nextEnc !== -1 && nextEnc < nextAt);
+    const sepPos = encodedAt ? nextEnc : nextAt;
     const sepLen = encodedAt ? 3 : 1;
     const domainStart = sepPos + sepLen;
 
@@ -423,13 +416,18 @@ export function assignRedactedProperty(
   });
 }
 
-/** Replaces credentials, connection strings, DSNs, secret query values, emails, and IP addresses. */
-export function redactSensitive(text: string): string {
+/** Replaces credentials, connection strings, DSNs, secret query values, and IP addresses. */
+export function redactCredentials(text: string): string {
   let out = redactJwts(text);
   for (const [pattern, replacement] of SENSITIVE_PATTERNS) {
     out = out.replace(pattern, replacement);
   }
-  return redactEmailAddresses(redactUrlUserinfo(out));
+  return redactUrlUserinfo(out);
+}
+
+/** Replaces credentials, connection strings, DSNs, secret query values, emails, and IP addresses. */
+export function redactSensitive(text: string): string {
+  return redactEmailAddresses(redactCredentials(text));
 }
 
 const MAX_REDACT_DEPTH = 32;

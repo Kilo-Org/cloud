@@ -1,6 +1,6 @@
 import { SentryTagKeySchema } from '@kilocode/sts-contracts';
 import { z } from 'zod';
-import { redactSensitive } from '../upstream';
+import { redactCredentials, redactEmailAddresses, redactSensitive } from '../upstream';
 
 // For free text, the primary boundary is Sentry's `sendDefaultPii: false` and server-side data
 // scrubbers. This projection drops structured request/user/contexts and source context, and
@@ -114,20 +114,31 @@ function redactQuotedSecrets(text: string): string {
   return chunks.join('');
 }
 
+// Structured Sentry release IDs (e.g. `web@2.0.0-beta.rc`, `web@2.0.0-beta.rc-canary`,
+// `web@2.0.0-beta.rc-`) must remain reusable as exact release lookup keys while still scrubbing
+// credentials and non-release email addresses.
+const SEMVER_RELEASE_ID =
+  /^[A-Za-z0-9._-]+@v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/i;
+
+function scrubSentryHeaders(value: string): string {
+  return value
+    .replace(CookieHeader, '[secret]')
+    .replace(CredentialHeader, '[secret]')
+    .replace(AuthorizationHeader, 'Authorization: [secret]');
+}
+
 const Text = z
   .string()
   .transform(value =>
-    redactSensitive(
-      redactQuotedSecrets(
-        redactSensitive(
-          value
-            .replace(CookieHeader, '[secret]')
-            .replace(CredentialHeader, '[secret]')
-            .replace(AuthorizationHeader, 'Authorization: [secret]')
-        )
-      )
-    )
+    redactSensitive(redactQuotedSecrets(redactSensitive(scrubSentryHeaders(value))))
   );
+
+const ReleaseVersionText = z.string().transform(value => {
+  const scrubbed = redactCredentials(
+    redactQuotedSecrets(redactCredentials(scrubSentryHeaders(value)))
+  );
+  return SEMVER_RELEASE_ID.test(scrubbed) ? scrubbed : redactEmailAddresses(scrubbed);
+});
 const OptionalText = Text.nullish().catch(undefined);
 const OptionalInt = z.number().int().nullish().catch(undefined);
 
@@ -231,7 +242,7 @@ const OptionalIdText = z
   .catch(undefined);
 
 export const Release = z.object({
-  version: Text,
+  version: ReleaseVersionText,
   dateCreated: OptionalText,
   lastCommit: z.object({ id: Text }).nullish().catch(undefined),
 });
@@ -259,7 +270,10 @@ export const Event = z
     message: OptionalText,
     platform: OptionalText,
     release: z
-      .union([Text, z.object({ version: Text }).transform(release => release.version)])
+      .union([
+        ReleaseVersionText,
+        z.object({ version: ReleaseVersionText }).transform(release => release.version),
+      ])
       .nullish()
       .catch(undefined),
     environment: OptionalText,

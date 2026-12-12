@@ -967,4 +967,40 @@ describe('Sentry internal read proxy', () => {
     expect(plain.status).not.toBe(200);
     expect(plain.body).toEqual({ status: 'response_too_large' });
   });
+
+  it('preserves dotted SemVer prerelease identifiers in structured release fields while still redacting free-text emails', async () => {
+    const releases = ['web@2.0.0-beta.rc', 'web@2.0.0-beta.rc-canary', 'web@2.0.0-beta.rc-'];
+    const proxy = await setup(
+      stubFetch(
+        Response.json(
+          releases.map(version => ({ version, dateCreated: '2026-12-12T00:00:00Z' }))
+        ),
+        Response.json([
+          {
+            eventID: EVENT_ID,
+            title: 'seen person@1.2.3-beta.example.com123',
+            release: { version: 'web@2.0.0-beta.rc' },
+          },
+        ])
+      )
+    );
+    const listed = await proxy.post(PATHS.sentryReleases, { project: 'web' });
+    expect(listed.status).toBe(200);
+    expect(listed.body).toMatchObject({
+      status: 'ok',
+      releases: releases.map(version => ({ version })),
+    });
+    const events = await proxy.post(PATHS.sentryIssuesEvents, { issueId: '32' });
+    expect(events.status).toBe(200);
+    expect(events.body).toMatchObject({
+      status: 'ok',
+      events: [
+        {
+          eventID: EVENT_ID,
+          title: 'seen [email]123',
+          release: 'web@2.0.0-beta.rc',
+        },
+      ],
+    });
+  });
 });

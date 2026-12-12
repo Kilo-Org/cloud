@@ -119,8 +119,11 @@ import {
 import { applyResolvedAutoModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/resolution';
 import {
   autoFreeStickyKey,
+  autoFreeThrottledKey,
+  forgetAutoFreeStickyModel,
   readAutoFreeStickyModel,
   rememberAutoFreeStickyModel,
+  rememberAutoFreeThrottledModel,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { toRoutingUsageMetadata } from '@kilocode/web-shared/lib/ai-gateway/auto-model/routing-usage-metadata';
 import { KILO_AUTO_EFFICIENT_MODEL } from '@kilocode/web-shared/lib/ai-gateway/auto-model';
@@ -545,7 +548,10 @@ jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness',
     '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness'
   ),
   readAutoFreeStickyModel: jest.fn(async () => null),
+  readAutoFreeThrottledModel: jest.fn(async () => null),
   rememberAutoFreeStickyModel: jest.fn(),
+  rememberAutoFreeThrottledModel: jest.fn(),
+  forgetAutoFreeStickyModel: jest.fn(),
 }));
 jest.mock('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution', () => {
   const actual = jest.requireActual('@kilocode/web-shared/lib/ai-gateway/auto-model/resolution');
@@ -622,6 +628,8 @@ const mockedLogMicrodollarUsage = jest.mocked(logMicrodollarUsage);
 const mockedApplyResolvedAutoModel = jest.mocked(applyResolvedAutoModel);
 const mockedReadAutoFreeStickyModel = jest.mocked(readAutoFreeStickyModel);
 const mockedRememberAutoFreeStickyModel = jest.mocked(rememberAutoFreeStickyModel);
+const mockedRememberAutoFreeThrottledModel = jest.mocked(rememberAutoFreeThrottledModel);
+const mockedForgetAutoFreeStickyModel = jest.mocked(forgetAutoFreeStickyModel);
 const mockedGetDirectByokModel = jest.mocked(getDirectByokModel);
 const mockedSupportsCatalogMode = jest.mocked(supportsCatalogMode);
 const mockedCreateDirectByokReferenceResolver = jest.mocked(createDirectByokReferenceResolver);
@@ -5683,6 +5691,7 @@ describe('kilo-auto/efficient classifier billing', () => {
   describe('kilo-auto/free session stickiness', () => {
     const stickiness = {
       key: autoFreeStickyKey('task-1'),
+      throttledKey: autoFreeThrottledKey('task-1'),
       model: 'vendor/model:free',
     };
 
@@ -5702,6 +5711,8 @@ describe('kilo-auto/efficient classifier billing', () => {
 
       expect(response.status).toBe(200);
       expect(mockedRememberAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
+      expect(mockedForgetAutoFreeStickyModel).not.toHaveBeenCalled();
+      expect(mockedRememberAutoFreeThrottledModel).not.toHaveBeenCalled();
     });
 
     it('does not remember the model when the upstream fails', async () => {
@@ -5713,6 +5724,20 @@ describe('kilo-auto/efficient classifier billing', () => {
       const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
 
       expect(response.ok).toBe(false);
+      expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
+    });
+
+    it('drops the pinned model and records it when it throttles', async () => {
+      mockedUpstreamRequest.mockResolvedValue({
+        type: 'success',
+        response: upstreamJsonResponse({ error: { message: 'rate limited' } }, 429),
+      });
+
+      const response = await handleLlmProxyRequest(makeRequest(makeBody('kilo-auto/free')));
+
+      expect(response.status).toBe(429);
+      expect(mockedForgetAutoFreeStickyModel).toHaveBeenCalledWith(stickiness);
+      expect(mockedRememberAutoFreeThrottledModel).toHaveBeenCalledWith(stickiness);
       expect(mockedRememberAutoFreeStickyModel).not.toHaveBeenCalled();
     });
 

@@ -43,7 +43,9 @@ import {
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
 import {
   autoFreeStickyKey,
+  autoFreeThrottledKey,
   readAutoFreeStickyModel,
+  readAutoFreeThrottledModel,
   type AutoFreeStickiness,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { getOpenRouterChatModelIdsFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
@@ -350,12 +352,17 @@ export async function resolveAutoModel(
     const routingIdentityPromise = sessionId
       ? Promise.resolve(sessionId)
       : userPromise.then(user => user?.id ?? clientIp);
-    // Started now so the local replica read overlaps the eligibility checks.
+    // Started now so the local replica reads overlap the eligibility checks.
     const stickyPromise = routingIdentityPromise
       .then(async identity => {
         if (!identity) return null;
         const key = autoFreeStickyKey(identity);
-        return { key, model: await readAutoFreeStickyModel(key) };
+        const throttledKey = autoFreeThrottledKey(identity);
+        const [model, throttledModel] = await Promise.all([
+          readAutoFreeStickyModel(key),
+          readAutoFreeThrottledModel(throttledKey),
+        ]);
+        return { key, throttledKey, model, throttledModel };
       })
       .catch(() => null);
     let candidates = await getEligibleAutoFreeModels(apiKind);
@@ -381,12 +388,23 @@ export async function resolveAutoModel(
     if (candidates.length === 0) {
       return { kind: 'no_free_models_available' };
     }
-    // Stay on the model that last answered while it is still a candidate.
+    // Stay on the model that last answered while it is still a candidate and did not just
+    // throttle. A throttled model is passed over, so the session moves to another eligible
+    // candidate instead of repeating a refusal for the rest of its life.
     const sticky = await stickyPromise;
+    const candidatesWithoutThrottled = sticky?.throttledModel
+      ? candidates.filter(candidate => candidate.model !== sticky.throttledModel)
+      : candidates;
+    // A session whose only candidate is the throttled model keeps using it; passing it over
+    // would leave nothing to serve the request.
+    const pickableCandidates =
+      candidatesWithoutThrottled.length > 0 ? candidatesWithoutThrottled : candidates;
     const selectedCandidate =
-      candidates.find(candidate => candidate.weight > 0 && candidate.model === sticky?.model) ??
+      pickableCandidates.find(
+        candidate => candidate.weight > 0 && candidate.model === sticky?.model
+      ) ??
       selectAutoFreeCandidate(
-        candidates.toSorted((a, b) => a.model.localeCompare(b.model)),
+        pickableCandidates.toSorted((a, b) => a.model.localeCompare(b.model)),
         'free_routing_' + (await routingIdentityPromise)
       );
     return selectedCandidate
@@ -397,7 +415,13 @@ export async function resolveAutoModel(
             reasoning: { ...selectedCandidate.reasoning },
           },
           ...(sticky
-            ? { autoFreeStickiness: { key: sticky.key, model: selectedCandidate.model } }
+            ? {
+                autoFreeStickiness: {
+                  key: sticky.key,
+                  throttledKey: sticky.throttledKey,
+                  model: selectedCandidate.model,
+                },
+              }
             : {}),
         }
       : { kind: 'no_free_models_available' };

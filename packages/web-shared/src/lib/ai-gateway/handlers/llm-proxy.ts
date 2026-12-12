@@ -6,7 +6,11 @@ import {
   resolveGatewayAnthropicUserProfile,
 } from '@kilocode/web-shared/lib/ai-gateway/anthropic-user-profiles/gateway';
 import { extractPromptInfo } from '@kilocode/web-shared/lib/ai-gateway/extractPromptInfo';
-import { rememberAutoFreeStickyModel } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import {
+  forgetAutoFreeStickyModel,
+  rememberAutoFreeStickyModel,
+  rememberAutoFreeThrottledModel,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
 import { determineFallbackFeature } from '@kilocode/web-shared/lib/ai-gateway/determineFallbackFeature';
 import { validateFeatureHeader, FEATURE_HEADER } from '@kilocode/web-shared/lib/feature-detection';
 import { BRIEFING_SETTLEMENT_HEADER } from '@kilocode/web-shared/lib/agent-briefing-usage';
@@ -730,6 +734,16 @@ export async function handleLlmProxyRequest(
     return unknownModelResponse(effectiveModelIdLowerCased);
   }
   if (attempt.type === 'error') return attempt.response;
+  // A throttle belongs to the model that answered, not to the caller: drop the session's pin and
+  // record the model so its next request picks another eligible free model.
+  if (
+    attempt.response.status === 429 &&
+    modelResolution.kind === 'routed' &&
+    modelResolution.autoFreeStickiness
+  ) {
+    forgetAutoFreeStickyModel(modelResolution.autoFreeStickiness);
+    rememberAutoFreeThrottledModel(modelResolution.autoFreeStickiness);
+  }
   if (
     attempt.response.ok &&
     modelResolution.kind === 'routed' &&

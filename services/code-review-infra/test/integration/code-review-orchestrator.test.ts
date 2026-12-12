@@ -3837,3 +3837,124 @@ describe('native Durable Object retry policy', () => {
     await expect(response.json()).resolves.toMatchObject({ error: 'Internal server error' });
   });
 });
+
+describe('CodeReviewOrchestrator free-review run bound', () => {
+  const originalFetch = globalThis.fetch;
+  const RUN_BOUND_MS = 45 * 60_000;
+
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  function freeReview(runningForMs: number): CodeReview {
+    return codeReview({
+      status: 'running',
+      sessionId: 'agent-bound',
+      cliSessionId: 'ses_bound',
+      startedAt: new Date(Date.now() - runningForMs).toISOString(),
+      sessionInput: { ...githubSessionInput(), model: 'kilo-auto/free' },
+    });
+  }
+
+  async function runAlarmFor(review: CodeReview) {
+    const stub = getReviewStub();
+    const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        return Response.json({ success: true });
+      }
+      if (url.includes('/trpc/interruptSession')) {
+        return trpcSuccess({ success: true });
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+    globalThis.fetch = fetchMock;
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put('state', review);
+      await state.storage.setAlarm(Date.now() + 1_000);
+    });
+
+    const ran = await runDurableObjectAlarm(stub);
+    return { stub, fetchMock, ran };
+  }
+
+  it('fails a free review that runs past the bound and stops its session', async () => {
+    const { stub, fetchMock, ran } = await runAlarmFor(freeReview(RUN_BOUND_MS + 60_000));
+
+    expect(ran).toBe(true);
+    await expect(storedReview(stub)).resolves.toMatchObject({
+      status: 'failed',
+      terminalReason: 'timeout',
+    });
+    expect(lastStatusUpdateBody(fetchMock)).toMatchObject({
+      status: 'failed',
+      terminalReason: 'timeout',
+    });
+
+    const interruptCalls = fetchCalls(fetchMock, '/trpc/interruptSession');
+    expect(interruptCalls).toHaveLength(1);
+    expect(JSON.parse(String(interruptCalls[0]?.[1]?.body))).toEqual({ sessionId: 'agent-bound' });
+  });
+
+  it('keeps a free review that is inside the bound and re-arms the alarm', async () => {
+    const startedAt = Date.now();
+    const { stub, fetchMock } = await runAlarmFor(freeReview(60_000));
+
+    expect(fetchCalls(fetchMock, '/api/internal/code-review-status/')).toHaveLength(0);
+    await expect(storedReview(stub)).resolves.toMatchObject({ status: 'running' });
+
+    const alarm = await storedAlarm(stub);
+    expect(alarm).toEqual(expect.any(Number));
+    if (alarm === null) {
+      throw new Error('Expected the remaining bound to be scheduled');
+    }
+    expect(alarm).toBeGreaterThan(startedAt + RUN_BOUND_MS - 120_000);
+  });
+
+  it('leaves a paid review without a run bound', async () => {
+    const { stub, fetchMock } = await runAlarmFor(
+      codeReview({
+        status: 'running',
+        sessionId: 'agent-paid',
+        startedAt: new Date(Date.now() - 24 * 60 * 60_000).toISOString(),
+      })
+    );
+
+    expect(fetchCalls(fetchMock, '/api/internal/code-review-status/')).toHaveLength(0);
+    await expect(storedReview(stub)).resolves.toMatchObject({ status: 'running' });
+  });
+
+  it('does not interrupt a review the callback already completed', async () => {
+    const stub = getReviewStub();
+    const fetchMock = vi.fn(async (request: RequestInfo | URL) => {
+      const url = String(request);
+      if (url.includes('/api/internal/code-review-status/')) {
+        return Response.json({
+          success: true,
+          message: 'Review already in terminal state',
+          currentStatus: 'completed',
+        });
+      }
+      if (url.includes('/trpc/interruptSession')) {
+        return trpcSuccess({ success: true });
+      }
+      return new Response('unexpected fetch', { status: 500 });
+    });
+    globalThis.fetch = fetchMock;
+
+    await runInDurableObject(stub, async (_instance: CodeReviewOrchestrator, state) => {
+      await state.storage.put('state', freeReview(RUN_BOUND_MS + 60_000));
+      await state.storage.setAlarm(Date.now() + 1_000);
+    });
+
+    await runDurableObjectAlarm(stub);
+
+    await expect(storedReview(stub)).resolves.toMatchObject({ status: 'completed' });
+    expect(fetchCalls(fetchMock, '/trpc/interruptSession')).toHaveLength(0);
+  });
+});

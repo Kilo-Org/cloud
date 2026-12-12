@@ -52,6 +52,9 @@ const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3
 const BITBUCKET_SLUG_PATTERN = /^[A-Za-z0-9_.-]+$/;
 const GIT_SHA_PATTERN = /^[0-9a-f]{40}$/;
 
+/** The same virtual id the gateway resolves to an eligible free model. */
+const KILO_AUTO_FREE_MODEL_ID = 'kilo-auto/free';
+
 type BitbucketCloudReviewSessionInput = SessionInput &
   Required<
     Pick<
@@ -502,6 +505,14 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   /** Fallback alarm for queued reviews accepted by the Worker but not run via waitUntil. */
   private static readonly RUN_REVIEW_FALLBACK_DELAY_MS = 30_000;
 
+  /**
+   * The longest a kilo-auto/free review may run before the orchestrator stops it. A free review
+   * that publishes takes minutes (median 4, p90 12); a turn far past that is stuck, not slow, and
+   * it ends without publishing. Stopping it fails the attempt with `timeout`, an automatically
+   * retryable reason, so the fresh attempt starts a new session and picks a free model again.
+   */
+  private static readonly FREE_REVIEW_RUN_BOUND_MS = 45 * 60_000;
+
   /** Jitter range before automatic infra retries start a fresh cloud-agent-next session. */
   private static readonly AUTO_RETRY_MIN_DELAY_MS = 2 * 60_000;
   private static readonly AUTO_RETRY_MAX_DELAY_MS = 5 * 60_000;
@@ -516,6 +527,16 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
   private getCloudAgentNextCaller(): CloudAgentNextCaller {
     this.cloudAgentNextCaller ??= createCloudAgentNextCaller(this.env);
     return this.cloudAgentNextCaller;
+  }
+
+  /**
+   * The run bound for this review, or null when the review has no bound. Only a free-model review
+   * is bounded: the free pool is where a stuck turn both happens and costs nothing to restart.
+   */
+  private getRunBoundMs(): number | null {
+    return this.state.sessionInput.model.toLowerCase() === KILO_AUTO_FREE_MODEL_ID
+      ? CodeReviewOrchestrator.FREE_REVIEW_RUN_BOUND_MS
+      : null;
   }
 
   private static getAutoRetryDelayMs(): number {
@@ -703,9 +724,7 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         });
         await this.runReview();
       } else if (this.state.status === 'running') {
-        console.log('[CodeReviewOrchestrator] Fallback alarm no-op for running review', {
-          reviewId: this.state.reviewId,
-        });
+        await this.enforceRunBound();
       } else {
         // Unexpected state - log for debugging
         console.warn('[CodeReviewOrchestrator] Alarm fired for non-terminal state', {
@@ -721,6 +740,49 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         errorMessage: error instanceof Error ? error.message : String(error),
       });
     }
+  }
+
+  /**
+   * Stops a running review whose run bound has passed, or re-arms the bound for the remainder.
+   *
+   * The bound exists because a free review that ends without publishing keeps a pull request
+   * without a review while it runs. The record settles first and the live session is interrupted
+   * only when the failure applied; `timeout` is automatically retryable, so the next attempt
+   * starts a fresh session and picks a free model again.
+   */
+  private async enforceRunBound(): Promise<void> {
+    const runBoundMs = this.getRunBoundMs();
+    if (runBoundMs === null) {
+      console.log('[CodeReviewOrchestrator] Fallback alarm no-op for running review', {
+        reviewId: this.state.reviewId,
+      });
+      return;
+    }
+
+    const startedAtMs = Date.parse(this.state.startedAt ?? this.state.updatedAt);
+    const remainingMs = startedAtMs + runBoundMs - Date.now();
+    if (remainingMs > 0) {
+      // A clock that fired early must not shorten the bound; wait out the remainder.
+      await this.ctx.storage.setAlarm(Date.now() + remainingMs);
+      return;
+    }
+
+    console.warn('[CodeReviewOrchestrator] Stopping a review that ran past its bound', {
+      reviewId: this.state.reviewId,
+      attemptId: this.state.attemptId,
+      startedAt: this.state.startedAt ?? null,
+      runBoundMs,
+    });
+
+    // The record settles first: a review the callback already completed must not receive a
+    // failure or lose its live session. The write answers `db-terminal` for exactly that case.
+    const result = await this.updateStatus('failed', {
+      errorMessage: 'Review stopped after it ran past the maximum review duration.',
+      terminalReason: 'timeout',
+    });
+    if (result === 'db-terminal') return;
+
+    await this.interruptDiscardedSessions('review_duration_bound', 'review_duration_bound');
   }
 
   /**
@@ -843,6 +905,15 @@ export class CodeReviewOrchestrator extends DurableObject<Env> {
         status,
         cleanupIn: '7 days',
       });
+    } else if (statusChanged && status === 'running') {
+      const runBoundMs = this.getRunBoundMs();
+      if (runBoundMs !== null) {
+        await this.ctx.storage.setAlarm(Date.now() + runBoundMs);
+        console.log('[CodeReviewOrchestrator] Armed the review duration bound', {
+          reviewId: nextState.reviewId,
+          runBoundMs,
+        });
+      }
     }
 
     // Update Next.js DB via internal API

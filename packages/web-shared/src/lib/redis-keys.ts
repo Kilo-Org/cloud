@@ -49,6 +49,10 @@ export const enkryptCallsMinuteRedisKey = (minute: number) =>
 export const autoFreeStickyModelRedisKey = (digest: string) =>
   redisKey(`auto-free:sticky-model:v1:${digest}`);
 
+/** `digest` is the same hex SHA-256 as the sticky key; see `auto-free-stickiness.ts`. */
+export const autoFreeThrottledModelRedisKey = (digest: string) =>
+  redisKey(`auto-free:throttled-model:v1:${digest}`);
+
 export const autoRoutingPreviewRedisKey = (userId: string, minute: number) =>
   redisKey(`auto-routing:preview:v1:${userId}:${minute}`);
 

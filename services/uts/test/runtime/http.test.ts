@@ -158,7 +158,8 @@ describe('development signing route', () => {
     handleDevRequest(signRequest(body), target, createExecutionContext());
 
   it('signs with the signer the grant hash picks; the token verifies against the key set', async () => {
-    const response = await sign({ grantId: 'grant-e2e', claims: claims({ sid: 'grant-e2e' }) });
+    const grantId = '11111111-1111-4111-8111-111111111111';
+    const response = await sign({ grantId, claims: claims({ sid: grantId }) });
     expect(response.status).toBe(200);
     const body = z.object({ token: z.string() }).parse(await response.json());
     const { payload, protectedHeader } = await jwtVerify(
@@ -171,7 +172,7 @@ describe('development signing route', () => {
         algorithms: ['EdDSA'],
       }
     );
-    expect(payload.sid).toBe('grant-e2e');
+    expect(payload.sid).toBe(grantId);
     expect(protectedHeader.kid).toMatch(/^uts-token-\d{2}-/);
   });
 

@@ -315,29 +315,8 @@ export type StsConfig = {
   buildAttribution: BuildAttribution;
 };
 
-export type Env = {
-  STS_ENVIRONMENT: string;
-  STS_ISSUER: string;
-  MANAGER_BASE_URL: string;
-  MANAGER_PROJECT_ID: string;
-  MANAGER_ENVIRONMENT_SLUG: string;
-  MANAGER_IDENTITY_ID: string;
-  MINTING_MANAGER_IDENTITY_ID: string;
-  CRUD_MANAGER_IDENTITY_ID?: string;
-  DEV_CRUD_MANAGER_IDENTITY_ID?: string;
-  SECRET_CRUD_SUPER_ADMINS?: string;
-  SECRET_CRUD_STAFF?: string;
-  AXIOM_QUERY_TOKEN?: string;
-  AXIOM_EDGE_URL?: string;
-  AXIOM_AUDIT_DATASET?: string;
-  AXIOM_RELAY_SCRIPT?: string;
-  DO_JURISDICTION: string;
-  TOKEN_SIGNING_KIDS_REVOKED: string;
-  GITHUB_APP_RELAY_URL: string;
-  CF_DEPLOY_ACCOUNT_ID: string;
-  DB_MIGRATION_LEASE_TARGETS?: string;
-  JWKS_SNAPSHOT_KEY_VERSION?: string;
-  JWKS_SNAPSHOT_PUBLIC_KEY?: string;
+/** The plain vars as the runtime hands them in, before `readConfig` checks them. */
+export type Env = z.input<typeof EnvVarsSchema> & {
   /** Filled by the `version_metadata` binding when the platform provides it. */
   CF_VERSION_METADATA?: unknown;
   /** The deployed commit, set explicitly by the deploy workflow; `--tag` is a bundle fingerprint. */

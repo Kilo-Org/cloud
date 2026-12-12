@@ -3,10 +3,7 @@ import {
   stubRetryForDeadline,
   withCallScope,
 } from '@kilocode/worker-utils';
-import { recordDenial, type Denial } from './audit/denials';
-import type { WaitUntil } from './broker';
 import { errorName, type GithubAppTokenCaller, type GithubHttpCaller } from './dos/common';
-import type { Env, StsConfig } from './env';
 import type { GithubRun } from './identity/verify';
 import { callWithDeadline, deadlineFailureReason, plainCopy } from './rpc';
 
@@ -38,17 +35,6 @@ export function appTokenAuditCaller(caller: CiCaller): GithubAppTokenCaller | nu
   return caller.identity === 'vercel'
     ? { workload: caller.workload, identity: 'vercel', channel: 'http', run: null }
     : null;
-}
-
-/** Records one refused CI request after the response: at most one denial-object hop. */
-export function recordCiDenial(
-  env: Env,
-  config: StsConfig,
-  waitUntil: WaitUntil,
-  denial: Denial
-): void {
-  const hop = recordDenial(env, config, denial);
-  if (hop !== null) waitUntil(hop);
 }
 
 /**

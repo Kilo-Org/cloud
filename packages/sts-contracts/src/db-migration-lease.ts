@@ -68,6 +68,20 @@ export const DB_MIGRATION_LEASE_MIN_TTL_SECONDS = 5 * 60;
 export const DB_MIGRATION_LEASE_DEFAULT_TTL_SECONDS = 15 * 60;
 export const DB_MIGRATION_LEASE_MAX_TTL_SECONDS = 30 * 60;
 
+/** A lease lifetime in whole seconds, within the allowed bounds. */
+const LeaseTtlSecondsSchema = z
+  .number()
+  .int()
+  .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
+  .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS);
+
+/** An operator-script statement timeout in whole milliseconds, within the allowed bounds. */
+const StatementTimeoutMsSchema = z
+  .number()
+  .int()
+  .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
+  .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS);
+
 /** Each issued migration lease carries a UUIDv4 lease id for revocation and audit correlation. */
 export const DbMigrationLeaseIdSchema = z.uuid();
 
@@ -89,20 +103,9 @@ export const DbMigrationRoleNameSchema = z
  */
 export const DbMigrationLeaseRequestSchema = z.strictObject({
   target: DbMigrationLeaseTargetSchema.optional(),
-  ttlSeconds: z
-    .number()
-    .int()
-    .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
-    .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS)
-    .optional(),
-  statementTimeoutMs: z
-    .number()
-    .int()
-    .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
-    .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
-    .optional(),
+  ttlSeconds: LeaseTtlSecondsSchema.optional(),
+  statementTimeoutMs: StatementTimeoutMsSchema.optional(),
 });
-export type DbMigrationLeaseRequest = z.infer<typeof DbMigrationLeaseRequestSchema>;
 
 export const DbMigrationLeaseRevokeRequestSchema = z.strictObject({
   leaseId: DbMigrationLeaseIdSchema,
@@ -120,7 +123,6 @@ export const DB_MIGRATION_LEASE_DENIED_REASONS = [
   'target_mismatch',
   'not_configured',
 ] as const;
-export type DbMigrationLeaseDeniedReason = (typeof DB_MIGRATION_LEASE_DENIED_REASONS)[number];
 
 /**
  * Retryable after `retryAfterSeconds`: the workload has hit its hourly cap (`rate_limited`), its
@@ -142,19 +144,9 @@ const IssuedDbMigrationLeaseSchema = z.strictObject({
   roleName: DbMigrationRoleNameSchema,
   connectionUrl: z.string().regex(/^postgresql:\/\/[^\s]+$/),
   expiresAt: z.iso.datetime(),
-  ttlSeconds: z
-    .number()
-    .int()
-    .min(DB_MIGRATION_LEASE_MIN_TTL_SECONDS)
-    .max(DB_MIGRATION_LEASE_MAX_TTL_SECONDS),
-  statementTimeoutMs: z
-    .number()
-    .int()
-    .min(DB_OPERATOR_STATEMENT_TIMEOUT_MIN_MS)
-    .max(DB_OPERATOR_STATEMENT_TIMEOUT_MAX_MS)
-    .optional(),
+  ttlSeconds: LeaseTtlSecondsSchema,
+  statementTimeoutMs: StatementTimeoutMsSchema.optional(),
 });
-export type IssuedDbMigrationLease = z.infer<typeof IssuedDbMigrationLeaseSchema>;
 
 export const DbMigrationLeaseResultSchema = z
   .discriminatedUnion('status', [

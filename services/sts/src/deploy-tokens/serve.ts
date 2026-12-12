@@ -4,10 +4,14 @@ import {
   type CloudflareDeployTokenResult,
   type CloudflareDeployTokenRevokeResult,
 } from '@kilocode/sts-contracts';
-import type { CiCredentialOperation, DeployTokenDenialReason } from '../audit/denials';
+import {
+  recordDenial,
+  type CiCredentialOperation,
+  type DeployTokenDenialReason,
+} from '../audit/denials';
 import type { WaitUntil } from '../broker';
 import type { CiCaller } from '../ci-serve';
-import { callCiObject, githubAuditCaller, recordCiDenial, revokeThroughObject } from '../ci-serve';
+import { callCiObject, githubAuditCaller, revokeThroughObject } from '../ci-serve';
 import { DEPLOY_TOKEN_OBJECT_DEADLINE_MS, DEPLOY_TOKEN_RETRY_AFTER_SECONDS } from '../constants';
 import type { DeployTokenRevokeOutcome } from '../dos/DeployTokenDO';
 import { getDeployTokenStub } from '../dos/stubs';
@@ -30,7 +34,7 @@ export function recordDeployTokenDenial(
   operation: CiCredentialOperation,
   tokenId?: string
 ): void {
-  recordCiDenial(env, config, waitUntil, {
+  recordDenial(env, config, waitUntil, {
     kind: 'deploy_token',
     channel: 'http',
     reason,

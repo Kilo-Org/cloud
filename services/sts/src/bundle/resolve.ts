@@ -16,30 +16,30 @@ export type FolderCopy = {
   references?: ReferenceRow[];
 };
 
+/** One served row of a folder copy, as sealed in a snapshot or its sidecar. */
+export const ServedEntrySchema = z.strictObject({
+  path: z.string(),
+  name: z.string(),
+  id: z.string(),
+  version: z.number().int().nonnegative(),
+  value: z.string(),
+  sharedTarget: SecretNameSchema.optional(),
+});
+
+/** One reference row of a folder copy, with the `/shared` target it names (null: none valid). */
+export const ReferenceRowSchema = z.strictObject({
+  path: z.string(),
+  name: z.string(),
+  version: z.number().int().nonnegative(),
+  target: SecretNameSchema.nullable(),
+});
+
 export const FolderCopySchema: z.ZodType<FolderCopy> = z.strictObject({
-  entries: z.array(
-    z.strictObject({
-      path: z.string(),
-      name: z.string(),
-      id: z.string(),
-      version: z.number().int().nonnegative(),
-      value: z.string(),
-      sharedTarget: SecretNameSchema.optional(),
-    })
-  ),
+  entries: z.array(ServedEntrySchema),
   refused: z.array(
     z.strictObject({ path: z.string(), name: z.string(), version: z.number().int().nonnegative() })
   ),
-  references: z
-    .array(
-      z.strictObject({
-        path: z.string(),
-        name: z.string(),
-        version: z.number().int().nonnegative(),
-        target: SecretNameSchema.nullable(),
-      })
-    )
-    .optional(),
+  references: z.array(ReferenceRowSchema).optional(),
 });
 
 /** Only a whole-value reference into this environment's root `/shared` may resolve (design 4.2). */
@@ -169,6 +169,53 @@ export function acceptFolderRead(
 }
 
 /**
+ * One folder path's rows by name: the served row, or null for a reference or refused row that
+ * serves nothing; and each reference's required `/shared` target.
+ */
+type PathIndex = { entries: Map<string, ServedEntry | null>; requiredTargets: Map<string, string> };
+
+/** One folder copy's rows indexed by path, in one pass over the copy. */
+export type FolderIndex = ReadonlyMap<string, PathIndex>;
+
+const EMPTY_PATH_INDEX: PathIndex = { entries: new Map(), requiredTargets: new Map() };
+
+function indexFolder(copy: FolderCopy): FolderIndex {
+  const index = new Map<string, PathIndex>();
+  const at = (path: string): PathIndex => {
+    let rows = index.get(path);
+    if (rows === undefined) {
+      rows = { entries: new Map(), requiredTargets: new Map() };
+      index.set(path, rows);
+    }
+    return rows;
+  };
+  for (const row of copy.references ?? []) {
+    const rows = at(row.path);
+    rows.entries.set(row.name, null);
+    if (row.target !== null) rows.requiredTargets.set(row.name, row.target);
+  }
+  for (const row of copy.refused) at(row.path).entries.set(row.name, null);
+  for (const entry of copy.entries) at(entry.path).entries.set(entry.name, entry);
+  return index;
+}
+
+/**
+ * An indexer that builds each copy's index on first use and reuses it: one refresh view's copies
+ * are then indexed once for every workload resolved from them, not once per workload.
+ */
+export function viewIndexer(): (copy: FolderCopy) => FolderIndex {
+  const built = new Map<FolderCopy, FolderIndex>();
+  return copy => {
+    let index = built.get(copy);
+    if (index === undefined) {
+      index = indexFolder(copy);
+      built.set(copy, index);
+    }
+    return index;
+  };
+}
+
+/**
  * Resolves each granted name from its own folder, then `/shared` unless it is local-only or the
  * policy approves an alias for it. An aliased name resolves only from its own folder: a plain own
  * row is accepted (unless the name is also local-only), a reference must name the approved target,
@@ -182,26 +229,14 @@ export function resolveWorkloadSecrets(
   own: FolderCopy,
   shared: FolderCopy,
   aliases: SecretAliases | undefined,
-  localOnlySecrets?: readonly string[]
+  localOnlySecrets?: readonly string[],
+  index: (copy: FolderCopy) => FolderIndex = indexFolder
 ): { secrets: BundleSecrets; missing: string[] } {
-  const ownEntries = new Map<string, ServedEntry | null>();
-  const requiredTargets = new Map<string, string>();
-  for (const row of own.references ?? []) {
-    if (row.path === ownPath) {
-      ownEntries.set(row.name, null);
-      if (row.target !== null) requiredTargets.set(row.name, row.target);
-    }
-  }
-  for (const row of own.refused) {
-    if (row.path === ownPath) ownEntries.set(row.name, null);
-  }
-  for (const entry of own.entries) {
-    if (entry.path === ownPath) ownEntries.set(entry.name, entry);
-  }
-  const common = new Map<string, ServedEntry>();
-  for (const entry of shared.entries) {
-    if (entry.path === '/shared') common.set(entry.name, entry);
-  }
+  if (names.length === 0) return { secrets: {}, missing: [] };
+  const { entries: ownEntries, requiredTargets } = index(own).get(ownPath) ?? EMPTY_PATH_INDEX;
+  // A `/shared` name held only as a reference or refused row is null here and served as missing,
+  // exactly as an absent name is.
+  const common = (index(shared).get('/shared') ?? EMPTY_PATH_INDEX).entries;
   const secrets: BundleSecrets = {};
   const missing: string[] = [];
   for (const name of names) {

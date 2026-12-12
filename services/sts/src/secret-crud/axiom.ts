@@ -186,28 +186,21 @@ function tabularRows(body: unknown): Record<string, unknown>[] | null {
   );
 }
 
+/** The `field` of a single-row answer, or undefined when the answer is not exactly one row. */
+function scalarRow(body: unknown, field: string): unknown {
+  const rows = tabularRows(body);
+  return rows !== null && rows.length === 1 ? rows[0][field] : undefined;
+}
+
+/** The one explicit count aggregate `field`, or null when the answer does not carry exactly it. */
+function countAggregate(body: unknown, field: string): number | null {
+  const value = scalarRow(body, field);
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
 /** The one explicit `reads` aggregate, or null when the answer does not carry exactly it. */
 export function readsFromAxiomResponse(body: unknown): number | null {
-  const rows = tabularRows(body);
-  if (rows === null || rows.length !== 1) return null;
-  const reads = rows[0].reads;
-  return typeof reads === 'number' && Number.isFinite(reads) && reads >= 0 ? reads : null;
-}
-
-/** The one explicit `fresh_clean_sweeps` aggregate, or null when not exactly it. */
-export function freshCleanSweepsFromAxiomResponse(body: unknown): number | null {
-  const rows = tabularRows(body);
-  if (rows === null || rows.length !== 1) return null;
-  const sweeps = rows[0].fresh_clean_sweeps;
-  return typeof sweeps === 'number' && Number.isFinite(sweeps) && sweeps >= 0 ? sweeps : null;
-}
-
-/** The one explicit `signals` aggregate, or null when the answer does not carry exactly it. */
-export function signalsFromAxiomResponse(body: unknown): number | null {
-  const rows = tabularRows(body);
-  if (rows === null || rows.length !== 1) return null;
-  const signals = rows[0].signals;
-  return typeof signals === 'number' && Number.isFinite(signals) && signals >= 0 ? signals : null;
+  return countAggregate(body, 'reads');
 }
 
 /** Per-workload max stamped sequence rows, or null when the answer is not that shape. */
@@ -227,9 +220,7 @@ export function axiomMaxSeqFromAxiomResponse(body: unknown): Record<string, numb
 
 /** The latest ingested audit event time in epoch ms, or null when not provable. */
 export function watermarkFromAxiomResponse(body: unknown): number | null {
-  const rows = tabularRows(body);
-  if (rows === null || rows.length !== 1) return null;
-  const latest = rows[0].latest;
+  const latest = scalarRow(body, 'latest');
   if (typeof latest !== 'string') return null;
   const ms = Date.parse(latest);
   return Number.isFinite(ms) ? ms : null;
@@ -342,8 +333,8 @@ export async function checkAxiomZeroReads(params: {
     ]);
     reads = readsFromAxiomResponse(readsBody);
     watermark = watermarkFromAxiomResponse(watermarkBody);
-    signals = signalsFromAxiomResponse(signalsBody);
-    freshCleanSweeps = freshCleanSweepsFromAxiomResponse(sweepBody);
+    signals = countAggregate(signalsBody, 'signals');
+    freshCleanSweeps = countAggregate(sweepBody, 'fresh_clean_sweeps');
     axiomMaxSeqByWorkload = maxSeqBody === null ? {} : axiomMaxSeqFromAxiomResponse(maxSeqBody);
   } catch {
     return { ok: false, reason: 'axiom_unavailable' };

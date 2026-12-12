@@ -328,6 +328,34 @@ async function createClient(
   return client;
 }
 
+/**
+ * Runs `body` inside one transaction of its own and commits it. The statement timeout is pinned
+ * inside the transaction, so Hyperdrive pooled sessions enforce it too. A failure rolls the
+ * transaction back and rethrows.
+ */
+async function inTransaction<T>(
+  client: pg.Client,
+  deadlineMs: number | undefined,
+  body: () => Promise<T>
+): Promise<T> {
+  // The connect may have spent the rest of the budget: this throws before the query if so.
+  await runQuery(client, 'BEGIN', [], deadlineMs);
+  try {
+    await runQuery(
+      client,
+      `SET LOCAL statement_timeout = '${DB_LEASE_QUERY_TIMEOUT_MS}ms'`,
+      [],
+      deadlineMs
+    );
+    const result = await body();
+    await runQuery(client, 'COMMIT', [], deadlineMs);
+    return result;
+  } catch (error) {
+    await runQuery(client, 'ROLLBACK', [], deadlineMs).catch(() => undefined);
+    throw error;
+  }
+}
+
 export function classifyDbError(error: unknown): {
   status: 'auth_failed' | 'refused' | 'unavailable';
   detail: string;
@@ -399,42 +427,28 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
       client = await PgDbMigrationClient.createClient(connection, deadlineMs);
       // Owned before the connect: a refused connect (NotScramError) still closes the socket here.
       await client.connect();
-      // The connect may have spent the rest of the budget: this throws before the query if so.
-      // Pin statement_timeout inside the transaction so Hyperdrive pooled sessions enforce it too.
-      await runQuery(client, 'BEGIN', [], deadlineMs);
-      try {
-        await runQuery(
-          client,
-          `SET LOCAL statement_timeout = '${DB_LEASE_QUERY_TIMEOUT_MS}ms'`,
-          [],
-          deadlineMs
-        );
-        if (operator) {
-          await runQuery(
-            client,
-            'SELECT kilo_mig_lease.create_operator_lease($1, $2, $3::timestamptz, $4, $5)',
-            [
-              params.roleName,
-              params.passwordVerifier,
-              params.validUntil.toISOString(),
-              params.target === 'app-readonly' ? 'readonly' : 'dml',
-              String(params.statementTimeoutMs),
-            ],
-            deadlineMs
-          );
-        } else {
-          await runQuery(
-            client,
-            'SELECT kilo_mig_lease.create_lease($1, $2, $3::timestamptz)',
-            [params.roleName, params.passwordVerifier, params.validUntil.toISOString()],
-            deadlineMs
-          );
-        }
-        await runQuery(client, 'COMMIT', [], deadlineMs);
-      } catch (error) {
-        await runQuery(client, 'ROLLBACK', [], deadlineMs).catch(() => undefined);
-        throw error;
-      }
+      const connected = client;
+      await inTransaction(connected, deadlineMs, () =>
+        operator
+          ? runQuery(
+              connected,
+              'SELECT kilo_mig_lease.create_operator_lease($1, $2, $3::timestamptz, $4, $5)',
+              [
+                params.roleName,
+                params.passwordVerifier,
+                params.validUntil.toISOString(),
+                params.target === 'app-readonly' ? 'readonly' : 'dml',
+                String(params.statementTimeoutMs),
+              ],
+              deadlineMs
+            )
+          : runQuery(
+              connected,
+              'SELECT kilo_mig_lease.create_lease($1, $2, $3::timestamptz)',
+              [params.roleName, params.passwordVerifier, params.validUntil.toISOString()],
+              deadlineMs
+            )
+      );
       return { status: 'ok' };
     } catch (error) {
       return classifyDbError(error);
@@ -459,44 +473,23 @@ export class PgDbMigrationClient implements DbMigrationPostgresClient {
       client = await PgDbMigrationClient.createClient(connection, deadlineMs);
       // Owned before the connect: a refused connect (NotScramError) still closes the socket here.
       await client.connect();
-      await runQuery(client, 'BEGIN', [], deadlineMs);
-      try {
-        await runQuery(
-          client,
-          `SET LOCAL statement_timeout = '${DB_LEASE_QUERY_TIMEOUT_MS}ms'`,
-          [],
-          deadlineMs
-        );
-        await runQuery(client, 'SELECT kilo_mig_lease.block_lease($1)', [roleName], deadlineMs);
-        await runQuery(client, 'COMMIT', [], deadlineMs);
-      } catch (error) {
-        await runQuery(client, 'ROLLBACK', [], deadlineMs).catch(() => undefined);
-        throw error;
-      }
-
-      await runQuery(client, 'BEGIN', [], deadlineMs);
-      try {
-        await runQuery(
-          client,
-          `SET LOCAL statement_timeout = '${DB_LEASE_QUERY_TIMEOUT_MS}ms'`,
-          [],
-          deadlineMs
-        );
-        const result = await runQuery(
-          client,
+      const connected = client;
+      // Two transactions, each committed on its own: the block holds even when the drop fails.
+      await inTransaction(connected, deadlineMs, () =>
+        runQuery(connected, 'SELECT kilo_mig_lease.block_lease($1)', [roleName], deadlineMs)
+      );
+      const result = await inTransaction(connected, deadlineMs, () =>
+        runQuery(
+          connected,
           'SELECT kilo_mig_lease.drop_lease($1) AS outcome',
           [roleName],
           deadlineMs
-        );
-        await runQuery(client, 'COMMIT', [], deadlineMs);
-        const { outcome } = DropRowSchema.parse(result.rows[0]);
-        if (outcome === 'dropped') return { status: 'dropped' };
-        if (outcome === 'gone') return { status: 'gone' };
-        return { status: 'kept', detail: 'role kept without login; drop failed in database' };
-      } catch (error) {
-        await runQuery(client, 'ROLLBACK', [], deadlineMs).catch(() => undefined);
-        throw error;
-      }
+        )
+      );
+      const { outcome } = DropRowSchema.parse(result.rows[0]);
+      if (outcome === 'dropped') return { status: 'dropped' };
+      if (outcome === 'gone') return { status: 'gone' };
+      return { status: 'kept', detail: 'role kept without login; drop failed in database' };
     } catch (error) {
       const classified = classifyDbError(error);
       if (classified.status === 'auth_failed') {

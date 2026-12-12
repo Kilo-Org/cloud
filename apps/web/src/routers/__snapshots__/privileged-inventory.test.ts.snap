@@ -325,7 +325,6 @@ exports[`privileged inventory covers discovered tRPC procedures the guarded proc
   "admin.secrets.executeDelete mutation [admin] -> trpc.admin.secrets",
   "admin.secrets.executeWrite mutation [admin] -> trpc.admin.secrets",
   "admin.secrets.listRequests query [admin] -> trpc.admin.secrets",
-  "admin.secrets.openSlot mutation [admin] -> trpc.admin.secrets",
   "admin.secrets.prodList query [admin] -> trpc.admin.secrets",
   "admin.secrets.reject mutation [admin,superadmin] -> trpc.admin.secrets.reject",
   "admin.secrets.submitRequest mutation [admin] -> trpc.admin.secrets",

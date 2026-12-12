@@ -118,7 +118,7 @@ export type AuditLogRetention = { retentionMs: number; pruneIntervalMs: number }
 /** The local delivery tail `deliveryTail` and its indexed form return to the delete gate. */
 export type DeliveryTail = {
   deliveriesNamingKey: number;
-  unrelayed: number;
+  unrelayedCount: number;
   scannedAll: boolean;
   /** Highest sequence this producer ever emitted (0 when it never has). */
   producerHighSeq: number;
@@ -391,10 +391,10 @@ export class AuditLog {
       contiguous = retained !== undefined && retained.n === rows.length;
     }
     let deliveriesNamingKey = 0;
-    let unrelayed = 0;
+    let unrelayedCount = 0;
     let allWellFormed = true;
     for (const row of rows) {
-      if (row.seq > watermark) unrelayed += 1;
+      if (row.seq > watermark) unrelayedCount += 1;
       if (row.event.type !== 'ai.kilo.sts.bundle.delivered') continue;
       try {
         const projected = projectBundleDeliveredKeys(row.event);
@@ -411,7 +411,7 @@ export class AuditLog {
     }
     return {
       deliveriesNamingKey,
-      unrelayed,
+      unrelayedCount,
       scannedAll: rows.length <= 5_000 && contiguous && allWellFormed,
       producerHighSeq,
       scannedFromSeq,
@@ -452,7 +452,7 @@ export class AuditLog {
     if (range === undefined || range.minSeq === null || range.maxSeq === null) {
       return {
         deliveriesNamingKey: 0,
-        unrelayed: this.unrelayedCount(),
+        unrelayedCount: this.unrelayedCount(),
         scannedAll: true,
         producerHighSeq,
         scannedFromSeq: watermark + 1,
@@ -486,7 +486,7 @@ export class AuditLog {
       .get();
     return {
       deliveriesNamingKey: counted?.n ?? 0,
-      unrelayed: this.unrelayedCount(),
+      unrelayedCount: this.unrelayedCount(),
       scannedAll: holeRow === undefined,
       producerHighSeq,
       scannedFromSeq,

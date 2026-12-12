@@ -985,7 +985,8 @@ from a function token of the same environment: build code is trusted like the de
 code (design 6.2). A custom-environment function token carries its slug as `environment` and
 `custom_environment_id`, so the `production` pin refuses it on the claims alone.
 
-**Merge gate: passed.** Proof run 3 (2026-11-25, `proof/vercel-exchange/README.md`) passed every
+**Merge gate: passed.** Proof run 3 (2026-11-25; the harness `proof/vercel-exchange/` was removed
+after the gate passed, see git history) passed every
 check of the gate run: a 2,500-invocation cold wave on 498 cold instances in `iad1` got every token
 with 2 exchanges, 0 × 429, time to token p99 1,954 ms and max 2,623 ms. For every environment pulled
 from the throwaway proof project, both the pulled and the exchanged token carry `user_id` (gate:

@@ -41,7 +41,6 @@ import * as schema from '../db/token-signer-schema';
 import { readConfig, type Env, type StsConfig } from '../env';
 import { policyIndex } from '../policy';
 import type { PolicyIndex } from '../policy/load';
-import { effectivePolicy } from '../policy/schema';
 import {
   advanceKeyRing,
   keyRingDueAt,
@@ -205,9 +204,8 @@ export class TokenSignerDO extends DurableObject<Env> {
     } else {
       const activePolicies = TokenSignerDO.policyIndexOverride ?? this.#policies;
       const activeScopes = TokenSignerDO.scopeRegistryOverride ?? this.#scopes;
-      const rawPolicy = activePolicies.get(this.#config.environment, input.workload);
-      const policy =
-        rawPolicy === null ? null : effectivePolicy(rawPolicy, this.#config.environment);
+      // `get` answers the policy as this environment applies it (its environment grants merged).
+      const policy = activePolicies.get(this.#config.environment, input.workload);
       const granted =
         policy !== null &&
         input.request.tokens.every(

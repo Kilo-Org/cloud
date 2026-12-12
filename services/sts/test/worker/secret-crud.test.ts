@@ -1310,7 +1310,6 @@ describe('secret-crud serve flow', () => {
       },
       deliveryTail: async () => ({
         deliveriesNamingKey: 0,
-        unrelayed: 0,
         unrelayedCount: 0,
         scannedAll: true,
         producerHighSeq: 0,
@@ -2178,7 +2177,6 @@ describe('secret-crud serve flow', () => {
       tails.push({ workload, sinceMs });
       return {
         deliveriesNamingKey: 0,
-        unrelayed: 0,
         unrelayedCount: 0,
         scannedAll: true,
         producerHighSeq: 0,
@@ -2215,7 +2213,6 @@ describe('secret-crud serve flow', () => {
       tailed.push(workload);
       return {
         deliveriesNamingKey: 0,
-        unrelayed: 0,
         unrelayedCount: 0,
         scannedAll: true,
         producerHighSeq: 0,
@@ -2386,7 +2383,6 @@ describe('secret-crud serve flow', () => {
     let producerLastEventAt = NOW - 744 * 60 * 60 * 1000;
     d.deliveryTail = async () => ({
       deliveriesNamingKey: 0,
-      unrelayed: 0,
       unrelayedCount: 0,
       scannedAll: true,
       producerHighSeq: 50,
@@ -2425,7 +2421,6 @@ describe('secret-crud serve flow', () => {
     d.axiomToken = 't';
     d.deliveryTail = async () => ({
       deliveriesNamingKey: 0,
-      unrelayed: 0,
       unrelayedCount: 0,
       scannedAll: true,
       producerHighSeq: 50,
@@ -2457,7 +2452,6 @@ describe('secret-crud serve flow', () => {
     );
     const unstamped = {
       deliveriesNamingKey: 0,
-      unrelayed: 0,
       unrelayedCount: 0,
       scannedAll: true,
       producerHighSeq: 50,
@@ -2513,10 +2507,16 @@ describe('secret-crud serve flow', () => {
     }
   });
 
-  it('delete refuses when another folder imports the target folder', async () => {
+  it('delete refuses an imported folder on the scan alone, before workload discovery or Axiom', async () => {
     const d = deps([entry('/shared', 'ORPHAN_KEY', 'stale-value')], { imported: true });
     d.axiomToken = 't';
-    stubAxiomOk();
+    let discoveries = 0;
+    d.knownWorkloads = async () => {
+      discoveries += 1;
+      return { workloads: [], indexedSinceMs: 0 };
+    };
+    const axiomQuery = vi.fn(async () => new Response('{}', { status: 500 }));
+    vi.stubGlobal('fetch', axiomQuery);
     try {
       const requestId = await approvedDelete(d, '/shared', 'ORPHAN_KEY');
       await expect(
@@ -2527,9 +2527,23 @@ describe('secret-crud serve flow', () => {
           d
         )
       ).resolves.toEqual({ status: 'refused', reason: 'imported_by_folder' });
+      expect(discoveries).toBe(0);
+      expect(axiomQuery).not.toHaveBeenCalled();
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('dev export refuses a folder with secrets the dev identity cannot see', async () => {
+    const d = deps([entry('/workloads/fly-app', 'APP_SECRET', 'dev-val')], { hidden: 1 });
+    await expect(
+      serveSecretCrud(
+        STS_SECRET_CRUD_DEV_EXPORT_PATH,
+        { environment: 'dev', folder: '/workloads/fly-app' },
+        staff('requester-serve'),
+        d
+      )
+    ).resolves.toEqual({ status: 'refused', reason: 'incomplete_visibility' });
   });
 
   it('a challenge issued for one decision cannot settle the other', async () => {

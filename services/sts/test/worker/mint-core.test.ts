@@ -168,9 +168,10 @@ describe('worker-binding mint', () => {
 
   it('records the valid denials of a hop that also holds one no denial row can hold', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
-    const hop = recordDenial(
+    recordDenial(
       env,
       config,
+      waitUntil,
       {
         kind: 'token',
         channel: 'worker-binding',
@@ -188,7 +189,6 @@ describe('worker-binding mint', () => {
         claims: {},
       }
     );
-    if (hop !== null) pending.push(hop);
     const denials = await flushedDenials();
     expect(denials.map(event => event.data.attributes.workload)).toEqual(['probe']);
   });

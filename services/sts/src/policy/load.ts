@@ -374,8 +374,7 @@ export function loadPolicies(
       const key = `${environment}|${workload}`;
       const cached = workloadHashes.get(key);
       if (cached !== undefined) return cached;
-      const policy = byWorkload.get(workload);
-      const applied = policy && effectivePolicy(policy, environment);
+      const applied = viewOf(environment).servedByWorkload.get(workload);
       const secrets = [...(applied?.secrets ?? [])].sort();
       const hash = await sha256Base64Url(
         JSON.stringify({

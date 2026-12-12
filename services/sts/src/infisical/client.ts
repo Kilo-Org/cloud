@@ -94,6 +94,20 @@ const CRUD_MAX_FOLDERS = 512;
 const CRUD_MAX_FOLDER_DEPTH = 20;
 const CRUD_FOLDER_CONCURRENCY = 8;
 
+/**
+ * Maps `items` through `map`, `CRUD_FOLDER_CONCURRENCY` at a time, yielding each batch's results.
+ * The next batch starts only when the caller asks for it, so a caller that stops early fetches no
+ * more, and a batch's results go out of scope before the next one is held.
+ */
+async function* mapInBatches<T, R>(
+  items: readonly T[],
+  map: (item: T) => Promise<R>
+): AsyncGenerator<R[]> {
+  for (let at = 0; at < items.length; at += CRUD_FOLDER_CONCURRENCY) {
+    yield await Promise.all(items.slice(at, at + CRUD_FOLDER_CONCURRENCY).map(item => map(item)));
+  }
+}
+
 export type CrudMetadata = {
   folder: string;
   key: string;
@@ -472,22 +486,18 @@ export class InfisicalClient {
     for (const environmentSlug of environments.environments) {
       const folders = await this.enumerateFolders(environmentSlug, params.deadlineMs);
       if (folders.status !== 'fresh') return folders;
-      for (let at = 0; at < folders.folders.length; at += CRUD_FOLDER_CONCURRENCY) {
-        const batch = folders.folders.slice(at, at + CRUD_FOLDER_CONCURRENCY);
-        const results = await Promise.all(
-          batch.map(async folder => ({
-            folder,
-            read: await this.performCrudRead({
-              folder,
-              recursive: false,
-              environmentSlug,
-              viewValues: true,
-              deadlineMs: params.deadlineMs,
-              missingFolder: 'fail',
-            }),
-            imports: await this.listImports(environmentSlug, folder, params.deadlineMs),
-          }))
-        );
+      for await (const results of mapInBatches(folders.folders, async folder => ({
+        folder,
+        read: await this.performCrudRead({
+          folder,
+          recursive: false,
+          environmentSlug,
+          viewValues: true,
+          deadlineMs: params.deadlineMs,
+          missingFolder: 'fail',
+        }),
+        imports: await this.listImports(environmentSlug, folder, params.deadlineMs),
+      }))) {
         for (const { folder, read, imports } of results) {
           if (read.status !== 'fresh') return read;
           if (imports === null) {
@@ -629,14 +639,10 @@ export class InfisicalClient {
     let frontier: string[] = ['/'];
     while (frontier.length > 0) {
       const next: string[] = [];
-      for (let at = 0; at < frontier.length; at += CRUD_FOLDER_CONCURRENCY) {
-        const batch = frontier.slice(at, at + CRUD_FOLDER_CONCURRENCY);
-        const listings = await Promise.all(
-          batch.map(async folder => ({
-            folder,
-            children: await this.listSubfolders(environmentSlug, folder, deadlineMs),
-          }))
-        );
+      for await (const listings of mapInBatches(frontier, async folder => ({
+        folder,
+        children: await this.listSubfolders(environmentSlug, folder, deadlineMs),
+      }))) {
         for (const { folder, children } of listings) {
           if (children === null) {
             return { status: 'unreachable', detail: 'manager folder list failed' };
@@ -775,13 +781,9 @@ export class InfisicalClient {
     if (folders.status !== 'fresh') return folders;
     const secrets: CrudMetadata[] = [];
     let hidden = 0;
-    for (let at = 0; at < folders.folders.length; at += CRUD_FOLDER_CONCURRENCY) {
-      const batch = folders.folders.slice(at, at + CRUD_FOLDER_CONCURRENCY);
-      const reads = await Promise.all(
-        batch.map(folder =>
-          this.performCrudRead({ folder, recursive: false, environmentSlug, viewValues: false })
-        )
-      );
+    for await (const reads of mapInBatches(folders.folders, folder =>
+      this.performCrudRead({ folder, recursive: false, environmentSlug, viewValues: false })
+    )) {
       for (const read of reads) {
         if (read.status !== 'fresh') return read;
         hidden += read.hidden;

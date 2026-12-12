@@ -1,8 +1,13 @@
-import { STS_FETCHED_AT_HEADER, STS_STALE_HEADER } from '@kilocode/sts-contracts';
+import {
+  STS_FETCHED_AT_HEADER,
+  STS_STALE_HEADER,
+  StsTransportError,
+  type IdentityTokenSource,
+} from '@kilocode/sts-contracts';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { FIRST_LOAD_DEADLINE_MS, PENDING_DENIAL_RETRY_MS } from '../src/client';
-import { SecretTransportError, SecretUnavailableError } from '../src/errors';
-import { createHttpSecrets, type IdentityTokenSource } from '../src/http';
+import { SecretUnavailableError } from '../src/errors';
+import { createHttpSecrets } from '../src/http';
 
 const ETAG_1 = '"0123456789abcdef"';
 const ETAG_2 = '"fedcba9876543210"';
@@ -151,7 +156,7 @@ describe('createHttpSecrets', () => {
     const init = fetchFn.mock.calls[1][1];
     expect(headersOf(init).get('If-None-Match')).toBe(ETAG_1);
     expect(init?.body).toBe(JSON.stringify({ ifNoneMatch: ETAG_1 }));
-    expect(await secrets.snapshot()).toEqual({
+    expect(await secrets.getMany([])).toMatchObject({
       stale: true,
       fetchedAt: '2026-11-25T00:04:00.000Z',
       etag: ETAG_1,
@@ -180,7 +185,7 @@ describe('createHttpSecrets', () => {
     await advance(301);
 
     expect(await secrets.get(SECRET)).toBe('ae-token');
-    expect(await secrets.snapshot()).toMatchObject({
+    expect(await secrets.getMany([])).toMatchObject({
       stale: true,
       fetchedAt: '2026-11-25T00:00:00.000Z',
     });
@@ -517,7 +522,7 @@ describe('createHttpSecrets', () => {
     await advance(301);
 
     expect(await secrets.get(SECRET)).toBe('ae-token');
-    expect((await secrets.snapshot()).stale).toBe(true);
+    expect((await secrets.getMany([])).stale).toBe(true);
   });
 
   it('keeps the held bundle when the token provider fails', async () => {
@@ -602,7 +607,7 @@ describe('failure codes', () => {
     expect(error).toBeInstanceOf(SecretUnavailableError);
     expect(error).toMatchObject({ reason: 'unavailable', retryable: true, code: 'timeout' });
     expect((error as SecretUnavailableError).cause).toMatchObject({
-      name: 'SecretTransportError',
+      name: 'StsTransportError',
       code: 'timeout',
     });
   });
@@ -620,7 +625,7 @@ describe('failure codes', () => {
       code: 'upstream_unavailable',
       retryAfterSeconds: 30,
     });
-    expect((error as SecretUnavailableError).cause).toBeInstanceOf(SecretTransportError);
+    expect((error as SecretUnavailableError).cause).toBeInstanceOf(StsTransportError);
     expect((error as SecretUnavailableError).cause).toMatchObject({
       code: 'upstream_unavailable',
       status: 503,
@@ -646,7 +651,7 @@ describe('failure codes', () => {
     expect(error).toBeInstanceOf(SecretUnavailableError);
     expect(error).toMatchObject({ reason: 'unavailable', retryable: true, code: 'timeout' });
     expect((error as SecretUnavailableError).cause).toMatchObject({
-      name: 'SecretTransportError',
+      name: 'StsTransportError',
       code: 'timeout',
       status: 200,
     });
@@ -663,7 +668,7 @@ describe('failure codes', () => {
       code: 'upstream_unavailable',
     });
     expect((error as SecretUnavailableError).cause).toMatchObject({
-      name: 'SecretTransportError',
+      name: 'StsTransportError',
       code: 'upstream_unavailable',
       status: 200,
     });
@@ -676,7 +681,7 @@ describe('failure codes', () => {
     expect(error).toBeInstanceOf(SecretUnavailableError);
     expect(error).toMatchObject({ code: 'malformed_response' });
     expect((error as SecretUnavailableError).cause).toMatchObject({
-      name: 'SecretTransportError',
+      name: 'StsTransportError',
       code: 'malformed_response',
       status: 200,
     });
@@ -697,7 +702,7 @@ describe('failure codes', () => {
       retryAfterSeconds: 30,
     });
     expect((error as SecretUnavailableError).cause).toMatchObject({
-      name: 'SecretTransportError',
+      name: 'StsTransportError',
       status: 503,
       retryAfterSeconds: 30,
     });
@@ -709,7 +714,7 @@ describe('failure codes', () => {
     const error = await failureOf(secrets.get(SECRET));
     expect(error).toMatchObject({ code: 'malformed_response' });
     expect((error as SecretUnavailableError).cause).toMatchObject({
-      name: 'SecretTransportError',
+      name: 'StsTransportError',
       code: 'malformed_response',
       status: 200,
     });

@@ -49,6 +49,17 @@ let mockPendingWriteVariables: unknown = null;
 let mockDeferDevExport = false;
 let mockPendingDevExportOnSuccess: ((data: unknown, variables: unknown) => void) | null = null;
 let mockPendingDevExportVariables: unknown = null;
+let mockDevReadResult: string | null = null;
+let mockDeferDevRead = false;
+let mockPendingDevReadOnSuccess: ((data: unknown, variables: unknown) => void) | null = null;
+let mockPendingDevReadVariables: unknown = null;
+let mockApprovalChallengePending = false;
+let mockRequestsActiveHasMore = false;
+let mockRequestsActiveCursor: string | null = null;
+const mockFetchNextPage = jest.fn(() => Promise.resolve());
+let mockDevListLoading = false;
+let mockProdListLoading = false;
+let mockDevListCalls = 0;
 let mockActors: Record<string, { name: string; email: string }> = {};
 let mockViewerSub = 'sub-requester';
 let mockDevSecrets: Array<{
@@ -68,6 +79,12 @@ function procedure(kind: string) {
   return {
     queryOptions: (input?: unknown) => ({ __mockKind: kind, input }),
     mutationOptions: (options?: object) => ({ __mockKind: kind, ...(options ?? {}) }),
+    infiniteQueryOptions: (input?: unknown, options?: object) => ({
+      __mockKind: `${kind}Infinite`,
+      input,
+      infiniteOptions: options,
+    }),
+    infiniteQueryKey: () => [kind, 'infinite'],
     queryKey: () => [kind],
   };
 }
@@ -117,15 +134,20 @@ jest.mock('@tanstack/react-query', () => ({
     if (kind === 'prodList') {
       return {
         data: { secrets: mockProdSecrets },
-        isLoading: false,
+        isLoading: mockProdListLoading,
+        isSuccess: !mockProdListLoading && mockProdListError === null,
+        refetch: mockRefetch,
         isError: mockProdListError !== null,
         error: mockProdListError === null ? null : new Error(mockProdListError),
       };
     }
     if (kind === 'devList') {
+      mockDevListCalls += 1;
       return {
         data: { secrets: mockDevSecrets },
-        isLoading: false,
+        isLoading: mockDevListLoading,
+        isSuccess: !mockDevListLoading && mockDevListError === null,
+        refetch: mockRefetch,
         isError: mockDevListError !== null,
         error: mockDevListError === null ? null : new Error(mockDevListError),
       };
@@ -154,6 +176,41 @@ jest.mock('@tanstack/react-query', () => ({
     }
     return { data: undefined, isLoading: false, isError: false, error: null };
   },
+  useInfiniteQuery: (options: { __mockKind?: string }) => {
+    if (options.__mockKind === 'listRequestsInfinite') {
+      return {
+        data: {
+          pages: [
+            {
+              requests: mockRequests,
+              actors: mockActors,
+              activeHasMore: mockRequestsActiveHasMore,
+              activeCursor: mockRequestsActiveCursor,
+              viewerSub: mockViewerSub,
+            },
+          ],
+          pageParams: [undefined],
+        },
+        isLoading: mockRequestsLoading,
+        isError: mockRequestsError !== null,
+        error: mockRequestsError === null ? null : new Error(mockRequestsError),
+        hasNextPage: mockRequestsActiveHasMore,
+        isFetchingNextPage: false,
+        fetchNextPage: mockFetchNextPage,
+        refetch: mockRefetch,
+      };
+    }
+    return {
+      data: undefined,
+      isLoading: false,
+      isError: false,
+      error: null,
+      hasNextPage: false,
+      isFetchingNextPage: false,
+      fetchNextPage: mockFetchNextPage,
+      refetch: mockRefetch,
+    };
+  },
   useQueryClient: () => ({
     invalidateQueries: mockInvalidateQueries,
     fetchQuery: jest.fn(async () => ({
@@ -164,14 +221,35 @@ jest.mock('@tanstack/react-query', () => ({
     })),
   }),
   useMutation: (options: { __mockKind?: string; onSuccess?: unknown; onError?: unknown }) => ({
-    isPending: false,
-    mutate: (variables: unknown) => {
-      mockMutateCalls.push({ kind: options.__mockKind ?? 'unknown', variables });
-      if (options.__mockKind === 'executeDelete') {
-        const onError = options.onError as ((error: Error, variables: unknown) => void) | undefined;
-        onError?.(new Error(mockExecuteDeleteError), variables);
+    isPending:
+      (options.__mockKind === 'devRead' && mockDeferDevRead) ||
+      (options.__mockKind === 'approvalChallenge' && mockApprovalChallengePending),
+    mutate: (
+      variables: unknown,
+      callbacks?: {
+        onSuccess?: (data: unknown, variables: unknown) => void;
+        onError?: (error: Error, variables: unknown) => void;
       }
-      if (options.__mockKind === 'executeWrite' && mockDeferredWriteError !== null) {
+    ) => {
+      mockMutateCalls.push({ kind: options.__mockKind ?? 'unknown', variables });
+      const invokeSuccess = (data: unknown) => {
+        (
+          options.onSuccess as ((data: unknown, variables: unknown) => void) | undefined
+        )?.(data, variables);
+        callbacks?.onSuccess?.(data, variables);
+      };
+      const invokeError = (error: Error) => {
+        (
+          options.onError as ((error: Error, variables: unknown) => void) | undefined
+        )?.(error, variables);
+        callbacks?.onError?.(error, variables);
+      };
+      if (options.__mockKind === 'executeDelete') {
+        invokeError(new Error(mockExecuteDeleteError));
+      } else if (options.__mockKind === 'devRead' && mockDeferDevRead) {
+        mockPendingDevReadOnSuccess = (data: unknown) => invokeSuccess(data);
+        mockPendingDevReadVariables = variables;
+      } else if (options.__mockKind === 'executeWrite' && mockDeferredWriteError !== null) {
         mockPendingWriteOnError =
           (options.onError as ((error: Error, variables: unknown) => void) | undefined) ?? null;
         mockPendingWriteOnSuccess =
@@ -183,20 +261,19 @@ jest.mock('@tanstack/react-query', () => ({
         options.__mockKind !== 'executeDelete' &&
         mockMutationErrors[options.__mockKind] !== undefined
       ) {
-        const onError = options.onError as ((error: Error, variables: unknown) => void) | undefined;
-        onError?.(
-          new Error(mockMutationErrors[options.__mockKind] ?? 'mutation failed'),
-          variables
-        );
+        invokeError(new Error(mockMutationErrors[options.__mockKind] ?? 'mutation failed'));
+      } else if (options.__mockKind === 'devRead' && mockDevReadResult !== null) {
+        invokeSuccess({ value: mockDevReadResult, version: 1 });
+      } else if (options.__mockKind === 'devWrite') {
+        invokeSuccess({ version: 2 });
+      } else if (options.__mockKind === 'devDelete') {
+        invokeSuccess({ ok: true });
       } else if (options.__mockKind === 'devExport' && mockDeferDevExport) {
         mockPendingDevExportOnSuccess =
           (options.onSuccess as ((data: unknown, variables: unknown) => void) | undefined) ?? null;
         mockPendingDevExportVariables = variables;
       } else if (options.__mockKind === 'devExport' && mockDevExportResult !== null) {
-        const onSuccess = options.onSuccess as
-          | ((data: unknown, variables: unknown) => void)
-          | undefined;
-        onSuccess?.(mockDevExportResult, variables);
+        invokeSuccess(mockDevExportResult);
       }
     },
   }),
@@ -319,6 +396,16 @@ describe('AdminSecretsPage production creation guidance', () => {
     mockDeferDevExport = false;
     mockPendingDevExportOnSuccess = null;
     mockPendingDevExportVariables = null;
+    mockDevReadResult = null;
+    mockDeferDevRead = false;
+    mockPendingDevReadOnSuccess = null;
+    mockPendingDevReadVariables = null;
+    mockApprovalChallengePending = false;
+    mockRequestsActiveHasMore = false;
+    mockRequestsActiveCursor = null;
+    mockDevListLoading = false;
+    mockProdListLoading = false;
+    mockDevListCalls = 0;
     mockActors = {};
     mockViewerSub = 'sub-requester';
     mockDevSecrets = [];
@@ -1217,7 +1304,6 @@ describe('AdminSecretsPage production creation guidance', () => {
     const variables = lastMutateVariables('executeWrite');
     expect(variables).toMatchObject({ value: 'fresh draft' });
     expect(variables).not.toHaveProperty('slotToken');
-    expect(mockMutateCalls.some(call => call.kind === 'openSlot')).toBe(false);
   });
 
   it('surfaces the re-authenticate banner when executeDelete needs step-up', () => {
@@ -2018,5 +2104,144 @@ describe('AdminSecretsPage production creation guidance', () => {
     expect(alerts).toContain(
       'Dev folders changed while exporting — click Download .env.local again.'
     );
+  });
+
+  it('gives dev export its own incomplete-visibility guidance', () => {
+    mockDevSecrets = [{ folder: '/shared', key: 'ONLY_KEY', version: 1, updatedAt: null }];
+    mockMutationErrors.devExport = 'incomplete_visibility';
+    renderPage();
+    act(() => buttonByText('Download .env.local').click());
+    expect(mockToastError).toHaveBeenCalledWith(
+      expect.stringContaining('refused this dev export')
+    );
+    expect(mockToastError).toHaveBeenCalledWith(expect.stringContaining('download again'));
+    expect(mockToastError).not.toHaveBeenCalledWith(
+      expect.stringContaining('submit a new production change request')
+    );
+  });
+
+  it('shows dev inventory error with Retry, no empty state, and no inferred create', () => {
+    mockDevListError = 'boom';
+    renderPage();
+    expect(container.textContent).toContain('Failed to load: boom');
+    expect(container.textContent).not.toContain('No dev secrets yet.');
+    act(() => buttonByText('Retry').click());
+    expect(mockRefetch).toHaveBeenCalled();
+    typeInto(inputByLabel('Key'), 'SOME_KEY');
+    typeIntoTextarea(textareaByLabel('Value'), 'some-value');
+    expect(buttonByText('Create / update').disabled).toBe(true);
+  });
+
+  it('shows dev inventory loading instead of the table or empty state', () => {
+    mockDevListLoading = true;
+    mockDevSecrets = [{ folder: '/shared', key: 'ONLY_KEY', version: 1, updatedAt: null }];
+    renderPage();
+    expect(container.textContent).toContain('Loading dev secrets…');
+    expect(container.textContent).not.toContain('ONLY_KEY');
+    expect(container.textContent).not.toContain('No dev secrets yet.');
+  });
+
+  it('shows production inventory error with Retry and no empty state', () => {
+    mockProdListError = 'boom';
+    renderPage();
+    goProduction();
+    const section = sectionByHeading('Production inventory (metadata only — no reveal)');
+    expect(section.textContent).toContain('Failed to load: boom');
+    expect(section.textContent).not.toContain('No production secrets yet.');
+    act(() => buttonByText('Retry').click());
+    expect(mockRefetch).toHaveBeenCalled();
+  });
+
+  it('labels a revealed dev secret and clears it after a matching write', () => {
+    mockDevSecrets = [{ folder: '/workloads/web', key: 'REVEAL_KEY', version: 1, updatedAt: null }];
+    mockDevReadResult = 'revealed-value';
+    renderPage();
+    act(() => buttonByText('Reveal').click());
+    expect(container.textContent).toContain('/workloads/web/REVEAL_KEY');
+    expect(container.textContent).toContain('revealed-value');
+
+    act(() => buttonByText('Edit').click());
+    typeIntoTextarea(textareaByLabel('Value'), 'replacement-value');
+    submitFormContaining('Create / update');
+    expect(container.textContent).not.toContain('revealed-value');
+  });
+
+  it('disables overlapping Reveal actions while a reveal is pending', () => {
+    mockDevSecrets = [{ folder: '/shared', key: 'ONLY_KEY', version: 1, updatedAt: null }];
+    mockDeferDevRead = true;
+    renderPage();
+    expect(buttonByText('Reveal').disabled).toBe(true);
+  });
+
+  it('accepts only the current reveal selection when an older read lands late', () => {
+    mockDevSecrets = [
+      { folder: '/shared', key: 'FIRST_KEY', version: 1, updatedAt: null },
+      { folder: '/workloads/web', key: 'SECOND_KEY', version: 1, updatedAt: null },
+    ];
+    renderPage();
+    const revealButtons = () =>
+      Array.from(container.querySelectorAll('button')).filter(
+        candidate => candidate.textContent?.trim() === 'Reveal'
+      );
+
+    mockDeferDevRead = true;
+    act(() => revealButtons()[0]?.click());
+    const staleReveal = mockPendingDevReadOnSuccess;
+    expect(staleReveal).not.toBeNull();
+
+    mockDeferDevRead = false;
+    mockDevReadResult = 'second-value';
+    act(() => revealButtons()[1]?.click());
+    expect(container.textContent).toContain('/workloads/web/SECOND_KEY');
+    expect(container.textContent).toContain('second-value');
+
+    act(() => staleReveal?.({ value: 'first-value', version: 1 }, mockPendingDevReadVariables));
+    expect(container.textContent).not.toContain('first-value');
+    expect(container.textContent).toContain('second-value');
+  });
+
+  it('does not mount DEV inventory for a production deep link', () => {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      value: { hash: '', search: '?tab=production', pathname: '/admin/secrets' },
+    });
+    renderPage();
+    expect(container.textContent).toContain('Request a production change');
+    expect(mockDevListCalls).toBe(0);
+  });
+
+  it('loads more active requests through the infinite query and keeps executed rows out of Pending', () => {
+    mockRequestsActiveHasMore = true;
+    mockRequestsActiveCursor = 'cursor-1';
+    mockRequests = [
+      pendingRequest({
+        id: '77777777-7777-4777-8777-777777777777',
+        key: 'EXECUTED_KEY',
+        status: 'executed',
+        operation: 'update',
+      }),
+    ];
+    renderPage();
+    goProduction();
+    expect(sectionByHeading('Pending approvals').textContent).not.toContain('EXECUTED_KEY');
+    expect(sectionByHeading('Audit history').textContent).toContain('EXECUTED_KEY');
+    act(() => buttonByText('Load more active requests').click());
+    expect(mockFetchNextPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('disables approval challenge buttons while a challenge is pending', () => {
+    mockPermissions.isSuperadmin = true;
+    mockApprovalChallengePending = true;
+    mockRequests = [
+      pendingRequest({
+        id: '88888888-8888-4888-8888-888888888888',
+        key: 'CHALLENGE_KEY',
+        requesterSub: 'sub-other',
+      }),
+    ];
+    renderPage();
+    goProduction();
+    expect(buttonByText('Approve (super-admin)').disabled).toBe(true);
+    expect(buttonByText('Reject').disabled).toBe(true);
   });
 });

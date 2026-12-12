@@ -885,6 +885,17 @@ test('a 404 on the retired sts-staging script counts as zero deployments', async
   assert.equal(result.found, '0');
 });
 
+test('watch reads no deploy run when no deployment falls inside the window', async () => {
+  const outside = deployment('production', '2026-11-27T10:00:00Z', 'before-the-window');
+  const quiet = stubFetch({ cloudflare: deploymentsOf([outside.deployment]) });
+  assert.equal((await watch({ env: ENV, fetch: quiet.fetchImpl, now: NOW })).found, '0');
+  assert.ok(quiet.calls.every(url => !url.includes('/runs?created=')));
+  const inside = deployment('production', '2026-11-27T11:51:00Z', 'inside-the-window');
+  const busy = stubFetch({ cloudflare: deploymentsOf([inside.deployment]) });
+  assert.equal((await watch({ env: ENV, fetch: busy.fetchImpl, now: NOW })).found, '1');
+  assert.ok(busy.calls.some(url => url.includes('/runs?created=')));
+});
+
 test('a deployment on a recreated sts-staging Worker is reported and ledger-deduplicated', async () => {
   const staging = deployment('staging', '2026-11-27T11:51:00Z', 'recreated-staging');
   const answers = {
@@ -1371,6 +1382,8 @@ test('health is armed when fresh and pages once when the automatic success is ol
     notify: 'false',
     alreadyPaged: 'false',
   });
+  // An automatic success decides on its own: the workflow's creation time is not read.
+  assert.ok(fresh.calls.every(url => !url.endsWith('/workflows/sts-deployment-watch.yml')));
   const stale = stubFetch({
     scheduleRows: [scheduleRow({ run_started_at: '2026-11-27T10:00:00Z' })],
   });

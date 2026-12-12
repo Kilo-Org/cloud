@@ -4,11 +4,12 @@ import {
   type SecretCrudRefusalReason,
 } from '@kilocode/sts-contracts';
 import type { ManagerEntry } from '../infisical/client';
-import { bundleFolder, effectivePolicy, type Policy } from '../policy/schema';
+import { bundleFolder, type Policy } from '../policy/schema';
 
 /**
  * The automated production safety gates (Step 14, S5), run in STS against the live compiled
- * policies. Pure functions over the effective production policies so tests need no Worker.
+ * policies. Pure functions over the effective production policies so tests need no Worker:
+ * every `policies` argument is already `PolicyIndex.forEnvironment('production')`.
  * Folder ownership is the resolver's own rule: a policy's secrets live exactly at
  * `bundleFolder(policy).path` (`/ci/<w>` for GitHub policies, `/workloads/<w>` otherwise);
  * the two roots are never interchangeable.
@@ -17,12 +18,6 @@ import { bundleFolder, effectivePolicy, type Policy } from '../policy/schema';
 export type GateResult = { ok: true } | { ok: false; reason: SecretCrudRefusalReason };
 
 const OK: GateResult = { ok: true };
-
-export function productionPolicies(policies: readonly Policy[]): Policy[] {
-  return policies
-    .filter(policy => policy.environments.includes('production'))
-    .map(policy => effectivePolicy(policy, 'production'));
-}
 
 /** Whether `policy` declares `key` as a granted secret name or an approved alias name/target. */
 function declares(policy: Policy, key: string): boolean {
@@ -48,13 +43,12 @@ export function checkProductionWriteTarget(
   key: string
 ): GateResult {
   if (isMintingFolder(folder)) return { ok: false, reason: 'minting_folder_blocked' };
-  const effective = productionPolicies(policies);
   if (folder === '/shared') {
-    return effective.some(policy => declares(policy, key))
+    return policies.some(policy => declares(policy, key))
       ? OK
       : { ok: false, reason: 'undeclared_in_production_policy' };
   }
-  const owner = folderOwner(effective, folder);
+  const owner = folderOwner(policies, folder);
   if (owner === undefined) return { ok: false, reason: 'folder_not_canonical_owner' };
   // Own-folder keys are the owner's grants and alias NAMES only: an alias target names a
   // `/shared` canonical key, never a secret granted in this folder (as in checkZeroPolicyRefs).
@@ -73,13 +67,12 @@ export function checkZeroPolicyRefs(
   key: string
 ): GateResult {
   if (isMintingFolder(folder)) return { ok: false, reason: 'minting_folder_blocked' };
-  const effective = productionPolicies(policies);
   if (folder === '/shared') {
-    return effective.some(policy => declares(policy, key))
+    return policies.some(policy => declares(policy, key))
       ? { ok: false, reason: 'still_referenced_in_policy' }
       : OK;
   }
-  const owner = folderOwner(effective, folder);
+  const owner = folderOwner(policies, folder);
   if (owner === undefined) return OK;
   const aliases = owner.aliases ?? {};
   return owner.secrets.includes(key) || Object.hasOwn(aliases, key)
@@ -189,8 +182,7 @@ export function checkLiteralWriteTarget(
   folder: string,
   key: string
 ): GateResult {
-  const owner =
-    folder === '/shared' ? undefined : folderOwner(productionPolicies(policies), folder);
+  const owner = folder === '/shared' ? undefined : folderOwner(policies, folder);
   const approvedAlias = owner === undefined ? undefined : (owner.aliases ?? {})[key];
   const localOnly = owner?.localOnlySecrets?.includes(key) === true;
   return localOnly && approvedAlias !== undefined
@@ -240,11 +232,10 @@ export function readerWorkloads(
   folder: string,
   historicalWorkloads: readonly string[] = []
 ): string[] {
-  const effective = productionPolicies(policies);
   if (folder === '/shared') {
-    return [...new Set([...effective.map(policy => policy.workload), ...historicalWorkloads])];
+    return [...new Set([...policies.map(policy => policy.workload), ...historicalWorkloads])];
   }
-  const owner = folderOwner(effective, folder);
+  const owner = folderOwner(policies, folder);
   if (owner !== undefined) return [owner.workload];
   // No current owner: the folder segment is still the only workload that could have read it.
   const segment = folder.split('/').filter(Boolean)[1];

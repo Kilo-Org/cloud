@@ -2400,7 +2400,6 @@ describe('admin.secrets step-up classes', () => {
       'admin.secrets.devWrite',
       'admin.secrets.devDelete',
       'admin.secrets.submitRequest',
-      'admin.secrets.openSlot',
       'admin.secrets.executeWrite',
       'admin.secrets.executeDelete',
     ]) {

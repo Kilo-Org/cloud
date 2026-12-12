@@ -1,3 +1,5 @@
+import type { ServiceTokenError } from './errors';
+
 /**
  * The part of a Worker `ExecutionContext` (or of `@vercel/functions`) the client uses. A renewal or
  * an unanswered call is passed to `waitUntil` so the runtime keeps the instance alive until it
@@ -32,4 +34,27 @@ export type ServiceTokens = {
     ctx?: ServiceTokensExecutionContext,
     options?: ServiceTokenReadOptions
   ): Promise<string>;
+};
+
+/**
+ * What the client holds for one scope right now: a usable token, nothing yet (a mint or renewal
+ * is running or was just started), or a refusal it answers at once: a denial, an invalid scope,
+ * or a backoff after a failed mint with no usable token left.
+ */
+export type HeldServiceToken =
+  | { readonly status: 'token'; readonly token: string }
+  | { readonly status: 'not_held' }
+  | { readonly status: 'unavailable'; readonly error: ServiceTokenError };
+
+/** The token client itself: `get`, plus the synchronous read of what it holds. */
+export type HeldServiceTokens = ServiceTokens & {
+  /**
+   * For a best-effort sender that never waits on STS: answers synchronously, with no timer or
+   * I/O, from what the client holds for `scope` (its audience is the scope's prefix). A usable
+   * token is answered, and a renewal it is due for starts in the background; when there is no
+   * usable token and no refusal to answer, a mint starts or is joined and the answer is
+   * `not_held`. A mint or renewal it starts goes to `ctx.waitUntil` when `ctx` is given, so a
+   * later read finds the token; its failure never surfaces as an unhandled rejection.
+   */
+  getHeld(scope: string, ctx?: ServiceTokensExecutionContext): HeldServiceToken;
 };

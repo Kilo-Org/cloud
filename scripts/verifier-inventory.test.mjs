@@ -561,12 +561,6 @@ const EXCEPTIONS = {
       'kilo_dev_fixture.active_account_matches',
     ],
   },
-  'services/sts/proof/vercel-exchange/lib/exchange.ts': {
-    reason:
-      'STS proof harness for the Vercel OIDC exchange (design section 4.4): gated by a temporary proof-project key, not a product credential',
-    signals: { primitive: 1 },
-    pins: ['const expected = process.env.PROOF_SHARED_SECRET;', 'https://oidc.vercel.com/~token'],
-  },
   'services/uts/src/oauth/dpop.ts': {
     reason:
       'UTS, the issuer (design section 5): checks a client DPoP proof (RFC 9449) against the key the proof embeds; it mints the tokens phase 4 verifiers accept',

@@ -92,7 +92,6 @@ describe('createStsSecretReader', () => {
     return {
       get: jest.fn(async () => DELIVERED),
       getMany: jest.fn(),
-      snapshot: jest.fn(),
     };
   }
 
@@ -125,7 +124,6 @@ describe('createStsSecretReader', () => {
           ['ABSENT_NAME']
         )
       ),
-      snapshot: jest.fn(),
     };
     const read = createStsSecretReader({
       ...production,
@@ -133,8 +131,7 @@ describe('createStsSecretReader', () => {
       waitUntil: () => undefined,
       requiredNames: new Set(['REQUIRED_NAME']),
     });
-    const readMany = read.readMany;
-    if (readMany === undefined) throw new Error('expected a snapshot read');
+    const { readMany } = read;
 
     await expect(readMany(['FIRST_HALF', 'SECOND_HALF', 'ABSENT_NAME'])).resolves.toEqual({
       values: { FIRST_HALF: 'first', SECOND_HALF: 'second' },
@@ -156,7 +153,6 @@ describe('createStsSecretReader', () => {
       getMany: jest.fn(async () =>
         bundleValues('"etag-pair-missing"', { FIRST_HALF: 'first' }, ['REQUIRED_NAME'])
       ),
-      snapshot: jest.fn(),
     };
     const read = createStsSecretReader({
       ...production,
@@ -164,8 +160,7 @@ describe('createStsSecretReader', () => {
       waitUntil: () => undefined,
       requiredNames: new Set(['REQUIRED_NAME']),
     });
-    const readMany = read.readMany;
-    if (readMany === undefined) throw new Error('expected a snapshot read');
+    const { readMany } = read;
 
     await expect(readMany(['FIRST_HALF'])).rejects.toMatchObject({ reason: 'missing' });
     expect(secrets.get).not.toHaveBeenCalled();
@@ -175,7 +170,6 @@ describe('createStsSecretReader', () => {
     const secrets: Secrets = {
       get: jest.fn(async () => 'from-a-later-bundle'),
       getMany: jest.fn(async () => bundleValues('"etag-pair-ungranted"', { FIRST_HALF: 'first' })),
-      snapshot: jest.fn(),
     };
     const read = createStsSecretReader({
       ...production,
@@ -183,8 +177,7 @@ describe('createStsSecretReader', () => {
       waitUntil: () => undefined,
       requiredNames: new Set(['REQUIRED_NAME']),
     });
-    const readMany = read.readMany;
-    if (readMany === undefined) throw new Error('expected a snapshot read');
+    const { readMany } = read;
 
     await expect(readMany(['FIRST_HALF'])).rejects.toMatchObject({ reason: 'not_granted' });
     expect(secrets.get).not.toHaveBeenCalled();
@@ -198,7 +191,6 @@ describe('createStsSecretReader', () => {
       getMany: jest.fn(async () =>
         bundleValues('"etag-a"', { REQUIRED_NAME: 'required', INTERNAL_API_SECRET: DELIVERED })
       ),
-      snapshot: jest.fn(),
     };
     const read = createStsSecretReader({
       ...production,
@@ -214,7 +206,6 @@ describe('createStsSecretReader', () => {
       waitUntil: expect.any(Function),
     });
     expect(secrets.get).not.toHaveBeenCalled();
-    expect(secrets.snapshot).not.toHaveBeenCalled();
   });
 
   it('refuses an incomplete snapshot as missing even when a rotation completes the name', async () => {
@@ -225,7 +216,6 @@ describe('createStsSecretReader', () => {
       getMany: jest.fn(async () =>
         bundleValues('"etag-b"', { INTERNAL_API_SECRET: DELIVERED }, ['REQUIRED_NAME'])
       ),
-      snapshot: jest.fn(),
     };
     const read = createStsSecretReader({
       ...production,
@@ -249,7 +239,6 @@ describe('createStsSecretReader', () => {
       getMany: jest.fn(async () =>
         bundleValues('"etag-c"', { REQUIRED_NAME: 'required' }, ['INTERNAL_API_SECRET'])
       ),
-      snapshot: jest.fn(),
     };
     const read = createStsSecretReader({
       ...production,
@@ -266,7 +255,6 @@ describe('createStsSecretReader', () => {
     const secrets: Secrets = {
       get: jest.fn(async () => 'rotated-secret'),
       getMany: jest.fn(async () => bundleValues('"etag-d"', { REQUIRED_NAME: 'required' })),
-      snapshot: jest.fn(),
     };
     const read = createStsSecretReader({
       ...production,
@@ -318,15 +306,13 @@ describe('createStsSecretReader', () => {
         getMany: jest.fn(async () => {
           throw new SecretUnavailableError(reason, { cause: new SyntaxError(marker) });
         }),
-        snapshot: jest.fn(),
       };
       const read = createStsSecretReader({
         ...production,
         createSecrets: () => secrets,
         waitUntil: () => undefined,
       });
-      const readMany = read.readMany;
-      if (readMany === undefined) throw new Error('expected a snapshot read');
+      const { readMany } = read;
 
       const result = readMany(['INTERNAL_API_SECRET']);
       await expect(result).rejects.toMatchObject({ reason, retryable });

@@ -8,10 +8,14 @@ import {
   type DbMigrationLeaseRevokeResult,
   type DbMigrationLeaseTarget,
 } from '@kilocode/sts-contracts';
-import type { CiCredentialOperation, DbMigrationLeaseDenialReason } from '../audit/denials';
+import {
+  recordDenial,
+  type CiCredentialOperation,
+  type DbMigrationLeaseDenialReason,
+} from '../audit/denials';
 import type { WaitUntil } from '../broker';
 import type { CiCaller } from '../ci-serve';
-import { callCiObject, githubAuditCaller, recordCiDenial, revokeThroughObject } from '../ci-serve';
+import { callCiObject, githubAuditCaller, revokeThroughObject } from '../ci-serve';
 import {
   DB_MIGRATION_LEASE_OBJECT_DEADLINE_MS,
   DB_MIGRATION_LEASE_RETRY_AFTER_SECONDS,
@@ -37,7 +41,7 @@ export function recordDbMigrationLeaseDenial(
   operation: CiCredentialOperation,
   detail: { target?: DbMigrationLeaseTarget; leaseId?: string } = {}
 ): void {
-  recordCiDenial(env, config, waitUntil, {
+  recordDenial(env, config, waitUntil, {
     kind: 'db_migration_lease',
     channel: 'http',
     reason,

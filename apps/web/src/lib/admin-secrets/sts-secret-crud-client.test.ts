@@ -19,6 +19,7 @@ import {
   StsConfirmationExpiredError,
   StsStaffStepUpRequiredError,
   callStsSecretCrud,
+  resolveSecretCrudCredentials,
 } from './sts-secret-crud-client';
 import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
@@ -146,7 +147,6 @@ describe('callStsSecretCrud rejectedBySub opt-in', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     const headers = init()?.headers as Record<string, string>;
     expect(headers['x-sts-secret-crud-include-rejected-by']).toBe('1');
-    if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
     expect(result.requests?.[0]?.rejectedBySub).toBe('sub-rejector');
   });
 
@@ -157,8 +157,27 @@ describe('callStsSecretCrud rejectedBySub opt-in', () => {
       {},
       { session }
     );
-    if (result.status !== 'ok') throw new Error(`expected ok, got ${result.status}`);
     expect(result.requests?.[0]?.rejectedBySub).toBeUndefined();
     expect(result.requests?.[0]).not.toHaveProperty('rejectedBySub');
+  });
+
+  it('reuses one resolved credential pair across calls without re-minting', async () => {
+    const { fetchMock } = mockFetchOk({ status: 'ok', entries: [] });
+    const credentials = await resolveSecretCrudCredentials(session);
+    mockMintAccountToken.mockClear();
+    mockWorkloadToken.mockClear();
+
+    await callStsSecretCrud('/v1/internal/secret-crud/dev-export', { folder: '/shared' }, {
+      credentials,
+    });
+    await callStsSecretCrud(
+      '/v1/internal/secret-crud/dev-export',
+      { folder: '/workloads/web' },
+      { credentials }
+    );
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(mockMintAccountToken).not.toHaveBeenCalled();
+    expect(mockWorkloadToken).not.toHaveBeenCalled();
   });
 });

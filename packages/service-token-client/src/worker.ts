@@ -1,7 +1,11 @@
-import { MintResultSchema, type MintRequest, type MintResult } from '@kilocode/sts-contracts';
+import {
+  MintResultSchema,
+  StsTransportError,
+  type MintRequest,
+  type MintResult,
+} from '@kilocode/sts-contracts';
 import { createServiceTokens } from './client';
-import { ServiceTokenTransportError } from './errors';
-import type { ServiceTokens } from './types';
+import type { HeldServiceTokens, ServiceTokens } from './types';
 
 /**
  * STS answers a mint over the binding within its 5 s signer deadline; the rest is transit and a
@@ -18,7 +22,7 @@ export type MintBinding = {
 };
 
 /** Mints service tokens over the account-internal service binding (identity `worker-binding`). */
-export function createWorkerServiceTokens(binding: MintBinding): ServiceTokens {
+export function createWorkerServiceTokens(binding: MintBinding): HeldServiceTokens {
   return createServiceTokens(
     async request => {
       const raw = await binding.mintTokens(request);
@@ -32,7 +36,7 @@ export function createWorkerServiceTokens(binding: MintBinding): ServiceTokens {
       // consumes the validated result without parsing it a second time.
       const parsed = MintResultSchema.safeParse(raw);
       if (!parsed.success) {
-        throw new ServiceTokenTransportError(
+        throw new StsTransportError(
           'malformed_response',
           'STS answered a mint result that does not match the contract',
           { cause: parsed.error }

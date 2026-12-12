@@ -2,8 +2,8 @@
  * Decision D10 (design 4.4, Q49): Vercel instances share the exchanged STS token through the
  * Vercel Runtime Cache instead of each exchanging its own, because `https://oidc.vercel.com/~token`
  * answers 429 after about 100 exchanges per burst, refilling within about 65 seconds, for a whole
- * project or team (proof runs 1 to 3). Web APIs only and no imports: `vercelIdentity` uses it, and
- * the proof harness in `services/sts/proof/vercel-exchange` copies this one file at deploy time.
+ * project or team (proof runs 1 to 3). Web APIs only and no imports, so the file runs unchanged in
+ * any runtime; `vercelIdentity` uses it.
  *
  * One request:
  * 1. The key is the SHA-256 of an optional `keyPrefix` (the proof run salts it per run), the base

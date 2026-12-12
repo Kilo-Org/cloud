@@ -849,24 +849,29 @@ export async function watch({ env, fetch: fetchImpl, now }) {
       deployments.push({ environment, script, deployment });
   }
 
-  const created = new Date(since - RUN_LOOKBACK_MS).toISOString();
+  // Deploy runs only attribute in-window deployments: with none, no GitHub run is read.
+  const checked = deployments.filter(
+    item => Date.parse(item.deployment.created_on) >= since
+  ).length;
   const runs = [];
-  for (const path of Object.keys(DEPLOY_WORKFLOWS)) {
-    if (path === PIN_WORKFLOW) continue;
-    const file = path.split('/').pop();
-    const list = await getJson(
-      fetchImpl,
-      `${gh.api}/actions/workflows/${file}/runs?created=%3E%3D${encodeURIComponent(created)}&per_page=100`,
-      gh.headers
-    );
-    for (const run of runsToCheck(list.workflow_runs ?? [], since, env.GITHUB_REPOSITORY)) {
-      if (run.path !== path) continue;
-      const jobs = await getJson(fetchImpl, runJobsUrl(gh, run.id), gh.headers);
-      runs.push({ run, jobs: jobs.jobs ?? [] });
+  if (checked > 0) {
+    const created = new Date(since - RUN_LOOKBACK_MS).toISOString();
+    for (const path of Object.keys(DEPLOY_WORKFLOWS)) {
+      if (path === PIN_WORKFLOW) continue;
+      const file = path.split('/').pop();
+      const list = await getJson(
+        fetchImpl,
+        `${gh.api}/actions/workflows/${file}/runs?created=%3E%3D${encodeURIComponent(created)}&per_page=100`,
+        gh.headers
+      );
+      for (const run of runsToCheck(list.workflow_runs ?? [], since, env.GITHUB_REPOSITORY)) {
+        if (run.path !== path) continue;
+        const jobs = await getJson(fetchImpl, runJobsUrl(gh, run.id), gh.headers);
+        runs.push({ run, jobs: jobs.jobs ?? [] });
+      }
     }
+    runs.push(...(await pinnedAttempts(fetchImpl, gh, env, deployments, since)));
   }
-
-  runs.push(...(await pinnedAttempts(fetchImpl, gh, env, deployments, since)));
   const spans = deployJobSpans(runs, now);
   const pendingSpans = spans.filter(span => span.pending);
   const candidates = unexpectedDeployments(deployments, spans, since);
@@ -928,9 +933,6 @@ export async function watch({ env, fetch: fetchImpl, now }) {
   });
   const entries = ledgerEntries(candidates, found, pending);
   const acknowledged = entries.filter(entry => entry.outcome === 'acknowledged').length;
-  const checked = deployments.filter(
-    item => Date.parse(item.deployment.created_on) >= since
-  ).length;
   console.log(
     `checked ${checked} deployment(s) since ${new Date(since).toISOString()} against ${runs.length} deploy run(s); unexpected: ${found.length}; acknowledged: ${acknowledged}; awaiting pin receipt: ${pending.size}${clamped ? `; window clamped (${clampReason})` : ''}`
   );
@@ -950,21 +952,23 @@ export async function watch({ env, fetch: fetchImpl, now }) {
 export async function health({ env, fetch: fetchImpl, now }) {
   requireEnv(env, ['GITHUB_TOKEN', 'GITHUB_REPOSITORY']);
   const gh = github(env);
-  const workflow = await getJson(
-    fetchImpl,
-    `${gh.api}/actions/workflows/${WATCH_WORKFLOW}`,
-    gh.headers
-  );
   const scheduled = await scheduledWatermark(fetchImpl, gh);
   const currentId = scheduled.id ?? null;
-  const stale =
-    scheduled.exhausted === true
-      ? true
-      : isStale(
-          now,
-          scheduled.startedAt ? Date.parse(scheduled.startedAt) : null,
-          Date.parse(workflow.created_at)
-        );
+  const lastSuccessStartedAt = scheduled.startedAt ? Date.parse(scheduled.startedAt) : null;
+  let stale = scheduled.exhausted === true;
+  if (!stale) {
+    // The workflow's age decides only before its first automatic success: read it only then.
+    let workflowCreatedAt = null;
+    if (lastSuccessStartedAt === null) {
+      const workflow = await getJson(
+        fetchImpl,
+        `${gh.api}/actions/workflows/${WATCH_WORKFLOW}`,
+        gh.headers
+      );
+      workflowCreatedAt = Date.parse(workflow.created_at);
+    }
+    stale = isStale(now, lastSuccessStartedAt, workflowCreatedAt);
+  }
   let trusted = null;
   if (stale) {
     try {

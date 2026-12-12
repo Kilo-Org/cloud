@@ -137,9 +137,13 @@ describe('redactSensitive', () => {
     ['person@example.xn--p1ai-', '[email]-'],
     ['person@example.भारत', '[email]'],
     ['person@example.com-', '[email]-'],
+    ['person@example.com-note', '[email]-note'],
+    ['person@example.com-retry.2', '[email]-retry.2'],
+    ['person@example.com123', '[email]123'],
     ['release app@1.2.3-rc1 stays', 'release app@1.2.3-rc1 stays'],
     ['release web@2.0.0-beta.rc-canary stays', 'release web@2.0.0-beta.rc-canary stays'],
     ['release web@1.2.3-beta.rc-final stays', 'release web@1.2.3-beta.rc-final stays'],
+    ['release web@2.0.0-beta.rc- stays', 'release web@2.0.0-beta.rc- stays'],
     ['user@host@example.com', 'user@[email]'],
     ['a@b@c@example.com', 'a@b@[email]'],
   ])('redacts %s', (input, expected) => {

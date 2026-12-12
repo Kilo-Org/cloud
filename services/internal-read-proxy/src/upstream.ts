@@ -266,7 +266,10 @@ const EMAIL_RE =
   /(?<![\p{L}\p{N}\p{M}._%+-])[\p{L}\p{N}\p{M}._%+-]+(?:@|%40)[\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*/gu;
 
 const UNICODE_TLD_RE = /^(?:\p{L}\p{M}*){2,}$/u;
+const UNICODE_TLD_LEADING_RE = /^((?:\p{L}\p{M}*){2,})/u;
 const PUNYCODE_TLD_RE = /^xn--[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+const SEMVER_VERSION_RE =
+  /^v?(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/i;
 
 function trimTrailingHyphens(value: string): string {
   let end = value.length;
@@ -276,25 +279,21 @@ function trimTrailingHyphens(value: string): string {
 
 /**
  * Returns the length of the valid email domain prefix in `domain`, or `null` when `domain` is not
- * an email domain (e.g. SHA-256 releases like `cloud-agent-wrapper@<hex>` or SemVer prereleases
- * like `web@2.0.0-beta.1` and `web@2.0.0-beta.rc-canary`). Accepts `localhost`, Unicode
- * letter+combining-mark TLDs (`.भारत`), and ASCII IDN punycode TLDs (`xn--…`). When
- * `allowSuffixPunctuation` is enabled (Analytics Engine telemetry), also trims a valid email
- * domain followed immediately by hyphen/dot suffix text (`person@example.com-retry.2`).
+ * an email domain (e.g. SHA-256 releases like `cloud-agent-wrapper@<hex>` or SemVer identifiers
+ * like `web@2.0.0-beta.1`, `web@2.0.0-beta.rc-canary`, and `web@2.0.0-beta.rc-`). Accepts
+ * `localhost`, Unicode letter+combining-mark TLDs (`.भारत`), ASCII IDN punycode TLDs (`xn--…`),
+ * and valid addresses followed immediately by hyphen, dot, or digit suffixes
+ * (`person@example.com-note`, `person@example.com-retry.2`, `person@example.com123`).
  */
-function matchedEmailDomainLength(
-  domain: string,
-  encodedAt: boolean,
-  allowSuffixPunctuation: boolean
-): number | null {
+function matchedEmailDomainLength(domain: string, encodedAt: boolean): number | null {
   if (encodedAt) return /\p{L}/u.test(domain) ? domain.length : null;
+  if (SEMVER_VERSION_RE.test(domain)) return null;
   const trimmed = trimTrailingHyphens(domain);
   if (trimmed.toLowerCase() === 'localhost') return trimmed.length;
   const lastDot = trimmed.lastIndexOf('.');
   if (lastDot <= 0) return null;
   const tld = trimmed.slice(lastDot + 1);
   if (UNICODE_TLD_RE.test(tld) || PUNYCODE_TLD_RE.test(tld)) return trimmed.length;
-  if (!allowSuffixPunctuation) return null;
   let offset = 0;
   let best: number | null = null;
   while (offset < trimmed.length) {
@@ -303,12 +302,11 @@ function matchedEmailDomainLength(
     const nextDot = trimmed.indexOf('.', dot + 1);
     const labelEnd = nextDot === -1 ? trimmed.length : nextDot;
     const label = trimmed.slice(dot + 1, labelEnd);
-    const hyphen = label.indexOf('-');
-    const prefix = hyphen === -1 ? label : label.slice(0, hyphen);
     if (PUNYCODE_TLD_RE.test(label)) {
       best = labelEnd;
-    } else if (UNICODE_TLD_RE.test(prefix)) {
-      best = dot + 1 + prefix.length;
+    } else {
+      const leading = UNICODE_TLD_LEADING_RE.exec(label);
+      if (leading !== null) best = dot + 1 + leading[1].length;
     }
     offset = labelEnd;
   }
@@ -317,14 +315,9 @@ function matchedEmailDomainLength(
 
 /**
  * Redacts email-shaped substrings (real domains only, per `matchedEmailDomainLength`) to `[email]`.
- * Semver/SHA release identifiers containing `@` keep their shape unless `allowSuffixPunctuation`
- * is explicitly requested.
+ * SemVer and SHA release identifiers containing `@` keep their shape.
  */
-export function redactEmailAddresses(
-  value: string,
-  options?: { allowSuffixPunctuation?: boolean }
-): string {
-  const allowSuffixPunctuation = options?.allowSuffixPunctuation === true;
+export function redactEmailAddresses(value: string): string {
   let out = '';
   let cursor = 0;
   EMAIL_RE.lastIndex = 0;
@@ -336,7 +329,7 @@ export function redactEmailAddresses(
     const separatorIndex = encodedAt ? address.indexOf('%40') : at;
     const separatorLength = encodedAt ? 3 : 1;
     const domain = address.slice(separatorIndex + separatorLength);
-    const domainLength = matchedEmailDomainLength(domain, encodedAt, allowSuffixPunctuation);
+    const domainLength = matchedEmailDomainLength(domain, encodedAt);
     if (domainLength !== null) {
       const end = match.index + separatorIndex + separatorLength + domainLength;
       out += value.slice(cursor, match.index) + '[email]';
@@ -376,17 +369,12 @@ export function assignRedactedProperty(
 }
 
 /** Replaces credentials, connection strings, DSNs, secret query values, emails, and IP addresses. */
-export function redactSensitive(
-  text: string,
-  options?: { allowEmailSuffixPunctuation?: boolean }
-): string {
+export function redactSensitive(text: string): string {
   let out = redactJwts(text);
   for (const [pattern, replacement] of SENSITIVE_PATTERNS) {
     out = out.replace(pattern, replacement);
   }
-  return redactEmailAddresses(redactUrlUserinfo(out), {
-    allowSuffixPunctuation: options?.allowEmailSuffixPunctuation,
-  });
+  return redactEmailAddresses(redactUrlUserinfo(out));
 }
 
 const MAX_REDACT_DEPTH = 32;

@@ -581,7 +581,7 @@ describe('Analytics Engine data plane', () => {
         data: [
           {
             blob1:
-              'person@example.com-note person@example.com-retry.2 person@example.भारत person@example.xn--p1ai',
+              'person@example.com-note person@example.com-retry.2 person@example.com123 person@example.भारत person@example.xn--p1ai',
           },
         ],
       })
@@ -589,7 +589,7 @@ describe('Analytics Engine data plane', () => {
     const result = await query({ sql: VALID_SQL }, fetchImpl);
     expect(result.status).toBe(200);
     expect(result.body).toMatchObject({
-      rows: [['[email]-note [email]-retry.2 [email] [email]']],
+      rows: [['[email]-note [email]-retry.2 [email]123 [email] [email]']],
     });
   });
 

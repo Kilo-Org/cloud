@@ -574,6 +574,25 @@ describe('Analytics Engine data plane', () => {
     expect(result.body).toEqual({ status: 'response_too_large' });
   });
 
+  it('redacts suffixed email text in Analytics Engine dimensions without losing surrounding markers', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(async () =>
+      Response.json({
+        meta: [{ name: 'blob1', type: 'String' }],
+        data: [
+          {
+            blob1:
+              'person@example.com-note person@example.com-retry.2 person@example.भारत person@example.xn--p1ai',
+          },
+        ],
+      })
+    );
+    const result = await query({ sql: VALID_SQL }, fetchImpl);
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject({
+      rows: [{ blob1: '[email]-note [email]-retry.2 [email] [email]' }],
+    });
+  });
+
   it('rejects backslash escapes inside quoted tokens in Analytics Engine SQL', async () => {
     const fetchImpl = vi.fn<typeof fetch>();
     const result = await query(

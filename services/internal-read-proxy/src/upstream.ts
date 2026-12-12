@@ -266,37 +266,65 @@ const EMAIL_RE =
   /(?<![\p{L}\p{N}\p{M}._%+-])[\p{L}\p{N}\p{M}._%+-]+(?:@|%40)[\p{L}\p{N}\p{M}-]+(?:\.[\p{L}\p{N}\p{M}-]+)*/gu;
 
 const UNICODE_TLD_RE = /^(?:\p{L}\p{M}*){2,}$/u;
-const UNICODE_TLD_HYPHEN_PREFIX_RE = /^((?:\p{L}\p{M}*){2,})-/u;
 const PUNYCODE_TLD_RE = /^xn--[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i;
+
+function trimTrailingHyphens(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 45) end -= 1;
+  return end === value.length ? value : value.slice(0, end);
+}
 
 /**
  * Returns the length of the valid email domain prefix in `domain`, or `null` when `domain` is not
- * an email domain (e.g. SHA-256 releases like `cloud-agent-wrapper@<hex>` or semver prereleases
- * like `web@2.0.0-beta.1`). Accepts `localhost`, Unicode letter+combining-mark TLDs (`.भारत`),
- * ASCII IDN punycode TLDs (`xn--…`), and valid addresses followed immediately by a hyphen
- * (`user@example.com-note` trims at `-note`).
+ * an email domain (e.g. SHA-256 releases like `cloud-agent-wrapper@<hex>` or SemVer prereleases
+ * like `web@2.0.0-beta.1` and `web@2.0.0-beta.rc-canary`). Accepts `localhost`, Unicode
+ * letter+combining-mark TLDs (`.भारत`), and ASCII IDN punycode TLDs (`xn--…`). When
+ * `allowSuffixPunctuation` is enabled (Analytics Engine telemetry), also trims a valid email
+ * domain followed immediately by hyphen/dot suffix text (`person@example.com-retry.2`).
  */
-function matchedEmailDomainLength(domain: string, encodedAt: boolean): number | null {
+function matchedEmailDomainLength(
+  domain: string,
+  encodedAt: boolean,
+  allowSuffixPunctuation: boolean
+): number | null {
   if (encodedAt) return /\p{L}/u.test(domain) ? domain.length : null;
-  const trimmed = domain.replace(/-+$/, '');
+  const trimmed = trimTrailingHyphens(domain);
   if (trimmed.toLowerCase() === 'localhost') return trimmed.length;
   const lastDot = trimmed.lastIndexOf('.');
   if (lastDot <= 0) return null;
   const tld = trimmed.slice(lastDot + 1);
   if (UNICODE_TLD_RE.test(tld) || PUNYCODE_TLD_RE.test(tld)) return trimmed.length;
-  // Non-punycode DNS TLDs cannot contain hyphens: `user@example.com-tag` is a real email followed
-  // by hyphen-delimited punctuation, whereas semver (`web@2.0.0-beta.1`, `app@1.2.3-rc1`) has a
-  // digit-leading final label and is rejected.
-  const prefix = UNICODE_TLD_HYPHEN_PREFIX_RE.exec(tld);
-  if (prefix !== null) return lastDot + 1 + prefix[1].length;
-  return null;
+  if (!allowSuffixPunctuation) return null;
+  let offset = 0;
+  let best: number | null = null;
+  while (offset < trimmed.length) {
+    const dot = trimmed.indexOf('.', offset);
+    if (dot === -1 || dot === 0) break;
+    const nextDot = trimmed.indexOf('.', dot + 1);
+    const labelEnd = nextDot === -1 ? trimmed.length : nextDot;
+    const label = trimmed.slice(dot + 1, labelEnd);
+    const hyphen = label.indexOf('-');
+    const prefix = hyphen === -1 ? label : label.slice(0, hyphen);
+    if (PUNYCODE_TLD_RE.test(label)) {
+      best = labelEnd;
+    } else if (UNICODE_TLD_RE.test(prefix)) {
+      best = dot + 1 + prefix.length;
+    }
+    offset = labelEnd;
+  }
+  return best;
 }
 
 /**
  * Redacts email-shaped substrings (real domains only, per `matchedEmailDomainLength`) to `[email]`.
- * Semver/SHA release identifiers containing `@` keep their shape.
+ * Semver/SHA release identifiers containing `@` keep their shape unless `allowSuffixPunctuation`
+ * is explicitly requested.
  */
-export function redactEmailAddresses(value: string): string {
+export function redactEmailAddresses(
+  value: string,
+  options?: { allowSuffixPunctuation?: boolean }
+): string {
+  const allowSuffixPunctuation = options?.allowSuffixPunctuation === true;
   let out = '';
   let cursor = 0;
   EMAIL_RE.lastIndex = 0;
@@ -308,7 +336,7 @@ export function redactEmailAddresses(value: string): string {
     const separatorIndex = encodedAt ? address.indexOf('%40') : at;
     const separatorLength = encodedAt ? 3 : 1;
     const domain = address.slice(separatorIndex + separatorLength);
-    const domainLength = matchedEmailDomainLength(domain, encodedAt);
+    const domainLength = matchedEmailDomainLength(domain, encodedAt, allowSuffixPunctuation);
     if (domainLength !== null) {
       const end = match.index + separatorIndex + separatorLength + domainLength;
       out += value.slice(cursor, match.index) + '[email]';
@@ -348,12 +376,17 @@ export function assignRedactedProperty(
 }
 
 /** Replaces credentials, connection strings, DSNs, secret query values, emails, and IP addresses. */
-export function redactSensitive(text: string): string {
+export function redactSensitive(
+  text: string,
+  options?: { allowEmailSuffixPunctuation?: boolean }
+): string {
   let out = redactJwts(text);
   for (const [pattern, replacement] of SENSITIVE_PATTERNS) {
     out = out.replace(pattern, replacement);
   }
-  return redactEmailAddresses(redactUrlUserinfo(out));
+  return redactEmailAddresses(redactUrlUserinfo(out), {
+    allowSuffixPunctuation: options?.allowEmailSuffixPunctuation,
+  });
 }
 
 const MAX_REDACT_DEPTH = 32;

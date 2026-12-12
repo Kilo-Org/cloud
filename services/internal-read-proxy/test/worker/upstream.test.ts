@@ -136,9 +136,10 @@ describe('redactSensitive', () => {
     ['person@example.xn--p1ai', '[email]'],
     ['person@example.xn--p1ai-', '[email]-'],
     ['person@example.भारत', '[email]'],
-    ['person@example.com-note', '[email]-note'],
     ['person@example.com-', '[email]-'],
     ['release app@1.2.3-rc1 stays', 'release app@1.2.3-rc1 stays'],
+    ['release web@2.0.0-beta.rc-canary stays', 'release web@2.0.0-beta.rc-canary stays'],
+    ['release web@1.2.3-beta.rc-final stays', 'release web@1.2.3-beta.rc-final stays'],
     ['user@host@example.com', 'user@[email]'],
     ['a@b@c@example.com', 'a@b@[email]'],
   ])('redacts %s', (input, expected) => {
@@ -150,10 +151,11 @@ describe('redactSensitive', () => {
     expect(redactSensitive(text)).toBe(text);
   });
 
-  it('stays linear on adversarial JWT-like input and redacts long JWT payloads', () => {
+  it('stays linear on adversarial JWT-like and hyphen-run inputs and redacts long JWT payloads', () => {
     const started = performance.now();
     redactSensitive('eyJ'.repeat(100_000));
     redactSensitive(`eyJ${'.a'.repeat(100_000)}`);
+    redactSensitive(`user@${'-'.repeat(100_000)}x`);
     expect(performance.now() - started).toBeLessThan(200);
     const longJwt = `eyJhbGciOiJIUzI1NiJ9.${'a'.repeat(4096)}.sig_value`;
     expect(redactSensitive(`token ${longJwt}.`)).toBe('token [secret].');

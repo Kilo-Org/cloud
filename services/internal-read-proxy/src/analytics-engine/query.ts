@@ -54,7 +54,7 @@ function bytesOf(value: InternalReadProxyAeSqlResult | unknown[]): number {
 }
 
 function redactAeText(text: string): string {
-  return redactSensitive(text).replace(IPV4, '[ip]');
+  return redactSensitive(text, { allowEmailSuffixPunctuation: true }).replace(IPV4, '[ip]');
 }
 
 function redactAeField(key: string, value: unknown, depth = 0): unknown {

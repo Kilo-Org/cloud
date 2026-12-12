@@ -571,7 +571,12 @@ const EXCEPTIONS = {
     reason:
       'UTS, the issuer (design section 5): its account API and the broker exchange check the access tokens UTS itself signs, under its own signer keys; not a phase 4 verifier',
     signals: { primitive: 1, 'auth-library-import': 1 },
-    pins: ['typ: UTS_ACCESS_TOKEN_TYPE', 'issuer: config.endpoints.issuer'],
+    pins: [
+      'typ: UTS_ACCESS_TOKEN_TYPE',
+      'issuer: config.endpoints.issuer',
+      'claims.data.aud !== audience',
+      'UTS_ACCOUNT_AUDIENCE',
+    ],
   },
   'services/uts/src/pat/format.ts': {
     reason:

@@ -266,14 +266,13 @@ describe('secret-crud confirmation', () => {
   });
 
   it.each([
-    { ended: true, status: 401, error: 'no_session' },
-    { ended: false, status: 400, error: 'unknown_challenge' },
+    { outcome: 'no_session' as const, status: 401, error: 'no_session' },
+    { outcome: 'unknown_challenge' as const, status: 400, error: 'unknown_challenge' },
   ])(
     'returns $error for a non-pending confirmation at finish',
-    async ({ ended, status, error }) => {
-      const { deps } = fakeSignIn({
-        readSecretCrudConfirmation: async () => null,
-        readSession: async () => (ended ? null : session()),
+    async ({ outcome, status, error }) => {
+      const { deps, calls } = fakeSignIn({
+        readSecretCrudConfirmation: async () => ({ outcome }),
       });
       const clientDataJSON = Buffer.from(
         JSON.stringify({ type: 'webauthn.get', challenge: randomCredential(), origin: ORIGIN })
@@ -298,6 +297,7 @@ describe('secret-crud confirmation', () => {
       );
       expect(response.status).toBe(status);
       expect(await response.json()).toEqual({ error });
+      expect(calls.map(call => call.method)).toEqual(['readSecretCrudConfirmation']);
     }
   );
 

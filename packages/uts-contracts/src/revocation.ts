@@ -311,7 +311,12 @@ const DISPOSE = typeof runtimeDispose === 'symbol' ? runtimeDispose : undefined;
 export function disposeRpcResult(result: unknown): void {
   if (DISPOSE === undefined || typeof result !== 'object' || result === null) return;
   const dispose: unknown = Reflect.get(result, DISPOSE);
-  if (typeof dispose === 'function') dispose.call(result);
+  if (typeof dispose !== 'function') return;
+  try {
+    dispose.call(result);
+  } catch {
+    // Never mask a callback outcome or turn a late-result disposal into an unhandled rejection.
+  }
 }
 
 /**
@@ -323,11 +328,7 @@ export function withRpcResult<T>(result: unknown, use: (raw: unknown) => T): T {
   try {
     return use(result);
   } finally {
-    try {
-      disposeRpcResult(result);
-    } catch {
-      // Ignore a disposer failure so it never masks `use`'s return value or exception.
-    }
+    disposeRpcResult(result);
   }
 }
 

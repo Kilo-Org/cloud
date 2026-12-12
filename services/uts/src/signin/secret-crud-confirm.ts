@@ -289,14 +289,13 @@ export async function handleSecretCrudConfirmFinish(
   const challenge = await challengeHashOf(body.response.response.clientDataJSON);
   if (challenge === null) return jsonResponse({ error: 'unknown_challenge' }, 400);
   const outcome = await deps.signIn(async store => {
-    const pending = await store.readSecretCrudConfirmation({
+    const pendingRead = await store.readSecretCrudConfirmation({
       sessionTokenHash,
       challengeHash: challenge.hash,
     });
-    if (pending === null && (await store.readSession(sessionTokenHash)) === null) {
-      return 'no_session';
-    }
-    if (pending === null || pending.requestId !== body.requestId || pending.nonce !== body.nonce) {
+    if (pendingRead.outcome !== 'ok') return pendingRead.outcome;
+    const pending = pendingRead.confirmation;
+    if (pending.requestId !== body.requestId || pending.nonce !== body.nonce) {
       return 'unknown_challenge' as const;
     }
     const local = await store.readAssertion({

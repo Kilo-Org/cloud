@@ -56,6 +56,7 @@ import {
   readSecretCrudConfirmation,
   type CompleteConfirmationResult,
   type CreateConfirmationResult,
+  type ReadSecretCrudConfirmationResult,
   type SecretCrudConfirmationInput,
 } from './secret-crud-confirm-store';
 import {
@@ -445,7 +446,7 @@ export type SignInStore = {
   readSecretCrudConfirmation(input: {
     sessionTokenHash: Uint8Array;
     challengeHash: Uint8Array;
-  }): Promise<{ id: string; action: string; requestId: string; nonce: string } | null>;
+  }): Promise<ReadSecretCrudConfirmationResult>;
   completeSecretCrudConfirmation(
     input: PasskeyUse & { sessionTokenHash: Uint8Array; codeHash: Uint8Array }
   ): Promise<CompleteConfirmationResult>;

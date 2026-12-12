@@ -375,6 +375,7 @@ export async function forwardCatalogCall(options: {
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
   maxResultBytes?: number;
+  signal?: AbortSignal;
 }): Promise<{ text: string; truncated: boolean }> {
   return serializeWithCap(await fetchCatalogCall(options), options.maxResultBytes);
 }
@@ -385,6 +386,7 @@ export async function fetchCatalogCall(options: {
   auth: ForwardedAuth;
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
+  signal?: AbortSignal;
 }): Promise<unknown> {
   const { row, input, auth, webBaseUrl } = options;
   if (auth.credential === 'uts') {
@@ -442,9 +444,15 @@ export async function fetchCatalogCall(options: {
         method: 'POST',
         headers: { ...headers, 'Content-Type': 'application/json' },
         ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
         body: JSON.stringify(sendInput ? input : {}),
       }
-    : { method: 'GET', headers, ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}) };
+    : {
+        method: 'GET',
+        headers,
+        ...(auth.credential === 'uts' ? { redirect: 'manual' } : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      };
 
   let response: Response;
   try {
@@ -552,6 +560,7 @@ export async function callCatalogEndpoint(options: {
   webBaseUrl: string;
   fetchImpl?: typeof fetch;
   maxResultBytes?: number;
+  signal?: AbortSignal;
 }): Promise<{ text: string; truncated: boolean }> {
   const { catalog, path, input, auth } = options;
   const row = catalogRowFor(catalog, path);
@@ -610,6 +619,7 @@ export async function callCatalogEndpoint(options: {
     webBaseUrl: options.webBaseUrl,
     ...(options.fetchImpl ? { fetchImpl: options.fetchImpl } : {}),
     ...(options.maxResultBytes ? { maxResultBytes: options.maxResultBytes } : {}),
+    ...(options.signal ? { signal: options.signal } : {}),
   });
 }
 

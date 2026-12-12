@@ -22,7 +22,10 @@ import { createSessionWorktreeChangesHandlers } from './router/handlers/session-
 import { createSessionWorkspaceArtifactsHandlers } from './router/handlers/session-workspace-artifacts.js';
 import { createSessionEgressAuditHandlers } from './router/handlers/session-egress-audit.js';
 import { listChildSessions } from './router/handlers/list-child-sessions.js';
-import { authorizeWorkspaceSidebar } from './router/handlers/workspace-sidebar.js';
+import {
+  authorizeWorkspaceSidebar,
+  workspaceSidebarStatus,
+} from './router/handlers/workspace-sidebar.js';
 import { createSessionWorktreeGitHandlers } from './router/handlers/session-worktree-git.js';
 import { getSandboxSelectionOptions } from './router/handlers/sandbox-selection.js';
 import { getPreviewOptions } from './router/handlers/preview-options.js';
@@ -74,6 +77,7 @@ export const appRouter = router({
   getHostedTurnResult,
   listChildSessions,
   authorizeWorkspaceSidebar,
+  workspaceSidebarStatus,
   listHostedWorkspaces,
   listHostedWorkspaceRepositories,
   getHostedWorkspace,

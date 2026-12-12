@@ -26,10 +26,16 @@ import {
   type WorkspaceFolder,
 } from '@/lib/cloud-agent/workspace-folders';
 import { type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
-import { createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { baseProcedure, createTRPCRouter } from '@kilocode/web-shared/lib/trpc/init';
+import { createControlTokenForRequest } from '@/lib/auth/resource-delegation';
+import {
+  createCloudAgentNextClient,
+  rethrowCloudAgentError,
+} from '@/lib/cloud-agent-next/cloud-agent-client';
 import {
   cloudAgentSidebarScopeProcedure,
   ownerScopeCondition,
+  scopeInputSchema,
   uuidSchema,
   workspaceSessionIdSchema,
   type SidebarScope,
@@ -256,7 +262,39 @@ const createFolderInputSchema = z
     }
   });
 
+/**
+ * The scoped MCP tool list abandons the grant-status read after 2.5 s. The same
+ * budget here stops the web-to-worker call when the caller is gone.
+ */
+const WORKSPACE_SIDEBAR_STATUS_TIMEOUT_MS = 2_500;
+
 export const workspaceFoldersRouter = createTRPCRouter({
+  /**
+   * Whether the calling connection still holds a live workspace sidebar grant.
+   * The Cloud Agent MCP server asks this before it advertises the folder tools;
+   * a connection without a Cloud Agent authority may always use them.
+   */
+  grantStatus: baseProcedure
+    .input(scopeInputSchema)
+    .output(z.object({ allowed: z.boolean() }))
+    .query(async ({ ctx }) => {
+      const authority = ctx.cloudAgentAuthority;
+      if (authority === undefined) return { allowed: true };
+      const { token } = await createControlTokenForRequest(ctx.user, 'cloud-agent-next', {
+        headers: ctx.headersList,
+        ...(authority.organizationId === null ? {} : { organizationId: authority.organizationId }),
+        tokenSource: 'cloud-agent',
+      });
+      const client = createCloudAgentNextClient(token);
+      return z.strictObject({ allowed: z.boolean() }).parse(
+        await client
+          .workspaceSidebarStatus({
+            signal: AbortSignal.timeout(WORKSPACE_SIDEBAR_STATUS_TIMEOUT_MS),
+          })
+          .catch(rethrowCloudAgentError)
+      );
+    }),
+
   list: cloudAgentSidebarScopeProcedure
     .output(z.object({ folders: z.array(folderOutputSchema) }))
     .query(async ({ ctx }) => {

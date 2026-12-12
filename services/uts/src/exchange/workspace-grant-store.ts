@@ -23,7 +23,7 @@ import {
 import type { FeedEntry } from '../revocation/entries';
 import { liveFeedEntries } from '../revocation/store';
 import type { OrgAuthorityAnswer } from '../sso-authority/ports';
-import { lockSubject } from '../subjects/authority-locks';
+import { lockSubject, lockSubjectShared } from '../subjects/authority-locks';
 import { authorityForBoundRow, browserSessionSatisfiesOrgSso } from '../subjects/selected-sso';
 
 type WorktreeRequest = z.output<typeof WorktreeGrantRequestSchema>;
@@ -248,7 +248,10 @@ export function sidebarGrant(
       eq(sidebar.id, grantId),
       sql`${sidebar.parentBinding} = ${JSON.stringify(parent)}::jsonb`
     );
-    await lockSubject(tx, ownerId);
+    // A status read only advertises tools. A shared subject lock keeps it from
+    // queueing behind authorization writes; the live predicate below is unchanged.
+    if (action === 'status') await lockSubjectShared(tx, ownerId);
+    else await lockSubject(tx, ownerId);
     if (action === 'register' || action === 'revoke') {
       await tx.execute(
         sql`select pg_advisory_xact_lock(hashtextextended('workspace_sidebar_grant:' || ${grantId}::uuid::text, 0))`
@@ -320,7 +323,7 @@ export function sidebarGrant(
       })
       .from(sidebar)
       .where(matches)
-      .for('update');
+      .for(action === 'status' ? 'share' : 'update');
     if (action === 'revoke') {
       if (stored !== undefined && stored.endedAt === null) {
         await tx
@@ -334,6 +337,25 @@ export function sidebarGrant(
           .onConflictDoNothing();
       }
       return null;
+    }
+    if (action === 'status') {
+      // The same live predicate `derive` applies below, answered without minting a
+      // proof or writing an audit event.
+      return {
+        allowed:
+          stored !== undefined &&
+          stored.endedAt === null &&
+          stored.live &&
+          (await browserDeadline(
+            tx,
+            stored.accountId,
+            stored.orgId,
+            stored.browserSessionId,
+            stored.subjectIssuedAt,
+            stored.subjectKid,
+            authority
+          )) !== undefined,
+      };
     }
     if (stored === undefined) return null;
     if (action === 'verify') {

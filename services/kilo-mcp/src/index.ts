@@ -13,8 +13,9 @@ import catalogJson from '../catalog.json';
 import {
   CHILD_SESSION_INSTRUCTIONS,
   CHILD_SESSION_TOOL_NAMES,
-  childSessionTools,
+  childSessionToolsForList,
   runChildSessionTool,
+  workspaceFolderToolsVisible,
 } from './child-session-tools';
 import {
   classifyToolError,
@@ -836,7 +837,15 @@ async function handleRpcMessage(
         return jsonRpcResult(id ?? 0, {
           tools: auth.cloudAgentAuthority
             ? [
-                ...childSessionTools(auth.cloudAgentAuthority),
+                ...childSessionToolsForList(
+                  auth.cloudAgentAuthority,
+                  await workspaceFolderToolsVisible({
+                    auth,
+                    catalog: deps.catalog,
+                    webBaseUrl: deps.webBaseUrl,
+                    ...(deps.fetchImpl ? { fetchImpl: deps.fetchImpl } : {}),
+                  })
+                ),
                 ...environmentSetupTools(auth.cloudAgentAuthority),
               ]
             : canUseProtectedActions(auth)

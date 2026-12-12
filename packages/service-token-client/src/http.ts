@@ -10,7 +10,6 @@ import {
   postStsWithIdentityRetry,
   type IdentityTokenSource,
   type MintRequest,
-  type MintResult,
 } from '@kilocode/sts-contracts';
 import { createServiceTokens, type MintAnswer } from './client';
 import type { HeldServiceTokens } from './types';

@@ -292,8 +292,18 @@ test('main reports validated retry delays and handles non-object error bodies', 
   process.env.KILO_READ_TOKEN = tokenFor('db');
   try {
     for (const [status, body, retryAfter, message] of [
-      [429, { status: 'rate_limited', retryAfterSeconds: 12 }, '99', 'rate_limited (retry after 12s)'],
-      [503, { reason: 'unavailable', retryAfterSeconds: -2 }, '45', 'unavailable (retry after 45s)'],
+      [
+        429,
+        { status: 'rate_limited', retryAfterSeconds: 12 },
+        '99',
+        'rate_limited (retry after 12s)',
+      ],
+      [
+        503,
+        { reason: 'unavailable', retryAfterSeconds: -2 },
+        '45',
+        'unavailable (retry after 45s)',
+      ],
       [503, null, '0', 'HTTP 503'],
       [429, 'not an error object', '1.5', 'HTTP 429'],
     ]) {

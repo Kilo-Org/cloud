@@ -127,7 +127,11 @@ it('returns the credential for only the requested organization', async () => {
   mint.mockResolvedValue({ kind: 'ok', value: { token: value, sessionDeadline } });
 
   const response = await POST(request({ origin }, `?org=${org}`));
-  expect(mint).toHaveBeenCalledWith(handle, { scope: 'session-sync:grants.exchange', org }, undefined);
+  expect(mint).toHaveBeenCalledWith(
+    handle,
+    { scope: 'session-sync:grants.exchange', org },
+    undefined
+  );
   expect(await response.json()).toEqual({ token: value });
 
   const other = await POST(request({ origin }, `?org=${randomUUID()}`));

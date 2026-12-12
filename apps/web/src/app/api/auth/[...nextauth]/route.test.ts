@@ -207,17 +207,22 @@ describe('GET /api/auth/[...nextauth]', () => {
   test.each([
     ['/admin/secrets?tab=production', '?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction'],
     ['https://other.invalid/admin/secrets?tab=production', ''],
-  ])('the UTS sign-in preserves only same-origin callback paths (%s)', async (callbackUrl, query) => {
-    const response = await GET(
-      new NextRequest(
-        `https://app.kilo.ai/api/auth/signin/google?callbackUrl=${encodeURIComponent(callbackUrl)}`
-      ),
-      context(['signin', 'google'])
-    );
+  ])(
+    'the UTS sign-in preserves only same-origin callback paths (%s)',
+    async (callbackUrl, query) => {
+      const response = await GET(
+        new NextRequest(
+          `https://app.kilo.ai/api/auth/signin/google?callbackUrl=${encodeURIComponent(callbackUrl)}`
+        ),
+        context(['signin', 'google'])
+      );
 
-    expect(response.status).toBe(303);
-    expect(response.headers.get('location')).toBe(`https://app.kilo.ai/api/auth/uts/start${query}`);
-  });
+      expect(response.status).toBe(303);
+      expect(response.headers.get('location')).toBe(
+        `https://app.kilo.ai/api/auth/uts/start${query}`
+      );
+    }
+  );
 
   test('an unscoped callback cannot complete a NextAuth sign-in', async () => {
     const response = await GET(

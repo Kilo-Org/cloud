@@ -210,9 +210,9 @@ describe('personal runtime control transport', () => {
   const browser = { ...ctx, scopedUtsBrowserSession: true as const };
 
   beforeEach(() => {
-    const { mintFromRequestSession } = jest.requireActual<
-      typeof BrowserSessionModule
-    >('@kilocode/web-shared/lib/uts-bff/browser-session');
+    const { mintFromRequestSession } = jest.requireActual<typeof BrowserSessionModule>(
+      '@kilocode/web-shared/lib/uts-bff/browser-session'
+    );
     mockRequestMint.mockImplementation(mintFromRequestSession);
     legacy.mockResolvedValue({ dropped: false });
   });
@@ -241,7 +241,13 @@ describe('personal runtime control transport', () => {
 
   it('refuses a selected browser without a scoped session without falling back', async () => {
     await expect(
-      controlPersonalRuntime({ ...browser, utsBrowserSession: undefined }, operation, target, output, legacy)
+      controlPersonalRuntime(
+        { ...browser, utsBrowserSession: undefined },
+        operation,
+        target,
+        output,
+        legacy
+      )
     ).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
     expect(mockMint).not.toHaveBeenCalled();
     expect(legacy).not.toHaveBeenCalled();

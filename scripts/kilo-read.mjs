@@ -529,8 +529,8 @@ function createProxyClient({ origin, token, timeoutMs, fetchImpl }) {
           `HTTP ${res.status}`;
         const retryAfterSeconds =
           res.status === 429 || res.status === 503
-            ? positiveRetrySeconds(body?.retryAfterSeconds) ??
-              positiveRetrySeconds(res.headers.get('retry-after'))
+            ? (positiveRetrySeconds(body?.retryAfterSeconds) ??
+              positiveRetrySeconds(res.headers.get('retry-after')))
             : null;
         const retry = retryAfterSeconds === null ? '' : ` (retry after ${retryAfterSeconds}s)`;
         // The detail is server-controlled: strip escapes so it cannot drive the terminal.

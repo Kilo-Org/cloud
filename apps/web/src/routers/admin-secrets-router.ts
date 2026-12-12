@@ -277,11 +277,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.approved'] } })
     .input(DecisionInput)
     .mutation(async ({ input, ctx }) => {
-      const result = await approveOrReject(
-        ctx,
-        STS_SECRET_CRUD_APPROVE_PATH,
-        input
-      );
+      const result = await approveOrReject(ctx, STS_SECRET_CRUD_APPROVE_PATH, input);
       const request = required(result.request);
       await recordAdminAction(ctx, {
         action: 'secret_change.approved',
@@ -302,11 +298,7 @@ export const adminSecretsRouter = createTRPCRouter({
     .meta({ adminAudit: { kind: 'handler', actions: ['secret_change.rejected'] } })
     .input(DecisionInput)
     .mutation(async ({ input, ctx }) => {
-      const result = await approveOrReject(
-        ctx,
-        STS_SECRET_CRUD_REJECT_PATH,
-        input
-      );
+      const result = await approveOrReject(ctx, STS_SECRET_CRUD_REJECT_PATH, input);
       const request = required(result.request);
       await recordAdminAction(ctx, {
         action: 'secret_change.rejected',

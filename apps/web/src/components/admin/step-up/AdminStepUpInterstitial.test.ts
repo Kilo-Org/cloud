@@ -38,7 +38,9 @@ let mockQueryState: QueryState;
 
 const requireFromHere = createRequire(__filename);
 const requireFromNext = createRequire(requireFromHere.resolve('next/package.json'));
-const { parseHTML }: {
+const {
+  parseHTML,
+}: {
   parseHTML: (html: string) => { window: typeof globalThis; document: Document };
 } = requireFromNext('linkedom');
 

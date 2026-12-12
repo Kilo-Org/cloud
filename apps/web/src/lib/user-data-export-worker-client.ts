@@ -51,7 +51,11 @@ type DownloadWorkerResponse =
 
 type ExportBrowserSession = Pick<
   TRPCContext,
-  'headersList' | 'scopedUtsBrowserSession' | 'webSessionId' | 'webSessionPepper' | 'utsBrowserSession'
+  | 'headersList'
+  | 'scopedUtsBrowserSession'
+  | 'webSessionId'
+  | 'webSessionPepper'
+  | 'utsBrowserSession'
 >;
 
 const DownloadResponseSchema = z.object({

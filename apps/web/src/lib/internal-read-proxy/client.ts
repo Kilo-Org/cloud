@@ -113,7 +113,11 @@ async function postManage(
     {
       mintWorkload: () => mintStsToken(STS_INTERNAL_READ_PROXY_TOKENS_MANAGE),
       notConfigured: () =>
-        new InternalReadProxyClientError(503, 'not_configured', 'UTS browser session not configured'),
+        new InternalReadProxyClientError(
+          503,
+          'not_configured',
+          'UTS browser session not configured'
+        ),
       unavailable,
       mapFailure: failure => {
         if (

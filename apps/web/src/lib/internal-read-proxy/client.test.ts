@@ -15,10 +15,7 @@ jest.mock('@kilocode/web-shared/lib/sts-service-tokens', () => ({
   stsServiceTokenWithin: jest.fn(async () => 'sts-token'),
 }));
 
-import {
-  InternalReadProxyStepUpRequiredError,
-  mintInternalReadProxyToken,
-} from './client';
+import { InternalReadProxyStepUpRequiredError, mintInternalReadProxyToken } from './client';
 import type { StaffBrowserContext } from '@/lib/admin/staff-credentials';
 import type { RequestSessionMintSession } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 
@@ -44,17 +41,16 @@ describe('internal-read-proxy web client', () => {
     mockWorkloadToken.mockResolvedValue('sts-token');
   });
 
-  it.each([
-    undefined,
-    { ...session, generation: null },
-    { ...session, reservationLive: true },
-  ])('refuses an unavailable browser session before minting either credential', async mintSession => {
-    await expect(
-      mintInternalReadProxyToken({ ...ctx, utsBrowserSession: mintSession }, input)
-    ).rejects.toThrow(InternalReadProxyStepUpRequiredError);
-    expect(mockWorkloadToken).not.toHaveBeenCalled();
-    expect(mockMintAccountToken).not.toHaveBeenCalled();
-  });
+  it.each([undefined, { ...session, generation: null }, { ...session, reservationLive: true }])(
+    'refuses an unavailable browser session before minting either credential',
+    async mintSession => {
+      await expect(
+        mintInternalReadProxyToken({ ...ctx, utsBrowserSession: mintSession }, input)
+      ).rejects.toThrow(InternalReadProxyStepUpRequiredError);
+      expect(mockWorkloadToken).not.toHaveBeenCalled();
+      expect(mockMintAccountToken).not.toHaveBeenCalled();
+    }
+  );
 
   it('refuses an unconfigured browser setup without starting a workload mint', async () => {
     mockExistingBrowserSessionSetup.mockReturnValue(null);
@@ -74,9 +70,11 @@ describe('internal-read-proxy web client', () => {
   });
 
   it('classifies a structured upstream outage as service unavailable', async () => {
-    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
-      Response.json({ status: 'unavailable', retryAfterSeconds: 30 }, { status: 503 })
-    );
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        Response.json({ status: 'unavailable', retryAfterSeconds: 30 }, { status: 503 })
+      );
     try {
       await expect(mintInternalReadProxyToken(ctx, input)).rejects.toMatchObject({
         status: 503,

@@ -84,9 +84,14 @@ describe('callStsSecretCrud staff token mint failures', () => {
 
   test('uses the confirmed staff credential and refuses a redirect without following it', async () => {
     mockMintAccountToken.mockResolvedValue({ kind: 'issued', token: 'staff-token' });
-    const fetch = jest.spyOn(globalThis, 'fetch').mockResolvedValue(
-      Response.json({ status: 'ok' }, { status: 307, headers: { location: 'https://other.invalid' } })
-    );
+    const fetch = jest
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValue(
+        Response.json(
+          { status: 'ok' },
+          { status: 307, headers: { location: 'https://other.invalid' } }
+        )
+      );
     try {
       await expect(approve(true, session)).rejects.toMatchObject({
         result: { status: 'unavailable' },

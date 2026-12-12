@@ -370,9 +370,7 @@ describe('UTS one-use live tickets', () => {
 
   function redeemer(status: string, redemption?: Record<string, unknown>) {
     return {
-      redeem: vi.fn(async () =>
-        redemption === undefined ? { status } : { status, redemption }
-      ),
+      redeem: vi.fn(async () => (redemption === undefined ? { status } : { status, redemption })),
     };
   }
 

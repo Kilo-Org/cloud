@@ -156,9 +156,7 @@ async function plainObjectCall<T extends object | null>(pending: Promise<T>): Pr
   return plainCopy(await pending);
 }
 
-async function plainOptionalCall<T extends object>(
-  pending: Promise<T | void>
-): Promise<T | void> {
+async function plainOptionalCall<T extends object>(pending: Promise<T | void>): Promise<T | void> {
   const result = await pending;
   return result === undefined ? result : plainCopy(result);
 }

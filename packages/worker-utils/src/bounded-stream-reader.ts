@@ -13,9 +13,7 @@ export type BoundedBodyReadResult =
   | { ok: true; bytes: Uint8Array<ArrayBuffer> }
   | { ok: false; reason: 'too_large' | 'timeout' | 'aborted' | 'failed' };
 
-type InternalReadResult =
-  | BoundedBodyReadResult
-  | { ok: false; reason: 'failed'; error: unknown };
+type InternalReadResult = BoundedBodyReadResult | { ok: false; reason: 'failed'; error: unknown };
 
 /**
  * Reads a byte stream to its cap. This is the throwing form the existing callers were built on:
@@ -45,9 +43,7 @@ export async function readBoundedBody(
   options?: BoundedBodyReadOptions
 ): Promise<BoundedBodyReadResult> {
   const result = await readBounded(stream, maxBytes, options);
-  return result.ok || result.reason !== 'failed'
-    ? result
-    : { ok: false, reason: 'failed' };
+  return result.ok || result.reason !== 'failed' ? result : { ok: false, reason: 'failed' };
 }
 
 async function readBounded(

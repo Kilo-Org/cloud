@@ -1500,36 +1500,36 @@ describe('client vs server UTS access-token claim schemas', () => {
     sso_org: 'org_01K1V7KF5MXBPGS665QA5JRXSX',
   };
 
-describe('RPC result disposal', () => {
-  /** A result whose `Symbol.dispose` getter throws, as a hostile Proxy's would. */
-  function throwingDisposeResult(): unknown {
-    return new Proxy(
-      {},
-      {
-        get() {
-          throw new Error('dispose getter blew up');
-        },
-      }
-    );
-  }
+  describe('RPC result disposal', () => {
+    /** A result whose `Symbol.dispose` getter throws, as a hostile Proxy's would. */
+    function throwingDisposeResult(): unknown {
+      return new Proxy(
+        {},
+        {
+          get() {
+            throw new Error('dispose getter blew up');
+          },
+        }
+      );
+    }
 
-  it('never throws from disposeRpcResult when the dispose getter throws', () => {
-    expect(() => disposeRpcResult(throwingDisposeResult())).not.toThrow();
-    expect(() => disposeRpcResult(null)).not.toThrow();
-    expect(() => disposeRpcResult(undefined)).not.toThrow();
-    expect(() => disposeRpcResult('primitive')).not.toThrow();
-  });
+    it('never throws from disposeRpcResult when the dispose getter throws', () => {
+      expect(() => disposeRpcResult(throwingDisposeResult())).not.toThrow();
+      expect(() => disposeRpcResult(null)).not.toThrow();
+      expect(() => disposeRpcResult(undefined)).not.toThrow();
+      expect(() => disposeRpcResult('primitive')).not.toThrow();
+    });
 
-  it('never masks a withRpcResult callback outcome when the dispose getter throws', () => {
-    expect(withRpcResult(throwingDisposeResult(), () => 'value')).toBe('value');
-    const failure = new Error('callback failed');
-    expect(() =>
-      withRpcResult(throwingDisposeResult(), () => {
-        throw failure;
-      })
-    ).toThrow(failure);
+    it('never masks a withRpcResult callback outcome when the dispose getter throws', () => {
+      expect(withRpcResult(throwingDisposeResult(), () => 'value')).toBe('value');
+      const failure = new Error('callback failed');
+      expect(() =>
+        withRpcResult(throwingDisposeResult(), () => {
+          throw failure;
+        })
+      ).toThrow(failure);
+    });
   });
-});
 
   it('accepts sso_org in both schemas, accepts unknown future claims only on the client schema, and keeps all cross-field refinements', () => {
     expect(UtsAccessTokenClaimsSchema.safeParse(baseClaims).success).toBe(true);

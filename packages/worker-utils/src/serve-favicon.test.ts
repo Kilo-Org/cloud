@@ -19,7 +19,7 @@ describe('serveFavicon', () => {
   it('serves the ICO bytes', async () => {
     const ico = serveFavicon('GET', '/favicon.ico', ASSETS);
     expect(ico?.headers.get('Content-Type')).toBe('image/x-icon');
-    expect(new Uint8Array(await ico?.arrayBuffer() ?? [])).toEqual(new Uint8Array([0, 1, 2]));
+    expect(new Uint8Array((await ico?.arrayBuffer()) ?? [])).toEqual(new Uint8Array([0, 1, 2]));
   });
 
   it('refuses other methods on a favicon path and ignores other paths', () => {

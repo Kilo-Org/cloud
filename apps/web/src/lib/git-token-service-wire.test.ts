@@ -569,7 +569,11 @@ it('requires both scoped STS workload and a live UTS browser actor before discon
     },
   };
   await disconnectStoredGitHubUserAuthorization(userId, expected, session);
-  expect(browserMint).toHaveBeenCalledWith('fixture-browser-handle', { scope: browserScope }, undefined);
+  expect(browserMint).toHaveBeenCalledWith(
+    'fixture-browser-handle',
+    { scope: browserScope },
+    undefined
+  );
   expect(mockDisconnect).toHaveBeenCalledWith(userId, expected);
   expect(mockReadSecret).not.toHaveBeenCalled();
   expect(nextAuthGet).not.toHaveBeenCalled();

@@ -713,9 +713,7 @@ export async function sweepActiveTokensAgainstUtsFeed(
                     ledger.recordTokenFeedCheck({
                       tokenId: token.tokenId,
                       service,
-                      ...(feed.feedHeadAt === undefined
-                        ? {}
-                        : { verifiedAtMs: feed.feedHeadAt }),
+                      ...(feed.feedHeadAt === undefined ? {} : { verifiedAtMs: feed.feedHeadAt }),
                       ...(nowMs === undefined ? {} : { nowMs }),
                     })
                   );

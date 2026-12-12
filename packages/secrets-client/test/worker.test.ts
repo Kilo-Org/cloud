@@ -78,7 +78,11 @@ describe('createWorkerSecrets', () => {
       await vi.advanceTimersByTimeAsync(25_000);
       const error = await read;
       expect(error).toBeInstanceOf(SecretUnavailableError);
-      expect(error).toMatchObject({ reason: 'unavailable', retryable: true, code: 'malformed_response' });
+      expect(error).toMatchObject({
+        reason: 'unavailable',
+        retryable: true,
+        code: 'malformed_response',
+      });
       expect((error as SecretUnavailableError).cause).toMatchObject({
         name: 'StsTransportError',
         code: 'malformed_response',

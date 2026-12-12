@@ -155,9 +155,10 @@ describe('readBoundedBody', () => {
     const controller = new AbortController();
     controller.abort();
     const preAborted = fromChunks([[1]]);
-    await expect(
-      readBoundedBody(preAborted, 5, { signal: controller.signal })
-    ).resolves.toEqual({ ok: false, reason: 'aborted' });
+    await expect(readBoundedBody(preAborted, 5, { signal: controller.signal })).resolves.toEqual({
+      ok: false,
+      reason: 'aborted',
+    });
     expect(preAborted.locked).toBe(false);
 
     const midRead = new AbortController();

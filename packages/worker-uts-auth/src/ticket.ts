@@ -48,7 +48,6 @@ export function isUtsTicket(ticket: string): boolean {
 /** How long a ticket redemption waits for UTS before answering `unavailable`. */
 export const UTS_TICKET_REDEEM_TIMEOUT_MS = 5_000;
 
-
 /**
  * Redeems `ticket` for exactly `expected`, through `rpcCall` bounded by
  * `UTS_TICKET_REDEEM_TIMEOUT_MS`, so every answer — success, refusal, malformed, or one that
@@ -75,13 +74,7 @@ export async function redeemUtsTicket(
       () =>
         expected.includeSourceExpiry === false
           ? binding.redeem(ticket, expected.audience, expected.purpose, expected.resource)
-          : binding.redeem(
-              ticket,
-              expected.audience,
-              expected.purpose,
-              expected.resource,
-              true
-            ),
+          : binding.redeem(ticket, expected.audience, expected.purpose, expected.resource, true),
       TicketRedeemResultSchema,
       controller.signal
     );

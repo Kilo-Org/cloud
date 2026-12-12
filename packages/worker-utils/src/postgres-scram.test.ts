@@ -1,9 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import {
-  SCRAM_VERIFIER_PATTERN,
-  randomPostgresPassword,
-  scramVerifier,
-} from './postgres-scram';
+import { SCRAM_VERIFIER_PATTERN, randomPostgresPassword, scramVerifier } from './postgres-scram';
 
 describe('scramVerifier', () => {
   it('is deterministic for a fixed salt and matches the verifier pattern', async () => {

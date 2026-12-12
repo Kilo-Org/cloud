@@ -97,9 +97,6 @@ const DrizzleRelayReadRowSchema = RelayReadRowSchema.extend({
   watermark_seq: DecimalBigint,
   created_at: z.string(),
 });
-const CombinedRelayReadRowSchema = DrizzleRelayReadRowSchema.extend({
-  waiting_behind_horizon: z.boolean(),
-});
 
 function invalidWatermark() {
   return new IdentityStoreError('permanent', {
@@ -190,8 +187,10 @@ type AdvanceRow = {
 export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
   return {
     async read(shard: number, limit: number): Promise<OutboxRead> {
-      const { rows } = await store.drizzle(db => db.execute(relayReadWithWaiting(shard, limit)));
-      const first = rows[0] as Record<string, unknown> | undefined;
+      const { rows } = await store.drizzle(db =>
+        db.execute<Record<string, unknown>>(relayReadWithWaiting(shard, limit))
+      );
+      const first = rows[0];
       if (first === undefined || first.id === null) {
         return {
           status: 'empty',
@@ -199,7 +198,7 @@ export function identityStoreOutbox(store: IdentityStore): AuditOutbox {
             first === undefined ? false : CombinedWaitingSchema.parse(first).waiting_behind_horizon,
         };
       }
-      const events = rows.map(row => CombinedRelayReadRowSchema.parse(row));
+      const events = rows.map(row => DrizzleRelayReadRowSchema.parse(row));
       return {
         status: 'rows',
         watermarkSeq: events[0].watermark_seq,

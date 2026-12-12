@@ -37,6 +37,7 @@ import type { UtsConfig } from '../../src/env';
 import type { PendingAuthorization } from '../../src/oauth/authorize';
 import { authorizationServerMetadata } from '../../src/metadata/authorization-server';
 import { handleRequest } from '../../src/http';
+import { deployedStsCallers } from '../../src/sts-callers';
 import { handleOAuthRequest } from '../../src/oauth/routes';
 import { s256Challenge } from '../../src/oauth/pkce';
 import { signInHandoff } from '../../src/signin/handoff';
@@ -545,22 +546,71 @@ describe('browser-session API', () => {
   });
 
   it('gates the MCP pending-interactions scope on the deployed handleRequest wiring', async () => {
-    // The deployed entry serves browser-session paths through browserSessionDeps, not the OAuth
-    // service: the MCP rollout gate must refuse the scope there exactly as on the token route,
-    // before any session statement runs (the dummy identity-store port would only 503).
-    const response = await handleRequest(
+    // Use an override scope registry that otherwise admits the MCP scope for kilo-web, so the
+    // disabled case proves `gatedScopes` (not `issuance` or `allowedClients`) rejects it, and
+    // the enabled case proves the gate opens when `UTS_MCP_ORG_PENDING_INTERACTIONS_MODE=on`.
+    const baseEntry = utsScopeEntry(KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE);
+    if (baseEntry === null) throw new Error('missing MCP pending-interactions scope entry');
+    const admittedForWeb: UtsScopeEntry = {
+      ...baseEntry,
+      issuance: 'grant',
+      allowedClients: ['kilo-web'],
+    };
+    const registry = (scope: string) =>
+      scope === KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE ? admittedForWeb : utsScopeEntry(scope);
+    const resource = resourceOriginOf(config.environment, admittedForWeb.audience) ?? ISSUER;
+    const callers = deployedStsCallers(config, createExecutionContext());
+    const options = {
+      authorizationHandoff: null,
+      signer: async () => ({ status: 'unavailable' as const }),
+      scopes: registry,
+      recordingMailer: null,
+      serviceTokens: callers.serviceTokens,
+      botTokenCallers: callers.botTokenCallers,
+      runtimeDelegationCallers: callers.runtimeDelegationCallers,
+      metadataFetcher: async () => {
+        throw new Error('unexpected metadata fetch');
+      },
+      stsCallers: null,
+    };
+    const blocked = await handleRequest(
       formRequest(
         path('token'),
         await fields('token', {
           scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
-          resource: ISSUER,
+          resource,
+          org: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
         })
       ),
-      { ...env, KILO_WEB_CLIENT_JWKS: KEY.jwks },
-      createExecutionContext()
+      {
+        ...env,
+        KILO_WEB_CLIENT_JWKS: KEY.jwks,
+        UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: 'off',
+      },
+      createExecutionContext(),
+      options
     );
-    expect(response.status).toBe(400);
-    expect(await errorOf(response)).toBe('invalid_scope');
+    expect(blocked.status).toBe(400);
+    expect(await errorOf(blocked)).toBe('invalid_scope');
+    // When enabled, the scope clears `gatedScopes` and reaches the dummy identity store (503).
+    const allowed = await handleRequest(
+      formRequest(
+        path('token'),
+        await fields('token', {
+          scope: KILO_API_MCP_ORG_PENDING_INTERACTIONS_SCOPE,
+          resource,
+          org: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+        })
+      ),
+      {
+        ...env,
+        KILO_WEB_CLIENT_JWKS: KEY.jwks,
+        UTS_MCP_ORG_PENDING_INTERACTIONS_MODE: 'on',
+      },
+      createExecutionContext(),
+      options
+    );
+    expect(allowed.status).toBe(503);
   });
 
   it('reads a live session and refuses every other handle with invalid_session', async () => {

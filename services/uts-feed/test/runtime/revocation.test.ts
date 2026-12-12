@@ -212,7 +212,9 @@ describe('list', () => {
     const first = await list(reads.binding, listHash);
     if (first.status !== 'ok') throw new Error(first.status);
     expect(new TextDecoder().decode(first.bytes)).toBe(LIST);
-    expect(await list(reads.binding, listHash)).toMatchObject({ status: 'ok' });
+    const second = await list(reads.binding, listHash);
+    if (second.status !== 'ok') throw new Error(second.status);
+    expect(new TextDecoder().decode(second.bytes)).toBe(LIST);
     expect(reads.calls).toEqual(['list 0']);
   });
 

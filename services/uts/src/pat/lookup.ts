@@ -157,7 +157,11 @@ async function lookupHash<Row>(
   targetKey = ''
 ): Promise<LookupOutcome<Row>> {
   if (!PAT_HASH_RE.test(hash)) return { status: 'not_found' };
-  const callerDeadline = Date.now() + PAT_LOOKUP_DEADLINE_MS;
+  // Keep lease bookkeeping and in-flight slot deadlines on one clock anchored at `now` so
+  // simulated-time tests and real-time timers stay consistent.
+  const clockOffset = now - Date.now();
+  const currentTime = () => Date.now() + clockOffset;
+  const callerDeadline = now + PAT_LOOKUP_DEADLINE_MS;
   for (const [lease, startedAt] of limiter.leases) {
     if (now - startedAt >= PAT_LOOKUP_LEASE_MS) limiter.leases.delete(lease);
   }
@@ -175,29 +179,48 @@ async function lookupHash<Row>(
   // settles; the lease lapse above still bounds a lookup whose promises never settle.
   let held = false;
   try {
+    const waitOnSlot = async (target: LookupInflight): Promise<LookupOutcome<Row> | null> => {
+      const waitUntil = Math.min(target.startedAt + PAT_LOOKUP_DEADLINE_MS, callerDeadline);
+      while (!target.done && currentTime() < waitUntil) {
+        const slept = Promise.withResolvers<void>();
+        setTimeout(slept.resolve, INFLIGHT_POLL_MS);
+        await slept.promise;
+      }
+      if (target.done && target.outcome !== undefined) {
+        // The key names the credential kind and target, so the published outcome is this
+        // call's `Row`.
+        return target.outcome as LookupOutcome<Row>;
+      }
+      return null;
+    };
     const existing = limiter.inflight.get(inflightKey);
     if (existing !== undefined) {
-      if (!existing.done && now - existing.startedAt < PAT_LOOKUP_DEADLINE_MS) {
-        // Wait at most once: until the slot's own deadline or this caller's, whichever is first.
-        const waitUntil = Math.min(existing.startedAt + PAT_LOOKUP_DEADLINE_MS, callerDeadline);
-        while (!existing.done && Date.now() < waitUntil) {
-          const slept = Promise.withResolvers<void>();
-          setTimeout(slept.resolve, INFLIGHT_POLL_MS);
-          await slept.promise;
-        }
-        if (existing.done && existing.outcome !== undefined) {
-          // The key names the credential kind and target, so the published outcome is this
-          // call's `Row`.
-          return existing.outcome as LookupOutcome<Row>;
-        }
+      if (!existing.done && currentTime() - existing.startedAt < PAT_LOOKUP_DEADLINE_MS) {
+        const shared = await waitOnSlot(existing);
+        if (shared !== null) return shared;
       }
       if (limiter.inflight.get(inflightKey) === existing) limiter.inflight.delete(inflightKey);
+      const afterWait = currentTime();
+      if (afterWait >= callerDeadline) {
+        return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+      }
+      // If another waiter already installed a live replacement slot, join it within the
+      // remaining caller budget instead of overwriting it and duplicating database work.
+      const replacement = limiter.inflight.get(inflightKey);
+      if (replacement !== undefined) {
+        const shared = await waitOnSlot(replacement);
+        return shared ?? { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+      }
     }
-    const slot: LookupInflight = { startedAt: Date.now(), done: false, outcome: undefined };
+    const remainingMs = callerDeadline - currentTime();
+    if (remainingMs <= 0) {
+      return { status: 'unavailable', retryAfterSeconds: UNAVAILABLE_RETRY_SECONDS };
+    }
+    const slot: LookupInflight = { startedAt: currentTime(), done: false, outcome: undefined };
     limiter.inflight.set(inflightKey, slot);
     let outcome: LookupOutcome<Row>;
     const deadline = Promise.withResolvers<typeof TIMED_OUT>();
-    const timer = setTimeout(() => deadline.resolve(TIMED_OUT), PAT_LOOKUP_DEADLINE_MS);
+    const timer = setTimeout(() => deadline.resolve(TIMED_OUT), remainingMs);
     try {
       const pending = store(hashOfHex(hash));
       const answer = await Promise.race([pending, deadline.promise]);

@@ -349,23 +349,3 @@ export async function lockWebSessionForWrite(tx: UtsDb, handleHash: Uint8Array) 
   const state = await webSessionState(tx, handleHash, 'update');
   return state?.session.accountId === accountId ? state : undefined;
 }
-
-export type WebSessionRead =
-  | { outcome: 'active'; session: typeof browserSessions.$inferSelect }
-  /** A prepared authority hold masks the account: the same handle works once it clears. */
-  | { outcome: 'temporarily_unavailable' }
-  | { outcome: 'invalid_session' };
-
-/**
- * The one classification every browser-session handle operation makes: a session that ended,
- * expired or was revoked is `invalid_session` first, so a hold can never revive it; a live
- * session on an active account is `active`; a live session whose active account a prepared hold
- * masks is the retryable `temporarily_unavailable`.
- */
-export async function readWebSession(db: UtsDb, handleHash: Uint8Array): Promise<WebSessionRead> {
-  const state = await webSessionState(db, handleHash);
-  if (state === undefined || !state.sessionLive) return { outcome: 'invalid_session' };
-  if (state.accountActive) return { outcome: 'active', session: state.session };
-  if (state.accountHeld) return { outcome: 'temporarily_unavailable' };
-  return { outcome: 'invalid_session' };
-}

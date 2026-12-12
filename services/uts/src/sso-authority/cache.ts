@@ -27,8 +27,9 @@ type InflightSlot<Result> = {
 function memoizedPort<Request, Response>(
   keyOf: (request: Request) => string | null,
   retentionOf: (response: Response) => number | 'clear' | 'skip',
-  coalesce = false
+  coalesceTimeout?: () => Response
 ) {
+  const coalesce = coalesceTimeout !== undefined;
   const entries = new Map<string, { response: Response; expiresAt: number }>();
   const generations = new Map<string, number>();
   // This port's own in-flight reads: one slot per cache key, deleted as soon as its owner
@@ -62,24 +63,51 @@ function memoizedPort<Request, Response>(
         if (coalesce) {
           // One HTTP read per key at a time: a request that misses while another read of the
           // same key runs polls that read's plain-data slot instead of opening a second call.
-          // The poll is bounded by the slot's own deadline (one wait, no loop), and a failed
-          // or abandoned slot falls through to a read of its own, so no waiter ever serves an
-          // answer nobody produced.
-          const slot = inflightReads.get(key);
-          if (slot !== undefined) {
-            if (slot.done && !slot.failed && slot.result !== undefined) return slot.result;
-            if (!slot.done && Date.now() - slot.startedAt < INFLIGHT_TTL_MS) {
-              const deadline = slot.startedAt + INFLIGHT_TTL_MS;
-              while (!slot.done && Date.now() < deadline) {
+          // The poll is bounded by the slot's own deadline and this caller's deadline. If an
+          // abandoned slot is replaced by another waiter, subsequent waiters join that single
+          // replacement rather than overwriting it and issuing duplicate upstream HTTP reads.
+          const callerDeadline = now + INFLIGHT_TTL_MS;
+          const pollSlot = async (
+            target: InflightSlot<Response>
+          ): Promise<Response | undefined> => {
+            if (target.done && !target.failed && target.result !== undefined) return target.result;
+            if (!target.done && Date.now() - target.startedAt < INFLIGHT_TTL_MS) {
+              const deadline = Math.min(target.startedAt + INFLIGHT_TTL_MS, callerDeadline);
+              while (!target.done && Date.now() < deadline) {
                 const slept = Promise.withResolvers<void>();
                 setTimeout(slept.resolve, INFLIGHT_POLL_MS);
                 await slept.promise;
               }
               const cached = entries.get(key);
               if (cached !== undefined && Date.now() < cached.expiresAt) return cached.response;
-              if (slot.done && !slot.failed && slot.result !== undefined) return slot.result;
+              if (target.done && !target.failed && target.result !== undefined) {
+                return target.result;
+              }
+            }
+            return undefined;
+          };
+          const slot = inflightReads.get(key);
+          if (slot !== undefined) {
+            if (slot.done && !slot.failed && slot.result !== undefined) return slot.result;
+            const waited = !slot.done && Date.now() - slot.startedAt < INFLIGHT_TTL_MS;
+            if (waited) {
+              const answer = await pollSlot(slot);
+              if (answer !== undefined) return answer;
             }
             if (inflightReads.get(key) === slot) inflightReads.delete(key);
+            const replacement = inflightReads.get(key);
+            if (replacement !== undefined) {
+              if (Date.now() < callerDeadline) {
+                const replacedAnswer = await pollSlot(replacement);
+                if (replacedAnswer !== undefined) return replacedAnswer;
+              }
+              // Another waiter already owns a live replacement read: return retryable instead
+              // of overwriting that slot and issuing duplicate upstream HTTP reads.
+              return coalesceTimeout();
+            }
+            if (waited && Date.now() >= callerDeadline) {
+              return coalesceTimeout();
+            }
           }
         }
 
@@ -147,7 +175,7 @@ export const { memoize: memoizeSsoAuthority, reset: resetSsoAuthorityCache } = m
   },
   response =>
     response.outcome === 'retry' ? 'skip' : response.outcome === 'not_found' ? 15_000 : 60_000,
-  true
+  () => ({ outcome: 'retry' })
 );
 
 /** Only positive, single-organization membership reads are cached. */

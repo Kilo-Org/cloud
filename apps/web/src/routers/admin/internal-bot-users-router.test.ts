@@ -642,6 +642,39 @@ describe('admin internal bot users: remove', () => {
     expect(mockScheduleRealtimeClose).toHaveBeenCalledWith({
       kiloUserId: 'bot-internal-kwf-security-janitors',
     });
+    expect(mockRevokeReadProxy).not.toHaveBeenCalled();
+  });
+
+  it('revokes read-proxy directly when upgrading an already-blocked bot with web authority disabled', async () => {
+    mockWebAuthorityEnabled.mockReturnValue(false);
+    mockBlockUser.mockResolvedValueOnce(false);
+    mockTxSelectLimit.mockResolvedValueOnce([
+      {
+        id: 'bot-internal-kwf-security-janitors',
+        isBot: true,
+        isAdmin: false,
+        isSuperAdmin: false,
+        blockedAt: '2026-12-01T00:00:00.000Z',
+        blockedReason: 'manual block',
+      },
+    ]);
+
+    await expect(
+      removeInternalBot({
+        input: { userId: 'bot-internal-kwf-security-janitors' },
+        ctx: { user: { id: 'admin-user-1' } },
+      })
+    ).resolves.toEqual({
+      id: 'bot-internal-kwf-security-janitors',
+      blocked: false,
+      membershipsRemoved: 1,
+    });
+    expect(mockRevokeReadProxy).toHaveBeenCalledWith(
+      mockTx,
+      ['bot-internal-kwf-security-janitors'],
+      'account_blocked'
+    );
+    expect(mockEnqueueUserAuthority).not.toHaveBeenCalled();
   });
 
   it('does not re-enqueue UTS revoke or socket close for an already-retired bot with no memberships', async () => {

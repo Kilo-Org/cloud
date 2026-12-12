@@ -861,6 +861,14 @@ it.each([
     'model_catalog_unavailable',
   ],
   [catalogFailure('HTTP 503'), 'provider_unavailable'],
+  [catalogFailure('HTTP 500'), 'model_catalog_unavailable'],
+  [catalogFailure('HTTP 408'), 'model_catalog_unavailable'],
+  [catalogFailure('schema'), 'model_catalog_unavailable'],
+  [
+    `SessionRunnerModel.ModelUnavailableError: ${catalogFailure('schema')}`,
+    'model_catalog_unavailable',
+  ],
+  [catalogFailure('unauthorized'), 'provider_authentication'],
   ['Model unavailable: kilo/nvidia/nemotron-3-ultra-550b-a55b:free', 'model_unavailable'],
   [
     'SessionRunnerModel.ModelUnavailableError: Model unavailable: kilo/example',

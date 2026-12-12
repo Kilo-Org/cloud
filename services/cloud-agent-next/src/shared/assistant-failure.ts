@@ -427,12 +427,6 @@ function classifyAssistantFailureText(message: string): CloudAgentAssistantFailu
     reason => ASSISTANT_FAILURE_MESSAGES[reason].toLocaleLowerCase() === canonicalMessage
   );
   if (canonicalReason !== undefined) return canonicalReason;
-  // Kilo v2 reports catalog load failures as `provider.no-route`. Recognize
-  // network failures and missing catalog paths. Other HTTP statuses retain
-  // their existing classification below.
-  if (/\bfailed to load the kilo model catalog \((?:network|http 404)\)/.test(message)) {
-    return 'model_catalog_unavailable';
-  }
   // Kilo v2 reports each team catalog failure kind with a fixed text that holds
   // no identifiers. `organization_missing` means the account profile does not
   // list the organization that admission accepted for the session, so a fresh
@@ -523,6 +517,17 @@ function classifyAssistantFailureText(message: string): CloudAgentAssistantFailu
   }
   if (/\b(service unavailable|temporarily unavailable|overloaded|502|503|504)\b/.test(message)) {
     return 'provider_unavailable';
+  }
+  // Kilo v2 replaces a missing selected model with the catalog load failure that
+  // caused it: one fixed sentence and a bounded detail (`network`, `schema`,
+  // `unauthorized`, `http` or `HTTP <status>`). Every earlier rule keeps a more
+  // specific cause it already owns, so a 401/403 authentication failure, a 429
+  // rate limit, a 400 invalid request and a 502/503/504 provider failure keep
+  // their attribution. This last rule covers the remaining details, such as
+  // `schema` and HTTP 500, which would otherwise settle as an unknown assistant
+  // failure even though the runtime names the catalog as the cause.
+  if (/\bfailed to load the kilo model catalog \(/.test(message)) {
+    return 'model_catalog_unavailable';
   }
   return 'unknown';
 }

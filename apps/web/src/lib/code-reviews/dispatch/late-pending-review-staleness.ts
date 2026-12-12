@@ -277,11 +277,12 @@ async function closeStaleLateReviewGate(
 /**
  * Cancel reserved reviews whose pull request moved on, and return the rest.
  *
- * Only the scheduled drain calls this: it can dispatch a review long after its
- * pull request changed, while an inline dispatch follows an event for the same
- * head. A row recovered from `queued` is passed through untouched. A cancelled
- * row gets no worker call and no dispatch outcome, and its provider gate is
- * closed so a pull request does not keep a spinning check.
+ * Any caller that wakes a pending row at least 60 minutes old runs this. The
+ * cron drain can dispatch such a row long after its pull request changed, and
+ * an inline event for another review can wake the same row. Fresh rows and rows
+ * recovered from `queued` pass through untouched. A cancelled row gets no
+ * worker call and no dispatch outcome, and its provider gate is closed so a
+ * pull request does not keep a spinning check.
  */
 export async function dropStaleLateReservations<T extends LateReviewReservation>(
   reservations: T[],

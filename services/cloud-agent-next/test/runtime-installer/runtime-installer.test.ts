@@ -20,7 +20,7 @@ let temporary: string;
 let port: number;
 let grant: string;
 let objects = new Map<string, Uint8Array>();
-let reports: Array<{ allocationId: string; code: string; authenticated: boolean }> = [];
+let reports: Array<Record<string, unknown>> = [];
 let requests: string[] = [];
 let responseMode: 'normal' | 'unauthorized' | 'missing' | 'corrupt' | 'stall' = 'normal';
 let heldHash: string | undefined;
@@ -241,6 +241,15 @@ async function succeeds(
   return JSON.parse(await fs.readFile(path.join(root, 'workspace/observed.json'), 'utf8'));
 }
 
+/** A report with the identity fields the route checked, for deep comparison. */
+function reportIdentity(report: Record<string, unknown>) {
+  return {
+    allocationId: report.allocationId,
+    code: report.code,
+    authenticated: report.authenticated,
+  };
+}
+
 async function fails(
   root: string,
   runtime: PackagedRuntime,
@@ -251,7 +260,9 @@ async function fails(
   select(runtime);
   const result = await run(root, runtime, options).completed;
   assert.equal(result.code, exit, result.stderr);
-  assert.deepEqual(reports, [{ allocationId, code: expected, authenticated: true }]);
+  assert.deepEqual(reports.map(reportIdentity), [
+    { allocationId, code: expected, authenticated: true },
+  ]);
   await assert.rejects(fs.access(path.join(root, 'workspace/starts-B')));
 }
 
@@ -506,7 +517,14 @@ void test('concurrent setup is excluded while the first installer owns the lock'
   );
   const code = await new Promise<number | null>(resolve => second.on('exit', resolve));
   assert.equal(code, 74);
-  assert.deepEqual(reports, [{ allocationId, code: 'install_interrupted', authenticated: true }]);
+  // The second bootstrap reports the holder of the setup lock, not the code alone.
+  assert.equal(reports.length, 1);
+  const [conflict] = reports;
+  assert.equal(conflict?.code, 'install_interrupted');
+  assert.equal(conflict?.lock, 'held');
+  assert.equal(conflict?.stage, 'lock');
+  assert.equal(typeof conflict?.lockHolderPid, 'number');
+  assert.equal(typeof conflict?.lockHolderCommand, 'string');
   releaseHeld?.();
   heldHash = undefined;
   const result = await pending.completed;
@@ -583,7 +601,10 @@ void test('a corrupt cached archive is not reused and the authorized retry repai
   responseMode = 'unauthorized';
   const failed = await run(root, runtime).completed;
   assert.equal(failed.code, 71);
-  assert.deepEqual(reports, [{ allocationId, code: 'artifact_unauthorized', authenticated: true }]);
+  assert.deepEqual(reports.map(reportIdentity), [
+    { allocationId, code: 'artifact_unauthorized', authenticated: true },
+  ]);
+  assert.equal(reports[0]?.lock, 'acquired');
   assert.equal(
     (await fs.readFile(path.join(root, 'workspace/starts-B'), 'utf8')).split('start').length - 1,
     1
@@ -607,7 +628,11 @@ void test('a first-install alias failure leaves a complete active target for ins
   select(runtime);
   const result = await run(root, runtime).completed;
   assert.equal(result.code, 73);
-  assert.deepEqual(reports, [{ allocationId, code: 'artifact_invalid', authenticated: true }]);
+  assert.deepEqual(reports.map(reportIdentity), [
+    { allocationId, code: 'artifact_invalid', authenticated: true },
+  ]);
+  assert.equal(reports[0]?.lock, 'acquired');
+  assert.equal(reports[0]?.stage, 'link');
   const active = await fs.readlink(path.join(root, 'platform/active'));
   const release = active.replace('/opt/kilo-cloud', path.join(root, 'platform'));
   const control = (await fs.readlink(path.join(release, 'control'))).replace(

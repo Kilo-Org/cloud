@@ -23,10 +23,40 @@ export const STARTUP_FAILURES = {
 
 export type StartupFailureCode = keyof typeof STARTUP_FAILURES;
 
+/**
+ * Bounded facts the bootstrap observed about the failure. `lock` is the setup
+ * lock's state at the moment the bootstrap needed it; the holder is named only
+ * by pid and process name, never by arguments or environment.
+ */
+export const startupFailureDiagnosticSchema = z
+  .object({
+    lock: z.enum(['acquired', 'held', 'free', 'probe_failed']).optional(),
+    lockHolderPid: z.number().int().positive().max(4_194_304).optional(),
+    lockHolderCommand: z
+      .string()
+      .max(32)
+      .regex(/^[A-Za-z0-9._-]+$/)
+      .optional(),
+    stage: z
+      .string()
+      .max(24)
+      .regex(/^[a-z][a-z0-9_]*$/)
+      .optional(),
+    causeCode: z
+      .string()
+      .max(32)
+      .regex(/^[A-Z][A-Z0-9_]*$/)
+      .optional(),
+  })
+  .strict();
+
+export type StartupFailureDiagnostic = z.infer<typeof startupFailureDiagnosticSchema>;
+
 export const startupFailureReportSchema = z
   .object({
     allocationId: z.uuid(),
     code: z.enum(Object.keys(STARTUP_FAILURES) as [StartupFailureCode, ...StartupFailureCode[]]),
+    ...startupFailureDiagnosticSchema.shape,
   })
   .strict();
 

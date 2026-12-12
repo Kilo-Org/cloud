@@ -799,8 +799,29 @@ describe('startup failure admission', () => {
       [JSON.stringify({ allocationId, code: 'artifact_invalid' }), 204],
       [JSON.stringify({ allocationId, code: 'environment_restore_unavailable' }), 204],
       [JSON.stringify({ allocationId, code: 'environment_restore_failed' }), 204],
+      [
+        JSON.stringify({
+          allocationId,
+          code: 'install_interrupted',
+          lock: 'held',
+          lockHolderPid: 42,
+          lockHolderCommand: 'sh',
+          stage: 'lock',
+          causeCode: 'ENOSPC',
+        }),
+        204,
+      ],
       [JSON.stringify({ allocationId: crypto.randomUUID(), code: 'artifact_invalid' }), 400],
       [JSON.stringify({ allocationId, code: 'unknown' }), 400],
+      [JSON.stringify({ allocationId, code: 'install_interrupted', lock: 'unknown' }), 400],
+      [
+        JSON.stringify({
+          allocationId,
+          code: 'install_interrupted',
+          lockHolderCommand: 'sh -c secret',
+        }),
+        400,
+      ],
       ['x'.repeat(1025), 413],
     ] as const)
       expect(
@@ -812,7 +833,58 @@ describe('startup failure admission', () => {
           )
         ).status
       ).toBe(status);
-    expect(dispatches).toBe(3);
+    expect(dispatches).toBe(4);
+  });
+  it('forwards the bounded lock diagnostic for the failure line', async () => {
+    const app = new Hono<HonoContext>();
+    registerStartupFailureRoute(app);
+    const forwarded: unknown[] = [];
+    const env = {
+      NEXTAUTH_SECRET: secret,
+      SANDBOX_CONTROL: {
+        getByName() {
+          return {
+            async reportStartupFailure(input: unknown) {
+              forwarded.push(input);
+              return true;
+            },
+          };
+        },
+      },
+    } as unknown as Env;
+    const allocationId = crypto.randomUUID();
+    const token = mintSandboxLaunchCredential(
+      { sandboxId: 'sbx_test', allocationId, credential: 'a'.repeat(64) },
+      secret
+    );
+    const response = await app.request(
+      '/sandbox-control/sbx_test/startup-failure',
+      {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          allocationId,
+          code: 'install_interrupted',
+          lock: 'held',
+          lockHolderPid: 42,
+          lockHolderCommand: 'sh',
+          stage: 'lock',
+        }),
+      },
+      env
+    );
+    expect(response.status).toBe(204);
+    expect(forwarded).toEqual([
+      {
+        allocationId,
+        code: 'install_interrupted',
+        credential: 'a'.repeat(64),
+        lock: 'held',
+        lockHolderPid: 42,
+        lockHolderCommand: 'sh',
+        stage: 'lock',
+      },
+    ]);
   });
   it('maps only permanent codes to the public pre-dispatch contract', () => {
     for (const value of Object.values(STARTUP_FAILURES)) {

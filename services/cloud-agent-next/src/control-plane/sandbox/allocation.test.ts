@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { CONTROL_PLANE_TIMERS } from '../../shared/control-plane-timers.js';
 import {
   CREATE_ATTEMPT_LIMIT,
+  STARTUP_FAILURE_ATTEMPT_LIMIT,
   initialAllocationState,
   nextAllocationAlarmAt,
   reduceAllocation,
@@ -92,6 +93,92 @@ describe('allocation stop-ladder exhaustion', () => {
     const { state: next } = reduceAllocation(stopped, { type: 'provider-gone', at: 0 }, TIMERS);
     expect(next.kind).toBe('stopped');
     expect(next.unconfirmedProviderRef).toBeNull();
+  });
+});
+
+describe('allocation startup-failure retry budget', () => {
+  /** Drive the loop a failing start produces: ensure, fail, confirmed stop, ensure. */
+  function allocationsUntilFailure() {
+    let state: AllocationState = initialAllocationState();
+    let launched = 0;
+    let at = 1_000;
+    for (;;) {
+      const allocationId = `alloc-${launched + 1}`;
+      const ensured = reduceAllocation(state, { type: 'ensure', at, allocationId }, TIMERS);
+      expect(ensured.state.kind).toBe('creating');
+      launched += 1;
+      const failed = reduceAllocation(
+        ensured.state,
+        { type: 'startup-failed', at: at + 4_000, allocationId, code: 'install_interrupted' },
+        TIMERS
+      );
+      expect(failed.state.kind).toBe('stopping');
+      if (failed.routeFailure !== undefined)
+        return { launched, routeFailure: failed.routeFailure, state: failed.state };
+      expect(failed.routeFailure).toBeUndefined();
+      const stopped = reduceAllocation(
+        failed.state,
+        { type: 'stop-result', at: at + 5_000, allocationId, stopAttempt: 1, confirmed: true },
+        TIMERS
+      );
+      expect(stopped.state.kind).toBe('stopped');
+      state = stopped.state;
+      at += 10_000;
+    }
+  }
+
+  it('stops allocating after the bound and fails the routes with a typed reason', () => {
+    const { launched, routeFailure, state } = allocationsUntilFailure();
+    expect(launched).toBe(STARTUP_FAILURE_ATTEMPT_LIMIT);
+    expect(routeFailure).toBe('runtime_startup_failed');
+    // The spent window survives the stop, so a retry inside it fails at once.
+    expect(state.startupFailureRetry?.attempts).toBe(STARTUP_FAILURE_ATTEMPT_LIMIT);
+  });
+
+  it('starts a fresh budget once the window closed', () => {
+    expect(allocationsUntilFailure().launched).toBeGreaterThan(1);
+    // A failure after the window closed is a new episode, not another retry.
+    const isolated = reduceAllocation(
+      {
+        ...initialAllocationState(),
+        kind: 'creating',
+        allocationId: 'alloc-isolated',
+        startupFailureRetry: { until: 1_000, attempts: STARTUP_FAILURE_ATTEMPT_LIMIT - 1 },
+      },
+      {
+        type: 'startup-failed',
+        at: 2_000,
+        allocationId: 'alloc-isolated',
+        code: 'install_interrupted',
+      },
+      TIMERS
+    );
+    expect(isolated.routeFailure).toBeUndefined();
+    expect(isolated.state.startupFailureRetry).toEqual({
+      attempts: 1,
+      until: 2_000 + TIMERS.startupFailureRetryWindowMs,
+    });
+  });
+
+  it('clears the window once the wrapper connects', () => {
+    const creating: AllocationState = {
+      ...initialAllocationState(),
+      kind: 'starting',
+      allocationId: 'alloc-1',
+      startupFailureRetry: { until: 100_000, attempts: 2 },
+    };
+    const { state } = reduceAllocation(
+      creating,
+      {
+        type: 'hello-accepted',
+        at: 2_000,
+        allocationId: 'alloc-1',
+        connectionId: 'conn',
+        wrapperId: 'w',
+      },
+      TIMERS
+    );
+    expect(state.startupFailureRetry).toBeNull();
   });
 });
 

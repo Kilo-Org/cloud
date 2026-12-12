@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import { renderRuntimeBootstrap } from './runtime-bootstrap.js';
 import {
@@ -121,5 +122,27 @@ describe('runtime release descriptor', () => {
   it('serializes the compact descriptor within the 64 KiB launch cap', () => {
     const bytes = serializeRuntimeRelease(descriptor());
     expect(bytes.byteLength).toBeLessThanOrEqual(RUNTIME_DESCRIPTOR_MAX_BYTES);
+  });
+
+  it('names the setup lock state and the failing stage in the startup-failure report', () => {
+    const command = renderRuntimeBootstrap({
+      descriptor: JSON.stringify(descriptor()),
+      artifactBaseUrl: 'https://runtime.example.com/artifacts',
+      reportUrl: 'https://runtime.example.com/startup',
+      allocationId: 'allocation_test',
+      grant: 'runtime-test-grant',
+      deadlineAt: Date.now() + 300_000,
+    });
+    const script = command.argv[2] ?? '';
+    // A refused lock runs the bounded probe and reports its holder.
+    expect(script).toContain('/usr/bin/flock -n -E 74 9');
+    expect(script).toContain('lock_state=acquired');
+    expect(script).toContain('.setup.diagnostic');
+    expect(script).toContain('"$diag"');
+    expect(script).toContain('stage=install');
+    for (const argument of command.argv)
+      expect(new TextEncoder().encode(argument).byteLength).toBeLessThan(128 * 1024);
+    const syntax = spawnSync('/bin/sh', ['-n'], { input: script, encoding: 'utf8' });
+    expect(syntax.status, syntax.stderr).toBe(0);
   });
 });

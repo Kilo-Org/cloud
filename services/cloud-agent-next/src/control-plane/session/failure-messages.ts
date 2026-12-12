@@ -14,6 +14,8 @@ const CONTROL_REASON_MESSAGES: Record<ControlPlaneFailureReason, string> = {
   runtime_artifact_invalid: 'Runtime artifact verification failed',
   runtime_cli_probe_failed: 'Runtime CLI validation failed',
   runtime_supervisor_missing: 'Runtime supervisor is missing',
+  runtime_startup_failed:
+    'The sandbox runtime could not start after several attempts. Try again shortly.',
   environment_restore_failed:
     'Prepared environment restoration failed. Rebuild the environment and try again.',
   environment_restore_unavailable:

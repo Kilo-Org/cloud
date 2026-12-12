@@ -96,6 +96,8 @@ class Failure extends Error {
   constructor(code) { super(code); this.code = code; }
 }
 function fail(code) { throw new Failure(code); }
+let stage = 'prepare';
+function step(name) { stage = name; }
 function deadline() { if (Date.now() >= C.deadlineAt) fail('deadline_exceeded'); }
 function stat(file) {
   try { return fs.lstatSync(file); }
@@ -127,6 +129,7 @@ function atomicLink(target, link) {
   fs.renameSync(temporary, link);
 }
 function prepare() {
+  step('prepare');
   deadline();
   realDirectory(C.root);
   realDirectory(C.logDirectory);
@@ -135,6 +138,7 @@ function prepare() {
   if (lock && (!lock.isFile() || lock.isSymbolicLink())) fail('artifact_invalid');
 }
 function compatible() {
+  step('compatible');
   const d = C.descriptor;
   const bun = spawnSync('/usr/local/bin/bun', ['--version'], { encoding: 'utf8', timeout: Math.max(1, C.deadlineAt - Date.now()) });
   deadline();
@@ -193,6 +197,7 @@ async function download(artifact) {
   fail(failure);
 }
 async function archive(artifact) {
+  step('archive');
   const file = path.join(C.root, 'archives', artifact.sha256 + '.tar.zst');
   const existing = stat(file);
   if (existing && existing.isFile() && !existing.isSymbolicLink() && existing.size === artifact.transferBytes) {
@@ -218,6 +223,7 @@ async function archive(artifact) {
   return bytes;
 }
 async function extract(artifact) {
+  step('extract');
   const bytes = await archive(artifact);
   deadline();
   let scan;
@@ -250,6 +256,7 @@ function previousRelease() {
   return target;
 }
 function collect(keep) {
+  step('collect');
   // The shell holds the allocation's flock through supervisor exec. No other
   // live runtime can be using these directories while setup holds this lock.
   const referenced = new Set();
@@ -303,6 +310,7 @@ async function install() {
   const cli = await extract(cliArtifact);
   const control = await extract(controlArtifact);
   deadline();
+  step('release');
   const releaseId = hash(JSON.stringify(C.descriptor));
   const namespace = path.join(C.root, 'releases', releaseId);
   realDirectory(namespace);
@@ -313,6 +321,7 @@ async function install() {
   const release = path.join(namespace, randomUUID());
   fs.renameSync(staging, release);
   // Every alias resolves through active, including during the first install.
+  step('link');
   atomicLink(release, path.join(C.root, 'active'));
   for (const alias of C.aliases) {
     realDirectory(path.dirname(alias));
@@ -331,8 +340,45 @@ try {
   if (process.argv.at(-1) === 'preflight') prepare();
   else await install();
 } catch (error) {
+  try {
+    const diagnostic = { stage };
+    if (process.argv.at(-1) !== 'preflight') diagnostic.lock = 'acquired';
+    const code = error && typeof error === 'object' && typeof error.code === 'string' ? error.code : '';
+    if (!(error instanceof Failure) && /^[A-Z][A-Z0-9_]{0,31}$/.test(code)) diagnostic.causeCode = code;
+    fs.writeFileSync(C.diagnosticPath, JSON.stringify(diagnostic));
+  } catch {}
   process.exit(error instanceof Failure ? EXIT[error.code] : EXIT.install_interrupted);
 }
+`;
+
+const LOCK_PROBE = String.raw`
+import fs from 'node:fs';
+const [lock, stage] = process.argv.slice(1);
+const deadline = Date.now() + 1000;
+const result = { lock: 'free', stage };
+let scanned = 0;
+try {
+  for (const name of fs.readdirSync('/proc')) {
+    if (!/^[0-9]+$/.test(name)) continue;
+    if (++scanned > 4096 || Date.now() > deadline) { result.lock = 'probe_failed'; break; }
+    let target;
+    try { target = fs.readlinkSync('/proc/' + name + '/fd/9'); } catch { continue; }
+    if (target !== lock) continue;
+    // An open descriptor is not a holder: the bootstrap that lost the race also
+    // has fd 9 open. Only an flock shows up as a lock line in fdinfo.
+    let info;
+    try { info = fs.readFileSync('/proc/' + name + '/fdinfo/9', 'utf8'); } catch { continue; }
+    if (!/^lock:.*FLOCK/m.test(info)) continue;
+    result.lock = 'held';
+    result.holderPid = Number(name);
+    try {
+      const command = fs.readFileSync('/proc/' + name + '/comm', 'utf8').trim().slice(0, 32);
+      if (/^[A-Za-z0-9._-]+$/.test(command)) result.holderCommand = command;
+    } catch {}
+    break;
+  }
+} catch { result.lock = 'probe_failed'; }
+process.stdout.write(JSON.stringify(result));
 `;
 
 const PROBE = String.raw`
@@ -348,14 +394,27 @@ try {
 `;
 
 const REPORT = String.raw`
-const [url, allocationId, exit] = process.argv.slice(1);
+const [url, allocationId, exit, diagnosticText] = process.argv.slice(1);
 const codes = JSON.parse(process.argv.at(-1));
 const code = Object.keys(codes).find(name => codes[name] === Number(exit)) || 'install_interrupted';
+// Only the bounded facts the bootstrap observed; a malformed or unexpected
+// value is omitted instead of failing the whole report.
+const diagnostic = {};
+try {
+  const parsed = JSON.parse(diagnosticText);
+  if (parsed && typeof parsed === 'object') {
+    if (['acquired', 'held', 'free', 'probe_failed'].includes(parsed.lock)) diagnostic.lock = parsed.lock;
+    if (Number.isInteger(parsed.holderPid) && parsed.holderPid > 0 && parsed.holderPid <= 4194304) diagnostic.lockHolderPid = parsed.holderPid;
+    if (typeof parsed.holderCommand === 'string' && /^[A-Za-z0-9._-]{1,32}$/.test(parsed.holderCommand)) diagnostic.lockHolderCommand = parsed.holderCommand;
+    if (typeof parsed.stage === 'string' && /^[a-z][a-z0-9_]{0,23}$/.test(parsed.stage)) diagnostic.stage = parsed.stage;
+    if (typeof parsed.causeCode === 'string' && /^[A-Z][A-Z0-9_]{0,31}$/.test(parsed.causeCode)) diagnostic.causeCode = parsed.causeCode;
+  }
+} catch {}
 try {
   const response = await fetch(url, { method: 'POST', redirect: 'error',
     signal: AbortSignal.timeout(3000),
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + process.env.SANDBOX_CONTROL_CREDENTIAL },
-    body: JSON.stringify({ allocationId, code }),
+    body: JSON.stringify({ allocationId, code, ...diagnostic }),
   });
   await response.body?.cancel();
 } catch {}
@@ -401,6 +460,7 @@ export function renderRuntimeBootstrap(input: {
     descriptor,
     root: RUNTIME_RESERVED_ROOT,
     logDirectory: SANDBOX_LOG_DIRECTORY,
+    diagnosticPath: `${RUNTIME_RESERVED_ROOT}/.setup.diagnostic`,
     aliases,
     exitCodes,
     nodeMajor: RUNTIME_DISTRIBUTION.nodeMajor,
@@ -429,24 +489,52 @@ export function renderRuntimeBootstrap(input: {
   const installer = shellQuote(`${RUNTIME_ARCHIVE_SCANNER_SOURCE}\n${INSTALLER}`);
   const node = `${environment} /usr/local/bin/node --input-type=module -e`;
   const installNode = `${environment} KILO_RUNTIME_BOOTSTRAP="$bootstrap_config" /usr/local/bin/node --input-type=module -e ${installer}`;
+  const lockPath = `${RUNTIME_RESERVED_ROOT}/.setup.lock`;
   const script = [
     'set -eu',
     'umask 022',
     `bootstrap_config=${shellQuote(config)}`,
+    `diag_file=${shellQuote(`${RUNTIME_RESERVED_ROOT}/.setup.diagnostic`)}`,
+    `lock_file=${shellQuote(lockPath)}`,
+    'diag=""',
+    'lock_state=""',
+    'stage=preflight',
     'startup_exit() {',
     '  startup_rc=$?',
     '  trap - 0',
     '  unset bootstrap_config',
-    `  if [ "$startup_rc" -ne 0 ]; then ${node} ${shellQuote(REPORT)} ${shellQuote(input.reportUrl)} ${shellQuote(input.allocationId)} "$startup_rc" ${shellQuote(JSON.stringify(exitCodes))} >/dev/null 2>&1 || :; fi`,
+    '  if [ "$startup_rc" -ne 0 ]; then',
+    '    if [ -f "$diag_file" ]; then diag=$(head -c 512 "$diag_file" 2>/dev/null) || diag=""; fi',
+    '    if [ -z "$diag" ]; then',
+    '      if [ -n "$lock_state" ]; then',
+    `        diag=$(printf '{"lock":"%s","stage":"%s"}' "$lock_state" "$stage")`,
+    '      else',
+    `        diag=$(printf '{"stage":"%s"}' "$stage")`,
+    '      fi',
+    '    fi',
+    `    ${node} ${shellQuote(REPORT)} ${shellQuote(input.reportUrl)} ${shellQuote(input.allocationId)} "$startup_rc" "$diag" ${shellQuote(JSON.stringify(exitCodes))} >/dev/null 2>&1 || :`,
+    '  fi',
     '  exit "$startup_rc"',
     '}',
     'trap startup_exit 0',
+    'rm -f "$diag_file" || :',
     `${installNode} preflight`,
-    `exec 9>${shellQuote(`${RUNTIME_RESERVED_ROOT}/.setup.lock`)}`,
-    `/usr/bin/flock -n -E ${STARTUP_FAILURES.install_interrupted.exitCode} 9`,
+    'stage=lock',
+    'exec 9>"$lock_file"',
+    `if /usr/bin/flock -n -E ${STARTUP_FAILURES.install_interrupted.exitCode} 9; then`,
+    '  lock_state=acquired',
+    'else',
+    `  lock_rc=$?`,
+    `  diag=$(${node} ${shellQuote(LOCK_PROBE)} "$lock_file" lock 2>/dev/null) || diag=""`,
+    `  if [ -z "$diag" ]; then diag='{"lock":"probe_failed","stage":"lock"}'; fi`,
+    '  exit "$lock_rc"',
+    'fi',
+    'stage=install',
     `cli_path=$(${installNode} install)`,
     'unset bootstrap_config',
+    'stage=supervisor',
     `if [ ! -f ${shellQuote(mainPath)} ]; then exit ${STARTUP_FAILURES.supervisor_missing.exitCode}; fi`,
+    'stage=probe',
     `${node} ${shellQuote(PROBE)} "$cli_path" ${shellQuote(descriptor.cliVersion)} ${shellQuote(String(input.deadlineAt))}`,
     'trap - 0',
     `exec ${environment} KILO_RUNTIME_CLI_PATH="$cli_path" KILO_RUNTIME_HARNESS=${shellQuote(runtimeReleaseHarness(descriptor))} ${mainArgv}`,

@@ -232,6 +232,7 @@ import {
 import {
   STARTUP_FAILURES,
   type StartupFailureCode,
+  type StartupFailureDiagnostic,
 } from '../../sandbox-control/startup-failure.js';
 import type { GrantDiagnostic } from '../../sandbox-control/grant-diagnostic.js';
 import {
@@ -1199,6 +1200,8 @@ function stateToRow(state: AllocationState): typeof allocationTable.$inferInsert
     create_storage_retry_until: state.createStorageRetry?.until ?? null,
     create_storage_retry_count: state.createStorageRetry?.retries ?? 0,
     create_storage_retry_paused: state.createStorageRetry?.paused ?? false,
+    startup_failure_retry_until: state.startupFailureRetry?.until ?? null,
+    startup_failure_retry_attempts: state.startupFailureRetry?.attempts ?? 0,
     stop_attempt: state.stopAttempt,
     stop_pending: state.stopPending,
     stop_at: state.stopAt,
@@ -1225,6 +1228,13 @@ function rowToState(row: AllocationRow): AllocationState {
             until: row.create_storage_retry_until,
             retries: row.create_storage_retry_count,
             paused: row.create_storage_retry_paused,
+          },
+    startupFailureRetry:
+      row.startup_failure_retry_until === null
+        ? null
+        : {
+            until: row.startup_failure_retry_until,
+            attempts: row.startup_failure_retry_attempts,
           },
     stopAttempt: row.stop_attempt,
     stopPending: row.stop_pending,
@@ -4098,11 +4108,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
     });
   }
 
-  async reportStartupFailure(input: {
-    allocationId: string;
-    credential: string;
-    code: StartupFailureCode;
-  }): Promise<boolean> {
+  async reportStartupFailure(
+    input: {
+      allocationId: string;
+      credential: string;
+      code: StartupFailureCode;
+    } & StartupFailureDiagnostic
+  ): Promise<boolean> {
     await this.initialized;
     return this.enqueue(async () => {
       const state = await this.readAllocation();
@@ -4112,8 +4124,14 @@ export class SandboxControlV2 extends DurableObject<Env> {
       )
         return false;
       logControlDiagnostic('runtime_startup_failed', {
+        sandboxId: this.sandboxId,
         allocationId: input.allocationId,
         code: input.code,
+        lock: input.lock,
+        lockHolderPid: input.lockHolderPid,
+        lockHolderCommand: input.lockHolderCommand,
+        stage: input.stage,
+        causeCode: input.causeCode,
       });
       if (
         (input.code === 'workspace_restore_failed' ||
@@ -4925,9 +4943,25 @@ export class SandboxControlV2 extends DurableObject<Env> {
           'error'
         );
       }
+      if (event.type === 'startup-failed') {
+        logControlDiagnostic(
+          'runtime_startup_exhausted',
+          {
+            sandboxId: this.sandboxId,
+            allocationId: event.allocationId,
+            code: event.code,
+            attempts: (previous.startupFailureRetry?.attempts ?? 0) + 1,
+          },
+          'warn'
+        );
+      }
       await this.failPreparingRoutesNow(
         routeFailure,
-        event.type === 'provider-failed' ? 'provider_failed' : 'create_exhausted'
+        event.type === 'provider-failed'
+          ? 'provider_failed'
+          : event.type === 'startup-failed'
+            ? 'runtime_startup_failed'
+            : 'create_exhausted'
       );
     }
     await this.applyRouteEffects(previous, state, event, stopReason);

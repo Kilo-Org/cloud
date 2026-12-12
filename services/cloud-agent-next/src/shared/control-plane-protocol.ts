@@ -285,6 +285,7 @@ export const CONTROL_PLANE_FAILURE_REASON_VALUES = [
   'runtime_artifact_invalid',
   'runtime_cli_probe_failed',
   'runtime_supervisor_missing',
+  'runtime_startup_failed',
   'environment_restore_failed',
   'environment_restore_unavailable',
   'connection_lost',

@@ -45,7 +45,7 @@ export function decodeJws(source: string | InspectedJws): DecodedJws | null {
     return {
       header: header.data,
       payload: inspected ? source.payload : JSON.parse(text.decode(base64url.decode(payloadPart))),
-      signingInput: new TextEncoder().encode(`${headerPart}.${payloadPart}`),
+      signingInput: new Uint8Array(new TextEncoder().encode(`${headerPart}.${payloadPart}`)),
       signature: new Uint8Array(base64url.decode(signaturePart)),
     };
   } catch {

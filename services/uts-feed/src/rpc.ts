@@ -13,7 +13,9 @@ type SafeParseSchema<T> = {
  */
 export type TimedRpcResult<T> =
   | { status: 'ok'; data: T }
-  | { status: 'failed' | 'timed_out' | 'invalid' };
+  | { status: 'failed' }
+  | { status: 'timed_out' }
+  | { status: 'invalid' };
 
 const TIMED_OUT = Symbol('timed out');
 

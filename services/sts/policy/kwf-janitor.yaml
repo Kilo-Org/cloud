@@ -7,6 +7,6 @@ identity:
   serviceAccountEmail: kwf-janitor@kilocode.iam.gserviceaccount.com
   subject: '118171906541744520125'
 secrets:
-  - KWF_GITHUB_REPO_TOKEN
+  - KWF_GITHUB_READER_APP
 scopes:
   - uts:bot-token.mint

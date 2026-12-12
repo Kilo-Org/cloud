@@ -984,6 +984,54 @@ sharedFolder: /workloads/kwf
     const OWN = '/workloads/kwf-janitor';
     const GROUP = '/workloads/kwf';
 
+    it.each([
+      {
+        name: 'KWF_GITHUB_READER_APP',
+        recipients: [
+          'kwf-dashboard',
+          'kwf-drain',
+          'kwf-drain-webhook',
+          'kwf-drain-work',
+          'kwf-janitor',
+          'kwf-janitor-exploit',
+          'kwf-janitor-parity',
+          'kwf-janitor-sentry',
+          'kwf-planner-task',
+          'kwf-review',
+          'kwf-review-work',
+        ],
+      },
+      { name: 'KWF_GITHUB_REPO_TOKEN', recipients: ['kwf-planner-task'] },
+      { name: 'KWF_AUTH_BOUNCER_DEPLOY_KEY', recipients: [] },
+    ])('projects $name only to its authorized production KWF workloads', ({ name, recipients }) => {
+      const actual = policyIndex
+        .all()
+        .filter(({ workload }) => workload.startsWith('kwf-'))
+        .filter(({ workload }) => {
+          const policy = policyIndex.get('production', workload);
+          if (!policy) throw new Error(`Missing production policy for ${workload}`);
+          const own = bundleFolder(policy).path;
+          const entries = [row(GROUP, name, 'group-value')];
+          if (name === 'KWF_AUTH_BOUNCER_DEPLOY_KEY') {
+            entries.push(row(own, name, 'own-value'));
+          }
+          const resolved = resolveWorkloadSecrets(
+            own,
+            policy.secrets,
+            { entries, refused: [] },
+            { entries: [], refused: [] },
+            policy.aliases,
+            policy.localOnlySecrets,
+            undefined,
+            policy.sharedFolder
+          );
+          return Object.hasOwn(resolved.secrets, name);
+        })
+        .map(({ workload }) => workload)
+        .sort();
+      expect(actual).toEqual(recipients);
+    });
+
     it('resolves own, then group, then /shared by exact path only', () => {
       const resolved = resolveWorkloadSecrets(
         OWN,

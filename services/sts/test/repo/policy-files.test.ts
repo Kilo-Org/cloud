@@ -39,7 +39,12 @@ const KWF_WORKLOAD = 'kwf-drain';
 const KWF_FILE = `${KWF_WORKLOAD}.yaml`;
 const KWF_EMAIL = 'kwf-drain@kilocode.iam.gserviceaccount.com';
 const KWF_SUBJECT = '113771608034185910046';
-const KWF_SECRETS = ['KWF_GITHUB_TOKEN', 'KWF_MCP_KEYS', 'KWF_SLACK_BOT_TOKEN'];
+const KWF_SECRETS = [
+  'KWF_GITHUB_READER_APP',
+  'KWF_GITHUB_TOKEN',
+  'KWF_MCP_KEYS',
+  'KWF_SLACK_BOT_TOKEN',
+];
 const KWF_SOURCE = readFileSync(join(serviceRoot, 'policy', KWF_FILE), 'utf8');
 
 describe('policy files', () => {
@@ -95,13 +100,13 @@ describe('policy files', () => {
         workload: 'kwf-dashboard',
         subject: '105620112599043259002',
         scopes: ['uts:bot-token.mint'],
-        secrets: ['KWF_GITHUB_TOKEN', 'KWF_MCP_KEYS'],
+        secrets: ['KWF_GITHUB_READER_APP', 'KWF_GITHUB_TOKEN', 'KWF_MCP_KEYS'],
       },
       {
         workload: 'kwf-drain',
         subject: '113771608034185910046',
         scopes: ['uts:bot-token.mint'],
-        secrets: ['KWF_GITHUB_TOKEN', 'KWF_MCP_KEYS', 'KWF_SLACK_BOT_TOKEN'],
+        secrets: KWF_SECRETS,
       },
       {
         workload: 'kwf-drain-webhook',
@@ -112,6 +117,7 @@ describe('policy files', () => {
           'KWF_FORGE_BITBUCKET_TOKENS',
           'KWF_FORGE_GITHUB_APP',
           'KWF_FORGE_GITLAB_TOKEN',
+          'KWF_GITHUB_READER_APP',
           'KWF_GITHUB_TOKEN',
           'KWF_SLACK_BOT_TOKEN',
         ],
@@ -153,25 +159,25 @@ describe('policy files', () => {
         workload: 'kwf-janitor',
         subject: '118171906541744520125',
         scopes: ['uts:bot-token.mint'],
-        secrets: ['KWF_GITHUB_REPO_TOKEN'],
+        secrets: ['KWF_GITHUB_READER_APP'],
       },
       {
         workload: 'kwf-janitor-exploit',
         subject: '117323258777618861667',
         scopes: ['uts:bot-token.mint'],
-        secrets: ['KWF_AUTH_BOUNCER_DEPLOY_KEY', 'KWF_GITHUB_REPO_TOKEN', 'KWF_ORCA_KEY'],
+        secrets: ['KWF_GITHUB_READER_APP', 'KWF_ORCA_KEY'],
       },
       {
         workload: 'kwf-janitor-parity',
         subject: '107793066714827163226',
         scopes: ['uts:bot-token.mint'],
-        secrets: ['KWF_GITHUB_REPO_TOKEN'],
+        secrets: ['KWF_GITHUB_READER_APP'],
       },
       {
         workload: 'kwf-janitor-sentry',
         subject: '105409492385325761915',
         scopes: ['uts:bot-token.mint', 'internal-read-proxy:sentry.read'],
-        secrets: ['KWF_GITHUB_REPO_TOKEN'],
+        secrets: ['KWF_GITHUB_READER_APP'],
       },
       {
         workload: 'kwf-planner-task',
@@ -183,6 +189,7 @@ describe('policy files', () => {
           'KWF_FORGE_GITHUB_APP',
           'KWF_FORGE_GITLAB_TOKEN',
           'KWF_FORGE_RELAY_GITLAB_PATH',
+          'KWF_GITHUB_READER_APP',
           'KWF_GITHUB_REPO_TOKEN',
           'KWF_LANE_SECRET',
         ],

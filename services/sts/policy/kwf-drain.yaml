@@ -7,6 +7,7 @@ identity:
   serviceAccountEmail: kwf-drain@kilocode.iam.gserviceaccount.com
   subject: '113771608034185910046'
 secrets:
+  - KWF_GITHUB_READER_APP
   - KWF_GITHUB_TOKEN
   - KWF_MCP_KEYS
   - KWF_SLACK_BOT_TOKEN

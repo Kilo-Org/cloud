@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, jest } from '@jest/globals';
+import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import type * as GatewayModelsCache from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import type * as AutoFreeConfigModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-config';
 import type * as AutoFreeStickinessModule from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
@@ -70,6 +70,7 @@ const baseParams = {
   modeHeader: null,
   sessionId: null,
   clientIp: null,
+  telemetry: { sessionId: null, vercelRequestId: null, feature: null },
   isAutoFreeCandidateAllowed: null,
 };
 
@@ -846,6 +847,143 @@ describe('resolveAutoModel — kilo-auto/free branch', () => {
       expect(mockedReadAutoFreeStickyModel).not.toHaveBeenCalled();
       expect(result).toMatchObject({ kind: 'ok' });
       expect(result).not.toHaveProperty('autoFreeStickiness');
+    });
+  });
+
+  describe('resolution telemetry', () => {
+    const telemetry = {
+      sessionId: 'header-session-1',
+      vercelRequestId: 'vercel-request-1',
+      feature: 'code-review',
+    };
+    const user = { id: 'user-1' } as User;
+    const freeParams = {
+      ...baseParams,
+      model: KILO_AUTO_FREE_MODEL.id,
+      apiKind: 'chat_completions' as const,
+      sessionId: 'routing-identity-1',
+      telemetry,
+    };
+    let consoleLog: jest.SpiedFunction<typeof console.log>;
+
+    beforeEach(() => {
+      mockedReadAutoFreeStickyModel.mockReset().mockResolvedValue(null);
+      consoleLog = jest.spyOn(console, 'log').mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      consoleLog.mockRestore();
+    });
+
+    function emitted(): Record<string, unknown> {
+      const lines = consoleLog.mock.calls
+        .map(([line]) => (typeof line === 'string' ? line : null))
+        .filter(
+          (line): line is string => line?.startsWith('{"event":"auto_free_resolution"') ?? false
+        );
+      expect(lines).toHaveLength(1);
+      return JSON.parse(lines[0]) as Record<string, unknown>;
+    }
+
+    it('reports a sticky hit with the request correlation', async () => {
+      mockedReadAutoFreeStickyModel.mockResolvedValue('poolside/laguna-s-2.1:free');
+
+      const result = await resolveAutoModel(freeParams, Promise.resolve(user), zeroBalancePromise);
+
+      expect(result).toMatchObject({
+        kind: 'ok',
+        resolved: { model: 'poolside/laguna-s-2.1:free' },
+      });
+      expect(emitted()).toEqual({
+        event: 'auto_free_resolution',
+        requested_model: 'kilo-auto/free',
+        resolved_model: 'poolside/laguna-s-2.1:free',
+        pick_source: 'sticky',
+        eligible_count: 2,
+        session_id: 'header-session-1',
+        vercel_request_id: 'vercel-request-1',
+        feature: 'code-review',
+        api_kind: 'chat_completions',
+      });
+    });
+
+    it('reports an initial weighted pick on a sticky miss', async () => {
+      const result = await resolveAutoModel(freeParams, Promise.resolve(user), zeroBalancePromise);
+      if (result.kind !== 'ok') throw new Error('expected a routed result');
+
+      expect(emitted()).toMatchObject({
+        requested_model: 'kilo-auto/free',
+        pick_source: 'weighted',
+        resolved_model: result.resolved.model,
+        eligible_count: 2,
+        session_id: 'header-session-1',
+      });
+    });
+
+    it('reports a mid-session repick when the sticky model is no longer configured', async () => {
+      mockedReadAutoFreeStickyModel.mockResolvedValue('retired/model:free');
+
+      const result = await resolveAutoModel(freeParams, Promise.resolve(user), zeroBalancePromise);
+      if (result.kind !== 'ok') throw new Error('expected a routed result');
+
+      expect(result.resolved.model).not.toBe('retired/model:free');
+      expect(emitted()).toMatchObject({
+        pick_source: 'sticky_miss_repick',
+        resolved_model: result.resolved.model,
+        eligible_count: 2,
+      });
+    });
+
+    it('reports a mid-session repick when policy denies the sticky model', async () => {
+      mockedReadAutoFreeStickyModel.mockResolvedValue('nvidia/nemotron-3-ultra-550b-a55b:free');
+
+      await resolveAutoModel(
+        {
+          ...freeParams,
+          isAutoFreeCandidateAllowed: async modelId => modelId === 'poolside/laguna-s-2.1:free',
+        },
+        Promise.resolve(user),
+        zeroBalancePromise
+      );
+
+      expect(emitted()).toMatchObject({
+        pick_source: 'sticky_miss_repick',
+        resolved_model: 'poolside/laguna-s-2.1:free',
+        eligible_count: 1,
+      });
+    });
+
+    it('reports the static fallback pool', async () => {
+      mockedGetConfiguredAutoFreeModels.mockResolvedValue(null);
+
+      const result = await resolveAutoModel(freeParams, Promise.resolve(user), zeroBalancePromise);
+
+      expect(result).toMatchObject({ kind: 'ok', resolved: { model: 'openrouter/free' } });
+      expect(emitted()).toMatchObject({
+        pick_source: 'fallback',
+        resolved_model: 'openrouter/free',
+        eligible_count: 1,
+      });
+    });
+
+    it('carries no user or organization identity', async () => {
+      mockedReadAutoFreeStickyModel.mockResolvedValue('poolside/laguna-s-2.1:free');
+
+      await resolveAutoModel(freeParams, Promise.resolve(user), zeroBalancePromise);
+
+      const event = emitted();
+      expect(Object.keys(event).sort()).toEqual([
+        'api_kind',
+        'eligible_count',
+        'event',
+        'feature',
+        'pick_source',
+        'requested_model',
+        'resolved_model',
+        'session_id',
+        'vercel_request_id',
+      ]);
+      expect(JSON.stringify(event)).not.toContain(user.id);
     });
   });
 

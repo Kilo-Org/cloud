@@ -46,6 +46,11 @@ import {
   readAutoFreeStickyModel,
   type AutoFreeStickiness,
 } from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-stickiness';
+import {
+  emitAutoFreeResolution,
+  type AutoFreePickSource,
+  type AutoFreeResolutionTelemetry,
+} from '@kilocode/web-shared/lib/ai-gateway/auto-model/auto-free-resolution-telemetry';
 import { getOpenRouterChatModelIdsFromDatabase } from '@kilocode/web-shared/lib/ai-gateway/providers/gateway-models-cache';
 import { OrganizationFeaturesUnavailableError } from '@kilocode/web-shared/lib/ai-gateway/organization-features';
 import {
@@ -70,6 +75,8 @@ type ResolveAutoModelParams = {
   sessionId: string | null;
   apiKind: GatewayRequest['kind'] | null;
   clientIp: string | null;
+  /** Correlation for the kilo-auto/free resolution line; never used for routing. */
+  telemetry: AutoFreeResolutionTelemetry;
   isAutoFreeCandidateAllowed: ((modelId: string) => Promise<boolean>) | null;
   // Decisions are lazy so only the selected router captures the request body.
   efficientDecision?: () => Promise<AutoRoutingDecision | null>;
@@ -92,11 +99,13 @@ type ResolveAutoModelParams = {
  * Vercel. Public custom LLMs are eligible when they serve the
  * current `apiKind`; when `apiKind` is null no API-kind filtering is applied.
  */
-async function getEligibleAutoFreeModels(
-  apiKind: GatewayRequest['kind'] | null
-): Promise<ReadonlyArray<AutoFreeModel>> {
+async function getEligibleAutoFreeModels(apiKind: GatewayRequest['kind'] | null): Promise<{
+  models: ReadonlyArray<AutoFreeModel>;
+  /** True when the pool is the static fallback model, not a usable admin configuration. */
+  staticFallback: boolean;
+}> {
   const configuredModels = await getConfiguredAutoFreeModels();
-  if (!configuredModels) return [AUTO_FREE_FALLBACK_MODEL];
+  if (!configuredModels) return { models: [AUTO_FREE_FALLBACK_MODEL], staticFallback: true };
 
   const [openRouterModels, customLlmsById] = await Promise.all([
     getOpenRouterChatModelIdsFromDatabase(),
@@ -115,13 +124,15 @@ async function getEligibleAutoFreeModels(
   };
   const eligible = await Promise.all(configuredModels.map(({ model }) => isEligible(model)));
   const eligibleModels = configuredModels.filter((_model, index) => eligible[index]);
-  return eligibleModels.length > 0 ? eligibleModels : [AUTO_FREE_FALLBACK_MODEL];
+  return eligibleModels.length > 0
+    ? { models: eligibleModels, staticFallback: false }
+    : { models: [AUTO_FREE_FALLBACK_MODEL], staticFallback: true };
 }
 
 export async function getAutoFreeCandidates(
   apiKind: GatewayRequest['kind'] | null
 ): Promise<ReadonlyArray<string>> {
-  const models = await getEligibleAutoFreeModels(apiKind);
+  const { models } = await getEligibleAutoFreeModels(apiKind);
   return models.map(({ model }) => model).toSorted();
 }
 
@@ -358,7 +369,10 @@ export async function resolveAutoModel(
         return { key, model: await readAutoFreeStickyModel(key) };
       })
       .catch(() => null);
-    let candidates = await getEligibleAutoFreeModels(apiKind);
+    const eligible = await getEligibleAutoFreeModels(apiKind);
+    let candidates = eligible.models;
+    // Set by whichever eligibility step forced the static fallback pool.
+    let usedStaticFallback = eligible.staticFallback;
     const isCandidateAllowed = params.isAutoFreeCandidateAllowed;
     if (isCandidateAllowed) {
       const decisions = await Promise.all(
@@ -376,6 +390,7 @@ export async function resolveAutoModel(
         (await isCandidateAllowed(AUTO_FREE_FALLBACK_MODEL.model))
       ) {
         candidates = [AUTO_FREE_FALLBACK_MODEL];
+        usedStaticFallback = true;
       }
     }
     if (candidates.length === 0) {
@@ -383,24 +398,42 @@ export async function resolveAutoModel(
     }
     // Stay on the model that last answered while it is still a candidate.
     const sticky = await stickyPromise;
+    const stickyModel = sticky?.model ?? null;
+    const stickyCandidate = candidates.find(
+      candidate => candidate.weight > 0 && candidate.model === stickyModel
+    );
     const selectedCandidate =
-      candidates.find(candidate => candidate.weight > 0 && candidate.model === sticky?.model) ??
+      stickyCandidate ??
       selectAutoFreeCandidate(
         candidates.toSorted((a, b) => a.model.localeCompare(b.model)),
         'free_routing_' + (await routingIdentityPromise)
       );
-    return selectedCandidate
-      ? {
-          kind: 'ok',
-          resolved: {
-            model: selectedCandidate.model,
-            reasoning: { ...selectedCandidate.reasoning },
-          },
-          ...(sticky
-            ? { autoFreeStickiness: { key: sticky.key, model: selectedCandidate.model } }
-            : {}),
-        }
-      : { kind: 'no_free_models_available' };
+    if (!selectedCandidate) return { kind: 'no_free_models_available' };
+    const pickSource: AutoFreePickSource = usedStaticFallback
+      ? 'fallback'
+      : stickyCandidate
+        ? 'sticky'
+        : stickyModel
+          ? 'sticky_miss_repick'
+          : 'weighted';
+    emitAutoFreeResolution({
+      requestedModel: KILO_AUTO_FREE_MODEL.id,
+      resolvedModel: selectedCandidate.model,
+      pickSource,
+      eligibleCount: candidates.length,
+      apiKind,
+      telemetry: params.telemetry,
+    });
+    return {
+      kind: 'ok',
+      resolved: {
+        model: selectedCandidate.model,
+        reasoning: { ...selectedCandidate.reasoning },
+      },
+      ...(sticky
+        ? { autoFreeStickiness: { key: sticky.key, model: selectedCandidate.model } }
+        : {}),
+    };
   }
   if (model === KILO_AUTO_SMALL_MODEL.id) {
     return {

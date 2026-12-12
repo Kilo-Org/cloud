@@ -113,6 +113,7 @@ function resolveCustomRouterVariant(variant: string) {
       sessionId: null,
       apiKind: 'chat_completions',
       clientIp: null,
+      telemetry: { sessionId: null, vercelRequestId: null, feature: null },
       isAutoFreeCandidateAllowed: null,
       customRouterDecision: async () => ({ kind: 'ok', decision }),
     },

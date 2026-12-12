@@ -493,6 +493,11 @@ async function resolveAutoModelId(
       sessionId: gatewaySessionId(ctx.request, ctx.headers.taskId),
       apiKind: ctx.request.kind,
       clientIp: ctx.ipAddress,
+      telemetry: {
+        sessionId: ctx.headers.sessionId,
+        vercelRequestId: ctx.headers.vercelRequestId,
+        feature: ctx.feature,
+      },
       efficientDecision:
         isAutoEfficientId || autoModel === ORG_AUTO_MODEL.id
           ? () => decisionForRouter('efficient')

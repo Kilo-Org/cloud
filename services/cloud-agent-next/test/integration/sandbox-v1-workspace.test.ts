@@ -1490,6 +1490,26 @@ describe('sandbox v1 workspace spec', () => {
     });
   });
 
+  it('answers an expired preparation credential as a coded refusal, not an RPC failure', async () => {
+    const { stub } = await adoptedStub();
+    await expect(
+      stub.prepareV1WorkspaceSandbox({
+        spec: prepareSpec,
+        credentials: {
+          sessionId: prepareSpec.sessionId,
+          git: { token: 'expired-token', platform: 'github' },
+          expiresAt: Date.now() - 1000,
+        },
+      })
+    ).resolves.toEqual({
+      error: {
+        code: 'credential_expired',
+        message: 'The preparation credential has expired',
+        retryable: true,
+      },
+    });
+  });
+
   it('runs a bounded command and returns its output', async () => {
     const { stub, provider } = await adoptedStub();
     await stub.prepareWorkspaceSandbox({ ensure: {}, spec: prepareSpec });

@@ -912,6 +912,35 @@ class SandboxLaunchDeadlineError extends Error {
   }
 }
 
+/**
+ * A start the caller can act on, such as a workspace that is still stopping or a preparation that
+ * needs a fresh credential. Wake and the v1 prepare answer it as their `error`, so it reaches the
+ * route as a coded refusal instead of an RPC exception.
+ */
+class WorkspaceStartRefusal extends Error {
+  constructor(readonly refusal: ControlPlaneRequestError) {
+    super(refusal.message);
+    this.name = 'WorkspaceStartRefusal';
+  }
+}
+
+function startRefusal(code: string, message: string, retryable: boolean): WorkspaceStartRefusal {
+  return new WorkspaceStartRefusal({ code, message, retryable });
+}
+
+/** The coded refusal a start failed with; anything else is a fault and is thrown on. */
+function refusalOf(error: unknown): ControlPlaneRequestError {
+  if (error instanceof WorkspaceStartRefusal) return error.refusal;
+  if (error instanceof V1Failure) {
+    return {
+      code: error.code,
+      message: error.message,
+      retryable: error.options.retryable ?? false,
+    };
+  }
+  throw error;
+}
+
 /** A provider snapshot start failed; permanent reasons are not retried. */
 class SnapshotStartFailureError extends Error {
   constructor(
@@ -11933,25 +11962,29 @@ export class SandboxControlV2 extends DurableObject<Env> {
       allocation.kind === 'stopping' ||
       (this.requiresSandboxV1() && allocation.unconfirmedProviderRef !== null)
     )
-      throw new Error('The workspace is stopping');
+      throw startRefusal('workspace_stopping', 'The workspace is stopping', true);
     if (
       allocation.kind === 'stopped' &&
       !workspaceCloneCredentialsAvailable(spec, credentials) &&
       !(await this.workspaceDiskCanRestore(workspace))
     )
-      throw new Error('The workspace needs a fresh Git credential to start');
+      throw startRefusal(
+        'credential_expired',
+        'The workspace needs a fresh Git credential to start',
+        true
+      );
     const ensure = this.mergeWorkspaceEnsure(input.ensure);
     const secretError = networkSecretProviderError(
       ensure.provider ?? this.currentProvider(),
       credentials?.networkSecrets
     );
-    if (secretError !== null) throw new Error(secretError);
+    if (secretError !== null) throw startRefusal('invalid_network_secrets', secretError, false);
     const generation = crypto.randomUUID();
     const deadlineAt = Date.now() + this.sandboxTimers().routePreparationMs;
     if (credentials !== undefined && credentials.sessionId !== spec.sessionId)
       throw new Error('The preparation credential names another workspace identity');
     if (credentials?.expiresAt !== undefined && credentials.expiresAt <= Date.now())
-      throw new Error('The preparation credential has expired');
+      throw startRefusal('credential_expired', 'The preparation credential has expired', true);
     // The persisted input carries no env and no credentials: a wake re-prepare
     // uses the restored disk and the stamp, never a secret.
     const persisted = JSON.stringify({
@@ -11968,13 +12001,13 @@ export class SandboxControlV2 extends DurableObject<Env> {
         state.kind === 'stopping' ||
         (this.requiresSandboxV1() && state.unconfirmedProviderRef !== null)
       )
-        throw new Error('The workspace is stopping');
+        throw startRefusal('workspace_stopping', 'The workspace is stopping', true);
       if (
         current.specRevision !== spec.specRevision ||
         (current.prepareSpecJson !== workspace.prepareSpecJson &&
           current.prepareSpecJson !== persisted)
       )
-        throw new Error('The preparation was superseded');
+        throw startRefusal('prepare_superseded', 'The preparation was superseded', true);
       this.fenceWorkspaceSnapshot('preparation');
       if (credentials !== undefined) {
         const now = Date.now();
@@ -11982,7 +12015,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
           credentials.expiresAt ?? Infinity,
           now + this.sandboxTimers().credentialGrantMs
         );
-        if (expiresAt <= now) throw new Error('The preparation credential has expired');
+        if (expiresAt <= now)
+          throw startRefusal('credential_expired', 'The preparation credential has expired', true);
         this.ctx.storage.transactionSync(() => {
           const grants = replaceWorkspaceNetworkSecretGrants(this.db, {
             workspaceId: workspace.workspaceId,
@@ -12002,7 +12036,11 @@ export class SandboxControlV2 extends DurableObject<Env> {
             pinnedHosts !== undefined &&
             grants.some(grant => grant.allowedHosts.some(host => !pinnedHosts.includes(host)))
           )
-            throw new Error('The new network secret hosts require a workspace restart');
+            throw startRefusal(
+              'restart_required',
+              'The new network secret hosts require a workspace restart',
+              false
+            );
           issueWorkspacePrepareGrant(this.db, {
             workspaceId: workspace.workspaceId,
             gitHost: safeGitHost(spec.git?.url),
@@ -12024,7 +12062,8 @@ export class SandboxControlV2 extends DurableObject<Env> {
         attempt: record?.prepareAttempt ?? 0,
         specRevision: workspace.specRevision,
       });
-      if (record === null) throw new Error('The preparation was superseded');
+      if (record === null)
+        throw startRefusal('prepare_superseded', 'The preparation was superseded', true);
       this.workspacePrepareFlight = {
         attempt: record.prepareAttempt,
         generation,
@@ -13507,16 +13546,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       const result = await this.prepareWorkspaceSandbox({ ...input, spec: parsed });
       return { generation: result.generation, preparing: true };
     } catch (error) {
-      if (!(error instanceof V1Failure)) throw error;
-      return {
-        generation: '',
-        preparing: false,
-        error: {
-          code: error.code,
-          message: error.message,
-          retryable: error.options.retryable ?? false,
-        },
-      };
+      return { generation: '', preparing: false, error: refusalOf(error) };
     }
   }
 
@@ -13549,14 +13579,7 @@ export class SandboxControlV2 extends DurableObject<Env> {
       await this.prepareWorkspaceSandbox(input);
       return {};
     } catch (error) {
-      if (!(error instanceof V1Failure)) throw error;
-      return {
-        error: {
-          code: error.code,
-          message: error.message,
-          retryable: error.options.retryable ?? false,
-        },
-      };
+      return { error: refusalOf(error) };
     }
   }
 

@@ -43,12 +43,15 @@ function r2Definition<Body extends { bucket: InternalReadProxyR2Bucket }>(
         target: bucket,
       };
     },
-    async connect(env, deps, body, waitUntil, authToken) {
+    async connect(env, deps, body, waitUntil, principal) {
+      if (principal.kind !== 'admin-token') {
+        return { status: 'forbidden', reason: 'workload_not_allowed' };
+      }
       const client = await connectR2(
         env,
         deps.fetch ?? fetch,
         body.bucket,
-        authToken.allowedBuckets,
+        principal.token.allowedBuckets,
         { waitUntil }
       );
       if ('status' in client) return client;

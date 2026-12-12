@@ -6,6 +6,7 @@ import {
   SentryIssuesGetRequestSchema,
   SentryIssuesListRequestSchema,
   SentryProjectsListRequestSchema,
+  SentryReleasesGetRequestSchema,
   type InternalReadProxyOperation,
   type InternalReadProxySentryResult,
 } from '@kilocode/sts-contracts';
@@ -13,8 +14,13 @@ import { z } from 'zod';
 import type { ProxyRoute, ProxyRouteDefinition } from '../routes';
 import { sha256Hex } from '../token-ledger';
 import { redactSensitive } from '../upstream';
-import { connectSentry, SENTRY_ORG, type SentryResponseMetadata } from './client';
-import { Event, Issue, Project, projectIssues } from './project';
+import {
+  connectSentry,
+  SENTRY_FULL_UPSTREAM_MAX_BYTES,
+  SENTRY_ORG,
+  type SentryResponseMetadata,
+} from './client';
+import { Event, Issue, Project, projectIssues, Release } from './project';
 
 const ORGANIZATION = ['organizations', SENTRY_ORG];
 const Projects = z.array(Project);
@@ -39,15 +45,23 @@ type AuditFields = {
   query?: string;
   statsPeriod?: string;
   limit?: number;
+  environment?: string;
+  start?: string;
+  end?: string;
+  full?: boolean;
+  version?: string;
 };
 
 async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields) {
-  const { project, issueId, shortId, eventId, query } = body;
+  const { project, issueId, shortId, eventId, query, environment, start, end, full, version } =
+    body;
   const preview: string[] = [operation];
   if (project !== undefined) preview.push(`project=${auditId(project)}`);
   if (issueId !== undefined) preview.push(`issueId=${auditId(issueId)}`);
   if (shortId !== undefined) preview.push(`shortId=${auditId(shortId)}`);
   if (eventId !== undefined) preview.push(`eventId=${auditId(eventId)}`);
+  if (environment !== undefined) preview.push(`environment=${auditId(environment)}`);
+  if (version !== undefined) preview.push(`version=${auditId(version)}`);
   if (query !== undefined) preview.push('query=?');
   const request = JSON.stringify({
     operation,
@@ -60,6 +74,11 @@ async function sentryAuditMetadata(operation: SentryOperation, body: AuditFields
     limit: body.limit,
     query,
     hasQuery: Boolean(query),
+    environment,
+    start,
+    end,
+    full,
+    version,
   });
   const target =
     project === undefined ? undefined : SentryAuditTargetSchema.safeParse(auditId(project)).data;
@@ -156,17 +175,25 @@ export function sentryRoutes(
       route(
         'issue.events',
         SentryIssuesEventsRequestSchema,
-        (env, deps, { issueId, cursor, limit }, waitUntil) =>
+        (env, deps, { issueId, cursor, limit, environment, start, end, full }, waitUntil) =>
           connectSentry(
             env,
             deps,
             waitUntil,
             {
               segments: [...ORGANIZATION, 'issues', issueId, 'events'],
-              query: { cursor, per_page: limit },
+              query: {
+                cursor,
+                per_page: limit,
+                environment,
+                start,
+                end,
+                full: full ? 'true' : undefined,
+              },
             },
             Events,
-            (events, metadata) => ({ ...pageMetadata(metadata, events.length), events })
+            (events, metadata) => ({ ...pageMetadata(metadata, events.length), events }),
+            full === true ? SENTRY_FULL_UPSTREAM_MAX_BYTES : undefined
           )
       ),
     ],
@@ -184,6 +211,19 @@ export function sentryRoutes(
             Event,
             (event, { status, durationMs }) => ({ status, durationMs, event })
           )
+      ),
+    ],
+    [
+      INTERNAL_READ_PROXY_PATHS.sentryReleasesGet,
+      route('release.get', SentryReleasesGetRequestSchema, (env, deps, body, waitUntil) =>
+        connectSentry(
+          env,
+          deps,
+          waitUntil,
+          { segments: [...ORGANIZATION, 'releases', body.version] },
+          Release,
+          (release, { status, durationMs }) => ({ status, durationMs, release })
+        )
       ),
     ],
   ];

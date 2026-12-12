@@ -15,6 +15,7 @@ import {
   STS_UTS_SIGNUP_JA4_WRITE,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
+  STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
 } from '@kilocode/sts-contracts';
 import { describe, expect, it } from 'vitest';
@@ -2023,6 +2024,8 @@ describe('phase 2 C1 grants of the shipped policies', () => {
       'internal-read-proxy token management; granted to web in production only',
     [STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE.scope]:
       'internal-read-proxy demotion revocation; granted to web in production only',
+    [STS_INTERNAL_READ_PROXY_SENTRY_READ.scope]:
+      'internal-read-proxy Sentry read; granted to kwf-janitor-sentry in production only',
     [STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ.scope]:
       'reverse eligibility callback; granted to internal-read-proxy in production only',
   };
@@ -2358,6 +2361,24 @@ describe('UTS account grants of the shipped web policy (D151)', () => {
           .map(policy => policy.workload)
       ).toEqual(['web']);
     }
+  });
+
+  it('grants internal-read-proxy:sentry.read only to kwf-janitor-sentry in production', () => {
+    const { audience, scope } = STS_INTERNAL_READ_PROXY_SENTRY_READ;
+    expect(STS_SCOPE_REGISTRY[audience].scopes).toContain(scope);
+    for (const environment of STS_ENVIRONMENTS) {
+      expect(
+        policyIndex
+          .forEnvironment(environment)
+          .filter(policy => policy.scopes.includes(scope))
+          .map(policy => policy.workload)
+          .sort()
+      ).toEqual(environment === 'production' ? ['kwf-janitor-sentry'] : []);
+    }
+    expect(policyIndex.get('production', 'kwf-janitor-sentry')?.audiences).toEqual([
+      'uts',
+      'internal-read-proxy',
+    ]);
   });
 
   it('grants internal-read-proxy only its read-only upstream credentials, in production only', () => {

@@ -347,6 +347,47 @@ describe('internal-read-proxy contracts', () => {
     ).toBe(false);
   });
 
+  it('accepts sentry release.get and workload-actor audit events, and rejects axiom release.get', () => {
+    const sentryAttrs = {
+      ...AXIOM_REQUEST_ATTRS,
+      service: 'sentry',
+      operation: 'release.get',
+      target: 'org',
+    };
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', sentryAttrs)
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.executed', {
+          ...sentryAttrs,
+          resultStatus: 'ok',
+          durationMs: 40,
+          bytesOut: 2048,
+        })
+      )
+    ).toBe(true);
+    expect(
+      isInternalReadProxyAuditEvent(
+        eventWith('ai.kilo.internal_read_proxy.query.admitted', {
+          ...sentryAttrs,
+          service: 'axiom',
+        })
+      )
+    ).toBe(false);
+    const workloadEvent = eventWith('ai.kilo.internal_read_proxy.query.executed', {
+      ...sentryAttrs,
+      resultStatus: 'ok',
+      durationMs: 40,
+      bytesOut: 2048,
+    });
+    workloadEvent.data.actor = { kind: 'workload', id: 'kwf-janitor-sentry' };
+    expect(isInternalReadProxyAuditEvent(workloadEvent)).toBe(true);
+    expect(isInternalReadProxyAuditEvent(sampleEvent())).toBe(true);
+  });
+
   it('rejects an operation that belongs to another service', () => {
     expect(
       isInternalReadProxyAuditEvent(

@@ -1,5 +1,6 @@
 import { AudienceSchema, ScopeSchema, scopeAudience } from './token';
 import {
+  STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
@@ -1178,6 +1179,7 @@ const REGISTERED_SCOPES: readonly { audience: string; scope: string }[] = [
   // and demotion revocation; granted to `web` in production only.
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
+  STS_INTERNAL_READ_PROXY_SENTRY_READ,
 ];
 
 export const STS_SCOPE_REGISTRY: StsScopeRegistry = Object.fromEntries(

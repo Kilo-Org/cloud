@@ -6,6 +6,51 @@ export const SentryProjectSlugSchema = z.string().regex(/^(?![+-]?\d+$)[a-z0-9_-
 export const SentryIssueIdSchema = z.string().regex(/^\d{1,20}$/);
 export const SentryShortIdSchema = z.string().regex(/^[A-Z0-9_-]{1,100}-[A-Z0-9]{1,24}$/);
 export const SentryEventIdSchema = z.string().regex(/^[0-9a-f]{32}$/);
+export const SentryEnvironmentSchema = z.string().regex(/^[A-Za-z0-9._-]{1,64}$/);
+export const SentryReleaseVersionSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._+@-]{0,199}$/);
+
+const Window = {
+  environment: SentryEnvironmentSchema.optional(),
+  start: z.iso.datetime().optional(),
+  end: z.iso.datetime().optional(),
+};
+const SENTRY_WINDOW_MAX_MS = 90 * 24 * 60 * 60 * 1000;
+
+function refineSentryWindow(
+  value: { start?: string; end?: string; statsPeriod?: string },
+  ctx: z.RefinementCtx
+): void {
+  const hasStart = value.start !== undefined;
+  const hasEnd = value.end !== undefined;
+  if (hasStart !== hasEnd) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'start and end must be provided together',
+      path: [hasStart ? 'end' : 'start'],
+    });
+    return;
+  }
+  if (value.statsPeriod !== undefined && hasStart) {
+    ctx.addIssue({
+      code: 'custom',
+      message: 'statsPeriod cannot be combined with start and end',
+      path: ['statsPeriod'],
+    });
+  }
+  if (hasStart && hasEnd) {
+    const startMs = Date.parse(value.start as string);
+    const endMs = Date.parse(value.end as string);
+    if (!(endMs > startMs)) {
+      ctx.addIssue({ code: 'custom', message: 'end must be after start', path: ['end'] });
+    } else if (endMs - startMs > SENTRY_WINDOW_MAX_MS) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'start and end window exceeds 90 days',
+        path: ['end'],
+      });
+    }
+  }
+}
 
 const Cursor = { cursor: SentryCursorSchema.optional() };
 const Limit = { limit: z.number().int().min(1).max(100).optional() };
@@ -116,29 +161,39 @@ export function isAllowedSentryQuery(query: string): boolean {
   return true;
 }
 export const SentryProjectsListRequestSchema = z.strictObject(Cursor);
-export const SentryIssuesListRequestSchema = z.strictObject({
-  project: SentryProjectSlugSchema.optional(),
-  query: z
-    .string()
-    .max(512)
-    .refine(isAllowedSentryQuery, 'Sentry query uses a disallowed filter key')
-    .optional(),
-  statsPeriod: z.enum(['1h', '24h', '7d', '14d', '30d', '90d']).optional(),
-  ...Cursor,
-  ...Limit,
-});
+export const SentryIssuesListRequestSchema = z
+  .strictObject({
+    project: SentryProjectSlugSchema.optional(),
+    query: z
+      .string()
+      .max(512)
+      .refine(isAllowedSentryQuery, 'Sentry query uses a disallowed filter key')
+      .optional(),
+    statsPeriod: z.enum(['1h', '24h', '7d', '14d', '30d', '90d']).optional(),
+    ...Window,
+    ...Cursor,
+    ...Limit,
+  })
+  .superRefine(refineSentryWindow);
 export const SentryIssuesGetRequestSchema = z.union([
   z.strictObject({ issueId: SentryIssueIdSchema }),
   z.strictObject({ shortId: SentryShortIdSchema }),
 ]);
-export const SentryIssuesEventsRequestSchema = z.strictObject({
-  issueId: SentryIssueIdSchema,
-  ...Cursor,
-  ...Limit,
-});
+export const SentryIssuesEventsRequestSchema = z
+  .strictObject({
+    issueId: SentryIssueIdSchema,
+    ...Window,
+    full: z.boolean().optional(),
+    ...Cursor,
+    ...Limit,
+  })
+  .superRefine(refineSentryWindow);
 export const SentryEventsGetRequestSchema = z.strictObject({
   project: SentryProjectSlugSchema,
   eventId: SentryEventIdSchema,
+});
+export const SentryReleasesGetRequestSchema = z.strictObject({
+  version: SentryReleaseVersionSchema,
 });
 
 const OptionalText = z.string().nullable().optional();
@@ -206,6 +261,8 @@ export const SentryEventProjectionSchema = z.strictObject({
   platform: OptionalText,
   release: OptionalText,
   environment: OptionalText,
+  groupID: OptionalText,
+  projectID: OptionalText,
   tags: z.array(z.strictObject({ key: SentryTagKeySchema, value: z.string() })).optional(),
   exception: z
     .strictObject({
@@ -230,6 +287,22 @@ export const SentryEventProjectionSchema = z.strictObject({
       })
     )
     .optional(),
+  stacktrace: z.strictObject({ frames: z.array(SentryFrameSchema) }).optional(),
+  threads: z
+    .array(
+      z.strictObject({
+        crashed: z.boolean().nullable().optional(),
+        current: z.boolean().nullable().optional(),
+        stacktrace: z.strictObject({ frames: z.array(SentryFrameSchema) }).optional(),
+      })
+    )
+    .optional(),
+});
+
+export const SentryReleaseProjectionSchema = z.strictObject({
+  version: z.string(),
+  dateCreated: OptionalText,
+  lastCommit: z.strictObject({ id: z.string() }).nullable().optional(),
 });
 
 const Ok = { status: z.literal('ok'), durationMs: z.number().int().nonnegative() };
@@ -245,6 +318,7 @@ export const InternalReadProxySentryResultSchema = z.union([
   z.strictObject({ ...Ok, issue: SentryIssueProjectionSchema }),
   z.strictObject({ ...Page, events: z.array(SentryEventProjectionSchema) }),
   z.strictObject({ ...Ok, event: SentryEventProjectionSchema }),
+  z.strictObject({ ...Ok, release: SentryReleaseProjectionSchema }),
   InternalReadProxyServiceErrorSchema,
 ]);
 export type InternalReadProxySentryResult = z.infer<typeof InternalReadProxySentryResultSchema>;

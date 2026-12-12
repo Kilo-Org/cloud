@@ -16,6 +16,8 @@ import {
 export const SENTRY_ORG = 'anaconda-nq';
 const SENTRY_API_BASE = 'https://sentry.io/api/0';
 const SENTRY_MAX_BYTES = 2 * 1024 * 1024;
+/** Upstream read cap for `full` issue events, whose payloads far exceed the projected response. */
+export const SENTRY_FULL_UPSTREAM_MAX_BYTES = 8 * 1024 * 1024;
 const SENTRY_TIMEOUT_MS = 15_000;
 
 type SentryRequest = {
@@ -48,7 +50,8 @@ export async function connectSentry<Payload>(
   waitUntil: (promise: Promise<unknown>) => void,
   request: SentryRequest,
   projection: z.ZodType<Payload>,
-  buildResult: (data: Payload, metadata: SentryResponseMetadata) => SentryOk
+  buildResult: (data: Payload, metadata: SentryResponseMetadata) => SentryOk,
+  maxUpstreamBytes: number = SENTRY_MAX_BYTES
 ): Promise<RouteExecutor | InternalReadProxyServiceError> {
   const secret = await readRequiredProxySecret(env, 'IRP_SENTRY_READ_TOKEN', { waitUntil });
   if (!secret.ok) return secret.refusal;
@@ -90,7 +93,7 @@ export async function connectSentry<Payload>(
       );
     }
 
-    const read = await readBoundedResponse(response, SENTRY_MAX_BYTES, startedAt + timeoutMs);
+    const read = await readBoundedResponse(response, maxUpstreamBytes, startedAt + timeoutMs);
     if (!read.ok) {
       if (read.kind === 'unavailable') {
         return encodeRouteOutput(

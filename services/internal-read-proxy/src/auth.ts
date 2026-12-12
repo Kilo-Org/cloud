@@ -2,6 +2,8 @@ import {
   INTERNAL_READ_PROXY_AUDIENCE,
   INTERNAL_READ_PROXY_STAFF_MANAGE_SCOPE,
   InternalReadProxyEligibilityResponseSchema,
+  InternalReadProxyTokenIdSchema,
+  STS_INTERNAL_READ_PROXY_SENTRY_READ,
   STS_INTERNAL_READ_PROXY_SUBJECTS_REVOKE,
   STS_INTERNAL_READ_PROXY_TOKENS_MANAGE,
   STS_WEB_INTERNAL_READ_PROXY_ELIGIBILITY_READ,
@@ -156,6 +158,52 @@ export async function verifyWebWorkloadToken(
     return { ok: false, kind: 'identity_rejected' };
   }
   return { ok: true, workload: result.caller.workload };
+}
+
+export type SentryWorkloadAuthResult =
+  | { ok: true; workload: string; jti: string; expiresAtMs: number }
+  | { ok: false; kind: 'unauthorized' | 'unavailable'; retryAfterSeconds?: number };
+
+/**
+ * Verifies the `kwf-janitor-sentry` STS workload JWT for Sentry data-plane routes. Mirrors
+ * `verifyWebWorkloadToken`'s pin: the scope is `internal-read-proxy:sentry.read`, the credential
+ * must be an STS access token from the named service workload, and `jti` (the audit `tokenId`)
+ * must be a UUID. A verifier 503 maps to `unavailable` (retry-after 15); every other failure is
+ * `unauthorized`.
+ */
+export async function verifySentryWorkloadToken(
+  request: Request,
+  verifier: Verifier<false>,
+  waitUntil: WaitUntil
+): Promise<SentryWorkloadAuthResult> {
+  const auth = request.headers.get('authorization');
+  if (auth === null) return { ok: false, kind: 'unauthorized' };
+  const result = await verifier.verify(
+    auth,
+    { issuer: 'sts', scope: STS_INTERNAL_READ_PROXY_SENTRY_READ.scope },
+    { waitUntil }
+  );
+  if (!result.ok) {
+    return result.status === 503
+      ? { ok: false, kind: 'unavailable', retryAfterSeconds: 15 }
+      : { ok: false, kind: 'unauthorized' };
+  }
+  if (
+    result.credential !== 'access_token' ||
+    result.issuerKind !== 'sts' ||
+    result.caller.kind !== 'service' ||
+    result.caller.workload !== 'kwf-janitor-sentry'
+  ) {
+    return { ok: false, kind: 'unauthorized' };
+  }
+  const jti = InternalReadProxyTokenIdSchema.safeParse(result.claims.jti);
+  if (!jti.success) return { ok: false, kind: 'unauthorized' };
+  return {
+    ok: true,
+    workload: result.caller.workload,
+    jti: jti.data,
+    expiresAtMs: result.claims.exp * 1000,
+  };
 }
 
 export async function verifyManageRequest(

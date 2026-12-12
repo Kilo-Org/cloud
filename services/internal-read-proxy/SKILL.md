@@ -30,7 +30,7 @@ service (see [`README.md`](./README.md)).
 |---|---|---|
 | `db` | `sql`, `explain` | `/v1/db/query`, `/v1/db/explain` |
 | `axiom` | `apl` | `/v1/axiom/apl` |
-| `sentry` | `sentry` | `/v1/sentry/projects/list`, `/v1/sentry/issues/list`, `/v1/sentry/issues/get`, `/v1/sentry/issues/events`, `/v1/sentry/events/get` |
+| `sentry` | `sentry` | `/v1/sentry/projects/list`, `/v1/sentry/issues/list`, `/v1/sentry/issues/get`, `/v1/sentry/issues/events`, `/v1/sentry/events/get`, `/v1/sentry/releases/get` |
 | `r2` | `r2` | `/v1/r2/list`, `/v1/r2/head`, `/v1/r2/get` |
 | `analytics-engine` | `ae` | `/v1/analytics-engine/sql` |
 

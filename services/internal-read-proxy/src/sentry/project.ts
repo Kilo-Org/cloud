@@ -225,6 +225,34 @@ const Exception = z.object({
   ),
 });
 
+const Stacktrace = z.object({ frames: z.array(Frame) });
+const Threads = z.object({
+  values: z.array(
+    z.object({
+      crashed: z.boolean().nullish().catch(undefined),
+      current: z.boolean().nullish().catch(undefined),
+      stacktrace: Stacktrace.optional().catch(undefined),
+    })
+  ),
+});
+// Sentry reports ids as strings on some endpoints and numbers on others; project both as text.
+const OptionalIdText = z
+  .union([
+    Text,
+    z
+      .number()
+      .int()
+      .transform(value => String(value)),
+  ])
+  .nullish()
+  .catch(undefined);
+
+export const Release = z.object({
+  version: Text,
+  dateCreated: OptionalText,
+  lastCommit: z.object({ id: Text }).nullish().catch(undefined),
+});
+
 const Breadcrumbs = z.object({
   values: z.array(
     z.object({
@@ -252,6 +280,8 @@ export const Event = z
       .nullish()
       .catch(undefined),
     environment: OptionalText,
+    groupID: OptionalIdText,
+    projectID: OptionalIdText,
     tags: z
       .array(Tag.nullable().catch(null))
       .transform(tags => tags.filter(tag => tag !== null))
@@ -273,5 +303,9 @@ export const Event = z
       environment: event.environment ?? tag('environment'),
       exception: Exception.safeParse(entry('exception')).data,
       breadcrumbs: Breadcrumbs.safeParse(entry('breadcrumbs')).data?.values,
+      stacktrace: Stacktrace.safeParse(entry('stacktrace')).data,
+      threads: Threads.safeParse(entry('threads')).data?.values.filter(
+        thread => thread.crashed === true || thread.current === true
+      ),
     };
   });

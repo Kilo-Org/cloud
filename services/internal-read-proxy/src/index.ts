@@ -8,14 +8,9 @@ import {
   InternalReadProxyMintRequestSchema,
   InternalReadProxyRevokeRequestSchema,
   InternalReadProxyRevokeSubjectRequestSchema,
-  OCSF_API_ACTIVITY,
-  OCSF_CLASS,
   isInternalReadProxyServiceEnabled,
-  serviceResultHttpStatus,
-  type AuditEvent,
   type InternalReadProxyKnownService,
   type InternalReadProxyManageResult,
-  type InternalReadProxyServiceError,
   type InternalReadProxyTokenSummary,
 } from '@kilocode/sts-contracts';
 import {
@@ -25,20 +20,20 @@ import {
   verifyManageRequest,
   verifyQueryAuthority,
   verifyRevokeSubjectRequest,
+  verifySentryWorkloadToken,
   type AuthDeps,
 } from './auth';
 import { AuditDO } from './audit-do';
 import { auditShardStub, readConfig, tokenLedgerStub, type Env, type ProxyConfig } from './env';
+import { findRoute, type RouteDeps } from './routes';
 import {
-  encodeRouteOutput,
-  findRoute,
-  type RouteConnectionRefusal,
-  type RouteDeps,
-  type RouteExecutionOutput,
-  type RouteExecutor,
-  type RouteResult,
-} from './routes';
-import { TokenLedgerDO, sha256Hex } from './token-ledger';
+  buildQueryAuditEvent,
+  jsonResponse,
+  queryAuditShard,
+  runAdmittedQuery,
+  type ConfirmDispatchResult,
+} from './query-execution';
+import { TokenLedgerDO, sha256Hex, type AdmitWorkloadExecutionOutcome } from './token-ledger';
 import { readBoundedBody } from './upstream';
 
 export { AuditDO, TokenLedgerDO };
@@ -58,15 +53,6 @@ const LEDGER_UNAVAILABLE: InternalReadProxyManageResult = {
   status: 'unavailable',
   retryAfterSeconds: 10,
 };
-
-function jsonResponse(body: unknown, status: number, retryAfterSeconds?: number): Response {
-  const headers: Record<string, string> = {
-    'content-type': 'application/json',
-    'cache-control': 'no-store',
-  };
-  if (retryAfterSeconds !== undefined) headers['retry-after'] = String(retryAfterSeconds);
-  return new Response(JSON.stringify(body), { status, headers });
-}
 
 function manageResponse(result: InternalReadProxyManageResult): Response {
   return jsonResponse(
@@ -98,25 +84,6 @@ function manageHttpStatus(result: InternalReadProxyManageResult): number {
     case 'unavailable':
       return 503;
   }
-}
-
-function retryAfterOf(result: RouteResult): number | undefined {
-  return result.status === 'unavailable' || result.status === 'rate_limited'
-    ? result.retryAfterSeconds
-    : undefined;
-}
-
-function serviceResponse(output: RouteExecutionOutput): Response {
-  const headers: Record<string, string> = {
-    'content-type': 'application/json',
-    'cache-control': 'no-store',
-  };
-  const retryAfter = retryAfterOf(output.result);
-  if (retryAfter !== undefined) headers['retry-after'] = String(retryAfter);
-  return new Response(output.encodedBody, {
-    status: serviceResultHttpStatus(output.result),
-    headers,
-  });
 }
 
 function invalidRequest(message: string, status = 400): Response {
@@ -186,51 +153,6 @@ function sumRevoked(
     revokedCount += result.revokedCount;
   }
   return { status: 'revoked', revokedCount };
-}
-
-function queryAuditShard(tokenId: string): 0 | 1 | 2 | 3 {
-  let acc = 0;
-  for (let i = 0; i < tokenId.length; i += 1) acc = (acc * 31 + tokenId.charCodeAt(i)) & 0xff;
-  return (acc & 3) as 0 | 1 | 2 | 3;
-}
-
-/** Tagged result of the connect-admit-dispatch sequence after ledger admission. */
-type DispatchOutcome =
-  | { kind: 'refused'; refusal: RouteConnectionRefusal }
-  | { kind: 'revoked' }
-  | { kind: 'unavailable'; requestAttributes: Record<string, unknown> }
-  | {
-      kind: 'executed';
-      requestAttributes: Record<string, unknown>;
-      output: RouteExecutionOutput;
-    };
-
-function buildQueryAuditEvent(
-  config: ProxyConfig,
-  type:
-    | 'ai.kilo.internal_read_proxy.query.admitted'
-    | 'ai.kilo.internal_read_proxy.query.executed'
-    | 'ai.kilo.internal_read_proxy.query.denied'
-    | 'ai.kilo.internal_read_proxy.query.failed',
-  outcome: 'success' | 'failure' | 'denied',
-  actorId: string,
-  attributes: AuditEvent['data']['attributes']
-): AuditEvent {
-  return {
-    specversion: '1.0',
-    id: crypto.randomUUID(),
-    source: `kilo:internal-read-proxy:${config.environment}`,
-    type,
-    time: new Date().toISOString(),
-    datacontenttype: 'application/json',
-    data: {
-      classUid: OCSF_CLASS.apiActivity,
-      activityId: OCSF_API_ACTIVITY.read,
-      outcome,
-      actor: { kind: 'user', id: actorId },
-      attributes,
-    },
-  };
 }
 
 function defaultAuthDeps(env: Env, config: ProxyConfig): AuthDeps | null {
@@ -445,14 +367,84 @@ export async function handleRequest(
     return manageResponse(sumRevoked(results));
   }
 
-  // --- Data-plane routes (`Bearer kilo_irp_<service>_...`) ---
+  // --- Data-plane routes (`Bearer kilo_irp_<service>_...`, or an STS workload JWT on Sentry) ---
   const route = findRoute(url.pathname);
   if (route !== undefined && isInternalReadProxyServiceEnabled(route.service)) {
+    const { service, operation } = route;
     const rawToken = extractBearer(request, 'authorization');
+    // STS workload branch: a bearer without the `kilo_irp_` prefix reaches workload verification
+    // only on a Sentry route. Any other route refuses before the body is read, before the
+    // verifier runs, and before any ledger or upstream call.
+    if (rawToken !== null && !rawToken.startsWith(INTERNAL_READ_PROXY_TOKEN_PREFIX)) {
+      if (service !== 'sentry') {
+        return jsonResponse({ status: 'unauthorized' }, 401);
+      }
+      const workloadBodyRead = await readBoundedJson(request);
+      if (!workloadBodyRead.ok) {
+        return invalidRequest(workloadBodyRead.message, workloadBodyRead.status);
+      }
+      const workloadRouteRequest = route.parse(workloadBodyRead.value);
+      if (workloadRouteRequest === null) {
+        return invalidRequest(route.invalidBodyMessage);
+      }
+      const workloadAuth = await verifySentryWorkloadToken(request, authDeps.verifier, waitUntil);
+      if (!workloadAuth.ok) {
+        return workloadAuth.kind === 'unavailable'
+          ? jsonResponse(
+              { status: 'unavailable', retryAfterSeconds: workloadAuth.retryAfterSeconds ?? 15 },
+              503,
+              workloadAuth.retryAfterSeconds ?? 15
+            )
+          : jsonResponse({ status: 'unauthorized' }, 401);
+      }
+      const workloadLedger = tokenLedgerStub(env, config, 'sentry');
+      const workloadNowMs = deps.nowMs?.();
+      let workloadAdmission: AdmitWorkloadExecutionOutcome;
+      try {
+        workloadAdmission = await workloadLedger.admitWorkloadExecution({
+          workload: workloadAuth.workload,
+          service: 'sentry',
+          ...(workloadNowMs === undefined ? {} : { nowMs: workloadNowMs }),
+        });
+      } catch {
+        return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
+      }
+      if (workloadAdmission.status === 'rate_limited') {
+        return jsonResponse(workloadAdmission, 429, workloadAdmission.retryAfterSeconds);
+      }
+      const workloadShard = queryAuditShard(workloadAuth.jti);
+      const workloadAuditDo = auditShardStub(env, config, workloadShard);
+      const confirmWorkloadDispatch = async (): Promise<ConfirmDispatchResult> =>
+        Date.now() >= workloadAuth.expiresAtMs ? { status: 'expired' } : { status: 'ok' };
+      return await runAdmittedQuery({
+        config,
+        env,
+        deps,
+        waitUntil,
+        routeRequest: workloadRouteRequest,
+        service,
+        operation,
+        actor: { kind: 'workload', id: workloadAuth.workload },
+        auditTokenId: workloadAuth.jti,
+        principal: { kind: 'workload', workload: workloadAuth.workload },
+        lease: workloadAdmission,
+        confirmDispatch: confirmWorkloadDispatch,
+        reconfirmDispatch: confirmWorkloadDispatch,
+        recordAudit: async event => {
+          await workloadAuditDo.record(workloadShard, event);
+        },
+        releaseLease: async () => {
+          await workloadLedger.releaseWorkloadLease({
+            workload: workloadAuth.workload,
+            leaseId: workloadAdmission.leaseId,
+          });
+        },
+      });
+    }
     if (
       rawToken === null ||
       !INTERNAL_READ_PROXY_TOKEN_PATTERN.test(rawToken) ||
-      !rawToken.startsWith(`${INTERNAL_READ_PROXY_TOKEN_PREFIX}${route.service}_`)
+      !rawToken.startsWith(`${INTERNAL_READ_PROXY_TOKEN_PREFIX}${service}_`)
     ) {
       return jsonResponse({ status: 'unauthorized' }, 401);
     }
@@ -466,7 +458,6 @@ export async function handleRequest(
     if (routeRequest === null) {
       return invalidRequest(route.invalidBodyMessage);
     }
-    const { service, operation } = route;
 
     const tokenHash = await sha256Hex(rawToken);
     const ledger = tokenLedgerStub(env, config, service);
@@ -525,7 +516,7 @@ export async function handleRequest(
             config,
             'ai.kilo.internal_read_proxy.query.denied',
             'denied',
-            authToken.subject,
+            { kind: 'user', id: authToken.subject },
             {
               service,
               tokenId: authToken.tokenId,
@@ -558,192 +549,53 @@ export async function handleRequest(
       return jsonResponse({ status: 'unauthorized' }, 401);
     }
     const lease = admission;
-
-    // Releases the concurrency lease exactly once, overlapped with the outcome audit when one
-    // is recorded. Returns false only when a required audit record failed.
-    const auditAndRelease = async (event: AuditEvent | null): Promise<boolean> => {
-      let auditOk = true;
-      const releasePromise = ledger
-        .releaseConcurrencyLease({ subject: authToken.subject, leaseId: lease.leaseId })
-        .catch(() => undefined);
-      const auditPromise =
-        event === null
-          ? Promise.resolve()
-          : auditDo.record(shard, event).catch(() => {
-              auditOk = false;
-            });
-      await Promise.allSettled([releasePromise, auditPromise]);
-      return auditOk;
+    const confirmInput = {
+      tokenId: authToken.tokenId,
+      subject: authToken.subject,
+      service,
+      leaseId: lease.leaseId,
+      permissionGeneration: authToken.permissionGeneration,
+      ...(nowMs === undefined ? {} : { nowMs }),
     };
-
-    const runDispatch = async (): Promise<DispatchOutcome> => {
-      let executor: RouteExecutor | RouteConnectionRefusal;
-      try {
-        executor = await routeRequest.connect(env, deps, waitUntil, authToken);
-      } catch {
-        return { kind: 'refused', refusal: { status: 'unavailable', retryAfterSeconds: 30 } };
-      }
-      if (typeof executor !== 'function') return { kind: 'refused', refusal: executor };
-      let requestAttributes: Record<string, unknown>;
-      try {
-        requestAttributes = await routeRequest.buildAuditMetadata();
-      } catch {
-        return { kind: 'refused', refusal: { status: 'unavailable', retryAfterSeconds: 30 } };
-      }
-      // Fail-closed admission: the admitted event commits atomically with dispatch confirmation
-      // inside the ledger, so a revoked token or a failed ledger write never dispatches unaudited.
-      const admittedEvent = buildQueryAuditEvent(
-        config,
-        'ai.kilo.internal_read_proxy.query.admitted',
-        'success',
-        authToken.subject,
-        { service, tokenId: authToken.tokenId, operation, ...requestAttributes }
-      );
-      const confirmInput = {
-        tokenId: authToken.tokenId,
-        subject: authToken.subject,
-        service,
-        leaseId: lease.leaseId,
-        permissionGeneration: authToken.permissionGeneration,
-        ...(nowMs === undefined ? {} : { nowMs }),
-      };
-      let dispatchCheck: { status: 'ok'; admittedRecorded?: true } | { status: 'unauthorized' };
-      try {
-        dispatchCheck = await ledger.confirmDispatch({ ...confirmInput, admittedEvent });
-      } catch {
-        return { kind: 'unavailable', requestAttributes };
-      }
-      if (dispatchCheck.status !== 'ok') return { kind: 'revoked' };
-      // Mixed-version rolling deploy guard: an older TokenLedgerDO ignores `admittedEvent` and
-      // omits `admittedRecorded`, so fall back to `AuditDO.record` fail-closed and reconfirm
-      // dispatch afterwards so a revocation during the fallback wait still aborts execution.
-      if (dispatchCheck.admittedRecorded !== true) {
-        try {
-          await auditDo.record(shard, admittedEvent);
-          if ((await ledger.confirmDispatch(confirmInput)).status !== 'ok') {
-            return { kind: 'revoked' };
-          }
-        } catch {
-          return { kind: 'unavailable', requestAttributes };
-        }
-      }
-      const hardDeadlineMs = lease.expiresAtMs - 2_000;
-      if (hardDeadlineMs - Date.now() <= 1_000) {
-        const res: InternalReadProxyServiceError = { status: 'timeout' };
-        return { kind: 'executed', requestAttributes, output: encodeRouteOutput(res) };
-      }
-      try {
-        return {
-          kind: 'executed',
-          requestAttributes,
-          output: await executor({ hardDeadlineMs }),
-        };
-      } catch {
-        const res: InternalReadProxyServiceError = {
-          status: 'unavailable',
-          retryAfterSeconds: 30,
-        };
-        return { kind: 'executed', requestAttributes, output: encodeRouteOutput(res) };
-      }
-    };
-
-    const dispatch = await runDispatch();
-    switch (dispatch.kind) {
-      case 'refused': {
-        const { refusal } = dispatch;
-        if (refusal.status === 'forbidden') {
-          const { reason, target } = refusal;
-          await auditAndRelease(
-            buildQueryAuditEvent(
-              config,
-              'ai.kilo.internal_read_proxy.query.denied',
-              'denied',
-              authToken.subject,
-              {
-                service,
-                tokenId: authToken.tokenId,
-                operation,
-                reason,
-                ...(target === undefined ? {} : { target }),
-              }
-            )
-          );
-          return serviceResponse(encodeRouteOutput({ status: 'forbidden', reason }));
-        }
-        await auditAndRelease(null);
-        return serviceResponse(encodeRouteOutput(refusal));
-      }
-      case 'revoked': {
-        await auditAndRelease(
-          buildQueryAuditEvent(
-            config,
-            'ai.kilo.internal_read_proxy.query.denied',
-            'denied',
-            authToken.subject,
-            {
-              service,
-              tokenId: authToken.tokenId,
-              operation,
-              reason: 'revoked_before_dispatch',
-            }
-          )
-        );
-        return jsonResponse({ status: 'unauthorized' }, 401);
-      }
-      case 'unavailable': {
-        await auditAndRelease(
-          buildQueryAuditEvent(
-            config,
-            'ai.kilo.internal_read_proxy.query.failed',
-            'failure',
-            authToken.subject,
-            {
-              service,
-              tokenId: authToken.tokenId,
-              operation,
-              ...dispatch.requestAttributes,
-              resultStatus: 'unavailable',
-              bytesOut: 0,
-            }
-          )
-        );
-        return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
-      }
-      case 'executed': {
-        const { output, requestAttributes } = dispatch;
-        const { result } = output;
-        // Fail-closed post-execution audit before disclosing results, overlapped with lease release.
-        const auditOk = await auditAndRelease(
-          buildQueryAuditEvent(
-            config,
-            result.status === 'ok'
-              ? 'ai.kilo.internal_read_proxy.query.executed'
-              : 'ai.kilo.internal_read_proxy.query.failed',
-            result.status === 'ok' ? 'success' : 'failure',
-            authToken.subject,
-            {
-              service,
-              tokenId: authToken.tokenId,
-              operation,
-              ...requestAttributes,
-              resultStatus: result.status,
-              bytesOut: output.bytesOut,
-              ...(result.status === 'ok'
-                ? {
-                    durationMs: result.durationMs,
-                    ...(result.rowCount === undefined ? {} : { rowCount: result.rowCount }),
-                    ...(result.truncated === undefined ? {} : { truncated: result.truncated }),
-                  }
+    return await runAdmittedQuery({
+      config,
+      env,
+      deps,
+      waitUntil,
+      routeRequest,
+      service,
+      operation,
+      actor: { kind: 'user', id: authToken.subject },
+      auditTokenId: authToken.tokenId,
+      principal: { kind: 'admin-token', token: authToken },
+      lease,
+      confirmDispatch: async admittedEvent => {
+        const dispatchCheck = await ledger.confirmDispatch({ ...confirmInput, admittedEvent });
+        return dispatchCheck.status === 'ok'
+          ? {
+              status: 'ok' as const,
+              ...(dispatchCheck.admittedRecorded === true
+                ? { admittedRecorded: true as const }
                 : {}),
             }
-          )
-        );
-        if (!auditOk) {
-          return jsonResponse({ status: 'unavailable', retryAfterSeconds: 10 }, 503, 10);
-        }
-        return serviceResponse(output);
-      }
-    }
+          : { status: 'revoked' as const };
+      },
+      reconfirmDispatch: async () => {
+        const dispatchCheck = await ledger.confirmDispatch(confirmInput);
+        return dispatchCheck.status === 'ok'
+          ? { status: 'ok' as const }
+          : { status: 'revoked' as const };
+      },
+      recordAudit: async event => {
+        await auditDo.record(shard, event);
+      },
+      releaseLease: async () => {
+        await ledger.releaseConcurrencyLease({
+          subject: authToken.subject,
+          leaseId: lease.leaseId,
+        });
+      },
+    });
   }
 
   return invalidRequest('not found', 404);

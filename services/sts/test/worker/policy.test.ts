@@ -2396,6 +2396,7 @@ describe('Bouncer Watch credentials', () => {
       'ci-kilocode-landing-review-bot',
       'ci-kilocode-publish-version',
       'ci-kilocode-v2-port-tracker',
+      'kwf-scanner',
     ];
     for (const environment of STS_ENVIRONMENTS) {
       const holders = policyIndex

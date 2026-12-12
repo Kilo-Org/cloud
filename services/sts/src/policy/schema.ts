@@ -1012,8 +1012,8 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
  * on `main`: the token can write where the App is installed, so the same main-only gate as every
  * deploy grant applies in every STS environment. A production ref exception that pins this grant
  * exactly (its workload, repository and ids, environment, ref, workflow file, events, secrets and
- * permissions) is the one way a policy off `main` holds it. A Vercel deployment holds the grant
- * read-only, in its production target alone (an installation token can write where the App is
+ * permissions) is the one way a policy off `main` holds it. A Vercel deployment or GCP workload
+ * holds the grant read-only, in production alone (an installation token can write where the App is
  * installed, and a preview deployment runs any pull request's code), and names no run. No grant may
  * hold a permission whose write level can mint or grant a credential that outlives the one-hour
  * token, and every list is explicit (the schema refuses a wildcard).
@@ -1021,22 +1021,30 @@ function dbMigrationLeaseProblems(policy: Policy, entry: DbMigrationLeaseGrant):
 function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): string[] {
   const problems: string[] = [];
   const { identity } = policy;
-  if (identity.kind === 'vercel-oidc') {
+  if (identity.kind === 'vercel-oidc' || identity.kind === 'gcp-oidc') {
+    if (
+      identity.kind === 'gcp-oidc' &&
+      (policy.environments.length !== 1 || policy.environments[0] !== 'production')
+    ) {
+      problems.push(
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a gcp-oidc policy is served in production only`
+      );
+    }
     if (entry.maxPerRun !== undefined) {
       problems.push(
-        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a vercel-oidc policy names no run, so it cannot set maxPerRun`
+        `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy names no run, so it cannot set maxPerRun`
       );
     }
     for (const [name, level] of Object.entries(entry.permissions)) {
       if (level === 'write') {
         problems.push(
-          `dynamic ${GITHUB_APP_TOKEN_GRANT}: a vercel-oidc policy holds ${name} at read only`
+          `dynamic ${GITHUB_APP_TOKEN_GRANT}: a ${identity.kind} policy holds ${name} at read only`
         );
       }
     }
   } else if (identity.kind !== 'github-oidc') {
     problems.push(
-      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc or vercel-oidc policy`
+      `dynamic ${GITHUB_APP_TOKEN_GRANT} is only for a github-oidc, vercel-oidc, or gcp-oidc policy`
     );
   } else {
     if (identity.environment === undefined) {
@@ -1083,7 +1091,7 @@ function githubAppTokenProblems(policy: Policy, entry: GithubAppTokenGrant): str
       `a github-oidc policy with dynamic ${GITHUB_APP_TOKEN_GRANT} cannot accept workflow_run`
     );
   }
-  if (identity.kind !== 'vercel-oidc') {
+  if (identity.kind !== 'vercel-oidc' && identity.kind !== 'gcp-oidc') {
     const permissions: Readonly<Record<string, 'read' | 'write'>> = entry.permissions;
     for (const [name, level] of Object.entries(permissions)) {
       if (level === 'write' && FORBIDDEN_GITHUB_APP_WRITE_PERMISSIONS.includes(name)) {

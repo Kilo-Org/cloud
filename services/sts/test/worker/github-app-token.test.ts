@@ -1358,10 +1358,13 @@ async function postVercel(token: string, bindings = env): Promise<Response> {
 describe('appTokenAuditCaller', () => {
   const run = { jobWorkflowRef: WORKFLOW, runId: '1' };
 
-  it('admits a GitHub job and a Vercel deployment, and no other verified caller', () => {
+  it('admits a GitHub job, a Vercel deployment, and a GCP workload, and no other verified caller', () => {
     expect(
       appTokenAuditCaller({ workload: 'web', identity: 'vercel', run: null, claims: {} })
     ).toEqual({ workload: 'web', identity: 'vercel', channel: 'http', run: null });
+    expect(
+      appTokenAuditCaller({ workload: 'kwf-scanner', identity: 'gcp', run: null, claims: {} })
+    ).toEqual({ workload: 'kwf-scanner', identity: 'gcp', channel: 'http', run: null });
     expect(
       appTokenAuditCaller({ workload: 'ci-app-token', identity: 'github', run, claims: {} })
     ).toEqual({ workload: 'ci-app-token', identity: 'github', channel: 'http', run });
@@ -1456,6 +1459,81 @@ environmentGrants:
       permissions: ['members:read', 'metadata:read', 'pull_requests:read'],
     });
     expect(event?.data.attributes).not.toHaveProperty('runId');
+  });
+
+  it('mints a read-only grant narrowed to one repo for a GCP caller and refuses write permissions', async () => {
+    const gcpIndex = loadPolicies({
+      'kwf-scanner.yaml': `
+workload: kwf-scanner
+environments: [production]
+identity:
+  kind: gcp-oidc
+  serviceAccountEmail: kwf-scanner@kilocode.iam.gserviceaccount.com
+  subject: '106644449633204944029'
+secrets: []
+dynamic:
+  - grant: github-app-token
+    installation: kilo-maintainer
+    repositories: [Kilo-Org/cloud, Kilo-Org/bouncer]
+    permissions:
+      contents: read
+      pull_requests: read
+    maxPerHour: 30
+`,
+    });
+    const policy = gcpIndex.get('production', 'kwf-scanner');
+    const gcpGrant = policy === null ? undefined : githubAppTokenGrant(policy);
+    if (gcpGrant === undefined) throw new Error('no gcp grant');
+    GithubAppTokenDO.policyIndexOverride = {
+      ...gcpIndex,
+      get: (_environment, workload) => gcpIndex.get('production', workload),
+    };
+    const installed = fake();
+    const gcpCaller = {
+      workload: 'kwf-scanner',
+      identity: 'gcp',
+      channel: 'http',
+      run: null,
+    } as const;
+    const result = await getGithubAppTokenStub(env, config).mint({
+      environment: config.environment,
+      caller: gcpCaller,
+      grant: gcpGrant,
+      repositories: ['Kilo-Org/bouncer'],
+      permissions: { contents: 'read' },
+      requestedAt: Date.now(),
+    });
+    expect(result.status).toBe('minted');
+    const create = installed.calls.find(call => call.method === 'POST');
+    expect(create?.body).toEqual({
+      repositories: ['bouncer'],
+      permissions: { contents: 'read' },
+    });
+    const [event] = await objectEvents();
+    expect(event?.type).toBe('ai.kilo.sts.github_app_token.minted');
+    expect(event?.data.attributes).toMatchObject({
+      workload: 'kwf-scanner',
+      identity: 'gcp',
+      provider: 'github-app',
+      repositories: ['Kilo-Org/bouncer'],
+      permissions: ['contents:read', 'metadata:read'],
+    });
+    expect(event?.data.attributes).not.toHaveProperty('runId');
+    const writingGcpGrant: GithubAppTokenGrant = {
+      ...gcpGrant,
+      permissions: { contents: 'write' },
+    };
+    GithubAppTokenDO.policyIndexOverride = grantIndex('kwf-scanner', writingGcpGrant);
+    expect(
+      await getGithubAppTokenStub(env, config).mint({
+        environment: config.environment,
+        caller: gcpCaller,
+        grant: writingGcpGrant,
+        repositories: ['Kilo-Org/bouncer'],
+        permissions: { contents: 'read' },
+        requestedAt: Date.now(),
+      })
+    ).toEqual({ status: 'denied', reason: 'request_exceeds_grant' });
   });
 
   it('counts a runless caller against maxPerHour alone', async () => {

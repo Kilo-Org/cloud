@@ -98,8 +98,8 @@ function selectGrant(
 /**
  * A GitHub App installation token for a verified caller: the policy must list at least one
  * `github-app-token` grant (default deny; the loader admits one only on a GitHub policy bound to
- * a protected environment on `main`, or on a Vercel policy's production target with read-only
- * permissions). The caller may ask for a subset of one grant entry, never more and never a union
+ * a protected environment on `main`, or on a production Vercel or GCP policy with strictly
+ * read-only permissions). The caller may ask for a subset of one grant entry, never more and never a union
  * across entries. Then one object hop, bounded by
  * `GITHUB_APP_TOKEN_OBJECT_DEADLINE_MS` and never retried (a creation may have made a token),
  * which enforces the workload's limits, signs the App JWT, mints the token and commits its audit

@@ -26,15 +26,16 @@ export function githubAuditCaller(caller: CiCaller): GithubHttpCaller | null {
 }
 
 /**
- * The audit caller of a GitHub App installation-token mint: a GitHub job, or a Vercel deployment,
- * which names no run. Any other verified caller is null: it may hold no installation-token grant.
+ * The audit caller of a GitHub App installation-token mint: a GitHub job, a Vercel deployment, or
+ * a GCP workload (runless). Any other verified caller is null: it may hold no installation-token
+ * grant.
  */
 export function appTokenAuditCaller(caller: CiCaller): GithubAppTokenCaller | null {
   if (caller.run !== null) {
     return { workload: caller.workload, identity: 'github', channel: 'http', run: caller.run };
   }
-  return caller.identity === 'vercel'
-    ? { workload: caller.workload, identity: 'vercel', channel: 'http', run: null }
+  return caller.identity === 'vercel' || caller.identity === 'gcp'
+    ? { workload: caller.workload, identity: caller.identity, channel: 'http', run: null }
     : null;
 }
 

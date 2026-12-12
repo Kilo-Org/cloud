@@ -165,6 +165,12 @@ export function PendingLinkForm({
     void load();
   }, [load]);
 
+  useEffect(() => {
+    return () => {
+      activeTurnstileAttempt.current += 1;
+    };
+  }, []);
+
   const sendCode = useCallback(async () => {
     setBusy(true);
     setRetryableError(null);

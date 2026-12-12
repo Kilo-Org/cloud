@@ -1297,7 +1297,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
     markRetryable(
       this.prototype.getSnapshotValidatorStatus,
       this.prototype.getAllocationState,
-      this.prototype.getProviderRuntime,
       this.prototype.getWorkspaceSnapshotRecovery,
       this.prototype.getWrapperId,
       this.prototype.listWorkspaceArtifacts,
@@ -1735,18 +1734,6 @@ export class SandboxControlV2 extends DurableObject<Env> {
         meterInstanceId: pin.billing?.sandboxId ?? null,
       };
     });
-  }
-
-  /**
-   * The provider kind and allocation name the adapter is built from. Read from
-   * the persisted pin, so after eviction it proves the rebuild used storage.
-   */
-  async getProviderRuntime(): Promise<{ provider: AgentSandboxProvider; allocationName: string }> {
-    await this.initialized;
-    return {
-      provider: this.currentProvider(),
-      allocationName: this.providerPin?.allocationName ?? this.sandboxId,
-    };
   }
 
   /**

@@ -18,6 +18,7 @@ import {
   runtimeDelegationReservationSchema,
 } from '../../src/uts/runtime-delegation.js';
 import type { SandboxControlV2 } from '../../src/control-plane/sandbox/sandbox-do.js';
+import { readProviderPinJson } from '../../src/control-plane/sandbox/allocation-store.js';
 import { routes as sandboxRoutes } from '../../src/control-plane/sandbox/sqlite-schema.js';
 import type {
   ControlPlaneSessionRegistration,
@@ -2329,10 +2330,13 @@ describe('SandboxSessionV2 worker RPC surface', () => {
     // Vercel pins each physical allocation under its own immutable name.
     const allocation = await sandboxStub.getAllocationState();
     expect(allocation.allocationId).toEqual(expect.any(String));
-    await expect(sandboxStub.getProviderRuntime()).resolves.toEqual({
-      provider: 'vercel',
-      allocationName: `sbx-${allocation.allocationId?.replaceAll('-', '')}`,
-    });
+    expect(allocation.provider).toBe('vercel');
+    const pin = await runInDurableObject(sandboxStub, (_instance, state) =>
+      readProviderPinJson(drizzle(state.storage, { logger: false }))
+    );
+    expect(JSON.parse(String(pin)).allocationName).toBe(
+      `sbx-${allocation.allocationId?.replaceAll('-', '')}`
+    );
     expect(provider.createCalls).toBe(1);
 
     // The stored route keeps isolation for legacy wrappers. Preparation removes

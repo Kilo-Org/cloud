@@ -926,10 +926,8 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     expect(stopped.allocationId).toBeNull();
     expect(await readAlarm(stub)).toBeNull();
     expect(JSON.parse((await readProviderPin(stub)) ?? '{}').provider).toBe('cloudflare');
-    expect(await stub.getProviderRuntime()).toEqual({
-      provider: 'cloudflare',
-      allocationName: sandboxId,
-    });
+    expect(stopped.provider).toBe('cloudflare');
+    expect(JSON.parse((await readProviderPin(stub)) ?? '{}').allocationName).toBe(sandboxId);
     expect((await stub.getStatusSnapshot()).provider).toBe('Cloudflare');
   });
 
@@ -2573,11 +2571,9 @@ describe('SandboxControlV2 allocation lifecycle', () => {
     expect(after.providerRef).toBe(before.providerRef);
     expect(after.allocationId).toBe(allocationId);
     expect(after.provider).toBe('cloudflare-containers');
-    const runtime = await runInDurableObject(stub, instance => instance.getProviderRuntime());
-    expect(runtime).toEqual({
-      provider: 'cloudflare-containers',
-      allocationName: CUSTOM_ALLOCATION_NAME,
-    });
+    expect(JSON.parse((await readProviderPin(stub)) ?? '{}').allocationName).toBe(
+      CUSTOM_ALLOCATION_NAME
+    );
     const pin = await readProviderPin(stub);
     expect(pin === null ? null : JSON.parse(pin)).toMatchObject({
       provider: 'cloudflare-containers',
@@ -2681,8 +2677,7 @@ describe('SandboxControlV2 allocation lifecycle', () => {
       allocationName: LEGACY_ALLOCATION_NAME,
       configuration: { provider: 'cloudflare' },
     });
-    const runtime = await runInDurableObject(stub, instance => instance.getProviderRuntime());
-    expect(runtime).toEqual({ provider: 'cloudflare', allocationName: LEGACY_ALLOCATION_NAME });
+    expect(stopping.provider).toBe('cloudflare');
 
     // Move the backstop into the past and let the alarm run the stop ladder.
     await setDeadline(stub, { stop_at: Date.now() - 1 });

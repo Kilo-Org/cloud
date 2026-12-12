@@ -4,6 +4,7 @@ import { logExceptInTest } from '@kilocode/web-shared/lib/utils.server';
 import {
   GitLabRepositoriesFetchError,
   isRetryableGitLabRepositoriesFailure,
+  sanitizeGitLabErrorName,
   type GitLabRepositoriesFailure,
 } from '@/lib/cloud-agent/gitlab-repositories-failure';
 import {
@@ -13,12 +14,14 @@ import {
 } from '@/lib/integrations/db/platform-integrations';
 import { getGitLabIntegration, getValidGitLabToken } from '@/lib/integrations/gitlab-service';
 import {
+  GitLabListingTimeoutError,
   GitLabProjectsFetchError,
   GitLabProjectsResponseError,
   fetchGitLabProjects,
 } from '@/lib/integrations/platforms/gitlab/adapter';
 import type { GitLabCredentialActor } from '@/lib/integrations/platforms/gitlab/credential-broker-client';
 import { GitLabCredentialResolutionError } from '@/lib/integrations/platforms/gitlab/credential-errors';
+import { GitLabInstanceUrlError } from '@/lib/integrations/platforms/gitlab/instance-url';
 import { PLATFORM } from '@/lib/integrations/core/constants';
 import {
   isPlatformIntegrationHealthy,
@@ -153,9 +156,23 @@ const classifyGitLabRepositoriesFailure = (error: unknown): GitLabRepositoriesFa
     return { kind: 'credential_broker', brokerStatus: error.brokerStatus };
   }
   if (error instanceof GitLabProjectsResponseError) {
-    return { kind: 'other', errorName: error.name, reason: 'invalid_response' };
+    return { kind: 'other', errorName: sanitizeGitLabErrorName(error), reason: 'invalid_response' };
   }
-  return { kind: 'other', errorName: error instanceof Error ? error.name : 'unknown' };
+  if (error instanceof GitLabInstanceUrlError && error.transient) {
+    return {
+      kind: 'other',
+      errorName: sanitizeGitLabErrorName(error),
+      reason: 'transient_network',
+    };
+  }
+  if (error instanceof GitLabListingTimeoutError) {
+    return { kind: 'other', errorName: sanitizeGitLabErrorName(error), reason: 'timeout' };
+  }
+  const errorName = sanitizeGitLabErrorName(error);
+  if (errorName === 'TimeoutError') {
+    return { kind: 'other', errorName, reason: 'timeout' };
+  }
+  return { kind: 'other', errorName };
 };
 
 /**

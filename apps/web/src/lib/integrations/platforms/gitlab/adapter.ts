@@ -70,6 +70,17 @@ export const MAX_GITLAB_LISTING_BYTES = 16 * 1024 * 1024;
 export const GITLAB_LISTING_TIMEOUT_MS = 60_000;
 
 /**
+ * A listing that reached its total-duration deadline. It is a distinct class so
+ * a caller can answer a retry without matching on the message.
+ */
+export class GitLabListingTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GitLabListingTimeoutError';
+  }
+}
+
+/**
  * One paginated read's budget: the response bytes it keeps across pages and the single
  * total-duration signal every page request of that read shares. A read that exceeds either
  * limit fails with an error naming the read.
@@ -85,7 +96,7 @@ class GitLabListingBudget {
     this.context = context;
     this.timer = setTimeout(() => {
       this.controller.abort(
-        new Error(
+        new GitLabListingTimeoutError(
           `GitLab pagination limit exceeded: ${context} did not finish within ${GITLAB_LISTING_TIMEOUT_MS / 1000} s`
         )
       );
@@ -402,7 +413,9 @@ export function fetchGitLabBoundToAddress(
 
   req.on('error', fail);
   req.setTimeout(GITLAB_REQUEST_TIMEOUT_MS, () => {
-    req.destroy(new Error('GitLab request timed out'));
+    const timeout = new Error('GitLab request timed out');
+    timeout.name = 'TimeoutError';
+    req.destroy(timeout);
   });
 
   if (signal.aborted) {

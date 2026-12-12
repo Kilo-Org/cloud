@@ -205,6 +205,31 @@ function exceptionText(events: Event[]): string {
     .join(' | ');
 }
 
+/**
+ * The whole captured event without stack frames. Sentry adds source context
+ * lines around each frame, and the test file's own literals would otherwise
+ * look like a leak.
+ */
+function eventWithoutStackTrace(event: Event): Event {
+  const values = event.exception?.values;
+  if (!values) return event;
+  return {
+    ...event,
+    exception: {
+      ...event.exception,
+      values: values.map(value => {
+        const copy = { ...value };
+        delete copy.stacktrace;
+        return copy;
+      }),
+    },
+  };
+}
+
+function reportedText(events: Event[]): string {
+  return JSON.stringify(events.map(eventWithoutStackTrace));
+}
+
 /** The structured lines this path owns; the adapter's plain status line is not one. */
 function loggedFailureLines(): unknown[] {
   return jest.mocked(mockLogExceptInTest).mock.calls.flatMap(([message]) => {
@@ -240,7 +265,7 @@ type PrepareCaller = {
 };
 
 let createCaller: (ctx: { user: User }) => PrepareCaller;
-let silencedConsole: jest.SpiedFunction<typeof console.warn>[];
+let silencedConsole: jest.SpiedFunction<typeof console.warn>[] | undefined;
 
 beforeAll(async () => {
   process.env.NEXT_PUBLIC_SENTRY_DSN = 'https://fakepublickey@o0.ingest.example.invalid/0';
@@ -261,14 +286,19 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
-  await close(2000);
-  for (const spy of silencedConsole) spy.mockRestore();
-  delete process.env.NEXT_PUBLIC_SENTRY_DSN;
+  try {
+    await close(2000);
+  } finally {
+    for (const spy of silencedConsole ?? []) spy.mockRestore();
+    delete process.env.NEXT_PUBLIC_SENTRY_DSN;
+  }
 });
 
 beforeEach(() => {
   sentEnvelopes.length = 0;
   jest.clearAllMocks();
+  mockFetch.mockReset();
+  mockHttpsRequest.mockReset();
   mockLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
   mockGetValidGitLabToken.mockResolvedValue('gitlab-token');
   mockGetIntegrationForOrganization.mockResolvedValue(buildIntegration());
@@ -332,7 +362,7 @@ describe('organizationCloudAgentNextRouter.prepareSession GitLab failure reports
         retryable: false,
       },
     ]);
-    const reported = `${text} | ${JSON.stringify(loggedFailureLines())}`;
+    const reported = `${reportedText(events)} | ${JSON.stringify(loggedFailureLines())}`;
     expect(reported).not.toContain('gitlab.example.test');
     expect(reported).not.toContain('private-ca.example.test');
   });
@@ -359,7 +389,7 @@ describe('organizationCloudAgentNextRouter.prepareSession GitLab failure reports
         retryable: false,
       },
     ]);
-    const reported = `${exceptionText(events)} | ${JSON.stringify(loggedFailureLines())}`;
+    const reported = `${reportedText(events)} | ${JSON.stringify(loggedFailureLines())}`;
     expect(reported).not.toContain('private-project-name');
   });
 });

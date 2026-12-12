@@ -7,16 +7,38 @@ import type { GitLabCredentialBrokerStatus } from '@/lib/integrations/platforms/
  * answer, and `other` is anything unexpected. The field names are the ones the
  * structured log line emits, so a reader can attribute a failure from the line
  * alone.
+ *
+ * `reason` on `other` keeps the causes a caller can act on: a listing that was
+ * not a project list, transient instance-host resolution, or a timeout.
  */
 export type GitLabRepositoriesFailure =
   | { kind: 'gitlab_status'; gitlabStatus: number }
   | { kind: 'credential_broker'; brokerStatus: GitLabCredentialBrokerStatus }
-  | { kind: 'other'; errorName: string; reason?: 'invalid_response' };
+  | {
+      kind: 'other';
+      errorName: string;
+      reason?: 'invalid_response' | 'transient_network' | 'timeout';
+    };
+
+const ERROR_NAME_PATTERN = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
 
 /**
- * A provider rate limit or server error and a temporarily unavailable
- * credential broker are conditions a caller can retry. Every other answer
- * needs the connection fixed first.
+ * The error name a report may carry. A thrown object can put arbitrary text in
+ * `name` (for example a hostname or certificate name), so only an identifier
+ * shape is kept and everything else becomes `unknown`.
+ */
+export function sanitizeGitLabErrorName(error: unknown): string {
+  const name =
+    typeof error === 'object' && error !== null && 'name' in error && typeof error.name === 'string'
+      ? error.name
+      : '';
+  return ERROR_NAME_PATTERN.test(name) ? name : 'unknown';
+}
+
+/**
+ * A provider rate limit or server error, a temporarily unavailable credential
+ * broker, transient name resolution, and a timeout are conditions a caller can
+ * retry. Every other answer needs the connection fixed first.
  */
 export function isRetryableGitLabRepositoriesFailure(failure: GitLabRepositoriesFailure): boolean {
   if (failure.kind === 'gitlab_status') {
@@ -25,7 +47,7 @@ export function isRetryableGitLabRepositoriesFailure(failure: GitLabRepositories
   if (failure.kind === 'credential_broker') {
     return failure.brokerStatus === 'temporarily_unavailable';
   }
-  return false;
+  return failure.reason === 'transient_network' || failure.reason === 'timeout';
 }
 
 /**
@@ -40,9 +62,16 @@ function describeGitLabRepositoriesFailure(failure: GitLabRepositoriesFailure): 
     case 'credential_broker':
       return `GitLab credential broker answered ${failure.brokerStatus}`;
     case 'other':
-      return failure.reason === 'invalid_response'
-        ? 'GitLab project listing returned an invalid response'
-        : `GitLab repository read failed with ${failure.errorName}`;
+      switch (failure.reason) {
+        case 'invalid_response':
+          return 'GitLab project listing returned an invalid response';
+        case 'transient_network':
+          return 'GitLab project listing could not resolve the instance host';
+        case 'timeout':
+          return 'GitLab project listing timed out';
+        default:
+          return `GitLab repository read failed with ${failure.errorName}`;
+      }
   }
 }
 

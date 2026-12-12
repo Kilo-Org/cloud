@@ -3274,7 +3274,7 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
       expect(mockPrepareSession).not.toHaveBeenCalled();
     });
 
-    it('keeps the connection guidance and no raw cause for an unexpected failure', async () => {
+    it('keeps the connection guidance and a name-only cause for an unexpected failure', async () => {
       mockValidateGitLabRepoAccessForOrganization.mockRejectedValue(
         new Error('unable to verify the first certificate: CN=private-ca.example.test')
       );
@@ -3286,7 +3286,9 @@ describe('organizationCloudAgentNextRouter.prepareSession', () => {
         code: 'SERVICE_UNAVAILABLE',
         message: expect.stringContaining('Check this organization'),
       });
-      expect((error as Error).cause).toBeUndefined();
+      expect((error as Error).cause).toMatchObject({
+        message: 'GitLab project validation failed with Error',
+      });
       expect(JSON.stringify(error)).not.toContain('private-ca.example.test');
       expect(mockCaptureException).not.toHaveBeenCalled();
       expect(mockBuildGitLabCloneUrl).not.toHaveBeenCalled();

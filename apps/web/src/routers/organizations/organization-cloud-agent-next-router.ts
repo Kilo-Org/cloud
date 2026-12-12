@@ -40,6 +40,7 @@ import {
 import {
   GitLabRepositoriesFetchError,
   isRetryableGitLabRepositoriesFailure,
+  sanitizeGitLabErrorName,
 } from '@/lib/cloud-agent/gitlab-repositories-failure';
 import { orderRepositoriesByUsage } from '@/lib/cloud-agent/order-repositories';
 import {
@@ -596,7 +597,8 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
           //
           // Only the classified error travels as the linked exception; a raw
           // error here could carry transport details such as a self-managed
-          // instance hostname or certificate name into the Sentry report.
+          // instance hostname or certificate name into the Sentry report. An
+          // unclassified error keeps a name-only cause.
           const classified = error instanceof GitLabRepositoriesFetchError;
           const retryable = classified && isRetryableGitLabRepositoriesFailure(error.failure);
           throw new TRPCError({
@@ -604,7 +606,11 @@ export const organizationCloudAgentNextRouter = createTRPCRouter({
             message: retryable
               ? GITLAB_PROJECT_VALIDATION_UNAVAILABLE_MESSAGE
               : GITLAB_PROJECT_VALIDATION_FAILED_MESSAGE,
-            ...(classified ? { cause: error } : {}),
+            cause: classified
+              ? error
+              : new Error(
+                  `GitLab project validation failed with ${sanitizeGitLabErrorName(error)}`
+                ),
           });
         }
         if (!projectAvailable) {

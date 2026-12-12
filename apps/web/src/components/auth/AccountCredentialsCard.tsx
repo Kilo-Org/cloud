@@ -37,6 +37,7 @@ import {
   CredentialSecretSchema,
   type CredentialRow,
   type CredentialScope,
+  type SandboxCredentialAccess,
 } from '@kilocode/web-shared/lib/uts-bff/credential-wire';
 
 /**
@@ -137,15 +138,18 @@ export function AccountCredentialsCard({
   orgId,
   sessionRef,
   canSignIn,
-  sandboxScopesAllowed = false,
+  sandboxAccess,
 }: {
   orgId?: string;
   sessionRef: string | null;
   canSignIn: boolean;
-  sandboxScopesAllowed?: boolean;
+  sandboxAccess?: SandboxCredentialAccess;
 }) {
   const organization = orgId !== undefined;
-  const showSandboxScopes = !organization && sandboxScopesAllowed;
+  const showSandboxScopes =
+    !organization &&
+    !!sandboxAccess &&
+    (sandboxAccess.personal || sandboxAccess.organizations.length > 0);
   const fieldId = useId();
   const endpoint = organization ? `/api/organizations/${orgId}/bot-keys` : '/api/account/pats';
   const title = organization ? 'Organization bot keys' : 'Personal access tokens';
@@ -158,6 +162,18 @@ export function AccountCredentialsCard({
   const [days, setDays] = useState('90');
   const [name, setName] = useState('');
   const [scope, setScope] = useState<CredentialScope>(KILO_GATEWAY_INFERENCE_SCOPE);
+  const [sandboxAccount, setSandboxAccount] = useState(
+    sandboxAccess?.personal
+      ? 'personal'
+      : sandboxAccess?.organizations.length === 1
+        ? sandboxAccess.organizations[0].id
+        : ''
+  );
+  const sandboxScope = scope !== KILO_GATEWAY_INFERENCE_SCOPE;
+  const sandboxAccountAllowed =
+    sandboxAccount === 'personal'
+      ? sandboxAccess?.personal === true
+      : (sandboxAccess?.organizations.some(org => org.id === sandboxAccount) ?? false);
   const busy = useRef(false);
   const restoreCreateFocus = useRef(false);
   const restoreDoneFocus = useRef(false);
@@ -275,6 +291,9 @@ export function AccountCredentialsCard({
           name: change.name,
           ...(change.days === undefined ? {} : { expires_in_days: change.days }),
           scope: showSandboxScopes ? change.scope : KILO_GATEWAY_INFERENCE_SCOPE,
+          ...(sandboxScope && sandboxAccountAllowed && sandboxAccount !== 'personal'
+            ? { org: sandboxAccount }
+            : {}),
         });
         if (!result.success) {
           setChangeState({
@@ -334,6 +353,7 @@ export function AccountCredentialsCard({
 
   function create(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (sandboxScope && (!showSandboxScopes || !sandboxAccountAllowed)) return;
     void changeKey({
       action: 'create',
       name,
@@ -358,7 +378,7 @@ export function AccountCredentialsCard({
           <CardDescription>
             {organization
               ? 'Use bot keys for inference billed to this organization.'
-              : 'Use personal access tokens for inference billed to your personal account.'}
+              : 'Use personal access tokens for inference or enabled sandbox access.'}
           </CardDescription>
         </div>
         {createAvailable && load.status === 'ready' && (
@@ -382,6 +402,11 @@ export function AccountCredentialsCard({
         )}
       </CardHeader>
       <CardContent className="space-y-4">
+        {!organization && sandboxAccess?.organizationsUnavailable && (
+          <p role="status" className="text-muted-foreground text-sm">
+            Organization sandbox access is unavailable. Reload the page to try again.
+          </p>
+        )}
         {load.status === 'loading' && <p role="status">Loading keys…</p>}
         {load.status === 'failed' && <p role="alert">{load.message}</p>}
         {load.status === 'stale' && (
@@ -547,15 +572,11 @@ export function AccountCredentialsCard({
                       />
                     </div>
                     <p className="text-muted-foreground text-xs">
-                      Scope:{' '}
-                      <code className="font-mono">
-                        {showSandboxScopes ? scope : KILO_GATEWAY_INFERENCE_SCOPE}
-                      </code>{' '}
-                      · Max 365 days
+                      Scope: <code className="font-mono">{scope}</code> · Max 365 days
                     </p>
                   </div>
                 </div>
-                {showSandboxScopes && (
+                {(showSandboxScopes || sandboxScope) && (
                   <div className="space-y-1.5">
                     <Label id={`${fieldId}-scope-label`}>Scope</Label>
                     <Select
@@ -570,21 +591,56 @@ export function AccountCredentialsCard({
                       </SelectTrigger>
                       <SelectContent>
                         <SelectItem value={KILO_GATEWAY_INFERENCE_SCOPE}>Inference</SelectItem>
-                        <SelectItem value={SANDBOX_V1_SCOPES.read}>Sandboxes: read-only</SelectItem>
-                        <SelectItem value={SANDBOX_V1_SCOPES.use}>
+                        <SelectItem value={SANDBOX_V1_SCOPES.read} disabled={!showSandboxScopes}>
+                          Sandboxes: read-only
+                        </SelectItem>
+                        <SelectItem value={SANDBOX_V1_SCOPES.use} disabled={!showSandboxScopes}>
                           Sandboxes: full workflow
                         </SelectItem>
-                        <SelectItem value={SANDBOX_V1_SCOPES.config}>
+                        <SelectItem value={SANDBOX_V1_SCOPES.config} disabled={!showSandboxScopes}>
                           Sandboxes: environments and profiles
                         </SelectItem>
                       </SelectContent>
                     </Select>
                     <p className="text-muted-foreground text-xs">
-                      One scope per token. Sandbox scopes are available only when enabled for your
-                      account.
+                      {showSandboxScopes
+                        ? 'One scope per token. Sandbox scopes are available only for enabled accounts and organizations.'
+                        : 'Sandbox access is unavailable. Choose Inference to create a token.'}
                     </p>
                   </div>
                 )}
+                {sandboxScope &&
+                  showSandboxScopes &&
+                  sandboxAccess &&
+                  (sandboxAccess.organizations.length > 0 || !sandboxAccountAllowed) && (
+                    <div className="space-y-1.5">
+                      <Label id={`${fieldId}-account-label`}>Account or organization</Label>
+                      <Select
+                        value={sandboxAccountAllowed ? sandboxAccount : ''}
+                        onValueChange={setSandboxAccount}
+                      >
+                        <SelectTrigger
+                          aria-labelledby={`${fieldId}-account-label`}
+                          className="min-h-11 w-full"
+                        >
+                          <SelectValue placeholder="Select an account or organization" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {sandboxAccess.personal && (
+                            <SelectItem value="personal">Personal account</SelectItem>
+                          )}
+                          {sandboxAccess.organizations.map(org => (
+                            <SelectItem key={org.id} value={org.id}>
+                              {org.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                      <p className="text-muted-foreground text-xs">
+                        The token is bound to the selected account or organization.
+                      </p>
+                    </div>
+                  )}
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <Button
                     type="button"
@@ -599,7 +655,13 @@ export function AccountCredentialsCard({
                   >
                     Cancel
                   </Button>
-                  <Button className="min-h-11" type="submit" disabled={pending}>
+                  <Button
+                    className="min-h-11"
+                    type="submit"
+                    disabled={
+                      pending || (sandboxScope && (!showSandboxScopes || !sandboxAccountAllowed))
+                    }
+                  >
                     Create {credential}
                   </Button>
                 </div>
@@ -687,6 +749,13 @@ export function AccountCredentialsCard({
                           </span>
                           {key.stops_at && (
                             <span>Stops {DATE.format(new Date(key.stops_at))} unless kept</span>
+                          )}
+                          {!organization && key.org && (
+                            <span>
+                              Organization:{' '}
+                              {sandboxAccess?.organizations.find(org => org.id === key.org)?.name ??
+                                key.org}
+                            </span>
                           )}
                         </div>
                       </div>

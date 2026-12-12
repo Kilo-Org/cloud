@@ -9,7 +9,7 @@ const mockCustomRoutersCard = jest.fn(() => null);
 const mockAccountCredentialsCard = jest.fn(() => null);
 const mockSignedInDevicesCard = jest.fn(() => null);
 const mockGetCredentialCardReference = jest.fn();
-const mockSandboxV1Enabled = jest.fn();
+const mockGetSandboxCredentialAccess = jest.fn();
 
 (globalThis as typeof globalThis & { React: typeof React }).React = React;
 
@@ -19,7 +19,7 @@ jest.mock('@kilocode/web-shared/lib/user/server', () => ({
 }));
 jest.mock('@kilocode/web-shared/lib/uts-bff/credential-management', () => ({
   getCredentialCardReference: mockGetCredentialCardReference,
-  sandboxV1Enabled: mockSandboxV1Enabled,
+  getSandboxCredentialAccess: mockGetSandboxCredentialAccess,
 }));
 jest.mock('@/lib/auth/kilo-token-signing', () => ({
   generateApiToken: mockGenerateApiToken,
@@ -93,7 +93,7 @@ jest.mock('@/lib/contributor-champions/service', () => ({
 describe('ProfilePage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockSandboxV1Enabled.mockReturnValue(false);
+    mockGetSandboxCredentialAccess.mockResolvedValue({ personal: false, organizations: [] });
     mockUserOrRedirect.mockImplementation(async (auth: { user: unknown }) => {
       if (auth.user === null) throw new Error('NEXT_REDIRECT');
       return auth.user;
@@ -159,7 +159,7 @@ describe('ProfilePage', () => {
       expect(credentialCards).toEqual([
         {
           canSignIn: true,
-          sandboxScopesAllowed: false,
+          sandboxAccess: { personal: false, organizations: [] },
           sessionRef: null,
         },
       ]);
@@ -177,7 +177,10 @@ describe('ProfilePage', () => {
       const auth = { user };
       mockCredentialIssuance.mockResolvedValue(auth);
       mockGetCredentialCardReference.mockResolvedValue('render-session-reference');
-      mockSandboxV1Enabled.mockReturnValue(true);
+      mockGetSandboxCredentialAccess.mockResolvedValue({
+        personal: false,
+        organizations: [{ id: 'org-1', name: 'Example organization' }],
+      });
       mockGenerateApiToken.mockResolvedValue('legacy-profile-token');
       mockGetCustomerInfo.mockResolvedValue({ hasOrganizations: false, hasPaid: false, user });
       // Load the server page after its eager module mocks are installed.
@@ -196,11 +199,14 @@ describe('ProfilePage', () => {
       }
       collect(page);
       expect(mockGetCredentialCardReference).toHaveBeenCalledWith(user.id, auth);
-      expect(mockSandboxV1Enabled).toHaveBeenCalledWith(user.id);
+      expect(mockGetSandboxCredentialAccess).toHaveBeenCalledWith(user.id);
       expect(cards).toEqual([
         {
           canSignIn: true,
-          sandboxScopesAllowed: true,
+          sandboxAccess: {
+            personal: false,
+            organizations: [{ id: 'org-1', name: 'Example organization' }],
+          },
           sessionRef: 'render-session-reference',
         },
       ]);

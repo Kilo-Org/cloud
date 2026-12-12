@@ -39,7 +39,7 @@ import { AccountCredentialsCard } from '@/components/auth/AccountCredentialsCard
 import { SignedInDevicesCard } from '@/components/auth/SignedInDevicesCard';
 import {
   getCredentialCardReference,
-  sandboxV1Enabled,
+  getSandboxCredentialAccess,
 } from '@kilocode/web-shared/lib/uts-bff/credential-management';
 import { servesUtsBrowserSignIn } from '@kilocode/web-shared/lib/uts-bff/browser-signin';
 
@@ -53,6 +53,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
   });
   const user = await userOrRedirect(auth, '/users/sign_in');
   const sessionRef = await getCredentialCardReference(user.id, auth);
+  const sandboxAccess = await getSandboxCredentialAccess(user.id);
   // D54: released clients still read the legacy profile key, and a user needs self-service reset
   // to invalidate one that leaked. It stays available beside the UTS credential card.
   const legacyKiloToken = await generateApiToken(user, undefined, {
@@ -165,7 +166,7 @@ export default async function ProfilePage({ searchParams }: AppPageProps) {
         key={sessionRef ?? 'sign-in'}
         sessionRef={sessionRef}
         canSignIn={servesUtsBrowserSignIn()}
-        sandboxScopesAllowed={sandboxV1Enabled(user.id)}
+        sandboxAccess={sandboxAccess}
       />
 
       <SignedInDevicesCard

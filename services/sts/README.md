@@ -912,7 +912,7 @@ share it. It refuses to exchange an exchanged token (401, proof runs 2 and 3). A
 client therefore never exchanges once per instance: it shares the exchanged token through the
 Vercel Runtime Cache (decision D10, design 4.4 and Q49), with the algorithm in
 `packages/service-token-client/src/vercel/shared-token.ts` (`vercelIdentity` in the client's
-`/vercel` subpath; the proof harness re-exports it): key SHA-256 of the base token's `owner_id`,
+`/vercel` subpath): key SHA-256 of the base token's `owner_id`,
 `project_id`, `environment`, `custom_environment_id` and `deployment_id` and the audience (Vercel
 renews the base token during a deployment's life, even mid-wave, so the token itself is not in the
 key); memory, then the cache, a cached token used until its own `exp` minus 60 seconds whatever

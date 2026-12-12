@@ -1640,6 +1640,24 @@ test('an exhausted or unreadable scheduled read uses a verified receipt first', 
   assert.deepEqual(failure, { alreadyPaged: 'true' });
 });
 
+test('health fails closed when scheduled run_started_at is unparseable', async () => {
+  const stub = stubFetch({
+    scheduleRows: [scheduleRow({ run_started_at: 'not-a-timestamp' })],
+    healthRows: [],
+  });
+  const missingCreatedAt = async (url, init) => {
+    if (url.endsWith('/actions/workflows/sts-deployment-watch.yml')) {
+      return new Response(JSON.stringify({ id: 1, created_at: '2026-11-26T00:00:00Z' }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    }
+    return stub.fetchImpl(url, init);
+  };
+  const outputs = await health({ env: ENV, fetch: missingCreatedAt, now: NOW });
+  assert.equal(outputs.notify, 'true');
+});
+
 test('health fails closed when no scheduled success exists and workflow created_at is absent', async () => {
   const stub = stubFetch({ scheduleRows: [], healthRows: [] });
   const missingCreatedAt = async (url, init) => {

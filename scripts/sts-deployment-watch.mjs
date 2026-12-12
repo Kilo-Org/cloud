@@ -948,13 +948,19 @@ export async function watch({ env, fetch: fetchImpl, now }) {
   return outputs;
 }
 
+function parseTimestampMs(value) {
+  if (typeof value !== 'string' || value === '') return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 /** One health run. `notify` pages; `alreadyPaged` carries the receipt through a quiet run. */
 export async function health({ env, fetch: fetchImpl, now }) {
   requireEnv(env, ['GITHUB_TOKEN', 'GITHUB_REPOSITORY']);
   const gh = github(env);
   const scheduled = await scheduledWatermark(fetchImpl, gh);
   const currentId = scheduled.id ?? null;
-  const lastSuccessStartedAt = scheduled.startedAt ? Date.parse(scheduled.startedAt) : null;
+  const lastSuccessStartedAt = parseTimestampMs(scheduled.startedAt);
   let stale = scheduled.exhausted === true;
   if (!stale) {
     // The workflow's age decides only before its first automatic success: read it only then.
@@ -965,9 +971,7 @@ export async function health({ env, fetch: fetchImpl, now }) {
         `${gh.api}/actions/workflows/${WATCH_WORKFLOW}`,
         gh.headers
       );
-      const parsedCreatedAt =
-        typeof workflow?.created_at === 'string' ? Date.parse(workflow.created_at) : Number.NaN;
-      workflowCreatedAt = Number.isFinite(parsedCreatedAt) ? parsedCreatedAt : null;
+      workflowCreatedAt = parseTimestampMs(workflow?.created_at);
     }
     stale = isStale(now, lastSuccessStartedAt, workflowCreatedAt);
   }

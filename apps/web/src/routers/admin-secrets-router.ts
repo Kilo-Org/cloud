@@ -2,6 +2,7 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { db } from '@kilocode/web-shared/lib/drizzle';
 import { TRPCError } from '@trpc/server';
 import { inArray } from 'drizzle-orm';
+import { decodeJwt } from 'jose';
 import { z } from 'zod';
 import {
   STS_SECRET_CRUD_APPROVAL_CHALLENGE_PATH,
@@ -151,7 +152,22 @@ const RequestIdInput = SecretCrudExecuteDeleteRequestSchema;
 const DecisionInput = SecretCrudApproveRequestSchema.extend({
   confirmationCode: z.string().min(20).max(255),
 });
-const DEV_EXPORT_CREDENTIAL_REFRESH_MS = 25_000;
+const DEV_EXPORT_CREDENTIAL_MARGIN_MS = 25_000;
+const DEV_EXPORT_CREDENTIAL_FALLBACK_REFRESH_MS = 15_000;
+
+function credentialExpiresAtMs(credentials: SecretCrudCredentials): number | null {
+  let earliest = Number.POSITIVE_INFINITY;
+  for (const token of [credentials.workloadToken, credentials.staffToken]) {
+    try {
+      const exp = decodeJwt(token).exp;
+      if (typeof exp !== 'number' || !Number.isFinite(exp)) return null;
+      earliest = Math.min(earliest, exp * 1000);
+    } catch {
+      return null;
+    }
+  }
+  return Number.isFinite(earliest) ? earliest : null;
+}
 
 export const adminSecretsRouter = createTRPCRouter({
   prodList: adminProcedure.query(async ({ ctx }) => {
@@ -387,19 +403,27 @@ export const adminSecretsRouter = createTRPCRouter({
       })
     )
     .mutation(async ({ input, ctx }) => {
-      // Reuse one credential pair across fast exports, refreshing before a cached workload
-      // token (minimum 30s remaining) or 5-minute staff token can expire on a slow 200-folder run.
+      // Reuse one credential pair across fast exports, checking actual JWT `exp` before each
+      // chunk so every 20s STS call starts with at least 25s of token life remaining.
       let credentials: SecretCrudCredentials | null = null;
+      let expiresAtMs: number | null = null;
       let resolvedAt = 0;
       const results: SecretCrudOkResult[] = [];
       for (let i = 0; i < input.folders.length; i += 4) {
-        if (credentials === null || Date.now() - resolvedAt >= DEV_EXPORT_CREDENTIAL_REFRESH_MS) {
+        const now = Date.now();
+        const needsRefresh =
+          credentials === null ||
+          (expiresAtMs !== null
+            ? now + DEV_EXPORT_CREDENTIAL_MARGIN_MS >= expiresAtMs
+            : now - resolvedAt >= DEV_EXPORT_CREDENTIAL_FALLBACK_REFRESH_MS);
+        if (needsRefresh) {
+          resolvedAt = now;
           try {
             credentials = await resolveSecretCrudCredentials(ctx.utsBrowserSession);
           } catch (error) {
             throw toTrpcError(error);
           }
-          resolvedAt = Date.now();
+          expiresAtMs = credentialExpiresAtMs(credentials);
         }
         const chunkCredentials = credentials;
         const chunk = input.folders.slice(i, i + 4);

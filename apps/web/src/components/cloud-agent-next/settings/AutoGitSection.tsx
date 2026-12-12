@@ -17,24 +17,25 @@ export function AutoGitSection({ organizationId, settings }: AutoGitSectionProps
   const headingId = useId();
   const mutation = useSetAutoGitMutation(organizationId);
   const { autoGit } = settings;
+  const commitAndPush = autoGit.autoCommit && autoGit.autoPush;
 
   const rows = [
     {
-      key: 'autoCommit' as const,
-      label: 'Automatic commit',
-      description: 'Commit the agent’s changes after each message.',
-    },
-    {
-      key: 'autoPush' as const,
-      label: 'Automatic push',
+      key: 'commitAndPush' as const,
+      label: 'Automatic commit and push',
       description:
-        'Push each automatic commit to the session’s branch. When off, commits stay in the workspace.',
+        'Commit the agent’s changes after each message and push them to the session’s branch. When off, changes stay in the workspace.',
+      checked: commitAndPush,
+      onChange: (checked: boolean) =>
+        mutation.mutate({ ...autoGit, autoCommit: checked, autoPush: checked }),
     },
     {
       key: 'autoBranch' as const,
       label: 'Automatic branch creation',
       description:
         'Create a new branch for each new session. When off, a session works on the repository’s default branch.',
+      checked: autoGit.autoBranch,
+      onChange: (checked: boolean) => mutation.mutate({ ...autoGit, autoBranch: checked }),
     },
   ];
 
@@ -57,14 +58,9 @@ export function AutoGitSection({ organizationId, settings }: AutoGitSectionProps
             key={row.key}
             label={row.label}
             description={row.description}
-            checked={autoGit[row.key]}
+            checked={row.checked}
             disabled={mutation.isPending}
-            onChange={checked =>
-              mutation.mutate({
-                ...autoGit,
-                [row.key]: checked,
-              })
-            }
+            onChange={row.onChange}
           />
         ))}
       </div>

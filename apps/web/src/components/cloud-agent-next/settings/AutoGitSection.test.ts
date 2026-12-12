@@ -106,18 +106,19 @@ describe('AutoGitSection', () => {
 
   it('renders one labelled switch for each automatic git behavior', async () => {
     await render();
-    for (const label of ['Automatic commit', 'Automatic push', 'Automatic branch creation']) {
+    for (const label of ['Automatic commit and push', 'Automatic branch creation']) {
       expect(switchFor(label).getAttribute('aria-checked')).toBe('true');
     }
-    expect(container.textContent).toContain('Commit the agent’s changes after each message.');
-    expect(container.textContent).toContain('Push each automatic commit to the session’s branch.');
+    expect(container.textContent).toContain(
+      'Commit the agent’s changes after each message and push them to the session’s branch.'
+    );
   });
 
-  it('writes the full settings when one switch changes', async () => {
+  it('writes commit and push together when the switch changes', async () => {
     await render();
-    React.act(() => switchFor('Automatic push').click());
+    React.act(() => switchFor('Automatic commit and push').click());
     expect(mockMutate).toHaveBeenCalledWith({
-      autoCommit: true,
+      autoCommit: false,
       autoPush: false,
       autoBranch: true,
     });
@@ -128,9 +129,24 @@ describe('AutoGitSection', () => {
       ...settings,
       autoGit: { autoCommit: false, autoPush: false, autoBranch: false },
     });
-    for (const label of ['Automatic commit', 'Automatic push', 'Automatic branch creation']) {
+    for (const label of ['Automatic commit and push', 'Automatic branch creation']) {
       expect(switchFor(label).getAttribute('aria-checked')).toBe('false');
     }
+  });
+
+  it('shows the combined switch as off when only one stored value is on', async () => {
+    await render({
+      ...settings,
+      autoGit: { autoCommit: true, autoPush: false, autoBranch: true },
+    });
+    expect(switchFor('Automatic commit and push').getAttribute('aria-checked')).toBe('false');
+
+    React.act(() => switchFor('Automatic commit and push').click());
+    expect(mockMutate).toHaveBeenCalledWith({
+      autoCommit: true,
+      autoPush: true,
+      autoBranch: true,
+    });
   });
 
   it('reports a failed save', async () => {

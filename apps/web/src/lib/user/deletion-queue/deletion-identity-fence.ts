@@ -1,5 +1,5 @@
 import { captureException } from '@sentry/nextjs';
-import { and, eq, inArray, isNotNull } from 'drizzle-orm';
+import { and, eq, inArray, isNotNull, or } from 'drizzle-orm';
 import { user_deletion_requests } from '@kilocode/db/schema';
 import type { DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { db } from '@kilocode/web-shared/lib/drizzle';
@@ -76,18 +76,32 @@ async function assertNoActiveDeletionFenceForHmac(
   params: { userId?: string; executor?: FenceExecutor }
 ): Promise<void> {
   const executor = params.executor ?? db;
-  const byEmail = await findActiveDeletionByEmailHmac(hmac, executor);
-  if (byEmail) {
-    throw new ActiveDeletionFenceError(byEmail.requestId);
-  }
-  if (params.userId) {
-    const byUser = await findActiveDeletionByUserId({
-      userId: params.userId,
-      executor,
-    });
-    if (byUser) {
-      throw new ActiveDeletionFenceError(byUser.requestId);
+  if (!params.userId) {
+    const byEmail = await findActiveDeletionByEmailHmac(hmac, executor);
+    if (byEmail) {
+      throw new ActiveDeletionFenceError(byEmail.requestId);
     }
+    return;
+  }
+  // Single query across both partial unique active indexes (`target_email_hmac` and `user_id`).
+  const [row] = await executor
+    .select({ id: user_deletion_requests.id })
+    .from(user_deletion_requests)
+    .where(
+      and(
+        inArray(user_deletion_requests.status, ACTIVE_REQUEST_STATUSES),
+        or(
+          eq(user_deletion_requests.target_email_hmac, hmac),
+          and(
+            eq(user_deletion_requests.user_id, params.userId),
+            isNotNull(user_deletion_requests.user_id)
+          )
+        )
+      )
+    )
+    .limit(1);
+  if (row) {
+    throw new ActiveDeletionFenceError(row.id);
   }
 }
 
@@ -98,14 +112,18 @@ async function assertNoActiveDeletionFenceForHmac(
  */
 export type DeletionFenceVerdict = 'clear' | 'active' | 'unavailable';
 
-export async function deletionFenceVerdict(params: {
-  email: string;
-  userId?: string;
-  executor?: FenceExecutor;
-}): Promise<DeletionFenceVerdict> {
-  let hmac: string;
+export type PrecomputedDeletionHmac =
+  | { ok: true; hmac: string; normalizedEmail: string }
+  | { ok: false; verdict: 'clear' | 'unavailable' };
+
+/**
+ * Computes the deletion-fence email HMAC outside a database transaction / row lock so periodic
+ * STS secret revalidation cannot stall locked transactions.
+ */
+export async function precomputeDeletionEmailHmac(email: string): Promise<PrecomputedDeletionHmac> {
+  const normalizedEmail = normalizeDeletionEmail(email);
   try {
-    hmac = await hmacDeletionEmail(normalizeDeletionEmail(params.email));
+    return { ok: true, hmac: await hmacDeletionEmail(normalizedEmail), normalizedEmail };
   } catch (error) {
     const unavailable =
       serverSecretFromSts('USER_DELETION_AUDIT_HMAC_KEY') || !isDeletionHmacParseError(error);
@@ -113,11 +131,26 @@ export async function deletionFenceVerdict(params: {
       tags: { source: 'deletion-identity-fence' },
     });
     // Env parse failures retain the legacy result; a missing credential never opens the fence.
-    return unavailable ? 'unavailable' : 'clear';
+    return { ok: false, verdict: unavailable ? 'unavailable' : 'clear' };
   }
+}
+
+export async function deletionFenceVerdict(params: {
+  email: string;
+  userId?: string;
+  executor?: FenceExecutor;
+  precomputed?: PrecomputedDeletionHmac;
+}): Promise<DeletionFenceVerdict> {
+  const normalized = normalizeDeletionEmail(params.email);
+  const computed =
+    params.precomputed !== undefined &&
+    (!params.precomputed.ok || params.precomputed.normalizedEmail === normalized)
+      ? params.precomputed
+      : await precomputeDeletionEmailHmac(params.email);
+  if (!computed.ok) return computed.verdict;
 
   try {
-    await assertNoActiveDeletionFenceForHmac(hmac, params);
+    await assertNoActiveDeletionFenceForHmac(computed.hmac, params);
     return 'clear';
   } catch (error) {
     if (error instanceof ActiveDeletionFenceError) return 'active';

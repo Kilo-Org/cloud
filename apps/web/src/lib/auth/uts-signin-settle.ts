@@ -1,9 +1,10 @@
-import { and, eq, isNull, ne } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import {
   kilocode_users as users,
   organization_memberships,
   uts_web_authority_intents,
   uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import type { WebMirrorImportRequest } from '@kilocode/uts-contracts';
 import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
@@ -23,14 +24,18 @@ import {
   loadWebAccountMirror,
   type WebMirrorSnapshotResult,
 } from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
+import type { UtsImportContinuityReader } from '@kilocode/web-shared/lib/uts-bff/account-import-provider-registration';
 import {
   enqueueUserAuthority,
   holdsWebAuthority,
-  readUserAuthorityVersion,
   userAuthorityActor,
+  webAuthorityEnabled,
   withWebAuthorityWriter,
 } from '@kilocode/web-shared/lib/uts-bff/web-authority-outbox';
-import { deletionFenceVerdict } from '@/lib/user/deletion-queue/deletion-identity-fence';
+import {
+  deletionFenceVerdict,
+  precomputeDeletionEmailHmac,
+} from '@/lib/user/deletion-queue/deletion-identity-fence';
 
 /** The result of pushing one account's current mirror snapshot to UTS. */
 export type MirrorSettlement =
@@ -45,22 +50,22 @@ export type MirrorAnswer =
   | { outcome: 'mailbox_unverified'; reason: string };
 
 export async function pendingAuthority(executor: DrizzleConnection, subject: string) {
-  const intent = await executor.query.uts_web_authority_intents.findFirst({
-    where: eq(uts_web_authority_intents.subject, subject),
-    columns: { intent_id: true },
-  });
-  if (intent) return true;
-  const effects = uts_web_authority_outbox;
-  const pending = await executor.query.uts_web_authority_outbox.findFirst({
-    where: and(
-      eq(effects.stream, 'user'),
-      eq(effects.subject, subject),
-      ne(effects.kind, 'membership'),
-      isNull(effects.dead_reason)
-    ),
-    columns: { operation_id: true },
-  });
-  return pending !== undefined;
+  const res = await executor.execute<{ pending: boolean }>(sql`
+    SELECT (
+      EXISTS (
+        SELECT 1 FROM ${uts_web_authority_intents}
+        WHERE ${uts_web_authority_intents.subject} = ${subject}
+      )
+      OR EXISTS (
+        SELECT 1 FROM ${uts_web_authority_outbox}
+        WHERE ${uts_web_authority_outbox.stream} = 'user'
+          AND ${uts_web_authority_outbox.subject} = ${subject}
+          AND ${uts_web_authority_outbox.kind} <> 'membership'
+          AND ${uts_web_authority_outbox.dead_reason} IS NULL
+      )
+    ) AS pending
+  `);
+  return Boolean(res.rows[0]?.pending);
 }
 
 /** Whether the organization that claims the address's domain requires SSO. */
@@ -88,6 +93,8 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
   /** The identity the delivered snapshot must still carry. */
   expected?: { provider: string; subject: string };
   load?: () => Promise<MirrorRead>;
+  /** Optional request-scoped continuity reader shared with signup planning. */
+  readContinuity?: UtsImportContinuityReader;
   answerFor?: (snapshot: Exclude<WebMirrorImportRequest, { status: 'deleted' }>) => A | null;
   /** Answers the mailbox step a caller names; `null` refuses the address as any other refusal. */
   mailboxStep?: (source: {
@@ -106,7 +113,9 @@ export async function settleMirror<A extends { outcome: string } = never>(input:
     if (input.sso && (await ssoRequiredForEmail(owner.google_user_email)))
       return { outcome: 'sso_required' };
   }
-  const source = input.load ? await input.load() : await loadWebAccountMirror(input.subject);
+  const source = input.load
+    ? await input.load()
+    : await loadWebAccountMirror(input.subject, input.readContinuity);
   if (source.outcome === 'retry' || source.outcome === 'refused') return source;
   if (source.outcome === 'temporarily_unavailable' || source.outcome === 'budget_exhausted')
     return { outcome: 'retry' };
@@ -151,32 +160,88 @@ export async function deliverSnapshot(
   // Each check reads in one snapshot: the account, its authority, its SSO policy, and the deletion
   // fence (an enqueued deletion request sets no column on the user row; only the fence sees it), so
   // a deletion requested while UTS imports the copy refuses the post-delivery check as well.
+  // Precompute the deletion-fence HMAC once outside the transactions so periodic STS secret
+  // revalidation cannot block inside the repeatable-read checks or locked compensation writer.
+  const precomputedHmac = await precomputeDeletionEmailHmac(snapshot.primary_email);
+  const ssoOrgId = snapshot.sso_authority?.app_organization_id ?? null;
+  const authorityOn = webAuthorityEnabled();
+
   const ready = () =>
     db.transaction(
       async (tx): Promise<'ready' | 'retry' | 'deletion_requested'> => {
-        const user = await tx.query.kilocode_users.findFirst({
-          where: and(eq(users.id, subject), webCopySubject(users.id, users.is_bot)),
-          columns: {
-            blocked_at: true,
-            blocked_reason: true,
-            updated_at: true,
-            account_deletion_requested_at: true,
-          },
-        });
-        if (!user || isBlockedAccount(user) || hasPendingDeletionRequest(user)) return 'retry';
+        // Single statement reads user + authority version + pending authority + optional SSO
+        // membership in one snapshot (replaces 5 serial queries per check, 10 per delivery).
+        const { rows } = await tx.execute<{
+          blocked_at: string | null;
+          blocked_reason: string | null;
+          updated_at: string;
+          account_deletion_requested_at: string | null;
+          auth_version: string | number | null;
+          auth_deleted: boolean | null;
+          auth_mailbox_unconfirmed: boolean | null;
+          pending_authority: boolean;
+          membership_role: string | null;
+        }>(sql`
+          SELECT
+            ${users.blocked_at}::text AS blocked_at,
+            ${users.blocked_reason} AS blocked_reason,
+            ${users.updated_at}::text AS updated_at,
+            ${users.account_deletion_requested_at}::text AS account_deletion_requested_at,
+            ${authorityOn ? uts_web_authority_versions.source_version : sql`NULL::bigint`} AS auth_version,
+            ${authorityOn ? uts_web_authority_versions.deleted : sql`NULL::boolean`} AS auth_deleted,
+            ${authorityOn ? uts_web_authority_versions.mailbox_unconfirmed : sql`NULL::boolean`} AS auth_mailbox_unconfirmed,
+            (
+              EXISTS (
+                SELECT 1 FROM ${uts_web_authority_intents}
+                WHERE ${uts_web_authority_intents.subject} = ${subject}
+              )
+              OR EXISTS (
+                SELECT 1 FROM ${uts_web_authority_outbox}
+                WHERE ${uts_web_authority_outbox.stream} = 'user'
+                  AND ${uts_web_authority_outbox.subject} = ${subject}
+                  AND ${uts_web_authority_outbox.kind} <> 'membership'
+                  AND ${uts_web_authority_outbox.dead_reason} IS NULL
+              )
+            ) AS pending_authority,
+            ${
+              ssoOrgId === null
+                ? sql`NULL::text`
+                : sql`(
+                    SELECT ${organization_memberships.role}
+                    FROM ${organization_memberships}
+                    WHERE ${organization_memberships.organization_id} = ${ssoOrgId}
+                      AND ${organization_memberships.kilo_user_id} = ${subject}
+                    LIMIT 1
+                  )`
+            } AS membership_role
+          FROM ${users}
+          ${
+            authorityOn
+              ? sql`LEFT JOIN ${uts_web_authority_versions}
+                  ON ${uts_web_authority_versions.stream} = 'user'
+                  AND ${uts_web_authority_versions.subject} = ${users.id}`
+              : sql``
+          }
+          WHERE ${users.id} = ${subject}
+            AND ${webCopySubject(users.id, users.is_bot)}
+          LIMIT 1
+        `);
+        const row = rows[0];
+        if (!row || isBlockedAccount(row) || hasPendingDeletionRequest(row)) return 'retry';
         const fence = await deletionFenceVerdict({
           email: snapshot.primary_email,
           userId: subject,
           executor: tx,
+          precomputed: precomputedHmac,
         });
         if (fence === 'unavailable') return 'retry';
         if (fence === 'active') return 'deletion_requested';
-        const version = await readUserAuthorityVersion(tx, subject);
+        const authVersion = row.auth_version === null ? null : Number(row.auth_version);
         if (
-          version?.deleted ||
-          version?.mailboxUnconfirmed ||
-          (version?.version ?? Date.parse(user.updated_at)) !== snapshot.source_version ||
-          (await pendingAuthority(tx, subject))
+          row.auth_deleted ||
+          row.auth_mailbox_unconfirmed ||
+          (authVersion ?? Date.parse(row.updated_at)) !== snapshot.source_version ||
+          row.pending_authority
         )
           return 'retry';
         const domain = getLowerDomainFromEmail(snapshot.primary_email);
@@ -187,15 +252,7 @@ export async function deliverSnapshot(
         const sso = snapshot.sso_authority;
         if (policy.status !== 'required' || policy.sourceOrganizationId !== sso.app_organization_id)
           return 'retry';
-        const members = organization_memberships;
-        const membership = await tx.query.organization_memberships.findFirst({
-          where: and(
-            eq(members.organization_id, sso.app_organization_id),
-            eq(members.kilo_user_id, subject)
-          ),
-          columns: { role: true },
-        });
-        return membership?.role === sso.role ? 'ready' : 'retry';
+        return row.membership_role === sso.role ? 'ready' : 'retry';
       },
       { isolationLevel: 'repeatable read', accessMode: 'read only' }
     );
@@ -235,6 +292,7 @@ export async function deliverSnapshot(
           email: snapshot.primary_email,
           userId: subject,
           executor: tx,
+          precomputed: precomputedHmac,
         })) === 'active';
       if (stillActive && !(await holdsWebAuthority(tx, subject))) {
         await enqueueUserAuthority(tx, subject, {

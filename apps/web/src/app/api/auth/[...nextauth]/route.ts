@@ -1,4 +1,8 @@
-import { nextAuthHttpHandler } from '@/lib/user/next-auth-options';
+import type { nextAuthHttpHandler as NextAuthHttpHandler } from '@/lib/user/next-auth-options';
+// Lazy-load NextAuth provider options so UTS `/api/auth/session` fast path does not eagerly
+// initialize all OAuth providers, Stripe, and Bouncer on cold start.
+const nextAuthHttpHandler: typeof NextAuthHttpHandler = async (...args) =>
+  (await import('@/lib/user/next-auth-options')).nextAuthHttpHandler(...args);
 import { withWebSignInDevice } from '@/lib/auth/web-sign-in-device';
 import { NEXTAUTH_URL } from '@kilocode/web-shared/lib/config.server';
 import { authAuditRequestFromHeaders, recordAuthEvent } from '@/lib/auth/auth-audit';

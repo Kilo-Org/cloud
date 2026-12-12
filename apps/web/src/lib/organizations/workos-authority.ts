@@ -56,8 +56,7 @@ async function activeWorkosConnections(
   throw new Error('Too many WorkOS connection pages');
 }
 
-async function workosOrganization(appOrganizationId: string) {
-  const workos = await getWorkOsClient();
+async function workosOrganization(workos: WorkOS, appOrganizationId: string) {
   const organization = await workos.organizations
     .getOrganizationByExternalId(appOrganizationId)
     .catch((error: unknown) => {
@@ -88,10 +87,10 @@ type WorkosAuthorityRead =
  * (stopping past `maxActiveConnections` when a caller sets one) and its verified domains.
  */
 async function readWorkosAuthority(
+  workos: WorkOS,
   organization: { id: string; domains?: readonly { state: string; domain: string }[] },
   maxActiveConnections?: number
 ): Promise<WorkosAuthorityRead> {
-  const workos = await getWorkOsClient();
   const { connectionIds, exceeded } = await activeWorkosConnections(
     workos,
     organization.id,
@@ -109,10 +108,47 @@ async function readWorkosAuthority(
 }
 
 export async function lookupSso(appOrganizationId: string): Promise<WorkosAuthority | null> {
-  const organization = await workosOrganization(appOrganizationId);
+  const workos = await getWorkOsClient();
+  const organization = await workosOrganization(workos, appOrganizationId);
   if (!organization) return null;
-  const live = await readWorkosAuthority(organization);
+  const live = await readWorkosAuthority(workos, organization);
   return live.status === 'ok' ? live.authority : null;
+}
+
+/**
+ * Targeted WorkOS verification for a single named connection (avoids paging up to 10 pages of
+ * `listConnections` when sign-in resolve only needs to verify one connection id). Runs the
+ * organization and connection reads concurrently.
+ */
+export async function lookupWorkosConnection(
+  appOrganizationId: string,
+  connectionId: string
+): Promise<WorkosAuthority | null> {
+  const workos = await getWorkOsClient();
+  const [organization, connection] = await Promise.all([
+    workosOrganization(workos, appOrganizationId),
+    workos.sso.getConnection(connectionId).catch((error: unknown) => {
+      if (isWorkosNotFound(error)) return null;
+      throw error;
+    }),
+  ]);
+  if (!organization) return null;
+  if (
+    !connection ||
+    connection.state !== 'active' ||
+    connection.organizationId !== organization.id
+  ) {
+    return {
+      id: organization.id,
+      connectionIds: [],
+      verifiedDomains: verifiedDomainsOf(organization),
+    };
+  }
+  return {
+    id: organization.id,
+    connectionIds: [connection.id],
+    verifiedDomains: verifiedDomainsOf(organization),
+  };
 }
 
 /**
@@ -120,14 +156,44 @@ export async function lookupSso(appOrganizationId: string): Promise<WorkosAuthor
  * connections than one page serves while only a few are active, so refusing a second page would
  * leave that sign-in unanswered. The read stops as soon as the active set is past
  * `maxActiveConnections`, because the answer could not carry it.
+ *
+ * When `knownWorkosOrganizationId` is supplied (from Postgres `organizations.external_org_id` or a
+ * prior lookup), connection enumeration overlaps with `getOrganizationByExternalId` and is used
+ * only if the live forward mapping still points to that exact WorkOS organization id.
  */
 export async function lookupLiveSso(
   appOrganizationId: string,
-  maxActiveConnections: number
+  maxActiveConnections: number,
+  knownWorkosOrganizationId?: string | null
 ): Promise<LiveWorkosAuthority> {
-  const organization = await workosOrganization(appOrganizationId);
+  const workos = await getWorkOsClient();
+  if (knownWorkosOrganizationId) {
+    const [organization, speculativeConnections] = await Promise.all([
+      workosOrganization(workos, appOrganizationId),
+      activeWorkosConnections(workos, knownWorkosOrganizationId, maxActiveConnections).catch(
+        (error: unknown) => {
+          if (isWorkosNotFound(error)) return null;
+          throw error;
+        }
+      ),
+    ]);
+    if (!organization) return { status: 'not_found' };
+    if (organization.id === knownWorkosOrganizationId && speculativeConnections !== null) {
+      if (speculativeConnections.exceeded) return { status: 'too_many_connections' };
+      return {
+        status: 'ok',
+        authority: {
+          id: organization.id,
+          connectionIds: speculativeConnections.connectionIds,
+          verifiedDomains: verifiedDomainsOf(organization),
+        },
+      };
+    }
+    return readWorkosAuthority(workos, organization, maxActiveConnections);
+  }
+  const organization = await workosOrganization(workos, appOrganizationId);
   if (!organization) return { status: 'not_found' };
-  return readWorkosAuthority(organization, maxActiveConnections);
+  return readWorkosAuthority(workos, organization, maxActiveConnections);
 }
 
 /**

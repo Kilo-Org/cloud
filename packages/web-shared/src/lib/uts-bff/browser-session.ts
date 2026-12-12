@@ -120,6 +120,8 @@ export type BrowserSessionSetup = {
   client: KiloWebClient;
 };
 
+const defaultBrowserSessionSetups = new Map<string, BrowserSessionSetup>();
+
 export function browserSessionSetup(
   runtime: Readonly<Record<string, string | undefined>> = process.env,
   fetchImpl?: typeof fetch,
@@ -152,6 +154,26 @@ export function browserSessionSetup(
     (developmentOrigin !== null && !isKiloWebLoopbackRedirect(redirectUri))
   ) {
     return null;
+  }
+  // Memoize default process.env setups (key provider still reads STS secret dynamically on each call).
+  if (runtime === process.env && fetchImpl === undefined) {
+    const cacheKey = `${mode}\n${environment}\n${issuer}\n${redirectUri}`;
+    const existing = defaultBrowserSessionSetups.get(cacheKey);
+    if (existing !== undefined) return existing;
+    const created: BrowserSessionSetup = {
+      environment,
+      issuer,
+      redirectUri,
+      appOrigin: new URL(redirectUri).origin,
+      cookies: browserSessionCookieNames(environment),
+      client: createKiloWebClient({
+        environment,
+        issuer,
+        signingKey: kiloWebSigningKeyProvider(environment, runtime),
+      }),
+    };
+    defaultBrowserSessionSetups.set(cacheKey, created);
+    return created;
   }
   return {
     environment,
@@ -723,10 +745,13 @@ async function admitSubject(session: BrowserSession): Promise<BrowserSessionAdmi
   if (isBlockedAccount(user)) {
     return { decision: 'refuse', reason: 'account_blocked', userId: user.id };
   }
-  if (await isUserBlacklistedByDomain(user, readDb)) {
+  const [blacklisted, sso] = await Promise.all([
+    isUserBlacklistedByDomain(user, readDb),
+    browserSessionSsoDecision(user, session),
+  ]);
+  if (blacklisted) {
     return { decision: 'refuse', reason: 'email_domain_blocked', userId: user.id };
   }
-  const sso = await browserSessionSsoDecision(user, session);
   if (sso.decision === 'refuse') return { decision: 'refuse', reason: sso.reason, userId: user.id };
   return { decision: 'admit', userId: user.id, pepper: user.web_session_pepper ?? null };
 }
@@ -956,7 +981,14 @@ export type BrowserSessionRead =
       /** The BFF already wrote this refusal's counted warning, once per issuer call. */
       counted?: true;
     }
-  | { status: 'active'; handle: string; binding: string; session: BrowserSession };
+  | {
+      status: 'active';
+      handle: string;
+      binding: string;
+      session: BrowserSession;
+      /** True when served synchronously from this isolate's warm read cache (no issuer HTTP wait). */
+      fromCache?: true;
+    };
 
 /** The issuer's answer for one handle, without the request's cookie binding. */
 type IssuerSessionRead =
@@ -1074,8 +1106,14 @@ type PendingSessionRead = {
   invalidated: boolean;
 };
 
+type PendingSessionTouch = {
+  promise: Promise<BrowserSessionTouchResult>;
+  invalidated: boolean;
+};
+
 const sessionReadCache = new Map<string, SessionReadCacheEntry>();
 const sessionReadLoads = new Map<string, PendingSessionRead>();
+const sessionTouchLoads = new Map<string, PendingSessionTouch>();
 
 let countedIssuerRefusalWarnings = 0;
 let sessionReadInvalidationEpoch = 0;
@@ -1089,6 +1127,8 @@ export function countedIssuerRefusalWarningsForTest(): number {
 export function resetBrowserSessionReadCacheForTest(): void {
   sessionReadCache.clear();
   sessionReadLoads.clear();
+  sessionTouchLoads.clear();
+  defaultBrowserSessionSetups.clear();
   countedIssuerRefusalWarnings = 0;
   sessionReadInvalidationEpoch = 0;
 }
@@ -1105,6 +1145,11 @@ function invalidateSessionRead(key: string): void {
   if (pending !== undefined) {
     pending.invalidated = true;
     sessionReadLoads.delete(key);
+  }
+  const pendingTouch = sessionTouchLoads.get(key);
+  if (pendingTouch !== undefined) {
+    pendingTouch.invalidated = true;
+    sessionTouchLoads.delete(key);
   }
 }
 
@@ -1260,7 +1305,7 @@ export async function readBrowserSessionForRequest(
     cached = undefined;
   }
   if (cached !== undefined && now - cached.usedAt < BROWSER_SESSION_READ_REUSE_MS) {
-    return { status: 'active', handle, binding, session: cached.session };
+    return { status: 'active', handle, binding, session: cached.session, fromCache: true };
   }
 
   const read = await sharedIssuerSessionRead(setup, key, handle);
@@ -1330,20 +1375,50 @@ export async function touchBrowserSession(
   setup: BrowserSessionSetup,
   handle: string
 ): Promise<BrowserSessionTouchResult> {
-  const touched = await setup.client.touchSession(handle);
-  if (touched.kind === 'ok') {
-    // The cached read still carries the old idle deadline; the next request reads the moved one.
-    invalidateSessionRead(sessionReadKey(setup, handle));
-    return { kind: 'touched' };
+  const key = sessionReadKey(setup, handle);
+  const existing = sessionTouchLoads.get(key);
+  if (existing !== undefined) return existing.promise;
+
+  const epochBefore = sessionReadInvalidationEpoch;
+  const entry: PendingSessionTouch = {
+    promise: Promise.resolve({ kind: 'failed' }),
+    invalidated: false,
+  };
+  entry.promise = (async (): Promise<BrowserSessionTouchResult> => {
+    const touched = await setup.client.touchSession(handle);
+    if (touched.kind === 'ok') {
+      const deadline = touched.value.sessionDeadline;
+      if (deadline !== null && !entry.invalidated && sessionReadInvalidationEpoch === epochBefore) {
+        // Advance `idle_expires_at` in place without extending `readAt` (preserving the 60s
+        // revocation bound) so the next request skips an extra `/bff/session/read` round-trip.
+        const cached = sessionReadCache.get(key);
+        if (cached !== undefined) {
+          cached.session = {
+            ...cached.session,
+            idle_expires_at: Math.min(cached.session.expires_at, deadline),
+          };
+        }
+      } else {
+        // Rolled-back issuer omitted `session_deadline` or an invalidation occurred mid-flight.
+        invalidateSessionRead(key);
+      }
+      return { kind: 'touched' };
+    }
+    if (touched.kind === 'retryable' && touched.reason === 'account_held') {
+      // UTS masks the account: a cached `active` must not answer this request or any next one.
+      forgetHeldSessionRead(setup, handle);
+      return { kind: 'account_held', retryAfterSeconds: touched.retryAfterSeconds };
+    }
+    if (touched.kind !== 'invalid_session') return { kind: 'failed' };
+    invalidateSessionRead(key);
+    return { kind: 'ended' };
+  })();
+  sessionTouchLoads.set(key, entry);
+  try {
+    return await entry.promise;
+  } finally {
+    if (sessionTouchLoads.get(key) === entry) sessionTouchLoads.delete(key);
   }
-  if (touched.kind === 'retryable' && touched.reason === 'account_held') {
-    // UTS masks the account: a cached `active` must not answer this request or any next one.
-    forgetHeldSessionRead(setup, handle);
-    return { kind: 'account_held', retryAfterSeconds: touched.retryAfterSeconds };
-  }
-  if (touched.kind !== 'invalid_session') return { kind: 'failed' };
-  invalidateSessionRead(sessionReadKey(setup, handle));
-  return { kind: 'ended' };
 }
 
 /**

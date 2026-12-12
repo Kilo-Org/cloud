@@ -5,6 +5,7 @@ import {
   kilocode_users,
   web_browser_authorities,
   web_browser_continuations,
+  type User,
 } from '@kilocode/db/schema';
 import { isGoneOrDeletingBlockedReason } from '@kilocode/db/user-soft-delete';
 import { readNextAuthSecret } from '@kilocode/web-shared/lib/tokens';
@@ -325,12 +326,103 @@ function parseBrowserAuthorityCookies(cookieHeader: string, secure: boolean) {
   return { bindings, credentials };
 }
 
+export type BrowserAuthorityWithUserRead =
+  | Exclude<BrowserAuthorityRead, { kind: 'current' }>
+  | { kind: 'current'; authority: BrowserAuthority; credential: string; user: User | null };
+
 export async function readBrowserAuthority(
   cookieHeader: string | null,
   secure: boolean,
   connection: DrizzleConnection = db
 ): Promise<BrowserAuthorityRead> {
   return selectBrowserAuthority(cookieHeader, secure, undefined, connection);
+}
+
+/**
+ * Reads the scoped browser authority row and LEFT JOINs its owning `kilocode_users` row in one
+ * primary SELECT so warm authenticated requests avoid separate user and pepper round-trips.
+ */
+export async function readBrowserAuthorityWithUser(
+  cookieHeader: string | null,
+  secure: boolean,
+  connection: DrizzleConnection = db
+): Promise<BrowserAuthorityWithUserRead> {
+  if (cookieHeader === null) return { kind: 'unbound' };
+  const parsed = parseBrowserAuthorityCookies(cookieHeader, secure);
+  if (parsed === null) return { kind: 'unavailable' };
+  const { bindings, credentials } = parsed;
+  if (bindings.size === 0) return { kind: 'unbound' };
+
+  try {
+    const rows = await connection
+      .select({
+        authority: web_browser_authorities,
+        user: kilocode_users,
+      })
+      .from(web_browser_authorities)
+      .leftJoin(kilocode_users, eq(kilocode_users.id, web_browser_authorities.user_id))
+      .where(inArray(web_browser_authorities.binding_hash, [...bindings.keys()]))
+      .limit(bindings.size);
+    if (rows.length !== bindings.size) return { kind: 'unavailable' };
+    const now = Date.now();
+    let established: { authority: BrowserAuthority; user: User | null } | undefined;
+    let initial: { authority: BrowserAuthority; user: User | null } | undefined;
+    let initialCount = 0;
+    for (const row of rows) {
+      const { authority } = row;
+      const bindingExpiry = Date.parse(authority.binding_expires_at);
+      if (!bindings.delete(authority.binding_hash) || !Number.isFinite(bindingExpiry)) {
+        return { kind: 'unavailable' };
+      }
+      if (authority.state === 'initial') {
+        if (bindingExpiry > now) {
+          initial = row;
+          initialCount++;
+        }
+      } else {
+        if (established !== undefined || bindingExpiry <= now) return { kind: 'unavailable' };
+        established = row;
+      }
+    }
+    const chosen = established ?? (initialCount === 1 ? initial : undefined);
+    if (chosen === undefined) return { kind: 'unavailable' };
+    const { authority, user } = chosen;
+
+    const expiry = Date.parse(authority.expires_at);
+    if (browserReservation(authority).kind === 'invalid') return { kind: 'unavailable' };
+    if (!Number.isFinite(expiry)) return { kind: 'unavailable' };
+    if (authority.state === 'initial' && credentials.size !== 0) return { kind: 'unavailable' };
+    if (authority.state === 'initial' || authority.state === 'ended') {
+      if (
+        authority.family !== null ||
+        authority.user_id !== null ||
+        authority.credential_hash !== null
+      ) {
+        return { kind: 'unavailable' };
+      }
+      return authority.state === 'ended'
+        ? { kind: 'ended', authority }
+        : { kind: 'initial', authority };
+    }
+    if (
+      authority.state !== 'live' ||
+      (authority.family !== 'uts' && authority.family !== 'nextauth') ||
+      authority.user_id === null ||
+      authority.credential_hash === null
+    )
+      return { kind: 'unavailable' };
+
+    const credential = credentials.get(authority.generation);
+    if (credential !== undefined && hash(credential) !== authority.credential_hash)
+      return { kind: 'unavailable' };
+    if (expiry <= now) return { kind: 'recoverable', authority, retirement: 'expired' };
+    if (credential !== undefined) return { kind: 'current', authority, credential, user };
+    return authority.family === 'nextauth'
+      ? { kind: 'recoverable', authority, retirement: 'local' }
+      : { kind: 'missing_credential', authority };
+  } catch {
+    return { kind: 'unavailable' };
+  }
 }
 
 async function selectBrowserAuthority(

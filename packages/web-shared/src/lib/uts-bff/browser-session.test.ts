@@ -1473,6 +1473,31 @@ describe('readBrowserSessionForRequest', () => {
     expect(isBrowserSessionTouchDue(after.session)).toBe(false);
     expect(uts.touches()).toBe(1);
   });
+
+  test('concurrent touches coalesce into one UTS mint and advance idle_expires_at in place without an extra read', async () => {
+    const { sessionCookie } = await signIn();
+    expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
+    uts.ageIdle(11 * 60);
+    clock += BROWSER_SESSION_READ_REUSE_MS;
+    const aged = await readBrowserSessionForRequest(setup, sessionCookie);
+    if (aged.status !== 'active') throw new Error('expected active');
+    expect(isBrowserSessionTouchDue(aged.session)).toBe(true);
+    const readsBeforeTouch = readCalls();
+
+    const outcomes = await Promise.all([
+      touchBrowserSession(setup, aged.handle),
+      touchBrowserSession(setup, aged.handle),
+      touchBrowserSession(setup, aged.handle),
+    ]);
+    expect(outcomes).toEqual([{ kind: 'touched' }, { kind: 'touched' }, { kind: 'touched' }]);
+    expect(uts.touches()).toBe(1);
+
+    const after = await readBrowserSessionForRequest(setup, sessionCookie);
+    if (after.status !== 'active') throw new Error('expected active');
+    expect(isBrowserSessionTouchDue(after.session)).toBe(false);
+    expect(after.fromCache).toBe(true);
+    expect(readCalls()).toBe(readsBeforeTouch);
+  });
 });
 
 describe('browserSessionResponse', () => {

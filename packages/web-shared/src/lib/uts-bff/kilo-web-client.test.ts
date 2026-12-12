@@ -174,7 +174,7 @@ it('opts in when touching a session and accepts a response from the previous iss
   });
   await expect(clientWith('development', fetchImpl).touchSession(HANDLE)).resolves.toEqual({
     kind: 'ok',
-    value: null,
+    value: { sessionDeadline: 2_000_000_000 },
   });
 });
 

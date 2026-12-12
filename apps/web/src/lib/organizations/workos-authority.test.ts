@@ -1,7 +1,7 @@
 import { OrganizationDomainState, type WorkOS } from '@workos-inc/node';
 import { beforeEach, describe, expect, test } from '@jest/globals';
 import { getWorkOsClient } from '@/lib/workos';
-import { lookupLiveSso, lookupSso } from './workos-authority';
+import { lookupLiveSso, lookupSso, lookupWorkosConnection } from './workos-authority';
 
 jest.mock('@/lib/workos', () => ({ getWorkOsClient: jest.fn() }));
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => ({
@@ -9,13 +9,14 @@ jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () =
 }));
 
 const mockGetOrganizationByExternalId = jest.fn<Promise<unknown>, unknown[]>();
+const mockGetConnection = jest.fn<Promise<Connection | null>, [string]>();
 const mockListConnections = jest.fn<
   Promise<{ data: Connection[]; listMetadata: { after?: string } }>,
   [{ organizationId: string; limit: number; after?: string }]
 >();
 const workos = {
   organizations: { getOrganizationByExternalId: mockGetOrganizationByExternalId },
-  sso: { listConnections: mockListConnections },
+  sso: { getConnection: mockGetConnection, listConnections: mockListConnections },
 } as unknown as WorkOS;
 
 type Connection = { id: string; state: string; organizationId: string };
@@ -133,6 +134,63 @@ describe('lookupLiveSso', () => {
         connectionIds: ['conn_active_a', 'conn_active_b', 'conn_active_c'],
         verifiedDomains: ['acme.com'],
       },
+    });
+  });
+
+  test('overlaps listConnections when knownWorkosOrganizationId matches and falls back on drift', async () => {
+    providerPages([{ id: 'conn_active', state: 'active', organizationId: 'org_workos' }]);
+    await expect(lookupLiveSso('app-org', 5, 'org_workos')).resolves.toEqual({
+      status: 'ok',
+      authority: {
+        id: 'org_workos',
+        connectionIds: ['conn_active'],
+        verifiedDomains: ['acme.com'],
+      },
+    });
+    expect(mockListConnections).toHaveBeenCalledTimes(1);
+
+    mockListConnections.mockClear();
+    providerPages([{ id: 'conn_active', state: 'active', organizationId: 'org_workos' }]);
+    await expect(lookupLiveSso('app-org', 5, 'org_stale')).resolves.toEqual({
+      status: 'ok',
+      authority: {
+        id: 'org_workos',
+        connectionIds: ['conn_active'],
+        verifiedDomains: ['acme.com'],
+      },
+    });
+    expect(mockListConnections).toHaveBeenCalledWith({
+      organizationId: 'org_workos',
+      limit: 100,
+    });
+  });
+});
+
+describe('lookupWorkosConnection', () => {
+  test('verifies a single active connection directly without paging listConnections', async () => {
+    mockGetConnection.mockResolvedValue({
+      id: 'conn_target',
+      state: 'active',
+      organizationId: 'org_workos',
+    });
+    await expect(lookupWorkosConnection('app-org', 'conn_target')).resolves.toEqual({
+      id: 'org_workos',
+      connectionIds: ['conn_target'],
+      verifiedDomains: ['acme.com'],
+    });
+    expect(mockListConnections).not.toHaveBeenCalled();
+  });
+
+  test('returns empty connectionIds when the connection is inactive or belongs to another org', async () => {
+    mockGetConnection.mockResolvedValue({
+      id: 'conn_other',
+      state: 'active',
+      organizationId: 'org_different',
+    });
+    await expect(lookupWorkosConnection('app-org', 'conn_other')).resolves.toEqual({
+      id: 'org_workos',
+      connectionIds: [],
+      verifiedDomains: ['acme.com'],
     });
   });
 });

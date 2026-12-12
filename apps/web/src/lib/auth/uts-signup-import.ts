@@ -119,15 +119,18 @@ function validIdentity(identity: ImportedIdentity): ImportedIdentity | null {
  * write, against the same continuity and identity-contract rules the mirror applies, so an
  * unimportable provider is refused without creating an account the copy would reject.
  */
-export async function planSignupImport(input: {
-  provider: UtsOAuthProvider | 'email';
-  subject: string;
-  email: string;
-  emailVerified: boolean;
-  clientId?: string;
-  hostedDomain?: string;
-  environment: UtsEnvironment;
-}): Promise<SignupImportPlan> {
+export async function planSignupImport(
+  input: {
+    provider: UtsOAuthProvider | 'email';
+    subject: string;
+    email: string;
+    emailVerified: boolean;
+    clientId?: string;
+    hostedDomain?: string;
+    environment: UtsEnvironment;
+  },
+  options?: { readContinuity?: ReturnType<typeof createUtsImportContinuityReader> }
+): Promise<SignupImportPlan> {
   const { provider, email } = input;
   if (provider === 'email') {
     const identity: ImportedIdentity = {
@@ -223,7 +226,7 @@ export async function planSignupImport(input: {
     if (decision.status === 'needs_registration') {
       let read;
       try {
-        read = await createUtsImportContinuityReader()();
+        read = await (options?.readContinuity ?? createUtsImportContinuityReader())();
       } catch {
         return { importable: false, reason: 'uts_registration_unavailable', retry: true };
       }

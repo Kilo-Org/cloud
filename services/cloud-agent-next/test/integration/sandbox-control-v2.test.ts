@@ -57,7 +57,12 @@ import {
   writeWorkspaceSnapshotAllocation,
 } from '../../src/control-plane/sandbox/workspace-snapshot.js';
 import { initialAllocationState } from '../../src/control-plane/sandbox/allocation.js';
-import { installFakeProvider, setTimers } from './helpers/sandbox-control.js';
+import {
+  installFakeProvider,
+  setTimers,
+  seedAllocation,
+  restart,
+} from './helpers/sandbox-control.js';
 
 const SANDBOX_ID = 'sbx__control_v2_smoke';
 const CUTOVER_SANDBOX_ID = 'sbx__control_v2_cutover';
@@ -2861,7 +2866,7 @@ describe('SandboxControlV2 cold-start alarm', () => {
 
     const written = await runInDurableObject(stub, async (instance, state) => {
       const stopped = initialAllocationState();
-      await instance['writeAllocation'](stopped);
+      seedAllocation(state, stopped);
       const later = Date.now() + 5 * MINUTE;
       await state.storage.setAlarm(later);
       const replacedAt = await state.storage.getAlarm();
@@ -2894,7 +2899,7 @@ describe('SandboxControlV2 cold-start alarm', () => {
     // start, so the retry never ran.
     const retryAt = await runInDurableObject(stub, async (instance, state) => {
       const stopped = initialAllocationState();
-      await instance['writeAllocation'](stopped);
+      seedAllocation(state, stopped);
       await instance['armAlarm'](stopped);
       return state.storage.getAlarm();
     });
@@ -2929,7 +2934,7 @@ describe('SandboxControlV2 cold-start alarm', () => {
         .set({ grant: '{"legacy":true}' })
         .where(eq(routesTable.session_id, 'waiting'));
       await state.storage.setAlarm(later);
-      await instance['initializeStorage']();
+      await restart(instance, state, fresh => installFakeProvider(fresh, provider.adapter));
       return state.storage.getAlarm();
     });
 
@@ -2952,7 +2957,7 @@ describe('SandboxControlV2 cold-start alarm', () => {
       // The runtime clamps a past instant to now, so this is the due alarm.
       await state.storage.setAlarm(Date.now() - MINUTE);
       const due = await state.storage.getAlarm();
-      await instance['initializeStorage']();
+      await restart(instance, state, fresh => installFakeProvider(fresh, provider.adapter));
       return { due, after: await state.storage.getAlarm() };
     });
 
@@ -3003,7 +3008,7 @@ describe('SandboxControlV2 pending alarm', () => {
     await awaitStarting(provider, stub);
     const creates = provider.createCalls;
     const outcome = await runInDurableObject(stub, async (instance, state) => {
-      await instance['writeAllocation'](initialAllocationState());
+      seedAllocation(state, initialAllocationState());
       await state.storage.setAlarm(Date.now() - MINUTE);
       const due = await state.storage.getAlarm();
       const reArmed: Array<number | null> = [];
@@ -3039,14 +3044,16 @@ describe('SandboxControlV2 pending alarm', () => {
         .set({ grant: '{"legacy":true}' })
         .where(eq(routesTable.session_id, 'waiting'));
       await state.storage.setAlarm(later);
-      await instance['initializeStorage']();
+      const fresh = await restart(instance, state, next =>
+        installFakeProvider(next, provider.adapter)
+      );
       const armed = await state.storage.getAlarm();
       // A routine re-arm must not push the urgent stop back.
-      await instance.endWakeup('waiting', 'wakeup-1');
+      await fresh.endWakeup('waiting', 'wakeup-1');
       return {
         armed,
         after: await state.storage.getAlarm(),
-        kind: (await instance.getAllocationState()).kind,
+        kind: (await fresh.getAllocationState()).kind,
       };
     });
 

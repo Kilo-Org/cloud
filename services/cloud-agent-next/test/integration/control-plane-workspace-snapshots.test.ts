@@ -65,7 +65,13 @@ import {
   SandboxStatusSnapshotSchema,
   type SandboxStatusSnapshot,
 } from '../../src/shared/sandbox-status.js';
-import { installFakeProvider, setTimers } from './helpers/sandbox-control.js';
+import {
+  installFakeProvider,
+  setTimers,
+  sandboxDb,
+  seedAllocation,
+  restart,
+} from './helpers/sandbox-control.js';
 
 const sandboxes = (env as unknown as { SANDBOX_CONTROL: DurableObjectNamespace<SandboxControlV2> })
   .SANDBOX_CONTROL;
@@ -245,10 +251,10 @@ async function setup(
       },
     },
   };
-  let sandboxInstance: SandboxControlV2 | undefined;
+  let sandboxInstance: { instance: SandboxControlV2; state: DurableObjectState } | undefined;
   async function installAdapter() {
-    await runInDurableObject(sandbox, async instance => {
-      sandboxInstance = instance;
+    await runInDurableObject(sandbox, async (instance, state) => {
+      sandboxInstance = { instance, state };
       await instance.getAllocationState();
       installFakeSandboxEnv(instance, createFakeCredentialBroker(), {
         WORKSPACE_SNAPSHOT_IDS: options.enabled === false ? '' : USER,
@@ -324,20 +330,20 @@ async function setup(
     });
   }
   async function idle(wrapper: FakeWrapper, age = WORKSPACE_SNAPSHOT_IDLE_MS + 1) {
-    await runInDurableObject(sandbox, async instance => {
+    await runInDurableObject(sandbox, async (instance, ctx) => {
       const state = await instance.getAllocationState();
-      await instance['writeAllocation']({ ...state, lastFrameAt: 0 }, state);
+      seedAllocation(ctx, { ...state, lastFrameAt: 0 });
     });
     wrapper.heartbeat(false);
     await waitFor(async () => {
       expect((await sandbox.getAllocationState()).lastFrameAt).toBeGreaterThan(0);
     });
-    await runInDurableObject(sandbox, async instance => {
+    await runInDurableObject(sandbox, async (instance, ctx) => {
       const state = await instance.getAllocationState();
-      await instance['writeAllocation']({ ...state, lastActivityAt: Date.now() - age }, state);
-      const disk = readWorkspaceSnapshotAllocation(instance['db']);
+      seedAllocation(ctx, { ...state, lastActivityAt: Date.now() - age });
+      const disk = readWorkspaceSnapshotAllocation(sandboxDb(ctx));
       if (disk)
-        writeWorkspaceSnapshotAllocation(instance['db'], {
+        writeWorkspaceSnapshotAllocation(sandboxDb(ctx), {
           ...disk,
           lastMutationAt: Date.now() - age,
         });
@@ -355,7 +361,7 @@ async function setup(
   async function snapshot() {
     return runInDurableObject(
       sandbox,
-      instance => readWorkspaceSnapshot(instance['db'], workspaceId) ?? undefined
+      (_instance, ctx) => readWorkspaceSnapshot(sandboxDb(ctx), workspaceId) ?? undefined
     );
   }
   async function expectRestoreFailure(retry = false) {
@@ -384,11 +390,8 @@ async function setup(
     controls.beforeCreate = async () => {
       controls.beforeCreate = async () => {};
       if (sandboxInstance === undefined) throw new Error('Missing sandbox instance');
-      const state = await sandboxInstance.getAllocationState();
-      await sandboxInstance['writeAllocation'](
-        { ...state, createDeadlineAt: Date.now() + ms },
-        state
-      );
+      const state = await sandboxInstance.instance.getAllocationState();
+      seedAllocation(sandboxInstance.state, { ...state, createDeadlineAt: Date.now() + ms });
     };
   }
   async function cold() {
@@ -495,6 +498,7 @@ async function setup(
     launchEnvs,
     launchCommands,
     wrappers,
+    adapter,
     installAdapter,
     connect,
     start,
@@ -576,8 +580,8 @@ describe('idle workspace disk checkpoint', () => {
     const goIdle = async (wrapper: FakeWrapper) => {
       wrapper.heartbeat(false);
       await waitFor(async () => {
-        const disk = await runInDurableObject(test.sandbox, instance =>
-          readWorkspaceSnapshotAllocation(instance['db'])
+        const disk = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+          readWorkspaceSnapshotAllocation(sandboxDb(ctx))
         );
         expect(disk?.idleConnectionId).toBeTruthy();
       });
@@ -601,8 +605,8 @@ describe('idle workspace disk checkpoint', () => {
       reason: 'agent_unavailable',
     });
     await waitFor(async () => {
-      const route = await runInDurableObject(test.sandbox, instance =>
-        readRoute(instance['db'], test.sessionId)
+      const route = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readRoute(sandboxDb(ctx), test.sessionId)
       );
       expect(route?.state).toBe('failed');
     });
@@ -647,7 +651,9 @@ describe('idle workspace disk checkpoint', () => {
       },
     });
     const disk = () =>
-      runInDurableObject(test.sandbox, instance => readWorkspaceSnapshotAllocation(instance['db']));
+      runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readWorkspaceSnapshotAllocation(sandboxDb(ctx))
+      );
     const deletion = () =>
       runInDurableObject(test.sandbox, instance => instance['retainedWorkspaceDeletion']());
 
@@ -670,8 +676,8 @@ describe('idle workspace disk checkpoint', () => {
       step: 'restore',
     });
     await waitFor(async () => {
-      const route = await runInDurableObject(test.sandbox, instance =>
-        readRoute(instance['db'], test.sessionId)
+      const route = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readRoute(sandboxDb(ctx), test.sessionId)
       );
       expect(route).toMatchObject({ state: 'failed', reason: 'workspace_setup_failed' });
     });
@@ -726,14 +732,13 @@ describe('idle workspace disk checkpoint', () => {
     const capturedAt = Date.parse('2026-10-24T21:32:19Z');
     test.controls.capture = async () => ({ ...stored(), capturedAt });
     const before = await test.session.getSession();
-    const firstBeforeIdle = first.snapshots.length;
-    const secondBeforeIdle = second.snapshots.length;
-    const isolatedBeforeIdle = isolated.snapshots.length;
     await test.idle(wrapper);
-    await waitFor(() => {
-      expect(first.snapshots.length).toBe(firstBeforeIdle + 1);
-      expect(second.snapshots.length).toBe(secondBeforeIdle + 1);
-      expect(isolated.snapshots.length).toBe(isolatedBeforeIdle + 1);
+    // Going idle records the idle connection and publishes nothing yet.
+    await waitFor(async () => {
+      const disk = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readWorkspaceSnapshotAllocation(sandboxDb(ctx))
+      );
+      expect(disk?.idleConnectionId).toBeTruthy();
     });
     const isolatedBeforeAlarm = isolated.snapshots.length;
     await test.alarm();
@@ -761,8 +766,8 @@ describe('idle workspace disk checkpoint', () => {
     const activityBeforeMutation = (await test.sandbox.getAllocationState()).lastActivityAt;
     wrapper.send({ type: 'heartbeat', active: false, workspaceBusy: true, degraded: false });
     await waitFor(async () => {
-      const disk = await runInDurableObject(test.sandbox, instance =>
-        readWorkspaceSnapshotAllocation(instance['db'])
+      const disk = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readWorkspaceSnapshotAllocation(sandboxDb(ctx))
       );
       expect(disk?.idleConnectionId).toBeUndefined();
     });
@@ -872,8 +877,8 @@ describe('idle workspace disk checkpoint', () => {
     wrapper.heartbeat(true);
     await waitFor(async () => {
       expect(await test.snapshot()).toMatchObject({ snapshotId: 'session-snapshot' });
-      const disk = await runInDurableObject(test.sandbox, instance =>
-        readWorkspaceSnapshotAllocation(instance['db'])
+      const disk = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readWorkspaceSnapshotAllocation(sandboxDb(ctx))
       );
       expect(disk?.invalidationGeneration).toBeGreaterThan(0);
     });
@@ -899,8 +904,8 @@ describe('idle workspace disk checkpoint', () => {
       if (change === 'heartbeat') {
         wrapper.heartbeat(true);
         await waitFor(async () => {
-          const disk = await runInDurableObject(test.sandbox, instance =>
-            readWorkspaceSnapshotAllocation(instance['db'])
+          const disk = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+            readWorkspaceSnapshotAllocation(sandboxDb(ctx))
           );
           expect(disk?.idleConnectionId).toBeUndefined();
         });
@@ -934,8 +939,8 @@ describe('idle workspace disk checkpoint', () => {
     await test.session.send(prompt('m2'));
     await test.messageState('m2', 'accepted');
     expect(await test.snapshot()).toMatchObject({ snapshotId: 'session-snapshot' });
-    const disk = await runInDurableObject(test.sandbox, instance =>
-      readWorkspaceSnapshotAllocation(instance['db'])
+    const disk = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+      readWorkspaceSnapshotAllocation(sandboxDb(ctx))
     );
     expect(disk?.invalidationGeneration).toBeGreaterThan(0);
     test.wrappers.forEach(wrapper => wrapper.close());
@@ -964,8 +969,8 @@ describe('idle workspace disk checkpoint', () => {
       }
     });
     expect(await test.snapshot()).toMatchObject({ snapshotId: 'session-snapshot' });
-    const disk = await runInDurableObject(test.sandbox, instance =>
-      readWorkspaceSnapshotAllocation(instance['db'])
+    const disk = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+      readWorkspaceSnapshotAllocation(sandboxDb(ctx))
     );
     expect(disk?.invalidationGeneration).toBeGreaterThan(0);
     test.wrappers.forEach(wrapper => wrapper.close());
@@ -980,7 +985,7 @@ describe('idle workspace disk checkpoint', () => {
     expect((await test.sandbox.getAllocationState()).lastActivityAt).toBe(lastActivityAt);
     const mutationAt = await runInDurableObject(
       test.sandbox,
-      instance => readWorkspaceSnapshotAllocation(instance['db'])?.lastMutationAt
+      (_instance, ctx) => readWorkspaceSnapshotAllocation(sandboxDb(ctx))?.lastMutationAt
     );
     expect(mutationAt).toBeGreaterThan(lastActivityAt ?? 0);
     await test.sandbox.answer({
@@ -997,10 +1002,10 @@ describe('idle workspace disk checkpoint', () => {
     const test = await setup();
     const wrapper = await test.start();
     await test.idle(wrapper);
-    await runInDurableObject(test.sandbox, async instance => {
-      const route = await readRoute(instance['db'], test.sessionId);
+    await runInDurableObject(test.sandbox, async (instance, doState) => {
+      const route = await readRoute(sandboxDb(doState), test.sessionId);
       if (!route) throw new Error('Missing route');
-      writeRoute(instance['db'], {
+      writeRoute(sandboxDb(doState), {
         ...route,
         state: 'preparing',
         attemptDeadlineAt: Date.now() + 60_000,
@@ -1009,10 +1014,10 @@ describe('idle workspace disk checkpoint', () => {
       expect(await instance['ctx'].storage.getAlarm()).toBeGreaterThan(Date.now());
     });
     expect(test.captures).toHaveLength(0);
-    await runInDurableObject(test.sandbox, async instance => {
-      const route = await readRoute(instance['db'], test.sessionId);
+    await runInDurableObject(test.sandbox, async (_instance, ctx) => {
+      const route = await readRoute(sandboxDb(ctx), test.sessionId);
       if (!route) throw new Error('Missing route');
-      writeRoute(instance['db'], { ...route, state: 'ready' });
+      writeRoute(sandboxDb(ctx), { ...route, state: 'ready' });
     });
     await test.alarm();
     expect(test.captures).toHaveLength(1);
@@ -1035,8 +1040,8 @@ describe('idle workspace disk checkpoint', () => {
       ).toMatchObject({ type: 'session.abort' });
       wrapper.heartbeat(false);
       await waitFor(async () => {
-        const disk = await runInDurableObject(test.sandbox, instance =>
-          readWorkspaceSnapshotAllocation(instance['db'])
+        const disk = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+          readWorkspaceSnapshotAllocation(sandboxDb(ctx))
         );
         expect(disk?.idleConnectionId).toBeTruthy();
       });
@@ -1065,8 +1070,8 @@ describe('idle workspace disk checkpoint', () => {
     await test.alarm();
     expect(test.captures).toHaveLength(2);
     expect(await test.snapshot()).toMatchObject({ workspaceId: test.workspaceId });
-    const surviving = await runInDurableObject(test.sandbox, instance =>
-      readRoute(instance['db'], test.sessionId)
+    const surviving = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+      readRoute(sandboxDb(ctx), test.sessionId)
     );
     expect(surviving?.grant?.members.map(member => member.sessionId)).toEqual([test.sessionId]);
     test.wrappers.forEach(wrapper => wrapper.close());
@@ -1184,7 +1189,7 @@ describe('idle workspace disk checkpoint', () => {
     try {
       const reservedCaptureId = await runInDurableObject(
         test.sandbox,
-        instance => readWorkspaceSnapshotAllocation(instance['db'])?.captureId
+        (_instance, ctx) => readWorkspaceSnapshotAllocation(sandboxDb(ctx))?.captureId
       );
       expect(reservedCaptureId).toBe(binding.captureId);
       expect(
@@ -1262,19 +1267,19 @@ describe('idle workspace disk checkpoint', () => {
     await test.idle(wrapper);
     wrapper.send({ type: 'heartbeat', active: false, degraded: false, workspaceBusy: true });
     await waitFor(async () => {
-      const disk = await runInDurableObject(test.sandbox, instance =>
-        readWorkspaceSnapshotAllocation(instance['db'])
+      const disk = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readWorkspaceSnapshotAllocation(sandboxDb(ctx))
       );
       expect(disk?.idleConnectionId).toBeUndefined();
     });
     await test.alarm();
     expect(test.captures).toHaveLength(0);
-    await runInDurableObject(test.sandbox, async instance => {
+    await runInDurableObject(test.sandbox, async (instance, ctx) => {
       const state = await instance.getAllocationState();
-      await instance['writeAllocation'](
-        { ...state, lastActivityAt: Date.now() - instance['sandboxIdleTimeoutMs'](state) - 1 },
-        state
-      );
+      seedAllocation(ctx, {
+        ...state,
+        lastActivityAt: Date.now() - instance['sandboxIdleTimeoutMs'](state) - 1,
+      });
     });
     wrapper.send({ type: 'heartbeat', active: false, degraded: false, workspaceBusy: true });
     await waitFor(async () =>
@@ -1354,9 +1359,9 @@ describe('idle workspace disk checkpoint', () => {
       expect(test.captures).toHaveLength(0);
       expect((await test.sandbox.getAllocationState()).kind).toBe('connected');
 
-      await runInDurableObject(test.session, async instance => {
+      await runInDurableObject(test.session, async (instance, ctx) => {
         instance.env.CLOUD_WAKEUP_ORG_IDS = '';
-        instance['db']
+        sandboxDb(ctx)
           .update(cloudWakeups)
           .set({ nextAttemptAt: Date.now() - 1 })
           .where(eq(cloudWakeups.id, wakeup.id))
@@ -1413,8 +1418,8 @@ describe('idle workspace disk checkpoint', () => {
         state: 'cancelled',
       });
       const next = await scheduleWakeup(wrapper, test, 'second', '20s');
-      await runInDurableObject(test.session, async instance => {
-        instance['db']
+      await runInDurableObject(test.session, async (instance, ctx) => {
+        sandboxDb(ctx)
           .update(cloudWakeups)
           .set({ nextAttemptAt: Date.now() - 1 })
           .where(eq(cloudWakeups.id, next.id))
@@ -1567,8 +1572,8 @@ describe('idle workspace disk checkpoint', () => {
     test.controls.currentImage = () => new Promise(() => undefined);
     await test.session.send(prompt('m2'));
     await waitFor(async () => {
-      const route = await runInDurableObject(test.sandbox, instance =>
-        readRoute(instance['db'], test.sessionId)
+      const route = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readRoute(sandboxDb(ctx), test.sessionId)
       );
       expect(route).toMatchObject({ state: 'failed', reason: 'workspace_setup_failed' });
     });
@@ -1592,9 +1597,9 @@ describe('idle workspace disk checkpoint', () => {
     const test = await setup();
     await test.checkpoint();
     await test.cold();
-    await runInDurableObject(test.sandbox, instance => {
-      const descriptor = readWorkspaceSnapshot(instance['db'], test.workspaceId);
-      instance['db']
+    await runInDurableObject(test.sandbox, (_instance, ctx) => {
+      const descriptor = readWorkspaceSnapshot(sandboxDb(ctx), test.workspaceId);
+      sandboxDb(ctx)
         .update(workspaceDiskSnapshots)
         .set({ data: { ...descriptor, baseImage: 'old-image:0' } })
         .run();
@@ -1670,10 +1675,11 @@ describe('idle workspace disk checkpoint', () => {
     await runInDurableObject(test.sandbox, async (instance, ctx) => {
       ctx.storage.kv.put('session_disk_snapshot:v1', { snapshotId: 'old-private' });
       ctx.storage.kv.put('session_disk_allocation:v1', { allocationId: 'old' });
-      await instance['initializeStorage']();
+      const reinstall = (fresh: SandboxControlV2) => installFakeProvider(fresh, test.adapter);
+      const fresh = await restart(instance, ctx, reinstall);
       expect(ctx.storage.kv.get('session_disk_snapshot:v1')).toBeUndefined();
       expect(ctx.storage.kv.get('session_disk_allocation:v1')).toBeUndefined();
-      await instance['initializeStorage']();
+      await restart(fresh, ctx, reinstall);
     });
     expect((await test.sandbox.getAllocationState()).allocationId).toBe(state.allocationId);
     expect((await test.sandbox.getAllocationState()).kind).toBe('connected');
@@ -1742,8 +1748,8 @@ describe('idle workspace disk checkpoint', () => {
       snapshotFailureReason: 'expired',
     });
     await waitFor(async () => {
-      const route = await runInDurableObject(test.sandbox, instance =>
-        readRoute(instance['db'], test.sessionId)
+      const route = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readRoute(sandboxDb(ctx), test.sessionId)
       );
       expect(route).toMatchObject({ state: 'failed', reason: 'workspace_setup_failed' });
     });
@@ -1893,8 +1899,8 @@ describe('idle workspace disk checkpoint', () => {
       );
     await evictAllDurableObjects();
     await test.installAdapter();
-    const pending = await runInDurableObject(test.sandbox, instance =>
-      readWorkspaceSnapshotAllocation(instance['db'])
+    const pending = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+      readWorkspaceSnapshotAllocation(sandboxDb(ctx))
     );
     expect(pending?.restore).toMatchObject({ confirmed: false, attempt: 1, selected: tail });
     expect((await report()).status).toBe(204);
@@ -2014,8 +2020,8 @@ describe('idle workspace disk checkpoint', () => {
         await test.alarm();
       }
       await waitFor(async () => {
-        const route = await runInDurableObject(test.sandbox, instance =>
-          readRoute(instance['db'], test.sessionId)
+        const route = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+          readRoute(sandboxDb(ctx), test.sessionId)
         );
         expect(route).toMatchObject({ state: 'failed', reason: 'byoc_aws_forbidden' });
         expect((await test.sandbox.getAllocationState()).kind).toBe('stopped');
@@ -2072,9 +2078,9 @@ describe('idle workspace disk checkpoint', () => {
       const fields = vi.spyOn(logger, 'withFields');
       await test.checkpoint();
       await test.cold();
-      await runInDurableObject(test.sandbox, instance => {
-        const snapshot = readWorkspaceSnapshot(instance['db'], test.workspaceId);
-        instance['db']
+      await runInDurableObject(test.sandbox, (_instance, ctx) => {
+        const snapshot = readWorkspaceSnapshot(sandboxDb(ctx), test.workspaceId);
+        sandboxDb(ctx)
           .update(workspaceDiskSnapshots)
           .set({
             data: {
@@ -2086,8 +2092,8 @@ describe('idle workspace disk checkpoint', () => {
       });
       await test.session.send(prompt('m2'));
       await waitFor(async () => {
-        const route = await runInDurableObject(test.sandbox, instance =>
-          readRoute(instance['db'], test.sessionId)
+        const route = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+          readRoute(sandboxDb(ctx), test.sessionId)
         );
         expect(route).toMatchObject({ state: 'failed', reason: 'workspace_setup_failed' });
       });
@@ -2116,16 +2122,16 @@ describe('idle workspace disk checkpoint', () => {
     const test = await setup();
     await test.checkpoint();
     await test.cold();
-    await runInDurableObject(test.sandbox, instance => {
-      instance['db']
+    await runInDurableObject(test.sandbox, (_instance, ctx) => {
+      sandboxDb(ctx)
         .update(workspaceDiskSnapshots)
         .set({ data: { unreadable: true } })
         .run();
     });
     await test.session.send(prompt('m2'));
     await waitFor(async () => {
-      const route = await runInDurableObject(test.sandbox, instance =>
-        readRoute(instance['db'], test.sessionId)
+      const route = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readRoute(sandboxDb(ctx), test.sessionId)
       );
       expect(route).toMatchObject({ state: 'failed', reason: 'workspace_setup_failed' });
     });
@@ -2135,8 +2141,8 @@ describe('idle workspace disk checkpoint', () => {
     });
     await test.sandbox.removeWorkspaceSnapshot({ sessionId: test.sessionId });
     expect(
-      await runInDurableObject(test.sandbox, instance =>
-        readWorkspaceSnapshotRaw(instance['db'], test.workspaceId)
+      await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readWorkspaceSnapshotRaw(sandboxDb(ctx), test.workspaceId)
       )
     ).toBeUndefined();
     expect(
@@ -2150,10 +2156,10 @@ describe('idle workspace disk checkpoint', () => {
     await test.checkpoint();
     await test.cold();
     const capturedAt = Date.now() - 29 * 24 * 60 * 60 * 1_000;
-    await runInDurableObject(test.sandbox, instance => {
-      const snapshot = readWorkspaceSnapshot(instance['db'], test.workspaceId);
+    await runInDurableObject(test.sandbox, (_instance, ctx) => {
+      const snapshot = readWorkspaceSnapshot(sandboxDb(ctx), test.workspaceId);
       if (!snapshot) throw new Error('Missing checkpoint');
-      instance['db']
+      sandboxDb(ctx)
         .update(workspaceDiskSnapshots)
         .set({ data: { ...snapshot, capturedAt } })
         .run();
@@ -2174,17 +2180,17 @@ describe('idle workspace disk checkpoint', () => {
     const fields = vi.spyOn(logger, 'withFields');
     await test.checkpoint();
     await test.cold();
-    await runInDurableObject(test.sandbox, instance => {
-      const snapshot = readWorkspaceSnapshot(instance['db'], test.workspaceId);
-      instance['db']
+    await runInDurableObject(test.sandbox, (_instance, ctx) => {
+      const snapshot = readWorkspaceSnapshot(sandboxDb(ctx), test.workspaceId);
+      sandboxDb(ctx)
         .update(workspaceDiskSnapshots)
         .set({ data: { ...snapshot, capturedAt: Date.now() - 31 * 24 * 60 * 60 * 1_000 } })
         .run();
     });
     await test.session.send(prompt('m2'));
     await waitFor(async () => {
-      const route = await runInDurableObject(test.sandbox, instance =>
-        readRoute(instance['db'], test.sessionId)
+      const route = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readRoute(sandboxDb(ctx), test.sessionId)
       );
       expect(route).toMatchObject({ state: 'failed', reason: 'workspace_setup_failed' });
     });
@@ -2256,11 +2262,11 @@ describe('idle workspace disk checkpoint', () => {
     async ({ capturedMode, selectedMode, capturedImage, selectedImage, restores }) => {
       const test = await setup();
       await test.checkpoint();
-      const selected = await runInDurableObject(test.sandbox, instance => {
-        const disk = readWorkspaceSnapshotAllocation(instance['db']);
+      const selected = await runInDurableObject(test.sandbox, (_instance, ctx) => {
+        const disk = readWorkspaceSnapshotAllocation(sandboxDb(ctx));
         if (disk === undefined) throw new Error('Missing snapshot allocation');
-        const snapshot = readWorkspaceSnapshot(instance['db'], test.workspaceId);
-        instance['db']
+        const snapshot = readWorkspaceSnapshot(sandboxDb(ctx), test.workspaceId);
+        sandboxDb(ctx)
           .update(workspaceDiskSnapshots)
           .set({
             data: {
@@ -2274,7 +2280,7 @@ describe('idle workspace disk checkpoint', () => {
           })
           .run();
         return selectWorkspaceSnapshot(
-          instance['db'],
+          sandboxDb(ctx),
           disk.owner,
           JSON.stringify({ mode: selectedMode, image: selectedImage, descriptor: 'new-release' }),
           'cloudflare-containers'
@@ -2297,8 +2303,8 @@ describe('idle workspace disk checkpoint', () => {
     });
     await test.session.send(prompt('m2'));
     await waitFor(async () => {
-      const route = await runInDurableObject(test.sandbox, instance =>
-        readRoute(instance['db'], test.sessionId)
+      const route = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readRoute(sandboxDb(ctx), test.sessionId)
       );
       expect(route).toMatchObject({ state: 'failed', reason: 'workspace_setup_failed' });
     });
@@ -2373,8 +2379,8 @@ describe('idle workspace disk checkpoint', () => {
     });
     await test.session.send(prompt('m2'));
     await waitFor(async () => {
-      const route = await runInDurableObject(test.sandbox, instance =>
-        readRoute(instance['db'], test.sessionId)
+      const route = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readRoute(sandboxDb(ctx), test.sessionId)
       );
       expect(route).toMatchObject({ state: 'failed', reason: 'workspace_setup_failed' });
     });
@@ -2390,20 +2396,17 @@ describe('idle workspace disk checkpoint', () => {
     // create attempt in flight for minutes after its deadline. The allocation
     // stays `creating` and not connected, and every alarm-path re-arm used to
     // land on that expired deadline, so the alarm fired again at once.
-    await runInDurableObject(test.sandbox, async instance => {
+    await runInDurableObject(test.sandbox, async (instance, ctx) => {
       const state = await instance.getAllocationState();
       instance['createInFlight'] = true;
-      await instance['writeAllocation'](
-        {
-          ...state,
-          kind: 'creating',
-          allocationId: crypto.randomUUID(),
-          createDeadlineAt: Date.now() - 60_000,
-          createAttempt: 1,
-          providerRef: 'mem_expired-deadline',
-        },
-        state
-      );
+      seedAllocation(ctx, {
+        ...state,
+        kind: 'creating',
+        allocationId: crypto.randomUUID(),
+        createDeadlineAt: Date.now() - 60_000,
+        createAttempt: 1,
+        providerRef: 'mem_expired-deadline',
+      });
     });
     for (let cycle = 0; cycle < 3; cycle += 1) {
       await test.alarm();
@@ -2466,8 +2469,8 @@ describe('idle workspace disk checkpoint', () => {
     test.controls.launch = async () => launch;
     await test.session.send(prompt('m2'));
     await waitFor(async () => {
-      const route = await runInDurableObject(test.sandbox, instance =>
-        readRoute(instance['db'], test.sessionId)
+      const route = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readRoute(sandboxDb(ctx), test.sessionId)
       );
       expect(route).toMatchObject({ state: 'failed', reason: 'workspace_setup_failed' });
     });
@@ -2514,8 +2517,8 @@ describe('idle workspace disk checkpoint', () => {
       step: 'restore',
     });
     await waitFor(async () => {
-      const route = await runInDurableObject(test.sandbox, instance =>
-        readRoute(instance['db'], test.sessionId)
+      const route = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readRoute(sandboxDb(ctx), test.sessionId)
       );
       expect(route).toMatchObject({ state: 'failed', reason: 'workspace_setup_failed' });
     });
@@ -2540,8 +2543,8 @@ describe('idle workspace disk checkpoint', () => {
     expect(await test.snapshot()).toBeUndefined();
     // The sandbox that failed the restore is not adopted by the next start.
     expect(['stopping', 'stopped']).toContain((await test.sandbox.getAllocationState()).kind);
-    const disk = await runInDurableObject(test.sandbox, instance =>
-      readWorkspaceSnapshotAllocation(instance['db'])
+    const disk = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+      readWorkspaceSnapshotAllocation(sandboxDb(ctx))
     );
     expect(disk?.invalidationGeneration).toBeGreaterThan(0);
     expect(
@@ -2594,14 +2597,16 @@ describe('idle workspace disk checkpoint', () => {
     expect(
       await runInDurableObject(
         test.sandbox,
-        instance => readWorkspaceSnapshotAllocation(instance['db'])?.recovery
+        (_instance, ctx) => readWorkspaceSnapshotAllocation(sandboxDb(ctx))?.recovery
       )
     ).toBeUndefined();
     expect(
       await test.sandbox.getWorkspaceSnapshotRecovery({ sessionId: test.sessionId })
     ).toBeNull();
     expect(
-      await runInDurableObject(test.sandbox, instance => readRoute(instance['db'], test.sessionId))
+      await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readRoute(sandboxDb(ctx), test.sessionId)
+      )
     ).toMatchObject({ state: 'preparing' });
 
     const replacement = await FakeWrapper.connect({
@@ -2628,8 +2633,8 @@ describe('idle workspace disk checkpoint', () => {
       ).toEqual({ capturedAt });
     });
     await waitFor(async () => {
-      const route = await runInDurableObject(test.sandbox, instance =>
-        readRoute(instance['db'], test.sessionId)
+      const route = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readRoute(sandboxDb(ctx), test.sessionId)
       );
       expect(route).toMatchObject({ state: 'failed', reason: 'workspace_setup_failed' });
     });
@@ -2640,18 +2645,18 @@ describe('idle workspace disk checkpoint', () => {
   it('withdraws Start fresh after a newer capture, so removal keeps it', async () => {
     const test = await setup();
     const wrapper = await test.checkpoint();
-    await runInDurableObject(test.sandbox, instance => {
-      const disk = readWorkspaceSnapshotAllocation(instance['db']);
+    await runInDurableObject(test.sandbox, (_instance, ctx) => {
+      const disk = readWorkspaceSnapshotAllocation(sandboxDb(ctx));
       if (disk === undefined) throw new Error('Missing snapshot allocation');
-      writeWorkspaceSnapshotAllocation(instance['db'], {
+      writeWorkspaceSnapshotAllocation(sandboxDb(ctx), {
         ...disk,
         recovery: { allocationId: disk.allocationId, reason: 'expired', failedAt: Date.now() },
       });
     });
     wrapper.heartbeat(true);
     await waitFor(async () => {
-      const disk = await runInDurableObject(test.sandbox, instance =>
-        readWorkspaceSnapshotAllocation(instance['db'])
+      const disk = await runInDurableObject(test.sandbox, (_instance, ctx) =>
+        readWorkspaceSnapshotAllocation(sandboxDb(ctx))
       );
       expect(disk?.invalidationGeneration).toBeGreaterThan(0);
     });

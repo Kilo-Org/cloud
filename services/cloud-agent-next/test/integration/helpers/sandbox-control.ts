@@ -1,5 +1,8 @@
+import { drizzle } from 'drizzle-orm/durable-sqlite';
+import type { AllocationState } from '../../../src/control-plane/sandbox/allocation.js';
+import { upsertAllocationState } from '../../../src/control-plane/sandbox/allocation-store.js';
 import type { StoredProviderPin } from '../../../src/control-plane/sandbox/provider-adapters.js';
-import type { SandboxControlV2 } from '../../../src/control-plane/sandbox/sandbox-do.js';
+import { SandboxControlV2 } from '../../../src/control-plane/sandbox/sandbox-do.js';
 import type { ProviderAdapter } from '../../../src/sandbox-control/provider.js';
 
 /*
@@ -34,4 +37,29 @@ export function setComputeAdmission(
   admit: () => ReturnType<SandboxControlV2['computeAdmissionFor']>
 ): void {
   instance.computeAdmissionFor = admit;
+}
+
+/** The DO's SQLite tables, which are a contract with stored objects, read the way the DO reads them. */
+export function sandboxDb(state: DurableObjectState) {
+  return drizzle(state.storage, { logger: false });
+}
+
+/** Writes the allocation row, to reach a state no RPC produces. */
+export function seedAllocation(state: DurableObjectState, allocation: AllocationState): void {
+  upsertAllocationState(sandboxDb(state), allocation);
+}
+
+/**
+ * A second instance over the same storage, as after an eviction: its constructor runs the storage
+ * start-up again. `reinstall` sets its seams before that start-up reaches the provider.
+ */
+export async function restart(
+  instance: SandboxControlV2,
+  state: DurableObjectState,
+  reinstall: (fresh: SandboxControlV2) => void
+): Promise<SandboxControlV2> {
+  const fresh = new SandboxControlV2(state, instance['env']);
+  reinstall(fresh);
+  await fresh.getAllocationState();
+  return fresh;
 }

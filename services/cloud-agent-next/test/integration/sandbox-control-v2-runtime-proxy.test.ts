@@ -63,7 +63,7 @@ import type { AwsStackProxyGrant } from '@kilocode/worker-utils/aws-stack-proxy'
 import { awsEgressFixture } from '../fixtures/aws-egress.js';
 import { eq } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/durable-sqlite';
-import { installFakeProvider, setTimers } from './helpers/sandbox-control.js';
+import { installFakeProvider, setTimers, seedAllocation } from './helpers/sandbox-control.js';
 
 type SandboxControlNamespace = DurableObjectNamespace<SandboxControlV2>;
 type SessionNamespace = DurableObjectNamespace<SandboxSessionV2>;
@@ -1080,8 +1080,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
             issueRuntimeProxyBackingToken: async payload => {
               const backing = await peer.issueRuntimeProxyBackingToken(payload);
               expect(backing).not.toBeNull();
-              const allocation = await this['readAllocation']();
-              await this['writeAllocation']({ ...allocation, wrapperId: 'replacement-wrapper' });
+              const allocation = await this.getAllocationState();
+              seedAllocation(this.ctx, { ...allocation, wrapperId: 'replacement-wrapper' });
               bindingReplaced = true;
               return backing;
             },
@@ -1111,8 +1111,8 @@ describe('SandboxControlV2 runtime credential proxy (R1)', () => {
     const resolveScope = SandboxControlV2.prototype.resolveScopeHandle;
     vi.spyOn(SandboxControlV2.prototype, 'resolveScopeHandle').mockImplementationOnce(
       async function (this: SandboxControlV2, input) {
-        const allocation = await this['readAllocation']();
-        await this['writeAllocation']({ ...allocation, kind: 'stopping' });
+        const allocation = await this.getAllocationState();
+        seedAllocation(this.ctx, { ...allocation, kind: 'stopping' });
         return resolveScope.call(this, input);
       }
     );

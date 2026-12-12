@@ -66,7 +66,12 @@ import { FakeWrapper } from './helpers/fake-wrapper.js';
 import { createRuntimeProxyMintingPeer } from './helpers/fake-session-peer.js';
 import { waitFor } from './wait-for.js';
 import { DEADLINE_MS } from '../../src/sandbox-control/deadlines.js';
-import { installFakeProvider, setComputeAdmission, setTimers } from './helpers/sandbox-control.js';
+import {
+  installFakeProvider,
+  setComputeAdmission,
+  setTimers,
+  seedAllocation,
+} from './helpers/sandbox-control.js';
 
 const SANDBOX_ID = 'sbx__sandbox_v1_spec';
 const WORKSPACE_ID = 'worktree_11111111-1111-4111-8111-111111111111';
@@ -902,7 +907,7 @@ describe('sandbox v1 workspace spec', () => {
 
   it('refuses a chat selection that would re-place the workspace', async () => {
     const { stub } = await adoptedStub();
-    const placement = await runInDurableObject(stub, async (_instance, state) => {
+    const placement = await runInDurableObject(stub, async (instance, state) => {
       const workspace = readWorkspaceSpec(drizzle(state.storage, { logger: false }));
       const sandboxId = state.id.name ?? state.id.toString();
       const merge = (input: unknown) =>
@@ -1617,10 +1622,10 @@ describe('sandbox v1 workspace spec', () => {
     const { wrapper } = await prepareToReady(stub, provider);
     expect(provider.launchOptions[0]?.leaseAtLeastMs).toBe(leaseMs);
     await waitFor(() => expect(provider.leases).toEqual([leaseMs]));
-    await runInDurableObject(stub, async instance => {
+    await runInDurableObject(stub, async (instance, ctx) => {
       const state = await instance.getAllocationState();
       const at = Date.now();
-      await instance['writeAllocation']({ ...state, lastActivityAt: at - 12 * 60_000 }, state);
+      seedAllocation(ctx, { ...state, lastActivityAt: at - 12 * 60_000 });
       await instance['applyEvent']({ type: 'tick', at });
       expect((await instance.getAllocationState()).kind).toBe('connected');
       expect(instance['workspaceIdleDue'](await instance.getAllocationState(), at)).toBe(false);
@@ -2310,20 +2315,14 @@ describe('sandbox v1 lifecycle and eviction', () => {
         expect(disk?.idleConnectionId).toBeTruthy();
       })
     );
-    await runInDurableObject(stub, async instance => {
+    await runInDurableObject(stub, async (instance, ctx) => {
       // Exercise the allocation alarm's tick with the actual persisted idle deadline.
       const state = await instance.getAllocationState();
       const at = Date.now();
-      await instance['writeAllocation'](
-        { ...state, lastActivityAt: at - idleTimeoutMs + 5000 },
-        state
-      );
+      seedAllocation(ctx, { ...state, lastActivityAt: at - idleTimeoutMs + 5000 });
       await instance['applyEvent']({ type: 'tick', at });
       expect(instance['workspaceStopFlight']).toBeNull();
-      await instance['writeAllocation'](
-        { ...state, lastActivityAt: at - idleTimeoutMs - 5000 },
-        state
-      );
+      seedAllocation(ctx, { ...state, lastActivityAt: at - idleTimeoutMs - 5000 });
       await instance['applyEvent']({ type: 'tick', at });
       expect(instance['workspaceStopFlight']).not.toBeNull();
       await expect(instance['workspaceStopFlight']).resolves.toBe(false);
@@ -2459,7 +2458,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
       expect(instance['workspaceStopFlight']).toBeNull();
       expect(verify).toEqual([]);
       const expired = Date.now() - reconnectMs;
-      await instance['writeAllocation']({ ...current, lastFrameAt: expired }, current);
+      seedAllocation(state, { ...current, lastFrameAt: expired });
       await instance['applyEvent']({ type: 'tick', at: Date.now() });
       await expect(instance['workspaceStopFlight']).resolves.toBe(false);
       const afterTimeout = await instance.getAllocationState();
@@ -2546,12 +2545,12 @@ describe('sandbox v1 lifecycle and eviction', () => {
     wrapper.close();
     await waitFor(async () => expect((await stub.getAllocationState()).kind).toBe('disconnected'));
     const { providerRef } = await stub.getAllocationState();
-    await runInDurableObject(stub, async instance => {
+    await runInDurableObject(stub, async (instance, ctx) => {
       const timers = instance['sandboxTimers']();
       setTimers(instance, { providerStopLadderMs: [] });
       const state = await instance.getAllocationState();
       const at = Date.now();
-      await instance['writeAllocation']({ ...state, lastFrameAt: at - timers.reconnectMs }, state);
+      seedAllocation(ctx, { ...state, lastFrameAt: at - timers.reconnectMs });
       await instance['applyEvent']({ type: 'tick', at });
       await expect(instance['workspaceStopFlight']).resolves.toBe(true);
     });
@@ -2665,15 +2664,15 @@ describe('sandbox v1 lifecycle and eviction', () => {
               // Model a newer authenticated connection or allocation arriving during the provider read.
               await instance['enqueue'](async () => {
                 const current = await instance.getAllocationState();
-                await instance['writeAllocation'](
+                seedAllocation(
+                  state,
                   reconnected
                     ? { ...current, kind: 'connected', connectionId: 'connection-fixture' }
                     : {
                         ...current,
                         allocationId: 'new-allocation-fixture',
                         lastFrameAt: Date.now(),
-                      },
-                  current
+                      }
                 );
               });
               if (mode.endsWith('transient-failure'))
@@ -2685,7 +2684,7 @@ describe('sandbox v1 lifecycle and eviction', () => {
       const current = await instance.getAllocationState();
       const at = Date.now();
       const expired = { ...current, lastFrameAt: at - instance['sandboxTimers']().reconnectMs };
-      await instance['writeAllocation'](expired, current);
+      seedAllocation(state, expired);
       await instance['applyEvent']({ type: 'tick', at });
       const flight = instance['workspaceStopFlight'];
       expect(flight).not.toBeNull();

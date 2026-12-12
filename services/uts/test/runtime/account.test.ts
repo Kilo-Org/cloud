@@ -441,6 +441,63 @@ describe('account API authentication', () => {
     }
   });
 
+  it('admits only one warm shard read per recheck window', async () => {
+    const answer = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
+    if (answer.status !== 'answered') throw new Error('expected a signer key set');
+    const kid = tokenKidOf(await accessToken());
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
+    const refresh = Promise.withResolvers<SignerKeysRead>();
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
+      .mockResolvedValueOnce(answer)
+      .mockImplementationOnce(() => refresh.promise)
+      .mockResolvedValue(answer);
+    const held: AccessTokenKeyCopy = { copy: null };
+    const options = { freshMs: 300_000, recheckMs: 10_000, failureHoldMs: 3_600_000 };
+    const lookup = cachedAccessTokenKeys(held, read, options);
+    try {
+      await expect(lookup(kid)).resolves.toMatchObject({ status: 'found' });
+      clock.mockReturnValue(now + options.freshMs);
+      const pending = lookup(kid);
+      const another = cachedAccessTokenKeys(held, read, options)(kid);
+      expect(read).toHaveBeenCalledTimes(2);
+      await expect(another).resolves.toMatchObject({ status: 'found' });
+      refresh.resolve(answer);
+      await expect(pending).resolves.toMatchObject({ status: 'found' });
+    } finally {
+      refresh.resolve(answer);
+      clock.mockRestore();
+    }
+  });
+
+  it('bounds cold shard reads to two concurrent calls and admits another after a read settles', async () => {
+    const first = Promise.withResolvers<SignerKeysRead>();
+    const second = Promise.withResolvers<SignerKeysRead>();
+    const read = vi
+      .fn<() => Promise<SignerKeysRead>>()
+      .mockImplementationOnce(() => first.promise)
+      .mockImplementationOnce(() => second.promise)
+      .mockResolvedValue({ status: 'misconfigured' });
+    const lookup = cachedAccessTokenKeys({ copy: null }, read);
+    const kid = tokenKidOf(await accessToken());
+    try {
+      const firstLookup = lookup(kid);
+      const secondLookup = lookup(kid);
+      await expect(lookup(kid)).resolves.toEqual({ status: 'unavailable' });
+      expect(read).toHaveBeenCalledTimes(2);
+      first.resolve({ status: 'misconfigured' });
+      await expect(firstLookup).resolves.toEqual({ status: 'unavailable' });
+      await expect(lookup(kid)).resolves.toEqual({ status: 'unavailable' });
+      expect(read).toHaveBeenCalledTimes(3);
+      second.resolve({ status: 'misconfigured' });
+      await expect(secondLookup).resolves.toEqual({ status: 'unavailable' });
+    } finally {
+      first.resolve({ status: 'misconfigured' });
+      second.resolve({ status: 'misconfigured' });
+    }
+  });
+
   it('serves a known exchange key through outages for at most its configured hold', async () => {
     const answer = await readThroughIsolateShard(shard => readKeySetShard(env, config, shard));
     if (answer.status !== 'answered') throw new Error('expected a signer key set');

@@ -1,13 +1,19 @@
+import { Buffer } from 'node:buffer';
 import type { SecretCrudChallengeLookupResult } from '@kilocode/sts-contracts';
-import { UTS_SECRET_CRUD_CONFIRM_PATH, resourceOriginOf } from '@kilocode/uts-contracts';
+import {
+  UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
+  UTS_SECRET_CRUD_CONFIRM_PATH,
+  resourceOriginOf,
+} from '@kilocode/uts-contracts';
 import { describe, expect, it } from 'vitest';
 import {
+  handleSecretCrudConfirmFinish,
   handleSecretCrudConfirmPage,
   handleSecretCrudConfirmStart,
 } from '../../src/signin/secret-crud-confirm';
 import type { BrowserSession } from '../../src/signin/store';
 import { randomCredential } from '../../src/token/credentials';
-import { ORIGIN, fakeSignIn } from './signin-support';
+import { ORIGIN, fakeSignIn, pageJson } from './signin-support';
 
 const COOKIE = randomCredential();
 const REQUEST_ID = '11111111-1111-4111-8111-111111111111';
@@ -33,7 +39,7 @@ function session(): BrowserSession {
   };
 }
 
-describe('secret-crud confirmation page and start', () => {
+describe('secret-crud confirmation', () => {
   it('shows the canonical STS change (never query-supplied fields) to its approver', async () => {
     const { deps } = fakeSignIn({ readSession: async () => session() });
     deps.secretCrudChallenge = async () => CANONICAL;
@@ -61,10 +67,10 @@ describe('secret-crud confirmation page and start', () => {
       `id="secret-crud-admin-recovery" href="${webOrigin}/admin/secrets?reauth_required=1" hidden`
     );
     expect(html).toContain(
-      `id="secret-crud-sign-in" href="${webOrigin}/users/sign_in?callbackPath=%2Fadmin%2Fsecrets" hidden`
+      `id="secret-crud-sign-in" href="${webOrigin}/users/sign_in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction" hidden`
     );
     expect(html).toContain(
-      `id="secret-crud-admin-secrets" href="${webOrigin}/admin/secrets" hidden`
+      `id="secret-crud-admin-secrets" href="${webOrigin}/admin/secrets?tab=production" hidden`
     );
     expect(html).toContain('<dl class="details">');
     expect(html).toContain(
@@ -97,7 +103,7 @@ describe('secret-crud confirmation page and start', () => {
     const anonymous = fakeSignIn({});
     const webOrigin = resourceOriginOf(anonymous.deps.config.environment, 'kilo-api');
     const reauthUrl = `${webOrigin ?? ''}/admin/secrets?reauth_required=1`;
-    const signInUrl = `${webOrigin ?? ''}/users/sign_in?callbackPath=${encodeURIComponent('/admin/secrets')}`;
+    const signInUrl = `${webOrigin ?? ''}/users/sign_in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction`;
     const anonymousResponse = await handleSecretCrudConfirmPage(
       new Request(`${ORIGIN}${UTS_SECRET_CRUD_CONFIRM_PATH}?${QUERY}&target=%2Fevil%2FPWN`),
       anonymous.deps
@@ -129,7 +135,7 @@ describe('secret-crud confirmation page and start', () => {
     expect(handleLessResponse.status).toBe(200);
     const handleLessHtml = await handleLessResponse.text();
     expect(handleLessHtml).toContain('/admin/secrets?reauth_required=1');
-    expect(handleLessHtml).toContain('/users/sign_in?callbackPath=%2Fadmin%2Fsecrets');
+    expect(handleLessHtml).toContain(`href="${signInUrl}"`);
     expect(handleLessHtml).not.toContain('secret-crud-confirm-button');
     expect(lookedUp).toBe(false);
   });
@@ -148,10 +154,10 @@ describe('secret-crud confirmation page and start', () => {
     expect(refusedHtml).toContain('Return to the admin secrets page');
     expect(refusedHtml).toContain('If you are signed out of Kilo, sign in here first');
     expect(refusedHtml).toContain(
-      `href="${resourceOriginOf(deps.config.environment, 'kilo-api') ?? ''}/admin/secrets"`
+      `href="${resourceOriginOf(deps.config.environment, 'kilo-api') ?? ''}/admin/secrets?tab=production"`
     );
     expect(refusedHtml).toContain(
-      `href="${resourceOriginOf(deps.config.environment, 'kilo-api') ?? ''}/users/sign_in?callbackPath=%2Fadmin%2Fsecrets"`
+      `href="${resourceOriginOf(deps.config.environment, 'kilo-api') ?? ''}/users/sign_in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction"`
     );
   });
 
@@ -257,6 +263,39 @@ describe('secret-crud confirmation page and start', () => {
     );
     expect(response.status).toBe(401);
     expect(calls).toEqual([]);
+  });
+
+  it.each([
+    { ended: true, status: 401, error: 'no_session' },
+    { ended: false, status: 400, error: 'unknown_challenge' },
+  ])('returns $error for a non-pending confirmation at finish', async ({ ended, status, error }) => {
+    const { deps } = fakeSignIn({
+      readSecretCrudConfirmation: async () => null,
+      readSession: async () => (ended ? null : session()),
+    });
+    const clientDataJSON = Buffer.from(
+      JSON.stringify({ type: 'webauthn.get', challenge: randomCredential(), origin: ORIGIN })
+    ).toString('base64url');
+    const response = await handleSecretCrudConfirmFinish(
+      pageJson(
+        UTS_SECRET_CRUD_CONFIRM_FINISH_PATH,
+        {
+          requestId: REQUEST_ID,
+          nonce: NONCE,
+          response: {
+            id: 'AAAA',
+            rawId: 'AAAA',
+            type: 'public-key',
+            clientExtensionResults: {},
+            response: { clientDataJSON, authenticatorData: 'AAAA', signature: 'AAAA' },
+          },
+        },
+        { cookie: COOKIE }
+      ),
+      deps
+    );
+    expect(response.status).toBe(status);
+    expect(await response.json()).toEqual({ error });
   });
 
   it('limits STS ledger lookups per signed-in account, before the approver check (B3-25)', async () => {

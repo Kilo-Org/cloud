@@ -283,13 +283,14 @@ export async function handleEmailRequest(
     const sso = methods.settings.sso;
     // The email route (the check step and the recovery form) has decided already: no lookup.
     if (sso.status === 'on' && form.get(EMAIL_ROUTE_FIELD) !== EMAIL_ROUTE) {
+      if (methods.ssoDispatchOf === undefined) return unavailablePage(true, returnTo);
       // The lookup tells how the domain takes SSO, so every lookup, hit or miss, counts in the
       // lookup window first: its own window, so the start it may lead to still has its own slot.
       const ssoRetryAfter = anonymousWriteRetryAfter(network.clientIp, 'sso_domain_lookup');
       if (ssoRetryAfter !== null) return rateLimitedPage(ssoRetryAfter, returnTo);
       let dispatch;
       try {
-        dispatch = await methods.ssoDispatchOf?.(email.split('@')[1]);
+        dispatch = await methods.ssoDispatchOf(email.split('@')[1]);
       } catch (error) {
         return unavailablePage(classifyFailure(error, 'sso_lookup') === 'retryable', returnTo);
       }

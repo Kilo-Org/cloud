@@ -540,6 +540,33 @@ describe('FeedReader entrypoint', () => {
     await waitOnExecutionContext(ctx);
   });
 
+  it('normalizes the mint plain unavailable without logging an invalid answer', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const dispose = vi.fn();
+    const status = vi.fn(async () => ({
+      status: 'unavailable',
+      [Symbol.dispose]: dispose,
+    }));
+    const ctx = Object.assign(createExecutionContext(), { props: { caller: 'notifications' } });
+    const reader = new FeedReader(ctx, {
+      UTS_ENVIRONMENT: 'development',
+      UTS_MINT: { signerKeys: async () => null },
+      UTS_FEED_READS: feedReads([okHead()], [okList]).binding,
+      UTS_WIDGET_GRANTS: { status },
+      CF_VERSION_METADATA: VERSION,
+    });
+    expect(await reader.widgetRevocations(['00000000-0000-4000-8000-000000000001'])).toEqual({
+      status: 'unavailable',
+      retryAfterSeconds: 5,
+    });
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(error).not.toHaveBeenCalledWith(
+      JSON.stringify({ event: 'uts_feed.widget_revocations.invalid_answer' })
+    );
+    expect(error).not.toHaveBeenCalled();
+    await waitOnExecutionContext(ctx);
+  });
+
   it('gives up a stalled widget-grant read after the guard and disposes a late result', async () => {
     vi.useFakeTimers({ now: Date.now() });
     try {

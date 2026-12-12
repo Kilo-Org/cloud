@@ -79,6 +79,19 @@ describe('POST /internal/grants/live', () => {
     expect(await response.json()).toEqual({ live: pairs });
     expect(read).toHaveBeenCalledWith(pairs);
   });
+  it('answers a maximum 200-pair batch with fully escaped subjects', async () => {
+    const subject = '€'.repeat(255);
+    const pairs = Array.from({ length: 200 }, () => ({ user_id: subject, sid: SID }));
+    const request = new Request(post(null), {
+      body: JSON.stringify({ pairs }).replaceAll('€', '\\u20ac'),
+    });
+    const read = vi.fn(async (asked: readonly GrantPair[]) => ({ live: [...asked], held: [] }));
+    const response = await call(request, { serviceTokens: tokens, read });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ live: pairs });
+    expect(read).toHaveBeenCalledWith(pairs);
+  });
+
   it('answers the live subset for notifications and the web app', async () => {
     const read = vi.fn(async (pairs: readonly GrantPair[]) => ({
       live: [pairs[0]!],

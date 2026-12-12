@@ -1367,9 +1367,9 @@ describe('secret change confirmation recovery', () => {
       `<div id="secret-crud-confirm" data-request-id="sample" data-nonce="sample" hidden></div>
 <button id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>
 <a id="secret-crud-account-settings" href="/profile" hidden>Open account settings</a>
-<a id="secret-crud-sign-in" href="/users/sign_in?callbackPath=%2Fadmin%2Fsecrets" hidden>Sign in to Kilo</a>
+<a id="secret-crud-sign-in" href="/users/sign_in?callbackPath=%2Fadmin%2Fsecrets%3Ftab%3Dproduction" hidden>Sign in to Kilo</a>
 <a id="secret-crud-admin-recovery" href="/admin/secrets?reauth_required=1" hidden>Return to the admin secrets page and sign in again</a>
-<a id="secret-crud-admin-secrets" href="/admin/secrets" hidden>Return to the admin secrets page</a>`,
+<a id="secret-crud-admin-secrets" href="/admin/secrets?tab=production" hidden>Return to the admin secrets page</a>`,
       RP_ID
     );
   const start = '/confirm/secret-crud/start';
@@ -1385,31 +1385,44 @@ describe('secret change confirmation recovery', () => {
   it.each([
     ['no_passkey', 'secret-crud-account-settings', 'start'],
     ['no_passkey', 'secret-crud-account-settings', 'finish'],
-    ['no_session', 'secret-crud-sign-in', 'start'],
-    ['no_session', 'secret-crud-sign-in', 'finish'],
+    ['no_session', 'secret-crud-admin-recovery', 'start'],
+    ['no_session', 'secret-crud-admin-recovery', 'finish'],
     ['wrong_account', 'secret-crud-admin-recovery', 'start'],
     ['wrong_account', 'secret-crud-admin-recovery', 'finish'],
     ['unknown_challenge', 'secret-crud-admin-secrets', 'start'],
     ['unknown_challenge', 'secret-crud-admin-secrets', 'finish'],
     ['challenge_used', 'secret-crud-admin-secrets', 'start'],
     ['challenge_used', 'secret-crud-admin-secrets', 'finish'],
-  ])('links to recovery for %s from %s instead of starting again', async (error, link, stage) => {
+  ])('shows recovery for %s with %s on %s', async (error, link, stage) => {
+    const reply = { status: error === 'no_session' ? 401 : 400, data: { error } };
     const page = await load(confirm(), {
       capabilities: { relatedOrigins: true },
       get: assertionCredential,
       replies:
-        stage === 'finish'
-          ? { [start]: [OPTIONS_REPLY], [finish]: [{ status: 400, data: { error } }] }
-          : { [start]: [{ status: 400, data: { error } }] },
+        stage === 'finish' ? { [start]: [OPTIONS_REPLY], [finish]: [reply] } : { [start]: [reply] },
     });
     await page.click(button);
     expect(page.element(button).hidden).toBe(true);
-    expect(page.element(link).hidden).toBe(false);
-    for (const other of recoveryLinks.filter(id => id !== link)) {
-      expect(page.element(other).hidden).toBe(true);
+    for (const id of recoveryLinks) {
+      const visible = id === link || (error === 'no_session' && id === 'secret-crud-sign-in');
+      expect(page.element(id).hidden).toBe(!visible);
     }
     expect(page.focused()).toBe(link);
     expect(page.element('status').textContent).not.toBe('');
+  });
+
+  it('explains the rate limit without blocking a retry', async () => {
+    const page = await load(confirm(), {
+      capabilities: { relatedOrigins: true },
+      replies: { [start]: [{ status: 429, data: { error: 'rate_limited' } }] },
+    });
+    await page.click(button);
+    expect(page.element('status').textContent).toBe(
+      'That did not work: Too many attempts. Wait a moment and try again.'
+    );
+    expect(page.element(button).hidden).toBe(false);
+    expect(page.element(button).disabled).toBe(false);
+    for (const id of recoveryLinks) expect(page.element(id).hidden).toBe(true);
   });
 
   it('lets the operator retry after cancelling or after a temporary failure', async () => {

@@ -314,12 +314,18 @@ export function disposeRpcResult(result: unknown): void {
   if (typeof dispose === 'function') dispose.call(result);
 }
 
+type SyncResult<T> = T extends PromiseLike<unknown> ? never : T;
+
 /** Runs `use(result)` and disposes `result` in a `finally` block, whether `use` returns or throws. */
-export function withRpcResult<T>(result: unknown, use: (raw: unknown) => T): T {
+export function withRpcResult<T>(result: unknown, use: (raw: unknown) => SyncResult<T>): T {
   try {
     return use(result);
   } finally {
-    disposeRpcResult(result);
+    try {
+      disposeRpcResult(result);
+    } catch {
+      // Ignore a disposer failure so it never masks `use`'s return value or exception.
+    }
   }
 }
 
@@ -329,7 +335,7 @@ export function withRpcResult<T>(result: unknown, use: (raw: unknown) => T): T {
  * below, a result the abort left behind when it lands. Only the abort outcome attaches that late
  * disposer, so a result the schema refuses is never disposed twice.
  */
-async function rpcCall<Schema extends z.ZodType>(
+export async function rpcCall<Schema extends z.ZodType>(
   call: () => Promise<unknown>,
   schema: Schema,
   signal: AbortSignal

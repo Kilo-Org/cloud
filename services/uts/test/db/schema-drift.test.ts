@@ -1,3 +1,4 @@
+import { UTS_ATTESTATION_TYPES } from '@kilocode/uts-contracts';
 import { getTableName, is, SQL } from 'drizzle-orm';
 import {
   IndexedColumn,
@@ -13,6 +14,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import type pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { AuditEventRowSchema } from '../../src/audit/outbox';
 import * as drizzleSchema from '../../src/db/schema';
 import { TestDatabase } from './harness';
 
@@ -41,6 +43,21 @@ describe('src/db matches the migrated schema', () => {
       .map(type => ({ name: type.enumName, values: type.enumValues }))
       .sort((a, b) => a.name.localeCompare(b.name));
     expect(result.rows).toEqual(drizzle);
+    expect(result.rows.find(type => type.name === 'attestation_type')?.values).toEqual(
+      UTS_ATTESTATION_TYPES
+    );
+    expect(result.rows.some(type => type.name === 'org_role')).toBe(false);
+  });
+
+  it('matches every audit_events column to the relay row schema', async () => {
+    const { rows } = await owner.query<{ name: string }>(`
+      SELECT attname::text AS name
+      FROM pg_attribute
+      WHERE attrelid = 'uts.audit_events'::regclass AND attnum > 0 AND NOT attisdropped
+    `);
+    expect(rows.map(column => column.name).sort()).toEqual(
+      Object.keys(AuditEventRowSchema.shape).sort()
+    );
   });
 });
 

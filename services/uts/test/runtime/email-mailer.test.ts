@@ -304,6 +304,28 @@ describe('email start with Turnstile and Mailgun', () => {
     expect(calls).toEqual([]);
   });
 
+  it('returns 503 without sending a code when SSO is on but domain dispatch is unavailable', async () => {
+    const { calls, fetcher } = standIns();
+    const { calls: stored, store } = storeRecording();
+    const signIn = methods(fetcher, store, {
+      ...MAIL_ENV,
+      SIGNIN_WORKOS_CLIENT_ID: 'client_workos',
+      SIGNIN_WORKOS_API_KEY: 'sk_test',
+    });
+    const response = await handleEmailRequest(
+      start({ email: 'person@example.com', 'cf-turnstile-response': TOKEN, return_to: '/device' }),
+      '/signin/email/start',
+      signIn
+    );
+    expect(response?.status).toBe(503);
+    expect(response?.headers.get('Retry-After')).toBe('2');
+    const html = await response?.text();
+    expect(html).toContain('Sign-in is not available right now. Try again in a moment.');
+    expect(html).toContain('href="/device" class="back-link"');
+    expect(stored).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+
   it.each([
     ['a 5xx', () => new Response('busy', { status: 503 })],
     ['internal-error', () => Response.json({ success: false, 'error-codes': ['internal-error'] })],

@@ -64,6 +64,8 @@ export function secretCrudChallengeLookup(
 }
 
 const MAX_BODY_BYTES = 16 * 1024;
+const PRODUCTION_SECRETS_PATH = '/admin/secrets?tab=production';
+const WEB_SIGN_IN_PATH = `/users/sign_in?callbackPath=${encodeURIComponent(PRODUCTION_SECRETS_PATH)}`;
 
 const ChallengeRefSchema = z.strictObject({
   requestId: z.uuid(),
@@ -132,8 +134,8 @@ function webReturnUrl(
 }
 
 function invalidLinkPage(deps: SignInDeps): Response {
-  const href = kiloApiHref(deps, '/admin/secrets');
-  const signInHref = kiloApiHref(deps, '/users/sign_in?callbackPath=%2Fadmin%2Fsecrets');
+  const href = kiloApiHref(deps, PRODUCTION_SECRETS_PATH);
+  const signInHref = kiloApiHref(deps, WEB_SIGN_IN_PATH);
   return page(
     'Confirm secret change',
     'message',
@@ -156,7 +158,7 @@ function invalidLinkPage(deps: SignInDeps): Response {
  */
 function webRecoveryPage(deps: SignInDeps): Response {
   const href = kiloApiHref(deps, '/admin/secrets?reauth_required=1');
-  const signInHref = kiloApiHref(deps, '/users/sign_in?callbackPath=%2Fadmin%2Fsecrets');
+  const signInHref = kiloApiHref(deps, WEB_SIGN_IN_PATH);
   return page(
     'Confirm secret change',
     'message',
@@ -206,9 +208,9 @@ export async function handleSecretCrudConfirmPage(
 <div id="secret-crud-confirm" data-request-id="${escapeHtml(ref.requestId)}" data-nonce="${escapeHtml(ref.nonce)}" hidden></div>
 <button type="button" id="secret-crud-confirm-button" data-passkey>Confirm with passkey</button>
 <a class="button" id="secret-crud-account-settings" href="${escapeHtml(appProfileHref(deps.config.environment) ?? '/profile')}" hidden>Open account settings</a>
-<a class="button" id="secret-crud-sign-in" href="${escapeHtml(kiloApiHref(deps, '/users/sign_in?callbackPath=%2Fadmin%2Fsecrets'))}" hidden>Sign in to Kilo</a>
+<a class="button" id="secret-crud-sign-in" href="${escapeHtml(kiloApiHref(deps, WEB_SIGN_IN_PATH))}" hidden>Sign in to Kilo</a>
 <a class="button" id="secret-crud-admin-recovery" href="${escapeHtml(kiloApiHref(deps, '/admin/secrets?reauth_required=1'))}" hidden>Return to the admin secrets page and sign in again</a>
-<a class="button" id="secret-crud-admin-secrets" href="${escapeHtml(kiloApiHref(deps, '/admin/secrets'))}" hidden>Return to the admin secrets page</a>`;
+<a class="button" id="secret-crud-admin-secrets" href="${escapeHtml(kiloApiHref(deps, PRODUCTION_SECRETS_PATH))}" hidden>Return to the admin secrets page</a>`;
   return secretCrudConfirmPage(body, deps.config.relyingParty.rpId);
 }
 
@@ -291,6 +293,9 @@ export async function handleSecretCrudConfirmFinish(
       sessionTokenHash,
       challengeHash: challenge.hash,
     });
+    if (pending === null && (await store.readSession(sessionTokenHash)) === null) {
+      return 'no_session';
+    }
     if (pending === null || pending.requestId !== body.requestId || pending.nonce !== body.nonce) {
       return 'unknown_challenge' as const;
     }

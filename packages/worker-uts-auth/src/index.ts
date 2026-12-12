@@ -7,11 +7,10 @@ import {
   ProtectedResourceMetadataSchema,
   type WidgetGrantRevocations,
   decodeBase64Url,
-  disposeRpcResult,
   feedReaderSources,
   resourceOriginOf,
+  rpcCall,
   utsScopeEntry,
-  withRpcResult,
   workflowScopeEligible,
   type FeedReaderBinding,
   type UtsEnvironment,
@@ -530,8 +529,6 @@ const WIDGET_REVOCATIONS_UNAVAILABLE: WidgetGrantRevocations = {
   retryAfterSeconds: 5,
 };
 
-const WIDGET_REVOCATIONS_TIMED_OUT = Symbol('widget revocations timed out');
-
 /**
  * Which of these widget grants the identity store no longer holds as active. It reads the grant
  * rows through the feed Worker's widget lookup, never the shared short-lived revocation feed.
@@ -546,32 +543,18 @@ export async function readWidgetGrantRevocations(
   if (feed?.widgetRevocations === undefined || sids.length === 0) {
     return WIDGET_REVOCATIONS_UNAVAILABLE;
   }
-  let pending: Promise<unknown>;
+  const read = feed.widgetRevocations;
+  const controller = new AbortController();
+  const handle = setTimeout(() => controller.abort(), WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS);
   try {
-    pending = feed.widgetRevocations(sids, options);
-  } catch {
-    return WIDGET_REVOCATIONS_UNAVAILABLE;
-  }
-  const timer = Promise.withResolvers<typeof WIDGET_REVOCATIONS_TIMED_OUT>();
-  const handle = setTimeout(
-    () => timer.resolve(WIDGET_REVOCATIONS_TIMED_OUT),
-    WIDGET_GRANT_REVOCATIONS_TIMEOUT_MS
-  );
-  let result: unknown;
-  try {
-    result = await Promise.race([pending, timer.promise]);
+    return await rpcCall(
+      () => read.call(feed, sids, options),
+      WidgetGrantRevocationsSchema,
+      controller.signal
+    );
   } catch {
     return WIDGET_REVOCATIONS_UNAVAILABLE;
   } finally {
     clearTimeout(handle);
-  }
-  if (result === WIDGET_REVOCATIONS_TIMED_OUT) {
-    void pending.then(disposeRpcResult, () => undefined);
-    return WIDGET_REVOCATIONS_UNAVAILABLE;
-  }
-  try {
-    return withRpcResult(result, raw => WidgetGrantRevocationsSchema.parse(raw));
-  } catch {
-    return WIDGET_REVOCATIONS_UNAVAILABLE;
   }
 }

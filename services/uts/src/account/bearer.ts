@@ -77,11 +77,13 @@ export const ACCESS_TOKEN_KEYS_FRESH_MS = 10 * 1000;
  * per isolate per 2 seconds.
  */
 export const ACCESS_TOKEN_KEYS_RECHECK_MS = 2 * 1000;
+const MAX_COLD_IN_FLIGHT = 2;
 
 /**
  * The isolate's copy of the signer keys of one environment, as plain data: no promise is shared
- * between requests (design 7), so requests that miss at once each read, and a read that lands
- * late never replaces a newer copy.
+ * between requests (design 7). A warm copy admits one read per recheck window; a cold copy
+ * admits two concurrent reads so a stalled request does not block the next one. A late read
+ * cannot replace a newer copy.
  */
 export type AccessTokenKeyCopy = {
   copy: {
@@ -93,6 +95,8 @@ export type AccessTokenKeyCopy = {
     unavailableSigners: number[];
     readAt: number;
   } | null;
+  attemptedAt?: number;
+  inFlight?: number;
   failedAt?: number;
   readOrder?: number;
 };
@@ -155,12 +159,24 @@ export function cachedAccessTokenKeys(
     if (failureHoldMs > 0 && held.failedAt !== undefined && startedAt - held.failedAt < recheckMs) {
       return unavailable();
     }
+    if (copy === null) {
+      const inFlight = held.inFlight ?? 0;
+      if (inFlight >= MAX_COLD_IN_FLIGHT) return { status: 'unavailable' };
+      held.inFlight = inFlight + 1;
+    } else {
+      if (held.attemptedAt !== undefined && startedAt - held.attemptedAt < recheckMs) {
+        return unavailable();
+      }
+      held.attemptedAt = startedAt;
+    }
     const readOrder = ++nextReadOrder;
     let result: SignerKeysRead | undefined;
     try {
       result = await read();
     } catch (error) {
       console.error(JSON.stringify({ event: 'uts.account.keys_failed', error: String(error) }));
+    } finally {
+      if (copy === null && held.inFlight !== undefined) held.inFlight -= 1;
     }
     if (result?.status !== 'answered') {
       if (failureHoldMs > 0 && (held.readOrder ?? 0) < readOrder) {

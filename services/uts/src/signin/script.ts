@@ -290,6 +290,7 @@ const SCRIPT = `'use strict';
     already_registered: 'That passkey is already on this account.',
     account_inactive: 'This account cannot sign in right now.',
     session_mismatch: 'Your sign-in changed. Reload this page and try again.',
+    rate_limited: 'Too many attempts. Wait a moment and try again.',
     temporarily_unavailable: 'Passkeys are not available right now. Try again in a moment.',
   };
   const passkeyCancelled = error =>
@@ -896,19 +897,17 @@ const SCRIPT = `'use strict';
       if (!box) return;
       const refuse = data => {
         const error = failure(data);
-        // Each terminal failure names the one recovery that can succeed from it: no passkey
-        // goes to account settings, a signed-out operator to Web sign-in (never the admin
-        // page's access-denied screen), another account's approval to re-authentication,
-        // and an expired or spent confirmation to the ordinary admin page, with no forced
-        // sign-out. Any other error keeps the retry path the on helper gives it.
+        // An ended issuer session does not tell us if the operator is still signed in on Web,
+        // so offer both admin re-authentication and direct Web sign-in.
         const recoveries = {
           no_passkey: [
             'secret-crud-account-settings',
             'This account has no passkey. Add one in your Kilo account settings, then start this approval again.',
           ],
           no_session: [
+            'secret-crud-admin-recovery',
+            'Your sign-in ended. Sign in to Kilo again, then start this approval again.',
             'secret-crud-sign-in',
-            'Your sign-in has ended. Sign in to Kilo again, then start this approval again.',
           ],
           wrong_account: [
             'secret-crud-admin-recovery',
@@ -923,13 +922,9 @@ const SCRIPT = `'use strict';
             'This confirmation was already used. Return to the admin secrets page and start this approval again.',
           ],
         };
-        const recoveryEntry = Object.hasOwn(recoveries, error.message) ? recoveries[error.message] : null;
-        if (recoveryEntry === null) {
-          throw error;
-        }
-        const [linkId, message] = recoveryEntry;
-        const button = document.getElementById('secret-crud-confirm-button');
-        if (button) button.hidden = true;
+        const [primary, message, alternate] = Object.hasOwn(recoveries, error.message)
+          ? recoveries[error.message]
+          : [];
         for (const id of [
           'secret-crud-account-settings',
           'secret-crud-sign-in',
@@ -937,13 +932,13 @@ const SCRIPT = `'use strict';
           'secret-crud-admin-secrets',
         ]) {
           const link = document.getElementById(id);
-          if (link) link.hidden = id !== linkId;
+          if (link) link.hidden = id !== primary && id !== alternate;
         }
-        const recovery = document.getElementById(linkId);
-        if (recovery) {
-          recovery.hidden = false;
-          if (typeof recovery.focus === 'function') recovery.focus();
-        }
+        if (primary === undefined) throw error;
+        const button = document.getElementById('secret-crud-confirm-button');
+        if (button) button.hidden = true;
+        const recovery = document.getElementById(primary);
+        if (recovery && typeof recovery.focus === 'function') recovery.focus();
         status(message);
       };
       const binding = {

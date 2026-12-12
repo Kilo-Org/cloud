@@ -49,12 +49,11 @@ const GrantsLiveAnswer = GrantsLiveAnswerSchema.extend({
 });
 
 /**
- * The largest body this route reads: the contract's maximum batch
- * (`UTS_GRANTS_LIVE_MAX_PAIRS` pairs) with a 255-character subject per pair encoded as
- * 4-byte UTF-8 (`SubjectSchema`'s 255 max), plus each pair's UUID and JSON overhead —
- * 200 × (255 × 4 + 36 + ~25) ≈ 216,200 bytes, rounded up to 256 KiB.
+ * A maximum batch of 200 pairs can use six bytes per character in a 255-character subject
+ * (a JSON `\uXXXX` escape), plus the pair's UUID and JSON framing:
+ * 200 × (255 × 6 + 36 + ~25) ≈ 318,200 bytes. 384 KiB covers escaped and raw UTF-8 batches.
  */
-export const MAX_GRANTS_LIVE_BODY_BYTES = 262_144;
+export const MAX_GRANTS_LIVE_BODY_BYTES = 393_216;
 
 /** Seconds a caller waits after a retryable store failure or a read past its deadline. */
 const RETRY_AFTER_SECONDS = 2;

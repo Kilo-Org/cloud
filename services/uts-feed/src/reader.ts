@@ -99,6 +99,16 @@ const WIDGET_REVOCATION_CALLERS: Record<string, true> = { notifications: true };
 const UNAVAILABLE = { status: 'unavailable', retryAfterSeconds: FEED_RETRY_AFTER_SECONDS } as const;
 
 /**
+ * The mint Worker's `WidgetGrantReads.status` answer during an ordinary outage: a plain
+ * `unavailable` with no `retryAfterSeconds`, which `WidgetGrantRevocationsSchema` refuses. The
+ * feed Worker normalizes it to `UNAVAILABLE` below instead of logging it as an invalid answer.
+ */
+const MintWidgetGrantRevocationsSchema = z.union([
+  WidgetGrantRevocationsSchema,
+  z.strictObject({ status: z.literal('unavailable') }),
+]);
+
+/**
  * Whether a `jwks()` or `bootstrap()` call asked for the incomplete signers. The request crosses
  * a deploy boundary, so a missing, malformed or other value keeps them out: an answer without
  * them is what every earlier reader release parses.
@@ -176,11 +186,16 @@ export class FeedReader extends WorkerEntrypoint<Env> implements FeedReaderBindi
     const withHeld = WidgetGrantStatusOptionsSchema.safeParse(options).data?.held === true;
     const timed = await timedRpcCall(
       () => binding.status(parsed.data, withHeld ? { held: true } : undefined),
-      WidgetGrantRevocationsSchema,
+      MintWidgetGrantRevocationsSchema,
       WIDGET_READ_GUARD_MS,
       'uts_feed.widget_revocations'
     );
-    return timed.status === 'ok' ? timed.data : UNAVAILABLE;
+    if (timed.status !== 'ok') return UNAVAILABLE;
+    // The mint's plain `unavailable` (no `retryAfterSeconds`) normalizes to `UNAVAILABLE`; an
+    // `unavailable` carrying `retryAfterSeconds`, like every other validated answer, passes through.
+    return timed.data.status === 'unavailable' && !('retryAfterSeconds' in timed.data)
+      ? UNAVAILABLE
+      : timed.data;
   }
 
   async bootstrap(options?: unknown): Promise<FeedReaderBootstrap> {

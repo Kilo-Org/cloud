@@ -70,6 +70,17 @@ export const MAX_GITLAB_LISTING_BYTES = 16 * 1024 * 1024;
 export const GITLAB_LISTING_TIMEOUT_MS = 60_000;
 
 /**
+ * A listing that reached its total-duration deadline. It is a distinct class so
+ * a caller can answer a retry without matching on the message.
+ */
+export class GitLabListingTimeoutError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GitLabListingTimeoutError';
+  }
+}
+
+/**
  * One paginated read's budget: the response bytes it keeps across pages and the single
  * total-duration signal every page request of that read shares. A read that exceeds either
  * limit fails with an error naming the read.
@@ -85,7 +96,7 @@ class GitLabListingBudget {
     this.context = context;
     this.timer = setTimeout(() => {
       this.controller.abort(
-        new Error(
+        new GitLabListingTimeoutError(
           `GitLab pagination limit exceeded: ${context} did not finish within ${GITLAB_LISTING_TIMEOUT_MS / 1000} s`
         )
       );
@@ -402,7 +413,9 @@ export function fetchGitLabBoundToAddress(
 
   req.on('error', fail);
   req.setTimeout(GITLAB_REQUEST_TIMEOUT_MS, () => {
-    req.destroy(new Error('GitLab request timed out'));
+    const timeout = new Error('GitLab request timed out');
+    timeout.name = 'TimeoutError';
+    req.destroy(timeout);
   });
 
   if (signal.aborted) {
@@ -624,6 +637,32 @@ export async function fetchGitLabUser(
   return readGitLabObject<GitLabUser>(response, 'user fetch');
 }
 
+/**
+ * An HTTP refusal from the GitLab projects API. The status is the only provider
+ * detail a caller can act on; the response body is never included, so a message
+ * built from this error cannot leak a token or a project path.
+ */
+export class GitLabProjectsFetchError extends Error {
+  constructor(
+    readonly status: number,
+    message: string
+  ) {
+    super(message);
+    this.name = 'GitLabProjectsFetchError';
+  }
+}
+
+/**
+ * The GitLab projects API answered without a project list. The response body is
+ * never included, so a message built from this error cannot leak project data.
+ */
+export class GitLabProjectsResponseError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'GitLabProjectsResponseError';
+  }
+}
+
 export async function fetchGitLabProjects(
   accessToken: string,
   instanceUrl: string = DEFAULT_GITLAB_URL
@@ -654,10 +693,18 @@ export async function fetchGitLabProjects(
         logExceptInTest('GitLab projects fetch failed:', {
           status: response.status,
         });
-        throw new Error(`GitLab projects fetch failed: ${response.status}`);
+        throw new GitLabProjectsFetchError(
+          response.status,
+          `GitLab projects fetch failed: ${response.status}`
+        );
       }
 
-      const data = await readGitLabList<GitLabProject>(response, 'projects fetch');
+      let data: GitLabProject[];
+      try {
+        data = await readGitLabList<GitLabProject>(response, 'projects fetch');
+      } catch {
+        throw new GitLabProjectsResponseError('GitLab projects fetch returned an invalid response');
+      }
 
       projects.push(
         ...data.filter(isActiveGitLabProject).map(project => ({

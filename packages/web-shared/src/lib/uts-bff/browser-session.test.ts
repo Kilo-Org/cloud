@@ -8,7 +8,7 @@ import {
   type FakeUts,
   type KiloWebTestKey,
 } from '@kilocode/web-shared/tests/helpers/uts-kilo-web.helper';
-import { browserSessionPepperBinding } from './browser-session-config';
+import { browserSessionPepperBinding, bumpBrowserSessionReadEpoch } from './browser-session-config';
 import type { BrowserSession } from './kilo-web-client';
 import {
   BROWSER_SESSION_READ_STALE_MAX_AGE_MS,
@@ -1472,6 +1472,125 @@ describe('readBrowserSessionForRequest', () => {
     if (after.status !== 'active') throw new Error('expected active');
     expect(isBrowserSessionTouchDue(after.session)).toBe(false);
     expect(uts.touches()).toBe(1);
+  });
+
+  test('a touch with session_deadline advances idle_expires_at in place without an extra read, and fails closed if invalidated mid-flight', async () => {
+    const { sessionCookie } = await signIn();
+    expect((await readBrowserSessionForRequest(setup, sessionCookie)).status).toBe('active');
+    uts.ageIdle(11 * 60);
+    clock += BROWSER_SESSION_READ_REUSE_MS;
+    const aged = await readBrowserSessionForRequest(setup, sessionCookie);
+    if (aged.status !== 'active') throw new Error('expected active');
+    expect(isBrowserSessionTouchDue(aged.session)).toBe(true);
+    const readsBeforeTouch = readCalls();
+
+    expect(await touchBrowserSession(setup, aged.handle)).toEqual({ kind: 'touched' });
+    const after = await readBrowserSessionForRequest(setup, sessionCookie);
+    if (after.status !== 'active') throw new Error('expected active');
+    expect(isBrowserSessionTouchDue(after.session)).toBe(false);
+    expect(after.fromCache).toBe(true);
+    expect(readCalls()).toBe(readsBeforeTouch);
+
+    // If a local invalidation (e.g. sign-out) lands while a touch is in flight, the touch fails
+    // closed instead of returning `touched`.
+    const releaseTouch = Promise.withResolvers<void>();
+    const touchStarted = Promise.withResolvers<void>();
+    const originalTouch = setup.client.touchSession;
+    const delayedSetup: BrowserSessionSetup = {
+      ...setup,
+      client: {
+        ...setup.client,
+        async touchSession(handle) {
+          const reply = await originalTouch(handle);
+          touchStarted.resolve();
+          await releaseTouch.promise;
+          return reply;
+        },
+      },
+    };
+    const pendingTouch = touchBrowserSession(delayedSetup, aged.handle);
+    await touchStarted.promise;
+    expect(await endBrowserSession(setup, sessionCookie)).toMatchObject({ kind: 'ended' });
+    releaseTouch.resolve();
+    expect(await pendingTouch).toEqual({ kind: 'account_held', retryAfterSeconds: null });
+
+    // An indeterminate touch failure (e.g. timeout) after a local invalidation also fails closed
+    // instead of returning permissive `failed`.
+    const { sessionCookie: secondCookie } = await signIn();
+    const secondRead = await readBrowserSessionForRequest(setup, secondCookie);
+    if (secondRead.status !== 'active') throw new Error('expected active');
+    const releaseTimeout = Promise.withResolvers<void>();
+    const timeoutStarted = Promise.withResolvers<void>();
+    const timeoutSetup: BrowserSessionSetup = {
+      ...setup,
+      client: {
+        ...setup.client,
+        async touchSession() {
+          timeoutStarted.resolve();
+          await releaseTimeout.promise;
+          return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
+        },
+      },
+    };
+    const pendingTimeoutTouch = touchBrowserSession(timeoutSetup, secondRead.handle);
+    await timeoutStarted.promise;
+    expect(await endBrowserSession(setup, secondCookie)).toMatchObject({ kind: 'ended' });
+    releaseTimeout.resolve();
+    expect(await pendingTimeoutTouch).toEqual({ kind: 'account_held', retryAfterSeconds: null });
+
+    // Overlapping touches against a rolled-back issuer that omits `session_deadline` drop only the
+    // read cache and never misclassify a sibling touch as `account_held`.
+    const { sessionCookie: thirdCookie } = await signIn();
+    const thirdRead = await readBrowserSessionForRequest(setup, thirdCookie);
+    if (thirdRead.status !== 'active') throw new Error('expected active');
+    const releaseFirst = Promise.withResolvers<void>();
+    const releaseSecond = Promise.withResolvers<void>();
+    let touchCount = 0;
+    const noDeadlineSetup: BrowserSessionSetup = {
+      ...setup,
+      client: {
+        ...setup.client,
+        async touchSession() {
+          const idx = ++touchCount;
+          await (idx === 1 ? releaseFirst.promise : releaseSecond.promise);
+          return { kind: 'ok', value: { sessionDeadline: null } };
+        },
+      },
+    };
+    const t1 = touchBrowserSession(noDeadlineSetup, thirdRead.handle);
+    const t2 = touchBrowserSession(noDeadlineSetup, thirdRead.handle);
+    releaseFirst.resolve();
+    expect(await t1).toEqual({ kind: 'touched' });
+    releaseSecond.resolve();
+    expect(await t2).toEqual({ kind: 'touched' });
+
+    // A committed authority hold advancing browserSessionReadEpoch while a touch `ok` reply is in
+    // flight drops the cached read instead of extending it, so the next request asks UTS freshly.
+    const { sessionCookie: fourthCookie } = await signIn();
+    const fourthRead = await readBrowserSessionForRequest(setup, fourthCookie);
+    if (fourthRead.status !== 'active') throw new Error('expected active');
+    const releaseHoldTouch = Promise.withResolvers<void>();
+    const holdTouchStarted = Promise.withResolvers<void>();
+    const holdSetup: BrowserSessionSetup = {
+      ...setup,
+      client: {
+        ...setup.client,
+        async touchSession(handle) {
+          const reply = await originalTouch(handle);
+          holdTouchStarted.resolve();
+          await releaseHoldTouch.promise;
+          return reply;
+        },
+      },
+    };
+    const readsBeforeHold = readCalls();
+    const pendingHoldTouch = touchBrowserSession(holdSetup, fourthRead.handle);
+    await holdTouchStarted.promise;
+    bumpBrowserSessionReadEpoch();
+    releaseHoldTouch.resolve();
+    expect(await pendingHoldTouch).toEqual({ kind: 'touched' });
+    expect((await readBrowserSessionForRequest(setup, fourthCookie)).status).toBe('active');
+    expect(readCalls()).toBe(readsBeforeHold + 1);
   });
 });
 

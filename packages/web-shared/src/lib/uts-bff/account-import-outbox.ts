@@ -142,15 +142,24 @@ function leaseFence(leaseId: string) {
 }
 
 export async function acquireUtsImportDrain(): Promise<string | null> {
-  await db.insert(drainState).values({ singleton: true }).onConflictDoNothing();
   const leaseId = randomUUID();
-  const { rowCount } = await db
-    .update(drainState)
-    .set({ lease_id: leaseId, lease_expires_at: sql`${clock} + ${LEASE_WINDOW}` })
-    .where(
-      sql`${drainState.lease_expires_at} <= ${clock} AND ${drainState.next_dispatch_at} <= ${clock}`
-    );
-  return rowCount === 1 ? leaseId : null;
+  const rows = await db
+    .insert(drainState)
+    .values({
+      singleton: true,
+      lease_id: leaseId,
+      lease_expires_at: sql`${clock} + ${LEASE_WINDOW}`,
+    })
+    .onConflictDoUpdate({
+      target: drainState.singleton,
+      set: {
+        lease_id: leaseId,
+        lease_expires_at: sql`${clock} + ${LEASE_WINDOW}`,
+      },
+      setWhere: sql`${drainState.lease_expires_at} <= ${clock} AND ${drainState.next_dispatch_at} <= ${clock}`,
+    })
+    .returning({ leaseId: drainState.lease_id });
+  return rows.length === 1 ? leaseId : null;
 }
 
 /**
@@ -309,57 +318,158 @@ function afterMs(ms: number) {
   return sql`${clock} + (${ms} * interval '1 millisecond')`;
 }
 
+async function runSettleUtsImportUpdate(
+  executor: Pick<typeof db, 'update'>,
+  claim: UtsImportClaim,
+  settlement: UtsImportSettlement
+): Promise<UtsImportStatus | null> {
+  const claimFence = and(
+    eq(outbox.subject_key, claim.subjectKey),
+    eq(outbox.claim_id, claim.claimId),
+    eq(outbox.attempts, claim.attempts)
+  );
+  const newer = sql`${outbox.source_version} IS DISTINCT FROM ${claim.sourceVersion}`;
+  const readmit =
+    settlement.status === 'refused' ? sql`${newer} OR ${outbox.signaled_during_claim}` : newer;
+  const [settled] = await executor
+    .update(outbox)
+    .set({
+      status: sql`CASE WHEN ${readmit} THEN 'pending' ELSE ${settlement.status} END`,
+      user_id:
+        settlement.status === 'deleted'
+          ? sql`CASE WHEN ${readmit} THEN ${outbox.user_id} ELSE NULL END`
+          : outbox.user_id,
+      available_at:
+        settlement.status === 'pending'
+          ? sql`CASE WHEN ${readmit} THEN ${clock} ELSE ${afterMs(settlement.retryMs)} END`
+          : clock,
+      claim_id: null,
+      signaled_during_claim: false,
+      attempts: sql`CASE WHEN ${readmit} THEN 0 ELSE ${outbox.attempts} END`,
+      source_version:
+        settlement.status === 'completed' && settlement.version !== undefined
+          ? sql`CASE WHEN ${newer} THEN ${outbox.source_version} ELSE ${settlement.version} END`
+          : outbox.source_version,
+      enqueued_at: sql`CASE WHEN ${readmit} THEN ${clock} ELSE ${outbox.enqueued_at} END`,
+      last_outcome: sql`CASE WHEN NOT (${newer}) THEN ${settlement.reason}::text END`,
+    })
+    .where(claimFence)
+    .returning({ status: outbox.status });
+  return settled?.status ?? null;
+}
+
 export async function settleUtsImport(
   leaseId: string,
   claim: UtsImportClaim,
   settlement: UtsImportSettlement,
   cooldownMs: number
 ): Promise<UtsImportStatus | null> {
+  // When no per-row cooldown write is needed, the single fenced UPDATE is already atomic;
+  // skipping `BEGIN`/`COMMIT` removes 2 DB round-trips per row.
+  if (cooldownMs <= 0) {
+    return runSettleUtsImportUpdate(db, claim, settlement);
+  }
   return db.transaction(async tx => {
-    const claimFence = and(
-      eq(outbox.subject_key, claim.subjectKey),
-      eq(outbox.claim_id, claim.claimId),
-      eq(outbox.attempts, claim.attempts)
-    );
     // A receiver cooldown belongs to the current lease, even if deletion cleared the row claim.
     // The wave records its longest pause before any row settles; this fallback is best effort, so a
     // lease this tick no longer owns never strands a valid claim. The claim fence decides.
-    if (cooldownMs > 0) {
-      await tx
-        .update(drainState)
-        .set({
-          next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
-        })
-        .where(leaseFence(leaseId));
-    }
-
-    const newer = sql`${outbox.source_version} IS DISTINCT FROM ${claim.sourceVersion}`;
-    const readmit =
-      settlement.status === 'refused' ? sql`${newer} OR ${outbox.signaled_during_claim}` : newer;
-    const [settled] = await tx
-      .update(outbox)
+    await tx
+      .update(drainState)
       .set({
-        status: sql`CASE WHEN ${readmit} THEN 'pending' ELSE ${settlement.status} END`,
-        user_id:
-          settlement.status === 'deleted'
-            ? sql`CASE WHEN ${readmit} THEN ${outbox.user_id} ELSE NULL END`
-            : outbox.user_id,
-        available_at:
-          settlement.status === 'pending'
-            ? sql`CASE WHEN ${readmit} THEN ${clock} ELSE ${afterMs(settlement.retryMs)} END`
-            : clock,
-        claim_id: null,
-        signaled_during_claim: false,
-        attempts: sql`CASE WHEN ${readmit} THEN 0 ELSE ${outbox.attempts} END`,
-        source_version:
-          settlement.status === 'completed' && settlement.version !== undefined
-            ? sql`CASE WHEN ${newer} THEN ${outbox.source_version} ELSE ${settlement.version} END`
-            : outbox.source_version,
-        enqueued_at: sql`CASE WHEN ${readmit} THEN ${clock} ELSE ${outbox.enqueued_at} END`,
-        last_outcome: sql`CASE WHEN NOT (${newer}) THEN ${settlement.reason}::text END`,
+        next_dispatch_at: sql`GREATEST(${drainState.next_dispatch_at}, ${afterMs(cooldownMs)})`,
       })
-      .where(claimFence)
-      .returning({ status: outbox.status });
-    return settled?.status ?? null;
+      .where(leaseFence(leaseId));
+    return runSettleUtsImportUpdate(tx, claim, settlement);
   });
+}
+
+/**
+ * Settles an entire wave of cooldown-free rows in one bulk `UPDATE ... FROM jsonb_to_recordset`
+ * statement (collapses up to 64 transactions / 192 statements into 1 DB round-trip while keeping
+ * every row's `(subject_key, claim_id, attempts)` fence and readmit semantics identical).
+ */
+export async function settleUtsImportBatch(
+  entries: readonly { claim: UtsImportClaim; settlement: UtsImportSettlement }[]
+): Promise<Map<string, UtsImportStatus>> {
+  const result = new Map<string, UtsImportStatus>();
+  if (entries.length === 0) return result;
+  const payload = JSON.stringify(
+    entries.map(({ claim, settlement }) => ({
+      subject_key: claim.subjectKey,
+      claim_id: claim.claimId,
+      attempts: claim.attempts,
+      source_version: claim.sourceVersion,
+      status: settlement.status,
+      reason: settlement.reason,
+      retry_ms: settlement.status === 'pending' ? settlement.retryMs : null,
+      version:
+        settlement.status === 'completed' && settlement.version !== undefined
+          ? settlement.version
+          : null,
+    }))
+  );
+  const { rows } = await db.execute<{ subject_key: string; status: UtsImportStatus }>(sql`
+    UPDATE ${outbox} AS o
+    SET
+      status = CASE
+        WHEN (o.source_version IS DISTINCT FROM v.source_version)
+          OR (v.status = 'refused' AND o.signaled_during_claim)
+        THEN 'pending'
+        ELSE v.status
+      END,
+      user_id = CASE
+        WHEN v.status = 'deleted'
+          AND NOT (o.source_version IS DISTINCT FROM v.source_version)
+        THEN NULL
+        ELSE o.user_id
+      END,
+      available_at = CASE
+        WHEN v.status = 'pending'
+          AND NOT (o.source_version IS DISTINCT FROM v.source_version)
+        THEN ${clock} + (v.retry_ms * interval '1 millisecond')
+        ELSE ${clock}
+      END,
+      claim_id = NULL,
+      signaled_during_claim = false,
+      attempts = CASE
+        WHEN (o.source_version IS DISTINCT FROM v.source_version)
+          OR (v.status = 'refused' AND o.signaled_during_claim)
+        THEN 0
+        ELSE o.attempts
+      END,
+      source_version = CASE
+        WHEN v.status = 'completed'
+          AND v.version IS NOT NULL
+          AND NOT (o.source_version IS DISTINCT FROM v.source_version)
+        THEN v.version
+        ELSE o.source_version
+      END,
+      enqueued_at = CASE
+        WHEN (o.source_version IS DISTINCT FROM v.source_version)
+          OR (v.status = 'refused' AND o.signaled_during_claim)
+        THEN ${clock}
+        ELSE o.enqueued_at
+      END,
+      last_outcome = CASE
+        WHEN NOT (o.source_version IS DISTINCT FROM v.source_version)
+        THEN v.reason
+        ELSE NULL
+      END
+    FROM jsonb_to_recordset(${payload}::jsonb) AS v(
+      subject_key text,
+      claim_id uuid,
+      attempts integer,
+      source_version bigint,
+      status text,
+      reason text,
+      retry_ms integer,
+      version bigint
+    )
+    WHERE o.subject_key = v.subject_key
+      AND o.claim_id = v.claim_id
+      AND o.attempts = v.attempts
+    RETURNING o.subject_key, o.status
+  `);
+  for (const row of rows) result.set(row.subject_key, row.status);
+  return result;
 }

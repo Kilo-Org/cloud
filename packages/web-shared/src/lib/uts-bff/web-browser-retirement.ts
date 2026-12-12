@@ -178,24 +178,46 @@ export async function reconcileBrowserSessionRetirements(
     previous === undefined || previous === active
       ? [retirementKey(active)]
       : [retirementKey(active), retirementKey(previous)];
-  for (const { id, facts } of rows) {
+  const RETIREMENT_CONCURRENCY = 4;
+  const retiredIds: string[] = [];
+  for (let start = 0; start < rows.length; start += RETIREMENT_CONCURRENCY) {
+    await Promise.all(
+      rows.slice(start, start + RETIREMENT_CONCURRENCY).map(async ({ id, facts }) => {
+        try {
+          const parsed = retirementFacts.safeParse(facts);
+          const handles = parsed.success ? openRetirement(parsed.data, id, keys) : null;
+          // A malformed receipt can never end a session; re-leasing it would only crowd out the
+          // receipts that can, every run until it expires.
+          const outcomes = await Promise.all(
+            (handles ?? []).map(handle => setup.client.endSession(handle))
+          );
+          const retired = outcomes.every(
+            outcome => outcome.kind === 'ok' || outcome.kind === 'invalid_session'
+          );
+          if (retired) retiredIds.push(id);
+        } catch {
+          warnExceptInTest('Could not reconcile a replaced UTS browser session');
+        }
+      })
+    );
+  }
+  if (retiredIds.length > 0) {
     try {
-      const parsed = retirementFacts.safeParse(facts);
-      const handles = parsed.success ? openRetirement(parsed.data, id, keys) : null;
-      let retired = true;
-      // A malformed receipt can never end a session; re-leasing it would only crowd out the
-      // receipts that can, every run until it expires.
-      for (const handle of handles ?? []) {
-        const outcome = await setup.client.endSession(handle);
-        if (outcome.kind !== 'ok' && outcome.kind !== 'invalid_session') retired = false;
-      }
-      if (retired) {
-        await db
-          .delete(web_browser_authorities)
-          .where(eq(web_browser_authorities.binding_hash, id));
-      }
+      await db
+        .delete(web_browser_authorities)
+        .where(inArray(web_browser_authorities.binding_hash, retiredIds));
     } catch {
-      warnExceptInTest('Could not reconcile a replaced UTS browser session');
+      // Fall back to per-receipt delete isolation on a transient batch failure so surviving
+      // receipts still clean up and the cron returns 204 instead of aborting the batch.
+      for (const id of retiredIds) {
+        try {
+          await db
+            .delete(web_browser_authorities)
+            .where(eq(web_browser_authorities.binding_hash, id));
+        } catch {
+          warnExceptInTest('Could not delete a reconciled UTS browser retirement receipt');
+        }
+      }
     }
   }
 }

@@ -24,6 +24,7 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { webAuthorityTransportConfig } from './web-authority-transport';
 import { webAccountCopyEnabled } from './account-import-config';
+import { bumpBrowserSessionReadEpoch } from './browser-session-config';
 import { markUtsAccountCopy } from './account-import-marker';
 import { invalidatesWebAccountCopy, webAuthorityHoldEnabled } from './web-authority-events';
 import { createUtsImportReadiness } from './account-import-readiness';
@@ -383,7 +384,7 @@ export async function runHeldWebAuthorityMutation<Result>(
       throw new WebAuthorityHoldUnavailable();
     }
   }
-  return db.transaction(async tx => {
+  const committed = await db.transaction(async tx => {
     const actual = await mutation.plan(tx);
     if (!actual || mutationDigest(actual) !== request.mutation_digest)
       throw new WebAuthorityHoldUnavailable();
@@ -461,6 +462,8 @@ export async function runHeldWebAuthorityMutation<Result>(
       .where(owns);
     return result.value;
   });
+  bumpBrowserSessionReadEpoch();
+  return committed;
 }
 
 async function claimIntent() {

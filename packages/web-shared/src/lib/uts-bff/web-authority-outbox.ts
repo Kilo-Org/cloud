@@ -13,6 +13,7 @@ import {
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getDeliveredEmailAddress } from '@kilocode/web-shared/lib/email-address';
 import { webAccountCopyEnabled } from './account-import-config';
+import { bumpBrowserSessionReadEpoch } from './browser-session-config';
 import { markUtsAccountCopy, webCopySubject } from './account-import-marker';
 import { pushCommittedWebAuthority } from './web-authority-drain';
 import {
@@ -67,7 +68,11 @@ export async function withWebAuthorityWriter<T>(
 ): Promise<T> {
   const fenced = fencedWebAuthorityWriters();
   const copy = webAccountCopyEnabled();
-  if (!fenced && !copy) return database.transaction(work);
+  if (!fenced && !copy) {
+    const value = await database.transaction(work);
+    bumpBrowserSessionReadEpoch();
+    return value;
+  }
   const deadline = signal ?? AbortSignal.timeout(30_000);
   for (;;) {
     deadline.throwIfAborted();
@@ -83,6 +88,9 @@ export async function withWebAuthorityWriter<T>(
       return { kind: 'written' as const, value: await work(tx), operations };
     });
     if (attempt.kind === 'written') {
+      // Invalidate any in-flight same-request auth reuse at the DB commit boundary, before
+      // foreground authority delivery can stall on remote I/O.
+      bumpBrowserSessionReadEpoch();
       await pushCommittedWebAuthority(attempt.operations);
       return attempt.value;
     }

@@ -1,6 +1,6 @@
 import 'server-only';
 import { createHash } from 'node:crypto';
-import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm';
+import { and, inArray, sql } from 'drizzle-orm';
 import {
   kilocode_users,
   organization_memberships,
@@ -9,6 +9,7 @@ import {
   uts_auth_import_handoffs as proofHolds,
   uts_mailbox_proof_corrections,
   uts_web_authority_outbox,
+  uts_web_authority_versions,
 } from '@kilocode/db/schema';
 import {
   isSoftDeletedBlockedReason,
@@ -42,11 +43,7 @@ import {
   hasPendingDeletionRequest,
   isBlockedAccount,
 } from '@kilocode/web-shared/lib/user/account-status';
-import {
-  readUserAuthorityVersions,
-  webAuthorityEnabled,
-  type UserAuthorityRecord,
-} from './web-authority-outbox';
+import { webAuthorityEnabled, type UserAuthorityRecord } from './web-authority-outbox';
 import { getWebCopyRpId } from './account-import-config';
 import {
   isContinuityProvider,
@@ -532,47 +529,190 @@ async function readSnapshotRows(
     ])
   );
   const ids = [...userIds];
-  const authorities = await readUserAuthorityVersions(tx, ids);
-  for (const [userId, authority] of authorities) rowsFor(rows, userId).authority = authority;
-  const users = await tx.query.kilocode_users.findMany({
-    where: inArray(kilocode_users.id, ids),
-    columns: {
-      id: true,
-      google_user_email: true,
-      updated_at: true,
-      is_bot: true,
-      blocked_reason: true,
-      blocked_at: true,
-      account_deletion_requested_at: true,
-    },
-  });
+  if (ids.length === 0) return rows;
+  const authorityOn = webAuthorityEnabled();
+  const idsSql = sql.join(
+    ids.map(id => sql`${id}`),
+    sql`, `
+  );
+  const sessionEndingSql = sql.join(
+    SESSION_ENDING_AUTHORITY_EFFECTS.map(kind => sql`${kind}`),
+    sql`, `
+  );
+
+  // One repeatable-read query per wave rooted in `unnest(ids)` fetches authority versions (preserving
+  // deleted tombstones even without a user row), user rows, correction/session-end flags, bounded
+  // methods, holds, and bounded passkeys (replaces 7 serial DB round-trips with 1).
+  type CombinedOwnerRow = {
+    owner_id: string;
+    auth_present: boolean;
+    auth_deleted: boolean | null;
+    auth_version: string | number | null;
+    auth_last_invalidating_version: string | number | null;
+    auth_mailbox_unconfirmed: boolean | null;
+    user_id: string | null;
+    google_user_email: string | null;
+    updated_at: string | null;
+    is_bot: boolean | null;
+    blocked_reason: string | null;
+    blocked_at: string | null;
+    account_deletion_requested_at: string | null;
+    correction_pending: boolean;
+    pending_session_end: boolean;
+    methods: MethodRow[] | null;
+    holds: HoldRow[] | null;
+    passkeys: PasskeyRow[] | null;
+  };
+  const ownerRows = (
+    await tx.execute<CombinedOwnerRow>(sql`
+      SELECT
+        owner.user_id AS owner_id,
+        ${authorityOn ? sql`(${uts_web_authority_versions.subject} IS NOT NULL)` : sql`false`} AS auth_present,
+        ${authorityOn ? uts_web_authority_versions.deleted : sql`NULL::boolean`} AS auth_deleted,
+        ${authorityOn ? uts_web_authority_versions.source_version : sql`NULL::bigint`} AS auth_version,
+        ${authorityOn ? uts_web_authority_versions.last_invalidating_version : sql`NULL::bigint`} AS auth_last_invalidating_version,
+        ${authorityOn ? uts_web_authority_versions.mailbox_unconfirmed : sql`NULL::boolean`} AS auth_mailbox_unconfirmed,
+        ${kilocode_users.id} AS user_id,
+        ${kilocode_users.google_user_email} AS google_user_email,
+        ${kilocode_users.updated_at}::text AS updated_at,
+        ${kilocode_users.is_bot} AS is_bot,
+        ${kilocode_users.blocked_reason} AS blocked_reason,
+        ${kilocode_users.blocked_at}::text AS blocked_at,
+        ${kilocode_users.account_deletion_requested_at}::text AS account_deletion_requested_at,
+        EXISTS (
+          SELECT 1 FROM ${uts_mailbox_proof_corrections}
+          WHERE ${uts_mailbox_proof_corrections.user_id} = owner.user_id
+        ) AS correction_pending,
+        EXISTS (
+          SELECT 1 FROM ${uts_web_authority_outbox}
+          WHERE ${uts_web_authority_outbox.stream} = 'user'
+            AND ${uts_web_authority_outbox.kind} IN (${sessionEndingSql})
+            AND ${uts_web_authority_outbox.dead_reason} IS NULL
+            AND ${uts_web_authority_outbox.subject} = owner.user_id
+        ) AS pending_session_end,
+        COALESCE(m.methods, '[]'::jsonb) AS methods,
+        COALESCE(h.holds, '[]'::jsonb) AS holds,
+        COALESCE(p.passkeys, '[]'::jsonb) AS passkeys
+      FROM unnest(ARRAY[${idsSql}]::text[]) AS owner(user_id)
+      LEFT JOIN ${kilocode_users}
+        ON ${kilocode_users.id} = owner.user_id
+      ${
+        authorityOn
+          ? sql`LEFT JOIN ${uts_web_authority_versions}
+              ON ${uts_web_authority_versions.stream} = 'user'
+              AND ${uts_web_authority_versions.subject} = owner.user_id`
+          : sql``
+      }
+      LEFT JOIN LATERAL (
+        SELECT jsonb_agg(jsonb_build_object(
+          'kilo_user_id', sub.kilo_user_id,
+          'provider', sub.provider,
+          'provider_account_id', sub.provider_account_id,
+          'email', sub.email,
+          'hosted_domain', sub.hosted_domain,
+          'created_at', sub.created_at,
+          'uts_import_proof', sub.uts_import_proof
+        )) AS methods
+        FROM (
+          SELECT ${user_auth_provider.kilo_user_id} AS kilo_user_id,
+                 ${user_auth_provider.provider} AS provider,
+                 ${user_auth_provider.provider_account_id} AS provider_account_id,
+                 ${user_auth_provider.email} AS email,
+                 ${user_auth_provider.hosted_domain} AS hosted_domain,
+                 ${user_auth_provider.created_at}::text AS created_at,
+                 ${user_auth_provider.uts_import_proof} AS uts_import_proof
+          FROM ${user_auth_provider}
+          WHERE ${user_auth_provider.kilo_user_id} = owner.user_id
+          LIMIT ${METHOD_ROWS}
+        ) AS sub
+      ) AS m ON true
+      LEFT JOIN LATERAL (
+        SELECT jsonb_agg(jsonb_build_object(
+          'userId', hsub.user_id,
+          'provider', hsub.receipt_provider,
+          'method', hsub.receipt_method,
+          'pending', hsub.pending,
+          'observedAt', hsub.observed_at
+        )) AS holds
+        FROM (
+          SELECT ${proofHolds.user_id} AS user_id,
+                 ${proofHolds.receipt_provider} AS receipt_provider,
+                 ${proofHolds.receipt_method} AS receipt_method,
+                 bool_or(${proofHolds.hold_until} > now()) AS pending,
+                 max(${proofHolds.receipt_at})::text AS observed_at
+          FROM ${proofHolds}
+          WHERE ${proofHolds.user_id} = owner.user_id
+            AND ${proofHolds.cancelled} = false
+            AND ${proofHolds.receipt_at} IS NOT NULL
+          GROUP BY ${proofHolds.user_id}, ${proofHolds.receipt_provider}, ${proofHolds.receipt_method}
+        ) AS hsub
+      ) AS h ON COALESCE(jsonb_array_length(m.methods), 0) < ${METHOD_ROWS}
+      LEFT JOIN LATERAL (
+        SELECT jsonb_agg(jsonb_build_object(
+          'kilo_user_id', psub.kilo_user_id,
+          'credential_id', psub.credential_id,
+          'public_key', psub.public_key,
+          'sign_count', psub.sign_count,
+          'transports', psub.transports,
+          'device_type', psub.device_type,
+          'backed_up', psub.backed_up,
+          'aaguid', psub.aaguid,
+          'name', psub.name,
+          'created_at', psub.created_at
+        )) AS passkeys
+        FROM (
+          SELECT ${passkey_credentials.kilo_user_id} AS kilo_user_id,
+                 ${passkey_credentials.credential_id} AS credential_id,
+                 ${passkey_credentials.public_key} AS public_key,
+                 ${passkey_credentials.sign_count} AS sign_count,
+                 ${passkey_credentials.transports} AS transports,
+                 ${passkey_credentials.device_type} AS device_type,
+                 ${passkey_credentials.backed_up} AS backed_up,
+                 ${passkey_credentials.aaguid} AS aaguid,
+                 ${passkey_credentials.name} AS name,
+                 ${passkey_credentials.created_at}::text AS created_at
+          FROM ${passkey_credentials}
+          WHERE ${passkey_credentials.kilo_user_id} = owner.user_id
+          LIMIT ${passkeyRowLimit}
+        ) AS psub
+      ) AS p ON true
+    `)
+  ).rows;
+
   const domainByUser = new Map<string, string>();
-  for (const user of users) {
-    rowsFor(rows, user.id).user = user;
-    const domain = getLowerDomainFromEmail(getDeliveredEmailAddress(user.google_user_email));
-    if (domain !== null) domainByUser.set(user.id, domain);
+  for (const r of ownerRows) {
+    const entry = rowsFor(rows, r.owner_id);
+    if (r.auth_present) {
+      entry.authority = {
+        deleted: Boolean(r.auth_deleted),
+        version: Number(r.auth_version),
+        lastInvalidatingVersion:
+          r.auth_last_invalidating_version === null
+            ? null
+            : Number(r.auth_last_invalidating_version),
+        mailboxUnconfirmed: Boolean(r.auth_mailbox_unconfirmed),
+      };
+    }
+    if (r.user_id !== null && r.google_user_email !== null && r.updated_at !== null) {
+      entry.user = {
+        id: r.user_id,
+        google_user_email: r.google_user_email,
+        updated_at: r.updated_at,
+        is_bot: Boolean(r.is_bot),
+        blocked_reason: r.blocked_reason,
+        blocked_at: r.blocked_at,
+        account_deletion_requested_at: r.account_deletion_requested_at,
+      };
+      const domain = getLowerDomainFromEmail(getDeliveredEmailAddress(r.google_user_email));
+      if (domain !== null) domainByUser.set(r.user_id, domain);
+    }
+    entry.correctionPending = Boolean(r.correction_pending);
+    entry.pendingSessionEnd = Boolean(r.pending_session_end);
+    if (Array.isArray(r.methods)) entry.methods = r.methods;
+    if (Array.isArray(r.holds)) entry.holds = r.holds;
+    if (Array.isArray(r.passkeys)) entry.passkeys = r.passkeys;
   }
-  const corrections = await tx
-    .selectDistinct({ userId: uts_mailbox_proof_corrections.user_id })
-    .from(uts_mailbox_proof_corrections)
-    .where(inArray(uts_mailbox_proof_corrections.user_id, ids));
-  for (const correction of corrections) {
-    rowsFor(rows, correction.userId).correctionPending = true;
-  }
-  // Read in the snapshot's own repeatable-read transaction, so a snapshot that sees a bumped
-  // version also sees the effect enqueued with it. A dead effect can never be delivered.
-  const sessionEnds = await tx
-    .selectDistinct({ subject: uts_web_authority_outbox.subject })
-    .from(uts_web_authority_outbox)
-    .where(
-      and(
-        eq(uts_web_authority_outbox.stream, 'user'),
-        inArray(uts_web_authority_outbox.kind, SESSION_ENDING_AUTHORITY_EFFECTS),
-        isNull(uts_web_authority_outbox.dead_reason),
-        inArray(uts_web_authority_outbox.subject, ids)
-      )
-    );
-  for (const effect of sessionEnds) rowsFor(rows, effect.subject).pendingSessionEnd = true;
+
   const sso = await resolveSsoAuthoritiesForDomains([...new Set(domainByUser.values())], tx);
   const required: { userId: string; organizationId: string }[] = [];
   for (const [userId, domain] of domainByUser) {
@@ -612,85 +752,6 @@ async function readSnapshotRows(
         rowsFor(rows, membership.userId).membershipRole = membership.role;
     }
   }
-  // PostgreSQL reads each owner through its user index and stops at the per-owner limit, so one
-  // account cannot make the read transfer its whole history; one row over the cap still decides
-  // `too_many_identities`. The refusal does not depend on which overflow rows come back.
-  const methods = (
-    await tx.execute<MethodRow>(sql`
-      SELECT method.kilo_user_id, method.provider, method.provider_account_id, method.email,
-             method.hosted_domain, method.created_at, method.uts_import_proof
-      FROM unnest(ARRAY[${sql.join(
-        ids.map(id => sql`${id}`),
-        sql`, `
-      )}]::text[]) AS owner(user_id)
-      CROSS JOIN LATERAL (
-        SELECT ${user_auth_provider.kilo_user_id} AS kilo_user_id,
-               ${user_auth_provider.provider} AS provider,
-               ${user_auth_provider.provider_account_id} AS provider_account_id,
-               ${user_auth_provider.email} AS email,
-               ${user_auth_provider.hosted_domain} AS hosted_domain,
-               ${user_auth_provider.created_at}::text AS created_at,
-               ${user_auth_provider.uts_import_proof} AS uts_import_proof
-        FROM ${user_auth_provider}
-        WHERE ${user_auth_provider.kilo_user_id} = owner.user_id
-        LIMIT ${METHOD_ROWS}
-      ) AS method
-    `)
-  ).rows;
-  for (const method of methods) rowsFor(rows, method.kilo_user_id).methods.push(method);
-  // A pending receipt only matters to an account that can still be imported: an owner over the
-  // method cap refuses before the receipt check, so its receipts need not be read. Every owner
-  // within the cap keeps its receipts, because a pending hold is account-wide.
-  const receiptIds = ids.filter(id => rowsFor(rows, id).methods.length < METHOD_ROWS);
-  if (receiptIds.length > 0) {
-    const holds = await tx
-      .select({
-        userId: proofHolds.user_id,
-        provider: proofHolds.receipt_provider,
-        method: proofHolds.receipt_method,
-        pending: sql<boolean>`bool_or(${proofHolds.hold_until} > now())`,
-        observedAt: sql<string>`max(${proofHolds.receipt_at})::text`,
-      })
-      .from(proofHolds)
-      .where(
-        and(
-          inArray(proofHolds.user_id, receiptIds),
-          eq(proofHolds.cancelled, false),
-          isNotNull(proofHolds.receipt_at)
-        )
-      )
-      .groupBy(proofHolds.user_id, proofHolds.receipt_provider, proofHolds.receipt_method);
-    for (const hold of holds) {
-      if (hold.userId !== null) rowsFor(rows, hold.userId).holds.push(hold);
-    }
-  }
-  const passkeys = (
-    await tx.execute<PasskeyRow>(sql`
-      SELECT passkey.kilo_user_id, passkey.credential_id, passkey.public_key,
-             passkey.sign_count, passkey.transports, passkey.device_type, passkey.backed_up,
-             passkey.aaguid, passkey.name, passkey.created_at
-      FROM unnest(ARRAY[${sql.join(
-        ids.map(id => sql`${id}`),
-        sql`, `
-      )}]::text[]) AS owner(user_id)
-      CROSS JOIN LATERAL (
-        SELECT ${passkey_credentials.kilo_user_id} AS kilo_user_id,
-               ${passkey_credentials.credential_id} AS credential_id,
-               ${passkey_credentials.public_key} AS public_key,
-               ${passkey_credentials.sign_count} AS sign_count,
-               ${passkey_credentials.transports} AS transports,
-               ${passkey_credentials.device_type} AS device_type,
-               ${passkey_credentials.backed_up} AS backed_up,
-               ${passkey_credentials.aaguid} AS aaguid,
-               ${passkey_credentials.name} AS name,
-               ${passkey_credentials.created_at}::text AS created_at
-        FROM ${passkey_credentials}
-        WHERE ${passkey_credentials.kilo_user_id} = owner.user_id
-        LIMIT ${passkeyRowLimit}
-      ) AS passkey
-    `)
-  ).rows;
-  for (const passkey of passkeys) rowsFor(rows, passkey.kilo_user_id).passkeys.push(passkey);
   return rows;
 }
 

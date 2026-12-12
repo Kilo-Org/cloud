@@ -232,3 +232,14 @@ export function isBrowserSessionBindingCurrent(binding: string, pepper: string |
 
 /** The most prior handles one retirement receipt carries. */
 export const MAX_RETIRED_HANDLES = 8;
+
+let browserSessionReadInvalidationEpoch = 0;
+
+/** Monotonic counter bumped whenever any UTS browser-session read is invalidated (sign-out, hold, fresh read). */
+export function browserSessionReadEpoch(): number {
+  return browserSessionReadInvalidationEpoch;
+}
+
+export function bumpBrowserSessionReadEpoch(): void {
+  browserSessionReadInvalidationEpoch += 1;
+}

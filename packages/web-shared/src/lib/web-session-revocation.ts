@@ -2,6 +2,7 @@ import { db, type DrizzleConnection } from '@kilocode/web-shared/lib/drizzle';
 import { kilocode_users, web_session_signout_attempts, type User } from '@kilocode/db/schema';
 import { isSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
 import { and, eq } from 'drizzle-orm';
+import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import { revokeStepUpProofs } from '@kilocode/web-shared/lib/admin/step-up-store';
 import { reportStepUpFailure } from '@kilocode/web-shared/lib/admin/step-up-observation';
 import { newPepperRotation } from '@kilocode/web-shared/lib/auth/pepper-rotation';
@@ -169,22 +170,24 @@ export async function revokeWebSessions(
   const attemptKey = options?.attemptKey;
   if (fromDb !== db) {
     // A caller's transaction is the unit of work: the receipt claim, the rotation, and the proof
-    // revocation commit or roll back together.
+    // revocation commit or roll back together. The transaction owner must call
+    // `bumpBrowserSessionReadEpoch()` after its transaction commits.
     return revokeWebSessionsOnce(fromDb, kiloUserId, attemptKey);
   }
   if (attemptKey !== undefined || webAccountCopyEnabled()) {
     return withWebAuthorityWriter(async tx => {
-      const revocation = await revokeWebSessionsOnce(tx, kiloUserId, attemptKey);
+      const rotated = await revokeWebSessionsOnce(tx, kiloUserId, attemptKey);
       // A hold-enrolled account's authority row belongs to its prepared hold: advancing the
       // version would throw, while the pepper rotation above already ends its web sessions.
-      if (revocation && webAuthorityEnabled() && !(await holdsWebAuthority(tx, kiloUserId))) {
+      if (rotated && webAuthorityEnabled() && !(await holdsWebAuthority(tx, kiloUserId))) {
         await advanceUserAuthorityVersion(tx, kiloUserId, { invalidates: true });
       }
-      return revocation;
+      return rotated;
     });
   }
   const revocation = await rotateWebSessionPepper(db, kiloUserId);
   if (!revocation) return null;
+  bumpBrowserSessionReadEpoch();
   // Every proof is bound to a session that is now invalid. The pepper update is the authoritative
   // revocation; the proof rows are cleared afterwards. On the primary, a missing 0325 table must
   // not make sign-out fail, so this write is best-effort. Inside a transaction the failure aborts

@@ -32,7 +32,7 @@ import { pushCommittedWebAuthority } from '@kilocode/web-shared/lib/uts-bff/web-
 import { hmacDeletionEmail } from '@/lib/user/deletion-queue/deletion-hmac';
 import { normalizeDeletionEmail } from '@/lib/user/deletion-queue/deletion-intake';
 import { createSoftDeletedBlockedReason } from '@kilocode/db/user-soft-delete-reasons';
-import { lookupSso } from '@/lib/organizations/workos-authority';
+import { lookupWorkosConnection } from '@/lib/organizations/workos-authority';
 import { verifyInternalServiceCall } from '@/lib/internal-api-auth';
 import { clearUtsCopyFixtures } from '@/tests/helpers/uts-copy-fixtures';
 import type * as AccountSnapshotModule from '@kilocode/web-shared/lib/uts-bff/account-snapshot';
@@ -43,7 +43,7 @@ jest.mock('@/lib/internal-api-auth', () => ({
 }));
 const mockSend = jest.fn<Promise<AccountImportDelivery>, [WebMirrorImportRequest]>();
 const mockEmailReserved = jest.fn<Promise<boolean | null>, [string, string]>();
-jest.mock('@/lib/organizations/workos-authority', () => ({ lookupSso: jest.fn() }));
+jest.mock('@/lib/organizations/workos-authority', () => ({ lookupWorkosConnection: jest.fn() }));
 // The settlement re-reads the SSO policy on the locked row; one test queues a policy change.
 const mockSsoAuthority = jest.fn<Promise<unknown>, [string, unknown?]>();
 jest.mock('@kilocode/web-shared/lib/organizations/organization-sso-policy', () => {
@@ -147,7 +147,7 @@ beforeEach(() => {
     .mockReset()
     .mockImplementation(params => fence.deletionFenceVerdict(params));
   mockEmailReserved.mockReset().mockResolvedValue(false);
-  jest.mocked(lookupSso).mockReset();
+  jest.mocked(lookupWorkosConnection).mockReset();
   mockSend.mockReset().mockImplementation(async snapshot => ({
     status: 200,
     retryAfterMs: 0,
@@ -467,7 +467,7 @@ async function seedWorkosSignup(domainSuffix = 'example.test') {
     appOrganizationId: id,
     clientId: 'client_test',
   };
-  jest.mocked(lookupSso).mockResolvedValue({
+  jest.mocked(lookupWorkosConnection).mockResolvedValue({
     id: input.organization,
     connectionIds: [input.connection],
     verifiedDomains: [input.domain],
@@ -531,7 +531,7 @@ it('provisions an exact first-time WorkOS user and membership before importing, 
 
 it('refuses first-time WorkOS signup when the connection is no longer active for its Web organization', async () => {
   const input = await seedWorkosSignup();
-  jest.mocked(lookupSso).mockResolvedValue({
+  jest.mocked(lookupWorkosConnection).mockResolvedValue({
     id: input.organization,
     connectionIds: ['conn_replacement'],
     verifiedDomains: [input.domain],
@@ -666,7 +666,7 @@ it('copies an SSO member with no recorded WorkOS proof from the identity UTS aut
 
 it('records no WorkOS proof and copies nothing when WorkOS no longer ties the connection to the org', async () => {
   const { id, input } = await seedWorkosMember();
-  jest.mocked(lookupSso).mockResolvedValue({
+  jest.mocked(lookupWorkosConnection).mockResolvedValue({
     id: input.organization,
     connectionIds: ['conn_replacement'],
     verifiedDomains: [input.domain],
@@ -1052,7 +1052,7 @@ it('links nothing when WorkOS no longer ties the connection to the SSO organizat
   const input = await seedWorkosSignup();
   const google = randomUUID();
   const id = await seedDomainAccount(input, [{ provider: 'google', subject: google }]);
-  jest.mocked(lookupSso).mockResolvedValue({
+  jest.mocked(lookupWorkosConnection).mockResolvedValue({
     id: input.organization,
     connectionIds: ['conn_replacement'],
     verifiedDomains: [input.domain],

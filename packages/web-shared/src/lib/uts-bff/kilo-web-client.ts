@@ -243,7 +243,7 @@ export type KiloWebClient = {
   /** The live session a handle names. It moves no clock. */
   readSession(handle: string): Promise<KiloWebOutcome<BrowserSession>>;
   /** Mints the bootstrap scope and drops the token; UTS moves the idle clock at most every 5 min. */
-  touchSession(handle: string): Promise<KiloWebOutcome<null>>;
+  touchSession(handle: string): Promise<KiloWebOutcome<{ sessionDeadline: number | null }>>;
   /** An account API bearer for server-to-server use only. */
   mintAccountToken(handle: string, target: AccountTokenTarget): Promise<KiloWebOutcome<string>>;
   /**
@@ -351,7 +351,7 @@ export function createKiloWebClient(config: {
   signingKey: KiloWebSigningKeyProvider;
   fetch?: typeof fetch;
 }): KiloWebClient {
-  const fetchImpl = config.fetch ?? fetch;
+  const fetchImpl: typeof fetch = config.fetch ?? ((input, init) => globalThis.fetch(input, init));
 
   async function readSigningKey(signal: AbortSignal): Promise<KiloWebOutcome<KiloWebSigningKey>> {
     if (signal.aborted) return { kind: 'retryable', reason: 'timeout', retryAfterSeconds: null };
@@ -666,7 +666,7 @@ export function createKiloWebClient(config: {
         );
         if (answer.kind !== 'ok') return answer;
         return answer.value.scope === UTS_BROWSER_SESSION_READ_SCOPE
-          ? { kind: 'ok', value: null }
+          ? { kind: 'ok', value: { sessionDeadline: answer.value.session_deadline ?? null } }
           : malformed();
       }),
 

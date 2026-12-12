@@ -236,7 +236,10 @@ import {
 import { signupOperationId } from '@kilocode/web-shared/lib/bouncer/signup';
 import { bareIpLiteral } from '@kilocode/web-shared/lib/bouncer/inference';
 import { getDomain } from 'tldts';
-import { authPassesDeletionFence } from '@/lib/user/deletion-queue/deletion-identity-fence';
+import {
+  authPassesDeletionFence,
+  precomputeDeletionEmailHmac,
+} from '@/lib/user/deletion-queue/deletion-identity-fence';
 import { deleteUserPasskeys, revokeUserSessions } from '@/lib/user/session-revocation';
 import { invalidateDeviceSession } from '@kilocode/web-shared/lib/auth/device-session-cache';
 import { scheduleDeviceSessionRealtimeClose } from '@/lib/auth/device-session-realtime';
@@ -931,6 +934,11 @@ export async function createOrUpdateUser(
         const isNewWorkosLink = !existingProviders.some(
           p => p.provider === 'workos' && p.provider_account_id === args.provider_account_id
         );
+        // Precompute the deletion HMAC outside the locked writer so STS secret revalidation
+        // cannot stall the row lock.
+        const precomputedWorkosHmac = await precomputeDeletionEmailHmac(
+          userByEmail.google_user_email
+        );
         // The settlement locks the account row before it replaces its methods, matching the UTS
         // resolve path, and re-checks the status and deletion fence on the locked row.
         const settled = await withWebAuthorityWriter(async tx => {
@@ -945,6 +953,7 @@ export async function createOrUpdateUser(
               email: locked.google_user_email,
               userId: locked.id,
               executor: tx,
+              precomputed: precomputedWorkosHmac,
             }))
           )
             return { outcome: 'refused' } as const;
@@ -1075,6 +1084,7 @@ export async function createOrUpdateUser(
     return failureResult('ADMISSION_REQUIRED');
   }
   const bouncerIp = bareIpLiteral(signupIp ?? undefined);
+
   // A preview or staging deployment calls no Bouncer, so it admits signups as development does.
   if (!IS_DEVELOPMENT && bouncerEnabledForDeployment() && !options.skipSignupAdmission) {
     // Subdomains of one registrable domain share Bouncer's domain counter.
@@ -1134,21 +1144,24 @@ export async function createOrUpdateUser(
   const newUserId = turnstile_guid ?? randomUUID();
 
   // New user creation path — Stripe customer is created before the DB
-  // transaction because stripe_customer_id is NOT NULL. If the transaction
-  // fails (uniqueness rejection, constraint violation, etc.) we clean up the
-  // Stripe customer to prevent orphans.
-  const stripeCustomer = await createStripeCustomer({
-    email: args.google_user_email,
-    name: args.google_user_name,
-    metadata: { kiloUserId: newUserId },
-  }).catch(error => {
-    console.info('[auth] Signup creation outcome', {
-      operationId,
-      outcome: 'failed',
-      reason: 'stripe',
-    });
-    throw error;
-  });
+  // transaction because stripe_customer_id is NOT NULL. Overlap deletion HMAC
+  // precomputation with Stripe so STS secret revalidation never stalls inside
+  // the SSO-domain / account-insert transaction.
+  const [stripeCustomer, precomputedSignupHmac] = await Promise.all([
+    createStripeCustomer({
+      email: args.google_user_email,
+      name: args.google_user_name,
+      metadata: { kiloUserId: newUserId },
+    }).catch(error => {
+      console.info('[auth] Signup creation outcome', {
+        operationId,
+        outcome: 'failed',
+        reason: 'stripe',
+      });
+      throw error;
+    }),
+    precomputeDeletionEmailHmac(args.google_user_email),
+  ]);
 
   const validatedImageUrl = validHttpsImageUrl(args.google_user_image_url) ?? '';
   const newUser = {
@@ -1211,6 +1224,7 @@ export async function createOrUpdateUser(
         !(await authPassesDeletionFence({
           email: args.google_user_email,
           executor: tx,
+          precomputed: precomputedSignupHmac,
         }))
       ) {
         return failureResult('SYSTEM_ERROR');
@@ -1276,12 +1290,6 @@ export async function createOrUpdateUser(
     outcome: 'created',
   });
 
-  await recordSignupImpactTracking({
-    user: savedUser,
-    affiliateTrackingId,
-    trackingContext,
-  });
-
   // User created event in PostHog
   posthogClient.capture({
     event: 'user_created',
@@ -1311,7 +1319,15 @@ export async function createOrUpdateUser(
     alias: savedUser.id,
   });
 
-  await tryVerifyDiscordGuildMembership(args.provider, args.provider_account_id, savedUser.id);
+  // Start Discord guild verification only after commit succeeds, overlapping post-commit tracking.
+  await Promise.all([
+    recordSignupImpactTracking({
+      user: savedUser,
+      affiliateTrackingId,
+      trackingContext,
+    }),
+    tryVerifyDiscordGuildMembership(args.provider, args.provider_account_id, savedUser.id),
+  ]);
 
   return successResult({ user: savedUser, isNew: true });
 }

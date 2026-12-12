@@ -5,6 +5,7 @@ import { kilocode_users } from '@kilocode/db/schema';
 import { db, type DrizzleTransaction } from '@kilocode/web-shared/lib/drizzle';
 import { getUserFromAuth } from '@kilocode/web-shared/lib/user/server';
 
+import { bumpBrowserSessionReadEpoch } from '@kilocode/web-shared/lib/uts-bff/browser-session-config';
 import {
   isWebSessionCurrent,
   revokeWebSessions,
@@ -97,7 +98,10 @@ async function revokeCurrentWebSessions(
     }
     return true;
   };
-  return copy ? withWebAuthorityWriter(rotate) : db.transaction(rotate);
+  if (copy) return withWebAuthorityWriter(rotate);
+  const rotated = await db.transaction(rotate);
+  if (rotated) bumpBrowserSessionReadEpoch();
+  return rotated;
 }
 
 export async function POST(request: Request): Promise<Response> {

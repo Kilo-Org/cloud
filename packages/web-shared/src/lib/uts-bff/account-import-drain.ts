@@ -13,6 +13,7 @@ import {
   releaseUtsImportDrain,
   renewUtsImportDrain,
   settleUtsImport,
+  settleUtsImportBatch,
   UTS_IMPORT_LEASE_MS,
   type UtsImportClaim,
   type UtsImportConflict,
@@ -372,10 +373,12 @@ export async function drainUtsAccounts(
   const leaseId = deadline.aborted ? null : await acquireUtsImportDrain();
   if (leaseId !== null) {
     try {
+      let wave = 0;
       while (!deadline.aborted && counts.claimed_count < MAX_BATCH) {
-        // Renew before claiming, so a tick that outlives one lease window keeps its own rows. A
-        // renewal that no longer matches stops the tick instead of overlapping its successor.
-        if (!(await renewUtsImportDrain(leaseId))) break;
+        // Iteration 0 just acquired a fresh lease; renew on subsequent waves so a tick that
+        // outlives one lease window keeps its own rows and stops if replaced.
+        if (wave > 0 && !(await renewUtsImportDrain(leaseId))) break;
+        wave += 1;
         // The tick may have ended while the renewal was in flight; do not spend attempts on a claim.
         if (deadline.aborted) break;
         const claims = await claimUtsImportBatch(
@@ -474,39 +477,89 @@ export async function drainUtsAccounts(
           if (!pauseCommitted) counts.invariant_failure_count++;
         }
 
-        // Settle every independent row of the wave, four at a time. One failed settlement must not
-        // strand the rows whose deliveries succeeded.
-        for (let start = 0; start < decisions.length; start += SETTLE_CONCURRENCY) {
+        const recordSettled = (decision: Decision, status: UtsImportStatus | null) => {
+          if (status === null || decision.invariantFailure) counts.invariant_failure_count++;
+          if (decision.senderFailure) counts.sender_failure_count++;
+          if (decision.throttle) counts.throttled_count++;
+          if (status !== null && decision.refusal)
+            refusals[decision.refusal] = (refusals[decision.refusal] ?? 0) + 1;
+          if (status === 'completed') counts.completed_count++;
+          if (status === 'conflict') counts.conflict_count++;
+          if (status === 'pending') {
+            if (decision.settlement.status === 'refused') counts.readmitted_count++;
+            else if (decision.settlement.reason !== 'work_budget') counts.retry_count++;
+          }
+        };
+
+        const batchable: { row: PlannedImport; decision: Decision }[] = [];
+        const withCooldown: { row: PlannedImport; decision: Decision; cooldownMs: number }[] = [];
+        for (let i = 0; i < decisions.length; i += 1) {
+          const decision = decisions[i];
+          if (decision === null || decision.leaveClaim) continue;
+          const cooldownMs = pauseCommitted ? 0 : (decision.pauseMs ?? 0);
+          if (cooldownMs > 0) withCooldown.push({ row: planned[i], decision, cooldownMs });
+          else batchable.push({ row: planned[i], decision });
+        }
+
+        // Settle all cooldown-free rows in one atomic bulk UPDATE; if it fails, record the error
+        // and settle peer rows independently so a transient failure never silently hides a bug or
+        // strands already-delivered rows.
+        if (batchable.length > 0) {
+          let batchStatuses: Map<string, UtsImportStatus> | null = null;
+          try {
+            batchStatuses = await settleUtsImportBatch(
+              batchable.map(({ row, decision }) => ({
+                claim: row.claim,
+                settlement: decision.settlement,
+              }))
+            );
+          } catch (error) {
+            recordFailure(error);
+            batchStatuses = null;
+          }
+          if (batchStatuses !== null) {
+            for (const { row, decision } of batchable) {
+              recordSettled(decision, batchStatuses.get(row.claim.subjectKey) ?? null);
+            }
+          } else {
+            for (let start = 0; start < batchable.length; start += SETTLE_CONCURRENCY) {
+              await Promise.allSettled(
+                batchable
+                  .slice(start, start + SETTLE_CONCURRENCY)
+                  .map(async ({ row, decision }) => {
+                    try {
+                      const status = await settleUtsImport(
+                        leaseId,
+                        row.claim,
+                        decision.settlement,
+                        0
+                      );
+                      recordSettled(decision, status);
+                    } catch (error) {
+                      recordFailure(error);
+                    }
+                  })
+              );
+            }
+          }
+        }
+        for (let start = 0; start < withCooldown.length; start += SETTLE_CONCURRENCY) {
           await Promise.allSettled(
-            decisions.slice(start, start + SETTLE_CONCURRENCY).map(async (decision, offset) => {
-              if (decision === null || decision.leaveClaim) return;
-              const row = planned[start + offset];
-              let status: UtsImportStatus | null;
-              try {
-                status = await settleUtsImport(
-                  leaseId,
-                  row.claim,
-                  decision.settlement,
-                  // The wave already recorded its longest pause; a committed pause needs no
-                  // singleton write, so an expired lease cannot block this row's settlement.
-                  pauseCommitted ? 0 : (decision.pauseMs ?? 0)
-                );
-              } catch (error) {
-                recordFailure(error);
-                return;
-              }
-              if (status === null || decision.invariantFailure) counts.invariant_failure_count++;
-              if (decision.senderFailure) counts.sender_failure_count++;
-              if (decision.throttle) counts.throttled_count++;
-              if (status !== null && decision.refusal)
-                refusals[decision.refusal] = (refusals[decision.refusal] ?? 0) + 1;
-              if (status === 'completed') counts.completed_count++;
-              if (status === 'conflict') counts.conflict_count++;
-              if (status === 'pending') {
-                if (decision.settlement.status === 'refused') counts.readmitted_count++;
-                else if (decision.settlement.reason !== 'work_budget') counts.retry_count++;
-              }
-            })
+            withCooldown
+              .slice(start, start + SETTLE_CONCURRENCY)
+              .map(async ({ row, decision, cooldownMs }) => {
+                try {
+                  const status = await settleUtsImport(
+                    leaseId,
+                    row.claim,
+                    decision.settlement,
+                    cooldownMs
+                  );
+                  recordSettled(decision, status);
+                } catch (error) {
+                  recordFailure(error);
+                }
+              })
           );
         }
         const budgetExhausted = decisions.some(decision => decision?.budgetExhausted === true);

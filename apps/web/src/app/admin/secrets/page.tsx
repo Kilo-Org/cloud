@@ -482,14 +482,7 @@ function DevTab({
       },
     })
   );
-  const read = useMutation(
-    trpc.admin.secrets.devRead.mutationOptions({
-      onError: (error, variables) => {
-        if (isStepUpRequired(error)) onReauthRequired();
-        toast.error(formatSecretCrudRefusal(errorMessage(error), variables.folder));
-      },
-    })
-  );
+  const read = useMutation(trpc.admin.secrets.devRead.mutationOptions());
   const revealSecret = (folderName: string, keyName: string) => {
     const attempt = revealAttemptRef.current + 1;
     revealAttemptRef.current = attempt;
@@ -505,8 +498,11 @@ function DevTab({
           pendingRevealRef.current = null;
           setRevealed({ folder: folderName, key: keyName, value: data.value });
         },
-        onError: () => {
-          if (revealAttemptRef.current === attempt) pendingRevealRef.current = null;
+        onError: error => {
+          if (revealAttemptRef.current !== attempt) return;
+          pendingRevealRef.current = null;
+          if (isStepUpRequired(error)) onReauthRequired();
+          toast.error(formatSecretCrudRefusal(errorMessage(error), folderName));
         },
       }
     );

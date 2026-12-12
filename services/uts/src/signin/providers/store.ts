@@ -117,7 +117,7 @@ export type ProviderIdentity = {
    * without one. The sign-in records it on the session for the web BFF (migration 0013).
    */
   workosOrganizationId: string | null;
-  /** The profile facts the provider gave; absent where the provider gave none (WorkOS). */
+  /** The profile facts the provider gave; absent where the provider gave none. */
   profile?: ProviderProfile;
 };
 
